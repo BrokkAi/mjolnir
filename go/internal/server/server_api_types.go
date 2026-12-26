@@ -3,7 +3,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -525,7 +524,8 @@ type TranscriptItemView struct {
 	Seq  uint64 `json:"seq"`
 	Role string `json:"role"`
 	// Text is the item flattened to text, which is what a reading caller
-	// wants. Always English: agents read it.
+	// wants. Always English and exactly as written, escape sequences and
+	// controls included: agents read it.
 	Text            string `json:"text"`
 	CreatedAtMs     int64  `json:"created_at_ms"`
 	LastChangedAtMs int64  `json:"last_changed_at_ms"`
@@ -718,8 +718,10 @@ type LaunchTarget struct {
 	// RequiresProjectDirectory is whether this target needs an existing
 	// project directory on its machine instead of provisioning repositories
 	// into a workspace.
-	RequiresProjectDirectory bool               `json:"requires_project_directory"`
-	Availability             LaunchAvailability `json:"availability"`
+	RequiresProjectDirectory bool `json:"requires_project_directory"`
+	// OffersAttachedDirectories reports whether launch can attach host directories.
+	OffersAttachedDirectories bool               `json:"offers_attached_directories"`
+	Availability              LaunchAvailability `json:"availability"`
 	// UnavailableReason is the daemon's launch-availability reason.
 	UnavailableReason *string `json:"unavailable_reason,omitempty" serde:"default"`
 	// RuntimeMissing is whether the target's runtime (Docker, Podman) is not
@@ -1158,17 +1160,6 @@ func (ExportErrorFailed) isExportError()  {}
 func (e ExportErrorRefused) Error() string { return e.Message }
 func (e ExportErrorFailed) Error() string  { return e.Err.Error() }
 func (e ExportErrorFailed) Unwrap() error  { return e.Err }
-
-// ApiFailureFromExportError is `From<ExportError> for ApiFailure`.
-func ApiFailureFromExportError(ctx context.Context, err ExportError) *ApiFailure {
-	switch err := err.(type) {
-	case ExportErrorRefused:
-		return ApiFailureConflict(err.Message)
-	case ExportErrorFailed:
-		return ApiFailureFromError(ctx, err.Err)
-	}
-	return ApiFailureFromError(ctx, err)
-}
 
 // FileQuery says which path on the session's target to read or list.
 type FileQuery struct {

@@ -722,7 +722,10 @@ func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock,
 	if nonText {
 		h.AuthorizationComplete = false
 	}
-	if strings.TrimSpace(joined) == "" {
+	// A prompt that draws nothing is no message from the user: it takes no
+	// budget and no place in the window, as in the evidence the daemon
+	// rebuilds (transcript.EvidenceFromItems).
+	if VisibleTextBlank(joined) {
 		return nonText
 	}
 	trimmed := TrimMiddle(joined)

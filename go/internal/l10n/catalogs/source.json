@@ -2574,7 +2574,8 @@
         "internal/client/transcript.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/core/elicitation.go",
-        "internal/core/transcript.go"
+        "internal/core/transcript.go",
+        "internal/review/review.go"
       ]
     },
     "%s\nRunning · %s": {
@@ -2770,6 +2771,11 @@
     "%s Every container takes a session keyring, so `podman run` fails with `crun: create keyring` once the quota is gone.": {
       "in": [
         "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "%s Follow this guidance, then retry the action.": {
+      "in": [
+        "internal/server/server_actions.go"
       ]
     },
     "%s GB": {
@@ -3759,11 +3765,6 @@
         "internal/server/server_api_subagents.go"
       ]
     },
-    "%s. Follow this guidance, then retry the action.": {
-      "in": [
-        "internal/server/server_actions.go"
-      ]
-    },
     "%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `mj doctor` afterwards.": {
       "in": [
         "internal/setup/doctor_github.go"
@@ -3806,6 +3807,7 @@
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
+        "internal/server/server_api_failure.go",
         "internal/server/server_api_subagents.go",
         "internal/setup/doctor.go",
         "internal/setup/doctor_internal_inference.go",
@@ -4035,6 +4037,16 @@
     ", disabled": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "- Finding: %s": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "- Finding: %s\n  Reason: %s": {
+      "in": [
+        "internal/review/review.go"
       ]
     },
     "--after-seq and --limit require --session": {
@@ -9133,7 +9145,7 @@
         "internal/sessiontypes/lib.go"
       ]
     },
-    "Environment kept; the worker refused the checkpoint: %s.": {
+    "Environment kept; the worker refused the checkpoint: %s": {
       "in": [
         "internal/server/server_actions.go"
       ]
@@ -19047,6 +19059,16 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "The attached checkout is missing and cannot be rebuilt from the recovery copy; the conversation and child sessions were kept. Restore the checkout": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "The attached directory is missing and the recovery copy did not capture it; the conversation and child sessions were kept. Restore the directory": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "The automatic switch to profile %s after the quota stop failed: %s.": {
       "in": [
         "internal/daemon/daemon_continuation_quota.go"
@@ -19541,7 +19563,7 @@
     },
     "The recorded SSH host %s is reachable. Resume this session there.": {
       "in": [
-        "internal/controller/controller_resume.go"
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.": {
@@ -20376,6 +20398,11 @@
     "This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "This session was registered in a folder with no checked-out Git commit, so it cannot have the managed worktree or `base` it asks for, even after a first commit. Start a new session in the folder instead: to get a managed worktree, make the first commit before you start it; to work in the folder directly, turn the managed worktree off and omit `base`.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This session's Muse runtime does not accept MCP servers, so Mjolnir's session-history and other MCP tools are unavailable in it. %s.": {
@@ -25161,6 +25188,11 @@
         "internal/worker/acp_drive.go"
       ]
     },
+    "model %s": {
+      "in": [
+        "internal/daemon/review_host_selection.go"
+      ]
+    },
     "model %s does not offer %s as effort; choices: %s": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -27127,6 +27159,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "reviewer model %s": {
+      "in": [
+        "internal/daemon/review_host_selection.go"
+      ]
+    },
     "reviewer model discovery timed out for model %s": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -27534,6 +27571,11 @@
         "internal/daemon/daemon_dashboard_api.go"
       ]
     },
+    "session is no longer idle for the file write": {
+      "in": [
+        "internal/controller/controller_checkpoint_workspace_lease.go"
+      ]
+    },
     "session lifecycle operation task failed: %s": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
@@ -27542,6 +27584,16 @@
     "session must be live and idle for file injection": {
       "in": [
         "internal/server/server_api_files.go"
+      ]
+    },
+    "session must be live and idle with no queued or background work": {
+      "in": [
+        "internal/controller/controller_checkpoint_workspace_lease.go"
+      ]
+    },
+    "session must have a live running target for file injection": {
+      "in": [
+        "internal/daemon/daemon_views.go"
       ]
     },
     "session not found": {
@@ -27562,6 +27614,11 @@
     "session record not found": {
       "in": [
         "internal/server/server_api_dashboard.go"
+      ]
+    },
+    "session started work before the file barrier was ready": {
+      "in": [
+        "internal/controller/controller_checkpoint_workspace_lease.go"
       ]
     },
     "session state: %s": {
@@ -28410,6 +28467,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "the controller could not export that session's patch": {
+      "in": [
+        "internal/server/server_api_files.go"
+      ]
+    },
     "the controller could not fix this session's suspend blockers": {
       "in": [
         "internal/server/server_handlers.go"
@@ -28425,14 +28487,44 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "the controller could not make a git bundle of that session": {
+      "in": [
+        "internal/server/server_api_files.go"
+      ]
+    },
     "the controller could not purge untracked payloads": {
       "in": [
         "internal/server/server_api_checkpoints.go"
       ]
     },
+    "the controller could not push that branch": {
+      "in": [
+        "internal/server/server_api_files.go"
+      ]
+    },
     "the controller could not reach stored viewer state": {
       "in": [
         "internal/server/server_handlers.go"
+      ]
+    },
+    "the controller could not read that path": {
+      "in": [
+        "internal/server/server_api_files.go"
+      ]
+    },
+    "the controller could not read that session's changes": {
+      "in": [
+        "internal/server/server_api_files.go"
+      ]
+    },
+    "the controller could not start this action": {
+      "in": [
+        "internal/server/server_actions.go"
+      ]
+    },
+    "the controller could not write that file": {
+      "in": [
+        "internal/server/server_api_files.go"
       ]
     },
     "the controller dropped this action": {
@@ -28536,6 +28628,16 @@
     "the daemon stopped during the patch export; reconnect and retry": {
       "in": [
         "internal/server/server_api_files.go"
+      ]
+    },
+    "the daemon's capacity service is not running": {
+      "in": [
+        "internal/daemon/server_runtime_run.go"
+      ]
+    },
+    "the daemon's quota service is not running": {
+      "in": [
+        "internal/daemon/server_runtime_run.go"
       ]
     },
     "the daemon's view of this session is %s": {
@@ -29065,6 +29167,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "this session cannot take a prompt right now": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
     "this session does not allow Mjolnir sub-agents": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -29074,6 +29181,66 @@
       "in": [
         "internal/server/server_handlers.go",
         "internal/server/server_validation.go"
+      ]
+    },
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `mj destroy --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; remove it with `mj destroy --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s` or remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s` or remove it with `mj destroy --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
       ]
     },
     "this session has no checkpoint to resume from, because it failed before it saved one.": {
@@ -29480,6 +29647,7 @@
       "in": [
         "internal/controller/controller_lifecycle.go",
         "internal/daemon/daemon_close.go",
+        "internal/daemon/daemon_views.go",
         "internal/server/server_api_wait.go",
         "internal/server/server_handlers.go",
         "internal/server/server_validation.go"
@@ -30040,6 +30208,11 @@
     "… [truncated]": {
       "in": [
         "internal/client/transcript.go"
+      ]
+    },
+    "…[overrides truncated]…": {
+      "in": [
+        "internal/review/review.go"
       ]
     },
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": {

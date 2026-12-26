@@ -1602,7 +1602,8 @@ func TestASubmoduleWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T
 // link leads, may hold work Git cannot see: every check names the submodule
 // unreadable rather than failing with Git's error (#2973), as when its folder
 // cannot be searched (#2899). A .git folder Git cannot read as a repository
-// is unreadable too. A dangling .git link is a submodule never checked out.
+// is unreadable too, and so is the Git directory a readable .git file names
+// (#3047). A dangling .git link is a submodule never checked out.
 func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
@@ -1615,8 +1616,13 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		// folder replaces sub/.git with the submodule's Git directory, as a
 		// submodule cloned before Git kept them in .git/modules.
 		folder bool
+		// gitdir keeps the .git file and locks the Git directory it names,
+		// .git/modules/sub, or what locked names in it. hop moves the Git
+		// directory outside and names it through a link followed by "..",
+		// which the system resolves where the link leads.
+		gitdir, hop bool
 		// locked is made unreadable with mode, relative to the .git folder
-		// when folder is set.
+		// when folder is set and to the Git directory when gitdir is.
 		locked string
 		mode   os.FileMode
 		// dangling replaces sub/.git with a link to nothing.
@@ -1631,6 +1637,16 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		{name: ".git folder whose HEAD cannot be read", folder: true, locked: "HEAD"},
 		{name: ".git folder whose objects cannot be searched", folder: true, locked: "objects"},
 		{name: ".git folder whose refs cannot be searched", folder: true, locked: "refs"},
+		{name: "unlistable Git directory named by the .git file", gitdir: true},
+		{name: "unsearchable Git directory named by the .git file", gitdir: true, mode: 0o600},
+		{name: "Git directory named by the .git file below a folder that cannot be searched", gitdir: true, locked: ".."},
+		{name: "Git directory named by the .git file below a folder that can be listed but not searched", gitdir: true, locked: "..", mode: 0o600},
+		{name: "Git directory named by the .git file whose HEAD cannot be read", gitdir: true, locked: "HEAD"},
+		{name: "Git directory named by the .git file whose objects cannot be searched", gitdir: true, locked: "objects"},
+		{name: "Git directory named by the .git file whose refs cannot be searched", gitdir: true, locked: "refs"},
+		{name: "Git directory named by a linked .git file, which cannot be searched", gitdir: true, link: true},
+		{name: "Git directory named by an absolute .git file, which cannot be searched", gitdir: true, locked: "."},
+		{name: "Git directory named through a link and then ..", gitdir: true, hop: true},
 		{name: "dangling .git link", dangling: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1640,6 +1656,32 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			gitFile := filepath.Join(sub, ".git")
 			locked := gitFile
 			switch {
+			case tc.gitdir:
+				modules := filepath.Join(r.checkout, ".git", "modules")
+				gitDir := filepath.Join(modules, "sub")
+				switch {
+				case tc.hop:
+					// Read without the link, the path names .git/sub, which
+					// does not exist.
+					outside := t.TempDir()
+					snapMustDo(os.Mkdir(filepath.Join(outside, "hop"), 0o755))
+					snapMustDo(os.Symlink(filepath.Join(outside, "hop"), filepath.Join(r.checkout, ".git", "hop")))
+					moved := filepath.Join(outside, "sub")
+					snapMustDo(os.Rename(gitDir, moved))
+					snapGit(r.checkout, "config", "--file", filepath.Join(moved, "config"), "--unset", "core.worktree")
+					snapMustDo(os.WriteFile(gitFile, []byte("gitdir: ../.git/hop/../sub\n"), 0o644))
+					gitDir = moved
+				case tc.link:
+					// Git reads the relative gitdir from the folder holding
+					// the link, not from the folder holding the file.
+					copied := filepath.Join(t.TempDir(), "gitfile")
+					snapMustDo(os.WriteFile(copied, snapMust(os.ReadFile(gitFile)), 0o644))
+					snapMustDo(os.Remove(gitFile))
+					snapMustDo(os.Symlink(copied, gitFile))
+				case tc.locked == ".":
+					snapMustDo(os.WriteFile(gitFile, []byte("gitdir: "+gitDir+"\r\n"), 0o644))
+				}
+				locked = filepath.Join(gitDir, tc.locked)
 			case tc.link:
 				outside := t.TempDir()
 				folder := outside
@@ -1728,8 +1770,9 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			}
 			// Git cannot compare the index with the disk past a .git file it
 			// cannot open, so that is refused before Git compares; a scan
-			// that runs keeps Git's failure.
-			gitFileRefused := !tc.folder && !tc.dangling && !tc.linkBelow
+			// that runs keeps Git's failure. Git compares past a readable
+			// .git file without reading the Git directory it names.
+			gitFileRefused := !tc.folder && !tc.gitdir && !tc.dangling && !tc.linkBelow
 			logged := &commandLog{}
 			_, err = gitScanTracked(logged, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--no-such-option"}}, "probe")
 			_, refused := errors.AsType[*unreadableCheckoutError](err)
@@ -1752,7 +1795,7 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 				}
 				kept := inventories["root"]
 				named := slices.DeleteFunc(slices.Clone(kept.Notices), func(notice string) bool {
-					return !strings.Contains(notice, "sub/.git: permission denied")
+					return !strings.Contains(notice, "sub/.git: ") || !strings.Contains(notice, "permission denied")
 				})
 				if !kept.InPlaceOnly || len(named) != 1 {
 					t.Errorf("retained preview notices %q, want sub named once", kept.Notices)
@@ -1768,6 +1811,172 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			}
 		})
 	}
+}
+
+// While one submodule's Git directory cannot be read, the structure audit
+// still reports the Git state of a submodule beside it that can be read.
+func TestAnUnreadableSubmoduleLeavesItsSiblingsGitStateReported(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	r := newSnapRepo(t)
+	addSubmodule(r, newSnapRepo(t))
+	snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, "lib")
+	snapGit(r.checkout, "commit", "-m", "lib")
+	modules := filepath.Join(r.checkout, ".git", "modules")
+	head := snapGit(filepath.Join(r.checkout, "lib"), "rev-parse", "HEAD")
+	snapMustDo(os.WriteFile(filepath.Join(modules, "lib", "shallow"), []byte(head+"\n"), 0o644))
+	locked := filepath.Join(modules, "sub")
+	t.Cleanup(func() { snapMustDo(os.Chmod(locked, 0o755)) })
+	snapMustDo(os.Chmod(locked, 0))
+	root := snapMust(filepath.EvalSymlinks(r.checkout)) + string(filepath.Separator)
+	var got []string
+	for _, blocker := range snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())).Blockers {
+		for _, path := range blocker.Paths {
+			got = append(got, blocker.Kind.refusedKind()+" "+strings.TrimPrefix(path.Value, root))
+		}
+	}
+	if want := []string{"unreadable_checkout sub", "unrepresented_git_state .git/modules/lib/shallow"}; !slices.Equal(got, want) {
+		t.Errorf("blockers %q, want %q", got, want)
+	}
+}
+
+// A submodule whose .git Git cannot read is named unreadable however deep it
+// sits below the checkout whose status Git runs, not only as one of its
+// gitlinks: that status runs another in every submodule below (#3009).
+func TestADeeplyNestedSubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	// nest builds root/sub/inner/deep. When unregistered, sub records inner
+	// with no .gitmodules entry, so only Git's status in sub looks into it.
+	nest := func(t *testing.T, unregistered bool) (*snapRepo, string) {
+		deep := newSnapRepo(t)
+		inner := newSnapRepo(t)
+		snapGit(inner.checkout, "submodule", "add", deep.origin, "deep")
+		snapGit(inner.checkout, "commit", "-m", "deep")
+		snapGit(inner.checkout, "push", "origin", "main")
+		sub := newSnapRepo(t)
+		if unregistered {
+			snapGit(sub.checkout, "clone", inner.origin, "inner")
+			snapGit(sub.checkout, "add", "inner")
+		} else {
+			snapGit(sub.checkout, "submodule", "add", inner.origin, "inner")
+		}
+		snapGit(sub.checkout, "commit", "-m", "inner")
+		snapGit(sub.checkout, "push", "origin", "main")
+		r := newSnapRepo(t)
+		addSubmodule(r, sub)
+		if unregistered {
+			snapGit(r.checkout, "submodule", "update", "--init")
+			snapGit(filepath.Join(r.checkout, "sub"), "clone", inner.origin, "inner")
+			snapGit(filepath.Join(r.checkout, "sub", "inner"), "submodule", "update", "--init")
+		} else {
+			snapGit(r.checkout, "submodule", "update", "--init", "--recursive")
+		}
+		return r, filepath.Join(r.checkout, "sub", "inner", "deep")
+	}
+	for _, tc := range []struct {
+		name string
+		// link replaces deep/.git with a link to an unreadable copy; folder
+		// replaces it with an unlistable Git directory, inner's when middle
+		// is set. gitdir keeps the .git file and locks the Git directory it
+		// names, or the folder holding that directory when holding is set.
+		link, folder, gitdir, holding, middle, unregistered bool
+	}{
+		{name: "unreadable .git file"},
+		{name: ".git linked to an unreadable file", link: true},
+		{name: "unlistable .git folder", folder: true},
+		{name: "unlistable .git folder one level down", folder: true, middle: true},
+		{name: "unlistable Git directory named by the .git file", gitdir: true},
+		{name: "unlistable Git directory named by the .git file one level down", gitdir: true, middle: true},
+		{name: "Git directory named by the .git file below a folder that cannot be searched", gitdir: true, holding: true},
+		{name: "below a gitlink with no .gitmodules entry", unregistered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := nest(t, tc.unregistered)
+			// Work in every submodule that the checks could stop at.
+			for _, module := range []string{"sub", "sub/inner", "sub/inner/deep"} {
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, module, "file"), []byte("uncommitted\n"), 0o644))
+			}
+			holder, module, modules := "sub/inner", "deep", filepath.Join(".git", "modules", "sub", "modules", "inner", "modules", "deep")
+			if tc.middle {
+				holder, module, modules = "sub", "inner", filepath.Join(".git", "modules", "sub", "modules", "inner")
+			}
+			gitFile := filepath.Join(r.checkout, holder, module, ".git")
+			locked := gitFile
+			switch {
+			case tc.link:
+				locked = filepath.Join(t.TempDir(), "gitfile")
+				snapMustDo(os.WriteFile(locked, snapMust(os.ReadFile(gitFile)), 0o644))
+				snapMustDo(os.Remove(gitFile))
+				snapMustDo(os.Symlink(locked, gitFile))
+			case tc.folder:
+				snapMustDo(os.Remove(gitFile))
+				snapMustDo(os.Rename(filepath.Join(r.checkout, modules), gitFile))
+				snapGit(r.checkout, "config", "--file", filepath.Join(gitFile, "config"), "--unset", "core.worktree")
+			case tc.gitdir:
+				locked = filepath.Join(r.checkout, modules)
+				if tc.holding {
+					locked = filepath.Dir(locked)
+				}
+			}
+			mode := snapMust(os.Stat(locked)).Mode().Perm()
+			t.Cleanup(func() { snapMustDo(os.Chmod(locked, mode)) })
+			snapMustDo(os.Chmod(locked, 0))
+			unreadable := func(what string, err error) {
+				t.Helper()
+				problem, ok := errors.AsType[*unreadableCheckoutError](err)
+				if !ok || !checkpointPathEqual(problem.Checkout, filepath.Join(r.checkout, holder)) || !slices.Equal(problem.Folders, []string{module}) {
+					t.Errorf("%s: error %v, want %s/%s named unreadable", what, err, holder, module)
+				}
+			}
+			_, err := InspectSubmodules(fileGit{}, r.checkout)
+			unreadable("submodule inspection", err)
+			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
+			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, nil, true)
+			unreadable("snapshot submodule inspection", err)
+			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+			if err != nil {
+				t.Fatalf("inventory: %v", err)
+			}
+			// Each path is named from the checkout that holds it.
+			var blockers []string
+			for _, blocker := range inv.Blockers {
+				if blocker.Kind.refusedKind() == "unreadable_checkout" {
+					for _, path := range blocker.Paths {
+						blockers = append(blockers, gitJoin(path.Checkout.CheckoutPath, path.Value))
+					}
+				}
+			}
+			if want := []string{holder + "/" + module}; !slices.Equal(blockers, want) {
+				t.Errorf("inventory unreadable blockers %q, want %q", blockers, want)
+			}
+			// Live capture does not look inside a gitlink with no
+			// .gitmodules entry.
+			if !tc.unregistered {
+				_, err = CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil, nil, false, true)
+				unreadable("live capture", err)
+			}
+		})
+	}
+	// Once readable, work two levels down still makes each submodule above
+	// it dirty.
+	t.Run("readable", func(t *testing.T) {
+		r, deep := nest(t, false)
+		snapMustDo(os.WriteFile(filepath.Join(deep, "file"), []byte("uncommitted\n"), 0o644))
+		want := []string{"sub", "sub/inner", "sub/inner/deep"}
+		if inspection := snapMust(InspectSubmodules(fileGit{}, r.checkout)); !slices.Equal(inspection.Dirty, want) {
+			t.Errorf("dirty submodules %q, want %q", inspection.Dirty, want)
+		}
+		var dirty []string
+		for _, path := range snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())).DirtySubmodules {
+			dirty = append(dirty, path.Value)
+		}
+		if !slices.Equal(dirty, want) {
+			t.Errorf("inventory dirty submodules %q, want %q", dirty, want)
+		}
+	})
 }
 
 // When Git cannot scan a kept checkout past the unreadable .git files of two

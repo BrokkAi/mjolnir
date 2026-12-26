@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -69,18 +70,18 @@ func groupCPublish(t *testing.T, manager *fakeManager, session string, shown cli
 	}
 }
 
-// groupCRefusal is the text of a StartRefusal (`unwrap_err().0`); any other
+// groupCRefusal is the text of a core.Refusal (`unwrap_err().0`); any other
 // error, or none, fails the test.
 func groupCRefusal(t *testing.T, err error) string {
 	t.Helper()
 	if err == nil {
 		t.Fatal("the request is refused, but it succeeded")
 	}
-	var refusal StartRefusal
-	if !errors.As(err, &refusal) {
-		t.Fatalf("the refusal is a StartRefusal, got %T: %v", err, err)
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("the refusal is a core.Refusal, got %T: %v", err, err)
 	}
-	return string(refusal)
+	return refusal.Message()
 }
 
 // groupCRefused is the refusal of a request that ran in the background.
@@ -449,13 +450,14 @@ func TestAPersonsReviewWithReviewOffRunsTheConfiguredReviewers(t *testing.T) {
 	groupCShutdown(t, host)
 }
 
-// Without reviewers a person's review is refused with the reason, and the
+// Without reviewers a person's review is refused with the reason, in the
+// person's language and with its code (#3004), and the
 // trees nobody reviewed are not recorded as allowed to push (#2454).
 func TestAPersonsReviewWithoutReviewersIsRefusedAndRecordsNothing(t *testing.T) {
 	session := testSessionID("startoffnone")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	environment.refuseNextResolve("No reviewers are configured")
+	environment.refuseNextResolve(core.RefusalPreconditionf("Settings").WithCode("test_refusal"))
 	host := fastReviewHost(manager.control, func(string) core.ReviewConfig { return core.ReviewConfig{} }, environment)
 	publishRunning(t, manager)
 	request := groupCStart(t, host, session)
@@ -464,8 +466,13 @@ func TestAPersonsReviewWithoutReviewersIsRefusedAndRecordsNothing(t *testing.T) 
 	if next := manager.tryNext(50 * time.Millisecond); next != nil {
 		t.Fatalf("a refused review records nothing, got %T", next)
 	}
-	if refusal := groupCRefused(t, awaitPush(t, request)); refusal != "No reviewers are configured" {
-		t.Fatalf("the refusal names the missing reviewers, got %q", refusal)
+	result := awaitPush(t, request)
+	if refusal := groupCRefused(t, result); refusal != "Settings" {
+		t.Fatalf("the refusal is the one Resolve gave, got %q", refusal)
+	}
+	refusal, _ := core.RefusalOf(result.err)
+	if code, _ := refusal.Code(); code != "test_refusal" || refusal.MessageIn(l10n.For("fr")) != "Paramètres" {
+		t.Fatalf("lost refusal code or translation: %q, %q", code, refusal.MessageIn(l10n.For("fr")))
 	}
 	groupCShutdown(t, host)
 }
@@ -2160,5 +2167,11 @@ func TestSeedFromSessionDecisionOrdering(t *testing.T) {
 	seed = SeedFromSession(&core.MaterializedSession{Transcript: []*core.TranscriptItem{items[1], items[4], items[5]}})
 	if seed.Task != "choice two" {
 		t.Fatalf("fallback = %q", seed.Task)
+	}
+	// The task is the prompt as written, and a later prompt that draws
+	// nothing does not replace it.
+	seed = SeedFromSession(&core.MaterializedSession{Transcript: []*core.TranscriptItem{user("user:3", "fix \x1b[1mit\x1b[0m"), user("user:4", "\x1b[0m\u202c")}})
+	if seed.Task != "fix \x1b[1mit\x1b[0m" || len(seed.UserMessages) != 1 {
+		t.Fatalf("seed after a prompt that draws nothing = %+v", seed)
 	}
 }

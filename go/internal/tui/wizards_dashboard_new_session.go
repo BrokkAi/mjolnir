@@ -205,8 +205,9 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		if err != nil {
 			message := l10n.F("Could not select profile: %s", err)
 			// Attached directories can be removed only on Review, which lists
-			// every directory a Move sends (reviewAttachments).
-			if wizard.step != WizardStepReview && !stamp.Request.HasAdditionalMounts {
+			// every directory a Move sends, and only where the Move may
+			// change them (reviewAttachments).
+			if _, fixed, _ := d.reviewAttachments(wizard); wizard.step != WizardStepReview && (!stamp.Request.HasAdditionalMounts || fixed) {
 				d.notices.Set(message)
 				return DashboardActionNone{}
 			}
@@ -556,14 +557,22 @@ func (d *DashboardState) launchMounts(wizard WizardDraft) (sent, leftOut []core.
 // directories. A Resume or Move onto Nitro sends the session's saved
 // directories, which stay on its record for a later Move, so Review removes
 // them there but adds none.
-func (d *DashboardState) reviewAttachments(wizard WizardDraft) (listed, addable bool) {
+//
+// The directories are fixed, listed but not changed, where the draft must
+// send the ones it has: a retry keeps the selection it sealed, and a
+// sub-agent's Move stays in place on its parent's target, where preparation
+// refuses any change to the environment it keeps (MoveKeepsTarget).
+func (d *DashboardState) reviewAttachments(wizard WizardDraft) (listed, fixed, addable bool) {
 	target := d.config.Get().Targets[wizard.TargetID(d)]
 	if target == nil {
-		return false, false
+		return false, false, false
+	}
+	if resume, ok := wizard.(*ResumeWizard); ok {
+		fixed = resume.destinationLocked() || (resume.moving && d.state.Get().MoveKeepsTarget(resume.sessionID))
 	}
 	sent, _ := d.launchMounts(wizard)
-	addable = core.OffersAttachedDirectories(target)
-	return addable || len(sent) > 0, addable
+	offered := core.OffersAttachedDirectories(target)
+	return offered || len(sent) > 0, fixed, offered && !fixed
 }
 
 // museWorkspaceConflicts names why registration refuses the draft's profile,

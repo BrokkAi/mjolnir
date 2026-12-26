@@ -36,6 +36,9 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 	rejected := func(context.Context, *serverState, *http.Request) (*Response, error) {
 		return nil, ActionOutcomeRefused{Refusal: core.RefusalPreconditionf("Settings").WithCode("test_refusal")}.rejection()
 	}
+	failed := func(context.Context, *serverState, *http.Request) (*Response, error) {
+		return nil, ActionOutcomeFailed{Reference: "4321-9"}.rejection()
+	}
 	phone := func(context.Context, *serverState, *http.Request) (*Response, error) {
 		return nil, apiErrorBadRequestf("Settings")
 	}
@@ -58,6 +61,20 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 			LaunchErrorWords: &launchError,
 		})
 	}
+	// A prompt to a failed session is refused with both ways out and its
+	// launch error, which is worded too when it was made in pieces.
+	failedPrompt := func(context.Context, *serverState, *http.Request) (*Response, error) {
+		launchError := l10n.Msg("Settings")
+		return nil, promptRefusal(&ViewerSession{
+			ID:               "session-1",
+			Lifecycle:        sessionruntime.ViewerLifecycleCategoryFailed,
+			HasCheckpoint:    true,
+			ResumeSource:     true,
+			Capabilities:     ViewerSessionCapabilities{Resume: true, Destroy: true},
+			LaunchError:      ptr(launchError.English()),
+			LaunchErrorWords: &launchError,
+		})
+	}
 	// A sub-agent selection that fails says which configuration it came
 	// from, in the words of the failure it wraps and with its code (#2989).
 	// A failure that is not the caller's, such as a handoff, answers as it is.
@@ -73,6 +90,14 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 	}
 	coded := core.RefusalPreconditionf("Settings").WithCode("test_refusal")
 	overridden := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Straightforward: &core.SubagentChoice{Model: "sonnet"}}
+	// Daemon code that answers a server helper's failure as its own error
+	// keeps its words and code (#3004), with what was being chosen ahead.
+	fromFailure := func(failure *ApiFailure) Handler {
+		return func(context.Context, *serverState, *http.Request) (*Response, error) {
+			return nil, RefusalFromFailure(failure, l10n.Msg("reviewer model %s", "luna"))
+		}
+	}
+	code := "test_refusal"
 	oversized := func(_ context.Context, _ *serverState, r *http.Request) (*Response, error) {
 		_, err := ExtractBytes(r)
 		return nil, err
@@ -82,12 +107,16 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		Route(http.MethodGet, "/fail", fail).
 		Route(http.MethodGet, "/plain", plain).
 		Route(http.MethodGet, "/rejected", rejected).
+		Route(http.MethodGet, "/failed", failed).
 		Route(http.MethodGet, "/phone", phone).
 		Route(http.MethodGet, "/resume-refusal", resume).
 		Route(http.MethodGet, "/missing-resume-source", missingSource).
+		Route(http.MethodGet, "/prompt-refusal", failedPrompt).
 		Route(http.MethodGet, "/subagent-config", selection(mjolnirPolicy(), coded)).
 		Route(http.MethodGet, "/subagent-override", selection(overridden, coded)).
 		Route(http.MethodGet, "/subagent-handoff", selection(mjolnirPolicy(), ApiFailureHandoff())).
+		Route(http.MethodGet, "/daemon-refusal", fromFailure(ApiFailureUnavailablef("Settings").WithCode(&code))).
+		Route(http.MethodGet, "/daemon-handoff", fromFailure(ApiFailureHandoff())).
 		Route(http.MethodPost, "/oversized", oversized, namedBodyLimit(8)).
 		Layer(requestLanguage).
 		Serve(&serverState{})
@@ -119,16 +148,22 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		// A refusal made from a sentence alone is English for everyone.
 		{call{"/plain", "fr"}, `"error":"Settings"`},
 		{call{"/rejected", "fr"}, `"error":"Paramètres","code":"test_refusal"`},
+		{call{"/failed", "fr"}, `"error":"le contrôleur n'a pas pu démarrer cette action : L'opération de cycle de vie n'a pas pu se terminer. Relancez l'action ; si l'environnement d'exécution est indisponible, reprenez d'abord la session pour le réparer. Référence 4321-9."`},
 		{call{"/phone", "es"}, `"error":"Configuración"`},
 		{call{"/phone", ""}, `"error":"Settings"`},
 		{call{"/subagent-config", ""}, `"error":"[subagents.straightforward]: Settings","code":"test_refusal"`},
 		{call{"/subagent-config", "fr"}, `"error":"[subagents.straightforward] : Paramètres","code":"test_refusal"`},
 		{call{"/subagent-override", ""}, `"error":"session --subagent-straightforward override: Settings","code":"test_refusal"`},
 		{call{"/subagent-override", "fr"}, `"error":"remplacement --subagent-straightforward de la session : Paramètres","code":"test_refusal"`},
+		{call{"/daemon-refusal", ""}, `"error":"reviewer model luna: Settings","code":"test_refusal"`},
+		{call{"/daemon-refusal", "fr"}, `"error":"modèle de relecteur luna : Paramètres","code":"test_refusal"`},
 		{call{"/resume-refusal", "fr"}, `"error":"cette session ne peut pas reprendre sur la cible « ssh-bare » : cette session ouvre /srv/project sur dev@builder ; reprenez-la sur une cible bare de cet hôte"`},
 		{call{"/missing-resume-source", ""}, "\"error\":\"this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session session-1`. It failed with: Settings\""},
 		{call{"/missing-resume-source", "fr"}, "\"error\":\"cette session n'a aucun point de contrôle à partir duquel reprendre, car elle a échoué avant d'en enregistrer un. Supprimez-la avec `mj destroy --session session-1`. Elle a échoué avec l'erreur : Paramètres\""},
 		{call{"/missing-resume-source", "es"}, "\"error\":\"esta sesión no tiene ningún punto de control desde el que reanudar, porque falló antes de guardar uno. Elimínala con `mj destroy --session session-1`. Falló con el error: Configuración\""},
+		{call{"/prompt-refusal", ""}, "\"error\":\"this session failed, so it cannot take a prompt; resume it with `mj resume --session session-1` or remove it with `mj destroy --session session-1`. It failed with: Settings\""},
+		{call{"/prompt-refusal", "fr"}, "\"error\":\"cette session a échoué, elle ne peut donc pas recevoir de prompt ; reprenez-la avec `mj resume --session session-1` ou supprimez-la avec `mj destroy --session session-1`. Elle a échoué avec l'erreur : Paramètres\""},
+		{call{"/prompt-refusal", "es"}, "\"error\":\"esta sesión falló, así que no puede recibir un prompt; reanúdala con `mj resume --session session-1` o elimínala con `mj destroy --session session-1`. Falló con el error: Configuración\""},
 	} {
 		if got := body(test.call); !strings.Contains(got, test.want) {
 			t.Errorf("%+v answered %s, want %s", test.call, got, test.want)
@@ -137,6 +172,35 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 	if response := getWith(handler, "/subagent-handoff", map[string]string{"Accept-Language": "fr"}); response.Code != http.StatusServiceUnavailable ||
 		!strings.Contains(response.Body.String(), `"code":"daemon_handoff"`) || strings.Contains(response.Body.String(), "[subagents.") {
 		t.Errorf("a handoff during sub-agent selection answered %d %s, want it unwrapped", response.Code, response.Body.String())
+	}
+	if response := getWith(handler, "/daemon-handoff", map[string]string{"Accept-Language": "fr"}); response.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(response.Body.String(), `"code":"daemon_handoff"`) || response.Header().Get("Retry-After") != "1" || response.Header().Get(UpgradeHeader) != "pending" {
+		t.Errorf("a handoff the daemon answered as its own error answered %d %v %s, want the handoff", response.Code, response.Header(), response.Body.String())
+	}
+	// What an agent reads is the failure's English sentence, without a status.
+	if got := RefusalFromFailure(ApiFailureConflictf("Settings"), l10n.Message{}).Error(); got != "Settings" {
+		t.Errorf("an agent reads %q, want Settings", got)
+	}
+	// A handoff answers as it is, without the subject, whichever form it came in.
+	subject := l10n.Msg("reviewer model %s", "luna")
+	for _, handoff := range []error{ApiFailureHandoff(), core.UpgradeHandoffWaitingRefusal()} {
+		got := RefusalFromFailure(handoff, subject)
+		refusal, ok := core.RefusalOf(got)
+		if code, _ := refusal.Code(); !ok || code != DaemonHandoffCode || strings.Contains(got.Error(), "luna") {
+			t.Errorf("a handoff with a subject is %q (%v), want it unwrapped with %s", got, ok, DaemonHandoffCode)
+		}
+	}
+	// Any other error keeps the subject: a refusal its kind, code and
+	// finality, a plain error its chain.
+	if got, ok := core.RefusalOf(RefusalFromFailure(core.RefusalUnusablef("Settings").WithCode(code).Final(), subject)); !ok ||
+		got.Kind() != core.RefusalKindUnusable || !got.IsFinal() || got.MessageIn(l10n.For("fr")) != "modèle de relecteur luna : Paramètres" {
+		t.Errorf("a refusal with a subject is %+v (%v)", got, ok)
+	} else if gotCode, _ := got.Code(); gotCode != code {
+		t.Errorf("a refusal with a subject has code %q, want %q", gotCode, code)
+	}
+	cause := errors.New("disk full")
+	if got := RefusalFromFailure(cause, subject); !errors.Is(got, cause) || got.Error() != "reviewer model luna: disk full" {
+		t.Errorf("a plain error with a subject is %q", got)
 	}
 	// An oversized body is refused by a middleware before the handler runs;
 	// it words the refusal for the request all the same.

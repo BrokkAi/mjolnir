@@ -63,10 +63,16 @@ func wantsManagedClone(create *bool, branch *string, base *string, primaryChecko
 // A branch or base asks for the same worktree an explicit request does, so
 // the session must not run in the folder and silently ignore it. Registration
 // asks this before the session exists; launch asks it again for a session
-// whose project was recorded as a plain folder.
-func plainDirectoryCheckoutRefusal(create *bool, branch *string, base *string) error {
+// whose folder it finds plain. recorded is whether that session's project
+// records the folder as plain: the record outlives a first commit and the
+// session's choices cannot change, so retrying cannot help, and the refusal
+// is final and points to a new session.
+func plainDirectoryCheckoutRefusal(create *bool, branch *string, base *string, recorded bool) error {
 	if (create == nil || !*create) && branch == nil && base == nil {
 		return nil
+	}
+	if recorded {
+		return core.RefusalUnusablef("This session was registered in a folder with no checked-out Git commit, so it cannot have the managed worktree or `base` it asks for, even after a first commit. Start a new session in the folder instead: to get a managed worktree, make the first commit before you start it; to work in the folder directly, turn the managed worktree off and omit `base`.").Final()
 	}
 	return core.RefusalUnusablef("Mjolnir found no checked-out Git commit in this folder, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
 }
@@ -523,7 +529,8 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	// and review read that record, so a later first commit does not give the
 	// session a managed clone. Only a session registered before plain folders
 	// were recorded (nil Project) has its folder classified now.
-	plain := isPlainProjectDirectory(session)
+	recordedPlain := isPlainProjectDirectory(session)
+	plain := recordedPlain
 	if locator, isHostBare := session.Target.(core.TargetLocatorSshHostBare); isHostBare && session.Project == nil {
 		backend, err := targets.BackendLocator(locator, session, &c.Config)
 		if err != nil {
@@ -555,7 +562,7 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	if plain {
 		// A session registered before admission refused `branch` here ran
 		// in the folder without it; it must keep launching.
-		return preparedManagedCheckout{}, false, plainDirectoryCheckoutRefusal(session.CreateManagedWorktree, nil, session.LaunchBase)
+		return preparedManagedCheckout{}, false, plainDirectoryCheckoutRefusal(session.CreateManagedWorktree, nil, session.LaunchBase, recordedPlain)
 	}
 	inspection, err := inspectRawProject(executor, target, selected)
 	if err != nil {
@@ -1346,7 +1353,13 @@ type rawToWorkspaceConversion struct {
 	retire *core.ManagedWorktree
 }
 
-func remoteRawRecoveryRefusal(session *core.SessionRecord) core.Refusal {
+// remoteRawRecoveryRefusal answers a Resume onto another target of a remote
+// raw checkout whose host loss is not confirmed. Resume and its preflight both
+// answer with it, so a reachable host gets the same words from each.
+func remoteRawRecoveryRefusal(session *core.SessionRecord, classification TargetLossClassification) core.Refusal {
+	if _, reachable := classification.(TargetLossClassificationReachable); reachable {
+		return core.RefusalPreconditionf("The recorded SSH host %s is reachable. Resume this session there.", remoteRawHost(session)).Final()
+	}
 	return core.RefusalPreconditionf("Loss of SSH host %s is unconfirmed. Restore access and resume this session there.", remoteRawHost(session)).Final()
 }
 

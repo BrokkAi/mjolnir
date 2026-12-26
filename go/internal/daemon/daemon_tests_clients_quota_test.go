@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -250,6 +251,7 @@ func TestARefreshQuotaActionGoesThroughTheDaemonsQuotaAdmission(t *testing.T) {
 	config.Profiles["p"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
 	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: core.NewStateState()})
 	api := startTestHTTPAPI(t, state)
+	defer api.Stop(t)
 	refresh := func() error {
 		return api.HTTP.PostJSONNoContent(ctx, "/api/v1/actions", server.ControllerActionRefreshQuota{ProfileID: "p"})
 	}
@@ -266,12 +268,82 @@ func TestARefreshQuotaActionGoesThroughTheDaemonsQuotaAdmission(t *testing.T) {
 	}
 
 	woken.Close()
+	checkStoppedService(t, refresh, "le service de quota du démon ne fonctionne pas")
+}
+
+// The web capacity card sends a target ID from a row's target_ids, not the
+// row's host ID (`local`, `ssh:<host>`, `aws:<target>`). Every target a row
+// lists wakes the poller, a switched-off one included, because the row still
+// shows it; a target no row lists has no capacity to refresh (#3041).
+func TestRefreshCapacityTakesATargetIDFromARow(t *testing.T) {
+	isolateTestStore(t)
+	builder := core.SshConnection{Host: "builder"}
+	config := capacityConfig(map[string]core.TargetTemplate{
+		"podman":        core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image"}},
+		"remote-podman": sshPodman(builder),
+		"remote-bare":   core.TargetTemplateSshBare{SSH: builder},
+		"windows":       core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}},
+	})
+	config.DisabledTargets = map[string]struct{}{"remote-bare": {}}
+	fixture := newCapacityConfigFixture(t, config, map[string]uint64{
+		core.LocalCapacityHostID:          4,
+		core.SSHCapacityHostID("builder"): 8,
+	})
+	api := startTestHTTPAPI(t, fixture.state)
+	defer api.Stop(t)
+	refresh := func(targetID string) error {
+		return api.HTTP.PostJSONNoContent(t.Context(), "/api/v1/actions", server.ControllerActionRefreshCapacity{TargetID: targetID})
+	}
+	for _, targetID := range []string{"podman", "remote-podman", "remote-bare"} {
+		fixture.refresh.BorrowAndUpdate()
+		if err := refresh(targetID); err != nil {
+			t.Errorf("refresh capacity for %s: %v", targetID, err)
+			continue
+		}
+		if changed, err := fixture.refresh.HasChanged(); err != nil || !changed {
+			t.Errorf("refresh capacity for %s did not wake the capacity poller (changed %v, %v)", targetID, changed, err)
+		}
+	}
+	for _, targetID := range []string{"windows", "missing", core.LocalCapacityHostID} {
+		fixture.refresh.BorrowAndUpdate()
+		err := refresh(targetID)
+		var failure *client.HttpApiError
+		if !errors.As(err, &failure) || failure.Status != http.StatusUnprocessableEntity {
+			t.Errorf("refresh capacity for %s = %v, want HTTP 422", targetID, err)
+		}
+		if changed, _ := fixture.refresh.HasChanged(); changed {
+			t.Errorf("refused refresh for %s woke the capacity poller", targetID)
+		}
+	}
+}
+
+// The capacity sibling: a known target whose poller has dropped its refresh
+// receiver is answered with the stopped service, not lifecycle advice (#3022).
+func TestRefreshCapacityWithAStoppedService(t *testing.T) {
+	isolateTestStore(t)
+	config := capacityConfig(map[string]core.TargetTemplate{"podman": core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image"}}})
+	fixture := newCapacityConfigFixture(t, config, map[string]uint64{core.LocalCapacityHostID: 4})
+	fixture.refresh.Close()
+	state := fixture.state
+	api := startTestHTTPAPI(t, state)
+	defer api.Stop(t)
+	checkStoppedService(t, func() error {
+		return api.HTTP.PostJSONNoContent(t.Context(), "/api/v1/actions", server.ControllerActionRefreshCapacity{TargetID: "podman"})
+	}, "le service de capacité du démon ne fonctionne pas")
+}
+
+// checkStoppedService asserts a refresh answers a French page with 503 and
+// the translated sentence for the stopped service.
+func checkStoppedService(t *testing.T, refresh func() error, want string) {
+	t.Helper()
+	language := l10n.Active()
+	t.Cleanup(func() { l10n.Configure(string(language)) })
+	l10n.Configure("fr")
 	err := refresh()
 	var failure *client.HttpApiError
-	if !errors.As(err, &failure) || failure.Status != http.StatusInternalServerError {
-		t.Fatalf("refresh with a stopped quota service = %v, want an HTTP 500", err)
+	if !errors.As(err, &failure) || failure.Status != http.StatusServiceUnavailable || failure.Message != want {
+		t.Fatalf("refresh in French = %v, want HTTP 503 with %q", err, want)
 	}
-	api.Stop(t)
 }
 
 func TestAProbeQuotaRequestTargetsNamedProfilesEvenDisabledOnes(t *testing.T) {

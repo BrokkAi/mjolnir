@@ -46,9 +46,9 @@ func newParkingTestExports(state core.SessionState, failure error, modern bool) 
 	}
 	return &parkingTestExports{records: map[string]core.SessionRecord{"parent-1": apiParentRecord("parent-1", "parent"), "child-1": child}, unparkFailure: failure, protocol: protocol}
 }
-func (e *parkingTestExports) CandidatePlacement(host server.CandidateHost) (core.Config, core.SessionRecord, bool) {
+func (e *parkingTestExports) CandidatePlacement(host server.CandidateHost) (CandidatePlacing, error) {
 	record, found := e.SessionRecord(host.SessionID)
-	return e.config, record, found
+	return CandidatePlacing{Config: e.config, Session: record, Found: found}, nil
 }
 
 func (e *parkingTestExports) SessionRecord(id string) (core.SessionRecord, bool) {

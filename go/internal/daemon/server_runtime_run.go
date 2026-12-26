@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -508,14 +509,14 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					}
 					continue
 				case server.ControllerActionRefreshCapacity:
+					// target_id is a target ID, as the web capacity card
+					// sends it from a row's target_ids; a row's own ID
+					// names its host. The poller refreshes every host, so
+					// this only decides that some row lists the target.
 					targetID := action.TargetID
-					known := false
-					for _, target := range controlSnapshots.Borrow().Capacity {
-						if target.ID == targetID {
-							known = true
-							break
-						}
-					}
+					known := slices.ContainsFunc(controlSnapshots.Borrow().Capacity, func(row server.ViewerTargetCapacity) bool {
+						return slices.Contains(row.TargetIDs, targetID)
+					})
 					accepted := false
 					if known {
 						if feed := daemonRuntime.capacityFeed(); feed != nil {
@@ -532,7 +533,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					case !known:
 						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusablef("no target named %s is configured", targetID)}
 					default:
-						outcome = server.ActionOutcomeFailed{Reference: "capacity-poller"}
+						outcome = server.ActionOutcomeUnavailable{Words: l10n.Msg("the daemon's capacity service is not running")}
 					}
 					if !request.Reply.Send(outcome) {
 						slog.Debug("phone capacity refresh reply dropped after client disconnect", "target_id", targetID)
@@ -549,7 +550,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusablef("no enabled profile named %s is configured", profileID)}
 					} else if _, err := daemonRuntime.requestQuotaRefresh(""); err != nil {
 						slog.Warn("phone quota refresh rejected", "profile_id", profileID, "error", err)
-						outcome = server.ActionOutcomeFailed{Reference: "quota-poller"}
+						outcome = server.ActionOutcomeUnavailable{Words: l10n.Msg("the daemon's quota service is not running")}
 					}
 					if !request.Reply.Send(outcome) {
 						slog.Debug("phone quota refresh reply dropped after client disconnect", "profile_id", profileID)

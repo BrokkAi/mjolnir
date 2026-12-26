@@ -394,7 +394,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 			notice := core.PlainDirectoryReviewOff
 			reviewNotice = &notice
 		}
-		listed, addable := dashboard.reviewAttachments(wizard)
+		listed, fixed, addable := dashboard.reviewAttachments(wizard)
 		renderReviewWizard(
 			frame,
 			area,
@@ -412,6 +412,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 				mountsWarnings:          dashboard.leftOutMountsWarnings(wizard),
 				mounts:                  &wizard.mounts,
 				attachmentsListed:       listed,
+				attachmentsFixed:        fixed,
 				attachmentsAddable:      addable,
 				title:                   title,
 				submitLabel:             submitLabel,
@@ -872,8 +873,10 @@ type ReviewWizardView struct {
 	// mountsWarnings name the attached directories this launch leaves out.
 	mountsWarnings []string
 	mounts         *MountWizard
-	// attachmentsListed and attachmentsAddable are reviewAttachments.
+	// attachmentsListed, attachmentsFixed and attachmentsAddable are
+	// reviewAttachments.
 	attachmentsListed  bool
+	attachmentsFixed   bool
 	attachmentsAddable bool
 	title              string
 	submitLabel        string
@@ -1214,7 +1217,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		for _, mount := range mounts.mounts {
 			rows = append(rows, chat.RawLine(fmt.Sprintf("%s → %s%s", mount.Source, mount.Destination, accessMarker(mount.Access))))
 		}
-		if view.destinationLocked {
+		if view.attachmentsFixed {
 			frame.RenderWidget(dialogsParagraph(rows), listArea)
 		} else {
 			chat.ChoiceListRender(frame, listArea, rows, mounts.selectedMount, &form.Form, WizardControlReviewAttachments)
@@ -1245,8 +1248,8 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		entryWidth := max(body.Dx()-4, 0)
 		for index, entry := range view.queuedEntries {
 			text := l10n.T("[empty command]")
-			if strings.TrimSpace(entry.Text) != "" {
-				text = strings.ReplaceAll(entry.Text, "\n", " ")
+			if visible := core.SanitizeTerminalText(entry.Text); strings.TrimSpace(visible) != "" {
+				text = strings.ReplaceAll(visible, "\n", " ")
 			}
 			attachmentNote := ""
 			if count := len(entry.Attachments); count > 0 {
@@ -1267,7 +1270,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			case core.QueuedCommandKindSetConfig:
 				config, text = true, core.ConfigCommandText(command.Key, command.Value)
 			default:
-				text = core.MaterializedContentText(wizardsContentRaw(entry.Content))
+				text = core.SanitizeTerminalText(core.MaterializedContentText(wizardsContentRaw(entry.Content)))
 			}
 			flattened := strings.ReplaceAll(text, "\n", " ")
 			switch {
@@ -1295,7 +1298,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if !view.destinationLocked {
 		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlBack, Label: l10n.T("Back"), Enabled: true})
 	}
-	if !view.destinationLocked && view.attachmentsAddable {
+	if view.attachmentsAddable {
 		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlAdd, Label: l10n.T("Add directory…"), Enabled: true})
 	}
 	if view.addMachineNote != "" {
@@ -1727,7 +1730,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		queuedEntries = detail.queuedPrompts
 	}
 	addMachineNote, _ := dashboard.addMachineNote(wizard)
-	listed, addable := dashboard.reviewAttachments(wizard)
+	listed, fixed, addable := dashboard.reviewAttachments(wizard)
 	renderReviewWizard(
 		frame,
 		area,
@@ -1744,6 +1747,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			mountsWarnings:     mountsWarnings,
 			mounts:             &wizard.mounts,
 			attachmentsListed:  listed,
+			attachmentsFixed:   fixed,
 			attachmentsAddable: addable,
 			title:              reviewTitle,
 			submitLabel:        submitLabel,
