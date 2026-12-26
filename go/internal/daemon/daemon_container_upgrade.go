@@ -324,7 +324,8 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			// teardown began under it. A Destroy holds the lifecycle from
 			// BeginSessionDestroy to its end, so it cannot begin after this.
 			// The intent is read again here, because it can have advanced or
-			// ended before admission.
+			// ended before admission; the lifecycle's phase came from the
+			// earlier read, so a changed phase is refused too.
 			recorded := existing
 			if existing != nil {
 				current, err := blocking(ctx, func() (*store.SessionRestartIntent, error) {
@@ -332,7 +333,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 					if err != nil {
 						return nil, err
 					}
-					if current == nil || current.ContainerUpgrade == nil || current.OperationID != existing.OperationID {
+					if current == nil || current.ContainerUpgrade == nil || current.OperationID != existing.OperationID || current.Phase != existing.Phase {
 						return nil, errors.New("container upgrade state changed; refresh the upgrade preview")
 					}
 					return current, refuseUpgradeAfterTeardownBegan(sessionID, current)
