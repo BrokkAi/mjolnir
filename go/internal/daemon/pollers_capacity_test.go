@@ -1574,7 +1574,7 @@ func TestAFullDiskReportNamesTheProbeOfEachTargetKind(t *testing.T) {
 		if len(probed[index].Probes) != 0 {
 			destination = probed[index].Probes[0].SSHDestination
 		}
-		for _, host := range []string{core.StorageHostOfDestination(destination), core.SessionStoragePathsOf(locator, instance.ID, nil).Host} {
+		for _, host := range []string{core.StorageHostOfDestination(destination), core.SessionStorageHost(locator, instance.ID)} {
 			targets.ObserveNoSpace(host, "No space left on device")
 			hosts := reports.Take()
 			var matched []string

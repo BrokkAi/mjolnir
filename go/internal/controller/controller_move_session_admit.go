@@ -507,7 +507,7 @@ func (c *Controller) validateMoveBundleSources(operation *core.MoveOperation, ma
 	switch {
 	case operation.SourceTarget == nil:
 	case core.LocatorNeedsConnection(operation.SourceTarget):
-		host = core.SessionStoragePathsOf(operation.SourceTarget, operation.Selection.SessionID, nil).Host
+		host = core.SessionStorageHost(operation.SourceTarget, operation.Selection.SessionID)
 	default:
 		// Read the name of the engine host, outside the source container.
 		command := core.NewCommandSpec("hostname", nil).WithPurpose("identify the source container host")
