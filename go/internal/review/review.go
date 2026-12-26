@@ -68,17 +68,6 @@ func BoundReviewSection(text string, limit int, label string) string {
 	return text[:headEnd] + marker + text[tailStart:]
 }
 
-// BoundTail bounds model-authored prose, which puts its conclusions first,
-// by keeping the head rather than both ends. Its marker is English only.
-func BoundTail(text string, limit int, label string) string {
-	if len(text) <= limit {
-		return text
-	}
-	marker := "\n…[" + label + " truncated]…"
-	head := floorCharBoundary(text, max(limit-len(marker), 0))
-	return text[:head] + marker
-}
-
 // Bounded is model-authored prose bounded to a size. Prose puts its
 // conclusions first, so the bound keeps the head rather than both ends.
 type Bounded struct {
@@ -88,9 +77,8 @@ type Bounded struct {
 	Cut l10n.Text
 }
 
-// BoundTailOf is text bounded as BoundTail bounds it, to limit bytes of
-// English: its head and, on a line of its own, cut when the whole does not
-// fit. Its English is what BoundTail writes when cut is "…[label truncated]…".
+// BoundTailOf keeps the head and, when text exceeds limit bytes, a final
+// line saying it was cut. The limit includes that line in English.
 func BoundTailOf(text string, limit int, cut l10n.Text) Bounded {
 	if len(text) <= limit {
 		return Bounded{Head: text}
@@ -103,7 +91,7 @@ func (b Bounded) Words() l10n.Message {
 	if b.Cut == "" {
 		return l10n.Msg("%s", b.Head)
 	}
-	return l10n.Msg("%s\n%s", b.Head, l10n.Msg(b.Cut))
+	return l10n.CutQuote(b.Head, l10n.Msg(b.Cut))
 }
 
 // indented is b's words with each line after the first indented as
