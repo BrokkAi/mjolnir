@@ -43,8 +43,45 @@ row 4 styles: "ref link":fg=Some(Rgb(239, 237, 232)):mod=UNDERLINED
 row 5 styles: <empty>
 row 6 styles: "code · go x":fg=Some(Rgb(151, 163, 163)):mod=BOLD
 row 7 styles: "fn()":fg=Some(Rgb(239, 237, 232)):mod=NONE
-row 3 link destination: "https://example.com/\u{202e}gpj.exe"
-row 4 link destination: "https://example.com/\u{202e}fdp.exe"
+row 3 link destination: "https://example.com/%E2%80%AEgpj.exe"
+row 4 link destination: "https://example.com/%E2%80%AEfdp.exe"
+
+=== link destinations open and copy as their notices show them (60x23) ===
+esc
+
+after escape
+
+breaks
+
+controls
+
+bidi
+
+quoted
+
+invisible
+
+kept
+
+autolink https://example.com/auto bc
+
+bare https://example.com/plainb
+
+mail
+
+notes
+row 0 link destination: "https://example.com/%1B[31m"
+row 2 link destination: "https://example.com/%A%1Bx"
+row 4 link destination: "https://example.com/abc"
+row 6 link destination: "https://example.com/a%7Fb%C2%85c�d"
+row 8 link destination: "https://example.com/a%E2%80%AEb%E2%80%8Ec%E2%81%A6d"
+row 10 link destination: "https://example.com/a%20%22b%22%20%3Cc%3E`d`"
+row 12 link destination: "https://example.com/?q=a%E2%80%A8b%C2%A0c%E2%80%8Bd%CD%8Fe%EF%B8%8Ff"
+row 14 link destination: "https://[::1]:8080/a%20b/café|x\\y?a=1&b=2&q=a`b#sec"
+row 16 link destination: "https://example.com/auto%C2%A0b%E2%80%AEc"
+row 18 link destination: "https://example.com/plain%E2%80%8Bb"
+row 20 link destination: "mailto:a@example.com?subject=hi%20there"
+row 22 link destination: "my%20notes.md"
 
 === plain long path wrap at width 1 (1x108) ===
 b

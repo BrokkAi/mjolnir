@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -151,4 +152,68 @@ func TestReviewCaptureOfAnEndedConnectionSendsNoReply(t *testing.T) {
 	if line := acpTestsReceive(t, frames, ioTimeout, "the client never saw the connection end"); line != "" {
 		t.Fatalf("the ended connection answered %q", line)
 	}
+}
+
+// A capture stalled in a file system read its worker's teardown cannot
+// interrupt still ends with its connection: Handle returns its admission and
+// the capture lock, the relay cell closes and the worker's exit does not wait
+// for the read, which then finishes alone without touching the relay (#3027).
+func TestReviewCaptureCancelsDuringStalledReviewRead(t *testing.T) {
+	if !inOwnProcess(t) {
+		return
+	}
+	temp := reviewCaptureTestRoot(t)
+	root := filepath.Join(temp, "root")
+	reviewCaptureTestRepository(t, root, "main")
+	capture := newTestReviewCapture(t, "stalled-capture", root, t.TempDir())
+
+	entered, stall := make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan struct{})
+	release := sync.OnceFunc(func() { close(stall) })
+	reviewCaptureCanonicalize = func(string) (string, error) {
+		defer close(finished)
+		close(entered)
+		<-stall
+		return "", errors.New("late read failure")
+	}
+	t.Cleanup(func() {
+		release()
+		reviewCaptureCanonicalize = core.Canonicalize
+	})
+	result := make(chan error, 1)
+	go func() {
+		_, err := capture.Handle(ctx, core.ReviewerRequestResolveRepositories{Paths: []string{"."}})
+		result <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-result:
+		t.Fatalf("returned before the read: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("read never started")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context cancellation", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancellation waited for the stalled read")
+	}
+	held := RelayReadValue(capture.PrimaryRelay, func(guard *DurableRelay) int { return len(guard.reviewerAdmissions) })
+	if held != 0 {
+		t.Fatalf("Handle returned with %d reviewer admissions still held", held)
+	}
+	// run holds Operation throughout, so a capture still running holds it.
+	if !capture.Operation.TryLock() {
+		t.Fatal("Handle returned while its capture was still running")
+	}
+	capture.Operation.Unlock()
+	returnsWhileStalled(t, "closing the relay", release, capture.PrimaryRelay.Close)
+	returnsWhileStalled(t, "worker shutdown", release, joinBlockingWork)
+	release()
+	acpTestsReceive(t, finished, ioTimeout, "abandoned read did not finish")
 }

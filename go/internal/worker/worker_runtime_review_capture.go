@@ -217,6 +217,9 @@ func (c *reviewCapture) setReviewBase(git checkpoint.SystemGit, path *string, co
 	}}, nil
 }
 
+// Tests replace reviewCaptureCanonicalize to stall the read.
+var reviewCaptureCanonicalize = core.Canonicalize
+
 // scopedRepositories returns the requested repositories, each with the
 // workspace checkout of the same repository it belongs to when it is not
 // itself a workspace root.
@@ -229,7 +232,10 @@ func scopedRepositories(git checkpoint.SystemGit, cwd string, discovered []strin
 		if !utf8.Valid(output) {
 			return "", errors.New("Git common directory is not UTF-8")
 		}
-		path, err := core.Canonicalize(strings.TrimSpace(string(output)))
+		trimmed := strings.TrimSpace(string(output))
+		path, err := checkpoint.LocalFileRead(git, "Git common directory", func() (string, error) {
+			return reviewCaptureCanonicalize(trimmed)
+		})
 		if err != nil {
 			return "", fmt.Errorf("resolve Git common directory for %s: %w", root, err)
 		}

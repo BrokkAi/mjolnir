@@ -283,18 +283,11 @@ func (c *Controller) preflightRepositorySources(sessionID string, targetID strin
 		return nil, errors.New("session missing")
 	}
 	checkoutMissing := false
-	if (session.State == core.SessionStateError || session.State == core.SessionStateRunning) && session.Target != nil {
-		needsDaemonDecision := false
-		if checkout, err := c.State.Checkout(sessionID); err == nil {
-			if plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID); err == nil {
-				needsDaemonDecision = plan == client.ResumePlanNeedsDaemonDecision
-			}
-		}
-		if !needsDaemonDecision {
-			// The Rust preflight is synchronous; cancellation arrives through
-			// the executor, so this classification has no context of its own.
-			_, checkoutMissing = classifyResumeEnvironment(context.Background(), c, sessionID, executor).(resumeEnvironmentCheckoutMissing)
-		}
+	if (session.State == core.SessionStateError || session.State == core.SessionStateRunning) && session.Target != nil &&
+		!c.resumeLeavesHostToDaemon(session, targetID) {
+		// The Rust preflight is synchronous; cancellation arrives through
+		// the executor, so this classification has no context of its own.
+		_, checkoutMissing = classifyResumeEnvironment(context.Background(), c, sessionID, executor).(resumeEnvironmentCheckoutMissing)
 	}
 	scope := restoreScopeFullRestore
 	if checkoutMissing {
@@ -311,6 +304,20 @@ func (c *Controller) preflightRepositorySources(sessionID string, targetID strin
 		}
 	}
 	return c.preflightRepositorySourcesWithSource(sessionID, targetID, describeConversion, githubToken, executor, &selection)
+}
+
+// resumeLeavesHostToDaemon reports whether Resume onto targetID converts a
+// remote raw checkout only on the daemon's classification of its host. The
+// existing environment is then not probed: a confirmed loss restores the
+// recovery copy, and any other answer is remoteRawRecoveryRefusal. Resume and
+// its preflight both decide here, so they answer alike for a session in Error.
+func (c *Controller) resumeLeavesHostToDaemon(session *core.SessionRecord, targetID string) bool {
+	checkout, err := c.State.Checkout(session.ID)
+	if err != nil {
+		return false
+	}
+	plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID)
+	return err == nil && plan == client.ResumePlanNeedsDaemonDecision
 }
 
 // noRecoveryCopyRefusal: recorded data shows that the session has no

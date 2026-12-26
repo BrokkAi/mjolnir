@@ -5389,10 +5389,11 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 	return nil
 }
 
-// withHiddenWorktrees is the root inventory's unreadable folders together
-// with those that hide linked worktrees, named from the root checkout, so one
-// cannot hide the other.
-func withHiddenWorktrees(unreadable *unreadableCheckoutError, hidden *unreadableCheckoutError) *unreadableCheckoutError {
+// withUnreadableBelow is the unreadable folders of hidden's checkout together
+// with those of unreadable, from that checkout or one inside it, named from
+// hidden's checkout, so one cannot hide the other. When hidden already names
+// every folder, it stands alone, so no problem is reported twice.
+func withUnreadableBelow(unreadable *unreadableCheckoutError, hidden *unreadableCheckoutError) *unreadableCheckoutError {
 	if unreadable == nil || hidden == nil {
 		return cmp.Or(unreadable, hidden)
 	}
@@ -5405,10 +5406,15 @@ func withHiddenWorktrees(unreadable *unreadableCheckoutError, hidden *unreadable
 		if relative != "" {
 			folder = untrackedIn(relative, folder)
 		}
-		folders = append(folders, folder)
+		if !slices.Contains(folders, folder) {
+			folders = append(folders, folder)
+		}
+	}
+	if len(folders) == len(hidden.Folders) {
+		return hidden
 	}
 	slices.Sort(folders)
-	return &unreadableCheckoutError{Checkout: hidden.Checkout, Folders: slices.Compact(folders), Problems: unreadable.Problems + "\n" + hidden.Problems}
+	return &unreadableCheckoutError{Checkout: hidden.Checkout, Folders: folders, Problems: unreadable.Problems + "\n" + hidden.Problems}
 }
 
 // inventoryCollect inventories one checkout (the inner `collect` of
@@ -5426,9 +5432,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		if !ok {
 			return WorkspaceInventory{}, err
 		}
-		if unreadable == nil {
-			unreadable = problem
-		}
+		unreadable = withUnreadableBelow(problem, unreadable)
 	}
 	var modulePaths []string
 	for _, link := range submodules.indexGitlinks {
@@ -5625,7 +5629,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
-	result.unreadable = withHiddenWorktrees(result.unreadable, hidden)
+	result.unreadable = withUnreadableBelow(result.unreadable, hidden)
 	stash, err := selectedStash(runner, checkout, ownership)
 	if err != nil {
 		return WorkspaceInventory{}, err
@@ -5696,7 +5700,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		for _, worktree := range structure.worktrees {
 			result.UnrepresentedWorktrees = append(result.UnrepresentedWorktrees, scoped(key, worktree))
 		}
-		result.unreadable = withHiddenWorktrees(result.unreadable, structure.unreadable)
+		result.unreadable = withUnreadableBelow(result.unreadable, structure.unreadable)
 	}
 	blockers, err := inventoryBlockers(&result)
 	if err != nil {

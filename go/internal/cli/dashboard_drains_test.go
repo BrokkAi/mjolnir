@@ -164,7 +164,16 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			state := core.NewStateState()
 			config := core.DefaultConfig()
+			// A title as long as the footer: in front of the explanation, it
+			// would push the explanation past 80 columns.
+			title := "Fix the parser so nested generics in trait bounds stop crashing"
+			listed := lifecycleSession("created", "workspace", core.SessionStateRunning)
+			listed.SessionTitleOverride = &title
+			state.Sessions.Insert("created", listed)
 			dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+			dashboard.SetActiveWorkspace(pointer("workspace"))
+			notices := chat.NewNotices()
+			dashboard.ShareNotices(notices)
 			watch := async.NewWatchCell(daemonfeed.NoticePublication{})
 			feed := daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch))
 			c := dashboardContext{
@@ -172,7 +181,16 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 				controller:     controller.Controller{Config: config, State: state},
 				runtimeNotices: feed,
 			}
-			explanation := "Profile unavailable; selected another profile"
+			explanation := "No Git commit yet: this conversation edits the folder directly."
+			named := "Session " + tui.FitSessionName(title, tui.NoticeNameCells) + ": " + explanation
+			// Recent messages names the session the explanation is about.
+			wantLogged := func(stage string) {
+				t.Helper()
+				history := notices.History()
+				if tc.wantExplanation && (len(history) == 0 || history[0].Text != named) {
+					t.Fatalf("%s: Recent messages %+v, want %q newest", stage, history, named)
+				}
+			}
 			watch.SendReplace(daemonfeed.NoticePublication{Notices: []wiretypes.RuntimeNotice{{ID: 1, SessionID: tc.noticeSession, Text: explanation}}})
 			c.drainRuntimeNotices()
 			if got := drainsTestNotice(dashboard); got == nil || !strings.Contains(*got, explanation) {
@@ -184,13 +202,15 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 				session:     lifecycleSession("created", "workspace", core.SessionStateProvisioning),
 				cancelled:   new(atomic.Bool),
 			}})
-			// What creation changed stands alone: joined with the status, it
-			// overflows an 80-column footer and is cut for the history hint.
+			// What creation changed stands alone: joined with the status or
+			// the session's name, it overflows an 80-column footer and is cut
+			// for the history hint.
 			got := drainsTestNotice(dashboard)
 			if tc.wantExplanation {
-				if got == nil || *got != explanation {
+				if got == nil || *got != explanation || chat.FitNotice(*got, 80, "? Recent messages") != explanation {
 					t.Fatalf("registered notice %v, want the explanation alone", drainsTestDescribe(got))
 				}
+				wantLogged("registered")
 			} else if got == nil || !strings.Contains(*got, "Launching") || strings.Contains(*got, "Choosing a profile from") || strings.Contains(*got, explanation) {
 				t.Fatalf("registered notice %v, want Launching without pre-registration copy suffix or explanation", drainsTestDescribe(got))
 			}
@@ -202,10 +222,95 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 				if got == nil || *got != explanation {
 					t.Fatalf("ready notice %v, want the explanation alone", drainsTestDescribe(got))
 				}
+				wantLogged("ready")
 			} else if got == nil || !strings.Contains(*got, "is ready") || strings.Contains(*got, explanation) {
 				t.Fatalf("ready notice %v, want is ready without explanation", drainsTestDescribe(got))
 			}
 		})
+	}
+}
+
+// A daemon notice about a session names that session in Recent messages, so
+// sessions launching together in the active workspace can be told apart,
+// while the bar shows the notice as the daemon worded it and fits 80 columns.
+// Another workspace is named on both; a notice about no session names none.
+func TestRuntimeNoticeNamesItsSessionInRecentMessages(t *testing.T) {
+	const direct = "No Git commit yet: this conversation edits the folder directly."
+	state := core.NewStateState()
+	for _, session := range []struct{ id, workspace, title string }{
+		{"focused-session", "main", "Fix the parser"},
+		{"background-session", "main", "Port the \x1b[31mlexer\x1b[0m\nto Go"},
+		{"elsewhere-session", "other", "Write the docs"},
+	} {
+		record := lifecycleSession(session.id, session.workspace, core.SessionStateRunning)
+		record.SessionTitleOverride = pointer(session.title)
+		state.Sessions.Insert(session.id, record)
+	}
+	for _, tc := range []struct {
+		name, sessionID, bar, logged string
+	}{
+		{"the session on screen", "focused-session", direct, "Session Fix the parser: " + direct},
+		{"another session in the active workspace", "background-session", direct, "Session Port the lexer to Go: " + direct},
+		{"a session in another workspace", "elsewhere-session", "In workspace Other: " + direct, "In workspace Other: Session Write the docs: " + direct},
+		{"a session not listed yet", "0123456789abcdef", direct, "Session " + core.ShortID("0123456789abcdef") + ": " + direct},
+		{"no session", "", direct, direct},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dashboard := tui.NewDashboardState(core.DefaultConfig(), state, map[string]wiretypes.ProfileQuota{})
+			dashboard.SetWorkspaceNames(map[string]string{"main": "Main", "other": "Other"})
+			dashboard.SetActiveWorkspace(pointer("main"))
+			dashboard.SetCurrentSession(pointer("focused-session"))
+			notices := chat.NewNotices()
+			dashboard.ShareNotices(notices)
+			watch := async.NewWatchCell(daemonfeed.NoticePublication{})
+			c := dashboardContext{dashboard: dashboard, runtimeNotices: daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch))}
+			watch.SendReplace(daemonfeed.NoticePublication{Notices: []wiretypes.RuntimeNotice{{ID: 1, SessionID: tc.sessionID, Text: direct}}})
+			c.drainRuntimeNotices()
+			got := drainsTestNotice(dashboard)
+			drainsTestEqualNotice(t, got, &tc.bar)
+			if tc.bar == direct && chat.FitNotice(*got, 80, "? Recent messages") != direct {
+				t.Fatalf("bar %q does not fit 80 columns", *got)
+			}
+			if history := notices.History(); len(history) != 1 || history[0].Text != tc.logged {
+				t.Fatalf("Recent messages %+v, want only %q", history, tc.logged)
+			}
+		})
+	}
+}
+
+// Two sessions launched with the same prompt share a title, and so the name
+// Recent messages gives them. The same daemon notice about each is still two
+// entries there, while the launch showing one session's change again adds none.
+func TestRuntimeNoticesAboutSameNamedSessionsStaySeparateInRecentMessages(t *testing.T) {
+	const direct = "No Git commit yet: this conversation edits the folder directly."
+	long := "Fix the parser so nested generics in trait bounds stop crashing"
+	for _, titles := range [][2]string{
+		{"Fix the parser", "Fix the parser"},
+		{long, long + " again"},
+	} {
+		state := core.NewStateState()
+		for index, id := range []string{"first-session", "second-session"} {
+			record := lifecycleSession(id, "main", core.SessionStateRunning)
+			record.SessionTitleOverride = pointer(titles[index])
+			state.Sessions.Insert(id, record)
+		}
+		dashboard := tui.NewDashboardState(core.DefaultConfig(), state, map[string]wiretypes.ProfileQuota{})
+		dashboard.SetActiveWorkspace(pointer("main"))
+		notices := chat.NewNotices()
+		dashboard.ShareNotices(notices)
+		watch := async.NewWatchCell(daemonfeed.NoticePublication{})
+		c := dashboardContext{dashboard: dashboard, runtimeNotices: daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch))}
+		watch.SendReplace(daemonfeed.NoticePublication{Notices: []wiretypes.RuntimeNotice{
+			{ID: 1, SessionID: "first-session", Text: direct},
+			{ID: 2, SessionID: "second-session", Text: direct},
+		}})
+		c.drainRuntimeNotices()
+		c.showLaunchStatus("second-session", "Session second-session is ready")
+		named := "Session " + tui.FitSessionName(titles[0], tui.NoticeNameCells) + ": " + direct
+		history := notices.History()
+		if len(history) != 2 || history[0].Text != named || history[1].Text != named {
+			t.Fatalf("titles %q: Recent messages %+v, want %q once per session", titles, history, named)
+		}
 	}
 }
 
