@@ -364,6 +364,34 @@ type ViewerLaunchFailure struct {
 	Error *string `json:"error,omitempty" serde:"default"`
 }
 
+// ViewerKeptEnvironment is the size and attached directories of the
+// environment a sub-agent's Move keeps (ViewerSession.MoveKeepsTarget).
+type ViewerKeptEnvironment struct {
+	ResourceAllocation core.SessionResourceAllocation `json:"resource_allocation,omitempty" serde:"default"`
+	AdditionalMounts   []core.AdditionalMount         `json:"additional_mounts,omitempty" serde:"default"`
+}
+
+// UnmarshalJSON decodes the interface-typed size, which json cannot.
+func (e *ViewerKeptEnvironment) UnmarshalJSON(data []byte) error {
+	var decoded struct {
+		ResourceAllocation json.RawMessage        `json:"resource_allocation" serde:"default"`
+		AdditionalMounts   []core.AdditionalMount `json:"additional_mounts" serde:"default"`
+	}
+	if err := core.SerdeDecodeStruct(data, &decoded, true); err != nil {
+		return err
+	}
+	kept := ViewerKeptEnvironment{AdditionalMounts: decoded.AdditionalMounts}
+	if decoded.ResourceAllocation != nil && string(decoded.ResourceAllocation) != "null" {
+		allocation, err := core.UnmarshalSessionResourceAllocationJSON(decoded.ResourceAllocation)
+		if err != nil {
+			return err
+		}
+		kept.ResourceAllocation = allocation
+	}
+	*e = kept
+	return nil
+}
+
 // ViewerSnapshotFromConfigState builds the public projection. In particular,
 // this never copies profile homes/environment, SSH hosts/keys, container
 // environment, AWS details, concrete resource locators, native session IDs,
@@ -532,7 +560,16 @@ func ViewerSnapshotFromConfigRecords(
 			allocation := session.ResourceAllocation
 			resourceAllocation = &allocation
 		}
+		var moveKeepsTarget *ViewerKeptEnvironment
+		if state.MoveKeepsTarget(session.ID) {
+			applied := core.AppliedContainerSettingsOf(session)
+			moveKeepsTarget = &ViewerKeptEnvironment{
+				ResourceAllocation: applied.ResourceAllocation,
+				AdditionalMounts:   slices.Clone(applied.AdditionalMounts),
+			}
+		}
 		row := ViewerSession{
+			MoveKeepsTarget:           moveKeepsTarget,
 			MoveExcludedHarnesses:     core.MoveProfileEligibility(session, checkout, config, reviewerLaunch).ExcludedHarnesses(),
 			Attention:                 core.SessionAttentionUnknown,
 			NotificationsIgnored:      session.NotificationsIgnored,
@@ -831,6 +868,14 @@ type ViewerSession struct {
 	// that may delegate to its own workers.
 	SubagentOrchestrator bool `json:"subagent_orchestrator,omitempty" serde:"default"`
 	BorrowedWorkspace    bool `json:"borrowed_workspace,omitempty" serde:"default"`
+	// MoveKeepsTarget is present when a Move must leave this session on its
+	// current target, size and attached directories (state.MoveKeepsTarget):
+	// a sub-agent working in another session's environment. It holds the size
+	// and directories that environment runs with
+	// (core.AppliedContainerSettingsOf), which preparation compares a Move's
+	// request with and which can differ from the ones saved on the record for
+	// a later container (ResourceAllocation, AdditionalMounts).
+	MoveKeepsTarget *ViewerKeptEnvironment `json:"move_keeps_target,omitempty" serde:"default"`
 	// SubagentSessionIDs are the direct children of this parent, workers and
 	// reviewers alike. Children are deliberately never nested.
 	SubagentSessionIDs []string `json:"subagent_session_ids,omitempty" serde:"default"`

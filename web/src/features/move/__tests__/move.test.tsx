@@ -842,6 +842,92 @@ describe('move session', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled());
   });
 
+  // A sub-agent in another session's environment moves only in place, and
+  // preparation compares its request with the environment it runs in, not with
+  // the settings saved for a later container.
+  it.each([
+    ['container', 't1', { kind: 'container' as const, cpus: 2, memory_bytes: 8 * GIB }],
+    ['Nitro', 'nitro', undefined],
+  ])('keeps the target, size and attached directories of a sub-agent on a %s target', async (_kind, targetId, applied) => {
+    const row = liveRow('s1', {
+      ...SESSION,
+      target_id: targetId,
+      subagent_parent_id: 'parent',
+      borrowed_workspace: true,
+      compatible_resume_targets: ['t2', targetId],
+      resource_allocation: { kind: 'container', cpus: 8, memory_bytes: 16 * GIB },
+      additional_mounts: [...SESSION.additional_mounts!, { source: '/pending', destination: '/pending', read_only: false }],
+      move_keeps_target: { resource_allocation: applied, additional_mounts: SESSION.additional_mounts },
+    });
+    useSessionStore.getState().applySnapshot(snapshot([row], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: [
+        viewerTarget('t1'),
+        viewerTarget('t2'),
+        viewerTarget('nitro', { kind: 'ssh-nitro', resource_allocation_kind: 'fixed', offers_attached_directories: false }),
+      ],
+      bundles: [],
+    } }));
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        const selection = JSON.parse(String(init?.body));
+        selections.push(selection);
+        return jsonResponse({ ...preparation([]), in_place: true, selection });
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    const prepare = screen.getByRole('button', { name: 'Prepare move' });
+    await waitFor(() => expect(prepare).toBeEnabled());
+    expect(screen.queryByLabelText('Target')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('CPU cores')).not.toBeInTheDocument();
+    expect(screen.queryByText("Use the destination's default resource sizing")).not.toBeInTheDocument();
+    expect(screen.queryByText('Add mount')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Remove mount/)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Mount (source|destination|access)/)).not.toBeInTheDocument();
+    expect(screen.getByText('/host/x → /work/x (ro)')).toBeInTheDocument();
+    expect(screen.queryByText(/[/]pending/)).not.toBeInTheDocument();
+    fireEvent.click(prepare);
+    await waitFor(() => expect(selections).toHaveLength(1));
+    expect(selections[0]).toEqual({
+      session_id: 's1',
+      profile_id: 'p1',
+      target_template_id: targetId,
+      clear_resource_allocation: false,
+      additional_mounts: SESSION.additional_mounts,
+      resource_allocation: applied ?? null,
+      skip_keep_paths: [],
+    });
+  });
+
+  it('lets a standalone orchestrator change its target, size and attached directories', async () => {
+    const row = liveRow('s1', { ...SESSION, subagent_parent_id: 'parent', subagent_orchestrator: true });
+    useSessionStore.getState().applySnapshot(snapshot([row], { meta: {
+      profiles: [viewerProfile('p1')], targets: [viewerTarget('t1'), viewerTarget('t2')], bundles: [],
+    } }));
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        const selection = JSON.parse(String(init?.body));
+        selections.push(selection);
+        return jsonResponse({ ...preparation([]), selection });
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
+    fireEvent.click(screen.getByLabelText('Remove mount 1'));
+    const prepare = screen.getByRole('button', { name: 'Prepare move' });
+    await waitFor(() => expect(prepare).toBeEnabled());
+    fireEvent.click(prepare);
+    await waitFor(() => expect(selections).toHaveLength(1));
+    expect(selections[0]).toMatchObject({
+      target_template_id: 't2',
+      additional_mounts: [],
+      resource_allocation: { kind: 'container', cpus: 3, memory_bytes: 8 * GIB },
+    });
+  });
+
   it('refreshes provider membership and invalidates Auto when a profile configuration changes', async () => {
     const targets = [viewerTarget('t1'), viewerTarget('t2')];
     const rowWithProfile = (capabilitiesKey: string) => snapshot([SESSION], { meta: {
