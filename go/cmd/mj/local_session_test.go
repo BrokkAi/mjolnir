@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -258,7 +259,7 @@ func TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDe
 	if after := workerPID(t, workerRoot); after != pid {
 		t.Fatalf("the daemon restart replaced the worker: pid %d, then %d", pid, after)
 	}
-	if !processExists(pid) {
+	if !client.ProcessIsAlive(pid) {
 		t.Fatalf("the worker %d did not outlive the daemon restart", pid)
 	}
 	answer("hello again after a daemon restart")
@@ -281,7 +282,7 @@ func TestALocalWindowsSessionAnswersSurvivesADaemonRestartAndLeavesNothingWhenDe
 		time.Sleep(250 * time.Millisecond)
 	}
 	deadline := time.Now().Add(10 * time.Second)
-	for processExists(pid) {
+	for client.ProcessIsAlive(pid) {
 		if !time.Now().Before(deadline) {
 			t.Fatalf("the worker %d outlived its session", pid)
 		}

@@ -510,6 +510,12 @@
       ],
       "other": "%d decisions"
     },
+    "%d earlier tool call": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ],
+      "other": "%d earlier tool calls"
+    },
     "%d file changed. Pick one above to read its diff.": {
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx"
@@ -1412,6 +1418,11 @@
         "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
+    "At (commit) must be a full commit ID.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "At least %v.": {
       "in": [
         "web/src/features/elicitation/ElicitationField.tsx"
@@ -1894,6 +1905,11 @@
         "web/src/features/elicitation/ElicitationCard.tsx"
       ]
     },
+    "Choose another account, or change the project or mounts above.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Choose where the session runs.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -2221,6 +2237,11 @@
     "Copy-on-write": {
       "in": [
         "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
+    "Correct the Git start point above.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Could not apply notification action: %s": {
@@ -3350,6 +3371,11 @@
         "web/src/features/conversation/TranscriptFeed.tsx"
       ]
     },
+    "Hide earlier": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "Hide form message": {
       "in": [
         "web/src/features/notifications/NotificationsView.tsx"
@@ -3696,6 +3722,11 @@
       ]
     },
     "Keep only commits reachable from At and Diff base": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Keep only commits reachable from At and Diff base applies only to a single-repository project.": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
       ]
@@ -4262,6 +4293,16 @@
     "Moving to another workspace keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.": {
       "in": [
         "web/src/features/move/MoveView.tsx"
+      ]
+    },
+    "Muse Code supports one workspace root, so it cannot open a multi-repository project. Choose another account or a single-repository project.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
+    "Muse Code supports one workspace root, so it cannot use additional mounts. Remove the additional mounts or choose another account.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
       ]
     },
     "Mute": {
@@ -7762,6 +7803,11 @@
         "web/src/features/notifications/operatorPresence.ts"
       ]
     },
+    "With Keep only commits reachable from At and Diff base, Diff base must be a full commit ID.": {
+      "in": [
+        "web/src/features/new-session/NewSessionView.tsx"
+      ]
+    },
     "Withhold GitHub credentials": {
       "in": [
         "web/src/features/new-session/NewSessionView.tsx"
@@ -7962,6 +8008,11 @@
     "dry now": {
       "in": [
         "web/src/features/usage/usageMath.ts"
+      ]
+    },
+    "ended after interrupt": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
       ]
     },
     "exit %d": {
@@ -8193,6 +8244,11 @@
     "verdict": {
       "in": [
         "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "waiting for approval": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
       ]
     },
     "working tree": {

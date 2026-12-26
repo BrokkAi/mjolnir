@@ -93,6 +93,7 @@ func interruptParkedMove(t *testing.T, topLevel bool, stage parkedMoveStage, mar
 	}
 	operation.Selection.Subagents = &policy
 	destinationProfile := controller.Config.Profiles["codex"]
+	requireNoError(t, os.WriteFile(filepath.Join(destinationProfile.Home, "auth.json"), []byte("{}"), 0o600))
 	controller.Config.Profiles["destination"] = destinationProfile
 	requireNoError(t, store.SaveMoveOperation(&operation))
 

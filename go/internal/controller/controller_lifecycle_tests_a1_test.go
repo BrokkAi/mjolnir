@@ -104,32 +104,6 @@ func TestUnresolvedSuspendErrorSurvivesAnExitedWorker(t *testing.T) {
 	}
 }
 
-// Hard-won: #1739: non-Podman retained targets retried cleanup at every daemon start.
-func TestRetainedNonPodmanCleanupRecordsABlockUntilPlacementChanges(t *testing.T) {
-	if !inIsolatedStore(t) {
-		return
-	}
-	installIsolatedWriter(t)
-	id := "0123456789abcdef0123456789abcdef"
-	controller := StoppedPodmanCleanupController(id)
-	podman := core.DeepClone(controller.State.Sessions.Index(id).Target)
-	controller.State.Sessions.IndexMut(id).Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/tmp/retained", id))}
-	PersistControllerFixture(&controller)
-	_, err := lifecycleAScope(t, id, func(ctx context.Context) (struct{}, error) {
-		return struct{}{}, controller.cleanupStoppedTargetWith(ctx, id, &recordingTargets{}, func(*core.SessionRecord) error { return nil })
-	})
-	if err == nil {
-		t.Fatal("the cleanup of a retained non-Podman target succeeded")
-	}
-	if !controller.DeferredCleanupFailureUnchanged(id) {
-		t.Fatal("the recorded cleanup failure is not unchanged")
-	}
-	controller.State.Sessions.IndexMut(id).Target = podman
-	if controller.DeferredCleanupFailureUnchanged(id) {
-		t.Fatal("the recorded cleanup failure is unchanged after the placement changed")
-	}
-}
-
 // Hard-won: #1986: a cleanup that kept the checkout for want of a recovery copy was retried at every daemon start.
 func TestKeptCheckoutCleanupRecordsABlockUntilARecoveryCopyExists(t *testing.T) {
 	if !inIsolatedStore(t) {

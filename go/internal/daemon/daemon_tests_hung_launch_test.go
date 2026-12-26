@@ -25,24 +25,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
-// processIsRunning is `process_is_running`: whether pid names a live process.
-// A zombie has already died; only its parent has not collected it yet.
-func processIsRunning(pid uint32) bool {
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return false
-	}
-	// The state follows the parenthesised command name, which may itself
-	// contain spaces or parentheses.
-	text := string(stat)
-	end := strings.LastIndex(text, ")")
-	if end < 0 {
-		return false
-	}
-	fields := strings.Fields(text[end+1:])
-	return len(fields) > 0 && fields[0] != "Z" && fields[0] != "X"
-}
-
 // heldCommandPIDs is `held_command_pids`: every process id the held stand-in
 // has recorded in directory.
 func heldCommandPIDs(t *testing.T, directory string) []uint32 {
@@ -199,7 +181,7 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	runningHeld := func() int {
 		count := 0
 		for _, pid := range heldCommandPIDs(t, held) {
-			if processIsRunning(pid) {
+			if client.ProcessIsAlive(pid) {
 				count++
 			}
 		}

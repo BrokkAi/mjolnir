@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -901,8 +902,8 @@ func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
 			t.Fatalf("rows %v", projected.Entries)
 		}
 		fallback, terminal, escaped, tool := projected.Entries[0], projected.Entries[1], projected.Entries[2], projected.Entries[3]
-		if fallback.Words != nil || !slices.Equal(fallback.WordedIn(l10n.For("fr")).Lines, fallback.Lines) {
-			t.Errorf("clipped fallback row keeps words %v or is reworded", fallback.Words)
+		if !slices.Equal(fallback.WordedIn(l10n.For("fr")).Lines, fallback.Lines) {
+			t.Errorf("clipped fallback row reworded past its cut")
 		}
 		if terminal.Words != nil || terminal.LastLineWords == nil || terminal.LastLineWords.English() != "exited 2" {
 			t.Fatalf("terminal row words %v, last line %v", terminal.Words, terminal.LastLineWords)
@@ -931,6 +932,70 @@ func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
 		}
 		if got := preview(&french, l10n.For("fr")); !slices.Equal(got, []string{"two", "code de sortie 0"}) {
 			t.Errorf("escaped tool preview in French %q", got)
+		}
+	})
+
+	// A failed command's row is one browser line clipped at its end. Each
+	// status line the clipped line still shows is worded for the reader, and
+	// the row keeps no more of the output than that line can show.
+	t.Run("clipped failed command", func(t *testing.T) {
+		failed := func(outputs ...core.TerminalOutputRecord) *BrowserTranscriptEntry {
+			session := core.MaterializedSessionEmpty("clipped")
+			session.Transcript = []*core.TranscriptItem{transcriptItem(1, core.TranscriptBodyTool{Call: transcriptCall(t, `{"toolCallId":"fail","title":"false","status":"failed","_meta":{"hel.dev/fallback-terminal":true}}`), TerminalOutputs: outputs})}
+			session.AppliedEventOrdinal = 1
+			projected := new(BrowserTranscriptProjector).ProjectWithDisplay(&session, BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5}, nil)
+			if len(projected.Entries) != 1 {
+				t.Fatalf("rows %v", projected.Entries)
+			}
+			return projected.Entries[0]
+		}
+		// The line a reader sees: the whole text, worded, sanitized, clipped.
+		shown := func(text string) string { return TruncateBrowserLine(core.SanitizeTerminalText(text)) }
+		unavailable := func(output string) core.TerminalOutputRecord {
+			return core.TerminalOutputRecord{TerminalID: "a", Output: core.PackedTextPlain(output)}
+		}
+		exited := func(id, output string, code uint32) core.TerminalOutputRecord {
+			return core.TerminalOutputRecord{TerminalID: id, Output: core.PackedTextPlain(output), ExitCode: new(code)}
+		}
+		// The status starts 7 bytes before the cut, so "exit st" shows.
+		near := strings.Repeat("x", BrowserLineBytes-len("… [truncated]")-len("false\n\n")-7)
+		// CRLF output with a trailing CR, clipped where the whole text is.
+		crlf := strings.Repeat("output\r\n", BrowserLineBytes/4) + "\r"
+		// Colored output: far longer than a line before it is sanitized.
+		huge := strings.Repeat("\x1b[31mé\x1b[0m ", 1<<17)
+		colored := strings.Repeat("\x1b[1mab\x1b[0m", 500)
+		// Progress redraws: a large output the line shows nothing of.
+		redraws := strings.Repeat("\x1b[2K\x1b[1G", 1<<17)
+		for _, c := range []struct {
+			name            string
+			outputs         []core.TerminalOutputRecord
+			english, french string
+		}{
+			{"status at the cut", []core.TerminalOutputRecord{unavailable(near)},
+				"false\n" + near + "\nexit status unavailable", "false\n" + near + "\nétat de sortie indisponible"},
+			{"earlier status", []core.TerminalOutputRecord{exited("a", "boom", 1), exited("b", crlf, 2)},
+				"false\nboom\nexited 1\n" + crlf + "\nexited 2", "false\nboom\ncode de sortie 1\n" + crlf + "\ncode de sortie 2"},
+			{"huge output", []core.TerminalOutputRecord{exited("a", huge, 1)},
+				"false\n" + huge + "\nexited 1", "false\n" + huge + "\ncode de sortie 1"},
+			{"fits once sanitized", []core.TerminalOutputRecord{unavailable(colored)},
+				"false\n" + colored + "\nexit status unavailable", "false\n" + colored + "\nétat de sortie indisponible"},
+			{"output sanitized away", []core.TerminalOutputRecord{exited("a", redraws, 1)},
+				"false\n" + redraws + "\nexited 1", "false\n" + redraws + "\ncode de sortie 1"},
+		} {
+			row := failed(c.outputs...)
+			if row.Lines[0] != shown(c.english) || row.WordedIn(l10n.For(l10n.English)).Lines[0] != row.Lines[0] {
+				t.Errorf("%s: English line %q", c.name, row.Lines[0])
+			}
+			got := row.WordedIn(l10n.For("fr")).Lines[0]
+			if want := shown(c.french); got != want {
+				t.Errorf("%s: French line %q … %q, want %q … %q", c.name, got[:min(len(got), 32)], got[max(0, len(got)-32):], want[:min(len(want), 32)], want[max(0, len(want)-32):])
+			}
+			if len(got) > BrowserLineBytes || !utf8.ValidString(got) {
+				t.Errorf("%s: French line of %d bytes, valid UTF-8 %t", c.name, len(got), utf8.ValidString(got))
+			}
+			if row.Words != nil && len(row.Words.English()) > 2*BrowserLineBytes {
+				t.Errorf("%s: row keeps %d bytes of words", c.name, len(row.Words.English()))
+			}
 		}
 	})
 
@@ -1056,5 +1121,68 @@ func TestInlineToolProjectionLoadsCompactedOutputForPreview(t *testing.T) {
 	preview := projected.Entries[0].ToolPreview
 	if len(preview.Head) == 0 || preview.Head[0].Text != "compacted output" {
 		t.Fatalf("compacted preview = %+v", preview)
+	}
+}
+
+func TestGroupedToolsKeepIdentityAndAppendCursor(t *testing.T) {
+	var entries []core.ChatEntry
+	var key string
+	for i := uint64(1); i <= 10; i++ {
+		id := fmt.Sprintf("tool:%d", i)
+		tool := core.ChatEntryTool(i, id, nil, core.ToolStatusRunning)
+		tool.StableID = &id
+		tool.ToolDetailTrimmed = i == 2
+		entries = append(entries, tool)
+		after := i - 1
+		delta := BrowserTranscript(entries, i, 0, &after)
+		if len(delta.Entries) != 1 || delta.Entries[0].ID != i || delta.Entries[0].StableID == nil || *delta.Entries[0].StableID != id || delta.Entries[0].ToolDetailTrimmed != tool.ToolDetailTrimmed {
+			t.Fatalf("append %d: %#v", i, delta)
+		}
+		if i > 1 && delta.PresentationKey != key {
+			t.Fatalf("append %d reset cursor", i)
+		}
+		key = delta.PresentationKey
+	}
+	inline := DefaultBrowserToolDisplay()
+	inline.Layout = core.ToolOutputInline
+	if browserTranscriptWithDisplay(entries, 10, 0, nil, inline, nil).PresentationKey == key {
+		t.Fatal("inline layout kept grouped key")
+	}
+	entries = append(entries, core.ChatEntryPlain(11, core.ChatRoleThought, "latest"))
+	folded := BrowserTranscript(entries, 11, 0, nil)
+	if folded.PresentationKey == key || len(folded.Entries) != 11 || folded.Entries[0].ID != 11 {
+		t.Fatalf("fold %#v", folded)
+	}
+	for i, e := range folded.Entries[1:] {
+		if e.StableID == nil || *e.StableID != *entries[i].StableID {
+			t.Fatalf("lost tool %d", i)
+		}
+	}
+	entries[4].AwaitingApproval = true
+	states := EntryCollapseStates(entries, TranscriptRenderModeRich, core.ToolOutputGrouped, nil)
+	if states[4].Kind != EntryCollapseNone || states[0].End != 4 || states[5].End != 11 ||
+		states[1].Kind != EntryCollapseGroupMember || states[1].Head != 0 ||
+		states[10].Kind != EntryCollapseHidden || states[10].Head != 5 ||
+		BrowserTranscript(entries, 11, 0, nil).PresentationKey == folded.PresentationKey {
+		t.Fatalf("approval %#v", states)
+	}
+	entries[4].AwaitingApproval = false
+	if BrowserTranscript(entries, 11, 0, nil).PresentationKey != folded.PresentationKey {
+		t.Fatal("approval did not rejoin")
+	}
+}
+
+// The browser draws history text as the server sends it, so the history
+// entries remove the escape sequences, controls and bidirectional marks in an
+// agent's reply and thoughts, which the transcript keeps.
+func TestHistoryStripsDisplayControlsFromAgentText(t *testing.T) {
+	chunks := []json.RawMessage{transcriptEncode(t, map[string]any{"content": map[string]string{"type": "text", "text": "abc\u202etxt.exe \x1b[31mred\x1b[0m\u0085 bell\x07"}})}
+	page := core.TranscriptHistoryPage{Items: []*core.TranscriptItem{
+		transcriptItem(1, core.TranscriptBodyAgent{Chunks: chunks}),
+		transcriptItem(2, core.TranscriptBodyThought{Chunks: chunks}),
+	}}
+	history := HistoryEntries(&page, l10n.Localizer{})
+	if len(history) != 2 || history[0].Text != "abctxt.exe red bell" || history[1].Text != "abctxt.exe red bell" {
+		t.Fatalf("history with display controls: %#v", history)
 	}
 }

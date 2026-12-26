@@ -347,10 +347,10 @@ func ResolvePrimarySessionSelection(ctx context.Context, host CandidateHost, bac
 
 // ResolveProviderSessionSelection load-balances across enabled profiles
 // belonging to provider using the shared quota-weighted profile scheduler.
-// targetID, when not empty, names the destination runtime: a profile whose
+// host.TargetTemplateID, when not empty, names the destination runtime: a profile whose
 // harness cannot launch there, or whose login that runtime cannot read, is
 // ineligible.
-func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBackend, config *core.Config, provider core.QuotaProvider, subagents *core.SubagentPolicy, targetID string) (ProviderSessionSelection, error) {
+func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBackend, config *core.Config, provider core.QuotaProvider, subagents *core.SubagentPolicy, host CandidateHost) (ProviderSessionSelection, error) {
 	type enabledProfile struct {
 		id      string
 		profile core.HarnessProfile
@@ -377,11 +377,18 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 		return ProviderSessionSelection{}, ApiFailureBadRequestf(
 			"no enabled profile belongs to provider %s", provider.DisplayName())
 	}
-	candidates, err := loadSessionProfileCandidates(ctx, CandidateHost{TargetTemplateID: targetID}, backend)
+	var harnesses []core.HarnessKind
+	for id := range matching {
+		kind := config.Profiles[id].Kind
+		if !slices.Contains(harnesses, kind) {
+			harnesses = append(harnesses, kind)
+		}
+	}
+	candidates, err := loadSessionProfileCandidates(ctx, host, backend, harnesses)
 	if err != nil {
 		return ProviderSessionSelection{}, err
 	}
-	destination := config.Targets[targetID]
+	destination := config.Targets[host.TargetTemplateID]
 	selected, err := drawSessionProfilePool(ctx, backend, candidates, matching, provider.DisplayName(), subagents, destination)
 	if refusal, ok := err.(poolRefusal); ok {
 		return ProviderSessionSelection{}, refusal.failure
@@ -408,8 +415,8 @@ type poolRefusal struct{ failure *ApiFailure }
 
 func (r poolRefusal) Error() string { return r.failure.Message }
 
-func loadSessionProfileCandidates(ctx context.Context, host CandidateHost, backend SubagentBackend) (accounts.SubagentCandidates, error) {
-	candidates, err := backend.SessionProfileCandidates(ctx, host, nil)
+func loadSessionProfileCandidates(ctx context.Context, host CandidateHost, backend SubagentBackend, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+	candidates, err := backend.SessionProfileCandidates(ctx, host, harnesses)
 	if err != nil {
 		var none *NoAvailableProfilesError
 		if !errors.As(err, &none) {
@@ -549,10 +556,10 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 
 // ResolveCopiedSessionPlacement resolves the source's current provider at admission.
 //
-// targetID is the destination runtime; profiles that cannot launch there are
+// host.TargetTemplateID is the destination runtime; profiles that cannot launch there are
 // left out of every draw.
-func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend, config *core.Config, sourceProfile string, subagents *core.SubagentPolicy, targetID string) (ProviderSessionSelection, *l10n.Message, error) {
-	target := config.Targets[targetID]
+func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend, config *core.Config, sourceProfile string, subagents *core.SubagentPolicy, host CandidateHost) (ProviderSessionSelection, *l10n.Message, error) {
+	target := config.Targets[host.TargetTemplateID]
 	type pools struct {
 		provider      core.QuotaProvider
 		configured    bool
@@ -588,7 +595,7 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 	if subagents != nil && (subagents.UsesMjolnir() || subagents.IsNative()) {
 		attempts = append(attempts, nil)
 	}
-	candidates, err := loadSessionProfileCandidates(ctx, CandidateHost{TargetTemplateID: targetID}, backend)
+	candidates, err := loadSessionProfileCandidates(ctx, host, backend, nil)
 	if err != nil {
 		return ProviderSessionSelection{}, nil, err
 	}
@@ -712,7 +719,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 	if possible {
 		switch source.kind {
 		case candidateSourceSession:
-			candidates, err = backend.SessionProfileCandidates(ctx, source.host, harnesses)
+			candidates, err = loadSessionProfileCandidates(ctx, source.host, backend, harnesses)
 		case candidateSourceReviewers:
 			candidates, err = backend.ReviewerCandidates(ctx, source.host, harnesses)
 		case candidateSourceReviewersReady:
@@ -1051,7 +1058,9 @@ func resolveReviewerSelectionWithin(ctx context.Context, host CandidateHost, bac
 }
 
 // withCouldNotCheck adds the profiles whose capabilities could not be checked
-// to a refusal, except the alreadyListed ones its message names.
+// to a refusal, except the alreadyListed ones its message names. A refusal
+// made in pieces gets the list in pieces too, so its reader's language words
+// both; one made from an English sentence stays English.
 func withCouldNotCheck(failure *ApiFailure, unavailable [][2]string, alreadyListed []string) *ApiFailure {
 	var missingParts []string
 	for _, entry := range unavailable {
@@ -1063,15 +1072,23 @@ func withCouldNotCheck(failure *ApiFailure, unavailable [][2]string, alreadyList
 	if missing == "" {
 		return failure
 	}
-	if strings.Contains(failure.Message, "Could not check:") {
+	inPieces := !failure.Words.IsZero() && failure.Words.English() == failure.Message
+	switch {
+	case strings.Contains(failure.Message, "Could not check:"):
 		if listed, ok := strings.CutSuffix(failure.Message, "."); ok {
 			failure.Message = fmt.Sprintf("%s; %s.", listed, missing)
 		} else {
 			failure.Message += fmt.Sprintf("; %s", missing)
 		}
-	} else if strings.HasSuffix(failure.Message, ".") {
+	case inPieces && strings.HasSuffix(failure.Message, "."):
+		failure.Words = l10n.Msg("%s Could not check: %s.", failure.Words, missing)
+		failure.Message = failure.Words.English()
+	case inPieces:
+		failure.Words = l10n.Msg("%s. Could not check: %s.", failure.Words, missing)
+		failure.Message = failure.Words.English()
+	case strings.HasSuffix(failure.Message, "."):
 		failure.Message += fmt.Sprintf(" Could not check: %s.", missing)
-	} else {
+	default:
 		failure.Message += fmt.Sprintf(". Could not check: %s.", missing)
 	}
 	return failure
@@ -1122,7 +1139,7 @@ func resolveModelProfileSelectionMatching(
 	if possible {
 		switch source.kind {
 		case candidateSourceSession:
-			candidates, err = backend.SessionProfileCandidates(ctx, source.host, harnesses)
+			candidates, err = loadSessionProfileCandidates(ctx, source.host, backend, harnesses)
 		case candidateSourceReviewers:
 			candidates, err = backend.ReviewerCandidatesForModel(ctx, source.host, model, []string{}, reviewerChoice)
 		case candidateSourceReviewersReady:

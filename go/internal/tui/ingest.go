@@ -300,7 +300,7 @@ func lastAgentMessageIn(transcript []*core.TranscriptItem, start, end int) *inde
 			continue
 		}
 		text := core.MaterializedChunksText(body.Chunks)
-		if strings.TrimSpace(text) != "" {
+		if !core.VisibleTextBlank(text) {
 			return &indexedText{index: index, text: text}
 		}
 	}
@@ -344,7 +344,7 @@ func agentActivityText(item *core.TranscriptItem) (string, bool) {
 	default:
 		return "", false
 	}
-	if strings.TrimSpace(text) == "" {
+	if core.VisibleTextBlank(text) {
 		return "", false
 	}
 	return text, true

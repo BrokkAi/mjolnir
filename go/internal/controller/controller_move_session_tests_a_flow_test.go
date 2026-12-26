@@ -209,7 +209,8 @@ func bareMoveFixture(t *testing.T, dir string, executor core.CommandExecutor) (*
 	store.TestGit(dir, []string{"init", "-q"})
 	store.TestGit(dir, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "initial"})
 	config := core.DefaultConfig()
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	requireNoError(t, os.WriteFile(filepath.Join(config.Profiles["codex"].Home, "auth.json"), []byte("{}"), 0o600))
 	config.Targets["bare"] = core.TargetTemplateLocalBare{}
 	config.Targets["podman"] = core.TargetTemplateLocalPodman{
 		ContainerTemplate: containerTarget("ghcr.io/example/dev:latest", core.ImagePullPolicyAuto),
@@ -272,10 +273,11 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	dir := t.TempDir()
 	config := core.DefaultConfig()
-	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
-	config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	home := t.TempDir()
+	requireNoError(t, os.WriteFile(filepath.Join(home, "auth.json"), []byte("{}"), 0o600))
+	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
 	template := core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
 	config.Targets["docker"] = template
 	name, err := core.ResourceName("resized-session")
@@ -428,8 +430,10 @@ func TestMoveOnABareTargetIgnoresTheSavedContainerSettings(t *testing.T) {
 	store.TestGit(dir, []string{"init", "-q"})
 	store.TestGit(dir, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "initial"})
 	config := core.DefaultConfig()
-	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
-	config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, dir)
+	home := t.TempDir()
+	requireNoError(t, os.WriteFile(filepath.Join(home, "auth.json"), []byte("{}"), 0o600))
+	config.Profiles["source"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	config.Profiles["other"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
 	config.Targets["bare"] = core.TargetTemplateLocalBare{}
 	config.Bundles["project"] = store.LocalBundle(dir)
 	size := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}

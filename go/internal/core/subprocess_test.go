@@ -54,8 +54,8 @@ func subprocessWaitGone(t *testing.T, pid int) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		state, parent, present := detachedTestProcessState(uint32(pid))
-		if !present || (state == 'Z' && parent != os.Getpid()) {
+		stat, present := testProcStat(t, pid)
+		if !present || stat.Zombie() && int(stat.Ppid) != os.Getpid() {
 			return
 		}
 		if time.Now().After(deadline) {
@@ -108,8 +108,8 @@ func TestCaptureWithInputCancellationKillsItsProcessGroup(t *testing.T) {
 		// An orphan in a PID namespace can stay a zombie for a while; it is
 		// dead for this purpose.
 		for {
-			state, _, present := detachedTestProcessState(uint32(pid))
-			if !present || state == 'Z' {
+			stat, present := testProcStat(t, pid)
+			if !present || stat.Zombie() {
 				break
 			}
 			if time.Now().After(deadline) {
@@ -390,43 +390,15 @@ func TestSpawnDetachedLeavesNoZombieUnderASpawnerThatKeepsRunning(t *testing.T) 
 	// What matters is that its adoptive parent eventually reaps it.
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		state, _, present := detachedTestProcessState(pid)
+		stat, present := testProcStat(t, int(pid))
 		if !present {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("process %d never left the process table (last state: %c)", pid, state)
+			t.Fatalf("process %d never left the process table (last state: %c)", pid, stat.State)
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-}
-
-// detachedTestProcessState is the state letter and the parent from
-// /proc/<pid>/stat, or false once the entry is gone. Other Unixes have no /proc in this shape, so
-// there the poll ends as soon as kill(pid, 0) stops finding the process.
-func detachedTestProcessState(pid uint32) (state byte, parent int, present bool) {
-	if runtime.GOOS == "linux" {
-		stat, err := os.ReadFile("/proc/" + strconv.FormatUint(uint64(pid), 10) + "/stat")
-		if err != nil {
-			return 0, 0, false
-		}
-		// The comm field can contain spaces and parentheses, so the state
-		// letter is the first non-space character after the last ')'.
-		end := bytes.LastIndexByte(stat, ')')
-		if end < 0 {
-			return 0, 0, false
-		}
-		fields := strings.Fields(string(stat[end+1:]))
-		if len(fields) < 2 {
-			return 0, 0, false
-		}
-		parent, _ = strconv.Atoi(fields[1])
-		return fields[0][0], parent, true
-	}
-	if syscall.Kill(int(pid), 0) == nil {
-		return '?', 0, true
-	}
-	return 0, 0, false
 }
 
 func TestSpawnDetachedReportsExecFailureFromTheGrandchild(t *testing.T) {

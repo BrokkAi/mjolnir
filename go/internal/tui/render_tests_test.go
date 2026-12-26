@@ -3987,6 +3987,8 @@ func TestGoldenDashboardFooterRender(t *testing.T) {
 	dashboard.SetWorkspaceName("personal")
 	dashboard.SetNotice("Transient dashboard message")
 	renderAppendDashboardGolden(&output, "notice takes over the one-row footer", 120, 24, dashboard)
+	dashboard.SetNotice("Cannot open the selected session because the server is unavailable. Try again later.")
+	renderAppendDashboardGolden(&output, "clipped notice points to history", 60, 24, dashboard)
 	dashboard.notices.ClearAny()
 	renderAppendDashboardGolden(&output, "footer hints after notice", 120, 24, dashboard)
 

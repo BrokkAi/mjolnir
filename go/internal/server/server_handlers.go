@@ -664,6 +664,11 @@ func readNotificationMessage(ctx context.Context, sessionID string, read func(se
 		slog.Error("could not read the notification message", "error", err.Error(), "session_id", sessionID)
 		return nil, newApiErrorf(http.StatusInternalServerError, "could not read the notification message")
 	}
+	// The web viewer draws this text as it is.
+	if text != nil {
+		drawn := core.SanitizeTerminalText(*text)
+		text = &drawn
+	}
 	response := JSONResponse(http.StatusOK, struct {
 		SessionID string  `json:"session_id"`
 		Text      *string `json:"text"`
@@ -922,7 +927,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 			if !subagents.PrimaryConfigured() {
 				return nil, apiErrorBadRequestf("primary auto-selection is not configured; set [subagents] primary in config.toml or choose an explicit profile")
 			}
-			selection, err := ResolvePrimarySessionSelection(ctx, CandidateHost{TargetTemplateID: created.TargetID}, backend, nil, subagents.PrimaryChoices(), created.Subagents)
+			selection, err := ResolvePrimarySessionSelection(ctx, NewSessionHost(created.TargetID, created.BundleID, created.ProjectDirectory, created.AdditionalMounts), backend, nil, subagents.PrimaryChoices(), created.Subagents)
 			if err != nil {
 				failure := ApiFailureFromError(ctx, err)
 				selectionFailure := newApiError(failure.Status, failure.Message)
@@ -2045,17 +2050,17 @@ func askResolveSuspendBlockers(ctx context.Context, state *serverState, sessionI
 	return result.Value, nil
 }
 
-func askSuspendPreflight(ctx context.Context, state *serverState, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (core.SuspendPreflight, error) {
+func askSuspendPreflight(ctx context.Context, state *serverState, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (core.SuspendPreflight, error) {
 	backend, err := viewerBackend(state)
 	if err != nil {
 		return core.SuspendPreflight{}, err
 	}
-	result, err := backend.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly)
+	result, err := backend.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly, direct)
 	if err != nil {
 		return core.SuspendPreflight{}, err
 	}
 	if result.Failed {
-		return core.SuspendPreflight{}, newApiError(http.StatusConflict, result.Err)
+		return core.SuspendPreflight{}, newApiErrorf(http.StatusServiceUnavailable, "the controller could not check this session")
 	}
 	return result.Value, nil
 }

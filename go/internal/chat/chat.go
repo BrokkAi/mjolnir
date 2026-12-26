@@ -134,8 +134,9 @@ type ChatRegions struct {
 // Banner replaces the groups entirely while the host is in the middle of
 // something the row has to report instead, such as a pending prefix chord.
 type ChatFooter struct {
-	Area   uv.Rectangle
-	Chords []string
+	NoticeHint string
+	Area       uv.Rectangle
+	Chords     []string
 	// ChordPrefix is the words that lead the chord group — `ctrl+b then `.
 	// The renderer puts them on the first chord that fits, so a narrow row
 	// never shows chord keys as if they were plain keys.
@@ -843,10 +844,11 @@ type ChatState struct {
 	toolDisplay         ToolDisplay
 	renderCache         TranscriptRenderCache
 	transcriptScrollbar TranscriptScrollbarState
-	// expandedToolCalls is completed tool calls the user has opened in the
+	// expandedToolCalls records the calls the user has opened in the
 	// Rich transcript. Presentation state is local to this chat and keyed by
 	// durable entry.
 	expandedToolCalls         map[uint64]struct{}
+	expandedToolGroups        map[uint64]struct{}
 	toolDetailGeneration      uint64
 	pendingToolDetailRequests []core.ChatEntry
 	// expandedDisclosures is open transcript disclosures, keyed by durable

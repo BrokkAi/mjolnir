@@ -840,7 +840,7 @@ func (w *NewWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Di
 	_, checked := w.selectedWorktreeOptions()
 	ready := !core.IsBareProjectTarget(target) || checked || w.remotePreflightError != nil
 	_, subagentError := w.subagents.error()
-	return ready && !w.remotePreflightInFlight && !subagentError
+	return ready && !w.remotePreflightInFlight && !subagentError && len(dashboard.museWorkspaceConflicts(w)) == 0
 }
 
 func (w *ResumeWizard) Step() WizardStep { return w.step }

@@ -1,9 +1,13 @@
+import { useState } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ToolCallDetailResponse } from '../../../api/types';
+import type { BrowserTranscriptEntry, ToolCallDetailResponse } from '../../../api/types';
 import { entry, jsonResponse, metadata, mockFetch } from '../../../test-utils';
 import { configureLanguage } from '../../../l10n';
 import { useSessionStore } from '../../../stores/useSessionStore';
+import { emptyTranscript, entryKey } from '../../../stores/useTranscriptStore';
+import { TranscriptFeed } from '../TranscriptFeed';
+import type { ConversationScroll } from '../useConversationScroll';
 import { resetToolDetailCache, ToolCard } from '../ToolCard';
 
 const DETAIL_PATH = '/api/v1/sessions/s1/items/tool-1/detail';
@@ -65,17 +69,38 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function ControlledToolCard({
+  entry: item,
+  sessionId,
+  onBeforeExpand,
+}: {
+  entry: BrowserTranscriptEntry;
+  sessionId: string;
+  onBeforeExpand: () => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <ToolCard
+      entry={item}
+      sessionId={sessionId}
+      onBeforeExpand={onBeforeExpand}
+      expanded={expanded}
+      onToggleExpanded={() => setExpanded(open => !open)}
+    />
+  );
+}
+
 describe('ToolCard', () => {
   it('loads trimmed detail only after expanding, then serves it from the cache', async () => {
     const fetchMock = mockFetch({ [DETAIL_PATH]: () => jsonResponse(detailPayload()) });
     const onBeforeExpand = vi.fn();
-    render(<ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={onBeforeExpand} />);
+    render(<ControlledToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={onBeforeExpand} />);
 
     expect(fetchMock.calls).toHaveLength(0);
     expect(screen.queryByTestId('tool-card-body')).not.toBeInTheDocument();
     expect(screen.getByText('2s')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
 
     expect(onBeforeExpand).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(screen.getByText('hello from terminal')).toBeInTheDocument());
@@ -84,9 +109,9 @@ describe('ToolCard', () => {
     expect(screen.getByText('-old line')).toBeInTheDocument();
 
     // Collapsing and reopening must not refetch the detail.
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, collapse/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, collapse/ }));
     expect(screen.queryByTestId('tool-card-body')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
     await waitFor(() => expect(screen.getByText('hello from terminal')).toBeInTheDocument());
     expect(fetchMock.calls).toHaveLength(1);
     expect(onBeforeExpand).toHaveBeenCalledTimes(2);
@@ -102,7 +127,7 @@ describe('ToolCard', () => {
     });
     // The app draws its whole tree again when the language changes.
     const open = () => {
-      const view = render(<ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
+      const view = render(<ControlledToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
       fireEvent.click(view.container.querySelector('button')!);
       return view;
     };
@@ -135,7 +160,7 @@ describe('ToolCard', () => {
     const exact = (text: string) => text;
     mockFetch({});
     render(
-      <ToolCard
+      <ControlledToolCard
         entry={toolEntry({
           tool_detail_trimmed: false,
           stable_id: undefined,
@@ -154,7 +179,7 @@ describe('ToolCard', () => {
   it('shows structured disclosures and diffstat pills without fetching for an untrimmed row', () => {
     const fetchMock = mockFetch({});
     render(
-      <ToolCard
+      <ControlledToolCard
         entry={toolEntry({
           tool_detail_trimmed: false,
           stable_id: undefined,
@@ -167,7 +192,7 @@ describe('ToolCard', () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
 
     expect(screen.getByText('12 files changed')).toBeInTheDocument();
     expect(screen.getByText(/\+ src\/a\.ts/)).toBeInTheDocument();
@@ -185,9 +210,9 @@ describe('ToolCard', () => {
         return jsonResponse(detailPayload());
       },
     });
-    render(<ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
+    render(<ControlledToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
     expect(await screen.findByRole('alert')).toHaveTextContent('boom');
 
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
@@ -198,9 +223,9 @@ describe('ToolCard', () => {
     mockFetch({
       [DETAIL_PATH]: () => jsonResponse(detailPayload({ command: 'cargo test --workspace' })),
     });
-    render(<ToolCard entry={toolEntry({ tool_detail_trimmed: false })} sessionId="s1" onBeforeExpand={() => {}} />);
+    render(<ControlledToolCard entry={toolEntry({ tool_detail_trimmed: false })} sessionId="s1" onBeforeExpand={() => {}} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
 
     await waitFor(() => expect(screen.getByText('Input')).toBeInTheDocument());
     expect(screen.getByText(/"command": "cargo test --workspace"/)).toBeInTheDocument();
@@ -216,14 +241,14 @@ describe('ToolCard', () => {
       },
     });
     const { rerender } = render(
-      <ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />,
+      <ControlledToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />,
     );
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
     await waitFor(() => expect(screen.getByText('first run')).toBeInTheDocument());
 
     output = 'second run';
     rerender(
-      <ToolCard
+      <ControlledToolCard
         entry={toolEntry({ updated_seq: 9, tool_status: 'done' })}
         sessionId="s1"
         onBeforeExpand={() => {}}
@@ -245,14 +270,14 @@ describe('ToolCard', () => {
             : detailPayload(),
         ),
     });
-    render(<ToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
+    render(<ControlledToolCard entry={toolEntry()} sessionId="s1" onBeforeExpand={() => {}} />);
 
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
     expect(await screen.findByText('store offline')).toBeInTheDocument();
 
     unavailable = false;
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, collapse/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Run tests, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, collapse/ }));
+    fireEvent.click(screen.getByRole('button', { name: /summary line, expand/ }));
 
     await waitFor(() => expect(screen.getByText('hello from terminal')).toBeInTheDocument());
     expect(fetchMock.calls).toHaveLength(2);
@@ -261,7 +286,7 @@ describe('ToolCard', () => {
     act(() => useSessionStore.setState({ meta: metadata({ tool_output: 'inline', tool_output_lines: 5 }) }));
     const fetchMock = mockFetch({});
     render(
-      <ToolCard
+      <ControlledToolCard
         entry={toolEntry({
           stable_id: undefined,
           tool_status: 'done',
@@ -289,4 +314,174 @@ describe('ToolCard', () => {
     expect(screen.queryByTestId('tool-preview')).not.toBeInTheDocument();
   });
 
+});
+
+describe('grouped tools', () => {
+  it.each([
+    ['running', 'bg-warn', 'text-warn'],
+    [undefined, 'bg-warn', 'text-warn'],
+    ['done', 'bg-muted/70', 'text-muted'],
+    ['failed', 'bg-danger', 'text-danger'],
+    ['ended after interrupt', 'bg-muted/70', 'text-muted'],
+  ])('shows the summary and status for %s', (status, dot, text) => {
+    render(<ControlledToolCard entry={toolEntry({ tool_status: status })} sessionId="s1" onBeforeExpand={vi.fn()} />);
+    expect(screen.getByRole('img')).toHaveClass(dot);
+    expect(screen.getByText('summary line')).toHaveClass(text);
+    if (dot === 'bg-warn') expect(screen.getByRole('img')).toHaveClass('animate-pulse');
+    if (status === 'ended after interrupt') expect(screen.getByText(status)).toBeInTheDocument();
+  });
+
+  const tools = Array.from({ length: 10 }, (_, i) => toolEntry({
+    id: i + 1,
+    stable_id: 'tool-' + (i + 1),
+    lines: ['Read file' + (i + 1)],
+  }));
+
+  function feed(items: typeof tools, releaseFollow = vi.fn()) {
+    const cached = {
+      ...emptyTranscript('s1'),
+      orderedIds: items.map(entryKey),
+      entriesById: Object.fromEntries(items.map(item => [entryKey(item), item])),
+    };
+    const scroll = { releaseFollow } as unknown as ConversationScroll;
+    return <TranscriptFeed cached={cached} sessionId="s1" scroll={scroll} streamingKey={null} onLoadEarlier={vi.fn()} />;
+  }
+
+  it('separates approval cards and leaves inline tools ungrouped', () => {
+    const approval = toolEntry({ stable_id: 'approval', tone: 'approval', lines: [''] });
+    render(feed([tools[0], tools[1], approval, tools[2]]));
+    expect(screen.getAllByTestId('tool-call-list')).toHaveLength(2);
+    const card = screen.getByText('Run tests').closest('article')!;
+    expect(card).toHaveClass('border-warn/50', 'bg-warn/10');
+    expect(card.querySelector('[role="img"]')).toHaveClass('bg-warn');
+    expect(screen.getByText('Run tests')).toHaveClass('text-warn');
+    expect(card).toHaveTextContent('waiting for approval');
+    act(() => useSessionStore.setState({ meta: metadata({ tool_output: 'inline' }) }));
+    expect(screen.queryByTestId('tool-call-list')).toBeNull();
+    expect(screen.getAllByTestId('tool-card')).toHaveLength(4);
+  });
+
+  it('rolls the last six forward and keeps earlier detail open across appends', async () => {
+    const fetchMock = mockFetch({ [DETAIL_PATH]: () => jsonResponse(detailPayload()) });
+    const release = vi.fn();
+    const view = (count: number) => feed(tools.slice(0, count), release);
+    const labels = () => screen.getAllByText(/^Read file/).map(node => node.textContent);
+    const { rerender } = render(view(8));
+    const toggle = screen.getByTestId('tool-group-toggle');
+    expect(toggle).toHaveTextContent('2 earlier tool calls');
+    expect(labels()).toEqual(tools.slice(2, 8).map(item => item.lines[0]));
+    rerender(view(9));
+    expect(toggle).toHaveTextContent('3 earlier tool calls');
+    expect(labels()).toEqual(tools.slice(3, 9).map(item => item.lines[0]));
+    fireEvent.click(toggle);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(toggle).toHaveTextContent('Hide earlier');
+    expect(labels()).toHaveLength(9);
+    fireEvent.click(toggle);
+    expect(labels()).toEqual(tools.slice(3, 9).map(item => item.lines[0]));
+    fireEvent.click(toggle);
+    expect(fetchMock.calls).toHaveLength(0);
+    fireEvent.click(screen.getByText('Read file1'));
+    expect(release).toHaveBeenCalledTimes(3);
+    await screen.findByText('hello from terminal');
+    rerender(view(10));
+    expect(screen.getAllByTestId('tool-card')).toHaveLength(10);
+    expect(screen.getAllByTestId('tool-card')[0]).toContainElement(screen.getByTestId('tool-card-body'));
+    expect(fetchMock.calls).toHaveLength(1);
+    // Hiding earlier collapses an opened earlier call cleanly back to the newest six.
+    fireEvent.click(screen.getByTestId('tool-group-toggle'));
+    expect(labels()).toEqual(tools.slice(4, 10).map(item => item.lines[0]));
+    expect(screen.queryByTestId('tool-card-body')).toBeNull();
+  });
+
+  it('keeps an explicitly opened call mounted and focused when newer calls roll the list forward', async () => {
+    const fetchMock = mockFetch({ [DETAIL_PATH]: () => jsonResponse(detailPayload()) });
+    const view = (count: number) => feed(tools.slice(0, count));
+    const labels = () => screen.getAllByText(/^Read file/).map(node => node.textContent);
+    const { rerender } = render(view(6));
+    const firstButton = screen.getByRole('button', { name: /Read file1, expand/ });
+    firstButton.focus();
+    fireEvent.click(firstButton);
+    await screen.findByText('hello from terminal');
+
+    // Tool 7 and 8 arrive while tool 1 is open: tool 1 stays mounted, open, and focused.
+    rerender(view(8));
+    expect(screen.getByRole('button', { name: /Read file1, collapse/ })).toBe(firstButton);
+    expect(document.activeElement).toBe(firstButton);
+    expect(screen.getByTestId('tool-card-body')).toHaveTextContent('hello from terminal');
+    expect(screen.getAllByTestId('tool-card')).toHaveLength(8);
+    expect(screen.queryByTestId('tool-group-toggle')).toBeNull();
+    expect(fetchMock.calls).toHaveLength(1);
+
+    // Closing tool 1 restores the newest-6 fold cleanly.
+    fireEvent.click(firstButton);
+    expect(screen.queryByTestId('tool-card-body')).toBeNull();
+    expect(screen.getByTestId('tool-group-toggle')).toHaveTextContent('2 earlier tool calls');
+    expect(labels()).toEqual(tools.slice(2, 8).map(item => item.lines[0]));
+  });
+
+  it('preserves repeated spaces in compact tool titles', () => {
+    const exact = (text: string) => text;
+    render(feed([toolEntry({ id: 1, stable_id: 'space-1', lines: ['Read a  b.txt'] })]));
+    const label = screen.getByText('Read a  b.txt', { normalizer: exact });
+    expect(label).toHaveClass('whitespace-pre', 'text-ellipsis');
+    expect(label).not.toHaveClass('truncate');
+  });
+
+  it('preserves open tool details across approval resolution, list merges, splits, and inline switches', async () => {
+    mockFetch({
+      '/api/v1/sessions/s1/items/tool-2/detail': () => jsonResponse(detailPayload({ cmd: 'approval-cmd' })),
+      '/api/v1/sessions/s1/items/tool-3/detail': () => jsonResponse(detailPayload({ cmd: 'right-cmd' })),
+    });
+    const approval = toolEntry({
+      id: 2,
+      stable_id: 'tool-2',
+      tone: 'approval',
+      tool_status: 'waiting for approval',
+      lines: ['Read file2'],
+    });
+    const release = vi.fn();
+    const initial = [tools[0], approval, ...tools.slice(2, 8)];
+    const { rerender } = render(feed(initial, release));
+    expect(screen.getAllByTestId('tool-call-list')).toHaveLength(2);
+
+    // Open both the standalone approval card and the first call of the right-hand list.
+    fireEvent.click(screen.getByRole('button', { name: /Read file2, expand/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Read file3, expand/ }));
+    await waitFor(() => expect(screen.getAllByTestId('tool-card-body')).toHaveLength(2));
+
+    // Resolving approval merges both lists into one (with 6 newer calls after tool-2) using fresh objects.
+    const resolved = [
+      { ...tools[0] },
+      { ...approval, tone: 'running', tool_status: 'running', updated_seq: 9 },
+      ...tools.slice(2, 8).map(item => ({ ...item })),
+    ];
+    rerender(feed(resolved, release));
+    expect(screen.getAllByTestId('tool-call-list')).toHaveLength(1);
+    expect(screen.getByRole('button', { name: /Read file2, collapse/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('button', { name: /Read file3, collapse/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('tool-group-toggle')).toHaveTextContent('1 earlier tool call');
+    expect(screen.getAllByTestId('tool-card-body')).toHaveLength(2);
+
+    // Switching grouped -> inline -> grouped keeps both calls open.
+    act(() => useSessionStore.setState({ meta: metadata({ tool_output: 'inline' }) }));
+    expect(screen.queryByTestId('tool-call-list')).toBeNull();
+    expect(screen.getAllByTestId('tool-card-body')).toHaveLength(2);
+    act(() => useSessionStore.setState({ meta: metadata({ tool_output: 'grouped' }) }));
+    expect(screen.getAllByTestId('tool-call-list')).toHaveLength(1);
+    expect(screen.getAllByTestId('tool-card-body')).toHaveLength(2);
+
+    // Splitting back around approval keeps both calls open across the split.
+    rerender(feed(initial.map(item => ({ ...item })), release));
+    expect(screen.getAllByTestId('tool-call-list')).toHaveLength(2);
+    expect(screen.getAllByTestId('tool-card-body')).toHaveLength(2);
+
+    // Closing tool-2 after re-merge restores the newest-6 fold while keeping tool-3 open.
+    rerender(feed(resolved, release));
+    fireEvent.click(screen.getByRole('button', { name: /Read file2, collapse/ }));
+    expect(screen.getByTestId('tool-group-toggle')).toHaveTextContent('2 earlier tool calls');
+    expect(screen.queryByRole('button', { name: /Read file2/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /Read file3, collapse/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getAllByTestId('tool-card-body')).toHaveLength(1);
+  });
 });

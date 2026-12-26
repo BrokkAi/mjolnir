@@ -1656,6 +1656,7 @@ func TestRetiredHarnessRequiresExplicitDestroy(t *testing.T) {
 	session := store.CheckpointTestSession("retired-destroy")
 	session.State = core.SessionStateDestroying
 	resumeSaveSession(t, &session)
+	checkRemoved := commitUpgradeForDestroy(t, session.ID)
 	resumeMust(t, store.RetireTestHarness(session.ID))
 	state := testRuntimeStateLoadingTheStore(t)
 	committed, err := store.SubscribeCommittedState()
@@ -1693,6 +1694,7 @@ func TestRetiredHarnessRequiresExplicitDestroy(t *testing.T) {
 	if _, err := waitStartedLifecycle(ctx, started); err != nil {
 		t.Fatal(err)
 	}
+	checkRemoved()
 	retained, err = store.LoadRetiredHarnessSession(session.ID)
 	resumeMust(t, err)
 	if retained != nil {

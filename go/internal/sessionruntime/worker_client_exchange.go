@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // seconds is Rust's `Duration::as_secs_f64` printed with `{}`.
@@ -521,7 +522,7 @@ func (c *RelayClient) exchange(ctx context.Context, envelope *core.RelayRequestE
 
 // runExchange is the body of an exchange: write the frame, then read frames
 // until the reply that belongs to the request.
-func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, frame []byte, envelope *core.RelayRequestEnvelope, operation string, timeout *time.Duration, kind ExchangeKind, sessionID string, warningAfter time.Duration, hasWarning bool, action string, hasAction bool, started time.Time, progress *async.WatchSender[*[]string]) (string, error) {
+func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, frame []byte, envelope *core.RelayRequestEnvelope, operation string, timeout *time.Duration, kind ExchangeKind, sessionID string, warningAfter time.Duration, hasWarning bool, action string, hasAction bool, started time.Time, progress *async.WatchSender[*[]l10n.Message]) (string, error) {
 	if _, err := input.Write(frame); err != nil {
 		return "", fmt.Errorf("write relay %s request: %w", operation, RelayTransportDeadFromIO(err, kind))
 	}
@@ -565,7 +566,14 @@ func runExchange(ctx context.Context, input io.Writer, output *bufio.Reader, fra
 			}
 			if waiting, isWaiting := payload.(core.RelayResponsePayloadLiveBaselineWaiting); isWaiting {
 				if progress != nil {
-					blockers := waiting.Blockers
+					blockers := waiting.Words
+					if len(blockers) != len(waiting.Blockers) {
+						// Older workers send only the English blockers.
+						blockers = make([]l10n.Message, len(waiting.Blockers))
+						for i, b := range waiting.Blockers {
+							blockers[i] = l10n.Msg("%s", b)
+						}
+					}
 					progress.SendReplace(&blockers)
 				}
 				continue

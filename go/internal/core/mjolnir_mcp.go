@@ -291,3 +291,6 @@ func isToolNameChar(c rune) bool {
 	}
 	return false
 }
+
+func (t MjolnirMCPTool) DisplayName() string    { return "mj_" + t.Tool } //l10n:ignore MCP tool identifier prefix, identical in every language
+func (t MjolnirMCPTool) CanonicalTitle() string { return t.Server + "." + t.Tool }

@@ -187,6 +187,10 @@
       "one": "%d decisão",
       "other": "%d decisões"
     },
+    "%d earlier tool call": {
+      "one": "%d chamada de ferramenta anterior",
+      "other": "%d chamadas de ferramenta anteriores"
+    },
     "%d file changed. Pick one above to read its diff.": {
       "one": "%d arquivo alterado. Escolha um acima para ver as diferenças.",
       "other": "%d arquivos alterados. Escolha um acima para ver as diferenças."
@@ -479,6 +483,7 @@
     "At": "Commit atual",
     "At (commit)": "Commit inicial",
     "At (commit) and Keep only commits reachable from At and Diff base apply only on an isolated target.": "Commit inicial e Manter apenas os commits alcançáveis a partir do commit inicial e da base de comparação só se aplicam em um destino isolado.",
+    "At (commit) must be a full commit ID.": "Commit inicial deve ser um ID de commit completo.",
     "At least %v.": "No mínimo %v.",
     "At most %v.": "No máximo %v.",
     "Attach file": "Anexar arquivo",
@@ -572,6 +577,7 @@
     "Choose an agent. Mjolnir prepares its exact pinned version and opens its sign-in flow.": "Escolha um agente. O Mjolnir prepara a versão fixada exata e abre o fluxo de login.",
     "Choose an option and confirm. Cancel stops the turn.": "Escolha uma opção e confirme. Cancelar interrompe o turno.",
     "Choose an option and confirm. Decline refuses this call once; Cancel stops the turn.": "Escolha uma opção e confirme. Recusar rejeita esta chamada uma vez; Cancelar interrompe o turno.",
+    "Choose another account, or change the project or mounts above.": "Escolha outra conta ou altere o projeto ou as montagens acima.",
     "Choose where the session runs.": "Escolha onde a sessão é executada.",
     "Cleaning up": "Limpeza",
     "Click to open. Alt-click opens beside the current session.": "Clique para abrir. Alt-clique abre ao lado da sessão atual.",
@@ -640,6 +646,7 @@
     "Copy the address": "Copiar o endereço",
     "Copy the code": "Copiar o código",
     "Copy-on-write": "Cópia na gravação",
+    "Correct the Git start point above.": "Corrija o ponto de partida do Git acima.",
     "Could not apply notification action: %s": "Não foi possível executar a ação da notificação: %s",
     "Could not change notifications: %s": "Não foi possível alterar as notificações: %s",
     "Could not check what this Move would discard. The daemon log has the reason.": "Não foi possível verificar o que esta movimentação descartaria. O log do daemon indica o motivo.",
@@ -866,6 +873,7 @@
     "Hide %s": "Ocultar %s",
     "Hide Others": "Ocultar os outros",
     "Hide detail": "Ocultar o detalhe",
+    "Hide earlier": "Ocultar anteriores",
     "Hide form message": "Ocultar a mensagem do formulário",
     "Hide idle sub-agents": "Ocultar subagentes ociosos",
     "Hide sub-agents": "Ocultar subagentes",
@@ -937,6 +945,7 @@
     "Keep directory contents to discard (%s):": "Conteúdo do diretório de conservação a descartar (%s):",
     "Keep editing": "Continuar editando",
     "Keep only commits reachable from At and Diff base": "Manter apenas os commits alcançáveis a partir do commit inicial e da base de comparação",
+    "Keep only commits reachable from At and Diff base applies only to a single-repository project.": "Manter apenas os commits alcançáveis a partir do commit inicial e da base de comparação só se aplica a um projeto com um único repositório.",
     "Keep queued": "Manter na fila",
     "Keep-directory transfer": "Transferência do diretório de conservação",
     "Keyboard Shortcuts": "Atalhos de teclado",
@@ -1043,6 +1052,8 @@
     "Moving %s.": "Movendo %s.",
     "Moving to another target keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.": "Mover para outro destino mantém o id e a transcrição da sessão. Pacotes instalados e arquivos fora do espaço de trabalho declarado não são migrados quando o ambiente é reconstruído.",
     "Moving to another workspace keeps the session id and transcript. Installed packages and files outside the declared workspace are not migrated when the environment is rebuilt.": "Mover para outro espaço de trabalho mantém o id e a transcrição da sessão. Pacotes instalados e arquivos fora do espaço de trabalho declarado não são migrados quando o ambiente é reconstruído.",
+    "Muse Code supports one workspace root, so it cannot open a multi-repository project. Choose another account or a single-repository project.": "O Muse Code oferece suporte a uma única raiz de espaço de trabalho, então não pode abrir um projeto com vários repositórios. Escolha outra conta ou um projeto com um único repositório.",
+    "Muse Code supports one workspace root, so it cannot use additional mounts. Remove the additional mounts or choose another account.": "O Muse Code oferece suporte a uma única raiz de espaço de trabalho, então não pode usar montagens adicionais. Remova as montagens adicionais ou escolha outra conta.",
     "Mute": "Silenciar",
     "Mute session": "Silenciar sessão",
     "Muted": "Silenciada",
@@ -1715,6 +1726,7 @@
     "Where it runs is chosen when you create a session. Use a local Podman, Docker, or Apple container when you want the agent isolated from your normal host account.": "O local de execução é escolhido ao criar uma sessão. Use um contêiner local do Podman, Docker ou Apple quando quiser isolar o agente da sua conta normal do host.",
     "Where sessions run": "Onde as sessões são executadas",
     "While you are away, an agent that asks a question or needs permission is told that you are away and asked to do other useful work first. If it asks the same thing again, the request waits for you.": "Enquanto você está ausente, um agente que faz uma pergunta ou precisa de permissão é avisado de que você está ausente e orientado a fazer outro trabalho útil primeiro. Se ele pedir a mesma coisa de novo, a solicitação espera por você.",
+    "With Keep only commits reachable from At and Diff base, Diff base must be a full commit ID.": "Com Manter apenas os commits alcançáveis a partir do commit inicial e da base de comparação, Base de comparação deve ser um ID de commit completo.",
     "Withhold GitHub credentials": "Não fornecer as credenciais do GitHub",
     "Work complete": "Trabalho concluído",
     "Worker models": "Modelos dos agentes de trabalho",
@@ -1756,6 +1768,7 @@
     "dry in %dd %dh": "esgotado em %dd %dh",
     "dry in %dh %dm": "esgotado em %dh %dm",
     "dry now": "esgotado agora",
+    "ended after interrupt": "encerrada após interrupção",
     "exit %d": "código de saída %d",
     "exit status %d": "código de saída %d",
     "failed": "falhou",
@@ -1801,6 +1814,7 @@
     "upgrading…": "fazendo upgrade…",
     "usage-billed": "cobrado por uso",
     "verdict": "veredito",
+    "waiting for approval": "aguardando aprovação",
     "working tree": "cópia de trabalho",
     "· chat %s": "· chat %s",
     "… %d earlier message omitted": {

@@ -210,7 +210,7 @@ func (w *wakeTarget) Execute(command *core.CommandSpec) (core.CommandOutput, err
 		fenced := false
 		w.launch.With(func(record *worker.LaunchRecord) { fenced = record.State != "" })
 		if !fenced {
-			return core.CommandOutput{Status: 1}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte("absent\n")}, nil
 		}
 		return core.CommandOutput{}, nil
 	}
@@ -1135,6 +1135,7 @@ func TestFailedParkedMoveLeavesTheChildParkedAndMovable(t *testing.T) {
 		ctx := context.Background()
 		controller := wakingController(t, t.TempDir(), 0)
 		previous := *controller.State.Sessions.Index(core.LatchRelaySession)
+		requireNoError(t, os.WriteFile(filepath.Join(controller.Config.Profiles["codex"].Home, "auth.json"), []byte("{}"), 0o600))
 		controller.Config.Profiles["destination"] = controller.Config.Profiles["codex"]
 		channels, err := sessionruntime.SpawnSessionManager(ctx)
 		requireNoError(t, err)
