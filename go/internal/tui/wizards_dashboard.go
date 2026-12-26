@@ -61,7 +61,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 	case WizardStepMounts:
 		declareMountControls(form, wizard.Mounts())
 	case WizardStepReview:
-		_, canAttach := dashboard.reviewAttachments(wizard)
+		_, _, canAttach := dashboard.reviewAttachments(wizard)
 		submitEnabled := wizard.DeclareReviewExtras(dashboard, form)
 		declareReviewControls(form, wizard.HasBack(), canAttach, dashboard.offersAddMachine(wizard), submitEnabled)
 	case WizardStepBundle, WizardStepNewBundle, WizardStepProjectDirectory:
@@ -458,7 +458,7 @@ func (d *DashboardState) activateWizardReview(id WizardControl, wizard WizardDra
 	if action, handled := wizard.ActivateExtra(d, id); handled {
 		return action
 	}
-	_, canAttach := d.reviewAttachments(wizard)
+	_, _, canAttach := d.reviewAttachments(wizard)
 	switch id {
 	case WizardControlReviewAttachments:
 		if canAttach {

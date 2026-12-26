@@ -876,10 +876,10 @@ type ViewerPromptImage struct {
 //
 // Only the outcome crosses this boundary. The controller's own failure text
 // names profile homes, project paths and SSH hosts, so it stays on the
-// controller. A caller therefore gets one of two things: a Refusal, whose
-// sentence was written for it at the place the failure was produced, or a
-// generic internal failure carrying a reference that also appears in the
-// daemon log.
+// controller. A caller therefore gets one of three things: a Refusal, whose
+// sentence was written for it at the place the failure was produced, the
+// sentence for a daemon service that is not running, or a generic internal
+// failure carrying a reference that also appears in the daemon log.
 //
 //sumtype:decl
 type ActionOutcome interface {
@@ -913,6 +913,10 @@ type ActionOutcomeNotCancellable struct{}
 // act on, and the refusal says what it is.
 type ActionOutcomeRefused struct{ Refusal core.Refusal }
 
+// ActionOutcomeUnavailable means a daemon service the action needs is
+// not running. Words names it in the reader's language.
+type ActionOutcomeUnavailable struct{ Words l10n.Message }
+
 // ActionOutcomeFailed: the controller could not start the action, for a
 // reason that stays server-side. Reference is logged with the failure, so the
 // person who owns the daemon can find the entry that explains it.
@@ -922,6 +926,7 @@ func (ActionOutcomeAccepted) isActionOutcome()       {}
 func (ActionOutcomeSessionBusy) isActionOutcome()    {}
 func (ActionOutcomeNotCancellable) isActionOutcome() {}
 func (ActionOutcomeRefused) isActionOutcome()        {}
+func (ActionOutcomeUnavailable) isActionOutcome()    {}
 func (ActionOutcomeFailed) isActionOutcome()         {}
 
 // AcceptedOutcome is admitted, with no session id to report.
@@ -931,6 +936,7 @@ func (o ActionOutcomeAccepted) SessionID() *string     { return o.ID }
 func (ActionOutcomeSessionBusy) SessionID() *string    { return nil }
 func (ActionOutcomeNotCancellable) SessionID() *string { return nil }
 func (ActionOutcomeRefused) SessionID() *string        { return nil }
+func (ActionOutcomeUnavailable) SessionID() *string    { return nil }
 func (ActionOutcomeFailed) SessionID() *string         { return nil }
 
 func (ActionOutcomeAccepted) rejection() *apiError { return nil }
@@ -951,11 +957,12 @@ func (o ActionOutcomeRefused) rejection() *apiError {
 	}
 	return apiErrorFromRefusal(status, o.Refusal)
 }
+func (o ActionOutcomeUnavailable) rejection() *apiError {
+	return &apiError{status: http.StatusServiceUnavailable, message: o.Words.English(), words: o.Words}
+}
 func (o ActionOutcomeFailed) rejection() *apiError {
-	return newApiError(
-		http.StatusInternalServerError,
-		LifecycleFailureMessage("the controller could not start this action", nil, nil, o.Reference),
-	)
+	words := LifecycleFailureWords(l10n.Msg("the controller could not start this action"), nil, nil, o.Reference)
+	return &apiError{status: http.StatusInternalServerError, message: words.English(), words: words}
 }
 
 // ControllerRequest is one action with the channel its outcome returns on.
