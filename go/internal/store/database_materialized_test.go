@@ -13,6 +13,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func TestTranscriptPageAndOldUnsettledScanUseMetadataIndexes(t *testing.T) {
@@ -218,6 +219,50 @@ func repairMaterializedSessionIfCurrentTest(path string, materialized *core.Mate
 		return false, err
 	}
 	return repairMaterializedSessionIfCurrentTo(path, materialized, generation, ordinal, digest)
+}
+
+// A mirror restore drops a captured configuration change only when the
+// projection it seeds from already holds the change's outcome. A settlement
+// past the projection's frontier, as a projector committing between two
+// reads would leave, is not part of that projection.
+func TestSettledCommandsAreReadAtTheProjectionFrontier(t *testing.T) {
+	const child = "MJ_TEST_SETTLED_COMMANDS_AT_FRONTIER"
+	if _, ok := os.LookupEnv(child); !ok {
+		targets.NewIsolatedTest(targets.TestName("store", "TestSettledCommandsAreReadAtTheProjectionFrontier")).Env(child, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	record := session("session", "project")
+	if err := SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	db, err := open(DatabasePath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// The cut is at ordinal 5 and the projection's frontier at 10.
+	mailboxTestExec(t, db, `UPDATE materialized_sessions SET applied_event_ordinal=10, applied_event_digest=?1 WHERE session_id='session'`, EventDigest(10))
+	mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,terminal_ordinal,discarded) VALUES
+ ('session','settled',3,'',8,0),
+ ('session','at-frontier',3,'',10,0),
+ ('session','after-frontier',3,'',11,0),
+ ('session','accepted-after-cut',7,'',8,0),
+ ('session','unsettled',3,'',NULL,0),
+ ('session','discarded',3,'',8,1)`)
+	ids := []string{"settled", "at-frontier", "after-frontier", "accepted-after-cut", "unsettled", "discarded", "unknown"}
+	projection, _, settled, err := LoadMaterializedSessionWithSettledCommands("session", 5, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if projection == nil || projection.AppliedEventOrdinal != 10 {
+		t.Fatalf("projection = %+v, want frontier 10", projection)
+	}
+	want := map[string]struct{}{"settled": {}, "at-frontier": {}}
+	if !reflect.DeepEqual(settled, want) {
+		t.Fatalf("settled = %v, want %v", settled, want)
+	}
 }
 
 func TestProjectionRebuildPreservesMoveOwnedQueue(t *testing.T) {

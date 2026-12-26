@@ -449,8 +449,9 @@ func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.Cano
 	}
 	fields := selection.MirrorFields
 	var queued []core.CanonicalQueuedPrompt
+	var loaded *core.MaterializedSession
 	if fields.QueuedPrompts != nil {
-		queued, err = mirrorCutQueue(id, fields)
+		loaded, _, queued, err = loadMirrorCut(id, fields)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -467,14 +468,8 @@ func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.Cano
 	restoreQueue(&queued, fields.Mailbox.WakePrompts)
 	mailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
 	if fields.QueuedPrompts != nil {
-		if !(operation.QueueAdmissionStarted && adoptConfirmedMirrorReplayIDs(operation.AcceptedPreparation, queued, &mailbox)) {
-			loaded, _, err := store.LoadMaterializedSessionWithGeneration(id)
-			if err != nil {
-				return nil, nil, err
-			}
-			if loaded != nil {
-				dedupeMirrorReplayQueuedPrompts(loaded, queued, &mailbox)
-			}
+		if !(operation.QueueAdmissionStarted && adoptConfirmedMirrorReplayIDs(operation.AcceptedPreparation, queued, &mailbox)) && loaded != nil {
+			dedupeMirrorReplayQueuedPrompts(loaded, queued, &mailbox)
 		}
 	}
 	return queued, &mailbox, nil

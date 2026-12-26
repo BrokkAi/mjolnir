@@ -52,31 +52,36 @@ func restoreQueue(queuedPrompts *[]core.CanonicalQueuedPrompt, wakePrompts map[s
 	return droppedWakes
 }
 
-// mirrorCutQueue is the queue a restore from a mirror cut starts with: the
-// worker's queue at the cut without the configuration changes the projection
-// has since seen settle. Restore takes the configuration from the
-// projection, which can be newer than the cut, so it already holds their
-// outcome: sending one again would undo a later change to the same key
-// (#2936) or repeat a change whose result the user has already seen. A change
-// the projection has not seen settle is still outstanding and stays. Prompts
-// stay, because restore returns the workspace to the cut. The caller has
-// checked that the mirror captured a queue.
-func mirrorCutQueue(sessionID string, fields *core.SyncWorkerFields) ([]core.CanonicalQueuedPrompt, error) {
-	queue := cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
+// loadMirrorCut loads the projection, its generation and the queue a restore
+// from the cut in fields starts with: the worker's queue at the cut without
+// the configuration changes the projection has since seen settle. Restore
+// takes the configuration from the projection, which can be newer than the
+// cut, so it already holds their outcome: sending one again would undo a
+// later change to the same key (#2936) or repeat a change whose result the
+// user has already seen. A change the projection has not seen settle is
+// still outstanding and stays. Prompts stay, because restore returns the
+// workspace to the cut. The queue is nil when the mirror captured none; the
+// projection is nil when the session has none, and then nothing is dropped.
+func loadMirrorCut(sessionID string, fields *core.SyncWorkerFields) (*core.MaterializedSession, uint64, []core.CanonicalQueuedPrompt, error) {
+	var queue []core.CanonicalQueuedPrompt
 	var configIDs []string
-	for _, queued := range queue {
-		if queued.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
-			configIDs = append(configIDs, queued.CommandID)
+	if fields.QueuedPrompts != nil {
+		queue = cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
+		for _, queued := range queue {
+			if queued.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
+				configIDs = append(configIDs, queued.CommandID)
+			}
 		}
 	}
-	settled, err := store.LoadSettledCommands(sessionID, fields.Ordinal, configIDs)
+	projection, generation, settled, err := store.LoadMaterializedSessionWithSettledCommands(sessionID, fields.Ordinal, configIDs)
 	if err != nil {
-		return nil, err
+		return nil, 0, nil, err
 	}
-	return slices.DeleteFunc(queue, func(queued core.CanonicalQueuedPrompt) bool {
+	queue = slices.DeleteFunc(queue, func(queued core.CanonicalQueuedPrompt) bool {
 		_, done := settled[queued.CommandID]
 		return done && queued.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig
-	}), nil
+	})
+	return projection, generation, queue, nil
 }
 
 func readMirrorWorkerFields(sessionDir string, manifest *checkpoint.Manifest) (core.SyncWorkerFields, error) {
@@ -119,7 +124,7 @@ const (
 )
 
 func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFields, continueInterruptedTurn bool) (MirrorCanonical, error) {
-	loaded, generation, err := store.LoadMaterializedSessionWithGeneration(sessionID)
+	loaded, generation, cutQueue, err := loadMirrorCut(sessionID, &fields)
 	if err != nil {
 		return MirrorCanonical{}, err
 	}
@@ -236,10 +241,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	// active turn interrupted at F.
 	activeToSettle := settledCommandID
 	if fields.QueuedPrompts != nil {
-		canonical.QueuedPrompts, err = mirrorCutQueue(sessionID, &fields)
-		if err != nil {
-			return MirrorCanonical{}, err
-		}
+		canonical.QueuedPrompts = cutQueue
 		activeToSettle = ""
 		if fields.ActivePromptID != nil {
 			activeToSettle = *fields.ActivePromptID
