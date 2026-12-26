@@ -2007,7 +2007,12 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 				return daemonLifecycleResultMove{value: outcome}, nil
 			})
 		if err != nil {
-			slog.Warn("EC2 Move destination cleanup could not start", "session_id", id, "error", errorChainText(err))
+			if isUpgradeHandoffRefusal(err) {
+				// The cleanup stays pending for the replacement daemon.
+				slog.Debug("EC2 Move destination cleanup left to the replacement daemon", "session_id", id, "error", errorChainText(err))
+			} else {
+				slog.Warn("EC2 Move destination cleanup could not start", "session_id", id, "error", errorChainText(err))
+			}
 			continue
 		}
 		state := r
@@ -2022,7 +2027,9 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 				case checkErr != nil:
 					slog.Warn("could not check whether the EC2 Move destination cleanup remains pending", "session_id", sessionID, "error", errorChainText(err), "check_error", errorChainText(checkErr))
 				case pending:
-					// The lifecycle told the conversation of the failure.
+					// The Move failure already announced automatic cleanup. One that
+					// yielded to a daemon handoff ends done, so this is a retry this
+					// daemon makes.
 					slog.Warn("EC2 Move destination cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
 				}
 			}

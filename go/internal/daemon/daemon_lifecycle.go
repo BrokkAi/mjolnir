@@ -1351,9 +1351,10 @@ func (t *lifecycleTask) run() {
 			(shutdownCancel && (failure.cancellationOnly || failure.wakeBootPending)))
 	default:
 	}
-	if handedOff && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup) {
-		// The replacement owns the retained locator. This is
-		// neither a teardown failure nor a caller refusal.
+	// The replacement owns the retained locator. This is
+	// neither a teardown failure nor a caller refusal.
+	replacementOwnsCleanup := handedOff && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup)
+	if replacementOwnsCleanup {
 		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
 	}
 	if handedOff && kind == lifecycleKindArchiveStopped && result.Err != nil {
@@ -1367,8 +1368,10 @@ func (t *lifecycleTask) run() {
 	if err := state.ReloadController(ctx); err != nil {
 		reloadError := fmt.Sprintf("reload daemon state after lifecycle operation for %s: %s", sessionID, errorChainText(err))
 		slog.Error("could not reload the controller after a lifecycle operation", "session_id", sessionID, "reference", t.operationReference, "error", reloadError)
-		if result.Err == nil {
-			// The caller learns that the daemon's state may be stale.
+		// The caller learns that the daemon's state may be stale. A
+		// cleanup that yielded stays done: its waiters read an error as a
+		// retry this daemon still owns, and the replacement owns it.
+		if result.Err == nil && !replacementOwnsCleanup {
 			result = failedLifecycleResult(lifecycleFailureInternal(reloadError))
 		}
 	}
@@ -1530,8 +1533,9 @@ func (t *lifecycleTask) run() {
 			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "cancel_cause", cancelCause, "error", detail)
 		}
 	}
+	// The retry owner reports the failure once across attempts.
 	var failureNotice *l10n.Message
-	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted && !unsavedWake {
+	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !failure.retryScheduled && !handedOff && lifecycleWasAccepted && !unsavedWake {
 		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
 	} else if result.Err == nil && isMove {

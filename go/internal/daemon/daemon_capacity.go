@@ -28,6 +28,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -90,9 +91,10 @@ func (r *RuntimeState) newContainerCapacityLease(sessionID string) containerCapa
 // Its owner calls Drop on every exit path. Copies share one release.
 type containerAdmission struct {
 	// held is the create admission lock while this admission keeps it.
-	held    *admissionGuard
-	lease   *containerCapacityLease
-	warning *string
+	held  *admissionGuard
+	lease *containerCapacityLease
+	// warning is the overcommit notice, in pieces for each reader.
+	warning *l10n.Message
 	// allocation is the size this admission decided: the launch's own, or the
 	// default resolved from this admission's capacity sample. The caller
 	// provisions exactly this size.
@@ -784,15 +786,14 @@ func (r *RuntimeState) admitContainerLaunch(ctx context.Context, launch containe
 	if template.hardLimit && capacity.Refuses(allocation, true) {
 		return containerAdmission{}, capacityRefusal(capacity, allocation, template.reason)
 	}
-	var warning *string
+	var warning *l10n.Message
 	if words, overcommitted := capacity.OvercommitWords(allocation); overcommitted {
-		text := words.English()
-		warning = &text
+		warning = &words
 		attributes := []any{"target_id", targetID}
 		if sessionID != nil {
 			attributes = append(attributes, "session_id", *sessionID)
 		}
-		slog.Warn("container capacity overcommitted", append(attributes, "detail", text)...)
+		slog.Warn("container capacity overcommitted", append(attributes, "detail", words.English())...)
 		if sessionID != nil {
 			r.pushNoticeMsg(*sessionID, words)
 		}

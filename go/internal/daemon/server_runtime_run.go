@@ -830,18 +830,11 @@ func publishPhoneActionStart(startedAction phoneActionStarted, activeActions map
 	startedSessionID := startedAction.sessionID
 	// Registration turned review off for a session it cannot
 	// review; tell whoever asked for it.
-	var startedNotices []string
+	var startedNotices []l10n.Message
 	if startedAction.reviewNotice != nil {
 		startedNotices = append(startedNotices, *startedAction.reviewNotice)
 	}
-	if startedAction.capacityWarning != nil {
-		startedNotices = append(startedNotices, *startedAction.capacityWarning)
-	}
-	var startedNotice *string
-	if len(startedNotices) != 0 {
-		joined := strings.Join(startedNotices, "\n")
-		startedNotice = &joined
-	}
+	startedNotices = append(startedNotices, startedAction.createNotices...)
 	var publication error
 	if _, known := actionCancellations[startedAction.actionID]; !known {
 		publication = errors.New("phone action completed before its provisional session was published")
@@ -860,7 +853,7 @@ func publishPhoneActionStart(startedAction phoneActionStarted, activeActions map
 	// point at: that is what its request was waiting for.
 	var outcome server.ActionOutcome
 	if publication == nil {
-		outcome = server.ActionOutcomeAccepted{ID: &startedSessionID, Notice: startedNotice}
+		outcome = server.ActionOutcomeAccepted{ID: &startedSessionID, Notices: startedNotices}
 	} else {
 		// Publication fails only for reasons this loop
 		// words itself -- a race for the new session, or
