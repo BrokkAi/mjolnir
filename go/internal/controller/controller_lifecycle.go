@@ -1666,7 +1666,7 @@ func (c *Controller) PreflightOriginDeltaSuspension(ctx context.Context, admissi
 }
 
 func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins *map[string]core.AcceptedOrigin, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
-	if consent.WithoutCheckpoint || consent.HistoryOnly {
+	if !consent.CapturesGit() {
 		return map[string]core.AcceptedOrigin{}, nil
 	}
 	if moveKeep == nil && c.missingCheckout(sessionID, executor) != "" {

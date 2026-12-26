@@ -925,7 +925,17 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		!consent.WithoutCheckpoint && ownsEnvironment && record.Target != nil &&
 		(offline || !consent.HistoryOnly && (record.State == core.SessionStateRunning ||
 			record.State == core.SessionStateDisconnected || record.State == core.SessionStateCheckpointing))
-	if recordAcceptance {
+	// A retry can fill in missing origins without replacing the target's stop acceptance.
+	inventory := recordAcceptance
+	if origin == core.LifecycleOriginPerson && consent.CapturesGit() && ownsEnvironment &&
+		record.Target != nil && record.State == core.SessionStateClosing {
+		stored, err := blocking(ctx, func() (map[string]core.AcceptedOrigin, error) { return store.LoadClosingAcceptedOrigins(sessionID) })
+		if err != nil {
+			return nil, err
+		}
+		inventory = len(stored) == 0
+	}
+	if inventory {
 		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 		// Both the inventory and the acceptance record
 		// read and write the target, so both run with

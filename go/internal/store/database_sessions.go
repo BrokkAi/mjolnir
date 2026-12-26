@@ -2426,16 +2426,14 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 		}
 		var consentJSON any
 		if consent != nil {
-			// The acceptance that moved the session to Closing decided its
-			// origins; a repeated Suspend keeps them whatever it passes.
+			// The first acceptance that records origins decides them. Later acceptances keep them.
 			origins := acceptedOrigins
 			if previous.State == core.SessionStateClosing {
 				stored, err := loadClosingConsentRecordWith(tx, record.ID)
 				if err != nil {
 					return core.SessionRecord{}, err
 				}
-				origins = nil
-				if stored != nil {
+				if stored != nil && len(stored.AcceptedOrigins) > 0 {
 					origins = stored.AcceptedOrigins
 				}
 			}

@@ -8,14 +8,18 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -23,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
+	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
 // childCloseReconnectTarget is the relay target `reconnect_plan` gives for the
@@ -435,4 +440,242 @@ func TestFencedDeadWorkerInPlaceMoveClose(t *testing.T) {
 		t.Fatal("the closed child's history lost its final event")
 	}
 	parkedMust(t, channels.Shutdown.Shutdown(ctx))
+}
+
+// A parent's close must send an owner through Suspend acceptance. This
+// records the absence of an origin before the worker captures the clone.
+func TestParentCloseOfAnOwningChildCapturesACloneWithoutARemote(t *testing.T) {
+	captureOwningChild(t, nil)
+}
+
+func TestRetryHistoryOnlyWithFullSuspend(t *testing.T) {
+	captureOwningChild(t, func(ctx context.Context, state *RuntimeState, id string) error {
+		return state.SuspendSessionWithConsent(ctx, id, core.SuspendConsent{Interrupt: true, DiscardUntracked: true})
+	})
+}
+
+func TestRetryHistoryOnlyWithOrchestratorClose(t *testing.T) {
+	captureOwningChild(t, func(ctx context.Context, state *RuntimeState, id string) error {
+		_, err := state.closeOrchestrator(ctx, id)
+		return err
+	})
+}
+
+func captureOwningChild(t *testing.T, retryHistoryOnly func(context.Context, *RuntimeState, string) error) {
+	t.Helper()
+	workerBinary := core.TestWorkerExecutable()
+	const child = "MJ_TEST_NO_REMOTE_OWNER"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			Env("MJ_WORKER_BINARY", workerBinary).
+			IsolatedStore(t.TempDir()))
+		return
+	}
+
+	ctx := t.Context()
+	installIsolatedWriter(t)
+	root := core.ShortTempDir(t)
+	workerRoot := filepath.Join(root, core.LatchRelaySession)
+	seedLiveSession(t, root, workerRoot)
+	liveMust(t, copyExecutable(workerBinary, filepath.Join(workerRoot, "hel")))
+	workspace, err := store.CreateWorkspace("owner")
+	liveMust(t, err)
+	const parentID = "0123456789abcdef0123456789abcdef"
+	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	session := controller.ManagedCloneSession(controller.CommittedRepository(t), core.LatchRelaySession)
+	session.WorkspaceID = workspace.ID
+	_, _, err = core.ConfigUpdate(func(cfg *core.Config) (struct{}, error) {
+		cfg.Targets[session.TargetTemplateID] = core.TargetTemplateLocalBare{}
+		return struct{}{}, nil
+	})
+	liveMust(t, err)
+	session.State = core.SessionStateRunning
+	session.NoProjectMemory = true
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	localCheckout := *session.ProjectDirectory
+	file := filepath.Join(localCheckout, "tracked")
+	liveMust(t, os.WriteFile(file, []byte("committed\n"), 0o644))
+	store.TestGit(localCheckout, []string{"add", "tracked"})
+	store.TestGit(localCheckout, []string{"-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "unpushed"})
+	head := store.TestGit(localCheckout, []string{"rev-parse", "HEAD"})
+	liveMust(t, os.WriteFile(file, []byte("edited\n"), 0o644))
+	relation := runtimeTestSubagent(session.ID, parentID)
+	relation.Orchestrator = true
+	resumeRegisterSubagent(t, &session, relation, true)
+	if retryHistoryOnly != nil {
+		// The original stop was interrupted after acceptance and before capture.
+		_, err = store.SaveSuspensionIntentWithOriginsWithCommit(&session, nil, &core.SuspendConsent{HistoryOnly: true}, nil, false, nil, core.CloseKindSuspend, func() error { return nil })
+		liveMust(t, err)
+		stored, err := store.ReadDurableSessionRecord(session.ID)
+		liveMust(t, err)
+		if stored.State != core.SessionStateClosing {
+			t.Fatalf("accepted state = %v", stored.State)
+		}
+	}
+	loaded, err := controller.ControllerLoad()
+	liveMust(t, err)
+	backend, err := targets.BackendLocator(session.Target, &session, &loaded.Config)
+	liveMust(t, err)
+	launch, err := workerlaunch.CurrentWorkerLaunchConfig(&loaded.Config, &loaded.State, session.ID, &backend)
+	liveMust(t, err)
+	launch.Cwd = localCheckout
+	launch.HarnessHome = filepath.Join(workerRoot, "profile")
+	launch.BridgeCommand = "/usr/bin/false"
+	launch.RunMode = core.WorkerRunModeCheckpointOnly
+	launch.Subagents.Mode = core.SubagentPolicyMjolnir
+	if retryHistoryOnly != nil {
+		// Reattach the checkpoint worker for this stop instead of launching a harness.
+		op, err := core.NewCommandID("origin-delta-suspend")
+		liveMust(t, err)
+		scope := core.SuspendCapture{Operation: op, Checkout: localCheckout}
+		liveMust(t, core.WorkerSuspendWrite(workerRoot, core.WorkerSuspendAccepted, scope))
+		launch.SuspendCapture = &scope
+	}
+	encodedLaunch, err := core.SerdeJSON(launch)
+	liveMust(t, err)
+	liveMust(t, os.WriteFile(filepath.Join(workerRoot, "launch.json"), encodedLaunch, 0o666))
+	empty := core.MaterializedSessionEmpty(session.ID)
+	liveMust(t, store.SaveMaterializedSession(&empty))
+	nativeDir := filepath.Join(workerRoot, "profile", "sessions", "2026", "08", "14")
+	liveMust(t, os.MkdirAll(nativeDir, 0o777))
+	liveMust(t, os.WriteFile(filepath.Join(nativeDir, "rollout-native-session.jsonl"), []byte("{\"type\":\"session_meta\",\"payload\":{\"id\":\"native-session\"}}\n"), 0o666))
+
+	workerContext, stopWorker := context.WithCancel(context.Background())
+	workerDone := make(chan error, 1)
+	workerRunning := true
+	go func() {
+		cmd := exec.CommandContext(workerContext, workerBinary, "-test.run=^TestOwningChildCheckpointWorker$", "-test.v")
+		cmd.Env = append(os.Environ(), "MJ_TEST_OWNING_CHILD_ROOT="+workerRoot)
+		out, e := core.RunWithInput(cmd, nil)
+		if e != nil || !out.Status.Success() {
+			workerDone <- fmt.Errorf("%v %s", e, append(out.Stdout, out.Stderr...))
+			return
+		}
+		workerDone <- nil
+	}()
+	defer func() {
+		stopWorker()
+		if workerRunning {
+			select {
+			case err := <-workerDone:
+				if err != nil {
+					t.Logf("real worker: %v", err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Error("real worker did not stop")
+			}
+		}
+	}()
+	for accepting := time.Now().Add(10 * time.Second); ; {
+		if _, err := os.Stat(filepath.Join(workerRoot, "control.sock")); err == nil {
+			break
+		}
+		select {
+		case err := <-workerDone:
+			workerRunning = false
+			t.Fatalf("real worker exited before accepting: %v", err)
+		default:
+		}
+		if time.Now().After(accepting) {
+			t.Fatal("real worker never accepted")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	reconnect := childCloseReconnectTarget(t, workerRoot)
+	channels, err := sessionruntime.SpawnSessionManager(ctx)
+	liveMust(t, err)
+	t.Cleanup(channels.Shutdown.Close)
+	channels.Control.InstallSyncRepositoryProvider(func(id string, repos *[]core.SyncRepository) (sessionruntime.SyncInputs, error) {
+		if retryHistoryOnly != nil && repos != nil {
+			consent, err := store.LoadClosingConsent(id)
+			if err != nil {
+				return sessionruntime.SyncInputs{}, err
+			}
+			origins, err := store.LoadClosingAcceptedOrigins(id)
+			if err != nil {
+				return sessionruntime.SyncInputs{}, err
+			}
+			if consent == nil || !consent.CapturesGit() || len(origins) == 0 {
+				return sessionruntime.SyncInputs{}, fmt.Errorf("expected Git capture with accepted origins, got consent=%+v origins=%v", consent, origins)
+			}
+		}
+		return loaded.LiveSyncInputs(id, core.ProcessExecutor{}, repos)
+	})
+	liveMust(t, channels.Targets.Send([]sessiontypes.RelaySessionTarget{reconnect}))
+	_, err = channels.Control.WaitForSession(ctx, core.LatchRelaySession, 10*time.Second)
+	liveMust(t, err)
+	recovery := channels.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(channels.Control, recovery)
+	state := runtimeStateNewWithControllerLoader(channels.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	closeCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	if retryHistoryOnly != nil {
+		err = retryHistoryOnly(closeCtx, state, session.ID)
+	} else {
+		api := NewApiBackend(channels.Control.Client(), state.SessionState, delegationExports{state})
+		request := core.SubagentToolRequest{
+			RequestID:   "close",
+			CreatedAtMs: core.EpochMillis(),
+			Action:      core.SubagentToolActionCloseAgent{ChildSessionID: session.ID},
+		}
+		_, err = api.executeSubagentToolDurableWithPeer(closeCtx, parentID, request, core.PeerEvidenceFromMailbox(false), nil)
+	}
+	if err != nil {
+		t.Fatal(errorChainText(err))
+	}
+	checkOwningChildSnapshot(t, &session, head)
+}
+
+func checkOwningChildSnapshot(t *testing.T, session *core.SessionRecord, head string) {
+	t.Helper()
+	m, err := store.LoadPublishedGeneration(session.ID)
+	liveMust(t, err)
+	if m == nil || !m.IsSealed {
+		t.Fatal("missing sealed generation")
+	}
+	data, _, err := m.ReadManifest()
+	liveMust(t, err)
+	var manifest checkpoint.Manifest
+	liveMust(t, json.Unmarshal(data, &manifest))
+	dir := core.CurrentDataLayout().SessionMirrorBuildDir(session.ID, "")
+	_, err = checkpoint.VerifyPublishedMirror(dir, manifest)
+	liveMust(t, err)
+	var snapshot checkpoint.WorkspaceSnapshot
+	for _, part := range manifest.Files {
+		path := filepath.Join(dir, part.Storage)
+		switch filepath.Base(part.Path) {
+		case "metadata.json":
+			if strings.HasPrefix(part.Path, "git/") {
+				meta, err := os.ReadFile(path)
+				liveMust(t, err)
+				liveMust(t, json.Unmarshal(meta, &snapshot.Metadata))
+			}
+		case "pack":
+			snapshot.Pack = &path
+		}
+	}
+	dest := t.TempDir()
+	store.TestGit(dest, []string{"clone", session.ManagedWorktree.SourceRepository, "."})
+	_, err = checkpoint.RestoreWorkspaceSnapshot(checkpoint.SystemGit{}, snapshot, dest)
+	liveMust(t, err)
+	if got := store.TestGit(dest, []string{"rev-parse", "HEAD"}); got != head {
+		t.Fatalf("head %s want %s", got, head)
+	}
+	edit, err := os.ReadFile(filepath.Join(dest, "tracked"))
+	liveMust(t, err)
+	if string(edit) != "edited\n" {
+		t.Fatalf("dirty edit %q", edit)
+	}
+}
+
+func TestOwningChildCheckpointWorker(t *testing.T) {
+	root := os.Getenv("MJ_TEST_OWNING_CHILD_ROOT")
+	if root == "" {
+		return
+	}
+	launch, err := core.WorkerLaunchConfigRead(filepath.Join(root, "launch.json"))
+	liveMust(t, err)
+	liveMust(t, worker.RunDaemon(t.Context(), root, launch))
 }

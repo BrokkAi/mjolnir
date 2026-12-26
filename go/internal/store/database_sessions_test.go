@@ -803,15 +803,36 @@ func TestRepeatedSuspendKeepsTheOriginsItsFirstAcceptanceRecorded(t *testing.T) 
 	defer writer.Shutdown()
 	first := map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindURL, URL: "https://example.test/repo"}}
 	other := map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindNoOrigin}}
+	t.Run("history only then two Git captures", func(t *testing.T) {
+		record := session("history-only", "project")
+		record.State = core.SessionStateRunning
+		dtOK(t, SaveSession(&record))
+		dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, &core.SuspendConsent{HistoryOnly: true}, nil, false, nil, core.CloseKindSuspend))
+		for _, origins := range []map[string]core.AcceptedOrigin{first, other} {
+			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, &core.SuspendConsent{}, origins, false, nil, core.CloseKindSuspend))
+			dtEqual(t, dtMust(LoadClosingAcceptedOrigins(record.ID)), first)
+		}
+	})
+	t.Run("history only between Git captures", func(t *testing.T) {
+		record := session("history-between", "project")
+		record.State = core.SessionStateRunning
+		dtOK(t, SaveSession(&record))
+		dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, &core.SuspendConsent{}, first, false, nil, core.CloseKindSuspend))
+		dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, &core.SuspendConsent{HistoryOnly: true}, nil, false, nil, core.CloseKindSuspend))
+		dtEqual(t, dtMust(LoadClosingAcceptedOrigins(record.ID)), first)
+		dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, &core.SuspendConsent{}, other, false, nil, core.CloseKindSuspend))
+		dtEqual(t, dtMust(LoadClosingAcceptedOrigins(record.ID)), first)
+	})
 	for _, tc := range []struct {
 		name     string
 		id       string
 		accepted map[string]core.AcceptedOrigin
 		repeated map[string]core.AcceptedOrigin
+		want     map[string]core.AcceptedOrigin
 	}{
-		{"origins recorded, repeat records none", "repeat-none", first, map[string]core.AcceptedOrigin{}},
-		{"origins recorded, repeat passes others", "repeat-others", first, other},
-		{"no origins recorded, repeat passes some", "unrecorded", map[string]core.AcceptedOrigin{}, other},
+		{"origins recorded, repeat records none", "repeat-none", first, map[string]core.AcceptedOrigin{}, first},
+		{"origins recorded, repeat passes others", "repeat-others", first, other, first},
+		{"no origins recorded, repeat passes some", "unrecorded", map[string]core.AcceptedOrigin{}, other, other},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := session(tc.id, "project")
@@ -821,9 +842,7 @@ func TestRepeatedSuspendKeepsTheOriginsItsFirstAcceptanceRecorded(t *testing.T) 
 			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, tc.accepted, false, nil, core.CloseKindSuspend))
 			dtEqual(t, loadedSession(LoadSessionRecord(record.ID)).State, core.SessionStateClosing)
 			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, tc.repeated, false, nil, core.CloseKindSuspend))
-			if got := dtMust(LoadClosingAcceptedOrigins(record.ID)); !reflect.DeepEqual(got, tc.accepted) {
-				t.Fatalf("accepted origins after a repeated Suspend %+v, want the first acceptance's %+v", got, tc.accepted)
-			}
+			dtEqual(t, dtMust(LoadClosingAcceptedOrigins(record.ID)), tc.want)
 			dtOK(t, RollbackSuspensionAcceptance(&record, false))
 			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, other, false, nil, core.CloseKindSuspend))
 			if got := dtMust(LoadClosingAcceptedOrigins(record.ID)); !reflect.DeepEqual(got, other) {

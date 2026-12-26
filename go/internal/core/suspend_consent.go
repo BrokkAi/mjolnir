@@ -273,6 +273,9 @@ type SuspendConsent struct {
 	HistoryOnly bool `json:"history_only,omitempty"`
 }
 
+// CapturesGit reports whether the acceptance authorizes a Git checkpoint.
+func (c *SuspendConsent) CapturesGit() bool { return !c.WithoutCheckpoint && !c.HistoryOnly }
+
 // Validate refuses a history-only suspend that also skips the checkpoint.
 func (c *SuspendConsent) Validate() error {
 	if c.WithoutCheckpoint && c.HistoryOnly {
