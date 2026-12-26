@@ -159,11 +159,10 @@ func TestQuotaResetIsReadFromTheReplyAsAPersonSeesIt(t *testing.T) {
 	materialized.LastTurnOutcome = &core.MaterializedTurnOutcome{CommandID: "prompt", TurnStartPosition: &start, CompletedOrdinal: 3, CompletedAtMs: 1_000}
 	relay := core.NewRelaySnapshot("quota-session")
 	snapshot := &core.ManagedSessionSnapshot{Materialized: materialized, Operational: core.NewSharedSnapshot(relay.OperationalState())}
-	texts := messages(snapshot)
-	if len(texts) != 1 {
-		t.Fatalf("read %q, want the one reply", texts)
+	text, ok := message(snapshot)
+	if !ok {
+		t.Fatal("the reply was not read")
 	}
-	text := texts[0]
 	const observedMs = 1_800_000_000_000
 	if reset := accounts.MessageReset(text, observedMs); reset == nil || !reset.Relative || reset.At != observedMs/1000+40 {
 		t.Fatalf("reset from %q = %+v, want 40 seconds after the refusal", text, reset)

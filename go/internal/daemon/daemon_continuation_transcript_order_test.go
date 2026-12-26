@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	acpschema "github.com/BrokkAi/acp-go/schema"
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -57,69 +58,135 @@ func TestContinuationEvidenceOrdinalFollowsAResumedEarlierReply(t *testing.T) {
 	}
 }
 
-// The reset is read from a reply that may have drawn last in the ended turn,
-// not from the reply that began last. An item's write ordinal is when it was
-// last written, drawing or not.
-func TestQuotaResetIsReadFromAReplyThatMayHaveDrawnLast(t *testing.T) {
+// orderChunk is one agent message chunk of a turn that starts at 2 and ends
+// at 9.
+type orderChunk struct {
+	id      string
+	text    string
+	ordinal uint64
+	// late is a chunk that arrives after the turn ended.
+	late bool
+}
+
+// orderTurn feeds the chunks to a real relay snapshot, which records the
+// reply that last drew while the turn ran, and folds them into transcript
+// items as the projection does: one item per message ID at the position of
+// its first chunk, last written at its latest chunk.
+func orderTurn(t *testing.T, chunks []orderChunk) *core.ManagedSessionSnapshot {
+	t.Helper()
+	const start, completed = 2, 9
+	relay := core.NewRelaySnapshot("order-session")
+	began := false
+	items := []*core.TranscriptItem{}
+	byID := map[string]*core.TranscriptItem{}
+	for _, c := range chunks {
+		if !began && c.ordinal > start {
+			// The turn's start forgets the previous turn's reply.
+			relay.LastReplyItemID, relay.LastReplyItemOrdinal, relay.LastReplyItemKnown = "", 0, true
+			began = true
+		}
+		relay.Execution = core.RelayExecutionStateRunning
+		if c.late {
+			relay.Execution = core.RelayExecutionStateIdle
+		}
+		messageID := acpschema.MessageId(c.id)
+		event := core.RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{
+			Kind: acpschema.SessionUpdateKindAgentMessageChunk,
+			AgentMessageChunk: &acpschema.ContentChunk{MessageID: &messageID, Content: acpschema.ContentBlock{
+				Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: c.text},
+			}},
+		}}
+		if _, err := relay.ApplySessionUpdate(&event, c.ordinal, 0); err != nil {
+			t.Fatal(err)
+		}
+		chunk, err := json.Marshal(map[string]any{"content": map[string]string{"type": "text", "text": c.text}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if item := byID[c.id]; item != nil {
+			body := item.Body.(core.TranscriptBodyAgent)
+			body.Chunks = append(body.Chunks, chunk)
+			item.Body = body
+			written := c.ordinal
+			item.LatestContentEventOrdinal = &written
+			continue
+		}
+		written := c.ordinal
+		item := &core.TranscriptItem{StableID: "agent:" + c.id, Position: c.ordinal, LatestContentEventOrdinal: &written,
+			Body: core.TranscriptBodyAgent{Chunks: []json.RawMessage{chunk}}}
+		byID[c.id] = item
+		items = append(items, item)
+	}
+	relay.Execution = core.RelayExecutionStateIdle
+	snapshot := orderSnapshot(start, completed, items...)
+	snapshot.Operational = core.NewSharedSnapshot(relay.OperationalState())
+	return snapshot
+}
+
+// The reset is read from the reply that last drew in the ended turn, which
+// the worker records, not from the reply that began last or the one written
+// last: every chunk moves an item's write ordinal, drawing or not, during the
+// turn or after it.
+func TestQuotaResetIsReadFromTheReplyThatDrewLast(t *testing.T) {
 	const observedMs = 1_800_000_000_000
-	// The turn ends at 9. Every case reads a reset 40 seconds after the
-	// refusal unless it says noReset.
 	cases := []struct {
-		name    string
-		items   []*core.TranscriptItem
-		noReset bool
+		name   string
+		chunks []orderChunk
+		// diagnostic is the provider's message, when it sent one.
+		diagnostic string
+		// older drops what the worker knows, as a worker before it was
+		// recorded does.
+		older bool
+		// pull moves the first item to the end of the transcript, as an
+		// item written after it left the trimmed window is.
+		pull bool
 	}{
-		{"an earlier reply resumes to report the limit", []*core.TranscriptItem{
-			orderReply(t, 2, 6, "Working.", "\nUsage limit reached. Resets in 40s"),
-			orderReply(t, 3, 4, "Checking the tests."),
-		}, false},
-		{"an earlier reply resumes with a chunk that draws nothing", []*core.TranscriptItem{
-			orderReply(t, 2, 6, "Checking the tests.", "\n"),
-			orderReply(t, 3, 4, "Usage limit reached. Resets in 40s"),
-		}, false},
-		{"the reply that began last draws nothing", []*core.TranscriptItem{
-			orderReply(t, 2, 5, "Working.", "\nUsage limit reached. Resets in 40s"),
-			orderReply(t, 3, 4, "Let me retry."),
-			orderReply(t, 6, 6, "\n\x1b[0m"),
-		}, false},
-		{"a reply begun before the prompt resumes in the turn", []*core.TranscriptItem{
-			orderReply(t, 1, 7, "Usage limit reached. Resets in 10s", "\nStill going."),
-			orderReply(t, 3, 4, "Usage limit reached. Resets in 40s"),
-		}, false},
-		{"a reply begun before the prompt resumes after leaving the window", []*core.TranscriptItem{
-			orderReply(t, 3, 4, "Usage limit reached. Resets in 40s"),
-			orderReply(t, 1, 7, "Usage limit reached. Resets in 10s", "\nStill going."),
-		}, false},
-		{"an earlier reply is written after the turn ends", []*core.TranscriptItem{
-			orderReply(t, 2, 10, "Usage limit reached. Resets in 10s", "\nLater output."),
-			orderReply(t, 3, 4, "Usage limit reached. Resets in 40s"),
-		}, false},
-		{"only an earlier reply written after the turn ends states a reset", []*core.TranscriptItem{
-			orderReply(t, 2, 10, "Usage limit reached. Resets in 10s", "\nLater output."),
-			orderReply(t, 3, 4, "Checking the tests."),
-		}, true},
-		{"the reply that began last is written after the turn ends", []*core.TranscriptItem{
-			orderReply(t, 2, 5, "Checking the tests."),
-			orderReply(t, 3, 10, "Usage limit reached. Resets in 40s", "\n"),
-		}, false},
+		{name: "an earlier reply resumes to report the limit", chunks: []orderChunk{
+			{"a", "Working.", 3, false}, {"b", "Checking the tests.", 4, false},
+			{"a", "\nUsage limit reached. Resets in 40s", 6, false},
+		}},
+		{name: "an earlier reply with a stale reset gets a chunk that draws nothing", chunks: []orderChunk{
+			{"a", "Usage limit reached. Resets in 10s", 3, false}, {"b", "Usage limit reached. Resets in 40s", 4, false},
+			{"a", "\n", 6, false},
+		}},
+		{name: "the provider states the reset and an earlier reply gets a chunk that draws nothing", chunks: []orderChunk{
+			{"a", "Usage limit reached. Resets in 10s", 3, false}, {"b", "Usage limit reached.", 4, false},
+			{"a", "\n", 6, false},
+		}, diagnostic: "Resets in 40s"},
+		{name: "an earlier reply is written after the turn ends", chunks: []orderChunk{
+			{"a", "Usage limit reached. Resets in 10s", 3, false}, {"b", "Usage limit reached. Resets in 40s", 4, false},
+			{"a", "\nLater output.", 10, true},
+		}},
+		{name: "the reply that began last draws nothing", chunks: []orderChunk{
+			{"a", "Usage limit reached. Resets in 40s", 3, false}, {"b", "\n\x1b[0m", 5, false},
+		}},
+		{name: "the reply that began last draws nothing, from an older worker", chunks: []orderChunk{
+			{"a", "Usage limit reached. Resets in 40s", 3, false}, {"b", "\n\x1b[0m", 5, false},
+		}, older: true},
+		{name: "a reply begun before the prompt resumes after leaving the window", chunks: []orderChunk{
+			{"p", "Usage limit reached. Resets in 10s", 1, false}, {"b", "Usage limit reached. Resets in 40s", 3, false},
+			{"p", "\nStill going.", 6, false},
+		}, pull: true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			snapshot := orderSnapshot(2, 9, tc.items...)
-			var reset *accounts.StatedReset
-			for _, text := range messages(snapshot) {
-				if reset = accounts.MessageReset(text, observedMs); reset != nil {
-					break
-				}
+			snapshot := orderTurn(t, tc.chunks)
+			if tc.diagnostic != "" {
+				snapshot.Materialized.LastTurnOutcome.Diagnostic = &core.TurnDiagnostic{Message: tc.diagnostic}
 			}
-			if tc.noReset {
-				if reset != nil {
-					t.Fatalf("reset = %+v, want none", reset)
-				}
-				return
+			if tc.older {
+				snapshot.Operational.Mut().LastReplyItemKnown = false
 			}
-			if reset == nil || !reset.Relative || reset.At != observedMs/1000+40 {
-				t.Fatalf("reset = %+v, want 40 seconds after the refusal", reset)
+			if tc.pull {
+				transcript := snapshot.Materialized.Transcript
+				snapshot.Materialized.Transcript = append(transcript[1:], transcript[0])
+			}
+			text, ok := message(snapshot)
+			if !ok {
+				t.Fatal("no text was read")
+			}
+			if reset := accounts.MessageReset(text, observedMs); reset == nil || !reset.Relative || reset.At != observedMs/1000+40 {
+				t.Fatalf("reset from %q = %+v, want 40 seconds after the refusal", text, reset)
 			}
 		})
 	}

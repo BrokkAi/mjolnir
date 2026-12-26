@@ -236,86 +236,66 @@ func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, st
 	return resetAtMs, retryAtMs, notice
 }
 
-// messages are the texts the ended turn's reset may be stated in, the
-// likeliest first.
+// message is the text the ended turn's reset may be stated in: the reply that
+// last drew in the turn, with the provider's diagnostic.
 //
 // The transcript joins every fragment of a message ID into the item where it
-// began, and an item's Seq is when it was last written, drawing or not
-// (#3149). The newest reply to begin in the turn, at P, drew at or after P,
-// so the reply that drew last is one written at or after P. Each of those is
-// read, the latest written first: a reply that began early and resumed to
-// report the limit comes first, and one that only received a chunk drawing
-// nothing gives way to the next. A reply that began before the turn is not
-// read, since its text from before the prompt cannot be told apart.
-//
-// A reply written again after the turn ended hides when it last wrote in the
-// turn. Only the reply that began at P is still known to have drawn at or
-// after P, so it is read, after the others; an earlier one is not.
-func messages(snapshot *core.ManagedSessionSnapshot) []string {
+// began, so a reply that began earlier can draw after a later one, and an
+// item's Seq advances with every chunk, drawing or not (#3149). The worker
+// records which reply last drew while the turn ran, and that reply is read
+// when it began in the turn. When the worker does not know (an older worker,
+// an unnamed reply) or names a reply that began before the turn, the newest
+// reply to begin in the turn is read. When it knows no reply drew, no reply
+// is read.
+func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
 	turn, found := continuationEndedTurn(snapshot)
 	if !found {
-		return nil
+		return "", false
 	}
-	type reply struct {
-		position, seq uint64
-		text          string
+	start := uint64(0)
+	if turn.StartPosition != nil {
+		start = *turn.StartPosition
 	}
-	// Read every item: an item upserted after it left the trimmed window is
-	// appended out of position order.
-	var replies []reply
-	floor := uint64(0)
-	for _, item := range snapshot.Materialized.Transcript {
-		if item.Position >= turn.CompletedOrdinal || (turn.StartPosition != nil && item.Position < *turn.StartPosition) {
-			continue
+	named, known := liveReplyForCompletion(snapshot.Operational.Get(), start, turn.CompletedOrdinal)
+	reply := ""
+	if named != "" || !known {
+		// Read every item: an item upserted after it left the trimmed window
+		// is appended out of position order.
+		newest, newestText, drewLast := uint64(0), "", ""
+		for _, item := range snapshot.Materialized.Transcript {
+			if item.Position < start || item.Position >= turn.CompletedOrdinal {
+				continue
+			}
+			agent, ok := item.Body.(core.TranscriptBodyAgent)
+			if !ok || agent.Streaming {
+				continue
+			}
+			text := core.MaterializedChunksText(agent.Chunks)
+			if core.VisibleTextBlank(text) {
+				continue
+			}
+			if item.StableID == named {
+				drewLast = text
+			}
+			if newestText == "" || item.Position > newest {
+				newest, newestText = item.Position, text
+			}
 		}
-		agent, ok := item.Body.(core.TranscriptBodyAgent)
-		if !ok || agent.Streaming {
-			continue
-		}
-		text := core.MaterializedChunksText(agent.Chunks)
-		if core.VisibleTextBlank(text) {
-			continue
-		}
-		floor = max(floor, item.Position)
-		replies = append(replies, reply{item.Position, item.Seq(), text})
+		reply = cmp.Or(drewLast, newestText)
 	}
-	late := func(r reply) bool { return r.seq >= turn.CompletedOrdinal }
-	replies = slices.DeleteFunc(replies, func(r reply) bool {
-		if late(r) {
-			return r.position != floor
-		}
-		return r.seq < floor
-	})
-	// A reply written after the turn ended is read last.
-	written := func(r reply) uint64 {
-		if late(r) {
-			return 0
-		}
-		return r.seq
+	text := reply
+	if turn.Diagnostic != nil {
+		text = fmt.Sprintf("%s\nProvider error: %s", reply, turn.Diagnostic.Message)
 	}
-	slices.SortFunc(replies, func(a, b reply) int {
-		return cmp.Or(cmp.Compare(written(b), written(a)), cmp.Compare(b.position, a.position))
-	})
-	if len(replies) == 0 {
-		replies = []reply{{}}
+	// The transcript keeps the reply as written, but the reset is parsed from
+	// the sentence a person reads, so escape sequences and controls go first.
+	text = core.SanitizeTerminalText(text)
+	// Preserve the whole current message; clipping could turn a quotation into
+	// an apparent provider failure.
+	if strings.TrimSpace(text) != "" && len(text) <= core.AssistantBytes {
+		return text, true
 	}
-	texts := []string{}
-	for _, reply := range replies {
-		text := reply.text
-		if turn.Diagnostic != nil {
-			text = fmt.Sprintf("%s\nProvider error: %s", reply.text, turn.Diagnostic.Message)
-		}
-		// The transcript keeps the reply as written, but the reset is parsed
-		// from the sentence a person reads, so escape sequences and controls
-		// go first.
-		text = core.SanitizeTerminalText(text)
-		// Preserve the whole current message; clipping could turn a
-		// quotation into an apparent provider failure.
-		if strings.TrimSpace(text) != "" && len(text) <= core.AssistantBytes {
-			texts = append(texts, text)
-		}
-	}
-	return texts
+	return "", false
 }
 
 // The accounting category recorded when a child was registered (`subtle` vs
@@ -546,10 +526,8 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		}
 	}
 	if stated == nil {
-		for _, text := range messages(snapshot) {
-			if stated = accounts.MessageReset(text, completedAtMs); stated != nil {
-				break
-			}
+		if text, ok := message(snapshot); ok {
+			stated = accounts.MessageReset(text, completedAtMs)
 		}
 	}
 	operational := snapshot.Operational.Get()
