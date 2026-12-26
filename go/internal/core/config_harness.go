@@ -735,13 +735,18 @@ func derefString(value *string) (string, bool) {
 	return *value, true
 }
 
-// AbsoluteEnvironmentPath is an XDG base directory variable's value, when it
-// names an absolute path, with a `..` after a link resolved as the system
-// resolves it (ResolveParentSteps). XDG requires a relative value to be
-// ignored.
+// AbsoluteEnvironmentPath is XDGDirectory of this process's value of the
+// variable name.
 func AbsoluteEnvironmentPath(name string) (string, bool) {
-	value, ok := os.LookupEnv(name)
-	if !ok || !filepath.IsAbs(value) {
+	return XDGDirectory(os.Getenv(name))
+}
+
+// XDGDirectory is an XDG base directory variable's value, when it names an
+// absolute path, with a `..` after a link resolved as the system resolves it
+// (ResolveParentSteps). False for a relative or empty value, which XDG
+// requires to be ignored, as if the variable were unset.
+func XDGDirectory(value string) (string, bool) {
+	if !filepath.IsAbs(value) {
 		return "", false
 	}
 	return ResolveParentSteps(value), true
