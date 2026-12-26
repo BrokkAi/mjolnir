@@ -618,3 +618,25 @@ func TestComparedGitlinksKeepOnlyTheGitlinksGitLooksUp(t *testing.T) {
 		t.Errorf("allocations: %v for one file, %v for 10000 files", one, many)
 	}
 }
+
+// A .git file larger than Git reads is left to Git without being read, so a
+// large or sparse file cannot make the checks read all of it. One at Git's
+// limit is still read whole.
+func TestAGitFileLargerThanGitReadsIsNotRead(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	large := filepath.Join(dir, "large")
+	snapMustDo(os.WriteFile(large, []byte("gitdir: x\n"), 0o644))
+	snapMustDo(os.Truncate(large, 2<<20))
+	info, contents, err := openGitFile(large)
+	if err != nil || info == nil || info.Size() != 2<<20 || contents != nil {
+		t.Errorf("large file: info %v, %d bytes read, error %v; want its metadata, nothing read, no error", info, len(contents), err)
+	}
+	limit := filepath.Join(dir, "limit")
+	pointer := []byte("gitdir: x")
+	snapMustDo(os.WriteFile(limit, append(pointer, bytes.Repeat([]byte("\n"), gitFileMaxBytes-len(pointer))...), 0o644))
+	_, contents, err = openGitFile(limit)
+	if named, ok, _ := gitFilePointer(contents); err != nil || len(contents) != gitFileMaxBytes || !ok || named != "x" {
+		t.Errorf("file at the limit: %d bytes read, error %v; want all %d bytes naming x", len(contents), err, gitFileMaxBytes)
+	}
+}

@@ -298,7 +298,7 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			liveMust(t, store.SaveSession(&session))
 
 			backend := ApiBackend{sessions: client.NewSessionControl(noActorBackend{}), exports: stoppedExports{record: session}}
-			_, err = backend.PushBranch(t.Context(), id, "topic")
+			_, err = backend.PushBranch(t.Context(), id, "topic", true)
 			switch {
 			case test.refusal != "":
 				if reason, refused := exportErrorReason(t, err); !refused || reason != test.refusal {

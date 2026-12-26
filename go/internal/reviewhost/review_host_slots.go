@@ -82,7 +82,7 @@ func (s *ReviewSlot) View(sessionID string, reviewID string) wiretypes.RuntimeRe
 }
 
 // Answer tells the caller of `request_review` how its review went: what was
-// accepted, or why not (a StartRefusal). A nil reply (no caller) does
+// accepted, or why not (a core.Refusal). A nil reply (no caller) does
 // nothing.
 func Answer(reply *OpenReply, result error) {
 	if reply == nil {

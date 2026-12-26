@@ -1391,12 +1391,7 @@ func generatedCommands(root string, paths []string, seed uint64) {
 			snapGit(directory, "add", "-u")
 			snapGit(directory, "commit", "--allow-empty", "-m", fmt.Sprintf("generated %d", step))
 		case 3:
-			message := fmt.Sprintf("seed %d stash %d", seed, step)
-			if step%3 == 0 {
-				snapGit(directory, "stash", "push", "-u", "-m", message)
-			} else {
-				snapGit(directory, "stash", "push", "-m", message)
-			}
+			snapStash(directory, step%3 == 0, fmt.Sprintf("seed %d stash %d", seed, step))
 		case 4:
 			snapGit(directory, "tag", "-a", fmt.Sprintf("tag-%d", step), "-m", fmt.Sprintf("seed %d", seed))
 		case 5:
@@ -1555,14 +1550,11 @@ func forEachSeed(t *testing.T, first, last uint64, body func(t *testing.T, seed 
 	}
 }
 
-// gitSupportsSHA256Stash is whether this Git can `stash push` in a SHA-256
-// repository. Some packaged Git 2.43 builds answer "Cannot save the current
-// status"; `git stash create` works there, but it cannot represent an
-// untracked stash, so the property matrix runs those seeds as SHA-1 instead.
-// Git 2.39 cannot build the fixture: it clones an empty SHA-256 repository as
-// SHA-1.
-var gitSupportsSHA256Stash = sync.OnceValue(func() bool {
-	directory, err := os.MkdirTemp("", "sha256-stash-probe")
+// gitClonesEmptySHA256 is whether this Git clones an empty SHA-256
+// repository as SHA-256. Git 2.39 clones it as SHA-1 and cannot build the
+// fixture, so the property matrix runs those seeds as SHA-1 there.
+var gitClonesEmptySHA256 = sync.OnceValue(func() bool {
+	directory, err := os.MkdirTemp("", "sha256-clone-probe")
 	if err != nil {
 		panic(err)
 	}
@@ -1571,38 +1563,53 @@ var gitSupportsSHA256Stash = sync.OnceValue(func() bool {
 	checkout := filepath.Join(directory, "source")
 	snapGit(directory, "init", "--bare", "--initial-branch=main", "--object-format=sha256", origin)
 	snapGit(directory, "clone", origin, checkout)
-	if snapGit(checkout, "rev-parse", "--show-object-format") != "sha256" {
-		fmt.Fprintln(os.Stderr, "this git cannot clone an empty SHA-256 repository; running those seeds as SHA-1")
-		return false
+	if snapGit(checkout, "rev-parse", "--show-object-format") == "sha256" {
+		return true
 	}
-	snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("first\nsecond\nthird\n"), 0o644))
-	snapGit(checkout, "add", "file")
-	snapGit(checkout, "commit", "-m", "base")
-	snapGit(checkout, "push", "origin", "main")
-	snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("probe\n"), 0o644))
-	output, err := fileGit{}.Run(checkout, &GitCommand{Arguments: []string{"stash", "push", "-m", "probe"}})
-	supported := err == nil && output.Status == 0
-	if !supported {
-		fmt.Fprintln(os.Stderr, "this git cannot stash in a SHA-256 repository; running those seeds as SHA-1")
-	}
-	return supported
+	fmt.Fprintln(os.Stderr, "this git cannot clone an empty SHA-256 repository; running those seeds as SHA-1")
+	return false
 })
+
+// snapStash saves the changes in directory as `git stash push -m message`
+// does, with -u when untracked is set. In a SHA-256 repository it uses
+// `stash create` and `update-ref` instead (#3049). From Git 2.43 on,
+// do_store_stash in builtin/stash.c writes the 65-byte hex name of a SHA-256
+// commit into a 64-byte buffer. In Ubuntu's Git 2.43.0 the stray NUL clears
+// the first byte of the stash commit ID that `stash push` then stores, so the
+// push fails with "Cannot save the current status" unless the ID starts with
+// 00. `stash create` cannot save untracked files, so a SHA-256 stash holds
+// tracked changes only.
+func snapStash(directory string, untracked bool, message string) {
+	if snapGit(directory, "rev-parse", "--show-object-format") != "sha256" {
+		arguments := []string{"stash", "push", "-m", message}
+		if untracked {
+			arguments = []string{"stash", "push", "-u", "-m", message}
+		}
+		snapGit(directory, arguments...)
+		return
+	}
+	commit := snapGit(directory, "stash", "create", message)
+	if commit == "" {
+		return
+	}
+	subject := snapGit(directory, "show", "-s", "--format=%s", commit)
+	snapGit(directory, "update-ref", "--create-reflog", "-m", subject, "refs/stash", commit)
+	snapGit(directory, "reset", "--hard", "--quiet")
+}
 
 func TestSeededGitRoundTripAfterSourceDeletionAndRawImmutability(t *testing.T) {
 	t.Parallel()
 	forEachSeed(t, 1, 32, func(t *testing.T, seed uint64) {
 		t.Logf("snapshot property seed=%d", seed)
-		// Some packaged Git 2.43 builds cannot stash in a SHA-256
-		// repository; keep the rest of the matrix running there.
 		format := "sha1"
-		if seed%8 == 0 && gitSupportsSHA256Stash() {
+		if seed%8 == 0 && gitClonesEmptySHA256() {
 			format = "sha256"
 		}
 		r := newSnapRepoWithFormat(t, format)
 		snapGit(r.checkout, "fetch", "origin")
 		snapGit(r.checkout, "branch", "user-before-launch")
 		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("baseline stash\n"), 0o644))
-		snapGit(r.checkout, "stash", "push", "-m", "baseline stash")
+		snapStash(r.checkout, false, "baseline stash")
 		snapMustDo(RecordLaunch(fileGit{}, r.checkout, "property"))
 		launch := snapMust(ReadLaunchRecord(fileGit{}, r.checkout, "property"))
 		if launch == nil {

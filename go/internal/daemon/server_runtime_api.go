@@ -440,9 +440,8 @@ func (r *RuntimeState) RequestReview(ctx context.Context, sessionID string, path
 	}
 	accepted, err := r.reviewHost.BeginPushWithBase(ctx, sessionID, scope, defaultBase)
 	if err != nil {
-		var refusal reviewhost.StartRefusal
-		if errors.As(err, &refusal) {
-			return nil, fmt.Errorf("request_review refused: %s", string(refusal))
+		if refusal, ok := core.RefusalOf(err); ok {
+			return nil, fmt.Errorf("request_review refused: %s", refusal.Message())
 		}
 		return nil, err
 	}
@@ -458,9 +457,8 @@ func (r *RuntimeState) RequestReview(ctx context.Context, sessionID string, path
 func (r *RuntimeState) OverrideReview(ctx context.Context, sessionID string, path *string, overrides []core.ReviewOverride) (any, error) {
 	overridden, err := r.reviewHost.OverridePush(ctx, sessionID, path, overrides)
 	if err != nil {
-		var refusal reviewhost.StartRefusal
-		if errors.As(err, &refusal) {
-			return nil, fmt.Errorf("override_review refused: %s", string(refusal))
+		if refusal, ok := core.RefusalOf(err); ok {
+			return nil, fmt.Errorf("override_review refused: %s", refusal.Message())
 		}
 		return nil, err
 	}
@@ -471,9 +469,8 @@ func (r *RuntimeState) OverrideReview(ctx context.Context, sessionID string, pat
 func (r *RuntimeState) SetReviewBaseline(ctx context.Context, sessionID string, commit string, path *string) (any, error) {
 	moved, err := r.reviewHost.SetPushBase(ctx, sessionID, commit, path)
 	if err != nil {
-		var refusal reviewhost.StartRefusal
-		if errors.As(err, &refusal) {
-			return nil, fmt.Errorf("set_baseline refused: %s", string(refusal))
+		if refusal, ok := core.RefusalOf(err); ok {
+			return nil, fmt.Errorf("set_baseline refused: %s", refusal.Message())
 		}
 		return nil, err
 	}
@@ -5029,7 +5026,15 @@ func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
 	// reason. That is the caller's to fix, so it is a refusal, not a
 	// failed export.
 	case checkpoint.ExportRefusedExitCode:
-		return nil, server.ExportErrorRefused{Message: refusalReason(output.Stdout, output.Stderr, purpose)}
+		reason := refusalReason(output.Stdout, output.Stderr, purpose)
+		// A refusal whose standard error does not repeat its reason carries
+		// a diagnostic there instead, such as Git's output, which the caller
+		// does not read; this is its one log line. A refusal is expected, so
+		// it is not a WARN.
+		if detail := strings.TrimSpace(core.LossyUTF8(output.Stderr)); detail != "" && !strings.Contains(detail, reason) {
+			slog.Info("a worker command refused with a diagnostic", "purpose", purpose, "reason", reason, "detail", detail)
+		}
+		return nil, server.ExportErrorRefused{Message: reason}
 	}
 	return nil, server.ExportErrorFailed{Err: fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))}
 }
@@ -6573,7 +6578,12 @@ func (a *ApiBackend) Transcript(ctx context.Context, sessionID string, afterSeq 
 }
 
 // Rust: `SubagentBackend::diff`.
-func (a *ApiBackend) Diff(ctx context.Context, sessionID string, options server.DiffOptions) (string, error) {
+func (a *ApiBackend) Diff(ctx context.Context, sessionID string, options server.DiffOptions, direct bool) (server.InnerResult[string, server.PreflightFailureController], error) {
+	diff, err := a.diff(ctx, sessionID, options)
+	return controllerAnswer(ctx, diff, err, direct, "session diff", sessionID)
+}
+
+func (a *ApiBackend) diff(ctx context.Context, sessionID string, options server.DiffOptions) (string, error) {
 	if err := a.requireLiveTarget(sessionID); err != nil {
 		return "", err
 	}
@@ -6596,7 +6606,12 @@ func (a *ApiBackend) Diff(ctx context.Context, sessionID string, options server.
 }
 
 // Rust: `SubagentBackend::export_patch`.
-func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string) (server.ExportPatch, error) {
+func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string, direct bool) (server.InnerResult[server.ExportPatch, server.PreflightFailureController], error) {
+	patch, err := a.exportPatch(ctx, sessionID)
+	return controllerAnswer(ctx, patch, err, direct, "session patch export", sessionID)
+}
+
+func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.ExportPatch, error) {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
 		return server.ExportPatch{}, server.ExportErrorRefused{Message: fmt.Sprintf("unknown session %s", sessionID)}
@@ -6631,7 +6646,12 @@ func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string) (server.
 }
 
 // Rust: `SubagentBackend::read_file`.
-func (a *ApiBackend) ReadFile(ctx context.Context, sessionID string, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
+func (a *ApiBackend) ReadFile(ctx context.Context, sessionID string, path string, mode checkpoint.FetchMode, direct bool) (server.InnerResult[checkpoint.FetchedPath, server.PreflightFailureController], error) {
+	fetched, err := a.readFile(ctx, sessionID, path, mode)
+	return controllerAnswer(ctx, fetched, err, direct, "session file read", sessionID)
+}
+
+func (a *ApiBackend) readFile(ctx context.Context, sessionID string, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
 	if err := a.requireLiveTarget(sessionID); err != nil {
 		return checkpoint.FetchedPath{}, err
 	}
@@ -6721,8 +6741,9 @@ func (a *ApiBackend) refreshSessionGithubToken(ctx context.Context, sessionID st
 }
 
 // Rust: `SubagentBackend::push_branch`.
-func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch string) (server.PushedBranch, error) {
-	return a.pushBranch(ctx, sessionID, branch, workerstaging.ControlWorker{})
+func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch string, direct bool) (server.InnerResult[server.PushedBranch, server.PreflightFailureController], error) {
+	pushed, err := a.pushBranch(ctx, sessionID, branch, workerstaging.ControlWorker{})
+	return controllerAnswer(ctx, pushed, err, direct, "session branch push", sessionID)
 }
 
 // pushBranch is PushBranch with the stager that installs the current build's
@@ -6795,7 +6816,12 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 }
 
 // Rust: `SubagentBackend::bundle`.
-func (a *ApiBackend) Bundle(ctx context.Context, sessionID string) (server.BundleExport, error) {
+func (a *ApiBackend) Bundle(ctx context.Context, sessionID string, direct bool) (server.InnerResult[server.BundleExport, server.PreflightFailureController], error) {
+	bundle, err := a.bundle(ctx, sessionID)
+	return controllerAnswer(ctx, bundle, err, direct, "session bundle export", sessionID)
+}
+
+func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.BundleExport, error) {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
 		return server.BundleExport{}, server.ExportErrorRefused{Message: fmt.Sprintf("unknown session %s", sessionID)}

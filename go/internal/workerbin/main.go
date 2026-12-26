@@ -839,8 +839,8 @@ func envMap() map[string]string {
 // Main is the worker program (Rust's main): it parses the command line,
 // takes the root's ownership for `worker run`, runs the command and returns
 // the process exit status. A refusal (exportRefused) leaves with
-// checkpoint.ExportRefusedExitCode and its reason on standard output and
-// standard error; any other error is logged, recorded in a worker run's exit
+// checkpoint.ExportRefusedExitCode, its reason on standard output and its
+// diagnostic (the reason when it has none) on standard error; any other error is logged, recorded in a worker run's exit
 // record, printed as Rust's main prints an error, and exits 1.
 func Main() int {
 	// A Windows session's `gh`, `git`, `git-ssh` and `slopcop` are links of
@@ -994,11 +994,16 @@ func workerMain(argv []string) int {
 		// process with its own exit code and the reason; the daemon turns
 		// that pair into a 409 rather than a 500. The reason goes to
 		// standard output, which carries nothing else now, because standard
-		// error also carries this process's log. It goes to standard error
-		// as well for a daemon that predates reading it from standard
-		// output.
-		core.DiagnosticStdout("%s", refused)
-		core.DiagnosticStderr("%s", refused)
+		// error also carries this process's log. Standard error carries the
+		// refusal's diagnostic, such as Git's output, for the daemon's log,
+		// and the reason itself when there is none, for a daemon that
+		// predates reading it from standard output.
+		core.DiagnosticStdout("%s", refused.message)
+		if refused.diagnostic != "" {
+			core.DiagnosticStderr("%s", refused.diagnostic)
+		} else {
+			core.DiagnosticStderr("%s", refused.message)
+		}
 		return checkpoint.ExportRefusedExitCode
 	}
 	// Rust drops the root's ownership as main returns, before it reports.
@@ -1426,7 +1431,7 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 		if err != nil {
 			var refused checkpoint.SnapshotRefused
 			if errors.As(err, &refused) {
-				return exportRefused(refused.Error())
+				return exportRefused{message: refused.Error()}
 			}
 			return err
 		}
@@ -1605,17 +1610,22 @@ func flushStdout(stdout *bufio.Writer) error {
 }
 
 // exportRefused is a precondition an export could not meet, carried out of
-// runCommand so Main can answer with checkpoint.ExportRefusedExitCode.
-type exportRefused string
+// runCommand so Main can answer with checkpoint.ExportRefusedExitCode. The
+// message is what the caller reads; the diagnostic, when there is one, is
+// the detail behind it that only the daemon's log keeps.
+type exportRefused struct {
+	message    string
+	diagnostic string
+}
 
-func (e exportRefused) Error() string { return string(e) }
+func (e exportRefused) Error() string { return e.message }
 
 // exportError turns a checkpoint.SessionExportError into the worker's
 // error: a refusal becomes exportRefused, a failure its cause.
 func exportError(err error) error {
 	var refused checkpoint.SessionExportErrorRefused
 	if errors.As(err, &refused) {
-		return exportRefused(string(refused))
+		return exportRefused{message: string(refused)}
 	}
 	var failed checkpoint.SessionExportErrorFailed
 	if errors.As(err, &failed) {
@@ -1625,14 +1635,21 @@ func exportError(err error) error {
 }
 
 // pushError turns a checkpoint.PushBranchError into the worker's error: a
-// missing remote, an invalid branch and a folder in no repository are
-// refusals; a push that ran and failed stays an ordinary error.
+// missing remote, an invalid branch, a folder in no repository and a remote
+// branch that has commits the session lacks are refusals; a push that ran
+// and failed otherwise stays an ordinary error.
 func pushError(err checkpoint.PushBranchError) error {
 	switch err := err.(type) {
 	case nil:
 		return nil
 	case checkpoint.PushBranchErrorNoRemote, checkpoint.PushBranchErrorInvalidBranch, checkpoint.PushBranchErrorNotInRepository:
-		return exportRefused(err.Error())
+		return exportRefused{message: err.Error()}
+	case checkpoint.PushBranchErrorNonFastForward:
+		refused := exportRefused{message: err.Error()}
+		if err.Err != nil {
+			refused.diagnostic = err.Err.Error()
+		}
+		return refused
 	case checkpoint.PushBranchErrorFailed:
 		return err.Err
 	default:

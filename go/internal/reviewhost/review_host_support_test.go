@@ -501,7 +501,7 @@ type fakeEnvironment struct {
 	ownerDeleted               atomic.Bool
 	deletedOwnerSaves          atomic.Int64
 	reviewRefusal              *string
-	resolveRefusals            []string
+	resolveRefusals            []error
 	resolveRelease             *core.ForegroundAdmission
 	backgroundHolds            atomic.Int64
 	backgroundHangs            atomic.Bool
@@ -562,7 +562,7 @@ func cloneTurnReviewState(state core.TurnReviewState) core.TurnReviewState {
 	return cloned
 }
 
-func (e *fakeEnvironment) refuseNextResolve(reason string) {
+func (e *fakeEnvironment) refuseNextResolve(reason error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.resolveRefusals = append(e.resolveRefusals, reason)
@@ -988,11 +988,10 @@ func (e *fakeEnvironment) Check(string, string) error { return nil }
 // Resolve implements ReviewEnvironment.
 func (e *fakeEnvironment) Resolve(ctx context.Context, _ *sessionruntime.ManagedSessionHandle, config core.ReviewConfig) ([]core.ResolvedReviewSettings, error) {
 	e.mu.Lock()
-	var refusal *string
+	var refusal error
 	if len(e.resolveRefusals) > 0 {
-		first := e.resolveRefusals[0]
+		refusal = e.resolveRefusals[0]
 		e.resolveRefusals = e.resolveRefusals[1:]
-		refusal = &first
 	}
 	e.mu.Unlock()
 	if refusal != nil {
@@ -1003,7 +1002,7 @@ func (e *fakeEnvironment) Resolve(ctx context.Context, _ *sessionruntime.Managed
 		if release != nil {
 			release.Release()
 		}
-		return nil, errors.New(*refusal)
+		return nil, refusal
 	}
 	if e.resolveHangs.Load() {
 		<-ctx.Done()
@@ -1243,11 +1242,16 @@ func waitForNthChild(t *testing.T, environment *fakeEnvironment, count int) stri
 // nextNotice is the next notice the requester's session records.
 func nextNotice(t *testing.T, manager *fakeManager) string {
 	t.Helper()
+	return nextRecordedNotice(t, manager).Text
+}
+
+func nextRecordedNotice(t *testing.T, manager *fakeManager) core.RelayCommandRecordNotice {
+	t.Helper()
 	for {
 		if submit, isSubmit := manager.next().(sessionruntime.RemoteSessionRequestSubmit); isSubmit {
 			if notice, isNotice := submit.Command.(core.RelayCommandRecordNotice); isNotice {
 				submit.Reply.Send(submitOK())
-				return notice.Text
+				return notice
 			}
 		}
 	}
@@ -1548,11 +1552,11 @@ func refusedOverlappingReview(t *testing.T, manager *fakeManager, host TurnRevie
 	capture.Send(accepted(client.ReviewerOutcomeDelta{Repositories: []core.RepoDelta{pushDelta(root, "overlapping-tree")}}))
 	select {
 	case result := <-done:
-		var refusal StartRefusal
-		if !errors.As(result.err, &refusal) {
+		refusal, ok := core.RefusalOf(result.err)
+		if !ok {
 			t.Fatalf("the overlapping review is refused, got %v and %v", result.value, result.err)
 		}
-		return string(refusal)
+		return refusal.Message()
 	case <-time.After(testWait):
 		t.Fatal("the overlapping review is answered")
 		return ""

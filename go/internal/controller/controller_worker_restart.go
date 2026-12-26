@@ -855,7 +855,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			return holdErr
 		}
 		// The slot can become free just as the user cancels, and the wait then
-		// succeeds. Nothing has changed yet, so this is the last place to stop.
+		// succeeds. Stop here before interrupting or waiting for swap admission.
 		if executor.CancellationRequested() {
 			return core.OperationCancelled("cancelled before the worker was replaced")
 		}
@@ -898,21 +898,24 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			}
 		}
 		defer swap.Release()
-		lease, acquired, err := idleWorkspaceLeaseAcquireForReplacement(ctx, admission, handle, harness, core.WorkerReplacementOther)
-		if err != nil {
-			return err
-		}
-		if !acquired {
-			if !interrupt {
-				deferred := CheckpointDeferredHarnessBusy()
-				return &deferred
+		// The reservation and its verification wait under the executor's
+		// cancellation, so a person's cancel ends them.
+		var lease IdleWorkspaceLease
+		var acquired, idle bool
+		err = func() (err error) {
+			reserve, finish := core.CommandExecutorCancellationContext(ctx, executor, "reserve the idle worker")
+			defer finish(&err)
+			if lease, acquired, err = idleWorkspaceLeaseAcquireForReplacement(reserve, admission, handle, harness, core.WorkerReplacementOther); err != nil || !acquired {
+				return err
 			}
-			return purpose.busyRefusal(sessionID, false)
-		}
+			idle, err = lease.verifyForUpgrade(reserve)
+			return err
+		}()
 		// The lease is dropped on every exit that has not handed it to its
 		// replacement connection.
-		defer dropIdleWorkspaceLease(&lease)
-		idle, err := lease.verifyForUpgrade(ctx)
+		if acquired {
+			defer dropIdleWorkspaceLease(&lease)
+		}
 		if err != nil {
 			return err
 		}
@@ -921,9 +924,14 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 				deferred := CheckpointDeferredHarnessBusy()
 				return &deferred
 			}
-			return purpose.busyRefusal(sessionID, true)
+			return purpose.busyRefusal(sessionID, acquired)
 		}
-
+		// The executor owns the cancel request, and this read decides it.
+		// Nothing has changed yet: a cancel accepted before it stops the swap
+		// here, and one accepted after it meets an accepted swap.
+		if executor.CancellationRequested() {
+			return core.OperationCancelled("cancelled before the worker was replaced")
+		}
 		if err := owner.BeginRestart(ctx, session.Target, installed); err != nil {
 			return err
 		}

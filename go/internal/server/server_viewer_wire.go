@@ -540,25 +540,10 @@ func WireRowOf(session *ViewerSession, language l10n.Localizer) (WireRow, error)
 }
 
 func projectRow(session *ViewerSession, summary bool, language l10n.Localizer) (WireRow, error) {
-	shown := *session
-	shown.PendingElicitations = core.ElicitationsIn(session.PendingElicitations, language)
-	if !summary {
-		shown.Preview = session.PreviewIn(language)
-	}
-	if card := session.NotificationCard; card != nil {
-		worded := card.In(language)
-		shown.NotificationCard = &worded
-	}
-	if session.TurnReview != nil {
-		worded := session.TurnReview.In(language)
-		shown.TurnReview = &worded
-	}
+	shown := session.shownIn(language, summary)
 	row, err := serdeObject(&shown, "viewer session")
 	if err != nil {
 		return WireRow{}, err
-	}
-	if worded, ok := session.LaunchErrorIn(language); ok {
-		row.Set("launch_error", worded)
 	}
 	if summary {
 		row = slices.DeleteFunc(row, func(member jsonvalue.Member) bool {

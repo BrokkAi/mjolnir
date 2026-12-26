@@ -194,10 +194,11 @@ func sessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
 }
 
 // Inspect the actor's attachment before probing a target for explicit recovery.
-func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *core.SessionRecord, control *LifecycleControl) (controller.ConfirmedTargetLoss, bool, error) {
+// The answer is nil when an attached worker made probing unnecessary.
+func (r *RuntimeState) classifyDisconnectedTarget(ctx context.Context, session *core.SessionRecord, control *LifecycleControl) (controller.TargetLossClassification, error) {
 	terminatedEc2, err := blocking(ctx, func() (bool, error) { return sessionConfirmedTerminatedEc2(session) })
 	if err != nil {
-		return controller.ConfirmedTargetLoss{}, false, err
+		return nil, err
 	}
 	var outage error
 	// The daemon's first attach to the worker has not ended, for example just
@@ -207,22 +208,22 @@ func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *c
 	if !terminatedEc2 {
 		handle, err := r.sessionManager.FindSession(ctx, session.ID)
 		if err != nil {
-			return controller.ConfirmedTargetLoss{}, false, err
+			return nil, err
 		}
 		if handle != nil {
 			view := handle.CurrentView()
 			if view.Connected {
-				return controller.ConfirmedTargetLoss{}, false, nil
+				return nil, nil
 			}
 			outage = sessionruntime.StoreOutage(view.Error)
 			connecting = view.Connectivity() == client.RelayConnecting
 		}
 		attached, err := r.lossAffectedWorkerIsAttached(ctx, session.ID)
 		if err != nil {
-			return controller.ConfirmedTargetLoss{}, false, err
+			return nil, err
 		}
 		if attached {
-			return controller.ConfirmedTargetLoss{}, false, nil
+			return nil, nil
 		}
 	}
 	id := session.ID
@@ -240,48 +241,59 @@ func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *c
 		return controller.ClassifyTargetLoss(&loaded, id, &executor)
 	})
 	if err != nil {
-		return controller.ConfirmedTargetLoss{}, false, err
+		return nil, err
 	}
-	switch classification := loss.(type) {
-	case controller.TargetLossClassificationLost:
-		return *classification.Value, true, nil
-	case controller.TargetLossClassificationMissing:
-		return controller.ConfirmedTargetLoss{}, false, nil
+	switch loss.(type) {
+	case controller.TargetLossClassificationLost, controller.TargetLossClassificationMissing:
+		return loss, nil
 	case controller.TargetLossClassificationReachable:
 		if session.State != core.SessionStateError && session.State != core.SessionStateDisconnected && session.State != core.SessionStateStopped {
 			if outage != nil {
-				return controller.ConfirmedTargetLoss{}, false, fmt.Errorf("Mjolnir cannot use its database: %w; run the command again once the database works", outage)
+				return nil, fmt.Errorf("Mjolnir cannot use its database: %w; run the command again once the database works", outage)
 			}
 			if connecting {
-				return controller.ConfirmedTargetLoss{}, false, errors.New("Mjolnir is still connecting to the session's worker; run the command again once it has connected")
+				return nil, errors.New("Mjolnir is still connecting to the session's worker; run the command again once it has connected")
 			}
-			return controller.ConfirmedTargetLoss{}, false, errors.New("The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again")
+			return nil, errors.New("The host is reachable but its worker is disconnected. Restore the worker connection, then run the command again")
 		}
-		return controller.ConfirmedTargetLoss{}, false, nil
+		return loss, nil
 	}
-	return controller.ConfirmedTargetLoss{}, false, fmt.Errorf("unknown target loss classification %T", loss)
+	return nil, fmt.Errorf("unknown target loss classification %T", loss)
 }
 
-func (r *RuntimeState) admitDisconnectedTargetLoss(ctx context.Context, session *core.SessionRecord, control *LifecycleControl) (controller.ConfirmedTargetLoss, bool, error) {
-	loss, found, err := r.inspectDisconnectedTarget(ctx, session, control)
-	if err != nil || !found {
-		return controller.ConfirmedTargetLoss{}, false, err
+// inspectDisconnectedTarget reports the loss classifyDisconnectedTarget
+// confirmed, if any.
+func (r *RuntimeState) inspectDisconnectedTarget(ctx context.Context, session *core.SessionRecord, control *LifecycleControl) (controller.ConfirmedTargetLoss, bool, error) {
+	classification, err := r.classifyDisconnectedTarget(ctx, session, control)
+	if lost, confirmed := classification.(controller.TargetLossClassificationLost); err == nil && confirmed {
+		return *lost.Value, true, nil
+	}
+	return controller.ConfirmedTargetLoss{}, false, err
+}
+
+// admitDisconnectedTargetLoss classifies the session's target and commits a
+// confirmed loss before Resume uses it.
+func (r *RuntimeState) admitDisconnectedTargetLoss(ctx context.Context, session *core.SessionRecord, control *LifecycleControl) (controller.TargetLossClassification, error) {
+	classification, err := r.classifyDisconnectedTarget(ctx, session, control)
+	lost, confirmed := classification.(controller.TargetLossClassificationLost)
+	if err != nil || !confirmed {
+		return classification, err
 	}
 	record := *session
-	evidence := loss
+	evidence := *lost.Value
 	changed, err := blocking(ctx, func() (core.SessionState, error) {
 		return controller.CommitConfirmedTargetLoss(&record, &evidence)
 	})
 	if err != nil {
-		return controller.ConfirmedTargetLoss{}, false, err
+		return nil, err
 	}
 	if err := r.ReloadController(ctx); err != nil {
-		return controller.ConfirmedTargetLoss{}, false, err
+		return nil, err
 	}
 	if changed != core.SessionStateError && changed != core.SessionStateStopped {
-		return controller.ConfirmedTargetLoss{}, false, errors.New("The target is gone and this session has no recovery copy")
+		return nil, errors.New("The target is gone and this session has no recovery copy")
 	}
-	return loss, true, nil
+	return lost, nil
 }
 
 // Resume a session, and return nothing.
@@ -669,17 +681,15 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 					return nil, err
 				}}
 			}
-			var loss *controller.ConfirmedTargetLoss
+			var loss controller.TargetLossClassification
 			if session != nil && !attached &&
 				(((session.State == core.SessionStateRunning || session.State == core.SessionStateDisconnected || session.State == core.SessionStateError) &&
 					controller.RecordedPlacementIsRemote(session.Target)) || stoppedConversion) {
-				admitted, found, err := state.admitDisconnectedTargetLoss(ctx, session, &control)
+				admitted, err := state.admitDisconnectedTargetLoss(ctx, session, &control)
 				if err != nil {
 					return nil, err
 				}
-				if found {
-					loss = &admitted
-				}
+				loss = admitted
 			}
 			// Suspend may have produced this stopped placement while
 			// Resume waited. The admitted owner finishes its cleanup;

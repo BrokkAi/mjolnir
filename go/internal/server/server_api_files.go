@@ -58,10 +58,14 @@ func diff(ctx context.Context, state *serverState, r *http.Request) (*Response, 
 	if err != nil {
 		return nil, err
 	}
-	diff, err := backend.Diff(ctx, sessionID, options)
+	answered, err := backend.Diff(ctx, sessionID, options, loopbackAuthenticated(state, r.Header))
 	if err != nil {
 		return nil, exportFailure(ctx, err)
 	}
+	if answered.Failed {
+		return nil, ApiFailureUnavailablef("the controller could not read that session's changes")
+	}
+	diff := answered.Value
 	if options.JSON {
 		var details checkpoint.SessionDiff
 		if err := core.SerdeDecodeStruct([]byte(diff), &details, false); err != nil {
@@ -436,11 +440,12 @@ func parseContentLength(value string) (uint64, bool) {
 }
 
 // exportFailure is `From<ExportError> for ApiFailure`: a refused export
-// answers 409 with its reason, a failed one is the failure itself.
+// answers 409 with its reason (requestFailure), a failed one is the failure
+// it wraps.
 func exportFailure(ctx context.Context, err error) error {
-	var exportErr ExportError
-	if errors.As(err, &exportErr) {
-		return ApiFailureFromExportError(ctx, exportErr)
+	var failed ExportErrorFailed
+	if errors.As(err, &failed) {
+		err = failed.Err
 	}
 	return ApiFailureFromError(ctx, err)
 }
@@ -613,13 +618,18 @@ func readFile(ctx context.Context, state *serverState, r *http.Request) (*Respon
 	}
 	// A manual restart also interrupts a repeatable read. Tell the client it
 	// may reconnect even when this is not an automatic upgrade.
-	fetched, err := untilShutdown(ctx, state, handoffUnavailable("the daemon stopped during fetch; reconnect and retry the download"),
-		func(ctx context.Context) (checkpoint.FetchedPath, error) {
-			return backend.ReadFile(ctx, sessionID, path, mode)
+	direct := loopbackAuthenticated(state, r.Header)
+	read, err := untilShutdown(ctx, state, handoffUnavailable("the daemon stopped during fetch; reconnect and retry the download"),
+		func(ctx context.Context) (InnerResult[checkpoint.FetchedPath, PreflightFailureController], error) {
+			return backend.ReadFile(ctx, sessionID, path, mode, direct)
 		})
 	if err != nil {
 		return nil, exportFailure(ctx, err)
 	}
+	if read.Failed {
+		return nil, ApiFailureUnavailablef("the controller could not read that path")
+	}
+	fetched := read.Value
 	var contentType string
 	switch fetched.Kind {
 	case checkpoint.FetchedKindFile:
@@ -651,6 +661,7 @@ func export(ctx context.Context, state *serverState, r *http.Request) (*Response
 	if err != nil {
 		return nil, err
 	}
+	direct := loopbackAuthenticated(state, r.Header)
 	switch request.Kind {
 	case ExportKindPatch:
 		// A patch is a repeatable read, and a stopped session's can take
@@ -658,13 +669,17 @@ func export(ctx context.Context, state *serverState, r *http.Request) (*Response
 		// shutdown or handoff is not held up behind it; the client retries.
 		// Like a fetch, tell the client it may reconnect and repeat the read
 		// even when this is a manual restart.
-		patch, err := untilShutdown(ctx, state, handoffUnavailable("the daemon stopped during the patch export; reconnect and retry"),
-			func(ctx context.Context) (ExportPatch, error) {
-				return backend.ExportPatch(ctx, sessionID)
+		exported, err := untilShutdown(ctx, state, handoffUnavailable("the daemon stopped during the patch export; reconnect and retry"),
+			func(ctx context.Context) (InnerResult[ExportPatch, PreflightFailureController], error) {
+				return backend.ExportPatch(ctx, sessionID, direct)
 			})
 		if err != nil {
 			return nil, exportFailure(ctx, err)
 		}
+		if exported.Failed {
+			return nil, ApiFailureUnavailablef("the controller could not export that session's patch")
+		}
+		patch := exported.Value
 		// Git writes the patch bytes as they are in the files, so no charset
 		// is claimed for them.
 		response := BytesResponse(http.StatusOK, "text/x-diff", patch.Bytes)
@@ -688,21 +703,28 @@ func export(ctx context.Context, state *serverState, r *http.Request) (*Response
 		if branch == "" {
 			return nil, ApiFailureBadRequestf("a branch export needs a branch name")
 		}
-		pushed, err := backend.PushBranch(ctx, sessionID, branch)
+		pushed, err := backend.PushBranch(ctx, sessionID, branch, direct)
 		if err != nil {
 			return nil, exportFailure(ctx, err)
 		}
-		return JSONResponse(http.StatusOK, pushed), nil
+		if pushed.Failed {
+			return nil, ApiFailureUnavailablef("the controller could not push that branch")
+		}
+		return JSONResponse(http.StatusOK, pushed.Value), nil
 	case ExportKindBundle:
 		// Like a patch, a bundle is a repeatable read that can take minutes to
 		// build from a stopped session's checkpoint.
-		bundle, err := untilShutdown(ctx, state, handoffUnavailable("the daemon stopped during the bundle export; reconnect and retry"),
-			func(ctx context.Context) (BundleExport, error) {
-				return backend.Bundle(ctx, sessionID)
+		bundled, err := untilShutdown(ctx, state, handoffUnavailable("the daemon stopped during the bundle export; reconnect and retry"),
+			func(ctx context.Context) (InnerResult[BundleExport, PreflightFailureController], error) {
+				return backend.Bundle(ctx, sessionID, direct)
 			})
 		if err != nil {
 			return nil, exportFailure(ctx, err)
 		}
+		if bundled.Failed {
+			return nil, ApiFailureUnavailablef("the controller could not make a git bundle of that session")
+		}
+		bundle := bundled.Value
 		// The filename reaches a header, so keep it to characters that cannot
 		// end the quoted string or split the response.
 		filename := strings.Map(func(character rune) rune {

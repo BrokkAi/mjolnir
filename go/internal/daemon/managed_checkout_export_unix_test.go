@@ -68,11 +68,11 @@ func TestManagedCheckoutBorrowerExports(t *testing.T) {
 			liveMust(t, os.MkdirAll(workerRoot, 0755))
 			core.InstallScriptOnlyFake(workerRoot, "hel", `MJ_TEST_FENCE_COMMAND=1 exec "$MJ_TEST_FENCE_WORKER" -test.run=^TestFencedWorkerFixture$ -- "$@"`)
 			api := NewApiBackend(client.SessionControl{}, nil, stoppedExports{record: record})
-			diff, err := api.Diff(t.Context(), id, server.DiffOptions{})
+			diff, err := api.diff(t.Context(), id, server.DiffOptions{})
 			liveMust(t, err)
-			summary, err := api.Diff(t.Context(), id, server.DiffOptions{JSON: true})
+			summary, err := api.diff(t.Context(), id, server.DiffOptions{JSON: true})
 			liveMust(t, err)
-			patch, err := api.ExportPatch(t.Context(), id)
+			patch, err := api.exportPatch(t.Context(), id)
 			liveMust(t, err)
 			got := [3]string{diff, summary, string(patch.Bytes)}
 			if role == "owner" {
@@ -119,7 +119,7 @@ func TestManagedCheckoutBorrowerExports(t *testing.T) {
 		liveMust(t, os.MkdirAll(workerRoot, 0755))
 		core.InstallScriptOnlyFake(workerRoot, "hel", `MJ_TEST_FENCE_COMMAND=1 exec "$MJ_TEST_FENCE_WORKER" -test.run=^TestFencedWorkerFixture$ -- "$@"`)
 		api := NewApiBackend(client.SessionControl{}, nil, stoppedExports{record: record})
-		diff, err := api.Diff(t.Context(), own.ID, server.DiffOptions{})
+		diff, err := api.diff(t.Context(), own.ID, server.DiffOptions{})
 		liveMust(t, err)
 		if !strings.Contains(diff, "own.txt") || strings.Contains(diff, "own-base.txt") || strings.Contains(diff, "new.txt") {
 			t.Fatalf("own worktree diff: %s", diff)
