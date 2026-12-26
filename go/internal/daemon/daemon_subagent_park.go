@@ -450,6 +450,13 @@ func (t *lifecycleTask) prepareWorker(ctx context.Context, prepare workerPrepara
 		return nil, core.UpgradeHandoffWaitingRefusal()
 	default:
 		if t.kind == lifecycleKindUnpark {
+			// Daemon exit closes the session gate before it interrupts the
+			// lifecycles. Record that exit on the control now, as that
+			// interruption would, so the wake's outcome reads who stopped it
+			// from the control alone (#3014).
+			if gate.IsClosed() {
+				t.state.interruptOperation(t.sessionID, t.operationReference)
+			}
 			return nil, core.OperationCancelled("parked worker preparation interrupted")
 		}
 		return nil, core.OperationCancelled("worker preparation interrupted")
