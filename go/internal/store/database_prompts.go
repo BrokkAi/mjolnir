@@ -100,10 +100,19 @@ func recordPromptTextWithConn(conn *Connection, sessionID, bundleID string, comm
 	return tx.Commit()
 }
 
+// promptDrawnText is a prompt as a reader sees it, which prompt search
+// matches, stored in `drawn_text`. It is NULL when drawing leaves the prompt
+// unchanged, as it is for every prompt an older build stored.
+func promptDrawnText(text string) sql.NullString {
+	if drawn := core.SanitizeTerminalText(text); drawn != text {
+		return sql.NullString{String: drawn, Valid: true}
+	}
+	return sql.NullString{}
+}
+
 // recordPromptTextInTransaction stores the prompt as written, because recall
-// puts it back in the composer; a prompt that draws nothing is skipped before
-// this. Search and previews read the same text, so they do not match across
-// escape sequences or bidirectional marks (#3039).
+// puts it back in the composer, and as drawn, which search matches; a prompt
+// that draws nothing is skipped before this.
 func recordPromptTextInTransaction(tx *Transaction, sessionID, bundleID string, commandID *string, text string) error {
 	submittedAt := core.FormatChronoRFC3339(time.Now())
 	canonicalBundle, err := sessionProjectID(tx, sessionID, bundleID)
@@ -122,10 +131,10 @@ func recordPromptTextInTransaction(tx *Transaction, sessionID, bundleID string, 
 		return fmt.Errorf("session %s belongs to bundle %s, not %s", sessionID, actualBundle, bundleID)
 	}
 	if commandID != nil {
-		if _, err := tx.Exec(`INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text, command_id)
-             VALUES (?1, NULL, ?2, ?3, ?4)
+		if _, err := tx.Exec(`INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text, command_id, drawn_text)
+             VALUES (?1, NULL, ?2, ?3, ?4, ?5)
              ON CONFLICT(session_id, command_id) WHERE command_id IS NOT NULL DO NOTHING`,
-			sessionID, submittedAt, text, *commandID); err != nil {
+			sessionID, submittedAt, text, *commandID, promptDrawnText(text)); err != nil {
 			return err
 		}
 	} else {
@@ -136,8 +145,8 @@ func recordPromptTextInTransaction(tx *Transaction, sessionID, bundleID string, 
 			return err
 		}
 		if !found || mostRecent != text {
-			if _, err := tx.Exec(`INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text)
-                 VALUES (?1, NULL, ?2, ?3)`, sessionID, submittedAt, text); err != nil {
+			if _, err := tx.Exec(`INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text, drawn_text)
+                 VALUES (?1, NULL, ?2, ?3, ?4)`, sessionID, submittedAt, text, promptDrawnText(text)); err != nil {
 				return err
 			}
 		}
