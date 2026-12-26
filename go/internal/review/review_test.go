@@ -8,11 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -49,17 +49,20 @@ func TestBoundingProseKeepsTheHeadWhereConclusionsAre(t *testing.T) {
 
 // At every size the list of overrides can be cut to, its English is what the
 // notice said when it was cut as one text, up to where that cut fell inside a
-// label, and stays within the size and on a character boundary; a French
-// reader is told it was cut in French.
+// label or a line that says a finding or a reason was cut, and stays within
+// the size and on a character boundary; a French reader reads no English in
+// it.
 func TestDeclinedNoticeIsCutAsTheTextWasAtEverySize(t *testing.T) {
-	overrides := []core.ReviewOverride{
-		{Finding: "[P2] é\nüß", Reason: "支持 it"},
-		{Finding: "second 🔥", Reason: "why\nnot"},
+	overrides := []Declined{
+		{Finding: Bounded{Head: "[P2] é\nüß"}, Reason: Bounded{Head: "支持 it"}},
+		{Finding: Bounded{Head: "second 🔥", Cut: "…[finding truncated]…"}, Reason: Bounded{Head: "why\nnot ", Cut: "…[override reason truncated]…"}},
+		{Finding: Bounded{Head: "third"}, Reason: Bounded{Head: "done"}},
 	}
 	var entries []string
 	for _, entry := range overrides {
+		stored := entry.Override()
 		entries = append(entries, fmt.Sprintf("- Finding: %s\n  Reason: %s",
-			strings.ReplaceAll(entry.Finding, "\n", "\n    "), strings.ReplaceAll(entry.Reason, "\n", "\n    ")))
+			strings.ReplaceAll(stored.Finding, "\n", "\n    "), strings.ReplaceAll(stored.Reason, "\n", "\n    ")))
 	}
 	whole := strings.Join(entries, "\n")
 	const marker = "\n…[overrides truncated]…"
@@ -84,11 +87,12 @@ func TestDeclinedNoticeIsCutAsTheTextWasAtEverySize(t *testing.T) {
 			t.Fatalf("limit %d: %q is not the head of %q and the marker", limit, got, was)
 		}
 		dropped := was[len(head):]
-		if dropped != "" && !strings.HasPrefix("\n  Reason: ", dropped) && !strings.HasPrefix("\n- Finding: ", dropped) && !strings.HasPrefix("- Finding: ", dropped) {
+		if dropped != "" && !slices.ContainsFunc([]string{"\n  Reason: ", "\n- Finding: ", "- Finding: ", "\n    …[finding truncated]…", "\n    …[override reason truncated]…"},
+			func(label string) bool { return strings.HasPrefix(label, dropped) }) {
 			t.Fatalf("limit %d: dropped %q, which is not part of a label", limit, dropped)
 		}
 		french := words.In(l10n.For("fr"))
-		if !strings.HasSuffix(french, "…[dérogations tronquées]…") || strings.Contains(french, "Finding") || strings.Contains(french, "Reason") {
+		if !strings.HasSuffix(french, "…[dérogations tronquées]…") || strings.Contains(french, "Finding") || strings.Contains(french, "Reason") || strings.Contains(french, "truncated") {
 			t.Fatalf("limit %d: the French list is %q", limit, french)
 		}
 	}
@@ -97,11 +101,11 @@ func TestDeclinedNoticeIsCutAsTheTextWasAtEverySize(t *testing.T) {
 // A long list read back from its stored form says what it said, in English and
 // in French, cut or not.
 func TestDeclinedNoticeReadsBackFromItsStoredForm(t *testing.T) {
-	var overrides []core.ReviewOverride
+	var overrides []Declined
 	var entries []string
 	for i := range 100 {
 		finding, reason := fmt.Sprintf("[P3] finding %d é", i), fmt.Sprintf("reason %d\nüß", i)
-		overrides = append(overrides, core.ReviewOverride{Finding: finding, Reason: reason})
+		overrides = append(overrides, Declined{Finding: Bounded{Head: finding}, Reason: Bounded{Head: reason}})
 		entries = append(entries, fmt.Sprintf("- Finding: %s\n  Reason: %s", finding, strings.ReplaceAll(reason, "\n", "\n    ")))
 	}
 	whole := strings.Join(entries, "\n")
