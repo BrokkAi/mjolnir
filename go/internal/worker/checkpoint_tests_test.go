@@ -284,9 +284,12 @@ func TestCheckoutRecoveryPublishesOnlyTheStagedCheckoutAndPreservesANewCurrentDi
 // that directory must end up linked to the surviving repository, which
 // still holds their registrations, not to the staging clone that is deleted
 // afterwards (#2803). A worktree whose registration was pruned keeps its
-// files.
+// files. Another registration of the survivor whose path now holds a
+// different repository's worktree, or a clone, is neither rewritten nor
+// allowed to fail the recovery. With worktree.useRelativePaths the moved
+// links are relative.
 func TestCheckoutRecoveryProjectSubdirectoryWithLinkedWorktrees(t *testing.T) {
-	for _, name := range []string{"publish", "retry", "lost race", "pruned"} {
+	for _, name := range []string{"publish", "retry", "lost race", "pruned", "sibling reused by another repository", "sibling reused by a clone", "relative links"} {
 		t.Run(name, func(t *testing.T) {
 			temp := t.TempDir()
 			source, archivePath := checkpointTestsFixture(t, temp)
@@ -320,6 +323,25 @@ func TestCheckoutRecoveryProjectSubdirectoryWithLinkedWorktrees(t *testing.T) {
 			checkpointTestsMust(t, err)
 			if name == "publish" {
 				testSupportGit(repo, "worktree", "lock", "--reason", "kept", filepath.Join(root, nested[1]))
+			}
+			if name == "relative links" {
+				testSupportGit(repo, "config", "worktree.useRelativePaths", "true")
+			}
+			sibling := filepath.Join(temp, "sibling")
+			var siblingCommon string
+			if strings.HasPrefix(name, "sibling") {
+				testSupportGit(repo, "worktree", "add", "--detach", sibling)
+				checkpointTestsMust(t, os.RemoveAll(sibling))
+				other := filepath.Join(temp, "other")
+				checkpointTestsMust(t, os.Mkdir(other, 0o755))
+				testSupportGit(other, "init", "--quiet")
+				testSupportGit(other, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--quiet", "--allow-empty", "-m", "other")
+				if name == "sibling reused by a clone" {
+					testSupportGit(temp, "clone", "--quiet", other, sibling)
+				} else {
+					testSupportGit(other, "worktree", "add", "--detach", sibling)
+				}
+				siblingCommon = testSupportGit(sibling, "rev-parse", "--path-format=absolute", "--git-common-dir")
 			}
 			checkpointTestsMust(t, os.RemoveAll(dest))
 			if name == "pruned" {
@@ -404,6 +426,20 @@ func TestCheckoutRecoveryProjectSubdirectoryWithLinkedWorktrees(t *testing.T) {
 			}
 			checkpointTestsExpectFile(t, readme, "working")
 			checkpointTestsExpectFile(t, filepath.Join(lane, "extra"), "extra")
+			if name == "relative links" {
+				for _, rel := range nested {
+					link, err := os.ReadFile(filepath.Join(root, rel, ".git"))
+					checkpointTestsMust(t, err)
+					if !strings.HasPrefix(string(link), "gitdir: ../") {
+						t.Fatalf("%s links to its registration with %q, want a relative path", rel, link)
+					}
+				}
+			}
+			if siblingCommon != "" {
+				if got := testSupportGit(sibling, "rev-parse", "--path-format=absolute", "--git-common-dir"); got != siblingCommon {
+					t.Fatalf("the reused sibling now belongs to %s, want %s", got, siblingCommon)
+				}
+			}
 			if name != "publish" {
 				return
 			}
