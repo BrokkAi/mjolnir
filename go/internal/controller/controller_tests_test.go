@@ -99,6 +99,19 @@ func cloneConfigForTest(config core.Config) core.Config {
 	return clone
 }
 
+func loggedInCodexProfile(t *testing.T, home string) core.HarnessProfile {
+	t.Helper()
+	requireNoError(t, os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"OPENAI_API_KEY":"test-key"}`), 0o600))
+	return core.NewHarnessProfile(core.HarnessKindCodex, home)
+}
+
+func launchRegistrationConfig(t *testing.T) core.Config {
+	t.Helper()
+	config := registrationConfig()
+	config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
+	return config
+}
+
 // registrationConfig: one profile, one bundle with nothing checked out
 // locally, and one container target, which is all
 // `register_session_with_resources` reads.
@@ -490,7 +503,7 @@ func TestGithubCredentialsCreationDefaultIsResolvedOnceAndChildrenCanOptOut(t *t
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
+	controller := registrationController(launchRegistrationConfig(t))
 	type accepted struct {
 		id       string
 		expected bool

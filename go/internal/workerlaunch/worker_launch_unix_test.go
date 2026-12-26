@@ -27,6 +27,7 @@ import (
 	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
@@ -147,6 +148,61 @@ func TestReconnectAcceptsABorrowedSubAgentOfABareRawSession(t *testing.T) {
 	state.EnvironmentOwners.Insert(child.ID, parent.ID)
 	if _, err := ReconnectCommand(&config, &state, child.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A worker launch (a resume, an unpark, a restart) asks RefusalAt, as
+// candidate selection and Move preparation do: a Codex profile that signs in
+// with its own login, has no auth.json and no key standing in for it, is
+// refused before anything is staged, rather than started without a login.
+func TestAWorkerLaunchRefusesACodexProfileWithoutItsLogin(t *testing.T) {
+	const test = "TestAWorkerLaunchRefusesACodexProfileWithoutItsLogin"
+	const marker = "MJ_TEST_LAUNCH_WITHOUT_LOGIN"
+	if _, ok := os.LookupEnv(marker); !ok {
+		dir := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName("mj_worker_launch::worker_launch::tests", test)).
+			Env(marker, "1").
+			IsolatedStore(dir).
+			Run(t)
+		return
+	}
+	for _, name := range core.CodexCredentialEnvironment {
+		t.Setenv(name, "")
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	workerLaunchMkdirAll(t, source)
+	workerLaunchWriteFile(t, filepath.Join(source, "config.toml"), "model = \"gpt-5\"\n")
+	config := core.DefaultConfig().WithLocalTargets()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, source)
+	id := "66666666666666666666666666666666"
+	root := filepath.Join(dir, id)
+	workerLaunchMkdirAll(t, root)
+	backend := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
+	session := store.CheckpointTestSession(id)
+	session.LastProfile = "codex"
+	session.HarnessKind = core.HarnessKindCodex
+	session.ProjectDirectory = &dir
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	session.TargetTemplateID = "localhost"
+	workerLaunchMust(t, store.SaveSession(&session))
+	state := workerLaunchValue[core.StateState](t)(store.LoadState())
+	err := store.WorkerTestScope(context.Background(), id, func(ctx context.Context) error {
+		_, err := PrepareWorkerFiles(ctx, &config, &state, id, &backend, root, core.ProcessExecutor{}, workerstaging.LaunchHistoryStored{})
+		return err
+	})
+	refusal, ok := core.RefusalOf(err)
+	if !ok || refusal.Kind() != core.RefusalKindPrecondition {
+		t.Fatalf("expected a precondition refusal, got %v", err)
+	}
+	if got, want := refusal.Words().In(l10n.For("fr")), "profil \"codex\" : Le fichier de connexion Codex auth.json est absent"; !strings.HasPrefix(got, want) {
+		t.Fatalf("refusal = %q, want it to start with %q", got, want)
+	}
+	codex := config.Profiles["codex"]
+	if _, err := os.Stat(targets.TargetProfileHome(&backend, id, &codex)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the profile was staged before the refusal: %v", err)
 	}
 }
 
@@ -1003,7 +1059,9 @@ func TestWindowsBorrowedChildCapturedLaunchUsesTargetDirectory(t *testing.T) {
 	template := core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 	config := core.DefaultConfig()
 	config.Targets["winbox"] = template
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	profileHome := t.TempDir()
+	workerLaunchWriteFile(t, filepath.Join(profileHome, "auth.json"), `{"OPENAI_API_KEY":"test-key"}`)
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
 	target := core.SshTargetFromSshConnection(&ssh)
 	workerID := childID
 	workspace := "workspace/" + parentID
@@ -1058,7 +1116,9 @@ func TestWindowsRefreshAndCandidateRequirePreparedSeedHelper(t *testing.T) {
 	template := core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
 	config := core.DefaultConfig()
 	config.Targets["winbox"] = template
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	profileHome := t.TempDir()
+	workerLaunchWriteFile(t, filepath.Join(profileHome, "auth.json"), `{"OPENAI_API_KEY":"test-key"}`)
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
 	target := core.SshTargetFromSshConnection(&ssh)
 	workspace := "workspace/" + id
 	backend := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &target, Workspace: workspace}

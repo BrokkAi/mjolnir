@@ -60,7 +60,7 @@ func TestFailedNodePreflightRetainsErrorBeforeProvisioning(t *testing.T) {
 	}
 
 	installIsolatedWriter(t)
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	config.Targets["docker"] = provBGuardianSSHBare()
 	requireNoError(t, config.Save())
 	controller := &Controller{Config: config, State: core.NewStateState()}
@@ -140,7 +140,7 @@ func TestAFailedLaunchIsRecordedBeforeItsTargetIsRemoved(t *testing.T) {
 	}
 
 	installIsolatedWriter(t)
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	config.Targets["remote"] = provBGuardianSSHBare()
 	requireNoError(t, config.Save())
 	controller := &Controller{Config: config, State: core.NewStateState()}

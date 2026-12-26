@@ -251,17 +251,8 @@ def main():
         )
 
         # The fixture profile is an OpenAI-backed Codex profile whose harness
-        # never reaches a provider; only the local login marker must exist.
+        # never reaches a provider; the lab seeds its local login marker.
         (lab.profile / "config.toml").write_text('model_provider = "openai"\n')
-        (lab.profile / "auth.json").write_text(
-            json.dumps(
-                {
-                    "auth_mode": "chatgpt",
-                    "tokens": {"access_token": "fixture-token"},
-                }
-            )
-            + "\n"
-        )
         env = lab.environment()
         env.update(MJ_INSTANCE=args.instance, MJ_WORKER_BINARY=str(args.worker.resolve()))
         env.pop("MJ_SESSION_ID", None)

@@ -95,7 +95,7 @@ func TestASubagentOfAnIsolatedSessionSharesItsParentsProjectMemory(t *testing.T)
 	}
 	installIsolatedWriter(t)
 	project := t.TempDir()
-	config := registrationConfig()
+	config := launchRegistrationConfig(t)
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	controller := registrationController(config)
 	parentID := "0123456789abcdef0123456789abcdef"
@@ -200,7 +200,7 @@ func TestALaunchDeliversAChildsAssignmentOnlyUntilItsHistoryShowsItStarted(t *te
 	}
 	installIsolatedWriter(t)
 	skipWhenUnported(t, func() {
-		config := registrationConfig()
+		config := launchRegistrationConfig(t)
 		config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 		controller := registrationController(config)
 		parentID := "0123456789abcdef0123456789abcdef"
@@ -495,7 +495,7 @@ func TestASubagentOfAnOptedOutSessionGetsNoProjectMemoryAndNoGithubEvents(t *tes
 	}
 	installIsolatedWriter(t)
 	project := t.TempDir()
-	config := registrationConfig()
+	config := launchRegistrationConfig(t)
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	mailboxes := true
 	controller := registrationController(config)
@@ -575,7 +575,7 @@ func TestReviewerChildrenUseTheResolvedProfileWithoutDelegationPolicyOrCapacity(
 	}
 	installIsolatedWriter(t)
 	project := t.TempDir()
-	config := registrationConfig()
+	config := launchRegistrationConfig(t)
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	config.Subagents.MaxConcurrent = 0
 	effort := "high"
@@ -824,7 +824,7 @@ func TestOrdinaryChildrenGetNoReviewToolsWhenTheParentReviews(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	project := t.TempDir()
-	config := registrationConfig()
+	config := launchRegistrationConfig(t)
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	// Global review is off; the parent enables it with a session selection.
 	config.Review = core.ReviewConfig{}

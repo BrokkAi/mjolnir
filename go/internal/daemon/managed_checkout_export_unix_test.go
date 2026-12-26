@@ -43,7 +43,7 @@ func TestManagedCheckoutBorrowerExports(t *testing.T) {
 		liveMust(t, os.WriteFile(filepath.Join(root, "nested", "file.txt"), []byte("edited\n"), 0644))
 		c, err := controller.ControllerLoad()
 		liveMust(t, err)
-		c.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+		c.Config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
 		id := owner.ID
 		var want [3]string
 		for _, role := range []string{"owner", "child", "grandchild"} {

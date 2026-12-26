@@ -1404,7 +1404,7 @@ esac
 	win := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: `.local\share\hel\workspaces`}
 	config := core.DefaultConfig()
 	config.Targets["win"] = win
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(dir, "codex"))
+	config.Profiles["codex"] = loggedInCodexProfile(t, filepath.Join(dir, "codex"))
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}

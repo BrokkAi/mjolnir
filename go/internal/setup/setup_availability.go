@@ -60,9 +60,11 @@ type ProfilePresenceFailure struct {
 	BrowserReason string
 }
 
-// CheckProfile asks what every launch asks about its own site
+// CheckProfile asks whether the profile's configuration is ready
 // (`HarnessProfile.EnsureReadyAt`), at every site in sessions and at each
-// system with no target environment. Harness installation is not judged here:
+// system with no target environment. Its login is not judged here: a check is
+// reused while the profile is unchanged, and signing in changes no profile.
+// Harness installation is not judged here either:
 // every target receives its harness from Mjolnir's pinned managed runtime or
 // from its container image, so a command on the controller's PATH is neither
 // required nor evidence that the selected target can run the profile.
