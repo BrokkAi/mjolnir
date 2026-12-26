@@ -1975,19 +1975,23 @@ func TestAnUnreadableGitFileBlocksOnlyTheScansGitMakesOfIt(t *testing.T) {
 	}
 }
 
-// A submodule's worktree registration that is a link leading outside the
-// checkout is followed to find the worktree, which is unrepresented, but what
-// is behind the link is not scanned: teardown removes only the link.
-func TestASubmoduleWorktreeRegistrationLinkedOutsideIsNotScanned(t *testing.T) {
+// A submodule's worktree registration that is a link is followed to find the
+// worktree, which is unrepresented. What is behind the link is scanned only
+// when teardown removes it too: outside the checkout it removes only the link.
+func TestASubmoduleWorktreeRegistrationLinkIsScannedOnlyWhereTeardownReaches(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
 	}
 	for _, tc := range []struct {
 		name string
 		mode os.FileMode
+		// inside moves the registration to .git/regs/lane, which teardown
+		// removes with the link, so what is behind the link is scanned.
+		inside bool
 	}{
 		{name: "orphan module behind the link", mode: 0o755},
 		{name: "modules behind the link cannot be read"},
+		{name: "orphan module behind a link inside the checkout", mode: 0o755, inside: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSnapRepo(t)
@@ -2000,6 +2004,10 @@ func TestASubmoduleWorktreeRegistrationLinkedOutsideIsNotScanned(t *testing.T) {
 			moduleGitDir := filepath.Join(r.checkout, ".git", "modules", "sub")
 			entry := filepath.Join(moduleGitDir, "worktrees", "lane")
 			moved := filepath.Join(t.TempDir(), "lane")
+			if tc.inside {
+				moved = filepath.Join(r.checkout, ".git", "regs", "lane")
+				snapMustDo(os.MkdirAll(filepath.Dir(moved), 0o755))
+			}
 			snapMustDo(os.Rename(entry, moved))
 			snapMustDo(os.WriteFile(filepath.Join(moved, "commondir"), []byte(moduleGitDir+"\n"), 0o644))
 			snapMustDo(os.Symlink(moved, entry))
@@ -2018,7 +2026,12 @@ func TestASubmoduleWorktreeRegistrationLinkedOutsideIsNotScanned(t *testing.T) {
 					blockers = append(blockers, fmt.Sprintf("%s %s", blocker.Kind.refusedKind(), strings.TrimPrefix(path.Value, root)))
 				}
 			}
-			if want := []string{"unrepresented_git_state sub/lane"}; !slices.Equal(blockers, want) {
+			want := []string{"unrepresented_git_state sub/lane"}
+			if tc.inside {
+				want = []string{"unrepresented_git_state .git/regs/lane/modules/orphan", "unrepresented_git_state sub/lane"}
+			}
+			slices.Sort(blockers)
+			if !slices.Equal(blockers, want) {
 				t.Errorf("blockers %q, want %q", blockers, want)
 			}
 		})

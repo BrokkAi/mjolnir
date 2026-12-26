@@ -845,6 +845,8 @@ type structuralInspection struct {
 	worktrees     []UnrepresentedWorktree
 	unreadable    *unreadableCheckoutError
 	checkout      string
+	// gitDir is the checkout's own private Git directory.
+	gitDir string
 	// repository is checkout as the caller names it, which unreadable
 	// names too.
 	repository string
@@ -855,6 +857,13 @@ type structuralInspection struct {
 	// is reported; the unreadable folder already blocks, and the next
 	// inventory after it is fixed reports the rest.
 	unclaimedUnknown bool
+}
+
+// removedByTeardown is whether path is under what teardown removes: the
+// checkout and its private Git directory, even for a legacy linked checkout
+// whose shared common directory is elsewhere.
+func (s *structuralInspection) removedByTeardown(path string) bool {
+	return checkpointPathStartsWith(path, s.checkout) || checkpointPathStartsWith(path, s.gitDir)
 }
 
 func snapshotPathSetContains(set []string, path string) bool {
@@ -967,9 +976,9 @@ func (s *structuralInspection) admin(path string, root bool) error {
 	}
 	for _, registration := range registrations {
 		// A registration that is a link is reported where it is, and read
-		// where it leads, as Git reads it. The scan does not follow it: what
-		// it leads to is not in this Git directory, and teardown removes only
-		// the link.
+		// where it leads, as Git reads it. The scan follows it only where
+		// teardown removes what it leads to as well; elsewhere teardown
+		// removes only the link, and what it leads to is not inspected.
 		admin, err := core.Canonicalize(registration.admin)
 		if err != nil {
 			return err
@@ -1013,7 +1022,7 @@ func (s *structuralInspection) admin(path string, root bool) error {
 				CanMoveInside: canMoveInside,
 			})
 		}
-		if !inside {
+		if !inside && !s.removedByTeardown(admin) {
 			continue
 		}
 		if err := s.modules(gitJoin(admin, "modules")); err != nil {
@@ -1038,7 +1047,7 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, repository string, roo
 	if common, err = core.Canonicalize(common); err != nil {
 		return snapshotGitStructure{}, err
 	}
-	inspection := structuralInspection{runner: runner, checkout: checkout, repository: repository, unclaimedUnknown: unclaimedUnknown}
+	inspection := structuralInspection{runner: runner, checkout: checkout, gitDir: gitDir, repository: repository, unclaimedUnknown: unclaimedUnknown}
 	for _, path := range roots {
 		privateDir, _, err := gitDirectories(runner, path)
 		if err != nil {
@@ -1062,12 +1071,10 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, repository string, roo
 		}
 		snapshotPathSetInsert(&inspection.handled, admin)
 	}
-	// The private root admin is deleted even for a legacy linked checkout;
-	// its shared common directory outside these physical roots is not
-	// scanned.
+	// Only what teardown removes is scanned; see removedByTeardown.
 	var admins []string
 	for _, path := range inspection.handled {
-		if checkpointPathStartsWith(path, checkout) || checkpointPathStartsWith(path, gitDir) {
+		if inspection.removedByTeardown(path) {
 			admins = append(admins, path)
 		}
 	}
