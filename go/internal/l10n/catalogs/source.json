@@ -3610,6 +3610,11 @@
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
+    "%s was created by instance %q, not this one, so the command also needs --all-instances.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "%s was not run: %s": {
       "in": [
         "internal/chat/chat_remote.go"

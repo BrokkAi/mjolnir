@@ -1023,6 +1023,7 @@
     "%s usage billing": "cobrança por uso do %s",
     "%s uses %s (%s is not offered)": "%s usa %s (%s não é oferecido)",
     "%s uses the default (%s is not offered)": "%s usa o padrão (%s não é oferecido)",
+    "%s was created by instance %q, not this one, so the command also needs --all-instances.": "%s foi criado pela instância %q, não por esta, então o comando também precisa de --all-instances.",
     "%s was not run: %s": "O comando %s não foi executado: %s",
     "%s was written by a newer Mjolnir (config version %d; this build supports %d)": "%s foi gravado por um Mjolnir mais novo (versão de configuração %d; este build suporta a %d)",
     "%s while %s (cancelled). %s The daemon log records the reason under reference %s": "%s enquanto %s (cancelado). %s O log do daemon registra o motivo sob a referência %s",

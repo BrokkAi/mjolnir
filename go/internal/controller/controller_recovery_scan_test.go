@@ -1268,6 +1268,8 @@ func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing
 		resource     string
 		allInstances bool
 		unreachable  bool
+		// unread is the container whose marker cannot be read.
+		unread string
 		// destroys is the container that the refusal suggests destroying.
 		destroys string
 		says     string
@@ -1290,6 +1292,8 @@ func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing
 		"another instance's, by name":    {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, "other"}}, resource: left, says: "pass --all-instances"},
 		"two leftovers":                  {state: core.SessionStateError, containers: []container{{own, mine}, {left, mine}}, says: "add --resource with the one you mean"},
 		"another instance's, asked for":  {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, "other"}}, allInstances: true, destroys: left, says: "in state running"},
+		"an unread unlabelled leftover":  {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, ""}}, unread: left, says: "pass --all-instances"},
+		"an unread leftover, asked for":  {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}, {left, ""}}, unread: left, allInstances: true, destroys: left, says: "in state running"},
 		"a host that does not answer":    {state: core.SessionStateRunning, named: own, unreachable: true, says: "host is down"},
 		"unfinished on another target":   {state: core.SessionStateDisconnected, named: own, unfinished: true, containers: []container{{own, mine}}, target: "second", says: "run the command again with --target local"},
 		"finished, asked of another one": {state: core.SessionStateRunning, named: own, containers: []container{{own, mine}}, target: "second", says: "in state running"},
@@ -1309,6 +1313,9 @@ func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing
 		controller.Config.Targets["second"] = controller.Config.Targets["local"]
 		engine := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 			if command.Purpose == "read worker ownership marker" {
+				if test.unread != "" && slices.Contains(command.Args, test.unread) {
+					return core.CommandOutput{Status: 125, Stderr: []byte("Error: can only create exec sessions on running containers\n")}, nil
+				}
 				return core.CommandOutput{Stdout: []byte("absent\n")}, nil
 			}
 			if command.Program != "podman" || command.Args[0] != "ps" {
@@ -1320,7 +1327,9 @@ func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing
 			listing := []any{}
 			for _, container := range test.containers {
 				listed := listedContainer(sessionID, container.name)
-				listed["Labels"].(map[string]any)["dev.mj.instance"] = container.instance
+				if container.instance != "" {
+					listed["Labels"].(map[string]any)["dev.mj.instance"] = container.instance
+				}
 				listing = append(listing, listed)
 			}
 			output, err := json.Marshal(listing)
@@ -1343,6 +1352,11 @@ func TestAdoptingATrackedSessionSuggestsDestroyOnlyForALeftoverWorker(t *testing
 		}
 		if strings.Contains(err.Error(), "workspace_prefix") {
 			t.Errorf("%s: the refusal warns about a workspace that the session left: %v", name, err)
+		}
+		// A tracked session's leftover can only be destroyed, which needs no
+		// marker.
+		if strings.Contains(err.Error(), "once the marker can be read") {
+			t.Errorf("%s: the refusal asks for the marker of a worker that can only be destroyed: %v", name, err)
 		}
 		if test.destroys == "" {
 			if strings.Contains(err.Error(), "destroy") && test.state != core.SessionStateDestroying {
@@ -2236,6 +2250,16 @@ aws_secret_access_key = fixture
 				if (err == nil) != (test.refusal == "") || err != nil && !strings.Contains(err.Error(), test.refusal) || err == nil && chosen.Resource() != named.Candidates[0].Resource() {
 					t.Errorf("without a resource: chose %+v, want the refusal %q: %v", chosen, test.refusal, err)
 				}
+				// No login of target a read the marker: adoption says so, and
+				// does not offer --resource or another target, which cannot
+				// help it.
+				if test.unmarked {
+					profile, bundle := "codex", "project"
+					err := controller.adoptOrphanWorker(context.Background(), sessionID, "a", &profile, &bundle, false, hosts.executor(t))
+					if err == nil || !strings.Contains(err.Error(), "cannot read the ownership marker") || strings.Contains(err.Error(), "--resource") {
+						t.Errorf("adoption of an unread worker: %v", err)
+					}
+				}
 				// A command that names the resource asks no other target, so it
 				// needs no executor.
 				// A cancelled command stops while it asks the other target,
@@ -2355,27 +2379,27 @@ func TestDefaultScanScopeHidesOtherAndUnknownInstances(t *testing.T) {
 // Hard-won: 18de1bb4: destructive recovery acted on another or unstamped instance without opt-in
 func TestActingOnAnotherOrUnknownInstanceRequiresTheExplicitFlag(t *testing.T) {
 	mine := recoveryCandidate("mine", ctlStr("qa"))
-	requireNoError(t, requireInstanceAccess(&mine, "qa", false, false))
+	requireNoError(t, requireInstanceAccess(&mine, "qa", false))
 
 	theirs := recoveryCandidate("theirs", ctlStr("prod"))
-	other := requireInstanceAccess(&theirs, "qa", false, false)
+	other := requireInstanceAccess(&theirs, "qa", false)
 	if other == nil {
 		t.Fatal("another instance's worker is refused by default")
 	}
 	if !strings.Contains(other.Error(), `belongs to instance "prod"`) {
 		t.Fatalf("%v", other)
 	}
-	requireNoError(t, requireInstanceAccess(&theirs, "qa", true, false))
+	requireNoError(t, requireInstanceAccess(&theirs, "qa", true))
 
 	legacy := recoveryCandidate("legacy", nil)
-	unknown := requireInstanceAccess(&legacy, "qa", false, false)
+	unknown := requireInstanceAccess(&legacy, "qa", false)
 	if unknown == nil {
 		t.Fatal("a worker without a stamp is refused by default")
 	}
 	if !strings.Contains(unknown.Error(), "no instance stamp") {
 		t.Fatalf("%v", unknown)
 	}
-	requireNoError(t, requireInstanceAccess(&legacy, "qa", true, false))
+	requireNoError(t, requireInstanceAccess(&legacy, "qa", true))
 }
 
 // Hard-won: 4f38727b: removing a recovered worker left its Podman workspace volume behind
@@ -2597,54 +2621,104 @@ func TestRecoveryMarkerReadIsAnAnswerOnlyWhenTheTargetGaveOne(t *testing.T) {
 // A worker whose marker could not be read is listed with a warning, and its
 // adoption fails even with --profile and --bundle: the marker also holds the
 // workspace and the GitHub credential policy, which no flag replaces (#3052).
+// The adoption says so first, and asks for a flag only when the flag is also
+// needed.
 func TestAWorkerWhoseMarkerCouldNotBeReadIsListedButNotAdopted(t *testing.T) {
 	if !isolatedScan(t) {
 		return
 	}
 	installIsolatedWriter(t)
-	const sessionID = "0123456789abcdef0123456789abcdef"
-	config := core.DefaultConfig()
-	config.Targets["local"] = core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
-	listing, err := json.Marshal([]any{listedContainer(sessionID, resourceName(sessionID))})
+	identity, err := store.OwnershipIdentity()
 	requireNoError(t, err)
-	controller := Controller{Config: config, State: core.NewStateState()}
-	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-		switch {
-		case command.Program == "podman" && len(command.Args) > 0 && command.Args[0] == "ps":
-			return core.CommandOutput{Stdout: listing}, nil
-		case command.Purpose == "read worker ownership marker":
-			return core.CommandOutput{Status: 125, Stderr: []byte("Error: can only create exec sessions on running containers\n")}, nil
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	own, moved := resourceName(sessionID), resourceName(sessionID)+"-move-a7937b64b8caa58f"
+	mine := identity.String()
+	type container struct {
+		name, instance string
+		// readable gives the container a marker that can be read.
+		readable bool
+	}
+	scanOf := func(containers []container) (Controller, *ctlTestExecutor) {
+		config := core.DefaultConfig()
+		config.Targets["local"] = core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
+		listed := []any{}
+		for _, container := range containers {
+			row := listedContainer(sessionID, container.name)
+			if container.instance != "" {
+				row["Labels"].(map[string]any)["dev.mj.instance"] = container.instance
+			}
+			listed = append(listed, row)
 		}
-		t.Fatalf("unexpected command %s %q", command.Program, command.Args)
-		return core.CommandOutput{}, nil
-	}}
+		listing, err := json.Marshal(listed)
+		requireNoError(t, err)
+		return Controller{Config: config, State: core.NewStateState()}, &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			switch {
+			case command.Program == "podman" && len(command.Args) > 0 && command.Args[0] == "ps":
+				return core.CommandOutput{Stdout: listing}, nil
+			case command.Purpose == "read worker ownership marker":
+				for _, container := range containers {
+					if container.readable && slices.Contains(command.Args, container.name) {
+						return core.CommandOutput{Stdout: presentMarker(bareMarker(sessionID, "local", container.instance, ""))}, nil
+					}
+				}
+				return core.CommandOutput{Status: 125, Stderr: []byte("Error: can only create exec sessions on running containers\n")}, nil
+			}
+			t.Fatalf("unexpected command %s %q", command.Program, command.Args)
+			return core.CommandOutput{}, nil
+		}}
+	}
+	profile, bundle := "codex", "project"
+	for name, test := range map[string]struct {
+		containers []container
+		// flag is whether an adoption without --all-instances is also told
+		// that it needs it.
+		flag bool
+		// widened is what an adoption with --all-instances says instead, when
+		// it reaches a worker whose marker was read.
+		widened string
+	}{
+		"no instance label":          {containers: []container{{name: own}}},
+		"another instance's":         {containers: []container{{name: own, instance: "other"}}, flag: true},
+		"this instance's":            {containers: []container{{name: own, instance: mine}}},
+		"beside another's readable":  {containers: []container{{name: own, instance: mine}, {name: moved, instance: "other", readable: true}}, widened: "add --resource with the one you mean"},
+		"beside another's, unread":   {containers: []container{{name: own, instance: mine}, {name: moved, instance: "other"}}},
+		"two other instances' alike": {containers: []container{{name: own, instance: "other"}, {name: moved, instance: "third"}}, flag: true},
+	} {
+		controller, executor := scanOf(test.containers)
+		for _, allInstances := range []bool{false, true} {
+			err := controller.adoptOrphanWorker(context.Background(), sessionID, "local", &profile, &bundle, allInstances, executor)
+			if allInstances && test.widened != "" {
+				if err == nil || !strings.Contains(err.Error(), test.widened) {
+					t.Errorf("%s: adoption with all instances: %v", name, err)
+				}
+				continue
+			}
+			flag := test.flag && !allInstances
+			if err == nil || !strings.Contains(err.Error(), "cannot read the ownership marker") || !strings.Contains(err.Error(), "running containers") ||
+				strings.Contains(err.Error(), "--all-instances") != flag || strings.Contains(err.Error(), "older build") {
+				t.Errorf("%s: adoption with all instances %v: %v", name, allInstances, err)
+			}
+		}
+		if _, tracked := controller.State.Sessions.Get(sessionID); tracked {
+			t.Fatalf("%s: the failed adoption recorded the session", name)
+		}
+	}
 
+	controller, executor := scanOf([]container{{name: own}})
 	scan := controller.ScanOrphanWorkers(executor, true)
 	if len(scan.Candidates) != 1 || scan.Candidates[0].Ownership != nil || len(scan.Warnings) != 1 ||
 		!strings.Contains(scan.Warnings[0].In(l10n.For("en")), "running containers") {
 		t.Fatalf("scan: %+v", scan)
 	}
-
 	// The listing hides a worker whose creator is unknown, and only the
 	// listing warns about it.
 	if hidden := controller.ScanOrphanWorkers(executor, false); len(hidden.Candidates) != 0 || hidden.HiddenOtherInstances != 1 || len(hidden.Warnings) != 0 {
 		t.Fatalf("scan of this instance: %+v", hidden)
 	}
-
-	// No flag lets adoption go on without the marker, so none is suggested.
-	profile, bundle := "codex", "project"
-	for _, allInstances := range []bool{false, true} {
-		err = controller.adoptOrphanWorker(context.Background(), sessionID, "local", &profile, &bundle, allInstances, executor)
-		if err == nil || !strings.Contains(err.Error(), "cannot read the ownership marker") || !strings.Contains(err.Error(), "running containers") ||
-			strings.Contains(err.Error(), "--all-instances") || strings.Contains(err.Error(), "older build") {
-			t.Fatalf("adoption with all instances %v: %v", allInstances, err)
-		}
-	}
 	// A destroy needs no marker, so it is told to widen the scope.
 	scan, err = controller.ScanOrphanWorkersOnTarget("local", executor, true)
 	requireNoError(t, err)
-	resource := resourceName(sessionID)
-	_, err = controller.chooseOrphan(&scan, sessionID, "local", &resource, false, true, executor)
+	_, err = controller.chooseOrphan(&scan, sessionID, "local", &own, false, true, executor)
 	if err == nil || !strings.Contains(err.Error(), "pass --all-instances") || !strings.Contains(err.Error(), "running containers") || strings.Contains(err.Error(), "older build") {
 		t.Fatalf("destroy without all instances: %v", err)
 	}
@@ -2652,8 +2726,5 @@ func TestAWorkerWhoseMarkerCouldNotBeReadIsListedButNotAdopted(t *testing.T) {
 	err = controller.adoptOrphanWorker(context.Background(), "fedcba9876543210fedcba9876543210", "local", &profile, &bundle, true, executor)
 	if err == nil || strings.Contains(err.Error(), "running containers") {
 		t.Fatalf("adoption of another session: %v", err)
-	}
-	if _, tracked := controller.State.Sessions.Get(sessionID); tracked {
-		t.Fatal("the failed adoption recorded the session")
 	}
 }

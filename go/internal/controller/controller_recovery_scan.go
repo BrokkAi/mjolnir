@@ -338,10 +338,10 @@ func (c *Controller) chooseOrphan(scan *OrphanScan, sessionID, targetID string, 
 	var found, elsewhere []core.RecoveryCandidate
 	listings := map[string][]core.RecoveryCandidate{}
 	for _, candidate := range scan.Candidates {
-		if candidate.SessionID != sessionID || (resource != nil && candidate.Resource() != *resource) {
+		if !requestedOrphan(&candidate, sessionID, resource) {
 			continue
 		}
-		if err := requireInstanceAccess(&candidate, scan.InstanceID, allInstances, removes); err != nil {
+		if err := requireInstanceAccess(&candidate, scan.InstanceID, allInstances); err != nil {
 			refused = cmp.Or(refused, err)
 			continue
 		}
@@ -784,10 +784,14 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if err != nil {
 			return err
 		}
+		if err := unreadAdoptionRefusal(&scan, sessionID, request.Resource, allInstances); err != nil {
+			return err
+		}
 		candidate, err := c.chooseOrphan(&scan, sessionID, targetID, request.Resource, allInstances, false, executor)
 		if err != nil {
 			return err
 		}
+		// A worker chosen beside others whose markers were read.
 		if candidate.OwnershipUnread != nil {
 			return unreadMarkerAdoption(&candidate)
 		}
@@ -1537,11 +1541,45 @@ func unreadMarkerAdoption(candidate *core.RecoveryCandidate) error {
 		recoveryWorkerName(candidate), candidate.SessionID, candidate.OwnershipUnread)
 }
 
+// requestedOrphan reports whether candidate is a worker of sessionID that
+// resource names, when the caller gave one.
+func requestedOrphan(candidate *core.RecoveryCandidate, sessionID string, resource *string) bool {
+	return candidate.SessionID == sessionID && (resource == nil || candidate.Resource() == *resource)
+}
+
+// unreadAdoptionRefusal is why an adoption cannot go on when no worker the
+// request can mean has a marker that could be read, nil otherwise. It comes
+// before chooseOrphan, whose advice (another flag, a resource, another target)
+// cannot help such an adoption. When every one of them was created by another
+// instance, it also says that the command needs --all-instances.
+func unreadAdoptionRefusal(scan *OrphanScan, sessionID string, resource *string, allInstances bool) error {
+	var unread []core.RecoveryCandidate
+	for _, candidate := range scan.Candidates {
+		if !requestedOrphan(&candidate, sessionID, resource) {
+			continue
+		}
+		if candidate.OwnershipUnread == nil {
+			return nil
+		}
+		unread = append(unread, candidate)
+	}
+	if len(unread) == 0 {
+		return nil
+	}
+	refusal := unreadMarkerAdoption(&unread[0])
+	foreign := !slices.ContainsFunc(unread, func(candidate core.RecoveryCandidate) bool {
+		return candidate.InstanceID == nil || *candidate.InstanceID == scan.InstanceID
+	})
+	if allInstances || !foreign {
+		return refusal
+	}
+	return l10n.NewError("%s %s", refusal, l10n.Msg("%s was created by instance %q, not this one, so the command also needs --all-instances.",
+		recoveryWorkerName(&unread[0]), *unread[0].InstanceID))
+}
+
 // Refuse to act on a worker that another instance created, or whose
 // instance is unknown, unless the caller widened the scope explicitly.
-// removes says the caller removes the worker. Only that needs no marker, so
-// only that is told to widen the scope when the marker could not be read.
-func requireInstanceAccess(candidate *core.RecoveryCandidate, scanInstance string, allInstances, removes bool) error {
+func requireInstanceAccess(candidate *core.RecoveryCandidate, scanInstance string, allInstances bool) error {
 	if allInstances {
 		return nil
 	}
@@ -1550,8 +1588,6 @@ func requireInstanceAccess(candidate *core.RecoveryCandidate, scanInstance strin
 		return nil
 	case candidate.InstanceID != nil:
 		return core.RefusalPreconditionf("worker %s belongs to instance %q, not this instance %q; pass --all-instances to act on it", candidate.SessionID, *candidate.InstanceID, scanInstance)
-	case candidate.OwnershipUnread != nil && !removes:
-		return unreadMarkerAdoption(candidate)
 	case candidate.OwnershipUnread != nil:
 		return core.RefusalPreconditionf("the instance that created worker %s is not known, because its ownership marker could not be read: %s; pass --all-instances to act on it", candidate.SessionID, candidate.OwnershipUnread)
 	default:
