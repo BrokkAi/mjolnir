@@ -62,15 +62,17 @@ func WritesPathOnManagedTarget(command core.CommandSpec, target core.ManagedWork
 // ManagedGithubCommand authenticates one HTTPS operation in the source
 // checkout. Local Git can receive a private environment variable directly.
 // SSH carries the token on stdin, outside the remote command line.
-func ManagedGithubCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, token string) core.CommandSpec {
+func ManagedGithubCommand(executor core.CommandExecutor, class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, token string) (core.CommandSpec, error) {
 	gitArgs := append([]string{"-C", directory, "-c", core.GitRefLockWaitConfig}, args...)
 	if ssh := ManagedTargetSSH(target); ssh != nil {
 		wrapped, input := cloneWithGithubToken(append([]string{"git"}, gitArgs...), token)
-		return sshCommandInEnglish(class, ssh, wrapped).WithSensitiveStdin(input)
+		return sshCommandInEnglish(class, ssh, wrapped).WithSensitiveStdin(input), nil
 	}
 	command := core.NewCommandSpec("git", append(core.GithubTokenCredentialConfig(), gitArgs...))
-	core.UnattendedGitEnvironment(&command)
-	return command.WithSensitiveEnv("GH_TOKEN", []byte(token))
+	if err := core.UnattendedNetworkGit(&command, executor); err != nil {
+		return core.CommandSpec{}, err
+	}
+	return command.WithSensitiveEnv("GH_TOKEN", []byte(token)), nil
 }
 
 func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string) (bool, error) {
@@ -167,6 +169,127 @@ elif [ -d "$1" ]; then
 	exec find . -mindepth 1 -maxdepth 1 -exec sh -c 'for path do printf "%s\0" "${path#./}"; done' sh {} +
 elif [ -e "$1" ]; then
 	printf '%s\0' "$1"
+fi`
+
+// ReadWorktreeGitDirsOnManagedTarget is core.ReadLocalWorktreeGitDirs for the
+// repository on target whose common Git directory is common.
+func ReadWorktreeGitDirsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, common string, purpose string) ([]core.WorktreeGitDir, error) {
+	if isLocalManagedTarget(target) {
+		dirs, err := core.ReadLocalWorktreeGitDirs(common)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", purpose, err)
+		}
+		return dirs, nil
+	}
+	arguments := []string{"-c", worktreeGitDirsScript, "mj-worktree-git-dirs", common}
+	for _, name := range core.WorktreeStateMarkers {
+		arguments = append(arguments, "m:"+name)
+	}
+	for _, name := range core.WorktreeStateFiles {
+		arguments = append(arguments, "f:"+name)
+	}
+	output, err := ExecuteChecked(executor, ManagedTargetCommand(core.SshTrafficClassControl, target, "sh", arguments).
+		WithPurpose(purpose))
+	if err != nil {
+		return nil, err
+	}
+	malformed := fmt.Errorf("%s: a file in a worktree's Git directory holds a NUL byte", purpose)
+	fields := strings.Split(string(output.Stdout), "\x00")
+	if fields[len(fields)-1] != "" {
+		return nil, malformed
+	}
+	fields = fields[:len(fields)-1]
+	var dirs []core.WorktreeGitDir
+	for index := 0; index < len(fields); index++ {
+		field := fields[index]
+		if field == "D" && index+1 < len(fields) {
+			index++
+			dir := core.WorktreeGitDir{Path: common, Files: map[string][]byte{}}
+			if name := fields[index]; name != "" {
+				dir.Path, dir.Linked = core.Join(core.Join(common, "worktrees"), name), true
+			}
+			dirs = append(dirs, dir)
+			continue
+		}
+		if len(dirs) == 0 {
+			return nil, malformed
+		}
+		dir := &dirs[len(dirs)-1]
+		if name, ok := strings.CutPrefix(field, "m:"); ok {
+			dir.Files[name] = nil
+		} else if name, ok := strings.CutPrefix(field, "f:"); ok && index+1 < len(fields) {
+			index++
+			if name == "gitdir" {
+				dir.GitDirFile = []byte(fields[index])
+			} else {
+				dir.Files[name] = []byte(fields[index])
+			}
+		} else {
+			return nil, malformed
+		}
+	}
+	return dirs, nil
+}
+
+// Every field ends with a NUL. A Git directory starts with D and its name in
+// $1/worktrees, empty for $1 itself. Each name after $1 is m: or f: and a
+// file's path in the Git directory; it is printed when the file is there,
+// followed by the file's content for f:. Only a gitdir file names its
+// checkout, and the main worktree has none.
+//
+// Git removes and creates these files as operations start and end, and a
+// whole registration with its worktree, so nothing is looked at before it is
+// read: each read decides from its own error whether the path is missing.
+const worktreeGitDirsScript = `# $1 is what a failed LC_ALL=C ls or cat printed. Only a missing path is
+# not an error.
+missing() {
+	case $1 in
+	*': No such file or directory' | *': Not a directory') return 0 ;;
+	esac
+	printf '%s\n' "$1" >&2
+	exit 2
+}
+state() {
+	git_dir=$1
+	shift
+	for entry do
+		path=$git_dir/${entry#?:}
+		case $entry in
+		m:*)
+			if problem=$(LC_ALL=C ls -dL -- "$path" 2>&1); then
+				printf '%s\0' "$entry"
+			else
+				missing "$problem"
+			fi
+			;;
+		f:*)
+			if content=$(LC_ALL=C cat -- "$path" 2>&1 && printf x); then
+				printf '%s\0%s\0' "$entry" "${content%x}"
+			else
+				missing "$content"
+			fi
+			;;
+		esac
+	done
+}
+common=$1
+shift
+printf 'D\0\0'
+state "$common" "$@"
+registrations=$common/worktrees
+# A pattern matches nothing in a folder that cannot be read, so the folder is
+# listed once first. A pattern that matches nothing stays as it is and names
+# a registration with no gitdir file, which is not a worktree.
+if problem=$(LC_ALL=C ls -A -- "$registrations/" 2>&1 >/dev/null); then
+	for registration in "$registrations"/* "$registrations"/.*; do
+		case ${registration##*/} in
+		. | ..) continue ;;
+		esac
+		printf 'D\0%s\0' "${registration##*/}"
+		state "$registration" "$@" f:gitdir
+	done
+else
+	missing "$problem"
 fi`
 
 // GitDirsOnManagedTarget is every Git directory at or below root, relative to

@@ -5069,6 +5069,7 @@
     "container memory limit %s is too large": "la limite de mémoire du conteneur %s est trop grande",
     "container resource allocation exceeds this host's reported CPU or memory limit": "l'allocation de ressources du conteneur dépasse la limite de CPU ou de mémoire signalée par cet hôte",
     "container sessions require an explicit CPU and RAM allocation; choose a size before continuing": "les sessions en conteneur exigent une allocation explicite de CPU et de RAM ; choisissez une taille avant de continuer",
+    "container settings changed while saving; review them and save again": "les paramètres du conteneur ont changé pendant l'enregistrement ; vérifiez-les et enregistrez à nouveau",
     "container settings replacement cancelled": "remplacement des paramètres du conteneur annulé",
     "container shm_size %s is too large": "le shm_size du conteneur %s est trop grand",
     "container shm_size is too large": "le shm_size du conteneur est trop grand",

@@ -304,6 +304,7 @@ func (quotaRefreshIntentProbeOnFault) isQuotaRefreshIntent()     {}
 func (quotaRefreshIntentProbeProfiles) isQuotaRefreshIntent()    {}
 
 type surfaceNotice struct {
+	creation   bool
 	notice     wiretypes.RuntimeNotice
 	publicText *string
 	// publicWords is publicText in pieces, when it was made in pieces.

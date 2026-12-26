@@ -66,11 +66,24 @@ func (b UploadBody) IntoParts() (io.Reader, func()) { return b.reader, b.abort }
 // session's own roots (core.SessionRecord.WorkspaceRoots), which its
 // sub-agents, oracle and reviewers borrow. BundleID and HasAdditionalMounts
 // describe a new session's workspace; they are empty for every other host.
+// Placed, when set, is the launch site and workspace already resolved for a
+// Move, and the check reads it instead of looking anything up again.
 type CandidateHost struct {
+	// Placed carries a Move's request-local snapshot. Its launch environment
+	// may contain resolved secrets. Never log or serialize it.
+	Placed              *PlacedHost `json:"-"`
 	SessionID           string
 	TargetTemplateID    string
 	BundleID            string
 	HasAdditionalMounts bool
+}
+
+// PlacedHost is a launch and workspace resolved from one snapshot.
+type PlacedHost struct {
+	Config   core.Config
+	Site     core.LaunchSite
+	Bundle   *core.ProjectBundle
+	Attached bool
 }
 
 // NewSessionHost is the host of a new session launched on target with bundle

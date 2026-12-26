@@ -216,8 +216,10 @@ func TestScopeSelectionChecksManagerProgramAndLinger(t *testing.T) {
 	check(t, os.MkdirAll(programs, 0o755))
 	check(t, os.MkdirAll(linger, 0o755))
 	env := map[string]string{"PATH": programs, "XDG_RUNTIME_DIR": runtimeDir}
+	// No account has this uid, so /run/user/<uid> is absent on any host (42
+	// is gdm on Fedora, whose manager socket root can see).
 	choose := func() *daemonScope {
-		return daemonScopeLauncherAt(env, true, 42, "tester", linger)
+		return daemonScopeLauncherAt(env, true, 4000000000, "tester", linger)
 	}
 	if choose() != nil {
 		t.Fatal("missing manager socket")
@@ -235,6 +237,30 @@ func TestScopeSelectionChecksManagerProgramAndLinger(t *testing.T) {
 	check(t, os.WriteFile(filepath.Join(linger, "tester"), nil, 0o644))
 	if got := choose(); got == nil || *got != (daemonScope{systemdRun: program, runtimeDir: runtimeDir}) {
 		t.Fatalf("%+v", got)
+	}
+
+	// `link/..` names the parent of the link's target, where the manager
+	// socket is, not the directory holding the link.
+	links := filepath.Join(dir, "links")
+	check(t, os.MkdirAll(filepath.Join(runtimeDir, "sub"), 0o755))
+	check(t, os.MkdirAll(links, 0o755))
+	check(t, os.Symlink(filepath.Join(runtimeDir, "sub"), filepath.Join(links, "link")))
+	env["XDG_RUNTIME_DIR"] = links + "/link/.."
+	// The link's target is resolved, so a TMPDIR under a link is too.
+	wantRuntimeDir, err := core.EvalSymlinks(runtimeDir)
+	check(t, err)
+	if got := choose(); got == nil || *got != (daemonScope{systemdRun: program, runtimeDir: wantRuntimeDir}) {
+		t.Fatalf("link/..: %+v", got)
+	}
+
+	// XDG ignores a relative or empty value, so the uid's /run/user directory,
+	// absent here, is checked rather than the working directory.
+	t.Chdir(runtimeDir)
+	for _, value := range []string{".", ""} {
+		env["XDG_RUNTIME_DIR"] = value
+		if got := choose(); got != nil {
+			t.Fatalf("XDG_RUNTIME_DIR=%q: %+v", value, got)
+		}
 	}
 }
 

@@ -2260,9 +2260,11 @@ func (c *dashboardContext) loadResumePreview() {
 	}
 }
 
-// reportedSessionNotice is the newest runtime notice about sessionID the
-// dashboard has already shown, with the daemon incarnation that published it.
-func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, wiretypes.RuntimeNotice, bool) {
+// reportedCreationNotice is the notice the daemon marked as what creation
+// changed for sessionID (RuntimeMetadata.CreationNoticeIDs), once the
+// dashboard has shown it, with the daemon incarnation that published it.
+// Other notices about the session, such as "Waiting for …", never qualify.
+func (c *dashboardContext) reportedCreationNotice(sessionID string) (string, wiretypes.RuntimeNotice, bool) {
 	if c.runtimeNotices == nil {
 		return "", wiretypes.RuntimeNotice{}, false
 	}
@@ -2270,7 +2272,7 @@ func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, wire
 	notices := published.Notices
 	for index := len(notices) - 1; index >= 0; index-- {
 		notice := notices[index]
-		if notice.SessionID == sessionID && c.reportedNotices.Reported(published.Incarnation, notice) {
+		if notice.SessionID == sessionID && slices.Contains(published.CreationNoticeIDs, notice.ID) && c.reportedNotices.Reported(published.Incarnation, notice) {
 			return published.Incarnation, notice, true
 		}
 	}
@@ -2291,7 +2293,7 @@ func (c *dashboardContext) showRuntimeNotice(incarnation string, notice wiretype
 // would cut the change. The session row still shows the launch's progress,
 // and Recent messages names the session the change is about.
 func (c *dashboardContext) showLaunchStatus(sessionID, status string) {
-	if incarnation, changed, ok := c.reportedSessionNotice(sessionID); ok {
+	if incarnation, changed, ok := c.reportedCreationNotice(sessionID); ok {
 		c.showRuntimeNotice(incarnation, changed)
 		return
 	}

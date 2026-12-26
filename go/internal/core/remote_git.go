@@ -227,7 +227,11 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 	if checkout != "" {
 		args = append([]string{"-C", checkout}, args...)
 	}
-	command := UnattendedRemoteGit(fetchURL, args).WithPurpose("resolve remote default branch")
+	command, err := UnattendedRemoteGit(fetchURL, args, executor)
+	if err != nil {
+		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), RedactGitDiagnostic(err.Error(), fetchURL))
+	}
+	command = command.WithPurpose("resolve remote default branch")
 
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -251,16 +255,19 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 	return branch, nil
 }
 
-// UnattendedRemoteGit scopes GitHub token/CLI authentication to one
-// command. url is the URL Git reaches, even when args name a remote; use
-// DisplayURL for diagnostics.
-func UnattendedRemoteGit(url string, args []string) CommandSpec {
+// UnattendedRemoteGit is a Git command that reaches url, to run through
+// executor with no one present (UnattendedNetworkGit), with GitHub token/CLI
+// authentication scoped to it. url is the URL Git reaches, even when args
+// name a remote; use DisplayURL for diagnostics.
+func UnattendedRemoteGit(url string, args []string, executor CommandExecutor) (CommandSpec, error) {
 	command := NewCommandSpec("git", args)
 	if parsed, ok := parseRustURL(url); ok && parsed.scheme == "https" && parsed.hasHost && parsed.host == "github.com" {
 		command.Args = append([]string{"-c", githubCredentialHelper}, command.Args...)
 	}
-	UnattendedGitEnvironment(&command)
-	return command
+	if err := UnattendedNetworkGit(&command, executor); err != nil {
+		return CommandSpec{}, err
+	}
+	return command, nil
 }
 
 // ValidateNetworkURL validates that a Git endpoint uses a network transport.

@@ -869,24 +869,38 @@ func (r *RuntimeState) pushNoticeWithPublicTextf(words l10n.Message, public l10n
 }
 
 func (r *RuntimeState) pushSurfaceNotice(sessionID string, text string, publicText *string) {
-	r.recordSurfaceNotice(wiretypes.RuntimeNotice{SessionID: sessionID, Text: text}, publicText, nil)
+	r.recordSurfaceNotice(surfaceNotice{notice: wiretypes.RuntimeNotice{SessionID: sessionID, Text: text}, publicText: publicText})
 }
 
 // pushSurfaceNoticeWords is pushSurfaceNotice for a notice made in pieces;
 // public, when set, is the words a browser may see.
 func (r *RuntimeState) pushSurfaceNoticeWords(sessionID string, words l10n.Message, public *l10n.Message) {
-	var publicText *string
+	entry := wordedNotice(sessionID, words)
 	if public != nil {
 		text := public.English()
-		publicText = &text
+		entry.publicText = &text
+		entry.publicWords = public
 	}
-	r.recordSurfaceNotice(wiretypes.RuntimeNotice{SessionID: sessionID, Text: words.English(), Words: &words}, publicText, public)
+	r.recordSurfaceNotice(entry)
 }
 
-func (r *RuntimeState) recordSurfaceNotice(notice wiretypes.RuntimeNotice, publicText *string, publicWords *l10n.Message) {
+func wordedNotice(sessionID string, words l10n.Message) surfaceNotice {
+	return surfaceNotice{notice: wiretypes.RuntimeNotice{SessionID: sessionID, Text: words.English(), Words: &words}}
+}
+
+// pushCreationNoticeMsg is pushNoticeMsg for the one notice that reports
+// what a session's creation changed; the feed lists its id in
+// RuntimeMetadata.CreationNoticeIDs so a launch can show it again.
+func (r *RuntimeState) pushCreationNoticeMsg(sessionID string, words l10n.Message) {
+	entry := wordedNotice(sessionID, words)
+	entry.creation = true
+	r.recordSurfaceNotice(entry)
+}
+
+func (r *RuntimeState) recordSurfaceNotice(entry surfaceNotice) {
 	notices := r.notices.Lock()
-	notice.ID = r.nextNoticeID.Add(1) - 1
-	*notices = append(*notices, surfaceNotice{notice: notice, publicText: publicText, publicWords: publicWords})
+	entry.notice.ID = r.nextNoticeID.Add(1) - 1
+	*notices = append(*notices, entry)
 	if excess := len(*notices) - pushSurfaceNoticeRetainedNotices; excess > 0 {
 		*notices = slices.Delete(*notices, 0, excess)
 	}

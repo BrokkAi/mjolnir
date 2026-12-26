@@ -3,6 +3,8 @@ package l10n
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
+	"unicode/utf8"
 )
 
 // Message is a sentence kept in its pieces, the English format and the values
@@ -138,6 +140,97 @@ func (m Message) AsQuote() Message {
 // two together, and cut is worded for each reader while it is kept whole.
 func CutQuote(head string, cut Message) Message {
 	return Msg("%s\n%s", head, cut).AsQuote()
+}
+
+// Within is m when its English fits in limit bytes. Otherwise it is m's head
+// and, on a line of its own, cut, marked as one quote as CutQuote marks a cut
+// text; limit includes that line in English. The head is cut inside the text m
+// quotes where a cut of its English at a UTF-8 boundary falls, so its English
+// is that cut. A sentence of m's own that the cut would split is left out
+// whole instead, unless the cut falls in the argument that ends it.
+func (m Message) Within(limit int, cut Message) Message {
+	if len(m.English()) <= limit {
+		return m
+	}
+	return Msg("%s\n%s", m.head(max(limit-len("\n")-len(cut.English()), 0)), cut).AsQuote()
+}
+
+// head is m cut to at most n bytes of English, as Within cuts it. Only a
+// format made of %s and blank space joins texts without words of its own, so
+// only such a format is cut between its arguments; any other is one sentence.
+func (m Message) head(n int) Message {
+	english := m.English()
+	if len(english) <= n {
+		return m
+	}
+	literals, ok := formatLiterals(string(m.format))
+	if m.counted || !ok || len(literals) != len(m.args)+1 {
+		return Message{}
+	}
+	blank := true
+	for _, literal := range literals {
+		blank = blank && strings.TrimSpace(literal) == ""
+	}
+	format, used := "", 0
+	for i, literal := range literals {
+		if used+len(literal) > n {
+			if !blank {
+				return Message{}
+			}
+			cut := m
+			cut.format, cut.args = Text(format+utf8Head(literal, n-used)), m.args[:i:i]
+			return cut
+		}
+		format, used = format+literal, used+len(literal)
+		if i == len(m.args) {
+			break
+		}
+		var text string
+		nested, isMessage := nestedMessage(m.args[i])
+		if isMessage {
+			text = nested.English()
+		} else {
+			text = fmt.Sprintf("%s", m.args[i])
+		}
+		if used+len(text) <= n {
+			format, used = format+"%s", used+len(text)
+			continue
+		}
+		if !blank && (i != len(m.args)-1 || literals[i+1] != "") {
+			return Message{}
+		}
+		var part any = utf8Head(text, n-used)
+		if isMessage {
+			part = nested.head(n - used)
+		}
+		cut := m
+		if blank {
+			cut.format = Text(format + "%s")
+		}
+		cut.args = append(m.args[:i:i], part)
+		return cut
+	}
+	return m
+}
+
+// formatLiterals is the text of format around its verbs, one more than the
+// verbs; false when it has a verb other than %s.
+func formatLiterals(format string) ([]string, bool) {
+	literals := strings.Split(format, "%s")
+	for _, literal := range literals {
+		if strings.Contains(literal, "%") {
+			return nil, false
+		}
+	}
+	return literals, true
+}
+
+// utf8Head is text's first n bytes, less the end of a character they split.
+func utf8Head(text string, n int) string {
+	for n > 0 && n < len(text) && !utf8.RuneStart(text[n]) {
+		n--
+	}
+	return text[:min(n, len(text))]
 }
 
 // WithQuotes is m with quote applied to every text it quotes, at any depth: the
