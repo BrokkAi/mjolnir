@@ -407,12 +407,9 @@ func TestCancellingASlowTokenLookupLetsTheHelperReleaseItsLock(t *testing.T) {
 	cancelled := new(atomic.Bool)
 	asked := make(chan time.Time, 1)
 	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
 	returned := make(chan struct{})
-	// No lookup outlives the test.
-	t.Cleanup(func() {
-		close(release)
-		<-returned
-	})
 	lookup := func() (*string, error) {
 		defer close(returned)
 		cancelled.Store(true)
@@ -430,6 +427,11 @@ func TestCancellingASlowTokenLookupLetsTheHelperReleaseItsLock(t *testing.T) {
 	var started time.Time
 	select {
 	case started = <-asked:
+		// No lookup outlives the test.
+		t.Cleanup(func() {
+			unblock()
+			<-returned
+		})
 	case err := <-done:
 		t.Fatalf("the helper never asked for the token: %v", err)
 	case <-time.After(20 * time.Second):

@@ -942,6 +942,8 @@ type sshCacheHelper struct {
 	footer   string
 	commands []core.CommandSpec
 	requests []gitCachePrepare
+	// asked counts the helper's token requests.
+	asked int
 }
 
 func (h *sshCacheHelper) executor(t *testing.T) *funcExecutor {
@@ -973,6 +975,7 @@ func (h *sshCacheHelper) executor(t *testing.T) *funcExecutor {
 		open, keepOpen := io.Pipe()
 		defer keepOpen.Close()
 		err = runGitCacheHelper(io.MultiReader(bytes.NewReader(line), reader, open), writerFunc(write))
+		h.asked += strings.Count(stdout.String(), gitCacheTokenRequest)
 		write([]byte(h.footer))
 		observe(nil)
 		// mj-worker's exit status for the helper's result (workerbin.Main).
@@ -1090,6 +1093,40 @@ func TestSshCacheHostAsksForTheTokenOnlyBeforeANetworkFetch(t *testing.T) {
 				t.Fatal("the warm preparation published no snapshot")
 			}
 		})
+	}
+}
+
+// A refresh can run several network commands: a host-only source's stale
+// mirror fetches and then reads the source's default branch. The helper asks
+// for the token once and the one reply, here no token, serves them all.
+func TestSshCacheHelperAsksOnceForSeveralNetworkCommands(t *testing.T) {
+	fixture := newSSHCacheFixture(t)
+	source := filepath.Join(fixture.home, "source")
+	key := repositoryCacheKey(source)
+	prepare := func(session string) (*sshCacheHelper, error) {
+		helper := &sshCacheHelper{}
+		done := make(chan error, 1)
+		go func() {
+			snapshot := filepath.Join(fixture.root, "sessions", session, "app.git")
+			done <- prepareRepository(fixture.location, fixture.root, "podman", key, source, snapshot, nil, nil, nil, helper.executor(t))
+		}()
+		select {
+		case err := <-done:
+			return helper, err
+		case <-time.After(20 * time.Second):
+			t.Fatalf("%s: the preparation waited for a second reply", session)
+			return nil, nil
+		}
+	}
+	if _, err := prepare("earlier"); err != nil {
+		t.Fatal(err)
+	}
+	helper, err := prepare("stale")
+	if err != nil || helper.asked != 1 {
+		t.Fatalf("err=%v requests=%d", err, helper.asked)
+	}
+	if !exists(filepath.Join(fixture.root, "sessions", "stale", "app.git")) {
+		t.Fatal("the stale preparation published no snapshot")
 	}
 }
 

@@ -131,7 +131,8 @@ func runGitCacheHelper(input io.Reader, output io.Writer) error {
 }
 
 // askForGitCacheToken asks the controller for the token and waits for its
-// reply, or for ctx to end.
+// reply, or for ctx to end. gitCachePrepare.run calls it through Once, so at
+// most one request and one reply cross the pipe per preparation.
 func askForGitCacheToken(ctx context.Context, output io.Writer, replies <-chan []byte) core.GithubTokenSource {
 	return func() (*string, error) {
 		// The leading newline puts the request on its own line after any text
