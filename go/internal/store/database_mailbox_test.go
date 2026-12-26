@@ -1525,7 +1525,7 @@ func TestMailboxPeerCatchupRepairsLegacyFailedReceipts(t *testing.T) {
 			record.State = core.SessionStateError
 			boom := "boom"
 			record.LastError = &boom
-			mailboxTestMust(t, SaveStartupCleanupOutcome(&record, true))
+			mailboxTestMust(t, SaveStartupCleanupOutcome(&record, true, nil))
 		} else {
 			reason := "child startup failed: boom"
 			if mode == "cleared" {
@@ -1585,7 +1585,7 @@ func TestMailboxStartupFailureReceiptPreservesCauseInBothOrders(t *testing.T) {
 			record.State = state
 			cause := "checkout missing"
 			record.LastError = &cause
-			mailboxTestMust(t, SaveStartupCleanupOutcome(&record, true))
+			mailboxTestMust(t, SaveStartupCleanupOutcome(&record, true, nil))
 			if cleanupFirst {
 				_, err := EnqueueMailboxEvent(event.Key, id, mailboxTestEventJSON(t, event), true, true)
 				if err == nil || !strings.Contains(err.Error(), "child startup failed: checkout missing") {

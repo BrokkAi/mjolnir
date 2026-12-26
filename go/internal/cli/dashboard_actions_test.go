@@ -21,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
@@ -504,6 +505,36 @@ func TestAFinallyRefusedCreateOffersNoRetryLaunch(t *testing.T) {
 			}
 		} else if !reflect.DeepEqual(action, retry) {
 			t.Fatalf("not final: second button gave %#v, want Retry launch", action)
+		}
+	}
+}
+
+// A launch the daemon refused finally after it registered the session
+// leaves a failed session that offers no Retry launch, so the Launch failed
+// dialog says to remove that session, not to retry it. Any other failed
+// launch keeps the advice to retry or remove the failed session.
+func TestAFinallyRefusedRegisteredLaunchAdvisesNoRetry(t *testing.T) {
+	const guidance = "Start a new session in the folder instead."
+	for _, final := range []bool{true, false} {
+		state := core.NewStateState()
+		state.Sessions.Insert("failed", lifecycleSession("failed", core.DefaultWorkspaceID, core.SessionStateError))
+		c := dashboardContext{dashboard: actionsPopulatedDashboard(), controller: controller.Controller{State: state}}
+		// What the client reads from the create wait's answer.
+		failure := dashboardLifecycleFailureFrom(client.DaemonRefusal{Message: guidance, Final: final})
+		c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{
+			update:    dashboardLifecycleUpdate{sessionID: "failed", failure: &failure},
+			operation: &activeLifecycleOperation{kind: tui.SessionOperationKindLaunching, cancelled: new(atomic.Bool)},
+		}})
+		terminal := newDashboardTerminal(120, 40)
+		terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, c.dashboard, nil, nil, false) })
+		drawn := terminal.content()
+		for _, wanted := range []string{"Launch failed", guidance, "select the failed session to"} {
+			if !strings.Contains(drawn, wanted) {
+				t.Fatalf("final=%t: missing %q:\n%s", final, wanted, drawn)
+			}
+		}
+		if offersRetry := strings.Contains(drawn, "retry"); offersRetry == final {
+			t.Fatalf("final=%t: advises a retry %t:\n%s", final, offersRetry, drawn)
 		}
 	}
 }

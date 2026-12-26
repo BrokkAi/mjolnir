@@ -141,10 +141,13 @@ func actionReference(actionID uint64) string {
 type phoneActionStarted struct {
 	actionID  uint64
 	sessionID string
-	// Registration turned review off because the folder has no Git commits.
-	reviewNotice    *string
-	capacityWarning *string
-	published       *async.OneshotSender[async.Result[struct{}]]
+	// Registration turned review off for this session; the request that
+	// asked for it words why.
+	reviewNotice *l10n.Message
+	// createNotices are the delegation, container-size and oracle notices
+	// creation reported, worded the same way.
+	createNotices []l10n.Message
+	published     *async.OneshotSender[async.Result[struct{}]]
 }
 
 // The phone replies the control loop still owes.

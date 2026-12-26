@@ -3256,6 +3256,16 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 			if candidate.Ownership != nil {
 				metadata = l10n.T("ownership verified")
 			}
+			// A worker whose records could not be read is neither a v1
+			// resource nor adoptable; the scan's warning says why.
+			if candidate.Unread != nil {
+				switch candidate.Unread.Record {
+				case core.RecoveryRecordOwnership:
+					metadata = l10n.T("ownership marker unreadable; cannot be adopted")
+				case core.RecoveryRecordWorkspace:
+					metadata = l10n.T("ownership verified; workspace record unreadable; cannot be adopted")
+				}
+			}
 			// A resource left behind by a session Mjolnir still tracks
 			// cannot be adopted under that session id, so say which of the
 			// two recovery actions applies to it.
@@ -3270,8 +3280,10 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		}
 		guessed := false
 		for _, candidate := range scan.Candidates {
-			// Only adopting a worker acts on the target and the guess.
-			if candidate.TrackedSession != nil {
+			// Only adopting a worker acts on the target and the guess, and
+			// neither a tracked session's resource nor a worker whose records
+			// could not be read can be adopted.
+			if candidate.TrackedSession != nil || candidate.Unread != nil {
 				continue
 			}
 			if len(candidate.OtherTargets) != 0 {

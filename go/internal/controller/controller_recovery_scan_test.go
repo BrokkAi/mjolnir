@@ -1744,8 +1744,8 @@ func TestABareSSHWorkerWhosePeerMetadataCannotBeReadIsNotAdoptedAtAGuess(t *test
 
 		scan := controller.ScanOrphanWorkers(host, false)
 
-		if len(scan.Candidates) != 1 || scan.Candidates[0].Ownership == nil || scan.Candidates[0].OwnershipUnread != nil ||
-			scan.Candidates[0].WorkspaceUnread == nil || len(scan.Warnings) != 1 || !strings.Contains(scan.Warnings[0].English(), "peer.json") {
+		if len(scan.Candidates) != 1 || scan.Candidates[0].Ownership == nil || scan.Candidates[0].Unread == nil ||
+			scan.Candidates[0].Unread.Record != core.RecoveryRecordWorkspace || len(scan.Warnings) != 1 || !strings.Contains(scan.Warnings[0].English(), "peer.json") {
 			t.Fatalf("%s: scan: %+v", name, scan)
 		}
 		err = controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, false, host)
@@ -1803,7 +1803,7 @@ func TestAContainerWorkerKeepsItsOwnershipBesideBrokenPeerMetadata(t *testing.T)
 		t.Fatalf("scan: %+v", scan)
 	}
 	candidate := scan.Candidates[0]
-	if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" || candidate.OwnershipUnread != nil || candidate.WorkspaceUnread != nil {
+	if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" || candidate.Unread != nil {
 		t.Fatalf("candidate: %+v", candidate)
 	}
 	if err := unreadAdoptionRefusal(&scan, sessionID, nil, false); err != nil {

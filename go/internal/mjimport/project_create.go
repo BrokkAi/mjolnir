@@ -66,6 +66,11 @@ func GithubLogin(repository string, executor core.CommandExecutor) (string, erro
 // this computer, with the GitHub CLI's own login and protocol choice.
 func CloneGithubRepository(repository, directory string, executor core.CommandExecutor) error {
 	command := githubCommand([]string{"repo", "clone", repository, directory}, "clone new GitHub repository").WithWritesPath(directory)
+	// gh runs Git, and Git may run SSH, with this environment; no one is
+	// there to answer either. Mjolnir sets no SSH command: Git reads the
+	// clone's configuration in the repository it creates, where no earlier
+	// read can look (#3139).
+	core.UnattendedGitEnvironment(&command)
 	// Git's errors must be in English to be read as a full disk.
 	command.Env["LC_ALL"] = "C"
 	command.SensitiveOutput = true

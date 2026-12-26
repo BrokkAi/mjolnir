@@ -536,7 +536,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}); err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}
-	notice := accepted.Notice
+	notice := accepted.NoticeIn(requestLocalizer(ctx))
 	if stripped {
 		credentials := core.GitURLCredentialsRemoved
 		if notice != nil {

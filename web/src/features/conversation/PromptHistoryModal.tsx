@@ -26,7 +26,7 @@ const SCOPES: { id: PromptHistoryScope; label: () => string }[] = [
 export function PromptHistoryModal({ sessionId, onClose, onPick }: PromptHistoryModalProps) {
   const [scope, setScope] = useState<PromptHistoryScope>('session');
   const [query, setQuery] = useState('');
-  const [entries, setEntries] = useState<string[]>([]);
+  const [entries, setEntries] = useState<{ text: string; drawn: string }[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +44,7 @@ export function PromptHistoryModal({ sessionId, onClose, onPick }: PromptHistory
         )
           .then(result => {
             if (controller.signal.aborted) return;
-            setEntries(result.entries);
+            setEntries(result.entries.map((text, index) => ({ text, drawn: result.drawn[index] })));
             setTruncated(result.truncated);
           })
           .catch(failure => {
@@ -108,16 +108,16 @@ export function PromptHistoryModal({ sessionId, onClose, onPick }: PromptHistory
       )}
       <ul className="divide-y divide-line/60 overflow-hidden rounded-lg border border-line">
         {entries.map((entry, index) => (
-          <li key={`${index}:${entry.slice(0, 24)}`}>
+          <li key={`${index}:${entry.drawn.slice(0, 24)}`}>
             <button
               type="button"
               onClick={() => {
-                onPick(entry);
+                onPick(entry.text);
                 onClose();
               }}
               className="block w-full px-2.5 py-2 text-left text-[12.5px] leading-snug text-fg hover:bg-raised/60"
             >
-              <span className="line-clamp-4 whitespace-pre-wrap break-words">{entry}</span>
+              <span className="line-clamp-4 whitespace-pre-wrap break-words">{entry.drawn}</span>
             </button>
           </li>
         ))}

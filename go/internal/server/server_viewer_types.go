@@ -548,8 +548,11 @@ func ViewerSnapshotFromConfigRecords(
 			launchErrorWords = session.LastErrorWords()
 		}
 		var reviewUnavailable *string
+		var reviewUnavailableWords *l10n.Message
 		if reason, ok := session.ReviewUnavailable(); ok {
-			reviewUnavailable = &reason
+			english := reason.English()
+			reviewUnavailable = &english
+			reviewUnavailableWords = &reason
 		}
 		var executionEnforcement *core.ExecutionEnforcement
 		if enforcement, ok := session.ExecutionEnforcement(config); ok {
@@ -626,6 +629,7 @@ func ViewerSnapshotFromConfigRecords(
 			ReviewTrigger:             review.Trigger(),
 			ReviewCount:               len(review.Reviewers),
 			ReviewUnavailable:         reviewUnavailable,
+			ReviewUnavailableWords:    reviewUnavailableWords,
 			IncompatibleResumeTargets: internList(incompatibleIDs),
 			ResumeRefusals:            resumeRefusals,
 			CompatibleResumeTargets:   internList(compatibleIDs),
@@ -811,6 +815,10 @@ type ViewerSession struct {
 	// ReviewUnavailable is why review cannot run for this session, when it
 	// cannot.
 	ReviewUnavailable *string `json:"review_unavailable,omitempty" serde:"default"`
+	// ReviewUnavailableWords is ReviewUnavailable in pieces: each delivery
+	// words it in the language of the client it goes to (shownIn). Not on
+	// the wire.
+	ReviewUnavailableWords *l10n.Message `json:"-"`
 	// ContainerUpgradeSupported is the daemon's creation-settings comparison,
 	// also used by Restart itself.
 	ContainerUpgradeSupported bool `json:"container_upgrade_supported,omitempty" serde:"default"`
@@ -1565,7 +1573,8 @@ func clonePointer[T any](value *T) *T {
 }
 
 // shownIn is the session as a reader of l's language reads it: its pending
-// questions, its card's question, its review, its launch error and the failed
+// questions, its card's question, its review, why review is unavailable, its
+// launch error and the failed
 // Move's notice that repeats it when that error was made in pieces and, unless
 // summary, its preview are worded in l. A summary
 // row does not carry the preview, so it is not worded for one, and a row
@@ -1603,6 +1612,10 @@ func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
 	if s.LaunchError != nil && s.LaunchErrorWords != nil {
 		worded := s.LaunchErrorWords.In(l)
 		shown.LaunchError = &worded
+	}
+	if s.ReviewUnavailable != nil && s.ReviewUnavailableWords != nil {
+		worded := s.ReviewUnavailableWords.In(l)
+		shown.ReviewUnavailable = &worded
 	}
 	// The notice is the launch error the Move owns (WithPublicFailure), so
 	// the error's words word it. The recovery is copied: s is shared by
