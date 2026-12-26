@@ -240,20 +240,30 @@ func TestDisplayURLRemovesUserinfo(t *testing.T) {
 }
 
 // Git origins lose a password, and an HTTP(S) user name, but keep an SSH
-// login and every spelling they had nothing to remove from. Text the URL
-// parser rejects is left as it is; each such spelling that still carries
-// credentials is refused as a network source before anything records it.
-func TestOriginCredentialsAreRemovedButSSHLoginsAndRejectedSpellingsKept(t *testing.T) {
+// login and every other byte as given: a rewritten path, host or port can
+// name another repository. A configured source and a resolved one are
+// stripped alike. Text the URL parser rejects is left as it is; each such
+// spelling that still carries credentials is refused as a network source
+// before anything records it.
+func TestOriginCredentialsAreRemovedAndEverythingElseKeptAsGiven(t *testing.T) {
 	for _, test := range []struct{ origin, want string }{
-		{"https://user:token@Example.COM:443/r.git", "https://example.com/r.git"},
+		{"https://user:token@Example.COM:443/a/./%7Eb/r.git?x=1#y", "https://Example.COM:443/a/./%7Eb/r.git?x=1#y"},
 		{"https://user@example.com/repo", "https://example.com/repo"},
 		{"https://user:@example.com/repo", "https://example.com/repo"},
-		{"ssh://git:secret@example.com/r.git", "ssh://git@example.com/r.git"},
-		{"ssh://:secret@example.com/r.git", "ssh://example.com/r.git"},
+		{"https://:pw@example.com/repo", "https://example.com/repo"},
+		{"https:///u:t@example.com/r.git", "https:///example.com/r.git"},
+		{"ssh://git:secret@host/srv/link/../repo.git", "ssh://git@host/srv/link/../repo.git"},
+		{"ssh://git:secret@host/~/../repo.git", "ssh://git@host/~/../repo.git"},
+		{"ssh://git:secret@host/a/%2e%2e/repo.git", "ssh://git@host/a/%2e%2e/repo.git"},
+		{`ssh://git:pa\ss@host/r.git`, "ssh://git@host/r.git"},
+		{"ssh://git:a:b@host/r.git", "ssh://git@host/r.git"},
+		{"ssh://git:p@ss@host/r.git", "ssh://git@host/r.git"},
+		{"ssh://git:pw@[::1]:22/r.git", "ssh://git@[::1]:22/r.git"},
+		{"ssh://:pw@host/r.git", "ssh://host/r.git"},
 		// An empty password is no password.
-		{"ssh://git:@example.com/r.git", "ssh://git:@example.com/r.git"},
-		{"ssh://git@example.com/r.git", "ssh://git@example.com/r.git"},
-		{"git@example.com:org/r.git", "git@example.com:org/r.git"},
+		{"ssh://git:@host/r.git", "ssh://git:@host/r.git"},
+		{"ssh://git@host/r.git", "ssh://git@host/r.git"},
+		{"git@host:org/r.git", "git@host:org/r.git"},
 		{"file:///srv/repo.git", "file:///srv/repo.git"},
 		{"/srv/repo.git", "/srv/repo.git"},
 	} {
@@ -264,27 +274,19 @@ func TestOriginCredentialsAreRemovedButSSHLoginsAndRejectedSpellingsKept(t *test
 		if contains := OriginContainsCredentials(test.origin); contains != (test.want != test.origin) {
 			t.Errorf("OriginContainsCredentials(%q) = %v", test.origin, contains)
 		}
-		if OriginContainsCredentials(got) {
-			t.Errorf("redacted %q still contains credentials", got)
+		if again := RedactOriginCredentials(got); again != got || OriginContainsCredentials(got) {
+			t.Errorf("redacted %q still contains credentials (%q)", got, again)
+		}
+		if ValidateNetworkURL(test.origin) != nil {
+			continue
+		}
+		source, stripped, err := ProjectSource(test.origin, ShorthandAllowed)
+		if err != nil || source != test.want || stripped != (test.want != test.origin) {
+			t.Errorf("ProjectSource(%q) = %q, %v, %v; want %q", test.origin, source, stripped, err, test.want)
 		}
 	}
-	// A configured source keeps its spelling; only the credentials go.
-	for _, test := range []struct {
-		source, want string
-		stripped     bool
-	}{
-		{"https://user:token@Example.COM/r.git?ref=1#top", "https://Example.COM/r.git?ref=1#top", true},
-		{"ssh://git:secret@example.com/r.git", "ssh://git@example.com/r.git", true},
-		{"ssh://:secret@example.com/r.git", "ssh://example.com/r.git", true},
-		{"ssh://git:@example.com/r.git", "ssh://git:@example.com/r.git", false},
-		{"ssh://git@example.com/r.git", "ssh://git@example.com/r.git", false},
-		{"git@example.com:org/r.git", "git@example.com:org/r.git", false},
-		{"org/repo", "org/repo", false},
-	} {
-		got, stripped, err := ProjectSource(test.source, ShorthandAllowed)
-		if err != nil || got != test.want || stripped != test.stripped {
-			t.Errorf("ProjectSource(%q) = %q, %v, %v; want %q, %v", test.source, got, stripped, err, test.want, test.stripped)
-		}
+	if source, stripped, err := ProjectSource("org/repo", ShorthandAllowed); err != nil || source != "org/repo" || stripped {
+		t.Errorf("ProjectSource(org/repo) = %q, %v, %v", source, stripped, err)
 	}
 	for _, origin := range []string{
 		"file://user:pw@host/srv/repo.git",

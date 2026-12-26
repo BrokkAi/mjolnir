@@ -6055,9 +6055,9 @@ func TestEc2ReplacementFencedForwardMigration(t *testing.T) {
 func TestProjectOriginCredentialsForwardMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	db := schemaTestWriter(t, path)
-	const fetch = "https://user:secret@example.com/org/repo.git"
-	const push = "ssh://git:secret@example.com/org/repo.git"
-	const ssh = "ssh://git@example.com/org/repo.git"
+	const fetch = "https://user:secret@Example.COM:443/org/./repo.git"
+	const push = "ssh://git:secret@example.com/~/../org/repo.git"
+	const ssh = "ssh://git@example.com/~/../org/repo.git"
 	const scp = "git@example.com:org/repo.git"
 	const format = `{"bundle":{"primary_repo":"repo","repositories":[{"id":"repo","destination":"repo","github":"org/repo"},{"id":"other","destination":"other","github":%q,"extra":true}]},"identities":{},"extra":{"keep":42},"network_sources":{"repo":{"fetch_url":%q,"push_urls":[%q,%q,%q]}}}`
 	raw := fmt.Sprintf(format, push, fetch, push, ssh, scp)
@@ -6071,7 +6071,7 @@ func TestProjectOriginCredentialsForwardMigration(t *testing.T) {
 	db = schemaTestWriter(t, path)
 	defer db.Close()
 	var want map[string]any
-	schemaTestMust(t, json.Unmarshal([]byte(fmt.Sprintf(format, ssh, core.RedactOriginCredentials(fetch), core.RedactOriginCredentials(push), ssh, scp)), &want))
+	schemaTestMust(t, json.Unmarshal([]byte(fmt.Sprintf(format, ssh, "https://Example.COM:443/org/./repo.git", ssh, ssh, scp)), &want))
 	for _, query := range []string{"SELECT project_json FROM sessions", "SELECT snapshot_json FROM project_catalog", "SELECT snapshot_json FROM project_aliases"} {
 		var got map[string]any
 		schemaTestMust(t, json.Unmarshal([]byte(schemaTestText(t, db, query)), &got))
