@@ -1134,11 +1134,11 @@ func prepareRepository[T repositoryPayloadBody](payloads *[]pendingPayload, repo
 			return core.RepositoryManifest{}, err
 		}
 	}
-	if OriginContainsCredentials(metadata.Origin) {
+	if core.OriginContainsCredentials(metadata.Origin) {
 		return core.RepositoryManifest{}, fmt.Errorf("repository '%s' origin contains credentials", metadata.ID)
 	}
 	for _, pushURL := range metadata.PushURLs {
-		if OriginContainsCredentials(pushURL) {
+		if core.OriginContainsCredentials(pushURL) {
 			return core.RepositoryManifest{}, fmt.Errorf("repository '%s' push URL contains credentials", metadata.ID)
 		}
 	}
@@ -2727,11 +2727,11 @@ func validateManifestRepository(manifest *core.ArchiveManifest, repository *core
 			return err
 		}
 	}
-	if OriginContainsCredentials(metadata.Origin) {
+	if core.OriginContainsCredentials(metadata.Origin) {
 		return fmt.Errorf("repository '%s' origin contains credentials", metadata.ID)
 	}
 	for _, pushURL := range metadata.PushURLs {
-		if OriginContainsCredentials(pushURL) {
+		if core.OriginContainsCredentials(pushURL) {
 			return fmt.Errorf("repository '%s' push URL contains credentials", metadata.ID)
 		}
 	}
@@ -3058,43 +3058,6 @@ func validateSecretFreeMap(values map[string]string) error {
 		}
 	}
 	return nil
-}
-
-// OriginContainsCredentials is whether origin is a URL, as the WHATWG URL
-// parser reads it, that carries a password, or an HTTP(S) URL that carries a
-// user name. An SSH user name alone is an account, not a secret.
-func OriginContainsCredentials(origin string) bool {
-	url, ok := core.ParseURL(origin)
-	if !ok {
-		return false
-	}
-	_, hasPassword := url.Password()
-	return hasPassword || ((url.Scheme() == "http" || url.Scheme() == "https") && url.Username() != "")
-}
-
-// RedactOriginCredentials removes embedded credentials before storing Git
-// provenance: the password of any URL, and also the user name of an HTTP(S)
-// one.
-func RedactOriginCredentials(origin string) (string, error) {
-	url, ok := core.ParseURL(origin)
-	if !ok {
-		return origin, nil
-	}
-	if !OriginContainsCredentials(origin) {
-		return origin, nil
-	}
-	if url.Scheme() == "http" || url.Scheme() == "https" {
-		redacted, ok := url.WithoutCredentials()
-		if !ok {
-			return "", errors.New("cannot redact username from Git origin")
-		}
-		return redacted.String(), nil
-	}
-	redacted, ok := url.WithoutPassword()
-	if !ok {
-		return "", errors.New("cannot redact password from Git origin")
-	}
-	return redacted.String(), nil
 }
 
 // MaxSessionFileBytes is the largest file the session file export will

@@ -36,6 +36,7 @@ case "$MJ_TEST_MODE $*" in
         esac
         echo '[{"Name":"'"$MJ_TEST_NAME"'","Image":"sha256:source","ImageName":"source","HostConfig":{},"Mounts":[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}],"Id":"'"$current"'","Config":{"Image":"source","Cmd":["sleep","infinity"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$MJ_TEST_ID"'","dev.mj.container-upgrade":"'"$label"'"}},"State":{"Running":'"$running"',"Status":"'"$status"'"}}]'
         exit ;;
+    parked-uncached*" image inspect "*) echo "Error: no such image" >&2; exit 125 ;;
     parked*" image inspect "*) echo sha256:target; exit ;;
     parked*" run --rm "*"uname -sm"*) echo Linux x86_64; echo absent; exit ;;
     parked*"tar --help"*) echo --one-file-system --unlink-first --strip-components --no-recursion --occurrence; exit ;;

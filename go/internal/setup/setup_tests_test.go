@@ -449,7 +449,7 @@ func TestGoldenSetupOriginDiscovery(t *testing.T) {
 		summary := client.FirstRunSetupReport{Agents: []core.HarnessKind{}, Repository: repository}.Summary()
 		fmt.Fprintf(&out, "=== %s ===\n", tc.label)
 		if stripped {
-			fmt.Fprintf(&out, "%s\n", core.HTTPUserinfoRemoved)
+			fmt.Fprintf(&out, "%s\n", core.GitURLCredentialsRemoved)
 		}
 		fmt.Fprintf(&out, "%s\n", strings.Join(summary, " "))
 		for _, command := range executor.seen() {

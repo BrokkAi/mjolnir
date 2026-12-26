@@ -45,6 +45,21 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 			)),
 		}}, "ssh-bare")
 	}
+	// A sub-agent selection that fails says which configuration it came
+	// from, in the words of the failure it wraps and with its code (#2989).
+	// A failure that is not the caller's, such as a handoff, answers as it is.
+	selection := func(policy *core.SubagentPolicy, failure error) Handler {
+		return func(ctx context.Context, _ *serverState, _ *http.Request) (*Response, error) {
+			backend := &fakeSelectionBackend{
+				config:        core.SubagentConfig{Straightforward: []core.SubagentChoice{{Model: "sonnet"}}},
+				candidatesErr: failure,
+			}
+			_, err := ResolveSubagentPolicySelection(ctx, CandidateHost{}, backend, "parent", policy, core.SubagentTaskTypeStraightforward)
+			return nil, err
+		}
+	}
+	coded := core.RefusalPreconditionf("Settings").WithCode("test_refusal")
+	overridden := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir, Straightforward: &core.SubagentChoice{Model: "sonnet"}}
 	oversized := func(_ context.Context, _ *serverState, r *http.Request) (*Response, error) {
 		_, err := ExtractBytes(r)
 		return nil, err
@@ -56,6 +71,9 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		Route(http.MethodGet, "/rejected", rejected).
 		Route(http.MethodGet, "/phone", phone).
 		Route(http.MethodGet, "/resume-refusal", resume).
+		Route(http.MethodGet, "/subagent-config", selection(mjolnirPolicy(), coded)).
+		Route(http.MethodGet, "/subagent-override", selection(overridden, coded)).
+		Route(http.MethodGet, "/subagent-handoff", selection(mjolnirPolicy(), ApiFailureHandoff())).
 		Route(http.MethodPost, "/oversized", oversized, namedBodyLimit(8)).
 		Layer(requestLanguage).
 		Serve(&serverState{})
@@ -89,11 +107,19 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		{call{"/rejected", "fr"}, `"error":"Paramètres","code":"test_refusal"`},
 		{call{"/phone", "es"}, `"error":"Configuración"`},
 		{call{"/phone", ""}, `"error":"Settings"`},
+		{call{"/subagent-config", ""}, `"error":"[subagents.straightforward]: Settings","code":"test_refusal"`},
+		{call{"/subagent-config", "fr"}, `"error":"[subagents.straightforward] : Paramètres","code":"test_refusal"`},
+		{call{"/subagent-override", ""}, `"error":"session --subagent-straightforward override: Settings","code":"test_refusal"`},
+		{call{"/subagent-override", "fr"}, `"error":"remplacement --subagent-straightforward de la session : Paramètres","code":"test_refusal"`},
 		{call{"/resume-refusal", "fr"}, `"error":"cette session ne peut pas reprendre sur la cible « ssh-bare » : cette session ouvre /srv/project sur dev@builder ; reprenez-la sur une cible bare de cet hôte"`},
 	} {
 		if got := body(test.call); !strings.Contains(got, test.want) {
 			t.Errorf("%+v answered %s, want %s", test.call, got, test.want)
 		}
+	}
+	if response := getWith(handler, "/subagent-handoff", map[string]string{"Accept-Language": "fr"}); response.Code != http.StatusServiceUnavailable ||
+		!strings.Contains(response.Body.String(), `"code":"daemon_handoff"`) || strings.Contains(response.Body.String(), "[subagents.") {
+		t.Errorf("a handoff during sub-agent selection answered %d %s, want it unwrapped", response.Code, response.Body.String())
 	}
 	// An oversized body is refused by a middleware before the handler runs;
 	// it words the refusal for the request all the same.

@@ -770,10 +770,7 @@ func collectGitIdentity(runner GitCommandRunner, repository string, originOverri
 	}
 	var origin string
 	if originOverride != nil {
-		origin, err = RedactOriginCredentials(*originOverride)
-		if err != nil {
-			return collectedGitIdentity{}, err
-		}
+		origin = core.RedactOriginCredentials(*originOverride)
 	} else {
 		output, err := runGit(runner, repository, []string{"remote", "get-url", "origin"}, nil)
 		if err != nil {
@@ -784,9 +781,7 @@ func collectGitIdentity(runner GitCommandRunner, repository string, originOverri
 			if err != nil {
 				return collectedGitIdentity{}, err
 			}
-			if origin, err = RedactOriginCredentials(text); err != nil {
-				return collectedGitIdentity{}, err
-			}
+			origin = core.RedactOriginCredentials(text)
 		}
 	}
 	pushURLs, err := collectGitPushURLs(runner, repository)
@@ -832,11 +827,7 @@ func collectGitPushURLs(runner GitCommandRunner, repository string) ([]string, e
 			if strings.TrimSpace(url) == "" {
 				continue
 			}
-			redacted, err := RedactOriginCredentials(strings.TrimSpace(url))
-			if err != nil {
-				return nil, err
-			}
-			urls = append(urls, redacted)
+			urls = append(urls, core.RedactOriginCredentials(strings.TrimSpace(url)))
 		}
 		return urls, nil
 	case 1:
@@ -2866,16 +2857,8 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 		if directory == topLevel {
 			continue
 		}
-		gitFile := filepath.Join(directory, ".git")
-		info, err := os.Stat(gitFile)
-		if err == nil && info.Mode().IsRegular() {
-			// Git opens the .git file it finds, as here; one it cannot read
-			// hides whether the worktree is ours.
-			var file *os.File
-			if file, err = os.Open(gitFile); err == nil {
-				err = file.Close()
-			}
-		}
+		// A .git file that Git cannot read hides whether the worktree is ours.
+		info, err := openGitFile(filepath.Join(directory, ".git"))
 		if errors.Is(err, fs.ErrPermission) {
 			// Reached past a link Git does not follow, so hidingWorktreeFolder
 			// did not see it, or the .git file cannot be read. Only a worktree
@@ -2967,6 +2950,54 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 		return found, &unreadableCheckoutError{Checkout: repository, Folders: slices.Sorted(maps.Keys(hidden)), Problems: strings.Join(problems, "\n")}
 	}
 	return found, nil
+}
+
+// openGitFile looks up the .git at path, following a link, and opens it when
+// it is a regular file, as Git does before it reads the folder the file
+// names. It returns the metadata of the .git, with the error when the open
+// fails. A .git folder is not opened.
+func openGitFile(path string) (fs.FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Mode().IsRegular() {
+		file, err := os.Open(path)
+		if err == nil {
+			err = file.Close()
+		}
+		if err != nil {
+			return info, err
+		}
+	}
+	return info, nil
+}
+
+// gitFolderRefusal is the refused read, wrapping fs.ErrPermission, among
+// those Git makes before it takes the .git folder at path for a repository:
+// it opens HEAD and searches objects and refs, as Git's is_git_directory
+// does. Any other failure is left to the Git command that follows. Only a
+// regular HEAD is opened, so a pipe cannot block the check.
+func gitFolderRefusal(path string) error {
+	head := filepath.Join(path, "HEAD")
+	info, err := os.Stat(head)
+	if err == nil && info.Mode().IsRegular() {
+		var file *os.File
+		if file, err = os.Open(head); err == nil {
+			err = file.Close()
+		}
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	for _, folder := range []string{"objects", "refs"} {
+		// Looking up "." in a folder needs only search permission, which
+		// is what Git asks for.
+		if _, err := os.Stat(filepath.Join(path, folder) + string(filepath.Separator) + "."); errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+	}
+	return nil
 }
 
 // hidingWorktreeFolder names the folder of the checkout that refuses the
@@ -4130,6 +4161,9 @@ type unreadableCheckoutError struct {
 	Folders  []string
 	Checkout string
 	Problems string
+	// gitFile is whether every folder is a submodule whose .git file Git
+	// cannot open, which also stops Git's scans of the checkout.
+	gitFile bool
 }
 
 func (e *unreadableCheckoutError) Error() string {
@@ -4217,7 +4251,15 @@ type trackedChange struct {
 // index is also looked up here. One that still cannot be looked up names the
 // folder that hides it. Git skips a file marked skip-worktree or
 // assume-unchanged, so they are not looked up.
+//
+// Comparing the index with the disk, Git stops at a submodule whose .git
+// file it cannot open, even one it is told to ignore, so such a submodule is
+// refused as unreadable before Git runs (unreadableGitFiles). A failure of
+// Git itself is always returned as Git's.
 func gitScanTracked(runner GitCommandRunner, checkout string, command *GitCommand, action string) (trackedScan, error) {
+	if err := unreadableGitFiles(runner, checkout, command.Env, action); err != nil {
+		return trackedScan{}, err
+	}
 	output, err := gitScanWorktree(runner, checkout, command, action)
 	scan := trackedScan{GitOutput: output}
 	if err != nil || len(bytes.TrimSpace(output.Stderr)) == 0 {
@@ -4230,38 +4272,12 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 	if err != nil {
 		return trackedScan{}, err
 	}
-	type entry struct {
-		raw              []byte
-		modified, hidden bool
-		gitlink          bool
-	}
-	var order []string
-	entries := map[string]*entry{}
-	for _, record := range snapshotNonEmptyFields(listing.Stdout, 0) {
-		tab := bytes.IndexByte(record, '\t')
-		fields := strings.Fields(string(record[:max(tab, 0)]))
-		if tab < 0 || len(fields) != 4 {
-			return trackedScan{}, fmt.Errorf("%s: malformed index entry %s", action, gitRustDebugString(string(record)))
-		}
-		raw := record[tab+1:]
-		found := entries[string(raw)]
-		if found == nil {
-			found = &entry{raw: raw}
-			entries[string(raw)] = found
-			order = append(order, string(raw))
-		}
-		tag := fields[0]
-		switch {
-		case tag == "C":
-			found.modified = true
-		case tag == "S" || strings.ToLower(tag) == tag:
-			found.hidden = true
-		}
-		found.gitlink = found.gitlink || fields[1] == "160000"
+	entries, err := scannedIndexEntries(listing.Stdout, action)
+	if err != nil {
+		return trackedScan{}, err
 	}
 	folders := map[string]bool{}
-	for _, key := range order {
-		found := entries[key]
+	for _, found := range entries {
 		path, err := core.FromGitBytes(found.raw)
 		if err != nil {
 			return trackedScan{}, err
@@ -4290,6 +4306,98 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 	}
 	slog.Debug("Git scan warning with readable tracked paths", "checkout", checkout, "action", action, "warning", warning)
 	return scan, nil
+}
+
+// indexEntry is one path of the output of `git ls-files -v --stage`, with
+// every stage of a conflicted path together.
+type indexEntry struct {
+	raw []byte
+	// modified is whether --modified listed it.
+	modified bool
+	// hidden is whether it is marked skip-worktree or assume-unchanged,
+	// which Git's scans do not look up.
+	hidden  bool
+	gitlink bool
+}
+
+// scannedIndexEntries reads the output of `git ls-files -v --stage -z`, with
+// or without --modified, in index order.
+func scannedIndexEntries(listed []byte, action string) ([]*indexEntry, error) {
+	var order []*indexEntry
+	entries := map[string]*indexEntry{}
+	err := indexRecords(listed, action, func(tag, mode, raw []byte) {
+		found := entries[string(raw)]
+		if found == nil {
+			found = &indexEntry{raw: raw}
+			entries[string(raw)] = found
+			order = append(order, found)
+		}
+		switch {
+		case string(tag) == "C":
+			found.modified = true
+		case hiddenIndexTag(tag):
+			found.hidden = true
+		}
+		found.gitlink = found.gitlink || string(mode) == "160000"
+	})
+	return order, err
+}
+
+// indexRecords calls visit with the tag, mode and path of each record of
+// `git ls-files -v --stage -z` output, `<tag> <mode> <object> <stage>\t<path>`,
+// without copying them.
+func indexRecords(listed []byte, action string, visit func(tag, mode, raw []byte)) error {
+	for len(listed) > 0 {
+		record, rest, _ := bytes.Cut(listed, []byte{0})
+		listed = rest
+		if len(record) == 0 {
+			continue
+		}
+		fields, raw, ok := bytes.Cut(record, []byte{'\t'})
+		tag, fields, tagged := bytes.Cut(fields, []byte{' '})
+		mode, fields, moded := bytes.Cut(fields, []byte{' '})
+		object, stage, staged := bytes.Cut(fields, []byte{' '})
+		if !ok || !tagged || !moded || !staged || len(tag) == 0 || len(mode) == 0 || len(object) == 0 || len(stage) == 0 || bytes.IndexByte(stage, ' ') >= 0 {
+			return fmt.Errorf("%s: malformed index entry %s", action, gitRustDebugString(string(record)))
+		}
+		visit(tag, mode, raw)
+	}
+	return nil
+}
+
+// hiddenIndexTag is whether an `ls-files -v` tag marks an entry
+// skip-worktree (S) or assume-unchanged (lowercase), which Git's scans do
+// not look up.
+func hiddenIndexTag(tag []byte) bool {
+	return string(tag) == "S" || !bytes.ContainsFunc(tag, unicode.IsUpper)
+}
+
+// comparedGitlinks are the gitlink paths, in index order and once each, in
+// `git ls-files -v --stage -z` output that Git looks up when it compares the
+// index with the disk: every stage of a conflicted gitlink, and none marked
+// skip-worktree or assume-unchanged. Other entries are not copied.
+func comparedGitlinks(listed []byte, action string) ([][]byte, error) {
+	var links [][]byte
+	// The stages of a path are adjacent in the index; path is the gitlink
+	// of the previous record.
+	var path []byte
+	err := indexRecords(listed, action, func(tag, mode, raw []byte) {
+		if string(mode) != "160000" {
+			return
+		}
+		hidden := hiddenIndexTag(tag)
+		if path != nil && bytes.Equal(path, raw) {
+			if hidden && len(links) > 0 && bytes.Equal(links[len(links)-1], raw) {
+				links = links[:len(links)-1]
+			}
+			return
+		}
+		path = raw
+		if !hidden {
+			links = append(links, raw)
+		}
+	})
+	return links, err
 }
 
 // submoduleStatus asks a submodule whether it holds any change, untracked

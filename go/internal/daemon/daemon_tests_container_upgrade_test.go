@@ -925,7 +925,7 @@ func commitUpgradeForDestroy(t *testing.T, id string) func() {
 	plan := targets.ContainerUpgradeTestPlan(id)
 	if runtime.GOOS != "windows" {
 		plan.ImagePinReserved = true
-		resumeMust(t, os.WriteFile(filepath.Join(dir, "podman"), []byte(strings.ReplaceAll(pinTestEngine, "session-1", id)), 0700))
+		core.InstallScriptOnlyFake(dir, "podman", strings.ReplaceAll(pinTestEngine, "session-1", id))
 		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 		for _, name := range []string{"pin", "backup", "renamed"} {
 			resumeMust(t, os.WriteFile(filepath.Join(dir, name), nil, 0600))

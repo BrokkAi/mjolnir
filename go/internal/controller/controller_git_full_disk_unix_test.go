@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,6 +27,13 @@ func (e fillingExecutor) Execute(command *core.CommandSpec) (core.CommandOutput,
 		e.fill()
 	}
 	return e.ProcessExecutor.Execute(command)
+}
+
+func (e fillingExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if command.Purpose == e.purpose {
+		e.fill()
+	}
+	return e.ProcessExecutor.ExecuteWithStdin(command, input)
 }
 
 // `git` translates the full disk too (#2621).

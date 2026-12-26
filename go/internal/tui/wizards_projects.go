@@ -292,7 +292,7 @@ func (d *DashboardState) applyProjectCatalogStatus(status core.ProjectCatalogSta
 		return
 	}
 	wizard.projectPicker.loading = false
-	wizard.projectPicker.error = status.FailureSummary()
+	wizard.projectPicker.error = status.FailureSummary(l10n.Current())
 }
 
 // TakeProjectDiscovery is the discovery the open project picker is waiting

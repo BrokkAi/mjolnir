@@ -132,6 +132,10 @@ func (e *ownedRecoveryExecutor) Execute(c *core.CommandSpec) (core.CommandOutput
 		return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
 	case c.Purpose == "inspect worker launch state":
 		if e.f.record.State == "" {
+			// Each host's probe prints its own line with its "not found".
+			if c.IsWindowsCommand() {
+				return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
+			}
 			return core.CommandOutput{Status: 1, Stdout: []byte("absent\n")}, nil
 		}
 		return core.CommandOutput{}, nil

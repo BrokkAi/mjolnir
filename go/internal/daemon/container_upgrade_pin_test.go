@@ -54,7 +54,7 @@ func checkContainerUpgradeImageTag(t *testing.T, mode string) {
 	dir := t.TempDir()
 	path := func(name string) string { return filepath.Join(dir, name) }
 	exists := func(name string) bool { _, err := os.Stat(path(name)); return err == nil }
-	must(os.WriteFile(path("podman"), []byte(pinTestEngine), 0700))
+	core.InstallScriptOnlyFake(dir, "podman", pinTestEngine)
 	if mode != "preempt-unreserved" {
 		must(os.WriteFile(path("pin"), nil, 0600))
 	}
@@ -300,7 +300,7 @@ func testFailedDestroyKeepsUpgrade(t *testing.T, initial core.SessionState, phon
 	}
 	const id, operation = "session-1", "upgrade-test"
 	dir := t.TempDir()
-	resumeMust(t, os.WriteFile(filepath.Join(dir, "podman"), []byte(pinTestEngine), 0700))
+	core.InstallScriptOnlyFake(dir, "podman", pinTestEngine)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	for _, name := range []string{"pin", "backup", "renamed"} {
 		resumeMust(t, os.WriteFile(filepath.Join(dir, name), nil, 0600))

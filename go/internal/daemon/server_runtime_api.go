@@ -5453,8 +5453,9 @@ func (a *ApiBackend) DiscoverProjects(ctx context.Context, request core.ProjectD
 
 // Rust: `SubagentBackend::project_catalog`.
 // Rust: `SubagentBackend::project_catalog`.
-func (a *ApiBackend) ProjectCatalog(ctx context.Context, refresh bool, retry bool) (server.InnerResult[core.ProjectCatalogView, string], error) {
-	return alternateInner(a.exports.ProjectCatalog(ctx, refresh, retry)), nil
+func (a *ApiBackend) ProjectCatalog(ctx context.Context, refresh bool, retry bool, direct bool) (server.InnerResult[core.ProjectCatalogView, server.PreflightFailureController], error) {
+	catalog, err := a.exports.ProjectCatalog(ctx, refresh, retry)
+	return controllerAnswer(ctx, catalog, err, direct, "project catalog", "")
 }
 
 // Rust: `SubagentBackend::prepare_move`.
@@ -5628,39 +5629,50 @@ func (a *ApiBackend) SetContainerSettings(ctx context.Context, sessionID string,
 
 // Rust: `SubagentBackend::container_upgrade_preview`.
 // Rust: `SubagentBackend::container_upgrade_preview`.
-func (a *ApiBackend) ContainerUpgradePreview(ctx context.Context, sessionID string) (server.InnerResult[core.ContainerUpgradePreview, string], error) {
-	return alternateInner(a.exports.PreviewContainerUpgrade(ctx, sessionID)), nil
+func (a *ApiBackend) ContainerUpgradePreview(ctx context.Context, sessionID string, direct bool) (server.InnerResult[core.ContainerUpgradePreview, server.PreflightFailureController], error) {
+	preview, err := a.exports.PreviewContainerUpgrade(ctx, sessionID)
+	return controllerAnswer(ctx, preview, err, direct, "container upgrade preview", sessionID)
 }
 
 // Rust: `SubagentBackend::resolve_suspend_blockers`.
 // Rust: `SubagentBackend::resolve_suspend_blockers`.
-func (a *ApiBackend) ResolveSuspendBlockers(ctx context.Context, sessionID string) (server.InnerResult[core.ResolveSuspendBlockersResponse, string], error) {
-	return alternateInner(a.exports.ResolveSuspendBlockers(ctx, sessionID)), nil
+func (a *ApiBackend) ResolveSuspendBlockers(ctx context.Context, sessionID string, direct bool) (server.InnerResult[core.ResolveSuspendBlockersResponse, server.PreflightFailureController], error) {
+	resolved, err := a.exports.ResolveSuspendBlockers(ctx, sessionID)
+	return controllerAnswer(ctx, resolved, err, direct, "resolve suspend blockers", sessionID)
 }
 
 // Rust: `SubagentBackend::suspend_preflight`.
-//
-// The request answers the error itself, as new-session preflight decides
-// (newPreflightFailure), when it is direct (loopback-authenticated), when its
-// caller went away, when it is a refusal the person can act on, whose words
-// each reader's language words, and when it is a handoff refusal, which keeps
-// its retry marks. Any other failure means the controller could not check: its
-// detail (host paths, Git output, SSH diagnostics) goes to the log, not to the
-// browser.
 func (a *ApiBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun bool, withoutCheckpoint bool, historyOnly bool, direct bool) (server.InnerResult[core.SuspendPreflight, server.PreflightFailureController], error) {
-	type result = server.InnerResult[core.SuspendPreflight, server.PreflightFailureController]
 	preflight, err := a.exports.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly)
+	return controllerAnswer(ctx, preflight, err, direct, "suspend preflight", sessionID)
+}
+
+// controllerAnswer is what a request reads of an operation's value and err.
+// The request answers the error itself, as new-session preflight decides
+// (newPreflightFailure), when it is direct (loopback-authenticated, so a
+// terminal prints the whole chain), when its caller went away, when it is a
+// refusal the person can act on, whose words each reader's language words,
+// and when it is a handoff refusal, which keeps its retry marks. Any other
+// failure means the controller could not complete the operation: it is
+// logged once at WARN, and its detail (host paths, Git output, SSH
+// diagnostics) stays in the log, not in the browser. sessionID is empty when
+// the operation has no session.
+func controllerAnswer[T any](ctx context.Context, value T, err error, direct bool, operation, sessionID string) (server.InnerResult[T, server.PreflightFailureController], error) {
 	if err == nil {
-		return server.InnerOk[core.SuspendPreflight, server.PreflightFailureController](preflight), nil
+		return server.InnerOk[T, server.PreflightFailureController](value), nil
 	}
 	if direct || ctx.Err() != nil || isUpgradeHandoffRefusal(err) || server.IsCallerFailure(err) {
-		return result{}, err
+		return server.InnerResult[T, server.PreflightFailureController]{}, err
 	}
 	message := errorChainText(err)
 	if !errors.Is(err, core.ErrOperationCancelled) {
-		slog.Warn("suspend preflight could not check the session", "session_id", sessionID, "error", message)
+		attrs := []any{"operation", operation, "error", message}
+		if sessionID != "" {
+			attrs = append([]any{"session_id", sessionID}, attrs...)
+		}
+		slog.Warn("the controller could not complete a viewer request", attrs...)
 	}
-	return server.InnerErr[core.SuspendPreflight](server.PreflightFailureController{Message: message}), nil
+	return server.InnerErr[T](server.PreflightFailureController{Message: message}), nil
 }
 
 // Rust: `SubagentBackend::purge_untracked`.

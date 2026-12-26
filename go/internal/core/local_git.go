@@ -732,8 +732,8 @@ func localStatus(path string) (*string, error) {
 // ResolveLocalRepository resolves the fetch and push endpoints Git would use
 // for a host checkout.
 //
-// Git performs URL rewriting while answering `remote get-url`, so the values
-// returned here are the actual network endpoints that should be persisted
+// Git rewrites URLs while answering `remote get-url`. The resolver strips
+// embedded credentials from those endpoints before returning them
 // for the target checkout. The local checkout may be dirty or have commits
 // that are not published; neither affects endpoint selection.
 func ResolveLocalRepository(path string, executor CommandExecutor) (NetworkGitSource, error) {
@@ -817,16 +817,11 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		if err != nil {
 			return nil, err
 		}
-		target := strings.TrimSpace(text)
-		cached, found := strings.CutPrefix(target, fmt.Sprintf("refs/remotes/%s/", initial))
-		if !found {
-			break
-		}
 		specs, err := fetchRefspecsByRemote(path, executor)
 		if err != nil {
 			return nil, err
 		}
-		if cachedHeadShowsBranch(specs, initial, target, cached) {
+		if cached, ok := CachedRemoteHead(specs, initial, strings.TrimSpace(text)); ok {
 			defaultBranch = cached
 		}
 	case 1:
@@ -864,24 +859,6 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		return nil, fmt.Errorf("default branch needs a network repository remote: %w", err)
 	}
 	return &url, nil
-}
-
-// cachedHeadShowsBranch tells whether target, the ref that remote's cached
-// HEAD names, shows that remote's branch. Git writes the symref once: git
-// clone as the ref its fetch refspecs then wrote from the default branch,
-// git remote set-head as refs/remotes/<remote>/<branch>. Neither the path
-// nor today's refspecs alone show which branch the writer meant once the
-// refspecs change or another remote's refspecs can write the same ref, as
-// Git's `branch --track` reports for remotes origin and origin/fork. So both
-// readings must give branch, and no other remote may map target.
-func cachedHeadShowsBranch(specs map[string][]string, remote string, target string, branch string) bool {
-	for name, others := range specs {
-		if name != remote && len(FetchRefspecSources(others, target)) > 0 {
-			return false
-		}
-	}
-	sources := FetchRefspecSources(specs[remote], target)
-	return branch != "" && len(sources) == 1 && sources[0] == "refs/heads/"+branch
 }
 
 func containsString(values []string, value string) bool {
@@ -1052,8 +1029,7 @@ const noNetworkRemote = "the project's Git repository has no remote; SSH and con
 
 // DiscoverProjectSource reads the fetch URL for a project discovered from a
 // checkout. Ordinary local-backed projects keep their independent branch and
-// push routing. stripped reports that HTTP credentials were removed from the
-// URL.
+// push routing. stripped reports that credentials were removed from the URL.
 func DiscoverProjectSource(path string, executor CommandExecutor) (source string, stripped bool, err error) {
 	url, originErr := remoteURL(path, "origin", false, executor)
 	if originErr != nil {
@@ -1240,7 +1216,7 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 			return NetworkGitSource{}, RefusalUnusablef("Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.", index+1, len(pushURLs), pushRemote, pushRemote, pushRemote).Wrap(detail)
 		}
 	}
-	return NetworkGitSource{FetchURL: fetchURL, PushURLs: pushURLs}, nil
+	return resolvedNetworkSource(fetchURL, pushURLs), nil
 }
 
 func gitCommand(path string, args []string) CommandSpec {
@@ -1385,11 +1361,9 @@ func gitConfig(path string, key string, executor CommandExecutor) (*string, erro
 }
 
 // fetchRefspecsByRemote is every remote's `remote.<name>.fetch` values, in
-// Git's order, read in one call. A remote name can hold dots, so the name is
-// what lies between `remote.` and `.fetch`.
+// Git's order, read in one call.
 func fetchRefspecsByRemote(path string, executor CommandExecutor) (map[string][]string, error) {
-	command := gitCommand(path, []string{"config", "--null", "--get-regexp", `^remote\..*\.fetch$`}).
-		WithPurpose("read Git fetch refspecs")
+	command := gitCommand(path, FetchRefspecsArgs()).WithPurpose("read Git fetch refspecs")
 	if executor.CancellationRequested() {
 		return nil, fmt.Errorf("%w while read Git fetch refspecs", ErrOperationCancelled)
 	}
@@ -1400,36 +1374,7 @@ func fetchRefspecsByRemote(path string, executor CommandExecutor) (map[string][]
 	if executor.CancellationRequested() {
 		return nil, fmt.Errorf("%w while read Git fetch refspecs", ErrOperationCancelled)
 	}
-	specs := map[string][]string{}
-	switch output.Status {
-	case 0:
-	case 1:
-		return specs, nil
-	default:
-		detail := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
-		if detail == "" {
-			return nil, fmt.Errorf("read Git fetch refspecs failed with status %d", output.Status)
-		}
-		return nil, fmt.Errorf("read Git fetch refspecs failed: %s", detail)
-	}
-	text, err := decodeUTF8(output.Stdout, "decode Git fetch refspecs")
-	if err != nil {
-		return nil, err
-	}
-	// Each entry is `key\nvalue\0`; a key set without a value has no
-	// newline and no refspec.
-	for _, entry := range strings.Split(strings.TrimSuffix(text, "\x00"), "\x00") {
-		key, value, ok := strings.Cut(entry, "\n")
-		if !ok {
-			continue
-		}
-		remote, prefixed := strings.CutPrefix(key, "remote.")
-		remote, suffixed := strings.CutSuffix(remote, ".fetch")
-		if prefixed && suffixed {
-			specs[remote] = append(specs[remote], value)
-		}
-	}
-	return specs, nil
+	return ParseFetchRefspecs(&output)
 }
 
 func parseLines(output []byte, kind string) ([]string, error) {
