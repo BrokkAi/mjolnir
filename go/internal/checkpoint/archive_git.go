@@ -2396,14 +2396,14 @@ func readWorktreeRegistrations(gitDir string) (registrations []worktreeRegistrat
 		if _, err := os.Lstat(admin); errors.Is(err, fs.ErrPermission) {
 			return nil, map[string]error{folder: err}, nil
 		}
-		if entry.Type()&fs.ModeSymlink != 0 {
+		if core.ModeIsLink(entry.Type()) {
 			// Git follows the link. One that leads nowhere, in a loop, or to
 			// something that is not a folder is not a registration; one whose
 			// way cannot be searched may hide one.
 			info, err := os.Stat(admin)
 			switch {
 			case err == nil && info.IsDir():
-			case err == nil, errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENOTDIR):
+			case err == nil, errors.Is(err, fs.ErrNotExist), isNonRegistrationLinkError(err):
 				continue
 			case errors.Is(err, fs.ErrPermission):
 				refuse(admin, err)
