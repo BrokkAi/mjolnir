@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -887,15 +888,19 @@ func (s *structuralInspection) admin(path string, root bool) error {
 	if err := s.modules(gitJoin(path, "modules")); err != nil {
 		return err
 	}
-	entries, err := structuralEntries(gitJoin(path, "worktrees"))
+	registrations, unreadable, err := readWorktreeRegistrations(path)
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		admin, err := core.Canonicalize(gitJoin(gitJoin(path, "worktrees"), entry.Name()))
+	if len(unreadable) > 0 && (!root || !s.unclaimedUnknown) {
+		// The checkout's own registrations that cannot be read already block
+		// as unreadable and set unclaimedUnknown. Nothing else reports those
+		// in another Git directory, such as a submodule's.
+		folder := slices.Min(slices.Collect(maps.Keys(unreadable)))
+		return fmt.Errorf("read worktree registration: %w", unreadable[folder])
+	}
+	for _, registration := range registrations {
+		admin, err := core.Canonicalize(registration.admin)
 		if err != nil {
 			return err
 		}
@@ -909,10 +914,10 @@ func (s *structuralInspection) admin(path string, root bool) error {
 			// It may be the hidden worktree's; see unclaimedUnknown.
 			continue
 		}
-		raw, err := os.ReadFile(gitJoin(admin, "gitdir"))
-		switch {
-		case err == nil:
-			link, err := core.FromGitBytes(bytes.TrimSuffix(raw, []byte("\n")))
+		if registration.missing {
+			snapshotPathSetInsert(&s.directories, admin)
+		} else {
+			link, err := core.FromGitBytes(registration.gitdir)
 			if err != nil {
 				return err
 			}
@@ -934,10 +939,6 @@ func (s *structuralInspection) admin(path string, root bool) error {
 				Path:          checkout,
 				CanMoveInside: canMoveInside,
 			})
-		case errors.Is(err, fs.ErrNotExist):
-			snapshotPathSetInsert(&s.directories, admin)
-		default:
-			return fmt.Errorf("read worktree registration path: %w", err)
 		}
 		if err := s.modules(gitJoin(admin, "modules")); err != nil {
 			return err

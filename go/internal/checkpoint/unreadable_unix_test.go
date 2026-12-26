@@ -1247,3 +1247,147 @@ func TestALinkedWorktreeWhoseGitFileCannotBeReadIsUnreadable(t *testing.T) {
 		})
 	}
 }
+
+// A linked worktree registration in the checkout's Git directory that cannot
+// be read hides whether it is a worktree, and where; `git worktree list`
+// leaves it out, so the worktree may hold work. Inside the checkout the
+// registration, or the worktrees folder when that is what cannot be read, is
+// unreadable, and the other worktrees are still inventoried. A Git directory
+// outside the checkout is never named as the checkout's: the registration is
+// refused plainly. An entry Git does not take as a registration, such as a
+// stray file, blocks nothing.
+func TestALinkedWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		// locked is what is made unreadable, relative to the Git directory.
+		locked string
+		mode   os.FileMode
+		// link replaces gitdir with a link to a copy outside.
+		link bool
+		// stray writes locked as a file instead of changing a registration.
+		stray bool
+		// outside keeps the Git directory outside the checkout.
+		outside bool
+		// own captures the linked worktree wt instead of the checkout.
+		own bool
+		// hidden is the folder named unreadable; empty when none is.
+		hidden string
+		// okHidden is whether the healthy worktree ok is hidden too.
+		okHidden bool
+	}{
+		{name: "unreadable gitdir", locked: "worktrees/wt/gitdir", hidden: ".git/worktrees/wt"},
+		{name: "gitdir linked to an unreadable file outside", locked: "worktrees/wt/gitdir", link: true, hidden: ".git/worktrees/wt"},
+		{name: "unlistable registration", locked: "worktrees/wt", hidden: ".git/worktrees/wt"},
+		{name: "unsearchable registration", locked: "worktrees/wt", mode: 0o600, hidden: ".git/worktrees/wt"},
+		{name: "unlistable worktrees folder", locked: "worktrees", hidden: ".git/worktrees", okHidden: true},
+		{name: "unsearchable worktrees folder", locked: "worktrees", mode: 0o600, hidden: ".git/worktrees", okHidden: true},
+		{name: "stray unreadable file", locked: "worktrees/.DS_Store", stray: true},
+		{name: "Git directory outside the checkout", locked: "worktrees/wt/gitdir", outside: true},
+		{name: "registration of the captured linked worktree", locked: "worktrees/wt/gitdir", own: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r *snapRepo
+			gitDir := ""
+			if tc.outside {
+				temp := t.TempDir()
+				gitDir = filepath.Join(temp, "git")
+				r = newSnapRepoIn(temp, "sha1", "--separate-git-dir="+gitDir)
+			} else {
+				r = newSnapRepo(t)
+				gitDir = filepath.Join(r.checkout, ".git")
+			}
+			worktree := filepath.Join(r.checkout, "wt")
+			snapGit(r.checkout, "worktree", "add", "--detach", worktree)
+			snapMustDo(os.WriteFile(filepath.Join(worktree, "work"), []byte("unsaved"), 0o644))
+			snapGit(r.checkout, "worktree", "add", "--detach", filepath.Join(r.checkout, "ok"))
+			locked := filepath.Join(gitDir, tc.locked)
+			restore := os.FileMode(0o755)
+			switch {
+			case tc.stray:
+				snapMustDo(os.WriteFile(locked, nil, 0o644))
+			case tc.link:
+				copied := filepath.Join(t.TempDir(), "gitdir")
+				snapMustDo(os.WriteFile(copied, snapMust(os.ReadFile(locked)), 0o644))
+				snapMustDo(os.Remove(locked))
+				snapMustDo(os.Symlink(copied, locked))
+				locked = copied
+			}
+			if info := snapMust(os.Stat(locked)); info.Mode().IsRegular() {
+				restore = 0o644
+			}
+			t.Cleanup(func() { snapMustDo(os.Chmod(locked, restore)) })
+			snapMustDo(os.Chmod(locked, tc.mode))
+			checkout, trees := r.checkout, []string{"ok", "wt"}
+			if tc.own {
+				checkout, trees = worktree, nil
+			}
+			root := snapMust(filepath.EvalSymlinks(checkout)) + string(filepath.Separator)
+			inventory := func() (WorkspaceInventory, error) {
+				return WorkspaceInventoryOf(fileGit{}, checkout, CheckoutOwnershipManaged())
+			}
+			report := func(inv WorkspaceInventory) (blockers []string, worktrees []string) {
+				for _, blocker := range inv.Blockers {
+					for _, path := range blocker.Paths {
+						blockers = append(blockers, fmt.Sprintf("%s %s", blocker.Kind.refusedKind(), strings.TrimPrefix(path.Value, root)))
+					}
+				}
+				for _, nested := range inv.Worktrees {
+					worktrees = append(worktrees, nested.Path)
+				}
+				return blockers, worktrees
+			}
+			live := func() error {
+				_, err := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, checkout, filepath.Join(r.temp, "live"), nil, nil, nil, false, true)
+				return err
+			}
+			export := func() error {
+				_, err := CollectGitSnapshot(fileGit{}, checkout, &GitCollectionSpec{ID: "repo", RelativeDestination: "repo", History: GitHistoryModeNoBundle{}})
+				return err
+			}
+			inv, inventoryErr := inventory()
+			switch {
+			case tc.outside:
+				for name, err := range map[string]error{"inventory": inventoryErr, "live capture": live(), "export": export()} {
+					if err == nil || errors.As(err, new(*unreadableCheckoutError)) || !strings.Contains(err.Error(), filepath.Join("worktrees", "wt")) {
+						t.Errorf("%s error = %v, want the outside registration refused plainly", name, err)
+					}
+				}
+			case tc.hidden != "":
+				blockers, worktrees := report(inv)
+				if want := []string{"unreadable_checkout " + tc.hidden}; inventoryErr != nil || !slices.Equal(blockers, want) {
+					t.Errorf("inventory blockers %q, error %v, want %q", blockers, inventoryErr, want)
+				} else if slices.Contains(worktrees, "ok") == tc.okHidden {
+					t.Errorf("worktrees %q, want ok inventoried: %v", worktrees, !tc.okHidden)
+				}
+				for name, err := range map[string]error{"live capture": live(), "export": export()} {
+					if problem, ok := errors.AsType[*unreadableCheckoutError](err); !ok || !slices.Equal(problem.Folders, []string{tc.hidden}) {
+						t.Errorf("%s error = %v, want folder %s unreadable", name, err, tc.hidden)
+					}
+				}
+			default:
+				if inventoryErr != nil {
+					t.Fatalf("inventory: %v", inventoryErr)
+				}
+				if blockers, worktrees := report(inv); len(blockers) != 0 || !slices.Equal(worktrees, trees) {
+					t.Errorf("blockers %q, worktrees %q, want none and %q", blockers, worktrees, trees)
+				}
+				for name, err := range map[string]error{"live capture": live(), "export": export()} {
+					if err != nil {
+						t.Errorf("%s: %v", name, err)
+					}
+				}
+			}
+			snapMustDo(os.Chmod(locked, restore))
+			inv, err := inventory()
+			if err != nil {
+				t.Fatalf("once readable: inventory: %v", err)
+			}
+			if blockers, worktrees := report(inv); len(blockers) != 0 || !slices.Equal(worktrees, trees) {
+				t.Fatalf("once readable: blockers %q, worktrees %q", blockers, worktrees)
+			}
+		})
+	}
+}
