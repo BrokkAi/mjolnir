@@ -184,7 +184,7 @@ func TestRemoteCacheStdinEOFCleansUpAndAllowsSameKeyRetry(t *testing.T) {
 	writeExecutable(t, filepath.Join(bin, "git"), `#!/bin/sh
 set -eu
 case " $* " in
-*" clone "*)
+*" fetch --prune "*)
     if [ "$SLOW_CLONE" = 1 ]; then
         [ "${GH_TOKEN:-}" = "$EXPECTED_TOKEN" ]
         sleep 60 &
@@ -546,8 +546,7 @@ wait_for() {
         sleep 0.05
     done
 }
-if { [ "$1" = -C ] && [ "$3" = clone ] && [ "$4" = --mirror ] && [ "$5" = -- ]; } ||
-   { [ "$1" = -C ] && [ "$3" = fetch ] && [ "$4" = --prune ]; }; then
+if [ "${1#--git-dir=}" != "$1" ] && [ "$2" = fetch ] && [ "$3" = --prune ]; then
     echo refresh >> "$CACHE_TEST_ROOT/refreshes"
     : > "$CACHE_TEST_ROOT/refresh-started"
     wait_for "$CACHE_TEST_ROOT/release-refresh"
@@ -850,10 +849,18 @@ func cancellableGitExecutor(environment map[string]string, cancelled *atomic.Boo
 }
 
 func TestSSHCacheHelperUsesHostSSHSettings(t *testing.T) {
-	for _, tc := range []struct{ name, config, env, want string }{
-		{"global", "ssh -i global", "", "-i global"},
-		{"environment", "ssh -i global", "ssh -i host", "-i host"},
-		{"default", "", "", "BatchMode=yes"},
+	// included is a core.sshCommand that only the cache's repositories get,
+	// from an includeIf gitdir rule. relative names the fake SSH by a path
+	// that resolves from the helper's working directory.
+	for _, tc := range []struct {
+		name, config, included, env, want string
+		relative                          bool
+	}{
+		{name: "global", config: "ssh -i global", want: "-i global"},
+		{name: "environment", config: "ssh -i global", env: "ssh -i host", want: "-i host"},
+		{name: "default", want: "BatchMode=yes"},
+		{name: "includeIf", included: "ssh -i included", want: "-i included"},
+		{name: "relative", env: "./ssh -i relative", want: "-i relative", relative: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The controller's own command must not reach the host.
@@ -864,6 +871,14 @@ func TestSSHCacheHelperUsesHostSSHSettings(t *testing.T) {
 			f.key = repositoryCacheKey(f.url)
 			if tc.config != "" {
 				gitIn(t, f.home, "config", "--global", "core.sshCommand", tc.config)
+			}
+			if tc.included != "" {
+				included := filepath.Join(f.home, "cache.gitconfig")
+				gitIn(t, f.home, "config", "--file", included, "core.sshCommand", tc.included)
+				gitIn(t, f.home, "config", "--global", "includeIf.gitdir:"+f.root+"/.path", included)
+			}
+			if tc.relative {
+				t.Chdir(f.home)
 			}
 			t.Setenv("PATH", f.home+":"+os.Getenv("PATH"))
 			writeExecutable(t, filepath.Join(f.home, "ssh"), `#!/bin/sh
@@ -880,7 +895,8 @@ exec git-upload-pack "$HOME/source"
 				if err != nil {
 					t.Fatal(err)
 				}
-				if !strings.HasPrefix(string(data), "force ") || !strings.Contains(string(data), tc.want) || strings.Contains(string(data), "-i controller") || (tc.config == "" && !strings.Contains(string(data), "StrictHostKeyChecking=accept-new")) {
+				defaulted := tc.config == "" && tc.included == "" && tc.env == ""
+				if !strings.HasPrefix(string(data), "force ") || !strings.Contains(string(data), tc.want) || strings.Contains(string(data), "-i controller") || defaulted != strings.Contains(string(data), "StrictHostKeyChecking=accept-new") {
 					t.Errorf("%s: want prompt guard and %s, got %s", session, tc.want, data)
 				}
 				if err := os.Remove(log); err != nil {

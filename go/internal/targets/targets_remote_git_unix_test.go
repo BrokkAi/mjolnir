@@ -22,6 +22,8 @@ func TestRemoteGitUsesHostSSHSettings(t *testing.T) {
 		{"controller", false, false, false, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// The controller's askpass policy does not reach the host either.
+			t.Setenv("SSH_ASKPASS_REQUIRE", "never")
 			t.Setenv("GIT_SSH_COMMAND", "controller")
 			if !tc.controller {
 				if err := os.Unsetenv("GIT_SSH_COMMAND"); err != nil {
@@ -62,6 +64,9 @@ func TestRemoteGitUsesHostSSHSettings(t *testing.T) {
 			value, set := cmd.Env["GIT_SSH_COMMAND"]
 			if set != tc.wantDefault || set && value != core.NonInteractiveGitSSHCommand {
 				t.Errorf("GIT_SSH_COMMAND = %q, want default %v", value, tc.wantDefault)
+			}
+			if cmd.Env["SSH_ASKPASS_REQUIRE"] != "force" || cmd.Env["SSH_ASKPASS"] != "false" {
+				t.Errorf("prompt guard = %q %q, want force false", cmd.Env["SSH_ASKPASS_REQUIRE"], cmd.Env["SSH_ASKPASS"])
 			}
 			if calls != 1 {
 				t.Errorf("got %d host reads, want 1", calls)

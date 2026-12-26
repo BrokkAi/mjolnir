@@ -1263,12 +1263,23 @@ const GitRefLockWaitConfig = "reftable.lockTimeout=10000"
 // An operator or a caller that set SSH_ASKPASS_REQUIRE chose how SSH asks,
 // and keeps it.
 func UnattendedGitEnvironment(command *CommandSpec) {
+	unattendedGitEnvironment(command, true)
+}
+
+// unattendedGitEnvironment is UnattendedGitEnvironment. With
+// inheritOperatorAskpass false, Git runs on another machine, which does not
+// inherit this process's SSH_ASKPASS_REQUIRE, so only the command's own
+// setting keeps the refusal out.
+func unattendedGitEnvironment(command *CommandSpec, inheritOperatorAskpass bool) {
 	if command.Env == nil {
 		command.Env = map[string]string{}
 	}
 	command.Env["GIT_TERMINAL_PROMPT"] = "0"
 	command.Env["GIT_NO_LAZY_FETCH"] = "1"
-	_, operator := os.LookupEnv("SSH_ASKPASS_REQUIRE")
+	operator := false
+	if inheritOperatorAskpass {
+		_, operator = os.LookupEnv("SSH_ASKPASS_REQUIRE")
+	}
 	if _, caller := command.Env["SSH_ASKPASS_REQUIRE"]; !operator && !caller {
 		command.Env["SSH_ASKPASS_REQUIRE"] = "force"
 		// Found on PATH like any askpass program. Where it is missing, SSH
@@ -1285,16 +1296,18 @@ func UnattendedGitEnvironment(command *CommandSpec) {
 // its machine; then a core.sshCommand Git finds there; otherwise
 // NonInteractiveGitSSHCommand. On this machine that environment is this
 // process's. Through a RemoteHostGitExecutor both are the host's, and the
-// controller's own GIT_SSH_COMMAND never travels there (#3140). command
-// names its repository and settings only with -C, --git-dir= and -c before
-// its subcommand (CheckoutSource).
+// controller's own GIT_SSH_COMMAND never travels there (#3140), and neither
+// does its SSH_ASKPASS_REQUIRE: Git there gets the refusal unless the command
+// itself sets SSH_ASKPASS_REQUIRE. command names its repository and settings
+// only with -C, --git-dir= and -c before its subcommand (CheckoutSource).
 func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error {
-	UnattendedGitEnvironment(command)
+	remote, isRemote := executor.(RemoteHostGitExecutor)
+	unattendedGitEnvironment(command, !isRemote)
 	if _, set := command.Env["GIT_SSH_COMMAND"]; set {
 		return nil
 	}
 	var execute func(*CommandSpec) (CommandOutput, error)
-	if remote, ok := executor.(RemoteHostGitExecutor); ok {
+	if isRemote {
 		execute = remote.ExecuteSSHCommandRead
 	} else {
 		if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {

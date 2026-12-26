@@ -224,11 +224,23 @@ func (p gitCachePrepare) refreshMirror(git cacheGit, entry, staging, observed st
 		if err := os.Mkdir(partial, 0o700); err != nil {
 			return err
 		}
+		// Populated by the same fetch as a refresh, in a repository that
+		// exists first: Git's configuration for it, such as an includeIf
+		// gitdir rule, then applies to the read of core.sshCommand as it does
+		// to the fetch. --git-dir= keeps the working directory, from which an
+		// SSH command's relative paths resolve. HEAD follows the source's, as
+		// `clone --mirror` set it.
 		repository := filepath.Join(partial, "repo.git")
-		if _, err := git.remote("-C", partial, "clone", "--mirror", "--", p.Source, repository); err != nil {
+		if _, err := git.run("init", "--quiet", "--bare", "--", repository); err != nil {
 			return err
 		}
 		if _, err := git.run("-C", repository, "config", "gc.auto", "0"); err != nil {
+			return err
+		}
+		if _, err := git.remote("--git-dir="+repository, "fetch", "--prune", "--", p.Source, "+refs/*:refs/*"); err != nil {
+			return err
+		}
+		if err := p.followDefaultBranch(git, repository); err != nil {
 			return err
 		}
 		if err := os.WriteFile(filepath.Join(partial, "generation"), []byte(nextGeneration+"\n"), 0o600); err != nil {
@@ -242,7 +254,7 @@ func (p gitCachePrepare) refreshMirror(git cacheGit, entry, staging, observed st
 	if err := removeLeftoverGitLocks(mirror); err != nil {
 		return err
 	}
-	if _, err := git.remote("-C", mirror, "fetch", "--prune", "--", p.Source, "+refs/*:refs/*"); err != nil {
+	if _, err := git.remote("--git-dir="+mirror, "fetch", "--prune", "--", p.Source, "+refs/*:refs/*"); err != nil {
 		return err
 	}
 	// Only a host-only checkout reads the mirror's default branch.
@@ -280,7 +292,7 @@ func removeLeftoverGitLocks(repository string) error {
 
 // followDefaultBranch points the mirror's HEAD where the source's is.
 func (p gitCachePrepare) followDefaultBranch(git cacheGit, mirror string) error {
-	advertised, err := git.remote("-C", mirror, "ls-remote", "--symref", "--", p.Source, "HEAD")
+	advertised, err := git.remote("--git-dir="+mirror, "ls-remote", "--symref", "--", p.Source, "HEAD")
 	if err != nil {
 		return err
 	}
@@ -307,7 +319,7 @@ func (p gitCachePrepare) followDefaultBranch(git cacheGit, mirror string) error 
 	}
 	if !found {
 		// A detached HEAD may be outside every mirrored ref.
-		if _, err := git.remote("-C", mirror, "fetch", "--no-tags", "--", p.Source, "HEAD"); err != nil {
+		if _, err := git.remote("--git-dir="+mirror, "fetch", "--no-tags", "--", p.Source, "HEAD"); err != nil {
 			return err
 		}
 	}
@@ -334,7 +346,7 @@ func (p gitCachePrepare) fetchCommit(git cacheGit, repository, commit string) er
 	if err != nil || found {
 		return err
 	}
-	_, err = git.remote("-C", repository, "fetch", "--quiet", "--no-tags", "--", p.Source, commit)
+	_, err = git.remote("--git-dir="+repository, "fetch", "--quiet", "--no-tags", "--", p.Source, commit)
 	return err
 }
 
@@ -409,8 +421,14 @@ func (g cacheGit) execute(command core.CommandSpec, arguments []string) ([]byte,
 	}
 	if output.Status != 0 {
 		subcommand := 0
-		for subcommand+1 < len(arguments) && (arguments[subcommand] == "-c" || arguments[subcommand] == "-C") {
-			subcommand += 2
+		for subcommand+1 < len(arguments) {
+			if arguments[subcommand] == "-c" || arguments[subcommand] == "-C" {
+				subcommand += 2
+			} else if strings.HasPrefix(arguments[subcommand], "--git-dir=") {
+				subcommand++
+			} else {
+				break
+			}
 		}
 		return nil, fmt.Errorf("git %s failed with status %d: %s",
 			arguments[subcommand], output.Status, trimmedLossy(output.Stderr))

@@ -247,7 +247,17 @@ func TestTheOrphanCleanupSkipsSessionPruningWhenContainersCannotBeListed(t *test
 func TestCacheTokenNeverEntersArgumentsOrDebugOutput(t *testing.T) {
 	token := "github-token-that-must-stay-private"
 	root := t.TempDir()
-	recording := &recordingExecutor{status: 1}
+	recording := &recordingExecutor{}
+	executor := recording.executor()
+	// The mirror's first fetch fails, after the commands that create it.
+	record := executor.execute
+	executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		output, err := record(command)
+		if slices.Contains(command.Args, "fetch") {
+			output.Status = 1
+		}
+		return output, err
+	}
 	_ = prepareRepository(
 		cacheLocation{},
 		root,
@@ -258,7 +268,7 @@ func TestCacheTokenNeverEntersArgumentsOrDebugOutput(t *testing.T) {
 		nil,
 		nil,
 		core.FixedGithubToken(&token),
-		recording.executor(),
+		executor,
 	)
 	command := recording.commands[len(recording.commands)-1]
 	assertTokenHidden(t, &command, token)
