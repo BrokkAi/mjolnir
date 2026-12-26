@@ -2138,12 +2138,20 @@ func TestGitDecidesWhetherAGitlinksUnreadablePackedRefsStopsTheScans(t *testing.
 		packed bool
 		// corrupt replaces the checkout's index with one Git cannot read.
 		corrupt bool
+		// inherited is a global pathspec setting in the environment, which
+		// Git refuses beside --literal-pathspecs.
+		inherited string
 	}{
 		{name: "unregistered gitlink on a packed branch", packed: true},
 		{name: "unregistered gitlink on a loose branch"},
+		{name: "unregistered gitlink on a loose branch with case-insensitive pathspecs inherited", inherited: "GIT_ICASE_PATHSPECS"},
+		{name: "unregistered gitlink on a loose branch with glob pathspecs inherited", inherited: "GIT_GLOB_PATHSPECS"},
 		{name: "checkout index Git cannot read", packed: true, corrupt: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.inherited != "" {
+				t.Setenv(tc.inherited, "1")
+			}
 			r := newSnapRepo(t)
 			snapGit(r.checkout, "clone", newSnapRepo(t).origin, "inner")
 			snapGit(r.checkout, "add", "inner")
