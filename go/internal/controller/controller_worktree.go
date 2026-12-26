@@ -480,7 +480,7 @@ func (c *Controller) planWorkspaceToRaw(session *core.SessionRecord, targetID st
 	}, nil
 }
 
-func (c *Controller) planManagedRawWorktree(sessionID string, executor core.CommandExecutor, githubToken *string) (preparedManagedCheckout, bool, error) {
+func (c *Controller) planManagedRawWorktree(sessionID string, executor core.CommandExecutor, githubTokenSource githubTokenSource) (preparedManagedCheckout, bool, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return preparedManagedCheckout{}, false, fmt.Errorf("unknown session %s", sessionID)
@@ -578,6 +578,10 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	// The worktree branch is created from the repository's HEAD, or from
 	// the requested launch base, so record that commit as the session base
 	// rather than rediscovering it later.
+	githubToken, err := githubTokenSource()
+	if err != nil {
+		return preparedManagedCheckout{}, false, fmt.Errorf("resolve GitHub credentials for session: %w", err)
+	}
 	branch, start, err := managedCloneStartingBranch(executor, target, inspection.sourceRepository, session.LaunchBranch, githubToken)
 	if err != nil {
 		return preparedManagedCheckout{}, false, err
