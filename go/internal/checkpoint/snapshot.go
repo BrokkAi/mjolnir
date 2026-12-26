@@ -1478,8 +1478,7 @@ func namedStash(runner GitCommandRunner, checkout string) ([]namedStashEntry, er
 				return nil, err
 			}
 			if !named {
-				return nil, fmt.Errorf("refs/stash names %s, which is not a commit, so Git hides the stashes "+
-					"under it; run `git reflog delete --updateref --rewrite refs/stash@{0}` to restore them", commit)
+				return nil, nonCommitStashTip(runner, checkout, commit)
 			}
 			message, err := gitText(runner, checkout, []string{"show", "-s", "--format=%s", commit})
 			if err != nil {
@@ -1489,6 +1488,24 @@ func namedStash(runner GitCommandRunner, checkout string) ([]namedStashEntry, er
 		}
 	}
 	return entries, nil
+}
+
+// nonCommitStashTip is the capture error for a refs/stash that names tip,
+// which is not a commit, with the command that repairs it: dropping the tip's
+// reflog entry when an older one exists for Git to show again, or deleting
+// the ref when nothing is hidden under it.
+func nonCommitStashTip(runner GitCommandRunner, checkout, tip string) error {
+	// Git exits 1 without a reflog and 128 when the reflog has one entry.
+	prior, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "refs/stash@{1}"}, nil)
+	if err != nil {
+		return err
+	}
+	if prior.Status == 0 {
+		return fmt.Errorf("refs/stash names %s, which is not a commit, so Git hides the stashes under it; "+
+			"run `git reflog delete --updateref --rewrite refs/stash@{0}` to restore them", tip)
+	}
+	return fmt.Errorf("refs/stash names %s, which is not a commit, and holds no stash; "+
+		"run `git update-ref -d refs/stash` to remove it", tip)
 }
 
 func readHead(runner GitCommandRunner, checkout string) (SnapshotHead, error) {

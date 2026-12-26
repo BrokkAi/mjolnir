@@ -2136,11 +2136,13 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 }
 
 // An interrupted storeStash can leave refs/stash on a tree. Git then lists
-// none of the stashes under it, so capture fails, naming the ref, rather than
-// saving a stash stack without them.
+// none of the stashes under it, so capture fails, naming the ref and the
+// command that repairs it, rather than saving a stash stack without them.
 func TestManagedCloneSnapshotRefusesAStashRefOnATree(t *testing.T) {
 	t.Parallel()
-	for _, overEntries := range []bool{false, true} {
+	const restore = "git reflog delete --updateref --rewrite refs/stash@{0}"
+	const remove = "git update-ref -d refs/stash"
+	for _, reflog := range []string{"none", "tree only", "over stashes"} {
 		directory := t.TempDir()
 		origin := filepath.Join(directory, "origin")
 		initializeRepository(t, origin)
@@ -2148,8 +2150,14 @@ func TestManagedCloneSnapshotRefusesAStashRefOnATree(t *testing.T) {
 		base := gitLine(origin, "rev-parse", "HEAD")
 		source := cloneRepository(t, directory, origin, "source")
 		tree := gitLine(source, "rev-parse", "HEAD^{tree}")
+		repair := remove
 		var previous string
-		if overEntries {
+		switch reflog {
+		case "none":
+			git(source, "update-ref", "refs/stash", tree)
+		case "tree only":
+			git(source, "update-ref", "--create-reflog", "refs/stash", tree)
+		case "over stashes":
 			for _, content := range []string{"first stash\n", "second stash\n"} {
 				archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte(content))
 				git(source, "stash", "push", "-q", "-m", content)
@@ -2157,16 +2165,17 @@ func TestManagedCloneSnapshotRefusesAStashRefOnATree(t *testing.T) {
 			previous = gitLine(source, "rev-parse", "refs/stash")
 			// storeStash's hop before it adds a repeated entry.
 			tree = gitLine(source, "rev-parse", "refs/stash^{tree}")
+			git(source, "update-ref", "refs/stash", tree)
+			repair = restore
 		}
-		git(source, "update-ref", "refs/stash", tree)
 
 		_, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
 			ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(base),
 		})
-		if err == nil || !strings.Contains(err.Error(), "refs/stash names "+tree) {
-			t.Fatalf("over entries %v: capture error %v", overEntries, err)
+		if err == nil || !strings.Contains(err.Error(), "refs/stash names "+tree) || !strings.Contains(err.Error(), repair) {
+			t.Fatalf("reflog %s: capture error %v, want the repair %q", reflog, err, repair)
 		}
-		if overEntries {
+		if previous != "" {
 			if got := gitLine(source, "rev-parse", "refs/stash@{1}"); got != previous {
 				t.Fatalf("refs/stash@{1} = %q, want %s", got, previous)
 			}
