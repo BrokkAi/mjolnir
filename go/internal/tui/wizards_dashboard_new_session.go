@@ -187,7 +187,14 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		picker.profileSelectionRequest = nil
 
 		// Only a draft that still asks the same question takes the answer.
-		if !wizard.drawCurrent(d, stamp) || !picker.providerOffered(d, stamp.Request.Provider) {
+		if !wizard.drawCurrent(d, stamp) {
+			return DashboardActionNone{}
+		}
+		if !picker.providerOffered(d, stamp.Request.Provider) {
+			// The provider may disappear while a dialog covers the wizard.
+			// Reconcile now so Review cannot keep asking for it.
+			wizard.drawRefusal = nil
+			d.reconcileResumeWizard()
 			return DashboardActionNone{}
 		}
 		profiles := d.resumeWizardProfiles(wizard)
@@ -196,13 +203,30 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 		}
 		if err != nil {
-			d.notices.Set(l10n.F("Could not select profile: %s", err))
+			message := l10n.F("Could not select profile: %s", err)
+			// Attached directories can be removed only on Review.
+			target := d.config.Get().Targets[*stamp.Request.TargetTemplateID]
+			if wizard.step != WizardStepReview && (!stamp.Request.HasAdditionalMounts || !core.OffersAttachedDirectories(target)) {
+				d.notices.Set(message)
+				return DashboardActionNone{}
+			}
+			wizard.drawRefusal = &providerRefusal{providerDraw{stamp.Request, stamp.ConfigRevision}, message}
+			if wizard.step != WizardStepReview {
+				// Review keeps confirmed accounts across config reloads. A failed
+				// destination redraw must leave only the provider selected.
+				picker.setProfileChoice(ProfileChoice{})
+				picker.focusedProvider = stamp.Request.Provider
+				return d.advanceResumeWizard(wizard)
+			}
 			return DashboardActionNone{}
 		}
 		picker.setProfileChoice(ProfileChoice{
 			ID: profileID, ExpectedProvider: stamp.Request.Provider,
-			Target: *stamp.Request.TargetTemplateID, ConfigRevision: stamp.ConfigRevision,
+			HasAdditionalMounts: stamp.Request.HasAdditionalMounts, Target: *stamp.Request.TargetTemplateID, ConfigRevision: stamp.ConfigRevision,
 		})
+		if wizard.step == WizardStepReview {
+			return d.requestMovePreparationForReview(wizard)
+		}
 		return d.advanceResumeWizard(wizard)
 	}
 	// The reply to the request in flight settles it, whatever the draft asks

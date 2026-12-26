@@ -28,7 +28,7 @@ export function useProfilePicker(
   setProfileId: (id: string) => void,
   targetId: string,
   move?: { sessionId: string; catalogRevision: string },
-  workspace?: { bundleId: string; hasMounts: boolean; repositories: string } | null,
+  workspace?: { bundleId?: string; hasMounts: boolean; repositories?: string } | null,
 ) {
   const [providers, setProviders] = useState<Record<string, QuotaProvider>>({});
   const [lookupError, setLookupError] = useState<string | null>(null);
@@ -152,10 +152,11 @@ export function useProfilePicker(
     setError('');
     const previous = resolutionRef.current;
     const pinnedId = previous && previous.sessionId === moveSessionId &&
-      previous.target === targetId ? previous.id : null;
+      previous.target === targetId && (!moveSessionId || previous.hasMounts === hasMounts) ? previous.id : null;
     selectProviderProfile({
       provider: autoProvider, profile_id: pinnedId, target_template_id: targetId || null,
-      ...(moveSessionId ? { move_session_id: moveSessionId } : { bundle_id: bundleId, has_additional_mounts: hasMounts }),
+      has_additional_mounts: hasMounts,
+      ...(moveSessionId ? { move_session_id: moveSessionId } : { bundle_id: bundleId }),
     }, controller.signal)
       .then(id => {
         if (!controller.signal.aborted && generation.current === request) {
