@@ -386,7 +386,7 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 					(waiting && stillLive(session)) ||
 					(!waiting && isComingUp(session))
 				if !waiting {
-					return 0, ApiFailureConflict(promptRefusal(session))
+					return 0, promptRefusal(session)
 				}
 			}
 		}
@@ -595,37 +595,53 @@ const promptReadinessWait = 60 * time.Second
 // promptRefusal is why a session that is not coming up refuses a prompt. A
 // failed session will not take one however long the caller waits, so the
 // refusal says it failed, why, and what can be done with it instead (launch
-// finding R5-8). Resume can repair a retained target or restore an archive.
-func promptRefusal(session *ViewerSession) string {
+// finding R5-8). Resume can repair a retained target or restore an archive,
+// so a session Resume is offered for is never told it cannot be resumed.
+// Each case is one whole message, worded in the language of the request it
+// answers.
+func promptRefusal(session *ViewerSession) *ApiFailure {
 	if session.Lifecycle != sessionruntime.ViewerLifecycleCategoryFailed {
-		return "this session cannot take a prompt right now"
+		return ApiFailureConflictf("this session cannot take a prompt right now")
 	}
-	id := session.ID
-	var waysOut []string
-	if session.HasResumeSource() && session.Capabilities.Resume {
-		waysOut = append(waysOut, fmt.Sprintf("resume it with `mj resume --session %s`", id))
-	}
-	if session.Capabilities.Destroy {
-		waysOut = append(waysOut, fmt.Sprintf("remove it with `mj destroy --session %s`", id))
-	}
-	refusal := "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed"
-	if session.HasCheckpoint || session.FailedLaunchRetry {
-		refusal = "this session failed, so it cannot take a prompt"
-	}
-	if len(waysOut) > 0 {
-		refusal += "; "
-		for i, way := range waysOut {
-			if i > 0 {
-				refusal += " or "
-			}
-			refusal += way
+	id, destroy := session.ID, session.Capabilities.Destroy
+	resume := session.HasResumeSource() && session.Capabilities.Resume
+	saved := session.HasCheckpoint || session.FailedLaunchRetry
+	if session.LaunchError == nil {
+		switch {
+		case resume && destroy:
+			return ApiFailureConflictf("this session failed, so it cannot take a prompt; resume it with `mj resume --session %s` or remove it with `mj destroy --session %s`.", id, id)
+		case resume:
+			return ApiFailureConflictf("this session failed, so it cannot take a prompt; resume it with `mj resume --session %s`.", id)
+		case saved && destroy:
+			return ApiFailureConflictf("this session failed, so it cannot take a prompt; remove it with `mj destroy --session %s`.", id)
+		case saved:
+			return ApiFailureConflictf("this session failed, so it cannot take a prompt.")
+		case destroy:
+			return ApiFailureConflictf("this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `mj destroy --session %s`.", id)
+		default:
+			return ApiFailureConflictf("this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed.")
 		}
 	}
-	refusal += "."
-	if session.LaunchError != nil {
-		refusal += " It failed with: " + *session.LaunchError
+	// The launch error is worded for the reader too when it was made in
+	// pieces, and its words still say it.
+	var launchError any = *session.LaunchError
+	if session.LaunchErrorWords != nil && session.LaunchErrorWords.English() == *session.LaunchError {
+		launchError = *session.LaunchErrorWords
 	}
-	return refusal
+	switch {
+	case resume && destroy:
+		return ApiFailureConflictf("this session failed, so it cannot take a prompt; resume it with `mj resume --session %s` or remove it with `mj destroy --session %s`. It failed with: %s", id, id, launchError)
+	case resume:
+		return ApiFailureConflictf("this session failed, so it cannot take a prompt; resume it with `mj resume --session %s`. It failed with: %s", id, launchError)
+	case saved && destroy:
+		return ApiFailureConflictf("this session failed, so it cannot take a prompt; remove it with `mj destroy --session %s`. It failed with: %s", id, launchError)
+	case saved:
+		return ApiFailureConflictf("this session failed, so it cannot take a prompt. It failed with: %s", launchError)
+	case destroy:
+		return ApiFailureConflictf("this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `mj destroy --session %s`. It failed with: %s", id, launchError)
+	default:
+		return ApiFailureConflictf("this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed. It failed with: %s", launchError)
+	}
 }
 
 // isComingUp reports whether a session is on its way to taking prompts:

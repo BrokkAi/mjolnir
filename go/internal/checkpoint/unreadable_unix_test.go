@@ -1770,6 +1770,135 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 	}
 }
 
+// A submodule whose .git Git cannot read is named unreadable however deep it
+// sits below the checkout whose status Git runs, not only as one of its
+// gitlinks: that status runs another in every submodule below (#3009).
+func TestADeeplyNestedSubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	// nest builds root/sub/inner/deep. When unregistered, sub records inner
+	// with no .gitmodules entry, so only Git's status in sub looks into it.
+	nest := func(t *testing.T, unregistered bool) (*snapRepo, string) {
+		deep := newSnapRepo(t)
+		inner := newSnapRepo(t)
+		snapGit(inner.checkout, "submodule", "add", deep.origin, "deep")
+		snapGit(inner.checkout, "commit", "-m", "deep")
+		snapGit(inner.checkout, "push", "origin", "main")
+		sub := newSnapRepo(t)
+		if unregistered {
+			snapGit(sub.checkout, "clone", inner.origin, "inner")
+			snapGit(sub.checkout, "add", "inner")
+		} else {
+			snapGit(sub.checkout, "submodule", "add", inner.origin, "inner")
+		}
+		snapGit(sub.checkout, "commit", "-m", "inner")
+		snapGit(sub.checkout, "push", "origin", "main")
+		r := newSnapRepo(t)
+		addSubmodule(r, sub)
+		if unregistered {
+			snapGit(r.checkout, "submodule", "update", "--init")
+			snapGit(filepath.Join(r.checkout, "sub"), "clone", inner.origin, "inner")
+			snapGit(filepath.Join(r.checkout, "sub", "inner"), "submodule", "update", "--init")
+		} else {
+			snapGit(r.checkout, "submodule", "update", "--init", "--recursive")
+		}
+		return r, filepath.Join(r.checkout, "sub", "inner", "deep")
+	}
+	for _, tc := range []struct {
+		name string
+		// link replaces deep/.git with a link to an unreadable copy; folder
+		// replaces it with an unlistable Git directory, inner's when middle
+		// is set.
+		link, folder, middle, unregistered bool
+	}{
+		{name: "unreadable .git file"},
+		{name: ".git linked to an unreadable file", link: true},
+		{name: "unlistable .git folder", folder: true},
+		{name: "unlistable .git folder one level down", folder: true, middle: true},
+		{name: "below a gitlink with no .gitmodules entry", unregistered: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := nest(t, tc.unregistered)
+			// Work in every submodule that the checks could stop at.
+			for _, module := range []string{"sub", "sub/inner", "sub/inner/deep"} {
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, module, "file"), []byte("uncommitted\n"), 0o644))
+			}
+			holder, module, modules := "sub/inner", "deep", filepath.Join(".git", "modules", "sub", "modules", "inner", "modules", "deep")
+			if tc.middle {
+				holder, module, modules = "sub", "inner", filepath.Join(".git", "modules", "sub", "modules", "inner")
+			}
+			gitFile := filepath.Join(r.checkout, holder, module, ".git")
+			locked := gitFile
+			switch {
+			case tc.link:
+				locked = filepath.Join(t.TempDir(), "gitfile")
+				snapMustDo(os.WriteFile(locked, snapMust(os.ReadFile(gitFile)), 0o644))
+				snapMustDo(os.Remove(gitFile))
+				snapMustDo(os.Symlink(locked, gitFile))
+			case tc.folder:
+				snapMustDo(os.Remove(gitFile))
+				snapMustDo(os.Rename(filepath.Join(r.checkout, modules), gitFile))
+				snapGit(r.checkout, "config", "--file", filepath.Join(gitFile, "config"), "--unset", "core.worktree")
+			}
+			mode := snapMust(os.Stat(locked)).Mode().Perm()
+			t.Cleanup(func() { snapMustDo(os.Chmod(locked, mode)) })
+			snapMustDo(os.Chmod(locked, 0))
+			unreadable := func(what string, err error) {
+				t.Helper()
+				problem, ok := errors.AsType[*unreadableCheckoutError](err)
+				if !ok || !checkpointPathEqual(problem.Checkout, filepath.Join(r.checkout, holder)) || !slices.Equal(problem.Folders, []string{module}) {
+					t.Errorf("%s: error %v, want %s/%s named unreadable", what, err, holder, module)
+				}
+			}
+			_, err := InspectSubmodules(fileGit{}, r.checkout)
+			unreadable("submodule inspection", err)
+			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
+			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, nil, true)
+			unreadable("snapshot submodule inspection", err)
+			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+			if err != nil {
+				t.Fatalf("inventory: %v", err)
+			}
+			// Each path is named from the checkout that holds it.
+			var blockers []string
+			for _, blocker := range inv.Blockers {
+				if blocker.Kind.refusedKind() == "unreadable_checkout" {
+					for _, path := range blocker.Paths {
+						blockers = append(blockers, gitJoin(path.Checkout.CheckoutPath, path.Value))
+					}
+				}
+			}
+			if want := []string{holder + "/" + module}; !slices.Equal(blockers, want) {
+				t.Errorf("inventory unreadable blockers %q, want %q", blockers, want)
+			}
+			// Live capture does not look inside a gitlink with no
+			// .gitmodules entry.
+			if !tc.unregistered {
+				_, err = CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil, nil, false, true)
+				unreadable("live capture", err)
+			}
+		})
+	}
+	// Once readable, work two levels down still makes each submodule above
+	// it dirty.
+	t.Run("readable", func(t *testing.T) {
+		r, deep := nest(t, false)
+		snapMustDo(os.WriteFile(filepath.Join(deep, "file"), []byte("uncommitted\n"), 0o644))
+		want := []string{"sub", "sub/inner", "sub/inner/deep"}
+		if inspection := snapMust(InspectSubmodules(fileGit{}, r.checkout)); !slices.Equal(inspection.Dirty, want) {
+			t.Errorf("dirty submodules %q, want %q", inspection.Dirty, want)
+		}
+		var dirty []string
+		for _, path := range snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())).DirtySubmodules {
+			dirty = append(dirty, path.Value)
+		}
+		if !slices.Equal(dirty, want) {
+			t.Errorf("inventory dirty submodules %q, want %q", dirty, want)
+		}
+	})
+}
+
 // When Git cannot scan a kept checkout past the unreadable .git files of two
 // submodules, the retained-files preview names each submodule once.
 func TestTheRetainedPreviewNamesEachUnreadableSubmoduleOnce(t *testing.T) {

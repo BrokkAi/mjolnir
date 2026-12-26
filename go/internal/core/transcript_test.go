@@ -66,6 +66,24 @@ func TestTranscriptFileAttachmentUsesFilenameWithoutInternalURI(t *testing.T) {
 	}
 }
 
+// A prompt is data: agents, reviewers and the classifiers read it, so it
+// keeps escape sequences and bidirectional marks, and a reply to a question
+// whose typed answer holds one still matches its words.
+func TestPromptTextIsReadAsWrittenAndKeepsItsWords(t *testing.T) {
+	prompt := "rename \x1b[31mred\x1b[0m to \u202eabc.txt"
+	encoded, _ := transcriptMarshal(prompt)
+	content := []json.RawMessage{json.RawMessage(`{"type":"text","text":` + string(encoded) + `}`)}
+	if got := MaterializedContentText(content); got != prompt {
+		t.Fatalf("prompt text = %q, want it as written", got)
+	}
+	words := l10n.Msg("Other: %s", "\u05e9\u05dc\u05d5\u05dd\u200f!")
+	encoded, _ = transcriptMarshal(words.English())
+	reply := TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":` + string(encoded) + `}`)}, Words: &words}
+	if TranscriptBodyWords(reply) == nil {
+		t.Fatal("a reply holding a bidirectional mark lost its words")
+	}
+}
+
 func TestOnlyMessagesTheUserWroteAreUserAuthored(t *testing.T) {
 	for _, c := range [][2]string{
 		{"user:prompt-7", "fix the build"},
