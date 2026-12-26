@@ -287,9 +287,11 @@ func TestCheckoutRecoveryPublishesOnlyTheStagedCheckoutAndPreservesANewCurrentDi
 // files. Another registration of the survivor whose path now holds a
 // different repository's worktree, or a clone, is neither rewritten nor
 // allowed to fail the recovery. With worktree.useRelativePaths the moved
-// links are relative.
+// links are relative, and staged links Git wrote relative to the staging
+// clone are still recognized after the move. HEAD and index stay those of
+// the survivor's registration, even when they moved after the checkpoint.
 func TestCheckoutRecoveryProjectSubdirectoryWithLinkedWorktrees(t *testing.T) {
-	for _, name := range []string{"publish", "retry", "lost race", "pruned", "sibling reused by another repository", "sibling reused by a clone", "relative links"} {
+	for _, name := range []string{"publish", "retry", "lost race", "pruned", "sibling reused by another repository", "sibling reused by a clone", "relative links", "relative staging links", "survivor advanced"} {
 		t.Run(name, func(t *testing.T) {
 			temp := t.TempDir()
 			source, archivePath := checkpointTestsFixture(t, temp)
@@ -326,6 +328,14 @@ func TestCheckoutRecoveryProjectSubdirectoryWithLinkedWorktrees(t *testing.T) {
 			}
 			if name == "relative links" {
 				testSupportGit(repo, "config", "worktree.useRelativePaths", "true")
+			}
+			var advanced string
+			if name == "survivor advanced" {
+				write(readme, "later")
+				commit(lane)
+				advanced = testSupportGit(lane, "rev-parse", "HEAD")
+				write(filepath.Join(lane, "later"), "staged later")
+				testSupportGit(lane, "add", "later")
 			}
 			sibling := filepath.Join(temp, "sibling")
 			var siblingCommon string
@@ -366,8 +376,17 @@ func TestCheckoutRecoveryProjectSubdirectoryWithLinkedWorktrees(t *testing.T) {
 				},
 			}
 			specPath := checkpointTestsWriteRecoverySpec(t, temp, spec)
-			if name == "retry" || name == "lost race" {
+			if name == "retry" || name == "lost race" || name == "relative staging links" {
 				checkpointTestsMust(t, checkpoint.RestoreRepositories(archivePath, staged, checkpoint.SystemGit{}))
+				if name == "relative staging links" {
+					// Git 2.48 and later writes these with worktree.useRelativePaths.
+					for _, rel := range nested {
+						directory := filepath.Join(staged, rel)
+						link, err := os.ReadFile(filepath.Join(directory, ".git"))
+						checkpointTestsMust(t, err)
+						checkpointTestsWriteRelativeGitFile(t, directory, strings.TrimSpace(strings.TrimPrefix(string(link), "gitdir: ")))
+					}
+				}
 				checkpointTestsMust(t, checkpoint.PrepareCheckoutPublication(checkpoint.SystemGit{}, spec.StagingRoot, spec.StagedCheckout))
 				if name == "lost race" {
 					checkpointTestsMust(t, os.MkdirAll(lane, 0o755))
@@ -378,6 +397,10 @@ func TestCheckoutRecoveryProjectSubdirectoryWithLinkedWorktrees(t *testing.T) {
 					checkpointTestsMust(t, os.RemoveAll(dest))
 				}
 				checkpointTestsMust(t, os.Rename(spec.StagedCheckout, dest))
+				if name == "relative staging links" {
+					// An earlier attempt relinked the first lane before it stopped.
+					checkpointTestsWriteRelativeGitFile(t, lane, checkpointTestsRegistrationOf(t, repo, lane))
+				}
 			}
 			checkpointTestsMust(t, RestoreCheckoutFromSpecFile(specPath))
 			if name == "retry" {
@@ -418,6 +441,15 @@ func TestCheckoutRecoveryProjectSubdirectoryWithLinkedWorktrees(t *testing.T) {
 			if name == "retry" {
 				return
 			}
+			if name == "survivor advanced" {
+				if testSupportGit(lane, "rev-parse", "HEAD") != advanced ||
+					testSupportGit(lane, "branch", "--show-current") != "lane" ||
+					testSupportGit(lane, "show", ":later") != "staged later" {
+					t.Fatal("recovery replaced the survivor's later HEAD or index")
+				}
+				checkpointTestsExpectFile(t, readme, "working")
+				return
+			}
 			if testSupportGit(lane, "rev-parse", "HEAD") != head ||
 				testSupportGit(lane, "branch", "--show-current") != "lane" ||
 				testSupportGit(lane, "show", ":README.md") != "index" ||
@@ -453,6 +485,39 @@ func TestCheckoutRecoveryProjectSubdirectoryWithLinkedWorktrees(t *testing.T) {
 			}
 		})
 	}
+}
+
+// checkpointTestsWriteRelativeGitFile points directory's `.git` file at
+// admin with a path relative to directory, as Git does with
+// worktree.useRelativePaths.
+func checkpointTestsWriteRelativeGitFile(t *testing.T, directory string, admin string) {
+	t.Helper()
+	from, err := filepath.EvalSymlinks(directory)
+	checkpointTestsMust(t, err)
+	to, err := filepath.EvalSymlinks(admin)
+	checkpointTestsMust(t, err)
+	relative, err := filepath.Rel(from, to)
+	checkpointTestsMust(t, err)
+	checkpointTestsMust(t, os.WriteFile(filepath.Join(directory, ".git"), []byte("gitdir: "+filepath.ToSlash(relative)+"\n"), 0o644))
+}
+
+// checkpointTestsRegistrationOf is repository's administrative directory
+// for its linked worktree at directory.
+func checkpointTestsRegistrationOf(t *testing.T, repository string, directory string) string {
+	t.Helper()
+	want, err := filepath.EvalSymlinks(directory)
+	checkpointTestsMust(t, err)
+	admins, err := filepath.Glob(filepath.Join(repository, ".git", "worktrees", "*"))
+	checkpointTestsMust(t, err)
+	for _, admin := range admins {
+		named, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+		checkpointTestsMust(t, err)
+		if got, err := filepath.EvalSymlinks(filepath.Dir(strings.TrimSpace(string(named)))); err == nil && got == want {
+			return admin
+		}
+	}
+	t.Fatalf("%s has no registration for %s", repository, directory)
+	return ""
 }
 
 // Linked worktrees inside a recovered checkout are restored in staging and

@@ -2661,11 +2661,11 @@ func finishProjectPublication(runner GitCommandRunner, stage, staged, destinatio
 	if _, err := os.Lstat(staged); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	top, record, err := projectPublicationRecord(runner, stage, staged)
+	_, record, err := projectPublicationRecord(runner, stage, staged)
 	if err != nil || record == "" {
 		return err
 	}
-	nested, recorded, err := readPublicationRecord(record)
+	links, recorded, err := readProjectPublicationRecord(record)
 	if err != nil || !recorded {
 		return err
 	}
@@ -2675,11 +2675,9 @@ func finishProjectPublication(runner GitCommandRunner, stage, staged, destinatio
 	if err != nil {
 		return err
 	}
-	_, stagedCommon, err := gitDirectories(runner, top)
-	if err != nil {
-		return err
-	}
-	registrations, err := worktreeRegistrations(survivor)
+	// A registration that cannot be read cannot be matched; it is another
+	// worktree's problem, not this recovery's.
+	registrations, _, err := readWorktreeRegistrations(survivor)
 	if err != nil {
 		return err
 	}
@@ -2687,17 +2685,11 @@ func finishProjectPublication(runner GitCommandRunner, stage, staged, destinatio
 	if err != nil {
 		return err
 	}
-	link := nestedWorktreeLink{
-		runner:        runner,
-		survivor:      survivor,
-		stagedCommon:  stagedCommon,
-		registrations: registrations,
-		relative:      relativeLinks.Status == 0 && strings.TrimSpace(string(relativeLinks.Stdout)) == "true",
-	}
+	relative := relativeLinks.Status == 0 && strings.TrimSpace(string(relativeLinks.Stdout)) == "true"
 	var missing []string
-	for _, relative := range nested {
-		directory := gitJoin(destination, relative)
-		attached, err := link.attach(directory)
+	for _, link := range links {
+		directory := gitJoin(destination, link.relative)
+		attached, err := link.attach(runner, directory, registrations, relative)
 		if err != nil {
 			return err
 		}
@@ -2711,122 +2703,105 @@ func finishProjectPublication(runner GitCommandRunner, stage, staged, destinatio
 	return os.Remove(record)
 }
 
-// worktreeRegistrations maps each existing worktree directory that the
-// repository with common directory common registers, canonicalized, to its
-// administrative directories. A registration whose directory is gone or
-// whose `gitdir` file cannot be read names nothing.
-func worktreeRegistrations(common string) (map[string][]string, error) {
-	entries, err := os.ReadDir(filepath.Join(common, "worktrees"))
+// projectPublicationLink is a linked worktree nested in a published project
+// directory: its path below the project and the bytes of the `.git` file
+// that the staging clone wrote for it.
+type projectPublicationLink struct {
+	relative string
+	gitFile  []byte
+}
+
+// attach points directory's `.git` file at the survivor's one registration
+// of directory and reports whether directory now uses it. The recovered
+// files come from the checkpoint, while HEAD, index, reflog and lock stay
+// those of the survivor's registration, as the surviving root keeps its own
+// for the project directory: replacing them would lose whatever was
+// committed or staged there after the checkpoint (#3129 tracks telling the
+// user). Only a `.git` file that still holds the bytes staging wrote is
+// rewritten, so nothing is resolved from where the file has moved to, and a
+// link someone else changed is left alone.
+func (l projectPublicationLink) attach(runner GitCommandRunner, directory string, registrations []worktreeRegistration, relative bool) (bool, error) {
+	canonical, err := core.Canonicalize(directory)
 	if errors.Is(err, fs.ErrNotExist) {
-		return map[string][]string{}, nil
+		return false, nil
 	} else if err != nil {
-		return nil, err
+		return false, err
 	}
-	registrations := map[string][]string{}
-	for _, entry := range entries {
-		admin := filepath.Join(common, "worktrees", entry.Name())
-		contents, err := os.ReadFile(filepath.Join(admin, "gitdir"))
-		if err != nil {
+	admin := ""
+	for _, registration := range registrations {
+		if registration.missing {
 			continue
 		}
-		named, err := core.FromGitBytes(bytes.TrimRight(contents, "\r\n"))
+		named, err := core.FromGitBytes(bytes.TrimSuffix(registration.gitdir, []byte("\r")))
 		if err != nil || named == "" {
 			continue
 		}
+		base, err := core.Canonicalize(registration.admin)
+		if err != nil {
+			continue
+		}
 		if !gitPathIsAbsolute(named) {
-			named = filepath.Join(admin, named)
+			named = filepath.Join(base, named)
 		}
 		if filepath.Base(named) != ".git" {
 			continue
 		}
-		directory, err := core.Canonicalize(filepath.Dir(named))
-		if err != nil {
+		if worktree, err := core.Canonicalize(filepath.Dir(named)); err != nil || worktree != canonical {
 			continue
 		}
-		registrations[directory] = append(registrations[directory], admin)
+		if admin != "" {
+			// Two registrations claim the directory; neither is chosen.
+			return false, nil
+		}
+		admin = base
 	}
-	return registrations, nil
-}
-
-// nestedWorktreeLink moves the `.git` files of published nested worktrees
-// from the staging clone to the survivor's registrations of their paths.
-type nestedWorktreeLink struct {
-	runner        GitCommandRunner
-	survivor      string
-	stagedCommon  string
-	registrations map[string][]string
-	relative      bool
-}
-
-// attach links directory to the survivor's single registration of it, and
-// reports whether directory now belongs to the survivor. Only a `.git` file
-// that names the staging clone, or the survivor's registration after an
-// earlier attempt, is rewritten or accepted; anything else is left alone.
-func (l nestedWorktreeLink) attach(directory string) (bool, error) {
+	if admin == "" {
+		return false, nil
+	}
+	if gitDir, _, err := gitDirectories(runner, directory); err == nil {
+		if same, err := sameDirectory(gitDir, admin); err != nil {
+			return false, err
+		} else if same {
+			// An earlier attempt, or someone else, already linked it.
+			return true, nil
+		}
+	}
 	dotGit := filepath.Join(directory, ".git")
-	info, err := os.Lstat(dotGit)
-	if errors.Is(err, fs.ErrNotExist) {
+	if info, err := os.Lstat(dotGit); errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	} else if err != nil {
 		return false, err
-	}
-	if !info.Mode().IsRegular() {
+	} else if !info.Mode().IsRegular() {
 		return false, nil
 	}
-	contents, err := os.ReadFile(dotGit)
+	current, err := os.ReadFile(dotGit)
 	if err != nil {
 		return false, err
 	}
-	named, ok, err := gitFilePointer(contents)
-	if err != nil || !ok || named == "" {
-		return false, err
-	}
-	if !gitPathIsAbsolute(named) {
-		named = filepath.Join(directory, named)
-	}
-	canonical, err := core.Canonicalize(directory)
-	if err != nil {
-		return false, err
-	}
-	admins := l.registrations[canonical]
-	if len(admins) != 1 {
+	if len(l.gitFile) == 0 || !bytes.Equal(current, l.gitFile) {
 		return false, nil
 	}
-	admin, err := core.Canonicalize(admins[0])
-	if err != nil {
+	target := admin
+	if relative {
+		// Git, too, writes an absolute path when there is no relative one,
+		// as between Windows volumes.
+		if path, err := filepath.Rel(canonical, admin); err == nil {
+			target = path
+		}
+	}
+	if err := core.AtomicWrite(dotGit, []byte("gitdir: "+filepath.ToSlash(target)+"\n")); err != nil {
 		return false, err
 	}
-	current, err := core.Canonicalize(named)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return false, nil
-	case err != nil:
-		return false, err
-	case current == admin:
-		// An earlier attempt already moved this link.
-	default:
-		stagedCommon, err := core.Canonicalize(l.stagedCommon)
-		if err != nil {
-			return false, err
-		}
-		if !archivePathStartsWith(current, filepath.Join(stagedCommon, "worktrees")) {
-			return false, nil
-		}
-		target := admin
-		if l.relative {
-			if target, err = filepath.Rel(canonical, admin); err != nil {
-				return false, err
-			}
-		}
-		if err := core.AtomicWrite(dotGit, []byte("gitdir: "+filepath.ToSlash(target)+"\n")); err != nil {
-			return false, err
-		}
-	}
-	_, common, err := gitDirectories(l.runner, directory)
+	gitDir, _, err := gitDirectories(runner, directory)
 	if err != nil {
-		return false, nil
+		return false, fmt.Errorf("relink nested worktree %s: %w", directory, err)
 	}
-	return sameDirectory(common, l.survivor)
+	if same, err := sameDirectory(gitDir, admin); err != nil {
+		return false, err
+	} else if !same {
+		return false, fmt.Errorf("relinked nested worktree %s, but Git reads %s instead of %s", directory, gitDir, admin)
+	}
+	return true, nil
 }
 
 // PrepareCheckoutPublication runs before staged is renamed into place.
@@ -2848,12 +2823,21 @@ func PrepareCheckoutPublication(runner GitCommandRunner, stage, staged string) e
 	if err != nil {
 		return err
 	}
-	// Each relative path is ended by a NUL, which no path contains.
+	// Each field is ended by a NUL, which no path contains: the relative
+	// paths, and for a project directory each followed by its `.git` file.
 	var body []byte
 	for _, worktree := range worktrees {
 		relative, inside := gitStripPrefix(gitJoin(top, worktree.relative), staged)
-		if inside && relative != "" {
-			body = append(append(body, relative...), 0)
+		if !inside || relative == "" {
+			continue
+		}
+		body = append(append(body, relative...), 0)
+		if !whole {
+			gitFile, err := stagedGitFile(gitJoin(staged, relative))
+			if err != nil {
+				return err
+			}
+			body = append(append(body, gitFile...), 0)
 		}
 	}
 	if len(body) == 0 {
@@ -2925,7 +2909,24 @@ func FinishCheckoutPublication(runner GitCommandRunner, stage, staged, destinati
 	return nil
 }
 
-func readPublicationRecord(record string) ([]string, bool, error) {
+// stagedGitFile is the `.git` file of a staged nested worktree, or nothing
+// when it is not a regular file, which no relink rewrites.
+func stagedGitFile(directory string) ([]byte, error) {
+	dotGit := filepath.Join(directory, ".git")
+	info, err := os.Lstat(dotGit)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, err
+	}
+	contents, err := os.ReadFile(dotGit)
+	if bytes.IndexByte(contents, 0) >= 0 {
+		return nil, err
+	}
+	return contents, err
+}
+
+// readPublicationRecordFields is a publication record's NUL-ended fields,
+// and false when there is no record.
+func readPublicationRecordFields(record string) ([][]byte, bool, error) {
 	info, err := os.Lstat(record)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
@@ -2940,17 +2941,44 @@ func readPublicationRecord(record string) ([]string, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	fields := bytes.Split(body, []byte{0})
+	if last := len(fields) - 1; len(fields[last]) != 0 {
+		return nil, false, fmt.Errorf("publication record %s is incomplete", record)
+	}
+	return fields[:len(fields)-1], true, nil
+}
+
+func readPublicationRecord(record string) ([]string, bool, error) {
+	fields, recorded, err := readPublicationRecordFields(record)
+	if err != nil || !recorded {
+		return nil, recorded, err
+	}
 	var nested []string
-	for _, relative := range bytes.Split(body, []byte{0}) {
-		if len(relative) == 0 {
-			continue
-		}
+	for _, relative := range fields {
 		if err := validateWorktreeRelativePath(string(relative)); err != nil {
 			return nil, false, err
 		}
 		nested = append(nested, string(relative))
 	}
 	return nested, true, nil
+}
+
+func readProjectPublicationRecord(record string) ([]projectPublicationLink, bool, error) {
+	fields, recorded, err := readPublicationRecordFields(record)
+	if err != nil || !recorded {
+		return nil, recorded, err
+	}
+	if len(fields)%2 != 0 {
+		return nil, false, fmt.Errorf("publication record %s is incomplete", record)
+	}
+	var links []projectPublicationLink
+	for index := 0; index < len(fields); index += 2 {
+		if err := validateWorktreeRelativePath(string(fields[index])); err != nil {
+			return nil, false, err
+		}
+		links = append(links, projectPublicationLink{relative: string(fields[index]), gitFile: fields[index+1]})
+	}
+	return links, true, nil
 }
 
 // movedGitDirectory is the Git directory that destination's relative `.git`
