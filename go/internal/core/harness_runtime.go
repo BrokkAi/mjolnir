@@ -26,6 +26,8 @@ import (
 	"unicode/utf8"
 
 	"go.yaml.in/yaml/v4"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 const (
@@ -1006,19 +1008,20 @@ func FallbackLaunch(harness HarnessKind, policy ExecutionPolicy) (string, []stri
 	panic(fmt.Sprintf("unknown harness kind %v", harness))
 }
 
-// TargetLaunchRefusal is why a harness cannot launch on template's host.
-// Registration and automatic placement use the same decision as preflight.
-func TargetLaunchRefusal(harness HarnessKind, template TargetTemplate) (string, bool) {
-	if !template.HostOS().IsWindows() {
-		return "", false
+// TargetLaunchRefusal is why a harness cannot launch on a host running os.
+// Registration, automatic placement (the daemon's candidate filter) and
+// preflight use this one decision.
+func TargetLaunchRefusal(harness HarnessKind, os SshHostOs) (l10n.Message, bool) {
+	if !os.IsWindows() {
+		return l10n.Message{}, false
 	}
 	switch harness {
 	case HarnessKindAntigravity:
-		return "Antigravity sessions are not yet supported on Windows targets: its launcher needs an absolute home directory", true
+		return l10n.Msg("Antigravity sessions are not yet supported on Windows targets: its launcher needs an absolute home directory"), true
 	case HarnessKindDsh:
-		return "DSH sessions are not yet supported on Windows targets: its launcher prepares its home and checks its version", true
+		return l10n.Msg("DSH sessions are not yet supported on Windows targets: its launcher prepares its home and checks its version"), true
 	default:
-		return "", false
+		return l10n.Message{}, false
 	}
 }
 

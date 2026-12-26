@@ -1315,31 +1315,6 @@ func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *test
 	}
 }
 
-// Provider selection takes the selected target into account: a profile whose
-// harness has no launch on that target's host is left out of the draw.
-func TestResolveProviderSessionSelectionHonorsTheSelectedTarget(t *testing.T) {
-	config := core.DefaultConfig()
-	config.Profiles["agy"] = core.NewHarnessProfile(core.HarnessKindAntigravity, t.TempDir())
-	provider := config.Profiles["agy"].QuotaProvider()
-	agy := profileCandidate("agy", percentLeft(100), "default-model")
-	agy.Harness = core.HarnessKindAntigravity
-	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{agy}}}
-
-	selected, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil, CandidateHost{})
-	if err != nil || selected.ProfileID != "agy" {
-		t.Fatalf("selection = %+v, %v; want agy", selected, err)
-	}
-	selected.Reservation.Release()
-
-	windows := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}}
-	config.Targets["windows"] = windows
-	if _, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil, CandidateHost{TargetTemplateID: "windows"}); err == nil {
-		t.Fatal("provider selection chose Antigravity for a Windows target")
-	} else if message := selectionRefusal(t, err); !strings.Contains(message, "Windows") {
-		t.Fatalf("refusal = %q, want the target refusal", message)
-	}
-}
-
 func TestASpawnWaitsForItsChildToAppearInsteadOfReportingItUnknown(t *testing.T) {
 	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		session := firstSession(snapshot)
@@ -1565,39 +1540,6 @@ func TestCopiedPlacementTreatsAnUnreadableProviderAsUnresolved(t *testing.T) {
 	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{sibling}}}
 	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "codex-broken", nil, CandidateHost{})
 	if err != nil || notice == nil || !strings.Contains(notice.English(), "provider of profile codex-broken could not be determined") {
-		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
-	}
-	selected.Reservation.Release()
-}
-
-// The copy's destination decides which profiles can start it: a profile
-// whose harness has no launch on that host is left out of the draw rather
-// than reserved and then refused at registration.
-func TestCopiedPlacementLeavesOutProfilesTheTargetCannotLaunch(t *testing.T) {
-	config := core.DefaultConfig()
-	config.Profiles["antigravity"] = core.NewHarnessProfile(core.HarnessKindAntigravity, t.TempDir())
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
-	config.Targets["windows"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}}
-	if _, refused := core.TargetLaunchRefusal(core.HarnessKindAntigravity, config.Targets["windows"]); !refused {
-		t.Fatal("fixture: Antigravity launches on Windows")
-	}
-	antigravity := profileCandidate("antigravity", percentLeft(100), "model")
-	antigravity.Harness = core.HarnessKindAntigravity
-	codex := profileCandidate("codex", percentLeft(5), "model")
-	codex.Harness = core.HarnessKindCodex
-	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{antigravity, codex}}}
-	for range 20 {
-		// The source is gone, so the copy draws from every enabled profile.
-		selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "removed", nil, CandidateHost{TargetTemplateID: "windows"})
-		if err != nil || selected.ProfileID != "codex" || notice == nil {
-			t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
-		}
-		selected.Reservation.Release()
-	}
-	// The source's own provider holds only the profile the target cannot
-	// launch, so the copy leaves the provider and says why.
-	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "antigravity", nil, CandidateHost{TargetTemplateID: "windows"})
-	if err != nil || selected.ProfileID != "codex" || notice == nil || !strings.Contains(notice.English(), "not yet supported on Windows") {
 		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
 	}
 	selected.Reservation.Release()

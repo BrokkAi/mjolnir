@@ -5005,6 +5005,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Antigravity sessions are not yet supported on Windows targets: its launcher needs an absolute home directory": {
+      "in": [
+        "internal/core/harness_runtime.go"
+      ]
+    },
     "Antigravity usage could not be reconciled; turn accounting is incomplete: %s": {
       "in": [
         "internal/worker/acp_session.go"
@@ -7854,6 +7859,11 @@
     "DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "DSH sessions are not yet supported on Windows targets: its launcher prepares its home and checks its version": {
+      "in": [
+        "internal/core/harness_runtime.go"
       ]
     },
     "Daemon": {
