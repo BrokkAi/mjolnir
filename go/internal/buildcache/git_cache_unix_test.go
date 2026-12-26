@@ -5,6 +5,7 @@
 package buildcache
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -216,20 +217,30 @@ exec "$REAL_GIT" "$@"
 			CacheRoot: cache, Key: "repository", Source: source, Snapshot: snapshot,
 			SourceID: "fixture-source", Engine: "podman", StaleCap: defaultStaleLockAttempts,
 		}
-		if token != "" {
-			operation.Token = &token
-		}
 		request, err := json.Marshal(gitCacheRequestFor(operation))
 		if err != nil {
 			t.Fatal(err)
 		}
+		var reply gitCacheTokenReply
+		if token != "" {
+			reply.Token = &token
+		}
+		answer, err := json.Marshal(reply)
+		if err != nil {
+			t.Fatal(err)
+		}
 		// The controller holds the helper's input open for as long as it
-		// wants the preparation.
+		// wants the preparation, and answers its token request there.
 		start := func() (*io.PipeWriter, <-chan error) {
 			t.Helper()
 			reader, writer := io.Pipe()
+			output := writerFunc(func(text []byte) {
+				if bytes.Contains(text, []byte(gitCacheTokenRequest)) {
+					_, _ = writer.Write(append(slices.Clone(answer), '\n'))
+				}
+			})
 			done := make(chan error, 1)
-			go func() { done <- RunGitCacheHelper(reader) }()
+			go func() { done <- runGitCacheHelper(reader, output) }()
 			if _, err := writer.Write(append(slices.Clone(request), '\n')); err != nil {
 				t.Fatal(err)
 			}
@@ -304,6 +315,133 @@ exec "$REAL_GIT" "$@"
 		if mirrors, err := os.ReadDir(filepath.Join(cache, "mirrors")); err != nil || len(mirrors) != 1 {
 			t.Fatalf("%s: mirrors %v, %v", name, mirrors, err)
 		}
+	}
+}
+
+// Two preparations of one source on an SSH host overlap: the first asks for
+// the token while the second has already started. The first one's refresh
+// satisfies the second, so the second must never consult its token source,
+// which fails here.
+func TestOverlappingSshCachePreparationsLookTheTokenUpOnlyForTheFetch(t *testing.T) {
+	fixture := newSSHCacheFixture(t)
+	if _, err := fixture.prepare(t, &sshCacheHelper{}, "earlier", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Every `ps` the helpers run is logged: the second preparation runs its
+	// first one at the mirror lock, after reading the generation it starts
+	// from.
+	bin := filepath.Join(fixture.home, "bin")
+	mkdirAll(t, bin)
+	log := filepath.Join(fixture.home, "ps.log")
+	writeExecutable(t, filepath.Join(bin, "ps"), "#!/bin/sh\necho called >> \"$PS_LOG\"\nexec \"$REAL_PS\" \"$@\"\n")
+	t.Setenv("REAL_PS", lookPath(t, "ps"))
+	t.Setenv("PS_LOG", log)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	calls := func() int {
+		logged, _ := os.ReadFile(log)
+		return strings.Count(string(logged), "\n")
+	}
+
+	token := "github-token"
+	unavailable := errors.New("credentials unavailable")
+	type result struct {
+		lookups int
+		err     error
+	}
+	second := make(chan result, 1)
+	first := func() (*string, error) {
+		before := calls()
+		go func() {
+			lookups, err := fixture.prepare(t, &sshCacheHelper{}, "second", nil, func() (*string, error) { return nil, unavailable })
+			second <- result{lookups, err}
+		}()
+		for deadline := time.Now().Add(20 * time.Second); calls() == before; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Error("the second preparation never reached the mirror lock")
+				break
+			}
+		}
+		return &token, nil
+	}
+	lookups, err := fixture.prepare(t, &sshCacheHelper{}, "first", nil, first)
+	if err != nil || lookups != 1 {
+		t.Fatalf("first preparation: err=%v lookups=%d", err, lookups)
+	}
+	var overlapping result
+	select {
+	case overlapping = <-second:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the second preparation did not finish")
+	}
+	if overlapping.err != nil || overlapping.lookups != 0 {
+		t.Fatalf("second preparation: err=%v lookups=%d", overlapping.err, overlapping.lookups)
+	}
+	if !exists(filepath.Join(fixture.root, "sessions", "second", "app.git")) {
+		t.Fatal("the second preparation published no snapshot")
+	}
+}
+
+// Cancelling a preparation while the controller looks the token up closes
+// the helper's input at once: the helper stops on that EOF and releases its
+// lock well within the grace, without waiting for the lookup and without
+// its SSH session being killed.
+func TestCancellingASlowTokenLookupLetsTheHelperReleaseItsLock(t *testing.T) {
+	if os.Getenv(gitCacheHelperProcess) != "" {
+		if err := RunGitCacheHelper(os.Stdin); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	fixture := newSSHCacheFixture(t)
+	bin := t.TempDir()
+	// The host is this computer, reached through a stand-in for ssh.
+	core.InstallScriptOnlyFake(bin, "ssh", "for last; do :; done\nexec sh -c \"$last\"\n")
+	core.InstallScriptOnlyFake(bin, "mj-worker", gitCacheHelperProcess+"=1 exec "+core.PosixQuote(os.Args[0])+" -test.run='^"+t.Name()+"$'\n")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDisabled})
+	t.Cleanup(func() { core.SetSSHConnectionSharingForTest(nil) })
+	location := cacheLocation{host: CacheHost{SSH: &core.SshTarget{Destination: "user@cache", SSHArgs: []string{}}},
+		worker: filepath.Join(bin, "mj-worker")}
+
+	cancelled := new(atomic.Bool)
+	asked := make(chan time.Time, 1)
+	release := make(chan struct{})
+	lookup := func() (*string, error) {
+		cancelled.Store(true)
+		asked <- time.Now()
+		<-release
+		token := "github-token"
+		return &token, nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		snapshot := filepath.Join(fixture.root, "sessions", "cancelled", "app.git")
+		done <- prepareRepository(location, fixture.root, "podman", fixture.key, fixture.url, snapshot, nil, nil, lookup,
+			core.NewCancellableProcessExecutor(cancelled))
+	}()
+	var started time.Time
+	select {
+	case started = <-asked:
+	case err := <-done:
+		t.Fatalf("the helper never asked for the token: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the helper never asked for the token")
+	}
+	lock := filepath.Join(fixture.root, "locks", fixture.key)
+	for exists(lock) {
+		if time.Since(started) > 4*time.Second {
+			close(release)
+			t.Fatal("the helper kept its lock while the token was looked up")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	close(release)
+	if err := <-done; !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("%v", err)
+	}
+	if mirrors, err := os.ReadDir(filepath.Join(fixture.root, "mirrors")); err != nil || len(mirrors) != 0 {
+		t.Fatalf("mirrors %v, %v", mirrors, err)
 	}
 }
 

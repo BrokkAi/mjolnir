@@ -1,12 +1,14 @@
 // Where the Git clone cache's operations run. This computer's cache is worked
 // on in this process. An SSH container host's cache is worked on by this
 // build's mj-worker there (`mj-worker worker git-cache`), which reads one
-// request as a line of JSON on standard input.
+// request as a line of JSON on standard input, then a preparation's answer to
+// its token request.
 
 package buildcache
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,7 +18,7 @@ import (
 	"os/signal"
 	"path"
 	"path/filepath"
-	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 
@@ -67,25 +69,24 @@ func (r gitCacheRequest) operation() (gitCacheOperation, error) {
 	return nil, errors.New("the clone-cache request names no operation")
 }
 
-// ErrGitCacheTokenRequired stops a helper's preparation at its first network
-// command when the request left the token pending. mj-worker leaves with
-// GitCacheTokenRequiredExitCode for it.
-var ErrGitCacheTokenRequired = errors.New("clone cache needs GitHub credentials")
+// gitCacheTokenRequest is the line a preparation helper writes, among
+// whatever else the host's shell printed, to ask for the GitHub token. It
+// asks at its first network command and keeps its locks while it waits, so
+// an overlapping preparation waits for its refresh rather than asking too.
+// The controller answers with one gitCacheTokenReply line on the helper's
+// input.
+const gitCacheTokenRequest = "mj-git-cache-token-request"
 
-// GitCacheTokenRequiredExitCode is mj-worker's exit status when a clone-cache
-// preparation stopped to ask for the token. The status, not the output, says
-// so: an SSH host's shell can print its own text before and after the
-// helper's. Exit status 0 still means the preparation finished.
-const GitCacheTokenRequiredExitCode = 43
-
-// gitCacheReplyPrefix starts the line that carries a token request's
-// gitCacheReply, among whatever else the host's shell printed.
-const gitCacheReplyPrefix = "mj-git-cache-reply:"
-
-// gitCacheReply is what the retry of a token request needs from the helper.
-type gitCacheReply struct {
-	ObservedGeneration string `json:"observed_generation"`
+// gitCacheTokenReply answers a gitCacheTokenRequest.
+type gitCacheTokenReply struct {
+	// Token is nil for no token.
+	Token *string `json:"token"`
+	// Unavailable says the controller could not look the token up. The
+	// helper stops, and the controller reports why.
+	Unavailable bool `json:"unavailable,omitempty"`
 }
+
+var errGitCacheTokenUnavailable = errors.New("the controller could not look up the GitHub token")
 
 // RunGitCacheHelper is `mj-worker worker git-cache`: it runs the one request
 // on input. A preparation is cancelled when input closes, which is how it
@@ -104,40 +105,54 @@ func runGitCacheHelper(input io.Reader, output io.Writer) error {
 	if err := json.Unmarshal(line, &request); err != nil {
 		return fmt.Errorf("decode the clone-cache request: %w", err)
 	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	if p := request.Prepare; p != nil {
-		if p.TokenPending {
-			// The retry starts from the generation this request saw.
-			observed := p.observedGeneration()
-			p.ObservedGeneration = &observed
-			p.tokenSource = func() (*string, error) { return nil, ErrGitCacheTokenRequired }
-		} else {
-			p.tokenSource = core.FixedGithubToken(p.Token)
-		}
+		replies := make(chan []byte, 1)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		go func() {
+			defer cancel()
+			reply, err := reader.ReadBytes('\n')
+			if err != nil {
+				return
+			}
+			replies <- reply
+			_, _ = io.Copy(io.Discard, reader)
+		}()
+		p.tokenSource = askForGitCacheToken(ctx, output, replies)
 	}
 	operation, err := request.operation()
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
-	if request.Prepare != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = core.ContextUntilInputCloses(ctx, reader)
-		defer cancel()
-	}
-	err = operation.run(core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx))
-	if errors.Is(err, ErrGitCacheTokenRequired) {
-		reply, encodeErr := json.Marshal(gitCacheReply{ObservedGeneration: *request.Prepare.ObservedGeneration})
-		if encodeErr != nil {
-			return fmt.Errorf("encode the clone-cache reply: %w", encodeErr)
-		}
-		// The leading newline puts the reply on its own line after any text
+	return operation.run(core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx))
+}
+
+// askForGitCacheToken asks the controller for the token and waits for its
+// reply, or for ctx to end.
+func askForGitCacheToken(ctx context.Context, output io.Writer, replies <-chan []byte) core.GithubTokenSource {
+	return func() (*string, error) {
+		// The leading newline puts the request on its own line after any text
 		// the host's shell printed without one.
-		if _, writeErr := fmt.Fprintf(output, "\n%s%s\n", gitCacheReplyPrefix, reply); writeErr != nil {
-			return writeErr
+		if _, err := fmt.Fprintf(output, "\n%s\n", gitCacheTokenRequest); err != nil {
+			return nil, fmt.Errorf("ask for the GitHub token: %w", err)
+		}
+		select {
+		case line := <-replies:
+			var reply gitCacheTokenReply
+			if err := json.Unmarshal(line, &reply); err != nil {
+				return nil, fmt.Errorf("decode the GitHub token reply: %w", err)
+			}
+			if reply.Unavailable {
+				return nil, errGitCacheTokenUnavailable
+			}
+			return reply.Token, nil
+		case <-ctx.Done():
+			return nil, core.OperationCancelled("clone-cache token request cancelled")
 		}
 	}
-	return err
 }
 
 // cacheLocation is where a host's clone cache is worked on.
@@ -228,70 +243,160 @@ func (l cacheLocation) run(operation gitCacheOperation, purpose string, executor
 		}
 		return nil
 	}
-	request := gitCacheRequestFor(operation)
-	if p := request.Prepare; p != nil {
-		p.TokenPending = p.tokenSource != nil
+	encoded, err := json.Marshal(gitCacheRequestFor(operation))
+	if err != nil {
+		return fmt.Errorf("encode the clone-cache request: %w", err)
 	}
-	reply, err := l.runRemote(request, purpose, executor)
-	if err != nil || reply == nil {
+	encoded = append(encoded, '\n')
+	remote := []string{l.worker, "worker", "git-cache"}
+	stage := core.ProvisionStage{Kind: core.ProvisionStageCloning}
+	prepare, ok := operation.(gitCachePrepare)
+	if !ok {
+		command := l.host.Command(remote, purpose).WithSensitiveStdin(encoded).WithStage(stage)
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return err
+		}
+		_, err = checked(output, &command)
 		return err
 	}
-	// The helper released its locks before asking. Retry with a resolved
-	// token (possibly nil), never another pending lookup, from the mirror
-	// generation the helper saw.
-	p := request.Prepare
-	p.Token, err = p.tokenSource()
+	// Git on the host reaches SSH remotes with this computer's agent, and
+	// the helper cancels a preparation when its input closes.
+	exchange := newGitCacheExchange(encoded, prepare.tokenSource)
+	command := l.host.commandWithAgentForwarding(remote, purpose).WithKeepStdinOpen().
+		WithWritesPath(prepare.CacheRoot).WithStreamReply(exchange.observe).WithStage(stage)
+	output, err := executor.ExecuteWithStdin(&command, exchange)
+	failure := exchange.finish()
 	if err != nil {
 		return err
 	}
-	p.TokenPending = false
-	p.ObservedGeneration = &reply.ObservedGeneration
-	_, err = l.runRemote(request, purpose, executor)
+	// A helper that could not have the token stopped for it.
+	if output.Status != 0 && failure != nil {
+		return failure
+	}
+	_, err = checked(output, &command)
 	return err
 }
 
-// runRemote runs request on the SSH host. The reply is the helper's request
-// for the token, nil when the request finished.
-func (l cacheLocation) runRemote(request gitCacheRequest, purpose string, executor core.CommandExecutor) (*gitCacheReply, error) {
-	encoded, err := json.Marshal(request)
-	if err != nil {
-		return nil, fmt.Errorf("encode the clone-cache request: %w", err)
-	}
-	remote := []string{l.worker, "worker", "git-cache"}
-	var command core.CommandSpec
-	if prepare := request.Prepare; prepare != nil {
-		// Git on the host reaches SSH remotes with this computer's agent, and
-		// the helper cancels a preparation when its input closes.
-		command = l.host.commandWithAgentForwarding(remote, purpose).WithKeepStdinOpen().WithWritesPath(prepare.CacheRoot)
-	} else {
-		command = l.host.Command(remote, purpose)
-	}
-	command = command.WithSensitiveStdin(append(encoded, '\n')).
-		WithStage(core.ProvisionStage{Kind: core.ProvisionStageCloning})
-	output, err := executor.Execute(&command)
-	if err != nil {
-		return nil, err
-	}
-	if output.Status == GitCacheTokenRequiredExitCode && request.Prepare != nil && request.Prepare.TokenPending {
-		return parseGitCacheReply(output.Stdout)
-	}
-	_, err = checked(output, &command)
-	return nil, err
+// gitCacheExchange is a preparation helper's input: the request, then the
+// gitCacheTokenReply to the helper's gitCacheTokenRequest, if it writes one
+// on its output. It ends with the helper's output, or when the command is
+// cancelled, even while the token is being looked up.
+type gitCacheExchange struct {
+	mu      sync.Mutex
+	changed sync.Cond
+	// pending is input not yet read.
+	pending []byte
+	// line is the helper's output since its last newline.
+	line  []byte
+	asked bool
+	ended bool
+	token core.GithubTokenSource
+	// lookup closes when the token lookup for the helper's request
+	// finishes; nil until it starts.
+	lookup  chan struct{}
+	failure error
 }
 
-// parseGitCacheReply finds a token request's reply among the lines of the
-// helper's output. A missing or damaged reply fails the preparation.
-func parseGitCacheReply(stdout []byte) (*gitCacheReply, error) {
-	for _, line := range strings.Split(string(stdout), "\n") {
-		encoded, found := strings.CutPrefix(strings.TrimSuffix(line, "\r"), gitCacheReplyPrefix)
-		if !found {
-			continue
-		}
-		var reply gitCacheReply
-		if err := json.Unmarshal([]byte(encoded), &reply); err != nil {
-			return nil, fmt.Errorf("decode the clone-cache helper reply: %w", err)
-		}
-		return &reply, nil
+func newGitCacheExchange(request []byte, token core.GithubTokenSource) *gitCacheExchange {
+	exchange := &gitCacheExchange{pending: request, token: token}
+	exchange.changed.L = &exchange.mu
+	return exchange
+}
+
+// observe reads the helper's output. nil ends it: the helper's output ended,
+// or the command was cancelled, after which output can still arrive.
+func (e *gitCacheExchange) observe(chunk []byte) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	defer e.changed.Broadcast()
+	if e.ended {
+		return
 	}
-	return nil, errors.New("the clone-cache helper asked for GitHub credentials without its reply")
+	if chunk == nil {
+		e.ended = true
+		return
+	}
+	if e.asked {
+		return
+	}
+	for {
+		end := bytes.IndexByte(chunk, '\n')
+		if end < 0 {
+			e.line = append(e.line, chunk...)
+			return
+		}
+		line := append(e.line, chunk[:end]...)
+		if string(bytes.TrimSuffix(line, []byte("\r"))) == gitCacheTokenRequest {
+			e.asked = true
+		}
+		e.line, chunk = line[:0], chunk[end+1:]
+	}
+}
+
+func (e *gitCacheExchange) Read(buffer []byte) (int, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for len(e.pending) == 0 {
+		switch {
+		case e.ended:
+			return 0, io.EOF
+		case e.asked && e.lookup == nil:
+			// Off the writer, so that cancelling a slow lookup still closes
+			// the helper's input and lets it release its locks.
+			e.lookup = make(chan struct{})
+			go e.answer(e.lookup)
+		default:
+			e.changed.Wait()
+		}
+	}
+	count := copy(buffer, e.pending)
+	e.pending = e.pending[count:]
+	return count, nil
+}
+
+// answer looks the token up and queues the reply, then closes done.
+func (e *gitCacheExchange) answer(done chan<- struct{}) {
+	defer close(done)
+	var reply gitCacheTokenReply
+	var failure error
+	func() {
+		// A panic fails this preparation, as it would on this computer.
+		defer func() {
+			if payload := recover(); payload != nil {
+				failure = fmt.Errorf("the GitHub token lookup panicked: %s", core.CommandThreadPanicMessage(payload))
+			}
+		}()
+		if e.token != nil {
+			reply.Token, failure = e.token()
+		}
+	}()
+	if failure != nil {
+		reply = gitCacheTokenReply{Unavailable: true}
+	}
+	encoded, err := json.Marshal(reply)
+	if err != nil {
+		panic(fmt.Sprintf("encode a clone-cache token reply: %v", err))
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	defer e.changed.Broadcast()
+	e.failure = failure
+	if !e.ended {
+		e.pending = append(encoded, '\n')
+	}
+}
+
+// finish waits for a token lookup that started and returns its error. The
+// command has returned, so no lookup starts later.
+func (e *gitCacheExchange) finish() error {
+	e.mu.Lock()
+	lookup := e.lookup
+	e.mu.Unlock()
+	if lookup != nil {
+		<-lookup
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.failure
 }
