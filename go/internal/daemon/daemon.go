@@ -258,16 +258,22 @@ type quotaBoard struct {
 		V1 uint64
 	}
 	refresh *async.Unbounded[quotaRefreshIntent]
-	// refreshRequestID is the ID of the latest refresh of all quota the
-	// daemon took in, refreshReceipt what it answered it, and probeRequestIDs
-	// the latest probe's ID for each profile; "" for none. A client repeats a
-	// request under its ID when it cannot tell whether the request arrived,
-	// and a client sends only its latest request of a scope again, so one ID
-	// per scope suffices. A repeat is ignored, also after its cycle has
-	// ended (requestQuotaRefresh).
-	refreshRequestID string
-	refreshReceipt   client.QuotaRefreshReceipt
-	probeRequestIDs  map[string]string
+	// refreshReceipts holds each refresh of all quota the daemon took in
+	// under a request ID, with what it answered, and probesTaken each
+	// profile probe taken in under one. A client repeats a request under its
+	// ID when it cannot tell whether the request arrived, and several
+	// clients can interleave their requests, so every ID is kept for the
+	// daemon's life: a repeat is ignored, also after its cycle has ended
+	// (requestQuotaRefresh). Only a person's press carries an ID, so these
+	// grow by one entry per press and start empty with each daemon.
+	refreshReceipts map[string]client.QuotaRefreshReceipt
+	probesTaken     map[quotaProbeKey]struct{}
+}
+
+// quotaProbeKey is one profile's probe under one request ID.
+type quotaProbeKey struct {
+	profileID string
+	requestID string
 }
 
 //sumtype:decl

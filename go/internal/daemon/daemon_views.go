@@ -905,7 +905,7 @@ func (r *RuntimeState) attachQuotaRefresh(refresh *async.Unbounded[quotaRefreshI
 }
 
 // Ask the quota poller to probe now. The owner coalesces queued intents.
-// A request that carries the ID of the latest one taken in is a repeat: the
+// A request that carries the ID of one already taken in is a repeat: the
 // client could not tell that it arrived. It is dropped here, under the same
 // lock that admits it, so the daemon is the one place that decides. The
 // answer is the receipt of the first admission: this daemon's identity as
@@ -918,8 +918,7 @@ func (r *RuntimeState) requestQuotaRefresh(requestID string) (*client.QuotaRefre
 	if board.refresh == nil {
 		return nil, errors.New("the daemon's quota service is not running")
 	}
-	if requestID != "" && requestID == board.refreshRequestID {
-		receipt := board.refreshReceipt
+	if receipt, taken := board.refreshReceipts[requestID]; requestID != "" && taken {
 		return &receipt, nil
 	}
 	if err := board.refresh.Send(quotaRefreshIntentForce{}); err != nil {
@@ -930,16 +929,18 @@ func (r *RuntimeState) requestQuotaRefresh(requestID string) (*client.QuotaRefre
 	}
 	// Only a request that was taken in is remembered, so a refused one can be
 	// repeated.
-	board.refreshRequestID = requestID
-	board.refreshReceipt = client.QuotaRefreshReceipt{Incarnation: r.activity.incarnation, Cycles: board.snapshot.Get().Cycles}
-	receipt := board.refreshReceipt
+	receipt := client.QuotaRefreshReceipt{Incarnation: r.activity.incarnation, Cycles: board.snapshot.Get().Cycles}
+	if board.refreshReceipts == nil {
+		board.refreshReceipts = map[string]client.QuotaRefreshReceipt{}
+	}
+	board.refreshReceipts[requestID] = receipt
 	return &receipt, nil
 }
 
 // Ask the quota poller to probe these profiles once, even disabled ones.
 // A forced probe answers now, off the profile's schedule, even with a
-// fresh report. A profile whose latest request carries requestID is left
-// out, as in requestQuotaRefresh.
+// fresh report. A profile already probed under requestID is left out, as in
+// requestQuotaRefresh.
 func (r *RuntimeState) probeQuotaProfiles(profileIDs []string, forced bool, requestID string) error {
 	board := r.quota.Lock()
 	defer r.quota.Unlock()
@@ -947,7 +948,10 @@ func (r *RuntimeState) probeQuotaProfiles(profileIDs []string, forced bool, requ
 		return errors.New("the daemon's quota service is not running")
 	}
 	if requestID != "" {
-		profileIDs = slices.DeleteFunc(profileIDs, func(id string) bool { return board.probeRequestIDs[id] == requestID })
+		profileIDs = slices.DeleteFunc(profileIDs, func(id string) bool {
+			_, taken := board.probesTaken[quotaProbeKey{profileID: id, requestID: requestID}]
+			return taken
+		})
 		if len(profileIDs) == 0 {
 			return nil
 		}
@@ -956,11 +960,11 @@ func (r *RuntimeState) probeQuotaProfiles(profileIDs []string, forced bool, requ
 		return fmt.Errorf("the daemon's quota service is not running: %w", err)
 	}
 	if requestID != "" {
-		if board.probeRequestIDs == nil {
-			board.probeRequestIDs = map[string]string{}
+		if board.probesTaken == nil {
+			board.probesTaken = map[quotaProbeKey]struct{}{}
 		}
 		for _, id := range profileIDs {
-			board.probeRequestIDs[id] = requestID
+			board.probesTaken[quotaProbeKey{profileID: id, requestID: requestID}] = struct{}{}
 		}
 	}
 	return nil

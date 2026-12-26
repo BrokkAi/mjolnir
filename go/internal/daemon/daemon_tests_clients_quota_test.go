@@ -365,6 +365,10 @@ func TestAQuotaRefreshRequestIsTakenInOncePerID(t *testing.T) {
 	publishQuotasForTest(state, wiretypes.QuotaSnapshot{Cycles: 5})
 	requireReceipt(ask(ids[0], 0), "daemon-a", 4)
 	requireReceipt(ask(ids[1], 1), "daemon-a", 5)
+	// Another client's request came in between: each repeat is still
+	// ignored and keeps its own receipt.
+	requireReceipt(ask(ids[0], 0), "daemon-a", 4)
+	requireReceipt(ask(ids[1], 0), "daemon-a", 5)
 	if receipt := ask("", 1); receipt != nil {
 		t.Fatalf("a request without an ID got the receipt %+v", receipt)
 	}
@@ -453,6 +457,10 @@ func TestAProbeQuotaRequestIsTakenInOncePerProfileAndID(t *testing.T) {
 	// A repeat that reaches a daemon the first reached only in part.
 	ask("probe-1", []string{"b", "c"}, []string{"c"})
 	ask("probe-2", []string{"a"}, []string{"a"})
+	// Another client's probe of the profile came in between: the repeat is
+	// still ignored.
+	ask("probe-1", []string{"a"})
+	ask("probe-2", []string{"a"})
 	ask("", []string{"a"}, []string{"a"})
 	ask("", []string{"a"}, []string{"a"})
 
