@@ -558,18 +558,22 @@ func (r *DurableRelay) turnControls() core.TurnControls {
 			if dispatched {
 				headCommand = dispatch.Command
 			}
-			if _, isConfig := headCommand.(core.RelayCommandSetConfig); isConfig {
+			if core.RelayCommandIsConfiguration(headCommand) {
 				var settings []string
 				for _, queued := range r.snapshot.QueuedPrompts {
 					queuedDispatch, ok := r.snapshot.Dispatches[queued.CommandID]
 					if !ok {
 						break
 					}
-					config, ok := queuedDispatch.Command.(core.RelayCommandSetConfig)
-					if !ok {
+					config := core.QueueKind(queuedDispatch.Command)
+					if config.IsPrompt() {
 						break
 					}
-					settings = append(settings, config.Key+": "+config.Value)
+					label := config.ConfigText()
+					if config.Kind == core.CanonicalQueuedCommandKindSetConfig {
+						label = config.Key + ": " + config.Value
+					}
+					settings = append(settings, label)
 				}
 				controls.Message = message(fmt.Sprintf(
 					"Interrupts this turn to apply %s and queued input. Sub-agents continue.", strings.Join(settings, ", ")))
@@ -2489,16 +2493,9 @@ func (r *DurableRelay) queuedControlsBefore(beforeOrdinal uint64) []string {
 			}
 		}
 		runningTurn := r.turnInProgress()
-		// ACP rejects session configuration requests while its prompt loop
-		// is running. Keep these queued until that turn ends; GoalControl and
-		// turn controls have dedicated live-turn handlers, and user shells
-		// run outside the ACP command loop.
-		if runningTurn {
-			switch dispatch.Command.(type) {
-			case core.RelayCommandClearContext, core.RelayCommandRestoreExecutionMode, core.RelayCommandSetSessionMode:
-				continue
-			default:
-			}
+		// Context clearing must also wait for the running turn.
+		if _, clear := dispatch.Command.(core.RelayCommandClearContext); runningTurn && clear {
+			continue
 		}
 		cancelTurn := false
 		switch dispatch.Command.(type) {
@@ -3628,10 +3625,8 @@ func (r *DurableRelay) configurationDispatchInProgress() bool {
 		if dispatch.State != core.RelayDispatchStatePending && dispatch.State != core.RelayDispatchStateInFlight {
 			continue
 		}
-		switch dispatch.Command.(type) {
-		case core.RelayCommandSetConfig, core.RelayCommandSetSessionMode, core.RelayCommandRestoreExecutionMode:
+		if core.RelayCommandIsConfiguration(dispatch.Command) {
 			return true
-		default:
 		}
 	}
 	return false
