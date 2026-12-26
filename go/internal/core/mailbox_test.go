@@ -870,3 +870,45 @@ func TestClearQueuedPromptsAcceptsPreservingMailboxWakeAndLegacyAll(t *testing.T
 		})
 	}
 }
+
+func TestGithubMailboxTranscriptLines(t *testing.T) {
+	repo := "org/repo"
+	for _, title := range []string{"Fix <bug>", "", strings.Repeat("界", 121)} {
+		ref := func(limit int) string {
+			switch title {
+			case "":
+				return "org/repo#42"
+			case "Fix <bug>":
+				return "org/repo#42 (Fix ‹bug›)"
+			default:
+				return "org/repo#42 (" + strings.Repeat("界", limit) + "…)"
+			}
+		}
+		for _, tc := range []struct {
+			body MailboxEventBody
+			want string
+		}{
+			{MailboxEventBodyNewGithubItem{Kind: GithubItemKindIssue, Repo: &repo, Number: 42, Title: title},
+				"New issue " + ref(120)},
+			{MailboxEventBodyGithubComment{ItemKind: GithubItemKindIssue, Repo: &repo, Number: 42, Title: title, Author: "amy", Body: "OK"},
+				"Comment on your issue " + ref(80) + " by amy: OK"},
+			{MailboxEventBodyGithubReview{ItemKind: GithubItemKindPullRequest, Repo: &repo, Number: 42, Title: title, Author: "amy", Body: "OK"},
+				"Review on your PR " + ref(80) + " by amy: OK"},
+			{MailboxEventBodyGithubReviewComment{ItemKind: GithubItemKindPullRequest, Repo: &repo, Number: 42, Title: title, Author: "amy", Body: "OK"},
+				"Review comment on your PR " + ref(80) + " by amy: OK"},
+			{MailboxEventBodyGithubPullRequestLifecycle{Repo: &repo, Number: 42, Title: title, Actor: "amy", Change: MailboxPullRequestChangeMerged},
+				"Your PR " + ref(80) + " was merged by amy."},
+			{MailboxEventBodyGithubPullRequestLifecycle{Repo: &repo, Number: 42, Title: title, Change: MailboxPullRequestChangeClosedWithoutMerging},
+				"Your PR " + ref(80) + " was closed without merging."},
+			{MailboxEventBodyGithubPullRequestLifecycle{Repo: &repo, Number: 42, Title: title, Change: MailboxPullRequestChangeReopened},
+				"Your PR " + ref(80) + " was reopened."},
+			{MailboxEventBodyGithubQueryMatch{ItemKind: GithubItemKindIssue, Repo: &repo, Number: 42, Title: title, SubscriptionID: "sub"},
+				"New issue " + ref(96) + " matches sub"},
+		} {
+			event := mailboxTestEvent(tc.body)
+			if got := DescribeMailboxEvent(&event).TranscriptLine; got != tc.want {
+				t.Errorf("%T: got %q, want %q", tc.body, got, tc.want)
+			}
+		}
+	}
+}

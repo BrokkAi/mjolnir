@@ -646,24 +646,3 @@ func TestTheWorkspaceIsRecordedWhereOlderWorkersIgnoreIt(t *testing.T) {
 		t.Fatal("ownership.json accepts unknown fields now, and this test no longer describes it")
 	}
 }
-
-func TestWorkerPeerInfoDisplayTitle(t *testing.T) {
-	task, title, blank, id := " audit ", " helper ", "  ", " session "
-	for _, tc := range []struct {
-		task, title *string
-		want        string
-	}{
-		{&task, &title, "audit"},
-		{&blank, &title, "helper"},
-		{&id, &title, "helper"},
-		{nil, &title, "helper"},
-		{nil, &id, ""},
-		{nil, &blank, ""},
-		{nil, nil, ""},
-	} {
-		peer := WorkerPeerInfo{SessionID: "session", TaskName: tc.task, Title: tc.title}
-		if got := peer.DisplayTitle(); got != tc.want {
-			t.Errorf("DisplayTitle() = %q, want %q", got, tc.want)
-		}
-	}
-}

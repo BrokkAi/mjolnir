@@ -293,9 +293,7 @@ func writeWorkerIdentity(t *testing.T, root, sessionID string, parentSessionID *
 		name := "task-" + sessionID
 		taskName = &name
 	}
-	title := "title-" + sessionID
 	peer := core.WorkerPeerInfo{
-		Title:           &title,
 		SessionID:       sessionID,
 		ParentSessionID: parentSessionID,
 		SubagentKind:    kind,

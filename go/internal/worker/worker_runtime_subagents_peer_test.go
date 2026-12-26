@@ -112,8 +112,7 @@ func TestColocatedSendMessageAcceleratesToOwnChildWithNoDaemon(t *testing.T) {
 	}
 	payload := subagentsRefusalPayload(t, reply)
 	if payload["status"] != "accepted" || payload["via"] != "mailbox" ||
-		payload["event_key"] != "subagent-message-request-1" || payload["child_session_id"] != peerTestChildID ||
-		payload["session_title"] != "task-"+peerTestChildID {
+		payload["event_key"] != "subagent-message-request-1" || payload["child_session_id"] != peerTestChildID {
 		t.Fatalf("%v", payload)
 	}
 	if _, ok := payload["turn_id"]; ok {
@@ -154,7 +153,7 @@ func TestColocatedSendMessageAcceleratesToTheParentWithNoDaemon(t *testing.T) {
 	}
 	payload := subagentsRefusalPayload(t, reply)
 	if payload["status"] != "accepted" || payload["event_key"] != "session-message-request-2" ||
-		payload["session_id"] != peerTestParentID || payload["session_title"] != "title-"+peerTestParentID {
+		payload["session_id"] != peerTestParentID {
 		t.Fatalf("%v", payload)
 	}
 	if turn, ok := payload["turn_id"]; !ok || turn != nil {

@@ -1181,7 +1181,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		title := escapeUntrusted(b.Title)
 		header = fmt.Sprintf("New %s %s: \"%s\"", kind, reference, title)
 		context = some("Chosen automatically as possibly related to your current work; ignore it if it isn't.")
-		transcriptLine = fmt.Sprintf("New %s %s %s", kind, reference, shortFirstLine(title, 120))
+		transcriptLine = fmt.Sprintf("New %s %s", kind, FormatGithubItemTitle(b.Repo, b.Number, title, 120))
 	case MailboxEventBodyGithubComment:
 		itemKind := itemKindPhrase(b.ItemKind)
 		reference := itemReference(b.Repo, b.Number)
@@ -1189,7 +1189,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		author := escapeUntrusted(b.Author)
 		your := mailboxYour(b.Recipient)
 		header = fmt.Sprintf("Comment on %s%s %s \"%s\" by %s:", your, itemKind, reference, title, author)
-		transcriptLine = fmt.Sprintf("Comment on %s%s %s by %s: %s", your, itemKind, reference, author, shortFirstLine(b.Body, 96))
+		transcriptLine = fmt.Sprintf("Comment on %s%s %s by %s: %s", your, itemKind, FormatGithubItemTitle(b.Repo, b.Number, title, 80), author, shortFirstLine(b.Body, 96))
 		body = some(b.Body)
 	case MailboxEventBodyGithubReview:
 		reference := itemReference(b.Repo, b.Number)
@@ -1201,7 +1201,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		}
 		your := mailboxYour(b.Recipient)
 		header = fmt.Sprintf("Review on %sPR %s \"%s\" by %s%s:", your, reference, title, author, state)
-		transcriptLine = fmt.Sprintf("Review on %sPR %s by %s%s: %s", your, reference, author, state, shortFirstLine(b.Body, 96))
+		transcriptLine = fmt.Sprintf("Review on %sPR %s by %s%s: %s", your, FormatGithubItemTitle(b.Repo, b.Number, title, 80), author, state, shortFirstLine(b.Body, 96))
 		body = some(b.Body)
 	case MailboxEventBodyGithubReviewComment:
 		itemKind := itemKindPhrase(b.ItemKind)
@@ -1210,11 +1210,12 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		author := escapeUntrusted(b.Author)
 		your := mailboxYour(b.Recipient)
 		header = fmt.Sprintf("Review comment on %s%s %s \"%s\" by %s:", your, itemKind, reference, title, author)
-		transcriptLine = fmt.Sprintf("Review comment on %s%s %s by %s: %s", your, itemKind, reference, author, shortFirstLine(b.Body, 96))
+		transcriptLine = fmt.Sprintf("Review comment on %s%s %s by %s: %s", your, itemKind, FormatGithubItemTitle(b.Repo, b.Number, title, 80), author, shortFirstLine(b.Body, 96))
 		body = some(b.Body)
 	case MailboxEventBodyGithubPullRequestLifecycle:
 		reference := itemReference(b.Repo, b.Number)
 		title := escapeUntrusted(b.Title)
+		refTitle := FormatGithubItemTitle(b.Repo, b.Number, title, 80)
 		actor := escapeUntrusted(b.Actor)
 		byClause := ""
 		if actor != "" && actor != "unknown" {
@@ -1227,13 +1228,13 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		switch b.Change {
 		case MailboxPullRequestChangeMerged:
 			header = fmt.Sprintf("%s %s \"%s\" was merged%s.", owner, reference, title, byClause)
-			transcriptLine = fmt.Sprintf("%s %s was merged%s.", owner, reference, byClause)
+			transcriptLine = fmt.Sprintf("%s %s was merged%s.", owner, refTitle, byClause)
 		case MailboxPullRequestChangeClosedWithoutMerging:
 			header = fmt.Sprintf("%s %s \"%s\" was closed without merging.", owner, reference, title)
-			transcriptLine = fmt.Sprintf("%s %s was closed without merging.", owner, reference)
+			transcriptLine = fmt.Sprintf("%s %s was closed without merging.", owner, refTitle)
 		case MailboxPullRequestChangeReopened:
 			header = fmt.Sprintf("%s %s \"%s\" was reopened.", owner, reference, title)
-			transcriptLine = fmt.Sprintf("%s %s was reopened.", owner, reference)
+			transcriptLine = fmt.Sprintf("%s %s was reopened.", owner, refTitle)
 		}
 	case MailboxEventBodyGithubQueryMatch:
 		phrase := itemKindPhrase(b.ItemKind)
@@ -1248,7 +1249,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		body = some(text)
 		context = some(fmt.Sprintf("You subscribed with gh_subscribe(query: %s). Cancel with gh_unsubscribe(\"%s\").",
 			quotedTitle(b.Query), b.SubscriptionID))
-		transcriptLine = fmt.Sprintf("New %s %s matches %s: %s", phrase, reference, b.SubscriptionID, shortFirstLine(title, 96))
+		transcriptLine = fmt.Sprintf("New %s %s matches %s", phrase, FormatGithubItemTitle(b.Repo, b.Number, title, 96), b.SubscriptionID)
 	case MailboxEventBodyParentMessage:
 		header = "Message from your parent agent:"
 		transcriptLine = "Message from your parent agent: " + shortFirstLine(b.Text, 96)
@@ -1359,10 +1360,15 @@ func escapeUntrusted(text string) string {
 }
 
 func shortFirstLine(text string, limit int) string {
-	first := ""
-	if lines := mailboxLines(text); len(lines) > 0 {
-		first = strings.TrimSpace(lines[0])
+	if line := truncatedFirstLine(text, limit); line != "" {
+		return line
 	}
+	return "(empty)"
+}
+
+func truncatedFirstLine(text string, limit int) string {
+	first, _, _ := strings.Cut(text, "\n")
+	first = strings.TrimSpace(first)
 	var shortened []rune
 	more := false
 	for _, character := range first {
@@ -1377,9 +1383,6 @@ func shortFirstLine(text string, limit int) string {
 	}
 	if more {
 		shortened = append(shortened, '…')
-	}
-	if len(shortened) == 0 {
-		return "(empty)"
 	}
 	return string(shortened)
 }

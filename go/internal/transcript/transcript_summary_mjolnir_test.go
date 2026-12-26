@@ -275,7 +275,7 @@ func TestMjolnirSendMessageLiveParity(t *testing.T) {
 		"raw output": {RawOutput: json.RawMessage(fixTitle), Status: &completed},
 		"content":    {Content: sendMessageContent(fixTitle), Status: &completed},
 	} {
-		call := newTranscriptTestCall("id", "mj_agents: send_message").status(acp.ToolCallStatusPending).build()
+		call := newTranscriptTestCall("id", "mj_agents: send_message").kind(acp.ToolKindFetch).status(acp.ToolCallStatusPending).build()
 		var entries []core.ChatEntry
 		ApplySessionUpdateToEntries(&entries, 1, nil, acp.SessionUpdate{ToolCall: call})
 		steps := []struct {
@@ -294,9 +294,95 @@ func TestMjolnirSendMessageLiveParity(t *testing.T) {
 			UpdateToolCall(call, &u)
 			ApplySessionUpdateToEntries(&entries, uint64(i+2), nil, acp.SessionUpdate{ToolCallUpdate: &u})
 			p := ToolCallPresentation(call)
-			if p.Summary != step.want || !transcriptPresentationEqual(*entries[0].ToolPresentation, p) {
+			if p.ToolKind != acp.ToolKindFetch || entries[0].ToolPresentation.ToolKind != acp.ToolKindFetch || p.Summary != step.want || !transcriptPresentationEqual(*entries[0].ToolPresentation, p) {
 				t.Fatalf("%s step %d: live %+v vs stored %+v, want %q", name, i, entries[0].ToolPresentation, p, step.want)
 			}
+		}
+	}
+}
+
+func TestResolveSendMessagePresentation(t *testing.T) {
+	resolve := func(id string) string {
+		switch id {
+		case "a":
+			return "New name"
+		case "s":
+			return "ghp_123456789012345678901234567890123456"
+		}
+		return ""
+	}
+	for _, tc := range []struct{ input, output, want string }{
+		{`{"session_id":"a"}`, "", "New name"},
+		{`{"session_id":"b"}`, `{"child_session_id":"a"}`, "New name"},
+		{`{"session_id":"a"}`, `{"session_id":"a","session_title":"Old"}`, "New name"},
+		{`{"session_ids":["a","fedcba9876543210"]}`, "", "New name, fedcba98"},
+		{`{}`, `{"results":[{"recipient":"a"},{"session_id":"b"},{"session_title":"c"}]}`, "New name, b +1"},
+		{`{"session_id":"b"}`, "", "b"},
+		{`{"session_id":"s"}`, "", "s"},
+	} {
+		call := newTranscriptTestCall("id", "mj-agents.send_message").rawInput(tc.input).build()
+		if tc.output != "" {
+			call.RawOutput = json.RawMessage(tc.output)
+		}
+		p := ToolCallPresentation(call)
+		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, call)), Presentation: &p})
+		ResolveSendMessagePresentation(&body, nil)
+		if body.(core.TranscriptBodyTool).Presentation != &p {
+			t.Fatal("nil resolver changed presentation")
+		}
+		ResolveSendMessagePresentation(&body, resolve)
+		got := body.(core.TranscriptBodyTool).Presentation
+		if got.Summary != "mj_send_message "+tc.want || got.Source.Text() != got.Summary {
+			t.Errorf("%s %s: %+v", tc.input, tc.output, got)
+		}
+	}
+}
+
+func TestMjolnirSubscribeSummary(t *testing.T) {
+	const result = `{"number":42,"title":"Fix crash"}`
+	const want = "mj_gh_subscribe #42 (Fix crash)"
+	for _, output := range []string{result, `{"structuredContent":` + result + `}`, `{"result":{"content":[{"type":"text","text":"{\"number\":42,\"title\":\"Fix crash\"}"}]}}`} {
+		call := newTranscriptTestCall("id", "mj-util.gh_subscribe").rawInput(`{"target":"42"}`).rawOutput(output).build()
+		if p := ToolCallPresentation(call); p.Summary != want || p.SourceKind != core.ToolSummarySourceKindRawOutput {
+			t.Errorf("%s: %+v", output, p)
+		}
+	}
+	for _, output := range []string{`{"query":"open"}`, `{"number":42,"title":""}`, `{"number":42,"title":"ghp_123456789012345678901234567890123456"}`, `{"number":0,"title":"Bad"}`, `{"number":1.5,"title":"Bad"}`, `{"number":1e30,"title":"Bad"}`} {
+		call := newTranscriptTestCall("id", "mj-util.gh_subscribe").rawInput(`{"target":"42"}`).rawOutput(output).build()
+		if p := ToolCallPresentation(call); p.Summary != "mj_gh_subscribe #42" {
+			t.Errorf("%s: %+v", output, p)
+		}
+	}
+	for _, update := range []acp.ToolCallUpdate{{Content: sendMessageContent(result)}, {RawOutput: json.RawMessage(result)}} {
+		call := newTranscriptTestCall("id", "mj-util.gh_subscribe").kind(acp.ToolKindFetch).rawInput(`{"target":"42"}`).build()
+		checkResultParity(t, call, update, want, "mj_gh_subscribe #42")
+	}
+}
+
+func TestMjolnirResolvedRetention(t *testing.T) {
+	for _, tc := range []struct{ tool, input, output, want string }{
+		{"mj-agents.send_message", `{"session_id":"a"}`, `{"session_id":"a"}`, "mj_send_message Current"},
+		{"mj-util.gh_subscribe", `{"target":"42"}`, `{"number":42,"title":"Fix crash"}`, "mj_gh_subscribe #42 (Fix crash)"},
+	} {
+		call := newTranscriptTestCall("id", tc.tool).rawInput(tc.input).rawOutput(tc.output).status(acp.ToolCallStatusCompleted).build()
+		body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, call))})
+		enrichSettledToolAt(&body, 0, 0)
+		ResolveSendMessagePresentation(&body, func(string) string { return "Current" })
+		if p := body.(core.TranscriptBodyTool).Presentation; p.Summary != tc.want || p.Source.Text() != "" {
+			t.Fatal(p)
+		}
+		if !CompactToolCallForRetention(&body) {
+			t.Fatal("not compacted")
+		}
+		ResolveSendMessagePresentation(&body, func(string) string { t.Fatal("resolved compacted call"); return "" })
+		tool := body.(core.TranscriptBodyTool)
+		stored, err := tool.Call.Decode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tool.Presentation.SummaryVersion--
+		if p := MaterializedToolCallPresentation(tool.Presentation, &stored); p.Summary != tc.want {
+			t.Fatal(p)
 		}
 	}
 }

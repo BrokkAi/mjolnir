@@ -1882,9 +1882,6 @@ func acceleratedSendResult(send *preparedPeerSend, requestID string, mailboxDeli
 		message.Set("session_id", send.target.peer.SessionID)
 		message.Set("turn_id", nil)
 	}
-	if title := send.target.peer.DisplayTitle(); title != "" {
-		message.Set("session_title", title)
-	}
 	if mailboxDelivery != nil {
 		message.Set("mailbox_delivery", string(*mailboxDelivery))
 	}

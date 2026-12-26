@@ -134,15 +134,22 @@ func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *
 // reports, so its presentation is rebuilt when the result arrives.
 func mjToolUsesOutput(tool core.MjolnirMCPTool) bool {
 	switch tool.CanonicalTitle() {
-	case "mj-agents.send_message":
+	case "mj-agents.send_message", "mj-util.gh_subscribe":
 		return true
 	}
 	return false
 }
 
-func callUsesMjolnirOutput(call *acp.ToolCall) bool {
+func callUsesOutput(call *acp.ToolCall) bool {
 	tool, protected := ResolveMjolnirMCPCall(call)
-	return protected && mjToolUsesOutput(tool)
+	if protected {
+		return mjToolUsesOutput(tool)
+	}
+	if toolCallKind(call) != acp.ToolKindExecute {
+		return false
+	}
+	_, _, _, _, ok := ghSingleItemCommand(commandSource(call.RawInput))
+	return ok
 }
 
 // callContentTexts is the text blocks of a call's content, the place some
@@ -173,47 +180,137 @@ func mjolnirOutputTarget(call *acp.ToolCall, tool core.MjolnirMCPTool) string {
 	objects := core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content))
 	switch tool.CanonicalTitle() {
 	case "mj-agents.send_message":
-		return sendMessageOutputTarget(objects)
+		return sendMessageOutputTarget(objects, nil)
+	case "mj-util.gh_subscribe":
+		return ghSubscribeOutputTarget(objects)
 	}
 	return ""
 }
 
-// sendMessageOutputTarget names the recipients by session title: the
-// `session_title` of a single recipient, or the `results` list of several,
-// an untitled recipient shown by its short id. Without a title anywhere the
-// call's ids stand.
-func sendMessageOutputTarget(objects []map[string]any) string {
+func ghSubscribeOutputTarget(objects []map[string]any) string {
+	for _, obj := range objects {
+		n := ghJSONNumber(obj["number"])
+		title, _ := obj["title"].(string)
+		if title = safeLabel(title, 80); n > 0 && title != "" {
+			return core.FormatGithubItemTitle(nil, n, title, 80)
+		}
+	}
+	return ""
+}
+
+// ResolveSendMessagePresentation refreshes recipient names while the full call is available.
+func ResolveSendMessagePresentation(body *core.TranscriptBody, resolve func(idOrPrefix string) string) {
+	if body == nil || resolve == nil {
+		return
+	}
+	tool, ok := (*body).(core.TranscriptBodyTool)
+	if !ok || tool.Presentation == nil || tool.Presentation.DetailTrimmed {
+		return
+	}
+	call, err := tool.Call.Decode()
+	if err != nil {
+		return
+	}
+	mcpTool, protected := ResolveMjolnirMCPCall(&call)
+	if !protected || mcpTool.CanonicalTitle() != "mj-agents.send_message" {
+		return
+	}
+	target, fromOutput := resolveSendMessageTarget(&call, resolve)
+	if _, secret := redactCommand(target); secret || target == "" {
+		return
+	}
+	if utf8.RuneCountInString(target) > commandPreviewLimit {
+		target = string([]rune(target)[:commandPreviewLimit-1]) + "…"
+	}
+	p := *tool.Presentation
+	p.Summary = mcpTool.DisplayName() + " " + target
+	p.SummaryVersion = ToolSummaryVersion
+	if fromOutput {
+		p.SourceKind = core.ToolSummarySourceKindRawOutput
+	} else if p.SourceKind == core.ToolSummarySourceKindTitle {
+		p.SourceKind = core.ToolSummarySourceKindRawInput
+	}
+	if p.OutputLineCount == nil {
+		p.Source = core.NewPackedText(boundSummarySource(p.Summary))
+	}
+	tool.Presentation = &p
+	*body = tool
+}
+
+func resolveSendMessageTarget(call *acp.ToolCall, resolve func(string) string) (string, bool) {
+	if toolCallStatus(call) != acp.ToolCallStatusFailed {
+		objects := core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content))
+		if target := sendMessageOutputTarget(objects, resolve); target != "" {
+			return target, true
+		}
+	}
+	args := mjolnirRawArgs(call.RawInput)
+	if id, _ := args["session_id"].(string); id != "" {
+		if name := safeLabel(resolve(id), 64); name != "" {
+			return name, false
+		}
+	}
+	ids, _ := args["session_ids"].([]any)
+	return recipientNames(ids, false, resolve), false
+}
+
+func recipientTitle(id string, entry map[string]any, limit int, resolve func(string) string) string {
+	if id != "" && resolve != nil {
+		if name := safeLabel(resolve(id), limit); name != "" {
+			return name
+		}
+	}
+	title, _ := entry["session_title"].(string)
+	return safeLabel(title, limit)
+}
+
+func recipientID(entry map[string]any) string {
+	id, _ := entry["session_id"].(string)
+	if id == "" {
+		id, _ = entry["child_session_id"].(string)
+	}
+	return id
+}
+
+func sendMessageOutputTarget(objects []map[string]any, resolve func(string) string) string {
 	for _, object := range objects {
-		if title, _ := object["session_title"].(string); title != "" {
-			if safe := safeLabel(title, 64); safe != "" {
-				return safe
-			}
+		if name := recipientTitle(recipientID(object), object, 64, resolve); name != "" {
+			return name
 		}
 		results, _ := object["results"].([]any)
-		var names []string
-		titled := false
-		for _, item := range results {
-			entry, _ := item.(map[string]any)
-			title, _ := entry["session_title"].(string)
-			name := safeLabel(title, 48)
-			if name != "" {
-				titled = true
-			} else {
-				for _, key := range []string{"recipient", "session_id", "child_session_id"} {
-					id, _ := entry[key].(string)
-					if short, ok := shortSessionID(id); ok {
-						name = short
-						break
-					}
-				}
-			}
-			if name != "" {
-				names = append(names, name)
+		if names := recipientNames(results, true, resolve); names != "" {
+			return names
+		}
+	}
+	return ""
+}
+
+// Input batches contain ids. Result batches contain recipient objects.
+func recipientNames(items []any, results bool, resolve func(string) string) string {
+	var names []string
+	titled := false
+	for _, item := range items {
+		var entry map[string]any
+		id, _ := item.(string)
+		if results {
+			entry, _ = item.(map[string]any)
+			id = recipientID(entry)
+			if id == "" {
+				id, _ = entry["recipient"].(string)
 			}
 		}
-		if titled {
-			return formatRecipientList(names)
+		name := recipientTitle(id, entry, 48, resolve)
+		if name != "" {
+			titled = true
+		} else {
+			name, _ = shortSessionID(id)
 		}
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	if titled {
+		return formatRecipientList(names)
 	}
 	return ""
 }

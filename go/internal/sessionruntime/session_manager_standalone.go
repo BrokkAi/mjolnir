@@ -1882,6 +1882,16 @@ func projectEventChunk(sessionID string, projectionGeneration uint64, projection
 			return applied{}, err
 		}
 		mutation := projected.Mutation
+		for i, change := range mutation.Transcript {
+			upsert, ok := change.(core.TranscriptMutationUpsert)
+			if !ok {
+				continue
+			}
+			if _, ok := upsert.Item.Body.(core.TranscriptBodyTool); ok {
+				transcript.ResolveSendMessagePresentation(&upsert.Item.Body, store.ResolveSessionMessageName)
+				mutation.Transcript[i] = upsert
+			}
+		}
 		steering, _ := core.SteeringEventOf(event)
 		prepared = append(prepared, preparedEvent{event.Ordinal, event.PreviousDigest, event.Digest, mutation, steering})
 		if err := transcript.ApplyCommittedProjectionEventIndexed(&projection, projectionIndex, event, mutation); err != nil {

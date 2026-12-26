@@ -2929,3 +2929,66 @@ func subagentMetadataWithCategory(record *core.SubagentRecord, category *string)
 	}
 	return core.SubagentMetadataFrom(record)
 }
+
+// ResolveSessionMessageName returns a visible recipient's current name for
+// transcript presentation. An unresolved or ambiguous reference keeps its ID.
+func ResolveSessionMessageName(idOrPrefix string) string {
+	idOrPrefix = strings.TrimSpace(idOrPrefix)
+	if idOrPrefix == "" {
+		return ""
+	}
+	committed, err := WriterCommittedState()
+	if err != nil {
+		return ""
+	}
+	if committed == nil {
+		record, err := ReadDurableSessionRecord(idOrPrefix)
+		if err != nil || record == nil {
+			return ""
+		}
+		relation, err := LoadSubagent(record.ID)
+		if err != nil || (relation != nil && relation.Kind.IsHiddenFromAgents()) {
+			return ""
+		}
+		return sessionMessageNameIfVisible(record, nil)
+	}
+	state := &committed.State
+	if record, ok := state.Sessions.Get(idOrPrefix); ok {
+		return sessionMessageNameIfVisible(&record, &state.Subagents)
+	}
+	if len(idOrPrefix) < core.ShortIDLen {
+		return ""
+	}
+	prefix := strings.ToLower(idOrPrefix)
+	var match *core.SessionRecord
+	for id, record := range state.Sessions.All() {
+		if !strings.HasPrefix(strings.ToLower(id), prefix) {
+			continue
+		}
+		if metadata, ok := state.Subagents.Get(id); ok && metadata.Kind.IsHiddenFromAgents() {
+			continue
+		}
+		// Even an unnamed visible session makes a second match ambiguous.
+		if match != nil {
+			return ""
+		}
+		match = record
+	}
+	if match == nil {
+		return ""
+	}
+	return sessionMessageNameIfVisible(match, nil)
+}
+
+func sessionMessageNameIfVisible(record *core.SessionRecord, subagents *core.SnapshotMap[string, core.SubagentMetadata]) string {
+	if subagents != nil {
+		if metadata, ok := subagents.Get(record.ID); ok && metadata.Kind.IsHiddenFromAgents() {
+			return ""
+		}
+	}
+	title := strings.TrimSpace(record.MessageName())
+	if title == "" || title == record.ID {
+		return ""
+	}
+	return title
+}

@@ -47,7 +47,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 19
+const ToolSummaryVersion uint8 = 20
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -473,7 +473,7 @@ func ToolCallUpdateChangesPresentation(call *acp.ToolCall, fields *acp.ToolCallU
 	if fields.RawOutput != nil || fields.Content != nil || fields.Status != nil {
 		// A tool whose summary names what its result reports is rebuilt
 		// when the result or its failed status changes.
-		if tool, protected := ResolveMjolnirMCPCall(call); protected && mjToolUsesOutput(tool) &&
+		if callUsesOutput(call) &&
 			((fields.RawOutput != nil && !rawValuePresentAndEqual(fields.RawOutput, call.RawOutput)) ||
 				(fields.Content != nil && !toolContentTextsEqual(call.Content, fields.Content)) ||
 				(fields.Status != nil && (*fields.Status == acp.ToolCallStatusFailed) != (toolCallStatus(call) == acp.ToolCallStatusFailed))) {
@@ -613,6 +613,9 @@ func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 		return filePresentation(call.Title, kind, call.RawInput, toolLocationPaths(call.Locations), ToolDiffPaths(call.Content), nil)
 	}
 	if source := commandSource(call.RawInput); source != nil {
+		if p, ok := ghExecuteOutputPresentation(call, source, core.ToolSummarySourceKindRawInput, kind, call.Title); ok {
+			return p
+		}
 		return presentationFromSource(source, core.ToolSummarySourceKindRawInput, kind, call.Title)
 	}
 	if source := commandSource(call.RawOutput); source != nil {
@@ -638,8 +641,8 @@ func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *a
 	case core.ToolSummarySourceKindRawInput:
 		keep = keep || call.RawInput == nil
 	case core.ToolSummarySourceKindRawOutput:
-		// A harness may deliver an Mjolnir tool's result as content only.
-		keep = keep || (call.RawOutput == nil && (len(call.Content) == 0 || !callUsesMjolnirOutput(call)))
+		// A harness may deliver a tool's result as content only.
+		keep = keep || (call.RawOutput == nil && (len(call.Content) == 0 || !callUsesOutput(call)))
 	case core.ToolSummarySourceKindTitle:
 	}
 	if keep {
@@ -696,7 +699,16 @@ func updateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 	}
 	if effectiveInput != nil {
 		if source := commandSource(effectiveInput); source != nil {
-			return presentationFromSource(source, core.ToolSummarySourceKindRawInput, nextKind, title)
+			if p, ok := ghExecuteOutputPresentation(effectiveCall, source, core.ToolSummarySourceKindRawInput, nextKind, title); ok {
+				return p
+			}
+			base := presentationFromSource(source, core.ToolSummarySourceKindRawInput, nextKind, title)
+			if !failed && rawOutput == nil && len(content) == 0 && previous != nil && previous.SourceKind == core.ToolSummarySourceKindRawOutput && previous.ToolKind == acp.ToolKindExecute && strings.HasPrefix(previous.Summary, "gh ") && previous.Source.Text() == base.Source.Text() {
+				if _, _, _, _, ok := ghSingleItemCommand(source); ok {
+					return *previous
+				}
+			}
+			return base
 		}
 	}
 	var outputSource toolSummarySource
@@ -1682,6 +1694,11 @@ invocations:
 					continue
 				}
 				words = append(words, argument.value)
+				if basename == "gh" && (firstVerb == "issue" || firstVerb == "pr") && ghItemVerb(argument.value) {
+					if n, ok := ghItemTargetFromArgs(argument.value, arguments[index+2:]); ok {
+						words = append(words, "#"+strconv.FormatUint(n, 10))
+					}
+				}
 			}
 		}
 		break invocations
@@ -2472,7 +2489,10 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 		if !presentationChanged && (fields.RawOutput != nil || fields.Content != nil || statusFailedChanged) {
 			// Only a tool whose summary reads its result rebuilds on one.
 			identity := &acp.ToolCall{Name: entry.ToolUpdateState.Name, Title: entry.Text, RawInput: entry.ToolInput}
-			if tool, protected := ResolveMjolnirMCPCall(identity); protected && mjToolUsesOutput(tool) {
+			if entry.ToolPresentation != nil {
+				identity.Kind = &entry.ToolPresentation.ToolKind
+			}
+			if callUsesOutput(identity) {
 				presentationChanged = true
 			}
 		}
