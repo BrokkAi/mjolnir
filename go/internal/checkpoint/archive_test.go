@@ -2163,7 +2163,7 @@ func TestManagedCloneSnapshotRefusesAStashRefOnATree(t *testing.T) {
 				git(source, "stash", "push", "-q", "-m", content)
 			}
 			previous = gitLine(source, "rev-parse", "refs/stash")
-			// storeStash's hop before it adds a repeated entry.
+			// A manual update-ref of a tree over the stashes.
 			tree = gitLine(source, "rev-parse", "refs/stash^{tree}")
 			git(source, "update-ref", "refs/stash", tree)
 			repair = restore

@@ -1471,8 +1471,8 @@ func namedStash(runner GitCommandRunner, checkout string) ([]namedStashEntry, er
 		commit := strings.TrimSpace(currentText)
 		if len(entries) == 0 || entries[0].entry.Commit != commit {
 			// Git lists no entry while refs/stash names something other than
-			// a commit, as an interrupted storeStash leaves it, so the
-			// entries under it cannot be read and capture stops.
+			// a commit, as a manual update-ref can leave it, so the entries
+			// under it cannot be read and capture stops.
 			named, err := namesCommit(runner, checkout, commit)
 			if err != nil {
 				return nil, err
@@ -6331,9 +6331,11 @@ func storeStash(runner GitCommandRunner, checkout, commit, message string) error
 		return fmt.Errorf("saved stash entry %s is missing or is not a commit", commit)
 	}
 	// update-ref writes no reflog entry when the ref already names commit, so
-	// a repeated entry first moves the ref to the commit's tree: every commit
-	// has one, and its ID never equals a commit's. Removing that move's reflog
-	// entry afterwards keeps repeated entries and their messages.
+	// a repeated entry first moves the ref to a new commit whose parent is
+	// commit, which therefore differs from it. Removing that move's reflog
+	// entry afterwards keeps repeated entries and their messages. A store that
+	// stops between the moves leaves one extra entry on top; the move is to a
+	// commit because Git lists no entry while refs/stash names anything else.
 	current, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "refs/stash"}, nil)
 	if err != nil {
 		return err
@@ -6351,15 +6353,23 @@ func storeStash(runner GitCommandRunner, checkout, commit, message string) error
 		return gitFailure("read current stash ref", &current)
 	}
 	if repeated {
-		hop, err := runner.Run(checkout, &GitCommand{
-			Arguments: []string{"update-ref", "refs/stash", commit + "^{tree}"},
-			Env:       syntheticGitIdentity(),
-		})
+		const unfinished = "Mjolnir: unfinished stash restore, not a stash"
+		output, err := gitSuccess(runner, checkout, &GitCommand{
+			Arguments: []string{"commit-tree", commit + "^{tree}", "-p", commit, "-m", unfinished},
+			Env:       syntheticGitCommitIdentity(),
+		}, "write the commit a repeated stash entry moves through")
 		if err != nil {
 			return err
 		}
-		if hop.Status != 0 {
-			return gitFailure("move saved stash to its tree", &hop)
+		hop, err := trimOutput(output, "decode the commit a repeated stash entry moves through")
+		if err != nil {
+			return err
+		}
+		if _, err := gitSuccess(runner, checkout, &GitCommand{
+			Arguments: []string{"update-ref", "-m", unfinished, "refs/stash", hop},
+			Env:       syntheticGitIdentity(),
+		}, "move refs/stash off a repeated entry"); err != nil {
+			return err
 		}
 	}
 	// update-ref refuses -m "", and without -m it records the empty message
