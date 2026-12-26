@@ -426,8 +426,9 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 	if !isRemoved {
 		t.Fatalf("a missing session's wait = %#v", removed)
 	}
-	// The dashboard's route says the failed create left no record, open to
-	// a retry; the error the phone reads carries no create code.
+	// A record that is gone says nothing about how the create ended (a
+	// failed create keeps its record), so neither the dashboard's route nor
+	// the phone's error carries a create code.
 	terminalAnswer := func(id string) *server.ApiFailure {
 		t.Helper()
 		err := state.TerminalWaitCreateSession(ctx, id)
@@ -436,8 +437,8 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 		}
 		return server.ApiFailureFromError(ctx, err)
 	}
-	if answer := terminalAnswer("no-such-session"); answer.Code == nil || *answer.Code != core.CreateRecordRemovedCode || answer.Final {
-		t.Fatalf("a missing session's wait answers %#v, want the removed record's code", answer)
+	if answer := terminalAnswer("no-such-session"); answer.Code != nil || answer.Final {
+		t.Fatalf("a missing session's wait answers the dashboard %#v, want no create code", answer)
 	}
 	if answer := server.ApiFailureFromError(ctx, removed.value); answer.Code != nil {
 		t.Fatalf("a missing session's wait gives the phone the code %q", *answer.Code)

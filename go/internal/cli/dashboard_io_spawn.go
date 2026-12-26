@@ -2102,8 +2102,9 @@ func followDaemonCreation(
 
 // launchEnded is the lifecycle update that ends the launch registered with
 // the create wait's answer: success, or err when the wait failed. Only an
-// answer the daemon coded from the session record says the launch failed;
-// any other error (a lost daemon, a failed read) leaves its outcome unknown.
+// answer the daemon coded from the failed session's record says the launch
+// failed; any other error (a lost daemon, a failed read, a session destroyed
+// since) leaves its outcome unknown.
 func launchEnded(registered *registeredDashboardSession, success daemonfeed.LifecycleSuccess, err error) dashboardLifecycleUpdate {
 	update := dashboardLifecycleUpdate{sessionID: registered.session.ID, operation: registered.cancelled, launch: registered}
 	if err == nil {
@@ -2111,7 +2112,7 @@ func launchEnded(registered *registeredDashboardSession, success daemonfeed.Life
 		return update
 	}
 	var refusal client.DaemonRefusal
-	if errors.As(err, &refusal) && (refusal.Code == core.CreateRecordKeptCode || refusal.Code == core.CreateRecordRemovedCode) {
+	if errors.As(err, &refusal) && refusal.Code == core.CreateRecordKeptCode {
 		failure := dashboardLifecycleFailureFrom(err)
 		update.failure = &failure
 		return update

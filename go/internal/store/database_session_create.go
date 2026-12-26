@@ -62,8 +62,8 @@ type CreateEndFinished struct{}
 // CreateEndFailed carries the failure the record shows. Final is a launch
 // refused finally (core.SessionFailureFinalLaunch), read from the same
 // record, so the same launch cannot succeed. Removed is a create whose
-// record no longer exists, read from the same snapshot: the failed launch
-// left no session behind.
+// record no longer exists, read from the same snapshot: the session was
+// destroyed, which says nothing about how its launch ended.
 type CreateEndFailed struct {
 	Message string
 	Final   bool

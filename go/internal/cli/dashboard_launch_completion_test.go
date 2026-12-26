@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -226,11 +227,43 @@ func TestARegisteredLaunchSuccessIsReadyInEveryOrder(t *testing.T) {
 	}
 }
 
-// A restore whose launch failed and whose record the daemon removed offers
-// to restore the archive again, whether its registration was applied or was
-// still waiting for a record the feed will never show. Retrying the restore
-// claims the archive again, so the failed restore must have released it.
-func TestAFailedRestoreWithoutItsRecordOffersToRestoreAgain(t *testing.T) {
+// The Launch failed dialog after a registered launch says to retry or remove
+// the failed session the daemon kept, whether or not the feed shows that
+// session yet, and never offers a second launch beside it. A final refusal
+// says to remove it without a retry.
+func TestALaunchFailedDialogAdvisesTheKeptSessionWhateverTheFeedShows(t *testing.T) {
+	for _, shown := range []bool{false, true} {
+		for _, final := range []bool{false, true} {
+			t.Run(fmt.Sprintf("feed shows the session %t, final %t", shown, final), func(t *testing.T) {
+				l := newLaunchLoop(t)
+				if shown {
+					l.feed("failed", core.SessionStateError)
+				}
+				registered := launchRegistration("failed", launchRetry)
+				l.register(registered)
+				l.deliver(l.answer(registered, client.DaemonRefusal{Message: "provisioning failed", Code: core.CreateRecordKeptCode, Final: final}))
+				drawn := l.drawn()
+				for _, wanted := range []string{"Launch failed", "provisioning failed", "select the failed session to"} {
+					if !strings.Contains(drawn, wanted) {
+						t.Fatalf("missing %q:\n%s", wanted, drawn)
+					}
+				}
+				if offersRetry := strings.Contains(drawn, "retry"); offersRetry == final {
+					t.Fatalf("advises a retry %t:\n%s", offersRetry, drawn)
+				}
+				if reflect.DeepEqual(l.secondButton(), tui.DashboardAction(launchRetry)) {
+					t.Fatalf("offers to launch again:\n%s", drawn)
+				}
+				l.settled("failed")
+			})
+		}
+	}
+}
+
+// A restore whose session no longer exists when the create wait reads the
+// store (the daemon answers without a create code) reports an unknown
+// outcome, and the archive can be restored again.
+func TestARestoreWhoseSessionIsGoneReportsAnUnknownOutcome(t *testing.T) {
 	restore := tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1"}
 	for _, order := range []struct {
 		name string
@@ -244,65 +277,28 @@ func TestAFailedRestoreWithoutItsRecordOffersToRestoreAgain(t *testing.T) {
 		}},
 		{"registration waiting for the feed", func(l *launchLoop, registered *registeredDashboardSession, err error) {
 			l.register(registered)
-			reloaded := l.answer(registered, err)
-			l.deliver(reloaded)
+			l.deliver(l.answer(registered, err))
 		}},
 	} {
 		t.Run(order.name, func(t *testing.T) {
 			l := newLaunchLoop(t)
-			// The restore being followed is itself a retry, which claimed the
-			// archive.
-			l.c.dashboard.ShowLaunchFailure("an earlier failure", restore)
-			if action := l.secondButton(); !reflect.DeepEqual(action, restore) {
-				t.Fatalf("first retry gave %#v, want the restore", action)
+			now := time.Now()
+			l.c.dashboard.ShareNotices(chat.NewNoticesWithClock(func() time.Time { return now }))
+			if !l.claimRestore(restore) {
+				t.Fatal("the restore could not claim the archive")
 			}
-			order.run(l, launchRegistration("restored", restore), client.DaemonRefusal{Message: "provisioning failed", Code: core.CreateRecordRemovedCode})
-			if drawn := l.drawn(); !strings.Contains(drawn, "Launch failed") || !strings.Contains(drawn, "provisioning failed") {
-				t.Fatalf("no Launch failed dialog:\n%s", drawn)
+			// The claiming dialog's own failure notice has been read.
+			now = now.Add(chat.NoticeMinimumDisplay)
+			order.run(l, launchRegistration("restored", restore), client.DaemonRefusal{Message: "session restored no longer exists"})
+			if l.c.dashboard.ModalOpen() {
+				t.Fatalf("opened a dialog:\n%s", l.drawn())
 			}
-			if action := l.secondButton(); !reflect.DeepEqual(action, restore) {
-				t.Fatalf("second button gave %#v, want the restore again", action)
-			}
+			requireNotice(t, l.c.dashboard, "The daemon accepted the operation for "+l.c.sessionNoticeName("restored")+"; check session status for its result")
 			l.settled("restored")
-		})
-	}
-}
-
-// The Launch failed dialog offers to launch again only when the daemon's
-// answer says the failed launch left no session, and says to retry or remove
-// the failed session when the answer says it was kept, whether or not the
-// feed shows that session yet. A final refusal never offers a retry.
-func TestLaunchFailedAdviceFollowsTheDaemonNotTheFeed(t *testing.T) {
-	for _, shown := range []bool{false, true} {
-		for _, removed := range []bool{false, true} {
-			for _, final := range []bool{false, true} {
-				name := fmt.Sprintf("feed shows the session %t, record removed %t, final %t", shown, removed, final)
-				t.Run(name, func(t *testing.T) {
-					l := newLaunchLoop(t)
-					if shown {
-						l.feed("failed", core.SessionStateError)
-					}
-					registered := launchRegistration("failed", launchRetry)
-					refusal := client.DaemonRefusal{Message: "provisioning failed", Code: core.CreateRecordKeptCode, Final: final}
-					if removed {
-						refusal.Code = core.CreateRecordRemovedCode
-					}
-					l.register(registered)
-					l.deliver(l.answer(registered, refusal))
-					drawn := l.drawn()
-					if !strings.Contains(drawn, "Launch failed") {
-						t.Fatalf("no Launch failed dialog:\n%s", drawn)
-					}
-					if advisesRemoval := strings.Contains(drawn, "select the failed session to"); advisesRemoval == removed {
-						t.Fatalf("advises removing the failed session %t:\n%s", advisesRemoval, drawn)
-					}
-					offered := reflect.DeepEqual(l.secondButton(), tui.DashboardAction(launchRetry))
-					if want := removed && !final; offered != want {
-						t.Fatalf("offers to launch again %t, want %t:\n%s", offered, want, drawn)
-					}
-				})
+			if !l.claimRestore(restore) {
+				t.Fatal("the restore kept its claim on the archive")
 			}
-		}
+		})
 	}
 }
 
@@ -410,7 +406,7 @@ func TestALaunchReleasesItsArchiveClaimOnlyOnce(t *testing.T) {
 		}},
 		{"the answer, then a delayed registration", func(l *launchLoop, first *registeredDashboardSession, claimAgain func()) {
 			l.register(first)
-			l.answer(first, client.DaemonRefusal{Message: "provisioning failed", Code: core.CreateRecordRemovedCode})
+			l.answer(first, client.DaemonRefusal{Message: "provisioning failed", Code: core.CreateRecordKeptCode})
 			claimAgain()
 			l.c.drainDashboardIo()
 			if len(l.c.pendingRuntimeUpdates) != 0 {
