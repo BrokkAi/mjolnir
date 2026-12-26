@@ -2364,15 +2364,16 @@ type worktreeRegistration struct {
 }
 
 // readWorktreeRegistrations reads the registrations in gitDir's worktrees
-// folder, as Git does: an entry that is not a folder holds no gitdir file and
-// is not one. It is the one reader of the folder, so every reader of the
-// registrations agrees which ones cannot be read.
+// folder, as Git does: an entry that is not a folder, or a link to one, holds
+// no gitdir file and is not one. It is the one reader of the folder, so every
+// reader of the registrations agrees which ones cannot be read.
 //
 // A registration whose gitdir cannot be read is left out of `git worktree
 // list`, which hides whether, and where, it is a worktree that may hold work.
 // Those come back in unreadable with the reason, as the folders that refuse:
 // the registration, or the worktrees folder when it cannot be listed or
-// searched and so hides them all.
+// searched and so hides them all. A registration is named by its entry in
+// the worktrees folder, even when that entry is a link.
 func readWorktreeRegistrations(gitDir string) (registrations []worktreeRegistration, unreadable map[string]error, err error) {
 	folder := filepath.Join(gitDir, "worktrees")
 	entries, err := os.ReadDir(folder)
@@ -2384,13 +2385,34 @@ func readWorktreeRegistrations(gitDir string) (registrations []worktreeRegistrat
 	case err != nil:
 		return nil, nil, fmt.Errorf("list worktree registrations: %w", err)
 	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+	refuse := func(admin string, err error) {
+		if unreadable == nil {
+			unreadable = map[string]error{}
 		}
+		unreadable[admin] = err
+	}
+	for _, entry := range entries {
 		admin := filepath.Join(folder, entry.Name())
 		if _, err := os.Lstat(admin); errors.Is(err, fs.ErrPermission) {
 			return nil, map[string]error{folder: err}, nil
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			// Git follows the link. One that leads nowhere, in a loop, or to
+			// something that is not a folder is not a registration; one whose
+			// way cannot be searched may hide one.
+			info, err := os.Stat(admin)
+			switch {
+			case err == nil && info.IsDir():
+			case err == nil, errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ELOOP), errors.Is(err, syscall.ENOTDIR):
+				continue
+			case errors.Is(err, fs.ErrPermission):
+				refuse(admin, err)
+				continue
+			default:
+				return nil, nil, fmt.Errorf("read worktree registration: %w", err)
+			}
+		} else if !entry.IsDir() {
+			continue
 		}
 		gitdir := filepath.Join(admin, "gitdir")
 		info, err := os.Stat(gitdir)
@@ -2409,10 +2431,7 @@ func readWorktreeRegistrations(gitDir string) (registrations []worktreeRegistrat
 		case errors.Is(err, fs.ErrNotExist):
 			registrations = append(registrations, worktreeRegistration{admin: admin, missing: true})
 		case errors.Is(err, fs.ErrPermission):
-			if unreadable == nil {
-				unreadable = map[string]error{}
-			}
-			unreadable[admin] = err
+			refuse(admin, err)
 		default:
 			return nil, nil, fmt.Errorf("read worktree registration: %w", err)
 		}
@@ -2477,8 +2496,12 @@ func registeredWorktreePaths(runner GitCommandRunner, repository string, scope w
 	if gitDir, err = core.Canonicalize(gitDir); err != nil {
 		return nil, err
 	}
-	// A linked checkout's own registration only leads back to the checkout.
-	delete(unreadable, gitDir)
+	// A linked checkout's own registration only leads back to the checkout,
+	// even through a link.
+	maps.DeleteFunc(unreadable, func(admin string, _ error) bool {
+		resolved, err := core.Canonicalize(admin)
+		return err == nil && checkpointPathEqual(resolved, gitDir)
+	})
 	var hidden error
 	if len(unreadable) > 0 {
 		hidden = unreadableRegistrationsError(repository, topLevel, commonDirectory, unreadable)

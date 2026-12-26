@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -831,6 +830,10 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 type snapshotGitStructure struct {
 	directories []string
 	worktrees   []UnrepresentedWorktree
+	// unreadable is the worktree registrations in the checkout that cannot
+	// be read, other than those of its common Git directory, which
+	// registeredWorktreePaths reports.
+	unreadable *unreadableCheckoutError
 }
 
 type structuralInspection struct {
@@ -840,7 +843,11 @@ type structuralInspection struct {
 	seenAdmins    []string
 	directories   []string
 	worktrees     []UnrepresentedWorktree
+	unreadable    *unreadableCheckoutError
 	checkout      string
+	// repository is checkout as the caller names it, which unreadable
+	// names too.
+	repository string
 	// Only a submodule's .git file names its Git directory, and only a
 	// linked worktree's folder shows whether it is still there. While a
 	// folder that cannot be searched hides either, any unclaimed Git
@@ -947,12 +954,20 @@ func (s *structuralInspection) admin(path string, root bool) error {
 	}
 	if len(unreadable) > 0 && (!root || !s.unclaimedUnknown) {
 		// The checkout's own registrations that cannot be read already block
-		// as unreadable and set unclaimedUnknown. Nothing else reports those
-		// in another Git directory, such as a submodule's.
-		folder := slices.Min(slices.Collect(maps.Keys(unreadable)))
-		return fmt.Errorf("read worktree registration: %w", unreadable[folder])
+		// as unreadable and set unclaimedUnknown. Those in another Git
+		// directory, such as a submodule's, hide only that repository's
+		// worktrees, which nothing else claims, so the rest are still
+		// inspected.
+		err := unreadableRegistrationsError(s.repository, s.checkout, path, unreadable)
+		problem, inside := errors.AsType[*unreadableCheckoutError](err)
+		if !inside {
+			return err
+		}
+		s.unreadable = withHiddenWorktrees(s.unreadable, problem)
 	}
 	for _, registration := range registrations {
+		// A registration that is a link is reported where it is, and read
+		// where it leads, as Git reads it.
 		admin, err := core.Canonicalize(registration.admin)
 		if err != nil {
 			return err
@@ -968,7 +983,7 @@ func (s *structuralInspection) admin(path string, root bool) error {
 			continue
 		}
 		if registration.missing {
-			snapshotPathSetInsert(&s.directories, admin)
+			snapshotPathSetInsert(&s.directories, registration.admin)
 		} else {
 			link, err := core.FromGitBytes(registration.gitdir)
 			if err != nil {
@@ -1000,8 +1015,8 @@ func (s *structuralInspection) admin(path string, root bool) error {
 	return nil
 }
 
-func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots []string, initializedModules []string, unclaimedUnknown bool) (snapshotGitStructure, error) {
-	checkout, err := core.Canonicalize(checkout)
+func inspectSnapshotGitStructure(runner GitCommandRunner, repository string, roots []string, initializedModules []string, unclaimedUnknown bool) (snapshotGitStructure, error) {
+	checkout, err := core.Canonicalize(repository)
 	if err != nil {
 		return snapshotGitStructure{}, err
 	}
@@ -1015,7 +1030,7 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots
 	if common, err = core.Canonicalize(common); err != nil {
 		return snapshotGitStructure{}, err
 	}
-	inspection := structuralInspection{runner: runner, checkout: checkout, unclaimedUnknown: unclaimedUnknown}
+	inspection := structuralInspection{runner: runner, checkout: checkout, repository: repository, unclaimedUnknown: unclaimedUnknown}
 	for _, path := range roots {
 		privateDir, _, err := gitDirectories(runner, path)
 		if err != nil {
@@ -1063,6 +1078,7 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots
 	return snapshotGitStructure{
 		directories: inspection.directories,
 		worktrees:   inspection.worktrees,
+		unreadable:  inspection.unreadable,
 	}, nil
 }
 
