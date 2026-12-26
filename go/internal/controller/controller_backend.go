@@ -23,39 +23,25 @@ import (
 // folder. core.SessionGitStatus.RowTextWith reads its prefix.
 const notAGitCheckout = "not a git checkout"
 
-func plainBranch(reason core.PlainDirectoryReason) string {
-	switch reason {
-	case core.PlainDirectoryNoCommit:
-		return notAGitCheckout + ": no commit"
-	case core.PlainDirectoryRepositoryUnusable:
-		return notAGitCheckout + ": repository unusable"
-	case core.PlainDirectoryGitUnavailable:
-		return notAGitCheckout + ": Git not found"
-	default:
-		return notAGitCheckout
-	}
-}
-
 // sessionCheckout is where a session's agent works: the target's locator, the
 // directory there, and whether it is known to be a plain folder.
-func (c *Controller) sessionCheckout(sessionID string) (backend core.TargetsTargetLocator, cwd string, plain core.PlainDirectoryReason, err error) {
+func (c *Controller) sessionCheckout(sessionID string) (backend core.TargetsTargetLocator, cwd string, plain bool, err error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
-		return backend, "", "", errors.New("session is missing")
+		return backend, "", false, errors.New("session is missing")
 	}
 	if session.Target == nil {
-		return backend, "", "", errors.New("target is still starting")
+		return backend, "", false, errors.New("target is still starting")
 	}
 	backend, err = targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
-		return backend, "", "", err
+		return backend, "", false, err
 	}
 	launch, err := c.currentWorkerLaunchConfig(sessionID, &backend)
 	if err != nil {
-		return backend, "", "", err
+		return backend, "", false, err
 	}
-	plain, _ = session.Project.PrimaryPlainDirectory()
-	return backend, launch.Cwd, plain, nil
+	return backend, launch.Cwd, session.Project != nil && session.Project.PrimaryIsPlainDirectory(), nil
 }
 
 // checkoutGit runs one git command in a session's checkout. A Windows host has
@@ -96,8 +82,8 @@ func (c *Controller) SessionWorkingContext(sessionID string, executor core.Comma
 	if err != nil {
 		return "", "", err
 	}
-	if plain != "" {
-		return cwd, plainBranch(plain), nil
+	if plain {
+		return cwd, notAGitCheckout, nil
 	}
 	output, err := checkoutGit(executor, &backend, sessionID, cwd, []string{"rev-parse", "--abbrev-ref", "HEAD"}, "read current session branch")
 	if err != nil {
@@ -136,8 +122,8 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 	if err != nil {
 		return none, err
 	}
-	if plain != "" {
-		return core.SessionGitStatus{Checkout: cwd, Branch: plainBranch(plain)}, nil
+	if plain {
+		return core.SessionGitStatus{Checkout: cwd, Branch: notAGitCheckout}, nil
 	}
 	const purpose = "read session git status"
 	var output core.CommandOutput
