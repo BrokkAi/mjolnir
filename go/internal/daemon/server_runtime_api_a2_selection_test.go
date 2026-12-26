@@ -330,7 +330,7 @@ func TestAProfileThatCannotBeDiscoveredIsLeftOutNotFatal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(candidates.Unavailable) == 0 || candidates.Unavailable[0][0] != "codex-high" {
+	if len(candidates.Unavailable) == 0 || candidates.Unavailable[0].ProfileID != "codex-high" {
 		t.Errorf("unavailable = %v", candidates.Unavailable)
 	}
 	if len(candidates.Offered) != 2 {
@@ -389,7 +389,7 @@ func TestReviewerModelSelectionReportsProfilesThatFailDiscovery(t *testing.T) {
 	if len(candidates.Offered) != 0 {
 		t.Errorf("offered %d profiles, want none", len(candidates.Offered))
 	}
-	if len(candidates.Unavailable) != 1 || candidates.Unavailable[0][0] != "codex-high" {
+	if len(candidates.Unavailable) != 1 || candidates.Unavailable[0].ProfileID != "codex-high" {
 		t.Fatalf("unavailable = %v", candidates.Unavailable)
 	}
 	var subagentBackend server.SubagentBackend = backend

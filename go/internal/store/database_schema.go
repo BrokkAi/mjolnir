@@ -990,10 +990,13 @@ func acquireStoreInitLock(key string) (*sync.RWMutex, func()) {
 // immediate parent directory may not exist yet, so canonicalize the nearest
 // existing ancestor and reattach any missing trailing segments; symlinked
 // temp roots (such as /var -> /private/var on macOS) then resolve to the same
-// key before and after directory creation.
+// key before and after directory creation. A `..` after a link is resolved
+// first, as the system resolves it, because the parent and the walk below
+// remove `name/..` as text.
 func schemaCacheKey(path string) string {
-	parent, ok := schemaPathParent(path)
-	name := filepath.Base(path)
+	resolved := core.ResolveParentSteps(path)
+	parent, ok := schemaPathParent(resolved)
+	name := filepath.Base(resolved)
 	if !ok || parent == "" || name == ".." || name == "." || name == string(filepath.Separator) {
 		return path
 	}

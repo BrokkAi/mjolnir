@@ -170,7 +170,7 @@ func (c *ImportControl) Report(progress ImportArchiveProgress) error {
 // in the current workspace. Other harnesses default to the user's home.
 func HarnessConfigHome(kind core.HarnessKind) (string, error) {
 	var environmentHome *string
-	if value, ok := os.LookupEnv(kind.HomeEnv()); ok {
+	if value, ok := kind.HostHomeEnvironment(); ok {
 		environmentHome = &value
 	}
 	home, ok := resolveHarnessConfigHome(kind, environmentHome, func() (string, bool) {

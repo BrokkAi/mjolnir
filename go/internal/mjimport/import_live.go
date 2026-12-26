@@ -43,7 +43,7 @@ func importNetworkFailure(url string, out core.CommandOutput, err error) string 
 	if err != nil {
 		detail = err.Error()
 	}
-	return strings.ReplaceAll(detail, url, core.DisplayURL(url))
+	return core.RedactGitDiagnostic(detail, url)
 }
 
 // A restore starts from a clone. Even a successful fetch by SHA would

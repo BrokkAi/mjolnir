@@ -511,6 +511,7 @@ func (d *TurnReviewDriver) RoleTurnCompleted(commandID, childSessionID, answer s
 	switch verdict := outcome.(type) {
 	case core.ReviewVerdictFindings:
 		outcome = core.ReviewVerdictFindings{
+			Label: &label, Cut: verdict.Cut,
 			Synthesis: label.English() + "\n" + verdict.Synthesis,
 			Evidence:  verdict.Evidence,
 		}
@@ -559,57 +560,82 @@ func (d *TurnReviewDriver) roleSettled() []core.ReviewRequest {
 	if slices.ContainsFunc(d.roles, func(slot core.ReviewerOutcomeSlot) bool { return slot.Outcome == nil }) {
 		return []core.ReviewRequest{}
 	}
-	sections := []string{}
-	var failures []core.ReviewerFailure
-	// failed is why the group failed when no reviewer has findings: every
-	// failure, in launch order.
-	var failed l10n.Message
-	hasFindings := false
-	for _, slot := range d.roles {
-		switch outcome := slot.Outcome.(type) {
-		case core.ReviewVerdictClean:
-		case core.ReviewVerdictFindings:
-			hasFindings = true
-			sections = append(sections, outcome.Synthesis)
-		case core.ReviewVerdictFailed:
-			words := outcome.Message()
-			label, detail, ok := strings.Cut(outcome.Reason, ": ")
-			if !ok {
-				name := core.ReviewRoleLabel(slot.Role)
-				if name.IsZero() {
-					name = l10n.Msg("%s", slot.Role)
-				}
-				label, detail = name.English(), outcome.Reason
-				words = l10n.Msg("%s: %s", name, words)
-			}
-			if failed.IsZero() {
-				failed = words
-			} else {
-				failed = l10n.Msg("%s; %s", failed, words)
-			}
-			sections = append(sections, label+"\nReview failed: "+detail)
-			failures = append(failures, core.ReviewerFailure{Label: label, Reason: detail})
-		default:
-			panic(fmt.Sprintf("unknown review verdict %T", slot.Outcome))
-		}
-	}
+	sections, failed, failures := d.reviewerReports()
 	var verdict core.ReviewVerdict
 	switch {
-	case hasFindings:
-		synthesis := strings.Join(sections, "\n\n")
-		if len(d.roles) != 1 {
-			synthesis = "Independent reviewer reports may overlap. Check each finding against the source.\n\n" + synthesis
-		}
-		verdict = core.ReviewVerdictFindings{
-			Synthesis: synthesis,
-			Evidence:  core.ReviewPassEvidence{ReviewerFailures: failures},
-		}
+	case !sections.IsZero():
+		verdict = core.ReviewVerdictFindings{Synthesis: sections.English(), Evidence: core.ReviewPassEvidence{ReviewerFailures: failures}}
 	case len(failures) == 0:
 		verdict = core.ReviewVerdictClean{}
 	default:
 		verdict = core.ReviewFailureOf(failed)
 	}
 	return d.reachVerdict(verdict)
+}
+
+// SynthesisWords rebuilds the group's findings from the stored role reports.
+func (d *TurnReviewDriver) SynthesisWords() l10n.Message {
+	sections, _, _ := d.reviewerReports()
+	return sections
+}
+
+// reviewerReports combines the role reports in launch order. Without findings
+// the group gets only the failures, or a clean verdict.
+func (d *TurnReviewDriver) reviewerReports() (sections, failed l10n.Message, failures []core.ReviewerFailure) {
+	hasFindings := false
+	for _, slot := range d.roles {
+		var section l10n.Message
+		switch outcome := slot.Outcome.(type) {
+		case core.ReviewVerdictClean:
+			continue
+		case core.ReviewVerdictFindings:
+			hasFindings = true
+			section = outcome.Message()
+		case core.ReviewVerdictFailed:
+			words, label, detail := failureParts(slot.Role, outcome)
+			if failed.IsZero() {
+				failed = words
+			} else {
+				failed = l10n.Msg("%s; %s", failed, words)
+			}
+			section = l10n.Msg("%s\n%s", label, l10n.Msg("Review failed: %s", detail))
+			failures = append(failures, core.ReviewerFailure{Label: label.English(), Reason: detail.English()})
+		default:
+			panic(fmt.Sprintf("unknown review verdict %T", slot.Outcome))
+		}
+		if sections.IsZero() {
+			sections = section
+		} else {
+			sections = l10n.Msg("%s\n\n%s", sections, section)
+		}
+	}
+	if !hasFindings {
+		return l10n.Message{}, failed, failures
+	}
+	if len(d.roles) != 1 {
+		sections = l10n.Msg("Independent reviewer reports may overlap. Check each finding against the source.\n\n%s", sections)
+	}
+	return sections, failed, failures
+}
+
+// failureParts trusts a stored label and detail only when both still match
+// the split used for the English report and its evidence.
+func failureParts(role string, outcome core.ReviewVerdictFailed) (words, label, detail l10n.Message) {
+	words = outcome.Message()
+	name, reason, ok := strings.Cut(outcome.Reason, ": ")
+	if !ok {
+		label = core.ReviewRoleLabel(role)
+		if label.IsZero() {
+			label = l10n.Msg("%s", role)
+		}
+		return l10n.Msg("%s: %s", label, words), label, words
+	}
+	label, hasLabel := words.MessageArg(0)
+	detail, hasDetail := words.MessageArg(1)
+	if !hasLabel || !hasDetail || label.English() != name || detail.English() != reason {
+		return words, l10n.Msg("%s", name), l10n.Msg("%s", reason)
+	}
+	return words, label, detail
 }
 
 // RequestFailed records that a group-wide request, such as capture, failed

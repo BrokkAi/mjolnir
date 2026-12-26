@@ -86,7 +86,7 @@ func Canonicalize(path string) (string, error) {
 // path that passes through a junction (see that platform's resolveLinks).
 func EvalSymlinks(path string) (string, error) { return resolveLinks(path) }
 
-// resolveParentSteps is path with each `..` that directly follows a link
+// ResolveParentSteps is path with each `..` that directly follows a link
 // to a directory resolved as the system resolves it, so that filepath.Join,
 // which removes `name/..` as text, then names the same file. Unix follows a
 // link before it steps out with `..`, so `link/..` names the parent of the
@@ -96,7 +96,7 @@ func EvalSymlinks(path string) (string, error) { return resolveLinks(path) }
 // there the text names what the system names. Windows removes `..` as text
 // itself, so there path is returned as written, as is a path without a `..`
 // part.
-func resolveParentSteps(path string) string {
+func ResolveParentSteps(path string) string {
 	if runtime.GOOS == "windows" || !strings.Contains(path, "..") {
 		return path
 	}

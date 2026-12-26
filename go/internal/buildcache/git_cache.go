@@ -379,7 +379,7 @@ func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, ke
 		return nil
 	}
 	// Git names the source, which may carry credentials, in its own messages.
-	if message := strings.ReplaceAll(err.Error(), source, core.DisplayURL(source)); message != err.Error() {
+	if message := core.RedactGitDiagnostic(err.Error(), source); message != err.Error() {
 		return redactedError{message: message, cause: err}
 	}
 	return err

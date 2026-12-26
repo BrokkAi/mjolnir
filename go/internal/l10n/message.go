@@ -21,6 +21,7 @@ type Message struct {
 	other   Text
 	counted bool
 	n       int64
+	quoted  bool
 	args    []any
 }
 
@@ -126,10 +127,32 @@ func (m Message) WithArg(index int, value any) Message {
 	return changed
 }
 
+// AsQuote is m marked as one quoted text, sentences included, for WithQuotes.
+func (m Message) AsQuote() Message {
+	m.quoted = true
+	return m
+}
+
+// CutQuote is head, quoted text that was cut short, and on a line of its own
+// cut, the sentence that says so, marked as one quote: WithQuotes shortens the
+// two together, and cut is worded for each reader while it is kept whole.
+func CutQuote(head string, cut Message) Message {
+	return Msg("%s\n%s", head, cut).AsQuote()
+}
+
 // WithQuotes is m with quote applied to every text it quotes, at any depth: the
 // words of a harness, a provider or an error, never the sentences around them,
 // so a long quote is cut without cutting a translation.
+// A message marked by AsQuote is quoted as a whole in English. It keeps its
+// translations unless the quote changes.
 func (m Message) WithQuotes(quote func(string) string) Message {
+	if m.quoted {
+		english := m.English()
+		if q := quote(english); q != english {
+			return Msg("%s", q)
+		}
+		return m
+	}
 	quoted := m
 	quoted.args = append([]any(nil), m.args...)
 	for i, argument := range quoted.args {
@@ -145,6 +168,14 @@ func (m Message) WithQuotes(quote func(string) string) Message {
 		}
 	}
 	return quoted
+}
+
+// MessageArg returns the nested message at index, when present.
+func (m Message) MessageArg(index int) (Message, bool) {
+	if index < 0 || index >= len(m.args) {
+		return Message{}, false
+	}
+	return nestedMessage(m.args[index])
 }
 
 // StringArg returns the string argument at index, when present.
@@ -167,6 +198,7 @@ type messageJSON struct {
 	Format  Text             `json:"format"`
 	Other   Text             `json:"other,omitempty"`
 	Context string           `json:"context,omitempty"`
+	Quote   bool             `json:"quote,omitempty"`
 	Counted bool             `json:"counted,omitempty"`
 	N       int64            `json:"n,omitempty"`
 	Args    []messageArgJSON `json:"args,omitempty"`
@@ -188,7 +220,7 @@ func (m Message) MarshalJSON() ([]byte, error) {
 
 // stored is m in its stored form.
 func (m Message) stored() messageJSON {
-	stored := messageJSON{Format: m.format, Other: m.other, Context: m.context, Counted: m.counted, N: m.n}
+	stored := messageJSON{Format: m.format, Other: m.other, Context: m.context, Counted: m.counted, N: m.n, Quote: m.quoted}
 	for _, argument := range m.args {
 		if words, ok := nestedMessage(argument); ok {
 			nested := words.stored()
@@ -233,7 +265,7 @@ func (m *Message) UnmarshalJSON(data []byte) error {
 
 // message is a stored message read back.
 func (stored messageJSON) message() Message {
-	m := Message{format: stored.Format, other: stored.Other, context: stored.Context, counted: stored.Counted, n: stored.N}
+	m := Message{format: stored.Format, other: stored.Other, context: stored.Context, counted: stored.Counted, n: stored.N, quoted: stored.Quote}
 	for _, argument := range stored.Args {
 		switch {
 		case argument.I != nil:
