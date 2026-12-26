@@ -1,3 +1,5 @@
+import { DirectoriesLeftOut, MountsEditor } from '../MountsEditor';
+import { visiblePath } from '../../../visibleText';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -1346,4 +1348,19 @@ describe('new session wizard', () => {
       expect(bodies[1]).toMatchObject({ bundle_id: 'b1', at: AT, no_later_history: true, branch: 'topic', base: BASE });
     });
   });
+});
+
+it('preserves whitespace and escapes invisible characters in omitted and read-only directories', () => {
+  const source = ' /two  spaces\u202e ';
+  const destination = '/work\nspace';
+  render(<>
+    <DirectoriesLeftOut sources={['  ', source]} />
+    <MountsEditor mounts={[{ source, destination, access: 'ro' }]} addable={false} onChange={() => {}} />
+  </>);
+  const warning = screen.getByRole('status');
+  expect(warning).toHaveClass('whitespace-pre-wrap');
+  expect(warning.textContent).toMatch('these: ' + visiblePath(source));
+  const row = screen.getByText(/→/);
+  expect(row).toHaveClass('whitespace-pre-wrap');
+  expect(row.textContent).toContain(visiblePath(source) + ' → ' + visiblePath(destination));
 });

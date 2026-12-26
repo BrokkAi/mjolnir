@@ -1,6 +1,7 @@
 import { Plus, Trash2 } from 'lucide-react';
 import type { AdditionalMount, MountAccess } from '../../api/types';
 import { t, tf } from '../../l10n';
+import { visiblePath } from '../../visibleText';
 
 const ACCESS_OPTIONS: { value: MountAccess; label: () => string }[] = [
   { value: 'ro', label: () => t('Read-only') },
@@ -9,13 +10,14 @@ const ACCESS_OPTIONS: { value: MountAccess; label: () => string }[] = [
 ];
 
 export interface MountsEditorProps {
+  onRemove?: (index: number) => void;
   addable?: boolean;
   mounts: AdditionalMount[];
   onChange: (mounts: AdditionalMount[]) => void;
 }
 
 /** One row per attached host directory; the wire form is built by the view. */
-export function MountsEditor({ mounts, onChange, addable = true }: MountsEditorProps) {
+export function MountsEditor({ mounts, onChange, onRemove, addable = true }: MountsEditorProps) {
   const update = (index: number, patch: Partial<AdditionalMount>) =>
     onChange(mounts.map((mount, at) => (at === index ? { ...mount, ...patch } : mount)));
 
@@ -67,14 +69,14 @@ export function MountsEditor({ mounts, onChange, addable = true }: MountsEditorP
               </label>
             </>
           ) : (
-            <span className="break-words text-sm sm:col-span-3">
-              {mount.source} → {mount.destination} ({ACCESS_OPTIONS.find(option => option.value === mount.access)?.label()})
+            <span className="whitespace-pre-wrap break-words text-sm sm:col-span-3">
+              {visiblePath(mount.source)} → {visiblePath(mount.destination)} ({ACCESS_OPTIONS.find(option => option.value === mount.access)?.label()})
             </span>
           )}
           <button
             type="button"
             aria-label={tf('Remove mount %d', index + 1)}
-            onClick={() => onChange(mounts.filter((_mount, at) => at !== index))}
+            onClick={() => onRemove ? onRemove(index) : onChange(mounts.filter((_mount, at) => at !== index))}
             className="inline-flex min-h-9 items-center justify-center self-end rounded-md border border-line px-2 text-muted hover:bg-surface hover:text-danger"
           >
             <Trash2 className="size-4" aria-hidden />
@@ -99,11 +101,46 @@ export function MountsEditor({ mounts, onChange, addable = true }: MountsEditorP
 }
 
 export function DirectoriesLeftOut({ sources }: { sources: string[] }) {
-  const shown = sources.map(source => source.trim()).filter(Boolean);
+  const shown = sources.filter(source => source.trim()).map(visiblePath);
   if (!shown.length) return null;
   return (
-    <p role="status" className="break-words rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm text-warn">
+    <p role="status" className="whitespace-pre-wrap break-words rounded-lg border border-warn/30 bg-warn/10 p-3 text-sm text-warn">
       {tf('This target cannot attach directories. The session starts without these: %s', shown.join(', '))}
     </p>
+  );
+}
+
+// Keep each original alongside its container edits so Nitro can only remove saved rows.
+export type MountDraft = { mount: AdditionalMount; saved?: AdditionalMount };
+
+export function mountDrafts(saved: AdditionalMount[]): MountDraft[] {
+  return saved.map(mount => ({ mount, saved: mount }));
+}
+
+export function activeMounts(drafts: MountDraft[], removeOnly: boolean) {
+  return removeOnly ? drafts.flatMap(d => d.saved ? [d.saved] : []) : drafts.map(d => d.mount);
+}
+
+export function omittedSources(saved: { source: string }[], drafts: MountDraft[]) {
+  const extras = drafts.filter(d => d.mount.source !== d.saved?.source).map(d => d.mount.source);
+  return [...new Set([...saved.map(m => m.source), ...extras].filter(source => source.trim()))];
+}
+
+export function MountDraftEditor({ drafts, mounts, removeOnly, onChange }: {
+  drafts: MountDraft[];
+  mounts: AdditionalMount[];
+  removeOnly: boolean;
+  onChange: (next: MountDraft[]) => void;
+}) {
+  return (
+    <MountsEditor
+      addable={!removeOnly}
+      mounts={mounts}
+      onChange={next => onChange(next.map((mount, i) => ({ ...drafts[i], mount })))}
+      onRemove={index => {
+        const removed = removeOnly ? drafts.filter(d => d.saved)[index] : drafts[index];
+        onChange(drafts.filter(d => d !== removed));
+      }}
+    />
   );
 }

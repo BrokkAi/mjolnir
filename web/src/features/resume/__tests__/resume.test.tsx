@@ -379,6 +379,44 @@ describe('resume and session history', () => {
     expect(screen.queryByText(/cannot attach directories/)).not.toBeInTheDocument();
   });
 
+  it('submits only original saved directories after editing resume overrides and switching to Nitro', async () => {
+    seedStore([suspendedSummary()], [viewerTarget('t2'), viewerTarget('nitro', { kind: 'ssh-nitro', offers_attached_directories: false })]);
+    const bodies: Record<string, unknown>[] = [];
+    mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({
+        revision: 1,
+        row: {
+          ...suspendedDetail(),
+          compatible_resume_targets: ['t2', 'nitro'],
+          resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 4 * GIB },
+          additional_mounts: [{ source: '/saved', destination: '/work', read_only: true }],
+        },
+      } as SessionRowResponse),
+      '/api/v1/preflight/resume': () => jsonResponse({ kind: 'ready' }),
+      '/api/v1/actions': (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response('', { status: 202 });
+      },
+    });
+    render(<ResumeView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByLabelText('Replace additional mounts'));
+    fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/edited' } });
+    fireEvent.click(screen.getByText('Add mount'));
+    fireEvent.change(screen.getByLabelText('Mount source 2'), { target: { value: '/host/x' } });
+    fireEvent.change(screen.getByLabelText('Mount destination 2'), { target: { value: '/work/x' } });
+    fireEvent.change(screen.getByLabelText('Resume target'), { target: { value: 'nitro' } });
+    expect(screen.getAllByLabelText(/^Remove mount/)).toHaveLength(1);
+    expect(screen.getByText(/[/]saved → [/]work/)).toBeInTheDocument();
+    expect(screen.getByText(/cannot attach directories.*[/]saved, [/]edited, [/]host[/]x/)).toBeInTheDocument();
+    const resumeButton = screen.getByRole('button', { name: 'Resume session' });
+    await waitFor(() => expect(resumeButton).toBeEnabled());
+    fireEvent.click(resumeButton);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({ target_id: 'nitro' });
+    expect(bodies[0].additional_mounts).toEqual([{ source: '/saved', destination: '/work', read_only: true }]);
+  });
+
   it('omits a draft override when switching to Nitro with no saved directories', async () => {
     seedStore([suspendedSummary()], [viewerTarget('t2'), viewerTarget('nitro', { kind: 'ssh-nitro', offers_attached_directories: false })]);
     const bodies: Record<string, unknown>[] = [];
@@ -406,7 +444,7 @@ describe('resume and session history', () => {
     fireEvent.change(screen.getByLabelText('Mount destination 1'), { target: { value: '/work/x' } });
     fireEvent.change(screen.getByLabelText('Resume target'), { target: { value: 'nitro' } });
     expect(screen.queryByLabelText('Replace additional mounts')).not.toBeInTheDocument();
-    expect(screen.queryByText(/cannot attach directories/)).not.toBeInTheDocument();
+    expect(screen.getByText(/cannot attach directories.*[/]host[/]x/)).toBeInTheDocument();
     const resumeButton = screen.getByRole('button', { name: 'Resume session' });
     await waitFor(() => expect(resumeButton).toBeEnabled());
     fireEvent.click(resumeButton);

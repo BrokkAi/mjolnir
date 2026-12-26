@@ -6,7 +6,6 @@ import {
   isSummaryRow,
   normalizeMountAccess,
   serializeAdditionalMount,
-  type AdditionalMount,
   type LaunchAvailability,
   type PreflightResume,
   type ResumeQueueDisposition,
@@ -15,7 +14,7 @@ import {
 } from '../../api/types';
 import { selectDetailLoading, selectDetailError, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
-import { DirectoriesLeftOut, MountsEditor } from '../new-session/MountsEditor';
+import { activeMounts, DirectoriesLeftOut, type MountDraft, mountDrafts, MountDraftEditor, omittedSources } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
 import { containerSizeOf, readSizeEdit, sizeFields } from '../containerSize';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
@@ -120,7 +119,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const [overrideSize, setOverrideSize] = useState(false);
   const [overrideMounts, setOverrideMounts] = useState(false);
   const [size, setSize] = useState(() => sizeFields(''));
-  const [mounts, setMounts] = useState<AdditionalMount[]>([]);
+  const [drafts, setDrafts] = useState<MountDraft[]>([]);
   const [actionError, setActionError] = useState('');
   const [resuming, setResuming] = useState(false);
 
@@ -171,7 +170,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     );
     setQueue('start');
     setSize(sizeFields(detail.target_id, containerSizeOf(detail.resource_allocation)));
-    setMounts((detail.additional_mounts ?? []).map(normalizeMountAccess));
+    setDrafts(mountDrafts((detail.additional_mounts ?? []).map(normalizeMountAccess)));
     setOverrideSize(false);
     setOverrideMounts(false);
   }, [detail, meta]);
@@ -213,6 +212,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const bareTarget = !!target?.requires_project_directory;
   const attachable = target ? target.offers_attached_directories : !bareTarget;
   const canOverrideMounts = !bareTarget && (attachable || !!detail?.additional_mounts?.length);
+  const mounts = useMemo(() => activeMounts(drafts, !attachable), [drafts, attachable]);
   const replacementMounts = canOverrideMounts && overrideMounts ? mounts : undefined;
   const targetBadge = availabilityOfTarget(target);
   const profileBadge = availabilityOfProfile(profile);
@@ -565,7 +565,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                           />
                           {t('Replace additional mounts')}
                         </label>
-                        {overrideMounts && <MountsEditor addable={attachable} mounts={mounts} onChange={setMounts} />}
+                        {overrideMounts && <MountDraftEditor drafts={drafts} removeOnly={!attachable} mounts={mounts} onChange={setDrafts} />}
                       </>
                     )}
                   </div>
@@ -573,7 +573,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
               )}
 
               {!bareTarget && !attachable && (
-                <DirectoriesLeftOut sources={(replacementMounts ?? detail.additional_mounts ?? []).map(mount => mount.source)} />
+                <DirectoriesLeftOut sources={omittedSources(replacementMounts ?? detail.additional_mounts ?? [], overrideMounts ? drafts : [])} />
               )}
               {bareTarget && !!detail.additional_mounts?.length && (
                 <p className="whitespace-pre-wrap break-words text-xs text-muted">

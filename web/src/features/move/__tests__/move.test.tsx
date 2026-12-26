@@ -730,6 +730,45 @@ describe('move session', () => {
     expect(screen.getByRole('heading', { name: 'Preparation' })).toBeInTheDocument();
   });
 
+  it('keeps container edits out of Nitro move preparation and restores the draft on return', async () => {
+    const row = liveRow('s1', { ...SESSION, compatible_resume_targets: ['t2', 'nitro'] });
+    useSessionStore.getState().applySnapshot(snapshot([row], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: [viewerTarget('t2'), viewerTarget('nitro', { kind: 'ssh-nitro', offers_attached_directories: false })],
+      bundles: [],
+    } }));
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        const selection = JSON.parse(String(init?.body));
+        selections.push(selection);
+        return jsonResponse({ ...preparation([]), selection });
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    const target = screen.getByLabelText('Target');
+    fireEvent.change(target, { target: { value: 't2' } });
+    fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/edited' } });
+    fireEvent.click(screen.getByText('Add mount'));
+    fireEvent.change(screen.getByLabelText('Mount source 2'), { target: { value: '/added' } });
+    fireEvent.change(screen.getByLabelText('Mount destination 2'), { target: { value: '/new' } });
+    fireEvent.click(screen.getByText('Add mount'));
+    fireEvent.change(target, { target: { value: 'nitro' } });
+    expect(screen.getByText(/cannot attach directories.*[/]host[/]x, [/]edited, [/]added/)).toBeInTheDocument();
+    expect(screen.getAllByLabelText(/^Remove mount/)).toHaveLength(1);
+    expect(screen.queryByLabelText('Mount source 1')).not.toBeInTheDocument();
+    fireEvent.change(target, { target: { value: 't2' } });
+    expect(screen.getByLabelText('Mount source 1')).toHaveValue('/edited');
+    expect(screen.getByLabelText('Mount source 2')).toHaveValue('/added');
+    expect(screen.getByLabelText('Mount source 3')).toHaveValue('');
+    fireEvent.change(target, { target: { value: 'nitro' } });
+    const prepare = screen.getByRole('button', { name: 'Prepare move' });
+    await waitFor(() => expect(prepare).toBeEnabled());
+    fireEvent.click(prepare);
+    await waitFor(() => expect(selections).toHaveLength(1));
+    expect(selections[0].additional_mounts).toEqual(SESSION.additional_mounts);
+  });
+
   it('allows only removal on Nitro and redraws Auto for Muse ACP after the last removal', async () => {
     useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
       profiles: [{ ...viewerProfile('m1'), harness_kind: 'muse' }, { ...viewerProfile('n1'), harness_kind: 'muse-native' }],
