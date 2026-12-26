@@ -159,10 +159,14 @@ func TestEvidenceSkipsRepliesThatDrawNothing(t *testing.T) {
 	}
 	unit := "\x1b[0m\u202c"
 	long := strings.Repeat(unit, 1000)
+	osc := "\x1b]0;" + strings.Repeat("a", 7000)
 	transcript = append(transcript,
 		[]string{long},
 		[]string{strings.Repeat(unit, 400), strings.Repeat(unit, 400), strings.Repeat(unit, 400)},
 		[]string{long + "\x1b[", "0m"},
+		[]string{osc, "bbb\x07"},
+		[]string{"\x1b[" + strings.Repeat("0", 7000), "0m"},
+		[]string{long + "\x1b(", "B"},
 		[]string{"\x1b[0m", "  ", "Shall I commit?"}, []string{"\n"})
 	s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
 	live := core.DefaultContextHistory()
@@ -210,6 +214,22 @@ func TestEvidenceSkipsRepliesThatDrawNothing(t *testing.T) {
 	}
 	if err := got.Validate(); err != nil {
 		t.Fatalf("worker evidence: %v", err)
+	}
+
+	// Text that ends a long invisible escape draws what follows it. Both
+	// sides keep that reply; the daemon keeps it whole, the worker trimmed.
+	for _, chunks := range [][]string{{osc, "bbb\x1b\\Done."}, {osc, "bbb\x1b", "\\Done."}} {
+		live := core.DefaultContextHistory()
+		live.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Set the title."}}})
+		id := "assistant:1"
+		for _, chunk := range chunks {
+			live.Assistant(&id, 1, chunk)
+		}
+		got := live.Evidence()
+		if err := got.Validate(); err != nil || len(got.Messages) != 2 ||
+			core.SanitizeTerminalText(got.Messages[1].Text) != core.SanitizeTerminalText(strings.Join(chunks, "")) {
+			t.Fatalf("%q: worker history %q, %v", chunks, got.Messages, err)
+		}
 	}
 }
 

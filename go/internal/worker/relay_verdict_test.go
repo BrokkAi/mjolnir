@@ -2112,6 +2112,8 @@ func TestGlideMessageSkipsRepliesThatDrawNothing(t *testing.T) {
 	settledReplyWithID(t, r, settledID("long"), long)
 	settledReplyWithID(t, r, settledID("split"), long+"\x1b[")
 	settledReplyWithID(t, r, settledID("split"), "0m")
+	settledReplyWithID(t, r, settledID("title"), "\x1b]0;"+strings.Repeat("a", 7000))
+	settledReplyWithID(t, r, settledID("title"), "bbb\x07")
 	settledReplyWithID(t, r, settledID("late"), "\x1b[0m")
 	settledReplyWithID(t, r, settledID("late"), "Tests pass.")
 	finishPrompt(r, "invisible")

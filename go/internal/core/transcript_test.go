@@ -307,6 +307,33 @@ func TestTerminalLineSanitizesControlsAndPreservesErrorDetails(t *testing.T) {
 	}
 }
 
+// A long reply that draws nothing is kept only by the escape it leaves open
+// (boundBlankPrefix). Whatever text follows, including a terminator split
+// across chunks, must draw something after it exactly when it would after
+// the whole reply.
+func TestTrailingOpenEscapeReadsLikeTheWholeText(t *testing.T) {
+	heads := []string{"", " \r", "\x1b", "\x1b[", "\x1b[38;5", "\x1b[1\n", "\x1b]0;title", "\x1b]0;a\x1b",
+		"\x1bP1$q", "\x1b_x", "\x1b(", "\x1b#", "\x1b (", "\x1b[0m", "\x1b]0;t\x07", "\x1b(B", "\u202c"}
+	nexts := []string{"", " ", "x", "m", "mx", "0;1mx", "\x07", "\x07x", "\x1b", "\x1b\\", "\\x", "Bx", "8x",
+		"\nx", "\r\nx", "\x18x", "\x1b[0mx", "\x1b]1;y"}
+	pad := strings.Repeat("\x1b[0m\u202c \x1b]0;title\x07", 3)
+	for _, head := range heads {
+		text := pad + head
+		if !VisibleTextBlank(text) {
+			t.Fatalf("%q draws something", text)
+		}
+		open := trailingOpenEscape(text)
+		if len(open) > 2 || !VisibleTextBlank(open) {
+			t.Fatalf("trailingOpenEscape(%q) = %q", text, open)
+		}
+		for _, next := range nexts {
+			if whole, kept := VisibleTextBlank(text+next), VisibleTextBlank(open+next); whole != kept {
+				t.Errorf("%q then %q: blank %t, after %q blank %t", head, next, whole, open, kept)
+			}
+		}
+	}
+}
+
 // A bidirectional control written raw reorders the text around it: U+202E
 // shows a title "abc\u202etxt.exe" as "abcexe.txt". Every way Mjolnir draws
 // text must remove or escape each one, as it does a C0 or C1 control, while

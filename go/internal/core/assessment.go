@@ -467,7 +467,7 @@ type ContextHistory struct {
 	// (VisibleTextBlank). A reply takes an entry only once it draws
 	// something, as in the evidence the daemon rebuilds; the entry then
 	// starts with this text, so it holds the reply as streamed. Past the
-	// size of an untrimmed message only its tail is kept
+	// size of an untrimmed message only the escape it leaves open is kept
 	// (boundBlankPrefix), never a trim marker.
 	OpenAssistantPrefix string `json:"open_assistant_prefix,omitempty"`
 	FinalReplyOmitted   bool   `json:"final_reply_omitted"`
@@ -772,22 +772,15 @@ func (h *ContextHistory) SetAsideReplies(throughOpen bool) {
 	}
 }
 
-// boundBlankPrefix keeps a reply that draws nothing within one untrimmed
-// message without a marker. Past that it keeps the tail, from its first
-// escape when the cut fell inside a sequence, so an escape split across
-// chunks still completes; the result always draws nothing.
+// boundBlankPrefix keeps a reply that draws nothing whole while it fits an
+// untrimmed message, so its entry holds the reply as streamed. Past that it
+// keeps only the escape sequence the text leaves open: later chunks read the
+// same after it, and it adds no trim marker.
 func boundBlankPrefix(text string) string {
 	if len(text) <= MessageHeadBytes+MessageTailBytes {
 		return text
 	}
-	tail := text[agentCeilCharBoundary(text, len(text)-MessageTailBytes):]
-	if VisibleTextBlank(tail) {
-		return tail
-	}
-	if index := strings.IndexByte(tail, 0x1b); index >= 0 && VisibleTextBlank(tail[index:]) {
-		return tail[index:]
-	}
-	return ""
+	return trailingOpenEscape(text)
 }
 
 // CloseAssistant ends the open reply: the next text starts a new entry, and
