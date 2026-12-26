@@ -684,7 +684,9 @@ func TestNitroHostWithOnlyADisabledSiblingSamplesItsSandboxPool(t *testing.T) {
 		},
 	}
 	config.DisabledTargets = map[string]struct{}{"nitro-raw": {}}
-	samplesPool := func(config core.Config) bool {
+	// samplesPool also reports whether the probe measures the bare
+	// sibling's own directories (#2949).
+	samplesPool := func(config core.Config) (pool bool, siblingPaths bool) {
 		controller := Controller{Config: config, State: core.NewStateState()}
 		capacityTargets := controller.DeploymentCapacityTargets()
 		if len(capacityTargets) != 1 {
@@ -698,15 +700,17 @@ func TestNitroHostWithOnlyADisabledSiblingSamplesItsSandboxPool(t *testing.T) {
 			t.Fatalf("one probe expected: %+v", host.Probes)
 		}
 		probe := host.Probes[0]
-		return strings.Contains(probe.Args[len(probe.Args)-1], "microvm.info=")
+		paths := host.StableIdentity.Connections[0].Paths
+		return strings.Contains(probe.Args[len(probe.Args)-1], "microvm.info="),
+			slices.Contains(paths, core.RemoteWorkersDirectory) || slices.Contains(paths, ".local/share/mjolnir/workspaces")
 	}
-	if !samplesPool(config) {
-		t.Fatal("a Nitro host with only a disabled sibling samples its pool")
+	if pool, siblingPaths := samplesPool(config); !pool || siblingPaths {
+		t.Fatalf("a Nitro host with only a disabled sibling samples its pool (%v) and not the sibling's directories (%v)", pool, siblingPaths)
 	}
 	// An enabled bare sibling runs sessions on the host's own memory.
 	config.DisabledTargets = map[string]struct{}{}
-	if samplesPool(config) {
-		t.Fatal("an enabled bare sibling samples the host's own memory")
+	if pool, siblingPaths := samplesPool(config); pool || !siblingPaths {
+		t.Fatalf("an enabled bare sibling samples the host's own memory (%v) and its directories (%v)", !pool, siblingPaths)
 	}
 }
 
