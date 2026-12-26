@@ -2966,17 +2966,33 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 	return found, nil
 }
 
+// gitFileMaxBytes is the largest .git file Git reads: read_gitfile_gently in
+// Git's setup.c refuses a larger one before it opens it (max_file_size).
+const gitFileMaxBytes = 1 << 20
+
 // openGitFile looks up the .git at path, following a link, and reads it when
-// it is a regular file, as Git does before it reads the folder the file
-// names. It returns the metadata of the .git and what the file holds, with
-// the error when the read fails. A .git folder is not read.
+// it is a regular file Git would read, as Git does before it reads the
+// folder the file names. It returns the metadata of the .git and what the
+// file holds, with the error when the read fails. A .git folder is not read,
+// nor a file larger than Git reads, which is left to Git.
 func openGitFile(path string) (fs.FileInfo, []byte, error) {
 	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > gitFileMaxBytes {
 		return info, nil, err
 	}
-	contents, err := os.ReadFile(path)
-	return info, contents, err
+	file, err := os.Open(path)
+	if err != nil {
+		return info, nil, err
+	}
+	contents, err := io.ReadAll(io.LimitReader(file, gitFileMaxBytes+1))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil || len(contents) > gitFileMaxBytes {
+		// The file grew past Git's limit after the lookup.
+		return info, nil, err
+	}
+	return info, contents, nil
 }
 
 // gitFilePointer is the path that the contents of a .git file name: all that
@@ -3002,32 +3018,28 @@ func gitPathIsAbsolute(path string) bool {
 // read from the .git file in folder, name: a relative path is joined to
 // folder, where the system resolves "..", as for Git, through any link.
 // Contents Git cannot parse are left to the Git command that follows.
-func gitFileRefusal(folder string, contents []byte) (bool, error) {
+func gitFileRefusal(folder string, contents []byte) error {
 	named, ok, err := gitFilePointer(contents)
 	if err != nil || !ok || named == "" {
-		return false, nil
+		return nil
 	}
 	gitDir := named
 	if !gitPathIsAbsolute(named) {
 		gitDir = gitJoin(folder, named)
 	}
-	stopsScans, err := gitFolderRefusal(gitDir)
+	err = gitFolderRefusal(gitDir)
 	if lookup, ok := errors.AsType[*fs.PathError](err); ok {
 		err = fmt.Errorf("gitdir %s: %w", named, lookup.Err)
 	}
-	return stopsScans, err
+	return err
 }
 
 // gitFolderRefusal is the refused read, wrapping fs.ErrPermission, among
-// those Git makes before it takes the folder at path for a repository, as
-// Git's is_git_directory does: it opens HEAD, reads the commondir file when
-// there is one, and searches objects and refs in the folder that file names,
-// or else in path. A refused commondir file stops Git in every command that
-// looks the repository up, which stopsScans reports; any other refusal only
-// makes the folder no repository. Any other failure is left to the Git
-// command that follows. Only a regular HEAD and commondir file are read, so
-// a pipe cannot block the check.
-func gitFolderRefusal(path string) (stopsScans bool, err error) {
+// those Git makes before it takes the folder at path for a repository: it
+// opens HEAD and searches objects and refs, as Git's is_git_directory does.
+// Any other failure is left to the Git command that follows. Only a regular
+// HEAD is opened, so a pipe cannot block the check.
+func gitFolderRefusal(path string) error {
 	// path can hold a link followed by "..", which the system resolves where
 	// the link leads, as it does for Git, so it is joined without cleaning.
 	head := gitJoin(path, "HEAD")
@@ -3039,33 +3051,16 @@ func gitFolderRefusal(path string) (stopsScans bool, err error) {
 		}
 	}
 	if errors.Is(err, fs.ErrPermission) {
-		return false, err
-	}
-	common := path
-	commondir := gitJoin(path, "commondir")
-	if info, err := os.Stat(commondir); err == nil && info.Mode().IsRegular() {
-		raw, err := os.ReadFile(commondir)
-		if errors.Is(err, fs.ErrPermission) {
-			return true, err
-		}
-		if named, err := core.FromGitBytes(bytes.TrimRight(raw, "\r\n")); err == nil && named != "" {
-			common = named
-			if !gitPathIsAbsolute(named) {
-				common = gitJoin(path, named)
-			}
-		}
-	} else if errors.Is(err, fs.ErrPermission) {
-		// A commondir link through a folder that cannot be searched.
-		return true, err
+		return err
 	}
 	for _, folder := range []string{"objects", "refs"} {
 		// Looking up "." in a folder needs only search permission, which
 		// is what Git asks for.
-		if _, err := os.Stat(gitJoin(gitJoin(common, folder), ".")); errors.Is(err, fs.ErrPermission) {
-			return false, err
+		if _, err := os.Stat(gitJoin(gitJoin(path, folder), ".")); errors.Is(err, fs.ErrPermission) {
+			return err
 		}
 	}
-	return false, nil
+	return nil
 }
 
 // hidingWorktreeFolder names the folder of the checkout that refuses the
@@ -4229,10 +4224,9 @@ type unreadableCheckoutError struct {
 	Folders  []string
 	Checkout string
 	Problems string
-	// stopsScans is whether every folder is a submodule that also stops
-	// Git's scans of the checkout: Git cannot open its .git file, or read
-	// the commondir file of its Git directory.
-	stopsScans bool
+	// gitFile is whether every folder is a submodule whose .git file Git
+	// cannot open, which also stops Git's scans of the checkout.
+	gitFile bool
 }
 
 func (e *unreadableCheckoutError) Error() string {
