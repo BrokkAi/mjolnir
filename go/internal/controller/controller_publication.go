@@ -344,10 +344,9 @@ func checkClonePublication(executor core.CommandExecutor, clone *core.ManagedWor
 }
 
 func checkWorkspacePublication(executor core.CommandExecutor, project *core.ProjectBundleSnapshot, groups map[string][]publicationEvidence) error {
-	// Repositories sharing an endpoint and SSH settings share its
-	// advertisement. Each still has to prove its own refs and commits
-	// against that endpoint.
-	advertisements := make(map[[2]string]map[string]string)
+	// Repositories sharing an endpoint share its advertisement. Each
+	// still has to prove its own refs and commits against that endpoint.
+	advertisements := make(map[string]map[string]string)
 	for _, repo := range project.Bundle.Repositories {
 		accepted := project.NetworkSources[repo.ID]
 		evidence := groups[repo.ID]
@@ -363,18 +362,14 @@ func checkWorkspacePublication(executor core.CommandExecutor, project *core.Proj
 		if err := checkDestinations(evidence, url, true); err != nil {
 			return err
 		}
-		// The checkout's own SSH settings reach the endpoint, so two
-		// checkouts of one endpoint may see different advertisements.
-		configFrom := existingDirectory(repo.Local)
-		key := [2]string{url, configFrom}
-		refs, ok := advertisements[key]
+		refs, ok := advertisements[url]
 		if !ok {
 			var err error
-			refs, err = workspacePublicationRefs(executor, url, configFrom)
+			refs, err = workspacePublicationRefs(executor, url)
 			if err != nil {
 				return err
 			}
-			advertisements[key] = refs
+			advertisements[url] = refs
 		}
 		var path string
 		if repo.Local != nil {
@@ -557,14 +552,14 @@ func publicationRefArgs(url string) []string {
 	return []string{"ls-remote", "--refs", "--", url, "refs/heads/*", "refs/tags/*", "refs/notes/*"}
 }
 
-func workspacePublicationRefs(executor core.CommandExecutor, url string, configFrom string) (map[string]string, error) {
+func workspacePublicationRefs(executor core.CommandExecutor, url string) (map[string]string, error) {
 	// Ask Git how it will expand insteadOf before making network contact.
 	probe := core.NewCommandSpec("git", []string{"ls-remote", "--get-url", "--", url}).WithPurpose("verify workspace remote identity")
 	output, err := executor.Execute(&probe)
 	if err != nil || output.Status != 0 || !sameWorkspaceURL(strings.TrimRight(string(output.Stdout), "\r\n"), url) {
 		return nil, errors.New("workspace remote identity could not be verified")
 	}
-	cmd, err := core.UnattendedRemoteGit(url, publicationRefArgs(url), executor, configFrom)
+	cmd, err := core.UnattendedRemoteGit(url, publicationRefArgs(url), executor)
 	if err != nil {
 		return nil, err
 	}

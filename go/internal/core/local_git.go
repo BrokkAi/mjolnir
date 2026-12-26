@@ -1286,17 +1286,6 @@ func UnattendedGitEnvironment(command *CommandSpec) {
 // already names an SSH command. command names its repository and settings
 // only with -C and -c before its subcommand.
 func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error {
-	return UnattendedNetworkGitFrom(command, executor, "")
-}
-
-// UnattendedNetworkGitFrom is UnattendedNetworkGit for a command that runs in
-// a repository of its own on behalf of the checkout configFrom, such as a
-// scratch repository that reads the checkout's remote: the core.sshCommand
-// that checkout's configuration sets is passed to the command as
-// GIT_SSH_COMMAND, as a fetch in the checkout would use it. An empty
-// configFrom is the command's own repository and configuration, where Git
-// finds the configured command itself.
-func UnattendedNetworkGitFrom(command *CommandSpec, executor CommandExecutor, configFrom string) error {
 	UnattendedGitEnvironment(command)
 	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {
 		return nil
@@ -1304,13 +1293,9 @@ func UnattendedNetworkGitFrom(command *CommandSpec, executor CommandExecutor, co
 	if _, set := command.Env["GIT_SSH_COMMAND"]; set {
 		return nil
 	}
-	value, configured, err := configuredGitSSHCommand(command, executor, configFrom)
+	configured, err := gitSSHCommandConfigured(command, executor)
 	if err != nil {
 		return err
-	}
-	if configured && configFrom != "" {
-		command.Env["GIT_SSH_COMMAND"] = value
-		return nil
 	}
 	if value, ok := LocalGitSSHCommand(configured); ok {
 		command.Env["GIT_SSH_COMMAND"] = value
@@ -1318,30 +1303,23 @@ func UnattendedNetworkGitFrom(command *CommandSpec, executor CommandExecutor, co
 	return nil
 }
 
-// configuredGitSSHCommand is the core.sshCommand Git finds in any scope (-c,
-// the repository, the user's or the system's configuration) when run as
-// command is, or in configFrom with command's -c settings when configFrom is
-// not empty. An empty value counts as configured: Git runs it and fails.
+// gitSSHCommandConfigured reports whether Git, run as command is, finds a
+// core.sshCommand in any scope: -c, the repository, the user's or the
+// system's configuration. An empty value counts: Git runs it and fails.
 // GIT_CONFIG is left out: `git config` reads only the file it names, which
 // the Git that reaches the remote never reads.
-func configuredGitSSHCommand(command *CommandSpec, executor CommandExecutor, configFrom string) (string, bool, error) {
+func gitSSHCommandConfigured(command *CommandSpec, executor CommandExecutor) (bool, error) {
 	var global []string
-	if configFrom != "" {
-		global = []string{"-C", configFrom}
-	}
 	for index := 0; index < len(command.Args); index += 2 {
 		option := command.Args[index]
 		if option != "-C" && option != "-c" {
 			if strings.HasPrefix(option, "-") {
-				return "", false, fmt.Errorf("cannot read core.sshCommand for a Git command that starts with %s; name the repository with -C and settings with -c", debugString(option))
+				return false, fmt.Errorf("cannot read core.sshCommand for a Git command that starts with %s; name the repository with -C and settings with -c", debugString(option))
 			}
 			break
 		}
 		if index+1 == len(command.Args) {
-			return "", false, fmt.Errorf("Git option %s has no value", option)
-		}
-		if option == "-C" && configFrom != "" {
-			continue
+			return false, fmt.Errorf("Git option %s has no value", option)
 		}
 		global = append(global, option, command.Args[index+1])
 	}
@@ -1355,21 +1333,15 @@ func configuredGitSSHCommand(command *CommandSpec, executor CommandExecutor, con
 	read = read.WithPurpose("read the SSH command Git uses")
 	output, err := executor.Execute(&read)
 	if err != nil {
-		return "", false, err
+		return false, err
 	}
 	switch output.Status {
 	case 0:
-		// Git ends the value with one line ending; anything else, spaces
-		// and an empty value included, is the value.
-		value := string(output.Stdout)
-		if line, ended := strings.CutSuffix(value, "\n"); ended {
-			value = strings.TrimSuffix(line, "\r")
-		}
-		return value, true, nil
+		return true, nil
 	case 1:
-		return "", false, nil
+		return false, nil
 	}
-	return "", false, fmt.Errorf("could not read core.sshCommand (Git exited with status %d): %s", output.Status, strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "\uFFFD")))
+	return false, fmt.Errorf("could not read core.sshCommand (Git exited with status %d): %s", output.Status, strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "\uFFFD")))
 }
 
 // NonInteractiveGitSSHCommand is the SSH command for Git that no one is

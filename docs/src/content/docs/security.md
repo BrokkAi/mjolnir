@@ -533,15 +533,14 @@ worker's own environment.
 A `core.sshCommand` in Git's configuration, such as one a checkout sets to use
 its own key or a jump host, also replaces the default when `GIT_SSH_COMMAND` is
 not set, as it does for your own `git fetch`. Mjolnir uses it for the Git
-commands it runs on the controller to ask a checkout's remote about its
-branches: default branch lookups, checkpoint base checks, managed worktree and
-publication checks, and `mj import`. When the project has a local checkout on
-the controller, the checkout's own setting applies, together with your global
-and system Git configuration; without one, or when the checkout has been moved
-or deleted, only your global and system configuration apply. The command runs
-as given, without the default's options, so a host key it has never seen is
-refused unless your own SSH settings accept it. The clone cache does not use it
-yet.
+commands it runs on the controller to ask a remote about its branches. Default
+branch lookups and managed worktree checks run in the checkout, so the
+checkout's own setting applies there. Three checks run Git outside the checkout
+(the source check of `mj import`, checkpoint base checks and workspace
+publication checks), so only your global and system Git configuration applies
+to them (#3131). The command runs as given, without the default's options, so a
+host key it has never seen is refused unless your own SSH settings accept it.
+The clone cache does not use it yet.
 
 No one is present to answer SSH for these commands, so Mjolnir runs them
 with `SSH_ASKPASS_REQUIRE=force` and `SSH_ASKPASS=false`, and on Linux and
