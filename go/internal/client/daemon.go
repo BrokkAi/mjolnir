@@ -1570,6 +1570,8 @@ type DaemonRefusal struct {
 	Message string
 	// Code names the refusal's reason when the daemon gave one.
 	Code string
+	// Final marks a refusal that the same request cannot get past.
+	Final bool
 }
 
 func (e DaemonRefusal) Error() string { return e.Message }
@@ -1595,6 +1597,19 @@ func IsElicitationNotPending(err error) bool {
 	return errors.As(err, &failure) && failure.Code != nil && *failure.Code == ElicitationNotPendingCode
 }
 
+// IsFinalRefusal is whether err, from a daemon handle of either kind, is a
+// refusal that the same request cannot get past, so nothing offers to send it
+// again: the daemon's own handle returns the refusal, a client's the HTTP
+// answer that marks it final, as it is or read as a DaemonRefusal.
+func IsFinalRefusal(err error) bool {
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusal.IsFinal()
+	}
+	var failure *HttpApiError
+	var refused DaemonRefusal
+	return (errors.As(err, &failure) && failure.Final) || (errors.As(err, &refused) && refused.Final)
+}
+
 // FailureCodeOf is the code a daemon answer carries for err: the fact the
 // client decides by, so the answer's words are free to change.
 func FailureCodeOf(err error) *string {
@@ -1607,7 +1622,7 @@ func FailureCodeOf(err error) *string {
 
 // refusalOf is the refusal for a failed HTTP answer, with its code.
 func refusalOf(failure *HttpApiError) DaemonRefusal {
-	refusal := DaemonRefusal{Message: failure.Message}
+	refusal := DaemonRefusal{Message: failure.Message, Final: failure.Final}
 	if failure.Code != nil {
 		refusal.Code = *failure.Code
 	}

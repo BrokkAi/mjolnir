@@ -4337,6 +4337,7 @@
     "The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered.": "A solicitação do revisor já havia terminado (respondida em outro lugar, retirada ou expirada), então esta resposta não foi entregue.",
     "The running daemon did not report profile login status: %v": "O daemon em execução não informou o status de login dos perfis: %v",
     "The running daemon is build %s; this client is build %s. %s": "O daemon em execução é o build %s; este cliente é o build %s. %s",
+    "The same settings cannot start this session. Dismiss, then follow the guidance below.": "Esta sessão não pode ser iniciada com as mesmas configurações. Dispense e depois siga as orientações abaixo.",
     "The session command queue could not accept the resend; try again": "A fila de comandos da sessão não pôde aceitar o reenvio; tente novamente",
     "The session command queue is full; the command was not sent": "A fila de comandos da sessão está cheia; o comando não foi enviado",
     "The session could not start.": "A sessão não pôde ser iniciada.",

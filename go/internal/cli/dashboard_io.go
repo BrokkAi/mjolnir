@@ -968,6 +968,9 @@ type dashboardCreateSessionUpdateRegistered struct {
 type dashboardCreateSessionUpdateFailed struct {
 	message     string
 	retryLaunch tui.DashboardAction
+	// final is whether the daemon refused the launch finally
+	// (client.IsFinalRefusal), so the dialog offers no Retry launch.
+	final bool
 }
 
 func (dashboardCreateSessionUpdateRemoteRepair) isDashboardCreateSessionUpdate() {}
@@ -2340,7 +2343,11 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 		}
 	case dashboardCreateSessionUpdateFailed:
 		c.dashboard.FinishArchiveRestore(update.retryLaunch)
-		c.dashboard.ShowLaunchFailure(update.message, update.retryLaunch)
+		if update.final {
+			c.dashboard.ShowFinalLaunchFailure(update.message)
+		} else {
+			c.dashboard.ShowLaunchFailure(update.message, update.retryLaunch)
+		}
 	}
 }
 

@@ -4337,6 +4337,7 @@
     "The reviewer's request had already ended (answered elsewhere, withdrawn, or expired), so this answer was not delivered.": "La demande du relecteur avait déjà pris fin (réponse donnée ailleurs, retirée ou expirée), cette réponse n'a donc pas été transmise.",
     "The running daemon did not report profile login status: %v": "Le démon en cours d'exécution n'a pas signalé l'état de connexion des profils : %v",
     "The running daemon is build %s; this client is build %s. %s": "Le démon en cours d'exécution est le build %s ; ce client est le build %s. %s",
+    "The same settings cannot start this session. Dismiss, then follow the guidance below.": "Cette session ne peut pas démarrer avec les mêmes paramètres. Fermez, puis suivez les indications ci-dessous.",
     "The session command queue could not accept the resend; try again": "La file de commandes de la session n'a pas pu accepter le renvoi ; réessayez",
     "The session command queue is full; the command was not sent": "La file de commandes de la session est pleine ; la commande n'a pas été envoyée",
     "The session could not start.": "La session n'a pas pu démarrer.",
