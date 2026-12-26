@@ -2659,7 +2659,7 @@
     },
     "%s ACP supports one workspace root; use a single-repository bundle without attached directories": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/core/move_profile_eligibility.go"
       ]
     },
     "%s Check %s.": {

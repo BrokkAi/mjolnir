@@ -271,7 +271,7 @@ type unavailableCopyBackend struct{ *profileBackend }
 
 func (b *unavailableCopyBackend) TerminalStartCreateSession(ctx context.Context, req client.CreateSessionRequest) (client.RegisteredSession, error) {
 	config := core.DefaultConfig()
-	_, _, err := ResolveCopiedSessionPlacement(ctx, &fakeSelectionBackend{}, &config, *req.ProviderOfProfile, req.Subagents, req.TargetTemplateID)
+	_, _, err := ResolveCopiedSessionPlacement(ctx, &fakeSelectionBackend{}, &config, *req.ProviderOfProfile, req.Subagents, NewSessionHost(req.TargetTemplateID, req.BundleID, req.ProjectDirectory, req.AdditionalMounts))
 	return client.RegisteredSession{}, err
 }
 
@@ -297,10 +297,10 @@ func (b *placementStatusBackend) TerminalStartCreateSession(ctx context.Context,
 	config := core.DefaultConfig()
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, "")
 	if req.Provider != nil {
-		_, err := ResolveProviderSessionSelection(ctx, &fakeSelectionBackend{}, &config, req.Provider, req.Subagents, req.TargetTemplateID)
+		_, err := ResolveProviderSessionSelection(ctx, &fakeSelectionBackend{}, &config, req.Provider, req.Subagents, NewSessionHost(req.TargetTemplateID, req.BundleID, req.ProjectDirectory, req.AdditionalMounts))
 		return client.RegisteredSession{}, err
 	}
-	_, _, err := ResolveCopiedSessionPlacement(ctx, &fakeSelectionBackend{}, &config, *req.ProviderOfProfile, req.Subagents, req.TargetTemplateID)
+	_, _, err := ResolveCopiedSessionPlacement(ctx, &fakeSelectionBackend{}, &config, *req.ProviderOfProfile, req.Subagents, NewSessionHost(req.TargetTemplateID, req.BundleID, req.ProjectDirectory, req.AdditionalMounts))
 	return client.RegisteredSession{}, err
 }
 

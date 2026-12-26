@@ -67,6 +67,10 @@ type ProviderProfileSelectionRequest struct {
 	ProfileID        *string            `json:"profile_id"`
 	TargetTemplateID *string            `json:"target_template_id"`
 	MoveSessionID    *string            `json:"move_session_id,omitempty"`
+	// BundleID and HasAdditionalMounts describe a new session's workspace, so
+	// the draw leaves out a harness that cannot open it. A Move ignores them.
+	BundleID            string `json:"bundle_id,omitempty"`
+	HasAdditionalMounts bool   `json:"has_additional_mounts,omitempty"`
 }
 
 // MarshalJSON refuses a nil Provider: Rust's provider is not an Option, so

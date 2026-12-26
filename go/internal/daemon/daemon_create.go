@@ -107,9 +107,10 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			}
 			request.ProfileID = profileID
 		}
+		host := server.NewSessionHost(request.TargetTemplateID, request.BundleID, request.ProjectDirectory, request.AdditionalMounts)
 		if request.ProviderOfProfile != nil {
 			drawPolicy := copiedDrawPolicy(&config, request.Subagents)
-			selected, notice, err := server.ResolveCopiedSessionPlacement(ctx, backend, &config, *request.ProviderOfProfile, drawPolicy, request.TargetTemplateID)
+			selected, notice, err := server.ResolveCopiedSessionPlacement(ctx, backend, &config, *request.ProviderOfProfile, drawPolicy, host)
 			if err != nil {
 				return client.RegisteredSession{}, err
 			}
@@ -132,7 +133,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 				}
 				config.Profiles = pinned
 			}
-			selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, request.Subagents, request.TargetTemplateID)
+			selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, request.Subagents, host)
 			if err != nil {
 				return client.RegisteredSession{}, err
 			}
@@ -143,9 +144,9 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			if !config.Subagents.PrimaryConfigured() {
 				return client.RegisteredSession{}, errors.New("Auto (Primary) requires at least one entry in [[subagents.primary]]")
 			}
-			selected, err := server.ResolvePrimarySessionSelection(ctx, server.CandidateHost{TargetTemplateID: request.TargetTemplateID}, backend, nil, config.Subagents.PrimaryChoices(), request.Subagents)
+			selected, err := server.ResolvePrimarySessionSelection(ctx, host, backend, nil, config.Subagents.PrimaryChoices(), request.Subagents)
 			if err != nil {
-				return client.RegisteredSession{}, errors.New(apiFailureMessage(err))
+				return client.RegisteredSession{}, err
 			}
 			primary = &primarySelection{selected: selected, backend: backend}
 			applyChosenProfile(&request, selected.ProfileID)
