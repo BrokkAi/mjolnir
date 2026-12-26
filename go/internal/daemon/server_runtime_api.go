@@ -6545,7 +6545,12 @@ func (a *ApiBackend) Transcript(ctx context.Context, sessionID string, afterSeq 
 }
 
 // Rust: `SubagentBackend::diff`.
-func (a *ApiBackend) Diff(ctx context.Context, sessionID string, options server.DiffOptions) (string, error) {
+func (a *ApiBackend) Diff(ctx context.Context, sessionID string, options server.DiffOptions, direct bool) (server.InnerResult[string, server.PreflightFailureController], error) {
+	diff, err := a.diff(ctx, sessionID, options)
+	return controllerAnswer(ctx, diff, err, direct, "session diff", sessionID)
+}
+
+func (a *ApiBackend) diff(ctx context.Context, sessionID string, options server.DiffOptions) (string, error) {
 	if err := a.requireLiveTarget(sessionID); err != nil {
 		return "", err
 	}
@@ -6568,7 +6573,12 @@ func (a *ApiBackend) Diff(ctx context.Context, sessionID string, options server.
 }
 
 // Rust: `SubagentBackend::export_patch`.
-func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string) (server.ExportPatch, error) {
+func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string, direct bool) (server.InnerResult[server.ExportPatch, server.PreflightFailureController], error) {
+	patch, err := a.exportPatch(ctx, sessionID)
+	return controllerAnswer(ctx, patch, err, direct, "session patch export", sessionID)
+}
+
+func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.ExportPatch, error) {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
 		return server.ExportPatch{}, server.ExportErrorRefused{Message: fmt.Sprintf("unknown session %s", sessionID)}
@@ -6603,7 +6613,12 @@ func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string) (server.
 }
 
 // Rust: `SubagentBackend::read_file`.
-func (a *ApiBackend) ReadFile(ctx context.Context, sessionID string, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
+func (a *ApiBackend) ReadFile(ctx context.Context, sessionID string, path string, mode checkpoint.FetchMode, direct bool) (server.InnerResult[checkpoint.FetchedPath, server.PreflightFailureController], error) {
+	fetched, err := a.readFile(ctx, sessionID, path, mode)
+	return controllerAnswer(ctx, fetched, err, direct, "session file read", sessionID)
+}
+
+func (a *ApiBackend) readFile(ctx context.Context, sessionID string, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
 	if err := a.requireLiveTarget(sessionID); err != nil {
 		return checkpoint.FetchedPath{}, err
 	}
@@ -6693,8 +6708,9 @@ func (a *ApiBackend) refreshSessionGithubToken(ctx context.Context, sessionID st
 }
 
 // Rust: `SubagentBackend::push_branch`.
-func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch string) (server.PushedBranch, error) {
-	return a.pushBranch(ctx, sessionID, branch, workerstaging.ControlWorker{})
+func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch string, direct bool) (server.InnerResult[server.PushedBranch, server.PreflightFailureController], error) {
+	pushed, err := a.pushBranch(ctx, sessionID, branch, workerstaging.ControlWorker{})
+	return controllerAnswer(ctx, pushed, err, direct, "session branch push", sessionID)
 }
 
 // pushBranch is PushBranch with the stager that installs the current build's
@@ -6767,7 +6783,12 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 }
 
 // Rust: `SubagentBackend::bundle`.
-func (a *ApiBackend) Bundle(ctx context.Context, sessionID string) (server.BundleExport, error) {
+func (a *ApiBackend) Bundle(ctx context.Context, sessionID string, direct bool) (server.InnerResult[server.BundleExport, server.PreflightFailureController], error) {
+	bundle, err := a.bundle(ctx, sessionID)
+	return controllerAnswer(ctx, bundle, err, direct, "session bundle export", sessionID)
+}
+
+func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.BundleExport, error) {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
 		return server.BundleExport{}, server.ExportErrorRefused{Message: fmt.Sprintf("unknown session %s", sessionID)}

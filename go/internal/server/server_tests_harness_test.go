@@ -309,20 +309,20 @@ func (*viewerTestBackend) StartStatus(context.Context, string) (sessionruntime.S
 func (*viewerTestBackend) Transcript(context.Context, string, uint64, int, []core.TranscriptRole, bool) (*core.TranscriptPage, error) {
 	return nil, nil
 }
-func (*viewerTestBackend) Diff(context.Context, string, DiffOptions) (string, error) {
-	return "", errUnused
+func (*viewerTestBackend) Diff(context.Context, string, DiffOptions, bool) (InnerResult[string, PreflightFailureController], error) {
+	return InnerResult[string, PreflightFailureController]{}, errUnused
 }
-func (*viewerTestBackend) ReadFile(context.Context, string, string, checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
-	return checkpoint.FetchedPath{}, errUnused
+func (*viewerTestBackend) ReadFile(context.Context, string, string, checkpoint.FetchMode, bool) (InnerResult[checkpoint.FetchedPath, PreflightFailureController], error) {
+	return InnerResult[checkpoint.FetchedPath, PreflightFailureController]{}, errUnused
 }
-func (*viewerTestBackend) PushBranch(context.Context, string, string) (PushedBranch, error) {
-	return PushedBranch{}, errUnused
+func (*viewerTestBackend) PushBranch(context.Context, string, string, bool) (InnerResult[PushedBranch, PreflightFailureController], error) {
+	return InnerResult[PushedBranch, PreflightFailureController]{}, errUnused
 }
-func (*viewerTestBackend) ExportPatch(context.Context, string) (ExportPatch, error) {
-	return ExportPatch{}, errUnused
+func (*viewerTestBackend) ExportPatch(context.Context, string, bool) (InnerResult[ExportPatch, PreflightFailureController], error) {
+	return InnerResult[ExportPatch, PreflightFailureController]{}, errUnused
 }
-func (*viewerTestBackend) Bundle(context.Context, string) (BundleExport, error) {
-	return BundleExport{}, errUnused
+func (*viewerTestBackend) Bundle(context.Context, string, bool) (InnerResult[BundleExport, PreflightFailureController], error) {
+	return InnerResult[BundleExport, PreflightFailureController]{}, errUnused
 }
 func (*viewerTestBackend) SetConfig(context.Context, string, string, string) error { return errUnused }
 func (*viewerTestBackend) SubagentHandedBack(context.Context, string) (bool, error) {

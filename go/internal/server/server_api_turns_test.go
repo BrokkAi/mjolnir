@@ -948,8 +948,9 @@ func TestSuspendResolveBlockersEndpointReturnsRefreshedPreflight(t *testing.T) {
 }
 
 // A browser reads why the controller refused a suspend preflight, a fix of
-// suspend blockers, a container upgrade preview, the project catalog or a file
-// upload in its own language, and an operation the controller could not
+// suspend blockers, a container upgrade preview, the project catalog, a file
+// upload, a file read, a session diff or a patch, branch or bundle export in
+// its own language, and an operation the controller could not
 // finish as just that, without the details of why: a host path, Git's output
 // or an SSH diagnostic. That answer is not the handoff refusal, which a browser asks
 // again after. A terminal, which authenticates over loopback, reads the
@@ -957,18 +958,23 @@ func TestSuspendResolveBlockersEndpointReturnsRefreshedPreflight(t *testing.T) {
 func TestAControllerAnswerWordsItsRefusalAndHidesWhyItCouldNotComplete(t *testing.T) {
 	const diagnostic = "inventory repository /home/private/project: git status failed: ssh: connect to host builder.invalid port 22: Connection refused"
 	for _, endpoint := range []struct {
-		method, path string
+		method, path, body string
 		// couldNot is the French answer to an operation that could not finish.
 		couldNot string
 		// readsSession: the route answers an unknown session before it asks.
 		readsSession bool
 	}{
-		{http.MethodGet, "/api/v1/sessions/%s/suspend-preflight", "le contrôleur n'a pas pu vérifier cette session", true},
-		{http.MethodPost, "/api/v1/sessions/%s/suspend-resolve-blockers", "le contrôleur n'a pas pu corriger les blocages de suspension de cette session", false},
-		{http.MethodGet, "/api/v1/sessions/%s/container-upgrade", "le contrôleur n'a pas pu vérifier cette session", true},
-		{http.MethodGet, "/api/v1/projects", "contrôleur indisponible", false},
-		{http.MethodPost, "/api/v1/projects?retry=true", "contrôleur indisponible", false},
-		{http.MethodPut, "/api/v1/sessions/%s/files?path=a.txt", "le contrôleur n'a pas pu écrire ce fichier", true},
+		{http.MethodGet, "/api/v1/sessions/%s/suspend-preflight", "", "le contrôleur n'a pas pu vérifier cette session", true},
+		{http.MethodPost, "/api/v1/sessions/%s/suspend-resolve-blockers", "", "le contrôleur n'a pas pu corriger les blocages de suspension de cette session", false},
+		{http.MethodGet, "/api/v1/sessions/%s/container-upgrade", "", "le contrôleur n'a pas pu vérifier cette session", true},
+		{http.MethodGet, "/api/v1/projects", "", "contrôleur indisponible", false},
+		{http.MethodPost, "/api/v1/projects?retry=true", "", "contrôleur indisponible", false},
+		{http.MethodPut, "/api/v1/sessions/%s/files?path=a.txt", "", "le contrôleur n'a pas pu écrire ce fichier", true},
+		{http.MethodGet, "/api/v1/sessions/%s/files?path=a.txt", "", "le contrôleur n'a pas pu lire ce chemin", false},
+		{http.MethodGet, "/api/v1/sessions/%s/diff", "", "le contrôleur n'a pas pu lire les modifications de cette session", false},
+		{http.MethodPost, "/api/v1/sessions/%s/export", `{"kind":"patch"}`, "le contrôleur n'a pas pu exporter le patch de cette session", false},
+		{http.MethodPost, "/api/v1/sessions/%s/export", `{"kind":"branch","branch":"work"}`, "le contrôleur n'a pas pu faire le push de cette branche", false},
+		{http.MethodPost, "/api/v1/sessions/%s/export", `{"kind":"bundle"}`, "le contrôleur n'a pas pu créer de bundle git de cette session", false},
 	} {
 		for _, test := range []struct {
 			name     string
@@ -1031,7 +1037,7 @@ func TestAControllerAnswerWordsItsRefusalAndHidesWhyItCouldNotComplete(t *testin
 			if test.name == "unknown session" && !endpoint.readsSession {
 				continue
 			}
-			t.Run(endpoint.method+" "+path+" "+test.name, func(t *testing.T) {
+			t.Run(endpoint.method+" "+path+" "+endpoint.body+" "+test.name, func(t *testing.T) {
 				answered := false
 				server := apiOptionsWithClientState(t, &FakeBackend{controllerAnswer: func(direct bool) (*PreflightFailureController, error) {
 					answered = true
@@ -1045,8 +1051,11 @@ func TestAControllerAnswerWordsItsRefusalAndHidesWhyItCouldNotComplete(t *testin
 				if test.loopback {
 					authorization = "Bearer terminal-token"
 				}
-				response := request(serve(server.options), endpoint.method, path,
-					map[string]string{"Authorization": authorization, "Accept-Language": "fr"}, "")
+				headers := map[string]string{"Authorization": authorization, "Accept-Language": "fr"}
+				if endpoint.body != "" {
+					headers["Content-Type"] = "application/json"
+				}
+				response := request(serve(server.options), endpoint.method, path, headers, endpoint.body)
 				if response.Code != test.status {
 					t.Fatalf("status = %d, want %d: %s", response.Code, test.status, response.Body.String())
 				}

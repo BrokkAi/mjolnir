@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -43,9 +44,20 @@ func (e controllerAnswerExports) ProjectCatalog(context.Context, bool, bool) (co
 	return core.ProjectCatalogView{}, e.err
 }
 
-// A suspend preflight, a fix of suspend blockers, a container upgrade preview
-// and the project catalog hand a refusal the person can act on, and a
-// handoff, to the request as they are, so the answer keeps the refusal's
+// SessionRecord is a session with no target, whose patch and bundle are read
+// from its checkpoint.
+func (controllerAnswerExports) SessionRecord(sessionID string) (core.SessionRecord, bool) {
+	return core.SessionRecord{ID: sessionID}, true
+}
+
+func (e controllerAnswerExports) CheckpointForExport(context.Context, core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error) {
+	return core.SessionRecord{}, nil, e.err
+}
+
+// A suspend preflight, a fix of suspend blockers, a container upgrade
+// preview, the project catalog and a patch or bundle export hand a refusal
+// the person can act on, and a handoff, to the request as they are, even
+// wrapped in an ExportErrorFailed, so the answer keeps the refusal's
 // words for the reader's language and the handoff's retry marks. A Git or SSH
 // failure is an operation that could not complete: the browser is told only
 // that, and the error chain stays in the daemon's log. A terminal reads the
@@ -83,6 +95,14 @@ func TestAControllerAnswerTellsARefusalFromAnOperationThatFailed(t *testing.T) {
 		}},
 		{"project catalog", func(ctx context.Context, backend *ApiBackend, direct bool) answer {
 			result, err := backend.ProjectCatalog(ctx, true, false, direct)
+			return answerOf(result.Failed, result.Err, err)
+		}},
+		{"session patch export", func(ctx context.Context, backend *ApiBackend, direct bool) answer {
+			result, err := backend.ExportPatch(ctx, "session-1", direct)
+			return answerOf(result.Failed, result.Err, err)
+		}},
+		{"session bundle export", func(ctx context.Context, backend *ApiBackend, direct bool) answer {
+			result, err := backend.Bundle(ctx, "session-1", direct)
 			return answerOf(result.Failed, result.Err, err)
 		}},
 	} {

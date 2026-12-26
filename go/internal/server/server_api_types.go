@@ -3,7 +3,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1158,17 +1157,6 @@ func (ExportErrorFailed) isExportError()  {}
 func (e ExportErrorRefused) Error() string { return e.Message }
 func (e ExportErrorFailed) Error() string  { return e.Err.Error() }
 func (e ExportErrorFailed) Unwrap() error  { return e.Err }
-
-// ApiFailureFromExportError is `From<ExportError> for ApiFailure`.
-func ApiFailureFromExportError(ctx context.Context, err ExportError) *ApiFailure {
-	switch err := err.(type) {
-	case ExportErrorRefused:
-		return ApiFailureConflict(err.Message)
-	case ExportErrorFailed:
-		return ApiFailureFromError(ctx, err.Err)
-	}
-	return ApiFailureFromError(ctx, err)
-}
 
 // FileQuery says which path on the session's target to read or list.
 type FileQuery struct {
