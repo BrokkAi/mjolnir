@@ -1778,9 +1778,24 @@ func PlanStatusOf(status acp.PlanEntryStatus) PlanStatus {
 // carriage return into a line break, and keeps line feeds, tabs and all other
 // text, including the invisible runes emoji and translations need.
 func SanitizeTerminalText(text string) string {
+	sanitized, _ := sanitizeTerminalText(text)
+	return sanitized
+}
+
+// trailingOpenEscape is the escape sequence text leaves open at its end, as
+// its introducer ("" when none is open). Text that follows reads the same
+// after it as after all of text: no sequence depends on the bytes before its
+// terminator.
+func trailingOpenEscape(text string) string {
+	_, open := sanitizeTerminalText(text)
+	return open
+}
+
+func sanitizeTerminalText(text string) (string, string) {
 	var sanitized strings.Builder
 	sanitized.Grow(len(text))
 	chars := []rune(text)
+	open := ""
 	for i := 0; i < len(chars); {
 		ch := chars[i]
 		i++
@@ -1791,7 +1806,7 @@ func SanitizeTerminalText(text string) string {
 			// and may nest these arbitrarily deep.
 			for {
 				var more bool
-				i, more = consumeEscapeBody(chars, i)
+				i, more, open = consumeEscapeBody(chars, i)
 				if !more {
 					break
 				}
@@ -1804,7 +1819,7 @@ func SanitizeTerminalText(text string) string {
 			sanitized.WriteRune(ch)
 		}
 	}
-	return sanitized.String()
+	return sanitized.String(), open
 }
 
 // VisibleTextBlank says whether text draws nothing but white space: it is
@@ -1822,17 +1837,21 @@ func SanitizeTerminalLine(text string) string {
 }
 
 // consumeEscapeBody consumes one escape sequence's body, after its
-// introducing ESC, from chars starting at index i. It returns the next index
-// and whether the body ended at another ESC, which introduces the next
-// sequence.
+// introducing ESC, from chars starting at index i. It returns the next index,
+// whether the body ended at another ESC, which introduces the next sequence,
+// and the sequence's introducer when chars end before it does.
 //
 // Dropping the ESC alone is not enough: an OSC payload (a build tool setting
 // the window title) or the second byte of a charset selection would
 // otherwise reach the transcript as visible text.
-func consumeEscapeBody(chars []rune, i int) (int, bool) {
-	if i >= len(chars) || endsEscape(chars[i]) {
-		// A trailing ESC with nothing after it, or one a line ends.
-		return i, false
+func consumeEscapeBody(chars []rune, i int) (int, bool, string) {
+	if i >= len(chars) {
+		// A trailing ESC with nothing after it yet.
+		return i, false, "\x1b"
+	}
+	if endsEscape(chars[i]) {
+		// An ESC a line ends.
+		return i, false, ""
 	}
 	ch := chars[i]
 	i++
@@ -1843,23 +1862,33 @@ func consumeEscapeBody(chars []rune, i int) (int, bool) {
 			final := chars[i]
 			i++
 			if final >= '@' && final <= '~' {
-				break
+				return i, false, ""
 			}
 		}
-		return i, false
+		if i >= len(chars) {
+			return i, false, "\x1b["
+		}
+		return i, false, ""
 	// OSC, DCS, SOS, PM, and APC all carry a string payload.
 	case ']', 'P', 'X', '^', '_':
-		return consumeStringBody(chars, i)
+		next, more, ended := consumeStringBody(chars, i)
+		if !ended {
+			return next, more, "\x1b" + string(ch)
+		}
+		return next, more, ""
 	// Two-byte sequences: charset selection (ESC ( B), ESC # 8, ESC SP F.
 	case '(', ')', '*', '+', '-', '.', '/', '#', '%', ' ':
-		if i < len(chars) && !endsEscape(chars[i]) {
+		if i >= len(chars) {
+			return i, false, "\x1b" + string(ch)
+		}
+		if !endsEscape(chars[i]) {
 			i++
 		}
-		return i, false
+		return i, false, ""
 	}
 	// Everything else is a complete one-byte escape: ESC 7, ESC 8, ESC M,
 	// ESC =.
-	return i, false
+	return i, false, ""
 }
 
 // endsEscape is whether ch aborts an escape sequence: a line break or a
@@ -1871,20 +1900,21 @@ func endsEscape(ch rune) bool {
 
 // consumeStringBody consumes a string payload, which ends at BEL or at ST
 // (ESC \). A line break or a cancel control aborts it instead, so one
-// malformed OSC cannot swallow the rest of a transcript.
-func consumeStringBody(chars []rune, i int) (int, bool) {
+// malformed OSC cannot swallow the rest of a transcript. It reports whether
+// the payload ended before chars did.
+func consumeStringBody(chars []rune, i int) (int, bool, bool) {
 	for i < len(chars) {
 		switch {
 		case endsEscape(chars[i]):
-			return i, false
+			return i, false, true
 		case chars[i] == '\x07':
-			return i + 1, false
+			return i + 1, false, true
 		case chars[i] == '\x1b':
-			return i + 1, true
+			return i + 1, true, true
 		}
 		i++
 	}
-	return i, false
+	return i, false, false
 }
 
 // MaterializedContentText is the text of stored prompt content blocks exactly

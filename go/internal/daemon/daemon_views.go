@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -904,6 +906,22 @@ func (r *RuntimeState) attachQuotaRefresh(refresh *async.Unbounded[quotaRefreshI
 	board.refresh = refresh
 }
 
+// The sentence for each poller that is not running, written once for every
+// surface that asks it for a refresh or a reading (#3040). The dashboard's
+// setup operations answer with serviceStopped, the web viewer's actions with
+// server.ActionOutcomeUnavailable: both a 503, worded in the reader's
+// language.
+var (
+	quotaServiceStopped    = l10n.Msg("the daemon's quota service is not running")
+	capacityServiceStopped = l10n.Msg("the daemon's capacity service is not running")
+)
+
+// serviceStopped is the failure for a request that needs the poller words
+// names, which is not running.
+func serviceStopped(words l10n.Message) error {
+	return server.NewApiFailureMsg(http.StatusServiceUnavailable, words)
+}
+
 // Ask the quota poller to probe now. The owner coalesces queued intents.
 // A request that carries the ID of one already taken in is a repeat: the
 // client could not tell that it arrived. It is dropped here, under the same
@@ -916,13 +934,13 @@ func (r *RuntimeState) requestQuotaRefresh(requestID string) (*client.QuotaRefre
 	board := r.quota.Lock()
 	defer r.quota.Unlock()
 	if board.refresh == nil {
-		return nil, errors.New("the daemon's quota service is not running")
+		return nil, serviceStopped(quotaServiceStopped)
 	}
 	if receipt, taken := board.refreshReceipts[requestID]; requestID != "" && taken {
 		return &receipt, nil
 	}
 	if err := board.refresh.Send(quotaRefreshIntentForce{}); err != nil {
-		return nil, fmt.Errorf("the daemon's quota service is not running: %w", err)
+		return nil, serviceStopped(quotaServiceStopped)
 	}
 	if requestID == "" {
 		return nil, nil
@@ -945,7 +963,7 @@ func (r *RuntimeState) probeQuotaProfiles(profileIDs []string, forced bool, requ
 	board := r.quota.Lock()
 	defer r.quota.Unlock()
 	if board.refresh == nil {
-		return errors.New("the daemon's quota service is not running")
+		return serviceStopped(quotaServiceStopped)
 	}
 	if requestID != "" {
 		profileIDs = slices.DeleteFunc(profileIDs, func(id string) bool {
@@ -957,7 +975,7 @@ func (r *RuntimeState) probeQuotaProfiles(profileIDs []string, forced bool, requ
 		}
 	}
 	if err := board.refresh.Send(quotaRefreshIntentProbeProfiles{profileIDs: profileIDs, forced: forced}); err != nil {
-		return fmt.Errorf("the daemon's quota service is not running: %w", err)
+		return serviceStopped(quotaServiceStopped)
 	}
 	if requestID != "" {
 		if board.probesTaken == nil {

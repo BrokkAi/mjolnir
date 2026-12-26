@@ -166,7 +166,7 @@ func (r *RuntimeState) CheckAvailability(ctx context.Context) error {
 // Rust: `SetupOperations::host_capacity`.
 func (r *RuntimeState) HostCapacity(ctx context.Context) ([]core.HostCapacityRow, error) {
 	if r.capacityFeed() == nil {
-		return nil, errors.New("the daemon capacity service is not running")
+		return nil, serviceStopped(capacityServiceStopped)
 	}
 	projection, err := r.runtimePublication()
 	if err != nil {
@@ -183,7 +183,7 @@ func (r *RuntimeState) HostCapacity(ctx context.Context) ([]core.HostCapacityRow
 // Rust: `SetupOperations::refresh_capacity`.
 func (r *RuntimeState) RefreshCapacity(ctx context.Context) error {
 	if feed := r.capacityFeed(); feed == nil || !feed.requestRefresh() {
-		return errors.New("the daemon capacity service is not running")
+		return serviceStopped(capacityServiceStopped)
 	}
 	return nil
 }

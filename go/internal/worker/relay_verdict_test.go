@@ -2093,6 +2093,71 @@ func TestGlideMessageResumesThroughToolAndRestart(t *testing.T) {
 	}
 }
 
+// A reply that draws nothing shows nothing to rate, and the reply before it
+// must not be rated again in its place, however long the invisible reply is.
+// Text that follows an invisible first chunk is still one message.
+func TestGlideMessageSkipsRepliesThatDrawNothing(t *testing.T) {
+	r := ratingRelay(t, t.TempDir())
+	defer r.Shutdown()
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+	submitRelay(r, "invisible", prompt("What was built?"))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("built"), "The worker.")
+	settledReplyWithID(t, r, settledID("reset"), "\x1b[0m")
+	settledReplyWithID(t, r, settledID("marks"), "\u202c\u2066")
+	settledReplyWithID(t, r, settledID("spaces"), "  ")
+	settledReplyWithID(t, r, settledID("spaces"), "\n")
+	long := strings.Repeat("\x1b[0m\u202c", 1000)
+	settledReplyWithID(t, r, settledID("long"), long)
+	settledReplyWithID(t, r, settledID("split"), long+"\x1b[")
+	settledReplyWithID(t, r, settledID("split"), "0m")
+	settledReplyWithID(t, r, settledID("title"), "\x1b]0;"+strings.Repeat("a", 7000))
+	settledReplyWithID(t, r, settledID("title"), "bbb\x07")
+	settledReplyWithID(t, r, settledID("late"), "\x1b[0m")
+	settledReplyWithID(t, r, settledID("late"), "Tests pass.")
+	finishPrompt(r, "invisible")
+	rated := map[string]string{}
+	for id, rating := range r.snapshot.PendingRatings {
+		_, replies := rating.Get().Evidence.Authorization.LatestExchange()
+		rated[id] = replies[len(replies)-1].Text
+	}
+	want := map[string]string{"agent:built": "The worker.", "agent:late": "\x1b[0mTests pass."}
+	if !reflect.DeepEqual(rated, want) {
+		t.Fatalf("rated %q, want %q", rated, want)
+	}
+}
+
+// A reply that draws nothing after a question leaves the question the turn's
+// question message: the request and its notification name the reply the
+// evidence ends with.
+func TestBlankReplyAfterAQuestionLeavesItTheQuestionMessage(t *testing.T) {
+	r := ratingRelay(t, t.TempDir())
+	defer r.Shutdown()
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+	submitRelay(r, "ask-commit", prompt("Fix the build."))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("question"), "Shall I commit?")
+	settledReplyWithID(t, r, settledID("reset"), "\x1b[0m")
+	rtMust(r.RecordCommandCompleted("ask-commit", core.RelayCommandOutcomePrompt{StopReason: "awaiting_input"}))
+	if message := r.snapshot.CompletedReplyMessage; message == nil || *message != "agent:question" {
+		t.Fatalf("completed reply message = %v", message)
+	}
+	request := r.snapshot.OpenRequest()
+	if request == nil || request.QuestionMessage == nil || *request.QuestionMessage != "agent:question" {
+		t.Fatalf("open request = %+v", request)
+	}
+	entries := r.snapshot.NotificationStack.Entries
+	if len(entries) == 0 || entries[len(entries)-1].Message != (core.EntryMessageFound{Value: "agent:question"}) {
+		t.Fatalf("notifications = %+v", entries)
+	}
+	messages := r.snapshot.AuthorizationContext().Messages
+	if last := messages[len(messages)-1]; last.Text != "Shall I commit?" {
+		t.Fatalf("evidence ends with %q", last.Text)
+	}
+}
+
 func TestGlideDisabledDoesNotBackfillMessagesOnReplay(t *testing.T) {
 	dir := t.TempDir()
 	r := settledClaudeRelay(t, dir)
