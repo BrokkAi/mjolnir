@@ -163,8 +163,7 @@ func TranscriptDisclosures(role core.ChatRole, lines []string, words *l10n.Messa
 		}
 		for i := 1; i < len(english); i++ {
 			line := english[i]
-			// The line review.DeclinedNotice, and review.BoundTail before
-			// it, ends a cut list with.
+			// The final line of a cut list in review.DeclinedNotice.
 			if line == "…[overrides truncated]…" {
 				truncated = true
 				break
