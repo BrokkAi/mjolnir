@@ -129,7 +129,7 @@ type fakeSelectionBackend struct {
 	// seconds, for the cold-start fallback; none is ready before that. nil
 	// is none.
 	staged         []stagedCandidates
-	discoveryFails bool
+	discoveryErr   error
 	telemetryStore *accounts.QuotaTelemetryStore
 	config         core.SubagentConfig
 	candidates     accounts.SubagentCandidates
@@ -208,8 +208,8 @@ func (b *fakeSelectionBackend) ProfileConfig(ctx context.Context, profile string
 		}
 		return core.ProfileConfig{}, errors.New("model-specific probe failed for this profile")
 	}
-	if b.discoveryFails {
-		return core.ProfileConfig{}, errors.New("model-specific probe failed: expired login")
+	if b.discoveryErr != nil {
+		return core.ProfileConfig{}, b.discoveryErr
 	}
 	var choices core.ProfileConfig
 	found := false
@@ -770,7 +770,7 @@ func TestAChildEffortComesFromTheEffortsItsOwnModelOffers(t *testing.T) {
 func TestDefaultEffortSpawnReportsAllFailedModelDiscoveries(t *testing.T) {
 	choice := core.SubagentChoice{Model: "no-effort"}
 	backend := &fakeSelectionBackend{
-		discoveryFails: true,
+		discoveryErr: errors.New("model-specific probe failed: expired login"),
 		config: core.SubagentConfig{
 			Straightforward: []core.SubagentChoice{choice},
 			Subtle:          []core.SubagentChoice{choice},
@@ -1777,5 +1777,50 @@ func TestCandidateLanguages(t *testing.T) {
 		if got := failure.wordedIn(l10n.For(l10n.Language(lang))).Message; got != want {
 			t.Errorf("%s: %s", lang, got)
 		}
+	}
+	const noEfforts = `model "flash" offers no effort choices; requested effort "high" is unavailable. `
+	const noEffortsFR = `le modèle "flash" ne propose aucun choix d'effort ; l'effort demandé "high" n'est pas disponible. `
+	for _, tc := range []struct {
+		name            string
+		efforts         []core.SessionConfigChoice
+		discoveryErr    error
+		english, french string
+	}{
+		{
+			name: "mismatch", efforts: effortChoices("low", "medium"),
+			english: `no enabled profile offers model "flash" with effort "high". a offers efforts: low, medium`,
+			french:  `aucun profil activé ne propose le modèle "flash" avec effort "high". a propose les efforts suivants : low, medium`,
+		},
+		{
+			name:    "none",
+			english: noEfforts + "a offers efforts: none",
+			french:  noEffortsFR + "a ne propose aucun effort",
+		},
+		{
+			name: "discovery", discoveryErr: l10n.NewError("Settings"),
+			english: noEfforts + `a: 503 Service Unavailable: could not read the efforts profile "a" offers for model "flash": Settings`,
+			french:  noEffortsFR + `a : 503 Service Unavailable : impossible de lire les efforts que le profil "a" propose pour le modèle "flash" : Paramètres`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := profileCandidate("a", percentLeft(80), "flash")
+			candidate.Choices.Efforts = tc.efforts
+			backend := &fakeSelectionBackend{
+				discoveryErr: tc.discoveryErr,
+				candidates:   accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{candidate}, Unavailable: unavailable},
+			}
+			_, err := resolveModelProfileSelectionFrom(t.Context(), backend, backend.candidates, nil, "flash",
+				effortRequirement{kind: effortRequirementExact, exact: "high"}, nil,
+				modelProfileCandidateSource{kind: candidateSourceSubagents}, nil, nil)
+			rejected := selectionFailure(t, err)
+			for lang, want := range map[l10n.Language]string{
+				"en": tc.english + "; b: its discovery returned nothing",
+				"fr": tc.french + " ; b : la détection n'a rien renvoyé",
+			} {
+				if got := rejected.wordedIn(l10n.For(lang)).Message; got != want {
+					t.Errorf("%s: got %q, want %q", lang, got, want)
+				}
+			}
+		})
 	}
 }

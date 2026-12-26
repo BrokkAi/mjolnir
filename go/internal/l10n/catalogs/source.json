@@ -3517,6 +3517,16 @@
         "internal/cli/ec2_destroy.go"
       ]
     },
+    "%s offers efforts: %s": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
+    "%s offers efforts: none": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "%s on %s": {
       "in": [
         "internal/client/settings_detection.go"

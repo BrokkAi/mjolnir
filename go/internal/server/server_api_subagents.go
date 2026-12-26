@@ -483,7 +483,7 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 		var reasons l10n.Message
 		for _, entry := range unavailable {
 			if _, ok := matching[entry.ProfileID]; ok {
-				reasons = appendReason(reasons, entry)
+				reasons = appendReason(reasons, l10n.Msg("%s: %s", entry.ProfileID, entry.Reason))
 			}
 		}
 		none := l10n.Msg("no profile in provider %s is currently available", poolName)
@@ -808,7 +808,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 			return true
 		})
 	}
-	var selectionErrors []string
+	var selectionErrors []l10n.Message
 	for len(eligible) > 0 || len(fallback) > 0 {
 		if len(eligible) == 0 {
 			eligible, fallback = fallback, nil
@@ -832,7 +832,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		efforts, err := modelEfforts(ctx, backend, &entry.candidate, entry.model.Value)
 		if err != nil {
 			reservation.Release()
-			selectionErrors = append(selectionErrors, fmt.Sprintf("%s: %v", entry.candidate.ProfileID, err))
+			selectionErrors = append(selectionErrors, effortDiscoveryFailure(entry.candidate.ProfileID, err))
 			continue
 		}
 		var effort *string
@@ -840,7 +840,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 			requested := *entry.choiceEffort
 			if !slices.ContainsFunc(efforts, func(choice core.SessionConfigChoice) bool { return choice.Value == requested }) {
 				reservation.Release()
-				selectionErrors = append(selectionErrors, fmt.Sprintf("%s offers efforts: %s", entry.candidate.ProfileID, effortNames(efforts)))
+				selectionErrors = append(selectionErrors, offeredEfforts(entry.candidate.ProfileID, efforts))
 				continue
 			}
 			effort = &requested
@@ -854,7 +854,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 			"every eligible profile is marked unhealthy: %s", strings.Join(unhealthy, "; "))
 	}
 	return SubagentSelection{}, ApiFailureBadRequestf(
-		"no eligible profile supports the configured model/effort pairs (%s)", strings.Join(selectionErrors, "; "))
+		"no eligible profile supports the configured model/effort pairs (%s)", joinReasons(selectionErrors))
 }
 
 func equalOptionalString(left, right *string) bool {
@@ -903,8 +903,15 @@ type modelProfileCandidateSource struct {
 // for a session, not every enabled profile.
 func (s modelProfileCandidateSource) configured() bool { return s.kind == candidateSourceSession }
 
-func appendReason(list l10n.Message, entry accounts.UnavailableProfile) l10n.Message {
-	item := l10n.Msg("%s: %s", entry.ProfileID, entry.Reason)
+func joinReasons(reasons []l10n.Message) l10n.Message {
+	var list l10n.Message
+	for _, item := range reasons {
+		list = appendReason(list, item)
+	}
+	return list
+}
+
+func appendReason(list, item l10n.Message) l10n.Message {
 	if list.IsZero() {
 		return item
 	}
@@ -1263,7 +1270,7 @@ func resolveModelProfileSelectionFrom(
 		draw = &drawContext{store: backend.QuotaTelemetryStore(), powerRanking: powerRanking, anchor: anchor, placement: placement, reviewerChoice: reviewerChoice}
 	}
 	offeredAnyEffort := false
-	var selectionErrors []string
+	var selectionErrors []l10n.Message
 	for len(matching) > 0 {
 		var reservation ReservationSlot
 		if draw != nil {
@@ -1315,12 +1322,9 @@ func resolveModelProfileSelectionFrom(
 	default:
 		words = l10n.Msg("no enabled profile offers model %s with %s.", core.RustDebugString(model), required)
 	}
-	var reasons l10n.Message
-	if len(selectionErrors) > 0 {
-		reasons = l10n.Msg("%s", strings.Join(selectionErrors, "; "))
-	}
+	reasons := joinReasons(selectionErrors)
 	for _, entry := range unavailable {
-		reasons = appendReason(reasons, entry)
+		reasons = appendReason(reasons, l10n.Msg("%s: %s", entry.ProfileID, entry.Reason))
 	}
 	return SubagentSelection{}, ApiFailureBadRequestf("%s %s", words, reasons)
 }
@@ -1336,7 +1340,7 @@ func chooseEffort(
 	inheritedEffort *string,
 	reviewerSource bool,
 	offeredAnyEffort *bool,
-	selectionErrors *[]string,
+	selectionErrors *[]l10n.Message,
 ) (effort *string, skip bool, err error) {
 	// A reviewer's effort is configured, not chosen: start with it as
 	// configured and let the harness report a value it rejects, rather than
@@ -1351,15 +1355,14 @@ func chooseEffort(
 		known := backend.CachedModelEfforts(candidate.candidate.ProfileID, candidate.model.Value)
 		if known != nil && !slices.ContainsFunc(*known, func(choice core.SessionConfigChoice) bool { return choice.Value == requested }) {
 			*offeredAnyEffort = true
-			*selectionErrors = append(*selectionErrors, fmt.Sprintf("%s offers efforts: %s",
-				candidate.candidate.ProfileID, effortNames(*known)))
+			*selectionErrors = append(*selectionErrors, offeredEfforts(candidate.candidate.ProfileID, *known))
 			return nil, true, nil
 		}
 		return &requested, false, nil
 	}
 	efforts, err := modelEfforts(ctx, backend, &candidate.candidate, candidate.model.Value)
 	if err != nil {
-		*selectionErrors = append(*selectionErrors, fmt.Sprintf("%s: %v", candidate.candidate.ProfileID, err))
+		*selectionErrors = append(*selectionErrors, effortDiscoveryFailure(candidate.candidate.ProfileID, err))
 		return nil, true, nil
 	}
 	*offeredAnyEffort = *offeredAnyEffort || len(efforts) > 0
@@ -1369,7 +1372,7 @@ func chooseEffort(
 		if slices.ContainsFunc(efforts, func(choice core.SessionConfigChoice) bool { return choice.Value == requested }) {
 			return &requested, false, nil
 		}
-		*selectionErrors = append(*selectionErrors, fmt.Sprintf("%s offers efforts: %s", candidate.candidate.ProfileID, effortNames(efforts)))
+		*selectionErrors = append(*selectionErrors, offeredEfforts(candidate.candidate.ProfileID, efforts))
 		return nil, true, nil
 	case effortRequirementDefault:
 		return nil, false, nil
@@ -1408,15 +1411,26 @@ func selection(harness core.HarnessKind, profileID, model string, effort *string
 	}
 }
 
-func effortNames(efforts []core.SessionConfigChoice) string {
+func effortDiscoveryFailure(profileID string, err error) l10n.Message {
+	// ApiFailure.Error puts the status before the message; its words hold
+	// only the message, so the status stays as written beside them.
+	detail := l10n.Msg("%s", err.Error())
+	var failure *ApiFailure
+	if errors.As(err, &failure) && failure.Error() == err.Error() && !failure.Words.IsZero() && failure.Words.English() == failure.Message {
+		detail = l10n.Msg("%s: %s", statusCodeDisplay(failure.Status), failure.Words)
+	}
+	return l10n.Msg("%s: %s", profileID, detail)
+}
+
+func offeredEfforts(profileID string, efforts []core.SessionConfigChoice) l10n.Message {
 	if len(efforts) == 0 {
-		return "none"
+		return l10n.Msg("%s offers efforts: none", profileID)
 	}
 	values := make([]string, len(efforts))
 	for index, choice := range efforts {
 		values[index] = choice.Value
 	}
-	return strings.Join(values, ", ")
+	return l10n.Msg("%s offers efforts: %s", profileID, strings.Join(values, ", "))
 }
 
 // childEffort is the effort a child starts with, from the efforts its model

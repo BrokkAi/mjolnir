@@ -1003,6 +1003,8 @@
     "%s needs --workspace NAME: every session lives in a workspace; this instance has none yet": "%s a besoin de --workspace NAME : chaque session appartient à un espace de travail ; cette instance n'en a pas encore",
     "%s new target": "%s nouvelle cible",
     "%s now allows %s inotify instances and %s kernel keys per user.": "%s autorise désormais %s instances inotify et %s clés du noyau par utilisateur.",
+    "%s offers efforts: %s": "%s propose les efforts suivants : %s",
+    "%s offers efforts: none": "%s ne propose aucun effort",
     "%s on %s": "%s sur %s",
     "%s on the machine": "%s sur la machine",
     "%s profile %s home must end in /%s (its XDG configuration directory)": "le répertoire personnel du profil %[1]s %[2]s doit se terminer par /%[3]s (son répertoire de configuration XDG)",
