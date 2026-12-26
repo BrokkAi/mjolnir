@@ -6322,6 +6322,7 @@
     "writing a relation brief for the reviewers…": "redactando un resumen de relaciones para los revisores…",
     "wrote %d bytes to %s": "se escribieron %d bytes en %s",
     "zone %s is outside the requested regions": "la zona %s está fuera de las regiones solicitadas",
+    "… [truncated]": "… [truncado]",
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": "←/→ pestañas · ↑/↓ sesiones · Enter abrir · Esc cerrar"
   },
   "name": "Español"

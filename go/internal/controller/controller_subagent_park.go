@@ -1427,7 +1427,10 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 			if moveDestination != nil {
 				boot.MoveOperationID = moveDestination.V1.OperationID
 			}
-			_, err := c.settleFailedUnpark(ctx, owner, sessionID, boot, observeErr, executor, &backend, workerRoot)
+			outcome, err := c.settleFailedUnpark(ctx, owner, sessionID, boot, observeErr, executor, &backend, workerRoot)
+			if outcome == failedWakePending && moveDestination == nil && err != nil {
+				err = &pendingWakeBoot{err}
+			}
 			return struct{}{}, err
 		}
 		// Rust keeps the observing connection until the closure ends.
@@ -1473,6 +1476,20 @@ func acquireContainerStartForWake(ctx context.Context, gate *async.Semaphore, ex
 		}
 	}
 }
+
+// ErrWakeBootPending marks a failed wake whose launched boot is still
+// pending: the session stays Running with its boot intent, and the session
+// actor, in this daemon or the next, settles that boot. When shutdown is what
+// stopped such a wake, the next daemon owns its outcome (#2937).
+var ErrWakeBootPending = errors.New("wake boot pending")
+
+// pendingWakeBoot is a pending wake's error, unchanged in its text and its
+// chain, that also matches ErrWakeBootPending (core.RetryScheduled's idiom).
+type pendingWakeBoot struct{ err error }
+
+func (p *pendingWakeBoot) Error() string        { return p.err.Error() }
+func (p *pendingWakeBoot) Unwrap() error        { return p.err }
+func (p *pendingWakeBoot) Is(target error) bool { return target == ErrWakeBootPending }
 
 // failedWakeBoot is the boot of a wake that failed.
 type failedWakeBoot struct {

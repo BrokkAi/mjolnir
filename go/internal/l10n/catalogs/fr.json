@@ -6322,6 +6322,7 @@
     "writing a relation brief for the reviewers…": "rédaction d'une note de relations pour les relecteurs…",
     "wrote %d bytes to %s": "%d octets écrits dans %s",
     "zone %s is outside the requested regions": "la zone %s est en dehors des régions demandées",
+    "… [truncated]": "… [tronqué]",
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": "←/→ onglets · ↑/↓ sessions · Enter ouvrir · Esc fermer"
   },
   "name": "Français"
