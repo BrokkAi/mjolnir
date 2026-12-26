@@ -463,7 +463,19 @@ type ContextHistory struct {
 	AuthorizationComplete   bool              `json:"authorization_complete"`
 	AssistantHistoryOmitted bool              `json:"assistant_history_omitted"`
 	OpenAssistantID         *string           `json:"open_assistant_id"`
-	FinalReplyOmitted       bool              `json:"final_reply_omitted"`
+	// PendingAssistantID names a reply that draws nothing so far
+	// (VisibleTextBlank). It takes an entry only once it draws something,
+	// as in the evidence the daemon rebuilds; until then it has no place in
+	// Messages and OpenAssistantID keeps naming the last reply with one.
+	// PendingAssistantText is its text, trimmed as an entry's is, so the
+	// entry becomes TrimMiddle of the whole reply however it was chunked.
+	// PendingAssistantEscape is the escape sequence the text leaves open
+	// (trailingOpenEscape), from which the next chunk's blankness is
+	// decided: the trimmed text cannot tell, its marker is visible.
+	PendingAssistantID     string `json:"pending_assistant_id,omitempty"`
+	PendingAssistantText   string `json:"pending_assistant_text,omitempty"`
+	PendingAssistantEscape string `json:"pending_assistant_escape,omitempty"`
+	FinalReplyOmitted      bool   `json:"final_reply_omitted"`
 	// SetAsideThrough is how many leading stored entries the person set
 	// aside without a message of their own (a dismissed `?` or an answered
 	// elicitation): an exclusive end position in Messages. Every method that
@@ -701,7 +713,7 @@ func (h *ContextHistory) HandbackUser(id string, prompt []schema.ContentBlock) {
 }
 
 func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock, handback bool) bool {
-	h.OpenAssistantID = nil
+	h.CloseAssistant()
 	var text strings.Builder
 	nonText := false
 	for _, block := range prompt {
@@ -760,6 +772,21 @@ func (h *ContextHistory) SetAsideReplies(throughOpen bool) {
 		fence = n - 1
 	}
 	h.SetAsideThrough = &fence
+	if throughOpen {
+		// The pending reply keeps its id, as the open one does.
+		h.PendingAssistantText, h.PendingAssistantEscape = "", ""
+	}
+}
+
+// CloseAssistant ends the open reply: the next text starts a new entry, and
+// a pending reply that drew nothing goes with it.
+func (h *ContextHistory) CloseAssistant() {
+	h.OpenAssistantID = nil
+	h.clearPendingAssistant()
+}
+
+func (h *ContextHistory) clearPendingAssistant() {
+	h.PendingAssistantID, h.PendingAssistantText, h.PendingAssistantEscape = "", "", ""
 }
 
 // ReaderView is the history as readers must see it. It is stored as written
@@ -795,6 +822,7 @@ func (h *ContextHistory) ReaderView() ContextHistory {
 	view := *h
 	view.Messages = messages
 	view.SetAsideThrough = nil
+	view.clearPendingAssistant()
 	if h.OpenAssistantID != nil {
 		open := *h.OpenAssistantID
 		view.OpenAssistantID = &open
@@ -807,6 +835,8 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) {
 	switch {
 	case id != nil:
 		resolved = *id
+	case h.PendingAssistantID != "":
+		resolved = h.PendingAssistantID
 	case h.OpenAssistantID != nil:
 		resolved = *h.OpenAssistantID
 	default:
@@ -825,9 +855,23 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) {
 		h.Messages[lastIndex].Role == "assistant" && h.Messages[lastIndex].ID == resolved {
 		last := &h.Messages[lastIndex]
 		appendTrimmed(&last.Text, text)
+		h.clearPendingAssistant()
 	} else {
+		// A reply that draws nothing so far is no message yet: it takes no
+		// entry, no budget and no place under MaxMessages.
+		reply, escape := "", ""
+		if h.PendingAssistantID == resolved {
+			reply, escape = h.PendingAssistantText, h.PendingAssistantEscape
+		}
+		appendTrimmed(&reply, text)
+		if VisibleTextBlank(escape + text) {
+			h.PendingAssistantID, h.PendingAssistantText = resolved, reply
+			h.PendingAssistantEscape = trailingOpenEscape(escape + text)
+			return
+		}
+		h.clearPendingAssistant()
 		h.FinalReplyOmitted = false
-		h.Messages = append(h.Messages, EvidenceMessage{ID: resolved, Role: "assistant", Text: TrimMiddle(text)})
+		h.Messages = append(h.Messages, EvidenceMessage{ID: resolved, Role: "assistant", Text: reply})
 	}
 	h.OpenAssistantID = &resolved
 	// Oldest assistant entries give way to the byte budget and the wire cap;
@@ -891,6 +935,8 @@ type Checkpoint struct {
 	LastReplyItemID      string `json:"last_reply_item_id,omitempty"`
 	LastReplyItemOrdinal uint64 `json:"last_reply_item_ordinal,omitempty"`
 	LastReplyItemKnown   bool   `json:"last_reply_item_known,omitempty"`
+	ReplyEscapeItem      string `json:"reply_escape_item,omitempty"`
+	ReplyEscape          string `json:"reply_escape,omitempty"`
 
 	PendingRatings   map[string]SharedSnapshot[TurnAssessment] `json:"pending_ratings,omitempty"`
 	PublishedRatings map[string]MessagePosition                `json:"published_ratings,omitempty"`

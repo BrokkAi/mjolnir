@@ -355,7 +355,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if reason, refused := eligibility.WorkspaceRefusal(profile.Kind, len(requestedMounts) != 0); refused {
 		return none, core.RefusalUnusableMsg(reason)
 	}
-	if err := core.ValidateAdditionalMounts(requestedMounts); err != nil {
+	if err := core.ValidateRequestedAdditionalMounts(target, source.AdditionalMounts, requestedMounts); err != nil {
 		return none, err
 	}
 	var containerUpgrade *core.ContainerUpgradePreview
@@ -847,7 +847,7 @@ func (c *Controller) moveLaunchRefusal(source *core.SessionRecord, profileID str
 	// Move refuses Windows sources and destinations first
 	// (EnsureSupportedOnWindowsTarget), so this refuses nothing yet; it keeps
 	// Move asking what every other launch asks once Windows can move.
-	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
+	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template.HostOS()); refused {
 		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, refusal)
 	}
 	var runtime *core.TargetRuntimeSettings

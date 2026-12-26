@@ -214,9 +214,17 @@ func TestAQuotaRefreshRequestWakesTheDaemonsPollerAndFailsWithoutOne(t *testing.
 	ctx := t.Context()
 	state := testRuntimeState(t)
 	api := startTestDashboardHTTPAPI(t, state)
-	if _, err := api.HTTP.RefreshQuota(ctx, ""); err == nil {
-		t.Fatal("no quota poller is attached, so nothing can probe")
+	refresh := func() error {
+		_, err := api.HTTP.RefreshQuota(ctx, "")
+		return err
 	}
+	probe := func() error {
+		return api.HTTP.ProbeQuotaProfiles(ctx, nil, false, "")
+	}
+	// No quota poller is attached, so nothing can probe: the dashboard is
+	// answered as the web viewer is (#3040).
+	checkStoppedService(t, refresh, "le service de quota du démon ne fonctionne pas")
+	checkStoppedService(t, probe, "le service de quota du démon ne fonctionne pas")
 
 	woken := async.NewUnbounded[quotaRefreshIntent]()
 	state.attachQuotaRefresh(woken)
@@ -237,6 +245,10 @@ func TestAQuotaRefreshRequestWakesTheDaemonsPollerAndFailsWithoutOne(t *testing.
 	if intent, ok, _ := woken.TryRecv(); ok {
 		t.Fatalf("an extra intent arrived: %#v", intent)
 	}
+	// A poller that has stopped taking intents is the same stopped service.
+	woken.Close()
+	checkStoppedService(t, refresh, "le service de quota du démon ne fonctionne pas")
+	checkStoppedService(t, probe, "le service de quota du démon ne fonctionne pas")
 	api.Stop(t)
 }
 
@@ -318,7 +330,8 @@ func TestRefreshCapacityTakesATargetIDFromARow(t *testing.T) {
 }
 
 // The capacity sibling: a known target whose poller has dropped its refresh
-// receiver is answered with the stopped service, not lifecycle advice (#3022).
+// receiver is answered with the stopped service, not lifecycle advice (#3022),
+// on the web viewer and on the dashboard alike (#3040).
 func TestRefreshCapacityWithAStoppedService(t *testing.T) {
 	isolateTestStore(t)
 	config := capacityConfig(map[string]core.TargetTemplate{"podman": core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "unused-test-image"}}})
@@ -330,6 +343,20 @@ func TestRefreshCapacityWithAStoppedService(t *testing.T) {
 	checkStoppedService(t, func() error {
 		return api.HTTP.PostJSONNoContent(t.Context(), "/api/v1/actions", server.ControllerActionRefreshCapacity{TargetID: "podman"})
 	}, "le service de capacité du démon ne fonctionne pas")
+	// The dashboard's Refresh is answered with the same sentence (#3040).
+	dashboard := startTestDashboardHTTPAPI(t, state)
+	defer dashboard.Stop(t)
+	checkStoppedService(t, func() error { return dashboard.HTTP.RefreshCapacity(t.Context()) },
+		"le service de capacité du démon ne fonctionne pas")
+	// So is its read of host capacity when no capacity service was started.
+	unstarted := startTestDashboardHTTPAPI(t, testRuntimeState(t))
+	defer unstarted.Stop(t)
+	checkStoppedService(t, func() error {
+		_, err := unstarted.HTTP.HostCapacity(t.Context())
+		return err
+	}, "le service de capacité du démon ne fonctionne pas")
+	checkStoppedService(t, func() error { return unstarted.HTTP.RefreshCapacity(t.Context()) },
+		"le service de capacité du démon ne fonctionne pas")
 }
 
 // checkStoppedService asserts a refresh answers a French page with 503 and

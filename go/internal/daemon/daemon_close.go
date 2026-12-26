@@ -775,7 +775,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 	cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (invocation == suspendInvocationRecovery && !recoveryAutoSuspended)
 	if err := checkSuspendPreparation(ctx, sessionID, cascadeOwned); err != nil {
 		if errors.Is(err, errWindowsCreateDestinationChanged) {
-			return nil, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.")
+			return nil, core.RefusalPreconditionf("The session placement changed during suspension preparation; retry the suspension.").Final()
 		}
 		return nil, err
 	}

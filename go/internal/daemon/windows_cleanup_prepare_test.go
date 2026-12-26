@@ -273,6 +273,9 @@ func TestWindowsSuspendPreparesBeforeAdmission(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "placement changed during suspension preparation") {
 		t.Fatalf("unprepared Windows suspend = %v", err)
 	}
+	if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() {
+		t.Fatalf("refusal invites a retry: %v", err)
+	}
 	snapshot, err := store.ActorSubmissionCheck(session.ID, nil)
 	if err != nil || snapshot.State == nil || *snapshot.State != core.SessionStateRunning || snapshot.CloseKind != nil {
 		t.Fatalf("unprepared suspend wrote an intent: %+v, %v", snapshot, err)

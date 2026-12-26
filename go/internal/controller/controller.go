@@ -1309,8 +1309,8 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}
 	// Before any session record: a harness with no launch on this host
 	// would otherwise fail only when the worker starts.
-	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
-		return SessionRegistration{}, core.RefusalUnusable(refusal)
+	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template.HostOS()); refused {
+		return SessionRegistration{}, core.RefusalUnusableMsg(refusal)
 	}
 	if !core.ManagedCloneSupported(template) && (branch != nil || launchBase != nil) {
 		return SessionRegistration{}, core.RefusalUnusablef(

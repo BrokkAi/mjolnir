@@ -53,7 +53,7 @@ func TestGitOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 	}
 	refresh := func(url string, token *string) func(core.CommandExecutor, *targets.FullDiskHost, string) error {
 		return func(executor core.CommandExecutor, host *targets.FullDiskHost, project string) error {
-			return refreshSourceOrigin(executor, managed(host, project).Target, project, url, token)
+			return refreshSourceOrigin(executor, managed(host, project).Target, project, url, fixedGithubToken(token))
 		}
 	}
 	token := "token"

@@ -31,14 +31,14 @@ const noticeOverridesBytes = 24 * 1024
 
 // validatedOverrides trims and bounds an `override_review` request, or says
 // how to fix it (the error text).
-func validatedOverrides(overrides []core.ReviewOverride) ([]core.ReviewOverride, error) {
+func validatedOverrides(overrides []core.ReviewOverride) ([]review.Declined, error) {
 	if len(overrides) == 0 {
 		return nil, errors.New("override_review needs at least one finding with a reason")
 	}
 	if len(overrides) > maxOverrides {
 		return nil, errors.New("override_review takes at most 32 findings; group related findings into one entry")
 	}
-	validated := make([]core.ReviewOverride, 0, len(overrides))
+	validated := make([]review.Declined, 0, len(overrides))
 	for _, entry := range overrides {
 		finding := strings.TrimSpace(entry.Finding)
 		reason := strings.TrimSpace(entry.Reason)
@@ -48,9 +48,9 @@ func validatedOverrides(overrides []core.ReviewOverride) ([]core.ReviewOverride,
 		case reason == "":
 			return nil, errors.New("every override_review entry needs a reason")
 		}
-		validated = append(validated, core.ReviewOverride{
-			Finding: review.BoundTail(finding, findingBytes, "finding"),
-			Reason:  review.BoundTail(reason, reasonBytes, "override reason"),
+		validated = append(validated, review.Declined{
+			Finding: review.BoundTailOf(finding, findingBytes, "…[finding truncated]…"),
+			Reason:  review.BoundTailOf(reason, reasonBytes, "…[override reason truncated]…"),
 		})
 	}
 	return validated, nil
@@ -73,7 +73,7 @@ func (s *HostState) OverridePush(sessionID string, path *string, overrides []cor
 		})
 }
 
-func runOverride(ctx context.Context, control sessionruntime.SessionManagerControl, link OperationLink, sessionID string, path *string, overrides []core.ReviewOverride) (any, error) {
+func runOverride(ctx context.Context, control sessionruntime.SessionManagerControl, link OperationLink, sessionID string, path *string, declined []review.Declined) (any, error) {
 	protocol, err := SessionProtocol(ctx, control, sessionID)
 	if err != nil {
 		return nil, err
@@ -106,7 +106,7 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 	}
 
 	// Continuation lines cannot impersonate a field or section boundary.
-	declined := review.DeclinedNotice(overrides, noticeOverridesBytes)
+	listed := review.DeclinedNotice(declined, noticeOverridesBytes)
 	repositories := make([]review.OverriddenRepository, 0, len(deltas))
 	for _, delta := range deltas {
 		base, head := "?", "?"
@@ -124,8 +124,8 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 	// findings, the synthesis and the repositories are what the reviewers and
 	// git wrote.
 	notice := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
-		declined, review.BoundTailWords(findings.ReviewID, 512, "…[review id truncated]…"),
-		review.BoundTailWords(findings.Synthesis, 16*1024, "…[overridden findings truncated]…"),
+		listed, review.BoundTailOf(findings.ReviewID, 512, "…[review id truncated]…").Words(),
+		review.BoundTailOf(findings.Synthesis, 16*1024, "…[overridden findings truncated]…").Words(),
 		review.OverriddenRepositories(repositories, 8*1024))
 	handle, err := control.Session(ctx, sessionID)
 	if err != nil {
@@ -149,6 +149,10 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 		} else if pair, held := findings.Trees[delta.Root]; held && pair[1] != "" {
 			headCommits[delta.Root] = pair[1]
 		}
+	}
+	overrides := make([]core.ReviewOverride, len(declined))
+	for i, entry := range declined {
+		overrides[i] = entry.Override()
 	}
 	if err := link.AskSaved(ctx, OperationRequestDeclineFindings{Overrides: overrides, HeadCommits: headCommits}); err != nil {
 		return nil, err

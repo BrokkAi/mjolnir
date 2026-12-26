@@ -1328,14 +1328,17 @@ func (t *lifecycleTask) run() {
 	case lifecycleKindUnpark:
 		// Unpark's last gate check is EndResumableWork("session unpark
 		// launch"), before BeginUnpark and StartWorkerDurably, so a handoff
-		// refusal means no launch was committed. The readiness wait after the
-		// launch holds no admission. When shutdown's cancel stopped it and the
-		// controller left the launched boot pending, the next daemon's actor
-		// settles that boot, so the wake did not fail (#2937). Every other
-		// failure is reported, whenever shutdown arrives.
+		// refusal means no launch was committed. When shutdown's cancel won
+		// the control, the wake did not fail if all it ended with is a
+		// cancellation: no step that settles a wake's failure for good ends
+		// so, and whoever asked for the wake asks the next daemon (#3014).
+		// Nor did it fail if the controller left its launched boot pending:
+		// the next daemon's actor settles that boot (#2937). Every other
+		// failure is reported, whenever shutdown arrives, and so is any
+		// failure of a wake a person or a failure cancelled first.
 		failure, failed := lifecycleFailureOfResult(result)
 		handedOff = failed && (isUpgradeHandoffRefusal(lifecycleResultError(result.Err)) ||
-			(shutdownCancel && failure.wakeBootPending))
+			(shutdownCancel && (failure.cancellationOnly || failure.wakeBootPending)))
 	default:
 	}
 	if handedOff && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup) {

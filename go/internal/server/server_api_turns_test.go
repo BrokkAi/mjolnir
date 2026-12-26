@@ -473,6 +473,58 @@ func TestAReviewThatCannotStartIsAConflictWithItsReason(t *testing.T) {
 	}
 }
 
+// A review the daemon refuses because an upgrade handoff is underway answers
+// as every other handoff does, in the reader's language, so the client asks
+// the next daemon instead of reporting a conflict.
+func TestAReviewRefusedByAnUpgradeHandoffAnswersTheHandoff(t *testing.T) {
+	handoff, ok := core.RefusalOf(core.UpgradeHandoffWaitingRefusal())
+	if !ok {
+		t.Fatal("the handoff refusal is not a refusal")
+	}
+	for _, test := range []struct{ language, message string }{
+		{"en", "the Mjolnir daemon is being replaced by an upgrade; ask again"},
+		{"fr", "le démon Mjolnir est remplacé par une mise à niveau ; refaites la demande"},
+		{"es", "el daemon de Mjolnir se está reemplazando por una actualización; vuelve a pedirlo"},
+	} {
+		t.Run(test.language, func(t *testing.T) {
+			app, server := apiApp(t, &FakeBackend{}, nil)
+			done := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/review",
+				map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": test.language}, "")
+			receiveAction(t, server.actions).Reply.Send(ActionOutcomeRefused{Refusal: handoff})
+			response := awaitResponse(t, done)
+			if response.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503: %s", response.Code, response.Body.String())
+			}
+			if got := response.Header().Get("Retry-After"); got != "1" {
+				t.Fatalf("Retry-After = %q, want 1", got)
+			}
+			if got := response.Header().Get(UpgradeHeader); got != "pending" {
+				t.Fatalf("%s = %q, want pending", UpgradeHeader, got)
+			}
+			want, err := json.Marshal(map[string]string{"error": test.message, "code": DaemonHandoffCode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireJSONEqual(t, response.Body.String(), string(want))
+		})
+	}
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	listener := httptest.NewServer(app)
+	defer listener.Close()
+	daemon, err := client.NewHttpDaemonClient(listener.URL, "test-api-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := spawnRequest(func() error {
+		return daemon.StartTurnReview(context.Background(), "session-1")
+	})
+	receiveAction(t, server.actions).Reply.Send(ActionOutcomeRefused{Refusal: handoff})
+	var failure *client.HttpApiError
+	if err := response.Await(t); !errors.As(err, &failure) || !failure.IsHandoff() {
+		t.Fatalf("error = %v, want a handoff the client asks the next daemon about", err)
+	}
+}
+
 func TestReviewStatusReportsTheOpenReviewOrNone(t *testing.T) {
 	app, server := apiApp(t, &FakeBackend{}, nil)
 	get := func() *httptest.ResponseRecorder {

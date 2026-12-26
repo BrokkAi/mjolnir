@@ -842,15 +842,17 @@ func TestUnparkHandoffWithOpenGateHasNoNoticeButFailureDoes(t *testing.T) {
 	}
 }
 
-// Shutdown can stop a wake after its durable launch, while it waits for the
+// Shutdown can stop a wake before its launch, which leaves nothing to settle
+// and its requester to ask again, or after it, while the wake waits for the
 // worker without upgrade admission. The controller then leaves the boot
-// pending, the worker may be running, and the next daemon's actor settles it,
-// so the conversation must not hear that the wake failed: not after a graceful
-// stop, which leaves the gate open and the notice's row writable, nor after a
-// handoff, which closes the gate and would send the notice straight to the
-// attached worker. Any other failure is reported even when shutdown follows
-// it, and so is a pending wake whose owner cancelled it before shutdown came.
-func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
+// pending, the worker may be running, and the next daemon's actor settles it.
+// Either way the conversation must not hear that the wake failed: not after a
+// graceful stop, which leaves the gate open and the notice's row writable, nor
+// after a handoff, which closes the gate and would send the notice straight to
+// the attached worker. Any other failure is reported even when shutdown
+// follows it, and so is a pending wake whose owner cancelled it before
+// shutdown came.
+func TestUnparkStoppedByShutdownReportsNoFailedWake(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
@@ -868,9 +870,11 @@ func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 		failedChild    = "88888888888888888888888888888888"
 		cancelledChild = "99999999999999999999999999999999"
 		handedOffChild = "77777777777777777777777777777777"
+		preparingChild = "44444444444444444444444444444444"
+		gateChild      = "33333333333333333333333333333333"
 	)
 	// The work below never runs the worker, so the children need no target.
-	children := []string{stoppedChild, failedChild, cancelledChild, handedOffChild}
+	children := []string{stoppedChild, failedChild, cancelledChild, handedOffChild, preparingChild, gateChild}
 	for _, id := range children {
 		child := runtimeTestSession(id, workspace.ID, core.SessionStateParked)
 		subagent := runtimeTestSubagent(id, parkTestParent)
@@ -880,30 +884,55 @@ func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 	}
 	// Each child already has an actor, as one does once its worker attaches.
 	state, manager, _ := storeRuntimeWithManager(t, children...)
+	// Daemon exit closes the session gate for good, so the case that closes
+	// it has a runtime of its own.
+	gateState, gateManager, _ := storeRuntimeWithManager(t, gateChild)
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	pending := fmt.Errorf("check whether the failed unpark worker exited: interrupted: %w", controller.ErrWakeBootPending)
 	// The handoff closes the gate, so it runs last.
 	for _, spec := range []struct {
-		name        string
-		id          string
-		result      error
-		ownerCancel bool
-		handoff     bool
-		notices     int
+		name         string
+		id           string
+		result       error
+		ownerCancel  bool
+		handoff      bool
+		beforeLaunch bool
+		closeGate    bool
+		notices      int
 	}{
-		{"daemon stop", stoppedChild, pending, false, false, 0},
-		{"failure", failedChild, errors.New("worker exited before it was ready"), false, false, 1},
-		{"owner cancel", cancelledChild, pending, true, false, 1},
-		{"handoff", handedOffChild, pending, false, true, 0},
+		{"daemon stop", stoppedChild, pending, false, false, false, false, 0},
+		{"daemon stop before launch", preparingChild, nil, false, false, true, false, 0},
+		{"session gate closed before launch", gateChild, nil, false, false, true, true, 0},
+		{"failure", failedChild, errors.New("worker exited before it was ready"), false, false, false, false, 1},
+		{"owner cancel", cancelledChild, pending, true, false, false, false, 1},
+		{"handoff", handedOffChild, pending, false, true, false, false, 0},
 	} {
 		t.Run(spec.name, func(t *testing.T) {
+			state, manager := state, manager
+			if spec.closeGate {
+				state, manager = gateState, gateManager
+			}
 			logs := &lifecycleLogBuffer{}
 			slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 			ctx, cancel := context.WithTimeout(t.Context(), parkTestTimeout)
 			defer cancel()
 			launched := make(chan struct{})
+			if spec.beforeLaunch {
+				// Another operation holds the session, so the wake's
+				// preparation waits for it and never reaches a launch.
+				hold, refusal := state.sessionGate().TryEnterForeground(spec.id, "test hold", core.LifecycleOriginPerson)
+				if refusal != nil {
+					t.Fatalf("hold the session: %v", refusal)
+				}
+				defer hold.Release()
+				close(launched)
+			}
 			watch, err := state.startOrJoinLifecycle(ctx, spec.id, lifecycleKindUnpark, func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				if spec.beforeLaunch {
+					t.Error("the wake ran while another operation held the session")
+					return nil, errors.New("unexpected wake")
+				}
 				executor := newDaemonStageReportingExecutor(core.ProcessExecutor{}, state, id)
 				if err := executor.EndResumableWork("session unpark launch"); err != nil {
 					return nil, err
@@ -926,7 +955,16 @@ func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer watch.Close()
-			parkTestWait(t, launched, "wake launch")
+			parkTestWait(t, launched, "wake launch or preparation")
+			if spec.closeGate {
+				// Daemon exit closes the session gate before it interrupts
+				// the lifecycles, and the closed gate alone ends the wake's
+				// preparation.
+				state.sessionGate().Close()
+				if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err == nil {
+					t.Fatal("interrupted wake reported success")
+				}
+			}
 			if spec.handoff {
 				core.UpgradeGate().BeginDraining()
 				if !core.UpgradeGate().TryClose() {
