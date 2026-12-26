@@ -587,12 +587,24 @@ func sharedDirectories(roots, temp []string) ([]sharedDirectory, error) {
 	return shared, nil
 }
 
+// The daemon joins a relative request to the first root before sending it.
+func requestedPath(path string, roots []string) string {
+	if len(roots) > 0 {
+		if relative, ok := gitStripPrefix(path, roots[0]); ok {
+			if relative == "" {
+				return "."
+			}
+			path = relative
+		}
+	}
+	return strings.ToValidUTF8(path, "�")
+}
+
 // openFetchPath resolves path after symlinks and opens it only inside one of
 // roots or temp. With keep, path must also be in a keep directory without going
 // through a link.
 func openFetchPath(path string, roots, temp []string, keep bool) (*fetchTarget, error) {
-	// The temporary directory is usually `/tmp` itself; a refusal names each
-	// directory once.
+	// The temporary directory is usually `/tmp` itself.
 	seen := map[string]struct{}{}
 	repeated := func(root string) bool {
 		key := archivePathKey(root)
@@ -608,20 +620,19 @@ func openFetchPath(path string, roots, temp []string, keep bool) (*fetchTarget, 
 	}
 	resolved, err := core.Canonicalize(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, SessionExportErrorRefused(fmt.Sprintf("%s does not exist on the session's target", path))
+		return nil, sessionRefused("%s does not exist on the session's target", requestedPath(path, roots))
 	}
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s: %w", path, err)}
 	}
 	within := slices.IndexFunc(shared, func(directory sharedDirectory) bool { return archivePathStartsWith(resolved, directory.path) })
 	if within < 0 {
-		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is outside the directories a session shares: %s",
-			path, strings.Join(slices.Concat(roots, temp), ", ")))
+		return nil, sessionRefused("%s is outside the directories a session shares", requestedPath(path, roots))
 	}
 	opened := resolved
-	linked := SessionExportErrorRefused(fmt.Sprintf("%s goes through a symbolic link, not a keep directory", strings.ToValidUTF8(path, "�")))
+	linked := sessionRefused("%s goes through a symbolic link, not a keep directory", requestedPath(path, roots))
 	if keep {
-		if opened, err = keepPath(path); err != nil {
+		if opened, err = keepPath(path, roots); err != nil {
 			return nil, err
 		}
 		// Only a link leads from a keep directory to another root.
@@ -648,8 +659,8 @@ func openFetchPath(path string, roots, temp []string, keep bool) (*fetchTarget, 
 // directory. A link from `.mj` down stays in the result, for openBelow to
 // refuse: Suspend deletes such a link and not what it leads to, so its
 // contents are not a preview of what is lost.
-func keepPath(path string) (string, error) {
-	outside := SessionExportErrorRefused(fmt.Sprintf("%s is not in a .mj/keep directory", strings.ToValidUTF8(path, "�")))
+func keepPath(path string, roots []string) (string, error) {
+	outside := sessionRefused("%s is not in a .mj/keep directory", requestedPath(path, roots))
 	// Cleaning would undo a link that a `..` follows.
 	if slices.Contains(core.PathComponents(path), "..") {
 		return "", outside
@@ -712,7 +723,7 @@ func fetchSessionPath(path string, roots, temp []string, mode FetchMode, payload
 		}
 		kind = FetchedKindDirectory
 	default:
-		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is neither a regular file nor a directory", display))
+		return nil, sessionRefused("%s is neither a regular file nor a directory", requestedPath(path, roots))
 	}
 	fetched, err := FetchedPathFromFile(kind, target.path, payload)
 	if err != nil {
@@ -762,13 +773,13 @@ func ReadSessionLines(path string, roots, temp []string, startLine, endLine *uin
 		start = *startLine
 	}
 	if start == 0 {
-		return ReadLinesResult{}, SessionExportErrorRefused("start_line is 1-based; it must be at least 1")
+		return ReadLinesResult{}, sessionRefused("start_line is 1-based; it must be at least 1")
 	}
 	end := ^uint64(0)
 	if endLine != nil {
 		end = *endLine
 		if end < start {
-			return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("end_line %d is before start_line %d", end, start))
+			return ReadLinesResult{}, sessionRefused("end_line %d is before start_line %d", end, start)
 		}
 	}
 	target, err := openFetchPath(path, roots, temp, false)
@@ -778,10 +789,10 @@ func ReadSessionLines(path string, roots, temp []string, startLine, endLine *uin
 	defer target.close()
 	display := target.display()
 	if target.info.IsDir() {
-		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is a directory; use fetch with ls=true to list it, or fetch to copy it", display))
+		return ReadLinesResult{}, sessionRefused("%s is a directory; use fetch with ls=true to list it, or fetch to copy it", requestedPath(path, roots))
 	}
 	if !target.info.Mode().IsRegular() {
-		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("%s is neither a regular file nor a directory", display))
+		return ReadLinesResult{}, sessionRefused("%s is neither a regular file nor a directory", requestedPath(path, roots))
 	}
 	file, _, err := openRegularFile(target.dir, target.name, target.info)
 	if err != nil {
@@ -806,7 +817,7 @@ func ReadSessionLines(path string, roots, temp []string, startLine, endLine *uin
 		cutSet         bool
 		text           utf8Stream
 	)
-	binary := SessionExportErrorRefused(fmt.Sprintf("%s is a binary file; use fetch to copy it", display))
+	binary := sessionRefused("%s is a binary file; use fetch to copy it", requestedPath(path, roots))
 	reader := bufio.NewReaderSize(file, 32*1024)
 	for {
 		segment, readErr := reader.ReadSlice('\n')
@@ -886,10 +897,10 @@ func ReadSessionLines(path string, roots, temp []string, startLine, endLine *uin
 		}
 	}
 	if start > max(totalLines, 1) {
-		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("start_line %d is past the end of the file (total_lines=%d)", start, totalLines))
+		return ReadLinesResult{}, sessionRefused("start_line %d is past the end of the file (total_lines=%d)", start, totalLines)
 	}
 	if byteOffset > startLineBytes {
-		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("byte_offset %d is past the end of line %d, which has %d bytes", byteOffset, start, startLineBytes))
+		return ReadLinesResult{}, sessionRefused("byte_offset %d is past the end of line %d, which has %d bytes", byteOffset, start, startLineBytes)
 	}
 	if cutSet {
 		if complete := completeRunes(content); complete < len(content) {
@@ -908,7 +919,7 @@ func ReadSessionLines(path string, roots, temp []string, startLine, endLine *uin
 		}
 	}
 	if byteOffset > 0 && len(content) > 0 && !utf8.RuneStart(content[0]) {
-		return ReadLinesResult{}, SessionExportErrorRefused(fmt.Sprintf("byte_offset %d falls inside a UTF-8 character of line %d", byteOffset, start))
+		return ReadLinesResult{}, sessionRefused("byte_offset %d falls inside a UTF-8 character of line %d", byteOffset, start)
 	}
 	result := ReadLinesResult{
 		Path:        display,

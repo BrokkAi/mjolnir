@@ -17,14 +17,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 )
 
-// refusedMessage is the message of the `ExportError::Refused` err is.
+// refusedMessage is the English message of the core.Refusal err is.
 func refusedMessage(t *testing.T, err error) string {
 	t.Helper()
-	var refused server.ExportErrorRefused
+	var refused core.Refusal
 	if !errors.As(err, &refused) {
 		t.Fatalf("expected a refusal, got %#v", err)
 	}
-	return refused.Message
+	return refused.Message()
 }
 
 func exportRootAndPathOf(t *testing.T, layout *controller.SessionExportLayout, path string) [2]string {
@@ -119,19 +119,18 @@ func TestAFileExportResolvesARelativePathAgainstTheAgentsDirectory(t *testing.T)
 		t.Errorf("bundle ./src/../src/main.rs = %v", got)
 	}
 
-	// Above the workspace root is refused, and the refusal names both the
-	// boundary and the directory the path was resolved in.
+	// Above the workspace root is refused, naming the directory the path was
+	// resolved in relative to the workspace, and no absolute path.
 	for _, escape := range []string{"../../etc/passwd", "../.."} {
 		_, _, err := exportRootAndPath(&bundle, escape)
 		if err == nil {
 			t.Fatalf("%s must be refused, not attempted", escape)
 		}
 		message := refusedMessage(t, err)
-		if !strings.Contains(message, "/workspace") || !strings.Contains(message, "/workspace/app") {
-			t.Errorf("the refusal names the boundary and the directory searched: %s", message)
+		if message != escape+" climbs above the session workspace; it was resolved in app" {
+			t.Errorf("unexpected refusal: %s", message)
 		}
 	}
-
 	// A one-repository layout has no sibling to reach, and its workspace root
 	// is the parent directory holding the user's other projects, not a boundary
 	// Hel owns. `..` stops at the agent's directory there.
@@ -140,13 +139,15 @@ func TestAFileExportResolvesARelativePathAgainstTheAgentsDirectory(t *testing.T)
 		t.Fatal("a single-repository layout must not reach outside its own directory")
 	}
 	message := refusedMessage(t, err)
-	if !strings.Contains(message, "/home/dev/project") {
-		t.Errorf("the refusal names the boundary: %s", message)
+	if message != "../other-project/.env climbs above the directory the agent runs in" {
+		t.Errorf("unexpected refusal: %s", message)
 	}
-	if strings.Contains(message, "/home/dev/other-project") {
-		t.Errorf("the refusal does not suggest the path was looked for: %s", message)
+	for _, path := range []string{"../x", "/etc/x"} {
+		_, _, err := exportRootAndPath(&bare, path)
+		if message := refusedMessage(t, err); strings.Contains(message, "/home/dev") {
+			t.Errorf("the refusal of %q names the agent directory: %s", path, message)
+		}
 	}
-
 	// The boundary itself is a directory a fetch can archive.
 	for _, boundary := range []struct {
 		layout *controller.SessionExportLayout
@@ -185,44 +186,53 @@ func TestAFileExportResolvesARelativePathAgainstTheAgentsDirectory(t *testing.T)
 func TestAWorkerRefusalIsReadWithoutTheLogLinesBesideIt(t *testing.T) {
 	// F-13: with `RUST_LOG=debug` the worker's log shared standard error with
 	// its refusal, and the 409 began with a DEBUG line.
-	refused := func(stdout string, stderr string) string {
+	refused := func(stdout string, stderr string, worded bool) string {
 		t.Helper()
 		_, err := workerOutput(core.CommandOutput{
 			Status: checkpoint.ExportRefusedExitCode,
 			Stdout: []byte(stdout),
 			Stderr: []byte(stderr),
 		}, "branch export")
-		var refusal server.ExportErrorRefused
+		var refusal core.Refusal
 		if !errors.As(err, &refusal) {
 			t.Fatalf("a refusal, not %#v", err)
 		}
-		return refusal.Message
+		if refusal.Words().IsZero() == worded || server.ApiFailureFromError(t.Context(), err).Status != 409 {
+			t.Fatalf("unexpected refusal for %q: %#v", stdout, refusal)
+		}
+		return refusal.Message()
 	}
 	var logs bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	const log = "2026-09-23T19:52:35Z DEBUG mj_core::targets: target command finished\n"
-	if got := refused("no push remote configured\n", log+"no push remote configured\n"); got != "no push remote configured" {
+	if got := refused("no push remote configured\n", log+"no push remote configured\n", false); got != "no push remote configured" {
 		t.Errorf("stdout reason = %q", got)
 	}
 	// A worker from before the change says it only on standard error.
-	if got := refused("", "no push remote configured\n"); got != "no push remote configured" {
+	if got := refused("", "no push remote configured\n", false); got != "no push remote configured" {
 		t.Errorf("stderr reason = %q", got)
 	}
-	if got := refused("", ""); got != "branch export was refused by the target" {
+	if got := refused("", "", true); got != "the target refused this request" {
 		t.Errorf("no reason = %q", got)
+	}
+	const legacy = `{"refusal":{"format":"x"}} is not a regular file`
+	if got := refused(legacy, "", false); got != legacy {
+		t.Errorf("legacy reason = %q", got)
+	}
+	if got := refused("", log+legacy, false); got != log+legacy {
+		t.Errorf("legacy stderr = %q", got)
 	}
 	if logged := logs.String(); logged != "" {
 		t.Errorf("a refusal with nothing more to say was logged: %s", logged)
 	}
-	// A push the remote branch is ahead of: the caller reads the worker's
-	// reason, and Git's output, which names the remote's path, reaches only
-	// the daemon's log, once.
-	const reason = `branch "work" on remote "origin" already has commits that are not in this session; choose a different branch name or reconcile the remote branch`
+	// A private diagnostic belongs only in the daemon log.
+	const reason = "a\nb is not a regular file"
+	const fixture = `{"refusal":{"format":"%s is not a regular file","args":[{"s":"a\nb"}]}}` + "\n"
 	const git = "push the session branch: ! [rejected] HEAD -> work (fetch first)\nerror: failed to push some refs to '/home/private/origin.git'"
-	if got := refused(reason+"\n", log+git+"\n"); got != reason {
-		t.Errorf("behind reason = %q", got)
+	if got := refused(fixture, log+git+"\n", true); got != reason {
+		t.Errorf("structured reason = %q", got)
 	}
 	if logged := logs.String(); strings.Count(logged, "level=") != 1 || !strings.Contains(logged, "level=INFO") || !strings.Contains(logged, "/home/private/origin.git") {
 		t.Errorf("the diagnostic is not logged once at INFO: %s", logged)
@@ -236,14 +246,11 @@ func TestSessionDiffReportsAnOlderWorkersUsageErrorAsAnUpgradeRefusal(t *testing
 		Stderr: []byte("error: unexpected argument '--path=-literal' found"),
 	}
 	_, err := workerOutput(output, "session diff")
-	var refusal server.ExportErrorRefused
+	var refusal core.Refusal
 	if !errors.As(err, &refusal) {
 		t.Fatalf("expected an upgrade refusal, got %#v", err)
 	}
-	if !strings.Contains(refusal.Message, "session diff") {
-		t.Errorf("the refusal does not name the purpose: %s", refusal.Message)
-	}
-	if !strings.Contains(refusal.Message, "resume the session to upgrade") {
-		t.Errorf("the refusal does not say how to proceed: %s", refusal.Message)
+	if !strings.Contains(refusal.Message(), "resume the session to upgrade") {
+		t.Errorf("the refusal does not say how to proceed: %s", refusal.Message())
 	}
 }

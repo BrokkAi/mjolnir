@@ -26,7 +26,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -74,9 +73,9 @@ func (s controlStager) StageControlWorker(_ core.CommandExecutor, _ *core.Target
 
 func exportErrorReason(t *testing.T, err error) (string, bool) {
 	t.Helper()
-	var refused server.ExportErrorRefused
+	var refused core.Refusal
 	if errors.As(err, &refused) {
-		return refused.Message, true
+		return refused.Message(), true
 	}
 	return "", false
 }

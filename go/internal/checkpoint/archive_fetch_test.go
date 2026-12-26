@@ -77,7 +77,7 @@ func fetchRefusal(t testing.TB, fetched *FetchedPath, err error) string {
 	if !errors.As(err, &refused) {
 		t.Fatalf("expected a refusal, got %v, %v", fetched, err)
 	}
-	return string(refused)
+	return refused.Error()
 }
 
 func openFetchedZip(t testing.TB, fetched *FetchedPath) *zip.Reader {
@@ -464,7 +464,7 @@ func TestASessionReadDoesNotFollowALinkPlantedForAReportRoot(t *testing.T) {
 			if test.content == "" {
 				for _, err := range []error{err, fetchErr} {
 					var refused SessionExportErrorRefused
-					if !errors.As(err, &refused) || !strings.Contains(string(refused), "outside the directories a session shares") {
+					if !errors.As(err, &refused) || !strings.Contains(refused.Error(), "outside the directories a session shares") {
 						t.Errorf("read %q, listed %+v: %v", result.Content, fetched, err)
 					}
 				}

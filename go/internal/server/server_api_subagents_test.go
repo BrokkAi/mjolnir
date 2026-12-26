@@ -346,7 +346,7 @@ func (b *fakeSelectionBackend) Transcript(ctx context.Context, sessionID string,
 }
 
 func (b *fakeSelectionBackend) Diff(ctx context.Context, sessionID string, options DiffOptions, direct bool) (InnerResult[string, PreflightFailureController], error) {
-	return InnerResult[string, PreflightFailureController]{}, ExportErrorRefused{Message: "not used in this test"}
+	return InnerResult[string, PreflightFailureController]{}, core.RefusalPrecondition("not used in this test")
 }
 
 func (b *fakeSelectionBackend) ReadContextFile(ctx context.Context, sessionID, path string) ([]byte, error) {
@@ -357,19 +357,19 @@ func (b *fakeSelectionBackend) ReadContextFile(ctx context.Context, sessionID, p
 }
 
 func (b *fakeSelectionBackend) ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode, direct bool) (InnerResult[checkpoint.FetchedPath, PreflightFailureController], error) {
-	return InnerResult[checkpoint.FetchedPath, PreflightFailureController]{}, ExportErrorRefused{Message: "not used in this test"}
+	return InnerResult[checkpoint.FetchedPath, PreflightFailureController]{}, core.RefusalPrecondition("not used in this test")
 }
 
 func (b *fakeSelectionBackend) PushBranch(ctx context.Context, sessionID, branch string, direct bool) (InnerResult[PushedBranch, PreflightFailureController], error) {
-	return InnerResult[PushedBranch, PreflightFailureController]{}, ExportErrorRefused{Message: "not used in this test"}
+	return InnerResult[PushedBranch, PreflightFailureController]{}, core.RefusalPrecondition("not used in this test")
 }
 
 func (b *fakeSelectionBackend) ExportPatch(ctx context.Context, sessionID string, direct bool) (InnerResult[ExportPatch, PreflightFailureController], error) {
-	return InnerResult[ExportPatch, PreflightFailureController]{}, ExportErrorRefused{Message: "not used in this test"}
+	return InnerResult[ExportPatch, PreflightFailureController]{}, core.RefusalPrecondition("not used in this test")
 }
 
 func (b *fakeSelectionBackend) Bundle(ctx context.Context, sessionID string, direct bool) (InnerResult[BundleExport, PreflightFailureController], error) {
-	return InnerResult[BundleExport, PreflightFailureController]{}, ExportErrorRefused{Message: "not used in this test"}
+	return InnerResult[BundleExport, PreflightFailureController]{}, core.RefusalPrecondition("not used in this test")
 }
 
 // pct is `Some(remaining)`.

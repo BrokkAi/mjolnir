@@ -286,7 +286,7 @@ func TestAWorkspaceUploadAnswersHowItsAdmissionAndSessionFailed(t *testing.T) {
 		t.Errorf("a failure after the requester left is not logged once at WARN with its chain: %s", logged)
 	}
 	result, err := upload(workspaceUploadExports{unknown: true}, false)
-	var refused server.ExportErrorRefused
+	var refused core.Refusal
 	if result.Failed || !errors.As(err, &refused) || server.ApiFailureFromError(t.Context(), err).Status != http.StatusConflict {
 		t.Errorf("an upload to a session the daemon does not know answered %#v, %v", result, err)
 	}

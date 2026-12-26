@@ -18,7 +18,7 @@ func readLinesRefusal(t *testing.T, err error, want string) {
 	if !errors.As(err, &refused) {
 		t.Fatalf("expected a refusal, got %v", err)
 	}
-	if !strings.Contains(string(refused), want) {
+	if !strings.Contains(refused.Error(), want) {
 		t.Fatalf("refusal %q does not contain %q", refused, want)
 	}
 }

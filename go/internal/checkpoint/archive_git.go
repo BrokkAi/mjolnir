@@ -33,6 +33,7 @@ import (
 	"lukechampine.com/blake3"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
@@ -5636,9 +5637,21 @@ type SessionExportError interface {
 	isSessionExportError()
 }
 
-// SessionExportErrorRefused is a refusal with its reason. The conversion
-// `SessionExportErrorRefused(reason)` is Rust's `SessionExportError::refused`.
-type SessionExportErrorRefused string
+// SessionExportErrorRefused is a refusal with its reason. Words is what the
+// caller reads, worded in its language, and never names a path the caller did
+// not give or an OS or Git error; Err, when set, is that detail, which only
+// the daemon's log keeps.
+type SessionExportErrorRefused struct {
+	Words l10n.Message
+	Err   error
+}
+
+// sessionRefused is the refusal l10n.Msg(format, args...) words.
+func sessionRefused(format l10n.Text, args ...any) SessionExportErrorRefused {
+	return SessionExportErrorRefused{Words: l10n.Msg(format, args...)}
+}
+
+func (e SessionExportErrorRefused) Unwrap() error { return e.Err }
 
 // SessionExportErrorFailed is any other failure (Rust: From<anyhow::Error>).
 type SessionExportErrorFailed struct {
@@ -5648,7 +5661,7 @@ type SessionExportErrorFailed struct {
 func (SessionExportErrorRefused) isSessionExportError() {}
 func (SessionExportErrorFailed) isSessionExportError()  {}
 
-func (e SessionExportErrorRefused) Error() string { return string(e) }
+func (e SessionExportErrorRefused) Error() string { return e.Words.English() }
 func (e SessionExportErrorFailed) Error() string  { return e.Err.Error() }
 func (e SessionExportErrorFailed) Unwrap() error  { return e.Err }
 
@@ -5749,7 +5762,7 @@ func SessionLaunchBase(runner GitCommandRunner, repository string, sessionID str
 
 // notInGitRepositoryRefusal is why a session export of a folder in no Git
 // repository is refused.
-const notInGitRepositoryRefusal = "this session's folder is not in a Git repository, so it has no Git changes to show or export"
+const notInGitRepositoryRefusal l10n.Text = "this session's folder is not in a Git repository, so it has no Git changes to show or export"
 
 // locateSessionCheckout is locateCheckout for a session export. A folder in
 // no Git repository has no history to compare with, so exporting its changes
@@ -5759,7 +5772,7 @@ func locateSessionCheckout(runner GitCommandRunner, directory string) (checkoutL
 	checkout, err := locateCheckout(runner, directory)
 	var absent notInGitRepositoryError
 	if errors.As(err, &absent) {
-		return checkoutLocation{}, SessionExportErrorRefused(notInGitRepositoryRefusal)
+		return checkoutLocation{}, sessionRefused(notInGitRepositoryRefusal)
 	}
 	if err != nil {
 		return checkoutLocation{}, SessionExportErrorFailed{Err: err}
@@ -5775,7 +5788,7 @@ func unrecordedSessionBase(runner GitCommandRunner, repository string) (string, 
 		return "", SessionExportErrorFailed{Err: err}
 	}
 	if head != "" {
-		return "", SessionExportErrorRefused("no session base recorded; choose one with `mj diff --base <commit>`")
+		return "", sessionRefused("no session base recorded; choose one with `mj diff --base <commit>`")
 	}
 	empty, err := EmptyTreeID(runner, repository)
 	if err != nil {
@@ -5809,7 +5822,7 @@ func locateSessionBase(runner GitCommandRunner, repository string, base *string,
 	if base != nil {
 		requested := strings.TrimSpace(*base)
 		if requested == "" {
-			return "", nil, SessionExportErrorRefused("diff base must not be empty")
+			return "", nil, sessionRefused("diff base must not be empty")
 		}
 		return checkout.topLevel, &requested, nil
 	}
@@ -5858,7 +5871,7 @@ func resolveSessionDiffStart(runner GitCommandRunner, repository string, base *s
 			}
 			// Git removes a commit no ref or reflog reaches, such as the
 			// launch commit of a branch since rewritten (#2712).
-			exportErr = SessionExportErrorRefused(string(refusal) + "; choose one with `mj diff --base <commit>`")
+			exportErr = sessionRefused("%s; choose one with `mj diff --base <commit>`", refusal.Words)
 		}
 		return sessionDiffStart{topLevel: topLevel, commit: commit, tree: commit, recorded: true}, exportErr
 	}
@@ -5876,8 +5889,7 @@ func resolveCommit(runner GitCommandRunner, topLevel string, base string) (strin
 		return failed(err)
 	}
 	if resolved.Status != 0 {
-		return "", "", SessionExportErrorRefused(
-			fmt.Sprintf("diff base %s does not resolve to a commit", gitRustDebugString(base)))
+		return "", "", sessionRefused("diff base %s does not resolve to a commit", gitRustDebugString(base))
 	}
 	resolvedBase, err := trimOutput(resolved.Stdout, "resolve the session diff base")
 	if err != nil {
@@ -5917,7 +5929,7 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 		return nil, exportErr
 	}
 	var revisions gitRevisions
-	var noneMessage string
+	var noneMessage l10n.Text
 	switch {
 	case recorded != nil:
 		_, resolved, exportErr := resolveCommit(runner, topLevel, *recorded)
@@ -5932,13 +5944,13 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 			return failed(err)
 		}
 		if !hasOrigin {
-			return nil, SessionExportErrorRefused(
+			return nil, sessionRefused(
 				"no session base is recorded and the checkout has no origin refs to bundle against; use `mj export --kind patch` for uncommitted edits")
 		}
 		revisions.beyondOrigin = true
 		noneMessage = "no commits beyond origin; use `mj export --kind patch` for uncommitted edits"
 	default:
-		return nil, SessionExportErrorRefused("no session base recorded")
+		return nil, sessionRefused("no session base recorded")
 	}
 	gitDir, commonDir, err := gitDirectories(runner, topLevel)
 	if err != nil {
@@ -5985,14 +5997,14 @@ func SessionBundleBytes(runner GitCommandRunner, repository string, base *string
 		revisions.tips = append(revisions.tips, slices.Compact(slices.Sorted(slices.Values(ownRefs)))...)
 	}
 	if len(revisions.tips) == 0 && !revisions.branchesAndTags {
-		return nil, SessionExportErrorRefused(noneMessage)
+		return nil, sessionRefused(noneMessage)
 	}
 	count, err := revisions.count(runner, topLevel, "count commits beyond the session base")
 	if err != nil {
 		return failed(err)
 	}
 	if count == 0 {
-		return nil, SessionExportErrorRefused(noneMessage)
+		return nil, sessionRefused(noneMessage)
 	}
 	command := revisions.bundleCommand()
 	bundle, err := gitSuccess(runner, topLevel, &command, "create the session bundle")
@@ -6024,7 +6036,7 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 		return SessionDiff{}, SessionExportErrorFailed{Err: err}
 	}
 	if slices.Contains(paths, "") {
-		return SessionDiff{}, SessionExportErrorRefused("diff paths must not be empty")
+		return SessionDiff{}, sessionRefused("diff paths must not be empty")
 	}
 	start, exportErr := resolveSessionDiffStart(runner, repository, base, branch)
 	if exportErr != nil {
@@ -6066,9 +6078,9 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 			for index, name := range untracked {
 				untracked[index] = gitRustDebugString(name)
 			}
-			return SessionDiff{}, SessionExportErrorRefused(fmt.Sprintf(
+			return SessionDiff{}, sessionRefused(
 				"untracked path(s) cannot be diffed: %s — use `mj fetch` to read untracked files",
-				strings.Join(untracked, ", ")))
+				strings.Join(untracked, ", "))
 		}
 		if result.Diff, err = sessionPatch(runner, repository, start.tree, paths); err != nil {
 			return failed(err)
@@ -6344,13 +6356,19 @@ func (PushBranchErrorNotInRepository) isPushBranchError() {}
 func (PushBranchErrorNonFastForward) isPushBranchError()  {}
 func (PushBranchErrorFailed) isPushBranchError()          {}
 
-func (PushBranchErrorNoRemote) Error() string        { return "no push remote configured" }
-func (PushBranchErrorNotInRepository) Error() string { return notInGitRepositoryRefusal }
-func (e PushBranchErrorInvalidBranch) Error() string {
-	return gitRustDebugString(string(e)) + " is not a valid branch name"
+func (e PushBranchErrorNoRemote) Error() string        { return e.Words().English() }
+func (e PushBranchErrorNotInRepository) Error() string { return e.Words().English() }
+func (e PushBranchErrorInvalidBranch) Error() string   { return e.Words().English() }
+func (e PushBranchErrorNonFastForward) Error() string  { return e.Words().English() }
+func (PushBranchErrorNoRemote) Words() l10n.Message    { return l10n.Msg("no push remote configured") }
+func (PushBranchErrorNotInRepository) Words() l10n.Message {
+	return l10n.Msg(notInGitRepositoryRefusal)
 }
-func (e PushBranchErrorNonFastForward) Error() string {
-	return fmt.Sprintf("branch %s on remote %s already has commits that are not in this session; choose a different branch name or reconcile the remote branch",
+func (e PushBranchErrorInvalidBranch) Words() l10n.Message {
+	return l10n.Msg("%s is not a valid branch name", gitRustDebugString(string(e)))
+}
+func (e PushBranchErrorNonFastForward) Words() l10n.Message {
+	return l10n.Msg("branch %s on remote %s already has commits that are not in this session; choose a different branch name or reconcile the remote branch",
 		gitRustDebugString(e.Branch), gitRustDebugString(e.Remote))
 }
 func (e PushBranchErrorNonFastForward) Unwrap() error { return e.Err }

@@ -27,6 +27,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Why a checkpoint could not be exported.
@@ -37,7 +38,7 @@ type CheckpointExportError interface{ isCheckpointExportError() }
 // The checkpoint cannot produce this export, and the caller can act on
 // the reason.
 type CheckpointExportErrorRefused struct {
-	Value string
+	Words l10n.Message
 }
 
 // Reading or restoring the checkpoint failed.
@@ -51,7 +52,7 @@ func (CheckpointExportErrorFailed) isCheckpointExportError()  {}
 // Both variants are `error`s in Go, so a function returns them as the error
 // it fails with and a caller finds the variant with errors.As. Rust's enum has
 // no Display; a refusal reads as its reason and a failure as its cause.
-func (e CheckpointExportErrorRefused) Error() string { return e.Value }
+func (e CheckpointExportErrorRefused) Error() string { return e.Words.English() }
 func (e CheckpointExportErrorFailed) Error() string  { return e.Value.Error() }
 func (e CheckpointExportErrorFailed) Unwrap() error  { return e.Value }
 
@@ -64,7 +65,7 @@ func CheckpointExportErrorFromError(errorArg error) CheckpointExportError {
 func CheckpointExportErrorFromSessionExportError(errorArg checkpoint.SessionExportError) CheckpointExportError {
 	switch errorArg := errorArg.(type) {
 	case checkpoint.SessionExportErrorRefused:
-		return CheckpointExportErrorRefused{Value: string(errorArg)}
+		return CheckpointExportErrorRefused{Words: errorArg.Words}
 	case checkpoint.SessionExportErrorFailed:
 		return CheckpointExportErrorFailed{Value: errorArg.Err}
 	}
@@ -79,8 +80,8 @@ func exportFailed(err error) error {
 
 // exportRefused is `CheckpointExportError::Refused(reason)` as the error a
 // function returns.
-func exportRefused(reason string) error {
-	return CheckpointExportErrorRefused{Value: reason}
+func exportRefused(format l10n.Text, args ...any) error {
+	return CheckpointExportErrorRefused{Words: l10n.Msg(format, args...)}
 }
 
 // sessionExportFailure is the `?` that turns a SessionExportError into a
@@ -161,10 +162,10 @@ func verifyCheckpoint(record *core.SessionRecord, executor core.CommandExecutor)
 	sessionID := record.ID
 	stored := record.Checkpoint
 	if stored == nil {
-		return verifiedCheckpoint{}, exportRefused(fmt.Sprintf("session %s has no checkpoint to export from", sessionID))
+		return verifiedCheckpoint{}, exportRefused("session %s has no checkpoint to export from", sessionID)
 	}
 	if info, err := os.Stat(stored.ArchivePath); err != nil || !info.Mode().IsRegular() {
-		return verifiedCheckpoint{}, exportRefused(fmt.Sprintf("the checkpoint archive for session %s is missing at %s", sessionID, stored.ArchivePath))
+		return verifiedCheckpoint{}, exportRefused("the checkpoint archive for session %s is missing", sessionID)
 	}
 	cancel := checkpoint.ArchivePurgeCancel(executor.CancellationRequested)
 	verified, err := verifyResumeCheckpointUnless(sessionID, stored, cancel)
@@ -369,7 +370,7 @@ type CheckpointBundle struct {
 	Bytes      []byte
 }
 
-const noCommitsRefusal = "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits"
+const noCommitsRefusal l10n.Text = "no commits beyond the session base; use `mj export --kind patch` for uncommitted edits"
 
 // The bundle a live export would produce, from the stored checkpoint.
 //

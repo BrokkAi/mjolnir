@@ -3398,13 +3398,13 @@ func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string, co
 func (a *ApiBackend) requireLiveTarget(sessionID string) error {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
-		return server.ExportErrorRefused{Message: fmt.Sprintf("unknown session %s", sessionID)}
+		return core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
 	if record.Target == nil {
 		if _, life, _, found := a.exports.ChildParkSnapshot(sessionID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
-			return server.ExportErrorRefused{Message: fmt.Sprintf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", sessionID, sessionID)}
+			return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", sessionID, sessionID)
 		}
-		return server.ExportErrorRefused{Message: fmt.Sprintf("session %s has no live target; resume it first", sessionID)}
+		return core.RefusalPreconditionf("session %s has no live target; resume it first", sessionID)
 	}
 	return nil
 }
@@ -3422,7 +3422,7 @@ func (a *ApiBackend) requireIdleTurn(ctx context.Context, sessionID string) erro
 	}
 	_, running := snapshot.Materialized.Execution.(core.MaterializedExecutionStateRunning)
 	if running || snapshot.Materialized.ActiveTurn != nil {
-		return server.ExportErrorRefused{Message: "this session is running a turn; cancel or wait for it before pushing"}
+		return core.RefusalPreconditionf("this session is running a turn; cancel or wait for it before pushing")
 	}
 	return nil
 }
@@ -4642,26 +4642,21 @@ func exportRootAndPath(layout *controller.SessionExportLayout, relative string) 
 	} else {
 		root = agentDirectory
 	}
-	// Naming both only helps when they differ; for a single repository the
-	// boundary is the directory the path resolved in.
-	climbed := func() string {
-		if root == agentDirectory {
-			return fmt.Sprintf("%s climbs above %s, the directory the agent runs in", relative, agentDirectory)
-		}
-		return fmt.Sprintf("%s climbs above the session workspace %s; it was resolved in %s", relative, root, agentDirectory)
-	}
 	for _, component := range core.PathComponents(relative) {
 		switch {
 		case component == ".":
 		case component == "..":
 			if len(resolved) == 0 {
-				return "", "", server.ExportErrorRefused{Message: climbed()}
+				if len(layout.Repositories) == 1 {
+					return "", "", core.RefusalPreconditionf("%s climbs above the directory the agent runs in", relative)
+				}
+				return "", "", core.RefusalPreconditionf("%s climbs above the session workspace; it was resolved in %s", relative, primary.RelativeDestination)
 			}
 			resolved = resolved[:len(resolved)-1]
 		case pathComponentIsNormal(component):
 			resolved = append(resolved, component)
 		default:
-			return "", "", server.ExportErrorRefused{Message: fmt.Sprintf("%s must be relative to %s", relative, agentDirectory)}
+			return "", "", core.RefusalPreconditionf("%s must be relative to the directory the agent runs in", relative)
 		}
 	}
 	return root, strings.Join(resolved, "/"), nil
@@ -4677,7 +4672,7 @@ func exportRootAndPath(layout *controller.SessionExportLayout, relative string) 
 func fetchArguments(layout *controller.SessionExportLayout, path string, mode checkpoint.FetchMode) ([]string, error) {
 	// Resolving a `..` here would hide a link before it from the worker's check.
 	if mode.Keep && core.HasParentDirForSSH(layout.Backend.HostOS(), path) {
-		return nil, server.ExportErrorRefused{Message: fmt.Sprintf("%s is not in a .mj/keep directory", strings.ToValidUTF8(path, "\ufffd"))}
+		return nil, core.RefusalPreconditionf("%s is not in a .mj/keep directory", strings.ToValidUTF8(path, "\ufffd"))
 	}
 	root, targetPath, err := fetchTargetPath(layout, path)
 	if err != nil {
@@ -4783,7 +4778,7 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 	defer sessionAdmission.Release()
 	record, found := exports.SessionRecord(sessionID)
 	if !found {
-		return 0, server.ExportErrorRefused{Message: "unknown session"}
+		return 0, core.RefusalPreconditionf("unknown session")
 	}
 	handle, err := exports.WorkspaceSession(ctx, sessionID)
 	if err != nil {
@@ -4800,7 +4795,7 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 		return 0, err
 	}
 	if cancelled.Load() {
-		return 0, server.ExportErrorRefused{Message: "file upload cancelled"}
+		return 0, core.RefusalPreconditionf("file upload cancelled")
 	}
 	lease, err := controller.IdleWorkspaceLeaseAcquire(ctx, &sessionAdmission, &handle, record.HarnessKind)
 	if err != nil {
@@ -4808,7 +4803,7 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 	}
 	if cancelled.Load() {
 		lease.Drop()
-		return 0, server.ExportErrorRefused{Message: "file upload cancelled"}
+		return 0, core.RefusalPreconditionf("file upload cancelled")
 	}
 	reader, uploadAbort := body.IntoParts()
 	if uploadAbort == nil {
@@ -5016,7 +5011,7 @@ func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
 	// usage failure. That is not a failed export: resuming the session
 	// reinstalls the worker and the same call then works.
 	if launchfence.RejectedCommandLine(output) {
-		return nil, server.ExportErrorRefused{Message: fmt.Sprintf("worker on this target does not support %s; resume the session to upgrade", purpose)}
+		return nil, core.RefusalPreconditionf("the worker on this target does not support this request; resume the session to upgrade it")
 	}
 	switch output.Status {
 	case 0:
@@ -5026,7 +5021,8 @@ func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
 	// reason. That is the caller's to fix, so it is a refusal, not a
 	// failed export.
 	case checkpoint.ExportRefusedExitCode:
-		reason := refusalReason(output.Stdout, output.Stderr, purpose)
+		refusal := refusalReason(output.Stdout, output.Stderr)
+		reason := refusal.Message()
 		// A refusal whose standard error does not repeat its reason carries
 		// a diagnostic there instead, such as Git's output, which the caller
 		// does not read; this is its one log line. A refusal is expected, so
@@ -5034,7 +5030,7 @@ func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
 		if detail := strings.TrimSpace(core.LossyUTF8(output.Stderr)); detail != "" && !strings.Contains(detail, reason) {
 			slog.Info("a worker command refused with a diagnostic", "purpose", purpose, "reason", reason, "detail", detail)
 		}
-		return nil, server.ExportErrorRefused{Message: reason}
+		return nil, refusal
 	}
 	return nil, server.ExportErrorFailed{Err: fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(core.LossyUTF8(output.Stderr)))}
 }
@@ -5043,17 +5039,27 @@ func workerOutput(output core.CommandOutput, purpose string) ([]byte, error) {
 // said nothing.
 //
 // A refusing worker prints its reason on standard output, where nothing else
-// is written once it has refused. Standard error also carries the worker's
-// log, so reading the reason from there put a DEBUG line in front of it
-// whenever `RUST_LOG` was set (F-13). A worker from before that change
-// prints the reason only on standard error, which is still read then.
-func refusalReason(stdout []byte, stderr []byte, purpose string) string {
-	for _, stream := range [][]byte{stdout, stderr} {
-		if reason := strings.TrimSpace(core.LossyUTF8(stream)); reason != "" {
-			return reason
+// is written once it has refused: the JSON object {"refusal": <l10n.Message>},
+// which each reader's language words. Only that whole object is read as
+// words; anything else is an older worker's English sentence, which stays as
+// it is. Standard error also carries the worker's log, so reading the reason
+// from there put a DEBUG line in front of it whenever `RUST_LOG` was set
+// (F-13). A worker from before that change prints the reason only on standard
+// error, which is still read then.
+func refusalReason(stdout, stderr []byte) core.Refusal {
+	var envelope map[string]json.RawMessage
+	if json.Unmarshal(stdout, &envelope) == nil && len(envelope) == 1 {
+		var words l10n.Message
+		if json.Unmarshal(envelope["refusal"], &words) == nil && !words.IsZero() {
+			return core.RefusalPreconditionMsg(words)
 		}
 	}
-	return purpose + " was refused by the target"
+	for _, stream := range [][]byte{stdout, stderr} {
+		if reason := strings.TrimSpace(core.LossyUTF8(stream)); reason != "" {
+			return core.RefusalPrecondition(reason)
+		}
+	}
+	return core.RefusalPreconditionf("the target refused this request")
 }
 
 func (a *ApiBackend) viewerProjection() (wiretypes.RuntimeProjection, error) {
@@ -6614,7 +6620,7 @@ func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string, direct b
 func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.ExportPatch, error) {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
-		return server.ExportPatch{}, server.ExportErrorRefused{Message: fmt.Sprintf("unknown session %s", sessionID)}
+		return server.ExportPatch{}, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
 	if !controller.ExportReadsCheckpoint(&record) {
 		layout, err := exportLayout(ctx, sessionID)
@@ -6693,7 +6699,7 @@ func (a *ApiBackend) writeFile(ctx context.Context, sessionID string, path strin
 		return 0, server.ExportErrorFailed{Err: err}
 	}
 	if _, pending := status.(sessionruntime.StartStatusPending); pending {
-		return 0, server.ExportErrorRefused{Message: "session initialization is still running"}
+		return 0, core.RefusalPreconditionf("session initialization is still running")
 	}
 	// The supervised task owns the lease until the subprocess exits,
 	// even if the request is cancelled while stdin is streaming.
@@ -6824,7 +6830,7 @@ func (a *ApiBackend) Bundle(ctx context.Context, sessionID string, direct bool) 
 func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.BundleExport, error) {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
-		return server.BundleExport{}, server.ExportErrorRefused{Message: fmt.Sprintf("unknown session %s", sessionID)}
+		return server.BundleExport{}, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
 	// A session with no checkout has only its stored checkpoint, which
 	// is rebuilt into a scratch checkout and bundled from there.
@@ -6884,7 +6890,7 @@ func exportFromCheckpoint[T any](ctx context.Context, record core.SessionRecord,
 	if joined.err != nil {
 		var refused controller.CheckpointExportErrorRefused
 		if errors.As(joined.err, &refused) {
-			return zero, server.ExportErrorRefused{Message: refused.Value}
+			return zero, core.RefusalPreconditionMsg(refused.Words)
 		}
 		var failed controller.CheckpointExportErrorFailed
 		if errors.As(joined.err, &failed) {

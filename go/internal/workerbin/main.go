@@ -33,6 +33,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/harnessinstall"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/worker"
 	"github.com/BrokkAi/mjolnir/go/internal/workermcp"
@@ -839,9 +840,10 @@ func envMap() map[string]string {
 // Main is the worker program (Rust's main): it parses the command line,
 // takes the root's ownership for `worker run`, runs the command and returns
 // the process exit status. A refusal (exportRefused) leaves with
-// checkpoint.ExportRefusedExitCode, its reason on standard output and its
-// diagnostic (the reason when it has none) on standard error; any other error is logged, recorded in a worker run's exit
-// record, printed as Rust's main prints an error, and exits 1.
+// checkpoint.ExportRefusedExitCode, its reason on standard output (as
+// exportRefused.print writes it) and its diagnostic (the reason when it has
+// none) on standard error; any other error is logged, recorded in a worker
+// run's exit record, printed as Rust's main prints an error, and exits 1.
 func Main() int {
 	// A Windows session's `gh`, `git`, `git-ssh` and `slopcop` are links of
 	// this executable (worker.LauncherName); started under one of those names
@@ -993,16 +995,14 @@ func workerMain(argv []string) int {
 		// A refusal is a precondition the caller can fix, so it leaves the
 		// process with its own exit code and the reason; the daemon turns
 		// that pair into a 409 rather than a 500. The reason goes to
-		// standard output, which carries nothing else now, because standard
+		// standard output, in words the daemon puts in each reader's
+		// language, which carries nothing else now, because standard
 		// error also carries this process's log. Standard error carries the
 		// refusal's diagnostic, such as Git's output, for the daemon's log,
 		// and the reason itself when there is none, for a daemon that
 		// predates reading it from standard output.
-		core.DiagnosticStdout("%s", refused.message)
-		if refused.diagnostic != "" {
-			core.DiagnosticStderr("%s", refused.diagnostic)
-		} else {
-			core.DiagnosticStderr("%s", refused.message)
+		if err := refused.print(core.StdoutLine, core.StderrLine); err != nil {
+			return reportMainError(err)
 		}
 		return checkpoint.ExportRefusedExitCode
 	}
@@ -1615,17 +1615,52 @@ func flushStdout(stdout *bufio.Writer) error {
 // the detail behind it that only the daemon's log keeps.
 type exportRefused struct {
 	message    string
+	words      l10n.Message
 	diagnostic string
 }
 
 func (e exportRefused) Error() string { return e.message }
+
+// print writes the refusal for the daemon: on stdout one line, the JSON
+// object {"refusal": <l10n.Message>} when it has words (the message as text
+// otherwise, as a snapshot refusal has it), and on stderr the diagnostic, or
+// the message when there is none.
+func (e exportRefused) print(stdout, stderr func(string)) error {
+	line := e.message
+	if !e.words.IsZero() {
+		encoded, err := json.Marshal(struct {
+			Refusal l10n.Message `json:"refusal"`
+		}{e.words})
+		if err != nil {
+			return fmt.Errorf("encode export refusal: %w", err)
+		}
+		line = string(encoded)
+	}
+	stdout(line)
+	if e.diagnostic != "" {
+		stderr(e.diagnostic)
+	} else {
+		stderr(e.message)
+	}
+	return nil
+}
+
+// wordedRefusal is the refusal words says, with diagnostic, when set, as
+// the detail only the daemon's log keeps.
+func wordedRefusal(words l10n.Message, diagnostic error) exportRefused {
+	refusal := exportRefused{message: words.English(), words: words}
+	if diagnostic != nil {
+		refusal.diagnostic = diagnostic.Error()
+	}
+	return refusal
+}
 
 // exportError turns a checkpoint.SessionExportError into the worker's
 // error: a refusal becomes exportRefused, a failure its cause.
 func exportError(err error) error {
 	var refused checkpoint.SessionExportErrorRefused
 	if errors.As(err, &refused) {
-		return exportRefused{message: string(refused)}
+		return wordedRefusal(refused.Words, refused.Err)
 	}
 	var failed checkpoint.SessionExportErrorFailed
 	if errors.As(err, &failed) {
@@ -1642,14 +1677,14 @@ func pushError(err checkpoint.PushBranchError) error {
 	switch err := err.(type) {
 	case nil:
 		return nil
-	case checkpoint.PushBranchErrorNoRemote, checkpoint.PushBranchErrorInvalidBranch, checkpoint.PushBranchErrorNotInRepository:
-		return exportRefused{message: err.Error()}
+	case checkpoint.PushBranchErrorNoRemote:
+		return wordedRefusal(err.Words(), nil)
+	case checkpoint.PushBranchErrorInvalidBranch:
+		return wordedRefusal(err.Words(), nil)
+	case checkpoint.PushBranchErrorNotInRepository:
+		return wordedRefusal(err.Words(), nil)
 	case checkpoint.PushBranchErrorNonFastForward:
-		refused := exportRefused{message: err.Error()}
-		if err.Err != nil {
-			refused.diagnostic = err.Err.Error()
-		}
-		return refused
+		return wordedRefusal(err.Words(), err.Err)
 	case checkpoint.PushBranchErrorFailed:
 		return err.Err
 	default:

@@ -17,7 +17,6 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -294,7 +293,7 @@ type SubagentBackend interface {
 	// Diff, ReadFile, WriteFile, PushBranch, ExportPatch and Bundle answer
 	// a refusal the caller can act on, a daemon handoff, a cancelled request
 	// and any failure of a direct (loopback-authenticated) request as the
-	// error, which is an ExportError or carries its own answer; any other
+	// error, which is an ExportErrorFailed or carries its own answer; any other
 	// failure is one the controller could not complete, whose detail stays
 	// in the daemon log.
 	//
@@ -620,7 +619,7 @@ func (SubagentBackendDefaults) UsageReport(ctx context.Context, query core.Sessi
 }
 
 func (SubagentBackendDefaults) WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite, direct bool) (InnerResult[uint64, PreflightFailureController], error) {
-	return InnerResult[uint64, PreflightFailureController]{}, ExportErrorRefused{Message: "file injection is unavailable"}
+	return InnerResult[uint64, PreflightFailureController]{}, core.RefusalPreconditionf("file injection is unavailable")
 }
 
 func (SubagentBackendDefaults) WikiSyncRequest(native bool) (history.SyncRequest, error) {
@@ -704,8 +703,7 @@ func DefaultSubagentHandedBack(ctx context.Context, backend SubagentBackend, chi
 }
 
 // DefaultReadContextFile is the default of ReadContextFile: the file's
-// content, read through ReadFile. A directory is refused; the error is an
-// ExportError.
+// content, read through ReadFile. A directory is refused.
 func DefaultReadContextFile(ctx context.Context, backend SubagentBackend, sessionID, path string) ([]byte, error) {
 	// A sub-agent handoff reads the parent's file for its worker, which
 	// words the failure itself, so every failure answers as the error.
@@ -716,7 +714,7 @@ func DefaultReadContextFile(ctx context.Context, backend SubagentBackend, sessio
 	fetched := read.Value
 	defer fetched.Close() //nolint:errcheck // anonymous fetch spool: discarded on close, nothing to keep
 	if fetched.Kind != checkpoint.FetchedKindFile {
-		return nil, ExportErrorRefused{Message: fmt.Sprintf("%s is a directory, not a file", fetched.Path)}
+		return nil, core.RefusalPreconditionf("%s is a directory, not a file", path)
 	}
 	content, err := io.ReadAll(fetched.Reader())
 	if err != nil {

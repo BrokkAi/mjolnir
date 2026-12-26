@@ -10,7 +10,17 @@ import (
 	"path/filepath"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
+
+// destinationRefusal is the refusal core.ValidateRelativeDestination's
+// worded error makes, in its own words.
+func destinationRefusal(err error) error {
+	if worded, ok := err.(l10n.Worded); ok {
+		return SessionExportErrorRefused{Words: worded.Words()}
+	}
+	return SessionExportErrorFailed{err}
+}
 
 // WriteSessionFile publishes a complete file in an idle session's workspace.
 // The caller owns the worker barrier through completion, so queued harness
@@ -26,9 +36,8 @@ func WriteSessionFile(root, relative string, data []byte, overwrite bool) error 
 // publishes it in an idle session's workspace. When expectedLen is set, it
 // rejects short reads and trailing extra bytes without publishing.
 func WriteSessionFileFromReader(root, relative string, reader io.Reader, expectedLen *uint64, overwrite bool) (uint64, error) {
-	refuse := func(err error) error { return SessionExportErrorRefused(err.Error()) }
 	if err := core.ValidateRelativeDestination(relative); err != nil {
-		return 0, refuse(err)
+		return 0, destinationRefusal(err)
 	}
 	resolvedRoot, err := core.Canonicalize(root)
 	if err != nil {
@@ -56,7 +65,7 @@ func WriteSessionFileFromReader(root, relative string, reader io.Reader, expecte
 	parent, name := names[:len(names)-1], names[len(names)-1]
 	directory, err := confined.CreateDirAll(filepath.Join(parent...))
 	if err != nil {
-		return 0, refuse(err)
+		return 0, SessionExportErrorRefused{Words: l10n.Msg("the destination's folder could not be opened or created; part of its path may be a file, a symbolic link or a folder the session cannot write"), Err: err}
 	}
 	defer directory.Close() //nolint:errcheck // directory handle: closing it cannot lose data
 	publish := core.PublishCreateNew
@@ -68,12 +77,12 @@ func WriteSessionFileFromReader(root, relative string, reader io.Reader, expecte
 	case nil:
 		return written, nil
 	case core.PublishErrorNotARegularFile:
-		return 0, SessionExportErrorRefused("destination is not a regular file")
+		return 0, sessionRefused("destination is not a regular file")
 	case core.PublishErrorAlreadyExists:
-		return 0, SessionExportErrorRefused("file already exists; request overwrite explicitly")
+		return 0, sessionRefused("file already exists; request overwrite explicitly")
 	case core.PublishErrorLengthMismatch:
-		return 0, SessionExportErrorRefused(fmt.Sprintf(
-			"incomplete file upload: expected %d bytes, received %d", failure.Expected, failure.Received))
+		return 0, sessionRefused(
+			"incomplete file upload: expected %d bytes, received %d", failure.Expected, failure.Received)
 	case core.PublishErrorFailed:
 		return 0, SessionExportErrorFailed{fmt.Errorf("publish session file: %w", failure.Err)}
 	default:

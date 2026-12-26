@@ -33,6 +33,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -1242,4 +1243,18 @@ func contextWithin(t *testing.T) context.Context {
 	ctx, cancel := context.WithTimeout(context.Background(), within)
 	t.Cleanup(cancel)
 	return ctx
+}
+
+func TestExportRefusalIsWordedInTheRequestsLanguage(t *testing.T) {
+	words := l10n.Msg("session %s has no live target; resume it first", "session-1")
+	app, _ := apiApp(t, &FakeBackend{}, nil)
+	for _, language := range []string{"en", "fr", "es", "pt-BR"} {
+		headers := map[string]string{"Authorization": "Bearer test-api-token", "Accept-Language": language}
+		response := getWith(app, "/api/v1/sessions/session-1/files?path=README.md", headers)
+		var body struct{ Error string }
+		want := words.In(l10n.For(l10n.FromAcceptLanguage(language)))
+		if response.Code != http.StatusConflict || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Error != want || (language == "fr" && body.Error == words.English()) {
+			t.Errorf("%s: got %d %s, want localized conflict %q", language, response.Code, response.Body, want)
+		}
+	}
 }

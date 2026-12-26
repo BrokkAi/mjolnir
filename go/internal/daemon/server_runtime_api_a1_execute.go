@@ -124,13 +124,9 @@ func stringsValue(values []string) []any {
 	return items
 }
 
-// exportFailure is the error `fetch_error` makes of an `ExportError`: the
-// refusal's reason, or the failure itself.
+// exportFailure is the error `fetch_error` makes of an export's error: a
+// refusal as it is, whose English the agent reads, or the failure itself.
 func exportFailure(err error) error {
-	var refused server.ExportErrorRefused
-	if errors.As(err, &refused) {
-		return errors.New(refused.Message)
-	}
 	var failed server.ExportErrorFailed
 	if errors.As(err, &failed) {
 		return failed.Err

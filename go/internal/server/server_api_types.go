@@ -1139,27 +1139,11 @@ type BundleExport struct {
 	Bytes      []byte
 }
 
-// ExportError is why an export could not be produced. Served in M4.
-//
-// ExportErrorRefused is the session in a state where this export is not
-// possible; the caller can act on it, so it answers 409. ExportErrorFailed is
-// the export attempted and failed.
-//
-//sumtype:decl
-type ExportError interface {
-	error
-	isExportError()
-}
-
-type ExportErrorRefused struct{ Message string }
+// ExportErrorFailed wraps an error encountered while producing an export.
 type ExportErrorFailed struct{ Err error }
 
-func (ExportErrorRefused) isExportError() {}
-func (ExportErrorFailed) isExportError()  {}
-
-func (e ExportErrorRefused) Error() string { return e.Message }
-func (e ExportErrorFailed) Error() string  { return e.Err.Error() }
-func (e ExportErrorFailed) Unwrap() error  { return e.Err }
+func (e ExportErrorFailed) Error() string { return e.Err.Error() }
+func (e ExportErrorFailed) Unwrap() error { return e.Err }
 
 // FileQuery says which path on the session's target to read or list.
 type FileQuery struct {

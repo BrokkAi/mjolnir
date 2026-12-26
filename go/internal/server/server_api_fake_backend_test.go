@@ -987,7 +987,7 @@ func (b *FakeBackend) answerDiff(options DiffOptions) (string, error) {
 		return "", ExportErrorFailed{Err: errors.New("git exploded")}
 	}
 	if b.diff == nil {
-		return "", ExportErrorRefused{Message: "this session has no live target"}
+		return "", core.RefusalPrecondition("this session has no live target")
 	}
 	return *b.diff, nil
 }
@@ -996,17 +996,17 @@ func (b *FakeBackend) ReadFile(ctx context.Context, sessionID, path string, mode
 	if b.controllerAnswer != nil {
 		return fakeControllerAnswer(b.controllerAnswer, direct, checkpoint.FetchedPath{})
 	}
-	return fakeExportAnswer(b.answerReadFile(ctx, path, mode))
+	return fakeExportAnswer(b.answerReadFile(ctx, sessionID, path, mode))
 }
 
-func (b *FakeBackend) answerReadFile(ctx context.Context, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
+func (b *FakeBackend) answerReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
 	b.filePaths.Add(fakeFilePath{Path: path, Mode: mode})
 	if b.filePending {
 		<-ctx.Done()
 		return checkpoint.FetchedPath{}, ctx.Err()
 	}
 	if b.file == nil {
-		return checkpoint.FetchedPath{}, ExportErrorRefused{Message: "this session has no live target"}
+		return checkpoint.FetchedPath{}, core.RefusalPreconditionf("session %s has no live target; resume it first", sessionID)
 	}
 	// Every read answers its own copy of the payload, as the daemon's backend
 	// does: the handler owns what it is given and closes it when the response
@@ -1071,7 +1071,7 @@ func (b *FakeBackend) writeFile(path string, body UploadBody, expectedLen *uint6
 		case err == nil:
 			return written, nil
 		case errors.As(err, &refused):
-			return 0, ExportErrorRefused{Message: string(refused)}
+			return 0, core.RefusalPreconditionMsg(refused.Words)
 		case errors.As(err, &failed):
 			return 0, ExportErrorFailed{Err: failed.Err}
 		}
@@ -1097,7 +1097,7 @@ func (b *FakeBackend) answerPushBranch(branch string) (PushedBranch, error) {
 		return PushedBranch{}, missingTargetAccessError()
 	}
 	if b.pushed == nil {
-		return PushedBranch{}, ExportErrorRefused{Message: "this session is running a turn"}
+		return PushedBranch{}, core.RefusalPrecondition("this session is running a turn")
 	}
 	pushed := *b.pushed
 	pushed.Branch = branch
@@ -1161,7 +1161,7 @@ func (b *FakeBackend) answerExportPatch(ctx context.Context, sessionID string) (
 		return ExportPatch{}, ctx.Err()
 	}
 	if b.patch == nil {
-		return ExportPatch{}, ExportErrorRefused{Message: "this session has no checkpoint"}
+		return ExportPatch{}, core.RefusalPrecondition("this session has no checkpoint")
 	}
 	return *b.patch, nil
 }
@@ -1187,14 +1187,14 @@ func (b *FakeBackend) answerBundle(ctx context.Context, sessionID string) (Bundl
 		return BundleExport{}, ExportErrorFailed{Err: errors.New("checkpoint storage failed")}
 	}
 	if b.bundle == nil {
-		return BundleExport{}, ExportErrorRefused{Message: "no commits beyond the session base"}
+		return BundleExport{}, core.RefusalPrecondition("no commits beyond the session base")
 	}
 	return *b.bundle, nil
 }
 
 // missingTargetAccessError is `missing_target_access_error`: the failure
 // resolving an export target for a session whose target cannot be reached.
-func missingTargetAccessError() ExportError {
+func missingTargetAccessError() error {
 	record := store.CheckpointTestSession("session-1")
 	config := core.DefaultConfig()
 	_, err := record.TargetRuntimeSettings(&config)
