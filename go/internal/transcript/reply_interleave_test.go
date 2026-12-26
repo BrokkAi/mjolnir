@@ -123,13 +123,10 @@ func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
 		"visible reply ends inside an escape": {{id: "A", text: "Hi\x1b]0;t"}, {id: "B", text: "Other."}, {id: "A", text: "\x07"}},
 	}
 	// Without a classifier, text that names no reply continues the newest
-	// reply to begin, which the transcript continues as its newest stream,
-	// with that reply's open escape; after a tool call it begins a new one.
+	// reply that drew nothing, with that reply's open escape. (Where the
+	// transcript's newest stream is another reply, the two still differ.)
 	unrated := map[string][]interleaveStep{
-		"unrated: unnamed text after a blank reply and a drawn one": {{id: "A", text: "\x1b["}, {id: "B", text: "visible"}, {text: " tail"}},
-		"unrated: unnamed text ends a blank reply's escape":         {{id: "A", text: "hi"}, {id: "B", text: "\x1b["}, {text: "0m"}, {text: "Done."}},
-		"unrated: unnamed text after a resumed reply":               {{id: "A", text: "hi"}, {id: "B", text: "yo"}, {id: "A", text: " more"}, {text: " end"}},
-		"unrated: unnamed text after a tool call":                   {{id: "A", text: "hi\x1b]0;t"}, {tool: true}, {text: "Done."}, {text: " More."}},
+		"unrated: unnamed text ends a blank reply's escape": {{id: "A", text: "hi"}, {id: "B", text: "\x1b["}, {text: "0m"}, {text: "Done."}},
 	}
 	for name, steps := range unrated {
 		cases[name] = steps

@@ -8,7 +8,6 @@ package worker
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -551,7 +550,7 @@ func TestCheckpointLastReplyRoundTrip(t *testing.T) {
 	relay.snapshot.LastReplyItemID = "agent:reply"
 	relay.snapshot.LastReplyItemOrdinal = 42
 	relay.snapshot.LastReplyItemKnown = true
-	relay.snapshot.ReplyEscapes = map[string]string{"agent:next": "\x1b]", "agent:other": "\x1b["}
+	relay.snapshot.ReplyEscapeItem, relay.snapshot.ReplyEscape = "agent:next", "\x1b]"
 	fields, err := relay.liveSyncFields()
 	if err != nil {
 		t.Fatal(err)
@@ -570,7 +569,7 @@ func TestCheckpointLastReplyRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if snapshot.LastReplyItemID != "agent:reply" || snapshot.LastReplyItemOrdinal != 42 || !snapshot.LastReplyItemKnown ||
-		!maps.Equal(snapshot.ReplyEscapes, map[string]string{"agent:next": "\x1b]", "agent:other": "\x1b["}) {
+		snapshot.ReplyEscapeItem != "agent:next" || snapshot.ReplyEscape != "\x1b]" {
 		t.Fatalf("restored reply: %+v", snapshot)
 	}
 }

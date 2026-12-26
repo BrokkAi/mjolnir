@@ -578,7 +578,7 @@ func (s *RelaySnapshot) applyContextClearedAssessment(ordinal uint64) {
 	s.LastReplyItemID = ""
 	s.LastReplyItemOrdinal = ordinal
 	s.LastReplyItemKnown = true
-	s.ReplyEscapeItem, s.ReplyEscape, s.ReplyEscapes = "", "", nil
+	s.closeUnnamedReplyEscape()
 	snapshot := s
 
 	context := DefaultContextHistory()

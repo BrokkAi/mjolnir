@@ -3,7 +3,6 @@ package core
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -132,7 +131,8 @@ func TestRelayLastReplyPromptStarts(t *testing.T) {
 
 // A reply that draws nothing (VisibleTextBlank) never names the turn's reply,
 // however its text is split into chunks: an escape sequence left open by one
-// chunk is still open in the next.
+// chunk is still open in the next. The history keeps it; a relay restored
+// without one, until the daemon seeds it, keeps the last reply's.
 func TestRelayLastReplyIgnoresRepliesThatDrawNothingAtEverySplit(t *testing.T) {
 	idA, idB := acpschema.MessageId("A"), acpschema.MessageId("B")
 	chunk := func(id *acpschema.MessageId, rating, text string) RelayObservationSessionUpdate {
@@ -142,31 +142,41 @@ func TestRelayLastReplyIgnoresRepliesThatDrawNothingAtEverySplit(t *testing.T) {
 		id     *acpschema.MessageId
 		rating string
 	}
-	paths := map[string]struct{ a, b reply }{
-		"named":           {reply{id: &idA}, reply{id: &idB}},
-		"rated":           {reply{rating: "agent:A"}, reply{rating: "agent:B"}},
-		"unrated unnamed": {reply{id: &idA}, reply{}},
+	type replyPath struct {
+		a, b     reply
+		unseeded bool
+	}
+	paths := map[string]replyPath{
+		"named":           {a: reply{id: &idA}, b: reply{id: &idB}},
+		"rated":           {a: reply{rating: "agent:A"}, b: reply{rating: "agent:B"}},
+		"unrated unnamed": {a: reply{id: &idA}, b: reply{}},
+		// The journal rates chunks only with a history.
+		"unseeded named":           {a: reply{id: &idA}, b: reply{id: &idB}, unseeded: true},
+		"unseeded unrated unnamed": {a: reply{id: &idA}, b: reply{}, unseeded: true},
 	}
 	// replay sends A's visible answer at ordinal 3, then B's text split at
 	// rune index split into chunks at ordinals 4 and 5 (one chunk when the
 	// split is at either end).
-	replay := func(t *testing.T, a, b reply, text string, split int) *RelaySnapshot {
+	replay := func(t *testing.T, p replyPath, text string, split int) *RelaySnapshot {
 		t.Helper()
 		s := NewRelaySnapshot("s")
 		s.Execution = RelayExecutionStateRunning
 		s.resetLastReplyItem()
+		if p.unseeded {
+			s.AssessmentContext = nil
+		}
 		send := func(r reply, text string, ordinal uint64) {
 			event := chunk(r.id, r.rating, text)
 			if _, err := s.ApplySessionUpdate(&event, ordinal, 0); err != nil {
 				t.Fatal(err)
 			}
 		}
-		send(a, "answer", 3)
+		send(p.a, "answer", 3)
 		runes := []rune(text)
 		ordinal := uint64(4)
 		for _, part := range []string{string(runes[:split]), string(runes[split:])} {
 			if part != "" {
-				send(b, part, ordinal)
+				send(p.b, part, ordinal)
 				ordinal++
 			}
 		}
@@ -182,7 +192,7 @@ func TestRelayLastReplyIgnoresRepliesThatDrawNothingAtEverySplit(t *testing.T) {
 		for _, text := range blank {
 			for split := range len([]rune(text)) + 1 {
 				t.Run(fmt.Sprintf("%s/%q/%d", name, text, split), func(t *testing.T) {
-					s := replay(t, path.a, path.b, text, split)
+					s := replay(t, path, text, split)
 					if s.LastReplyItemID != "agent:A" || s.LastReplyItemOrdinal != 3 || !s.LastReplyItemKnown {
 						t.Fatalf("reply = %q at %d (known %v), want agent:A at 3", s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown)
 					}
@@ -196,7 +206,7 @@ func TestRelayLastReplyIgnoresRepliesThatDrawNothingAtEverySplit(t *testing.T) {
 	first := len([]rune(text)) - len("done")
 	for split := range len([]rune(text)) + 1 {
 		t.Run(fmt.Sprintf("visible/%d", split), func(t *testing.T) {
-			s := replay(t, reply{id: &idA}, reply{id: &idB}, text, split)
+			s := replay(t, paths["named"], text, split)
 			want := uint64(4)
 			if split > 0 && split <= first {
 				want = 5
@@ -211,6 +221,10 @@ func TestRelayLastReplyIgnoresRepliesThatDrawNothingAtEverySplit(t *testing.T) {
 // An escape left open by a reply without a name ends with that reply: the
 // next unnamed reply after a tool call, a new turn or a cleared context
 // draws its own text. A named reply's escape continues across a tool call.
+// Without a classifier the chunks are unrated, and the relay names the
+// unnamed reply only until the daemon seeds its history; the history then
+// continues the open reply (a known divergence from the transcript). A rated
+// chunk names its reply from the journal, as the transcript does.
 func TestRelayLastReplyUnnamedEscapeEndsWithItsReply(t *testing.T) {
 	idA, idB := acpschema.MessageId("A"), acpschema.MessageId("B")
 	text := func(id *acpschema.MessageId, text string) *RelayObservationSessionUpdate {
@@ -240,6 +254,7 @@ func TestRelayLastReplyUnnamedEscapeEndsWithItsReply(t *testing.T) {
 			s := &snapshot
 			s.Execution = RelayExecutionStateRunning
 			s.resetLastReplyItem()
+			s.AssessmentContext = nil
 			apply(t, s, text(&idA, "answer"), 3)
 			apply(t, s, text(nil, "\x1b]0;title"), 4)
 			if s.LastReplyItemID != "agent:A" || !s.LastReplyItemKnown {
@@ -252,6 +267,25 @@ func TestRelayLastReplyUnnamedEscapeEndsWithItsReply(t *testing.T) {
 			}
 		})
 	}
+	t.Run("rated", func(t *testing.T) {
+		snapshot := NewRelaySnapshot("s")
+		s := &snapshot
+		s.Execution = RelayExecutionStateRunning
+		s.resetLastReplyItem()
+		rated := func(event *RelayObservationSessionUpdate, ordinal uint64) bool {
+			event.RatingItem = s.MessageRatingItem(&event.Update, ordinal)
+			return apply(t, s, event, ordinal)
+		}
+		rated(text(&idA, "answer"), 3)
+		rated(text(nil, "\x1b]0;title"), 4)
+		if !rated(toolCall, 5) {
+			t.Fatal("the tool call ending the reply was not reported as a change")
+		}
+		rated(text(nil, "Done."), 6)
+		if s.LastReplyItemID != "agent:6" || s.LastReplyItemOrdinal != 6 {
+			t.Fatalf("unnamed reply after the tool call: reply %q at %d", s.LastReplyItemID, s.LastReplyItemOrdinal)
+		}
+	})
 	t.Run("named across tool call", func(t *testing.T) {
 		snapshot := NewRelaySnapshot("s")
 		s := &snapshot
@@ -371,11 +405,89 @@ func TestRelayEndedUnnamedRepliesLeaveNoState(t *testing.T) {
 			s.resetLastReplyItem()
 		}
 	}
-	if !maps.Equal(s.ReplyEscapes, map[string]string{"agent:A": "\x1b]"}) {
-		t.Fatalf("escapes %q", s.ReplyEscapes)
-	}
-	if got := s.AssessmentContext.OpenReplies; len(got) != 1 || got[0].ID != "A" {
+	if got := s.AssessmentContext.OpenReplies; len(got) != 1 || got[0].ID != "A" || got[0].Escape != "\x1b]" {
 		t.Fatalf("open replies %+v", got)
+	}
+}
+
+// Each reply's open escape lives with the reply in the history, so however
+// many named replies a long exchange of autonomous turns writes, each ending
+// inside an escape, the state stays as bounded as the entries are and the
+// assessment checkpoint stays decodable.
+func TestRelayNamedRepliesOpenEscapesStayWithinTheCheckpointBudget(t *testing.T) {
+	snapshot := NewRelaySnapshot("s")
+	s := &snapshot
+	s.Execution = RelayExecutionStateRunning
+	s.resetLastReplyItem()
+	history := DefaultContextHistory()
+	history.User("0", []acpschema.ContentBlock{credentialsTextBlock("Fix it.")})
+	s.AssessmentContext = &history
+	for i := range 5000 {
+		id := acpschema.MessageId(fmt.Sprintf("msg_%060d", i))
+		text := fmt.Sprintf("Step %d.\x1b]0;t", i)
+		if i%2 == 1 {
+			text = "\x1b]0;" + strings.Repeat("t", 200)
+		}
+		event := RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: &id, Content: credentialsTextBlock(text)}}}
+		if _, err := s.ApplySessionUpdate(&event, uint64(i+1), 0); err != nil {
+			t.Fatal(err)
+		}
+		if i%20 == 0 {
+			s.resetLastReplyItem()
+		}
+	}
+	if n := len(s.AssessmentContext.OpenReplies); n > 2*MaxMessages {
+		t.Fatalf("%d open replies", n)
+	}
+	encoded, err := json.Marshal(Checkpoint{Version: 1, Context: s.AssessmentContext, ReplyEscapeItem: s.ReplyEscapeItem, ReplyEscape: s.ReplyEscape})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(encoded) > 256*1024 {
+		t.Fatalf("assessment checkpoint of %d bytes", len(encoded))
+	}
+	if _, err := CheckpointDecode(json.RawMessage(encoded)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A provider may name a reply agent:foo, the form the relay gives its items.
+// The reply keeps its own open escape, rated or not, through text that names
+// no reply and text that names it.
+func TestRelayReplyNamedLikeAnItemKeepsItsEscape(t *testing.T) {
+	for _, rated := range []bool{false, true} {
+		snapshot := NewRelaySnapshot("s")
+		s := &snapshot
+		s.Execution = RelayExecutionStateRunning
+		s.resetLastReplyItem()
+		history := DefaultContextHistory()
+		history.User("0", []acpschema.ContentBlock{credentialsTextBlock("Fix it.")})
+		s.AssessmentContext = &history
+		foo := acpschema.MessageId("agent:foo")
+		send := func(id *acpschema.MessageId, text string, ordinal uint64) {
+			t.Helper()
+			event := RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: id, Content: credentialsTextBlock(text)}}}
+			if rated {
+				event.RatingItem = s.MessageRatingItem(&event.Update, ordinal)
+			}
+			if _, err := s.ApplySessionUpdate(&event, ordinal, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		send(&foo, "Hi.\x1b]0;ti", 1)
+		send(nil, "tle", 2)
+		send(&foo, "\x07", 3)
+		if s.LastReplyItemID != "agent:agent:foo" || s.LastReplyItemOrdinal != 1 {
+			t.Fatalf("rated %v: the end of the title drew: reply %q at %d", rated, s.LastReplyItemID, s.LastReplyItemOrdinal)
+		}
+		send(&foo, " Done.", 4)
+		want := []EvidenceMessage{
+			{ID: "user:0", Role: "user", Text: "Fix it."},
+			{ID: "agent:foo", Role: "assistant", Text: "Hi.\x1b]0;title\x07 Done."},
+		}
+		if got := s.AssessmentContext.Messages; !reflect.DeepEqual(got, want) {
+			t.Fatalf("rated %v: history %q", rated, got)
+		}
 	}
 }
 

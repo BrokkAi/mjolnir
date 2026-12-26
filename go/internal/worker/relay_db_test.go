@@ -965,9 +965,7 @@ func TestRichSnapshotRoundTripAndSinglePartUpdate(t *testing.T) {
 	s.MessageStream = &core.MessageStream{Open: "agent:test", Position: core.MessagePosition{First: 4, Named: true}, Last: 5}
 	s.CompletedReplyMessage = str("reply")
 	s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = "agent:reply", 6, true
-	// A store written before #3072 holds one escape in the legacy fields.
-	s.ReplyEscapeItem, s.ReplyEscape = "agent:legacy", "\x1bP"
-	s.ReplyEscapes = map[string]string{"agent:next": "\x1b]", "agent:other": "\x1b["}
+	s.ReplyEscapeItem, s.ReplyEscape = "agent:next", "\x1b]"
 	s.WorkLiveness = &core.WorkLiveness{CompletedOrdinal: 7, Alive: 1, CheckedAtMs: 99}
 	unavailable := core.WorkFactsUnavailable("fixture")
 	s.HarnessTurnWork = &core.HarnessTurnWork{CompletedOrdinal: 7, Facts: unavailable}

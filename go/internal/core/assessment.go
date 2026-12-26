@@ -474,15 +474,16 @@ type ContextHistory struct {
 	// order. A reply that draws nothing so far takes no entry, as in the
 	// evidence the daemon rebuilds; its text waits here, trimmed as an
 	// entry's is, and its entry goes where the reply began once it draws.
-	// A reply leaves the list when its entry gives way to the budget, or,
-	// drawing nothing, when its stream ends without a name or the list holds
-	// more such text than the entries may (boundPendingReplies).
+	// Each reply's open escape sequence lives here with it, so it lasts as
+	// long as the reply is listed. A reply leaves the list when its entry
+	// gives way to the budget, or, drawing nothing, when its stream ends
+	// without a name or the list holds more than the entries may
+	// (boundPendingReplies).
 	OpenReplies []OpenReply `json:"open_replies,omitempty"`
 	// PendingAssistantID and PendingAssistantText are a reply that drew
 	// nothing as builds before #3072 stored it, the only one, before any
 	// other open reply. The next write adopts them into OpenReplies.
-	// PendingAssistantEscape is no longer read: the relay decides whether a
-	// chunk draws (ReplyEscapes).
+	// PendingAssistantEscape is that reply's open escape sequence.
 	PendingAssistantID     string `json:"pending_assistant_id,omitempty"`
 	PendingAssistantText   string `json:"pending_assistant_text,omitempty"`
 	PendingAssistantEscape string `json:"pending_assistant_escape,omitempty"`
@@ -527,10 +528,10 @@ type OpenReply struct {
 	// an entry.
 	Text  string         `json:"text,omitempty"`
 	State OpenReplyState `json:"state,omitempty"`
-	// Closed: a tool call, thought, plan or turn start came after the
-	// reply's last text, which ends its transcript stream. Text naming no
-	// reply no longer continues it; text naming it does, and reopens it.
-	Closed bool `json:"closed,omitempty"`
+	// Escape is the escape sequence the reply's text leaves open
+	// (trailingOpenEscape), which continues into its next chunk; empty when
+	// none is open.
+	Escape string `json:"escape,omitempty"`
 }
 
 // OpenReplyState is where an open reply's text is.
@@ -759,58 +760,31 @@ func (h *ContextHistory) dropOpenEntries(from, to int) {
 	h.setOpenReplies(replies)
 }
 
-// EndUnnamedReply forgets the text of reply id, which drew nothing and will
-// write no more: the relay ended its stream (MessageStream.finishMessage).
-// An entry the reply has stays where it is.
+// EndUnnamedReply forgets reply id, which has no name and will write no
+// more: the relay ended its stream (MessageStream.finishMessage). Its text
+// that drew nothing and its open escape go; an entry it has stays where it
+// is.
 func (h *ContextHistory) EndUnnamedReply(id string) {
 	h.adoptLegacyReplies()
-	if !slices.ContainsFunc(h.OpenReplies, func(r OpenReply) bool { return r.ID == id && r.State == OpenReplyPending }) {
+	j := slices.IndexFunc(h.OpenReplies, func(r OpenReply) bool { return r.ID == id })
+	if j < 0 {
 		return
 	}
-	h.setOpenReplies(slices.DeleteFunc(slices.Clone(h.OpenReplies), func(r OpenReply) bool {
-		return r.ID == id && r.State == OpenReplyPending
-	}))
-}
-
-// UnnamedChunkReply is the reply that text naming none continues: the newest
-// open reply to begin whose stream is not closed, as the transcript
-// continues its newest open stream, else a new one. It only reads the
-// history, which published copies may share.
-func (h *ContextHistory) UnnamedChunkReply(ordinal uint64) string {
-	view := *h
-	view.adoptLegacyReplies()
-	for j := len(view.OpenReplies) - 1; j >= 0; j-- {
-		if !view.OpenReplies[j].Closed {
-			return view.OpenReplies[j].ID
-		}
-	}
-	return fmt.Sprintf("agent:%d", ordinal)
-}
-
-// CloseStreams ends the transcript streams of the open replies: a tool call,
-// thought, plan or turn start came. Their entries and waiting text stay;
-// only text naming no reply starts a new one.
-func (h *ContextHistory) CloseStreams() {
-	h.adoptLegacyReplies()
 	replies := slices.Clone(h.OpenReplies)
-	for j := range replies {
-		replies[j].Closed = true
+	if replies[j].State == OpenReplyPending {
+		replies = slices.Delete(replies, j, j+1)
+	} else {
+		replies[j].Escape = ""
 	}
 	h.setOpenReplies(replies)
 }
 
-// HasOpenStreams reports whether CloseStreams would change anything.
-func (h *ContextHistory) HasOpenStreams() bool {
-	view := *h
-	view.adoptLegacyReplies()
-	return slices.ContainsFunc(view.OpenReplies, func(r OpenReply) bool { return !r.Closed })
-}
-
 // boundPendingReplies drops the oldest replies that drew nothing, other than
 // keep, while they hold more than the entries may: MaxMessages replies and
-// AssistantBytes of text. They take no place in the evidence, but they are
-// stored with it, and CheckpointDecode refuses an assessment state over
-// 256 KiB.
+// AssistantBytes of ids, text and escapes. They take no place in the
+// evidence, but they are stored with it, and CheckpointDecode refuses an
+// assessment state over 256 KiB. A reply dropped here that writes again is
+// read without the escape it left open.
 func (h *ContextHistory) boundPendingReplies(keep string) {
 	for {
 		count, bytes, oldest := 0, 0, -1
@@ -819,7 +793,7 @@ func (h *ContextHistory) boundPendingReplies(keep string) {
 				continue
 			}
 			count++
-			bytes += len(r.Text)
+			bytes += len(r.ID) + len(r.Text) + len(r.Escape)
 			if oldest < 0 && r.ID != keep {
 				oldest = j
 			}
@@ -944,9 +918,10 @@ func (h *ContextHistory) SetAsideReplies(throughOpen bool) {
 		h.SetAsideThrough = &fence
 		replies := []OpenReply{}
 		for _, r := range h.OpenReplies {
-			if r.State == OpenReplyPending {
-				// The pending reply keeps its id, as the open one does.
-				replies = append(replies, OpenReply{ID: r.ID})
+			if r.State == OpenReplyPending || r.Escape != "" {
+				// The reply keeps its id, as the open one does, and the
+				// escape it left open, which its next text continues.
+				replies = append(replies, OpenReply{ID: r.ID, Escape: r.Escape})
 			}
 		}
 		h.setOpenReplies(replies)
@@ -998,7 +973,7 @@ func (h *ContextHistory) adoptLegacyReplies() {
 		replies = append(replies, OpenReply{ID: *h.OpenAssistantID, State: OpenReplyEntry})
 	}
 	if h.PendingAssistantID != "" {
-		replies = append(replies, OpenReply{ID: h.PendingAssistantID, Text: h.PendingAssistantText})
+		replies = append(replies, OpenReply{ID: h.PendingAssistantID, Text: h.PendingAssistantText, Escape: h.PendingAssistantEscape})
 	}
 	h.clearLegacyPending()
 	h.setOpenReplies(replies)
@@ -1054,17 +1029,32 @@ func (h *ContextHistory) ReaderView() ContextHistory {
 	return view
 }
 
-// Assistant adds a text chunk of reply id (nil when the chunk names none).
-// draws is whether the chunk draws anything (VisibleTextBlank) once the
-// escape sequence its reply's text left open continues into it; the relay
-// decides it (RelaySnapshot.ReplyEscapes).
-func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string, draws bool) {
+// Assistant adds a text chunk of reply id (nil when the chunk names none)
+// and reports whether it draws anything (VisibleTextBlank) once the escape
+// sequence the reply's text left open continues into it (replyChunkDraws).
+// This is the one decision of whether a chunk draws. carried is the escape
+// the relay kept for this reply while it had no history, or as a build
+// before #3072 stored it; the reply's own escape comes first.
+func (h *ContextHistory) Assistant(id *string, ordinal uint64, text, carried string) bool {
 	h.adoptLegacyReplies()
-	resolved := ""
-	if id != nil {
+	// Text that names no reply continues the newest reply that drew nothing,
+	// else the open one, else begins a new one.
+	pending := -1
+	for j, r := range h.OpenReplies {
+		if r.State == OpenReplyPending {
+			pending = j
+		}
+	}
+	var resolved string
+	switch {
+	case id != nil:
 		resolved = *id
-	} else {
-		resolved = h.UnnamedChunkReply(ordinal)
+	case pending >= 0:
+		resolved = h.OpenReplies[pending].ID
+	case h.OpenAssistantID != nil:
+		resolved = *h.OpenAssistantID
+	default:
+		resolved = fmt.Sprintf("agent:%d", ordinal)
 	}
 	j := slices.IndexFunc(h.OpenReplies, func(r OpenReply) bool { return r.ID == resolved })
 	if j < 0 {
@@ -1074,17 +1064,27 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string, draw
 		h.OpenReplies = slices.Clone(h.OpenReplies)
 	}
 	reply := &h.OpenReplies[j]
-	reply.Closed = false
+	open := reply.Escape
+	if open == "" {
+		open = carried
+	}
+	var draws bool
+	draws, reply.Escape = replyChunkDraws(open, text)
 	switch reply.State {
 	case OpenReplyEntry:
 		appendTrimmed(&h.Messages[len(h.Messages)-1-h.openEntriesAfter(j)].Text, text)
 	case OpenReplyPending:
 		// A reply that draws nothing so far is no message yet: it takes no
-		// entry, no budget and no place under MaxMessages.
+		// entry, no budget and no place under MaxMessages. Text that
+		// continues an escape whose start is not stored here keeps its
+		// introducer, so it reads as it does in the transcript.
+		if reply.Text == "" {
+			text = open + text
+		}
 		appendTrimmed(&reply.Text, text)
 		if !draws {
 			h.boundPendingReplies(resolved)
-			return
+			return false
 		}
 		at := len(h.Messages) - h.openEntriesAfter(j)
 		if at == len(h.Messages) {
@@ -1102,6 +1102,7 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string, draw
 	// the cap stays over it until its next user message (#1845).
 	for (h.assistantBytes() > AssistantBytes || len(h.Messages) > MaxMessages) && h.evictOldestAssistant(true) {
 	}
+	return draws
 }
 
 // ShrinkUntil evicts the oldest assistant entries, never the final reply,
@@ -1159,9 +1160,6 @@ type Checkpoint struct {
 	LastReplyItemKnown   bool   `json:"last_reply_item_known,omitempty"`
 	ReplyEscapeItem      string `json:"reply_escape_item,omitempty"`
 	ReplyEscape          string `json:"reply_escape,omitempty"`
-	// ReplyEscapes is RelaySnapshot.ReplyEscapes; checkpoints from before
-	// #3072 carry the two fields above instead.
-	ReplyEscapes map[string]string `json:"reply_escapes,omitempty"`
 
 	PendingRatings   map[string]SharedSnapshot[TurnAssessment] `json:"pending_ratings,omitempty"`
 	PublishedRatings map[string]MessagePosition                `json:"published_ratings,omitempty"`

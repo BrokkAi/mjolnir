@@ -293,7 +293,7 @@ func TestAuthorizationSurvivesAssistantEvictionWithoutClippingUserConsent(t *tes
 	context.User("server-retry-10", prompt)
 	for i := 0; i < 40; i++ {
 		id := fmt.Sprintf("message-%d", i)
-		context.Assistant(&id, uint64(i), strings.Repeat("x", 1024), true)
+		context.Assistant(&id, uint64(i), strings.Repeat("x", 1024), "")
 	}
 	if !context.AuthorizationComplete || !context.AssistantHistoryOmitted {
 		t.Fatalf("context = complete %v omitted %v", context.AuthorizationComplete, context.AssistantHistoryOmitted)
@@ -341,7 +341,7 @@ func TestLongSessionsEvictAssistantEntriesBeforeUserMessages(t *testing.T) {
 		context.User(fmt.Sprintf("u%d", i), assessmentText(fmt.Sprintf("step %d", i)))
 		for j := 0; j < 10; j++ {
 			id := fmt.Sprintf("a%d-%d", i, j)
-			context.Assistant(&id, uint64(i*10+j), "ok", true)
+			context.Assistant(&id, uint64(i*10+j), "ok", "")
 		}
 	}
 	if !context.AuthorizationComplete {
@@ -385,7 +385,7 @@ func TestLongSessionsEvictAssistantEntriesBeforeUserMessages(t *testing.T) {
 		full.User(fmt.Sprintf("u%d", i), assessmentText(fmt.Sprintf("step %d", i)))
 	}
 	reply := "reply"
-	full.Assistant(&reply, 0, "done", true)
+	full.Assistant(&reply, 0, "done", "")
 	if len(full.Messages) != MaxMessages {
 		t.Fatalf("messages = %d", len(full.Messages))
 	}
@@ -401,7 +401,7 @@ func TestShrinkingToAWireLimitDropsOldAssistantEntriesButKeepsTheReply(t *testin
 	context.User("u", assessmentText("do the thing"))
 	for i := 0; i < 12; i++ {
 		id := fmt.Sprintf("a%d", i)
-		context.Assistant(&id, uint64(i), strings.Repeat("z", 1000), true)
+		context.Assistant(&id, uint64(i), strings.Repeat("z", 1000), "")
 	}
 	size := func(c *ContextHistory) int {
 		encoded, err := json.Marshal(c)
@@ -441,7 +441,7 @@ func TestALongFinalReplyIsTrimmedRatherThanOmitted(t *testing.T) {
 	context.User("u", assessmentText("write the report"))
 	reply := "reply"
 	for chunk := 0; chunk < 40; chunk++ {
-		context.Assistant(&reply, uint64(chunk), strings.Repeat("r", 1024), true)
+		context.Assistant(&reply, uint64(chunk), strings.Repeat("r", 1024), "")
 	}
 	if context.FinalReplyOmitted || !context.AuthorizationComplete {
 		t.Fatalf("final omitted %v complete %v", context.FinalReplyOmitted, context.AuthorizationComplete)
@@ -504,11 +504,9 @@ func TestAssistantEntryIsTheWholeReplyAtEverySplit(t *testing.T) {
 			}
 			history := DefaultContextHistory()
 			history.User("0", prompt)
-			id, open := "reply", ""
+			id := "reply"
 			for _, chunk := range []string{reply[:split], reply[split:]} {
-				var draws bool
-				draws, open = ReplyChunkDraws(open, chunk)
-				history.Assistant(&id, 1, chunk, draws)
+				history.Assistant(&id, 1, chunk, "")
 				if split%91 == 0 {
 					saved, err := json.Marshal(history)
 					if err != nil {
@@ -557,15 +555,15 @@ func TestBlankReplyLeavesTheReplyBeforeItOpen(t *testing.T) {
 		history := DefaultContextHistory()
 		history.User("0", prompt)
 		question, blank := "question", "blank"
-		history.Assistant(&question, 1, "Shall I commit?", true)
-		history.Assistant(&blank, 2, "\x1b[0m", false)
+		history.Assistant(&question, 1, "Shall I commit?", "")
+		history.Assistant(&blank, 2, "\x1b[0m", "")
 		if open := history.OpenAssistantID; open == nil || *open != question {
 			t.Fatalf("open reply %v, want %q", open, question)
 		}
 		if evidence := history.Evidence(); evidence.Messages[len(evidence.Messages)-1].ID != question {
 			t.Fatalf("evidence %q", evidence.Messages)
 		}
-		history.Assistant(continued, 3, "Committed.", true)
+		history.Assistant(continued, 3, "Committed.", "")
 		last := history.Messages[len(history.Messages)-1]
 		if open := history.OpenAssistantID; open == nil || *open != blank || last.ID != blank || last.Text != "\x1b[0mCommitted." {
 			t.Fatalf("continued by %v: open %v, last %q", continued, open, last)
@@ -590,14 +588,14 @@ func TestDismissalKeepsInterleavedOpenRepliesVisible(t *testing.T) {
 		history := DefaultContextHistory()
 		history.User("0", prompt)
 		question, a, b := "question", "A", "B"
-		history.Assistant(&question, 1, "Shall I commit?", true)
+		history.Assistant(&question, 1, "Shall I commit?", "")
 		if completed {
 			// The turn completed; a goal running would keep its replies open.
 			history.CloseAssistant()
 		}
-		history.Assistant(&a, 2, "First ", true)
-		history.Assistant(&b, 3, "Other.", true)
-		history.Assistant(&a, 4, "part.", true)
+		history.Assistant(&a, 2, "First ", "")
+		history.Assistant(&b, 3, "Other.", "")
+		history.Assistant(&a, 4, "part.", "")
 		want := []string{"user:0=Fix it.", "A=First part.", "B=Other."}
 		if !completed {
 			want = slices.Insert(want, 1, "question=Shall I commit?")
@@ -608,7 +606,7 @@ func TestDismissalKeepsInterleavedOpenRepliesVisible(t *testing.T) {
 				t.Fatalf("completed %v, dismissal %d: visible %q, open %q", completed, dismissal, got, *history.OpenAssistantID)
 			}
 		}
-		history.Assistant(&a, 5, " Done.", true)
+		history.Assistant(&a, 5, " Done.", "")
 		want[len(want)-2] = "A=First part. Done."
 		if got := visible(&history); !slices.Equal(got, want) {
 			t.Fatalf("completed %v: after the dismissals A went on to %q", completed, got)
@@ -714,11 +712,9 @@ func TestTrimmedHistoryEntriesKeepACutEscapePayloadInvisible(t *testing.T) {
 	}
 	history := DefaultContextHistory()
 	history.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: text}}})
-	id, open := "reply", ""
+	id := "reply"
 	for _, chunk := range []string{text[:terminator+1], text[terminator+1:]} {
-		var draws bool
-		draws, open = ReplyChunkDraws(open, chunk)
-		history.Assistant(&id, 1, chunk, draws)
+		history.Assistant(&id, 1, chunk, "")
 	}
 	if len(history.Messages) != 2 {
 		t.Fatalf("entries %.60q", history.Messages)

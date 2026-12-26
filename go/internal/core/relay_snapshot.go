@@ -1209,7 +1209,7 @@ func (s *RelaySnapshot) resetLastReplyItem() {
 	s.LastReplyItemID = ""
 	s.LastReplyItemOrdinal = 0
 	s.LastReplyItemKnown = true
-	s.closeReplyStreams()
+	s.closeUnnamedReplyEscape()
 }
 
 func (s *RelayOperationalState) SupportsNotificationStack() bool {
@@ -2238,20 +2238,14 @@ type RelaySnapshot struct {
 	LastReplyItemID      string `json:"last_reply_item_id,omitempty"`
 	LastReplyItemOrdinal uint64 `json:"last_reply_item_ordinal,omitempty"`
 	LastReplyItemKnown   bool   `json:"last_reply_item_known,omitempty"`
-	// ReplyEscapeItem and ReplyEscape are one reply's open escape sequence
-	// as builds before #3072 stored it; the next change adopts them into
-	// ReplyEscapes.
+	// ReplyEscape is the escape sequence the text of reply ReplyEscapeItem
+	// leaves open (trailingOpenEscape), from which its next chunk's
+	// blankness is decided, while the relay has no assessment history; the
+	// history keeps each reply's own (OpenReply.Escape) and adopts this one
+	// at the reply's next chunk. Both are empty when no sequence is open;
+	// ReplyEscapeItem is also empty for a reply without a name.
 	ReplyEscapeItem string `json:"reply_escape_item,omitempty"`
 	ReplyEscape     string `json:"reply_escape,omitempty"`
-	// ReplyEscapes maps each reply item ("" for a reply without a name)
-	// whose text leaves an escape sequence open to that sequence's
-	// introducer (trailingOpenEscape), from which the item's next chunk's
-	// blankness is decided, however replies interleave and across turns, as
-	// the transcript joins a reply's fragments. It holds only open
-	// sequences: one short entry per reply whose text ends inside one, until
-	// the sequence closes, the reply has no name and ends, or the context is
-	// cleared. nil when empty.
-	ReplyEscapes map[string]string `json:"reply_escapes,omitempty"`
 
 	ReviewOpen              bool                 `json:"review_open,omitempty"`
 	RecordedHandbacks       []SubagentHandback   `json:"recorded_handbacks,omitempty"`
