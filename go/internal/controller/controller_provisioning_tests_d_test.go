@@ -435,3 +435,47 @@ func TestFailedStartupClearsPriorLifecycleFailureKind(t *testing.T) {
 		t.Fatal("raw startup failure became a public lifecycle failure")
 	}
 }
+
+// A create that no step needs a GitHub token for must not look one up, so a
+// credential provider that fails (here a session token path naming a
+// directory) cannot fail it, with or without --no-github-credentials. The
+// daemon's own provisioning still takes the token when a clone needs it.
+func TestACreateOnAPlainDirectoryNeverLooksUpAGithubToken(t *testing.T) {
+	const child = "MJ_TEST_PLAIN_DIRECTORY_CREATE_NO_TOKEN_LOOKUP"
+	if !checkpointTestsInChild(t, child, func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root).
+			Env("MJ_INSTANCE", "plain-directory-no-token").
+			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher())
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	home := filepath.Join(core.CurrentDataLayout().Root(), "codex-home")
+	requireNoError(t, os.MkdirAll(home, 0o777))
+	config := core.DefaultConfig()
+	config.Targets["ssh-bare"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder"}, Permissions: core.PermissionModeYolo, WorkspacePrefix: "/srv"}
+	config.Profiles["codex"] = loggedInCodexProfile(t, home)
+	unreadable := t.TempDir()
+	config.Github.SessionTokenPath = &unreadable
+	requireNoError(t, config.Save())
+	for _, noGithubCredentials := range []bool{true, false} {
+		record := RawSessionOn("ssh-bare", "/srv/plain")
+		record.State = core.SessionStateProvisioning
+		record.Target = nil
+		record.NativeSessionID = nil
+		record.NoGithubCredentials = noGithubCredentials
+		// Use the directory in place. A managed checkout would require Git.
+		record.CreateManagedWorktree = new(false)
+		record.NoProjectMemory = true
+		requireNoError(t, store.SaveSession(&record))
+		controller, err := ControllerLoad()
+		requireNoError(t, err)
+		err = store.WorkerTestScopeAsync(t.Context(), record.ID, func(ctx context.Context) error {
+			_, err := controller.prepareOwnedCreate(ctx, record.ID, &tokenPlacementExecutor{}, false, false)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("no_github_credentials=%v: the create failed: %s", noGithubCredentials, alternateErrorText(err))
+		}
+	}
+}
