@@ -5,6 +5,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -169,8 +170,11 @@ func TestPurgeUntrackedSkipsABusyLifecycleAndRewritesAStoppedLegacyArchive(t *te
 	busy, purge, unknown := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccc"
 	a := daemonPurgeSave(t, busy)
 	b := daemonPurgeSave(t, purge, func(repo *checkpoint.RepositorySnapshot) {
-		repo.Metadata.StashStack = []core.SavedStashEntry{{Commit: strings.Repeat("c", 40)}}
-		repo.CommittedBundle = []byte("# v2 git bundle\ntruncated")
+		// An empty pack: the stash commit cannot be found in it.
+		pack := []byte("PACK\x00\x00\x00\x02\x00\x00\x00\x00")
+		trailer := sha1.Sum(pack)
+		repo.Metadata.StashStack = []core.SavedStashEntry{{Commit: strings.Repeat("c", 40), Message: "private stash words"}}
+		repo.CommittedBundle = append(append([]byte("# v2 git bundle\n\n"), pack...), trailer[:]...)
 	})
 	aBytes, err := os.ReadFile(a.ArchivePath)
 	requireNoError(t, err)
@@ -281,10 +285,18 @@ func TestPurgeUntrackedSkipsABusyLifecycleAndRewritesAStoppedLegacyArchive(t *te
 		}
 	}
 	// A browser reads only how many warnings a row had, so the daemon log
-	// names the session of each one, once per purge that reported it.
+	// names the session of each one, once per purge that reported it. The
+	// terminal reads the stash message; the log keeps it out.
+	if !strings.Contains(row.Warnings[0], "private stash words") {
+		t.Fatalf("terminal warning = %q", row.Warnings[0])
+	}
+	text := logs.String()
+	if strings.Contains(text, "private stash words") {
+		t.Fatalf("the daemon log holds the stash message: %s", text)
+	}
 	var logged []string
-	for _, line := range strings.Split(logs.String(), "\n") {
-		if strings.Contains(line, "repository project") {
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "repository_id=project") {
 			logged = append(logged, line)
 		}
 	}
@@ -292,7 +304,7 @@ func TestPurgeUntrackedSkipsABusyLifecycleAndRewritesAStoppedLegacyArchive(t *te
 		t.Fatalf("logged warnings = %q, want one for each of the dry run, the purge and the clean skip", logged)
 	}
 	for _, line := range logged {
-		if !strings.Contains(line, `level=WARN msg="purge untracked reported a warning" session_id=`+purge+` warning="repository project: could not`) {
+		if !strings.Contains(line, `level=WARN msg="stash commit is not in the archived bundle" session_id=`+purge+` repository_id=project commit=`+strings.Repeat("c", 40)) {
 			t.Fatalf("logged warning = %q", line)
 		}
 	}
