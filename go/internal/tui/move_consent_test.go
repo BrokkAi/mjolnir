@@ -222,7 +222,7 @@ func TestSealedMoveRetryKeepsItsConsentUnasked(t *testing.T) {
 	operation := resumeIncompleteMove()
 	operation.InPlace = true
 	operation.InPlaceState.FenceDispatch("store")
-	operation.CaptureContainerSettings(&session)
+	operation.CaptureContainerSettings(&session, dashboard.state.Get().MoveInheritedSettings(&session))
 	operation.QueueAdmissionStarted = false
 	operation.Selection.TargetTemplateID = wzPtr("podman")
 	operation.Selection.Consent.DiscardUntracked = true

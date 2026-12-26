@@ -45,14 +45,14 @@ func TestASessionOnAnSSHHostNamedLocalIsNotMeasuredOnTheDaemonsMachine(t *testin
 					ssh = host
 				}
 			}
-			if ssh == nil || ssh.ProbeError != nil || len(ssh.Probes) != 1 {
+			if ssh == nil || ssh.ProbeError != nil || len(ssh.StorageProbes) != 1 {
 				ids := []string{}
 				for _, host := range hosts {
 					ids = append(ids, host.ID)
 				}
 				t.Fatalf("no SSH probe for the host named local among %v", ids)
 			}
-			probe := ssh.Probes[0]
+			probe := ssh.StorageProbes[0]
 			if probe.SSHDestination == nil || *probe.SSHDestination != "build@local" || !strings.Contains(strings.Join(probe.Args, " "), "/srv/ws/live") {
 				t.Errorf("the SSH probe does not measure the workspace through build@local: %v %v", probe.SSHDestination, probe.Args)
 			}

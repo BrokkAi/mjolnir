@@ -30,7 +30,7 @@ func TestDarwinCapacityUsesReportedPageSizeAndLastCPUSample(t *testing.T) {
 		if output.Status != 0 {
 			t.Fatalf("status %d: %s", output.Status, output.Stderr)
 		}
-		usage, err := ParseHostCapacity(output.Stdout, "mac")
+		usage, err := ParseHostCapacity(output.Stdout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func TestDarwinCapacityUsesReportedPageSizeAndLastCPUSample(t *testing.T) {
 
 func TestHostCapacityAcceptsOptionalEc2InstanceType(t *testing.T) {
 	sample := "memory.max=68719476736\nmemory.current=8589934592\ncpu.percent=20\nlogical.cores=16\n"
-	legacy, err := ParseHostCapacity([]byte(sample), "remote")
+	legacy, err := ParseHostCapacity([]byte(sample))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestHostCapacityAcceptsOptionalEc2InstanceType(t *testing.T) {
 		t.Fatalf("instance type = %q", *legacy.EC2InstanceType)
 	}
 	output := sample + "ec2.instance_type= c8id.4xlarge \n"
-	sampled, err := ParseHostCapacity([]byte(output), "remote")
+	sampled, err := ParseHostCapacity([]byte(output))
 	if err != nil {
 		t.Fatal(err)
 	}
