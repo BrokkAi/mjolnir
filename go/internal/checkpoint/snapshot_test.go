@@ -4515,3 +4515,36 @@ func TestRelinkWorktreesRefusesConflictingRegistrations(t *testing.T) {
 		})
 	}
 }
+
+// A relative .git pointer moved one level deeper can name a directory that
+// exists but is not a Git directory. Git then infers the registration from
+// the pointer's last name, and so does the relink.
+func TestRelinkWorktreesInfersTheRegistrationWhenARelativePointerNamesAnotherDirectory(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	r := newSnapRepo(t)
+	live := filepath.Join(r.temp, "live")
+	snapGit(r.checkout, "worktree", "add", "--detach", live)
+	admin := snapGit(live, "rev-parse", "--absolute-git-dir")
+	pointer := snapMust(filepath.Rel(live, admin))
+	snapMustDo(os.WriteFile(filepath.Join(live, ".git"), []byte("gitdir: "+filepath.ToSlash(pointer)+"\n"), 0o644))
+	moved := filepath.Join(r.temp, "deeper", "live")
+	snapMustDo(os.MkdirAll(filepath.Dir(moved), 0o755))
+	snapMustDo(os.Rename(live, moved))
+	decoy := filepath.Join(moved, pointer)
+	snapMustDo(os.MkdirAll(decoy, 0o755))
+	snapMustDo(os.WriteFile(filepath.Join(decoy, "kept"), []byte("not Git\n"), 0o644))
+	before := worktreeFiles(decoy)
+	for range 2 {
+		snapMustDo(RelinkWorktrees(fileGit{}, r.checkout, []string{moved}))
+	}
+	if got := snapGit(moved, "rev-parse", "--absolute-git-dir"); !core.HostPathEqual(got, admin) {
+		t.Fatalf("Git reads %s, want %s", got, admin)
+	}
+	backlink := strings.TrimSpace(string(snapMust(os.ReadFile(filepath.Join(admin, "gitdir")))))
+	if want := filepath.ToSlash(filepath.Join(snapMust(core.Canonicalize(moved)), ".git")); backlink != want {
+		t.Fatalf("gitdir file names %s, want %s", backlink, want)
+	}
+	if !reflect.DeepEqual(before, worktreeFiles(decoy)) {
+		t.Fatal("relink changed the directory the old pointer named")
+	}
+}

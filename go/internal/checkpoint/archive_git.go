@@ -2862,18 +2862,29 @@ func RelinkWorktrees(runner GitCommandRunner, repository string, paths []string)
 		if target == "" {
 			return fmt.Errorf("expected a linked worktree at %s", path)
 		}
-		// A moved clone leaves absolute pointers naming the old clone.
-		// The registration name survives the move.
+		// A move leaves the pointer naming the old place, or, when it is
+		// relative, whatever now lies at that path. As Git's
+		// read_gitfile_gently and infer_backlink do, the registration's name
+		// is then taken from the pointer, and only a Git directory of
+		// another repository is refused.
 		name := filepath.Base(target)
 		if resolved, err := core.Canonicalize(target); err == nil {
 			inside, err := sameDirectory(filepath.Dir(resolved), filepath.Join(common, "worktrees"))
 			if err != nil && !missingWorktreePath(err) {
 				return err
 			}
-			if !inside {
-				return fmt.Errorf("%s is linked to %s, which is not a registration of %s", path, target, common)
+			if inside {
+				name = filepath.Base(resolved)
+			} else {
+				// Git reads only the .git file here and never looks in a parent.
+				out, err := runGit(runner, directory, []string{"rev-parse", "--absolute-git-dir"}, nil)
+				if err != nil {
+					return err
+				}
+				if out.Status == 0 {
+					return fmt.Errorf("%s is linked to %s, which is not a registration of %s", path, target, common)
+				}
 			}
-			name = filepath.Base(resolved)
 		} else if !missingWorktreePath(err) {
 			return err
 		}
