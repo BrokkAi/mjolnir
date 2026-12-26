@@ -756,7 +756,7 @@ func TestBorrowedMuseRegistrationRefusesAParentWithMoreThanOneRoot(t *testing.T)
 	workdir := t.TempDir()
 	config := core.DefaultConfig()
 	config.Subagents.MaxConcurrent = 8
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, workdir)
+	config.Profiles["codex"] = loggedInCodexProfile(t, workdir)
 	config.Profiles["muse"] = core.NewHarnessProfile(core.HarnessKindMuse, workdir)
 	config.Targets["localhost"] = core.TargetTemplateLocalPodman{}
 	first, second := "example/first", "example/second"
