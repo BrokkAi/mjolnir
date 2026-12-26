@@ -1897,11 +1897,14 @@ func decodeConfigRenameJournal(body []byte) (configRenameJournal, error) {
 	return journal, nil
 }
 
-func (c *Controller) ValidateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, executor core.CommandExecutor) error {
+// ValidateSessionContainerSettings checks settings against the session's
+// record and returns the baseline it read, which the save must still find.
+func (c *Controller) ValidateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, executor core.CommandExecutor) (store.ContainerSettingsBaseline, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
-		return fmt.Errorf("unknown session %s", sessionID)
+		return store.ContainerSettingsBaseline{}, fmt.Errorf("unknown session %s", sessionID)
 	}
+	baseline := store.ContainerSettingsBaselineOf(session)
 	// A directory the runtime cannot find is created by Docker, owned by
 	// root, when the container is recreated (launch finding J-24). Check
 	// each newly attached source where the container will read it: on
@@ -1915,29 +1918,33 @@ func (c *Controller) ValidateSessionContainerSettings(sessionID string, resource
 			continue
 		}
 		if _, _, err := c.ValidateMountSource(session.TargetTemplateID, mount.Source, executor); err != nil {
-			return err
+			return store.ContainerSettingsBaseline{}, err
 		}
 	}
 	template, ok := c.Config.Targets[session.TargetTemplateID]
 	if !ok {
-		return errors.New("session target template is missing")
+		return store.ContainerSettingsBaseline{}, errors.New("session target template is missing")
 	}
 	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), resourceAllocation); err != nil {
-		return err
+		return store.ContainerSettingsBaseline{}, err
 	}
 	if resourceAllocation != nil && !reflect.DeepEqual(resourceAllocation, session.ResourceAllocation) {
 		if err := resourceAllocation.ValidateMinimumUsefulContainer(); err != nil {
-			return err
+			return store.ContainerSettingsBaseline{}, err
 		}
 	}
-	return core.ValidateRequestedAdditionalMounts(template, session.AdditionalMounts, additionalMounts)
+	if err := core.ValidateRequestedAdditionalMounts(template, session.AdditionalMounts, additionalMounts); err != nil {
+		return store.ContainerSettingsBaseline{}, err
+	}
+	return baseline, nil
 }
 
 // Record the per-session container size overrides and attached
 // directories. Nothing is applied to a running container: the values are
 // read the next time the session's container is created.
 func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, mountHistory *[]string, executor core.CommandExecutor) error {
-	if err := c.ValidateSessionContainerSettings(sessionID, resourceAllocation, additionalMounts, executor); err != nil {
+	baseline, err := c.ValidateSessionContainerSettings(sessionID, resourceAllocation, additionalMounts, executor)
+	if err != nil {
 		return err
 	}
 	admission, err := core.UpgradeActivityUnlessDraining("save deferred container settings")
@@ -1945,22 +1952,23 @@ func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAl
 		return err
 	}
 	defer admission.Release()
-	return c.SaveValidatedSessionContainerSettings(sessionID, resourceAllocation, additionalMounts, mountHistory)
+	return c.SaveValidatedSessionContainerSettings(sessionID, baseline, resourceAllocation, additionalMounts, mountHistory)
 }
 
 // Persist settings after validation. The caller holds upgrade admission.
-func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, mountHistory *[]string) error {
-	record := c.State.Sessions.GetShared(sessionID)
-	if record == nil {
+// baseline is what validation read; the save is refused if the stored record
+// has changed since.
+func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, baseline store.ContainerSettingsBaseline, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, mountHistory *[]string) error {
+	if c.State.Sessions.GetShared(sessionID) == nil {
 		return fmt.Errorf("unknown session %s", sessionID)
 	}
 	var host string
 	var hasHost bool
-	if template, ok := c.Config.Targets[record.TargetTemplateID]; ok {
+	if template, ok := c.Config.Targets[baseline.TargetTemplateID]; ok {
 		host, hasHost = core.MountHistoryHost(template)
 	}
 	updatedAt := now()
-	if err := store.SetSessionContainerSettings(sessionID, resourceAllocation, additionalMounts, updatedAt); err != nil {
+	if err := store.SetSessionContainerSettings(sessionID, baseline, resourceAllocation, additionalMounts, updatedAt); err != nil {
 		return err
 	}
 	if hasHost {

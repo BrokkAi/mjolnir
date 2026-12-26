@@ -24,6 +24,7 @@ func TestContainerSettingsWriteOverridesMountsAndRememberedSources(t *testing.T)
 	dtOK(t, setSessionContainerSettingsTo(
 		database,
 		"session-1",
+		ContainerSettingsBaselineOf(&record),
 		dtContainerAllocation(6, 12<<30),
 		[]core.AdditionalMount{{
 			Source:      "/host/models",
@@ -102,6 +103,7 @@ func TestLifecycleSavePreservesContainerSettingsAndMounts(t *testing.T) {
 	dtOK(t, setSessionContainerSettingsTo(
 		database,
 		"session-1",
+		ContainerSettingsBaselineOf(&stale),
 		dtContainerAllocation(6, 12<<30),
 		[]core.AdditionalMount{attached},
 		"2026-08-15T00:00:00Z",
@@ -327,6 +329,7 @@ func TestCheckpointedSavePreservesContainerSettingsAndMounts(t *testing.T) {
 	dtOK(t, setSessionContainerSettingsTo(
 		database,
 		"session-1",
+		ContainerSettingsBaselineOf(&stale),
 		dtContainerAllocation(6, 12<<30),
 		[]core.AdditionalMount{attached},
 		"2026-08-15T00:00:00Z",
@@ -726,6 +729,6 @@ func TestContainerSettingsStoreLegacyDirectory(t *testing.T) {
 	record := session("session-1", "project-1")
 	record.AdditionalMounts = []core.AdditionalMount{{Source: "/host/a,b", Destination: "/mnt/a", Access: core.MountAccessRo}}
 	dtOK(t, SaveSessionTo(database, &record))
-	dtOK(t, setSessionContainerSettingsTo(database, record.ID, dtContainerAllocation(6, 12<<30), record.AdditionalMounts, "2026-08-13T00:00:00Z"))
+	dtOK(t, setSessionContainerSettingsTo(database, record.ID, ContainerSettingsBaselineOf(&record), dtContainerAllocation(6, 12<<30), record.AdditionalMounts, "2026-08-13T00:00:00Z"))
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).AdditionalMounts, record.AdditionalMounts)
 }

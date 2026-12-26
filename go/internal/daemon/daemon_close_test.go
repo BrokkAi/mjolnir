@@ -568,7 +568,7 @@ func TestRestartIntentChecksCancellationAndRecordsItsSealedCheckpoint(t *testing
 	if len(phases) == 0 || phases[0].Phase != store.SessionRestartPhaseCancelRequested {
 		t.Fatalf("intents after the cancel = %+v", phases)
 	}
-	refused := store.SetSessionContainerSettings("session-1", nil, nil, "while cancelling")
+	refused := store.SetSessionContainerSettings("session-1", store.ContainerSettingsBaseline{}, nil, nil, "while cancelling")
 	if refused == nil {
 		t.Fatal("container settings were accepted while a Restart was cancelling")
 	}

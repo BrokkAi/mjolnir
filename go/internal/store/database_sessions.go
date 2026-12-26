@@ -3741,19 +3741,62 @@ func setNativeSessionHiddenTo(path string, harness core.HarnessKind, nativeSessi
 	return err
 }
 
+// ContainerSettingsBaseline is the part of a session record that Container
+// Settings validation reads: the session's target and its saved size and
+// directories. Validation checks host paths, so it runs before the write
+// transaction; the write then proceeds only while the record still holds
+// what validation read. Otherwise two overlapping saves could each pass
+// against the same record, and the later one would write back a directory
+// the earlier one removed, past the checks a newly added directory gets
+// (#3097).
+type ContainerSettingsBaseline struct {
+	TargetTemplateID   string
+	ResourceAllocation core.SessionResourceAllocation
+	Mounts             []core.AdditionalMount
+}
+
+// ContainerSettingsBaselineOf is the baseline validation reads from record.
+func ContainerSettingsBaselineOf(record *core.SessionRecord) ContainerSettingsBaseline {
+	return ContainerSettingsBaseline{
+		TargetTemplateID:   record.TargetTemplateID,
+		ResourceAllocation: record.ResourceAllocation,
+		Mounts:             slices.Clone(record.AdditionalMounts),
+	}
+}
+
+// ValidatedContainerSettings is a settings change and the baseline it was
+// validated against.
+type ValidatedContainerSettings struct {
+	Change   core.ContainerSettingsChange
+	Baseline ContainerSettingsBaseline
+}
+
+// requireContainerSettingsBaseline refuses a write whose validation read a
+// record that has changed since. An absent directory list equals an empty
+// one; the order of directories counts, because the write stores it.
+func requireContainerSettingsBaseline(record *core.SessionRecord, baseline ContainerSettingsBaseline) error {
+	if record.TargetTemplateID != baseline.TargetTemplateID ||
+		!reflect.DeepEqual(record.ResourceAllocation, baseline.ResourceAllocation) ||
+		!slices.Equal(record.AdditionalMounts, baseline.Mounts) {
+		return core.RefusalPreconditionf("container settings changed while saving; review them and save again")
+	}
+	return nil
+}
+
 // SetSessionContainerSettings changes only the per-session container
 // provisioning inputs: the size overrides and the attached directories.
 // Everything else the session row owns is left to its own writer. A nil
-// allocation clears the size override.
-func SetSessionContainerSettings(sessionID string, allocation core.SessionResourceAllocation, mounts []core.AdditionalMount, updatedAt string) error {
+// allocation clears the size override. It refuses when the record no longer
+// matches baseline, the record the settings were validated against.
+func SetSessionContainerSettings(sessionID string, baseline ContainerSettingsBaseline, allocation core.SessionResourceAllocation, mounts []core.AdditionalMount, updatedAt string) error {
 	mountsCopy := append([]core.AdditionalMount(nil), mounts...)
 	_, err := submitDatabaseWrite("set_session_container_settings", func(*Connection) (unitResult, error) {
-		return unitResult{}, setSessionContainerSettingsTo(DatabasePath(), sessionID, allocation, mountsCopy, updatedAt)
+		return unitResult{}, setSessionContainerSettingsTo(DatabasePath(), sessionID, baseline, allocation, mountsCopy, updatedAt)
 	})
 	return err
 }
 
-func setSessionContainerSettingsTo(path string, sessionID string, allocation core.SessionResourceAllocation, mounts []core.AdditionalMount, updatedAt string) error {
+func setSessionContainerSettingsTo(path string, sessionID string, baseline ContainerSettingsBaseline, allocation core.SessionResourceAllocation, mounts []core.AdditionalMount, updatedAt string) error {
 	if isRustBlank(updatedAt) {
 		return errors.New("session update timestamp is empty")
 	}
@@ -3773,6 +3816,16 @@ func setSessionContainerSettingsTo(path string, sessionID string, allocation cor
 	}
 	if restarting {
 		return core.RefusalPreconditionf("finish Restart or suspend the session before changing container settings")
+	}
+	record, err := loadSessionWith(tx, sessionID, sessionsRootFor(path))
+	if err != nil {
+		return err
+	}
+	if record == nil {
+		return fmt.Errorf("unknown session %s", sessionID)
+	}
+	if err := requireContainerSettingsBaseline(record, baseline); err != nil {
+		return err
 	}
 	if err := writeContainerSettings(tx, sessionID, allocation, mounts, updatedAt); err != nil {
 		return err

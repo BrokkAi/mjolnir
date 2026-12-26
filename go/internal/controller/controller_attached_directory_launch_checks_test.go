@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -173,5 +174,96 @@ func TestContainerSettingsKeepLegacyDirectoryOnlyOnNitro(t *testing.T) {
 		requireErrorContains(t, save(append(slices.Clone(saved), core.AdditionalMount{Source: "/srv/new,x", Destination: "/mnt/new", Access: core.MountAccessRo})), "/srv/new,x")
 		requireNoError(t, save(nil))
 		check(nil)
+	}
+}
+
+// Two Container Settings saves for one session can overlap: each validates
+// against the record it loaded, then writes. A save that validated against a
+// record listing a directory another save has since removed must be refused,
+// not write that directory back without the checks a newly attached
+// directory gets: the existence check on a target that attaches directories
+// (launch finding J-24), and the launch checks on Nitro, which keeps a saved
+// directory with only the stored-record checks (#3097).
+func TestOverlappingContainerSettingsSavesRefuseTheSaveThatValidatedAStaleRecord(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_CONTAINER_SETTINGS_OVERLAP_CHILD") {
+		return
+	}
+	installIsolatedWriter(t)
+	config := sshDockerRegistrationConfig(t)
+	docker := config.Targets["docker"].(core.TargetTemplateSshDocker)
+	config.Targets["local"] = core.TargetTemplateLocalDocker{ContainerTemplate: docker.ContainerTemplate}
+	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: docker.SSH, ContainerTemplate: docker.ContainerTemplate}
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{}, fmt.Errorf("no runtime in this test: %s", command.Purpose)
+	}}
+	size := core.SessionResourceAllocationContainer{Cpus: 6, MemoryBytes: 12 << 30}
+	for _, tc := range []struct {
+		target string
+		// source is a directory the session has saved that a save adding it
+		// now would refuse.
+		source  func() string
+		refusal string
+	}{
+		{"local", func() string {
+			directory := filepath.Join(t.TempDir(), "attached")
+			requireNoError(t, os.Mkdir(directory, 0o755))
+			return directory
+		}, "does not exist or is not a directory"},
+		{"nitro", func() string { return "/srv/a,b" }, "contains a control character, ',' or ':'"},
+	} {
+		source := tc.source()
+		saved := []core.AdditionalMount{{Source: source, Destination: "/mnt/a", Access: core.MountAccessRo}}
+		session := store.CheckpointTestSession("overlap-" + tc.target)
+		session.TargetTemplateID = tc.target
+		session.AdditionalMounts = saved
+		requireNoError(t, store.SaveSession(&session))
+		// Both saves load the same record before either writes.
+		stale := preflightController(config, session)
+		removal := preflightController(config, session)
+		requireNoError(t, removal.UpdateSessionContainerSettings(session.ID, nil, nil, nil, executor))
+		if tc.target == "local" {
+			requireNoError(t, os.Remove(source))
+		}
+
+		// The size change kept the directory its record lists.
+		err := stale.UpdateSessionContainerSettings(session.ID, size, saved, nil, executor)
+		state, loadErr := store.LoadState()
+		requireNoError(t, loadErr)
+		stored := state.Sessions.Index(session.ID)
+		if err == nil || len(stored.AdditionalMounts) != 0 || stored.ResourceAllocation != nil {
+			t.Errorf("%s: the stale save returned %v and stored size %#v, directories %v; want a refusal and the removal kept",
+				tc.target, err, stored.ResourceAllocation, stored.AdditionalMounts)
+			continue
+		}
+		refusal, ok := core.RefusalOf(err)
+		if !ok || refusal.Kind() != core.RefusalKindPrecondition {
+			t.Fatalf("%s: the stale save failed with %v; want a precondition refusal", tc.target, err)
+		}
+
+		// An upgrade that applies the settings now writes them with its
+		// intent, and refuses the same stale record without recording one.
+		_, err = store.BeginContainerUpgrade(session.ID, "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan(session.ID),
+			&store.ValidatedContainerSettings{
+				Change:   core.ContainerSettingsChange{ResourceAllocation: size, Mounts: saved},
+				Baseline: store.ContainerSettingsBaselineOf(&session),
+			})
+		if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition {
+			t.Fatalf("%s: the stale upgrade failed with %v; want a precondition refusal", tc.target, err)
+		}
+		restarts, err := store.LoadSessionRestarts()
+		requireNoError(t, err)
+		if len(restarts) != 0 {
+			t.Fatalf("%s: the refused upgrade recorded %+v", tc.target, restarts)
+		}
+
+		// Saving again from the current record gives the directory the
+		// checks of a directory the save adds.
+		current := preflightController(config, *stored)
+		requireErrorContains(t, current.UpdateSessionContainerSettings(session.ID, size, saved, nil, executor), tc.refusal)
+		// A record read with an empty directory list matches the stored
+		// absent one.
+		emptied := *stored
+		emptied.AdditionalMounts = []core.AdditionalMount{}
+		requireNoError(t, preflightController(config, emptied).UpdateSessionContainerSettings(session.ID, size, []core.AdditionalMount{}, nil, executor))
 	}
 }
