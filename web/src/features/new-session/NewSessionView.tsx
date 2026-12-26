@@ -244,8 +244,80 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     [mounts],
   );
 
+  const [createdBundles, setCreatedBundles] = useState<BundleChoice[]>([]);
+
+  // Latest session activity per bundle. The launch options cover stopped
+  // sessions the live feed omits; the live feed keeps it current while the form
+  // stays open, and `seenActivity` keeps what a session contributed after it
+  // leaves the feed (for example when it is suspended).
+  const [seenActivity, setSeenActivity] = useState<ReadonlyMap<string, number>>(() => new Map());
+  useEffect(() => {
+    setSeenActivity(previous => {
+      let next: Map<string, number> | undefined;
+      for (const row of Object.values(sessions)) {
+        const stamp = sessionActivityMs(row);
+        if (row.bundle_id && stamp > ((next ?? previous).get(row.bundle_id) ?? -Infinity)) {
+          next ??= new Map(previous);
+          next.set(row.bundle_id, stamp);
+        }
+      }
+      return next ?? previous;
+    });
+  }, [sessions]);
+  const bundleActivity = useMemo(() => {
+    const latest = new Map<string, number>();
+    const note = (id: string | undefined, stamp: number) => {
+      if (id && stamp > (latest.get(id) ?? -Infinity)) latest.set(id, stamp);
+    };
+    for (const bundle of options?.recent_bundles ?? []) note(bundle.bundle_id, bundle.last_activity_at_ms);
+    for (const [id, stamp] of seenActivity) note(id, stamp);
+    for (const row of Object.values(sessions)) note(row.bundle_id, sessionActivityMs(row));
+    return latest;
+  }, [options, seenActivity, sessions]);
+
+  const bundleChoices = useMemo<BundleChoice[]>(() => {
+    const choices = new Map<string, BundleChoice>();
+    for (const bundle of options?.bundles ?? []) {
+      choices.set(bundle.id, {
+        id: bundle.id,
+        label: bundle.id,
+        repositories: bundle.repositories.map(repository => repository.github || repository.id),
+        search: [bundle.primary_repository, ...bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
+        saved: true,
+      });
+    }
+    for (const project of projects?.projects ?? []) {
+      const existing = choices.get(project.bundle_id);
+      choices.set(project.bundle_id, {
+        id: project.bundle_id,
+        label: project.name || existing?.label || project.bundle_id,
+        repositories: project.project.bundle.repositories.map(
+          repository => repository.github || repository.id,
+        ),
+        search: [existing?.search ?? '', project.project.bundle.primary_repo, ...project.project.bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
+        saved: true,
+      });
+    }
+    for (const bundle of createdBundles) {
+      if (!choices.has(bundle.id)) choices.set(bundle.id, bundle);
+    }
+    const defaultId = options?.default?.bundle_id;
+    const rank = (id: string) => (bundleActivity.has(id) ? 0 : id === defaultId ? 1 : 2);
+    return [...choices.values()].sort((a, b) =>
+      rank(a.id) - rank(b.id) ||
+      (bundleActivity.get(b.id) ?? 0) - (bundleActivity.get(a.id) ?? 0) ||
+      a.label.localeCompare(b.label));
+  }, [options, projects, createdBundles, bundleActivity]);
+  const selectedBundle = bundleChoices.find(bundle => bundle.id === bundleId);
+
   const picker = useProfilePicker(options?.profiles ?? EMPTY_PROFILES, profileId, setProfileId, targetId,
-    undefined, requiresProjectDirectory ? null : { bundleId, hasMounts: mounts.length > 0 });
+    undefined, requiresProjectDirectory ? null : {
+      bundleId,
+      hasMounts: mounts.length > 0,
+      // The project's repositories as this form knows them: a reload that
+      // changes them under the same ID draws again.
+      repositories: JSON.stringify(selectedBundle?.repositories ?? []),
+    });
   const { providers, loaded: providersLoaded, autoProvider, pending: providerPending } = picker;
 
   const [preflight, setPreflight] = useState<PreflightNew | null>(null);
@@ -282,7 +354,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [newSource, setNewSource] = useState('');
   const [includeProject, setIncludeProject] = useState(true);
   const [creatingBundle, setCreatingBundle] = useState(false);
-  const [createdBundles, setCreatedBundles] = useState<BundleChoice[]>([]);
   const [projectError, setProjectError] = useState('');
   const [newRepositoryOpen, setNewRepositoryOpen] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
@@ -374,74 +445,11 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
 
   const resourceKind = viewerTarget?.resource_allocation_kind ?? 'fixed';
 
-  // Latest session activity per bundle. The launch options cover stopped
-  // sessions the live feed omits; the live feed keeps it current while the form
-  // stays open, and `seenActivity` keeps what a session contributed after it
-  // leaves the feed (for example when it is suspended).
-  const [seenActivity, setSeenActivity] = useState<ReadonlyMap<string, number>>(() => new Map());
-  useEffect(() => {
-    setSeenActivity(previous => {
-      let next: Map<string, number> | undefined;
-      for (const row of Object.values(sessions)) {
-        const stamp = sessionActivityMs(row);
-        if (row.bundle_id && stamp > ((next ?? previous).get(row.bundle_id) ?? -Infinity)) {
-          next ??= new Map(previous);
-          next.set(row.bundle_id, stamp);
-        }
-      }
-      return next ?? previous;
-    });
-  }, [sessions]);
-  const bundleActivity = useMemo(() => {
-    const latest = new Map<string, number>();
-    const note = (id: string | undefined, stamp: number) => {
-      if (id && stamp > (latest.get(id) ?? -Infinity)) latest.set(id, stamp);
-    };
-    for (const bundle of options?.recent_bundles ?? []) note(bundle.bundle_id, bundle.last_activity_at_ms);
-    for (const [id, stamp] of seenActivity) note(id, stamp);
-    for (const row of Object.values(sessions)) note(row.bundle_id, sessionActivityMs(row));
-    return latest;
-  }, [options, seenActivity, sessions]);
-
-  const bundleChoices = useMemo<BundleChoice[]>(() => {
-    const choices = new Map<string, BundleChoice>();
-    for (const bundle of options?.bundles ?? []) {
-      choices.set(bundle.id, {
-        id: bundle.id,
-        label: bundle.id,
-        repositories: bundle.repositories.map(repository => repository.github || repository.id),
-        search: [bundle.primary_repository, ...bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
-        saved: true,
-      });
-    }
-    for (const project of projects?.projects ?? []) {
-      const existing = choices.get(project.bundle_id);
-      choices.set(project.bundle_id, {
-        id: project.bundle_id,
-        label: project.name || existing?.label || project.bundle_id,
-        repositories: project.project.bundle.repositories.map(
-          repository => repository.github || repository.id,
-        ),
-        search: [existing?.search ?? '', project.project.bundle.primary_repo, ...project.project.bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
-        saved: true,
-      });
-    }
-    for (const bundle of createdBundles) {
-      if (!choices.has(bundle.id)) choices.set(bundle.id, bundle);
-    }
-    const defaultId = options?.default?.bundle_id;
-    const rank = (id: string) => (bundleActivity.has(id) ? 0 : id === defaultId ? 1 : 2);
-    return [...choices.values()].sort((a, b) =>
-      rank(a.id) - rank(b.id) ||
-      (bundleActivity.get(b.id) ?? 0) - (bundleActivity.get(a.id) ?? 0) ||
-      a.label.localeCompare(b.label));
-  }, [options, projects, createdBundles, bundleActivity]);
   const recentBundleIds = useMemo(
     () => new Set([...bundleActivity.keys(), options?.default?.bundle_id].filter(Boolean)),
     [bundleActivity, options],
   );
   const filteredBundles = bundleChoices.filter(bundle => `${bundle.id} ${bundle.label} ${bundle.repositories.join(' ')} ${bundle.search ?? ''}`.toLowerCase().includes(bundleSearch.toLowerCase()));
-  const selectedBundle = bundleChoices.find(bundle => bundle.id === bundleId);
   const tabBundleId = filteredBundles.find(bundle => bundle.id === focusedBundleId)?.id ??
     filteredBundles.find(bundle => bundle.id === bundleId)?.id ?? filteredBundles[0]?.id;
 

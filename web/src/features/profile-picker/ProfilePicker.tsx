@@ -28,7 +28,7 @@ export function useProfilePicker(
   setProfileId: (id: string) => void,
   targetId: string,
   move?: { sessionId: string; catalogRevision: string },
-  workspace?: { bundleId: string; hasMounts: boolean } | null,
+  workspace?: { bundleId: string; hasMounts: boolean; repositories: string } | null,
 ) {
   const [providers, setProviders] = useState<Record<string, QuotaProvider>>({});
   const [lookupError, setLookupError] = useState<string | null>(null);
@@ -42,11 +42,12 @@ export function useProfilePicker(
   const [invalidated, setInvalidated] = useState<{ sessionId: string; choice: string } | null>(null);
   const bundleId = workspace?.bundleId;
   const hasMounts = workspace?.hasMounts;
-  const [resolution, setResolution] = useState<{ id: string; target: string; bundleId?: string; hasMounts?: boolean; revision?: string; sessionId?: string; confirmed: boolean } | null>(null);
+  const repositories = workspace?.repositories;
+  const [resolution, setResolution] = useState<{ id: string; target: string; bundleId?: string; hasMounts?: boolean; repositories?: string; revision?: string; sessionId?: string; confirmed: boolean } | null>(null);
   const resolutionRef = useRef(resolution);
   resolutionRef.current = resolution;
   const resolvedTarget = resolution?.confirmed && resolution.revision === catalogRevision && resolution.sessionId === moveSessionId &&
-    resolution.bundleId === bundleId && resolution.hasMounts === hasMounts
+    resolution.bundleId === bundleId && resolution.hasMounts === hasMounts && resolution.repositories === repositories
     ? resolution.target : null;
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState<string[]>([]);
@@ -160,7 +161,7 @@ export function useProfilePicker(
         if (!controller.signal.aborted && generation.current === request) {
           if (moveSessionId && pinnedId && id !== pinnedId) throw new Error(t('The selected account is no longer available.'));
           setProfileId(id);
-          setResolution({ id, target: targetId, bundleId, hasMounts, revision: catalogRevision, sessionId: moveSessionId, confirmed: true });
+          setResolution({ id, target: targetId, bundleId, hasMounts, repositories, revision: catalogRevision, sessionId: moveSessionId, confirmed: true });
         }
       })
       .catch(failure => {
@@ -170,7 +171,7 @@ export function useProfilePicker(
         }
       });
     return () => controller.abort();
-  }, [autoProvider, providerAvailable, choiceInvalid, targetId, bundleId, hasMounts, retry, setProfileId, moveSessionId, catalogRevision, choice]);
+  }, [autoProvider, providerAvailable, choiceInvalid, targetId, bundleId, hasMounts, repositories, retry, setProfileId, moveSessionId, catalogRevision, choice]);
 
   useEffect(() => {
     const provider = providerForProfile(currentProviders, profileId);

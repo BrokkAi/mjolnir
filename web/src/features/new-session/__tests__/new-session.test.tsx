@@ -565,7 +565,13 @@ describe('new session wizard', () => {
     let preflights: { bundle_id: string; additional_mounts?: unknown[] }[];
     // With `repairs`, the multi-repository bundle's checkouts need Git
     // tracking repairs, and the preflight then lists no repositories.
-    const serve = (repairs = false) => {
+    // `catalog` answers the project catalog; `pick` answers an automatic
+    // provider draw.
+    const serve = (
+      repairs = false,
+      catalog: () => ProjectCatalogView = () => PROJECT_CATALOG,
+      pick: (request: Record<string, unknown>) => string = request => (request.has_additional_mounts ? 'n1' : 'm1'),
+    ) => {
       bodies = [];
       selects = [];
       preflights = [];
@@ -579,10 +585,11 @@ describe('new session wizard', () => {
         }),
         '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic', m1: 'Muse', n1: 'Muse' } }),
         '/api/v1/profiles/select': (_url, init) => {
-          selects.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-          return jsonResponse(selects.at(-1)?.has_additional_mounts ? 'n1' : 'm1');
+          const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          selects.push(request);
+          return jsonResponse(pick(request));
         },
-        '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+        '/api/v1/projects': () => jsonResponse(catalog()),
         '/api/v1/paths/complete': () => jsonResponse({ candidates: [], truncated: false }),
         '/api/v1/preflight/new': (_url, init) => {
           const request = JSON.parse(String(init?.body)) as { project_directory?: string; bundle_id: string };
@@ -743,6 +750,46 @@ describe('new session wizard', () => {
       expect(multiRepositoryAlert()).not.toBeInTheDocument();
       expect(reason()).not.toBeInTheDocument();
       expect(launchButton()).toBeDisabled();
+    });
+
+    it('redraws Auto when a catalog reload changes the selected project under the same ID', async () => {
+      let current: ProjectCatalogView = { ...PROJECT_CATALOG, status: { state: 'failed', errors: ['catalog unavailable'] } };
+      // The daemon sees the second repository once the project has it.
+      serve(false, () => current, () => (selects.length > 1 ? 'n1' : 'm1'));
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      fireEvent.click(screen.getByRole('button', { name: 'Auto (Muse)' }));
+      await screen.findByRole('button', { name: 'Auto (Muse) → m1' });
+      expect(selects).toHaveLength(1);
+
+      // The same project reloads unchanged: the account stays without a draw.
+      current = { ...PROJECT_CATALOG, status: { state: 'failed', errors: ['catalog still unavailable'] } };
+      fireEvent.click(screen.getByRole('button', { name: 'Retry project catalog' }));
+      await screen.findByText('catalog still unavailable');
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(selects).toHaveLength(1);
+
+      // It reloads with a second repository under the same ID.
+      current = {
+        projects: [{
+          bundle_id: 'b1',
+          name: 'App',
+          project: {
+            ...PROJECT_BUNDLE,
+            bundle: {
+              primary_repo: 'app',
+              repositories: [...PROJECT_BUNDLE.bundle.repositories, { id: 'lib', github: 'owner/lib', destination: 'lib' }],
+            },
+          },
+        }],
+        locations: [],
+        status: { state: 'ready' },
+      };
+      fireEvent.click(screen.getByRole('button', { name: 'Retry project catalog' }));
+      await screen.findByRole('button', { name: 'Auto (Muse) → n1' });
+      expect(selects).toHaveLength(2);
+      expect(selects[1]).toMatchObject({ profile_id: 'm1', bundle_id: 'b1', has_additional_mounts: false });
+      expect(multiRepositoryAlert()).not.toBeInTheDocument();
     });
 
     it('redraws Auto as soon as a mount row is added and omits workspace fields on bare targets', async () => {
