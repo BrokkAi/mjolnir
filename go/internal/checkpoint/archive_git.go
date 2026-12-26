@@ -2876,13 +2876,18 @@ func RelinkWorktrees(runner GitCommandRunner, repository string, paths []string)
 			if inside {
 				name = filepath.Base(resolved)
 			} else {
-				// Git reads only the .git file here and never looks in a parent.
-				out, err := runGit(runner, directory, []string{"rev-parse", "--absolute-git-dir"}, nil)
-				if err != nil {
+				// --resolve-git-dir is Git's own test for a Git directory
+				// (is_git_directory), run before any repository setup, so
+				// an unknown extension or another owner does not make a
+				// foreign Git directory look stale.
+				out, err := runGit(runner, repository, []string{"rev-parse", "--resolve-git-dir", resolved}, nil)
+				switch {
+				case err != nil:
 					return err
-				}
-				if out.Status == 0 {
+				case out.Status == 0:
 					return fmt.Errorf("%s is linked to %s, which is not a registration of %s", path, target, common)
+				case out.Status != 128:
+					return gitFailure("check whether "+resolved+" is a Git directory", &out)
 				}
 			}
 		} else if !missingWorktreePath(err) {
@@ -2936,7 +2941,20 @@ func linkWorktree(runner GitCommandRunner, directory, admin string, relative rel
 				target = rel
 			}
 		}
-		return core.AtomicWrite(filepath.Join(base, name), []byte(prefix+filepath.ToSlash(target)+"\n"))
+		// The replacement keeps the permissions of the file it replaces,
+		// as Git's in-place write does, so a shared checkout stays shared.
+		dir, err := core.ConfinedDirOpenRoot(base)
+		if err != nil {
+			return err
+		}
+		if dir == nil {
+			return fmt.Errorf("write %s: %w", filepath.Join(base, name), fs.ErrNotExist)
+		}
+		defer dir.Close() //nolint:errcheck // the write syncs and reports its own errors
+		if err := dir.WriteAtomically(name, []byte(prefix+filepath.ToSlash(target)+"\n"), core.PublishReplace); err != nil {
+			return fmt.Errorf("write %s: %w", filepath.Join(base, name), err)
+		}
+		return nil
 	}
 	raw, err := os.ReadFile(filepath.Join(admin, "gitdir"))
 	if err != nil && !missingWorktreePath(err) {
@@ -3091,7 +3109,17 @@ func FinishCheckoutPublication(runner GitCommandRunner, stage, staged, destinati
 	if info, err := os.Lstat(filepath.Join(destination, ".git")); err != nil {
 		return err
 	} else if info.Mode().IsRegular() {
-		paths = append(paths, destination)
+		// A .git file can also name a separate Git directory or a
+		// submodule's, which is not a registration to relink.
+		gitDir, commonDir, err := gitDirectories(runner, repairFrom)
+		if err != nil {
+			return err
+		}
+		if same, err := sameDirectory(gitDir, commonDir); err != nil {
+			return err
+		} else if !same {
+			paths = append(paths, destination)
+		}
 	}
 	for _, relative := range nested {
 		paths = append(paths, gitJoin(destination, relative))
