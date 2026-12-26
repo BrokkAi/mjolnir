@@ -60,6 +60,72 @@ func TestHistoryRetainsOnlyRootSpawnAfterClearAndDestroy(t *testing.T) {
 	usageMust(t, err)
 }
 
+// The transcript keeps an agent's exact text, but the history index is a
+// redacted search copy of what a reader sees. It must take the drawn text:
+// redaction runs on it, so a colour code in front of a credential cannot hide
+// the credential from the redactor and leave it whole in the index once the
+// wiki strips the code, and full-text search must find the coloured word. A
+// message that draws nothing is not indexed.
+func TestHistoryIndexesTheDrawnAgentTextSoRedactionAndSearchSeeWhatAReaderSees(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	rec := TestSession("session", "project")
+	usageMust(t, SaveSessionTo(path, &rec))
+	secret := "ghp_" + strings.Repeat("A1b2", 9)
+	chunk := func(text string) json.RawMessage {
+		encoded, err := json.Marshal(map[string]any{"content": map[string]string{"type": "text", "text": text}})
+		usageMust(t, err)
+		return encoded
+	}
+	// The escape sequence is split across the two chunks.
+	first, second := "token \x1b[3", "1m"+secret+"\x1b[0m needle\x1b]0;hiddentitle\x07"
+	p := core.MaterializedSessionEmpty(rec.ID)
+	p.AppliedEventOrdinal = 2
+	p.AppliedEventDigest = strings.Repeat("a", 64)
+	for i, chunks := range [][]json.RawMessage{{chunk(first), chunk(second)}, {chunk("\x1b[0m\u202c")}} {
+		ordinal := uint64(i + 1)
+		p.Transcript = append(p.Transcript, &core.TranscriptItem{
+			StableID: fmt.Sprintf("agent:%d", ordinal), Position: ordinal, LatestContentEventOrdinal: &ordinal,
+			Body: core.TranscriptBodyAgent{Chunks: chunks},
+		})
+	}
+	// A child's report in the parent's transcript carries the same text.
+	report := core.MailboxEvent{Key: "report", Source: "session_message", Body: core.MailboxEventBodySessionMessage{
+		From: core.Sender{Type: core.SenderSession, ID: "child", Title: "Child"}, Text: first + second,
+	}}
+	p.AppliedEventOrdinal = 3
+	p.Transcript = append(p.Transcript, &core.TranscriptItem{
+		StableID: core.MessageItemID(report.Key), Position: 3, Body: core.TranscriptBodyMessage{Event: &report},
+	})
+	usageMust(t, SaveMaterializedSessionTo(path, &p))
+	stored, err := LoadMaterializedSessionFrom(path, rec.ID)
+	usageMust(t, err)
+	if got := core.MaterializedChunksText(stored.Transcript[0].Body.(core.TranscriptBodyAgent).Chunks); got != first+second {
+		t.Fatalf("transcript text = %q, want the agent's exact text", got)
+	}
+	db, err := open(path)
+	usageMust(t, err)
+	defer db.Close()
+	rows, err := db.Query("SELECT text FROM history_messages WHERE session_id = ? ORDER BY text", rec.ID)
+	usageMust(t, err)
+	var texts []string
+	for rows.Next() {
+		var text string
+		usageMust(t, rows.Scan(&text))
+		texts = append(texts, text)
+	}
+	usageMust(t, rows.Err())
+	if len(texts) != 2 || !strings.Contains(texts[0], "\n  > token [redacted:github] needle\n") || texts[1] != "token [redacted:github] needle" {
+		t.Fatalf("indexed messages %q", texts)
+	}
+	var count int
+	for query, want := range map[string]int{"needle": 2, "hiddentitle": 0, "31m": 0} {
+		usageMust(t, db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH ?", query).Scan(&count))
+		if count != want {
+			t.Fatalf("search for %q found %d messages, want %d", query, count, want)
+		}
+	}
+}
+
 func TestHistoryBackfillDoesNotUndoConcurrentRemovalOrSettlement(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "mj.sqlite3")
 	rec := TestSession("session", "project")

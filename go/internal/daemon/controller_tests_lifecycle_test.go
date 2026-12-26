@@ -114,7 +114,7 @@ func (p *pausedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comman
 		return core.CommandOutput{Stdout: []byte(worker.LaunchPublished)}, nil
 	}
 	if command.Purpose == "inspect worker launch state" {
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte("absent\n")}, nil
 	}
 	if strings.Contains(args, "read-launch") {
 		data, err := json.Marshal(p.launch)

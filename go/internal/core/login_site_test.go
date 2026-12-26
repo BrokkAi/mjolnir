@@ -31,8 +31,8 @@ func TestRefusalAtReadsKeyNamesByTheLaunchSitesRules(t *testing.T) {
 		{custom, map[string]string{"my_key": "key"}, pos, true},
 	} {
 		tc.profile.Environment = EnvironmentFromMap(tc.environment)
-		if reason, refused := tc.profile.RefusalAt("agent", tc.site); refused != tc.refused {
-			t.Errorf("%s with %v at %+v: refused=%v %s", tc.profile.Home, tc.environment, tc.site, refused, reason)
+		if err := tc.profile.RefusalAt("agent", tc.site); (err != nil) != tc.refused {
+			t.Errorf("%s with %v at %+v: refused=%v %v", tc.profile.Home, tc.environment, tc.site, err != nil, err)
 		}
 	}
 }

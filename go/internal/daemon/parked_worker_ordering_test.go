@@ -95,7 +95,7 @@ func checkWorkerUpload(t *testing.T, mode string, data []byte) {
 	t.Setenv("MJ_TEST_REMOTE", dir)
 	t.Setenv("MJ_TEST_ID", id)
 	t.Setenv("MJ_TEST_OWNER_PID", strconv.Itoa(os.Getpid()))
-	fencedMustNoError(t, "remote platform", os.WriteFile(path("uname"), []byte("#!/bin/sh\necho Linux x86_64\n"), 0700))
+	core.InstallScriptOnlyFake(dir, "uname", "#!/bin/sh\necho Linux x86_64\n")
 	installWindowsOrderingSSH(t, dir, `#!/bin/sh
 export HOME="$MJ_TEST_REMOTE"
 cd "$HOME" || exit 1
@@ -152,6 +152,7 @@ fi
 	for _, key := range []string{controller.InPlaceSourceProfile, controller.InPlaceDestinationProfile} {
 		home := path(key)
 		fencedMustNoError(t, "profile", os.MkdirAll(home, 0700))
+		fencedMustNoError(t, "profile login", os.WriteFile(filepath.Join(home, "auth.json"), []byte("{}"), 0600))
 		ctl.Config.Profiles[key] = core.NewHarnessProfile(core.HarnessKindCodex, home)
 	}
 	remote := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
@@ -169,13 +170,15 @@ fi
 		s.State = core.SessionStateError
 		s.NativeSessionID = nil
 		fencedMustNoError(t, "workspace", os.MkdirAll(path(".local/share/hel/workspaces/"+id+"/project"), 0700))
-		fencedMustNoError(t, "stale executable", os.Chmod(path(root+"/hel"), 0700))
+		// The retained worker runs through the checked-in dispatcher: a test
+		// never runs a file it has just written (core.InstallFakeCommand). The
+		// upload replaces the link with mv and never writes through it.
 		if mode == "resume-missing" {
 			fencedMustNoError(t, "remove root", os.RemoveAll(path(root)))
 		} else if mode == "resume-live" {
-			write(root+"/hel", []byte("#!/bin/sh\necho alive\n"))
+			core.InstallScriptOnlyFake(path(root), "hel", "#!/bin/sh\necho alive\n")
 		} else {
-			write(root+"/hel", []byte("#!/bin/sh\necho dead\n"))
+			core.InstallScriptOnlyFake(path(root), "hel", "#!/bin/sh\necho dead\n")
 		}
 	}
 	s.NoProjectMemory = true

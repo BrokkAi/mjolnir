@@ -23,7 +23,22 @@ type StartupPromptOutcomeWithdrawn struct{}
 
 type StartupPromptOutcomeRefused struct {
 	EncodedDraft string `json:"encoded_draft"`
-	Reason       string `json:"reason"`
+	// Reason is the refusal in English, as startup_steps.error stores it for
+	// API clients, parent agents and older terminals.
+	Reason string `json:"reason"`
+	// Words is the refusal as a person is told it, when the daemon recorded
+	// it: each reader words it in their own language (ReasonIn). It can say
+	// less than Reason, which keeps every cause.
+	Words *l10n.Message `json:"words,omitempty"`
+}
+
+// ReasonIn is the refusal in l's language, and Reason when no words were
+// recorded.
+func (v StartupPromptOutcomeRefused) ReasonIn(l l10n.Localizer) string {
+	if v.Words != nil {
+		return v.Words.In(l)
+	}
+	return v.Reason
 }
 
 func (StartupPromptOutcomeAccepted) isStartupPromptOutcome()  {}

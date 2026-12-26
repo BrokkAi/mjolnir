@@ -263,12 +263,16 @@ func readPublishedManifest(generation *store.SessionMirrorRecord) (*checkpoint.M
 	return &manifest, digest, nil
 }
 
+// errHistoryOnlyMirrorHasNoGit: the manifest of a history-only mirror, read
+// intact, says it holds no Git, so it cannot rebuild a lost checkout.
+var errHistoryOnlyMirrorHasNoGit = errors.New("history-only mirror has no captured Git")
+
 func verifyMirrorContents(generation *store.SessionMirrorRecord, scope restoreScope, manifest checkpoint.Manifest, digest string) (*verifiedMirror, error) {
 	if manifest.HistoryOnly && holdsCopiedGit(&manifest) {
 		return nil, errors.New("history-only mirror contains Git data")
 	}
 	if scope == restoreScopeGitOnly && manifest.HistoryOnly {
-		return nil, errors.New("history-only mirror has no captured Git")
+		return nil, errHistoryOnlyMirrorHasNoGit
 	}
 	if scope == restoreScopeGitOnly {
 		manifest.Files = slices.DeleteFunc(manifest.Files, func(file checkpoint.ManifestFile) bool { return !strings.HasPrefix(file.Path, "git/") })
@@ -291,7 +295,7 @@ func verifyMirrorContents(generation *store.SessionMirrorRecord, scope restoreSc
 
 func (r *restoreSelection) intoSourceOf() (restoreSource, error) {
 	if _, none := r.Source.(restoreSourceNone); none && len(r.Failures) > 0 {
-		return nil, fmt.Errorf("no recovery copy verifies: %s", strings.Join(r.Failures, "; "))
+		return nil, fmt.Errorf("no recovery copy verifies: %s", r.Failures.text())
 	}
 	return r.Source, nil
 }
@@ -324,13 +328,13 @@ func chronoRFC3339Error(context string, text string) (time.Time, error) {
 
 // Resume can use a verified fallback. Automatic archival removes every
 // copy, so it must inspect them all, including any verification failures.
-func verifiedRecoveryCopies(session *core.SessionRecord, config *core.Config, scope restoreScope, mirror *store.SessionMirrorRecord, includeArchive bool) ([]restoreCandidate, []string) {
+func verifiedRecoveryCopies(session *core.SessionRecord, config *core.Config, scope restoreScope, mirror *store.SessionMirrorRecord, includeArchive bool) ([]restoreCandidate, restoreFailures) {
 	var candidates []restoreCandidate
-	var failures []string
+	var failures restoreFailures
 	if archive := session.Checkpoint; archive != nil && includeArchive {
 		candidate, err := archiveRestoreCandidate(session, config, archive)
 		if err != nil {
-			failures = append(failures, fmt.Sprintf("archive %s: %s", archive.ArchivePath, alternateErrorText(err)))
+			failures = append(failures, restoreFailure{copy: "archive " + archive.ArchivePath, err: err})
 		} else {
 			candidates = append(candidates, candidate)
 		}
@@ -338,7 +342,7 @@ func verifiedRecoveryCopies(session *core.SessionRecord, config *core.Config, sc
 	if mirror != nil {
 		candidate, err := mirrorRestoreCandidate(session, config, scope, mirror)
 		if err != nil {
-			failures = append(failures, fmt.Sprintf("mirror %s: %s", mirror.BuildDir, alternateErrorText(err)))
+			failures = append(failures, restoreFailure{copy: "mirror " + mirror.BuildDir, err: err})
 		} else {
 			candidates = append(candidates, candidate)
 		}
@@ -356,7 +360,7 @@ func selectRestoreSourceOf(session *core.SessionRecord, config *core.Config, sco
 	}
 	candidates, failures := verifiedRecoveryCopies(session, config, scope, mirror, exactGeneration == nil)
 	if exactGeneration != nil && len(candidates) == 0 {
-		return restoreSelection{}, fmt.Errorf("lifecycle checkpoint generation is missing or failed verification: %s", strings.Join(failures, "; "))
+		return restoreSelection{}, fmt.Errorf("lifecycle checkpoint generation is missing or failed verification: %s", failures.text())
 	}
 	// Complete copies first, then the newest; the best is last. The sort is
 	// stable, so the mirror wins a tie with the archive.

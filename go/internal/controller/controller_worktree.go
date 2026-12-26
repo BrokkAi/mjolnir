@@ -1286,9 +1286,10 @@ type rawToWorkspaceConversion struct {
 	// The accepted bundle snapshot, retained if the older record had only a
 	// configuration-backed definition.
 	project core.ProjectBundleSnapshot
-	// The network source the workspace target will use. Configured GitHub
-	// sources remain authoritative; local-source bundles use the live
-	// checkout's resolved remote.
+	// The network source the workspace target will use, without URL
+	// credentials (newRawToWorkspaceConversion). Configured GitHub sources
+	// remain authoritative; local-source bundles use the live checkout's
+	// resolved remote.
 	source core.NetworkGitSource
 	// Removed once the target holds the checkout, and only then.
 	retire *core.ManagedWorktree
@@ -1418,13 +1419,6 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 			source = configured
 		}
 	}
-	// A recorded or configured source can carry credentials (a local remote
-	// is recorded as Git reports it), and the person cannot edit the record
-	// after losing the host. The workspace clones without them.
-	source, err := redactedSource(source)
-	if err != nil {
-		return rawToWorkspaceConversion{}, err
-	}
 	var retire *core.ManagedWorktree
 	if worktree := session.ManagedWorktree; worktree != nil {
 		exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.WorktreeRoot)
@@ -1439,6 +1433,20 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 	checkout := metadata.RelativeDestination
 	if directory, ok := session.RecordCheckout().ProjectDirectory(); ok {
 		checkout = directory
+	}
+	return newRawToWorkspaceConversion(checkout, repository, project, source, retire)
+}
+
+// newRawToWorkspaceConversion is the conversion every raw-to-workspace
+// planner returns. Its source becomes the new workspace's remote, the
+// accepted project's network source and the move preview's URLs. A Git
+// remote is read as Git reports it and configuration strips only HTTP(S)
+// user names and passwords, so the source can carry credentials; they are
+// dropped here, and the workspace clones without them.
+func newRawToWorkspaceConversion(checkout string, repository *core.ProjectRepository, project core.ProjectBundleSnapshot, source core.NetworkGitSource, retire *core.ManagedWorktree) (rawToWorkspaceConversion, error) {
+	source, err := redactedSource(source)
+	if err != nil {
+		return rawToWorkspaceConversion{}, err
 	}
 	return rawToWorkspaceConversion{
 		checkout:     checkout,
@@ -1745,14 +1753,7 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	if acceptedIdentity != sourceIdentity && !(isLocal && core.HostPathEqual(local.Root, sourceRepository)) {
 		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.", core.RustDebugString(repository.ID)).Final()
 	}
-	return rawToWorkspaceConversion{
-		checkout:     checkoutPath,
-		repositoryID: repository.ID,
-		destination:  repository.Destination,
-		project:      *project,
-		source:       source,
-		retire:       retire,
-	}, nil
+	return newRawToWorkspaceConversion(checkoutPath, repository, *project, source, retire)
 }
 
 type legacyRawConversionSnapshot struct {

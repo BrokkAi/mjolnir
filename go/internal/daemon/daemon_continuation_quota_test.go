@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -138,6 +139,36 @@ func continuationQuotaAssessed(v *client.ManagedSessionView) {
 }
 
 // Hard-won: default models were omitted from accepted overrides, silently preventing quota Move.
+// The transcript keeps the agent's reply as written, colour codes and all,
+// but the reset time is read from the sentence a person sees. A colour reset
+// after "40s", an escape sequence split across chunks, or a window title
+// saying "reset" must not change or hide the stated reset.
+func TestQuotaResetIsReadFromTheReplyAsAPersonSeesIt(t *testing.T) {
+	chunk := func(text string) json.RawMessage {
+		encoded, err := json.Marshal(map[string]any{"content": map[string]string{"type": "text", "text": text}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return encoded
+	}
+	start := uint64(1)
+	materialized := core.MaterializedSessionEmpty("quota-session")
+	materialized.Transcript = []*core.TranscriptItem{{StableID: "agent:2", Position: 2, Body: core.TranscriptBodyAgent{Chunks: []json.RawMessage{
+		chunk("Usage limit reached \x1b]0;reset tomorrow\x07. \x1b[3"), chunk("1mResets in 40s\x1b[0m"),
+	}}}}
+	materialized.LastTurnOutcome = &core.MaterializedTurnOutcome{CommandID: "prompt", TurnStartPosition: &start, CompletedOrdinal: 3, CompletedAtMs: 1_000}
+	relay := core.NewRelaySnapshot("quota-session")
+	snapshot := &core.ManagedSessionSnapshot{Materialized: materialized, Operational: core.NewSharedSnapshot(relay.OperationalState())}
+	text, ok := message(snapshot)
+	if !ok {
+		t.Fatal("the reply was not read")
+	}
+	const observedMs = 1_800_000_000_000
+	if reset := accounts.MessageReset(text, observedMs); reset == nil || !reset.Relative || reset.At != observedMs/1000+40 {
+		t.Fatalf("reset from %q = %+v, want 40 seconds after the refusal", text, reset)
+	}
+}
+
 func TestQuotaForAnOwnedChildSelectsTheInPlaceMove(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	quotaChildMove(t, true, true, false)

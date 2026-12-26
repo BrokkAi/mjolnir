@@ -299,7 +299,7 @@ type profileSelectionNotice struct {
 // providerSelectionRequestsEqual is Rust's derived PartialEq of
 // ProviderProfileSelectionRequest: the provider and optional ids.
 func providerSelectionRequestsEqual(a, b *client.ProviderProfileSelectionRequest) bool {
-	return a.Provider == b.Provider &&
+	return a.BundleID == b.BundleID && a.HasAdditionalMounts == b.HasAdditionalMounts && a.Provider == b.Provider &&
 		wizardOptionalStringsEqual(a.ProfileID, b.ProfileID) &&
 		wizardOptionalStringsEqual(a.TargetTemplateID, b.TargetTemplateID) &&
 		wizardOptionalStringsEqual(a.MoveSessionID, b.MoveSessionID)

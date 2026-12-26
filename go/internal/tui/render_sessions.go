@@ -508,9 +508,12 @@ func (c *OutputPreviewCache) rows(label string, message string, width int) []cha
 	c.renders++
 	// An agent's message is summarized as one paragraph; the user's prompt
 	// keeps its lines after the label.
-	text := label + message
+	// Sanitize before joining lines: a line break ends an escape sequence
+	// the agent left open, so the answer after it stays visible.
+	drawn := core.SanitizeTerminalText(message)
+	text := label + drawn
 	if label == "" {
-		text = strings.ReplaceAll(message, "\n", " ")
+		text = strings.ReplaceAll(drawn, "\n", " ")
 	}
 	rows := chat.RenderAgentMessageHead(text, width, 2)
 	c.cached = &OutputPreview{

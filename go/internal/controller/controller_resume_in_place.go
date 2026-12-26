@@ -484,7 +484,7 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 		source = selection.Source
 	}
 	if _, none := source.(restoreSourceNone); none && selection != nil && len(selection.Failures) != 0 {
-		return inPlaceRestorePlan{}, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
+		return inPlaceRestorePlan{}, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 	}
 	var verifiedArchive verifiedResumeArchive
 	switch source := source.(type) {

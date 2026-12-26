@@ -3560,9 +3560,10 @@ func deferredCleanupRecoveryCopy(session *core.SessionRecord, config *core.Confi
 }
 
 // Finish cleanup for a stopped target: the worker of a borrower whose stop
-// failed, or the storage of an owner's Podman target retained by the
-// quiescence transition. The locator stays durable until every command
-// succeeds, making daemon restart and explicit retry idempotent.
+// failed, or an owner's target: Podman storage retained by the quiescence
+// transition, or any target an older daemon left on a Stopped record. The
+// locator stays durable until every command succeeds, making daemon restart
+// and explicit retry idempotent.
 func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
@@ -3578,10 +3579,6 @@ func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
 		return false
-	}
-	if strings.Contains(failure, "retained a non-Podman target after stopping") {
-		plan, err := targets.QuiescePlan(&backend, sessionID)
-		return err == nil && plan == nil
 	}
 	if strings.Contains(failure, checkoutKeptFailure) {
 		// The cleanup asks the same question again, so the answer here is
@@ -3668,17 +3665,10 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 				_, _, err = retireOwnedEnvironmentWithLoss(ctx, *environment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove, cloneRetirementPrerequisiteNone, loss)
 				return err
 			}
-			backend, err := targets.BackendLocator(previous.Target, &previous, &c.Config)
-			if err != nil {
-				return err
-			}
-			plan, err := targets.QuiescePlan(&backend, sessionID)
-			if err != nil {
-				return err
-			}
-			if plan == nil {
-				return fmt.Errorf("session %s retained a non-Podman target after stopping", sessionID)
-			}
+			// Every kind retires through the owner Suspend uses
+			// (teardownStoppingSession). A Podman target is kept by the
+			// quiescence transition; another kind, only by a record an
+			// older daemon left Stopped with its target.
 			if !known {
 				return errors.New("only an environment owner can retire a deferred target")
 			}
@@ -3705,8 +3695,6 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			remedy := ""
 			if strings.Contains(detail, "Identity file") {
 				remedy = " Restore the SSH identity before retrying cleanup."
-			} else if strings.Contains(detail, "retained a non-Podman target after stopping") {
-				remedy = " Review the retained target placement before retrying cleanup."
 			}
 			record.SetLastFailure(core.SessionFailureDeferredCleanup, "deferred target cleanup failed: "+detail+remedy)
 			persisted := persistSessionRecordTransitionOrRestore(
@@ -3729,7 +3717,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			&c.State,
 			sessionID,
 			&previous,
-			"persist completion of deferred Podman target cleanup",
+			"persist completion of deferred target cleanup",
 			persist,
 		)
 	})

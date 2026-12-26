@@ -377,6 +377,8 @@ type FakeBackend struct {
 	SubagentBackendDefaults
 	// wakeInput answers EnsureSessionAwakeForInput; nil parks nothing.
 	wakeInput func(ctx context.Context, sessionID string) (func(), error)
+	// suspendPreflight answers SuspendPreflight; nil answers as the defaults do.
+	suspendPreflight func(direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error)
 
 	// mu guards the fields a test may change while a handler reads them:
 	// turnStates, transcript, childReport, events, bundleCalls, purgeCalls
@@ -1256,6 +1258,13 @@ func apiAppWithPreferences(
 func apiApp(t *testing.T, backend *FakeBackend, adjust func(*ViewerSnapshot)) (http.Handler, *testServer) {
 	t.Helper()
 	return apiAppWithPreferences(t, backend, adjust, absentPreferencesPath(t))
+}
+
+func (b *FakeBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error) {
+	if b.suspendPreflight == nil {
+		return b.SubagentBackendDefaults.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly, direct)
+	}
+	return b.suspendPreflight(direct)
 }
 
 func (b *FakeBackend) EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (func(), error) {

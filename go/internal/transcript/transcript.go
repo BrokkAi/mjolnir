@@ -2627,9 +2627,9 @@ func transcriptItemText(item *core.TranscriptItem, outputs *core.TerminalOutputs
 	case core.TranscriptBodyMessage:
 		return receivedMessageText(body.Event, l)
 	case core.TranscriptBodyAgent:
-		return core.MaterializedChunksText(body.Chunks)
+		return core.SanitizeTerminalText(core.MaterializedChunksText(body.Chunks))
 	case core.TranscriptBodyThought:
-		return core.MaterializedChunksText(body.Chunks)
+		return core.SanitizeTerminalText(core.MaterializedChunksText(body.Chunks))
 	case core.TranscriptBodyTool:
 		call, err := body.Call.Decode()
 		if err != nil {

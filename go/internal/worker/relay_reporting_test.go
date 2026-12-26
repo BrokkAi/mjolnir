@@ -82,7 +82,7 @@ func reportingProjectedLastMessage(materialized *core.MaterializedSession, start
 			continue
 		}
 		text := core.MaterializedChunksText(agent.Chunks)
-		if strings.TrimSpace(text) == "" {
+		if core.VisibleTextBlank(text) {
 			continue
 		}
 		// Rust's max_by keeps the last of equal maxima.
@@ -157,6 +157,27 @@ func TestANormalTurnReportsTheLastInterleavedAssistantSegment(t *testing.T) {
 	if finish.HandbackMessage != nil {
 		t.Fatalf("handback_message = %q", *finish.HandbackMessage)
 	}
+	reportingAssertParity(t, relay, finish)
+}
+
+// A parent reads what its child wrote. The terminal rule that drops escape
+// sequences, controls and bidirectional marks belongs where text is drawn, so
+// both owners of a finish must hand the parent the child's exact text, even
+// when one escape sequence is split across two chunks. A later message that
+// draws nothing (it only resets the colour) is not the reply.
+func TestAReportedMessageKeepsTheControlsTheChildWrote(t *testing.T) {
+	relay := reportingOpen(t)
+	reportingStartPrompt(t, relay, "prompt-turn", "do the work")
+	first := "renamed abc\u202etxt.exe\u2066 \x1b[3"
+	second := "1mred\x1b[0m\r\nbell\x07 \u0085next\x1b]0;title\x07"
+	reportingRecordChunkWithID(relay, first, "reply")
+	reportingRecordChunkWithID(relay, second, "reply")
+	reportingRecordChunkWithID(relay, "\x1b[0m\u202c \r\n", "reset")
+	finish := reportingCompletePrompt(relay, "prompt-turn")
+	if finish == nil {
+		t.Fatal("a clean turn reports locally")
+	}
+	reportingAssertMessage(t, finish.LastAssistantMessage, first+second)
 	reportingAssertParity(t, relay, finish)
 }
 
@@ -466,6 +487,54 @@ func TestAResumedMessageIDStillReportsARecordedHandback(t *testing.T) {
 	reportingAssertMessage(t, finish.HandbackMessage, "the explicit report")
 	reportingAssertMessage(t, finish.LastAssistantMessage, "resumed answer",
 		"the handback wins even though the local segment is a suffix")
+}
+
+// The worker keeps at most the mailbox budget of a message. A message that
+// outgrows it is only partly held, so the worker cannot tell which message is
+// last or what it says: here the part it keeps is a window title that draws
+// nothing, while the daemon reads the whole message and its final answer. The
+// worker defers to the daemon, also after rebuilding from the journal, unless
+// a handback names the report, and the next turn reports normally.
+func TestAMessagePastTheMailboxBudgetDefersToTheDaemon(t *testing.T) {
+	const piece = 256 * 1024
+	recordOversized := func(relay *DurableRelay) {
+		reportingRecordChunkWithID(relay, "visible earlier answer", "earlier")
+		reportingRecordChunkWithID(relay, "\x1b]0;", "final")
+		for sent := 0; sent <= core.RelayMailboxByteBudget; sent += piece {
+			reportingRecordChunkWithID(relay, strings.Repeat("x", piece), "final")
+		}
+		reportingRecordChunkWithID(relay, "\x07final answer", "final")
+	}
+	relay := reportingOpen(t)
+	reportingStartPrompt(t, relay, "prompt-turn", "do the work")
+	recordOversized(relay)
+	relay.rebuildLocalTurn()
+	if !relay.localTurn.incompleteMessage {
+		t.Fatal("the rebuilt turn must still know it holds only part of a message")
+	}
+	if finish := reportingCompletePrompt(relay, "prompt-turn"); finish != nil {
+		t.Fatalf("a message past the budget reported %s locally", reportingShow(finish.LastAssistantMessage))
+	}
+	reportingStartPrompt(t, relay, "next-turn", "and the next one")
+	reportingRecordChunk(relay, "fresh answer")
+	finish := reportingCompletePrompt(relay, "next-turn")
+	if finish == nil {
+		t.Fatal("the next turn reports locally")
+	}
+	reportingAssertMessage(t, finish.LastAssistantMessage, "fresh answer")
+
+	relay = reportingOpen(t)
+	relay.setHandbackTool(true)
+	reportingStartPrompt(t, relay, "prompt-turn", "do the work")
+	recordOversized(relay)
+	submitRelay(relay, "local-handback-report", core.RelayCommandRecordLocalHandback{
+		Handback: core.SubagentHandback{CommandID: "prompt-turn", Message: "the explicit report", RecordedAtMs: 1},
+	})
+	finish = reportingCompletePrompt(relay, "prompt-turn")
+	if finish == nil {
+		t.Fatal("a handback reports despite the oversized message")
+	}
+	reportingAssertMessage(t, finish.HandbackMessage, "the explicit report")
 }
 
 // pendingMailboxEvents are the mailbox events still waiting for delivery

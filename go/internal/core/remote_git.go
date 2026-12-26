@@ -461,6 +461,31 @@ func DisplayURL(url string) string {
 	return url
 }
 
+// DisplayRepositoryURL is DisplayURL without a URL's query or fragment, for
+// a link that names a repository: a fetch URL can carry an access token in
+// its query. An scp-style SSH spelling has neither, and a `#` in its path is
+// part of the path.
+func DisplayRepositoryURL(url string) string {
+	schemeEnd := strings.Index(url, "://")
+	if schemeEnd < 0 {
+		return DisplayURL(url)
+	}
+	if parsed, ok := parseRustURL(url); ok {
+		parsed.username = ""
+		parsed.password = nil
+		parsed.query = nil
+		parsed.fragment = nil
+		return parsed.String()
+	}
+	display := DisplayURL(url)
+	if schemeEnd = strings.Index(display, "://"); schemeEnd >= 0 {
+		if end := strings.IndexAny(display[schemeEnd+3:], "?#"); end >= 0 {
+			display = display[:schemeEnd+3+end]
+		}
+	}
+	return display
+}
+
 func ExpandGithubSource(source string) (string, error) {
 	source = strings.TrimSpace(source)
 	shorthand := !strings.Contains(source, "://") && !strings.Contains(source, "@") &&

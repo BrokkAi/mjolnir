@@ -1540,7 +1540,7 @@ func (t *lifecycleTask) run() {
 			words = l10n.Msg("Move failed before destination delivery: %s", detail)
 		}
 		_, err := blocking(ctx, func() (struct{}, error) {
-			return struct{}{}, store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason)
+			return struct{}{}, store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason, words)
 		})
 		if err == nil {
 			state.pushNoticef(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", words)

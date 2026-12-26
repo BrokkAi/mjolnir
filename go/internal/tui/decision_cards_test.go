@@ -1332,4 +1332,12 @@ func TestActivityMarkdownSelectionAndChainedMarker(t *testing.T) {
 			t.Fatal("expected soft wrapping")
 		}
 	}
+	// A card draws the agent's raw message, so escape sequences, controls
+	// and bidirectional marks are removed here, from the card and from the
+	// text a reader copies.
+	agent := wrapNotificationText("", "abc\u202etxt.exe \x1b[31mred\x1b[0m\u0085 bell\x07", 40)
+	copied := chat.JoinSelectableTexts(40, agent.parts...)
+	if got := copied.SelectionText(&chat.SelectionRange{End: chat.ContentPos{Row: agent.rows - 1, Col: 39}}); len(agent.logical) != 1 || agent.logical[0] != "abctxt.exe red bell" || got != agent.logical[0] {
+		t.Fatalf("card text %q, copied %q", agent.logical, got)
+	}
 }

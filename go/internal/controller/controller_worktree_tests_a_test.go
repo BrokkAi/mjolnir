@@ -1085,34 +1085,66 @@ func TestAPlainLocalDirectoryStartsWithoutCreatingAGitWorktree(t *testing.T) {
 	}
 }
 
-func TestAPlainLocalDirectoryCannotConvertIntoABundleWorkspace(t *testing.T) {
-	plain := t.TempDir()
-	resolved, err := core.ResolveLocalDirectory(plain, core.ProcessExecutor{})
+// plainDirectories are the directories a bare local session accepts as
+// plain: a folder, and a clone of an empty GitHub repository, which also
+// records its GitHub source (#2815).
+func plainDirectories(t *testing.T) map[string]string {
+	t.Helper()
+	clone := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q", clone},
+		{"-C", clone, "remote", "add", "origin", "https://github.com/acme/widgets.git"},
+	} {
+		if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	return map[string]string{"folder": t.TempDir(), "empty GitHub clone": clone}
+}
+
+// acceptPlainDirectory is the project a bare local session records for a
+// directory from plainDirectories.
+func acceptPlainDirectory(t *testing.T, name string, directory string) core.ProjectBundleSnapshot {
+	t.Helper()
+	resolved, err := core.ResolveLocalDirectory(directory, core.ProcessExecutor{})
 	requireNoError(t, err)
 	project := mjimport.DirectorySnapshot(&resolved)
-	if len(project.PlainDirectories) == 0 {
-		t.Fatal("the snapshot records no plain directory")
+	if !project.PrimaryIsPlainDirectory() {
+		t.Fatalf("the snapshot records no plain directory: %+v", project)
 	}
-	session := RawSessionOn("localhost", plain)
-	session.TargetTemplateID = "local-bare"
-	session.Project = &project
-	config := ResumeCompatibilityConfig()
+	github := len(project.GithubRepositories()) != 0
+	if want := name == "empty GitHub clone"; github != want {
+		t.Fatalf("GitHub repositories = %v", project.GithubRepositories())
+	}
+	return project
+}
 
-	_, err = client.ResumeCompatibility(&session, &config, "podman")
-	if err == nil {
-		t.Fatal("a plain directory resumed on a container")
-	}
-	detail := err.Error()
-	if !strings.Contains(detail, "without a committed Git checkout") {
-		t.Fatalf("%s", detail)
-	}
-	if !strings.Contains(detail, "resume it on a local bare target") {
-		t.Fatalf("%s", detail)
-	}
+func TestAPlainLocalDirectoryCannotConvertIntoABundleWorkspace(t *testing.T) {
+	for name, plain := range plainDirectories(t) {
+		t.Run(name, func(t *testing.T) {
+			project := acceptPlainDirectory(t, name, plain)
+			session := RawSessionOn("localhost", plain)
+			session.TargetTemplateID = "local-bare"
+			session.Project = &project
+			config := ResumeCompatibilityConfig()
 
-	checkout := session.RecordCheckout()
-	_, err = planRawToWorkspaceForSession(&session, checkout, &config, core.ProcessExecutor{})
-	requireWorkspaceRefusal(t, err, core.RefusalKindUnusable, "This session's project is a directory without a committed Git checkout, so it cannot move into an isolated workspace. Choose a local bare target.")
+			_, err := client.ResumeCompatibility(&session, &config, "podman")
+			if err == nil {
+				t.Fatal("a plain directory resumed on a container")
+			}
+			detail := err.Error()
+			if !strings.Contains(detail, "without a committed Git checkout") {
+				t.Fatalf("%s", detail)
+			}
+			if !strings.Contains(detail, "resume it on a local bare target") {
+				t.Fatalf("%s", detail)
+			}
+
+			checkout := session.RecordCheckout()
+			_, err = planRawToWorkspaceForSession(&session, checkout, &config, core.ProcessExecutor{})
+			requireWorkspaceRefusal(t, err, core.RefusalKindUnusable, "This session's project is a directory without a committed Git checkout, so it cannot move into an isolated workspace. Choose a local bare target.")
+		})
+	}
 }
 
 func TestManagedWorktreeOriginUsesSourceRepositoryWhileCheckoutIsRetired(t *testing.T) {
@@ -1427,6 +1459,53 @@ func TestRawConversionRedactsTheConfiguredSourceItSelects(t *testing.T) {
 	if source := conversion.source; source.FetchURL != want || !slices.Equal(source.PushURLs, []string{want}) {
 		t.Fatalf("unexpected planned source %+v", source)
 	}
+}
+
+// A live conversion takes its source from the checkout's remote or from a
+// configured GitHub source, and the new workspace's remote and its accepted
+// project record that source, so its credentials are dropped as well. An SSH
+// user name is a login, not a credential, and stays.
+func TestLiveRawConversionRedactsTheSourceItSelects(t *testing.T) {
+	requireSource := func(t *testing.T, session *core.SessionRecord, conversion *rawToWorkspaceConversion, fetch string, push string) {
+		t.Helper()
+		requireNoError(t, applyRawToWorkspace(session, conversion))
+		for _, source := range []core.NetworkGitSource{conversion.source, session.Project.NetworkSources["project"]} {
+			if source.FetchURL != fetch || !slices.Equal(source.PushURLs, []string{push}) {
+				t.Fatalf("source %+v, want fetch %s and push %s", source, fetch, push)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name, fetch, push, wantFetch, wantPush string
+	}{
+		{"https userinfo", "https://example-user:secret@example.test/repo.git", "ssh://pusher:secret@example.test/repo.git", "https://example.test/repo.git", "ssh://pusher@example.test/repo.git"},
+		{"ssh password", "ssh://git:secret@example.test/repo.git", "https://token@example.test/repo.git", "ssh://git@example.test/repo.git", "https://example.test/repo.git"},
+		{"ssh login", "ssh://git@example.test/repo.git", "git@example.test:repo.git", "ssh://git@example.test/repo.git", "git@example.test:repo.git"},
+	} {
+		t.Run("checkout remote "+c.name, func(t *testing.T) {
+			path, _, _ := CheckoutWithNetworkRemote(t)
+			store.TestGit(path, []string{"remote", "set-url", "origin", c.fetch})
+			store.TestGit(path, []string{"remote", "set-url", "--push", "origin", c.push})
+			session := acceptedRawSession(t, path)
+			conversion, err := planRawToWorkspaceForSession(&session, session.RecordCheckout(), &core.Config{}, core.ProcessExecutor{})
+			requireNoError(t, err)
+			requireSource(t, &session, &conversion, c.wantFetch, c.wantPush)
+		})
+	}
+	t.Run("configured GitHub source", func(t *testing.T) {
+		path, _, _ := CheckoutWithNetworkRemote(t)
+		const configured = "ssh://git:secret@github.com/owner/repo.git"
+		repository := core.ProjectRepository{ID: "project", Github: new(configured), Destination: "project"}
+		session := core.SessionRecord{ProjectDirectory: &path, Project: &core.ProjectBundleSnapshot{
+			Identities:     map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityFromRemote(configured)},
+			Bundle:         core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{repository}},
+			NetworkSources: map[string]core.NetworkGitSource{},
+		}}
+		conversion, err := planRawToWorkspaceForSession(&session, session.RecordCheckout(), &core.Config{}, core.ProcessExecutor{})
+		requireNoError(t, err)
+		const want = "ssh://git@github.com/owner/repo.git"
+		requireSource(t, &session, &conversion, want, want)
+	})
 }
 
 func TestRawConversionRefusesMultipleRepositories(t *testing.T) {

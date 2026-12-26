@@ -122,6 +122,9 @@ func DirectorySnapshot(resolved *core.ResolvedDirectory) core.ProjectBundleSnaps
 	if resolved.PlainDirectory {
 		project.PlainDirectories = []string{id}
 	}
+	if resolved.NetworkSource != nil {
+		project.NetworkSources[id] = *resolved.NetworkSource
+	}
 	return project
 }
 
@@ -224,7 +227,9 @@ func reconcileConfig(config *core.Config, executor core.CommandExecutor, failure
 		}
 		var project core.ProjectBundleSnapshot
 		var resolveErr error
-		if existing != nil && (len(existing.Project.NetworkSources) != 0 || !needsLaunch(id)) {
+		// A configured bundle is never a plain directory, so a saved plain
+		// project, even one that records its remote, is not reused for it.
+		if existing != nil && len(existing.Project.PlainDirectories) == 0 && (len(existing.Project.NetworkSources) != 0 || !needsLaunch(id)) {
 			project = existing.Project
 		} else {
 			project, resolveErr = Snapshot(&bundle, executor, needsLaunch(id))
