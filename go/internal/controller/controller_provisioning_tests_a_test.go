@@ -368,7 +368,7 @@ func TestCredentialFreeContainerCreationOmitsRuntimeTokenEnvironment(t *testing.
 		nil,
 		nil,
 		name,
-		targets.ProvisionOptions{GithubToken: ctlStr("checkout-secret")},
+		targets.ProvisionOptions{GithubToken: core.FixedGithubToken(ctlStr("checkout-secret"))},
 	)
 	requireNoError(t, err)
 	runArgs := plan.Commands[0].Args
@@ -467,17 +467,15 @@ func (e *tokenPlacementExecutor) Execute(command *core.CommandSpec) (core.Comman
 	return core.CommandOutput{Stdout: stdout, Stderr: []byte{}}, nil
 }
 
-// provisionGithubBundleContainer provisions an SSH Docker container for a
-// session whose GitHub repository is spelled as an SSH URL, in an isolated
-// child's store (the caller installs its writer), and returns what the create ran and planned.
-func provisionGithubBundleContainer(t *testing.T, noGithubCredentials bool, source githubTokenSource) (*tokenPlacementExecutor, repositorySetup, error) {
+func provisionBundleForTokenTest(t *testing.T, target, url string, noGithubCredentials bool, source core.GithubTokenSource) (*tokenPlacementExecutor, repositorySetup, error) {
 	t.Helper()
 	config := sshDockerRegistrationConfig(t)
 	docker := config.Targets["docker"].(core.TargetTemplateSshDocker)
 	docker.ContainerTemplate.BuildCache = &core.TargetBuildCache{Enabled: new(false)}
 	config.Targets["docker"] = docker
+	config.Targets["bare"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder"}, Permissions: core.PermissionModeYolo, WorkspacePrefix: "/srv"}
 	bundle := config.Bundles["project"]
-	bundle.Repositories[0].Github = ctlStr("git@github.com:owner/project.git")
+	bundle.Repositories[0].Github = &url
 	config.Bundles["project"] = bundle
 	requireNoError(t, config.Save())
 	controller := &Controller{Config: config, State: core.NewStateState()}
@@ -485,15 +483,30 @@ func provisionGithubBundleContainer(t *testing.T, noGithubCredentials bool, sour
 	options.NoGithubCredentials = noGithubCredentials
 	sessionID, err := controller.RegisterSessionWithResources("codex", "project", "docker", "token placement", options)
 	requireNoError(t, err)
+	// New bare sessions require a directory at registration. Exercise the
+	// provisioner with an existing bundle placed on a bare destination.
+	if target == "bare" {
+		record := controller.State.Sessions.GetMut(sessionID)
+		record.TargetTemplateID = target
+		record.TargetRuntime = nil
+		requireNoError(t, store.SaveSession(record))
+	}
 	executor := &tokenPlacementExecutor{}
 	var setup repositorySetup
 	err = store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
 		var err error
 		setup, err = controller.provisionSessionTargetWithFailureDisposition(
-			ctx, sessionID, executor, source, provisioningFailureDispositionPreserve,
+			ctx, sessionID, executor, source, provisioningFailureDispositionDiscard,
 			repositorySeedConfiguredBundle{}, false, func() bool { return false })
 		return err
 	})
+	if err != nil {
+		record, loadErr := store.LoadSessionRecord(sessionID)
+		requireNoError(t, loadErr)
+		if record == nil || record.State != core.SessionStateError || record.Target != nil {
+			t.Fatalf("failed create did not roll back: %v, record=%+v", err, record)
+		}
+	}
 	return executor, setup, err
 }
 
@@ -515,10 +528,10 @@ func TestAGithubBundleCreateLooksTheTokenUpOnceAndPlacesItByCredentialPolicy(t *
 	const token = "checkout-secret"
 	for _, noGithubCredentials := range []bool{true, false} {
 		lookups := 0
-		executor, setup, err := provisionGithubBundleContainer(t, noGithubCredentials, githubTokenSource(func() (*string, error) {
+		executor, setup, err := provisionBundleForTokenTest(t, "docker", "git@github.com:owner/project.git", noGithubCredentials, core.GithubTokenSource(func() (*string, error) {
 			lookups++
 			return ctlStr(token), nil
-		}).once())
+		}).Once())
 		requireNoError(t, err)
 		if lookups != 1 {
 			t.Fatalf("no_github_credentials=%v: %d token lookups, want 1", noGithubCredentials, lookups)
@@ -567,9 +580,9 @@ func TestAGithubBundleCreateLooksTheTokenUpOnceAndPlacesItByCredentialPolicy(t *
 	}
 }
 
-// A failing credential lookup fails a create that clones from GitHub before
-// it reserves a target or runs any command; it never clones anonymously.
-func TestAGithubBundleCreateFailsOnAFailedTokenLookupBeforeReservingATarget(t *testing.T) {
+// A failed lookup must roll back the reservation without an anonymous clone.
+// Host Git and non-GitHub clones need no token unless the container inherits it.
+func TestAGithubBundleCreateLooksUpCredentialsOnlyWhenNeeded(t *testing.T) {
 	const marker = "MJ_TEST_GITHUB_BUNDLE_TOKEN_LOOKUP_FAILURE"
 	if !checkpointTestsInChild(t, marker, func(test *targets.IsolatedTest, root string) {
 		test.IsolatedStore(root).
@@ -579,21 +592,67 @@ func TestAGithubBundleCreateFailsOnAFailedTokenLookupBeforeReservingATarget(t *t
 		return
 	}
 	installIsolatedWriter(t)
-	lookups := 0
-	executor, _, err := provisionGithubBundleContainer(t, true, githubTokenSource(func() (*string, error) {
-		lookups++
-		return nil, errors.New("credential provider unavailable")
-	}).once())
-	if err == nil || !strings.Contains(alternateErrorText(err), "resolve GitHub credentials for session: credential provider unavailable") {
-		t.Fatalf("error = %v", err)
+	const github = "https://github.com/owner/project.git"
+	const other = "https://example.org/owner/project.git"
+	for _, tc := range []struct {
+		name, target, url         string
+		noCredentials, needsToken bool
+	}{
+		{"bare outside GitHub", "bare", other, false, false},
+		{"bare clone outside GitHub", "bare", other, true, false},
+		{"container clone outside GitHub", "docker", other, true, false},
+		{"bare host Git", "bare", github, false, false},
+		{"bare GitHub clone", "bare", github, true, true},
+		{"container GitHub clone", "docker", github, true, true},
+		{"container environment", "docker", other, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookups := 0
+			executor, _, err := provisionBundleForTokenTest(t, tc.target, tc.url, tc.noCredentials, func() (*string, error) {
+				lookups++
+				return nil, errors.New("credential provider unavailable")
+			})
+			if !tc.needsToken {
+				if err != nil || lookups != 0 {
+					t.Fatalf("create returned %v after %d lookups", err, lookups)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(alternateErrorText(err), "resolve GitHub credentials for session: credential provider unavailable") || lookups != 1 {
+				t.Fatalf("create returned %v after %d lookups", err, lookups)
+			}
+			for _, command := range executor.commands {
+				if command.creates || strings.HasPrefix(command.purpose, "clone ") {
+					t.Fatalf("created target after failed lookup: %q", command.purpose)
+				}
+			}
+		})
 	}
-	if lookups != 1 {
-		t.Fatalf("%d token lookups, want 1", lookups)
+}
+
+func TestResumeGithubTokenFailure(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_TEST_RESUME_TOKEN_FAILURE", func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root).Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher())
+	}) {
+		return
 	}
-	for _, command := range executor.commands {
-		if command.creates || strings.HasPrefix(command.purpose, "clone ") {
-			t.Fatalf("a target was created after the failed lookup: %q", command.purpose)
-		}
+	installIsolatedWriter(t)
+	config := sshDockerRegistrationConfig(t)
+	config.Github.SessionTokenPath = ctlStr(t.TempDir())
+	session := store.CheckpointTestSession(failedSessionID)
+	session.State = core.SessionStateStopped
+	session.Target = nil
+	session.TargetTemplateID = "docker"
+	archive := WriteNetworkCheckpointArchive(t.TempDir(), session.ID, 0)
+	session.Checkpoint = &archive
+	c := preflightController(config, session)
+	requireNoError(t, store.SaveState(&c.State))
+	err := store.WorkerTestScopeAsync(t.Context(), session.ID, func(ctx context.Context) error {
+		_, err := c.ResumeSessionControlled(ctx, session.ID, "codex", "docker", store.SessionResumeOptions{}, &tokenPlacementExecutor{})
+		return err
+	})
+	if err == nil || !strings.Contains(alternateErrorText(err), "resolve GitHub credentials for session: read [github] session_token_path") {
+		t.Fatalf("resume error = %v", err)
 	}
 }
 
@@ -1438,7 +1497,7 @@ func TestProvisioningTakesAProfilesKeyFromTheTargetEnvironment(t *testing.T) {
 			c.Config.Profiles = map[string]core.HarnessProfile{"mcode": profile}
 			session := &core.SessionRecord{ID: "test", TargetTemplateID: "box", LastProfile: "mcode"}
 			c.State.Sessions.Insert(session.ID, *session)
-			_, err := c.prepareProvisioningPlan(session.ID, session, nil, fixedGithubToken(nil))
+			_, err := c.prepareProvisioningPlan(session.ID, session, nil, core.FixedGithubToken(nil))
 			// Later steps need an engine this test does not have; only the
 			// profile's readiness is in question.
 			refusedForKey := err != nil && strings.Contains(strings.Join(core.ErrorChain(err), " "), "MINIMAX_API_KEY")
@@ -1496,7 +1555,7 @@ func TestALaunchRefusesACodexProfileWithoutItsLogin(t *testing.T) {
 			}
 			// Later steps need an engine this test does not have; only the
 			// profile's login is in question.
-			_, err := c.prepareProvisioningPlan(session.ID, session, nil, fixedGithubToken(nil))
+			_, err := c.prepareProvisioningPlan(session.ID, session, nil, core.FixedGithubToken(nil))
 			check("provisioning", err)
 			runtime := core.TargetRuntimeSettingsFromTemplate(box)
 			c.State.Sessions.GetMut(session.ID).TargetRuntime = &runtime

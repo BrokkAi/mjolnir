@@ -124,7 +124,7 @@ type ExactCheckout struct {
 // misses and checkout can reach the remote. githubToken and exactCheckout
 // are nil when absent. hostWorker puts mj-worker on an SSH container host,
 // which does the work there.
-func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.ProjectBundleSpec, mounts *[]core.AdditionalMount, githubToken *string, exactCheckout *ExactCheckout, hostWorker HostWorker, executor core.CommandExecutor) (*PreparedCloneCache, error) {
+func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.ProjectBundleSpec, mounts *[]core.AdditionalMount, githubToken core.GithubTokenSource, exactCheckout *ExactCheckout, hostWorker HostWorker, executor core.CommandExecutor) (*PreparedCloneCache, error) {
 	host, hostOK := CacheHostForTarget(target)
 	engine, engineOK := target.ContainerEngine()
 	if !hostOK || !engineOK {
@@ -324,11 +324,11 @@ func MirrorRepoRelativePath(source string) string {
 
 const defaultStaleLockAttempts = 1500
 
-func prepareRepository(location cacheLocation, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken *string, executor core.CommandExecutor) error {
+func prepareRepository(location cacheLocation, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken core.GithubTokenSource, executor core.CommandExecutor) error {
 	return prepareRepositoryWithStaleCap(location, cacheRoot, engine, key, source, snapshot, cutoff, exact, githubToken, executor, defaultStaleLockAttempts)
 }
 
-func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken *string, executor core.CommandExecutor, staleCap int) error {
+func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken core.GithubTokenSource, executor core.CommandExecutor, staleCap int) error {
 	exactRef := ""
 	if exact != nil {
 		if !core.IsObjectID(*exact) {
@@ -338,7 +338,11 @@ func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, ke
 	}
 	var token *string
 	if githubToken != nil && core.IsGithubHTTPSURL(source) {
-		token = githubToken
+		var err error
+		token, err = githubToken()
+		if err != nil {
+			return err
+		}
 	}
 	var sshCommand string
 	if location.host.IsLocal() {
@@ -375,7 +379,7 @@ func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, ke
 		return nil
 	}
 	// Git names the source, which may carry credentials, in its own messages.
-	if message := strings.ReplaceAll(err.Error(), source, core.DisplayURL(source)); message != err.Error() {
+	if message := core.RedactGitDiagnostic(err.Error(), source); message != err.Error() {
 		return redactedError{message: message, cause: err}
 	}
 	return err

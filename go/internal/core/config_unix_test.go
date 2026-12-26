@@ -323,3 +323,34 @@ func TestTokenFileWriteReplacesAFIFOThePreflightAllows(t *testing.T) {
 		t.Fatalf("read %q %v %v", token, ok, err)
 	}
 }
+
+// The managed cache root is joined under HOME or XDG_CACHE_HOME, so a `..`
+// after a link in either must step out of the link's target as the system
+// does, as the directory overrides do.
+func TestManagedCacheRootStepsOutOfALinkAsTheSystemDoes(t *testing.T) {
+	root, err := EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(t, os.MkdirAll(filepath.Join(root, "A"), 0o755))
+	must(t, os.MkdirAll(filepath.Join(root, "B", "sub"), 0o755))
+	must(t, os.Symlink(filepath.Join(root, "B", "sub"), filepath.Join(root, "A", "link")))
+	named := filepath.Join(root, "A", "link") + "/.."
+	b := filepath.Join(root, "B")
+	for _, tc := range []struct {
+		name        string
+		environment map[string]string
+		want        string
+	}{
+		{"HOME", map[string]string{"HOME": named}, filepath.Join(b, ".cache", managedRuntimesDir, managedHarnessesDir)},
+		{"XDG_CACHE_HOME", map[string]string{"HOME": "/unused", "XDG_CACHE_HOME": named}, filepath.Join(b, managedRuntimesDir, managedHarnessesDir)},
+	} {
+		got, err := ManagedHarnessCacheRoot(tc.environment)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s: ManagedHarnessCacheRoot = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

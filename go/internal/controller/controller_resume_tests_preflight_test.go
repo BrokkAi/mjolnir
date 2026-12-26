@@ -215,7 +215,7 @@ func TestRepositoryPreflightChecksIndependentSourcesConcurrentlyAndReceiptsAreSc
 			})
 		}
 
-		preflight, err := controller.preflightVerifiedRepositorySources(preflightSessionID, verified, nil, false, fixedGithubToken(nil), executor)
+		preflight, err := controller.preflightVerifiedRepositorySources(preflightSessionID, verified, nil, false, core.FixedGithubToken(nil), executor)
 		requireNoError(t, err)
 		receipt, ok := preflight.(core.ResumeRepositorySourcePreflightReady)
 		if !ok {
@@ -271,10 +271,10 @@ func TestRepositoryPreflightTokenFollowsActualFetch(t *testing.T) {
 				verified.repositories = append(verified.repositories, checkpoint.CheckpointRepositoryBundle{Metadata: metadata})
 			}
 			var lookups, fetches atomic.Int32
-			source := githubTokenSource(func() (*string, error) {
+			source := core.GithubTokenSource(func() (*string, error) {
 				lookups.Add(1)
 				return ctlStr("test-token"), nil
-			}).once()
+			}).Once()
 			executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 				if cmd.Purpose == "check checkpoint base commit" {
 					fetches.Add(1)

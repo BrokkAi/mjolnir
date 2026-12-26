@@ -24,7 +24,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -563,7 +562,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				defer phase.Drop()
 				preflightToken := sourceToken
 				if loss != nil && previousProjectDirectory != nil {
-					preflightToken = fixedGithubToken(nil)
+					preflightToken = core.FixedGithubToken(nil)
 				}
 				preflight, err := c.preflightRepositorySourcesWithSource(sessionID, targetID, false, preflightToken, executor, &selection)
 				if err != nil {
@@ -1021,22 +1020,16 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return async.Result[core.MaterializedSession]{Value: materialized, Err: err}
 		})
 	}
-	var githubToken *string
+	var credentialState core.StateState
 	if raw := worktreeResumeConversionRawToWorkspace(conversion); loss != nil && raw != nil {
-		credentialState, err := rawRecoveryCredentialState(&previous, raw)
-		if err != nil {
-			return none, err
-		}
-		githubToken, err = sessionruntime.TokenForSession(ctx, &c.Config, &credentialState, sessionID)
+		credentialState, err = rawRecoveryCredentialState(&previous, raw)
 		if err != nil {
 			return none, err
 		}
 	} else {
-		githubToken, err = c.githubTokenForSessionOption(ctx, sessionID)
-		if err != nil {
-			return none, err
-		}
+		credentialState = credentialStateForSession(*c.State.Sessions.GetShared(sessionID))
 	}
+	githubToken := snapshotSessionGithubToken(ctx, c.Config, credentialState, sessionID)
 
 	// A session that leaves a non-container target for a container one is
 	// built a container it never had, so it starts using the per-session
