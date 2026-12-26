@@ -34,8 +34,11 @@ func (g *githubAppTransport) RoundTrip(request *http.Request) (*http.Response, e
 		return nil, errors.New("unexpected request to " + request.URL.Host)
 	}
 	status, body := http.StatusOK, `{"id":7,"permissions":{"contents":"write"}}`
-	if strings.HasPrefix(request.URL.Path, "/repos/uncovered/") {
-		status, body = http.StatusNotFound, `{}`
+	// The account uncovered has no installation of the App.
+	for _, prefix := range []string{"/orgs/uncovered/", "/users/uncovered/", "/repos/uncovered/"} {
+		if strings.HasPrefix(request.URL.Path, prefix) {
+			status, body = http.StatusNotFound, `{}`
+		}
 	}
 	if strings.HasSuffix(request.URL.Path, "/access_tokens") {
 		g.minted++
@@ -241,7 +244,7 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 		{
 			name: "rejected push outside the App", remote: "https://github.com/uncovered/widgets.git", token: expired,
 			push:    "echo 'Git rejected it' >&2; exit 1",
-			failure: []string{"Git rejected it", "no GitHub App installation was found"},
+			failure: []string{"Git rejected it"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

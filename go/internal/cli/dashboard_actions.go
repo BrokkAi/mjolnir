@@ -1130,10 +1130,11 @@ func validateMoveProvider(ctx context.Context, api *client.HttpDaemonClient, pro
 		return errors.New(l10n.T("Move confirmation expired; prepare the move again."))
 	}
 	selected, err := api.SelectProviderProfile(ctx, client.ProviderProfileSelectionRequest{
-		Provider:         provider,
-		ProfileID:        selection.ProfileID,
-		TargetTemplateID: selection.TargetTemplateID,
-		MoveSessionID:    &selection.SessionID,
+		Provider:            provider,
+		ProfileID:           selection.ProfileID,
+		TargetTemplateID:    selection.TargetTemplateID,
+		MoveSessionID:       &selection.SessionID,
+		HasAdditionalMounts: selection.AdditionalMounts != nil && len(*selection.AdditionalMounts) > 0,
 	})
 	if err != nil {
 		return err

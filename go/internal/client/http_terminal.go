@@ -73,7 +73,8 @@ type ProviderProfileSelectionRequest struct {
 	TargetTemplateID *string            `json:"target_template_id"`
 	MoveSessionID    *string            `json:"move_session_id,omitempty"`
 	// BundleID and HasAdditionalMounts describe a new session's workspace, so
-	// the draw leaves out a harness that cannot open it. A Move ignores them.
+	// the draw leaves out a harness that cannot open it. A Move ignores BundleID
+	// and sets HasAdditionalMounts when it keeps attached directories.
 	BundleID            string `json:"bundle_id,omitempty"`
 	HasAdditionalMounts bool   `json:"has_additional_mounts,omitempty"`
 }

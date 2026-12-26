@@ -3183,6 +3183,10 @@
     "Project directory on the daemon host (defaults to the recorded directory)": "Directorio del proyecto en el host del daemon (de forma predeterminada, el directorio registrado)",
     "Project directory:": "Directorio del proyecto:",
     "Project discovery failed: %s": "Falló el descubrimiento de proyectos: %s",
+    "Project discovery reported %d error. See daemon logs for details.": {
+      "one": "El descubrimiento de proyectos informó %d error. Consulta el registro del daemon para ver los detalles.",
+      "other": "El descubrimiento de proyectos informó %d errores. Consulta el registro del daemon para ver los detalles."
+    },
     "Project memory index %s unavailable: %s": "El índice de la memoria del proyecto %s no está disponible: %s",
     "Project root on daemon host:": "Raíz del proyecto en el host del daemon:",
     "Project:": "Proyecto:",
@@ -4280,6 +4284,7 @@
     "The store is not fenced.": "El almacén no tiene barrera.",
     "The sub-agent is still parked on its previous profile. Retry Move when ready.": "El subagente sigue en reposo en su perfil anterior. Vuelve a intentar Mover cuando quieras.",
     "The sub-agent's current target is no longer configured.": "El destino actual del subagente ya no está configurado.",
+    "The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.": "Se confirmó que el destino ya no existe y esta sesión no tiene ningún punto de control para restaurar. Ejecuta `mj destroy --session %s` para limpiar sus recursos restantes.",
     "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": "La configuración de conexión del destino cambió desde que se suspendió la sesión; restáurala para reanudarla o destruye la sesión",
     "The target's permission policy sets this setting. Use plan mode to enter or leave Plan.": "La política de permisos del destino fija este ajuste. Usa el modo plan para entrar en Plan o salir de él.",
     "The target's permission policy sets this setting; use /plan to switch to Plan mode": "La política de permisos del destino fija este ajuste; usa /plan para cambiar al modo plan",

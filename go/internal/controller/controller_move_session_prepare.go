@@ -218,7 +218,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		return none, err
 	}
 	eligibility := core.MoveProfileEligibility(source, checkout, &c.Config, subagentRecord != nil && subagentRecord.Kind == core.SubagentKindReviewer)
-	if eligibility.Rejection(profile.Kind) == core.MoveProfileReviewerHarness {
+	if eligibility.RejectsReviewerHarness(profile.Kind) {
 		return none, core.RefusalPreconditionf("reviewer sessions cannot move to a different harness")
 	}
 	nonOrchestrator := isSubagent && !(subagentRecord != nil && subagentRecord.Orchestrator)
@@ -273,9 +273,6 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	target, err := c.Config.EnsureTargetEnabled(targetID)
 	if err != nil {
 		return none, err
-	}
-	if eligibility.Rejection(profile.Kind) == core.MoveProfileMuseWorkspace {
-		return none, fmt.Errorf("%s ACP supports one workspace root; use a single-repository bundle", profile.Kind.DisplayName())
 	}
 	if _, err := client.ResumeCompatibilityWithCheckout(source, checkout, &c.Config, targetID); err != nil {
 		return none, err
@@ -352,11 +349,11 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	}
 	slog.Info("move environment decision at preparation", decision...)
 	requestedMounts := moveRequestedMounts(source, &selection)
-	if profile.Kind == core.HarnessKindMuse && len(requestedMounts) != 0 {
-		return none, fmt.Errorf("%s ACP supports one workspace root; attached directories are unsupported", profile.Kind.DisplayName())
-	}
 	if _, hasHost := core.MountHistoryHost(target); len(requestedMounts) != 0 && !hasHost {
 		return none, errors.New("attached resources are unsupported for this target; select compatible resources explicitly")
+	}
+	if reason, refused := eligibility.WorkspaceRefusal(profile.Kind, len(requestedMounts) != 0); refused {
+		return none, core.RefusalUnusableMsg(reason)
 	}
 	if err := core.ValidateAdditionalMounts(requestedMounts); err != nil {
 		return none, err

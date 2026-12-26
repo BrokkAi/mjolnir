@@ -869,6 +869,9 @@ func (w *ResumeWizard) Step() WizardStep { return w.step }
 func (w *ResumeWizard) SetStep(step WizardStep) {
 	if w.step != step {
 		w.expireMoveHandoff()
+		if step == WizardStepTarget || step == WizardStepProfile {
+			w.drawRefusal = nil
+		}
 		// A draw asked for on the step being left must not advance from
 		// the step shown now.
 		w.picker.profileSelectionRequest = nil
@@ -1046,6 +1049,9 @@ func (w *ResumeWizard) NoteDraftChange(dashboard *DashboardState, change DraftCh
 }
 
 func (w *ResumeWizard) SubmitReview(dashboard *DashboardState) DashboardAction {
+	if w.drawRefused(dashboard) {
+		return dashboard.drawMoveProfile(w, w.drawRefusal.request)
+	}
 	return dashboard.preflightResumeSessionAction(w)
 }
 
@@ -1214,6 +1220,9 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 // submitEnabled reports whether the review's Resume, Move or Retry can be
 // pressed.
 func (w *ResumeWizard) submitEnabled(dashboard *DashboardState) bool {
+	if w.drawRefused(dashboard) {
+		return true
+	}
 	if w.invalidDelegation(dashboard) {
 		return false
 	}

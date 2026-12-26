@@ -1013,7 +1013,7 @@ exec git upload-pack .
 			if _, remote := tc.target.(core.ManagedWorktreeTargetSsh); remote {
 				repo = "."
 			}
-			branch, remote, err := managedCloneStartingBranch(executor, tc.target, repo, nil, token)
+			branch, start, err := managedCloneStartingBranch(executor, tc.target, repo, nil, token)
 			if got := store.TestGit(root, []string{"config", "--get", "remote.origin.url"}); got != tc.url {
 				t.Fatalf("origin changed to %q", got)
 			}
@@ -1030,8 +1030,8 @@ exec git upload-pack .
 			if got := store.TestGit(root, []string{"branch", "-r", "--list", "origin/retired"}); got != "" {
 				t.Fatalf("fetch ignored remote.origin.prune and retained %q", got)
 			}
-			if !remote || branch != "master" || lookups == 0 {
-				t.Fatalf("branch=%q remote=%t lookups=%d", branch, remote, lookups)
+			if start != "refs/remotes/origin/master" || branch != "master" || lookups == 0 {
+				t.Fatalf("branch=%q start=%q lookups=%d", branch, start, lookups)
 			}
 		})
 	}
