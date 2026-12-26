@@ -358,7 +358,7 @@ func (a *Codex) Root() (string, bool) {
 	if a.root != nil {
 		return *a.root, true
 	}
-	home, ok := homeDir()
+	home, ok := core.UserHome()
 	if !ok {
 		return "", false
 	}

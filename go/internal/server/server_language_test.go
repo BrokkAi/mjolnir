@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -247,18 +248,20 @@ func TestInternalFailuresAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 	}
 	worded := l10n.NewError("cannot read Move resource ownership: %s", errors.New("permission denied"))
 	wrapped := fmt.Errorf("target builder: %w", worded)
+	first := []accounts.UnavailableProfile{{ProfileID: "claude-2", Reason: l10n.Msg("%s", "quota")}}
+	next := []accounts.UnavailableProfile{first[0], {ProfileID: "claude-3", Reason: l10n.Msg("%s", "signed out")}}
 	handler := NewRouter().
 		Route(http.MethodGet, "/worded", func(context.Context, *serverState, *http.Request) (*Response, error) { return nil, worded }).
 		Route(http.MethodGet, "/wrapped", func(context.Context, *serverState, *http.Request) (*Response, error) { return nil, wrapped }).
 		// The profiles reviewer selection could not check are worded with
 		// the failure they are added to.
 		Route(http.MethodGet, "/extended", func(ctx context.Context, _ *serverState, _ *http.Request) (*Response, error) {
-			return nil, withCouldNotCheck(ApiFailureFromError(ctx, worded), [][2]string{{"claude-2", "quota"}}, nil)
+			return nil, candidateRefusalFromFailure(ApiFailureFromError(ctx, worded)).withUnchecked(first).failure()
 		}).
-		// A Message that grew past its words keeps what was added, in English.
+		// A second draw extends the same list in the reader's language.
 		Route(http.MethodGet, "/extended-twice", func(ctx context.Context, _ *serverState, _ *http.Request) (*Response, error) {
-			once := withCouldNotCheck(ApiFailureFromError(ctx, worded), [][2]string{{"claude-2", "quota"}}, nil)
-			return nil, withCouldNotCheck(once, [][2]string{{"claude-3", "signed out"}}, nil)
+			once := candidateRefusalFromFailure(ApiFailureFromError(ctx, worded)).withUnchecked(first)
+			return nil, once.withUnchecked(next).failure()
 		}).
 		Layer(requestLanguage).
 		Serve(&serverState{})
@@ -271,7 +274,7 @@ func TestInternalFailuresAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		{"/wrapped", "fr", "target builder: " + english},
 		{"/extended", "", english + ". Could not check: claude-2 (quota)."},
 		{"/extended", "fr", "impossible de lire les informations de propriété des ressources du déplacement : permission denied. Impossible de vérifier : claude-2 (quota)."},
-		{"/extended-twice", "fr", english + ". Could not check: claude-2 (quota); claude-3 (signed out)."},
+		{"/extended-twice", "fr", "impossible de lire les informations de propriété des ressources du déplacement : permission denied. Impossible de vérifier : claude-2 (quota) ; claude-3 (signed out)."},
 	} {
 		response := getWith(handler, test.target, map[string]string{"Accept-Language": test.language})
 		if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"error":"`+test.want+`"`) {
@@ -279,7 +282,7 @@ func TestInternalFailuresAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		}
 	}
 	// What a caller reads about a refusal whose Message grew keeps it too.
-	extended := withCouldNotCheck(ApiFailureFromError(context.Background(), core.RefusalPreconditionf("Settings")), [][2]string{{"claude-2", "quota"}}, nil)
+	extended := candidateRefusalFromFailure(ApiFailureFromError(context.Background(), core.RefusalPreconditionf("Settings"))).withUnchecked(first).failure()
 	if words, ok := CallerFailureWords(extended); !ok || words.In(l10n.For("fr")) != "Paramètres. Impossible de vérifier : claude-2 (quota)." {
 		t.Errorf("an extended refusal reads %q (%v)", words.In(l10n.For("fr")), ok)
 	}

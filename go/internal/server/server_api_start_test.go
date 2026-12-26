@@ -122,7 +122,7 @@ func TestBareSessionStartWithPrimaryForwardsModelAndEffortToFollowup(t *testing.
 		},
 		sessionModelCandidates: &accounts.SubagentCandidates{
 			Offered:     []accounts.SubagentCandidate{candidateOfferingWithEfforts("codex-1", 80, "gpt-6.1-sol", []string{"high", "xhigh"})},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 	}
 	app, server := apiAppWithPreferences(t, backend, func(snapshot *ViewerSnapshot) {
@@ -157,7 +157,7 @@ func TestModelFirstSessionStartSelectsTheProfileThatOffersTheModel(t *testing.T)
 				candidateOfferingWithEfforts("codex-1", 80, "gpt-6.6", []string{}),
 				candidateOfferingForHarness("grok-main", 80, "grok-4.6", core.HarnessKindGrok),
 			},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 	}
 	app, server := apiAppWithPreferences(t, backend, func(snapshot *ViewerSnapshot) {
@@ -219,7 +219,7 @@ func TestModelFirstSessionStartReportsIncompatibleProfilesInTheApiError(t *testi
 	backend := &FakeBackend{
 		sessionModelCandidates: &accounts.SubagentCandidates{
 			Offered:     []accounts.SubagentCandidate{candidateOfferingWithEfforts("codex-1", 80, "gpt-6.6", []string{})},
-			Unavailable: [][2]string{{"claude-2", "authentication expired"}},
+			Unavailable: []accounts.UnavailableProfile{{ProfileID: "claude-2", Reason: l10n.Msg("%s", "authentication expired")}},
 		},
 	}
 	app, server := apiAppWithPreferences(t, backend, nil, preferencesPath)
@@ -374,11 +374,11 @@ func TestStartWithoutAProfileSelectsFromAllConfiguredProfilesByQuota(t *testing.
 			candidateOfferingWithEfforts("quota-wrong-effort", 99, "luna", []string{"low"}),
 			candidateOffering("quota-winner", 0, "luna"),
 		},
-		Unavailable: [][2]string{},
+		Unavailable: []accounts.UnavailableProfile{},
 	}
 	sessionCandidates := accounts.SubagentCandidates{
 		Offered:     append(slices.Clone(eligibleCandidates.Offered), candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude)),
-		Unavailable: [][2]string{},
+		Unavailable: []accounts.UnavailableProfile{},
 	}
 	backend := &FakeBackend{
 		sessionModelCandidates:  &sessionCandidates,
@@ -422,7 +422,7 @@ func TestSubagentModelSelectionUsesAnyEnabledProfile(t *testing.T) {
 				candidateOffering("codex-1", 5, "luna"),
 				candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude),
 			},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 		subagentModelCandidates: &accounts.SubagentCandidates{
 			Offered: []accounts.SubagentCandidate{
@@ -430,7 +430,7 @@ func TestSubagentModelSelectionUsesAnyEnabledProfile(t *testing.T) {
 				candidateOffering("codex-1", 0, "luna"),
 				candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude),
 			},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 	}
 
@@ -457,7 +457,7 @@ func TestStartWithoutAProfileLoadBalancesWithAndWithoutExplicitEffort(t *testing
 				candidateOfferingForHarness("kimi-1", 80, "luna", core.HarnessKindKimi),
 				candidateOffering("codex-1", 80, "luna"),
 			},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 	}
 	app, server := apiAppWithPreferences(t, backend, func(snapshot *ViewerSnapshot) {
@@ -526,7 +526,7 @@ func TestModelFirstSonnetAliasUsesTheSelectedProfilesLaunchValue(t *testing.T) {
 			backend := &FakeBackend{
 				sessionModelCandidates: &accounts.SubagentCandidates{
 					Offered:     []accounts.SubagentCandidate{claude, gemini},
-					Unavailable: [][2]string{},
+					Unavailable: []accounts.UnavailableProfile{},
 				},
 			}
 			app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
@@ -582,7 +582,7 @@ func TestStartWithoutASavedDefaultSelectsAModelWithAnExplicitTarget(t *testing.T
 				candidateOffering("zeta", 80, "luna"),
 				candidateOffering("alpha", 80, "luna"),
 			},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 	}
 	app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
@@ -631,7 +631,7 @@ func TestStartWithoutAProfileReportsConfiguredProfilesForAnUnavailableModel(t *t
 	backend := &FakeBackend{
 		sessionModelCandidates: &accounts.SubagentCandidates{
 			Offered:     []accounts.SubagentCandidate{candidateOffering("codex-1", 5, "luna")},
-			Unavailable: [][2]string{{"broken-login", "login was rejected"}},
+			Unavailable: []accounts.UnavailableProfile{{ProfileID: "broken-login", Reason: l10n.Msg("%s", "login was rejected")}},
 		},
 	}
 	app, server := apiAppWithPreferences(t, backend, nil, preferences)
@@ -665,7 +665,7 @@ func TestStartWithoutAProfileRefusesAnEffortTheSelectedModelDoesNotOffer(t *test
 	backend := &FakeBackend{
 		sessionModelCandidates: &accounts.SubagentCandidates{
 			Offered:     []accounts.SubagentCandidate{candidateOffering("codex-1", 80, "luna")},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 	}
 	app, server := apiAppWithPreferences(t, backend, nil, preferences)

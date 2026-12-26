@@ -140,6 +140,9 @@ func refuseRestartDuringMove(sessionID string) error {
 	return nil
 }
 
+// restartIntentRequestKey identifies work on one recorded Restart or upgrade.
+func restartIntentRequestKey(operationID string) string { return "recovery:" + operationID }
+
 // Recover an accepted Restart after a daemon replacement. Its durable
 // phase distinguishes a completed restore from a request that had only
 // begun stopping the old worker.
@@ -190,7 +193,7 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 			slog.Info("discarded stale Restart intent superseded by a later lifecycle", "session_id", sessionID, "state", stateText)
 			continue
 		}
-		key := "recovery:" + intent.OperationID
+		key := restartIntentRequestKey(intent.OperationID)
 		kind := lifecycleKindRestart
 		if intent.ContainerUpgrade != nil {
 			kind = lifecycleKindUpgradeContainer

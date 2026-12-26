@@ -179,17 +179,18 @@ func (w *markdownWriter) startLink(destination string) {
 // parser removes before parsing: C0 controls and spaces at either end, and
 // every tab, line feed and carriage return. It then percent-encodes the
 // UTF-8 bytes of each rune a reader cannot see or a notice would change: an
-// invalid byte, every rune strconv.IsPrint rejects (C0 and C1 controls, DEL,
+// invalid byte, every rune core.VisibleRune rejects (C0 and C1 controls, DEL,
 // bidirectional controls, zero-width characters, spaces other than U+0020,
-// line and paragraph separators), the default-ignorable runes it accepts
-// (U+034F, variation selectors, Hangul fillers), and the space, '"', '<' and
-// '>'. A browser percent-encodes each of these itself in every component of
-// an http(s) URL (userinfo, path, query and fragment; a host is decoded
-// before IDNA), so the request does not change. Every other rune stays as
-// written: '%' (so "%20" is not encoded twice), URL delimiters, the brackets
-// of an IPv6 literal, '\', '|', '`', and the printable non-ASCII text of an
-// IRI or a file name. core.SanitizeTerminalLine leaves the result unchanged,
-// so a notice shows exactly what opens or is copied.
+// line and paragraph separators, and the default-ignorable runes
+// strconv.IsPrint accepts: U+034F, variation selectors, Hangul fillers), and
+// the space, '"', '<' and '>'. A browser percent-encodes each of these
+// itself in every component of an http(s) URL (userinfo, path, query and
+// fragment; a host is decoded before IDNA), so the request does not change.
+// Every other rune stays as written: '%' (so "%20" is not encoded twice), URL
+// delimiters, the brackets of an IPv6 literal, '\', '|', '`', and the
+// printable non-ASCII text of an IRI or a file name.
+// core.SanitizeTerminalLine leaves the result unchanged, so a notice shows
+// exactly what opens or is copied.
 func linkDestination(destination string) string {
 	destination = urlTabOrNewline.Replace(strings.TrimFunc(destination, func(r rune) bool { return r <= ' ' }))
 	const hex = "0123456789ABCDEF"
@@ -199,8 +200,7 @@ func linkDestination(destination string) string {
 		r, size := utf8.DecodeRuneInString(destination[i:])
 		next := i + size
 		valid := r != utf8.RuneError || size > 1
-		if valid && strconv.IsPrint(r) && !strings.ContainsRune(" \"<>", r) &&
-			!unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) && !unicode.Is(unicode.Variation_Selector, r) {
+		if valid && core.VisibleRune(r) && !strings.ContainsRune(" \"<>", r) {
 			i = next
 			continue
 		}

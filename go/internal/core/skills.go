@@ -59,13 +59,7 @@ func (s SkillSources) ForProfile(home string) SkillSources {
 // CanonicalSkillSources are the canonical sources of kind on this host:
 // `~/.agents/skills` and the harness's canonical user home.
 func CanonicalSkillSources(kind HarnessKind) SkillSources {
-	var userHome, xdgConfigHome *string
-	if home, ok := UserHome(); ok {
-		userHome = &home
-	}
-	if config, ok := os.LookupEnv("XDG_CONFIG_HOME"); ok {
-		xdgConfigHome = &config
-	}
+	userHome, xdgConfigHome := hostHomeInputs()
 	return CanonicalSkillSourcesIn(kind, userHome, xdgConfigHome)
 }
 

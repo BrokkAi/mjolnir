@@ -156,11 +156,13 @@ func validateServiceURL(url string) (string, error) {
 
 // HostLogin is the host's login, resolved from this process's environment
 // and slopcop's stored configuration under the user configuration directory
-// (os.UserConfigDir, which `dirs::config_dir` matches on every platform).
+// (os.UserConfigDir, which `dirs::config_dir` matches on every platform),
+// with a `..` after a link in it resolved as the system resolves it.
 func HostLogin() (*SlopcopLogin, error) {
 	configDir, err := os.UserConfigDir()
 	var dir *string
 	if err == nil {
+		configDir = ResolveParentSteps(configDir)
 		dir = &configDir
 	}
 	return ResolveLogin(func(name string) (string, bool) { return os.LookupEnv(name) }, dir)

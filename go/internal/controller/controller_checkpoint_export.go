@@ -93,13 +93,6 @@ func sessionExportFailure(err checkpoint.SessionExportError) error {
 	return CheckpointExportErrorFromSessionExportError(err).(error)
 }
 
-// Whether an export must come from the stored checkpoint because the session
-// has no checkout to read. A stopped session can keep a locator while its
-// cleanup is deferred; its checkpoint is still the only copy of its work.
-func ExportReadsCheckpoint(record *core.SessionRecord) bool {
-	return record.Target == nil || record.State == core.SessionStateStopped
-}
-
 // A session's primary repository rebuilt from its checkpoint in a temporary
 // non-bare checkout. The directory is removed when this is dropped.
 type ScratchCheckout struct {

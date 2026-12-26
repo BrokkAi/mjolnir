@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // Muse is an adapter for native Muse data or one isolated Muse configuration
@@ -94,13 +96,13 @@ func (a *Muse) KeepConfiguredPaths() *Muse {
 
 func nativeDirectories() (config, data *string) {
 	var home *string
-	if dir, ok := homeDir(); ok {
+	if dir, ok := core.UserHome(); ok {
 		home = &dir
 	}
-	if value, ok := os.LookupEnv("XDG_CONFIG_HOME"); ok {
+	if value, ok := core.AbsoluteEnvironmentPath("XDG_CONFIG_HOME"); ok {
 		config = &value
 	}
-	if value, ok := os.LookupEnv("XDG_DATA_HOME"); ok {
+	if value, ok := core.AbsoluteEnvironmentPath("XDG_DATA_HOME"); ok {
 		data = &value
 	}
 	return nativeDirectoriesAt(home, config, data)

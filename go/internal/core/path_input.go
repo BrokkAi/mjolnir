@@ -1,6 +1,8 @@
 // Port of mj-core/src/path_input.rs.
 
-// Interpretation of explicitly entered paths, without shell evaluation or I/O.
+// Interpretation of explicitly entered paths, without shell evaluation or I/O,
+// and the user's home directory (UserHome), which reads the file system only
+// to resolve a `..` after a link in it.
 
 package core
 
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -21,7 +24,42 @@ import (
 // `os.homedir()`, and so Claude Code, reads `USERPROFILE` first. Honouring
 // it keeps mj on the same home as the agents it starts, and lets an isolated
 // test instance relocate the home as `HOME` does on Unix.
+//
+// A `..` after a link in the home is resolved as the system resolves it
+// (ResolveParentSteps), so the paths callers join under it name what the
+// system reaches. That reads the file system, so the answer for an absolute
+// home is remembered until the home as set changes: process start asks once
+// (cli's run), and a screen that draws a path under the home never waits on
+// the file system. A link retargeted while mj runs keeps its old target
+// until restart, so paths built before and after agree. A relative home is
+// returned as set, unresolved: what it names depends on the working
+// directory, which the daemon changes, and ExpandHome refuses it anyway.
 func UserHome() (string, bool) {
+	home, ok := userHomeAsSet()
+	if !ok {
+		return "", false
+	}
+	if !filepath.IsAbs(home) {
+		return home, true
+	}
+	resolvedHome.Lock()
+	defer resolvedHome.Unlock()
+	if !resolvedHome.known || resolvedHome.asSet != home {
+		resolvedHome.asSet, resolvedHome.resolved, resolvedHome.known = home, ResolveParentSteps(home), true
+	}
+	return resolvedHome.resolved, true
+}
+
+// resolvedHome is UserHome's last answer for an absolute home.
+var resolvedHome struct {
+	sync.Mutex
+	known           bool
+	asSet, resolved string
+}
+
+// userHomeAsSet is UserHome as the environment or the account database
+// spells it.
+func userHomeAsSet() (string, bool) {
 	if runtime.GOOS == "windows" {
 		if profile := os.Getenv("USERPROFILE"); profile != "" && filepath.IsAbs(profile) {
 			return profile, true
@@ -84,7 +122,12 @@ func ExpandHome(path string, home *string) (string, error) {
 	return Join(*home, rest), nil
 }
 
+// ExpandLocal is ExpandHome with this user's home. It asks for the home only
+// when path starts with `~`.
 func ExpandLocal(path string) (string, error) {
+	if needs, err := NeedsHome(path); err != nil || !needs {
+		return ExpandHome(path, nil)
+	}
 	home, ok := UserHome()
 	if !ok {
 		return ExpandHome(path, nil)
