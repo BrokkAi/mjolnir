@@ -26387,7 +26387,17 @@
         "internal/server/server_api_github.go"
       ]
     },
+    "ownership marker unreadable; cannot be adopted": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "ownership verified": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "ownership verified; workspace record unreadable; cannot be adopted": {
       "in": [
         "internal/cli/main.go"
       ]
