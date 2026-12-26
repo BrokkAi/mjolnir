@@ -286,7 +286,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 			sourceTarget:    source.TargetTemplateID,
 			hasRequestQueue: controllerArg.SourceHasRequestQueue(source.ID),
 			remoteRecovery: (source.State == core.SessionStateError || active) &&
-				controller.RecordedPlacementIsRemote(source.Target),
+				core.LocatorNeedsConnection(source.Target),
 		}, nil
 	})
 	if err != nil {
@@ -623,7 +623,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 			lost := false
 			if quotaMove == nil &&
 				(source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected || source.State == core.SessionStateError) &&
-				controller.RecordedPlacementIsRemote(source.Target) {
+				core.LocatorNeedsConnection(source.Target) {
 				_, found, err := state.inspectDisconnectedTarget(ctx, source, &control)
 				if err != nil {
 					return core.MoveOutcome{}, err
@@ -2027,9 +2027,9 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 				case checkErr != nil:
 					slog.Warn("could not check whether the EC2 Move destination cleanup remains pending", "session_id", sessionID, "error", errorChainText(err), "check_error", errorChainText(checkErr))
 				case pending:
-					// The lifecycle told the conversation of the failure. One
-					// that yielded to a daemon handoff ends done, so this is
-					// a retry this daemon makes.
+					// The Move failure already announced automatic cleanup. One that
+					// yielded to a daemon handoff ends done, so this is a retry this
+					// daemon makes.
 					slog.Warn("EC2 Move destination cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
 				}
 			}

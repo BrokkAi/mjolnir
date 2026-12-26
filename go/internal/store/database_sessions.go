@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // unitResult is the result of a write that returns nothing (Rust's `()`).
@@ -4261,7 +4262,7 @@ func saveLostIfNoCheckpointWith(connection *Connection, session *core.SessionRec
 
 // SaveStartupCleanupOutcome settles teardown and archives failed children in
 // the same owner transaction.
-func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool) error {
+func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool, notice *l10n.Message) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("save_startup_cleanup_outcome", func(*Connection) (unitResult, error) {
 		if err := validateSessionRecord(&sessionCopy); err != nil {
@@ -4279,6 +4280,11 @@ func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool) error 
 		defer tx.Rollback()
 		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
 			return unitResult{}, err
+		}
+		if notice != nil {
+			if _, err := insertSessionNotice(tx, sessionCopy.ID, notice.English(), notice); err != nil {
+				return unitResult{}, err
+			}
 		}
 		if archive {
 			if _, _, err := DiscardSessionDecisionsInTx(tx, sessionCopy.ID, core.EpochMillis()); err != nil {

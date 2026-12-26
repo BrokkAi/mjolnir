@@ -5426,6 +5426,17 @@ func unreadableTogether(root string, earlier *unreadableCheckoutError, later *un
 	return &unreadableCheckoutError{Checkout: earlier.Checkout, Folders: folders, Problems: strings.Join(problems, "\n")}, nil
 }
 
+// keepUnreadable is found together with err when err is a refusal from Git
+// (unreadableTogether), and err when it is any other error, which callers
+// return at once.
+func keepUnreadable(root string, found *unreadableCheckoutError, err error) (*unreadableCheckoutError, error) {
+	problem, ok := errors.AsType[*unreadableCheckoutError](err)
+	if !ok {
+		return found, err
+	}
+	return unreadableTogether(root, found, problem)
+}
+
 // from is the refusal named from root, which holds its checkout. Each folder
 // and each line of Git's report, which names paths from the checkout Git
 // scanned, is led by that checkout's path from root.
@@ -5457,20 +5468,14 @@ func problemLines(problems string) []string {
 // Rust's workspace_inventory_scoped).
 func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested []string, key CheckoutKey, originOverride *string, historyCutoff bool) (WorkspaceInventory, error) {
 	paths, err := untrackedPaths(runner, checkout)
-	unreadable, ok := errors.AsType[*unreadableCheckoutError](err)
-	if err != nil && !ok {
+	unreadable, err := keepUnreadable(checkout, nil, err)
+	if err != nil {
 		return WorkspaceInventory{}, err
 	}
 	// Keep inventorying independent scans even when one blocks capture.
 	submodules, err := inspectSnapshotSubmodules(runner, checkout, originOverride, !raw && !historyCutoff)
-	if err != nil {
-		problem, ok := errors.AsType[*unreadableCheckoutError](err)
-		if !ok {
-			return WorkspaceInventory{}, err
-		}
-		if unreadable, err = unreadableTogether(checkout, unreadable, problem); err != nil {
-			return WorkspaceInventory{}, err
-		}
+	if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
+		return WorkspaceInventory{}, err
 	}
 	var modulePaths []string
 	for _, link := range submodules.indexGitlinks {
@@ -5648,8 +5653,8 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	// A worktree hidden by a folder that cannot be searched blocks capture;
 	// the rest are still inventoried.
 	nested, err := discoverLinkedWorktreesScoped(runner, checkout, scope)
-	hidden, _ := errors.AsType[*unreadableCheckoutError](err)
-	if err != nil && hidden == nil {
+	hidden, err := keepUnreadable(checkout, nil, err)
+	if err != nil {
 		return WorkspaceInventory{}, err
 	}
 	for _, tree := range nested {

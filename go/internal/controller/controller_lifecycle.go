@@ -3561,15 +3561,85 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 	})
 }
 
-// checkoutKeptFailure opens the failure of a deferred cleanup that kept the
-// checkout because no verified recovery copy covers it.
+// checkoutKeptError is a deferred cleanup's refusal to retire a checkout that
+// no verified recovery copy covers. The cleanup records it as
+// core.SessionFailureDeferredCleanupKeptCheckout.
+type checkoutKeptError struct{ reason string }
+
+func (e checkoutKeptError) Error() string { return checkoutKeptFailure + e.reason }
+
+// checkoutKeptFailure begins the text of a checkoutKeptError. A daemon older
+// than core.SessionFailureDeferredCleanupKeptCheckout recorded that text as a
+// plain core.SessionFailureDeferredCleanup, and DeferredCleanupFailureUnchanged
+// still recognizes such a stored row.
 const checkoutKeptFailure = "deferred target cleanup kept the checkout: "
+
+// stoppedCleanupRoute is what the deferred cleanup of a stopped session's
+// target does, decided before any command runs.
+type stoppedCleanupRoute int
+
+const (
+	// stoppedCleanupBorrower stops a borrower's own worker; the checkout
+	// belongs to the owner.
+	stoppedCleanupBorrower stoppedCleanupRoute = iota
+	// stoppedCleanupReclaimed finds the owned environment already reclaimed,
+	// with no managed worktree left to retire.
+	stoppedCleanupReclaimed
+	// stoppedCleanupRetire retires the target, which needs a verified
+	// recovery copy of the checkout unless the placement is confirmed lost.
+	stoppedCleanupRetire
+)
+
+// stoppedCleanupRouteOf is the route the deferred cleanup takes for a session.
+// The cleanup and StoppedCheckoutKept both ask it, so they agree on which
+// targets need a recovery copy before they are retired.
+func (c *Controller) stoppedCleanupRouteOf(sessionID string) (route stoppedCleanupRoute, environment *store.EnvironmentRecord, known bool, err error) {
+	owns, known := c.State.OwnsEnvironment(sessionID)
+	if known && !owns {
+		return stoppedCleanupBorrower, nil, known, nil
+	}
+	environment, err = store.SessionEnvironment(sessionID)
+	if err != nil {
+		return stoppedCleanupRetire, nil, known, err
+	}
+	if environment != nil && environment.OwnerSessionID == sessionID && environment.Phase == store.EnvironmentPhaseReclaimed && environment.Placement.ManagedWorktree == nil {
+		return stoppedCleanupReclaimed, environment, known, nil
+	}
+	return stoppedCleanupRetire, environment, known, nil
+}
+
+// StoppedCheckoutKept reports whether a stopped session's target may still
+// hold a checkout that no verified recovery copy covers, so that this
+// checkout, not the checkpoint, may hold the only complete copy of the work.
+// It asks what the deferred cleanup asks before it retires the target
+// (stoppedCleanupRouteOf, then deferredCleanupRecoveryCopy), whether the
+// cleanup has run yet or not and whatever its last failure says. Exports and
+// checkout reads of a stopped session that keeps its target ask here. It does
+// not probe for a lost placement; only the cleanup does. An error means the
+// answer is unknown, never that a copy covers the checkout.
+func (c *Controller) StoppedCheckoutKept(session *core.SessionRecord) (bool, error) {
+	if session.State != core.SessionStateStopped || session.Target == nil {
+		return false, nil
+	}
+	route, _, _, err := c.stoppedCleanupRouteOf(session.ID)
+	if err != nil {
+		return false, err
+	}
+	if route != stoppedCleanupRetire {
+		return false, nil
+	}
+	_, kept, err := deferredCleanupRecoveryCopy(session, &c.Config)
+	if err != nil {
+		return false, err
+	}
+	return kept != "", nil
+}
 
 // deferredCleanupRecoveryCopy decides whether a deferred cleanup may retire the
 // session's checkout. It returns the prerequisite of the verified recovery copy
 // that covers the checkout, or in kept the reason the checkout must stay. The
-// cleanup and DeferredCleanupFailureUnchanged both ask it, so a retry is
-// skipped exactly while the cleanup would refuse again.
+// cleanup and StoppedCheckoutKept both ask it, so exports and the retry gate
+// see the answer the cleanup would get.
 func deferredCleanupRecoveryCopy(session *core.SessionRecord, config *core.Config) (prerequisite cloneRetirementPrerequisite, kept string, err error) {
 	selection, err := selectRestoreSource(session, config, restoreScopeFullRestore, nil)
 	if err != nil {
@@ -3599,7 +3669,11 @@ func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 	if session == nil {
 		return false
 	}
-	if session.FailureKind() != core.SessionFailureDeferredCleanup {
+	kind := session.FailureKind()
+	keptCheckout := kind == core.SessionFailureDeferredCleanupKeptCheckout ||
+		// The same failure as an older daemon recorded it.
+		kind == core.SessionFailureDeferredCleanup && strings.Contains(*session.LastError, checkoutKeptFailure)
+	if !keptCheckout && kind != core.SessionFailureDeferredCleanup {
 		return false
 	}
 	failure := *session.LastError
@@ -3610,11 +3684,11 @@ func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 	if err != nil {
 		return false
 	}
-	if strings.Contains(failure, checkoutKeptFailure) {
+	if keptCheckout {
 		// The cleanup asks the same question again, so the answer here is
 		// the answer a retry would get.
-		_, kept, err := deferredCleanupRecoveryCopy(session, &c.Config)
-		return err == nil && kept != ""
+		kept, err := c.StoppedCheckoutKept(session)
+		return err == nil && kept
 	}
 	if !strings.Contains(failure, "Identity file") {
 		return false
@@ -3672,17 +3746,17 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 		if previous.Target == nil {
 			return struct{}{}, nil
 		}
-		owns, known := c.State.OwnsEnvironment(sessionID)
 		cleanup := func() error {
-			if known && !owns {
-				return stopBorrower(ctx, sessionID, &c.Config, executor)
-			}
-			environment, err := store.SessionEnvironment(sessionID)
+			route, environment, known, err := c.stoppedCleanupRouteOf(sessionID)
 			if err != nil {
 				return err
 			}
-			if environment != nil && environment.OwnerSessionID == sessionID && environment.Phase == store.EnvironmentPhaseReclaimed && environment.Placement.ManagedWorktree == nil {
+			switch route {
+			case stoppedCleanupBorrower:
+				return stopBorrower(ctx, sessionID, &c.Config, executor)
+			case stoppedCleanupReclaimed:
 				return nil
+			case stoppedCleanupRetire:
 			}
 			loss, err := recordedPlacementLoss(&previous, &c.Config, executor)
 			if err != nil {
@@ -3707,7 +3781,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 				return err
 			}
 			if kept != "" {
-				return errors.New(checkoutKeptFailure + kept)
+				return checkoutKeptError{reason: kept}
 			}
 			return retireSessionEnvironmentWithClonePrerequisite(
 				ctx,
@@ -3726,7 +3800,11 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			if strings.Contains(detail, "Identity file") {
 				remedy = " Restore the SSH identity before retrying cleanup."
 			}
-			record.SetLastFailure(core.SessionFailureDeferredCleanup, "deferred target cleanup failed: "+detail+remedy)
+			kind := core.SessionFailureDeferredCleanup
+			if errors.As(cleanupErr, new(checkoutKeptError)) {
+				kind = core.SessionFailureDeferredCleanupKeptCheckout
+			}
+			record.SetLastFailure(kind, "deferred target cleanup failed: "+detail+remedy)
 			persisted := persistSessionRecordTransitionOrRestore(
 				&c.State,
 				sessionID,
