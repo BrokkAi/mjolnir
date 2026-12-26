@@ -67,6 +67,12 @@ func TestADeadProcessReadsAsGone(t *testing.T) {
 	if _, found, err := processTableParse(238378, dead); err != nil || found {
 		t.Fatalf("a dead process read as found=%v, err=%v", found, err)
 	}
+	// Read while its parent reaped it: the state is still `Z`, the fields
+	// after it are the kernel's placeholders (#3159).
+	reaped := "33647 (sleep) Z 0 -1 -1 0 -1 4228108 28 0 0 0 0 0 0 0 15 -5 0 0 23959813 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 17 15 0 0 0 0 0 0 0 0 0 0 0 0 9\n"
+	if _, found, err := processTableParse(33647, reaped); err != nil || found {
+		t.Fatalf("a process read while it was reaped read as found=%v, err=%v", found, err)
+	}
 	if _, found, err := processTableParse(238378, ""); err != nil || found {
 		t.Fatalf("an empty stat read as found=%v, err=%v", found, err)
 	}
