@@ -1286,10 +1286,7 @@ func (t *lifecycleTask) run() {
 	}) {
 		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
 	}
-	// Unpark's last gate check is EndResumableWork("subagent unpark launch"),
-	// before BeginUnpark and StartWorkerDurably. A handoff refusal therefore
-	// means no launch was committed; wake does not re-enter the gate afterward.
-	handedOff := kind == lifecycleKindUnpark && result.Err != nil && isUpgradeHandoffRefusal(lifecycleResultError(result.Err))
+	var handedOff bool
 	stoppedForShutdown := func() bool {
 		return withOwner(state, func(owner *runtimeStateOwner) bool {
 			active, ok := owner.lifecycle[sessionID]
@@ -1311,6 +1308,14 @@ func (t *lifecycleTask) run() {
 	case lifecycleKindPark, lifecycleKindStartupCleanup:
 		// One that finished anyway left nothing for the replacement.
 		handedOff = result.Err != nil && stoppedForShutdown()
+	case lifecycleKindUnpark:
+		// Unpark's last gate check is EndResumableWork("session unpark
+		// launch"), before BeginUnpark and StartWorkerDurably, so a handoff
+		// refusal means no launch was committed. The readiness wait after the
+		// launch holds no admission: shutdown ends it with whatever error it
+		// returns, while the worker may be starting, and the next daemon's
+		// actor attaches that worker (#2937). Either way the wake did not fail.
+		handedOff = result.Err != nil && (isUpgradeHandoffRefusal(lifecycleResultError(result.Err)) || stoppedForShutdown())
 	default:
 	}
 	if handedOff && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup) {

@@ -841,6 +841,109 @@ func TestUnparkHandoffWithOpenGateHasNoNoticeButFailureDoes(t *testing.T) {
 	}
 }
 
+// Shutdown can stop a wake after its durable launch, while it waits for the
+// worker without upgrade admission. That worker may be running, and the next
+// daemon's actor attaches it, so the conversation must not hear that the wake
+// failed: not after a graceful stop, which leaves the gate open and the
+// notice's row writable, nor after a handoff, which closes the gate and would
+// send the notice straight to the attached worker.
+func TestUnparkStoppedByShutdownAfterLaunchReportsNoFailedWake(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	workspace, err := store.CreateWorkspace("unpark shutdown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := runtimeTestSession(parkTestParent, workspace.ID, core.SessionStateRunning)
+	if err := store.SaveSession(&parent); err != nil {
+		t.Fatal(err)
+	}
+	const (
+		stoppedChild   = "66666666666666666666666666666666"
+		handedOffChild = "77777777777777777777777777777777"
+	)
+	// The work below never runs the worker, so the children need no target.
+	for _, id := range []string{stoppedChild, handedOffChild} {
+		child := runtimeTestSession(id, workspace.ID, core.SessionStateParked)
+		subagent := runtimeTestSubagent(id, parkTestParent)
+		if err := store.SaveSubagentSession(&child, &subagent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Each child already has an actor, as one does once its worker attaches.
+	state, manager, _ := storeRuntimeWithManager(t, stoppedChild, handedOffChild)
+	logs := &lifecycleLogBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	// The handoff closes the gate, so it runs last.
+	for _, spec := range []struct {
+		name    string
+		id      string
+		handoff bool
+	}{
+		{"daemon stop", stoppedChild, false},
+		{"handoff", handedOffChild, true},
+	} {
+		t.Run(spec.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), parkTestTimeout)
+			defer cancel()
+			launched := make(chan struct{})
+			watch, err := state.startOrJoinLifecycle(ctx, spec.id, lifecycleKindUnpark, func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				executor := newDaemonStageReportingExecutor(core.ProcessExecutor{}, state, id)
+				if err := executor.EndResumableWork("session unpark launch"); err != nil {
+					return nil, err
+				}
+				// The worker is launched and its boot intent is durable. Like
+				// UnparkSession, the readiness wait yields admission, and
+				// shutdown ends it with whatever error the wait returns.
+				if err := executor.BeginResumableWork(); err != nil {
+					return nil, err
+				}
+				close(launched)
+				control.shutdownStopped(ctx)
+				return nil, errors.New("check whether the failed unpark worker exited: interrupted")
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer watch.Close()
+			parkTestWait(t, launched, "wake launch")
+			if spec.handoff {
+				core.UpgradeGate().BeginDraining()
+				if !core.UpgradeGate().TryClose() {
+					t.Fatalf("gate still held: %v", core.UpgradeGate().ActiveLabels())
+				}
+			}
+			answered := make(chan []acceptedSubmission, 1)
+			done := make(chan struct{})
+			go func() { answered <- manager.answerSubmissionsUntil(nil, done) }()
+			if err := state.cancelAndWaitLifecycles(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := runtimeStateWaitLifecycleResult(ctx, watch); err == nil {
+				t.Fatal("interrupted wake reported success")
+			}
+			// The notice's row is written, or refused, before the result is
+			// published.
+			if notices, err := store.LoadSessionNotices(spec.id); err != nil || len(notices) != 0 {
+				t.Errorf("notices = %v, %v", notices, err)
+			}
+			close(done)
+			for _, submission := range <-answered {
+				if _, isNotice := submission.command.(core.RelayCommandRecordNotice); isNotice {
+					t.Errorf("the attached worker was told: %+v", submission.command)
+				}
+			}
+			if text := logs.String(); strings.Contains(text, "level=WARN") || strings.Contains(text, "level=ERROR") {
+				t.Errorf("shutdown produced a failure log:\n%s", text)
+			}
+		})
+	}
+}
+
 // Hard-won: #2173: shutdown could not stop a park or a startup cleanup, so a restart exited 1 and kept a crash log.
 func TestShutdownInterruptsAStopThatHangsAndLeavesItToTheNextDaemon(t *testing.T) {
 	skipLocalBareOnWindows(t)
