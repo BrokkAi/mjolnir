@@ -815,24 +815,35 @@ func sessionsResumeRefusal(session *ViewerSession) string {
 
 // missingResumeSource is why Resume refuses a session with nothing to
 // resume from, and what can be done with it instead. A borrowing sub-agent
-// that still holds a recovery copy gets Resume's own refusal.
+// that still holds a recovery copy gets Resume's own refusal. Each case is
+// one whole message, worded in the language of the request it answers.
 func missingResumeSource(session *ViewerSession) *ApiFailure {
 	if session.BorrowedWorkspace && session.HasCheckpoint {
 		return NewApiFailureMsg(http.StatusConflict, core.BorrowedRecoveryRefusal().Words())
 	}
-	failed := session.Lifecycle == sessionruntime.ViewerLifecycleCategoryFailed
-	refusal := "this session has no checkpoint to resume from"
-	if failed {
-		refusal += ", because it failed before it saved one"
+	id, destroy := session.ID, session.Capabilities.Destroy
+	if session.Lifecycle != sessionruntime.ViewerLifecycleCategoryFailed {
+		if destroy {
+			return ApiFailureConflictf("this session has no checkpoint to resume from. Remove it with `mj destroy --session %s`.", id)
+		}
+		return ApiFailureConflictf("this session has no checkpoint to resume from.")
 	}
-	refusal += "."
-	if session.Capabilities.Destroy {
-		refusal += fmt.Sprintf(" Remove it with `mj destroy --session %s`.", session.ID)
+	if session.LaunchError == nil {
+		if destroy {
+			return ApiFailureConflictf("this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`.", id)
+		}
+		return ApiFailureConflictf("this session has no checkpoint to resume from, because it failed before it saved one.")
 	}
-	if session.LaunchError != nil && failed {
-		refusal += " It failed with: " + *session.LaunchError
+	// The launch error is worded for the reader too when it was made in
+	// pieces, and its words still say it.
+	var launchError any = *session.LaunchError
+	if session.LaunchErrorWords != nil && session.LaunchErrorWords.English() == *session.LaunchError {
+		launchError = *session.LaunchErrorWords
 	}
-	return ApiFailureConflict(refusal)
+	if destroy {
+		return ApiFailureConflictf("this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`. It failed with: %s", id, launchError)
+	}
+	return ApiFailureConflictf("this session has no checkpoint to resume from, because it failed before it saved one. It failed with: %s", launchError)
 }
 
 // SessionWiki.

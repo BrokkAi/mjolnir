@@ -316,6 +316,12 @@ func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
 				t.Errorf("expected HTTP 400 %q, got %v", test.message, err)
 			}
 		}
+		const missing = "Ce répertoire n'existe plus. Choisissez un autre répertoire."
+		_, err := http.DiscoverProjects(ctx, core.ProjectDiscoveryRequestDirectory{Path: filepath.Join(root, "missing")})
+		var failure *client.HttpApiError
+		if !errors.As(err, &failure) || failure.Status != 400 || failure.Message != missing {
+			t.Errorf("expected HTTP 400 %q, got %v", missing, err)
+		}
 	})
 	discovered, err := http.DiscoverProjects(ctx, core.ProjectDiscoveryRequestDirectory{Path: root, Filter: "project"})
 	if err != nil {

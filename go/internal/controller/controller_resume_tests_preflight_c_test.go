@@ -448,6 +448,57 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 	})
 }
 
+// After a confirmed host loss, an older checkpoint that captured the checkout
+// against its origin cannot rebuild it. Resume gives the answer its preview
+// gave, not the one for a loss nobody has confirmed.
+func TestLostRawOriginDeltaArchiveGetsTheSameRefusalFromPreflightAndResume(t *testing.T) {
+	if !preflightIsolatedRestoreSource(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	providePortableLinuxWorker(t)
+	checkout, _, remote := CheckoutWithNetworkRemote(t)
+	executor := &FixtureRemoteExecutor{remote: remote}
+	temp := t.TempDir()
+	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, checkout, filepath.Join(temp, "live"), nil, nil)
+	requireNoError(t, err)
+	session := preflightLostHostSession(t, checkout)
+	checkpointMetadata := WriteCheckpointArchiveInput(temp, session.ID, CheckpointArchiveInput(session.ID, 0, []checkpoint.RepositorySnapshot{{
+		Metadata: core.RepositoryMetadata{
+			ID: HostCheckoutRepository, RelativeDestination: "source", Origin: FixtureFetchURL,
+			HeadCommit: snapshot.Metadata.Head.Commit, OriginDelta: &snapshot.Metadata,
+		},
+		OriginDeltaPack: snapshot.Pack,
+	}}, nil))
+	session.Checkpoint = &checkpointMetadata
+	config := ResumeCompatibilityConfig()
+	config.Bundles[session.BundleID] = store.LocalBundle(checkout)
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	controller := preflightController(config, session)
+	requireNoError(t, store.SaveState(&controller.State))
+	requireNoError(t, os.RemoveAll(checkout))
+
+	const want = "This older checkpoint cannot restore a lost checkout."
+	_, err = controller.PreflightResumeRepositorySourcesWithToken(session.ID, "podman", nil, executor)
+	if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || refusal.Message() != want {
+		t.Fatalf("preflight = %v, want the final refusal %q", err, want)
+	}
+	loss := preflightClassifyLoss(t, controller, session.ID, executor)
+	var accepted atomic.Bool
+	_, err = store.WorkerTestScopeAsync(context.Background(), session.ID, func(ctx context.Context) preflightResumeOutcome {
+		materialized, err := controller.ResumeSessionWithConfirmedLoss(
+			ctx, session.ID, "codex", "podman", store.SessionResumeOptions{}, nil, loss,
+			preflightStopAfterAdmission(&accepted, remote), func() { accepted.Store(true) },
+			nil,
+			LifecycleWorker{},
+		)
+		return preflightResumeOutcome{materialized: materialized, err: err}
+	}).unpack()
+	if refusal, ok := core.RefusalOf(err); accepted.Load() || !ok || !refusal.IsFinal() || refusal.Message() != want {
+		t.Fatalf("Resume = %v (accepted %t), want the final refusal %q", err, accepted.Load(), want)
+	}
+}
+
 // providePortableLinuxWorker gives a container resume the portable Linux
 // worker of this build, as a release archive does beside mj. On Linux the
 // test binary is one (a static Linux build carrying this build's stamp); on

@@ -16,7 +16,6 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
-	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
@@ -26,7 +25,6 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 	form.SetActionRole(WizardControlCancel, chat.ActionRoleCancel)
 	form.SetActionRole(WizardControlBack, chat.ActionRoleBack)
 	initial := stepInitial(wizard.Step())
-	targets := dashboard.config.Get().Targets
 	switch wizard.Step() {
 	case WizardStepProfile:
 		form.DeclareWithEnabled(
@@ -63,7 +61,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 	case WizardStepMounts:
 		declareMountControls(form, wizard.Mounts())
 	case WizardStepReview:
-		canAttach := core.OffersAttachedDirectories(targets[wizard.TargetID(dashboard)])
+		_, canAttach := dashboard.reviewAttachments(wizard)
 		submitEnabled := wizard.DeclareReviewExtras(dashboard, form)
 		declareReviewControls(form, wizard.HasBack(), canAttach, dashboard.offersAddMachine(wizard), submitEnabled)
 	case WizardStepBundle, WizardStepNewBundle, WizardStepProjectDirectory:
@@ -460,8 +458,7 @@ func (d *DashboardState) activateWizardReview(id WizardControl, wizard WizardDra
 	if action, handled := wizard.ActivateExtra(d, id); handled {
 		return action
 	}
-	targets := d.config.Get().Targets
-	canAttach := core.OffersAttachedDirectories(targets[wizard.TargetID(d)])
+	_, canAttach := d.reviewAttachments(wizard)
 	switch id {
 	case WizardControlReviewAttachments:
 		if canAttach {
