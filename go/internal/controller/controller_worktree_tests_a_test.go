@@ -1030,7 +1030,8 @@ exec git upload-pack .
 			if got := store.TestGit(root, []string{"branch", "-r", "--list", "origin/retired"}); got != "" {
 				t.Fatalf("fetch ignored remote.origin.prune and retained %q", got)
 			}
-			if start != "refs/remotes/origin/master" || branch != "master" || lookups == 0 {
+			// refs/extra/tip holds master too; either ref is the start.
+			if store.TestGit(root, []string{"rev-parse", start}) != store.TestGit(root, []string{"rev-parse", "refs/remotes/origin/master"}) || branch != "master" || lookups == 0 {
 				t.Fatalf("branch=%q start=%q lookups=%d", branch, start, lookups)
 			}
 		})

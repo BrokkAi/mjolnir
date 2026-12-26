@@ -42,6 +42,13 @@ var (
 		{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/custom/*"},
 		{"fetch", "-q", "origin"},
 	}
+	cacheNamespaceOnly = [][]string{
+		{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"},
+		{"update-ref", "-d", "refs/remotes/origin/master"},
+		{"update-ref", "-d", "refs/remotes/origin/feature"},
+		{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/cache/origin/*"},
+		{"fetch", "-q", "origin"},
+	}
 	forkUnderOrigin = [][]string{
 		{"remote", "add", "origin/fork", "."},
 		{"config", "--replace-all", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/origin/fork/*"},
@@ -89,6 +96,25 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 			branch:   "feature",
 		},
 		{
+			name:   "a namespace outside refs/remotes",
+			setup:  cacheNamespaceOnly,
+			branch: "master",
+		},
+		{
+			name:     "a selected branch in a namespace outside refs/remotes",
+			setup:    cacheNamespaceOnly,
+			selected: ctlStr("feature"),
+			branch:   "feature",
+		},
+		{
+			name: "an exact destination outside refs/remotes",
+			setup: [][]string{
+				{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"},
+				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/master:refs/cache/origin/master"},
+			},
+			branch: "master",
+		},
+		{
 			name:     "a selected branch of a remote named origin/fork",
 			setup:    forkUnderOrigin,
 			selected: ctlStr("fork/master"),
@@ -133,6 +159,10 @@ func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
 		{
 			name:  "origin's refspec changed after the clone",
 			setup: append([][]string{{"update-ref", "refs/remotes/origin/retired", "HEAD"}}, customNamespaceOnly...),
+		},
+		{
+			name:  "a namespace outside refs/remotes",
+			setup: cacheNamespaceOnly,
 		},
 		{
 			name:  "a custom namespace under origin's own name",
@@ -189,6 +219,7 @@ func TestUnpushedCommitsAreTheCommitsOutsideOriginsBranches(t *testing.T) {
 		setup [][]string
 	}{
 		{name: "a remote named origin/fork", setup: forkUnderOrigin},
+		{name: "a namespace outside refs/remotes", setup: cacheNamespaceOnly},
 		{
 			name: "origin's refspec changed after the clone",
 			setup: append([][]string{

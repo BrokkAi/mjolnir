@@ -18,6 +18,7 @@ func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 		runTestGit(t, upstream, append(identity, "commit", "-q", "--allow-empty", "-m", branch)...)
 		runTestGit(t, upstream, "update-ref", "refs/heads/"+branch, "HEAD")
 	}
+	runTestGit(t, upstream, "tag", "v1", "feature")
 	branchAt := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(readTestGit(t, upstream, "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads/")), "\n") {
 		commit, branch, _ := strings.Cut(line, " ")
@@ -106,6 +107,38 @@ func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 				"refs/remotes/mainline":   "main",
 			},
 		},
+		{
+			// Git expands an exact source as it expands a revision, and
+			// matches a wildcard only against the full names the remote
+			// advertises, so `heads/*` writes nothing.
+			name: "abbreviated sources",
+			specs: map[string][]string{"origin": {
+				"+main:refs/remotes/origin/main",
+				"heads/feature:refs/remotes/origin/feature",
+				"tags/v1:refs/remotes/tagged",
+				"HEAD:refs/remotes/head",
+				"+heads/*:refs/remotes/short/*",
+			}},
+			stale: []string{"refs/remotes/short/main"},
+			tracks: map[string]string{
+				"refs/remotes/origin/main":    "main",
+				"refs/remotes/origin/feature": "feature",
+			},
+		},
+		{
+			name: "destinations outside refs/remotes",
+			specs: map[string][]string{"origin": {
+				"+refs/heads/*:refs/cache/origin/*",
+				"+refs/heads/main:refs/pinned/main",
+			}},
+			tracks: map[string]string{
+				"refs/cache/origin/main":      "main",
+				"refs/cache/origin/feature":   "feature",
+				"refs/cache/origin/fork/main": "fork/main",
+				"refs/cache/origin/skip/x":    "skip/x",
+				"refs/pinned/main":            "main",
+			},
+		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			checkout := initializedTestRepository(t)
@@ -141,6 +174,13 @@ func TestTrackedBranchAgreesWithTheRefsGitFetchWrites(t *testing.T) {
 			}
 			if !maps.Equal(tracks, test.tracks) {
 				t.Fatalf("tracked branches = %v, want %v", tracks, test.tracks)
+			}
+			// Listing the destinations' patterns finds every tracked ref.
+			listed := strings.Fields(readTestGit(t, checkout, append([]string{"for-each-ref", "--format=%(refname)", "--"}, FetchRefspecDestinationPrefixes(test.specs["origin"])...)...))
+			for ref := range tracks {
+				if !slices.Contains(listed, ref) {
+					t.Errorf("the destination patterns %v miss %s", FetchRefspecDestinationPrefixes(test.specs["origin"]), ref)
+				}
 			}
 		})
 	}

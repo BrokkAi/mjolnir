@@ -840,9 +840,11 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 // path `refs/remotes/origin/`: they can put origin's branches elsewhere, and
 // a remote named, for example, origin/fork writes under that path (#2894).
 type sourceOriginBranches struct {
-	// refs maps each of origin's branches to the remote-tracking ref that
-	// holds it (core.TrackedBranch). When two refspecs write one branch to
-	// two refs, a fetch updates both, so the first by name is kept.
+	// refs maps each of origin's branches to the ref that holds it
+	// (core.TrackedBranch), among the refs origin's refspecs can write
+	// (core.FetchRefspecDestinationPrefixes). When two refspecs write one
+	// branch to two refs, a fetch updates both, so the first by name is
+	// kept.
 	refs map[string]string
 	// all is every ref that holds one of origin's branches, in Git's
 	// order by name.
@@ -862,9 +864,14 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 	if err != nil {
 		return sourceOriginBranches{}, err
 	}
+	prefixes := core.FetchRefspecDestinationPrefixes(specs["origin"])
+	if len(prefixes) == 0 {
+		return sourceOriginBranches{}, nil
+	}
 	// A broken symref is left out, with a warning on standard error.
 	listCommand := managedGitCommand(core.SshTrafficClassControl, target, repository,
-		[]string{"for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)", "refs/remotes/"}, "read cached origin branches")
+		append([]string{"for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)", "--", "refs/remotes/origin/HEAD"}, prefixes...),
+		"read cached origin branches")
 	listed, err := executor.Execute(&listCommand)
 	if err != nil {
 		return sourceOriginBranches{}, err
@@ -873,12 +880,15 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 		return sourceOriginBranches{}, fmt.Errorf("read cached origin branches failed with status %d: %s", listed.Status, strings.TrimSpace(lossyText(listed.Stderr)))
 	}
 	branches := sourceOriginBranches{refs: map[string]string{}}
+	// Patterns can overlap.
+	seen := map[string]bool{}
 	for _, line := range strings.Split(string(listed.Stdout), "\n") {
 		fields := strings.Split(line, "\x00")
-		if len(fields) != 3 {
+		if len(fields) != 3 || seen[fields[0]] {
 			continue
 		}
 		name, symref, kind := fields[0], fields[1], fields[2]
+		seen[name] = true
 		if symref != "" {
 			if head, ok := core.CachedRemoteHead(specs, "origin", symref); ok && name == "refs/remotes/origin/HEAD" {
 				branches.head = head
