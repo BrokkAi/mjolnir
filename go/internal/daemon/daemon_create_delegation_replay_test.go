@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -261,6 +262,85 @@ func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 			t.Errorf("move of %s to pos: selected %q, %v; want the named profile", profile, got, err)
 		}
 	}
+}
+
+// A new session's previous account is kept only when a draw for the same host
+// would consider it. An account the provider holds until its owner verifies
+// it, or whose login the provider refused, fails at launch, so another account
+// of the provider is drawn instead, before a target is chosen and at one.
+func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	root := core.CurrentDataLayout().Root()
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{}
+	for _, id := range []string{"held", "other"} {
+		home := filepath.Join(root, id)
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"auth_mode":"chatgpt","last_refresh":"2026-09-25T20:00:00.000Z"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	}
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := parityRuntimeState(t, loaded)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	registry := &sessionruntime.DeliveryRegistry{}
+	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
+	backend = backend.WithProfileCatalog(catalog)
+	backend = backend.WithRejectedLogins(registry)
+	runtime.installReportBackend(&backend)
+	held, localhost := "held", "localhost"
+	expect := func(want string) {
+		t.Helper()
+		for _, target := range []*string{nil, &localhost} {
+			got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}, ProfileID: &held, TargetTemplateID: target})
+			if err != nil || got != want {
+				t.Errorf("target %v: selected %q, %v; want %s", target != nil, got, err, want)
+			}
+		}
+	}
+	expect(held)
+	publish := func(page *string) {
+		t.Helper()
+		reports := backend.quotaReports.Lock()
+		defer backend.quotaReports.Unlock()
+		report := quotaReport(held, core.HarnessKindCodex, 60, 55)
+		if page != nil {
+			failure := "account verification required"
+			report.Windows, report.Error, report.AccountVerificationURL = nil, &failure, page
+		}
+		(*reports)[held] = accounts.QuotaReportPublication{CacheIdentity: "held-identity", Report: &report}
+	}
+	page := "https://accounts.google.com/v3/signin/continue"
+	publish(&page)
+	expect("other")
+	publish(nil)
+	expect(held)
+	profile := config.Profiles[held]
+	snapshot, _, err := core.ReadCredentialFile(core.HarnessKindCodex, filepath.Join(profile.Home, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := core.CredentialSyncResult{ProfileID: held, Trigger: &core.CredentialSyncCause{SessionID: "session-1", Ordinal: 1, Reason: core.CredentialSyncReasonAuthenticationFailure}, Outcomes: []core.CredentialSyncOutcome{{SessionID: "session-1", UnchangedLogin: &snapshot, Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{}}}}
+	registry.Logins.Observe(&refused, &profile)
+	expect("other")
 }
 
 func TestUnconfiguredMjolnirCreationIsRefusedBeforeRegistrationOrProvisioning(t *testing.T) {
