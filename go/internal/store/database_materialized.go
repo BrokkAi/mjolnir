@@ -764,6 +764,51 @@ func LoadPromptAcceptance(sessionID string, commandID string) (uint64, bool, err
 	panic("unexpected prompt acceptance state")
 }
 
+// LoadMaterializedSessionWithSettledCommands loads a projection and its
+// generation together with the subset of commandIDs that reached a terminal
+// outcome at or before its frontier: completion, rejection, interruption or
+// removal from the queue. One read snapshot holds all three, so every
+// settlement returned is already part of the returned projection.
+func LoadMaterializedSessionWithSettledCommands(sessionID string, commandIDs []string) (*core.MaterializedSession, uint64, map[string]struct{}, error) {
+	encoded, err := json.Marshal(nonNilSlice(commandIDs))
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	tx, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	defer done()
+	projection, err := loadMaterializedSessionWith(tx, sessionID)
+	if err != nil || projection == nil {
+		return nil, 0, nil, err
+	}
+	generation, err := generationWith(tx, sessionID)
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	rows, err := tx.Query(`SELECT command_id FROM materialized_accepted_commands
+ WHERE session_id = ?1 AND discarded = 0 AND terminal_ordinal <= ?2
+ AND command_id IN (SELECT value FROM json_each(?3))`,
+		sessionID, projection.AppliedEventOrdinal, string(encoded))
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	defer rows.Close()
+	settled := map[string]struct{}{}
+	for rows.Next() {
+		var commandID string
+		if err := rows.Scan(&commandID); err != nil {
+			return nil, 0, nil, err
+		}
+		settled[commandID] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, nil, err
+	}
+	return projection, generation, settled, nil
+}
+
 func loadPromptAcceptanceStateWith(connection Queryer, sessionID, commandID string) (CommandSubmissionState, error) {
 	var acceptedOrdinal uint64
 	var discarded bool

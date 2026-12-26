@@ -4284,6 +4284,7 @@
     "The store is not fenced.": "O armazenamento não tem barreira.",
     "The sub-agent is still parked on its previous profile. Retry Move when ready.": "O subagente continua em repouso no perfil anterior. Tente Mover novamente quando quiser.",
     "The sub-agent's current target is no longer configured.": "O destino atual do subagente não está mais configurado.",
+    "The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.": "O destino foi confirmado como ausente e esta sessão não tem ponto de controle para restaurar. Execute `mj destroy --session %s` para limpar os recursos restantes.",
     "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": "As configurações de conexão do destino mudaram desde que a sessão foi suspensa; restaure-as para retomá-la ou destrua a sessão",
     "The target's permission policy sets this setting. Use plan mode to enter or leave Plan.": "A política de permissões do destino define esta configuração. Use o modo de planejamento para entrar em Plan ou sair dele.",
     "The target's permission policy sets this setting; use /plan to switch to Plan mode": "A política de permissões do destino define esta configuração; use /plan para mudar para o modo de planejamento",

@@ -51,6 +51,30 @@ func mirrorCanonicalApply(t *testing.T, projection *core.MaterializedSession, ob
 	requireNoError(t, transcript.ApplyCommittedProjectionEvent(projection, &event, projected.Mutation))
 }
 
+// mirrorCanonicalProject projects one event into the stored projection, as
+// live projection does, so SQLite records its command acceptance, settlement
+// and configuration result. It returns the event's ordinal.
+func mirrorCanonicalProject(t *testing.T, id string, observation core.RelayObservation) uint64 {
+	t.Helper()
+	loaded, generation, err := store.LoadMaterializedSessionWithGeneration(id)
+	requireNoError(t, err)
+	event := core.RelayEvent{
+		Format: core.RelayEventFormatV1, Ordinal: loaded.AppliedEventOrdinal + 1,
+		PreviousDigest: loaded.AppliedEventDigest, RecordedAtMs: 100, Observation: observation,
+	}
+	digest, err := core.RelayEventDigest(&event)
+	requireNoError(t, err)
+	event.Digest = digest
+	projected, err := transcript.ProjectRelayEvent(loaded, &event)
+	requireNoError(t, err)
+	outcome, err := store.ApplyProjectionEvent(id, generation, event.Ordinal, event.PreviousDigest, event.Digest, &projected.Mutation)
+	requireNoError(t, err)
+	if outcome != core.ProjectionApplyOutcomeApplied {
+		t.Fatalf("%s: apply event %d = %v", id, event.Ordinal, outcome)
+	}
+	return event.Ordinal
+}
+
 func mirrorCanonicalText(text string) acpschema.ContentBlock {
 	return acpschema.ContentBlock{Kind: acpschema.ContentBlockKindText, Text: &acpschema.TextContent{Text: text}}
 }
@@ -438,6 +462,211 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		requireNoError(t, result.Canonical.Validate())
 		if result.SettledInterruptedTurn || result.ContinuationID != "" || !reflect.DeepEqual(result.Canonical.QueuedPrompts, queue) {
 			t.Fatalf("%s: settled=%v continuation=%q queue=%+v", id, result.SettledInterruptedTurn, result.ContinuationID, result.Canonical.QueuedPrompts)
+		}
+	}
+
+	// Restore seeds the configuration from the projection, which can be newer
+	// than the cut. A captured configuration change that settled after the
+	// cut is part of that configuration and is not sent again; one that has
+	// not settled is. The store keeps each settled change's own result.
+	{
+		project := func(id string, observation core.RelayObservation) uint64 {
+			t.Helper()
+			return mirrorCanonicalProject(t, id, observation)
+		}
+		setConfig := func(key, value string) core.RelayCommandSetConfig {
+			return core.RelayCommandSetConfig{Key: key, Value: value}
+		}
+		queuedConfig := func(id string, command core.RelayCommandSetConfig) core.CanonicalQueuedPrompt {
+			content, err := transcript.QueuedCommandContent(id, command)
+			requireNoError(t, err)
+			return core.CanonicalQueuedPrompt{
+				CommandID: id, QueuedAtMs: 100, Content: content,
+				Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindSetConfig, Key: command.Key, Value: command.Value},
+			}
+		}
+		queuedPrompt := core.CanonicalQueuedPrompt{
+			CommandID: "prompt", QueuedAtMs: 100, Content: []json.RawMessage{rawBlock("work")},
+			Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
+		}
+		promptCommand := core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("work")}}
+		newSession := func(id string) {
+			state := core.NewStateState()
+			state.Sessions.Insert(id, store.CheckpointTestSession(id))
+			requireNoError(t, store.SaveState(&state))
+			empty := core.MaterializedSessionEmpty(id)
+			requireNoError(t, store.SaveMaterializedSession(&empty))
+		}
+		restore := func(id string, cut uint64, queue []core.CanonicalQueuedPrompt) MirrorCanonical {
+			t.Helper()
+			fields := core.SyncWorkerFields{Ordinal: cut, QueuedPrompts: &queue}
+			result, err := prepareMirrorCanonicalWithFields(id, fields, false)
+			requireNoError(t, err)
+			requireNoError(t, result.Canonical.Validate())
+			mirrorCut := struct {
+				V0 core.CanonicalMailbox
+				V1 uint64
+			}{V0: result.SeedMailbox, V1: cut}
+			requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &result.Canonical, nil, false, false, &mirrorCut))
+			return result
+		}
+		queueIDs := func(queue []core.CanonicalQueuedPrompt) []string {
+			ids := make([]string, 0, len(queue))
+			for _, queued := range queue {
+				ids = append(ids, queued.CommandID)
+			}
+			return ids
+		}
+		requireConfigResult := func(id, commandID string, wantDone, wantRejected bool) {
+			t.Helper()
+			rejection, done, err := store.LoadConfigResult(id, commandID)
+			requireNoError(t, err)
+			if done != wantDone || (rejection != nil) != wantRejected {
+				t.Fatalf("%s: result of %s: done=%v rejection=%v, want done=%v rejected=%v", id, commandID, done, rejection, wantDone, wantRejected)
+			}
+		}
+
+		// #2936: model=opus has started at the cut, then completes; the
+		// queued prompt runs; the user sets model=sonnet, which completes;
+		// the host is lost.
+		{
+			id := "config-superseded-after-cut"
+			newSession(id)
+			project(id, core.RelayObservationCommandQueued{CommandID: "opus", CreatedAtMs: 100, Command: setConfig("model", "opus")})
+			project(id, core.RelayObservationCommandQueued{CommandID: "prompt", CreatedAtMs: 100, Command: promptCommand})
+			cut := project(id, core.RelayObservationCommandStarted{CommandID: "opus", StartedAtMs: 101})
+			project(id, core.RelayObservationCommandCompleted{CommandID: "opus", Outcome: core.RelayCommandOutcomeConfigured{}})
+			project(id, core.RelayObservationConfigurationUpdated{Key: "model", Value: "opus"})
+			project(id, core.RelayObservationCommandStarted{CommandID: "prompt", StartedAtMs: 102})
+			project(id, core.RelayObservationCommandCompleted{CommandID: "prompt", Outcome: core.RelayCommandOutcomePrompt{StopReason: string(acpschema.StopReasonEndTurn)}})
+			project(id, core.RelayObservationCommandQueued{CommandID: "sonnet", CreatedAtMs: 103, Command: setConfig("model", "sonnet")})
+			project(id, core.RelayObservationCommandStarted{CommandID: "sonnet", StartedAtMs: 104})
+			project(id, core.RelayObservationCommandCompleted{CommandID: "sonnet", Outcome: core.RelayCommandOutcomeConfigured{}})
+			project(id, core.RelayObservationConfigurationUpdated{Key: "model", Value: "sonnet"})
+
+			result := restore(id, cut, []core.CanonicalQueuedPrompt{queuedConfig("opus", setConfig("model", "opus")), queuedPrompt})
+			// The prompt runs again, because restore returns the workspace to the cut.
+			want := []string{core.MirrorReplayCommandID("prompt")}
+			if got := queueIDs(result.Canonical.QueuedPrompts); !slices.Equal(got, want) {
+				t.Fatalf("%s: queue = %v, want %v", id, got, want)
+			}
+			seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
+			requireNoError(t, err)
+			if seed.AcceptedConfig["model"] != "sonnet" {
+				t.Fatalf("%s: seeded config = %v, want model=sonnet", id, seed.AcceptedConfig)
+			}
+			requireConfigResult(id, "opus", true, false)
+			requireConfigResult(id, "sonnet", true, false)
+		}
+
+		// model=opus has started at the cut and settles after it, applied or
+		// rejected; effort=high, queued behind it, has started and not
+		// settled when the host is lost.
+		for _, rejected := range []bool{false, true} {
+			id := "config-settled-after-cut"
+			if rejected {
+				id = "config-rejected-after-cut"
+			}
+			newSession(id)
+			project(id, core.RelayObservationCommandQueued{CommandID: "opus", CreatedAtMs: 100, Command: setConfig("model", "opus")})
+			project(id, core.RelayObservationCommandQueued{CommandID: "effort", CreatedAtMs: 100, Command: setConfig("effort", "high")})
+			project(id, core.RelayObservationCommandQueued{CommandID: "prompt", CreatedAtMs: 100, Command: promptCommand})
+			cut := project(id, core.RelayObservationCommandStarted{CommandID: "opus", StartedAtMs: 101})
+			wantModel := "opus"
+			if rejected {
+				wantModel = ""
+				project(id, core.RelayObservationCommandRejected{CommandID: "opus", Command: core.RelayCommandKindSetConfig, Message: "unknown model"})
+			} else {
+				project(id, core.RelayObservationCommandCompleted{CommandID: "opus", Outcome: core.RelayCommandOutcomeConfigured{}})
+				project(id, core.RelayObservationConfigurationUpdated{Key: "model", Value: "opus"})
+			}
+			project(id, core.RelayObservationCommandStarted{CommandID: "effort", StartedAtMs: 102})
+
+			result := restore(id, cut, []core.CanonicalQueuedPrompt{
+				queuedConfig("opus", setConfig("model", "opus")), queuedConfig("effort", setConfig("effort", "high")), queuedPrompt,
+			})
+			want := []string{"effort", "prompt"}
+			if got := queueIDs(result.Canonical.QueuedPrompts); !slices.Equal(got, want) {
+				t.Fatalf("%s: queue = %v, want %v", id, got, want)
+			}
+			seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
+			requireNoError(t, err)
+			if seed.AcceptedConfig["model"] != wantModel {
+				t.Fatalf("%s: seeded config = %v, want model=%q", id, seed.AcceptedConfig, wantModel)
+			}
+			requireConfigResult(id, "opus", true, rejected)
+			requireConfigResult(id, "effort", false, false)
+		}
+
+		// effort=high, queued at the cut, is removed from the queue after it
+		// while model=opus is still in flight when the host is lost.
+		{
+			id := "config-removed-after-cut"
+			newSession(id)
+			project(id, core.RelayObservationCommandQueued{CommandID: "opus", CreatedAtMs: 100, Command: setConfig("model", "opus")})
+			project(id, core.RelayObservationCommandQueued{CommandID: "effort", CreatedAtMs: 100, Command: setConfig("effort", "high")})
+			project(id, core.RelayObservationCommandQueued{CommandID: "prompt", CreatedAtMs: 100, Command: promptCommand})
+			cut := project(id, core.RelayObservationCommandStarted{CommandID: "opus", StartedAtMs: 101})
+			project(id, core.RelayObservationCommandCompleted{
+				CommandID: "remove-effort",
+				Outcome:   core.RelayCommandOutcomeQueueChanged{RemovedCommandIds: []string{"effort"}},
+			})
+
+			result := restore(id, cut, []core.CanonicalQueuedPrompt{
+				queuedConfig("opus", setConfig("model", "opus")), queuedConfig("effort", setConfig("effort", "high")), queuedPrompt,
+			})
+			want := []string{"opus", "prompt"}
+			if got := queueIDs(result.Canonical.QueuedPrompts); !slices.Equal(got, want) {
+				t.Fatalf("%s: queue = %v, want %v", id, got, want)
+			}
+			requireConfigResult(id, "opus", false, false)
+			requireConfigResult(id, "effort", false, false)
+		}
+
+		// model=opus is still in flight at the cut. A restore that opens a
+		// fresh native session sends it again above the cut and it
+		// settles; the user then sets model=sonnet, and the host is lost
+		// before a newer cut. A second restore from the same cut does not
+		// send model=opus a third time.
+		{
+			id := "config-resent-after-restore"
+			newSession(id)
+			project(id, core.RelayObservationCommandQueued{CommandID: "opus", CreatedAtMs: 100, Command: setConfig("model", "opus")})
+			project(id, core.RelayObservationCommandQueued{CommandID: "prompt", CreatedAtMs: 100, Command: promptCommand})
+			cut := project(id, core.RelayObservationCommandStarted{CommandID: "opus", StartedAtMs: 101})
+			captured := []core.CanonicalQueuedPrompt{queuedConfig("opus", setConfig("model", "opus")), queuedPrompt}
+
+			fields := core.SyncWorkerFields{Ordinal: cut, QueuedPrompts: &captured}
+			first, err := prepareMirrorCanonicalWithFields(id, fields, false)
+			requireNoError(t, err)
+			if got, want := queueIDs(first.Canonical.QueuedPrompts), []string{"opus", "prompt"}; !slices.Equal(got, want) {
+				t.Fatalf("%s: first restore queue = %v, want %v", id, got, want)
+			}
+			firstCut := struct {
+				V0 core.CanonicalMailbox
+				V1 uint64
+			}{V0: first.SeedMailbox, V1: cut}
+			requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &first.Canonical, nil, true, false, &firstCut))
+			project(id, core.RelayObservationCommandQueued{CommandID: "opus", CreatedAtMs: 200, Command: setConfig("model", "opus")})
+			project(id, core.RelayObservationCommandQueued{CommandID: "prompt", CreatedAtMs: 200, Command: promptCommand})
+			project(id, core.RelayObservationCommandStarted{CommandID: "opus", StartedAtMs: 201})
+			project(id, core.RelayObservationConfigurationUpdated{Key: "model", Value: "opus"})
+			project(id, core.RelayObservationCommandCompleted{CommandID: "opus", Outcome: core.RelayCommandOutcomeConfigured{}})
+			project(id, core.RelayObservationCommandQueued{CommandID: "sonnet", CreatedAtMs: 202, Command: setConfig("model", "sonnet")})
+			project(id, core.RelayObservationCommandStarted{CommandID: "sonnet", StartedAtMs: 203})
+			project(id, core.RelayObservationConfigurationUpdated{Key: "model", Value: "sonnet"})
+			project(id, core.RelayObservationCommandCompleted{CommandID: "sonnet", Outcome: core.RelayCommandOutcomeConfigured{}})
+
+			second := restore(id, cut, captured)
+			if got, want := queueIDs(second.Canonical.QueuedPrompts), []string{"prompt"}; !slices.Equal(got, want) {
+				t.Fatalf("%s: second restore queue = %v, want %v", id, got, want)
+			}
+			seed, err := checkpoint.RelaySeedForRestore(&second.Canonical, true, checkpoint.QueueRestorePolicyRestore)
+			requireNoError(t, err)
+			if seed.AcceptedConfig["model"] != "sonnet" {
+				t.Fatalf("%s: seeded config = %v, want model=sonnet", id, seed.AcceptedConfig)
+			}
+			requireConfigResult(id, "opus", true, false)
 		}
 	}
 
@@ -1604,16 +1833,26 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	state.Sessions.Insert(id, session)
 	requireNoError(t, store.SaveState(&state))
 
-	// S captured queued-at-s while queued; projection F later ran and completed
-	// queued-at-s and also accepted a post-capture prompt (post-s-move) that is
-	// NOT in the mirror at S.
+	// S captured model-at-s, queued-at-s and effort-at-s while queued;
+	// projection F later applied model-at-s, ran and completed queued-at-s,
+	// and also accepted a post-capture prompt (post-s-move) that is NOT in the
+	// mirror at S. effort-at-s is still outstanding at F.
 	projection := core.MaterializedSessionEmpty(id)
-	mirrorCanonicalApply(t, &projection, core.RelayObservationCommandQueued{
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	modelAtS := core.RelayCommandSetConfig{Key: "model", Value: "opus"}
+	mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "model-at-s", Command: modelAtS, CreatedAtMs: 90})
+	mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{
 		CommandID:   "queued-at-s",
 		Command:     core.RelayCommandPrompt{Prompt: []acpschema.ContentBlock{mirrorCanonicalText("at-s")}},
 		CreatedAtMs: 100,
 	})
-	sOrdinal := projection.AppliedEventOrdinal
+	effortAtS := core.RelayCommandSetConfig{Key: "effort", Value: "high"}
+	mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "effort-at-s", Command: effortAtS, CreatedAtMs: 110})
+	sOrdinal := mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "model-at-s", StartedAtMs: 95})
+	mirrorCanonicalProject(t, id, core.RelayObservationCommandCompleted{CommandID: "model-at-s", Outcome: core.RelayCommandOutcomeConfigured{}})
+	loadedAtS, err := store.LoadMaterializedSession(id)
+	requireNoError(t, err)
+	projection = *loadedAtS
 	mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: "queued-at-s", StartedAtMs: 150})
 	mirrorCanonicalApply(t, &projection, core.RelayObservationCommandCompleted{
 		CommandID: "queued-at-s",
@@ -1648,11 +1887,26 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 
 	rawPrompt, err := core.SerdeJSON(mirrorCanonicalText("at-s"))
 	requireNoError(t, err)
+	modelContent, err := transcript.QueuedCommandContent("model-at-s", modelAtS)
+	requireNoError(t, err)
+	effortContent, err := transcript.QueuedCommandContent("effort-at-s", effortAtS)
+	requireNoError(t, err)
+	// The configuration change settled after S, so no restore sends it again.
 	sQueue := []core.CanonicalQueuedPrompt{{
+		CommandID:  "model-at-s",
+		Kind:       core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindSetConfig, Key: modelAtS.Key, Value: modelAtS.Value},
+		Content:    modelContent,
+		QueuedAtMs: 90,
+	}, {
 		CommandID:  "queued-at-s",
 		Kind:       core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt},
 		Content:    []json.RawMessage{rawPrompt},
 		QueuedAtMs: 100,
+	}, {
+		CommandID:  "effort-at-s",
+		Kind:       core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindSetConfig, Key: effortAtS.Key, Value: effortAtS.Value},
+		Content:    effortContent,
+		QueuedAtMs: 110,
 	}}
 	fields := core.SyncWorkerFields{
 		Ordinal:       sOrdinal,
@@ -1709,13 +1963,28 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 		t.Fatal("active = true, want false for captured retry")
 	}
 	wantID := core.MirrorReplayCommandID("queued-at-s")
-	if len(confirmed) != 1 || confirmed[0].CommandID != wantID {
-		t.Fatalf("confirmed queue = %+v, want [%q]", confirmed, wantID)
+	wantQueue := []string{wantID, "effort-at-s"}
+	materializedIDs := func(queue []core.MaterializedQueuedPrompt) []string {
+		ids := make([]string, 0, len(queue))
+		for _, queued := range queue {
+			ids = append(ids, queued.CommandID)
+		}
+		return ids
+	}
+	canonicalIDs := func(queue []core.CanonicalQueuedPrompt) []string {
+		ids := make([]string, 0, len(queue))
+		for _, queued := range queue {
+			ids = append(ids, queued.CommandID)
+		}
+		return ids
+	}
+	if got := materializedIDs(confirmed); !slices.Equal(got, wantQueue) {
+		t.Fatalf("confirmed queue = %v, want %v", got, wantQueue)
 	}
 	admitted, _, err := controller.moveMirrorQueue(&operation)
 	requireNoError(t, err)
-	if len(admitted) != 1 || admitted[0].CommandID != wantID {
-		t.Fatalf("admitted queue = %+v, want [%q]", admitted, wantID)
+	if got := canonicalIDs(admitted); !slices.Equal(got, wantQueue) {
+		t.Fatalf("admitted queue = %v, want %v", got, wantQueue)
 	}
 
 	// 1b. During mirror-backed Move restore (preserveMoveQueue=true,
@@ -1732,16 +2001,18 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	requireNoError(t, restoreArchiveProjectionBody(context.Background(), id, &moveCanonical.Canonical, nil, true, true, &moveMirrorCut))
 	reloadedMove, err := store.LoadMaterializedSession(id)
 	requireNoError(t, err)
-	if len(reloadedMove.QueuedPrompts) != 1 || reloadedMove.QueuedPrompts[0].CommandID != wantID {
-		t.Fatalf("Move projection queue after mirror restore = %+v, want [%q] (without post-s-move)", reloadedMove.QueuedPrompts, wantID)
+	if got := materializedIDs(reloadedMove.QueuedPrompts); !slices.Equal(got, wantQueue) {
+		t.Fatalf("Move projection queue after mirror restore = %v, want %v (without post-s-move)", got, wantQueue)
 	}
 	if postMoveState, err := store.ActorSubmissionCheckForCommand(id, nil, "post-s-move", postMoveCmd); err != nil || postMoveState.Command != (store.CommandSubmissionStatePending{}) {
 		t.Fatalf("post-s-move receipt after Move mirror restore = %#v, %v; want Pending", postMoveState.Command, err)
 	}
 
 	// 2. Once QueueAdmissionStarted is true and the destination starts
-	// queued-at-s-replay-1, a retry must keep the confirmed ID rather than
-	// minting -replay-2 and replaying the prompt a second time.
+	// queued-at-s-replay-1 and settles effort-at-s, a retry must keep the
+	// confirmed queue rather than dropping effort-at-s, minting -replay-2 and
+	// replaying the prompt a second time. The destination's settlement is
+	// in the ledger the restore reads, so only the confirmation keeps it.
 	operation.QueueAdmissionStarted = true
 	operation.AcceptedPreparation = &core.MovePreparation{QueuedCommands: confirmed}
 	requireNoError(t, store.SaveMoveOperation(&operation))
@@ -1752,16 +2023,35 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 	})
 	mirrorCanonicalApply(t, &projection, core.RelayObservationCommandStarted{CommandID: wantID, StartedAtMs: 200})
 	requireNoError(t, store.SaveMaterializedSession(&projection))
+	mirrorCanonicalProject(t, id, core.RelayObservationCommandQueued{CommandID: "effort-at-s", Command: effortAtS, CreatedAtMs: 210})
+	mirrorCanonicalProject(t, id, core.RelayObservationCommandStarted{CommandID: "effort-at-s", StartedAtMs: 211})
+	mirrorCanonicalProject(t, id, core.RelayObservationCommandCompleted{CommandID: "effort-at-s", Outcome: core.RelayCommandOutcomeConfigured{}})
 
 	_, retryConfirmed, _, err := controller.moveConfirmation(&operation.Selection, nil)
 	requireNoError(t, err)
-	if len(retryConfirmed) != 1 || retryConfirmed[0].CommandID != wantID {
-		t.Fatalf("retry confirmed queue = %+v, want stable [%q]", retryConfirmed, wantID)
+	if got := materializedIDs(retryConfirmed); !slices.Equal(got, wantQueue) {
+		t.Fatalf("retry confirmed queue = %v, want stable %v", got, wantQueue)
 	}
 	retryAdmitted, _, err := controller.moveMirrorQueue(&operation)
 	requireNoError(t, err)
-	if len(retryAdmitted) != 1 || retryAdmitted[0].CommandID != wantID {
-		t.Fatalf("retry admitted queue = %+v, want stable [%q]", retryAdmitted, wantID)
+	if got := canonicalIDs(retryAdmitted); !slices.Equal(got, wantQueue) || string(retryAdmitted[0].Content[0]) != string(rawPrompt) {
+		t.Fatalf("retry admitted queue = %+v, want stable %v with the cut's content", retryAdmitted, wantQueue)
+	}
+
+	// 2b. Forward recovery of a legacy Move starts admission without a
+	// confirmation. Discarding admits the cut's mail and no command; starting
+	// work without confirmed IDs is refused rather than given new ones.
+	legacy := operation
+	legacy.AcceptedPreparation = nil
+	legacy.Queue = core.ResumeQueueDispositionDiscard
+	discarded, discardedMail, err := controller.moveMirrorQueue(&legacy)
+	requireNoError(t, err)
+	if len(discarded) != 0 || discardedMail == nil || !mirrorMailboxEqual(*discardedMail, fields.Mailbox.Mailbox) {
+		t.Fatalf("legacy discard admitted queue = %+v, mail = %+v; want no commands and the cut's mail", discarded, discardedMail)
+	}
+	legacy.Queue = core.ResumeQueueDispositionStart
+	if started, _, err := controller.moveMirrorQueue(&legacy); err == nil {
+		t.Fatalf("legacy start without a confirmation admitted %+v, want an error", started)
 	}
 
 	// 3. Explicit user discard on Resume (discardQueuedPrompts=true,

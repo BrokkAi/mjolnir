@@ -8769,6 +8769,9 @@ func TestTheControlSocketAnswersWhileTheHarnessIsPrepared(t *testing.T) {
 // #1617: a harness that cannot be prepared ends the worker with the typed
 // startup failure its exit record carries, so the daemon stops restarting it
 // and shows why. It no longer leaves a relay that answers with no harness.
+// Its clients have ended before the relay closes (#2750): the accept task
+// removes control.sock only after every connection has exited, so the socket
+// must be gone when the teardown hook runs, just before the cell closes.
 // Hard-won: #1617: a failed preparation left a live worker that could never run a turn.
 func TestAHarnessThatCannotBePreparedEndsTheWorkerWithATypedFailure(t *testing.T) {
 	temp := t.TempDir()
@@ -8779,6 +8782,15 @@ func TestAHarnessThatCannotBePreparedEndsTheWorkerWithATypedFailure(t *testing.T
 	// Resolving a bridge that does not exist fails harness preparation.
 	config.BridgeCommand = filepath.Join(temp, "missing-bridge")
 	config.Cwd = temp
+	socket := filepath.Join(root, "control.sock")
+	// Written by the daemon's goroutine and read after joining it.
+	var hookRan bool
+	var socketErr error
+	runDaemonTeardownTestHook = func(*RelayCell) {
+		hookRan = true
+		_, socketErr = os.Lstat(socket)
+	}
+	t.Cleanup(func() { runDaemonTeardownTestHook = nil })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	daemon := core.Spawn(func() error { return RunDaemon(ctx, root, config) })
@@ -8802,7 +8814,13 @@ func TestAHarnessThatCannotBePreparedEndsTheWorkerWithATypedFailure(t *testing.T
 	if !strings.HasPrefix(failure.Message, "harness preparation failed at harness-resolve: ") {
 		t.Fatalf("%#v", failure)
 	}
-	if runtimeRelayExists(filepath.Join(root, "control.sock")) {
+	if !hookRan {
+		t.Fatal("the worker returned without reaching its relay's teardown")
+	}
+	if !errors.Is(socketErr, fs.ErrNotExist) {
+		t.Fatalf("the worker's clients were still being served when its relay was about to close: %v", socketErr)
+	}
+	if runtimeRelayExists(socket) {
 		t.Fatal("the failed worker left its control socket behind")
 	}
 }
