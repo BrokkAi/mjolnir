@@ -143,6 +143,97 @@ func TestEvidenceSkipsPromptsThatDrawNothingBeforeTheBudget(t *testing.T) {
 	}
 }
 
+// A reply is read as written too. One that is only white space, colour
+// resets or bidirectional marks draws nothing: it takes no place in the
+// window, so it pushes no earlier reply out, and it is never the final reply,
+// however long it is: trimming a long one must not add a visible marker.
+// The worker's live history receives each reply in chunks, where text can
+// follow an invisible first chunk, and it is saved and restored between any
+// two chunks. It must keep the same window as the evidence the daemon
+// rebuilds.
+func TestEvidenceSkipsRepliesThatDrawNothing(t *testing.T) {
+	invisible := [][]string{{"   "}, {"\x1b[0m"}, {"\u202c\u2066"}, {"  ", "\n"}, {"\x1b[", "0m"}, {""}}
+	transcript := [][]string{{"Implement the parser."}, {"I will use the existing parser interface."}}
+	for i := range core.MaxMessages {
+		transcript = append(transcript, invisible[i%len(invisible)])
+	}
+	unit := "\x1b[0m\u202c"
+	long := strings.Repeat(unit, 1000)
+	osc := "\x1b]0;" + strings.Repeat("a", 7000)
+	transcript = append(transcript,
+		[]string{long},
+		[]string{strings.Repeat(unit, 400), strings.Repeat(unit, 400), strings.Repeat(unit, 400)},
+		[]string{long + "\x1b[", "0m"},
+		[]string{osc, "bbb\x07"},
+		[]string{"\x1b[" + strings.Repeat("0", 7000), "0m"},
+		[]string{long + "\x1b(", "B"},
+		[]string{"\x1b[0m", "  ", "Shall I commit?"}, []string{"\n"})
+	s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
+	live := core.DefaultContextHistory()
+	for i, chunks := range transcript {
+		ordinal := uint64(i)
+		id := fmt.Sprintf("assistant:%d", i)
+		var body core.TranscriptBody
+		if i == 0 {
+			id = "user:0"
+			body = core.TranscriptBodyUser{Content: []json.RawMessage{
+				transcriptTestJSON(map[string]any{"type": "text", "text": chunks[0]}),
+			}}
+			live.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: chunks[0]}}})
+		} else {
+			agent := core.TranscriptBodyAgent{}
+			for _, chunk := range chunks {
+				agent.Chunks = append(agent.Chunks, transcriptTestJSON(map[string]any{"content": map[string]any{"type": "text", "text": chunk}}))
+				live.Assistant(&id, ordinal, chunk)
+				saved, err := json.Marshal(live)
+				if err != nil {
+					t.Fatal(err)
+				}
+				live = core.ContextHistory{}
+				if err := json.Unmarshal(saved, &live); err != nil {
+					t.Fatal(err)
+				}
+			}
+			body = agent
+		}
+		s.Transcript = append(s.Transcript, &core.TranscriptItem{
+			StableID: id, Position: ordinal, LatestContentEventOrdinal: &ordinal, Body: body,
+		})
+	}
+	e, err := Evidence(&s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Messages) != 3 || e.Messages[2].Text != "\x1b[0m  Shall I commit?" || e.AssistantHistoryOmitted {
+		t.Fatalf("evidence %q omitted %t", e.Messages, e.AssistantHistoryOmitted)
+	}
+	got := live.Evidence()
+	if !reflect.DeepEqual(got, e) {
+		t.Fatalf("worker history %.60q omitted %t\ndaemon evidence %.60q omitted %t",
+			got.Messages, got.AssistantHistoryOmitted, e.Messages, e.AssistantHistoryOmitted)
+	}
+	if err := got.Validate(); err != nil {
+		t.Fatalf("worker evidence: %v", err)
+	}
+
+	// Text that ends a long invisible escape draws what follows it. Both
+	// sides keep that reply; the daemon keeps it whole, the worker trimmed
+	// the same way however it was chunked.
+	for _, chunks := range [][]string{{osc, "bbb\x1b\\Done."}, {osc, "bbb\x1b", "\\Done."}} {
+		live := core.DefaultContextHistory()
+		live.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Set the title."}}})
+		id := "assistant:1"
+		for _, chunk := range chunks {
+			live.Assistant(&id, 1, chunk)
+		}
+		got := live.Evidence()
+		if err := got.Validate(); err != nil || len(got.Messages) != 2 ||
+			got.Messages[1].Text != core.TrimMiddle(strings.Join(chunks, "")) {
+			t.Fatalf("%q: worker history %q, %v", chunks, got.Messages, err)
+		}
+	}
+}
+
 func TestEvidenceExcludesGeneratedInputAndPriorContext(t *testing.T) {
 	s := authorizationSession([][2]string{
 		{"user", "Old authorization"},

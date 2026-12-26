@@ -216,8 +216,8 @@ func TestBarePreflightAcceptsNonGitAndUnbornDirectoriesButRejectsMissingProjects
 		if result.ManagedWorktree.Available {
 			t.Fatal("a managed worktree is available for a plain directory")
 		}
-		if !result.ReviewTurnsOff {
-			t.Fatal("review stays on for a plain directory")
+		if result.ReviewNotice == nil || *result.ReviewNotice != core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository) {
+			t.Fatal("wrong review notice for a plain directory")
 		}
 		missing := filepath.Join(directory, "missing")
 		if _, err := controller.PreflightNewSession("", "local-bare", &missing, core.ProcessExecutor{}); err == nil {
@@ -229,14 +229,14 @@ func TestBarePreflightAcceptsNonGitAndUnbornDirectoriesButRejectsMissingProjects
 		if result.ManagedWorktree.Available {
 			t.Fatal("a managed worktree is available for an unborn repository")
 		}
-		if !result.ReviewTurnsOff {
+		if result.ReviewNotice == nil || *result.ReviewNotice != core.PlainDirectoryReviewOff(core.PlainDirectoryNoCommit) {
 			t.Fatal("review stays on for an unborn repository")
 		}
 
 		repository := CommittedRepository(t)
 		result, err = controller.PreflightNewSession("", "local-bare", &repository, core.ProcessExecutor{})
 		requireNoError(t, err)
-		if result.ReviewTurnsOff {
+		if result.ReviewNotice != nil {
 			t.Fatal("review is off for a committed repository")
 		}
 	})

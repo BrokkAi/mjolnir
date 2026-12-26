@@ -550,6 +550,7 @@ func TestCheckpointLastReplyRoundTrip(t *testing.T) {
 	relay.snapshot.LastReplyItemID = "agent:reply"
 	relay.snapshot.LastReplyItemOrdinal = 42
 	relay.snapshot.LastReplyItemKnown = true
+	relay.snapshot.ReplyEscapeItem, relay.snapshot.ReplyEscape = "agent:next", "\x1b]"
 	fields, err := relay.liveSyncFields()
 	if err != nil {
 		t.Fatal(err)
@@ -567,7 +568,8 @@ func TestCheckpointLastReplyRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.LastReplyItemID != "agent:reply" || snapshot.LastReplyItemOrdinal != 42 || !snapshot.LastReplyItemKnown {
+	if snapshot.LastReplyItemID != "agent:reply" || snapshot.LastReplyItemOrdinal != 42 || !snapshot.LastReplyItemKnown ||
+		snapshot.ReplyEscapeItem != "agent:next" || snapshot.ReplyEscape != "\x1b]" {
 		t.Fatalf("restored reply: %+v", snapshot)
 	}
 }

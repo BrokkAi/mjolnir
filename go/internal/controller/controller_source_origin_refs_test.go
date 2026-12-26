@@ -73,7 +73,7 @@ var (
 )
 
 func managedCloneStartingCommit(repository string, selected *string) (string, string, error) {
-	branch, start, err := managedCloneStartingBranch(core.ProcessExecutor{}, core.ManagedWorktreeTargetLocal{}, repository, selected, nil)
+	branch, start, err := managedCloneStartingBranch(core.ProcessExecutor{}, core.ManagedWorktreeTargetLocal{}, repository, selected, fixedGithubToken(nil))
 	if err != nil {
 		return "", "", err
 	}

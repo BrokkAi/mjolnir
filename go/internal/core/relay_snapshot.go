@@ -1209,6 +1209,7 @@ func (s *RelaySnapshot) resetLastReplyItem() {
 	s.LastReplyItemID = ""
 	s.LastReplyItemOrdinal = 0
 	s.LastReplyItemKnown = true
+	s.closeUnnamedReplyEscape()
 }
 
 func (s *RelayOperationalState) SupportsNotificationStack() bool {
@@ -2237,6 +2238,12 @@ type RelaySnapshot struct {
 	LastReplyItemID      string `json:"last_reply_item_id,omitempty"`
 	LastReplyItemOrdinal uint64 `json:"last_reply_item_ordinal,omitempty"`
 	LastReplyItemKnown   bool   `json:"last_reply_item_known,omitempty"`
+	// ReplyEscape is the escape sequence the text of reply ReplyEscapeItem
+	// leaves open (trailingOpenEscape), from which its next chunk's
+	// blankness is decided. Both are empty when no sequence is open;
+	// ReplyEscapeItem is also empty for a reply without a name.
+	ReplyEscapeItem string `json:"reply_escape_item,omitempty"`
+	ReplyEscape     string `json:"reply_escape,omitempty"`
 
 	ReviewOpen              bool                 `json:"review_open,omitempty"`
 	RecordedHandbacks       []SubagentHandback   `json:"recorded_handbacks,omitempty"`

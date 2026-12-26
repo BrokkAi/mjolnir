@@ -893,6 +893,10 @@ func TestSuspendWithoutCheckpointRefusesCorruptArchiveWithoutConfirmNoCheckpoint
 	if !strings.Contains(alternateErrorText(err), "No verified checkpoint exists") {
 		t.Fatalf("expected refusal, got: %v", alternateErrorText(err))
 	}
+	// The refusal names the confirmation itself.
+	if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() {
+		t.Fatalf("refusal invites a retry: %v", err)
+	}
 	if got := controller.State.Sessions.Index(sessionID).State; got != core.SessionStateRunning {
 		t.Fatalf("state = %v", got)
 	}

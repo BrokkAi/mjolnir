@@ -855,6 +855,7 @@
     "subagent_parent_id": "session-1",
     "subagent_task_name": "piece",
     "borrowed_workspace": true,
+    "move_keeps_target": {},
     "harness_kind": "codex",
     "profile_id": "codex",
     "bundle_id": "project",

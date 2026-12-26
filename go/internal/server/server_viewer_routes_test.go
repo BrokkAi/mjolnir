@@ -533,7 +533,7 @@ func TestConversationReadReceiptNeverContendsWithARunningAction(t *testing.T) {
 
 // Hard-won: bff62757: phone requests timed out during long actions and showed failure while the action kept running.
 func TestEachRejectedActionKeepsItsOwnStatusAndGuidance(t *testing.T) {
-	code := core.ChoiceUnavailableCode
+	code, handoff := core.ChoiceUnavailableCode, core.HandoffRefusalCode
 	for _, test := range []struct {
 		name     string
 		outcome  ActionOutcome
@@ -564,6 +564,12 @@ func TestEachRejectedActionKeepsItsOwnStatusAndGuidance(t *testing.T) {
 			ActionOutcomeRefused{Refusal: core.RefusalUnusable("Selected subagent model \"x\" is unavailable.").WithCode(code)},
 			http.StatusUnprocessableEntity, "is unavailable", &code,
 		},
+		{
+			// A handoff is not a conflict: the viewer asks the next daemon.
+			"handoff",
+			ActionOutcomeRefused{Refusal: core.RefusalPreconditionf("a daemon upgrade handoff is waiting").WithCode(core.HandoffRefusalCode)},
+			http.StatusServiceUnavailable, "being replaced by an upgrade", &handoff,
+		},
 	} {
 		app := newPlainViewerApp(t)
 		cookie := loginCookie(t, app.handler)
@@ -589,6 +595,17 @@ func TestEachRejectedActionKeepsItsOwnStatusAndGuidance(t *testing.T) {
 		}
 		if (got == nil) != (test.code == nil) || (got != nil && *got != *test.code) {
 			t.Fatalf("%s: code = %v, want %v (%v)", test.name, got, test.code, body)
+		}
+		// Only a handoff carries the marks a client retries on.
+		wantRetry, wantUpgrade := "", ""
+		if test.code != nil && *test.code == handoff {
+			wantRetry, wantUpgrade = "1", "pending"
+		}
+		if got := response.Header().Get("Retry-After"); got != wantRetry {
+			t.Fatalf("%s: Retry-After = %q, want %q", test.name, got, wantRetry)
+		}
+		if got := response.Header().Get(UpgradeHeader); got != wantUpgrade {
+			t.Fatalf("%s: %s = %q, want %q", test.name, UpgradeHeader, got, wantUpgrade)
 		}
 	}
 }

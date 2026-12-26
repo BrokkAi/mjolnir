@@ -154,7 +154,15 @@ func TranscriptDisclosures(role core.ChatRole, lines []string, words *l10n.Messa
 		var findings []string
 		inFinding := false
 		truncated := false
-		for _, line := range english[1:] {
+		// The English says where each finding starts and ends; what the
+		// reader is shown supplies the lines that continue one, so a line
+		// Mjolnir wrote there (a cut finding's last) is in their language.
+		shown := lines
+		if len(shown) != len(english) {
+			shown = english
+		}
+		for i := 1; i < len(english); i++ {
+			line := english[i]
 			// The line review.DeclinedNotice, and review.BoundTail before
 			// it, ends a cut list with.
 			if line == "…[overrides truncated]…" {
@@ -170,7 +178,7 @@ func TranscriptDisclosures(role core.ChatRole, lines []string, words *l10n.Messa
 			} else if strings.HasPrefix(line, "  Reason: ") {
 				inFinding = false
 			} else if inFinding && len(findings) > 0 {
-				findings[len(findings)-1] += " " + line
+				findings[len(findings)-1] += " " + shown[i]
 			}
 		}
 		if len(findings) == 0 {

@@ -28,7 +28,7 @@ type NewSessionPreflight struct {
 	LocalChangesExcluded bool
 	// Creating the session will turn its review off, so the person reads
 	// why before choosing Create.
-	ReviewTurnsOff bool
+	ReviewNotice *string
 }
 
 // Inspect the selected project without changing it. The caller owns the
@@ -58,14 +58,18 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 		}
 		// The rule registration applies. Neither wizard offers a
 		// per-session review choice, so `[review]` decides.
-		_, reviewTurnsOff := core.AutomaticReviewOffFor(&c.Config.Review, nil, plainDirectory)
+		var reviewNotice *string
+		if off, ok := core.AutomaticReviewOffFor(&c.Config.Review, nil, plainDirectory != ""); ok {
+			notice := off.Notice(plainDirectory)
+			reviewNotice = &notice
+		}
 		return NewSessionPreflight{
 			ManagedWorktree:      managedWorktree,
 			ProjectDirectory:     &directory,
 			RemoteRepairs:        []core.LocalRemoteRepair{},
 			RemoteRepositories:   []NewSessionRepository{},
 			LocalChangesExcluded: false,
-			ReviewTurnsOff:       reviewTurnsOff,
+			ReviewNotice:         reviewNotice,
 		}, nil
 	}
 	if projectDirectory != nil {
@@ -89,7 +93,6 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 			RemoteRepairs:        repairs,
 			RemoteRepositories:   []NewSessionRepository{},
 			LocalChangesExcluded: true,
-			ReviewTurnsOff:       false,
 		}, nil
 	}
 	remoteRepositories := make([]NewSessionRepository, 0, len(bundle.Repositories))
@@ -116,6 +119,5 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 		RemoteRepairs:        []core.LocalRemoteRepair{},
 		RemoteRepositories:   remoteRepositories,
 		LocalChangesExcluded: true,
-		ReviewTurnsOff:       false,
 	}, nil
 }

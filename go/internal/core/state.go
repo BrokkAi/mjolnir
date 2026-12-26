@@ -4178,10 +4178,10 @@ func (r *SessionRecord) IsCleanlyStopped() bool {
 }
 
 // ReviewUnavailable is why review cannot run for this session, when it
-// cannot: its folder has no Git commits for review to find changes in.
+// cannot: it was accepted without a committed Git checkout.
 func (r *SessionRecord) ReviewUnavailable() (string, bool) {
-	if r.Project != nil && r.Project.PrimaryIsPlainDirectory() {
-		return PlainDirectoryReviewOff, true
+	if reason, ok := r.Project.PrimaryPlainDirectory(); ok {
+		return PlainDirectoryReviewOff(reason), true
 	}
 	return "", false
 }

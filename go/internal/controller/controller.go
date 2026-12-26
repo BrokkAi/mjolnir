@@ -821,8 +821,7 @@ func uniqueID(base string, isUsed func(string) bool) string {
 	}
 }
 
-// A newly registered session, and whether registration turned its review
-// off because its folder has no Git commits.
+// A newly registered session and any notice about its review settings.
 type SessionRegistration struct {
 	ID           string
 	ReviewNotice *string
@@ -1309,8 +1308,8 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}
 	// Before any session record: a harness with no launch on this host
 	// would otherwise fail only when the worker starts.
-	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
-		return SessionRegistration{}, core.RefusalUnusable(refusal)
+	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template.HostOS()); refused {
+		return SessionRegistration{}, core.RefusalUnusableMsg(refusal)
 	}
 	if !core.ManagedCloneSupported(template) && (branch != nil || launchBase != nil) {
 		return SessionRegistration{}, core.RefusalUnusablef(
@@ -1391,7 +1390,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, len(options.AdditionalMounts) != 0); refused {
 		return SessionRegistration{}, core.RefusalUnusableMsg(words)
 	}
-	plainDirectory := false
+	var plainDirectory core.PlainDirectoryReason
 	primaryCheckout := false
 	var project *core.ProjectBundleSnapshot
 	if bundle != nil {
@@ -1416,21 +1415,21 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		if err != nil {
 			return SessionRegistration{}, err
 		}
-		plainDirectory = resolved.PlainDirectory
+		plainDirectory = resolved.Plain
 		if options.ManagedWorktreeWhenAvailable {
 			// Decided from the reading that also records the project, so on
 			// a target that supports managed clones the session is plain
 			// exactly when it has no worktree.
-			managed := !plainDirectory && core.ManagedCloneSupported(template)
+			managed := plainDirectory == "" && core.ManagedCloneSupported(template)
 			options.CreateManagedWorktree = &managed
 		}
 		// Refuse before the session exists, rather than fail at launch.
-		if plainDirectory {
-			if err := plainDirectoryCheckoutRefusal(options.CreateManagedWorktree, branch, launchBase, false); err != nil {
+		if plainDirectory != "" {
+			if err := plainDirectoryCheckoutRefusal(options.CreateManagedWorktree, branch, launchBase, false, plainDirectory); err != nil {
 				return SessionRegistration{}, err
 			}
 		}
-		primaryCheckout = !resolved.PlainDirectory && core.HostPathEqual(resolved.CheckoutRoot, resolved.RepositoryRoot)
+		primaryCheckout = !resolved.IsPlain() && core.HostPathEqual(resolved.CheckoutRoot, resolved.RepositoryRoot)
 		id, snapshot, err := mjimport.AcceptResolvedDirectory(host, directory, resolved)
 		if err != nil {
 			return SessionRegistration{}, err
@@ -1446,8 +1445,8 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if notice, ok := directCheckoutNotice(template, managedClone); ok {
 		// The one notice a Windows session gets; it also says there is no review gate.
 		reviewNotice = &notice
-	} else if off, ok := core.AutomaticReviewOffFor(&c.Config.Review, options.Review, plainDirectory); ok {
-		notice := off.Notice()
+	} else if off, ok := core.AutomaticReviewOffFor(&c.Config.Review, options.Review, plainDirectory != ""); ok {
+		notice := off.Notice(plainDirectory)
 		reviewNotice = &notice
 	}
 	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), options.ResourceAllocation); err != nil {

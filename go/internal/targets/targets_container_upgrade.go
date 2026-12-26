@@ -1573,7 +1573,7 @@ func (r *RetainedContainer) Replace(sessionID string, instance string, executor 
 					strings.Contains(detail, fmt.Sprintf("bind source path does not exist: %s", mount.Source))) {
 				return core.RefusalPreconditionf(
 					"The bind source for %s is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation.",
-					mount.Destination).Wrap(failure)
+					mount.Destination).Final().Wrap(failure)
 			}
 		}
 		return failure

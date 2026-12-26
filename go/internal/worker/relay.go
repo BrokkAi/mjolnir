@@ -1125,6 +1125,8 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 		snapshot.LastReplyItemID = state.LastReplyItemID
 		snapshot.LastReplyItemOrdinal = state.LastReplyItemOrdinal
 		snapshot.LastReplyItemKnown = state.LastReplyItemKnown
+		snapshot.ReplyEscapeItem = state.ReplyEscapeItem
+		snapshot.ReplyEscape = state.ReplyEscape
 		snapshot.AssessmentContext = state.Context
 		snapshot.Assessment = state.Assessment
 		snapshot.PendingRatings = state.PendingRatings

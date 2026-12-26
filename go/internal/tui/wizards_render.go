@@ -390,9 +390,8 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		}
 		size := dashboard.wizardSize(wizard)
 		var reviewNotice *string
-		if rawProject && wizard.selectedReviewTurnsOff() {
-			notice := core.PlainDirectoryReviewOff
-			reviewNotice = &notice
+		if rawProject {
+			reviewNotice = wizard.selectedReviewNotice()
 		}
 		listed, fixed, addable := dashboard.reviewAttachments(wizard)
 		renderReviewWizard(

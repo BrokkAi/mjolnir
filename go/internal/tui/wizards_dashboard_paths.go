@@ -237,13 +237,13 @@ func (d *DashboardState) ApplyMountSourceValidation(source string, forced *strin
 // ApplyResolvedProjectDirectory applies the resolved project directory, its
 // managed-worktree options and whether review turns off there, or err when
 // it could not be resolved.
-func (d *DashboardState) ApplyResolvedProjectDirectory(context string, directory string, resolved string, options core.ManagedWorktreeOptions, reviewTurnsOff bool, err error) {
+func (d *DashboardState) ApplyResolvedProjectDirectory(context string, directory string, resolved string, options core.ManagedWorktreeOptions, reviewNotice *string, err error) {
 	d.underConfirmations(func() {
-		d.applyResolvedProjectDirectory(context, directory, resolved, options, reviewTurnsOff, err)
+		d.applyResolvedProjectDirectory(context, directory, resolved, options, reviewNotice, err)
 	})
 }
 
-func (d *DashboardState) applyResolvedProjectDirectory(context string, directory string, resolved string, options core.ManagedWorktreeOptions, reviewTurnsOff bool, err error) {
+func (d *DashboardState) applyResolvedProjectDirectory(context string, directory string, resolved string, options core.ManagedWorktreeOptions, reviewNotice *string, err error) {
 	if !d.endPathCheck(context) {
 		return
 	}
@@ -277,10 +277,10 @@ func (d *DashboardState) applyResolvedProjectDirectory(context string, directory
 			wizard.createManagedWorktree = false
 		}
 		wizard.worktreeOptions = &WorktreeDirectoryCheck{
-			TargetID:       target,
-			Directory:      value,
-			Options:        options,
-			ReviewTurnsOff: reviewTurnsOff,
+			TargetID:     target,
+			Directory:    value,
+			Options:      options,
+			ReviewNotice: reviewNotice,
 		}
 		wizard.remotePreflightInFlight = false
 		wizard.remotePreflightError = nil

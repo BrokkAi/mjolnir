@@ -2767,7 +2767,7 @@ func (c Config) EnsureTargetEnabled(id string) (TargetTemplate, error) {
 func (c Config) SessionTargets(harness HarnessKind) iter.Seq2[string, TargetTemplate] {
 	return func(yield func(string, TargetTemplate) bool) {
 		for id, target := range c.EnabledTargets() {
-			if _, refused := TargetLaunchRefusal(harness, target); refused || target.EnsureReady(id) != nil {
+			if _, refused := TargetLaunchRefusal(harness, target.HostOS()); refused || target.EnsureReady(id) != nil {
 				continue
 			}
 			if !yield(id, target) {

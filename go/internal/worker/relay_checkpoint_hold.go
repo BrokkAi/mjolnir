@@ -327,6 +327,8 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 		LastReplyItemID:      state.LastReplyItemID,
 		LastReplyItemOrdinal: state.LastReplyItemOrdinal,
 		LastReplyItemKnown:   state.LastReplyItemKnown,
+		ReplyEscapeItem:      r.snapshot.ReplyEscapeItem,
+		ReplyEscape:          r.snapshot.ReplyEscape,
 
 		PendingRatings:   r.snapshot.PendingRatings,
 		PublishedRatings: r.snapshot.PublishedRatings,
