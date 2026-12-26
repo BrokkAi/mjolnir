@@ -2543,7 +2543,6 @@
         "internal/core/state.go",
         "internal/core/transcript.go",
         "internal/daemon/daemon_create.go",
-        "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
@@ -6866,11 +6865,6 @@
         "internal/tui/dialogs_container.go"
       ]
     },
-    "Container storage cleanup failed; the stopped session retains its target for retry.": {
-      "in": [
-        "internal/daemon/daemon_close.go"
-      ]
-    },
     "Container target whose configured image supplies the base": {
       "in": [
         "internal/cli/image_commands.go"
@@ -7586,6 +7580,16 @@
     "Could not restart the Mjolnir daemon: %w": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Could not restore Plan mode because this session does not offer it. Continuing without Plan mode.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Could not restore Plan mode: %s. Continuing without Plan mode.": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "Could not restore model %s after clear (%s). You can change the model while this worker is running.": {
@@ -8804,11 +8808,6 @@
       "in": [
         "internal/tui/dialogs_render.go",
         "internal/tui/wizards.go"
-      ]
-    },
-    "EC2 destination cleanup will retry automatically: %s": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
       ]
     },
     "EC2 directories stream as tar.gz through one SSH connection into the destination.": {
@@ -11219,11 +11218,6 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Legacy Move %s recovery failed: %s": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
-      ]
-    },
     "Lifecycle": {
       "in": [
         "internal/client/usage_format.go",
@@ -12323,11 +12317,6 @@
     "Move queue admission is incomplete; retry Move first": {
       "in": [
         "internal/tui/actions.go"
-      ]
-    },
-    "Move recovery failed: %s": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
       ]
     },
     "Move recovery has no retained destination profile.": {
@@ -23178,6 +23167,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "cannot read the workspace of %s (session %s): %s. Nothing was changed. Run the command again once its peer.json can be read.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "cannot resolve this daemon's ownership identity: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -28722,6 +28716,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "target %s: the workspace of %s (session %s) could not be read, so it cannot be adopted: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "target %s: worker %s records the unsafe workspace %q, which was ignored": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -29543,6 +29542,26 @@
       ]
     },
     "the worker's history no longer reaches its start, and it predates live-cut recovery, so it cannot be adopted. The agent's work continues on the worker, and its harness session files remain on the target. When you are done, run: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json could not be read": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json has trailing data": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json is not valid: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json names session %q": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
       ]

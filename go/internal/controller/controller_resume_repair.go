@@ -895,7 +895,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	seed, err := checkpoint.RelaySeedForRestore(&canonical, true, spec.QueuePolicy)
+	seed, err := checkpoint.RelaySeedForRestore(&canonical, record.HarnessKind, true, spec.QueuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -2029,7 +2029,11 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
-	seed, err := checkpoint.RelaySeedForRestore(&canonical, true, queuePolicy)
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil {
+		return core.MaterializedSession{}, fmt.Errorf("unknown session %s", sessionID)
+	}
+	seed, err := checkpoint.RelaySeedForRestore(&canonical, session.HarnessKind, true, queuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -2055,10 +2059,6 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 			return core.Join("~", text)
 		}
 		return text
-	}
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil {
-		return core.MaterializedSession{}, fmt.Errorf("unknown session %s", sessionID)
 	}
 	profile, err := c.Config.NamedProfile(session.LastProfile)
 	if err != nil {

@@ -462,3 +462,16 @@ func TestAParkQuestionAnsweredWithWorkIsAnOrdinaryTurn(t *testing.T) {
 		}
 	})
 }
+
+func TestCodexPlanBlocksParkQuestion(t *testing.T) {
+	relay := parkTestRelay(t, t.TempDir())
+	defer relay.Close()
+	relay.Write(func(owner *DurableRelay) {
+		owner.SetTurnVerdictHarness(core.HarnessKindCodex)
+		owner.snapshot.Config["collaboration_mode"] = "plan"
+		inquiry := owner.snapshot.CurrentParkInquiry()
+		if reason := owner.parkQuestionBlocker(core.ParkQuestionCommandID(inquiry.Since), inquiry); !strings.Contains(reason, "plan mode") {
+			t.Errorf("Codex Plan blocker = %q", reason)
+		}
+	})
+}

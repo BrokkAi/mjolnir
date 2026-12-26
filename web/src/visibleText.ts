@@ -45,3 +45,16 @@ export function visiblePath(name: string): string {
 export function visibleText(text: string): string {
   return NOT_PRINTABLE.test(text) ? escapeNonPrintable(text) : text;
 }
+
+// Go's `drawControl`: a Unicode control (Cc) or a bidirectional control acts on
+// the text around it when drawn raw. Line feed and tab are left to the caller.
+const DRAW_CONTROL = /[^\P{Cc}\n\t]|\p{Bidi_Control}/gu;
+
+/**
+ * Prose with every draw control except line feed and tab removed, as Go's
+ * `SanitizeTerminalText` drops them (it also removes whole escape sequences,
+ * which the daemon has done before text reaches the viewer).
+ */
+export function withoutDrawControls(text: string): string {
+  return text.replace(DRAW_CONTROL, '');
+}

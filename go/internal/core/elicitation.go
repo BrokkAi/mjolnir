@@ -129,9 +129,11 @@ func (r *ElicitationRequest) In(localizer l10n.Localizer) ElicitationRequest {
 // escape sequences and other draw controls from every text a person reads.
 // An agent, an MCP server or the guardian model wrote those texts, and a
 // sequence's payload would otherwise draw as visible text. IDs, option
-// values and defaults stay as received: they are answers, not labels. The
-// request itself stays raw, because it is the form's identity and the
-// guardian reads it.
+// values and defaults stay as received: they are answers, not labels. An
+// option whose title is empty once drawn is labelled with its value, drawn
+// the same way, so no surface falls back to the raw value. The request
+// itself stays raw, because it is the form's identity and the guardian
+// reads it.
 func (r *ElicitationRequest) Drawn() ElicitationRequest {
 	drawn := *r
 	text := func(text *string) *string {
@@ -152,6 +154,9 @@ func (r *ElicitationRequest) Drawn() ElicitationRequest {
 		options := slices.Clone(elicitationSelectOptions(field.Kind))
 		for j := range options {
 			options[j].Title = SanitizeTerminalText(options[j].Title)
+			if options[j].Title == "" {
+				options[j].Title = SanitizeTerminalText(options[j].Value)
+			}
 			options[j].Description = text(options[j].Description)
 			options[j].Preview = text(options[j].Preview)
 		}

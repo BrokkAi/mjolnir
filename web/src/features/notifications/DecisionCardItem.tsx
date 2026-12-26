@@ -60,7 +60,7 @@ export function DecisionCardItem({ card, row, workspaceName, now, active, onSkip
     <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
       <ActionCardBadge tone="accent">{t('Decision')}</ActionCardBadge>
       {checkin && <ActionCardBadge tone="warn">
-        {card.review_round != null ? tf('Review check-in · Round %d', card.review_round) : t('Review check-in')}{card.review_root ? ` · ${card.review_root.split(/[\\/]/).filter(Boolean).pop()}` : ''}
+        {card.review_round != null ? tf('Review check-in · Round %d', card.review_round) : t('Review check-in')}{card.review_root_name ? ` · ${card.review_root_name}` : ''}
       </ActionCardBadge>}
       {showSession && <>{workspaceName && <span>{workspaceName}</span>} <span>{row.title || row.id}</span></>}
       <span>{relativeTime(card.created_at_ms, now)}</span>

@@ -6063,6 +6063,12 @@ type RecoveryCandidate struct {
 	// IgnoredWorkspace is the workspace the worker's files record when it is
 	// not a safe one for this session. The scan turns it into a warning.
 	IgnoredWorkspace *string `json:"-"`
+	// WorkspaceUnread is why a bare SSH worker's peer.json, which records its
+	// workspace, is there but could not be read or used. Such a worker is
+	// listed with a warning and cannot be adopted, so that recovery never
+	// replaces the recorded workspace with a guess (#3117). It says nothing
+	// about the ownership marker.
+	WorkspaceUnread error `json:"-"`
 	// OwnershipUnread is why the scan could not read the worker's ownership
 	// marker, nil when it read one or the target answered that there is none.
 	// A worker whose marker is unread is listed without it, with a warning,

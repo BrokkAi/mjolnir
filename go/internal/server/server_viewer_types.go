@@ -1572,14 +1572,28 @@ func clonePointer[T any](value *T) *T {
 // that does not hold the entries Preview was made from has only Preview.
 // Every delivery of a row and every search over rows reads this one answer,
 // so a reader finds a session by the words they see.
+//
+// The browser draws that text as it is, and a browser shows an escape
+// sequence's payload and reorders text around a bidirectional control. So the
+// agent's text in the questions and the card's form is drawn as the terminal
+// draws it (ElicitationRequest.Drawn); IDs and answers stay as written.
 func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
 	shown := *s
-	shown.PendingElicitations = core.ElicitationsIn(s.PendingElicitations, l)
+	if requests := core.ElicitationsIn(s.PendingElicitations, l); requests != nil {
+		shown.PendingElicitations = make([]core.ElicitationRequest, len(requests))
+		for i := range requests {
+			shown.PendingElicitations[i] = requests[i].Drawn()
+		}
+	}
 	if !summary && s.PreviewEntries != nil {
 		shown.Preview = client.PreviewLines(s.PreviewEntries, l)
 	}
 	if card := s.NotificationCard; card != nil {
 		worded := card.In(l)
+		if worded.Form != nil {
+			// In copied the form, so its message is ours to replace.
+			worded.Form.Message = core.SanitizeTerminalText(worded.Form.Message)
+		}
 		shown.NotificationCard = &worded
 	}
 	if s.TurnReview != nil {
