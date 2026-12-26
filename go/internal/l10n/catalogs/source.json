@@ -19171,6 +19171,11 @@
         "internal/tui/dialogs.go"
       ]
     },
+    "The container upgrade changed while this request waited. Retry the upgrade.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "The container upgrade of %s needs your confirmation. Choose Upgrade container again.": {
       "in": [
         "internal/tui/dialogs.go"

@@ -325,7 +325,8 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			// BeginSessionDestroy to its end, so it cannot begin after this.
 			// The intent is read again here, because it can have advanced or
 			// ended before admission; the lifecycle's phase came from the
-			// earlier read, so a changed phase is refused too.
+			// earlier read, so a changed phase is refused too. A held upgrade
+			// is answered with its Destroy refusal whatever else changed.
 			recorded := existing
 			if existing != nil {
 				current, err := blocking(ctx, func() (*store.SessionRestartIntent, error) {
@@ -333,10 +334,15 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 					if err != nil {
 						return nil, err
 					}
-					if current == nil || current.ContainerUpgrade == nil || current.OperationID != existing.OperationID || current.Phase != existing.Phase {
-						return nil, errors.New("container upgrade state changed; refresh the upgrade preview")
+					if current != nil && current.ContainerUpgrade != nil {
+						if err := refuseUpgradeAfterTeardownBegan(sessionID, current); err != nil {
+							return nil, err
+						}
 					}
-					return current, refuseUpgradeAfterTeardownBegan(sessionID, current)
+					if current == nil || current.ContainerUpgrade == nil || current.OperationID != existing.OperationID || current.Phase != existing.Phase {
+						return nil, core.RefusalPreconditionf("The container upgrade changed while this request waited. Retry the upgrade.")
+					}
+					return current, nil
 				})
 				if err != nil {
 					return nil, err
