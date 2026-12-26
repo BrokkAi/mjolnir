@@ -31,12 +31,14 @@ func TestGoldenAwsCapacityAggregatesRealProbeRowsAndRejectsOverflow(t *testing.T
 	// These are the key/value rows emitted by the EC2 capacity probe script.
 	first, err := targets.ParseAWSAllocatedCapacity(
 		[]byte("memory.total=17179869184\nlogical.cores=4\ndisk.total=42949672960\n"),
+		"i-0123456789abcdef0",
 	)
 	if err != nil {
 		t.Fatalf("first EC2 probe row: %v", err)
 	}
 	second, err := targets.ParseAWSAllocatedCapacity(
 		[]byte("memory.total=34359738368\nlogical.cores=8\ndisk.total=85899345920\n"),
+		"i-0abcdef0123456789",
 	)
 	if err != nil {
 		t.Fatalf("second EC2 probe row: %v", err)
@@ -1569,8 +1571,8 @@ func TestAFullDiskReportNamesTheProbeOfEachTargetKind(t *testing.T) {
 			t.Fatalf("no target %s", id)
 		}
 		var destination *string
-		if len(probed[index].StorageProbes) != 0 {
-			destination = probed[index].StorageProbes[0].SSHDestination
+		if len(probed[index].Probes) != 0 {
+			destination = probed[index].Probes[0].SSHDestination
 		}
 		for _, host := range []string{core.StorageHostOfDestination(destination), core.SessionStorageHost(locator, instance.ID)} {
 			targets.ObserveNoSpace(host, "No space left on device")
@@ -1618,9 +1620,8 @@ type fleetFixture struct {
 }
 
 type fleetInstance struct {
-	storageHang bool
-	freeKiB     uint64
-	delay       time.Duration
+	freeKiB uint64
+	delay   time.Duration
 	// fails is the probe's error; "hang" leaves it to the probe's deadline.
 	fails string
 }
@@ -1630,13 +1631,8 @@ func newFleetFixture(t *testing.T) *fleetFixture {
 	run := func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
 		host := probeStorageHost(command)
 		f.mu.Lock()
-		instance := f.instances[host]
-		if command.Program == "probe" {
-			host = "capacity:" + host
-		} else if instance.storageHang {
-			instance.fails = "hang"
-		}
 		f.starts[host] = append(f.starts[host], int(time.Since(f.began)/time.Second))
+		instance := f.instances[host]
 		f.mu.Unlock()
 		if instance.fails == "hang" {
 			instance.delay = time.Hour
@@ -1683,22 +1679,16 @@ func (f *fleetFixture) set(host string, instance fleetInstance) {
 }
 
 func (f *fleetFixture) publish(generation uint64, hosts ...string) {
-	f.targets.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{fleetOf(hosts...)}, refreshGeneration: generation})
-	synctest.Wait()
-}
-
-// fleetOf is the fleet's probe definition with one live instance per host.
-func fleetOf(hosts ...string) core.DeploymentCapacityTarget {
 	fleet := core.DeploymentCapacityTarget{ID: "aws:fleet", Host: "fleet", TargetIDs: []string{"fleet"}, Kind: core.DeploymentCapacityKindAwsFleet}
 	for _, host := range hosts {
 		if host == "no address" {
 			fleet.ProbeError = &host
 			continue
 		}
-		fleet.StorageProbes = append(fleet.StorageProbes, core.NewCommandSpec("storage", nil).WithSSHDestination("ubuntu@"+host))
 		fleet.Probes = append(fleet.Probes, core.NewCommandSpec("probe", nil).WithSSHDestination("ubuntu@"+host))
 	}
-	return fleet
+	f.targets.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{fleet}, refreshGeneration: generation})
+	synctest.Wait()
 }
 
 func (f *fleetFixture) at(second int) {
@@ -1896,82 +1886,24 @@ func TestEachInstanceOfAnOfflineFleetHasItsOwnWait(t *testing.T) {
 		f.at(931)
 		f.expectStarts("second", 719, 720, 750, 780, 810, 840, 870, 900, 930)
 		f.expectStarts("first", 930)
-		// Removing an instance drops its wait without losing the others.
-		f.set("second", fleetInstance{fails: "no route to host"})
-		f.publish(0, "second", "third")
-		f.probes.mu.Lock()
-		defer f.probes.mu.Unlock()
-		if f.probes.freeSpace[storageKey{"aws:fleet", "first"}] != nil || f.probes.freeSpace[storageKey{"aws:fleet", "second"}] == nil {
-			t.Errorf("storage outages after a fleet change: %v", f.probes.freeSpace)
-		}
 	})
-}
-
-func TestFleetStorageTimeoutKeepsCapacityAndOtherDisks(t *testing.T) {
-	runFleetTest(t, func(t *testing.T, f *fleetFixture) {
-		f.set("hung", fleetInstance{storageHang: true})
-		f.set("healthy", fleetInstance{freeKiB: roomKiB})
-		f.publish(0, "hung", "healthy")
-		f.at(46)
-		reading := f.reading()
-		if u := reading.Usage; u == nil || u.LogicalCores != 8 || u.MemoryTotalBytes != 2000 || u.DiskTotalBytes == nil || *u.DiskTotalBytes != 4000 {
-			t.Fatalf("fleet after storage timeout: %+v", reading)
+	fleet := func(hosts ...string) core.DeploymentCapacityTarget {
+		target := core.DeploymentCapacityTarget{ID: "aws:fleet", Kind: core.DeploymentCapacityKindAwsFleet}
+		for _, host := range hosts {
+			target.Probes = append(target.Probes, core.NewCommandSpec("probe", nil).WithSSHDestination("ubuntu@"+host))
 		}
-		f.expectRoom("after timeout", "healthy", true)
-		f.at(61)
-		f.expectStarts("hung", 0, 30)
-		f.expectStarts("healthy", 0, 30, 60)
-		f.expectStarts("capacity:hung", 0, 30, 60)
-		targets.ObserveNoSpace("hung", "No space left on device")
-		f.at(77)
-		f.expectStarts("hung", 61)
-		f.expectStarts("capacity:hung")
-		f.at(106)
-		f.expectStarts("hung", 90)
-		f.publish(1, "hung", "healthy")
-		f.at(151)
-		f.expectStarts("hung", 106, 150)
-	})
-}
-
-// A fleet's row lists the disks of each live instance, also one whose
-// free-space probe stopped answering after it measured a full disk: the
-// board still holds that disk as full, while the fleet's CPU and memory go on
-// publishing without it.
-func TestAFleetRowListsTheDisksOfAnInstanceWhoseFreeSpaceProbeHangs(t *testing.T) {
-	runFleetTest(t, func(t *testing.T, f *fleetFixture) {
-		f.set("full", fleetInstance{freeKiB: 0})
-		f.set("healthy", fleetInstance{freeKiB: roomKiB})
-		f.publish(0, "full", "healthy")
-		f.at(1)
-		f.expectRoom("measured", "full", false)
-		f.set("full", fleetInstance{storageHang: true})
-		f.at(91)
-		reading := f.reading()
-		if reading.Usage == nil || reading.ProbeError != nil {
-			t.Fatalf("the fleet's CPU and memory did not publish: %+v", reading)
-		}
-		views := []core.TargetStorageView{}
-		for _, host := range []string{"full", "healthy"} {
-			view, known := targets.View(host)
-			if !known {
-				t.Fatalf("nothing is known about %s", host)
-			}
-			views = append(views, view)
-		}
-		fleet := fleetOf("full", "healthy")
-		row := core.NewHostCapacityRow(&fleet, &reading, views)
-		listed := map[string]core.StorageCondition{}
-		for _, filesystem := range row.Filesystems {
-			listed[filesystem.Host] = filesystem.Condition
-		}
-		if condition, ok := listed["full"]; !ok || condition != core.StorageConditionFull {
-			t.Errorf("the row lists %v, want the full disk of the instance whose probe hangs", listed)
-		}
-		if _, ok := listed["healthy"]; !ok {
-			t.Errorf("the row lists %v, want the healthy instance's disk", listed)
-		}
-	})
+		return target
+	}
+	probes := newCapacityProbeState()
+	probes.settle(fleet("left", "stays"), 0, nil, errors.New("no route to host"))
+	probes.settle(fleet("stays", "joined"), 0, nil, errors.New("no route to host"))
+	waits := map[string]int{}
+	for host, wait := range probes.outages["aws:fleet"].instances {
+		waits[host] = wait.failures
+	}
+	if want := map[string]int{"stays": 2, "joined": 1}; !maps.Equal(waits, want) {
+		t.Errorf("failures of the instances = %v, want %v", waits, want)
+	}
 }
 
 func TestAFullDiskReportIsKeptWhileItsFleetIsProbed(t *testing.T) {
@@ -1986,7 +1918,7 @@ func TestAFullDiskReportIsKeptWhileItsFleetIsProbed(t *testing.T) {
 		}, []int{210, 240}, []int{210}},
 		{"by an instance that does not answer", func(f *fleetFixture) {
 			targets.ObserveNoSpace("offline", "No space left on device")
-		}, []int{210, 240}, []int{210, 215, 240}},
+		}, []int{210, 240}, []int{210, 215}},
 		{"by an instance that leaves the fleet", func(f *fleetFixture) {
 			targets.ObserveNoSpace("offline", "No space left on device")
 			f.publish(0, "full", "third")
@@ -2078,7 +2010,7 @@ func TestWhatFallsDueDuringAStorageProbeFollowsIt(t *testing.T) {
 			targets.ObserveNoSpace("offline", "No space left on device")
 			f.at(271)
 			f.expectStarts("healthy", 242, 270)
-			f.expectStarts("offline", 237, 270)
+			f.expectStarts("offline", 237)
 		})
 	})
 	t.Run("a full disk on another instance, between rounds", func(t *testing.T) {

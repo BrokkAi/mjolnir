@@ -64,6 +64,16 @@ printf 'logical.cores=%s\n' "$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc)"
 df -B1 -P -- "$1" | awk 'NR == 2 { print "disk.total=" $2 }'
 `
 
+// ec2StoragePaths is where Mjolnir writes on an EC2 instance besides its
+// workspace.
+var ec2StoragePaths = [5]string{
+	core.RemoteWorkersDirectory,
+	core.RemoteProfilesDirectory,
+	core.RemoteCacheDirectory,
+	core.DefaultBuildCacheDirectory,
+	core.TemporaryDirectory,
+}
+
 // SSHHostCapacityCommand samples a host's CPU and memory. Its free space is
 // measured by SSHHostStorageCommand, a command of its own: `df` on a mount
 // that stops answering hangs until the probe's deadline, and that must not
@@ -135,25 +145,17 @@ printf '%s\n' "$cpu" | awk '
 printf 'logical.cores=%s\n' "$cores"
 `
 
-// AWSAllocatedCapacityCommand samples an EC2 instance's memory, cores and
-// workspace disk size.
 func AWSAllocatedCapacityCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
 	if locator.Kind != core.TargetsTargetLocatorAwsEc2 {
 		return core.CommandSpec{}, errors.New("AWS allocated-capacity probes require an EC2 locator")
 	}
-	args := []string{"sh", "-c", awsAllocatedCapacityScript, "sh", locator.Workspace}
-	return core.CommandOnLocator(core.SshTrafficClassControl, locator, sessionID, args, "sample EC2 allocated capacity")
-}
-
-// AWSStorageCommand measures the workspace and the session's other paths.
-func AWSStorageCommand(locator *core.TargetsTargetLocator, sessionID string, storagePaths []string) (core.CommandSpec, error) {
-	args := []string{"sh", "-c", core.StorageProbeScript, "sh", locator.Workspace}
-	for _, path := range storagePaths {
-		if path != locator.Workspace {
-			args = append(args, path)
-		}
+	args := []string{
+		"sh", "-c",
+		awsAllocatedCapacityScript + "\n" + core.StorageProbeScript,
+		"sh", locator.Workspace,
 	}
-	return core.CommandOnLocator(core.SshTrafficClassControl, locator, sessionID, args, "measure EC2 instance free space")
+	args = append(args, ec2StoragePaths[:]...)
+	return core.CommandOnLocator(core.SshTrafficClassControl, locator, sessionID, args, "sample EC2 allocated capacity")
 }
 
 // StorageSamples is the storage lines of a probe's output, as one sample for
@@ -239,7 +241,7 @@ func ParseHostCapacity(output []byte) (core.DeploymentCapacityUsage, error) {
 	}, nil
 }
 
-func ParseAWSAllocatedCapacity(output []byte) (core.DeploymentCapacityUsage, error) {
+func ParseAWSAllocatedCapacity(output []byte, host string) (core.DeploymentCapacityUsage, error) {
 	values := parseKeyValues(output)
 	memoryTotal, err := parseRequiredU64(values, "memory.total")
 	if err != nil {
@@ -257,7 +259,7 @@ func ParseAWSAllocatedCapacity(output []byte) (core.DeploymentCapacityUsage, err
 		MemoryTotalBytes: memoryTotal,
 		LogicalCores:     cores,
 		DiskTotalBytes:   &disk,
-		Storage:          []core.HostStorageSample{},
+		Storage:          StorageSamples(output, host),
 	}, nil
 }
 

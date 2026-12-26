@@ -135,8 +135,9 @@ func StoredTargets(config *core.Config) core.Config {
 // whatever its target is configured as now (core.StateState.SessionStorage,
 // which needs state's environment-owner bindings): its engine storage, worker
 // root, project directory, staged profile and recorded build cache. They are
-// measured on the host the session's locator names, on every probe of it; an
-// EC2 session's on its instance, by the probe of the fleet it launched into. A
+// measured on the host the session's locator names, on every probe of it. An
+// EC2 session, chosen by its locator, is measured by the probe of the fleet it
+// launched into. A
 // host or fleet no configured target reaches (the target was removed or now
 // points elsewhere) is measured through an entry of its own, which has no
 // targets and is not published.
@@ -177,22 +178,30 @@ type liveStorage struct {
 	sessions map[string][]*core.SessionRecord
 	// ec2 are the EC2 sessions of each fleet, by the fleet's capacity entry
 	// ID, in session ID order.
-	ec2 map[string][]liveInstance
-}
-
-// liveInstance is an EC2 session and what it writes to on its instance.
-type liveInstance struct {
-	session *core.SessionRecord
-	paths   []string
+	ec2 map[string][]*core.SessionRecord
 }
 
 // liveSessionStorage reads each active session's paths once. A session that
-// has recorded no target yet is still being provisioned.
+// has recorded no target yet is still being provisioned. An EC2 session is
+// measured by its fleet's probe of its instance (AWSAllocatedCapacityCommand),
+// whose fixed directories hold the paths the session writes to.
 func liveSessionStorage(state *core.StateState) liveStorage {
-	live := liveStorage{local: []string{}, ssh: map[string][]string{}, sessions: map[string][]*core.SessionRecord{}, ec2: map[string][]liveInstance{}}
+	live := liveStorage{local: []string{}, ssh: map[string][]string{}, sessions: map[string][]*core.SessionRecord{}, ec2: map[string][]*core.SessionRecord{}}
 	sessions := slices.SortedFunc(state.Sessions.Values(), func(a, b *core.SessionRecord) int { return strings.Compare(a.ID, b.ID) })
 	for _, session := range sessions {
 		if !session.State.IsActive() || session.Target == nil {
+			continue
+		}
+		var local bool
+		switch session.Target.(type) {
+		case core.TargetLocatorLocalBare, core.TargetLocatorLocalPodman, core.TargetLocatorLocalDocker, core.TargetLocatorAppleContainer:
+			local = true
+		case core.TargetLocatorSshHostBare, core.TargetLocatorSshBare, core.TargetLocatorSshPodman, core.TargetLocatorSshDocker,
+			core.TargetLocatorSshAppleContainer, core.TargetLocatorSshNitro:
+			local = false
+		case core.TargetLocatorAwsEc2:
+			fleet := awsFleetID(session.TargetTemplateID)
+			live.ec2[fleet] = append(live.ec2[fleet], session)
 			continue
 		}
 		storage, err := state.SessionStorage(session)
@@ -202,25 +211,14 @@ func liveSessionStorage(state *core.StateState) liveStorage {
 			// This runs on every probe refresh, so it is not a WARN that
 			// would repeat for the same session.
 			slog.Debug("a live session's storage cannot be measured", "session_id", session.ID, "error", err)
+			continue
 		}
-		switch session.Target.(type) {
-		case core.TargetLocatorLocalBare, core.TargetLocatorLocalPodman, core.TargetLocatorLocalDocker, core.TargetLocatorAppleContainer:
-			if err == nil {
-				live.local = append(live.local, storage.Measured()...)
-			}
-		case core.TargetLocatorSshHostBare, core.TargetLocatorSshBare, core.TargetLocatorSshPodman, core.TargetLocatorSshDocker,
-			core.TargetLocatorSshAppleContainer, core.TargetLocatorSshNitro:
-			if err == nil {
-				live.ssh[storage.Host] = append(live.ssh[storage.Host], storage.Measured()...)
-				live.sessions[storage.Host] = append(live.sessions[storage.Host], session)
-			}
-		case core.TargetLocatorAwsEc2:
-			// The fleet's probe of the instance also reads its CPU and
-			// memory, so the instance is probed even when its
-			// directories cannot be named.
-			fleet := awsFleetID(session.TargetTemplateID)
-			live.ec2[fleet] = append(live.ec2[fleet], liveInstance{session: session, paths: storage.Measured()})
+		if local {
+			live.local = append(live.local, storage.Measured()...)
+			continue
 		}
+		live.ssh[storage.Host] = append(live.ssh[storage.Host], storage.Measured()...)
+		live.sessions[storage.Host] = append(live.sessions[storage.Host], session)
 	}
 	live.local = slices.DeleteFunc(sortedDedup(live.local), func(path string) bool { return path == "" })
 	for host, paths := range live.ssh {
@@ -287,7 +285,7 @@ func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, confi
 	for _, id := range sortedKeys(l.ec2) {
 		if !fleetCovered[id] {
 			extra = append(extra, core.DeploymentCapacityTarget{
-				ID: id, Host: l.ec2[id][0].session.TargetTemplateID, Kind: core.DeploymentCapacityKindAwsFleet, TargetIDs: []string{},
+				ID: id, Host: l.ec2[id][0].TargetTemplateID, Kind: core.DeploymentCapacityKindAwsFleet, TargetIDs: []string{},
 			})
 		}
 	}
@@ -329,30 +327,20 @@ func (l liveStorage) connectionsTo(name string, config *core.Config) ([]core.Ssh
 	return connections, nil
 }
 
-// addFleetProbes gives an AWS fleet one probe per live instance, which
-// measures what Mjolnir writes on any remote host and what the instance's
-// session writes.
-func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, instances []liveInstance) {
-	for _, instance := range instances {
-		session := instance.session
+// addFleetProbes gives an AWS fleet one probe per live instance.
+func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, sessions []*core.SessionRecord) {
+	for _, session := range sessions {
 		locator, err := BackendLocator(session.Target, session, config)
-		var command, storage core.CommandSpec
-		if err == nil && len(host.TargetIDs) != 0 {
-			command, err = AWSAllocatedCapacityCommand(&locator, session.ID)
-		}
+		var command core.CommandSpec
 		if err == nil {
-			paths := slices.DeleteFunc(sortedDedup(append(sshHostStoragePaths(), instance.paths...)), func(path string) bool { return path == "" })
-			storage, err = AWSStorageCommand(&locator, session.ID, paths)
+			command, err = AWSAllocatedCapacityCommand(&locator, session.ID)
 		}
 		if err != nil {
 			message := err.Error()
 			host.ProbeError = &message
 			continue
 		}
-		if len(host.TargetIDs) != 0 {
-			host.Probes = append(host.Probes, command)
-		}
-		host.StorageProbes = append(host.StorageProbes, storage)
+		host.Probes = append(host.Probes, command)
 	}
 }
 
@@ -442,8 +430,7 @@ func sortedDedup(paths []string) []string {
 	return slices.Compact(sorted)
 }
 
-// The directories Mjolnir writes to on an SSH host or EC2 instance whatever
-// runs there,
+// The directories Mjolnir writes to on an SSH host whatever runs there,
 // relative to the SSH user's home where they live there: the upload staging
 // and binary caches. Each is measured at its nearest existing ancestor.
 func sshHostStoragePaths() []string {

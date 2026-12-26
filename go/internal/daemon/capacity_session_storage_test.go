@@ -54,12 +54,13 @@ func summary(hosts []core.DeploymentCapacityTarget) string {
 	return strings.Join(lines, "\n\t")
 }
 
-// measures reports whether the storage probes or local paths name path.
+// measures is whether the host's probes or local paths name path. An EC2
+// fleet measures storage in its capacity probes.
 func measures(host core.DeploymentCapacityTarget, path string) bool {
 	if slices.Contains(host.LocalStoragePaths, path) {
 		return true
 	}
-	for _, probe := range host.StorageProbes {
+	for _, probe := range slices.Concat(host.Probes, host.StorageProbes) {
 		for _, argument := range probe.Args {
 			if strings.Contains(argument, path) {
 				return true
@@ -121,9 +122,11 @@ func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
 			config: capacityConfig(map[string]core.TargetTemplate{
 				"here": ec2Template,
 			}),
-			locator:  core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &address},
-			hostID:   "aws:here",
-			wantPath: []string{core.RemoteWorkersDirectory + "/live-session", core.AWSWorkspace("live-session"), core.RemoteProfilesDirectory + "/live-session"},
+			locator: core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &address},
+			hostID:  "aws:here",
+			// The instance's probe measures the session's workspace and the
+			// directories that hold its worker root and profile.
+			wantPath: []string{core.AWSWorkspace("live-session"), core.RemoteWorkersDirectory, core.RemoteProfilesDirectory},
 		},
 		{
 			name: "ssh bare",
@@ -208,7 +211,6 @@ func TestCapacityPollerMeasuresASessionOnTheHostItRunsOnNotWhereItsTargetIsNow(t
 // now.
 func TestCapacityPollerMeasuresTheBuildCacheASessionRecorded(t *testing.T) {
 	configured := "/srv/mbx-new"
-	address := "10.0.0.5"
 	cases := []struct {
 		name     string
 		template core.TargetTemplate
@@ -223,14 +225,12 @@ func TestCapacityPollerMeasuresTheBuildCacheASessionRecorded(t *testing.T) {
 		{"ssh podman, none configured",
 			core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "box.test"}},
 			core.TargetLocatorSshPodman{Host: "box.test"}, core.SessionBuildCache{Host: "ssh:box.test", Directory: "/srv/mbx-old"}},
-		{"aws ec2, none configured", ec2Template, core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &address},
-			core.SessionBuildCache{Host: address, Directory: "/srv/mbx-old"}},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			config := capacityConfig(map[string]core.TargetTemplate{"pod": test.template})
 			records := core.NewStateState()
-			session := liveSessionOn("live-session", "pod", test.locator, "")
+			session := liveSessionOn("live", "pod", test.locator, "")
 			session.BuildCache = &test.cache
 			records.Sessions.Insert(session.ID, session)
 			records.EnvironmentOwners.Insert(session.ID, session.ID)
