@@ -1061,6 +1061,96 @@ func TestAControllerAnswerWordsItsRefusalAndHidesWhyItCouldNotComplete(t *testin
 	}
 }
 
+// A browser reads a failed project discovery as how many errors it reported,
+// in its own language, beside the projects and locations that did load; the
+// host profile directories and error chains of the daemon's list are for a
+// terminal, which authenticates over loopback. Answering either, at once and
+// again, leaves the catalog the controller holds as it was.
+func TestAFailedProjectCatalogTellsABrowserOnlyHowManyErrorsDiscoveryReported(t *testing.T) {
+	diagnostics := []string{
+		"Claude profile /home/private/.claude: read recent projects: open /home/private/.claude/projects: permission denied",
+		"/home/private/work/app: git rev-parse failed: ssh: connect to host builder.invalid port 22: Connection refused",
+	}
+	catalog := core.ProjectCatalogView{
+		Projects: []core.SavedProject{{BundleID: "bundle-1", Name: "app"}},
+		Locations: []core.ProjectLocation{{
+			Host: "local", Directory: "/home/user/app", CheckoutRoot: "/home/user/app",
+			RepositoryRoot: "/home/user/app", SeenAt: "2026-12-26T00:00:00Z",
+		}},
+		Status: core.ProjectCatalogStatus{State: core.ProjectCatalogStateFailed, Errors: slices.Clone(diagnostics)},
+	}
+	wantProjects, err := json.Marshal(catalog.Projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLocations, err := json.Marshal(catalog.Locations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := apiOptionsWithClientState(t, &FakeBackend{projectCatalog: &catalog}, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("terminal-token")
+	handler := serve(server.options)
+	type answer struct {
+		Projects  json.RawMessage `json:"projects"`
+		Locations json.RawMessage `json:"locations"`
+		Status    struct {
+			State  string   `json:"state"`
+			Errors []string `json:"errors"`
+		} `json:"status"`
+	}
+	type call struct {
+		name, method, path, authorization, language string
+		errors                                      []string
+	}
+	var calls []call
+	for _, endpoint := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/projects"},
+		{http.MethodPost, "/api/v1/projects?retry=true"},
+	} {
+		calls = append(calls,
+			call{"terminal", endpoint.method, endpoint.path, "Bearer terminal-token", "fr", diagnostics},
+			call{"browser en", endpoint.method, endpoint.path, apiBearer["Authorization"], "en",
+				[]string{"Project discovery reported 2 errors. See daemon logs for details."}},
+			call{"browser fr", endpoint.method, endpoint.path, apiBearer["Authorization"], "fr",
+				[]string{"La découverte des projets a signalé 2 erreurs. Consultez les journaux du démon pour plus de détails."}},
+		)
+	}
+	check := func(test call, response *httptest.ResponseRecorder) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s %s %s: status = %d, want 200: %s", test.method, test.path, test.name, response.Code, response.Body.String())
+		}
+		var got answer
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s %s %s: %v: %s", test.method, test.path, test.name, err, response.Body.String())
+		}
+		if got.Status.State != "failed" || !slices.Equal(got.Status.Errors, test.errors) {
+			t.Errorf("%s %s %s: status = %+v, want failed with %q", test.method, test.path, test.name, got.Status, test.errors)
+		}
+		requireJSONEqual(t, string(got.Projects), string(wantProjects))
+		requireJSONEqual(t, string(got.Locations), string(wantLocations))
+	}
+	send := func(test call) *httptest.ResponseRecorder {
+		return request(handler, test.method, test.path,
+			map[string]string{"Authorization": test.authorization, "Accept-Language": test.language}, "")
+	}
+	for _, test := range calls {
+		check(test, send(test))
+	}
+	inFlight := make([]*pending[*httptest.ResponseRecorder], 0, 4*len(calls))
+	for range 4 {
+		for _, test := range calls {
+			inFlight = append(inFlight, spawnRequest(func() *httptest.ResponseRecorder { return send(test) }))
+		}
+	}
+	for index, response := range inFlight {
+		check(calls[index%len(calls)], response.Await(t))
+	}
+	if !slices.Equal(catalog.Status.Errors, diagnostics) {
+		t.Errorf("the controller's catalog errors = %q, want %q", catalog.Status.Errors, diagnostics)
+	}
+}
+
 func TestSuspendHistoryOnlyAcceptsBothHttpShapesAndRefusesConflictingModes(t *testing.T) {
 	for _, payload := range []string{
 		`{"history_only":true}`,

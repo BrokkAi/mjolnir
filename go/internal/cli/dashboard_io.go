@@ -1604,7 +1604,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.controller.State.MountHistory = history
 		c.dashboard.ApplyMountHistory(mountHistoryMap(history))
 		c.dashboard.ApplyProjectCatalogStatus(update.catalog.Status)
-		if summary := update.catalog.Status.FailureSummary(); summary != nil {
+		if summary := update.catalog.Status.FailureSummary(l10n.Current()); summary != nil {
 			c.dashboard.SetNotice(*summary)
 		} else {
 			c.dashboard.SetNotice(l10n.T("Recent projects refreshed."))

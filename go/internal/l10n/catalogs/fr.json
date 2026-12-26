@@ -3183,6 +3183,10 @@
     "Project directory on the daemon host (defaults to the recorded directory)": "Répertoire du projet sur l'hôte du démon (par défaut, le répertoire enregistré)",
     "Project directory:": "Répertoire du projet :",
     "Project discovery failed: %s": "Échec de la découverte des projets : %s",
+    "Project discovery reported %d error. See daemon logs for details.": {
+      "one": "La découverte des projets a signalé %d erreur. Consultez les journaux du démon pour plus de détails.",
+      "other": "La découverte des projets a signalé %d erreurs. Consultez les journaux du démon pour plus de détails."
+    },
     "Project memory index %s unavailable: %s": "Index de la mémoire du projet %s indisponible : %s",
     "Project root on daemon host:": "Racine du projet sur l'hôte du démon :",
     "Project:": "Projet :",
