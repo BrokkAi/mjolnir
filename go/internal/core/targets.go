@@ -1299,9 +1299,30 @@ func validateMountSource(source string) error {
 // engine would split, and no destination is configured twice. A session
 // record is loaded with validateStoredAdditionalMounts instead, so a mount
 // saved before these checks cannot make its session unlistable; it is
-// refused here when the session next resumes or its settings change.
+// refused here when the session next launches with it or its settings
+// change (ValidateRequestedAdditionalMounts).
 func ValidateAdditionalMounts(mounts []AdditionalMount) error {
 	return validateAdditionalMounts(mounts, true)
+}
+
+// ValidateRequestedAdditionalMounts checks the directories a Resume or Move
+// of a session that has saved ones asks target to start with. Where target
+// attaches directories, the launch reads every one, so each gets the launch
+// checks. A Nitro sandbox attaches none: a directory the session has saved
+// stays on its record for a later launch that attaches it, and keeps only the
+// structure a stored record keeps. A directory the request adds is accepted
+// here, so it gets the launch checks wherever it goes.
+func ValidateRequestedAdditionalMounts(target TargetTemplate, saved, requested []AdditionalMount) error {
+	if OffersAttachedDirectories(target) {
+		return ValidateAdditionalMounts(requested)
+	}
+	added := slices.DeleteFunc(slices.Clone(requested), func(mount AdditionalMount) bool {
+		return slices.Contains(saved, mount)
+	})
+	if err := ValidateAdditionalMounts(added); err != nil {
+		return err
+	}
+	return validateStoredAdditionalMounts(requested)
 }
 
 // validateStoredAdditionalMounts is the structure every stored mount keeps:

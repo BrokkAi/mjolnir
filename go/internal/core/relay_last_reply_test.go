@@ -124,3 +124,140 @@ func TestRelayLastReplyPromptStarts(t *testing.T) {
 		})
 	}
 }
+
+// A reply that draws nothing (VisibleTextBlank) never names the turn's reply,
+// however its text is split into chunks: an escape sequence left open by one
+// chunk is still open in the next.
+func TestRelayLastReplyIgnoresRepliesThatDrawNothingAtEverySplit(t *testing.T) {
+	idA, idB := acpschema.MessageId("A"), acpschema.MessageId("B")
+	chunk := func(id *acpschema.MessageId, rating, text string) RelayObservationSessionUpdate {
+		return RelayObservationSessionUpdate{RatingItem: rating, Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: id, Content: credentialsTextBlock(text)}}}
+	}
+	type reply struct {
+		id     *acpschema.MessageId
+		rating string
+	}
+	paths := map[string]struct{ a, b reply }{
+		"named":           {reply{id: &idA}, reply{id: &idB}},
+		"rated":           {reply{rating: "agent:A"}, reply{rating: "agent:B"}},
+		"unrated unnamed": {reply{id: &idA}, reply{}},
+	}
+	// replay sends A's visible answer at ordinal 3, then B's text split at
+	// rune index split into chunks at ordinals 4 and 5 (one chunk when the
+	// split is at either end).
+	replay := func(t *testing.T, a, b reply, text string, split int) *RelaySnapshot {
+		t.Helper()
+		s := NewRelaySnapshot("s")
+		s.Execution = RelayExecutionStateRunning
+		s.resetLastReplyItem()
+		send := func(r reply, text string, ordinal uint64) {
+			event := chunk(r.id, r.rating, text)
+			if _, err := s.ApplySessionUpdate(&event, ordinal, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		send(a, "answer", 3)
+		runes := []rune(text)
+		ordinal := uint64(4)
+		for _, part := range []string{string(runes[:split]), string(runes[split:])} {
+			if part != "" {
+				send(b, part, ordinal)
+				ordinal++
+			}
+		}
+		return &s
+	}
+	blank := []string{
+		"\x1b[0m",
+		"\x1b]0;build title\x07",
+		"\x1b]0;build title\x1b\\",
+		"\u200f\u200e \n\x1b[1m\t\x1b[0m",
+	}
+	for name, path := range paths {
+		for _, text := range blank {
+			for split := range len([]rune(text)) + 1 {
+				t.Run(fmt.Sprintf("%s/%q/%d", name, text, split), func(t *testing.T) {
+					s := replay(t, path.a, path.b, text, split)
+					if s.LastReplyItemID != "agent:A" || s.LastReplyItemOrdinal != 3 || !s.LastReplyItemKnown {
+						t.Fatalf("reply = %q at %d (known %v), want agent:A at 3", s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown)
+					}
+				})
+			}
+		}
+	}
+	// B draws "done" after an OSC title: it names the reply from the chunk
+	// holding its first drawn rune.
+	text := "\x1b]0;title\x07done"
+	first := len([]rune(text)) - len("done")
+	for split := range len([]rune(text)) + 1 {
+		t.Run(fmt.Sprintf("visible/%d", split), func(t *testing.T) {
+			s := replay(t, reply{id: &idA}, reply{id: &idB}, text, split)
+			want := uint64(4)
+			if split > 0 && split <= first {
+				want = 5
+			}
+			if s.LastReplyItemID != "agent:B" || s.LastReplyItemOrdinal != want {
+				t.Fatalf("reply = %q at %d, want agent:B at %d", s.LastReplyItemID, s.LastReplyItemOrdinal, want)
+			}
+		})
+	}
+}
+
+// An escape left open by a reply without a name ends with that reply: the
+// next unnamed reply after a tool call, a new turn or a cleared context
+// draws its own text. A named reply's escape continues across a tool call.
+func TestRelayLastReplyUnnamedEscapeEndsWithItsReply(t *testing.T) {
+	idA, idB := acpschema.MessageId("A"), acpschema.MessageId("B")
+	text := func(id *acpschema.MessageId, text string) *RelayObservationSessionUpdate {
+		return &RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: id, Content: credentialsTextBlock(text)}}}
+	}
+	toolCall := &RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{ToolCallID: "tool", Title: "build"}}}
+	apply := func(t *testing.T, s *RelaySnapshot, event *RelayObservationSessionUpdate, ordinal uint64) bool {
+		t.Helper()
+		changed, err := s.ApplySessionUpdate(event, ordinal, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return changed
+	}
+	breaks := map[string]func(*testing.T, *RelaySnapshot){
+		"tool call": func(t *testing.T, s *RelaySnapshot) {
+			if !apply(t, s, toolCall, 5) {
+				t.Fatal("closing the unnamed escape was not reported as a change")
+			}
+		},
+		"next turn":       func(_ *testing.T, s *RelaySnapshot) { s.resetLastReplyItem() },
+		"context cleared": func(_ *testing.T, s *RelaySnapshot) { s.applyContextClearedAssessment(5) },
+	}
+	for name, end := range breaks {
+		t.Run(name, func(t *testing.T) {
+			snapshot := NewRelaySnapshot("s")
+			s := &snapshot
+			s.Execution = RelayExecutionStateRunning
+			s.resetLastReplyItem()
+			apply(t, s, text(&idA, "answer"), 3)
+			apply(t, s, text(nil, "\x1b]0;title"), 4)
+			if s.LastReplyItemID != "agent:A" || !s.LastReplyItemKnown {
+				t.Fatalf("open title named the reply: %+v", s)
+			}
+			end(t, s)
+			apply(t, s, text(nil, "Done."), 6)
+			if s.LastReplyItemKnown || s.ReplyEscape != "" {
+				t.Fatalf("unnamed reply after %s drew nothing: known %v, escape %q", name, s.LastReplyItemKnown, s.ReplyEscape)
+			}
+		})
+	}
+	t.Run("named across tool call", func(t *testing.T) {
+		snapshot := NewRelaySnapshot("s")
+		s := &snapshot
+		s.Execution = RelayExecutionStateRunning
+		s.resetLastReplyItem()
+		apply(t, s, text(&idA, "answer"), 3)
+		apply(t, s, text(&idB, "\x1b]0;ti"), 4)
+		apply(t, s, toolCall, 5)
+		apply(t, s, text(&idB, "tle\x07"), 6)
+		if s.LastReplyItemID != "agent:A" || s.LastReplyItemOrdinal != 3 {
+			t.Fatalf("reply = %q at %d, want agent:A at 3", s.LastReplyItemID, s.LastReplyItemOrdinal)
+		}
+	})
+}

@@ -815,7 +815,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if len(destinationMounts) != 0 && !historyHostFound {
 		return none, errors.New("attached resources are unsupported for this target")
 	}
-	if err := core.ValidateAdditionalMounts(destinationMounts); err != nil {
+	if err := core.ValidateRequestedAdditionalMounts(targetTemplate, previous.AdditionalMounts, destinationMounts); err != nil {
 		return none, err
 	}
 	historyMounts := slices.Clone(destinationMounts)

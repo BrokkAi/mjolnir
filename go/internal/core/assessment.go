@@ -935,6 +935,8 @@ type Checkpoint struct {
 	LastReplyItemID      string `json:"last_reply_item_id,omitempty"`
 	LastReplyItemOrdinal uint64 `json:"last_reply_item_ordinal,omitempty"`
 	LastReplyItemKnown   bool   `json:"last_reply_item_known,omitempty"`
+	ReplyEscapeItem      string `json:"reply_escape_item,omitempty"`
+	ReplyEscape          string `json:"reply_escape,omitempty"`
 
 	PendingRatings   map[string]SharedSnapshot[TurnAssessment] `json:"pending_ratings,omitempty"`
 	PublishedRatings map[string]MessagePosition                `json:"published_ratings,omitempty"`
