@@ -798,6 +798,9 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 		body  core.TranscriptBody
 	}{
 		{"user message", core.TranscriptBodyUser{Content: []json.RawMessage{transcriptTestJSON(map[string]any{"type": "text", "text": hostile})}}},
+		{"agent message", core.TranscriptBodyAgent{Chunks: []json.RawMessage{transcriptTestJSON(map[string]any{"content": map[string]any{"type": "text", "text": hostile}})}}},
+		{"thought", core.TranscriptBodyThought{Chunks: []json.RawMessage{transcriptTestJSON(map[string]any{"content": map[string]any{"type": "text", "text": hostile}})}}},
+		{"plan", core.TranscriptBodyPlan{Plan: transcriptTestJSON(map[string]any{"entries": []map[string]any{{"content": hostile, "priority": "high", "status": "pending"}}})}},
 		{"plan proposal", core.TranscriptBodyPlanProposal{ProposalID: "golden", Plan: hostile}},
 		{"system message", core.TranscriptBodySystem{Text: hostile}},
 	} {
@@ -808,8 +811,11 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 			LastChangedAtMs: 1,
 			Body:            row.body,
 		}
+		// A reader is drawn the text; the transcript API keeps it as written.
 		fmt.Fprintf(&output, "=== %s (transcript row) ===\n", row.label)
-		fmt.Fprintf(&output, "%s\n", TranscriptItemText(&item))
+		fmt.Fprintf(&output, "%s\n", TranscriptItemDrawnText(&item))
+		fmt.Fprintf(&output, "=== %s (transcript data) ===\n", row.label)
+		fmt.Fprintf(&output, "%q\n", TranscriptItemText(&item))
 	}
 	diff := acp.Diff{Path: "/workspace/new.txt", NewText: "one\ntwo\n"}
 	fmt.Fprintf(&output, "=== new file diff detail (transcript row) ===\n")

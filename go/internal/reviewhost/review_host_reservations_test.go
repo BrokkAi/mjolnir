@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
@@ -72,7 +73,7 @@ func (e *reservingEnvironment) ResolveChoice(ctx context.Context, sessionID stri
 
 func (e *reservingEnvironment) Check(session, profile string) error {
 	if profile == e.failingCheck {
-		return errors.New("profile " + profile + " is not signed in")
+		return core.RefusalPreconditionf("Settings")
 	}
 	return e.fakeEnvironment.Check(session, profile)
 }
@@ -145,6 +146,10 @@ func TestABriefWriterThatFailsItsCheckReleasesItsPlacementAndTheReviewRuns(t *te
 	reserved := environment.reservations()
 	if len(reserved) != 2 {
 		t.Fatalf("%d placements were reserved, want the reviewer's and the writer's", len(reserved))
+	}
+	notice := nextRecordedNotice(t, manager)
+	if notice.Words == nil || notice.Words.In(l10n.For("fr")) != "Relecture lancée sans note de relations : Paramètres" {
+		t.Fatalf("lost the translated reason for skipping the brief: %+v", notice)
 	}
 	requireOnlyReleased(t, "the brief writer that failed its check", reserved[1])
 	requireCommitted(t, "the reviewer that was registered", reserved[0])

@@ -30,13 +30,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// StartRefusal is why a review could not start: a sentence for a person. It
-// is an error; every error a Go function returns where Rust's is a
-// StartRefusal is a StartRefusal value.
-type StartRefusal string
-
-// Error is Rust's Display.
-func (r StartRefusal) Error() string { return string(r) }
+// StartRefusal is why a review could not start: a refusal whose sentence is
+// written for the person who asked.
+func StartRefusal(reason string) core.Refusal { return core.RefusalPrecondition(reason) }
 
 // ReviewConfigSource reads the current per-session review configuration
 // without blocking the host.

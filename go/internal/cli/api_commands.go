@@ -2822,9 +2822,9 @@ func printTranscript(ctx context.Context, api *apiClient, args transcriptArgs, r
 		fmt.Printf("[%d] %s\n", item.Seq, core.VisibleReport(item.Role))
 		// item.Text is the API's English; the body says it in the reader's
 		// language.
-		text := transcripttext.TranscriptItemTextIn(&core.TranscriptItem{StableID: item.StableID, Position: item.Position, Body: item.Body}, l10n.Current())
+		text := transcripttext.TranscriptItemDrawnTextIn(&core.TranscriptItem{StableID: item.StableID, Position: item.Position, Body: item.Body}, l10n.Current())
 		if strings.TrimSpace(text) != "" {
-			fmt.Println(core.SanitizeTerminalText(strings.TrimRight(text, rustWhitespace)))
+			fmt.Println(strings.TrimRight(text, rustWhitespace))
 		}
 		fmt.Println()
 	}

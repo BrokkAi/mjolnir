@@ -16,7 +16,7 @@ import (
 
 // BriefSkippedNotice is what the requester is told when the reviewers run
 // without a brief.
-func BriefSkippedNotice(reason string) l10n.Message {
+func BriefSkippedNotice(reason any) l10n.Message {
 	return l10n.Msg("Review started without a relation brief: %s", reason)
 }
 
@@ -282,8 +282,8 @@ func (s *HostState) StateSaved(sessionID string, completion PersistenceCompletio
 			Answer(slot.StartReply, nil)
 			slot.StartReply = nil
 		}
-		if briefSkipped != nil {
-			s.RecordNotice(sessionID, BriefSkippedNotice(*briefSkipped))
+		if !briefSkipped.IsZero() {
+			s.RecordNotice(sessionID, briefSkipped)
 		}
 		s.Run(key, pending.Requests)
 	case PersistenceCompletionClose:
