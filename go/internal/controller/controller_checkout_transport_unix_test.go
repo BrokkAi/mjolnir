@@ -1,0 +1,113 @@
+//go:build unix
+
+package controller
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// transportOnlyCheckout is a checkout whose origin, fakehost:remote.git,
+// plain Git reaches only through the checkout's own configuration: a
+// core.sshCommand relative to the worktree root, ssh.variant, and an
+// insteadOf rule that matches its own result, so the accepted URL, which
+// `remote get-url` printed, is rewritten again when given back to Git.
+// head and next are commits on the remote's main and topic.
+func transportOnlyCheckout(t *testing.T) (checkout, accepted, head, next string) {
+	t.Helper()
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_SSH_COMMAND", "")
+	requireNoError(t, os.Unsetenv("GIT_SSH_COMMAND"))
+	root := t.TempDir()
+	remote := filepath.Join(root, "remote.git")
+	checkout = filepath.Join(root, "checkout")
+	store.TestGit(root, []string{"init", "-q", "--bare", remote})
+	store.TestGit(remote, []string{"config", "uploadpack.allowAnySHA1InWant", "true"})
+	store.TestGit(root, []string{"init", "-q", checkout})
+	commit := func() string {
+		store.TestGit(checkout, []string{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "commit"})
+		return strings.TrimSpace(store.TestGit(checkout, []string{"rev-parse", "HEAD"}))
+	}
+	head = commit()
+	store.TestGit(checkout, []string{"push", "-q", remote, "HEAD:refs/heads/main"})
+	next = commit()
+	store.TestGit(checkout, []string{"push", "-q", remote, "HEAD:refs/heads/topic"})
+	requireNoError(t, os.WriteFile(filepath.Join(checkout, ".git", "fake-ssh"), []byte("#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n"), 0o755))
+	store.TestGit(checkout, []string{"remote", "add", "origin", "fakehost:remote.git"})
+	store.TestGit(checkout, []string{"config", "core.sshCommand", ".git/fake-ssh"})
+	store.TestGit(checkout, []string{"config", "ssh.variant", "simple"})
+	store.TestGit(checkout, []string{"config", "url.fakehost:" + root + "/.insteadOf", "fakehost:"})
+	accepted = strings.TrimSpace(store.TestGit(checkout, []string{"remote", "get-url", "origin"}))
+	return checkout, accepted, head, next
+}
+
+func checkoutDigest(t *testing.T, dir string) string {
+	t.Helper()
+	var digest strings.Builder
+	requireNoError(t, filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		content, err := os.ReadFile(path)
+		digest.WriteString(path + "\x00" + string(content) + "\x00")
+		return err
+	}))
+	return digest.String()
+}
+
+// The checkpoint base check fetches each missing commit into its own
+// preflight repository with the configuration of the project's local
+// checkout (#3131), and leaves the checkout as it was: a depth-1, filtered
+// fetch into it would change its shallow and promisor state. Unix only: the
+// SSH command is a shell script.
+func TestCheckpointBaseCheckUsesTheCheckoutsTransportConfiguration(t *testing.T) {
+	checkout, accepted, head, next := transportOnlyCheckout(t)
+	preflight := filepath.Join(t.TempDir(), "repository.git")
+	store.TestGit(filepath.Dir(preflight), []string{"init", "-q", "--bare", preflight})
+	before := checkoutDigest(t, checkout)
+	fetch, err := prepareSourceCommitFetch(core.ProcessExecutor{}, preflight, &core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, nil)
+	requireNoError(t, err)
+	for _, commit := range []string{head, next} {
+		output, err := fetchSourceCommit(core.ProcessExecutor{}, fetch, commit)
+		requireNoError(t, err)
+		if output.Status != 0 {
+			t.Fatalf("fetch exited with %d: %s", output.Status, output.Stderr)
+		}
+		store.TestGit(preflight, []string{"cat-file", "-e", commit + "^{commit}"})
+	}
+	if checkoutDigest(t, checkout) != before {
+		t.Fatal("the base check changed the checkout")
+	}
+}
+
+// The publication check asks how Git rewrites the source and reads the
+// advertisement with the configuration of the repository's local checkout
+// (#3131). Both read the same configuration and address, so a URL the
+// checkout's insteadOf rule rewrites fails the identity check instead of
+// validating one URL while the refs come from another. Unix only: the SSH
+// command is a shell script.
+func TestWorkspacePublicationUsesTheCheckoutsTransportConfiguration(t *testing.T) {
+	checkout, accepted, head, _ := transportOnlyCheckout(t)
+	before := checkoutDigest(t, checkout)
+	check := func(fetchURL string) error {
+		project := core.ProjectBundleSnapshot{
+			Bundle:         core.ProjectBundle{Repositories: []core.ProjectRepository{{ID: "app", Local: &checkout}}},
+			NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: fetchURL}},
+		}
+		evidence := map[string][]publicationEvidence{"app": {{origin: fetchURL, heads: []string{head}}}}
+		return checkWorkspacePublication(core.ProcessExecutor{}, &project, evidence)
+	}
+	requireNoError(t, check(accepted))
+	if err := check("fakehost:remote.git"); err == nil || !strings.Contains(err.Error(), "identity") {
+		t.Fatalf("a URL the checkout rewrites: %v, want the identity check to fail", err)
+	}
+	if checkoutDigest(t, checkout) != before {
+		t.Fatal("the publication check changed the checkout")
+	}
+}

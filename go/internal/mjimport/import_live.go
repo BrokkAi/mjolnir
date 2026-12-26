@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -59,7 +60,16 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 	if err := initImportScratch(path, scratch); err != nil {
 		return "", err
 	}
-	list, err := core.UnattendedRemoteGit(url, []string{"-C", scratch, "ls-remote", "--", url, "refs/heads/*", "refs/tags/*"}, network)
+	// Both network commands read the same configuration, so the fetch
+	// reaches the source the listing read.
+	source, err := core.ScratchCheckoutSource(network, path, scratch, url)
+	if network.CancellationRequested() {
+		return "", errImportCancelled
+	}
+	if err != nil {
+		return "", err
+	}
+	list, err := core.UnattendedRemoteGit(url, slices.Concat(source.Args, []string{"ls-remote", "--", source.Address, "refs/heads/*", "refs/tags/*"}), network)
 	var out core.CommandOutput
 	if err == nil {
 		out, err = network.ExecuteWithStdin(&list, bytes.NewReader(nil))
@@ -126,7 +136,7 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 			slog.Warn("advertised commits still missing after fetch, falling back to the checkout's refs", "repository", path, "source", core.DisplayURL(url))
 			return "", errImportSourceUnavailable
 		}
-		fetch, err := core.UnattendedRemoteGit(url, []string{"-C", scratch, "fetch", "--filter=tree:0", "--no-tags", "--no-write-fetch-head", "--refmap=", "--no-recurse-submodules", "--stdin", "--", url}, network)
+		fetch, err := core.UnattendedRemoteGit(url, slices.Concat(source.Args, []string{"fetch", "--filter=tree:0", "--no-tags", "--no-write-fetch-head", "--refmap=", "--no-recurse-submodules", "--stdin", "--", source.Address}), network)
 		var result core.CommandOutput
 		if err == nil {
 			result, err = network.ExecuteWithStdin(&fetch, &missing)
