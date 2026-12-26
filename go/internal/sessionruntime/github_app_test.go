@@ -370,7 +370,10 @@ func TestRepositoryAppTokenDistinguishesProviderFailuresFromMissingCoverage(t *t
 		warm []string
 		// permissions asks for session and token permissions, so the
 		// installation's details are read before the exchange.
-		permissions               bool
+		permissions bool
+		// narrowGrant is an installation that grants only metadata, below
+		// the permissions asked for.
+		narrowGrant               bool
 		detailsStatus, mintStatus int
 		// Each outcome is none, token, or text of the error. The watch
 		// covers a bundle of one repository; admission accepts on "".
@@ -401,6 +404,14 @@ func TestRepositoryAppTokenDistinguishesProviderFailuresFromMissingCoverage(t *t
 		{
 			name: "installation removed", permissions: true, pins: map[string]uint64{"acme": 77331}, excluded: map[string]reply{"acme/external": notFound}, detailsStatus: 404,
 			watch: none, session: none, cli: "acme/external: no GitHub App installation was found",
+		},
+		{
+			name: "permission above the grant, repository excluded", permissions: true, narrowGrant: true, excluded: map[string]reply{"acme/external": notFound},
+			watch: none, session: none, cli: "acme/external: no GitHub App installation was found",
+		},
+		{
+			name: "permission above the grant, repository covered", permissions: true, narrowGrant: true,
+			watch: `grants none for permission "contents"`, session: `grants none for permission "contents"`, cli: `grants none for permission "contents"`,
 		},
 		{
 			name: "invalid exchange of a covered repository", mintStatus: 422,
@@ -490,7 +501,11 @@ func TestRepositoryAppTokenDistinguishesProviderFailuresFromMissingCoverage(t *t
 					w.WriteHeader(test.detailsStatus)
 					return
 				}
-				githubAppWriteJSON(w, map[string]any{"id": 77331, "permissions": map[string]string{"contents": "write"}})
+				granted := map[string]string{"contents": "write"}
+				if test.narrowGrant {
+					granted = map[string]string{"metadata": "read"}
+				}
+				githubAppWriteJSON(w, map[string]any{"id": 77331, "permissions": granted})
 			})
 			mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
 				mints.Add(1)

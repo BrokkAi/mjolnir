@@ -877,8 +877,9 @@ func repositoryAppToken(ctx context.Context, provider *GithubAppTokenProvider, a
 // installation, not the repositories it includes, and GitHub refuses an
 // exchange for a repository the installation does not include with the same
 // HTTP 422 as any other invalid exchange (or 404 once the installation is
-// gone). So a refused exchange asks GitHub for each repository's
-// installation: one it does not find is repositoryNotCoveredByApp, naming
+// gone), and a permission the installation does not grant is refused before
+// GitHub sees the repositories. So a refused exchange asks GitHub for each
+// repository's installation: one it does not find is repositoryNotCoveredByApp, naming
 // it; one in another installation means the owner's installation is stale,
 // which is an error; when all are still in it, the refusal stands.
 func (p *GithubAppTokenProvider) tokenForRepositories(ctx context.Context, installationID uint64, repositories []core.GithubRepository, permissions *core.GithubPermissionSet) (string, error) {
@@ -888,7 +889,8 @@ func (p *GithubAppTokenProvider) tokenForRepositories(ctx context.Context, insta
 	}
 	token, err := p.TokenForInstallation(ctx, installationID, names, permissions)
 	var rejected exchangeRejected
-	if !errors.As(err, &rejected) || len(repositories) == 0 {
+	var grant permissionGrantError
+	if !(errors.As(err, &rejected) || errors.As(err, &grant)) || len(repositories) == 0 {
 		return token, err
 	}
 	var uncovered []string
