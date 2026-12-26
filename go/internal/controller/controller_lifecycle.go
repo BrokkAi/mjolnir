@@ -134,7 +134,9 @@ func (c *checkpointWorkerUpgradeContext) Unwrap() []error {
 // when the worker cannot be upgraded for the final checkpoint. The daemon
 // decides it from who asked, not from how the stop settles: a person's
 // Suspend of a sub-agent closes it for good, as its parent's close does, but
-// only the person can pass --without-checkpoint.
+// only the person can pass --without-checkpoint. The refusal names only that
+// step: the published failure adds the advice to retry the action, and a
+// failed Move adds its own (#3064).
 type CheckpointRetry int
 
 const (
@@ -146,24 +148,19 @@ const (
 	CheckpointRetryWithoutCheckpoint
 )
 
-func checkpointWorkerUpgradeError(errorArg error, checkpointing, move bool, retry CheckpointRetry) error {
+func checkpointWorkerUpgradeError(errorArg error, checkpointing bool, retry CheckpointRetry) error {
 	if !checkpointing {
 		return errorArg
 	}
 	cause := &checkpointWorkerUpgradeContext{source: errorArg}
-	if move {
-		return core.RefusalPreconditionf(
-			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.",
-		).Wrap(cause)
-	}
 	switch retry {
 	case CheckpointRetryWithoutCheckpoint:
 		return core.RefusalPreconditionf(
-			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.",
+			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure, or pass --without-checkpoint to skip the checkpoint.",
 		).Wrap(cause)
 	case CheckpointRetryAfterRepair:
 		return core.RefusalPreconditionf(
-			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try again.",
+			"Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure.",
 		).Wrap(cause)
 	}
 	panic(fmt.Sprintf("unclassified checkpoint retry %d", retry))
@@ -312,7 +309,7 @@ func deferBusySuspend(err error) error {
 
 // The result is the legacy sealed close's outcome when the close was already
 // sealed (second result true), and `Ok(None)` otherwise.
-func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend, interrupt bool, settlement SuspendSettlement, retry CheckpointRetry, mirrorSuspend, move bool, idleMove core.MovePurpose, relaySealed *bool) (bool, bool, error) {
+func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, hasBeforeClose bool, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend, interrupt bool, settlement SuspendSettlement, retry CheckpointRetry, mirrorSuspend bool, idleMove core.MovePurpose, relaySealed *bool) (bool, bool, error) {
 	userCancelled := func() bool {
 		return executor.CancellationRequested() && !executor.ShutdownInterrupted()
 	}
@@ -500,7 +497,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 							if CheckpointWasDeferred(upgrade) {
 								return upgrade
 							}
-							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend, move, retry)
+							return checkpointWorkerUpgradeError(upgrade, mirrorSuspend, retry)
 						}
 					}
 					reservation := suspendReservationOn(*heldRelay)
@@ -546,7 +543,7 @@ func (c *Controller) prepareCheckpointStop(ctx context.Context, admission *core.
 						} else if requiredProtocol == core.RelayCutCheckedQuiesceProtocol {
 							message = "upgraded worker does not support cut-checked quiescence"
 						}
-						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend, move, retry)
+						return checkpointWorkerUpgradeError(errors.New(message), mirrorSuspend, retry)
 					}
 					if checkedStop {
 						if *heldRelay == nil {
@@ -879,7 +876,6 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		settlement,
 		retry,
 		true,
-		move,
 		idleMove,
 		relaySealed,
 	)
@@ -1030,7 +1026,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 			true,
 		)(ctx)
 		if err != nil {
-			err = checkpointWorkerUpgradeError(err, true, move, retry)
+			err = checkpointWorkerUpgradeError(err, true, retry)
 			return nil, withLifecycleFailureReason(
 				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,
@@ -1038,7 +1034,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 		}
 		if controllerRelayLeaseConnectionMut(&relay).ProtocolVersion() < requiredProtocol {
 			controllerRelayLeaseRelease(relay)
-			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true, move, retry)
+			err := checkpointWorkerUpgradeError(errors.New("upgraded worker does not support final live sync"), true, retry)
 			return nil, withLifecycleFailureReason(
 				c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err),
 				sessiontypes.LifecycleFailureReasonCheckpoint,
@@ -3271,7 +3267,7 @@ func (c *Controller) verifyExistingCheckpointForWithoutCheckpoint(sessionID stri
 	if !hasVerifiedSource && !confirmNoCheckpoint {
 		return nil, cloneRetirementPrerequisiteNone, core.RefusalPreconditionf(
 			"No verified checkpoint exists for this session; suspending without a checkpoint cannot be resumed. Confirm explicitly (CLI: pass --yes) to proceed.",
-		)
+		).Final()
 	}
 	return verifiedCheckpoint, clonePrerequisite, nil
 }
@@ -4064,7 +4060,7 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 	if destroyed != nil {
 		return core.RefusalPreconditionf(
 			"Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.", id, sessionID,
-		).Wrap(destroyed)
+		).Final().Wrap(destroyed)
 	}
 	return nil
 }

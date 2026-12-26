@@ -2056,12 +2056,24 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	git(source, "tag", "-a", "side-tag", "-m", "side tag")
 	git(source, "switch", "-q", "main")
 	commitFile(t, source, "main.txt", []byte("main work\n"), "main work")
+	// Two adjacent entries for an ordinary root commit under the stashes, as
+	// a manual update-ref and a removed entry between them leave it.
+	git(source, "update-ref", "--create-reflog", "-m", "ordinary", "refs/stash", base)
+	git(source, "update-ref", "-m", "side", "refs/stash", sideTip)
+	git(source, "update-ref", "-m", "ordinary again", "refs/stash", base)
+	git(source, "reflog", "delete", "--rewrite", "refs/stash@{1}")
 	archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte("first stash\n"))
 	git(source, "stash", "push", "-q", "-m", "first")
 	archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte("second stash\n"))
 	git(source, "stash", "push", "-q", "-m", "second")
 	stashLatest := gitLine(source, "rev-parse", "stash@{0}")
 	stashOlder := gitLine(source, "rev-parse", "stash@{1}")
+	// An entry with an empty message, and two adjacent entries that name the
+	// same commit, as `git stash drop` can leave them.
+	git(source, "update-ref", "refs/stash", stashOlder)
+	git(source, "update-ref", "--create-reflog", "-m", "third", "refs/stash", stashLatest)
+	git(source, "stash", "drop", "-q", "stash@{2}")
+	sourceStash := gitLine(source, "stash", "list", "--format=%H %gs")
 	archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte("working change\n"))
 
 	snapshot, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
@@ -2074,11 +2086,8 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	for _, entry := range snapshot.Metadata.StashStack {
 		stashCommits = append(stashCommits, entry.Commit)
 	}
-	if !slices.Equal(stashCommits, []string{stashLatest, stashOlder}) {
+	if !slices.Equal(stashCommits, []string{stashLatest, stashOlder, stashOlder, base, base}) {
 		t.Fatalf("stash stack %q", stashCommits)
-	}
-	if !strings.Contains(snapshot.Metadata.StashStack[0].Message, "second") {
-		t.Fatalf("newest stash message %q", snapshot.Metadata.StashStack[0].Message)
 	}
 	if snapshot.Metadata.SavedRefs["refs/heads/side"] != sideTip {
 		t.Fatalf("saved side %q", snapshot.Metadata.SavedRefs["refs/heads/side"])
@@ -2107,14 +2116,15 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 		t.Fatalf("side = %q", got)
 	}
 	archiveAssertNotExists(t, filepath.Join(destination, "side.bin"))
-	if got := gitLine(destination, "rev-parse", "stash@{0}"); got != stashLatest {
-		t.Fatalf("stash@{0} = %q", got)
+	if got := gitLine(destination, "stash", "list", "--format=%H %gs"); got != sourceStash {
+		t.Fatalf("stash list %q, want %q", got, sourceStash)
 	}
-	if got := gitLine(destination, "rev-parse", "stash@{1}"); got != stashOlder {
-		t.Fatalf("stash@{1} = %q", got)
-	}
-	if stashList := gitLine(destination, "stash", "list"); !strings.Contains(stashList, "second") || !strings.Contains(stashList, "first") {
-		t.Fatalf("stash list %q", stashList)
+	// `git stash list` skips a reflog entry that names no commit; reading each
+	// entry by position does not.
+	for index, commit := range stashCommits {
+		if got := gitLine(destination, "rev-parse", fmt.Sprintf("refs/stash@{%d}", index)); got != commit {
+			t.Fatalf("refs/stash@{%d} = %q, want %q", index, got, commit)
+		}
 	}
 	if got := archiveReadFile(t, filepath.Join(destination, "tracked.txt")); string(got) != "working change\n" {
 		t.Fatalf("tracked.txt = %q", got)
