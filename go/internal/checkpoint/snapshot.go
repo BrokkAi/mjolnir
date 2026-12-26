@@ -5673,6 +5673,7 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		for _, worktree := range structure.worktrees {
 			result.UnrepresentedWorktrees = append(result.UnrepresentedWorktrees, scoped(key, worktree))
 		}
+		result.unreadable = withHiddenWorktrees(result.unreadable, structure.unreadable)
 	}
 	blockers, err := inventoryBlockers(&result)
 	if err != nil {
