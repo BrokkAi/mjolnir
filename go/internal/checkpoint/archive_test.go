@@ -1697,13 +1697,16 @@ func TestQueuedEntriesWrittenBeforeConfigChangesLoadAsPrompts(t *testing.T) {
 		Content:    []json.RawMessage{json.RawMessage(`{"type":"text","text":"/model sonnet"}`)},
 		QueuedAtMs: 6,
 	}
-	var decoded core.CanonicalQueuedPrompt
-	if err := json.Unmarshal(archiveMarshal(t, config), &decoded); err != nil {
-		t.Fatal(err)
-	}
-	archiveAssertSameJSON(t, config, decoded)
-	if decoded.Kind != config.Kind {
-		t.Fatalf("kind = %+v", decoded.Kind)
+	for _, kind := range []core.CanonicalQueuedCommandKind{config.Kind, {Kind: core.CanonicalQueuedCommandKindSetSessionMode, ModeID: "plan"}, {Kind: core.CanonicalQueuedCommandKindRestoreExecutionMode}} {
+		config.Kind = kind
+		var decoded core.CanonicalQueuedPrompt
+		if err := json.Unmarshal(archiveMarshal(t, config), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		archiveAssertSameJSON(t, config, decoded)
+		if decoded.Kind != config.Kind {
+			t.Fatalf("kind = %+v", decoded.Kind)
+		}
 	}
 }
 
@@ -2163,7 +2166,7 @@ func TestManagedCloneSnapshotRefusesAStashRefOnATree(t *testing.T) {
 				git(source, "stash", "push", "-q", "-m", content)
 			}
 			previous = gitLine(source, "rev-parse", "refs/stash")
-			// storeStash's hop before it adds a repeated entry.
+			// A manual update-ref of a tree over the stashes.
 			tree = gitLine(source, "rev-parse", "refs/stash^{tree}")
 			git(source, "update-ref", "refs/stash", tree)
 			repair = restore

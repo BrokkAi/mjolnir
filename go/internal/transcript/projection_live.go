@@ -61,10 +61,7 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 		if core.IsParkQuestion(queued.CommandID) {
 			continue // Shown when it starts, as projectCommandQueued says.
 		}
-		var kind core.QueuedCommandKind = core.QueuedCommandKindPrompt{}
-		if config, ok := queued.Command.(core.RelayCommandSetConfig); ok {
-			kind = core.QueuedCommandKindSetConfig{Key: config.Key, Value: config.Value}
-		}
+		kind := core.QueueKind(queued.Command).Materialized()
 		content, err := QueuedCommandContent(queued.CommandID, queued.Command)
 		if err != nil {
 			return core.MaterializedSession{}, err

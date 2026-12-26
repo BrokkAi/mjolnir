@@ -296,7 +296,7 @@ func inspectLegacyRoot(root, mode string) (core.RelaySnapshot, []core.RelayEvent
 			if err := core.ValidateRelayEvent(snapshot.LatestOrdinal, snapshot.LatestDigest, event); err != nil {
 				return core.RelaySnapshot{}, nil, err
 			}
-			if err := core.ApplyRelayEvent(&snapshot, event); err != nil {
+			if err := core.ApplyFileJournalEvent(&snapshot, event); err != nil {
 				return core.RelaySnapshot{}, nil, err
 			}
 			snapshot.LatestOrdinal = event.Ordinal

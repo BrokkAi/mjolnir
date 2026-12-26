@@ -744,7 +744,7 @@ func (c *streamContext) elicitationInputs(entry *NotificationEntry, active bool)
 	if request != nil {
 		in.permission = request.ToolPermission != nil
 		if request.Title != nil {
-			in.headline = *request.Title
+			in.headline = core.SanitizeTerminalLine(*request.Title)
 		}
 	}
 
@@ -1095,10 +1095,11 @@ func (c *streamContext) drawNotificationReply(entry *NotificationEntry, frame *c
 }
 
 // wrappedRows is text as the rows a selection copies from, wrapped to width.
+// It draws the text as a notification does (wrapNotificationText), escape
+// sequences removed.
 func wrappedRows(text string, width int) []chat.Line {
 	var rows []chat.Line
-	for _, line := range chat.MarkdownLines(text, width, chat.Style{}) {
-		part := chat.NewSelectableStyledText(line.Line, width, line.ContinuationIndent)
+	for _, part := range wrapNotificationText("", text, width).parts {
 		rows = append(rows, part.Rows()...)
 	}
 	return rows
