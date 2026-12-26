@@ -182,10 +182,39 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 			profileDirectory := t.TempDir()
 			controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileDirectory)
 			loss := preflightClassifyLoss(t, controller, sessionID, &RefusingExecutor{Value: "unexpected source probe"})
-			// Preflight and Resume both refuse for good, in the reader's
-			// language: a copy without Git cannot rebuild the lost checkout.
-			lostCheckout := func(what string, err error) {
-				t.Helper()
+			preflight := func() error {
+				_, err := controller.PreflightResumeRepositorySourcesWithToken(
+					sessionID, "podman", nil, &RefusingExecutor{Value: "unexpected source probe"})
+				return err
+			}
+			resume := func() error {
+				_, err := store.WorkerTestScopeAsync(ctx, sessionID, func(ctx context.Context) preflightResumeOutcome {
+					materialized, err := controller.ResumeSessionWithConfirmedLoss(
+						ctx, sessionID, "codex", "podman", store.SessionResumeOptions{}, nil, loss,
+						&RefusingExecutor{Value: "unexpected source probe"}, func() {},
+						nil,
+						LifecycleWorker{},
+					)
+					return preflightResumeOutcome{materialized: materialized, err: err}
+				}).unpack()
+				return err
+			}
+			// An archive that fails to verify might still hold the checkout,
+			// so neither preflight nor Resume refuses for good while it does.
+			unreadable := checkpointMetadata
+			unreadable.ArchivePath = filepath.Join(archiveDirectory, "unreadable.tar")
+			controller.State.Sessions.GetMut(sessionID).Checkpoint = &unreadable
+			requireNoError(t, store.SaveState(&controller.State))
+			for what, err := range map[string]error{"preflight": preflight(), "resume": resume()} {
+				if _, refused := core.RefusalOf(err); refused || err == nil || !strings.Contains(err.Error(), "no recovery copy verifies") {
+					t.Fatalf("%s: want plain verification error, got %T: %v", what, err, err)
+				}
+			}
+			controller.State.Sessions.GetMut(sessionID).Checkpoint = nil
+			requireNoError(t, store.SaveState(&controller.State))
+			// Without it, both refuse for good, in the reader's language: a
+			// copy without Git cannot rebuild the lost checkout.
+			for what, err := range map[string]error{"preflight": preflight(), "resume": resume()} {
 				refusal, ok := core.RefusalOf(err)
 				if !ok || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || refusal.Message() != "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work." {
 					t.Fatalf("%s: want final precondition refusal, got %T: %v", what, err, err)
@@ -194,19 +223,6 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 					t.Fatalf("%s: French words = %q", what, french)
 				}
 			}
-			_, err = controller.PreflightResumeRepositorySourcesWithToken(
-				sessionID, "podman", nil, &RefusingExecutor{Value: "unexpected source probe"})
-			lostCheckout("preflight", err)
-			_, err = store.WorkerTestScopeAsync(ctx, sessionID, func(ctx context.Context) preflightResumeOutcome {
-				materialized, err := controller.ResumeSessionWithConfirmedLoss(
-					ctx, sessionID, "codex", "podman", store.SessionResumeOptions{}, nil, loss,
-					&RefusingExecutor{Value: "unexpected source probe"}, func() {},
-					nil,
-					LifecycleWorker{},
-				)
-				return preflightResumeOutcome{materialized: materialized, err: err}
-			}).unpack()
-			lostCheckout("resume", err)
 
 			// A marker alone does not invent an origin or probe the lost path.
 			manifest.HistoryOnly = true

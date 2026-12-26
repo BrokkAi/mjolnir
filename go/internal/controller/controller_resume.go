@@ -512,7 +512,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			// Only a lost host's checkout gets here without Git metadata:
 			// the copy holds no Git, as Resume finds.
 			if fileIndex < 0 {
-				return nil, checkoutUnrestorableRefusal()
+				return nil, checkoutUnrestorableError(selection.Failures)
 			}
 			var snapshot core.WorkspaceSnapshotMetadata
 			if err := readPublishedMirrorJSON(sessionDir, &manifest.Files[fileIndex], &snapshot); err != nil {
