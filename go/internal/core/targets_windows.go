@@ -19,7 +19,7 @@ import (
 // targetsSetProcessGroup does nothing on Windows: process groups are a Unix
 // feature. A target child's tree lives in a job object instead
 // (startTargetProcess).
-func targetsSetProcessGroup(*exec.Cmd) {}
+func targetsSetProcessGroup(*exec.Cmd, bool) {}
 
 // targetTree is the kill-on-close job object a target child was started in
 // when its caller owns what it starts, the Windows counterpart of the Unix

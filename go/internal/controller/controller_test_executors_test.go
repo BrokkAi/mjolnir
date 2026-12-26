@@ -9,6 +9,7 @@ package controller
 
 import (
 	"io"
+	"slices"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -18,6 +19,15 @@ import (
 // test sets. The Rust defaults hold for everything it leaves unset:
 // cancellation is not requested, notices are dropped and streamed stdin is
 // refused.
+// gitSSHCommandUnset answers the read core.UnattendedNetworkGit makes before
+// a network Git command, as Git does when no core.sshCommand is configured.
+func gitSSHCommandUnset(command *core.CommandSpec) (core.CommandOutput, bool) {
+	if n := len(command.Args); n < 3 || !slices.Equal(command.Args[n-3:], []string{"config", "--get", "core.sshCommand"}) {
+		return core.CommandOutput{}, false
+	}
+	return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte{}}, true
+}
+
 type ctlTestExecutor struct {
 	core.CommandExecutorDefaults
 	execute   func(command *core.CommandSpec) (core.CommandOutput, error)

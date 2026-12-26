@@ -3,13 +3,19 @@
 package core
 
 import (
+	"bytes"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/cgi"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 // When identity asks the remote for its default branch, it reaches the
@@ -93,6 +99,81 @@ func TestProjectIdentityAsksTheRemoteAsAFetchInTheCheckoutDoes(t *testing.T) {
 			identity, err := IdentityFetchURL(path, ProcessExecutor{})
 			if err != nil || identity == nil || *identity != test.want {
 				t.Fatalf("identity = %v, %v, want %s", identity, err, test.want)
+			}
+		})
+	}
+}
+
+// Asking a remote for its default branch from a process that has a terminal,
+// as `mj import` does in a person's shell, cannot leave SSH waiting for an
+// answer there, whether the SSH command is the checkout's core.sshCommand or
+// an operator's GIT_SSH_COMMAND. Each stands for an OpenSSH that asks about
+// an unknown host key on the terminal whatever its environment says, as
+// OpenSSH before 8.4 does. In a process group of its own under the terminal,
+// its read would stop it until someone answered; with no controlling
+// terminal it cannot open one and fails at once.
+func TestDefaultBranchProbeCannotWaitOnTheCallersTerminal(t *testing.T) {
+	const helper = "MJ_TEST_DEFAULT_BRANCH_ON_TERMINAL"
+	if checkout := os.Getenv(helper); checkout != "" {
+		source := ResolvedGitSource{Network: NetworkGitSource{FetchURL: "ssh://git@terminal.invalid/app.git"}, Checkout: checkout, Remote: "origin"}
+		_, err := source.DefaultBranch(ProcessExecutor{})
+		fmt.Printf("probe finished: %v\n", err)
+		return
+	}
+	root := t.TempDir()
+	ssh := filepath.Join(root, "ssh")
+	script := "#!/bin/sh\n" +
+		"if (: </dev/tty) 2>/dev/null; then\n" +
+		"  printf 'Are you sure you want to continue connecting (yes/no)? ' >/dev/tty\n" +
+		"  read answer </dev/tty\n" +
+		"fi\n" +
+		"echo 'Host key verification failed.' >&2\n" +
+		"exit 255\n"
+	if err := os.WriteFile(ssh, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name      string
+		configure func(checkout string) []string
+	}{
+		{"the checkout's core.sshCommand", func(checkout string) []string {
+			runTestGit(t, checkout, "config", "core.sshCommand", ssh)
+			return nil
+		}},
+		{"an operator's GIT_SSH_COMMAND", func(string) []string { return []string{"GIT_SSH_COMMAND=" + ssh} }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkout := initializedTestRepository(t)
+			runTestGit(t, checkout, "remote", "add", "origin", "ssh://git@terminal.invalid/app.git")
+			command := exec.Command(os.Args[0], "-test.run=^TestDefaultBranchProbeCannotWaitOnTheCallersTerminal$", "-test.count=1")
+			command.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
+				return strings.HasPrefix(entry, "GIT_SSH_COMMAND=") || strings.HasPrefix(entry, "SSH_ASKPASS")
+			})
+			command.Env = append(append(command.Env, helper+"="+checkout), test.configure(checkout)...)
+			terminal, err := StartOnPTY(command, 80, 24)
+			if err != nil {
+				t.Fatal(err)
+			}
+			output := make(chan []byte, 1)
+			go func() {
+				data, _ := io.ReadAll(terminal)
+				output <- data
+			}()
+			select {
+			case data := <-output:
+				if err := command.Wait(); err != nil {
+					t.Fatalf("helper failed: %v\n%s", err, data)
+				}
+				if !bytes.Contains(data, []byte("probe finished:")) || !bytes.Contains(data, []byte("Host key verification failed.")) {
+					t.Fatalf("the probe did not run the SSH command or did not fail on its own:\n%s", data)
+				}
+			// The probe fails in milliseconds when nothing can wait; 30
+			// seconds leave room for a loaded machine.
+			case <-time.After(30 * time.Second):
+				_ = command.Process.Kill()
+				_ = terminal.Close()
+				_ = command.Wait()
+				t.Fatal("the probe is waiting for an answer on the terminal")
 			}
 		})
 	}
