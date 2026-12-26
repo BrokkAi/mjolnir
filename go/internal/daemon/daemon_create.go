@@ -181,10 +181,10 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		// English sentences by the code that decides them.
 		placementNotices = append(placementNotices, l10n.Msg("%s", *warning))
 	}
-	// A request for a worktree when available got none, because the folder
-	// has no Git commit. First, and short, so a one-line footer shows it.
-	if request.ManagedWorktreeWhenAvailable && registered.Session.Project != nil && registered.Session.Project.PrimaryIsPlainDirectory() {
-		placementNotices = append([]l10n.Message{l10n.Msg("No Git commit found: this conversation edits the folder directly.")}, placementNotices...)
+	// A request for a worktree when available got none, because Mjolnir
+	// found no committed checkout. First, and short, so a one-line footer shows it.
+	if reason, plain := registered.Session.Project.PrimaryPlainDirectory(); request.ManagedWorktreeWhenAvailable && plain {
+		placementNotices = append([]l10n.Message{plainDirectoryNotice(reason)}, placementNotices...)
 	}
 	if len(placementNotices) > 0 {
 		r.pushNoticeMsg(sessionID, joinNotices(placementNotices))
@@ -1901,4 +1901,19 @@ func validateMinimumContainerAllocation(allocation core.SessionResourceAllocatio
 		return core.RefusalUnusable(err.Error()).WithCode("container-size-too-small")
 	}
 	return nil
+}
+
+func plainDirectoryNotice(reason core.PlainDirectoryReason) l10n.Message {
+	switch reason {
+	case core.PlainDirectoryNoRepository:
+		return l10n.Msg("No Git repo: this conversation edits the folder directly.")
+	case core.PlainDirectoryNoCommit:
+		return l10n.Msg("No Git commit yet: this conversation edits the folder directly.")
+	case core.PlainDirectoryRepositoryGone:
+		return l10n.Msg("Missing Git repo: this conversation edits the folder directly.")
+	case core.PlainDirectoryGitUnavailable:
+		return l10n.Msg("Git not found: this conversation edits the folder directly.")
+	default:
+		return l10n.Msg("No Git commit found: this conversation edits the folder directly.")
+	}
 }

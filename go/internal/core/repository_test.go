@@ -3,6 +3,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"io/fs"
@@ -64,7 +65,7 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !plain.PlainDirectory || plain.CheckoutRoot != canonical || plain.CheckoutRoot != plain.RepositoryRoot {
+	if plain.Plain != PlainDirectoryNoRepository || plain.CheckoutRoot != canonical || plain.CheckoutRoot != plain.RepositoryRoot {
 		t.Fatalf("plain = %#v", plain)
 	}
 	if plain.Identity != (RepositoryIdentityLocal{Root: plain.RepositoryRoot}) {
@@ -84,7 +85,7 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 	// commits later.
 	unborn := t.TempDir()
 	runTestGit(t, unborn, "init", "-q")
-	if resolved, err := ResolveLocalDirectory(unborn, executor); err != nil || !resolved.PlainDirectory {
+	if resolved, err := ResolveLocalDirectory(unborn, executor); err != nil || resolved.Plain != PlainDirectoryNoCommit {
 		t.Fatalf("unborn = %#v, %v", resolved, err)
 	}
 
@@ -95,7 +96,7 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 	runTestGit(t, unbornRemotes, "init", "-q")
 	runTestGit(t, unbornRemotes, "remote", "add", "one", "https://example.test/one.git")
 	runTestGit(t, unbornRemotes, "remote", "add", "two", "https://example.test/two.git")
-	if resolved, err := ResolveLocalDirectory(unbornRemotes, executor); err != nil || !resolved.PlainDirectory {
+	if resolved, err := ResolveLocalDirectory(unbornRemotes, executor); err != nil || resolved.Plain != PlainDirectoryNoCommit {
 		t.Fatalf("unborn with remotes = %#v, %v", resolved, err)
 	}
 	// Git versions differ on a remote with only a push URL: `get-url` prints
@@ -111,7 +112,7 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 		return executor.Execute(command)
 	}}
 	for _, git := range []CommandExecutor{executor, failingGetURL} {
-		if resolved, err := ResolveLocalDirectory(pushOnly, git); err != nil || !resolved.PlainDirectory || resolved.NetworkSource != nil {
+		if resolved, err := ResolveLocalDirectory(pushOnly, git); err != nil || resolved.Plain != PlainDirectoryNoCommit || resolved.NetworkSource != nil {
 			t.Fatalf("push-only remote = %#v, %v", resolved, err)
 		}
 	}
@@ -127,7 +128,7 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 	missingGit := fakeGitExecutor{execute: func(*CommandSpec) (CommandOutput, error) {
 		return CommandOutput{}, &fs.PathError{Op: "exec", Path: "git", Err: fs.ErrNotExist}
 	}}
-	if resolved, err := ResolveLocalDirectory(directory, missingGit); err != nil || !resolved.PlainDirectory {
+	if resolved, err := ResolveLocalDirectory(directory, missingGit); err != nil || resolved.Plain != PlainDirectoryGitUnavailable {
 		t.Fatalf("missing git = %#v, %v", resolved, err)
 	}
 
@@ -146,6 +147,56 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 	var notRepository RepositoryUnavailableNotRepository
 	if !errors.As(err, &notRepository) {
 		t.Fatalf("remote plain folder error = %v", err)
+	}
+	runTestGit(t, unborn, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "first")
+	t.Setenv("PATH", t.TempDir())
+	if resolved, err := ResolveLocalDirectory(unborn, ProcessExecutor{}); err != nil || resolved.Plain != PlainDirectoryGitUnavailable {
+		t.Fatalf("committed checkout without Git on PATH = %#v, %v", resolved, err)
+	}
+}
+
+func TestPlainDirectoryReasonsInProjectSnapshots(t *testing.T) {
+	root := t.TempDir()
+	snapshot := ProjectBundleSnapshot{
+		Bundle:           repairTestBundle(root),
+		Identities:       map[string]RepositoryIdentity{"repo": RepositoryIdentityLocal{Root: root}},
+		PlainDirectories: []string{"repo"},
+	}
+	key, err := snapshot.Key()
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot.PlainDirectoryReasons = map[string]PlainDirectoryReason{"repo": PlainDirectoryNoCommit, "foreign": PlainDirectoryGitUnavailable}
+	recorded, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(recorded), `"foreign":`) {
+		t.Fatalf("non-member in snapshot: %s", recorded)
+	}
+	future := strings.Replace(string(recorded), `"no_commit"`, `"future","foreign":"no_commit"`, 1)
+	for data, want := range map[string]PlainDirectoryReason{
+		string(legacy):   PlainDirectoryUnrecorded,
+		string(recorded): PlainDirectoryNoCommit,
+		future:           PlainDirectoryUnrecorded,
+	} {
+		var read ProjectBundleSnapshot
+		if err := json.Unmarshal([]byte(data), &read); err != nil {
+			t.Fatal(err)
+		}
+		if reason, plain := read.PrimaryPlainDirectory(); !plain || reason != want {
+			t.Fatalf("%s: plain=%v reason=%q, want %q", data, plain, reason, want)
+		}
+		if want == PlainDirectoryUnrecorded && len(read.PlainDirectoryReasons) != 0 {
+			t.Fatalf("unexpected stored reasons: %v", read.PlainDirectoryReasons)
+		}
+		if got, err := read.Key(); err != nil || got != key {
+			t.Fatalf("key = %q, %v; want %q", got, err, key)
+		}
 	}
 }
 
@@ -188,7 +239,7 @@ func TestADirectoryWhoseRepositoryIsGoneIsUsedAsAPlainOne(t *testing.T) {
 	}
 
 	resolved, err := ResolveLocalDirectory(directory, ProcessExecutor{})
-	if err != nil || !resolved.PlainDirectory || resolved.CheckoutRoot != directory {
+	if err != nil || resolved.Plain != PlainDirectoryRepositoryGone || resolved.CheckoutRoot != directory {
 		t.Errorf("project = %#v, %v", resolved, err)
 	}
 	keep, err := InstallSessionKeepDir(below, "gone", map[string]string{})

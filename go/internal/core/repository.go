@@ -29,7 +29,8 @@ type ProjectBundleSnapshot struct {
 	// here at acceptance so a later `git init` or first commit in that folder
 	// cannot silently change what the session's checkpoints and resumes
 	// mean. A sorted set (Rust BTreeSet).
-	PlainDirectories []string `json:"plain_directories,omitempty"`
+	PlainDirectories      []string                        `json:"plain_directories,omitempty"`
+	PlainDirectoryReasons map[string]PlainDirectoryReason `json:"plain_directory_reasons,omitempty"`
 }
 
 // MarshalJSON writes empty maps as `{}`, as serde writes an empty BTreeMap.
@@ -49,11 +50,12 @@ func (s ProjectBundleSnapshot) MarshalJSON() ([]byte, error) {
 		plain = slices.Compact(plain)
 	}
 	return SerdeJSON(struct {
-		Bundle           ProjectBundle                 `json:"bundle"`
-		Identities       map[string]RepositoryIdentity `json:"identities"`
-		NetworkSources   map[string]NetworkGitSource   `json:"network_sources"`
-		PlainDirectories []string                      `json:"plain_directories,omitempty"`
-	}{s.Bundle, identities, sources, plain})
+		Bundle                ProjectBundle                   `json:"bundle"`
+		Identities            map[string]RepositoryIdentity   `json:"identities"`
+		NetworkSources        map[string]NetworkGitSource     `json:"network_sources"`
+		PlainDirectories      []string                        `json:"plain_directories,omitempty"`
+		PlainDirectoryReasons map[string]PlainDirectoryReason `json:"plain_directory_reasons,omitempty"`
+	}{s.Bundle, identities, sources, plain, storedPlainReasons(plain, s.PlainDirectoryReasons)})
 }
 
 func (s *ProjectBundleSnapshot) UnmarshalJSON(data []byte) error {
@@ -61,10 +63,11 @@ func (s *ProjectBundleSnapshot) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	var wire struct {
-		Bundle           ProjectBundle               `json:"bundle"`
-		Identities       map[string]json.RawMessage  `json:"identities"`
-		NetworkSources   map[string]NetworkGitSource `json:"network_sources"`
-		PlainDirectories []string                    `json:"plain_directories"`
+		Bundle                ProjectBundle                   `json:"bundle"`
+		Identities            map[string]json.RawMessage      `json:"identities"`
+		NetworkSources        map[string]NetworkGitSource     `json:"network_sources"`
+		PlainDirectories      []string                        `json:"plain_directories"`
+		PlainDirectoryReasons map[string]PlainDirectoryReason `json:"plain_directory_reasons,omitempty"`
 	}
 	if err := json.Unmarshal(data, &wire); err != nil {
 		return err
@@ -83,10 +86,11 @@ func (s *ProjectBundleSnapshot) UnmarshalJSON(data []byte) error {
 		plain = slices.Compact(plain)
 	}
 	*s = ProjectBundleSnapshot{
-		Bundle:           wire.Bundle,
-		Identities:       identities,
-		NetworkSources:   wire.NetworkSources,
-		PlainDirectories: plain,
+		Bundle:                wire.Bundle,
+		Identities:            identities,
+		NetworkSources:        wire.NetworkSources,
+		PlainDirectories:      plain,
+		PlainDirectoryReasons: storedPlainReasons(plain, wire.PlainDirectoryReasons),
 	}
 	return nil
 }
@@ -95,12 +99,41 @@ func (s *ProjectBundleSnapshot) UnmarshalJSON(data []byte) error {
 // as a directory that checkpoints leave in place rather than a committed Git
 // checkout.
 func (s *ProjectBundleSnapshot) PrimaryIsPlainDirectory() bool {
-	for _, id := range s.PlainDirectories {
-		if id == s.Bundle.PrimaryRepo {
-			return true
+	_, ok := s.PrimaryPlainDirectory()
+	return ok
+}
+
+func (r PlainDirectoryReason) stored() bool {
+	switch r {
+	case PlainDirectoryNoRepository, PlainDirectoryNoCommit, PlainDirectoryRepositoryGone, PlainDirectoryGitUnavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+func storedPlainReasons(ids []string, reasons map[string]PlainDirectoryReason) map[string]PlainDirectoryReason {
+	var kept map[string]PlainDirectoryReason
+	for _, id := range ids {
+		if reason := reasons[id]; reason.stored() {
+			if kept == nil {
+				kept = make(map[string]PlainDirectoryReason)
+			}
+			kept[id] = reason
 		}
 	}
-	return false
+	return kept
+}
+
+// PrimaryPlainDirectory reports the recorded reason. Only plain_directories determines membership.
+func (s *ProjectBundleSnapshot) PrimaryPlainDirectory() (PlainDirectoryReason, bool) {
+	if s == nil || !slices.Contains(s.PlainDirectories, s.Bundle.PrimaryRepo) {
+		return "", false
+	}
+	if reason := s.PlainDirectoryReasons[s.Bundle.PrimaryRepo]; reason.stored() {
+		return reason, true
+	}
+	return PlainDirectoryUnrecorded, true
 }
 
 func (s *ProjectBundleSnapshot) Key() (string, error) {
@@ -497,19 +530,35 @@ func LocalIdentity(path string, executor CommandExecutor) (RepositoryIdentity, e
 	return resolved.Identity, nil
 }
 
+// PlainDirectoryReason records why the folder was accepted without a committed checkout.
+// The zero value denotes a committed checkout.
+type PlainDirectoryReason string
+
+const (
+	PlainDirectoryNoRepository   PlainDirectoryReason = "no_repository"
+	PlainDirectoryNoCommit       PlainDirectoryReason = "no_commit"
+	PlainDirectoryRepositoryGone PlainDirectoryReason = "repository_gone"
+	PlainDirectoryGitUnavailable PlainDirectoryReason = "git_unavailable"
+	// PlainDirectoryUnrecorded is for legacy records and inconclusive probes only.
+	PlainDirectoryUnrecorded PlainDirectoryReason = "unrecorded"
+)
+
 type ResolvedDirectory struct {
 	CheckoutRoot   string
 	RepositoryRoot string
 	Identity       RepositoryIdentity
 	// The directory has no committed Git checkout. Only a bare local target
 	// accepts one; see ResolveLocalDirectory.
-	PlainDirectory bool
+	Plain PlainDirectoryReason
 	// NetworkSource is the network repository a plain directory names: the
 	// remote of a repository that has not made its first commit, without
 	// credentials. Nil for every other directory; a committed checkout's
 	// remote is its Identity.
 	NetworkSource *NetworkGitSource
 }
+
+// IsPlain is whether the directory has no committed Git checkout.
+func (r *ResolvedDirectory) IsPlain() bool { return r.Plain != "" }
 
 // RepositoryUnavailable is expected absence when discovering historical
 // directories. Other resolver failures still indicate an error that
@@ -524,7 +573,10 @@ type RepositoryUnavailable interface {
 
 type RepositoryUnavailableDirectory struct{ Path string }
 
-type RepositoryUnavailableNotRepository struct{ Path string }
+type RepositoryUnavailableNotRepository struct {
+	Path string
+	Gone bool
+}
 
 func (RepositoryUnavailableDirectory) isRepositoryUnavailable()     {}
 func (RepositoryUnavailableNotRepository) isRepositoryUnavailable() {}
@@ -608,7 +660,7 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 		absence = ReadGitRepositoryAbsence(output.Status, output.Stderr)
 	}
 	if absence != GitRepositoryNotAbsent {
-		return directoryRoots{}, RepositoryUnavailableNotRepository{Path: path}
+		return directoryRoots{}, RepositoryUnavailableNotRepository{Path: path, Gone: absence == GitRepositoryGone}
 	}
 	if output.Status == 128 {
 		diagnostic := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
@@ -712,8 +764,14 @@ func ResolveLocalDirectory(path string, executor CommandExecutor) (ResolvedDirec
 		// Git is only used to recognize a richer project shape. A local
 		// directory does not need Git to be used directly, so a missing
 		// executable selects that shape instead of refusing the session.
-		if errors.As(err, &notRepository) || commandNotFound(err) {
-			return plainLocalDirectory(path)
+		if errors.As(err, &notRepository) {
+			if notRepository.Gone {
+				return plainLocalDirectory(path, PlainDirectoryRepositoryGone)
+			}
+			return plainLocalDirectory(path, PlainDirectoryNoRepository)
+		}
+		if commandNotFound(err) {
+			return plainLocalDirectory(path, PlainDirectoryGitUnavailable)
 		}
 		return ResolvedDirectory{}, err
 	}
@@ -723,7 +781,7 @@ func ResolveLocalDirectory(path string, executor CommandExecutor) (ResolvedDirec
 	head, err := executor.Execute(&command)
 	if err != nil {
 		if commandNotFound(err) {
-			return plainLocalDirectory(path)
+			return plainLocalDirectory(path, PlainDirectoryGitUnavailable)
 		}
 		return ResolvedDirectory{}, err
 	}
@@ -748,7 +806,7 @@ func ResolveLocalDirectory(path string, executor CommandExecutor) (ResolvedDirec
 	}, nil
 }
 
-func plainLocalDirectory(path string) (ResolvedDirectory, error) {
+func plainLocalDirectory(path string, reason PlainDirectoryReason) (ResolvedDirectory, error) {
 	root, err := Canonicalize(path)
 	if err != nil {
 		return ResolvedDirectory{}, fmt.Errorf("resolve project directory %s: %w", path, err)
@@ -757,7 +815,7 @@ func plainLocalDirectory(path string) (ResolvedDirectory, error) {
 		CheckoutRoot:   root,
 		RepositoryRoot: root,
 		Identity:       RepositoryIdentityLocal{Root: root},
-		PlainDirectory: true,
+		Plain:          reason,
 	}, nil
 }
 
@@ -768,7 +826,7 @@ func plainLocalDirectory(path string) (ResolvedDirectory, error) {
 // (#2815). An empty remote has no default branch to choose a remote by, so
 // the remote that identifies it is the initial one.
 func unbornLocalDirectory(path string, executor CommandExecutor) (ResolvedDirectory, error) {
-	resolved, err := plainLocalDirectory(path)
+	resolved, err := plainLocalDirectory(path, PlainDirectoryNoCommit)
 	if err != nil {
 		return ResolvedDirectory{}, err
 	}

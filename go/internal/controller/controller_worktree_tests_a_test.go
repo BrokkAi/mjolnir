@@ -677,7 +677,7 @@ func TestExplicitWorktreeCreationRejectsPlainDirectories(t *testing.T) {
 		t.Fatalf("options for a plain directory = %+v", options)
 	}
 	_, err = controller.prepareManagedRawWorktree(id, core.ProcessExecutor{})
-	requireErrorContains(t, err, plainDirectoryRefusal("no checked-out Git commit", "a managed clone is not yet supported on Windows targets (#1791)"))
+	requireErrorContains(t, err, plainDirectoryRefusal("not in a Git repository", "a managed clone is not yet supported on Windows targets (#1791)"))
 	if _, err := os.Stat(filepath.Join(directory, ".git")); err == nil {
 		t.Fatal("the plain directory became a repository")
 	}
@@ -1044,7 +1044,7 @@ func TestALaunchBaseOnAPlainDirectoryFailsInsteadOfBeingIgnored(t *testing.T) {
 	id := record.ID
 	controller := worktreeTestsController(worktreeTestsLocalBareConfig(), record)
 	_, err := controller.prepareManagedRawWorktree(id, core.ProcessExecutor{})
-	requireErrorContains(t, err, plainDirectoryRefusal("no checked-out Git commit", "`branch` and `base` need a managed clone"))
+	requireErrorContains(t, err, plainDirectoryRefusal("not in a Git repository", "`branch` and `base` need a managed clone"))
 }
 
 func TestLocalBareValidationAcceptsProjectsAndPlainDirectoriesButRejectsMissingPaths(t *testing.T) {

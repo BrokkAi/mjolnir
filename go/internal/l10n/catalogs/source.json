@@ -4305,6 +4305,11 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "A first Git commit gives the next conversation its own checkout.": {
+      "in": [
+        "internal/tui/go.go"
+      ]
+    },
     "A hidden value is not where Settings left it. Reopen Settings.": {
       "in": [
         "internal/client/settings_hidden.go"
@@ -9775,6 +9780,11 @@
         "internal/tui/dialogs_git_identity.go"
       ]
     },
+    "Git not found: this conversation edits the folder directly.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
     "Git on %s": {
       "in": [
         "internal/setup/doctor.go"
@@ -11645,6 +11655,11 @@
         "internal/core/suspend_consent.go"
       ]
     },
+    "Missing Git repo: this conversation edits the folder directly.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
     "Mistral API key": {
       "in": [
         "internal/client/settings_profiles.go",
@@ -11720,6 +11735,11 @@
     "Mjolnir could not remove the worktree at %s: %s. Remove it with `git worktree remove --force %s`.": {
       "in": [
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "Mjolnir could not run Git, so the session cannot have a managed worktree, `branch` or `base`. Install Git on the computer that runs the Mjolnir daemon or put it on the daemon's PATH, then retry; or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "Mjolnir could not tell which target created worker %s. It is listed under %s, the first target that reaches it. Other targets that reach it: %s. Use --target to adopt it through one of those.": {
@@ -12547,6 +12567,16 @@
         "internal/daemon/daemon_create.go"
       ]
     },
+    "No Git commit yet: this conversation edits the folder directly.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
+    "No Git repo: this conversation edits the folder directly.": {
+      "in": [
+        "internal/daemon/daemon_create.go"
+      ]
+    },
     "No Guardian reviews recorded yet.": {
       "in": [
         "internal/tui/setup_render.go"
@@ -13121,6 +13151,11 @@
     "On · utility/ACP only": {
       "in": [
         "internal/client/settings_schema.go"
+      ]
+    },
+    "Once Mjolnir can run Git, a folder with a commit gives the next conversation its own checkout.": {
+      "in": [
+        "internal/tui/go.go"
       ]
     },
     "One or more settings to stage, each as PATH=VALUE": {
@@ -20074,7 +20109,27 @@
         "internal/cli/daemon_choice.go"
       ]
     },
+    "This conversation edits the folder directly: Mjolnir could not run Git when it started.": {
+      "in": [
+        "internal/tui/go.go"
+      ]
+    },
     "This conversation edits the folder directly: Mjolnir found no Git commit in it when it started.": {
+      "in": [
+        "internal/tui/go.go"
+      ]
+    },
+    "This conversation edits the folder directly: Mjolnir found no Git repository for it when it started.": {
+      "in": [
+        "internal/tui/go.go"
+      ]
+    },
+    "This conversation edits the folder directly: its .git file named a missing repository when it started.": {
+      "in": [
+        "internal/tui/go.go"
+      ]
+    },
+    "This conversation edits the folder directly: its Git repository had no commit when it started.": {
       "in": [
         "internal/tui/go.go"
       ]
@@ -20117,6 +20172,21 @@
     "This entry cannot be removed.": {
       "in": [
         "internal/client/settings_view.go"
+      ]
+    },
+    "This folder is not in a Git repository, so the session cannot have a managed worktree, `branch` or `base`. Run `git init` and make a first commit, then retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This folder's .git file names a Git repository that is missing, so the session cannot have a managed worktree, `branch` or `base`. Restore or mount that repository and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This folder's Git repository has no commit yet, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This installs the pinned mbx release (a build cache shared by your sessions) on %s and runs `mbx setup --yes`.": {
@@ -20386,11 +20456,6 @@
     "This session was lost, so it has no running agent to restart. Resume it with `mj resume --session %s`.": {
       "in": [
         "internal/core/state.go"
-      ]
-    },
-    "This session was registered in a folder with no checked-out Git commit, so it cannot have the managed worktree or `base` it asks for, even after a first commit. Start a new session in the folder instead: to get a managed worktree, make the first commit before you start it; to work in the folder directly, turn the managed worktree off and omit `base`.": {
-      "in": [
-        "internal/controller/controller_worktree.go"
       ]
     },
     "This session's Muse runtime does not accept MCP servers, so Mjolnir's session-history and other MCP tools are unavailable in it. %s.": {
@@ -21342,6 +21407,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "When this session was registered, Mjolnir found no checked-out Git commit in its folder, so it cannot have the managed worktree or `base` it asks for, even after a first commit. Start a new session in the folder instead: to get a managed worktree, make sure Git is installed and the folder has a commit before you start it; to work in the folder directly, turn the managed worktree off and omit `base`.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "When this subscription profile has used up its quota for a model, let load balancing still pick it and spend its paid credits. Off: it is skipped until the quota resets. Does not affect a session you pin to this profile.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -21436,6 +21506,11 @@
     "With no --profile, include disabled profiles in the aggregate": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "With that repository back, the next conversation gets its own checkout.": {
+      "in": [
+        "internal/tui/go.go"
       ]
     },
     "Withhold GitHub credentials from this session and its children": {

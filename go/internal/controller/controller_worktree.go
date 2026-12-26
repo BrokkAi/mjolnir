@@ -67,14 +67,25 @@ func wantsManagedClone(create *bool, branch *string, base *string, primaryChecko
 // records the folder as plain: the record outlives a first commit and the
 // session's choices cannot change, so retrying cannot help, and the refusal
 // is final and points to a new session.
-func plainDirectoryCheckoutRefusal(create *bool, branch *string, base *string, recorded bool) error {
+func plainDirectoryCheckoutRefusal(create *bool, branch *string, base *string, recorded bool, reason core.PlainDirectoryReason) error {
 	if (create == nil || !*create) && branch == nil && base == nil {
 		return nil
 	}
 	if recorded {
-		return core.RefusalUnusablef("This session was registered in a folder with no checked-out Git commit, so it cannot have the managed worktree or `base` it asks for, even after a first commit. Start a new session in the folder instead: to get a managed worktree, make the first commit before you start it; to work in the folder directly, turn the managed worktree off and omit `base`.").Final()
+		return core.RefusalUnusablef("When this session was registered, Mjolnir found no checked-out Git commit in its folder, so it cannot have the managed worktree or `base` it asks for, even after a first commit. Start a new session in the folder instead: to get a managed worktree, make sure Git is installed and the folder has a commit before you start it; to work in the folder directly, turn the managed worktree off and omit `base`.").Final()
 	}
-	return core.RefusalUnusablef("Mjolnir found no checked-out Git commit in this folder, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	switch reason {
+	case core.PlainDirectoryNoRepository:
+		return core.RefusalUnusablef("This folder is not in a Git repository, so the session cannot have a managed worktree, `branch` or `base`. Run `git init` and make a first commit, then retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	case core.PlainDirectoryNoCommit:
+		return core.RefusalUnusablef("This folder's Git repository has no commit yet, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	case core.PlainDirectoryRepositoryGone:
+		return core.RefusalUnusablef("This folder's .git file names a Git repository that is missing, so the session cannot have a managed worktree, `branch` or `base`. Restore or mount that repository and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	case core.PlainDirectoryGitUnavailable:
+		return core.RefusalUnusablef("Mjolnir could not run Git, so the session cannot have a managed worktree, `branch` or `base`. Install Git on the computer that runs the Mjolnir daemon or put it on the daemon's PATH, then retry; or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	default:
+		return core.RefusalUnusablef("Mjolnir found no checked-out Git commit in this folder, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	}
 }
 
 // The persisted checkout intent; materialization may run alongside worker setup.
@@ -179,11 +190,11 @@ func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, e
 		return core.ManagedWorktreeOptions{}, err
 	}
 	if _, local := target.(core.ManagedWorktreeTargetLocal); local {
-		_, found, err := LocalProjectRepository(directory, executor)
+		resolved, err := core.ResolveLocalDirectory(directory, executor)
 		if err != nil {
 			return core.ManagedWorktreeOptions{}, err
 		}
-		if !found {
+		if resolved.IsPlain() {
 			return core.ManagedWorktreeOptions{}, nil
 		}
 	}
@@ -205,17 +216,17 @@ func (c *Controller) ResolveProjectDirectory(targetID string, directory string, 
 
 // [`Self::resolve_project_directory`], also saying whether the directory
 // is a plain folder without Git commits rather than a committed checkout.
-func (c *Controller) ResolveAndClassifyProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (string, bool, error) {
+func (c *Controller) ResolveAndClassifyProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (string, core.PlainDirectoryReason, error) {
 	if err := core.ValidateAbsoluteInput(directory); err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	resolved, err := c.ResolveInputPath(targetID, directory, executor)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	plainDirectory, err := c.classifyProjectDirectory(targetID, resolved, executor)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	return resolved, plainDirectory, nil
 }
@@ -296,31 +307,31 @@ func explainLocalRemoteRepair(err error) error {
 
 // Verify a bare project, and say whether it is a plain folder. Only a
 // local target accepts one; a remote bare project must be a repository.
-func (c *Controller) classifyProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (bool, error) {
+func (c *Controller) classifyProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (core.PlainDirectoryReason, error) {
 	target, ok := c.Config.Targets[targetID]
 	if !ok {
-		return false, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+		return "", fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
 	}
 	switch template := target.(type) {
 	case core.TargetTemplateLocalBare:
 		info, err := os.Stat(directory)
 		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			return false, err
+			return "", err
 		}
 		if err != nil || !info.IsDir() {
-			return false, core.RefusalUnusablef("The project directory does not exist or is not a directory. Choose an existing directory.")
+			return "", core.RefusalUnusablef("The project directory does not exist or is not a directory. Choose an existing directory.")
 		}
 		// This also accepts a plain folder, a repository without its
 		// first commit, and a host where Git is not installed.
 		resolved, err := core.ResolveLocalDirectory(directory, executor)
 		if err != nil {
-			return false, err
+			return "", err
 		}
-		return resolved.PlainDirectory, nil
+		return resolved.Plain, nil
 	case core.TargetTemplateSshBare:
-		return false, validateSSHProject(&template, directory, false, executor)
+		return "", validateSSHProject(&template, directory, false, executor)
 	default:
-		return false, errors.New("project directory validation requires a bare target")
+		return "", errors.New("project directory validation requires a bare target")
 	}
 }
 
@@ -529,8 +540,7 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	// and review read that record, so a later first commit does not give the
 	// session a managed clone. Only a session registered before plain folders
 	// were recorded (nil Project) has its folder classified now.
-	recordedPlain := isPlainProjectDirectory(session)
-	plain := recordedPlain
+	plain, recordedPlain := session.Project.PrimaryPlainDirectory()
 	if locator, isHostBare := session.Target.(core.TargetLocatorSshHostBare); isHostBare && session.Project == nil {
 		backend, err := targets.BackendLocator(locator, session, &c.Config)
 		if err != nil {
@@ -549,20 +559,22 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 		if output.Status != 0 && output.Status != 1 {
 			return preparedManagedCheckout{}, false, fmt.Errorf("could not inspect retained project: %s", strings.TrimSpace(lossyText(output.Stderr)))
 		}
-		plain = output.Status == 1
+		if output.Status == 1 {
+			plain = core.PlainDirectoryUnrecorded
+		}
 	} else if session.Project == nil {
 		if _, local := target.(core.ManagedWorktreeTargetLocal); local {
-			_, found, err := LocalProjectRepository(selected, executor)
+			resolved, err := core.ResolveLocalDirectory(selected, executor)
 			if err != nil {
 				return preparedManagedCheckout{}, false, err
 			}
-			plain = !found
+			plain = resolved.Plain
 		}
 	}
-	if plain {
+	if plain != "" {
 		// A session registered before admission refused `branch` here ran
 		// in the folder without it; it must keep launching.
-		return preparedManagedCheckout{}, false, plainDirectoryCheckoutRefusal(session.CreateManagedWorktree, nil, session.LaunchBase, recordedPlain)
+		return preparedManagedCheckout{}, false, plainDirectoryCheckoutRefusal(session.CreateManagedWorktree, nil, session.LaunchBase, recordedPlain, plain)
 	}
 	inspection, err := inspectRawProject(executor, target, selected)
 	if err != nil {
@@ -1214,20 +1226,6 @@ func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executo
 		return "", false, err
 	}
 	return repository, true, nil
-}
-
-// Inspect a local launch directory using the same Git error handling and
-// linked-worktree identity as existing sessions. The boolean is false for a
-// plain folder or a repository without commits.
-func LocalProjectRepository(directory string, executor core.CommandExecutor) (string, bool, error) {
-	resolved, err := core.ResolveLocalDirectory(directory, executor)
-	if err != nil {
-		return "", false, err
-	}
-	if resolved.PlainDirectory {
-		return "", false, nil
-	}
-	return resolved.RepositoryRoot, true, nil
 }
 
 // Which checkout each still-empty target repository is seeded from, or `None`
