@@ -40,6 +40,43 @@ func (o *RelayObservationSessionUpdate) quietText() bool {
 // the Mode selector and Codex's collaboration mode.
 var SessionModeKeys = [...]string{"mode", "collaboration_mode"}
 
+// ConfigurationRetirement collects the keys held by either the snapshot or
+// the transcript. The transcript also holds catalogue values by option ID.
+func (s *RelaySnapshot) ConfigurationRetirement(selectors ...string) RelayObservationConfigurationRetired {
+	var keys []string
+	add := func(key string) {
+		if !slices.Contains(keys, key) {
+			keys = append(keys, key)
+		}
+	}
+	for _, key := range selectors {
+		if _, ok := s.Config[key]; ok {
+			add(key)
+		}
+		// Every matching option, even one an exact ID match would shadow.
+		for i := range s.ConfigOptions {
+			if option := FindSessionConfigOption(s.ConfigOptions[i:i+1], key); option != nil {
+				add(key)
+				add(string(option.ID))
+			}
+		}
+	}
+	return RelayObservationConfigurationRetired{Keys: keys}
+}
+
+// RetireConfiguration also removes stale mode selectors so the next
+// catalogue cannot inherit the previous native session's Plan.
+func (s *RelaySnapshot) RetireConfiguration(keys []string) {
+	for _, key := range keys {
+		delete(s.Config, key)
+	}
+	if slices.ContainsFunc(keys, IsSessionModeKey) {
+		s.ConfigOptions = slices.DeleteFunc(s.ConfigOptions, func(option acpschema.SessionConfigOption) bool {
+			return slices.Contains(keys, string(option.ID)) && (IsSessionModeKey(string(option.ID)) || (option.Category != nil && *option.Category == acpschema.SessionConfigOptionCategoryMode))
+		})
+	}
+}
+
 // IsSessionModeKey is whether key is one of SessionModeKeys.
 func IsSessionModeKey(key string) bool {
 	return slices.Contains(SessionModeKeys[:], key)

@@ -12468,3 +12468,93 @@ func TestAcpSupervisorRetiresCleanlyWhenLateOutputHitsClosedStdout(t *testing.T)
 		t.Fatalf("planned retirement must succeed when late output hits closed stdout: %v", err)
 	}
 }
+
+// Captures between open and the first catalogue kept the old Plan.
+func TestRuntimeRelayRetiresConfigurationBeforeCatalogue(t *testing.T) {
+	for _, path := range []string{"fresh", "harness", "model", "carried", "empty", "parked"} {
+		t.Run(path, func(t *testing.T) {
+			root := t.TempDir()
+			r := runtimeRelayOpen(t, root, "1.0.0")
+			launch := launchConfig(root)
+			launch.Harness = core.HarnessKindCodex
+			runtimeRelayMust(t, r.AdoptLaunch(&launch))
+			if path != "empty" {
+				mode := runtimeRelayModelOption("plan", [2]string{"plan", "Plan"})
+				category := acpschema.SessionConfigOptionCategoryMode
+				mode.ID, mode.Name, mode.Category = "custom_mode", "Mode", &category
+				runtimeRelayRecordAcceptedModel(t, r, runtimeRelayModelOption("old"), "old")
+				_, err := r.RecordObservation(core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{mode, runtimeRelayModelOption("old")}})
+				runtimeRelayMust(t, err)
+				_, err = r.RecordObservation(core.RelayObservationConfigurationUpdated{Key: "effort", Value: "high"})
+				runtimeRelayMust(t, err)
+			}
+			before := r.LatestOrdinal()
+			cell := newTestRelayCell(t, r)
+			defer cell.Close()
+			if path == "parked" {
+				cell.Write(func(relay *DurableRelay) {
+					move := core.ParkedMoveLaunch{OperationID: "discard", DiscardNativeSessionID: runtimeRelayString("old")}
+					runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(&move))
+					runtimeRelayMust(t, relay.ApplyParkedMoveLaunch(&move))
+				})
+			} else if path == "harness" || path == "model" {
+				if path == "harness" {
+					launch.Harness = core.HarnessKindClaude
+				} else {
+					launch.InitialModel = runtimeRelayString("new")
+				}
+				cell.Write(func(relay *DurableRelay) { runtimeRelayMust(t, relay.AdoptLaunch(&launch)) })
+			} else {
+				_, err := recordRuntimeEvent(cell, map[string]core.RelayCommand{}, core.RuntimeEventSessionStarted{NativeSessionID: "fresh", PlanCarried: path == "carried"})
+				runtimeRelayMust(t, err)
+			}
+			cell.Write(func(relay *DurableRelay) {
+				projection := projectJournal(t, relay)
+				assertProjectedModes(t, relay, projection)
+				values := projection.Configuration.Values
+				if path == "empty" || path == "carried" {
+					if relay.LatestOrdinal() != before+1 {
+						t.Errorf("unexpected events after %d: %d", before, relay.LatestOrdinal())
+					}
+					if path == "carried" && (values["custom_mode"] != "plan" || relay.snapshot.Config["mode"] != "plan") {
+						t.Errorf("lost Plan: %v %v", values, relay.snapshot.Config)
+					}
+					return
+				}
+				keys := []string{"mode", "custom_mode"}
+				if path == "harness" {
+					keys = append(keys, "model", "effort")
+				}
+				if path == "parked" {
+					keys = []string{"model", "effort"}
+					if relay.LatestOrdinal() != before+1 || values["custom_mode"] != "plan" {
+						t.Errorf("parked Move replay changed journal or mode: %d %v", relay.LatestOrdinal(), values)
+					}
+				}
+				if path == "model" {
+					// A new initial model retires only the model.
+					keys = []string{"model"}
+					if relay.LatestOrdinal() != before+1 || values["custom_mode"] != "plan" || relay.snapshot.Config["mode"] != "plan" ||
+						values["effort"] != "high" || relay.snapshot.Config["effort"] != "high" {
+						t.Errorf("model adoption retired more than the model: %d %v %v", relay.LatestOrdinal(), values, relay.snapshot.Config)
+					}
+				}
+				if path != "fresh" && projection.Configuration.ModelIdentity != nil {
+					t.Error("retained model identity")
+				}
+				for _, key := range keys {
+					_, saved := relay.snapshot.Config[key]
+					_, projected := values[key]
+					if saved || projected {
+						t.Errorf("stale %s: snapshot=%v projection=%v", key, relay.snapshot.Config, values)
+					}
+				}
+				sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{runtimeRelayModelOption("new")}})
+				assertProjectedModes(t, relay, projectJournal(t, relay))
+				if _, ok := relay.snapshot.Config["mode"]; ok {
+					t.Error("new catalogue resurrected Plan")
+				}
+			})
+		})
+	}
+}

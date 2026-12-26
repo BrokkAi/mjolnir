@@ -84,3 +84,31 @@ func TestAReplacedUnusedSessionIsWrittenOnlyWhenThereIsOne(t *testing.T) {
 		t.Fatal(string(encoded))
 	}
 }
+
+// A retired selector must replay as deletion, including after wire decoding.
+func TestConfigurationRetirementReplay(t *testing.T) {
+	fact := RelayObservationConfigurationRetired{Keys: []string{"mode", "custom_mode"}}
+	encoded, err := relayMarshalJSON(fact)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := UnmarshalRelayObservationJSON(encoded)
+	if err != nil || !reflect.DeepEqual(decoded, fact) {
+		t.Fatalf("decoded %#v: %v", decoded, err)
+	}
+	invalid := strings.Replace(string(encoded), `"keys":`, `"unexpected":true,"keys":`, 1)
+	if _, err := UnmarshalRelayObservationJSON([]byte(invalid)); err == nil {
+		t.Fatal("accepted unknown retirement field")
+	}
+	stateful, ok := RelayObservationStateful(decoded)
+	if !ok {
+		t.Fatal("retirement does not replay")
+	}
+	snapshot := RelaySnapshot{Config: map[string]string{"mode": "plan", "custom_mode": "plan", "model": "m"}}
+	if err := snapshot.ApplyStatefulObservation(stateful, 1, 1, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(snapshot.Config, map[string]string{"model": "m"}) {
+		t.Fatalf("replayed %v", snapshot.Config)
+	}
+}
