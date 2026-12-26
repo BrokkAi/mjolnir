@@ -258,7 +258,7 @@ func SharedGithubAppTokenProvider(config *core.GithubAppConfig) (*GithubAppToken
 }
 
 func (p *GithubAppTokenProvider) TokenForOwner(ctx context.Context, owner string) (string, error) {
-	installationID, err := p.installationForOwner(ctx, owner, nil)
+	installationID, err := p.installationForOwner(ctx, owner)
 	if err != nil {
 		return "", err
 	}
@@ -276,8 +276,15 @@ func (p *GithubAppTokenProvider) TokenForRepositories(ctx context.Context, repos
 	return p.tokenForRepositories(ctx, scope.InstallationID, repositories, p.config.TokenPermissions)
 }
 
-func (p *GithubAppTokenProvider) InstallationForRepo(ctx context.Context, owner string, repository string) (uint64, error) {
-	return p.installationForOwner(ctx, owner, &repository)
+// repositoryInstallation is the installation of the repository's owner.
+// Whether that installation includes the repository is for the exchange to
+// say (tokenForRepositories): a configured or cached installation cannot
+// tell, so no lookup here does either.
+func (p *GithubAppTokenProvider) repositoryInstallation(ctx context.Context, owner string, repository string) (uint64, error) {
+	if !validRepository(repository) {
+		return 0, fmt.Errorf("%s is not a valid GitHub repository name", core.RustDebugString(repository))
+	}
+	return p.installationForOwner(ctx, owner)
 }
 
 // TokenForOwnerRepoPairs selects the one App installation the bundle's
@@ -287,18 +294,21 @@ func (p *GithubAppTokenProvider) TokenForOwnerRepoPairs(ctx context.Context, bun
 	return p.resolveRepositoryScope(ctx, &bundleID, repositories)
 }
 
-// resolveRepositoryScope is the one installation repositories resolve to.
-// Every repository is looked up, so a repository the App is not installed on
-// hides neither a provider failure nor a second installation. A bundle with
-// such a repository selects no installation: its session gets no App token
+// resolveRepositoryScope is the one installation the repositories' owners
+// resolve to. Every owner is looked up, so an owner without the App hides
+// neither a provider failure nor a second installation. A bundle with such
+// an owner selects no installation: its session gets no App token
 // (TokenForSession). The repositories a person names for a token
-// (bundleID nil) must all be covered.
+// (bundleID nil) must all be covered. Whether the installation includes each
+// repository is only known at the exchange (tokenForRepositories), so the
+// answer here is the same whether an owner's installation is configured,
+// cached or looked up.
 func (p *GithubAppTokenProvider) resolveRepositoryScope(ctx context.Context, bundleID *string, repositories []core.GithubRepository) (*InstallationScope, *GithubBundleSelectionError) {
 	selected := map[uint64][]string{}
 	var uncovered []string
 	for _, repository := range repositories {
 		name := repository.Owner + "/" + repository.Repository
-		installationID, err := p.InstallationForRepo(ctx, repository.Owner, repository.Repository)
+		installationID, err := p.repositoryInstallation(ctx, repository.Owner, repository.Repository)
 		var notCovered repositoryNotCoveredByApp
 		if errors.As(err, &notCovered) {
 			uncovered = append(uncovered, name)
@@ -364,12 +374,12 @@ func (p *GithubAppTokenProvider) tokenSlotFor(key string) *tokenSlot {
 	return slot
 }
 
-func (p *GithubAppTokenProvider) installationForOwner(ctx context.Context, owner string, repo *string) (uint64, error) {
+// installationForOwner is the App installation of an account: the one
+// [github.app.installations] names, else the one an earlier lookup found,
+// else GitHub's answer for the organization or user.
+func (p *GithubAppTokenProvider) installationForOwner(ctx context.Context, owner string) (uint64, error) {
 	if !core.ValidGithubOwnerLogin(owner) {
 		return 0, fmt.Errorf("%s is not a valid GitHub owner login", core.RustDebugString(owner))
-	}
-	if repo != nil && !validRepository(*repo) {
-		return 0, fmt.Errorf("%s is not a valid GitHub repository name", core.RustDebugString(*repo))
 	}
 	ownerKey := asciiLower(owner)
 	configured := make([]string, 0, len(p.config.Installations))
@@ -391,22 +401,12 @@ func (p *GithubAppTokenProvider) installationForOwner(ctx context.Context, owner
 		return *slot.id, nil
 	}
 
-	var id uint64
-	if repo != nil {
-		found, lookupErr := p.lookupInstallation(ctx, []string{"repos", owner, *repo, "installation"})
-		if lookupErr != nil {
-			return 0, lookupErr.intoError()
-		}
-		id = found
-	} else {
-		found, lookupErr := p.lookupInstallation(ctx, []string{"orgs", owner, "installation"})
-		if lookupErr != nil && lookupErr.NotFound {
-			found, lookupErr = p.lookupInstallation(ctx, []string{"users", owner, "installation"})
-		}
-		if lookupErr != nil {
-			return 0, lookupErr.intoError()
-		}
-		id = found
+	id, lookupErr := p.lookupInstallation(ctx, []string{"orgs", owner, "installation"})
+	if lookupErr != nil && lookupErr.NotFound {
+		id, lookupErr = p.lookupInstallation(ctx, []string{"users", owner, "installation"})
+	}
+	if lookupErr != nil {
+		return 0, lookupErr.intoError()
 	}
 	slot.id = &id
 	return id, nil
@@ -865,7 +865,7 @@ func TokenForRepository(ctx context.Context, config *core.Config, state *core.St
 }
 
 func repositoryAppToken(ctx context.Context, provider *GithubAppTokenProvider, app *core.GithubAppConfig, owner string, repo string) (*string, error) {
-	id, err := provider.InstallationForRepo(ctx, owner, repo)
+	id, err := provider.repositoryInstallation(ctx, owner, repo)
 	if err != nil {
 		return noTokenWhenUncovered("", err)
 	}

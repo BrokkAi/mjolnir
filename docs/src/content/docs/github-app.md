@@ -37,7 +37,7 @@ acme = 987654
 ```
 
 The installation map is optional. When an owner is missing, Mjolnir asks
-GitHub for the repository or account installation and caches the result. The
+GitHub for the account's installation and caches the result. The
 key path must be readable on the controller host. Restart the daemon after
 changing the App configuration.
 
