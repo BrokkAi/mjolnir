@@ -77,26 +77,6 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			host.BundleID, host.HasAdditionalMounts = "", false
 		}
 	}
-	// profileUsableAtTarget: a new session's profile drawn before its target
-	// was chosen is checked again there, as its launch will be: its harness
-	// must launch on the target and the profile itself be usable there, for
-	// example with a key spelled the way that system reads it. It reads the
-	// profile's home.
-	profileUsableAtTarget := func(id string, profile core.HarnessProfile) (bool, error) {
-		if _, refused := core.WorkspaceLaunchRefusal(profile.Kind, host.Bundle(&config), host.HasAdditionalMounts); refused {
-			return false, nil
-		}
-		if destination == nil {
-			return true, nil
-		}
-		if _, refused := core.TargetLaunchRefusal(profile.Kind, destination.HostOS()); refused {
-			return false, nil
-		}
-		site := core.TemplateSite(destination)
-		return blocking(ctx, func() (bool, error) {
-			return profile.RefusalAt(id, site) == nil, nil
-		})
-	}
 	if request.MoveSessionID != nil {
 		profiles := make(map[string]core.HarnessProfile)
 		for id, profile := range config.EnabledProfiles() {
@@ -130,6 +110,10 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			return *request.ProfileID, nil
 		}
 	}
+	apiBackend := r.quotaReportBackend()
+	if apiBackend == nil {
+		return "", errors.New("session selection backend is unavailable")
+	}
 	if request.ProfileID != nil {
 		if profile, enabled := config.EnabledProfile(*request.ProfileID); enabled {
 			provider, err := blocking(ctx, func() (core.QuotaProvider, error) {
@@ -140,21 +124,19 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			}
 			// For a new session the previous account is a preference: the draw
 			// below chooses again within the provider when the account has left
-			// it or cannot launch this target or workspace.
+			// it or the draw's candidate source would leave it out for this
+			// host, as it does an account that cannot launch this target or
+			// workspace or whose login cannot be used.
 			if provider == request.Provider {
-				usable, err := profileUsableAtTarget(*request.ProfileID, profile)
+				eligible, err := apiBackend.sessionProfileEligible(ctx, host, *request.ProfileID)
 				if err != nil {
 					return "", err
 				}
-				if usable {
+				if eligible {
 					return *request.ProfileID, nil
 				}
 			}
 		}
-	}
-	apiBackend := r.quotaReportBackend()
-	if apiBackend == nil {
-		return "", errors.New("session selection backend is unavailable")
 	}
 	backend, err := subagentBackendOf(apiBackend)
 	if err != nil {

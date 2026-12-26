@@ -762,12 +762,12 @@ type dashboardIoUpdateSetupPathResolved struct {
 // tui.DashboardState.ApplyResolvedProjectDirectory takes it.
 type dashboardIoUpdateProjectValidation struct {
 	progressNotice
-	context        string
-	directory      string
-	resolved       string
-	options        core.ManagedWorktreeOptions
-	reviewTurnsOff bool
-	err            error
+	context      string
+	directory    string
+	resolved     string
+	options      core.ManagedWorktreeOptions
+	reviewNotice *string
+	err          error
 }
 
 // dashboardIoUpdateClipboardText: clipboard providers may use a blocking
@@ -2117,7 +2117,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateSetupPathResolved:
 		c.dashboard.SetupPathResolved(update.generation, update.draft, update.path, update.value, update.resolved, update.err)
 	case dashboardIoUpdateProjectValidation:
-		c.dashboard.ApplyResolvedProjectDirectory(update.context, update.directory, update.resolved, update.options, update.reviewTurnsOff, update.err)
+		c.dashboard.ApplyResolvedProjectDirectory(update.context, update.directory, update.resolved, update.options, update.reviewNotice, update.err)
 	}
 }
 

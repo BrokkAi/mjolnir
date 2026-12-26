@@ -28,7 +28,7 @@ func daemonPurgeChild(t *testing.T) bool {
 	return true
 }
 
-func daemonPurgeSave(t *testing.T, id string) core.CheckpointMetadata {
+func daemonPurgeSave(t *testing.T, id string, configure ...func(*checkpoint.RepositorySnapshot)) core.CheckpointMetadata {
 	t.Helper()
 	var buf bytes.Buffer
 	tarball := tar.NewWriter(&buf)
@@ -39,6 +39,9 @@ func daemonPurgeSave(t *testing.T, id string) core.CheckpointMetadata {
 	requireNoError(t, tarball.Close())
 	branch := "main"
 	repo := checkpoint.RepositorySnapshot{Metadata: core.RepositoryMetadata{ID: "project", RelativeDestination: "project", Origin: "https://github.com/example/project.git", BaseCommit: strings.Repeat("a", 40), HeadCommit: strings.Repeat("b", 40), Branch: &branch, SavedRefs: map[string]string{}, StashStack: []core.SavedStashEntry{}, PushURLs: []string{}}, CommittedBundle: []byte("bundle-project"), StagedPatch: []byte("staged"), UnstagedPatch: []byte("unstaged"), UntrackedTar: buf.Bytes(), LinkedWorktrees: []checkpoint.LinkedWorktreeSnapshot{}}
+	for _, f := range configure {
+		f(&repo)
+	}
 	input := controller.CheckpointArchiveInput(id, 7, []checkpoint.RepositorySnapshot{repo}, []core.NativeArtifact{})
 	dir := core.CurrentDataLayout().SessionsDir()
 	requireNoError(t, os.MkdirAll(dir, 0777))

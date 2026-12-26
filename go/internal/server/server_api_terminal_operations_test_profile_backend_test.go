@@ -79,7 +79,7 @@ func (b *profileBackend) TerminalSubmitSessionCommand(ctx context.Context, sessi
 	panic("not implemented")
 }
 
-func (b *profileBackend) TerminalQueueStartupPrompt(ctx context.Context, sessionID string, request client.StartupPromptRequest, cancellation context.Context) error {
+func (b *profileBackend) TerminalQueueStartupPrompt(ctx context.Context, sessionID string, request client.StartupPromptRequest) error {
 	panic("not implemented")
 }
 

@@ -711,7 +711,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		queueErr := state.queueStartupStepsWithIDs(t.Context(), id, []struct {
 			V0 string
 			V1 store.StartupStep
-		}{{"late-prompt", store.StartupStepPrompt{Text: "late"}}}, nil, context.Background())
+		}{{"late-prompt", store.StartupStepPrompt{Text: "late"}}}, nil)
 		if queueErr == nil {
 			t.Fatal("a startup prompt was admitted to a Closing session")
 		}
@@ -766,7 +766,7 @@ func atomicSuspendStandInCase(t *testing.T, scenario string) {
 		if err := state.queueStartupStepsWithIDs(t.Context(), id, []struct {
 			V0 string
 			V1 store.StartupStep
-		}{{"race-prompt", store.StartupStepPrompt{Text: "queued"}}}, nil, context.Background()); err != nil {
+		}{{"race-prompt", store.StartupStepPrompt{Text: "queued"}}}, nil); err != nil {
 			t.Fatalf("queue the racing startup prompt: %v", err)
 		}
 		notifyOne(pair.resume)

@@ -640,6 +640,11 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		workerUpgrades.Observer(),
 		workspaces,
 	)
+	// Every exit stops the startup queues before the outer runner shuts the
+	// store writer down, including the early ones such as a failed HTTP API
+	// bind or start. The epilogues still stop them explicitly first, before
+	// cancelAndWaitLifecycles.
+	defer state.stopStartupQueues()
 	if err := state.initActivity(metadata.InstanceID, activity); err != nil {
 		return err
 	}
@@ -800,7 +805,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		slog.Info("daemon startup: recovery of moves, restarts and cleanups queued",
 			"moves", moves, "restarts", restarts, "creates", creates,
 			"retained_cleanups", counts.retained, "startup_cleanups", counts.startup)
-		if err := state.restoreStartupDeliveries(ctx, cancellation); err != nil {
+		if err := state.restoreStartupDeliveries(ctx); err != nil {
 			return startupOwnership{}, err
 		}
 		if err := restorePendingSessionNotices(ctx, state); err != nil {
@@ -812,6 +817,8 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	if bootstrapErr != nil {
 		epilogue.start(nil)
 		cancelToken(cancellation)
+		// Before the lifecycles are interrupted: see stopStartupQueues.
+		state.stopStartupQueues()
 		workerUpgrades.Drop()
 		guardianClassifier.Drop()
 		outcome := async.Result[struct{}]{Err: bootstrapErr}
@@ -1612,7 +1619,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	// Signal the independent supervisors before the first join. Closing the
 	// recovery gate also stops automatic relay polls. Keep the manager alive
 	// for admitted commands and final syncs until their owners have joined.
+	// Startup queues stop before the lifecycles whose wakes they wait on are
+	// interrupted (see stopStartupQueues).
 	cancelToken(cancellation)
+	state.stopStartupQueues()
 	workerUpgrades.Drop()
 	guardianClassifier.Drop()
 	background := context.Background()

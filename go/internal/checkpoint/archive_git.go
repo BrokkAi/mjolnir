@@ -1708,27 +1708,13 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 		savedRefs[name] = oid
 		nonCommitTip = nonCommitTip || kind != "commit"
 	}
-	stashPresent, err := runGit(runner, repository, []string{"show-ref", "--verify", "--quiet", "refs/stash"}, nil)
+	stash, err := readStash(runner, repository)
 	if err != nil {
 		return cloneRefState[B]{}, err
 	}
 	var stashStack []core.SavedStashEntry
-	switch stashPresent.Status {
-	case 0:
-		reflog, err := gitText(runner, repository, []string{"reflog", "show", "--format=%H%x09%gs", "refs/stash", "--"})
-		if err != nil {
-			return cloneRefState[B]{}, err
-		}
-		for _, line := range gitLines(reflog) {
-			commit, message, found := strings.Cut(line, "\t")
-			if !found {
-				return cloneRefState[B]{}, errors.New("malformed stash reflog")
-			}
-			stashStack = append(stashStack, core.SavedStashEntry{Commit: commit, Message: message})
-		}
-	case 1:
-	default:
-		return cloneRefState[B]{}, gitFailure("inspect clone stash", &stashPresent)
+	for _, entry := range stash {
+		stashStack = append(stashStack, core.SavedStashEntry(entry))
 	}
 	var temporaryRefs []string
 	captureID, err := core.NewSessionID()
@@ -4652,87 +4638,58 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 // `git diff` would write the refreshed index to the checkout. Submodules are
 // ignored because a damaged one must not stop the listing of the other files.
 //
-// When Git cannot compare the index with the disk, the repositories are
-// looked for at every path the index holds, and the refusal is returned with
-// them.
+// Check the paths Git reports and the ones it skips because they are
+// marked skip-worktree or assume-unchanged. If Git cannot compare the
+// index with the disk, check every indexed file and return the refusal
+// alongside the repositories we could find.
 func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
 	action := "list the tracked files that are gone"
-	scan, err := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}}, action)
-	if unreadable, ok := errors.AsType[*unreadableCheckoutError](err); ok {
-		found, err := repositoriesInPlaceOfIndexFiles(runner, checkout, action)
+	scan, scanErr := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}}, action)
+	changed := map[string]bool{}
+	if scanErr == nil {
+		records, err := diffRecords(scan.Stdout)
 		if err != nil {
 			return nil, err
 		}
-		return found, unreadable
-	}
-	if err != nil {
-		return nil, err
-	}
-	records, err := diffRecords(scan.Stdout)
-	if err != nil {
-		return nil, err
-	}
-	for _, change := range scan.changed {
-		if !change.submodule {
-			records = append(records, diffRecord{path: change.path})
+		for _, record := range records {
+			changed[string(record.path)] = true
 		}
-	}
-	if len(records) == 0 {
-		return nil, nil
-	}
-	unmerged, err := unmergedEntries(runner, checkout, nil)
-	if err != nil {
-		return nil, err
-	}
-	submodules := map[string]bool{}
-	for _, entry := range unmerged {
-		submodules[entry.Path] = submodules[entry.Path] || entry.Mode == "160000"
-	}
-	var found []string
-	seen := map[string]bool{}
-	for _, record := range records {
-		if record.oldMode == "160000" {
-			continue
+		for _, change := range scan.changed {
+			if !change.submodule {
+				changed[string(change.path)] = true
+			}
 		}
-		path, err := core.FromGitBytes(record.path)
-		if err != nil {
-			return nil, err
-		}
-		if submodules[path] || seen[path] {
-			continue
-		}
-		seen[path] = true
-		metadata, err := gitWorktreeEntry(checkout, path)
-		if err != nil {
-			return nil, fmt.Errorf("look for a repository in place of a tracked file: %w", err)
-		}
-		if repositoryInPlaceOfFile(checkout, path, metadata) {
-			found = append(found, path+"/")
-		}
+	} else if _, ok := errors.AsType[*unreadableCheckoutError](scanErr); !ok {
+		return nil, scanErr
 	}
-	return found, nil
-}
-
-// repositoriesInPlaceOfIndexFiles is repositoriesInPlaceOfFiles without
-// Git's comparison: it looks up each path the index holds that Git's scans
-// look up, other than a submodule. A path in a folder that cannot be searched
-// is left out; the scan's refusal names that folder or the submodule that
-// stopped Git.
-func repositoriesInPlaceOfIndexFiles(runner GitCommandRunner, checkout string, action string) ([]string, error) {
 	listing, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "-z"}}, action)
 	if err != nil {
 		return nil, err
 	}
-	entries, err := scannedIndexEntries(listing.Stdout, action)
+	// The stages of a path are adjacent. Keep only candidates, once we
+	// know none of their stages is a gitlink.
+	var candidates [][]byte
+	var entry indexEntry
+	keep := func() {
+		if entry.raw != nil && !entry.gitlink && (scanErr != nil || entry.hidden || changed[string(entry.raw)]) {
+			candidates = append(candidates, entry.raw)
+		}
+	}
+	err = indexRecords(listing.Stdout, action, func(tag, mode, raw []byte) {
+		if !bytes.Equal(entry.raw, raw) {
+			keep()
+			entry = indexEntry{raw: raw}
+		}
+		entry.hidden = entry.hidden || hiddenIndexTag(tag)
+		entry.gitlink = entry.gitlink || string(mode) == "160000"
+	})
 	if err != nil {
 		return nil, err
 	}
+	keep()
 	var found []string
-	for _, entry := range entries {
-		if entry.hidden || entry.gitlink {
-			continue
-		}
-		path, err := core.FromGitBytes(entry.raw)
+	for _, raw := range candidates {
+		path, err := core.FromGitBytes(raw)
 		if err != nil {
 			return nil, err
 		}
@@ -4747,7 +4704,7 @@ func repositoriesInPlaceOfIndexFiles(runner GitCommandRunner, checkout string, a
 			found = append(found, path+"/")
 		}
 	}
-	return found, nil
+	return found, scanErr
 }
 
 // repositoryInPlaceOfFile is whether a repository stands at the tracked

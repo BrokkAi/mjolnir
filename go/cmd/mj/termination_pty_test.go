@@ -1190,7 +1190,7 @@ func TestSimpleModeDetachesOnDirectCtrlQAndNeverClaimsCtrlB(t *testing.T) {
 // conversation in the folder and says so in full on an 80-column footer, and
 // a committed repository still gets its own worktree (#2838).
 func TestSimpleModeStartsInAFolderWithoutACommitAndSaysSo(t *testing.T) {
-	const note = "No Git commit found: this conversation edits the folder directly."
+	const direct = "this conversation edits the folder directly."
 	for _, kind := range []string{"plain", "unborn", "committed"} {
 		t.Run(kind, func(t *testing.T) {
 			directory := t.TempDir()
@@ -1201,8 +1201,10 @@ func TestSimpleModeStartsInAFolderWithoutACommitAndSaysSo(t *testing.T) {
 					t.Fatalf("git %v: %v: %s", args, err, output)
 				}
 			}
+			note := "No Git repo: " + direct
 			switch kind {
 			case "unborn":
+				note = "No Git commit yet: " + direct
 				git("init", "-q")
 			case "committed":
 				git("init", "-q")
@@ -1219,7 +1221,7 @@ func TestSimpleModeStartsInAFolderWithoutACommitAndSaysSo(t *testing.T) {
 				}
 				registered := strings.Contains(screen, "Conversation 1")
 				if kind == "committed" {
-					if strings.Contains(screen, note) {
+					if strings.Contains(screen, direct) {
 						t.Fatalf("a committed repository lost its worktree:\n%s", screen)
 					}
 					// The launch notice follows the daemon's notices.

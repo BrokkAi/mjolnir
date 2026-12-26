@@ -390,9 +390,8 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		}
 		size := dashboard.wizardSize(wizard)
 		var reviewNotice *string
-		if rawProject && wizard.selectedReviewTurnsOff() {
-			notice := core.PlainDirectoryReviewOff
-			reviewNotice = &notice
+		if rawProject {
+			reviewNotice = wizard.selectedReviewNotice()
 		}
 		listed, fixed, addable := dashboard.reviewAttachments(wizard)
 		renderReviewWizard(
@@ -1266,10 +1265,9 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		}
 		for index, entry := range view.preparedEntries {
 			config, text := false, ""
-			switch command := entry.Kind.(type) {
-			case core.QueuedCommandKindSetConfig:
-				config, text = true, core.ConfigCommandText(command.Key, command.Value)
-			default:
+			if k := core.CanonicalQueueKind(entry.Kind); !k.IsPrompt() {
+				config, text = true, k.ConfigText()
+			} else {
 				text = core.SanitizeTerminalText(core.MaterializedContentText(wizardsContentRaw(entry.Content)))
 			}
 			flattened := strings.ReplaceAll(text, "\n", " ")

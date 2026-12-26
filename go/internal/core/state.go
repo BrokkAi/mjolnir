@@ -194,7 +194,7 @@ func unmarshalMaterializedExecutionState(data []byte) (MaterializedExecutionStat
 //
 // Serialized without a tag for prompts so entries written before
 // configuration changes could be queued keep loading unchanged. Externally
-// tagged, snake_case: "prompt" or {"set_config":{"key":..,"value":..}}.
+// tagged like CanonicalQueuedCommandKind.
 //
 //sumtype:decl
 type QueuedCommandKind interface {
@@ -207,6 +207,50 @@ type QueuedCommandKindPrompt struct{}
 type QueuedCommandKindSetConfig struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
+}
+
+type QueuedCommandKindSetSessionMode struct{ ModeID string }
+type QueuedCommandKindRestoreExecutionMode struct{}
+
+func (QueuedCommandKindSetSessionMode) isQueuedCommandKind()       {}
+func (QueuedCommandKindRestoreExecutionMode) isQueuedCommandKind() {}
+func (QueuedCommandKindSetSessionMode) IsPrompt() bool             { return false }
+func (QueuedCommandKindRestoreExecutionMode) IsPrompt() bool       { return false }
+
+func CanonicalQueueKind(kind QueuedCommandKind) CanonicalQueuedCommandKind {
+	switch k := kind.(type) {
+	case nil, QueuedCommandKindPrompt:
+		return CanonicalQueuedCommandKind{}
+	case QueuedCommandKindSetConfig:
+		return CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindSetConfig, Key: k.Key, Value: k.Value}
+	case QueuedCommandKindSetSessionMode:
+		return CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindSetSessionMode, ModeID: k.ModeID}
+	case QueuedCommandKindRestoreExecutionMode:
+		return CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindRestoreExecutionMode}
+	}
+	panic("unknown queue kind")
+}
+
+func (k CanonicalQueuedCommandKind) Materialized() QueuedCommandKind {
+	switch k.Kind {
+	case CanonicalQueuedCommandKindPrompt:
+		return QueuedCommandKindPrompt{}
+	case CanonicalQueuedCommandKindSetConfig:
+		return QueuedCommandKindSetConfig{Key: k.Key, Value: k.Value}
+	case CanonicalQueuedCommandKindSetSessionMode:
+		return QueuedCommandKindSetSessionMode{ModeID: k.ModeID}
+	case CanonicalQueuedCommandKindRestoreExecutionMode:
+		return QueuedCommandKindRestoreExecutionMode{}
+	}
+	panic("unknown queue kind")
+}
+
+func (v QueuedCommandKindSetSessionMode) MarshalJSON() ([]byte, error) {
+	return CanonicalQueueKind(v).MarshalJSON()
+}
+
+func (v QueuedCommandKindRestoreExecutionMode) MarshalJSON() ([]byte, error) {
+	return CanonicalQueueKind(v).MarshalJSON()
 }
 
 func (QueuedCommandKindPrompt) isQueuedCommandKind()    {}
@@ -229,19 +273,11 @@ func UnmarshalQueuedCommandKindJSON(data []byte) (QueuedCommandKind, error) {
 }
 
 func unmarshalQueuedCommandKind(data []byte) (QueuedCommandKind, error) {
-	tag, content, err := stateExternal(data)
-	if err != nil {
+	var k CanonicalQueuedCommandKind
+	if err := k.UnmarshalJSON(data); err != nil {
 		return nil, err
 	}
-	switch {
-	case tag == "prompt" && content == nil:
-		return QueuedCommandKindPrompt{}, nil
-	case tag == "set_config" && content != nil:
-		type plain QueuedCommandKindSetConfig
-		value, err := stateVariant[plain, plain](content)
-		return QueuedCommandKindSetConfig(value), err
-	}
-	return nil, fmt.Errorf("unknown variant `%s`", tag)
+	return k.Materialized(), nil
 }
 
 // ConfigCommandText is the composer form of a configuration change, used
@@ -939,6 +975,9 @@ func (s *MaterializedSession) Validate() error {
 			return fmt.Errorf("materialized prompt queue contains duplicate command %s", debugString(prompt.CommandID))
 		}
 		commandIDs[prompt.CommandID] = true
+		if mode, ok := prompt.Kind.(QueuedCommandKindSetSessionMode); ok && strings.TrimSpace(mode.ModeID) == "" {
+			return fmt.Errorf("materialized queued configuration change %s is incomplete", debugString(prompt.CommandID))
+		}
 		if config, ok := prompt.Kind.(QueuedCommandKindSetConfig); ok &&
 			(strings.TrimSpace(config.Key) == "" || strings.TrimSpace(config.Value) == "") {
 			return fmt.Errorf("materialized queued configuration change %s is incomplete", debugString(prompt.CommandID))
@@ -4139,10 +4178,10 @@ func (r *SessionRecord) IsCleanlyStopped() bool {
 }
 
 // ReviewUnavailable is why review cannot run for this session, when it
-// cannot: its folder has no Git commits for review to find changes in.
+// cannot: it was accepted without a committed Git checkout.
 func (r *SessionRecord) ReviewUnavailable() (string, bool) {
-	if r.Project != nil && r.Project.PrimaryIsPlainDirectory() {
-		return PlainDirectoryReviewOff, true
+	if reason, ok := r.Project.PrimaryPlainDirectory(); ok {
+		return PlainDirectoryReviewOff(reason), true
 	}
 	return "", false
 }

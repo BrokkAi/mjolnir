@@ -226,7 +226,7 @@ func (r *DurableRelay) liveSyncQueue() ([]core.QueuedRelayPrompt, *core.ActiveRe
 // that have started and not settled, in acceptance order.
 func (r *DurableRelay) startedConfigurationChanges() []core.QueuedRelayPrompt {
 	ids := r.acceptedCommandIDs(func(_ string, dispatch core.RelayDispatchRecord) bool {
-		_, config := dispatch.Command.(core.RelayCommandSetConfig)
+		config := core.RelayCommandIsConfiguration(dispatch.Command)
 		return config && (dispatch.State == core.RelayDispatchStatePending || dispatch.State == core.RelayDispatchStateInFlight)
 	})
 	now := core.EpochMillis()
@@ -287,21 +287,15 @@ func (r *DurableRelay) liveSyncQueuedPrompts(queue []core.QueuedRelayPrompt) ([]
 		if !ok {
 			continue
 		}
-		var kind core.CanonicalQueuedCommandKind
+		kind := core.QueueKind(dispatch.Command)
 		var content []json.RawMessage
-		if cfg, isCfg := dispatch.Command.(core.RelayCommandSetConfig); isCfg {
-			kind = core.CanonicalQueuedCommandKind{
-				Kind:  core.CanonicalQueuedCommandKindSetConfig,
-				Key:   cfg.Key,
-				Value: cfg.Value,
-			}
+		if !kind.IsPrompt() {
 			var err error
 			content, err = transcript.QueuedCommandContent(entry.CommandID, dispatch.Command)
 			if err != nil {
 				return nil, err
 			}
 		} else {
-			kind = core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}
 			prompt, ok := core.RelayCommandPromptBlocks(dispatch.Command)
 			if !ok {
 				return nil, fmt.Errorf("queued command %s is not a prompt", entry.CommandID)
@@ -333,6 +327,8 @@ func (r *DurableRelay) liveSyncFields() (core.SyncWorkerFields, error) {
 		LastReplyItemID:      state.LastReplyItemID,
 		LastReplyItemOrdinal: state.LastReplyItemOrdinal,
 		LastReplyItemKnown:   state.LastReplyItemKnown,
+		ReplyEscapeItem:      r.snapshot.ReplyEscapeItem,
+		ReplyEscape:          r.snapshot.ReplyEscape,
 
 		PendingRatings:   r.snapshot.PendingRatings,
 		PublishedRatings: r.snapshot.PublishedRatings,

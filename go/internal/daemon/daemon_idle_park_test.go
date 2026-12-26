@@ -438,7 +438,7 @@ func TestAPromptQueuedDuringAParkIsDeliveredOnce(t *testing.T) {
 	gate := state.startupDeliveryGate(record.ID)
 	gate.Lock()
 	request := queuedPromptAction("parked-once")
-	if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request, startupCancellation(t)); err != nil {
+	if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request); err != nil {
 		t.Fatal(err)
 	}
 	close(stop)
@@ -479,7 +479,7 @@ func TestAQueuedPromptReturnsToTheDraftWhenTheSessionCannotStart(t *testing.T) {
 		state := testRuntimeStateLoadingTheStore(t)
 		request := queuedPromptAction("return to draft")
 		request.CommandID = "queued-" + id
-		if err := state.TerminalQueueStartupPrompt(t.Context(), id, request, startupCancellation(t)); err != nil {
+		if err := state.TerminalQueueStartupPrompt(t.Context(), id, request); err != nil {
 			t.Fatal(err)
 		}
 		return state, request

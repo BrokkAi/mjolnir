@@ -192,21 +192,11 @@ func requestFailure(err error) (*ApiFailure, bool) {
 		return apiFailureFromApiError(typed), true
 	}
 	if refusal, ok := core.RefusalOf(err); ok {
-		code, hasCode := refusal.Code()
-		if hasCode && code == core.HandoffRefusalCode {
-			return ApiFailureHandoff(), true
-		}
-		var out *ApiFailure
+		status := http.StatusBadRequest
 		if refusal.Kind() == core.RefusalKindPrecondition {
-			out = ApiFailureConflict(refusal.Message())
-		} else {
-			out = ApiFailureBadRequest(refusal.Message())
+			status = http.StatusConflict
 		}
-		out.Words = refusal.Words()
-		if hasCode {
-			out = out.WithCode(&code)
-		}
-		return out, true
+		return apiFailureFromApiError(apiErrorFromRefusal(status, refusal)), true
 	}
 	return nil, false
 }

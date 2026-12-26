@@ -949,7 +949,8 @@ func (ActionOutcomeNotCancellable) rejection() *apiError {
 
 // rejection: a refusal is a precondition the caller can fix, so it answers 4xx
 // with the sentence written for it: 409 for a state that has to change first,
-// 422 for a request naming something unusable.
+// 422 for a request naming something unusable. A handoff refusal is the
+// handoff failure instead (apiErrorWording).
 func (o ActionOutcomeRefused) rejection() *apiError {
 	status := http.StatusUnprocessableEntity
 	if o.Refusal.Kind() == core.RefusalKindPrecondition {

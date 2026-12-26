@@ -787,7 +787,7 @@ func (s RestoredRelaySeed) MarshalJSON() ([]byte, error) {
 func (s *RestoredRelaySeed) Validate() error {
 	if steering := s.UncertainSteering; steering != nil {
 		if !slices.ContainsFunc(s.QueuedPrompts, func(p CanonicalQueuedPrompt) bool {
-			return p.CommandID == steering.QueuedPromptID && p.Kind.isPrompt()
+			return p.CommandID == steering.QueuedPromptID && p.Kind.IsPrompt()
 		}) {
 			return errors.New("uncertain steering prompt is not in the restored queue")
 		}

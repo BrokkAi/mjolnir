@@ -104,7 +104,7 @@ func TestQuickReplyStartupQueueValidatesAndPersistsDismissalSubject(t *testing.T
 		request := queuedPromptAction("invalid")
 		request.CommandID = "invalid-" + string(rune('a'+index))
 		request.DismissPriorityItem = &item
-		err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", request, startupCancellation(t))
+		err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", request)
 		if err == nil {
 			t.Fatalf("invalid dismissal subject %q was queued", item)
 		}
@@ -119,7 +119,7 @@ func TestQuickReplyStartupQueueValidatesAndPersistsDismissalSubject(t *testing.T
 	item := "reply:session-1:message:with:colons"
 	request := queuedPromptAction("valid")
 	request.DismissPriorityItem = &item
-	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", request, startupCancellation(t)); err != nil {
+	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", request); err != nil {
 		t.Fatal(err)
 	}
 	delivery, err := store.LoadStartupDelivery(request.CommandID)
@@ -149,7 +149,6 @@ func TestQuickReplyAcceptedStartupPromptDismissesEveryFollowUpSubject(t *testing
 		quickReplyAnswerRow("session-1", 9, "sibling"),
 	)
 	openQuickReplyWork(t, "session-1", "episode-turn", "")
-	cancellation := startupCancellation(t)
 	items := []string{
 		core.PriorityReplyItemID("session-1", "reply-pinned"),
 		core.PriorityAnswerOrdinalItemID("session-1", 2),
@@ -160,7 +159,7 @@ func TestQuickReplyAcceptedStartupPromptDismissesEveryFollowUpSubject(t *testing
 		request := queuedPromptAction(items[index])
 		request.CommandID = "accepted-" + string(rune('a'+index))
 		request.DismissPriorityItem = &items[index]
-		if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", request, cancellation); err != nil {
+		if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", request); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -211,12 +210,11 @@ func TestQuickReplyUnacceptedStartupPromptsKeepTheirCards(t *testing.T) {
 		quickReplyAnswerRow("session-1", 2, "failed"),
 		quickReplyAnswerRow("session-1", 3, "withdrawn"),
 	)
-	cancellation := startupCancellation(t)
 	for _, kind := range []string{"refused", "failed", "withdrawn"} {
 		item := core.PriorityReplyItemID("session-1", kind)
 		request := queuedPromptAction(kind)
 		request.DismissPriorityItem = &item
-		if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", request, cancellation); err != nil {
+		if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", request); err != nil {
 			t.Fatal(err)
 		}
 	}
