@@ -179,7 +179,7 @@ func purgeLoaded(admission *core.SessionAdmission, sessionID string, dryRun bool
 		return nil, fmt.Errorf("unknown session %s", sessionID)
 	}
 	if session.State != core.SessionStateStopped {
-		return PurgeSessionOutcomeSkipped{Reason: l10n.Msg("session is %s", session.State.AsStr())}, nil
+		return PurgeSessionOutcomeSkipped{Reason: l10n.Msg("session is %s", session.State.Words())}, nil
 	}
 	if session.Checkpoint == nil {
 		return PurgeSessionOutcomeSkipped{Reason: l10n.Msg("session has no checkpoint")}, nil

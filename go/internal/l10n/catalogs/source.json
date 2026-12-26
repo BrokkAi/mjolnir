@@ -948,6 +948,68 @@
         ]
       }
     },
+    "session state": {
+      "checkpointing": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "closing": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "destroyed-with-data-loss": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "destroying": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "disconnected": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "error": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "lost": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "parked": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "provisioning": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "running": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "startup-cleanup": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "stopped": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      }
+    },
     "settings conflict": {
       "Setup": {
         "in": [

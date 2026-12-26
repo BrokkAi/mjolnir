@@ -274,6 +274,20 @@
       "Stopping": "Detención",
       "Suspending": "Suspensión"
     },
+    "session state": {
+      "checkpointing": "creando un punto de control",
+      "closing": "cerrándose",
+      "destroyed-with-data-loss": "destruida con pérdida de datos",
+      "destroying": "destruyéndose",
+      "disconnected": "desconectada",
+      "error": "en error",
+      "lost": "perdida",
+      "parked": "en reposo",
+      "provisioning": "en aprovisionamiento",
+      "running": "en ejecución",
+      "startup-cleanup": "en limpieza tras el fallo",
+      "stopped": "detenida"
+    },
     "settings conflict": {
       "Setup": "Configuración"
     },
@@ -5840,7 +5854,7 @@
     "session id must be a full id or a prefix of at least %d hexadecimal characters": "el id de sesión debe ser un id completo o un prefijo de al menos %d caracteres hexadecimales",
     "session id prefix %s is ambiguous; matching sessions: %s": "el prefijo de id de sesión %s es ambiguo; sesiones que coinciden: %s",
     "session index daemon changed; reopen to sync again": "el daemon del índice de sesiones cambió; vuelve a abrir para sincronizar de nuevo",
-    "session is %s": "la sesión está en estado %s",
+    "session is %s": "la sesión está %s",
     "session is closing; retry Resume after close completes": "la sesión se está cerrando; reintenta Reanudar cuando termine el cierre",
     "session is missing": "no se encuentra la sesión",
     "session is moving; change its workspace after Move finishes": "la sesión se está trasladando; cambia su espacio de trabajo cuando termine el traslado",
