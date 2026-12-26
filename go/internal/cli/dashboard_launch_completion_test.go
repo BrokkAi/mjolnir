@@ -2,6 +2,7 @@ package cli
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -241,7 +242,7 @@ func TestAFailedRestoreWithoutItsRecordOffersToRestoreAgain(t *testing.T) {
 			if action := l.secondButton(); !reflect.DeepEqual(action, restore) {
 				t.Fatalf("first retry gave %#v, want the restore", action)
 			}
-			order.run(l, launchRegistration("restored", restore), errors.New("provisioning failed"))
+			order.run(l, launchRegistration("restored", restore), client.DaemonRefusal{Message: "provisioning failed", Code: core.CreateRecordRemovedCode})
 			if drawn := l.drawn(); !strings.Contains(drawn, "Launch failed") || !strings.Contains(drawn, "provisioning failed") {
 				t.Fatalf("no Launch failed dialog:\n%s", drawn)
 			}
@@ -250,6 +251,45 @@ func TestAFailedRestoreWithoutItsRecordOffersToRestoreAgain(t *testing.T) {
 			}
 			l.settled("restored")
 		})
+	}
+}
+
+// The Launch failed dialog offers to launch again only when the daemon's
+// answer says the failed launch left no session, whether or not the feed
+// shows that session yet. Any other answer means a failed session is left to
+// retry or remove, so the dialog never offers a second launch beside it. A
+// final refusal never offers a retry.
+func TestLaunchFailedAdviceFollowsTheDaemonNotTheFeed(t *testing.T) {
+	for _, shown := range []bool{false, true} {
+		for _, removed := range []bool{false, true} {
+			for _, final := range []bool{false, true} {
+				name := fmt.Sprintf("feed shows the session %t, record removed %t, final %t", shown, removed, final)
+				t.Run(name, func(t *testing.T) {
+					l := newLaunchLoop(t)
+					if shown {
+						l.feed("failed", core.SessionStateError)
+					}
+					registered := launchRegistration("failed", launchRetry)
+					refusal := client.DaemonRefusal{Message: "provisioning failed", Final: final}
+					if removed {
+						refusal.Code = core.CreateRecordRemovedCode
+					}
+					l.register(registered)
+					l.deliver(l.answer(registered, refusal))
+					drawn := l.drawn()
+					if !strings.Contains(drawn, "Launch failed") {
+						t.Fatalf("no Launch failed dialog:\n%s", drawn)
+					}
+					if advisesRemoval := strings.Contains(drawn, "select the failed session to"); advisesRemoval == removed {
+						t.Fatalf("advises removing the failed session %t:\n%s", advisesRemoval, drawn)
+					}
+					offered := reflect.DeepEqual(l.secondButton(), tui.DashboardAction(launchRetry))
+					if want := removed && !final; offered != want {
+						t.Fatalf("offers to launch again %t, want %t:\n%s", offered, want, drawn)
+					}
+				})
+			}
+		}
 	}
 }
 

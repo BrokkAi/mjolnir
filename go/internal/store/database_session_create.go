@@ -61,10 +61,13 @@ type CreateEndFinished struct{}
 
 // CreateEndFailed carries the failure the record shows. Final is a launch
 // refused finally (core.SessionFailureFinalLaunch), read from the same
-// record, so the same launch cannot succeed.
+// record, so the same launch cannot succeed. Removed is a create whose
+// record no longer exists, read from the same snapshot: the failed launch
+// left no session behind.
 type CreateEndFailed struct {
 	Message string
 	Final   bool
+	Removed bool
 }
 
 func (CreateEndUnfinished) isCreateEnd() {}
@@ -94,7 +97,7 @@ func SessionCreateEnd(sessionID string) (CreateEnd, error) {
 		return nil, err
 	}
 	if record == nil {
-		return CreateEndFailed{Message: fmt.Sprintf("session %s no longer exists", sessionID)}, nil
+		return CreateEndFailed{Message: fmt.Sprintf("session %s no longer exists", sessionID), Removed: true}, nil
 	}
 	// A failed create passes through StartupCleanup (intent settled) on its
 	// way to Error, or to Lost when its host is removed; that is already its

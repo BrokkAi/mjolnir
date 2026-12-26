@@ -1822,6 +1822,15 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 		case store.CreateEndFinished:
 			return createWaitFinished{}
 		case store.CreateEndFailed:
+			// A removed record is coded, so a client offers to launch again
+			// only when no failed session is left to retry or remove.
+			if outcome.Removed {
+				refusal := core.RefusalPrecondition(outcome.Message).WithCode(core.CreateRecordRemovedCode)
+				if outcome.Final {
+					refusal = refusal.Final()
+				}
+				return createWaitFailed{value: refusal}
+			}
 			if outcome.Final {
 				// The stored text is the refusal's, so a client offers no
 				// retry and says to follow it.

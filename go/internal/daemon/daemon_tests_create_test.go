@@ -422,8 +422,14 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 	if outcome := state.waitCreateOutcome(ctx, "wait-dropped"); outcome != (createWaitFinished{}) {
 		t.Fatalf("a finished session's wait = %#v", outcome)
 	}
-	if outcome, failed := state.waitCreateOutcome(ctx, "no-such-session").(createWaitFailed); !failed {
-		t.Fatalf("a missing session's wait = %#v", outcome)
+	removed, isRemoved := state.waitCreateOutcome(ctx, "no-such-session").(createWaitFailed)
+	if !isRemoved {
+		t.Fatalf("a missing session's wait = %#v", removed)
+	}
+	// Only a create that left no record says so, and it stays open to a
+	// retry.
+	if answer := server.ApiFailureFromError(ctx, removed.value); answer.Code == nil || *answer.Code != core.CreateRecordRemovedCode || answer.Final {
+		t.Fatalf("a missing session's wait answers %#v, want the removed record's code", answer)
 	}
 	waiting := func(id string) *core.JoinHandle[createWait] {
 		return core.Spawn(func() createWait { return state.waitCreateOutcome(ctx, id) })
@@ -475,8 +481,8 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 		t.Fatalf("%v", failed.value)
 	}
 	// What the HTTP route answers is what the dashboard reads.
-	if client.IsFinalRefusal(failed.value) || server.ApiFailureFromError(ctx, failed.value).Final {
-		t.Fatalf("a failure that is not final answers as final: %#v", failed.value)
+	if answer := server.ApiFailureFromError(ctx, failed.value); client.IsFinalRefusal(failed.value) || answer.Final || answer.Code != nil {
+		t.Fatalf("a failure that is not final, with its record kept, answers %#v (HTTP %#v)", failed.value, answer)
 	}
 	finalWait, err := failsFinally.Join(ctx)
 	if err != nil {
@@ -487,7 +493,7 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 		t.Fatalf("a finally refused create answers with its reason, got %#v", finalWait)
 	}
 	answer := server.ApiFailureFromError(ctx, finallyFailed.value)
-	if !client.IsFinalRefusal(finallyFailed.value) || !answer.Final || answer.Message != finalRefusal {
+	if !client.IsFinalRefusal(finallyFailed.value) || !answer.Final || answer.Message != finalRefusal || answer.Code != nil {
 		t.Fatalf("a finally refused create answers %#v (HTTP %#v), want the final refusal %q", finallyFailed.value, answer, finalRefusal)
 	}
 }

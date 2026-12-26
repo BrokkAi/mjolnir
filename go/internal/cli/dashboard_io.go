@@ -2450,7 +2450,11 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		case operation != nil && operation.kind == tui.SessionOperationKindSuspending:
 			showSuspensionFailure(c.dashboard, sessionID, message, failure.code, operation)
 		case update.launch != nil:
-			kept := c.controller.State.Sessions.ContainsKey(sessionID)
+			// The daemon's answer says whether the failed launch left its
+			// session; the feed may not show that session yet. Any other
+			// answer leaves it, so the dialog never offers a second launch
+			// beside a failed session.
+			kept := failure.code != core.CreateRecordRemovedCode
 			switch {
 			case failure.final && kept:
 				c.dashboard.ShowFinalSessionLaunchFailure(message)
