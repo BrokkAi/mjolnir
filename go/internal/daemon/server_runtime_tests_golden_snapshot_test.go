@@ -290,6 +290,29 @@ func TestGoldenPhoneSessionSnapshot(t *testing.T) {
 	empty := core.NewSnapshotMap[string, conversationPreview]()
 	noConversation := projectConversation(&empty, nil)
 	section("conversation not available", "1 session card", sessionCard(rowOf(noConversation, "session-1")))
+	// The preview is projected once, in English, and each delivery words it
+	// in its client's language: the labels and a line Mjolnir recorded with
+	// its message, never the text a person or an agent wrote.
+	settings := l10n.Msg("Settings")
+	system := client.MaterializedChatEntry(&core.TranscriptItem{StableID: "system:1", Position: 1, Body: core.TranscriptBodySystem{Text: settings.English(), Words: &settings}}, 0)
+	message := client.MaterializedChatEntry(&core.TranscriptItem{StableID: "message:2", Position: 2, Body: core.TranscriptBodyMessage{Event: &core.MailboxEvent{Key: "m", Source: "parent", CreatedAtMs: 1, Body: core.MailboxEventBodyParentMessage{Text: "hello"}}}}, 0)
+	agent := core.ChatEntryPlain(3, core.ChatRoleAgent, "done")
+	var worded []*client.BrowserTranscriptEntry
+	for _, chat := range []*core.ChatEntry{&system, &message, &agent} {
+		entry := client.BrowserEntry(chat)
+		worded = append(worded, &entry)
+	}
+	withPreview := rowOf(projectConversation(conversations(worded...), nil), "session-1")
+	previews := jsonvalue.Object{}
+	for _, language := range []l10n.Language{l10n.English, "fr", "es"} {
+		projected, err := server.WireRowOf(withPreview, l10n.For(language))
+		if err != nil {
+			t.Fatal(err)
+		}
+		preview, _ := projected.Row.Get("preview")
+		previews = append(previews, jsonvalue.Member{Key: string(language), Value: preview})
+	}
+	section("conversation preview in each reader's language", "1 wire preview per language", previews)
 
 	sessionID := "0123456789abcdef0123456789abcdef"
 	activeActions := map[string]struct{}{}
