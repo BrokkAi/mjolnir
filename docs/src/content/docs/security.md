@@ -535,10 +535,13 @@ its own key or a jump host, also replaces the default when `GIT_SSH_COMMAND` is
 not set, as it does for your own `git fetch`. Mjolnir uses it for the Git
 commands it runs on the controller to ask a remote about its branches. Default
 branch lookups and managed worktree checks run in the checkout, so the
-checkout's own setting applies there. Three checks run Git outside the checkout
-(the source check of `mj import`, checkpoint base checks and workspace
-publication checks), so only your global and system Git configuration applies
-to them (#3131). The command runs as given, without the default's options, so a
+checkout's own setting applies there. So does the rest of the checkout's
+configuration for the source check of `mj import`, checkpoint base checks and
+workspace publication checks (#3131). The publication check runs in the
+checkout. The other two fetch into a temporary repository whose configuration
+includes the checkout's, so that nothing is written into the checkout; Git
+evaluates an `includeIf` rule that tests `gitdir:` or `onbranch:` against the
+temporary repository there, not the checkout. The command runs as given, without the default's options, so a
 host key it has never seen is refused unless your own SSH settings accept it.
 The clone cache, and Git that Mjolnir runs on a project's SSH host, do not
 use it yet.

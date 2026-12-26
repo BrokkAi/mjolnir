@@ -4,6 +4,7 @@ package core
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -43,5 +44,31 @@ func TestURLAnchorsHandleCaseAPIAndBoundaries(t *testing.T) {
 	}
 	if got := GithubReferences("https://api.github.com/repos/o/r/pulls/4"); len(got) == 0 || got[0].Number != 4 {
 		t.Fatalf("references %+v", got)
+	}
+}
+
+func TestFormatGithubItemTitle(t *testing.T) {
+	repo, blank := " BrokkAi/Repo ", " "
+	for _, tc := range []struct {
+		repo   *string
+		number uint64
+		title  string
+		limit  int
+		want   string
+	}{
+		{nil, 42, "Fix crash", 0, "#42 (Fix crash)"},
+		{&repo, 37, "Track setup", 80, "BrokkAi/Repo#37 (Track setup)"},
+		{nil, 42, "", 0, "#42"},
+		{&blank, 42, "  ", 0, "#42"},
+		{nil, 42, "\x07\t", 0, "#42"},
+		{nil, 42, " First \nSecond", 0, "#42 (First)"},
+		{nil, 42, "猫犬鳥", 2, "#42 (猫犬…)"},
+		{nil, 42, strings.Repeat("x", 81), -1, "#42 (" + strings.Repeat("x", 80) + "…)"},
+		{nil, 42, "\x1b[31mFix\x1b[0m", 0, "#42 (Fix)"},
+		{&repo, 0, "Fix", 0, ""},
+	} {
+		if got := FormatGithubItemTitle(tc.repo, tc.number, tc.title, tc.limit); got != tc.want {
+			t.Errorf("title %q: got %q, want %q", tc.title, got, tc.want)
+		}
 	}
 }

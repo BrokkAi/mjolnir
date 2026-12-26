@@ -218,6 +218,44 @@ func TestSendMessageOutcomeRendersOnlyOnSuccess(t *testing.T) {
 	}
 }
 
+// A successful send_message names its recipients by session title when the
+// result carries one; ids stay the fallback.
+func TestSendMessageRendersRecipientSessionTitles(t *testing.T) {
+	args := `{"session_id":"0123456789abcdef","message":"SENTINEL-MESSAGE"}`
+	multiArgs := `{"session_ids":["0123456789abcdef","fedcba9876543210"],"message":"SENTINEL-MESSAGE"}`
+	cases := []struct {
+		name, args, output string
+		isError            bool
+		want               string
+	}{
+		{"mcp__mj-agents__send_message", args, `{"status":"accepted","via":"mailbox","session_title":"Fix auth bug"}`, false,
+			"→ mj-agents.send_message(Fix auth bug, accepted via mailbox) ⇒ ok · 1 line"},
+		{"mcp__mj-agents__send_message", args, `{"structuredContent":{"status":"queued","session_title":"Fix auth bug"}}`, false,
+			"→ mj-agents.send_message(Fix auth bug, queued) ⇒ ok · 1 line"},
+		{"mcp__mj-agents__send_message", multiArgs, `{"results":[{"session_id":"0123456789abcdef","session_title":"map-tests"},{"session_id":"fedcba9876543210","session_title":"fix-bug"}]}`, false,
+			"→ mj-agents.send_message(map-tests, fix-bug) ⇒ ok · 1 line"},
+		{"mcp__mj-agents__send_message", multiArgs, `{"results":[{"session_id":"0123456789abcdef","session_title":"map-tests"},{"session_id":"fedcba9876543210","error":"gone"}]}`, false,
+			"→ mj-agents.send_message(map-tests, fedcba98) ⇒ ok · 1 line"},
+		{"mcp__mj-agents__send_message", args, `{"status":"accepted","session_title":"token ghp_123456789012345678901234567890123456"}`, false,
+			"→ mj-agents.send_message(01234567, accepted) ⇒ ok · 1 line"},
+	}
+	for _, c := range cases {
+		summary := summaryOf(c.name, summaryJSON(t, c.args), summaryStrPtr(c.output), summaryBoolPtr(c.isError))
+		got := RenderSummary(&summary)
+		if strings.Contains(got, "SENTINEL-MESSAGE") || strings.Contains(got, "ghp_") {
+			t.Errorf("output %s leaked: %q", c.output, got)
+		}
+		if got != c.want {
+			t.Errorf("output %s: got %q, want %q", c.output, got, c.want)
+		}
+	}
+	// A failed call has no recipient names: its own ids render.
+	failed := summaryOf("mcp__mj-agents__send_message", summaryJSON(t, args), summaryStrPtr(`{"session_title":"Fix auth bug"}`), summaryBoolPtr(true))
+	if names, ok := sendMessageRecipientNames(&failed); ok {
+		t.Errorf("failed call named recipients %q", names)
+	}
+}
+
 func TestMjolnirToolSummaryCapsLongIdentifiers(t *testing.T) {
 	args := `{"task_name":"` + strings.Repeat("x", 200) + `","working_directory":"` + strings.Repeat("y", 200) + `","instructions":"SENTINEL-INSTRUCTIONS"}`
 	summary := summaryOf("mcp__mj-agents__spawn_worker", summaryJSON(t, args), summaryStrPtr("done"), summaryBoolPtr(false))

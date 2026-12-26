@@ -1822,6 +1822,11 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 		case store.CreateEndFinished:
 			return createWaitFinished{}
 		case store.CreateEndFailed:
+			if outcome.Final {
+				// The stored text is the refusal's, so a client offers no
+				// retry and says to follow it.
+				return createWaitFailed{value: core.RefusalPrecondition(outcome.Message).Final()}
+			}
 			return createWaitFailed{value: errors.New(outcome.Message)}
 		case store.CreateEndUnfinished:
 		}

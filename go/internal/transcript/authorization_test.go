@@ -3,9 +3,11 @@
 package transcript
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -87,18 +89,21 @@ func TestEvidenceKeepsTheNewestUserWindowAndMarksOmittedAssistantContext(t *test
 	if len(users) >= 40 || !strings.HasPrefix(users[len(users)-1].Text, "step 39 ") || e.Messages[0].Role != "user" {
 		t.Fatalf("%d users, first role %q", len(users), e.Messages[0].Role)
 	}
+	// A long reply is kept by its head and tail, as the worker keeps it, so
+	// three of them overflow the assistant budget and the oldest goes.
 	longReply := strings.Repeat("x", core.AssistantBytes)
 	s = authorizationSession([][2]string{
 		{"user", "Implement and test"},
 		{"assistant", longReply},
 		{"user", "Continue"},
-		{"assistant", "Implemented; tests remain"},
+		{"assistant", longReply},
+		{"assistant", "Implemented; tests remain " + longReply},
 	})
 	e, err = Evidence(&s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !e.AssistantHistoryOmitted || len(e.Messages) != 3 {
+	if !e.AssistantHistoryOmitted || len(e.Messages) != 4 || e.Messages[3].Text != core.TrimMiddle("Implemented; tests remain "+longReply) {
 		t.Fatalf("omitted %t, %d messages", e.AssistantHistoryOmitted, len(e.Messages))
 	}
 }
@@ -217,8 +222,7 @@ func TestEvidenceSkipsRepliesThatDrawNothing(t *testing.T) {
 	}
 
 	// Text that ends a long invisible escape draws what follows it. Both
-	// sides keep that reply; the daemon keeps it whole, the worker trimmed
-	// the same way however it was chunked.
+	// sides keep that reply, trimmed the same way however it was chunked.
 	for _, chunks := range [][]string{{osc, "bbb\x1b\\Done."}, {osc, "bbb\x1b", "\\Done."}} {
 		live := core.DefaultContextHistory()
 		live.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Set the title."}}})
@@ -231,6 +235,141 @@ func TestEvidenceSkipsRepliesThatDrawNothing(t *testing.T) {
 			got.Messages[1].Text != core.TrimMiddle(strings.Join(chunks, "")) {
 			t.Fatalf("%q: worker history %q, %v", chunks, got.Messages, err)
 		}
+	}
+}
+
+func evidenceUserItem(position uint64, text string) *core.TranscriptItem {
+	return &core.TranscriptItem{StableID: fmt.Sprintf("user:%d", position), Position: position, Body: core.TranscriptBodyUser{Content: []json.RawMessage{
+		transcriptTestJSON(map[string]any{"type": "text", "text": text}),
+	}}}
+}
+
+// evidenceAgentItem is reply id begun at position and last written at
+// latest (nil: unknown).
+func evidenceAgentItem(id string, position uint64, latest *uint64, text string) *core.TranscriptItem {
+	return &core.TranscriptItem{StableID: "agent:" + id, Position: position, LatestContentEventOrdinal: latest, Body: core.TranscriptBodyAgent{Chunks: []json.RawMessage{
+		transcriptTestJSON(map[string]any{"content": map[string]any{"type": "text", "text": text}}),
+	}}}
+}
+
+func evidenceIDs(e core.ContinuationEvidence) []string {
+	var ids []string
+	for _, m := range e.Messages {
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+// The budget keeps the replies written last (TranscriptItem.Seq), as the
+// store reads them by update_ordinal, and each kept message stays where its
+// item began. An agent message stored without a content ordinal, which no
+// current projection writes, ranks by its position.
+func TestEvidenceKeepsTheRepliesWrittenLastWhereEachBegan(t *testing.T) {
+	ordinal := func(n uint64) *uint64 { return &n }
+	reply := func(c string) string { return strings.Repeat(c, 6000) }
+	s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
+	s.Transcript = []*core.TranscriptItem{
+		evidenceUserItem(1, "Fix it."),
+		evidenceAgentItem("A", 2, ordinal(6), reply("a")),
+		evidenceAgentItem("B", 3, nil, reply("b")),
+		evidenceAgentItem("C", 4, ordinal(5), reply("c")),
+	}
+	e, err := Evidence(&s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"user:1", "agent:A", "agent:C"}; !reflect.DeepEqual(evidenceIDs(e), want) || !e.AssistantHistoryOmitted {
+		t.Fatalf("evidence %q omitted %t, want %q omitted", evidenceIDs(e), e.AssistantHistoryOmitted, want)
+	}
+}
+
+// Replies begun before the context was cleared and resumed after it belong
+// to the cleared context: the read stops at the boundary before them, so
+// they take no budget, a long or still streaming one fails nothing, and
+// they are no omitted history.
+func TestEvidenceIgnoresRepliesResumedAcrossAContextBoundary(t *testing.T) {
+	ordinal := func(n uint64) *uint64 { return &n }
+	reply := func(c string) string { return strings.Repeat(c, 6000) }
+	for name, boundary := range map[string]*core.TranscriptItem{
+		"/clear":          evidenceUserItem(10, "/clear"),
+		"context-cleared": {StableID: core.ContextBoundaryPrefix + "10", Position: 10, Body: core.TranscriptBodySystem{Text: "Context cleared"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			streaming := evidenceAgentItem("S", 4, ordinal(70), "Still writing")
+			streaming.Body = core.TranscriptBodyAgent{Chunks: streaming.Body.(core.TranscriptBodyAgent).Chunks, Streaming: true}
+			s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
+			s.Transcript = []*core.TranscriptItem{
+				evidenceUserItem(1, "Old request"),
+				evidenceAgentItem("A1", 2, ordinal(80), reply("p")),
+				evidenceAgentItem("A2", 3, ordinal(90), reply("q")),
+				streaming,
+				boundary,
+				evidenceUserItem(20, "New request"),
+				evidenceAgentItem("B", 30, ordinal(30), reply("b")),
+				evidenceAgentItem("C", 40, ordinal(40), reply("c")),
+			}
+			e, err := Evidence(&s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"user:20", "agent:B", "agent:C"}; !reflect.DeepEqual(evidenceIDs(e), want) || e.AssistantHistoryOmitted {
+				t.Fatalf("evidence %q omitted %t, want %q not omitted", evidenceIDs(e), e.AssistantHistoryOmitted, want)
+			}
+		})
+	}
+}
+
+// A reply that began before the oldest user message the budget keeps
+// answered an evicted one, even when it resumed later: it goes with that
+// message and the history is marked as omitting replies.
+func TestEvidenceDropsAReplyResumedBeforeTheUserWindow(t *testing.T) {
+	ordinal := func(n uint64) *uint64 { return &n }
+	s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
+	// Seven user messages of 6000 bytes overflow the 32 KiB user budget, so
+	// the oldest kept is the third of them; A answered the second and
+	// resumed after the last.
+	for position := uint64(10); position <= 70; position += 10 {
+		s.Transcript = append(s.Transcript, evidenceUserItem(position, strings.Repeat("u", 6000)))
+	}
+	s.Transcript = append(s.Transcript,
+		evidenceAgentItem("A", 25, ordinal(75), "Resumed reply to an evicted request."),
+		evidenceAgentItem("B", 80, ordinal(80), "Done."))
+	slices.SortFunc(s.Transcript, func(a, b *core.TranscriptItem) int { return cmp.Compare(a.Position, b.Position) })
+	e, err := Evidence(&s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"user:30", "user:40", "user:50", "user:60", "user:70", "agent:B"}; !reflect.DeepEqual(evidenceIDs(e), want) || !e.AssistantHistoryOmitted {
+		t.Fatalf("evidence %q omitted %t, want %q omitted", evidenceIDs(e), e.AssistantHistoryOmitted, want)
+	}
+}
+
+// User messages keep their window under the entry cap: other replies give
+// way to them, newest kept, and the turn's reply keeps its entry.
+func TestEvidenceRepliesGiveWayToUserMessagesUnderTheEntryCap(t *testing.T) {
+	ordinal := func(n uint64) *uint64 { return &n }
+	s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
+	const exchanges = 220
+	for i := uint64(1); i <= exchanges; i++ {
+		// Each reply resumed within its exchange.
+		s.Transcript = append(s.Transcript,
+			evidenceUserItem(10*i, fmt.Sprintf("Step %d.", i)),
+			evidenceAgentItem(fmt.Sprint(i), 10*i+1, ordinal(10*i+5), fmt.Sprintf("Did %d.", i)))
+	}
+	e, err := Evidence(&s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := 0
+	for _, m := range e.Messages {
+		if m.Role == "user" {
+			users++
+		}
+	}
+	last := e.Messages[len(e.Messages)-1]
+	if users != exchanges || len(e.Messages) != core.MaxMessages || !e.AssistantHistoryOmitted || last.ID != fmt.Sprintf("agent:%d", exchanges) ||
+		e.Messages[0].ID != "user:10" {
+		t.Fatalf("%d users of %d messages, omitted %t, first %q, last %q", users, len(e.Messages), e.AssistantHistoryOmitted, e.Messages[0].ID, last.ID)
 	}
 }
 

@@ -74,12 +74,18 @@ type OrphanScan struct {
 	HiddenOtherInstances int
 }
 
-// In is the scan as the daemon answers it, with its warnings worded in l's
-// language. Both lists are empty rather than nil, so the reply never holds null.
+// In is the scan as the daemon answers it, with its warnings and the reasons
+// of its unread records worded in l's language. Both lists are empty rather
+// than nil, so the reply never holds null.
 func (s OrphanScan) In(l l10n.Localizer) core.RecoveryScan {
-	candidates := s.Candidates
-	if candidates == nil {
-		candidates = []core.RecoveryCandidate{}
+	candidates := make([]core.RecoveryCandidate, len(s.Candidates))
+	for i, candidate := range s.Candidates {
+		if unread := candidate.Unread; unread != nil && unread.Cause != nil {
+			worded := *unread
+			worded.Reason = l.Reason(unread.Cause)
+			candidate.Unread = &worded
+		}
+		candidates[i] = candidate
 	}
 	warnings := make([]string, len(s.Warnings))
 	for i, warning := range s.Warnings {
@@ -126,13 +132,16 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 	// unread marker when it chooses it. A row of a session that Mjolnir still
 	// tracks can only be destroyed, which needs no marker.
 	for _, candidate := range scan.Candidates {
-		if candidate.OwnershipUnread != nil && candidate.TrackedSession == nil {
-			scan.Warnings = append(scan.Warnings, l10n.Msg("target %s: the ownership marker of %s (session %s) could not be read, so it cannot be adopted: %s",
-				candidate.TargetTemplateID, recoveryWorkerName(&candidate), candidate.SessionID, candidate.OwnershipUnread))
+		if candidate.Unread == nil || candidate.TrackedSession != nil {
+			continue
 		}
-		if candidate.WorkspaceUnread != nil && candidate.TrackedSession == nil {
+		switch candidate.Unread.Record {
+		case core.RecoveryRecordOwnership:
+			scan.Warnings = append(scan.Warnings, l10n.Msg("target %s: the ownership marker of %s (session %s) could not be read, so it cannot be adopted: %s",
+				candidate.TargetTemplateID, recoveryWorkerName(&candidate), candidate.SessionID, candidate.Unread.Cause))
+		case core.RecoveryRecordWorkspace:
 			scan.Warnings = append(scan.Warnings, l10n.Msg("target %s: the workspace of %s (session %s) could not be read, so it cannot be adopted: %s",
-				candidate.TargetTemplateID, recoveryWorkerName(&candidate), candidate.SessionID, candidate.WorkspaceUnread))
+				candidate.TargetTemplateID, recoveryWorkerName(&candidate), candidate.SessionID, candidate.Unread.Cause))
 		}
 	}
 	return scan
@@ -526,7 +535,7 @@ func recoveryEC2Rank(row core.RecoveryCandidate) int {
 		return 0
 	case row.Ownership != nil:
 		return 1
-	case row.OwnershipUnread == nil && row.Locator.(core.TargetLocatorAwsEc2).Address != nil:
+	case row.Unread == nil && row.Locator.(core.TargetLocatorAwsEc2).Address != nil:
 		// The login answered that the worker has no marker.
 		return 2
 	case row.Locator.(core.TargetLocatorAwsEc2).Address != nil:
@@ -1545,15 +1554,18 @@ func restrictToInstance(scan *OrphanScan) {
 // workspace id and the GitHub credential policy, and a bare SSH worker's
 // peer.json its workspace, which no flag replaces, so no flag helps either.
 func adoptionUnread(candidate *core.RecoveryCandidate) error {
-	switch {
-	case candidate.OwnershipUnread != nil:
-		return l10n.NewError("cannot read the ownership marker of %s (session %s): %s. Nothing was changed. Run the command again once the marker can be read.",
-			recoveryWorkerName(candidate), candidate.SessionID, candidate.OwnershipUnread)
-	case candidate.WorkspaceUnread != nil:
-		return l10n.NewError("cannot read the workspace of %s (session %s): %s. Nothing was changed. Run the command again once its peer.json can be read.",
-			recoveryWorkerName(candidate), candidate.SessionID, candidate.WorkspaceUnread)
+	if candidate.Unread == nil {
+		return nil
 	}
-	return nil
+	switch candidate.Unread.Record {
+	case core.RecoveryRecordOwnership:
+		return l10n.NewError("cannot read the ownership marker of %s (session %s): %s. Nothing was changed. Run the command again once the marker can be read.",
+			recoveryWorkerName(candidate), candidate.SessionID, candidate.Unread.Cause)
+	case core.RecoveryRecordWorkspace:
+		return l10n.NewError("cannot read the workspace of %s (session %s): %s. Nothing was changed. Run the command again once its peer.json can be read.",
+			recoveryWorkerName(candidate), candidate.SessionID, candidate.Unread.Cause)
+	}
+	panic(fmt.Sprintf("unknown recovery record %q", candidate.Unread.Record))
 }
 
 // requestedOrphan reports whether candidate is a worker of sessionID that
@@ -1603,8 +1615,8 @@ func requireInstanceAccess(candidate *core.RecoveryCandidate, scanInstance strin
 		return nil
 	case candidate.InstanceID != nil:
 		return core.RefusalPreconditionf("worker %s belongs to instance %q, not this instance %q; pass --all-instances to act on it", candidate.SessionID, *candidate.InstanceID, scanInstance)
-	case candidate.OwnershipUnread != nil:
-		return core.RefusalPreconditionf("the instance that created worker %s is not known, because its ownership marker could not be read: %s; pass --all-instances to act on it", candidate.SessionID, candidate.OwnershipUnread)
+	case candidate.Unread != nil && candidate.Unread.Record == core.RecoveryRecordOwnership:
+		return core.RefusalPreconditionf("the instance that created worker %s is not known, because its ownership marker could not be read: %s; pass --all-instances to act on it", candidate.SessionID, candidate.Unread.Cause)
 	default:
 		return core.RefusalPreconditionf("worker %s has no instance stamp (created by an older build); pass --all-instances to act on it", candidate.SessionID)
 	}
@@ -1845,7 +1857,9 @@ func scanStopped(executor core.CommandExecutor) error {
 // elsewhere. The candidate then stays under the first target of group, and
 // names the others, any of which may be the right one to adopt it through.
 func applyRecoveryOwnership(candidate *core.RecoveryCandidate, marker core.WorkerOwnership, marked bool, unread error, group []string) {
-	candidate.OwnershipUnread = unread
+	if unread != nil {
+		candidate.Unread = &core.RecoveryUnread{Record: core.RecoveryRecordOwnership, Cause: unread}
+	}
 	if marked && slices.Contains(group, marker.TargetTemplateID) {
 		candidate.TargetTemplateID = marker.TargetTemplateID
 	} else {
@@ -1927,8 +1941,10 @@ func sshBareCandidates(group []string, template core.TargetTemplateSshBare, stdo
 				WorkerID: nil,
 			},
 			IgnoredWorkspace: ignored,
-			WorkspaceUnread:  recorded.unread,
 			GuessedWorkspace: guessed,
+		}
+		if recorded.unread != nil {
+			candidate.Unread = &core.RecoveryUnread{Record: core.RecoveryRecordWorkspace, Cause: recorded.unread}
 		}
 		applyRecoveryOwnership(&candidate, marker, marked, unread, group)
 		candidates = append(candidates, candidate)

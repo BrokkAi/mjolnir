@@ -427,8 +427,9 @@ func LocatorKindName(locator TargetLocator) string {
 	panic(fmt.Sprintf("unknown target locator %T", locator))
 }
 
-// LocatorNeedsConnection: local resource locators contain everything needed
-// to reach the resource.
+// LocatorNeedsConnection reports whether a recorded placement is on a remote
+// machine: local resource locators contain everything needed to reach the
+// resource.
 func LocatorNeedsConnection(locator TargetLocator) bool {
 	switch locator.(type) {
 	case TargetLocatorSshBare, TargetLocatorSshHostBare, TargetLocatorSshPodman, TargetLocatorSshDocker,

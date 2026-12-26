@@ -26,7 +26,7 @@ func (f failAfterRouteFixture) ParentMessageRoute(ctx context.Context, id string
 	if err != nil {
 		return nil, err
 	}
-	if err := store.SaveStartupCleanupOutcome(&f.failed, true); err != nil {
+	if err := store.SaveStartupCleanupOutcome(&f.failed, true, nil); err != nil {
 		return nil, err
 	}
 	return route, nil

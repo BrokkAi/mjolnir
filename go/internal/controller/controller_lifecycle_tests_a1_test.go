@@ -129,6 +129,68 @@ func TestKeptCheckoutCleanupRecordsABlockUntilARecoveryCopyExists(t *testing.T) 
 	}
 }
 
+// Whether a stopped session's target may hold a checkout no verified
+// recovery copy covers is asked of the cleanup's own gate, not read from the
+// last failure: it holds before any cleanup ran and after a later retry
+// recorded another failure. A borrower and an already reclaimed environment
+// keep nothing. The recorded kind only paces startup retries, and a row an
+// older daemon wrote still does.
+func TestAStoppedCheckoutStaysKeptWhateverTheLastCleanupFailureSays(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	id := "0123456789abcdef0123456789abcdef"
+	c := StoppedPodmanCleanupController(id)
+	PersistControllerFixture(&c)
+	kept := func(when string, want bool) {
+		t.Helper()
+		got, err := c.StoppedCheckoutKept(c.State.Sessions.Index(id))
+		requireNoError(t, err)
+		if got != want {
+			t.Errorf("%s: kept = %v, want %v", when, got, want)
+		}
+	}
+	kept("before any cleanup ran", true)
+	_, err := lifecycleAScope(t, id, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, c.cleanupStoppedTargetWith(ctx, id, &recordingTargets{}, func(*core.SessionRecord) error { return nil })
+	})
+	if err == nil || !strings.Contains(alternateErrorText(err), checkoutKeptFailure) {
+		t.Fatalf("cleanup without a recovery copy: %v", err)
+	}
+	if kind := c.State.Sessions.Index(id).FailureKind(); kind != core.SessionFailureDeferredCleanupKeptCheckout {
+		t.Fatalf("recorded failure kind %q", kind)
+	}
+	if !c.DeferredCleanupFailureUnchanged(id) {
+		t.Error("a kept checkout is retried at startup")
+	}
+	c.State.Sessions.IndexMut(id).SetLastFailure(core.SessionFailureDeferredCleanup, "deferred target cleanup failed: database is locked")
+	kept("after a retry recorded another failure", true)
+	if c.DeferredCleanupFailureUnchanged(id) {
+		t.Error("another cleanup failure is not retried at startup")
+	}
+	c.State.Sessions.IndexMut(id).SetLastFailure(core.SessionFailureDeferredCleanup, "deferred target cleanup failed: "+checkoutKeptFailure+"no verified recovery copy exists")
+	if !c.DeferredCleanupFailureUnchanged(id) {
+		t.Error("a kept checkout an older daemon recorded is retried at startup")
+	}
+	c.State.EnvironmentOwners.Insert(id, "fedcba9876543210fedcba9876543210")
+	kept("for a borrower", false)
+	c.State.EnvironmentOwners.Insert(id, id)
+	environment, err := store.SessionEnvironment(id)
+	requireNoError(t, err)
+	if environment == nil {
+		t.Fatal("the fixture has no environment")
+	}
+	checkpointMetadata := WriteNetworkCheckpointArchive(t.TempDir(), id, 7)
+	c.State.Sessions.IndexMut(id).Checkpoint = &checkpointMetadata
+	kept("with a verified recovery copy", false)
+	c.State.Sessions.IndexMut(id).Checkpoint = nil
+	_, _, err = store.BeginEnvironmentRetirement(environment.ID)
+	requireNoError(t, err)
+	requireNoError(t, store.FinishEnvironmentRetirement(environment.ID))
+	kept("in a reclaimed environment", false)
+}
+
 // Hard-won: b9c3a052: failed worker restart left close without the target needed for destroy
 func TestACloseWhoseRestartLeftNoWorkerRecordsErrorAndKeepsTheTarget(t *testing.T) {
 	session := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")

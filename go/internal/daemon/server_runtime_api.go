@@ -106,6 +106,9 @@ type ExportRuntime interface {
 	SubmitHumanPrompt(ctx context.Context, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error)
 	// (Rust provides a default body.)
 	CheckpointForExport(ctx context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error)
+	// StoppedCheckoutKept is controller.Controller.StoppedCheckoutKept for
+	// the session's current record.
+	StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error)
 	// (Rust provides a default body.)
 	SubscribeGithub(ctx context.Context, session string, subscription GithubSubscription, requestedAtMs int64) (any, error)
 	// (Rust provides a default body.)
@@ -280,35 +283,51 @@ func (r *RuntimeState) SubmitHumanPrompt(ctx context.Context, handle *client.Ses
 
 // Rust: `ExportRuntime::checkpoint_for_export`.
 func (r *RuntimeState) CheckpointForExport(ctx context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error) {
-	slot := r.sessionGate().ProjectMemorySyncSlot(record.ID)
-	guard, err := slot.Checkpoint(ctx)
-	if err != nil {
-		return core.SessionRecord{}, nil, err
-	}
-	current := withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
-		held := owner.controller()
-		return controller.Controller{Config: held.Config, State: held.State}
-	})
-	session, found := current.State.Sessions.Get(record.ID)
-	if !found {
-		guard.Release()
-		return core.SessionRecord{}, nil, errors.New("session disappeared during export")
-	}
 	type prepared struct {
 		record  core.SessionRecord
 		archive *checkpoint.TransientArchive
 	}
-	// The guard moves into the blocking work, as Rust moves it into the
-	// closure: it is held until the work ends, even when the caller gives up.
-	result, err := apiBlocking(ctx, "prepare checkpoint export", func() (prepared, error) {
-		defer guard.Release()
-		record, archive, err := current.CheckpointForExport(&session, guard)
+	result, err := withStoredCopiesHeld(ctx, r, record.ID, "prepare checkpoint export", func(current *controller.Controller, session *core.SessionRecord, guard *core.ProjectMemorySyncGuard) (prepared, error) {
+		record, archive, err := current.CheckpointForExport(session, guard)
 		return prepared{record, archive}, err
 	})
 	if err != nil {
 		return core.SessionRecord{}, nil, err
 	}
 	return result.record, result.archive, nil
+}
+
+func (r *RuntimeState) StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error) {
+	return withStoredCopiesHeld(ctx, r, sessionID, "check a stopped session's checkout", func(current *controller.Controller, session *core.SessionRecord, _ *core.ProjectMemorySyncGuard) (bool, error) {
+		return current.StoppedCheckoutKept(session)
+	})
+}
+
+// withStoredCopiesHeld runs work on a blocking task against the session's
+// current record while its project-memory sync slot is held, so no
+// publication changes its recovery copies meanwhile.
+func withStoredCopiesHeld[T any](ctx context.Context, r *RuntimeState, sessionID, label string, work func(*controller.Controller, *core.SessionRecord, *core.ProjectMemorySyncGuard) (T, error)) (T, error) {
+	var zero T
+	slot := r.sessionGate().ProjectMemorySyncSlot(sessionID)
+	guard, err := slot.Checkpoint(ctx)
+	if err != nil {
+		return zero, err
+	}
+	current := withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
+		held := owner.controller()
+		return controller.Controller{Config: held.Config, State: held.State}
+	})
+	session, found := current.State.Sessions.Get(sessionID)
+	if !found {
+		guard.Release()
+		return zero, errors.New("session disappeared during export")
+	}
+	// The guard moves into the blocking work, as Rust moves it into the
+	// closure: it is held until the work ends, even when the caller gives up.
+	return apiBlocking(ctx, label, func() (T, error) {
+		defer guard.Release()
+		return work(&current, &session, guard)
+	})
 }
 
 // Rust: `ExportRuntime::subscribe_github`.
@@ -3431,13 +3450,25 @@ func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string, co
 
 // Refuse a request that needs the session's checkout when the session has
 // none to read (core.SessionRecord.HasLiveCheckout), rather than run a command
-// on a target that no longer holds its work or cannot be addressed at all.
-func (a *ApiBackend) requireLiveTarget(sessionID string) error {
+// on a target that no longer holds its work or cannot be addressed at all. A
+// stopped session whose target may still hold a checkout no verified recovery
+// copy covers (controller.Controller.StoppedCheckoutKept) is told where that
+// checkout is, since Resume runs the same refused cleanup first.
+func (a *ApiBackend) requireLiveTarget(ctx context.Context, sessionID string) error {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
 		return core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
 	if !record.HasLiveCheckout() {
+		if record.State == core.SessionStateStopped && record.Target != nil {
+			kept, err := a.exports.StoppedCheckoutKept(ctx, sessionID)
+			if err != nil {
+				return err
+			}
+			if kept {
+				return record.KeptCheckoutRefusal()
+			}
+		}
 		if _, life, _, found := a.exports.ChildParkSnapshot(sessionID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
 			return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", sessionID, sessionID)
 		}
@@ -4940,8 +4971,8 @@ func shouldStageControlWorker(executor core.CommandExecutor, locator *core.Targe
 //
 // A session in `Error` keeps its target and worker root; an export such as a
 // branch push must still be able to authenticate there. A failure is the
-// caller's to report: a branch push still runs and lets Git decide, so after
-// a failed removal Git may still find the previous token (#3156).
+// caller's to report: a branch push still runs and lets Git decide, with the
+// credential it resolved rather than the copy left behind (#3156).
 func deliverSessionGithubToken(ctx context.Context, sessions *client.SessionControl, sessionID string, layout *controller.SessionExportLayout, token *string, stager targets.ControlWorkerStager) error {
 	handle, err := sessions.FindSession(ctx, sessionID)
 	if err != nil {
@@ -5710,10 +5741,12 @@ func (a *ApiBackend) PromptHistory(ctx context.Context, sessionID string, query 
 			return server.ViewerPromptHistory{}, err
 		}
 		entries := make([]string, 0, len(page.Entries))
+		drawn := make([]string, 0, len(page.Entries))
 		for _, entry := range page.Entries {
 			entries = append(entries, entry.Text)
+			drawn = append(drawn, core.SanitizeTerminalText(entry.Text))
 		}
-		return server.ViewerPromptHistory{Entries: entries, Truncated: page.Next != nil}, nil
+		return server.ViewerPromptHistory{Entries: entries, Drawn: drawn, Truncated: page.Next != nil}, nil
 	})
 }
 
@@ -6626,7 +6659,7 @@ func (a *ApiBackend) Diff(ctx context.Context, sessionID string, options server.
 }
 
 func (a *ApiBackend) diff(ctx context.Context, sessionID string, options server.DiffOptions) (string, error) {
-	if err := a.requireLiveTarget(sessionID); err != nil {
+	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
 		return "", err
 	}
 	layout, err := exportLayout(ctx, sessionID)
@@ -6694,7 +6727,7 @@ func (a *ApiBackend) ReadFile(ctx context.Context, sessionID string, path string
 }
 
 func (a *ApiBackend) readFile(ctx context.Context, sessionID string, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
-	if err := a.requireLiveTarget(sessionID); err != nil {
+	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
 		return checkpoint.FetchedPath{}, err
 	}
 	return read(ctx, sessionID, path, mode)
@@ -6702,7 +6735,7 @@ func (a *ApiBackend) readFile(ctx context.Context, sessionID string, path string
 
 // Rust: `SubagentBackend::read_context_file`.
 func (a *ApiBackend) ReadContextFile(ctx context.Context, sessionID string, path string) ([]byte, error) {
-	if err := a.requireLiveTarget(sessionID); err != nil {
+	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
 		return nil, err
 	}
 	layout, err := exportLayout(ctx, sessionID)
@@ -6771,16 +6804,27 @@ func (a *ApiBackend) writeFile(ctx context.Context, sessionID string, path strin
 }
 
 // refreshSessionGithubToken gives the session the token it should hold now,
-// or removes its copy when it should hold none, so a push does not use a copy
-// that sync last wrote: a session with no live actor never receives another,
-// and a live one may push before the next sync pass. The token is resolved
-// afresh and delivered in the session's delivery turn, the one a sync pass
-// takes, so a pass that read the previous token cannot overwrite it. Its
-// source is the daemon's current GitHub settings, read in that turn.
-func (a *ApiBackend) refreshSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, stager targets.ControlWorkerStager) error {
-	return a.rejectedLogins.DeliverGithubToken(ctx, sessionID, a.exports.GithubConfig, func(ctx context.Context, token *string) error {
+// or removes its copy when it should hold none: a session with no live actor
+// never receives another, and a live one may push before the next sync pass.
+// The token is resolved afresh and delivered in the session's delivery turn,
+// the one a sync pass takes, so a pass that read the previous token cannot
+// overwrite it. Its source is the daemon's current GitHub settings, read in
+// that turn.
+//
+// It returns the credential the push itself uses, and the token when that is
+// core.BranchPushGithubToken. The push takes them from this resolution, not
+// from the session's copy, which a failed delivery leaves as it was (#3156).
+// When the token cannot be resolved, the push gets no GitHub credential.
+func (a *ApiBackend) refreshSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, stager targets.ControlWorkerStager) (core.BranchPushGithubCredential, *string, error) {
+	credential, resolved := core.BranchPushGithubNone, (*string)(nil)
+	err := a.rejectedLogins.DeliverGithubToken(ctx, sessionID, a.exports.GithubConfig, func(ctx context.Context, token *string) error {
+		credential, resolved = core.BranchPushGithubTargetLogin, token
+		if token != nil {
+			credential = core.BranchPushGithubToken
+		}
 		return deliverSessionGithubToken(ctx, &a.sessions, sessionID, layout, token, stager)
 	})
+	return credential, resolved, err
 }
 
 // Rust: `SubagentBackend::push_branch`.
@@ -6792,7 +6836,7 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 // pushBranch is PushBranch with the stager that installs the current build's
 // worker when the root's own cannot serve the push.
 func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch string, stager targets.ControlWorkerStager) (server.PushedBranch, error) {
-	if err := a.requireLiveTarget(sessionID); err != nil {
+	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}
 	if err := a.requireIdleTurn(ctx, sessionID); err != nil {
@@ -6810,10 +6854,17 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 	// the repository, so failing to refresh it does not stop the push. A
 	// credential-free session never holds a token.
 	var refreshErr error
+	var credential core.BranchPushGithubCredential
+	var input *[]byte
 	if found && !record.NoGithubCredentials {
-		refreshErr = a.refreshSessionGithubToken(ctx, sessionID, &layout, stager)
+		var token *string
+		credential, token, refreshErr = a.refreshSessionGithubToken(ctx, sessionID, &layout, stager)
 		if err := ctx.Err(); err != nil {
 			return server.PushedBranch{}, server.ExportErrorFailed{Err: err}
+		}
+		if token != nil {
+			bare := []byte(*token)
+			input = &bare
 		}
 	}
 	repository, err := agentWorkingDirectory(&layout)
@@ -6839,7 +6890,12 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 		// option, so the push runs on the current build's worker instead.
 		arguments = append(arguments, "--session-git-environment")
 	}
-	stdout, err := workerCommandStaging(ctx, layout, sessionID, arguments, "session branch push", nil, stager)
+	if credential != "" {
+		// A worker from before #3156 refuses the option, so the push runs
+		// on the current build's worker instead, with the same input.
+		arguments = append(arguments, "--github-credential", string(credential))
+	}
+	stdout, err := workerCommandStaging(ctx, layout, sessionID, arguments, "session branch push", input, stager)
 	if err != nil {
 		var failed server.ExportErrorFailed
 		if refreshErr != nil && errors.As(err, &failed) {
@@ -6870,7 +6926,8 @@ func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.Bundl
 		return server.BundleExport{}, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
 	// A session with no checkout has only its stored checkpoint, which
-	// is rebuilt into a scratch checkout and bundled from there.
+	// is rebuilt into a scratch checkout and bundled from there, unless its
+	// target may hold work the checkpoint lacks (CheckpointForExport refuses).
 	if !record.HasLiveCheckout() {
 		checkpointed, _, err := a.exports.CheckpointForExport(ctx, record)
 		if err != nil {
@@ -7033,6 +7090,9 @@ func subagentMessageResult(ctx context.Context, delivery server.SessionMessageRe
 		} else {
 			result.Set("turn_id", nil)
 		}
+	}
+	if delivery.SessionTitle != nil && strings.TrimSpace(*delivery.SessionTitle) != "" {
+		result.Set("session_title", *delivery.SessionTitle)
 	}
 	if delivery.MailboxDelivery != nil {
 		mode, err := json.Marshal(delivery.MailboxDelivery)

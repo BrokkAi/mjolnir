@@ -374,6 +374,21 @@ func TestProjectionReadsKeepOneSnapshotWhenAWriterCommitsAfterTheFrontierRead(t 
 	}
 }
 
+// dtContinuationReply is a reply begun at position and last written at
+// latest, about 6 KiB so that three of them overflow the assistant budget.
+func dtContinuationReply(t *testing.T, id string, position, latest uint64, text string) *core.TranscriptItem {
+	return &core.TranscriptItem{
+		StableID:                  id,
+		Position:                  position,
+		LatestContentEventOrdinal: dtPtr(latest),
+		CreatedAtMs:               int64(position),
+		LastChangedAtMs:           int64(latest),
+		Body: core.TranscriptBodyAgent{
+			Chunks: []json.RawMessage{dtAgentText(t, strings.Repeat("x", 6000)+text)},
+		},
+	}
+}
+
 func TestContinuationReadsEarlierAuthorizationOutsideTheUiWindowAtOneFrontier(t *testing.T) {
 	database := dtDatabase(t, "continuation.sqlite3")
 	record := session("session-1", "project-1")
@@ -394,17 +409,12 @@ func TestContinuationReadsEarlierAuthorizationOutsideTheUiWindowAtOneFrontier(t 
 			LastChangedAtMs: 2,
 			Body:            core.TranscriptBodySystem{Text: "not authorization"},
 		},
-		{
-			StableID:                  "agent:reply",
-			Position:                  3,
-			LatestContentEventOrdinal: dtPtr(uint64(3)),
-			CreatedAtMs:               3,
-			LastChangedAtMs:           3,
-			Body: core.TranscriptBodyAgent{
-				Chunks:    []json.RawMessage{dtAgentText(t, "Implemented. Shall I test?")},
-				Streaming: false,
-			},
-		},
+		// The reply resumed after later ones (#3149) may have drawn last:
+		// both reads keep it, give up the reply written before the newest
+		// began, and place it where it began.
+		dtContinuationReply(t, "agent:reply", 3, 6, "Implemented. Shall I test?"),
+		dtContinuationReply(t, "agent:other", 4, 4, "Parser compiles."),
+		dtContinuationReply(t, "agent:third", 5, 5, "Tests written."),
 	}
 	dtOK(t, SaveMaterializedSessionTo(database, &materialized))
 	window, metadata, err := loadMaterializedProjectionTailFrom(database, "session-1", 1)
@@ -416,6 +426,12 @@ func TestContinuationReadsEarlierAuthorizationOutsideTheUiWindowAtOneFrontier(t 
 	collected := dtMust(loadContinuationEvidenceFrom(database, "session-1", materialized.AppliedEventOrdinal, materialized.AppliedEventDigest))
 	dtEqual(t, collected, dtMust(transcript.Evidence(&materialized)))
 	dtEqual(t, collected.Messages[0].Text, "Implement the parser and run tests")
+	ids := []string{}
+	for _, message := range collected.Messages {
+		ids = append(ids, message.ID)
+	}
+	dtEqual(t, ids, []string{"user:request", "agent:reply", "agent:third"})
+	dtTrue(t, collected.AssistantHistoryOmitted)
 	_, err = loadContinuationEvidenceFrom(database, "session-1", materialized.AppliedEventOrdinal+1, materialized.AppliedEventDigest)
 	dtTrue(t, err != nil)
 	_, err = loadContinuationEvidenceFrom(database, "session-1", materialized.AppliedEventOrdinal, "wrong-digest")

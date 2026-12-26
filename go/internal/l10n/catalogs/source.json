@@ -6403,6 +6403,11 @@
         "internal/core/targets.go"
       ]
     },
+    "Cleanup after the failed launch did not finish. Mjolnir will retry it automatically.": {
+      "in": [
+        "internal/controller/controller_provisioning.go"
+      ]
+    },
     "Cleanup failures warn about remaining resources; the session is still removed.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -10014,6 +10019,16 @@
       ]
     },
     "Git source %s is reachable only from %s, and Move clones from the source. Keep the existing environment on %s for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Git source %s is reachable only from the local container host, and Move clones from the source. Keep the existing environment on the local container host for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Git source %s is reachable only from the source host, and Move clones from the source. Keep the existing environment on the source host for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.": {
       "in": [
         "internal/controller/controller_move_session_admit.go"
       ]
@@ -17183,6 +17198,26 @@
         "internal/daemon/daemon_resume.go"
       ]
     },
+    "Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "Session %s: %s": {
       "in": [
         "internal/cli/pollers.go",
@@ -19880,6 +19915,11 @@
     "The running daemon is build %s; this client is build %s. %s": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "The same settings cannot start this session. Dismiss, follow the guidance below, then select the failed session to remove it.": {
+      "in": [
+        "internal/tui/dialogs_render.go"
       ]
     },
     "The same settings cannot start this session. Dismiss, then follow the guidance below.": {
@@ -26417,7 +26457,17 @@
         "internal/server/server_api_github.go"
       ]
     },
+    "ownership marker unreadable; cannot be adopted": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "ownership verified": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "ownership verified; workspace record unreadable; cannot be adopted": {
       "in": [
         "internal/cli/main.go"
       ]
