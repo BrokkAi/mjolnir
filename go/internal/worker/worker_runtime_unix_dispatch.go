@@ -2831,15 +2831,18 @@ func parkedMoveDiscardNativeSessionID(config *core.WorkerLaunchConfig) *string {
 	return config.ParkedMove.DiscardNativeSessionID
 }
 
-// acceptedConfigForBoot is the model settings the harness opens with: none
-// when the launch discards the recorded native identity and nothing else is
-// resumed, so a harness change does not carry the previous harness's model.
-func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay, resumeSession *string) core.AcceptedSessionConfig {
+type bootSessionConfig struct {
+	core.AcceptedSessionConfig
+	restorePlan bool
+}
+
+func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay, resumeSession *string) bootSessionConfig {
 	if parkedMoveDiscardNativeSessionID(config) != nil && resumeSession == nil {
-		return core.AcceptedSessionConfig{}
+		return bootSessionConfig{}
 	}
 	state := relay.OperationalState()
-	return core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions)
+	key := config.Harness.PlanSelectorKey()
+	return bootSessionConfig{AcceptedSessionConfig: core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions), restorePlan: config.Harness.IsPlanSelection(key, state.Config[key])}
 }
 
 // selectResumeSession is which native thread this worker should try to

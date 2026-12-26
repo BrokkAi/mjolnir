@@ -40,8 +40,10 @@ func (o *RelayObservationSessionUpdate) quietText() bool {
 // ordered relay facts. Keep one effective value so a later recovery cut need
 // not guess precedence.
 func recordCatalogueMode(snapshot *RelaySnapshot) {
-	if mode := ConfigCurrentValue(snapshot.ConfigOptions, "mode"); mode != nil {
-		snapshot.Config["mode"] = *mode
+	for _, key := range []string{"mode", "collaboration_mode"} {
+		if mode := ConfigCurrentValue(snapshot.ConfigOptions, key); mode != nil {
+			snapshot.Config[key] = *mode
+		}
 	}
 }
 

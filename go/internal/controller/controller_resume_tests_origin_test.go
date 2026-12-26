@@ -423,7 +423,7 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 	requireNoError(t, json.Unmarshal(stored, &recovered))
 	canonical := resumeOriginClaudePriorSnapshot()
 	applyMoveSourceSnapshot(&canonical, &recovered)
-	seed, err := checkpoint.RelaySeedForRestore(&canonical, true, checkpoint.QueueRestorePolicyDefer)
+	seed, err := checkpoint.RelaySeedForRestore(&canonical, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyDefer)
 	requireNoError(t, err)
 	if !reflect.DeepEqual(seed.UncertainSteering, &steering) {
 		t.Fatalf("uncertain steering = %#v", seed.UncertainSteering)

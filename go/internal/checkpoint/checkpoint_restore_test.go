@@ -1262,7 +1262,7 @@ func TestRestoreSeedsTheRelayFrontierAndCanDiscardQueuedPrompts(t *testing.T) {
 	if !checkpointSameJSON(t, kept.UncertainSteering, &steering) {
 		t.Fatalf("uncertain steering = %+v, want %+v", kept.UncertainSteering, steering)
 	}
-	deferred := checkpointMust(RelaySeedForRestore(&spec.CanonicalSession, true, QueueRestorePolicyDefer))(t)
+	deferred := checkpointMust(RelaySeedForRestore(&spec.CanonicalSession, core.HarnessKindCodex, true, QueueRestorePolicyDefer))(t)
 	if !checkpointSameJSON(t, deferred.UncertainSteering, &steering) {
 		t.Fatalf("deferred uncertain steering = %+v, want %+v", deferred.UncertainSteering, steering)
 	}
@@ -1366,7 +1366,7 @@ func TestNativeUseEvidenceOverridesEmptyTranscriptAndContentMatchesDetectsChange
 
 	// Legacy archive (no evidence): an empty transcript falls back to
 	// CurrentNativeSessionReceivedPrompt == false.
-	legacySeed := checkpointMust(RelaySeedForRestore(&baseEmpty, true, QueueRestorePolicyRestore))(t)
+	legacySeed := checkpointMust(RelaySeedForRestore(&baseEmpty, core.HarnessKindCodex, true, QueueRestorePolicyRestore))(t)
 	if !legacySeed.NativeSessionUnused {
 		t.Fatal("a legacy empty transcript is not unused")
 	}
@@ -1384,7 +1384,7 @@ func TestNativeUseEvidenceOverridesEmptyTranscriptAndContentMatchesDetectsChange
 			OpenedOrdinal:   ptrTo(uint64(1)),
 			Usage:           usage,
 		}
-		seed := checkpointMust(RelaySeedForRestore(&withEvidence, true, QueueRestorePolicyRestore))(t)
+		seed := checkpointMust(RelaySeedForRestore(&withEvidence, core.HarnessKindCodex, true, QueueRestorePolicyRestore))(t)
 		if seed.NativeSessionUnused {
 			t.Fatalf("evidence %s must refuse unexplained replacement even with empty transcript", usage)
 		}
@@ -1402,7 +1402,7 @@ func TestNativeUseEvidenceOverridesEmptyTranscriptAndContentMatchesDetectsChange
 		OpenedOrdinal:   ptrTo(uint64(1)),
 		Usage:           core.NativeSessionUseUnused,
 	}
-	unusedSeed := checkpointMust(RelaySeedForRestore(&unusedSnapshot, true, QueueRestorePolicyRestore))(t)
+	unusedSeed := checkpointMust(RelaySeedForRestore(&unusedSnapshot, core.HarnessKindCodex, true, QueueRestorePolicyRestore))(t)
 	if !unusedSeed.NativeSessionUnused {
 		t.Fatal("unused evidence did not authorize replacement")
 	}

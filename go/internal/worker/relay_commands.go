@@ -311,6 +311,10 @@ func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
 	}
 	next := r.snapshot.Clone()
 	retireSelectorValues(next.Config, next.ConfigOptions, model, effort)
+	if previous != nil && previous.Harness != launch.Harness {
+		delete(next.Config, "mode")
+		delete(next.Config, "collaboration_mode")
+	}
 	next.AcceptedLaunch = &adopted
 	if err := r.commitSnapshot(next); err != nil {
 		return err

@@ -87,7 +87,7 @@ func (p *QueueRestorePolicy) UnmarshalJSON(data []byte) error {
 // RelaySeedForRestore is the relay metadata needed to continue a verified
 // canonical session. An in-place native Move already has its history and
 // attachments on the target.
-func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, nativeContinuity bool, queuePolicy QueueRestorePolicy) (core.RestoredRelaySeed, error) {
+func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, harness core.HarnessKind, nativeContinuity bool, queuePolicy QueueRestorePolicy) (core.RestoredRelaySeed, error) {
 	seed := core.RestoredRelaySeed{
 		EventFrontier:       canonical.EventFrontier,
 		EventFrontierDigest: canonical.EventFrontierDigest,
@@ -98,7 +98,7 @@ func RelaySeedForRestore(canonical *core.CanonicalSessionSnapshot, nativeContinu
 			seed.AssessmentState = slices.Clone(canonical.AssessmentState)
 		}
 		seed.NotificationStack = canonical.NotificationStack
-		seed.AcceptedConfig = core.AcceptedSessionConfigFromArchivedValues(canonical.Session.Configuration.Values)
+		seed.AcceptedConfig = core.AcceptedSessionConfigFromArchivedValues(harness, canonical.Session.Configuration.Values)
 	}
 	if queuePolicy.keepsQueue() && canonical.UncertainSteering != nil {
 		steering := *canonical.UncertainSteering
@@ -281,7 +281,7 @@ func RestoreCheckpointWithNotices(spec *CheckpointRestoreSpec, git GitCommandRun
 	// The relay that opens next needs the frontier it continues from and the
 	// commands still queued, and nothing else. The transcript stays in the
 	// archive; the controller already holds it as the durable projection.
-	seed, err := RelaySeedForRestore(&canonicalSession, spec.RestoreNative, spec.QueuePolicy)
+	seed, err := RelaySeedForRestore(&canonicalSession, archive.Manifest.Session.HarnessKind, spec.RestoreNative, spec.QueuePolicy)
 	if err != nil {
 		return nil, err
 	}
@@ -571,7 +571,7 @@ func RestoreMissingParentCheckpoint(spec *CheckpointRestoreSpec, nativeState Nat
 	if missing {
 		seed := currentSeed
 		if seed == nil {
-			archived, err := RelaySeedForRestore(&canonical, true, spec.QueuePolicy)
+			archived, err := RelaySeedForRestore(&canonical, archive.Manifest.Session.HarnessKind, true, spec.QueuePolicy)
 			if err != nil {
 				return ParentRecoveryOutcome{}, err
 			}
