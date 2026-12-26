@@ -2278,25 +2278,40 @@ func TestTheSubmoduleChecksNameEveryUnreadableFolderBelowTheCheckout(t *testing.
 }
 
 // A change in one submodule does not hide a folder Git cannot read in
-// another: status names the folder whichever submodule it asks first
-// (#3150).
+// another, whether the checkout's own status lists the change or only the
+// check of each submodule finds it (#3150).
 func TestStatusNamesAnUnreadableFolderBesideAChangedSubmodule(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
 	}
-	r, want := unreadableSubmodules{modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-b/secret"}}.build(t)
-	// The submodule's own configuration hides this file from the status
-	// Git runs in it, so only the check of each submodule finds the change.
-	snapMustDo(os.WriteFile(filepath.Join(r.checkout, "sub-a", "new"), []byte("untracked\n"), 0o644))
-	snapGit(filepath.Join(r.checkout, "sub-a"), "config", "status.showUntrackedFiles", "no")
-	arguments := []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}
-	dirty, err := statusDirty(fileGit{}, r.checkout, arguments, false, "inspect tracked state")
-	problem, ok := errors.AsType[*unreadableCheckoutError](err)
-	if !ok {
-		t.Fatalf("dirty = %t, error = %v, want %q named unreadable", dirty, err, want)
-	}
-	if problem, err = problem.from(snapMust(filepath.EvalSymlinks(r.checkout))); err != nil || !slices.Equal(problem.Folders, want) {
-		t.Errorf("unreadable %v (%v), want %q", problem, err, want)
+	for _, tc := range []struct {
+		name string
+		// hidden is whether the submodule's own configuration hides the
+		// change, an untracked file, from the status Git runs in it.
+		hidden bool
+	}{
+		{name: "change the status lists"},
+		{name: "change hidden from the status", hidden: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, want := unreadableSubmodules{modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-b/secret"}}.build(t)
+			sub := filepath.Join(r.checkout, "sub-a")
+			if tc.hidden {
+				snapMustDo(os.WriteFile(filepath.Join(sub, "new"), []byte("untracked\n"), 0o644))
+				snapGit(sub, "config", "status.showUntrackedFiles", "no")
+			} else {
+				snapMustDo(os.WriteFile(filepath.Join(sub, "file"), []byte("changed\n"), 0o644))
+			}
+			arguments := []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}
+			dirty, err := statusDirty(fileGit{}, r.checkout, arguments, false, "inspect tracked state")
+			problem, ok := errors.AsType[*unreadableCheckoutError](err)
+			if !ok {
+				t.Fatalf("dirty = %t, error = %v, want %q named unreadable", dirty, err, want)
+			}
+			if problem, err = problem.from(snapMust(filepath.EvalSymlinks(r.checkout))); err != nil || !slices.Equal(problem.Folders, want) {
+				t.Errorf("unreadable %v (%v), want %q", problem, err, want)
+			}
+		})
 	}
 }
 
