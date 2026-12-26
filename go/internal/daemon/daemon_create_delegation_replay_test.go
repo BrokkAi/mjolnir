@@ -1088,7 +1088,7 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
 		return
 	}
-	for _, name := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "MY_KEY"} {
+	for _, name := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "MY_KEY", "SECOND_KEY"} {
 		t.Setenv(name, "")
 	}
 	root := core.CurrentDataLayout().Root()
@@ -1100,8 +1100,12 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n"), 0o600); err != nil {
-		t.Fatal(err)
+	second := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	for home, key := range map[string]string{proxy.Home: "MY_KEY", second.Home: "SECOND_KEY"} {
+		config := fmt.Sprintf("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = '%s'\n", key)
+		if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	container := func(environment map[string]string) core.TargetTemplateLocalPodman {
 		return core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(environment)}}
@@ -1109,6 +1113,8 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	keyed := map[string]string{"MY_KEY": "key"}
 	config := core.DefaultConfig()
 	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-proxy": proxy}
+	config.Profiles["second"] = second
+	config.Targets["second"] = container(map[string]string{"SECOND_KEY": "key"})
 	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
 	config.Profiles["dsh"] = core.NewHarnessProfile(core.HarnessKindDsh, filepath.Join(root, "dsh"))
 	config.Targets["unix"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "unix"}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
@@ -1161,7 +1167,22 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
-	for _, session := range []*core.SessionRecord{&oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
+	// Both accounts work in the retained runtime. The edited templates
+	// allow either no accounts or only the other one.
+	resize := func(id, target string) core.SessionRecord {
+		applied := core.TargetRuntimeSettingsFromTemplate(container(map[string]string{"MY_KEY": "key", "SECOND_KEY": "key"}))
+		applied.ContainerSettings = &core.ContainerSettings{ResourceAllocation: size, AdditionalMounts: mounted}
+		session := parked(id, target, applied)
+		session.State, session.LastProfile = core.SessionStateRunning, "codex-proxy"
+		name, err := core.ResourceName(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: name, WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: "workspace"}}
+		return session
+	}
+	lost, alternate := resize("lost-key", "box"), resize("alternate", "second")
+	for _, session := range []*core.SessionRecord{&lost, &alternate, &oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
 		if err := store.SaveSession(session); err != nil {
 			t.Fatal(err)
 		}
@@ -1190,6 +1211,52 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	})
 	win, box, keyedID, other := "win", "box", "keyed", "other"
 	bigger := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	// The script dispatcher uses /bin/sh.
+	if os.PathSeparator == '/' {
+		dir := t.TempDir()
+		core.InstallScriptOnlyFake(dir, "podman", `#!/bin/sh
+case "$*" in
+ "container inspect "*)
+   if [ -n "$INSPECT_ERROR" ]; then echo "$INSPECT_ERROR" >&2; exit 1; fi
+   echo '[{"Id":"'"$3"'","Name":"'"$3"'","Image":"sha256:image","HostConfig":{},"Mounts":[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true},{"Type":"bind","Source":"/data/a","Destination":"/data/a","RW":false}],"Config":{"Image":"example.test/dev:1","Cmd":["sleep","infinity"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$TEST_SESSION"'"}},"State":{"Running":true,"Status":"running"}}]' ;;
+ "image inspect "*) echo sha256:image ;;
+ *) echo "--one-file-system --unlink-first --strip-components --no-recursion --occurrence" ;;
+esac
+`)
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		for _, tc := range []struct {
+			name                         string
+			session                      *core.SessionRecord
+			provider, inspectError, want string
+		}{
+			{"lost key", &lost, "codex-proxy", "", "codex-proxy"},
+			{"another account", &alternate, "codex-proxy", "", "codex-proxy"},
+			{"another provider", &alternate, "dsh", "", ""},
+			{"query failure", &alternate, "codex-proxy", "connection refused", ""},
+			{"missing container", &alternate, "codex-proxy", "no such container", "second"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("TEST_SESSION", tc.session.ID)
+				t.Setenv("INSPECT_ERROR", tc.inspectError)
+				got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: config.Profiles[tc.provider].QuotaProvider(), MoveSessionID: &tc.session.ID, ResourceAllocation: bigger})
+				switch {
+				case tc.provider == "dsh":
+					refusal, _ := core.RefusalOf(err)
+					if code, _ := refusal.Code(); code != "container-settings-with-profile-move" {
+						t.Fatalf("got %q, %v (code %q)", got, err, code)
+					}
+				case tc.want == "":
+					if err == nil || !strings.Contains(err.Error(), tc.inspectError) {
+						t.Fatalf("got %q, %v; want %s", got, err, tc.inspectError)
+					}
+				default:
+					if got != tc.want || err != nil {
+						t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+					}
+				}
+			})
+		}
+	}
 	swapped := []core.AdditionalMount{{Source: "/data/b", Destination: "/data/b", Access: core.MountAccessRo}}
 	for _, tc := range []struct {
 		name    string
