@@ -964,17 +964,9 @@ func (r *RuntimeState) CandidatePlacement(host server.CandidateHost) (CandidateP
 }
 
 // filterEligibleProfiles partitions ids into eligible profiles and those
-// unavailable because the profile is no longer enabled or no longer has the
-// harness the catalogue gave it, its harness cannot open the workspace host
-// opens or launch on the system host runs on (candidateCheck.launchRefusal),
-// its login was refused, the provider
-// refuses the account until its owner verifies it, or a launch where host
-// places it would refuse the profile itself (core.HarnessProfile.RefusalAt): a
-// key or reference that runtime's system does not read, or a missing login
-// file. When every profile is refused for its harness with the same reason,
-// the answer is that refusal; refusals that differ stay each profile's own
-// reason, so none is hidden. The file checks run on a blocking goroutine so
-// they never hold up the caller's context.
+// unavailable (partitionEligibleProfiles). When every profile is refused for
+// its harness with the same reason, the answer is that refusal; refusals that
+// differ stay each profile's own reason, so none is hidden.
 func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.CandidateHost, ids []struct {
 	V0 string
 	V1 core.HarnessKind
@@ -985,9 +977,57 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 	V0 string
 	V1 string
 }, error) {
-	check, siteErr := a.candidatePlacement(host)
-	if siteErr != nil {
-		return nil, nil, siteErr
+	eligible, unavailable, shared, err := a.partitionEligibleProfiles(ctx, host, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	if shared != nil {
+		return nil, nil, shared
+	}
+	return eligible, unavailable, nil
+}
+
+// sessionProfileEligible is whether a session draw for host would consider
+// profileID: it comes from the same source as SessionProfileCandidates and
+// passes the same checks (partitionEligibleProfiles). Discovery, quota and
+// health, which the draw then weighs, are not asked.
+func (a *ApiBackend) sessionProfileEligible(ctx context.Context, host server.CandidateHost, profileID string) (bool, error) {
+	candidates, err := a.profileCatalogField.ConfiguredCandidates()
+	if err != nil {
+		return false, err
+	}
+	index := slices.IndexFunc(candidates, func(candidate profilecatalog.ProfileCandidate) bool { return candidate.ID == profileID })
+	if index < 0 {
+		return false, nil
+	}
+	eligible, _, _, err := a.partitionEligibleProfiles(ctx, host, profileKindPairs(candidates[index:index+1]))
+	return len(eligible) == 1, err
+}
+
+// partitionEligibleProfiles partitions ids into eligible profiles and those
+// unavailable because the profile is no longer enabled or no longer has the
+// harness the catalogue gave it, its harness cannot open the workspace host
+// opens or launch on the system host runs on (candidateCheck.launchRefusal),
+// its login was refused, the provider
+// refuses the account until its owner verifies it, or a launch where host
+// places it would refuse the profile itself (core.HarnessProfile.RefusalAt): a
+// key or reference that runtime's system does not read, or a missing login
+// file. shared is the refusal every profile shares when each was refused for
+// its harness with the same reason, and nil otherwise. The file checks run on
+// a blocking goroutine so they never hold up the caller's context.
+func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.CandidateHost, ids []struct {
+	V0 string
+	V1 core.HarnessKind
+}) (eligible []struct {
+	V0 string
+	V1 core.HarnessKind
+}, unavailable []struct {
+	V0 string
+	V1 string
+}, shared error, err error) {
+	check, err := a.candidatePlacement(host)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 	placing, site := check.config, check.site
 	type profileKind = struct {
@@ -1008,8 +1048,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 	var launchErr error
 	var sharedEnglish string
 	refusedCount := 0
-	eligible := make([]profileKind, 0, len(ids))
-	var unavailable []profileReason
+	eligible = make([]profileKind, 0, len(ids))
 	var toCheck []pendingCheck
 	unverified := map[string]string{}
 	func() {
@@ -1061,7 +1100,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		}
 	}()
 	if launchErr != nil && refusedCount == len(ids) {
-		return nil, nil, launchErr
+		return nil, unavailable, launchErr, nil
 	}
 	type checkedProfile struct {
 		profileID string
@@ -1081,7 +1120,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		return out
 	}).Join(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("profile login check task failed: %w", err)
+		return nil, nil, nil, fmt.Errorf("profile login check task failed: %w", err)
 	}
 	for _, profile := range checked {
 		if profile.missing != nil {
@@ -1090,7 +1129,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 			eligible = append(eligible, profileKind{profile.profileID, profile.harness})
 		}
 	}
-	return eligible, unavailable, nil
+	return eligible, unavailable, nil, nil
 }
 
 // addCandidate adds a profile whose choices are known to candidates. The
