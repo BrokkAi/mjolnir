@@ -7,6 +7,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -130,5 +131,16 @@ func TestASessionPreviewClipsALongLineBeforeTrimmingIt(t *testing.T) {
 	}
 	if preview.lines[3] != "Message from Peer: the message" {
 		t.Errorf("message preview %q", preview.lines[3])
+	}
+	// A reader of another language sees the marker in theirs, as the
+	// conversation shows it, and the message still whole.
+	spanish := client.PreviewLines(preview.entries, l10n.For("es"))
+	for i, line := range spanish[1:3] {
+		if !strings.HasSuffix(line, "… [truncado]") || len(line) > client.BrowserLineBytes {
+			t.Errorf("Spanish preview line %d of %d bytes ends %q", i+1, len(line), line[max(0, len(line)-20):])
+		}
+	}
+	if spanish[3] != preview.lines[3] {
+		t.Errorf("Spanish message preview %q", spanish[3])
 	}
 }

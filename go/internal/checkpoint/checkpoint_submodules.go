@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -831,6 +830,10 @@ func inventoryUninitializedFiles(runner GitCommandRunner, checkout string, prefi
 type snapshotGitStructure struct {
 	directories []string
 	worktrees   []UnrepresentedWorktree
+	// unreadable is the worktree registrations in the checkout that cannot
+	// be read, other than those of its common Git directory, which
+	// registeredWorktreePaths reports.
+	unreadable *unreadableCheckoutError
 }
 
 type structuralInspection struct {
@@ -840,7 +843,13 @@ type structuralInspection struct {
 	seenAdmins    []string
 	directories   []string
 	worktrees     []UnrepresentedWorktree
+	unreadable    *unreadableCheckoutError
 	checkout      string
+	// gitDir is the checkout's own private Git directory.
+	gitDir string
+	// repository is checkout as the caller names it, which unreadable
+	// names too.
+	repository string
 	// Only a submodule's .git file names its Git directory, and only a
 	// linked worktree's folder shows whether it is still there. While a
 	// folder that cannot be searched hides either, any unclaimed Git
@@ -848,6 +857,13 @@ type structuralInspection struct {
 	// is reported; the unreadable folder already blocks, and the next
 	// inventory after it is fixed reports the rest.
 	unclaimedUnknown bool
+}
+
+// removedByTeardown is whether path is under what teardown removes: the
+// checkout and its private Git directory, even for a legacy linked checkout
+// whose shared common directory is elsewhere.
+func (s *structuralInspection) removedByTeardown(path string) bool {
+	return checkpointPathStartsWith(path, s.checkout) || checkpointPathStartsWith(path, s.gitDir)
 }
 
 func snapshotPathSetContains(set []string, path string) bool {
@@ -947,19 +963,32 @@ func (s *structuralInspection) admin(path string, root bool) error {
 	}
 	if len(unreadable) > 0 && (!root || !s.unclaimedUnknown) {
 		// The checkout's own registrations that cannot be read already block
-		// as unreadable and set unclaimedUnknown. Nothing else reports those
-		// in another Git directory, such as a submodule's.
-		folder := slices.Min(slices.Collect(maps.Keys(unreadable)))
-		return fmt.Errorf("read worktree registration: %w", unreadable[folder])
+		// as unreadable and set unclaimedUnknown. Those in another Git
+		// directory, such as a submodule's, hide only that repository's
+		// worktrees, which nothing else claims, so the rest are still
+		// inspected.
+		err := unreadableRegistrationsError(s.repository, s.checkout, path, unreadable)
+		problem, inside := errors.AsType[*unreadableCheckoutError](err)
+		if !inside {
+			return err
+		}
+		s.unreadable = withHiddenWorktrees(s.unreadable, problem)
 	}
 	for _, registration := range registrations {
+		// A registration that is a link is reported where it is, and read
+		// where it leads, as Git reads it. The scan follows it only where
+		// teardown removes what it leads to as well; elsewhere teardown
+		// removes only the link, and what it leads to is not inspected.
 		admin, err := core.Canonicalize(registration.admin)
 		if err != nil {
 			return err
 		}
+		inside := checkpointPathEqual(admin, registration.admin)
 		if root && snapshotPathSetContains(s.rootWorktrees, admin) {
-			if err := s.admin(admin, true); err != nil {
-				return err
+			if inside {
+				if err := s.admin(admin, true); err != nil {
+					return err
+				}
 			}
 			continue
 		}
@@ -968,7 +997,7 @@ func (s *structuralInspection) admin(path string, root bool) error {
 			continue
 		}
 		if registration.missing {
-			snapshotPathSetInsert(&s.directories, admin)
+			snapshotPathSetInsert(&s.directories, registration.admin)
 		} else {
 			link, err := core.FromGitBytes(registration.gitdir)
 			if err != nil {
@@ -993,6 +1022,9 @@ func (s *structuralInspection) admin(path string, root bool) error {
 				CanMoveInside: canMoveInside,
 			})
 		}
+		if !inside && !s.removedByTeardown(admin) {
+			continue
+		}
 		if err := s.modules(gitJoin(admin, "modules")); err != nil {
 			return err
 		}
@@ -1000,8 +1032,8 @@ func (s *structuralInspection) admin(path string, root bool) error {
 	return nil
 }
 
-func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots []string, initializedModules []string, unclaimedUnknown bool) (snapshotGitStructure, error) {
-	checkout, err := core.Canonicalize(checkout)
+func inspectSnapshotGitStructure(runner GitCommandRunner, repository string, roots []string, initializedModules []string, unclaimedUnknown bool) (snapshotGitStructure, error) {
+	checkout, err := core.Canonicalize(repository)
 	if err != nil {
 		return snapshotGitStructure{}, err
 	}
@@ -1015,7 +1047,7 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots
 	if common, err = core.Canonicalize(common); err != nil {
 		return snapshotGitStructure{}, err
 	}
-	inspection := structuralInspection{runner: runner, checkout: checkout, unclaimedUnknown: unclaimedUnknown}
+	inspection := structuralInspection{runner: runner, checkout: checkout, gitDir: gitDir, repository: repository, unclaimedUnknown: unclaimedUnknown}
 	for _, path := range roots {
 		privateDir, _, err := gitDirectories(runner, path)
 		if err != nil {
@@ -1039,12 +1071,10 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots
 		}
 		snapshotPathSetInsert(&inspection.handled, admin)
 	}
-	// The private root admin is deleted even for a legacy linked checkout;
-	// its shared common directory outside these physical roots is not
-	// scanned.
+	// Only what teardown removes is scanned; see removedByTeardown.
 	var admins []string
 	for _, path := range inspection.handled {
-		if checkpointPathStartsWith(path, checkout) || checkpointPathStartsWith(path, gitDir) {
+		if inspection.removedByTeardown(path) {
 			admins = append(admins, path)
 		}
 	}
@@ -1063,6 +1093,7 @@ func inspectSnapshotGitStructure(runner GitCommandRunner, checkout string, roots
 	return snapshotGitStructure{
 		directories: inspection.directories,
 		worktrees:   inspection.worktrees,
+		unreadable:  inspection.unreadable,
 	}, nil
 }
 

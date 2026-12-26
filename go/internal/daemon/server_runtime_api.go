@@ -5435,20 +5435,13 @@ func (a *ApiBackend) CompletePath(ctx context.Context, host core.CompletionHost,
 
 // Rust: `SubagentBackend::discover_projects`.
 // Rust: `SubagentBackend::discover_projects`.
-func (a *ApiBackend) DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest) (server.InnerResult[core.ProjectDiscovery, string], error) {
+func (a *ApiBackend) DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest, direct bool) (server.InnerResult[core.ProjectDiscovery, server.PreflightFailureController], error) {
 	slot, err := a.preflightSlot(ctx)
 	if err != nil {
-		return server.InnerResult[core.ProjectDiscovery, string]{}, err
+		return server.InnerResult[core.ProjectDiscovery, server.PreflightFailureController]{}, err
 	}
 	discovery, err := discover(ctx, slot, request)
-	var failure discoveryFailure
-	switch {
-	case err == nil:
-		return server.InnerOk[core.ProjectDiscovery, string](discovery), nil
-	case errors.As(err, &failure):
-		return server.InnerErr[core.ProjectDiscovery, string](string(failure)), nil
-	}
-	return server.InnerResult[core.ProjectDiscovery, string]{}, err
+	return controllerAnswer(ctx, discovery, err, direct, "project discovery", "")
 }
 
 // Rust: `SubagentBackend::project_catalog`.
