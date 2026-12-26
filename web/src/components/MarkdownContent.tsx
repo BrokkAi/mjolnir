@@ -4,6 +4,7 @@ import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
 import { t } from '../l10n';
+import { withoutDrawControls } from '../visibleText';
 
 export interface MarkdownContentProps {
   text: string;
@@ -21,22 +22,38 @@ const SANITIZE_SCHEMA = {
 
 // The daemon sends agent text with its escape sequences and bidirectional
 // controls removed, but Markdown decodes numeric character references, so
-// `&#x202e;` becomes a real U+202E after that. This rule mirrors drawControl
-// in go/internal/core/visible_text.go (a Unicode Cc control or a Bidi_Control
-// rune; Go's terminal Markdown renderer sanitizes its decoded runs again for
-// the same reason, chat_rendering.go) and drops those runes from the text
-// nodes. A reference cannot form an escape sequence: micromark decodes ESC and
-// the C1 controls to U+FFFD. Line feed and tab stay.
-const DRAW_CONTROL = /[^\P{Cc}\n\t]|\p{Bidi_Control}/gu;
-
-interface TextTree { value?: string; children?: TextTree[] }
+// `&#x202e;` becomes a real U+202E after that: in text, in a link's title, an
+// image's alt text and a code block's language. This rule drops the draw
+// controls (withoutDrawControls) from those, as Go's terminal Markdown renderer
+// sanitizes its decoded runs again (chat_rendering.go). Code is left as written,
+// as the terminal leaves it: a reference is never decoded inside code, and the
+// Copy button must copy what the code holds. A reference cannot form an escape
+// sequence: micromark decodes ESC and the C1 controls to U+FFFD.
+interface HastNode {
+  type?: string;
+  tagName?: string;
+  value?: string;
+  properties?: Record<string, unknown>;
+  children?: HastNode[];
+}
 
 function rehypeDropDrawControls() {
-  const drop = (node: TextTree) => {
-    if (typeof node.value === 'string') node.value = node.value.replace(DRAW_CONTROL, '');
-    node.children?.forEach(drop);
+  const visit = (node: HastNode, inCode: boolean) => {
+    const properties = node.properties;
+    if (properties) {
+      for (const key of ['title', 'alt']) {
+        const value = properties[key];
+        if (typeof value === 'string') properties[key] = withoutDrawControls(value);
+      }
+      if (node.tagName === 'code' && Array.isArray(properties.className)) {
+        properties.className = properties.className.map((name: unknown) => (typeof name === 'string' ? withoutDrawControls(name) : name));
+      }
+    }
+    const insideCode = inCode || node.tagName === 'code' || node.tagName === 'pre';
+    if (!insideCode && node.type === 'text' && typeof node.value === 'string') node.value = withoutDrawControls(node.value);
+    node.children?.forEach(child => visit(child, insideCode));
   };
-  return drop;
+  return (tree: HastNode) => visit(tree, false);
 }
 
 const REHYPE_PLUGINS: Options['rehypePlugins'] = [[rehypeSanitize, SANITIZE_SCHEMA], rehypeDropDrawControls];
