@@ -1209,7 +1209,7 @@ func (s *RelaySnapshot) resetLastReplyItem() {
 	s.LastReplyItemID = ""
 	s.LastReplyItemOrdinal = 0
 	s.LastReplyItemKnown = true
-	s.forgetReplyEscapes()
+	s.closeUnnamedReplyEscape()
 }
 
 func (s *RelayOperationalState) SupportsNotificationStack() bool {
@@ -2246,10 +2246,11 @@ type RelaySnapshot struct {
 	// ReplyEscapes maps each reply item ("" for a reply without a name)
 	// whose text leaves an escape sequence open to that sequence's
 	// introducer (trailingOpenEscape), from which the item's next chunk's
-	// blankness is decided, however replies interleave. It holds only open
-	// sequences, and only for the current turn: a turn start and a cleared
-	// context empty it, so it holds at most one short entry per reply the
-	// turn wrote. nil when empty.
+	// blankness is decided, however replies interleave and across turns, as
+	// the transcript joins a reply's fragments. It holds only open
+	// sequences: one short entry per reply whose text ends inside one, until
+	// the sequence closes, the reply has no name and ends, or the context is
+	// cleared. nil when empty.
 	ReplyEscapes map[string]string `json:"reply_escapes,omitempty"`
 
 	ReviewOpen              bool                 `json:"review_open,omitempty"`

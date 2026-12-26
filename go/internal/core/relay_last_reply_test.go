@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -262,6 +264,69 @@ func TestRelayLastReplyUnnamedEscapeEndsWithItsReply(t *testing.T) {
 			t.Fatalf("reply = %q at %d, want agent:A at 3", s.LastReplyItemID, s.LastReplyItemOrdinal)
 		}
 	})
+	// The transcript joins a named reply's fragments across turns too, so
+	// the end of its title in the next turn draws nothing there either, and
+	// the reply's text still waits for what it draws.
+	t.Run("named across a turn start", func(t *testing.T) {
+		snapshot := NewRelaySnapshot("s")
+		s := &snapshot
+		s.Execution = RelayExecutionStateRunning
+		s.resetLastReplyItem()
+		history := DefaultContextHistory()
+		history.User("0", []acpschema.ContentBlock{credentialsTextBlock("Fix it.")})
+		s.AssessmentContext = &history
+		apply(t, s, text(&idA, "answer"), 3)
+		apply(t, s, text(&idB, "\x1b]0;ti"), 4)
+		s.resetLastReplyItem()
+		apply(t, s, text(&idB, "tle\x07"), 6)
+		if s.LastReplyItemID != "" || !s.LastReplyItemKnown || len(s.AssessmentContext.Messages) != 2 {
+			t.Fatalf("the end of B's title drew: reply %q (known %v), history %q", s.LastReplyItemID, s.LastReplyItemKnown, s.AssessmentContext.Messages)
+		}
+		apply(t, s, text(&idB, "Done."), 7)
+		if got := s.AssessmentContext.Messages; s.LastReplyItemID != "agent:B" || len(got) != 3 || got[2].Text != "\x1b]0;title\x07Done." {
+			t.Fatalf("reply %q, history %q", s.LastReplyItemID, got)
+		}
+	})
+}
+
+// A reply whose entry gave way to the budget stays out of the evidence when
+// it resumes in a later turn of the same exchange, as a goal's autonomous
+// turns are: the daemon's evidence, newest first, still leaves it out.
+func TestRelayOmittedReplyStaysOmittedAcrossATurnStart(t *testing.T) {
+	snapshot := NewRelaySnapshot("s")
+	s := &snapshot
+	s.Execution = RelayExecutionStateRunning
+	s.resetLastReplyItem()
+	history := DefaultContextHistory()
+	history.User("0", []acpschema.ContentBlock{credentialsTextBlock("Fix it.")})
+	s.AssessmentContext = &history
+	send := func(id, text string, ordinal uint64) {
+		t.Helper()
+		messageID := acpschema.MessageId(id)
+		event := RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: &messageID, Content: credentialsTextBlock(text)}}}
+		if _, err := s.ApplySessionUpdate(&event, ordinal, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("A", strings.Repeat("a", 3*1024), 1)
+	send("B", strings.Repeat("b", 6*1024), 2)
+	send("C", strings.Repeat("c", 6*1024), 3)
+	send("A", strings.Repeat("d", 3*1024), 4)
+	ids := func() []string {
+		var ids []string
+		for _, m := range s.AssessmentContext.Messages {
+			ids = append(ids, m.ID)
+		}
+		return ids
+	}
+	if got := ids(); !slices.Equal(got, []string{"user:0", "B", "C"}) {
+		t.Fatalf("entries %q before the turn start", got)
+	}
+	s.resetLastReplyItem()
+	send("A", "More.", 6)
+	if got := ids(); !slices.Equal(got, []string{"user:0", "B", "C"}) {
+		t.Fatalf("entries %q after A resumed in the next turn", got)
+	}
 }
 
 // A relay snapshot and history stored by a build before #3072 hold one

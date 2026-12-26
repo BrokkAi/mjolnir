@@ -359,18 +359,6 @@ func (s *RelaySnapshot) closeUnnamedReplyEscape() {
 	}
 }
 
-// forgetReplyEscapes ends every reply's open escape sequence when a turn
-// starts or the context is cleared, which bounds ReplyEscapes by one turn.
-// The assessment history forgets the text of replies that drew nothing with
-// them: it could no longer be judged.
-func (s *RelaySnapshot) forgetReplyEscapes() {
-	s.ReplyEscapeItem, s.ReplyEscape, s.ReplyEscapes = "", "", nil
-	if context := s.AssessmentContext; context != nil && (context.PendingAssistantID != "" ||
-		slices.ContainsFunc(context.OpenReplies, func(r OpenReply) bool { return r.State != OpenReplyEntry })) {
-		editAssessmentContext(s, (*ContextHistory).ForgetUndrawnReplies)
-	}
-}
-
 // adoptLegacyReplyEscape moves the single escape a build before #3072
 // stored into ReplyEscapes.
 func (s *RelaySnapshot) adoptLegacyReplyEscape() {

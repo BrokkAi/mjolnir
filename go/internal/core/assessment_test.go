@@ -573,6 +573,49 @@ func TestBlankReplyLeavesTheReplyBeforeItOpen(t *testing.T) {
 	}
 }
 
+// A dismissal sets aside what came before the open replies. Replies of a
+// later turn stay visible however they interleave: with A, B and A again,
+// the open reply A comes before B, and both stay, also when the person
+// dismisses again and when A goes on.
+func TestDismissalKeepsInterleavedOpenRepliesVisible(t *testing.T) {
+	prompt := []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Fix it."}}}
+	visible := func(h *ContextHistory) []string {
+		var shown []string
+		for _, m := range h.ReaderView().Messages {
+			shown = append(shown, m.ID+"="+m.Text)
+		}
+		return shown
+	}
+	for _, completed := range []bool{true, false} {
+		history := DefaultContextHistory()
+		history.User("0", prompt)
+		question, a, b := "question", "A", "B"
+		history.Assistant(&question, 1, "Shall I commit?", true)
+		if completed {
+			// The turn completed; a goal running would keep its replies open.
+			history.CloseAssistant()
+		}
+		history.Assistant(&a, 2, "First ", true)
+		history.Assistant(&b, 3, "Other.", true)
+		history.Assistant(&a, 4, "part.", true)
+		want := []string{"user:0=Fix it.", "A=First part.", "B=Other."}
+		if !completed {
+			want = slices.Insert(want, 1, "question=Shall I commit?")
+		}
+		for dismissal := range 2 {
+			history.SetAsideReplies(false)
+			if got := visible(&history); !slices.Equal(got, want) || *history.OpenAssistantID != a {
+				t.Fatalf("completed %v, dismissal %d: visible %q, open %q", completed, dismissal, got, *history.OpenAssistantID)
+			}
+		}
+		history.Assistant(&a, 5, " Done.", true)
+		want[len(want)-2] = "A=First part. Done."
+		if got := visible(&history); !slices.Equal(got, want) {
+			t.Fatalf("completed %v: after the dismissals A went on to %q", completed, got)
+		}
+	}
+}
+
 // trimCutEscapeTexts are messages whose trim cuts each escape sequence kind
 // at every byte: invisible payload ('a'), then text that draws. In the first
 // group each is visible filler, the sequence, "Done." and k more visible

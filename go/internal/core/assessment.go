@@ -847,36 +847,35 @@ func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock,
 }
 
 // SetAsideReplies: the person set aside every stored entry. A dismissal
-// belongs to a completed turn, so an open assistant message at the end
-// (throughOpen false) is a later turn's text and stays visible. An answered
-// elicitation arrives mid-turn and ends the current reply (throughOpen
-// true): the open message is set aside too, and the next chunk starts a new
-// entry. OpenAssistantID is unchanged, so the reply keeps one identity for
-// the question message. Text continues only an entry outside the fence;
-// replies that drew nothing keep their place after it.
+// belongs to a completed turn, so the open replies (throughOpen false) are a
+// later turn's text and stay visible, wherever the latest one is among
+// them; the fence never moves back. An answered elicitation arrives mid-turn
+// and ends the current reply (throughOpen true): the open replies are set
+// aside too, and the next chunk starts a new entry. OpenAssistantID is
+// unchanged, so the reply keeps one identity for the question message.
+// Replies that drew nothing keep their place after the fence.
 func (h *ContextHistory) SetAsideReplies(throughOpen bool) {
 	h.adoptLegacyReplies()
 	n := len(h.Messages)
-	openAtEnd := n > 0 && h.Messages[n-1].Role == "assistant" &&
-		h.OpenAssistantID != nil && h.Messages[n-1].ID == *h.OpenAssistantID
-	fence := n
-	if openAtEnd && !throughOpen {
-		fence = n - 1
+	if throughOpen {
+		fence := n
+		h.SetAsideThrough = &fence
+		replies := []OpenReply{}
+		for _, r := range h.OpenReplies {
+			if r.State == OpenReplyPending {
+				// The pending reply keeps its id, as the open one does.
+				replies = append(replies, OpenReply{ID: r.ID})
+			}
+		}
+		h.setOpenReplies(replies)
+		return
+	}
+	// The open replies' entries end Messages.
+	fence := n - h.openEntriesAfter(-1)
+	if h.SetAsideThrough != nil {
+		fence = max(fence, *h.SetAsideThrough)
 	}
 	h.SetAsideThrough = &fence
-	replies := []OpenReply{}
-	for _, r := range h.OpenReplies {
-		switch {
-		case r.State == OpenReplyPending && throughOpen:
-			// The pending reply keeps its id, as the open one does.
-			replies = append(replies, OpenReply{ID: r.ID})
-		case r.State == OpenReplyPending,
-			r.State == OpenReplyEntry && fence < n && r.ID == *h.OpenAssistantID:
-			replies = append(replies, r)
-		default:
-		}
-	}
-	h.setOpenReplies(replies)
 }
 
 // CloseAssistant ends the open replies: the next text starts a new entry,
@@ -885,21 +884,6 @@ func (h *ContextHistory) CloseAssistant() {
 	h.OpenAssistantID = nil
 	h.OpenReplies = nil
 	h.clearLegacyPending()
-}
-
-// ForgetUndrawnReplies drops the replies that drew nothing so far, and those
-// whose entries gave way, when a turn starts: the relay forgets the escape
-// sequences their text left open (RelaySnapshot.ReplyEscapes), so their
-// text could no longer be judged. Replies with an entry still continue it.
-func (h *ContextHistory) ForgetUndrawnReplies() {
-	h.adoptLegacyReplies()
-	replies := []OpenReply{}
-	for _, r := range h.OpenReplies {
-		if r.State == OpenReplyEntry {
-			replies = append(replies, r)
-		}
-	}
-	h.setOpenReplies(replies)
 }
 
 // setOpenReplies stores a new list rather than editing the old one, which
