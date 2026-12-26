@@ -249,7 +249,7 @@ func TestAReviewWaitsForTheRecoveryCopyInsteadOfGivingUp(t *testing.T) {
 	session := testSessionID("waitforcopy0")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	environment.refuseNextResolve("reviewer operation cancelled for session lifecycle change")
+	environment.refuseNextResolve(errors.New("reviewer operation cancelled for session lifecycle change"))
 	hold, err := manager.control.SessionGate.EnterForeground(testContext(t), session, "test reviewer lifecycle",
 		core.LifecycleOriginPerson, new(atomic.Bool), core.ProcessExecutor{})
 	if err != nil {
@@ -290,7 +290,7 @@ func TestAReviewRefusedForAnotherReasonDoesNotWait(t *testing.T) {
 	session := testSessionID("nowaitrefuse")
 	manager := newFakeManager(t, session)
 	environment := newFakeEnvironment()
-	environment.refuseNextResolve("no reviewer profile is enabled")
+	environment.refuseNextResolve(errors.New("no reviewer profile is enabled"))
 	host := SpawnIn(manager.control, armed(), environment)
 	finishATurn(t, manager, host)
 	// Preparation captures the change before it chooses a reviewer (I2-10).
@@ -551,12 +551,12 @@ func TestAnUnreviewableProjectIsRefusedBeforeTheWorkerIsAskedToCapture(t *testin
 	if err == nil {
 		t.Fatal("a plain directory cannot be reviewed")
 	}
-	var refusal StartRefusal
-	if !errors.As(err, &refusal) {
-		t.Fatalf("the refusal is a StartRefusal: %T %v", err, err)
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("the refusal is a core.Refusal: %T %v", err, err)
 	}
-	if !strings.Contains(string(refusal), "without a committed Git checkout") {
-		t.Fatalf("the refusal does not name the checkout: %q", string(refusal))
+	if !strings.Contains(refusal.Message(), "without a committed Git checkout") {
+		t.Fatalf("the refusal does not name the checkout: %q", refusal.Message())
 	}
 	// The worker must not be asked to capture an unreviewable project. The
 	// requests that are not reviewer actions are dropped unanswered, as the
@@ -1182,18 +1182,18 @@ func gaAwaitError(t *testing.T, done <-chan error) func() error {
 }
 
 // gaRefusal runs request, which Rust unwraps as `unwrap_err`: it must fail,
-// and with a StartRefusal, whose text it returns.
+// and with a core.Refusal, whose text it returns.
 func gaRefusal(t *testing.T, what string, request func() error) string {
 	t.Helper()
 	err := request()
 	if err == nil {
 		t.Fatalf("the %s is refused", what)
 	}
-	var refusal StartRefusal
-	if !errors.As(err, &refusal) {
-		t.Fatalf("the %s is a StartRefusal: %T %v", what, err, err)
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("the %s is a core.Refusal: %T %v", what, err, err)
 	}
-	return string(refusal)
+	return refusal.Message()
 }
 
 func TestCleanReviewersAreSilentUntilTheFinalResult(t *testing.T) {
