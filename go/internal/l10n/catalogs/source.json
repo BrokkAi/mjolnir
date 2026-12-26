@@ -2543,7 +2543,6 @@
         "internal/core/state.go",
         "internal/core/transcript.go",
         "internal/daemon/daemon_create.go",
-        "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
@@ -6866,11 +6865,6 @@
         "internal/tui/dialogs_container.go"
       ]
     },
-    "Container storage cleanup failed; the stopped session retains its target for retry.": {
-      "in": [
-        "internal/daemon/daemon_close.go"
-      ]
-    },
     "Container target whose configured image supplies the base": {
       "in": [
         "internal/cli/image_commands.go"
@@ -8814,11 +8808,6 @@
       "in": [
         "internal/tui/dialogs_render.go",
         "internal/tui/wizards.go"
-      ]
-    },
-    "EC2 destination cleanup will retry automatically: %s": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
       ]
     },
     "EC2 directories stream as tar.gz through one SSH connection into the destination.": {
@@ -11229,11 +11218,6 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Legacy Move %s recovery failed: %s": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
-      ]
-    },
     "Lifecycle": {
       "in": [
         "internal/client/usage_format.go",
@@ -12333,11 +12317,6 @@
     "Move queue admission is incomplete; retry Move first": {
       "in": [
         "internal/tui/actions.go"
-      ]
-    },
-    "Move recovery failed: %s": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
       ]
     },
     "Move recovery has no retained destination profile.": {
@@ -26685,6 +26664,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "profile %s (%s) does not support Mjolnir sub-agent delegation": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "profile %s cannot launch on target %s: %s": {
       "in": [
         "internal/controller/controller_move_session_prepare.go",
@@ -26706,9 +26690,49 @@
         "internal/core/config_harness.go"
       ]
     },
+    "profile %s is failing at the provider until %s (%s)": {
+      "in": [
+        "internal/accounts/profile_health.go"
+      ]
+    },
+    "profile %s is not available for a new session": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "profile %s is not eligible for this Move": {
       "in": [
         "internal/daemon/daemon_dashboard_api.go"
+      ]
+    },
+    "profile %s is out of quota until %s (%s)": {
+      "in": [
+        "internal/accounts/profile_health.go"
+      ]
+    },
+    "profile %s is out of subscription quota for model %s": {
+      "in": [
+        "internal/accounts/profile_scheduler.go"
+      ]
+    },
+    "profile %s is out of subscription quota for model %s; enabling \"Load balancing may consume credits\" on the profile would let it use its paid credits": {
+      "in": [
+        "internal/accounts/profile_scheduler.go"
+      ]
+    },
+    "profile %s is rate-limited until %s (%s)": {
+      "in": [
+        "internal/accounts/profile_health.go"
+      ]
+    },
+    "profile %s is unavailable for reviewer use": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
+    "profile %s is unavailable for sub-agent use from this session": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "profile %s is unavailable: %s": {
