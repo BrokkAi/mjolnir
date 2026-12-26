@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -239,30 +240,32 @@ case "$last" in *MJOLNIR-SSH-SESSION-STARTED*) echo MJOLNIR-SSH-SESSION-STARTED 
 		}
 	}
 
-	// A verified recovery copy covers the checkout: the exports read it, the
-	// checkout reads get the ordinary refusal, and none addresses the target.
-	archive := controller.WriteNetworkCheckpointArchive(t.TempDir(), id, 1)
+	// A verified recovery copy covers the checkout: the exports rebuild the
+	// work from it, the checkout reads get the ordinary refusal, and none
+	// addresses the target. Its origin is a repository on disk, so nothing
+	// reaches a network either.
+	archive := localGitCheckpointArchive(t, id)
 	session.Target = podman
 	session.TargetTemplateID = "podman-host"
 	session.Checkpoint = &archive
 	session.LastError, session.LastFailure = nil, nil
 	liveMust(t, os.WriteFile(log, nil, 0o600))
-	for _, request := range requests(serve()) {
-		err := request.run()
-		if err != nil && strings.Contains(err.Error(), "may hold") {
-			t.Errorf("%s of a session with a verified recovery copy named a kept checkout: %v", request.name, err)
-		}
-		switch request.name {
-		case "bundle export":
-			// The fixture's checkpoint has no commits, so reaching this
-			// refusal shows the bundle was made from the checkpoint.
-			if err == nil || !strings.Contains(err.Error(), "no commits beyond the session base") {
-				t.Errorf("the bundle export of a session with a verified recovery copy did not read it: %v", err)
-			}
-		case "diff", "file read", "branch push":
-			if err == nil || !strings.Contains(err.Error(), "has no live target") {
-				t.Errorf("%s of a session with a verified recovery copy: got %v, want the no-live-target refusal", request.name, err)
-			}
+	backend := serve()
+	patch, err := backend.exportPatch(ctx, id)
+	if err != nil {
+		t.Errorf("the patch export of a session with a verified recovery copy: %v", err)
+	} else if text := string(patch.Bytes); !strings.Contains(text, "+++ b/kept.txt") || !strings.Contains(text, "+edited after the commit") {
+		t.Errorf("the patch export lacks the checkpoint's work:\n%s", text)
+	}
+	bundle, err := backend.bundle(ctx, id)
+	if err != nil {
+		t.Errorf("the bundle export of a session with a verified recovery copy: %v", err)
+	} else if bundle.Repository != "project" || !bytes.HasPrefix(bundle.Bytes, []byte("# v2 git bundle")) {
+		t.Errorf("the bundle export is not the checkpoint's: repository %q, %d bytes", bundle.Repository, len(bundle.Bytes))
+	}
+	for _, request := range requests(backend)[2:] {
+		if err := request.run(); err == nil || !strings.Contains(err.Error(), "has no live target") {
+			t.Errorf("%s of a session with a verified recovery copy: got %v, want the no-live-target refusal", request.name, err)
 		}
 	}
 	commands, err := os.ReadFile(log)
@@ -270,4 +273,65 @@ case "$last" in *MJOLNIR-SSH-SESSION-STARTED*) echo MJOLNIR-SSH-SESSION-STARTED 
 	if len(commands) != 0 {
 		t.Errorf("requests for a session with a verified recovery copy ran commands on its target:\n%s", commands)
 	}
+}
+
+// localGitCheckpointArchive writes a verified checkpoint of a checkout whose
+// origin is a bare repository on disk: one commit beyond the pushed base
+// (kept.txt) and an unstaged edit of that file.
+func localGitCheckpointArchive(t *testing.T, sessionID string) core.CheckpointMetadata {
+	t.Helper()
+	temp := t.TempDir()
+	origin := filepath.Join(temp, "origin.git")
+	liveMust(t, os.MkdirAll(origin, 0o777))
+	store.TestGit(origin, []string{"init", "--bare", "--initial-branch=main"})
+	work := filepath.Join(temp, "work")
+	store.TestGit(temp, []string{"clone", origin, work})
+	identity := []string{"-c", "user.name=test", "-c", "user.email=test@example.com"}
+	liveMust(t, os.WriteFile(filepath.Join(work, "base.txt"), []byte("base\n"), 0o666))
+	store.TestGit(work, []string{"add", "base.txt"})
+	store.TestGit(work, append(identity, "commit", "-m", "base"))
+	store.TestGit(work, []string{"push", "-u", "origin", "main"})
+	base := store.TestGit(work, []string{"rev-parse", "HEAD"})
+	store.TestGit(work, []string{"checkout", "-b", "feature/kept"})
+	liveMust(t, os.WriteFile(filepath.Join(work, "kept.txt"), []byte("committed\n"), 0o666))
+	store.TestGit(work, []string{"add", "kept.txt"})
+	store.TestGit(work, append(identity, "commit", "-m", "session commit"))
+	liveMust(t, os.WriteFile(filepath.Join(work, "kept.txt"), []byte("committed\nedited after the commit\n"), 0o666))
+	captured, err := checkpoint.CaptureSessionSnapshot(checkpoint.SystemGit{}, []checkpoint.RepositoryInput{{
+		ID:             "project",
+		Checkout:       work,
+		Ownership:      checkpoint.CheckoutOwnershipManaged(),
+		OriginOverride: &origin,
+		PackPath:       filepath.Join(temp, "origin.pack"),
+		Exclusions:     checkpoint.ExclusionSource{Kind: checkpoint.ExclusionSourceOrigin},
+	}}, checkpoint.SessionCaptureConsent{Repositories: map[string]checkpoint.CaptureConsent{"project": {}}})
+	liveMust(t, err)
+	snapshot, ok := captured.Repositories["project"]
+	if !ok {
+		t.Fatal("the capture holds no project repository")
+	}
+	branch := "feature/kept"
+	delta := snapshot.Metadata
+	repository := checkpoint.RepositorySnapshot{
+		Metadata: core.RepositoryMetadata{
+			ID:                  "project",
+			RelativeDestination: "project",
+			Origin:              origin,
+			PushURLs:            []string{},
+			BaseCommit:          base,
+			HeadCommit:          snapshot.Metadata.Head.Commit,
+			Branch:              &branch,
+			SavedRefs:           map[string]string{},
+			StashStack:          []core.SavedStashEntry{},
+			OriginDelta:         &delta,
+		},
+		OriginDeltaPack: snapshot.Pack,
+		CommittedBundle: []byte{},
+		StagedPatch:     []byte{},
+		UnstagedPatch:   []byte{},
+		UntrackedTar:    []byte{},
+		LinkedWorktrees: []checkpoint.LinkedWorktreeSnapshot{},
+	}
+	input := controller.CheckpointArchiveInput(sessionID, 1, []checkpoint.RepositorySnapshot{repository}, []core.NativeArtifact{})
+	return controller.WriteCheckpointArchiveInput(t.TempDir(), sessionID, input)
 }
