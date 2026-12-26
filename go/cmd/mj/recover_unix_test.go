@@ -537,6 +537,7 @@ fi
 case "$*" in
   ps*) cat `+core.PosixQuote(listing)+` ;;
   *" inspect "*) cat `+core.PosixQuote(filepath.Join(storage.path(), "mounts"))+` ;;
+  *"root='/workspace/`+sessionID+`'"*) printf 'present\n' ;;
 `+reach)
 	// The scan also asks this machine's other engines.
 	for _, engine := range []string{"docker", "container"} {

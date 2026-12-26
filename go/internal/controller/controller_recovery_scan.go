@@ -825,9 +825,9 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if err != nil {
 			return err
 		}
-		var containerWorkspace *string
-		if workspace, ok := adoptedContainerWorkspace(&backend, sessionID, executor); ok {
-			containerWorkspace = &workspace
+		containerWorkspace, err := adoptedContainerWorkspace(&backend, sessionID, executor)
+		if err != nil {
+			return err
 		}
 		noGithubCredentials := !c.Config.Github.SessionCredentials
 		if candidate.Ownership != nil {
@@ -1577,36 +1577,30 @@ func adoptedWorkspaceStorage(template core.TargetTemplate, locator core.TargetLo
 	return locator, err
 }
 
-// The workspace a running container actually holds. A container created
-// before per-session workspaces has only the shared `/workspace`, so an
-// adoption that cannot see `/workspace/<session id>` keeps the legacy path
-// rather than pointing the recovered harness at a directory that is not there.
-func adoptedContainerWorkspace(backend *core.TargetsTargetLocator, sessionID string, executor core.CommandExecutor) (string, bool) {
+// The workspace a running container actually holds, nil for a container
+// created before per-session workspaces, which has only the shared
+// `/workspace`. A probe that does not answer is an error: guessing the legacy
+// path would point the recovered harness at the wrong directory.
+func adoptedContainerWorkspace(backend *core.TargetsTargetLocator, sessionID string, executor core.CommandExecutor) (*string, error) {
 	switch backend.Kind {
 	case core.TargetsTargetLocatorLocalPodman, core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorAppleContainer,
 		core.TargetsTargetLocatorSshPodman, core.TargetsTargetLocatorSshDocker, core.TargetsTargetLocatorSshAppleContainer,
 		core.TargetsTargetLocatorSshNitro:
 	default:
-		return "", false
+		return nil, nil
 	}
 	workspace, err := core.NewContainerWorkspace(sessionID)
 	if err != nil {
-		return "", false
+		return nil, err
 	}
-	command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID,
-		[]string{"test", "-d", workspace}, "probe the adopted session workspace")
+	present, err := directoryAvailable(backend, workspace, executor)
 	if err != nil {
-		return "", false
+		return nil, l10n.NewError("could not read where worker %s keeps its workspace; worker continues running; retry recover adopt: %s", sessionID, err)
 	}
-	output, err := executor.Execute(&command)
-	if err != nil {
-		slog.Debug("could not probe the adopted session workspace; assuming the shared one", "session_id", sessionID, "error", err.Error())
-		return "", false
+	if !present {
+		return nil, nil
 	}
-	if output.Status != 0 {
-		return "", false
-	}
-	return workspace, true
+	return &workspace, nil
 }
 
 // The session record adoption commits before it tries the relay handshake.
