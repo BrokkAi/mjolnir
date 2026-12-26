@@ -944,7 +944,7 @@ func TestMuseResumeWorkspaceRoots(t *testing.T) {
 		return
 	}
 	archive := WriteNetworkCheckpointArchive(t.TempDir(), failedSessionID, 3)
-	mounts := []core.AdditionalMount{{}}
+	mounts := []core.AdditionalMount{{Source: t.TempDir(), Destination: "/extra", Access: core.MountAccessRo}}
 	for _, tc := range []struct {
 		name, target string
 		roots        string
@@ -958,7 +958,9 @@ func TestMuseResumeWorkspaceRoots(t *testing.T) {
 		{"single repository Nitro", "nitro", "single", false},
 		{"folder", "other", "folder", false},
 		{"folder Nitro", "nitro", "folder", false},
-		{"saved directories Nitro", "nitro", "directories", true},
+		{"saved directories Nitro", "nitro", "directories", false},
+		{"multi saved directories Nitro", "nitro", "multi directories", true},
+		{"in place applied directories Nitro", "nitro", "applied", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			config := registrationConfig()
@@ -972,7 +974,7 @@ func TestMuseResumeWorkspaceRoots(t *testing.T) {
 				session.TargetTemplateID = "local"
 				config.Targets["local"] = core.TargetTemplateLocalBare{}
 			}
-			if tc.roots == "multi" || tc.roots == "folder" {
+			if tc.roots == "multi" || tc.roots == "multi directories" || tc.roots == "folder" {
 				b := config.Bundles[session.BundleID]
 				b.Repositories = append(b.Repositories, core.ProjectRepository{ID: "second", Destination: "second", Github: ctlStr("owner/second")})
 				config.Bundles[session.BundleID] = b
@@ -984,17 +986,28 @@ func TestMuseResumeWorkspaceRoots(t *testing.T) {
 				if tc.roots == "directories" {
 					session.TargetRuntime = &core.TargetRuntimeSettings{ContainerSettings: &core.ContainerSettings{AdditionalMounts: mounts}}
 				}
-			} else if tc.roots == "directories" {
+			} else if tc.roots == "applied" {
+				session.TargetTemplateID = "nitro"
+				containerID, err := core.ResourceName(session.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				session.Target = core.TargetLocatorSshNitro{Host: "builder", ContainerID: containerID}
 				session.Checkpoint = &archive
+				settings := core.TargetRuntimeSettingsFromTemplate(config.Targets[tc.target])
+				settings.ContainerSettings = &core.ContainerSettings{AdditionalMounts: mounts}
+				session.TargetRuntime = &settings
+			} else if tc.roots == "directories" || tc.roots == "multi directories" {
 				if tc.target == "nitro" {
 					session.AdditionalMounts = mounts
 				} else {
+					session.Checkpoint = &archive
 					options.AdditionalMounts = &mounts
 				}
 			}
 			c := preflightController(config, session)
 			err := store.WorkerTestScopeAsync(t.Context(), session.ID, func(ctx context.Context) error {
-				if tc.target == "podman" {
+				if tc.target == "podman" || tc.roots == "applied" {
 					_, err := c.planInPlaceRestore(&session, "muse", tc.target, core.ProcessExecutor{}, inPlaceRestoreModeLegacyRecovery{}, nil)
 					return err
 				}
@@ -1002,6 +1015,12 @@ func TestMuseResumeWorkspaceRoots(t *testing.T) {
 				return err
 			})
 			// Without an archive, a single root reaches recovery. A multi-repository bundle must fail before that step.
+			if tc.roots == "applied" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
 			if !tc.refused {
 				requireErrorContains(t, err, noRecoveryCopyRefusal().Error())
 				return

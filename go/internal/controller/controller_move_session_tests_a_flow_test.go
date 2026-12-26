@@ -266,8 +266,11 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 	profile := "muse"
 	controller.Config.Profiles[profile] = core.NewHarnessProfile(core.HarnessKindMuse, t.TempDir())
 	controller.Config.Targets["other"] = core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	controller.Config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
 	remote := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		switch command.Purpose {
+		case "detect target platform":
+			return core.CommandOutput{}, fmt.Errorf("stop at remote preflight")
 		case "verify SSH connectivity":
 			return core.CommandOutput{}, nil
 		case "verify control-state transfer support":
@@ -281,11 +284,11 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 		mounts  *[]core.AdditionalMount
 		refused bool
 	}{
-		{"other", nil, true}, {"other", &[]core.AdditionalMount{}, false}, {"bare", nil, false},
+		{"nitro", nil, false}, {"other", nil, true}, {"other", &[]core.AdditionalMount{}, false}, {"bare", nil, false},
 	} {
 		selection := core.MoveSelection{SessionID: session.ID, ProfileID: &profile, TargetTemplateID: &tc.target, AdditionalMounts: tc.mounts, ClearResourceAllocation: true}
 		var executor core.CommandExecutor = core.ProcessExecutor{}
-		if tc.target == "other" {
+		if tc.target != "bare" {
 			executor = remote
 		}
 		_, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, executor, nil)
@@ -294,6 +297,8 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 			if err == nil || err.Error() != reason.English() {
 				t.Errorf("inherited directories: %v", err)
 			}
+		} else if tc.target == "nitro" {
+			requireErrorContains(t, err, "stop at remote preflight")
 		} else if err != nil {
 			t.Errorf("without directories on %s: %v", tc.target, err)
 		}

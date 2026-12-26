@@ -154,7 +154,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		}
 		var bundle *core.ProjectBundle
 		if !bare {
-			host.HasAdditionalMounts = len(resolved.Mounts) != 0
+			host.HasAdditionalMounts = core.AttachesDirectories(destination, len(resolved.Mounts) != 0)
 			if keeps {
 				bundle = current.bundle
 			}

@@ -621,6 +621,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	for _, host := range []server.CandidateHost{
 		server.NewSessionHost("localhost", "project", &root, nil),
 		server.NewSessionHost("podman", "single", nil, nil),
+		server.NewSessionHost("nitro", "single", nil, session.AdditionalMounts),
 	} {
 		pool, err := backend.SessionProfileCandidates(t.Context(), host, []core.HarnessKind{core.HarnessKindMuse})
 		if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != acp {
@@ -655,15 +656,15 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 			target := tc.target
 			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, ResourceAllocation: tc.size}
 			if target != "localhost" {
-				if got, err := state.SelectProviderProfile(t.Context(), req); err != nil || got != "muse-native" {
+				if got, err := state.SelectProviderProfile(t.Context(), req); err != nil || (got != "muse-native" && !(target == "nitro" && got == acp)) {
 					t.Errorf("move draw = %q, %v", got, err)
 				}
 			}
 			req.ProfileID = &acp
 			got, err := state.SelectProviderProfile(t.Context(), req)
-			if target == "localhost" {
+			if target != "podman" {
 				if err != nil || got != acp {
-					t.Fatalf("bare move = %q, %v", got, err)
+					t.Fatalf("single root move = %q, %v", got, err)
 				}
 			} else {
 				checkRefusal(t, err, 409)

@@ -324,7 +324,8 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if _, hasHost := core.MountHistoryHost(target); len(requestedMounts) != 0 && !hasHost {
 		return none, errors.New("attached resources are unsupported for this target; select compatible resources explicitly")
 	}
-	if reason, refused := eligibility.WorkspaceRefusal(profile.Kind, len(requestedMounts) != 0); refused {
+	attached := core.AttachesDirectories(target, len(requestedMounts) != 0)
+	if reason, refused := eligibility.WorkspaceRefusal(profile.Kind, attached); refused {
 		return none, core.RefusalUnusableMsg(reason)
 	}
 	if err := core.ValidateRequestedAdditionalMounts(target, c.State.MoveInheritedSettings(source).AdditionalMounts, requestedMounts); err != nil {

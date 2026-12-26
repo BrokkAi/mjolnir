@@ -4642,6 +4642,40 @@ func (r *SessionRecord) ProjectBundle(config *Config) *ProjectBundle {
 	return nil
 }
 
+// AttachedDirectories returns the directories the session's agent opens.
+// A Nitro session keeps its saved directories on the record and in its applied
+// settings for a later Move, but its sandbox opens none. The environment the
+// session has decides, as for SessionContainerPlacement: its target, then its
+// recorded target access, and only then its configured target, which can have
+// been edited or removed since.
+func (r *SessionRecord) AttachedDirectories(config *Config) []AdditionalMount {
+	mounts := AppliedContainerSettingsOf(r).AdditionalMounts
+	if len(mounts) == 0 {
+		return nil
+	}
+	if r.Target != nil {
+		if _, nitro := r.Target.(TargetLocatorSshNitro); nitro {
+			return nil
+		}
+		return mounts
+	}
+	if runtime := r.TargetRuntime; runtime != nil && runtime.Kind != "" {
+		switch runtime.Kind {
+		case TargetTemplateSshNitro{}.KindName(), TargetTemplateLocalBare{}.KindName(), TargetTemplateSshBare{}.KindName():
+			return nil
+		}
+		return mounts
+	}
+	var target TargetTemplate
+	if config != nil {
+		target = config.Targets[r.TargetTemplateID]
+	}
+	if !AttachesDirectories(target, true) {
+		return nil
+	}
+	return mounts
+}
+
 // WorkspaceRoots is the workspace the session's agent opens, in the terms
 // WorkspaceLaunchRefusal reads: its bundle, nil when checkout works in a
 // folder, and whether directories are attached. A session that borrows
@@ -4652,7 +4686,7 @@ func (r *SessionRecord) WorkspaceRoots(checkout Checkout, config *Config) (*Proj
 	if borrowed, ok := checkout.(CheckoutBorrowed); ok && borrowed.OwnerRecord != nil {
 		owner = borrowed.OwnerRecord
 	}
-	return sessionWorkspaceBundle(owner, checkout, config), len(AppliedContainerSettingsOf(owner).AdditionalMounts) != 0
+	return sessionWorkspaceBundle(owner, checkout, config), len(owner.AttachedDirectories(config)) != 0
 }
 
 // CompareByCreation orders two sessions the way the session list's sequence

@@ -354,7 +354,7 @@ func WorkerLaunchConfigWithCheckoutAndResolver(session *core.SessionRecord, chec
 	if workerWorkspace.Owner != nil {
 		owner = workerWorkspace.Owner
 	}
-	for _, resource := range core.AppliedContainerSettingsOf(owner).AdditionalMounts {
+	for _, resource := range owner.AttachedDirectories(config) {
 		additionalDirectories = append(additionalDirectories, resource.Destination)
 	}
 	writableDirectories := []string{}
