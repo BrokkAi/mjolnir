@@ -474,8 +474,9 @@ type ContextHistory struct {
 	// continues its entry. The entries of the replies listed with one are
 	// the last entries of Messages, in this order: a reply that draws moves
 	// to the end with its entry, so the last entry is the reply that last
-	// drew, the turn's reply. The daemon's evidence keeps each item where it
-	// began instead (#3149). A reply that draws nothing so far takes no
+	// drew, the turn's reply. The daemon's evidence reads each item by when
+	// it was last written (transcript.EvidenceFromItems), which a chunk that
+	// draws nothing also moves. A reply that draws nothing so far takes no
 	// entry, as in the evidence the daemon rebuilds; its text waits here,
 	// trimmed as an entry's is, and its entry goes at the end once it draws.
 	// Each reply's open escape sequence lives here with it, so it lasts as

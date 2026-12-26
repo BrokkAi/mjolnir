@@ -394,14 +394,26 @@ func TestContinuationReadsEarlierAuthorizationOutsideTheUiWindowAtOneFrontier(t 
 			LastChangedAtMs: 2,
 			Body:            core.TranscriptBodySystem{Text: "not authorization"},
 		},
+		// The reply resumed after a later one (#3149): both reads name it last.
 		{
 			StableID:                  "agent:reply",
 			Position:                  3,
-			LatestContentEventOrdinal: dtPtr(uint64(3)),
+			LatestContentEventOrdinal: dtPtr(uint64(5)),
 			CreatedAtMs:               3,
-			LastChangedAtMs:           3,
+			LastChangedAtMs:           5,
 			Body: core.TranscriptBodyAgent{
 				Chunks:    []json.RawMessage{dtAgentText(t, "Implemented. Shall I test?")},
+				Streaming: false,
+			},
+		},
+		{
+			StableID:                  "agent:other",
+			Position:                  4,
+			LatestContentEventOrdinal: dtPtr(uint64(4)),
+			CreatedAtMs:               4,
+			LastChangedAtMs:           4,
+			Body: core.TranscriptBodyAgent{
+				Chunks:    []json.RawMessage{dtAgentText(t, "Parser compiles.")},
 				Streaming: false,
 			},
 		},
@@ -416,6 +428,7 @@ func TestContinuationReadsEarlierAuthorizationOutsideTheUiWindowAtOneFrontier(t 
 	collected := dtMust(loadContinuationEvidenceFrom(database, "session-1", materialized.AppliedEventOrdinal, materialized.AppliedEventDigest))
 	dtEqual(t, collected, dtMust(transcript.Evidence(&materialized)))
 	dtEqual(t, collected.Messages[0].Text, "Implement the parser and run tests")
+	dtEqual(t, collected.Messages[len(collected.Messages)-1].ID, "agent:reply")
 	_, err = loadContinuationEvidenceFrom(database, "session-1", materialized.AppliedEventOrdinal+1, materialized.AppliedEventDigest)
 	dtTrue(t, err != nil)
 	_, err = loadContinuationEvidenceFrom(database, "session-1", materialized.AppliedEventOrdinal, "wrong-digest")

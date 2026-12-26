@@ -87,18 +87,21 @@ func TestEvidenceKeepsTheNewestUserWindowAndMarksOmittedAssistantContext(t *test
 	if len(users) >= 40 || !strings.HasPrefix(users[len(users)-1].Text, "step 39 ") || e.Messages[0].Role != "user" {
 		t.Fatalf("%d users, first role %q", len(users), e.Messages[0].Role)
 	}
+	// A long reply is kept by its head and tail, as the worker keeps it, so
+	// three of them overflow the assistant budget and the oldest goes.
 	longReply := strings.Repeat("x", core.AssistantBytes)
 	s = authorizationSession([][2]string{
 		{"user", "Implement and test"},
 		{"assistant", longReply},
 		{"user", "Continue"},
-		{"assistant", "Implemented; tests remain"},
+		{"assistant", longReply},
+		{"assistant", "Implemented; tests remain " + longReply},
 	})
 	e, err = Evidence(&s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !e.AssistantHistoryOmitted || len(e.Messages) != 3 {
+	if !e.AssistantHistoryOmitted || len(e.Messages) != 4 || e.Messages[3].Text != core.TrimMiddle("Implemented; tests remain "+longReply) {
 		t.Fatalf("omitted %t, %d messages", e.AssistantHistoryOmitted, len(e.Messages))
 	}
 }
@@ -217,8 +220,7 @@ func TestEvidenceSkipsRepliesThatDrawNothing(t *testing.T) {
 	}
 
 	// Text that ends a long invisible escape draws what follows it. Both
-	// sides keep that reply; the daemon keeps it whole, the worker trimmed
-	// the same way however it was chunked.
+	// sides keep that reply, trimmed the same way however it was chunked.
 	for _, chunks := range [][]string{{osc, "bbb\x1b\\Done."}, {osc, "bbb\x1b", "\\Done."}} {
 		live := core.DefaultContextHistory()
 		live.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Set the title."}}})
@@ -231,6 +233,39 @@ func TestEvidenceSkipsRepliesThatDrawNothing(t *testing.T) {
 			got.Messages[1].Text != core.TrimMiddle(strings.Join(chunks, "")) {
 			t.Fatalf("%q: worker history %q, %v", chunks, got.Messages, err)
 		}
+	}
+}
+
+// Evidence reads items by when each was last written (TranscriptItem.Seq),
+// as the store reads them by update_ordinal. An agent message stored without
+// a content ordinal, which no current projection writes, reads at its
+// position.
+func TestEvidenceReadsRepliesByWhenEachWasLastWritten(t *testing.T) {
+	agent := func(text string) core.TranscriptBodyAgent {
+		return core.TranscriptBodyAgent{Chunks: []json.RawMessage{
+			transcriptTestJSON(map[string]any{"content": map[string]any{"type": "text", "text": text}}),
+		}}
+	}
+	ordinal := func(n uint64) *uint64 { return &n }
+	s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
+	s.Transcript = []*core.TranscriptItem{
+		{StableID: "user:1", Position: 1, Body: core.TranscriptBodyUser{Content: []json.RawMessage{
+			transcriptTestJSON(map[string]any{"type": "text", "text": "Fix it."}),
+		}}},
+		{StableID: "agent:A", Position: 2, LatestContentEventOrdinal: ordinal(6), Body: agent("Shall I commit?")},
+		{StableID: "agent:B", Position: 3, Body: agent("Unknown ordinal.")},
+		{StableID: "agent:C", Position: 4, LatestContentEventOrdinal: ordinal(5), Body: agent("Tests pass.")},
+	}
+	e, err := Evidence(&s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, m := range e.Messages {
+		ids = append(ids, m.ID)
+	}
+	if want := []string{"user:1", "agent:B", "agent:C", "agent:A"}; !reflect.DeepEqual(ids, want) {
+		t.Fatalf("evidence order %q, want %q", ids, want)
 	}
 }
 

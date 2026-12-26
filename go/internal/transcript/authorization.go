@@ -5,10 +5,12 @@
 package transcript
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"iter"
 	"slices"
+	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -17,17 +19,29 @@ import (
 
 // Evidence is the authorization evidence of a materialized session.
 func Evidence(session *core.MaterializedSession) (core.ContinuationEvidence, error) {
+	items := slices.Clone(session.Transcript)
+	slices.SortFunc(items, newestWrittenFirst)
 	return EvidenceFromItems(func(yield func(*core.TranscriptItem, error) bool) {
-		for i := len(session.Transcript) - 1; i >= 0; i-- {
-			if !yield(session.Transcript[i], nil) {
+		for _, item := range items {
+			if !yield(item, nil) {
 				return
 			}
 		}
 	})
 }
 
-// EvidenceFromItems reads transcript items newest first; an error from the
-// sequence ends the read with that error.
+// newestWrittenFirst orders items by when each was last written (Seq),
+// newest first, as the store reads them (update_ordinal DESC, position
+// DESC, stable_id DESC). A reply that resumed after later ones is read
+// first, so it is the evidence's last reply and gives nothing up to the
+// budget, as the worker keeps the reply that last drew last (#3149).
+func newestWrittenFirst(a, b *core.TranscriptItem) int {
+	return cmp.Or(cmp.Compare(b.Seq(), a.Seq()), cmp.Compare(b.Position, a.Position), strings.Compare(b.StableID, a.StableID))
+}
+
+// EvidenceFromItems reads transcript items newest written first
+// (newestWrittenFirst); an error from the sequence ends the read with that
+// error.
 func EvidenceFromItems(items iter.Seq2[*core.TranscriptItem, error]) (core.ContinuationEvidence, error) {
 	messages := []core.EvidenceMessage{}
 	userBytes := 0
@@ -93,11 +107,10 @@ func EvidenceFromItems(items iter.Seq2[*core.TranscriptItem, error]) (core.Conti
 			if core.VisibleTextBlank(text) {
 				continue
 			}
+			// A long reply is kept by its head and tail, as the worker keeps
+			// it however it was chunked, so the final reply always fits.
+			text = core.TrimMiddle(text)
 			if assistantHistoryOmitted || assistantBytes+len(text) > core.AssistantBytes {
-				if assistantBytes == 0 {
-					failure = errors.New("final assistant reply exceeds evidence budget")
-					break
-				}
 				assistantHistoryOmitted = true
 				continue
 			}

@@ -43,10 +43,13 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 	history := core.DefaultContextHistory()
 	s.AssessmentContext = &history
 	session := core.MaterializedSessionEmpty("isolated-interleaved-replies")
+	// A prompt takes the next relay ordinal, as the projection records it.
 	prompt := func(id string) {
 		s.AssessmentContext.User(id, []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Fix it."}}})
+		session.AppliedEventOrdinal++
 		session.Transcript = append(session.Transcript, &core.TranscriptItem{
 			StableID: "user:" + id,
+			Position: session.AppliedEventOrdinal,
 			Body: core.TranscriptBodyUser{Content: []json.RawMessage{
 				transcriptTestJSON(map[string]any{"type": "text", "text": "Fix it."}),
 			}},
@@ -136,8 +139,9 @@ func interleaveSummary(e core.ContinuationEvidence) string {
 
 // checkExchanges compares the worker's and the daemon's entries as a set
 // within each exchange, sorting each exchange's replies by ID in place: the
-// worker orders replies by when each last drew, the daemon by where each
-// began. Each reply is one joined entry on both sides.
+// worker orders replies by when each last drew, the daemon by when each was
+// last written, so a chunk that draws nothing moves only the daemon's item.
+// Each reply is one joined entry on both sides.
 func checkExchanges(t *testing.T, r interleaveResult) {
 	t.Helper()
 	for _, e := range []core.ContinuationEvidence{r.live, r.rebuilt} {
@@ -220,12 +224,31 @@ func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
 	}
 }
 
-// The worker orders by last drawn write and keeps A over budget.
-// The daemon orders by first position and drops A (#3149).
+// checkSame compares the worker's and the daemon's evidence exactly, order
+// included: a reply that draws again is the last entry on both sides.
+func checkSame(t *testing.T, r interleaveResult) {
+	t.Helper()
+	if !reflect.DeepEqual(r.live, r.rebuilt) {
+		t.Fatalf("worker %s differs from daemon %s", interleaveSummary(r.live), interleaveSummary(r.rebuilt))
+	}
+}
+
+// seededLocator is the question locator's reply IDs over the history the
+// daemon seeds a worker with (continuationService.startSeed).
+func seededLocator(e core.ContinuationEvidence) []string {
+	return core.Build(&core.ContextHistory{Messages: e.Messages, AuthorizationComplete: true, AssistantHistoryOmitted: e.AssistantHistoryOmitted}).MessageIDs
+}
+
+// A reply that resumes after others and asks the turn's question is the last
+// reply on both sides, so neither gives it up to the budget: the worker
+// moves its entry to the end, and the daemon reads each item by when it was
+// last written (#3149).
 func TestLiveHistoryKeepsTheTurnsReplyOverTheBudget(t *testing.T) {
 	big := func(c string, n int) string { return strings.Repeat(c, n) }
+	question := " Shall I commit?"
 	r := replayInterleaved(t, true, []interleaveStep{
-		{id: "A", text: big("a", 3*1024)}, {id: "B", text: big("b", 6*1024)}, {id: "C", text: big("c", 6*1024)}, {id: "A", text: big("d", 3*1024) + " Shall I commit?"},
+		{id: "A", text: big("a", 3*1024)}, {id: "B", text: big("b", 6*1024)}, {id: "C", text: big("c", 6*1024)},
+		{id: "A", text: big("d", 3*1024-len(question)) + question},
 	})
 	t.Logf("worker history:   %s locator=%q", interleaveSummary(r.live), r.locator)
 	t.Logf("daemon evidence:  %s", interleaveSummary(r.rebuilt))
@@ -236,6 +259,60 @@ func TestLiveHistoryKeepsTheTurnsReplyOverTheBudget(t *testing.T) {
 	if want := []string{"user:0", "agent:C", "agent:A"}; !reflect.DeepEqual(ids, want) || !r.live.AssistantHistoryOmitted ||
 		r.lastReply != "agent:A" || len(r.locator) == 0 || r.locator[len(r.locator)-1] != "A" {
 		t.Fatalf("worker history %q (omitted %v), last reply %q, locator %q", ids, r.live.AssistantHistoryOmitted, r.lastReply, r.locator)
+	}
+	checkSame(t, r)
+	if locator := seededLocator(r.rebuilt); !reflect.DeepEqual(locator, []string{"agent:C", "agent:A"}) {
+		t.Fatalf("seeded locator %q", locator)
+	}
+}
+
+// A reply over the entry size is kept by its head and tail on both sides,
+// so a long resumed reply still fits and its question at the end survives.
+func TestLiveHistoryKeepsALongResumedReplyTrimmed(t *testing.T) {
+	big := func(c string, n int) string { return strings.Repeat(c, n) }
+	var steps []interleaveStep
+	steps = append(steps, interleaveStep{id: "A", text: big("a", 3*1024)}, interleaveStep{id: "B", text: big("b", 6*1024)}, interleaveStep{id: "C", text: big("c", 6*1024)})
+	// The resumed reply streams 20 KiB in 1 KiB chunks, more than the whole
+	// assistant budget.
+	for range 20 {
+		steps = append(steps, interleaveStep{id: "A", text: big("d", 1024)})
+	}
+	steps = append(steps, interleaveStep{id: "A", text: " Shall I commit?"})
+	r := replayInterleaved(t, true, steps)
+	t.Logf("worker history:   %s", interleaveSummary(r.live))
+	t.Logf("daemon evidence:  %s", interleaveSummary(r.rebuilt))
+	checkSame(t, r)
+	last := r.rebuilt.Messages[len(r.rebuilt.Messages)-1]
+	if last.ID != "agent:A" || !strings.HasSuffix(last.Text, " Shall I commit?") || !strings.Contains(last.Text, "bytes omitted from the middle") {
+		t.Fatalf("last message %s", interleaveSummary(core.ContinuationEvidence{Messages: []core.EvidenceMessage{last}}))
+	}
+}
+
+// A provider message that resumes after the person's next prompt is one
+// transcript item, and the daemon reads it as written after that prompt: its
+// question stays in the latest exchange and the evidence still ends with a
+// reply. The worker starts a new entry for the resumed text instead, so the
+// two differ by the text written before the prompt (#3149).
+func TestResumedReplyAfterAPromptStaysInTheLatestExchange(t *testing.T) {
+	r := replayInterleaved(t, true, []interleaveStep{
+		{id: "A", text: "Working on it."}, {id: "B", text: "Tests pass."}, {user: true}, {id: "A", text: " Shall I commit?"},
+	})
+	t.Logf("worker history:   %s locator=%q", interleaveSummary(r.live), r.locator)
+	t.Logf("daemon evidence:  %s", interleaveSummary(r.rebuilt))
+	if !reflect.DeepEqual(r.locator, []string{"A"}) || r.live.Messages[len(r.live.Messages)-1].Text != " Shall I commit?" {
+		t.Fatalf("worker history %s, locator %q", interleaveSummary(r.live), r.locator)
+	}
+	want := []core.EvidenceMessage{
+		{ID: "user:0", Role: "user", Text: "Fix it."},
+		{ID: "agent:B", Role: "assistant", Text: "Tests pass."},
+		{ID: "user:3", Role: "user", Text: "Fix it."},
+		{ID: "agent:A", Role: "assistant", Text: "Working on it. Shall I commit?"},
+	}
+	if !reflect.DeepEqual(r.rebuilt.Messages, want) {
+		t.Fatalf("daemon evidence %s", interleaveSummary(r.rebuilt))
+	}
+	if locator := seededLocator(r.rebuilt); !reflect.DeepEqual(locator, []string{"agent:A"}) {
+		t.Fatalf("seeded locator %q", locator)
 	}
 }
 
