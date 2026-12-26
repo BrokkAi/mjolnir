@@ -267,6 +267,39 @@ func TestAHostNoTargetReachesIsProbedThroughAnySessionThatRecordedItsConnection(
 	}
 }
 
+// Each distinct connection the sessions on a host no configured target reaches
+// recorded is an alternative probe, so one login that stops working does not
+// leave the host unmeasured.
+func TestAHostNoTargetReachesIsProbedThroughEveryConnectionItsSessionsRecorded(t *testing.T) {
+	config := capacityConfig(map[string]core.TargetTemplate{
+		"other": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test"}},
+	})
+	records := core.NewStateState()
+	for _, user := range []string{"alice", "bob", "carol"} {
+		login := user
+		if user == "carol" {
+			// The same login as alice's: one probe for both.
+			login = "alice"
+		}
+		runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "gone.test", User: &login}})
+		session := liveSessionOn(user, "removed-target", core.TargetLocatorSshBare{Host: "gone.test", Workspace: "/srv/ws/" + user}, "")
+		session.TargetRuntime = &runtime
+		records.Sessions.Insert(session.ID, session)
+		records.EnvironmentOwners.Insert(session.ID, session.ID)
+	}
+
+	host := hostNamed(t, targets.DeploymentCapacityTargets(&config, &records, noLocalMbxPaths), "ssh:gone.test")
+	destinations := []string{}
+	for _, probe := range host.Probes {
+		if probe.SSHDestination != nil {
+			destinations = append(destinations, *probe.SSHDestination)
+		}
+	}
+	if host.ProbeError != nil || !slices.Equal(destinations, []string{"alice@gone.test", "bob@gone.test"}) {
+		t.Fatalf("probes of the removed target's host go to %v, want alice@gone.test then bob@gone.test: %s", destinations, summary([]core.DeploymentCapacityTarget{host}))
+	}
+}
+
 // A host that only a live session reaches is probed through an entry of its
 // own, which is not a published capacity row: the rows follow the
 // configuration alone.

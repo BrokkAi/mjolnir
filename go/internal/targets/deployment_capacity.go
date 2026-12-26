@@ -235,30 +235,34 @@ func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, confi
 				Connections: []core.HostCapacityConnection{}, LocalTemplatePaths: []string{},
 			},
 		}
-		connection, reachable, err := l.connectionTo(name, config)
+		connections, err := l.connectionsTo(name, config)
 		switch {
 		case err != nil:
 			message := err.Error()
 			host.ProbeError = &message
-		case !reachable:
+		case len(connections) == 0:
 			// The capacity probe is a POSIX script, as for a configured
 			// Windows host.
 			continue
 		default:
-			host.StableIdentity.Connections = append(host.StableIdentity.Connections, core.HostCapacityConnection{SSH: connection})
+			for _, connection := range connections {
+				host.StableIdentity.Connections = append(host.StableIdentity.Connections, core.HostCapacityConnection{SSH: connection})
+			}
 		}
 		extra = append(extra, host)
 	}
 	return extra
 }
 
-// connectionTo is the SSH connection the first session on the host name
-// recorded, in ID order, that resolves to that host. reachable is false when
-// every such connection is to a Windows host, which no probe samples. It fails
-// only when no session's connection resolves to name.
-func (l liveStorage) connectionTo(name string, config *core.Config) (connection core.SshTarget, reachable bool, err error) {
+// connectionsTo are the distinct SSH connections the sessions on the host
+// name recorded, in session ID order, that resolve to that host: alternative
+// probes, so one login that stops working does not leave the host unmeasured.
+// None, without an error, when every such connection is to a Windows host,
+// which no probe samples. It fails only when no session's connection resolves
+// to name.
+func (l liveStorage) connectionsTo(name string, config *core.Config) ([]core.SshTarget, error) {
 	var failures []string
-	resolved := false
+	connections, resolved := []core.SshTarget{}, false
 	for _, session := range l.sessions[name] {
 		locator, err := BackendLocator(session.Target, session, config)
 		switch {
@@ -272,14 +276,17 @@ func (l liveStorage) connectionTo(name string, config *core.Config) (connection 
 			failures = append(failures, fmt.Sprintf("session %s: its target now connects to %s", session.ID, locator.SSH.Destination))
 		case locator.SSH.Os.IsWindows():
 			resolved = true
+		case !slices.ContainsFunc(connections, func(known core.SshTarget) bool { return core.SameSshTarget(&known, locator.SSH) }):
+			resolved = true
+			connections = append(connections, *locator.SSH)
 		default:
-			return *locator.SSH, true, nil
+			resolved = true
 		}
 	}
-	if resolved {
-		return core.SshTarget{}, false, nil
+	if !resolved {
+		return nil, fmt.Errorf("live sessions write to %s, whose SSH connection is unknown: %s", name, strings.Join(failures, "; "))
 	}
-	return core.SshTarget{}, false, fmt.Errorf("live sessions write to %s, whose SSH connection is unknown: %s", name, strings.Join(failures, "; "))
+	return connections, nil
 }
 
 // addFleetProbes gives an AWS fleet one probe per live instance.
