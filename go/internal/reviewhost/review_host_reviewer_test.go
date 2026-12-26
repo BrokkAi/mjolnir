@@ -7,6 +7,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/review"
 )
 
 // A failure's notice words its reason for each reader. The cancelled review's
@@ -40,6 +41,31 @@ func TestAFailureNoticeWordsItsReasonAndCutsOnlyTheErrorItQuotes(t *testing.T) {
 		}
 		if got := read.In(l10n.For("fr")); got != test.french {
 			t.Errorf("%s in French: %q", test.resolution, got)
+		}
+	}
+	// The first CRLF is normalized by the blocked marker parser. A later
+	// CRLF inside the reason survives the round trip.
+	reason := strings.Repeat("é", 161) + "\ntrace\r\n" + strings.Repeat("x", 32*1024)
+	data, err := json.Marshal(review.ReviewOutputVerdict("Review blocked: " + strings.Replace(reason, "\n", "\r\n", 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocked, err := core.UnmarshalReviewVerdict(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "\n…[review failure truncated]…"
+	head := reason[:32*1024-len(marker)]
+	for _, tc := range []struct {
+		resolution      core.Resolution
+		english, french string
+	}{
+		{core.ResolutionCompleted, "Review failed: " + head + marker, "Échec de la relecture : " + head + "\n…[motif d'échec de la relecture tronqué]…"},
+		{core.ResolutionCancelled, "Review failed: " + cut + ". The change stays unreviewed", "Échec de la relecture : " + cut + ". La modification reste non relue"},
+	} {
+		got, ok := ResolutionNotice(core.TurnReviewPhaseResolved{Resolution: tc.resolution}, blocked)
+		if !ok || got.English() != tc.english || got.In(l10n.For("fr")) != tc.french {
+			t.Errorf("%s changed the stored blocked reason", tc.resolution)
 		}
 	}
 	// A reason stored without its words reads as it was stored.

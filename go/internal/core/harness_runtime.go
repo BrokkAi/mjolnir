@@ -337,7 +337,9 @@ func legacyManagedCacheBase(environment map[string]string) (string, error) {
 		if home == "" {
 			return "", errors.New("managed harness installation needs HOME or XDG_CACHE_HOME")
 		}
-		base = filepath.Join(home, ".cache")
+		base = filepath.Join(LocalDirectory(home), ".cache")
+	} else {
+		base = LocalDirectory(base)
 	}
 	if !filepath.IsAbs(base) {
 		return "", fmt.Errorf("managed harness cache root must be absolute: %s", base)

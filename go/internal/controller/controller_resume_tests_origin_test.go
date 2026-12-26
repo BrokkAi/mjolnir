@@ -156,7 +156,7 @@ func TestRepositoryPreflightDistinguishesTheOriginalSourceFromAReusedName(t *tes
 			Metadata:        snapshot.Metadata,
 			CommittedBundle: snapshot.CommittedBundle,
 		}
-		missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, fixedGithubToken(nil))
+		missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, core.FixedGithubToken(nil))
 		requireNoError(t, err)
 		if found {
 			t.Fatalf("the original source is missing %s", missing)
@@ -173,7 +173,7 @@ func TestRepositoryPreflightDistinguishesTheOriginalSourceFromAReusedName(t *tes
 			Metadata:        snapshot.Metadata,
 			CommittedBundle: snapshot.CommittedBundle,
 		}
-		if _, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, fixedGithubToken(nil)); err != nil {
+		if _, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, core.FixedGithubToken(nil)); err != nil {
 			t.Fatal(err)
 		} else if !found {
 			t.Fatal("a reused name with different history passed the source check")
@@ -204,7 +204,7 @@ func TestRepositoryPreflightAsksForTheBaseOfABranchWithNoCommit(t *testing.T) {
 		missing, found, err := checkpointSourceMissingCommit(
 			&core.ProjectRepository{ID: "project", Local: &repository, Destination: "project"}, nil,
 			&checkpoint.CheckpointRepositoryBundle{Metadata: snapshot.Metadata, CommittedBundle: snapshot.CommittedBundle},
-			core.ProcessExecutor{}, fixedGithubToken(nil))
+			core.ProcessExecutor{}, core.FixedGithubToken(nil))
 		requireNoError(t, err)
 		return missing, found
 	}
@@ -268,7 +268,7 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 		}}
 
 		token := "secret-token"
-		if missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, executor, fixedGithubToken(&token)); err != nil {
+		if missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, executor, core.FixedGithubToken(&token)); err != nil {
 			t.Fatal(err)
 		} else if found {
 			t.Fatalf("missing commit %s", missing)
@@ -494,6 +494,13 @@ func TestResumeOriginRepairOmitsCredentials(t *testing.T) {
 		}
 		return core.CommandOutput{}, nil
 	}}
+	c.Config.Github.SessionTokenPath = ctlStr(t.TempDir())
+	t.Run("GitHub HTTPS", func(t *testing.T) {
+		_, err := c.PrepareResumeRepositoryOrigin(t.Context(), session.ID, "project", "https://github.com/acme/moved.git", executor)
+		if err == nil || !strings.Contains(alternateErrorText(err), "session_token_path") {
+			t.Fatalf("origin error = %v", err)
+		}
+	})
 	for _, tc := range []struct{ name, replacement, want string }{
 		{"checkout", dir, "https://example.com/org/repo.git"},
 		{"SSH", "ssh://git:secret@example.com/org/repo.git", "ssh://git@example.com/org/repo.git"},

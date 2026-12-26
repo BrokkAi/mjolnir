@@ -1153,7 +1153,7 @@ func TestManagedWorktreeCommandsWaitForAnotherProcessToReleaseTheRefLock(t *test
 			}, nil, primaryCheckoutRequirementAny)
 		}, "refs/heads/mj/new"},
 		{"fetch origin with a GitHub token", []string{"fetch"}, func(executor core.CommandExecutor, source string) error {
-			return refreshSourceOrigin(executor, local, source, "https://github.com/example/project.git", fixedGithubToken(&token))
+			return refreshSourceOrigin(executor, local, source, "https://github.com/example/project.git", core.FixedGithubToken(&token))
 		}, "refs/remotes/origin/master"},
 	} {
 		t.Run(row.name, func(t *testing.T) {

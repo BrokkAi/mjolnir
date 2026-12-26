@@ -850,7 +850,7 @@ func TestConcurrentSessionStartsFetchOneRepositoryOneAtATime(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			failures[i] = refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, repository, "https://example.test/repo.git", fixedGithubToken(nil))
+			failures[i] = refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, repository, "https://example.test/repo.git", core.FixedGithubToken(nil))
 		}()
 	}
 	wait.Wait()
@@ -899,7 +899,7 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 			}
 			return core.CommandOutput{Status: 128, Stdout: []byte{}, Stderr: []byte(stderr)}, nil
 		}
-		err := refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, "/home/dev/ssh-origin-project", url, fixedGithubToken(token))
+		err := refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, "/home/dev/ssh-origin-project", url, core.FixedGithubToken(token))
 		mu.Lock()
 		defer mu.Unlock()
 		return fetchResult{err, fetches}
@@ -1016,7 +1016,7 @@ exec git upload-pack .
 			if _, remote := tc.target.(core.ManagedWorktreeTargetSsh); remote {
 				repo = "."
 			}
-			branch, start, err := managedCloneStartingBranch(executor, tc.target, repo, nil, fixedGithubToken(token))
+			branch, start, err := managedCloneStartingBranch(executor, tc.target, repo, nil, core.FixedGithubToken(token))
 			if got := store.TestGit(root, []string{"config", "--get", "remote.origin.url"}); got != tc.url {
 				t.Fatalf("origin changed to %q", got)
 			}

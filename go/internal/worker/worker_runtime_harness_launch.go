@@ -574,7 +574,9 @@ func linkBuildCacheConfiguration(ctx context.Context, environment map[string]str
 		if !ok {
 			return errors.New("mbx configuration needs HOME")
 		}
-		root = filepath.Join(home, ".config")
+		root = filepath.Join(core.LocalDirectory(home), ".config")
+	} else {
+		root = core.LocalDirectory(root)
 	}
 	// The shared cache is optional. The controller reports why it could not
 	// prepare the policy and starts the session without the mbx launchers,

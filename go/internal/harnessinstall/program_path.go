@@ -159,7 +159,7 @@ func FindAntigravityProgram(ctx context.Context, environment map[string]string) 
 			home, homeOK = core.UserHome()
 		}
 		if homeOK {
-			bin := filepath.Join(home, ".local/bin")
+			bin := filepath.Join(core.LocalDirectory(home), ".local/bin")
 			if program, ok := FindExecutableOnPath("agy", bin, true); ok {
 				resolved, err := core.Canonicalize(program)
 				if err != nil {

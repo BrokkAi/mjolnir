@@ -2549,6 +2549,7 @@
         "internal/daemon/daemon_state.go",
         "internal/daemon/review_host_selection.go",
         "internal/daemon/server_runtime_api.go",
+        "internal/l10n/message.go",
         "internal/profilecatalog/profile_catalog.go",
         "internal/review/driver.go",
         "internal/review/review.go",
@@ -2571,7 +2572,8 @@
     "%s\n\n%s": {
       "in": [
         "internal/core/decision.go",
-        "internal/core/elicitation.go"
+        "internal/core/elicitation.go",
+        "internal/review/driver.go"
       ]
     },
     "%s\n    %s": {
@@ -2584,7 +2586,10 @@
         "internal/client/transcript.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/core/elicitation.go",
+        "internal/core/review_verdict.go",
         "internal/core/transcript.go",
+        "internal/l10n/message.go",
+        "internal/review/driver.go",
         "internal/review/review.go"
       ]
     },
@@ -10704,6 +10709,11 @@
       ],
       "other": "Increase height to at least %d rows (currently %d)."
     },
+    "Independent reviewer reports may overlap. Check each finding against the source.\n\n%s": {
+      "in": [
+        "internal/review/driver.go"
+      ]
+    },
     "Index mismatch": {
       "in": [
         "internal/tui/resume.go"
@@ -16116,6 +16126,7 @@
     },
     "Review failed: %s": {
       "in": [
+        "internal/review/driver.go",
         "internal/reviewhost/review_host_reviewer.go"
       ]
     },
@@ -30837,9 +30848,19 @@
         "internal/review/review.go"
       ]
     },
+    "…[review failure truncated]…": {
+      "in": [
+        "internal/review/verdict.go"
+      ]
+    },
     "…[review id truncated]…": {
       "in": [
         "internal/reviewhost/review_host_override_push.go"
+      ]
+    },
+    "…[review output truncated]…": {
+      "in": [
+        "internal/review/verdict.go"
       ]
     },
     "…[tree truncated]…": {

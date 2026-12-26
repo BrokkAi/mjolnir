@@ -467,7 +467,7 @@ func RepositoryIdentityFromRemoteWith(source string, shorthand Shorthand) Reposi
 // or an explicit SSH port stays Network, because stored identities
 // distinguish them.
 func repositoryIdentityAndLabel(source string, shorthand Shorthand) (RepositoryIdentity, string, bool) {
-	source = DisplayURL(strings.TrimSpace(source))
+	source = withoutUserinfo(strings.TrimSpace(source))
 	if remote := ParseGithubRemote(source, shorthand); remote != nil && remote.IsDefaultEndpoint() {
 		label := remote.Owner + "/" + remote.Repository
 		return RepositoryIdentityGithub{
@@ -478,11 +478,18 @@ func repositoryIdentityAndLabel(source string, shorthand Shorthand) (RepositoryI
 	if ValidateNetworkURL(source) != nil {
 		return nil, "", false
 	}
-	url := strings.TrimRight(DisplayURL(source), "/")
-	for strings.HasSuffix(url, ".git") {
-		url = strings.TrimSuffix(url, ".git")
+	repository := func(url string) string {
+		url = strings.TrimRight(url, "/")
+		for strings.HasSuffix(url, ".git") {
+			url = strings.TrimSuffix(url, ".git")
+		}
+		return url
 	}
-	return RepositoryIdentityNetwork{URL: url}, url, true
+	// Stored keys keep a query as written; the label does not show it.
+	// A second pass can change the result: once the login of an scp-style
+	// `git@HOST:path` is gone, the URL parser reads HOST as a scheme and
+	// lowercases it. Stored keys were built that way.
+	return RepositoryIdentityNetwork{URL: repository(withoutUserinfo(source))}, repository(DisplayURL(source)), true
 }
 
 func RepositoryIdentityRemoteLabel(source string) (string, bool) {
@@ -490,8 +497,7 @@ func RepositoryIdentityRemoteLabel(source string) (string, bool) {
 }
 
 func RepositoryIdentityRemoteLabelWith(source string, shorthand Shorthand) (string, bool) {
-	clean := DisplayURL(strings.TrimSpace(source))
-	_, label, ok := repositoryIdentityAndLabel(clean, shorthand)
+	_, label, ok := repositoryIdentityAndLabel(source, shorthand)
 	return label, ok
 }
 
@@ -845,7 +851,7 @@ func unbornLocalDirectory(path string, executor CommandExecutor) (ResolvedDirect
 		// Recorded for reading only: Mjolnir never fetches or pushes a plain
 		// directory, so the source has no push URLs and keeps no
 		// credentials, not even in a query.
-		resolved.NetworkSource = &NetworkGitSource{FetchURL: DisplayNetworkURL(DisplayRepositoryURL(*url)), PushURLs: []string{}}
+		resolved.NetworkSource = &NetworkGitSource{FetchURL: DisplayNetworkURL(*url), PushURLs: []string{}}
 	}
 	return resolved, nil
 }

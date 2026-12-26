@@ -200,7 +200,7 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 	session := RawSessionOn("winbox", `C:\Users\dev\repo`)
 	controller := worktreeTestsController(config, session)
 	host := newWindowsGitHost()
-	_, planned, err := controller.planManagedRawWorktree(session.ID, host, fixedGithubToken(nil))
+	_, planned, err := controller.planManagedRawWorktree(session.ID, host, core.FixedGithubToken(nil))
 	requireNoError(t, err)
 	if planned {
 		t.Fatal("a Windows session planned a managed checkout")
@@ -248,7 +248,7 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 		record := controller.State.Sessions.GetMut(session.ID)
 		record.LaunchBranch = choice.branch
 		record.LaunchBase = choice.base
-		_, _, err := controller.planManagedRawWorktree(session.ID, host, fixedGithubToken(nil))
+		_, _, err := controller.planManagedRawWorktree(session.ID, host, core.FixedGithubToken(nil))
 		requireErrorContains(t, err, "`branch` and `base`")
 	}
 	record := controller.State.Sessions.GetMut(session.ID)
@@ -258,7 +258,7 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 	// An explicit managed clone is refused, naming the issue.
 	managed := true
 	controller.State.Sessions.GetMut(session.ID).CreateManagedWorktree = &managed
-	_, _, err = controller.planManagedRawWorktree(session.ID, host, fixedGithubToken(nil))
+	_, _, err = controller.planManagedRawWorktree(session.ID, host, core.FixedGithubToken(nil))
 	requireErrorContains(t, err, "#1791")
 }
 
@@ -377,7 +377,7 @@ func TestAWindowsProjectPreflightOffersOnlyTheDirectCheckout(t *testing.T) {
 	create := options.Available && options.DefaultCreate
 	session.CreateManagedWorktree = &create
 	controller = worktreeTestsController(controller.Config, session)
-	_, planned, err := controller.planManagedRawWorktree(session.ID, host, fixedGithubToken(nil))
+	_, planned, err := controller.planManagedRawWorktree(session.ID, host, core.FixedGithubToken(nil))
 	requireNoError(t, err)
 	if planned {
 		t.Fatal("a Windows session planned a managed checkout")
@@ -487,13 +487,13 @@ func TestManagedCloneResolvesCredentialsOnlyForGithubHTTPS(t *testing.T) {
 			controller := worktreeTestsController(config, session)
 			token := "test-session-token"
 			lookups := 0
-			source := githubTokenSource(func() (*string, error) {
+			source := core.GithubTokenSource(func() (*string, error) {
 				lookups++
 				if tc.broken {
 					return nil, fmt.Errorf("unreadable token file")
 				}
 				return &token, nil
-			}).once()
+			}).Once()
 			var authenticated []string
 			host := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 				if _, ok := cmd.SensitiveEnv("GH_TOKEN"); ok || strings.Contains(fmt.Sprint(cmd.Args, cmd.Env), token) {
