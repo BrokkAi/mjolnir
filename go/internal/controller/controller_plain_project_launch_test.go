@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -15,7 +16,9 @@ import (
 // still runs directly in that folder; a committed repository keeps the
 // automatic rule, and one whose repository vanished fails rather than turning
 // into direct edits of a session recorded as a Git checkout. A session
-// recorded as plain that asks for a managed worktree is still refused.
+// recorded as plain that asks for a managed worktree or a `base` is still
+// refused, finally: the record outlives the first commit, so the refusal
+// points to a new session instead of a retry that cannot help (#2905).
 //
 // `branch` asks for a managed clone as `base` does, so a linked worktree
 // given one gets the clone registration reported (#2839). A record that says
@@ -53,9 +56,13 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 		// recordedCreate is stored after registration, as a session
 		// registered before admission refused it (c841f1b0c0, #2839) carries it.
 		recordedCreate *bool
-		plain          bool
-		managedClone   bool
-		failure        string
+		// recordedBase is stored after registration the same way.
+		recordedBase *string
+		plain        bool
+		managedClone bool
+		failure      string
+		// final is whether the failure is a final refusal.
+		final bool
 	}{
 		{
 			name:                         "plain folder that gets its first commit",
@@ -79,7 +86,17 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 			betweenRegistrationAndLaunch: firstCommit,
 			recordedCreate:               &yes,
 			plain:                        true,
-			failure:                      "no checked-out Git commit",
+			failure:                      "When this session was registered, Mjolnir found no checked-out Git commit",
+			final:                        true,
+		},
+		{
+			name:                         "plain folder with a base that gets its first commit",
+			directory:                    t.TempDir,
+			betweenRegistrationAndLaunch: firstCommit,
+			recordedBase:                 ctlStr("HEAD"),
+			plain:                        true,
+			failure:                      "When this session was registered, Mjolnir found no checked-out Git commit",
+			final:                        true,
 		},
 		{
 			name:         "primary checkout",
@@ -145,6 +162,9 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 		if tc.recordedCreate != nil {
 			controller.State.Sessions.GetMut(registration.ID).CreateManagedWorktree = tc.recordedCreate
 		}
+		if tc.recordedBase != nil {
+			controller.State.Sessions.GetMut(registration.ID).LaunchBase = tc.recordedBase
+		}
 		if tc.betweenRegistrationAndLaunch != nil {
 			tc.betweenRegistrationAndLaunch(directory)
 		}
@@ -153,6 +173,9 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 		session, _ = controller.State.Sessions.Get(registration.ID)
 		if tc.failure != "" {
 			requireErrorContains(t, err, tc.failure)
+			if refusal, refused := core.RefusalOf(err); (refused && refusal.IsFinal()) != tc.final {
+				t.Fatalf("%s: final refusal = %v, want %v", tc.name, refused && refusal.IsFinal(), tc.final)
+			}
 		} else if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
@@ -168,6 +191,25 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(directory, ".mj", "clones")); err == nil {
 				t.Fatalf("%s: a managed clone was created in the folder", tc.name)
+			}
+		}
+		if tc.failure != "" {
+			// The failure ends the launch. Retry launch runs the same
+			// request again, so it is offered only when that can help.
+			launchErr := err
+			requireNoError(t, store.WorkerTestScope(context.Background(), registration.ID, func(ctx context.Context) error {
+				_ = controller.failCreate(ctx, registration.ID, launchErr, core.ProcessExecutor{}, func() bool { return false })
+				return nil
+			}))
+			failed, err := store.ReadDurableSessionRecord(registration.ID)
+			requireNoError(t, err)
+			if failed == nil || failed.State != core.SessionStateError {
+				t.Fatalf("%s: failed launch record = %+v, want state Error", tc.name, failed)
+			}
+			retry, err := store.ReadFailedLaunchRecord(registration.ID)
+			requireNoError(t, err)
+			if (retry != nil) == tc.final {
+				t.Fatalf("%s: Retry launch offered = %v after a final refusal = %v", tc.name, retry != nil, tc.final)
 			}
 		}
 	}

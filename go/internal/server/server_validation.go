@@ -554,7 +554,7 @@ func restartRefusal(session *ViewerSession) *apiError {
 	if session.State == "suspended" {
 		state = core.SessionStateStopped
 	}
-	return apiErrorWording(http.StatusBadRequest, core.RestartRefusal(session.ID, state, session.HasResumeSource()))
+	return apiErrorWording(http.StatusBadRequest, core.RestartRefusal(session.ID, state, session.FailedLaunchRetry, session.ResumeSource))
 }
 
 // validateActionAgainst is the validation proper. liveConfigOptions is the
@@ -763,12 +763,10 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		}
 		_, err := requireProfile(snapshot, typed.ProfileID)
 		return err
+	// The daemon decides whether a capacity row lists the target: a row
+	// also lists a switched-off target, which snapshot.Targets omits.
 	case ControllerActionRefreshCapacity:
-		if err := validatePublicID(typed.TargetID); err != nil {
-			return err
-		}
-		_, err := requireTarget(snapshot, typed.TargetID)
-		return err
+		return validatePublicID(typed.TargetID)
 	case ControllerActionPrompt:
 		if err := validatePublicID(typed.SessionID); err != nil {
 			return err

@@ -2,8 +2,8 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -64,7 +64,7 @@ func TestProjectDiscoveryCancelsWorkAndKeepsUpgradeAdmissionUntilItExits(t *test
 							case <-time.After(3 * time.Second):
 								t.Error("the work was not released")
 							}
-							return core.ProjectDiscovery{}, discoveryFailure("cancelled")
+							return core.ProjectDiscovery{}, errors.New("cancelled")
 						},
 					)
 					discovery <- err
@@ -166,8 +166,9 @@ func TestProjectDiscoveryDoesNotStartAbandonedOrUpgradeRejectedRequests(t *testi
 				t.Fatalf("active labels = %v", labels)
 			}
 		} else {
-			if err == nil || !strings.Contains(err.Error(), "upgrade") {
-				t.Fatalf("err = %v, want one naming the upgrade", err)
+			// The handoff refusal itself, so the answer keeps its retry marks.
+			if !isUpgradeHandoffRefusal(err) {
+				t.Fatalf("err = %#v, want the handoff refusal", err)
 			}
 		}
 		drop()

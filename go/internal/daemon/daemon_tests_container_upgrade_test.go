@@ -816,7 +816,7 @@ func TestRestartComparesPersistedAppliedSettingsAndSerializesMountEdits(t *testi
 	if intent.ContainerUpgrade != nil {
 		t.Fatalf("a Restart carries a container upgrade: %+v", intent.ContainerUpgrade)
 	}
-	refused := store.SetSessionContainerSettings("session-1", nil, nil, "later")
+	refused := store.SetSessionContainerSettings("session-1", store.ValidatedContainerSettings{Baseline: store.ContainerSettingsBaselineOf(&session)}, "later")
 	if refused == nil {
 		t.Fatal("a settings edit was accepted while a Restart owned the session")
 	}
@@ -834,7 +834,7 @@ func TestRestartComparesPersistedAppliedSettingsAndSerializesMountEdits(t *testi
 	if err := store.CancelSessionRestart("session-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetSessionContainerSettings("session-1", nil, nil, "later"); err != nil {
+	if err := store.SetSessionContainerSettings("session-1", store.ValidatedContainerSettings{Baseline: store.ContainerSettingsBaselineOf(&session)}, "later"); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -925,7 +925,7 @@ func commitUpgradeForDestroy(t *testing.T, id string) func() {
 	plan := targets.ContainerUpgradeTestPlan(id)
 	if runtime.GOOS != "windows" {
 		plan.ImagePinReserved = true
-		resumeMust(t, os.WriteFile(filepath.Join(dir, "podman"), []byte(strings.ReplaceAll(pinTestEngine, "session-1", id)), 0700))
+		core.InstallScriptOnlyFake(dir, "podman", strings.ReplaceAll(pinTestEngine, "session-1", id))
 		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 		for _, name := range []string{"pin", "backup", "renamed"} {
 			resumeMust(t, os.WriteFile(filepath.Join(dir, name), nil, 0600))

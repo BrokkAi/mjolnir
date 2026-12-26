@@ -16,6 +16,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -185,7 +186,7 @@ func purgeMoveHolding(stored core.CheckpointMetadata) core.MoveOperation {
 	return operation
 }
 
-func purgeSkippedReason(t *testing.T, outcome PurgeSessionOutcome) string {
+func purgeSkippedReason(t *testing.T, outcome PurgeSessionOutcome) l10n.Message {
 	t.Helper()
 	skipped, ok := outcome.(PurgeSessionOutcomeSkipped)
 	if !ok {
@@ -255,17 +256,23 @@ func TestPurgeSkipsRunningRecoveryOriginDeltaAndEmptyArchives(t *testing.T) {
 	purgeSave(t, "77777777777777777777777777777777", core.SessionStateStopped, &empty)
 	purgeSave(t, "88888888888888888888888888888888", core.SessionStateStopped, &batchStopped)
 
-	purgeSkipsOne := func(sessionID string, want string) {
+	purgeSkipsOne := func(sessionID string, want string) l10n.Message {
 		t.Helper()
 		admission := store.SessionAdmission(sessionID)
 		outcome, err := purgeOne(&admission, sessionID, false)
 		requireNoError(t, err)
-		if got := purgeSkippedReason(t, outcome); got != want {
+		reason := purgeSkippedReason(t, outcome)
+		if got := reason.English(); got != want {
 			t.Fatalf("%s: reason = %q, want %q", sessionID, got, want)
 		}
+		return reason
 	}
 	namesBefore := purgeDirectoryNames(t)
-	purgeSkipsOne("11111111111111111111111111111111", "session is running")
+	// The state is worded with the sentence, not left as its wire spelling.
+	runningReason := purgeSkipsOne("11111111111111111111111111111111", "session is running")
+	if got := runningReason.In(l10n.For(l10n.FromAcceptLanguage("fr"))); got != "la session est en cours d'exécution" {
+		t.Fatalf("French reason = %q", got)
+	}
 	purgeSkipsOne("22222222222222222222222222222222", "session is disconnected")
 	purgeSkipsOne("33333333333333333333333333333333", "session has no checkpoint")
 	purgeSkipsOne("44444444444444444444444444444444", "referenced by durable recovery state")

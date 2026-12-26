@@ -539,7 +539,7 @@ func TestEc2LostSessionOnReusedHost(t *testing.T) {
 	marker := filepath.Join(bin, "calls")
 	t.Setenv("MJ_EC2_UNEXPECTED_CALLS", marker)
 	for _, name := range []string{"ssh", "aws"} {
-		resumeMust(t, os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\necho \"$*\" >> \"$MJ_EC2_UNEXPECTED_CALLS\"\nexit 1\n"), 0700))
+		core.InstallScriptOnlyFake(bin, name, "echo \"$*\" >> \"$MJ_EC2_UNEXPECTED_CALLS\"\nexit 1\n")
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for i, id := range ids {

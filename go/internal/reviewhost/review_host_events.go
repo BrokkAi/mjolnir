@@ -786,8 +786,8 @@ type Prepared struct {
 	// resolved; nil otherwise.
 	BriefWriter *ReviewerIdentity
 	// BriefSkipped is why a configured brief writer will not run, for the
-	// requester; nil when there is nothing to say.
-	BriefSkipped *string
+	// requester. Its zero value means there is nothing to say.
+	BriefSkipped l10n.Message
 	// Captured is the committed work captured before choosing reviewers.
 	Captured []core.RepoDelta
 	// Landed maps each root the worker reported landed on the remote default

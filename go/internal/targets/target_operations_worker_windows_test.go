@@ -9,7 +9,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-func TestDirectoryExistsNativeWindowsReportsAFileAsAnError(t *testing.T) {
+func TestWindowsDirectoryExistsNativeReportsAFileAsAnError(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "file")
 	if err := os.WriteFile(file, []byte("unsaved"), 0o600); err != nil {
@@ -17,11 +17,11 @@ func TestDirectoryExistsNativeWindowsReportsAFileAsAnError(t *testing.T) {
 	}
 	ops := OperationsFor(&core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, nil)
 	for _, path := range []string{file, filepath.Join(file, "below")} {
-		if exists, err := ops.DirectoryExists(core.ProcessExecutor{}, "", path); err == nil {
+		if exists, err := ops.WindowsDirectoryExists(core.ProcessExecutor{}, path); err == nil {
 			t.Errorf("%s: exists=%v, want an error", path, exists)
 		}
 	}
-	if exists, err := ops.DirectoryExists(core.ProcessExecutor{}, "", filepath.Join(root, "missing")); err != nil || exists {
+	if exists, err := ops.WindowsDirectoryExists(core.ProcessExecutor{}, filepath.Join(root, "missing")); err != nil || exists {
 		t.Errorf("missing: exists=%v err=%v", exists, err)
 	}
 }
@@ -45,11 +45,11 @@ func TestWorkerOperationsNativeWindows(t *testing.T) {
 	}
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}
 	ops := OperationsFor(locator, nil)
-	exists, err := ops.DirectoryExists(core.ProcessExecutor{}, id, root)
+	exists, err := ops.WindowsDirectoryExists(core.ProcessExecutor{}, root)
 	if err != nil || !exists {
 		t.Fatalf("exists=%v err=%v", exists, err)
 	}
-	exists, err = ops.DirectoryExists(core.ProcessExecutor{}, id, filepath.Join(root, "missing"))
+	exists, err = ops.WindowsDirectoryExists(core.ProcessExecutor{}, filepath.Join(root, "missing"))
 	if err != nil || exists {
 		t.Fatalf("missing exists=%v err=%v", exists, err)
 	}

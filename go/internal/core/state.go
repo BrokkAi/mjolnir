@@ -194,7 +194,7 @@ func unmarshalMaterializedExecutionState(data []byte) (MaterializedExecutionStat
 //
 // Serialized without a tag for prompts so entries written before
 // configuration changes could be queued keep loading unchanged. Externally
-// tagged, snake_case: "prompt" or {"set_config":{"key":..,"value":..}}.
+// tagged like CanonicalQueuedCommandKind.
 //
 //sumtype:decl
 type QueuedCommandKind interface {
@@ -207,6 +207,50 @@ type QueuedCommandKindPrompt struct{}
 type QueuedCommandKindSetConfig struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
+}
+
+type QueuedCommandKindSetSessionMode struct{ ModeID string }
+type QueuedCommandKindRestoreExecutionMode struct{}
+
+func (QueuedCommandKindSetSessionMode) isQueuedCommandKind()       {}
+func (QueuedCommandKindRestoreExecutionMode) isQueuedCommandKind() {}
+func (QueuedCommandKindSetSessionMode) IsPrompt() bool             { return false }
+func (QueuedCommandKindRestoreExecutionMode) IsPrompt() bool       { return false }
+
+func CanonicalQueueKind(kind QueuedCommandKind) CanonicalQueuedCommandKind {
+	switch k := kind.(type) {
+	case nil, QueuedCommandKindPrompt:
+		return CanonicalQueuedCommandKind{}
+	case QueuedCommandKindSetConfig:
+		return CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindSetConfig, Key: k.Key, Value: k.Value}
+	case QueuedCommandKindSetSessionMode:
+		return CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindSetSessionMode, ModeID: k.ModeID}
+	case QueuedCommandKindRestoreExecutionMode:
+		return CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindRestoreExecutionMode}
+	}
+	panic("unknown queue kind")
+}
+
+func (k CanonicalQueuedCommandKind) Materialized() QueuedCommandKind {
+	switch k.Kind {
+	case CanonicalQueuedCommandKindPrompt:
+		return QueuedCommandKindPrompt{}
+	case CanonicalQueuedCommandKindSetConfig:
+		return QueuedCommandKindSetConfig{Key: k.Key, Value: k.Value}
+	case CanonicalQueuedCommandKindSetSessionMode:
+		return QueuedCommandKindSetSessionMode{ModeID: k.ModeID}
+	case CanonicalQueuedCommandKindRestoreExecutionMode:
+		return QueuedCommandKindRestoreExecutionMode{}
+	}
+	panic("unknown queue kind")
+}
+
+func (v QueuedCommandKindSetSessionMode) MarshalJSON() ([]byte, error) {
+	return CanonicalQueueKind(v).MarshalJSON()
+}
+
+func (v QueuedCommandKindRestoreExecutionMode) MarshalJSON() ([]byte, error) {
+	return CanonicalQueueKind(v).MarshalJSON()
 }
 
 func (QueuedCommandKindPrompt) isQueuedCommandKind()    {}
@@ -229,19 +273,11 @@ func UnmarshalQueuedCommandKindJSON(data []byte) (QueuedCommandKind, error) {
 }
 
 func unmarshalQueuedCommandKind(data []byte) (QueuedCommandKind, error) {
-	tag, content, err := stateExternal(data)
-	if err != nil {
+	var k CanonicalQueuedCommandKind
+	if err := k.UnmarshalJSON(data); err != nil {
 		return nil, err
 	}
-	switch {
-	case tag == "prompt" && content == nil:
-		return QueuedCommandKindPrompt{}, nil
-	case tag == "set_config" && content != nil:
-		type plain QueuedCommandKindSetConfig
-		value, err := stateVariant[plain, plain](content)
-		return QueuedCommandKindSetConfig(value), err
-	}
-	return nil, fmt.Errorf("unknown variant `%s`", tag)
+	return k.Materialized(), nil
 }
 
 // ConfigCommandText is the composer form of a configuration change, used
@@ -939,6 +975,9 @@ func (s *MaterializedSession) Validate() error {
 			return fmt.Errorf("materialized prompt queue contains duplicate command %s", debugString(prompt.CommandID))
 		}
 		commandIDs[prompt.CommandID] = true
+		if mode, ok := prompt.Kind.(QueuedCommandKindSetSessionMode); ok && strings.TrimSpace(mode.ModeID) == "" {
+			return fmt.Errorf("materialized queued configuration change %s is incomplete", debugString(prompt.CommandID))
+		}
 		if config, ok := prompt.Kind.(QueuedCommandKindSetConfig); ok &&
 			(strings.TrimSpace(config.Key) == "" || strings.TrimSpace(config.Value) == "") {
 			return fmt.Errorf("materialized queued configuration change %s is incomplete", debugString(prompt.CommandID))
@@ -1379,6 +1418,38 @@ func (s SessionState) EndWords() l10n.Message {
 	}
 }
 
+// Words is the state for a sentence each reader words, such as "session is
+// %s". Its English is the wire spelling.
+func (s SessionState) Words() l10n.Message {
+	switch s {
+	case SessionStateProvisioning:
+		return l10n.MsgC("session state", "provisioning")
+	case SessionStateStartupCleanup:
+		return l10n.MsgC("session state", "startup-cleanup")
+	case SessionStateRunning:
+		return l10n.MsgC("session state", "running")
+	case SessionStateDisconnected:
+		return l10n.MsgC("session state", "disconnected")
+	case SessionStateCheckpointing:
+		return l10n.MsgC("session state", "checkpointing")
+	case SessionStateClosing:
+		return l10n.MsgC("session state", "closing")
+	case SessionStateDestroying:
+		return l10n.MsgC("session state", "destroying")
+	case SessionStateStopped:
+		return l10n.MsgC("session state", "stopped")
+	case SessionStateParked:
+		return l10n.MsgC("session state", "parked")
+	case SessionStateLost:
+		return l10n.MsgC("session state", "lost")
+	case SessionStateError:
+		return l10n.MsgC("session state", "error")
+	case SessionStateDestroyedWithDataLoss:
+		return l10n.MsgC("session state", "destroyed-with-data-loss")
+	}
+	return l10n.Msg("%s", s.AsStr())
+}
+
 // SessionStateFromStored reads a stored spelling. Rows written before the
 // verb was renamed still say "archived".
 func SessionStateFromStored(value string) (SessionState, bool) {
@@ -1471,13 +1542,18 @@ func (s SessionState) AdmitsRestart() bool {
 }
 
 // RestartRefusal is why a session whose state does not admit a Restart cannot
-// take one, and what to do instead. canResume is whether the session has
-// something to resume from: see SessionRecord.HasResumeSource, or a failed
-// first launch, which Resume runs again.
-func RestartRefusal(sessionID string, state SessionState, canResume bool) Refusal {
+// take one, and what to do instead. failedLaunch is whether the session is a
+// failed first launch, which Resume runs again; hasResumeSource is
+// SessionRecord.HasResumeSource. Resume takes a StartupCleanup session only as
+// a failed first launch, so a recovery copy counts there only once cleanup has
+// turned the session into an Error.
+func RestartRefusal(sessionID string, state SessionState, failedLaunch, hasResumeSource bool) Refusal {
+	canResume := failedLaunch || hasResumeSource
 	switch {
 	case state == SessionStateProvisioning:
 		return RefusalPreconditionf("This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.")
+	case state == SessionStateStartupCleanup && !failedLaunch:
+		return RefusalPreconditionf("This session failed to start, and Mjolnir is still cleaning up after it, so it has no agent to restart. Wait for the cleanup to finish, then try again.")
 	case canResume && (state == SessionStateError || state == SessionStateStartupCleanup):
 		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
 	case canResume && state == SessionStateStopped:
@@ -2817,6 +2893,27 @@ func (c *SessionBuildCache) MountedTargetRoot() (string, bool) {
 	return *c.TargetRoot, true
 }
 
+// NitroBuildCacheHostPrefix begins the Host of a cache a Nitro session keeps
+// on its guest's root disk, which no host directory backs.
+const NitroBuildCacheHostPrefix = "nitro:"
+
+// HostPaths is where the cache lives on its container host: the directory,
+// and the target root when it has a mount of its own. Empty for a Nitro
+// guest's cache.
+func (c *SessionBuildCache) HostPaths() []string {
+	if strings.HasPrefix(c.Host, NitroBuildCacheHostPrefix) {
+		return nil
+	}
+	paths := []string{}
+	if c.Directory != "" {
+		paths = append(paths, c.Directory)
+	}
+	if root, ok := c.MountedTargetRoot(); ok {
+		paths = append(paths, root)
+	}
+	return paths
+}
+
 // ArchiveSpacePreview is how much disk Mjolnir's own copies of sessions use,
 // and how much an archive_after_days value would free. Settings shows this
 // on the SessionWiki page so the effect of a value is visible before it is
@@ -3333,6 +3430,45 @@ func (r *SessionRecord) HasRecoveryCopy() bool {
 // worker and who waits for those views both ask here.
 func (r *SessionRecord) HasPollableTarget() bool {
 	return r.State.HasRelayActor() && r.Target != nil
+}
+
+// HasLiveCheckout reports whether the session's checkout can be read on its
+// target. Only an active session has one. A stopped session can keep its
+// locator while cleanup of its target is deferred, and a lost one keeps the
+// locator of a host that was removed or a target that is gone; neither
+// target holds a checkout this session may still read. Every reader of a
+// session's checkout asks here: patch and bundle exports of a session without
+// one read its checkpoint, unless the target may still hold a checkout no
+// verified recovery copy covers (controller.Controller.StoppedCheckoutKept);
+// diffs, file reads, branch pushes, git status and the export layout are
+// refused; the dashboard offers and probes accordingly.
+func (r *SessionRecord) HasLiveCheckout() bool {
+	return r.Target != nil && r.State.IsActive()
+}
+
+// KeptCheckoutRefusal is the refusal of an export or checkout read of a
+// stopped session whose target may still hold a checkout that no verified
+// recovery copy covers (controller.Controller.StoppedCheckoutKept). It names
+// the target, the remote host recorded for the checkout's storage and, for a
+// container or instance, the resource, so the person can copy the work out
+// before Destroy removes it, even when the target's configuration has
+// changed since. It names no paths, like every export refusal.
+func (r *SessionRecord) KeptCheckoutRefusal() Refusal {
+	resource := RecoveryResource(r.Target)
+	host := ""
+	if LocatorNeedsConnection(r.Target) {
+		host = SessionStoragePathsOf(r.Target, r.ID, nil).Host
+	}
+	switch {
+	case resource != "" && host != "":
+		return RefusalPreconditionf("Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, host, r.TargetTemplateID)
+	case resource != "":
+		return RefusalPreconditionf("Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, r.TargetTemplateID)
+	case host != "":
+		return RefusalPreconditionf("Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, host, r.TargetTemplateID)
+	default:
+		return RefusalPreconditionf("Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, r.TargetTemplateID)
+	}
 }
 
 // BorrowedRecoveryRefusal is why a sub-agent that works in another session's
@@ -3900,6 +4036,11 @@ const (
 	// SessionFailureDeferredCleanup: a target cleanup that ran after the
 	// session quiesced failed. Not public: its text is a raw error.
 	SessionFailureDeferredCleanup SessionFailureKind = "deferred_cleanup"
+	// SessionFailureDeferredCleanupKeptCheckout: a deferred target cleanup
+	// kept the checkout because no verified recovery copy covers it. The
+	// cleanup is not retried at startup while that holds. Not public: its
+	// text is a raw error.
+	SessionFailureDeferredCleanupKeptCheckout SessionFailureKind = "deferred_cleanup_kept_checkout"
 	// Only physical loss permits automatic disposal of a retained remote target.
 	SessionFailureTargetMissing SessionFailureKind = "target_missing"
 	SessionFailureHostRemoved   SessionFailureKind = "host_removed"
@@ -3907,6 +4048,11 @@ const (
 	// recovery data because the recovery check refused. Cleared when that
 	// check passes again. Not public: it names repository paths.
 	SessionFailureArchiveRecovery SessionFailureKind = "archive_recovery"
+	// SessionFailureFinalLaunch: a launch failed with a final refusal
+	// (Refusal.IsFinal), so running the same launch request again cannot
+	// help and Retry launch is not offered. Not public: its text is a raw
+	// error chain.
+	SessionFailureFinalLaunch SessionFailureKind = "final_launch"
 )
 
 // Public is whether the failure's text is a sentence the controller
@@ -3916,8 +4062,8 @@ func (k SessionFailureKind) Public() bool {
 	case SessionFailureClose, SessionFailureRestart, SessionFailureMove,
 		SessionFailureContainerUpgrade, SessionFailureDestruction:
 		return true
-	case SessionFailureDeferredCleanup, SessionFailureTargetMissing, SessionFailureHostRemoved,
-		SessionFailureArchiveRecovery:
+	case SessionFailureDeferredCleanup, SessionFailureDeferredCleanupKeptCheckout, SessionFailureTargetMissing, SessionFailureHostRemoved,
+		SessionFailureArchiveRecovery, SessionFailureFinalLaunch:
 		return false
 	}
 	return false
@@ -3936,8 +4082,8 @@ func (k SessionFailureKind) PrefixWords() l10n.Message {
 		return l10n.Msg(ContainerUpgradeFailurePrefix)
 	case SessionFailureDestruction:
 		return l10n.Msg(DestructionFailurePrefix)
-	case SessionFailureDeferredCleanup, SessionFailureTargetMissing, SessionFailureHostRemoved,
-		SessionFailureArchiveRecovery:
+	case SessionFailureDeferredCleanup, SessionFailureDeferredCleanupKeptCheckout, SessionFailureTargetMissing, SessionFailureHostRemoved,
+		SessionFailureArchiveRecovery, SessionFailureFinalLaunch:
 		// Not published: its text is a raw error, with no sentence to begin.
 		return l10n.Message{}
 	}
@@ -4102,12 +4248,13 @@ func (r *SessionRecord) IsCleanlyStopped() bool {
 }
 
 // ReviewUnavailable is why review cannot run for this session, when it
-// cannot: its folder has no Git commits for review to find changes in.
-func (r *SessionRecord) ReviewUnavailable() (string, bool) {
-	if r.Project != nil && r.Project.PrimaryIsPlainDirectory() {
-		return PlainDirectoryReviewOff, true
+// cannot: it was accepted without a committed Git checkout. The record
+// stores only the reason, so each reader words it in its own language.
+func (r *SessionRecord) ReviewUnavailable() (l10n.Message, bool) {
+	if reason, ok := r.Project.PrimaryPlainDirectory(); ok {
+		return PlainDirectoryReviewOff(reason), true
 	}
-	return "", false
+	return l10n.Message{}, false
 }
 
 // RecordCheckout is SessionRecord::checkout (renamed: the record has a
@@ -4493,6 +4640,19 @@ func (r *SessionRecord) ProjectBundle(config *Config) *ProjectBundle {
 		return &bundle
 	}
 	return nil
+}
+
+// WorkspaceRoots is the workspace the session's agent opens, in the terms
+// WorkspaceLaunchRefusal reads: its bundle, nil when checkout works in a
+// folder, and whether directories are attached. A session that borrows
+// another's environment opens its owner's roots, and so does a sub-agent,
+// oracle or reviewer that borrows this session's.
+func (r *SessionRecord) WorkspaceRoots(checkout Checkout, config *Config) (*ProjectBundle, bool) {
+	owner := r
+	if borrowed, ok := checkout.(CheckoutBorrowed); ok && borrowed.OwnerRecord != nil {
+		owner = borrowed.OwnerRecord
+	}
+	return sessionWorkspaceBundle(owner, checkout, config), len(AppliedContainerSettingsOf(owner).AdditionalMounts) != 0
 }
 
 // CompareByCreation orders two sessions the way the session list's sequence
@@ -5130,6 +5290,19 @@ func (s *StateState) MoveKeepsTarget(sessionID string) bool {
 	return ok && !(child.Orchestrator && s.ownsEnvironmentKnown(sessionID))
 }
 
+// MoveInheritedSettings is what a Move of session keeps where its request
+// names no size or no attached directories. A session that must stay on its
+// target (MoveKeepsTarget) moves only in place, so it keeps the environment it
+// runs in; the settings its record saves are for a later container, and an
+// in-place Move leaves them saved. Any other session takes its saved
+// settings, which a Move that provisions applies.
+func (s *StateState) MoveInheritedSettings(session *SessionRecord) AppliedContainerSettings {
+	if s.MoveKeepsTarget(session.ID) {
+		return AppliedContainerSettingsOf(session)
+	}
+	return AppliedContainerSettings{ResourceAllocation: session.ResourceAllocation, AdditionalMounts: session.AdditionalMounts}
+}
+
 // ownsEnvironmentKnown is `owns_environment(id) == Some(true)`.
 func (s *StateState) ownsEnvironmentKnown(sessionID string) bool {
 	owns, known := s.OwnsEnvironment(sessionID)
@@ -5315,6 +5488,17 @@ func (s *StateState) ValidateSessionConfiguration(session *SessionRecord, config
 		return RefusalPrecondition(issue)
 	}
 	return nil
+}
+
+// CopyEnvironmentOf copies into s sessionID's environment binding from source
+// and the record of the session that owns the environment, so Checkout
+// resolves for sessionID in s. It copies nothing for a session source has no
+// binding for.
+func (s *StateState) CopyEnvironmentOf(source *StateState, sessionID string) {
+	if ownerID, ok := source.EnvironmentOwnerID(sessionID); ok {
+		s.EnvironmentOwners.CopyEntry(source.EnvironmentOwners, sessionID, true)
+		s.Sessions.CopyEntry(source.Sessions, ownerID, true)
+	}
 }
 
 // WorkspaceOwner is the record holding the physical checkout and workspace
@@ -5925,6 +6109,11 @@ type RecoveryCandidate struct {
 	// IgnoredWorkspace is the workspace the worker's files record when it is
 	// not a safe one for this session. The scan turns it into a warning.
 	IgnoredWorkspace *string `json:"-"`
+	// Unread is the record of the worker that the scan could not read, nil
+	// when it read every record adoption needs. Such a worker is listed with
+	// a warning and cannot be adopted (#3052, #3117, #3116). Ownership is nil
+	// when the record is the ownership marker, and set when it is peer.json.
+	Unread *RecoveryUnread `json:"unread,omitempty"`
 	// GuessedWorkspace is Locator's workspace when a bare SSH worker recorded
 	// no usable one and it was derived from its target's current
 	// workspace_prefix, else empty. That setting can differ from the one the
@@ -5937,6 +6126,31 @@ type RecoveryCandidate struct {
 	// only the first.
 	OtherTargets []string `json:"other_targets,omitempty"`
 }
+
+// RecoveryUnread is a worker record that a recovery scan could not read.
+type RecoveryUnread struct {
+	Record RecoveryRecord `json:"record"`
+	// Reason is Cause in the language of the reader of the daemon's answer,
+	// which OrphanScan.In words. Empty before that.
+	Reason string `json:"reason"`
+	// Cause is why the record could not be read or used.
+	Cause error `json:"-"`
+}
+
+// RecoveryRecord names a worker record that recovery reads.
+type RecoveryRecord string
+
+const (
+	// RecoveryRecordOwnership is the worker's ownership marker,
+	// ownership.json. It holds settings no flag replaces. The target
+	// answered neither that the worker has one nor that it has none.
+	RecoveryRecordOwnership RecoveryRecord = "ownership"
+	// RecoveryRecordWorkspace is a bare SSH worker's peer.json, which records
+	// its workspace. It is there but could not be read or used, so recovery
+	// does not replace the recorded workspace with a guess. The ownership
+	// marker was read.
+	RecoveryRecordWorkspace RecoveryRecord = "workspace"
+)
 
 // Resource is the name of the container, or the ID of the EC2 instance, that
 // the worker runs in. It tells a session's workers on one target apart. A bare

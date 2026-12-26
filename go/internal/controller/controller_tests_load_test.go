@@ -139,7 +139,7 @@ func TestUnchangedLaunchSettingsCompareEqualAcrossLoads(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	config := registrationConfig()
+	config := launchRegistrationConfig(t)
 	config.Targets["podman"] = durableRemoteTemplate(t, "original.test")
 	controller := registrationController(config)
 	options := launchOptions(nil)
@@ -187,7 +187,7 @@ func TestSavedTargetSurvivesConfigRemovalRestartAndFailedCleanup(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
+	controller := registrationController(launchRegistrationConfig(t))
 	controller.Config.Targets["podman"] = durableRemoteTemplate(t, "original.test")
 	options := launchOptions(nil)
 	// Set at creation, since a lifecycle transition does not own this

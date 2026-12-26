@@ -81,7 +81,7 @@ func TestAConversionArchiveCarriesTheCheckoutsRemoteAndTheConversation(t *testin
 	requireNoError(t, err)
 	repositoryID := "bifrost-source"
 	destination := "accepted/layout"
-	captured, err := captureLegacyRawCheckoutSnapshot(checkout, repositoryID, &source, destination, checkpoint.SystemGit{})
+	captured, err := captureLegacyRawCheckoutSnapshot(checkout, repositoryID, &source.Network, destination, checkpoint.SystemGit{})
 	requireNoError(t, err)
 	t.Cleanup(func() { requireNoError(t, captured.cleanup()) })
 
@@ -223,7 +223,7 @@ func TestAFailedRawConversionPreservesBundleContextAndCheckpoint(t *testing.T) {
 	profileHome := filepath.Join(dataDirectory, "profile")
 	requireNoError(t, os.MkdirAll(profileHome, 0o777))
 	config := ResumeCompatibilityConfig()
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
+	config.Profiles["codex"] = loggedInCodexProfile(t, profileHome)
 	requireNoError(t, config.Save())
 	originalConfig := core.DeepClone(config)
 	originalPersistedConfig, err := core.ConfigLoadFrom(core.ConfigPath())

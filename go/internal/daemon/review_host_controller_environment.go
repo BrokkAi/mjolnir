@@ -147,7 +147,7 @@ func (c *ControllerEnvironment) ReviewRefusal(sessionID string) error {
 					if resolveErr != nil {
 						return alternateError(resolveErr)
 					}
-					legacyPlain = resolved.PlainDirectory
+					legacyPlain = resolved.IsPlain()
 				}
 			}
 		}
@@ -180,6 +180,18 @@ func (c *ControllerEnvironment) ReviewerChildren() ([]reviewhost.ReviewerChildRe
 		})
 	}
 	return relations, nil
+}
+
+func (c *ControllerEnvironment) ReviewerOutcomes(sessionID, reviewID string) ([]core.ReviewerOutcomeSlot, error) {
+	finished, err := store.FinishedReviewOf(sessionID, &reviewID)
+	if err != nil || finished == nil {
+		return nil, err
+	}
+	roles := make([]core.ReviewerOutcomeSlot, len(finished.Roles))
+	for i, role := range finished.Roles {
+		roles[i] = core.ReviewerOutcomeSlot{Role: role.Role, CommandID: role.CommandID, Outcome: role.Verdict}
+	}
+	return roles, nil
 }
 
 // Rust: `ReviewEnvironment::reviewer_child_standing`.
@@ -340,11 +352,7 @@ func (c *ControllerEnvironment) Resolve(ctx context.Context, handle *sessionrunt
 	if err != nil {
 		return nil, err
 	}
-	selections, err := resolve(ctx, handle, &config, subagentBackend)
-	if err != nil {
-		return nil, alternateError(err)
-	}
-	return selections, nil
+	return resolve(ctx, handle, &config, subagentBackend)
 }
 
 // Rust: `ReviewEnvironment::resolve_choice`.
@@ -357,11 +365,7 @@ func (c *ControllerEnvironment) ResolveChoice(ctx context.Context, sessionID str
 	if err != nil {
 		return core.ResolvedReviewSettings{}, err
 	}
-	selected, err := resolveChoice(ctx, server.CandidateHost{SessionID: sessionID}, subagentBackend, choice)
-	if err != nil {
-		return core.ResolvedReviewSettings{}, alternateError(err)
-	}
-	return selected, nil
+	return resolveChoice(ctx, server.CandidateHost{SessionID: sessionID}, subagentBackend, choice)
 }
 
 // Rust: `ReviewEnvironment::load_state`.

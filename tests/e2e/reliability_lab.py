@@ -657,6 +657,10 @@ class Lab:
         self.set_runtime_paths()
         for directory in [self.config, self.data, self.profile, self.project, self.hooks]:
             directory.mkdir()
+        (self.profile / "auth.json").write_text(json.dumps({
+            "auth_mode": "chatgpt",
+            "tokens": {"access_token": "fixture-token"},
+        }))
         self.hook_name: str | None = None
         self.trace_path = self.root / "trace.json"
         self.trace: dict[str, object] = {

@@ -94,7 +94,7 @@ func (r *RuntimeState) TerminalSubmitSessionCommand(ctx context.Context, session
 }
 
 // Rust: `TerminalOperations::terminal_queue_startup_prompt`.
-func (r *RuntimeState) TerminalQueueStartupPrompt(ctx context.Context, sessionID string, request client.StartupPromptRequest, cancellation context.Context) error {
+func (r *RuntimeState) TerminalQueueStartupPrompt(ctx context.Context, sessionID string, request client.StartupPromptRequest) error {
 	if request.CommandID == "" {
 		return errors.New("a queued startup prompt needs a command ID")
 	}
@@ -167,7 +167,7 @@ func (r *RuntimeState) TerminalQueueStartupPrompt(ctx context.Context, sessionID
 			InheritedDraft:      request.InheritedDraft,
 			DismissPriorityItem: request.DismissPriorityItem,
 		},
-	}}, nil, cancellation)
+	}}, nil)
 }
 
 // Rust: `TerminalOperations::terminal_withdraw_startup_prompt`.

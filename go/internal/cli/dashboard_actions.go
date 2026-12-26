@@ -469,7 +469,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		// change.
 		c.checkpointArchiveRecords.Clear()
 		c.controllerChanged = true
-		c.requestQuotaRefresh()
+		c.pressQuotaRefresh()
 		spawnCapacityRefreshRequest(c.dashboardIoTx)
 		c.quotaRefresh = c.dashboard.SetNotice(l10n.T(quotaRefreshNotice))
 	case tui.DashboardActionLoadWebAccess, tui.DashboardActionRecoverWebViewer, tui.DashboardActionInspectWebListener:
@@ -726,7 +726,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionSetQuotaPreferredProfile:
 		spawnQuotaPreferredSave(action.ProfileID, action.Preferred, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionProbeQuotaProfile:
-		c.requestQuotaProbe(action.ProfileID, progressNotice{c.dashboard.SetNotice(l10n.F("Refreshing %s's quota…", action.ProfileID))})
+		c.pressQuotaProbe(action.ProfileID, progressNotice{c.dashboard.SetNotice(l10n.F("Refreshing %s's quota…", action.ProfileID))})
 	case tui.DashboardActionChangeWorkspace:
 		c.dashboard.SetNotice(l10n.T("Moving session…"))
 		sessionName := c.sessionNoticeName(action.SessionID)
@@ -832,9 +832,9 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		targetID, directory := action.TargetTemplateID, action.Directory
 		requested := directory
 		type projectValidation struct {
-			resolved       string
-			options        core.ManagedWorktreeOptions
-			reviewTurnsOff bool
+			resolved     string
+			options      core.ManagedWorktreeOptions
+			reviewNotice *string
 		}
 		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("validating project directory"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (projectValidation, error) {
@@ -848,9 +848,9 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 					return projectValidation{}, errors.New("bare preflight returned no directory") //l10n:ignore internal invariant that never reaches a person
 				}
 				return projectValidation{
-					resolved:       *preflight.ProjectDirectory,
-					options:        preflight.ManagedWorktree,
-					reviewTurnsOff: preflight.ReviewNotice != nil,
+					resolved:     *preflight.ProjectDirectory,
+					options:      preflight.ManagedWorktree,
+					reviewNotice: preflight.ReviewNotice,
 				}, nil
 			},
 			func(validation projectValidation, err error) dashboardIoUpdate {
@@ -860,7 +860,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 					directory:      directory,
 					resolved:       validation.resolved,
 					options:        validation.options,
-					reviewTurnsOff: validation.reviewTurnsOff,
+					reviewNotice:   validation.reviewNotice,
 					err:            err,
 				}
 			})
@@ -1130,10 +1130,16 @@ func validateMoveProvider(ctx context.Context, api *client.HttpDaemonClient, pro
 		return errors.New(l10n.T("Move confirmation expired; prepare the move again."))
 	}
 	selected, err := api.SelectProviderProfile(ctx, client.ProviderProfileSelectionRequest{
-		Provider:         provider,
-		ProfileID:        selection.ProfileID,
-		TargetTemplateID: selection.TargetTemplateID,
-		MoveSessionID:    &selection.SessionID,
+		Provider:            provider,
+		ProfileID:           selection.ProfileID,
+		TargetTemplateID:    selection.TargetTemplateID,
+		MoveSessionID:       &selection.SessionID,
+		HasAdditionalMounts: selection.AdditionalMounts != nil && len(*selection.AdditionalMounts) > 0,
+		// The settings the Move will be prepared with, so the daemon checks
+		// the Move that launches.
+		AdditionalMounts:        selection.AdditionalMounts,
+		ResourceAllocation:      selection.ResourceAllocation,
+		ClearResourceAllocation: selection.ClearResourceAllocation,
 	})
 	if err != nil {
 		return err

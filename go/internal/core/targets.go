@@ -303,7 +303,9 @@ func (SensitiveCommandInput) String() string { return "<redacted>" } //l10n:igno
 // StreamReplyObserver receives a streamed command's stdout replies, after SSH
 // framing has been removed. A nil chunk is the Rust None: end of an accepted
 // stream, so input awaiting a reply can finish even when the remote command
-// exits early. Non-empty chunks only are reported otherwise.
+// exits early. Non-empty chunks only are reported otherwise. Cancellation
+// reports nil at once, before stdin closes, and output that was already on
+// its way can follow it.
 type StreamReplyObserver func(chunk []byte)
 
 // StreamReply wraps a StreamReplyObserver; two are equal only when they are
@@ -408,6 +410,10 @@ type CommandSpec struct {
 	// person's cancellation and the operation deadline do not stop it (see
 	// ShutdownOnly). Executor-local behavior, not part of serialized plans.
 	shutdownOnly bool
+	// withoutTerminal starts the command in a session of its own, which has
+	// no controlling terminal, instead of only a process group of its own
+	// (see WithoutControllingTerminal). Executor-local, not serialized.
+	withoutTerminal bool
 	// SSHDestination is the SSH destination this command opens a connection
 	// to, when it does. Tagged commands retry a server refusal before
 	// authentication rather than reporting it as a command failure.
@@ -872,6 +878,17 @@ func (c CommandSpec) UntilOwnerExits() CommandSpec {
 	return c
 }
 
+// WithoutControllingTerminal starts the command with no controlling
+// terminal, so nothing it starts can open /dev/tty to ask a question. A
+// process group of its own is not enough when this process has a terminal:
+// a background group that reads the terminal is stopped, not refused, and
+// waits for an answer no one sees. The command still leads its own process
+// group, which cancellation signals. Nothing changes on Windows.
+func (c CommandSpec) WithoutControllingTerminal() CommandSpec {
+	c.withoutTerminal = true
+	return c
+}
+
 // ShutdownOnly stops this command only for daemon shutdown. Prefer
 // NewShutdownOnly; this is for code that rewrites a command it received
 // from one.
@@ -891,6 +908,15 @@ func (c *CommandSpec) IsShutdownOnly() bool {
 func (c CommandSpec) WithSensitiveStdin(input []byte) CommandSpec {
 	c.sensitiveStdin = &SensitiveCommandInput{bytes: input}
 	return c
+}
+
+// StreamReplyObserver is the observer WithStreamReply set, nil without one,
+// for executors and test fakes.
+func (c *CommandSpec) StreamReplyObserver() StreamReplyObserver {
+	if c.streamReply == nil {
+		return nil
+	}
+	return c.streamReply.observer
 }
 
 // SensitiveStdin is the command-owned input, for executors and test fakes.
@@ -1027,9 +1053,14 @@ type DeploymentCapacityTarget struct {
 	// its CPU and memory, and its storage is measured over
 	// LocalStoragePaths.
 	Probes []CommandSpec
+	// StorageProbes are alternative commands measuring an SSH host's free
+	// space, one per connection beside Probes. They run apart from Probes so
+	// a `df` that hangs costs the host only its storage reading. A fleet's
+	// probes measure storage themselves, and the local host has none.
+	StorageProbes []CommandSpec
 	// LocalStoragePaths are the paths on this machine whose filesystems
-	// local targets write to. Empty for every other host, whose probes carry
-	// their own paths.
+	// local targets write to. Empty for every other host, whose storage
+	// probes carry their own paths.
 	LocalStoragePaths []string
 	StorageWarning    *string
 	// ProbeError prevents a partial AWS fleet sample when one live instance
@@ -1299,9 +1330,30 @@ func validateMountSource(source string) error {
 // engine would split, and no destination is configured twice. A session
 // record is loaded with validateStoredAdditionalMounts instead, so a mount
 // saved before these checks cannot make its session unlistable; it is
-// refused here when the session next resumes or its settings change.
+// checked on Resume, Move and Container Settings saves according to the
+// target (ValidateRequestedAdditionalMounts).
 func ValidateAdditionalMounts(mounts []AdditionalMount) error {
 	return validateAdditionalMounts(mounts, true)
+}
+
+// ValidateRequestedAdditionalMounts checks the directories requested on Resume,
+// Move or a Container Settings save against the session's saved ones. Where target
+// attaches directories, the launch reads every one, so each gets the launch
+// checks. A Nitro sandbox attaches none: a directory the session has saved
+// stays on its record for a later launch that attaches it, and keeps only the
+// structure a stored record keeps. A directory the request adds is accepted
+// here, so it gets the launch checks wherever it goes.
+func ValidateRequestedAdditionalMounts(target TargetTemplate, saved, requested []AdditionalMount) error {
+	if OffersAttachedDirectories(target) {
+		return ValidateAdditionalMounts(requested)
+	}
+	added := slices.DeleteFunc(slices.Clone(requested), func(mount AdditionalMount) bool {
+		return slices.Contains(saved, mount)
+	})
+	if err := ValidateAdditionalMounts(added); err != nil {
+		return err
+	}
+	return validateStoredAdditionalMounts(requested)
 }
 
 // validateStoredAdditionalMounts is the structure every stored mount keeps:
@@ -2448,6 +2500,9 @@ func streamCommandWithStdin(
 					terminateCancellableChild(child, false)
 				}
 				markChildDone()
+				// Nothing reads replies once cancelled: an input waiting for
+				// one ends now, so the writer can close stdin.
+				endReply()
 				if abortStdin != nil {
 					abortStdin()
 				}
@@ -2473,7 +2528,6 @@ func streamCommandWithStdin(
 						child.waitExit(min(remaining, 25*time.Millisecond))
 					}
 				}
-				endReply()
 				joinWriter()
 				return nil, fmt.Errorf("%w while %s", ErrOperationCancelled, command.Purpose)
 			}
@@ -2928,7 +2982,7 @@ func (c *CommandSpec) ChildEnvironment() []string {
 func cancellableCommand(command *CommandSpec, cancelled func() bool) *exec.Cmd {
 	process := configuredCommand(command)
 	ApplyLocalPodmanConnection(process, command, cancelled)
-	targetsSetProcessGroup(process)
+	targetsSetProcessGroup(process, command.withoutTerminal)
 	return process
 }
 

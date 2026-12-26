@@ -156,6 +156,7 @@ function target(id = 'localhost', overrides = {}) {
     subagents_configured: false,
     oracle_configured: false,
     resource_allocation_kind: 'fixed',
+    offers_attached_directories: !overrides.requires_project_directory,
     requires_project_directory: false,
     availability: { status: 'available' },
     recent_project_directories: [],

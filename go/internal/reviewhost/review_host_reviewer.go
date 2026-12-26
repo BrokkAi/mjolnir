@@ -138,7 +138,7 @@ func (ReviewScopeWorkspace) isReviewScope()        {}
 // worker resolves `.` against the working directory. A worker older than
 // worktree review cannot take a scope: it captures every repository for a
 // request that names none, and refuses explicit paths. The error is a
-// StartRefusal.
+// core.Refusal.
 func CaptureScope(scope ReviewScope, protocol uint32) (*[]string, error) {
 	scoped := protocol >= core.RelayWorktreeReviewProtocol
 	switch scope := scope.(type) {
@@ -172,12 +172,24 @@ func prepareBlocking(ctx context.Context, work func() error) error {
 	return nil
 }
 
+// selectionError keeps the full chain for plain errors, including the
+// lifecycle messages that afterBackgroundWork checks before retrying.
+func selectionError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusal
+	}
+	return StartRefusal(strings.Join(core.ErrorChain(err), ": "))
+}
+
 // Prepare gathers everything a review needs that only the database and the
 // worker can answer. chainHeads is the commit each tracked review chain last
 // reported; the worker checks whether it landed on the remote default branch.
 //
 // The caller cancels preparation by cancelling ctx. The error is a
-// StartRefusal.
+// core.Refusal.
 func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, environment ReviewEnvironment, sessionID string, config core.ReviewConfig, stages *PreparationStages, scope ReviewScope, defaultBase bool, chainHeads map[string]string) (prepared Prepared, failure error) {
 	{
 		stage := stages.enter(sessionID, "checking the session's project source")
@@ -291,11 +303,12 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 	}
 	stage = stages.enter(sessionID, "choosing reviewers")
 	reviewers, err := afterBackgroundWork(ctx, control.SessionGate, sessionID, deadline, func(ctx context.Context) ([]core.ResolvedReviewSettings, error) {
-		return environment.Resolve(ctx, handle, config)
+		resolved, err := environment.Resolve(ctx, handle, config)
+		return resolved, selectionError(err)
 	})
 	stage.release()
 	if err != nil {
-		return Prepared{}, StartRefusal(err.Error())
+		return Prepared{}, err
 	}
 	// Each reviewer holds a placement reserved for its child. Whatever
 	// returns without the reviewers in a Prepared gives the placements back,
@@ -319,12 +332,13 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 	// The writer is an aid: any trouble choosing it leaves the review to run
 	// without a brief and tells the requester, instead of refusing the review.
 	var briefWriter *ReviewerIdentity
-	var briefSkipped *string
+	var briefSkipped l10n.Message
 	if config.BriefWriter != nil {
 		if choice := config.BriefWriter.Choice(); choice != nil {
 			chosenStage := stages.enter(sessionID, "choosing the brief writer")
 			defer chosenStage.release()
 			writer, err := environment.ResolveChoice(ctx, sessionID, *choice)
+			err = selectionError(err)
 			if err == nil {
 				profile := writer.Profile
 				checked, joined := core.SpawnBlocking(func() error { return environment.Check(sessionID, profile) }).Join(ctx)
@@ -339,8 +353,7 @@ func Prepare(ctx context.Context, control sessionruntime.SessionManagerControl, 
 				// A writer that will not run gives its placement back (a
 				// writer that failed to resolve holds none).
 				writer.Reservation.Release()
-				reason := err.Error()
-				briefSkipped = &reason
+				briefSkipped = BriefSkippedNotice(err)
 			} else {
 				briefWriter = &writer
 			}
@@ -378,7 +391,7 @@ const BackgroundWorkWait = 120 * time.Second
 // worker takes this first: the worker refuses that work while a recovery copy
 // holds its checkpoint barrier, and only the gate behind this hold knows
 // whether one is running. The hold is nil when the environment holds nothing;
-// the error is a StartRefusal.
+// the error is a core.Refusal.
 func HoldBackgroundWork(ctx context.Context, environment ReviewEnvironment, sessionID string, deadline time.Time) (BackgroundHold, error) {
 	waiting, stop := context.WithDeadline(ctx, deadline)
 	defer stop()
@@ -503,7 +516,7 @@ func SeedFromSession(session *core.MaterializedSession) core.TurnReviewSeed {
 			continue
 		}
 		text := strings.TrimSpace(core.MaterializedContentText(user.Content))
-		if text == "" {
+		if core.VisibleTextBlank(text) {
 			continue
 		}
 		stableID := item.StableID

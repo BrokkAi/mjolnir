@@ -1,10 +1,8 @@
 package core
 
 import (
-	"encoding/json"
 	"errors"
 	"io/fs"
-	"log/slog"
 	"os"
 	"path/filepath"
 )
@@ -38,24 +36,26 @@ func WorkerOwnershipMarkers(workersRoot string) ([]string, error) {
 	return markers, nil
 }
 
-// WorkerRecoveryRecords is a worker root's ownership marker followed by its
-// peer metadata, when it has any: what `cat` of the two files gives the POSIX
-// recovery scan. The metadata is optional, so a problem with it never costs the
-// caller the ownership marker.
+// WorkerRecoveryRecords is a worker root's ownership marker followed by what
+// the root holds of its peer metadata, as workerstaging's
+// WorkerRecoveryRecordsCommand prints them on POSIX: the JSON string "present",
+// the bytes of peer.json and "ok"; "absent" when there is no peer.json; or
+// "unreadable" when it is there and cannot be read, a link to nothing
+// included. A problem with peer.json never costs the marker (#3117).
 func WorkerRecoveryRecords(root string) ([]byte, error) {
 	records, err := os.ReadFile(filepath.Join(root, "ownership.json"))
 	if err != nil {
 		return nil, err
 	}
-	peer, err := os.ReadFile(filepath.Join(root, WorkerPeerFile))
+	path := filepath.Join(root, WorkerPeerFile)
+	peer, err := os.ReadFile(path)
 	if err == nil {
-		err = json.Unmarshal(peer, new(json.RawMessage))
+		records = append(records, "\n\"present\"\n"...)
+		records = append(records, peer...)
+		return append(records, "\n\"ok\"\n"...), nil
 	}
-	if err != nil {
-		if !errors.Is(err, fs.ErrNotExist) {
-			slog.Warn("could not read a worker's peer metadata; recovery uses its ownership marker alone", "error", err.Error())
-		}
-		return records, nil
+	if _, lstatErr := os.Lstat(path); errors.Is(err, fs.ErrNotExist) && errors.Is(lstatErr, fs.ErrNotExist) {
+		return append(records, "\n\"absent\"\n"...), nil
 	}
-	return append(records, peer...), nil
+	return append(records, "\n\"unreadable\"\n"...), nil
 }

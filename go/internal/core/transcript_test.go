@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
@@ -63,6 +64,24 @@ func TestTranscriptFileAttachmentUsesFilenameWithoutInternalURI(t *testing.T) {
 	broken := acp.ContentBlock{ResourceLink: &acp.ResourceLink{Name: "broken", URI: reference.URI()}}
 	if got, ok := ContentBlockText(&broken); !ok || got != "[invalid file attachment]" {
 		t.Fatalf("broken link %q, %v", got, ok)
+	}
+}
+
+// A prompt is data: agents, reviewers and the classifiers read it, so it
+// keeps escape sequences and bidirectional marks, and a reply to a question
+// whose typed answer holds one still matches its words.
+func TestPromptTextIsReadAsWrittenAndKeepsItsWords(t *testing.T) {
+	prompt := "rename \x1b[31mred\x1b[0m to \u202eabc.txt"
+	encoded, _ := transcriptMarshal(prompt)
+	content := []json.RawMessage{json.RawMessage(`{"type":"text","text":` + string(encoded) + `}`)}
+	if got := MaterializedContentText(content); got != prompt {
+		t.Fatalf("prompt text = %q, want it as written", got)
+	}
+	words := l10n.Msg("Other: %s", "\u05e9\u05dc\u05d5\u05dd\u200f!")
+	encoded, _ = transcriptMarshal(words.English())
+	reply := TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"text","text":` + string(encoded) + `}`)}, Words: &words}
+	if TranscriptBodyWords(reply) == nil {
+		t.Fatal("a reply holding a bidirectional mark lost its words")
 	}
 }
 
@@ -286,6 +305,86 @@ func TestTerminalLineSanitizesControlsAndPreservesErrorDetails(t *testing.T) {
 	want := "Error: interrupted: \"XPC connection error: Connection invalid\" Ensure container system service has been started with `container system start`."
 	if got := SanitizeTerminalLine(xpc); got != want {
 		t.Fatalf("%q, want %q", got, want)
+	}
+}
+
+// A reply's chunks are read one at a time: whether a chunk draws something
+// is decided from the escape sequence the text before it leaves open
+// (trailingOpenEscape), never from that text, which is stored trimmed. At
+// every split point this must agree with reading the whole text, and the
+// open sequence it carries on must be the whole text's.
+func TestTrailingOpenEscapeReadsLikeTheWholeText(t *testing.T) {
+	heads := []string{"", " \r", "x", "\x1b", "\x1b[", "\x1b[38;5", "\x1b[1\n", "\x1b]0;title", "\x1b]0;a\x1b",
+		"\x1bP1$q", "\x1b_x", "\x1b(", "\x1b#", "\x1b (", "\x1b[0m", "\x1b]0;t\x07", "\x1b(B", "\u202c"}
+	nexts := []string{"", " ", "x", "m", "mx", "0;1mx", "\x07", "\x07x", "\x1b", "\x1b\\", "\\x", "Bx", "8x",
+		"\nx", "\r\nx", "\x18x", "\x1b[0mx", "\x1b]1;y", "\u2066"}
+	pad := strings.Repeat("\x1b[0m\u202c \x1b]0;title\x07", 3)
+	for _, head := range heads {
+		for _, next := range nexts {
+			text := pad + head + next
+			whole, wholeOpen := VisibleTextBlank(text), trailingOpenEscape(text)
+			for split := range len(text) + 1 {
+				if split < len(text) && !utf8.RuneStart(text[split]) {
+					continue
+				}
+				before, after := text[:split], text[split:]
+				open := trailingOpenEscape(before)
+				if len(open) > 2 || !VisibleTextBlank(open) {
+					t.Fatalf("trailingOpenEscape(%q) = %q", before, open)
+				}
+				if blank := VisibleTextBlank(before) && VisibleTextBlank(open+after); blank != whole {
+					t.Errorf("%q split at %d: blank %t, whole blank %t", text, split, blank, whole)
+				}
+				if carried := trailingOpenEscape(open + after); carried != wholeOpen {
+					t.Errorf("%q split at %d: leaves %q open, whole leaves %q", text, split, carried, wholeOpen)
+				}
+			}
+		}
+	}
+}
+
+// The escape grammar reads text as []rune(text) would: the character after
+// ESC, and after a two-byte introducer, is a whole rune, and an invalid byte
+// is one U+FFFD. A CSI consumes an ESC inside it without starting a new
+// sequence.
+func TestEscapeSequencesReadNonASCIIAndInvalidBytesAsRunes(t *testing.T) {
+	for _, c := range []struct{ text, drawn, open string }{
+		{"a\x1b\u00e9b", "ab", ""},
+		{"a\x1b(\u00e9b", "ab", ""},
+		{"a\x1b[\u00e9mb", "ab", ""},
+		{"a\x1b]\u00e9\x07b", "ab", ""},
+		{"a\x1b\xffb", "ab", ""},
+		{"a\x1b(\xffb", "ab", ""},
+		{"a\xffb", "a\ufffdb", ""},
+		{"a\x1b(\xe2\x82b", "a\ufffdb", ""},
+		{"a\x1b[1\xff", "a", "\x1b["},
+		{"a\x1b]0;\xe2\x82", "a", "\x1b]"},
+		{"a\x1b\u00e9", "a", ""},
+		{"\x1b[1\x1b0", "", "\x1b["},
+		{"\x1b[1\x1b0m\x1b_x", "", "\x1b_"},
+		{"\x1b]0;t\x1b", "", "\x1b"},
+		{"\x1b]0;open\x1ax\x1b(", "x", "\x1b("},
+	} {
+		if drawn, open := SanitizeTerminalText(c.text), trailingOpenEscape(c.text); drawn != c.drawn || open != c.open {
+			t.Errorf("%q draws %q and leaves %q open, want %q and %q", c.text, drawn, open, c.drawn, c.open)
+		}
+	}
+}
+
+// trailingOpenEscape runs on the whole discarded part of every long message
+// a trim cuts (trimmedTail): it must not copy it, whatever the text holds
+// before the cut.
+func TestTrailingOpenEscapeAllocatesNothing(t *testing.T) {
+	plain := strings.Repeat("plain text without escapes ", 40000)
+	for _, text := range []string{
+		plain,
+		strings.Repeat("\x1b]0;title\x07line\x1b[0m\n", 20000) + "last line",
+		"\x1b[0m" + plain,
+		"\x1b]0;" + plain + "\x07Done.",
+	} {
+		if allocs := testing.AllocsPerRun(10, func() { trailingOpenEscape(text) }); allocs != 0 {
+			t.Errorf("trailingOpenEscape(%.40q) allocates %v times", text, allocs)
+		}
 	}
 }
 

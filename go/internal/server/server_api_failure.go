@@ -31,6 +31,9 @@ type ApiFailure struct {
 	Words l10n.Message
 	// Code names a refusal's reason for a client that chooses its own remedy.
 	Code *string
+	// Final is a final refusal's mark (core.Refusal.IsFinal): the same
+	// request cannot succeed, so a client offers no retry of it.
+	Final bool
 }
 
 // ApiFailureInternal is `ApiFailure::internal`: a 500 that is logged as it is
@@ -64,6 +67,16 @@ func (f *ApiFailure) wordedIn(l l10n.Localizer) *ApiFailure {
 	worded := *f
 	worded.Message = f.Words.WordedAs(f.Message, l)
 	return &worded
+}
+
+// words is the failure's message for any reader's language to word, for a
+// caller that wraps it in a sentence of its own. Words count only while they
+// still say Message, as in wordedIn; otherwise Message stays as it is.
+func (f *ApiFailure) words() l10n.Message {
+	if f.Words.IsZero() || f.Words.English() != f.Message {
+		return l10n.Msg("%s", f.Message)
+	}
+	return f.Words
 }
 
 // WithCode is `ApiFailure::with_code`: it sets the code and returns the
@@ -135,8 +148,9 @@ func apiFailureShutdown(state *serverState) *ApiFailure {
 }
 
 // DaemonHandoffCode is the failure code of ApiFailureHandoff: the daemon is
-// being replaced by an automatic upgrade.
-const DaemonHandoffCode = "daemon_handoff"
+// being replaced by an automatic upgrade. It is the handoff refusal's code, so
+// RefusalFromFailure and requestFailure carry a handoff both ways.
+const DaemonHandoffCode = core.HandoffRefusalCode
 
 // Error is Rust's Display: the status as `http::StatusCode` shows it (the code
 // and its canonical reason), then the message.
@@ -165,6 +179,7 @@ func statusCodeDisplay(status int) string {
 func apiFailureFromApiError(err *apiError) *ApiFailure {
 	failure := NewApiFailure(err.status, err.message).WithCode(err.code)
 	failure.Words = err.words
+	failure.Final = err.final
 	return failure
 }
 
@@ -181,23 +196,86 @@ func requestFailure(err error) (*ApiFailure, bool) {
 		return apiFailureFromApiError(typed), true
 	}
 	if refusal, ok := core.RefusalOf(err); ok {
-		code, hasCode := refusal.Code()
-		if hasCode && code == core.HandoffRefusalCode {
-			return ApiFailureHandoff(), true
-		}
-		var out *ApiFailure
+		status := http.StatusBadRequest
 		if refusal.Kind() == core.RefusalKindPrecondition {
-			out = ApiFailureConflict(refusal.Message())
-		} else {
-			out = ApiFailureBadRequest(refusal.Message())
+			status = http.StatusConflict
 		}
-		out.Words = refusal.Words()
-		if hasCode {
-			out = out.WithCode(&code)
-		}
-		return out, true
+		return apiFailureFromApiError(apiErrorFromRefusal(status, refusal)), true
 	}
 	return nil, false
+}
+
+// RefusalFromFailure is the *ApiFailure in err as an error of the daemon's
+// own, for daemon code that calls a server helper and answers in its own
+// words: requestFailure read backwards. The refusal keeps the failure's English
+// sentence without its status, so agents read what they read before, and its
+// words, code and finality, so a person's language words it and a client
+// chooses its remedy. A 400 or 404 is an unusable request, any other failure a
+// precondition. A 500 was never written for a caller and stays a plain error.
+//
+// subject, when not zero, names what was being chosen ("reviewer model %s")
+// ahead of the sentence, whatever err is: a refusal keeps its kind, code and
+// finality, and any other error stays in the chain. A handoff answers as it
+// is, without the subject (as a sub-agent selection's does), and keeps
+// daemon_handoff, which isUpgradeHandoffRefusal and requestFailure read.
+func RefusalFromFailure(err error, subject l10n.Message) error {
+	if err == nil {
+		return nil
+	}
+	var failure *ApiFailure
+	if !errors.As(err, &failure) {
+		if subject.IsZero() {
+			return err
+		}
+		refusal, ok := core.RefusalOf(err)
+		if !ok {
+			return fmt.Errorf("%s: %w", subject.English(), err)
+		}
+		if code, _ := refusal.Code(); code == DaemonHandoffCode {
+			return refusal
+		}
+		inner := refusal.Words()
+		if inner.IsZero() {
+			inner = l10n.Msg("%s", refusal.Message())
+		}
+		return withRefusalShape(refusal, l10n.Msg("%s: %s", subject, inner))
+	}
+	if failure.Code != nil && *failure.Code == DaemonHandoffCode {
+		return core.RefusalPreconditionMsg(failure.words()).WithCode(DaemonHandoffCode)
+	}
+	words := failure.words()
+	if !subject.IsZero() {
+		words = l10n.Msg("%s: %s", subject, words)
+	}
+	if failure.Status == http.StatusInternalServerError {
+		return errors.New(words.English())
+	}
+	refusal := core.RefusalPreconditionMsg(words)
+	if failure.Status == http.StatusBadRequest || failure.Status == http.StatusNotFound {
+		refusal = core.RefusalUnusableMsg(words)
+	}
+	if failure.Code != nil {
+		refusal = refusal.WithCode(*failure.Code)
+	}
+	if failure.Final {
+		refusal = refusal.Final()
+	}
+	return refusal
+}
+
+// withRefusalShape is words as a refusal of shape's kind, code and finality.
+func withRefusalShape(shape core.Refusal, words l10n.Message) core.Refusal {
+	refusal := core.RefusalPreconditionMsg(words)
+	if shape.Kind() == core.RefusalKindUnusable {
+		refusal = core.RefusalUnusableMsg(words)
+	}
+	if code, ok := shape.Code(); ok {
+		refusal = refusal.WithCode(code)
+	}
+	if shape.IsFinal() {
+		refusal = refusal.Final()
+	}
+	return refusal
 }
 
 // IsCallerFailure reports whether the caller can correct a rejected request.
@@ -214,11 +292,7 @@ func CallerFailureWords(err error) (l10n.Message, bool) {
 	if !ok || failure.Status >= http.StatusInternalServerError {
 		return l10n.Message{}, false
 	}
-	// Words count only while they still say Message, as in wordedIn.
-	if failure.Words.IsZero() || failure.Words.English() != failure.Message {
-		return l10n.Msg("%s", failure.Message), true
-	}
-	return failure.Words, true
+	return failure.words(), true
 }
 
 // ApiFailureFromError is `From<anyhow::Error> for ApiFailure`: an *ApiFailure
@@ -250,11 +324,11 @@ func ApiFailureFromError(ctx context.Context, err error) *ApiFailure {
 	return failure
 }
 
-// IntoResponse is `{"error": message[, "code": code]}` with the status. A
-// handoff failure also carries the marks the admission layer puts on a
-// refused request: `retry-after: 1` and the upgrade header.
+// IntoResponse is `{"error": message[, "code": code][, "final": true]}` with
+// the status. A handoff failure also carries the marks the admission layer
+// puts on a refused request: `retry-after: 1` and the upgrade header.
 func (f *ApiFailure) IntoResponse() *Response {
-	response := JSONResponse(f.Status, errorBody{Error: f.Message, Code: f.Code})
+	response := JSONResponse(f.Status, errorBody{Error: f.Message, Code: f.Code, Final: f.Final})
 	if f.Code != nil && *f.Code == DaemonHandoffCode {
 		response.Header.Set("Retry-After", "1")
 		response.Header.Set(UpgradeHeader, "pending")

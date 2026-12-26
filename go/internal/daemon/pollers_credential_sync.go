@@ -274,8 +274,8 @@ func (c *CredentialSyncNotices) LeveledNotice(result *core.CredentialSyncResult,
 			_, isRenewed := loginVerdict.(core.LoginFailureVerdictRenewed)
 			switch {
 			case isRefused:
-				return warning(l10n.Msg("Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `mj login --profile %s`.",
-					profile, session, profile))
+				return warning(l10n.Msg("Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `%s`.",
+					profile, session, core.MjCommand("login --profile "+profile)))
 			case syncFailure != nil:
 				return warning(l10n.Msg("Auth failure on profile %s (session %s): credential reconciliation failed: %s.", profile, session, *syncFailure))
 			case isRenewed && result.PushedTo(sessionID):

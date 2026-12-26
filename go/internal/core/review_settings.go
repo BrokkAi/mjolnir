@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ReviewModelFamilyKind names a ReviewModelFamily variant, in the Rust
@@ -184,10 +186,29 @@ func modelMatchesFamily(id, family string) bool {
 }
 
 // PlainDirectoryReviewOff is what every surface says about a session whose
-// folder has no Git commits.
-const PlainDirectoryReviewOff = "Code review is off for this session: its folder has no Git commits, and review finds changes through Git history."
+// folder was accepted without a committed checkout. It stays in pieces: the
+// daemon answers clients of several languages, so the request or connection
+// that delivers it words it for its reader.
+func PlainDirectoryReviewOff(reason PlainDirectoryReason) l10n.Message {
+	switch reason {
+	case PlainDirectoryNoRepository:
+		return l10n.Msg("Code review is off for this session: Mjolnir found no Git repository for its folder, and review finds changes through Git history.")
+	case PlainDirectoryNoCommit:
+		return l10n.Msg("Code review is off for this session: its folder's checked-out Git branch has no commit yet, and review finds changes through Git history.")
+	case PlainDirectoryRepositoryUnusable:
+		return l10n.Msg("Code review is off for this session: its folder's .git file names a Git repository that is missing or damaged, and review finds changes through Git history.")
+	case PlainDirectoryGitUnavailable:
+		return l10n.Msg("Code review is off for this session: Mjolnir could not run Git (it is not installed or not on the daemon's PATH), and review finds changes through Git history.")
+	default:
+		return l10n.Msg("Code review is off for this session: its folder has no Git commits, and review finds changes through Git history.")
+	}
+}
 
-const NoReviewersReviewOff = "Review is off for this session: no reviewers are configured. Choose reviewers in Settings › Code Review, or pass --reviewer."
+// NoReviewersReviewOff is what every surface says about a session whose
+// reviewer list resolves empty, in pieces like PlainDirectoryReviewOff.
+func NoReviewersReviewOff() l10n.Message {
+	return l10n.Msg("Review is off for this session: no reviewers are configured. Choose reviewers in Settings › Code Review, or pass --reviewer.")
+}
 
 // AutomaticReviewOff is why Mjolnir itself, not the user, turns review off
 // for a launch.
@@ -199,11 +220,11 @@ const (
 )
 
 // Notice is what every surface tells the user about this rule.
-func (r AutomaticReviewOff) Notice() string {
+func (r AutomaticReviewOff) Notice(plain PlainDirectoryReason) l10n.Message {
 	if r == AutomaticReviewOffNoReviewers {
-		return NoReviewersReviewOff
+		return NoReviewersReviewOff()
 	}
-	return PlainDirectoryReviewOff
+	return PlainDirectoryReviewOff(plain)
 }
 
 // AutomaticReviewOffFor is the one place the automatic rules live. (Rust:
@@ -216,7 +237,7 @@ func (r AutomaticReviewOff) Notice() string {
 //     reviewer list resolves empty has no reviewers. An omitted list means
 //     the global list; an explicitly empty list means none whatever the
 //     global list is. Legacy Auto is resolved during review preparation.
-//   - A session whose folder has no Git commits cannot be reviewed, because
+//   - A plain directory session cannot be reviewed, because
 //     review finds changes through Git history. This applies only when
 //     review would have run anyway.
 //

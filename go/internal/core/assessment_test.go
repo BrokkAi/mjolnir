@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
@@ -291,7 +293,7 @@ func TestAuthorizationSurvivesAssistantEvictionWithoutClippingUserConsent(t *tes
 	context.User("server-retry-10", prompt)
 	for i := 0; i < 40; i++ {
 		id := fmt.Sprintf("message-%d", i)
-		context.Assistant(&id, uint64(i), strings.Repeat("x", 1024))
+		context.Assistant(&id, uint64(i), strings.Repeat("x", 1024), "")
 	}
 	if !context.AuthorizationComplete || !context.AssistantHistoryOmitted {
 		t.Fatalf("context = complete %v omitted %v", context.AuthorizationComplete, context.AssistantHistoryOmitted)
@@ -339,7 +341,7 @@ func TestLongSessionsEvictAssistantEntriesBeforeUserMessages(t *testing.T) {
 		context.User(fmt.Sprintf("u%d", i), assessmentText(fmt.Sprintf("step %d", i)))
 		for j := 0; j < 10; j++ {
 			id := fmt.Sprintf("a%d-%d", i, j)
-			context.Assistant(&id, uint64(i*10+j), "ok")
+			context.Assistant(&id, uint64(i*10+j), "ok", "")
 		}
 	}
 	if !context.AuthorizationComplete {
@@ -383,7 +385,7 @@ func TestLongSessionsEvictAssistantEntriesBeforeUserMessages(t *testing.T) {
 		full.User(fmt.Sprintf("u%d", i), assessmentText(fmt.Sprintf("step %d", i)))
 	}
 	reply := "reply"
-	full.Assistant(&reply, 0, "done")
+	full.Assistant(&reply, 0, "done", "")
 	if len(full.Messages) != MaxMessages {
 		t.Fatalf("messages = %d", len(full.Messages))
 	}
@@ -399,7 +401,7 @@ func TestShrinkingToAWireLimitDropsOldAssistantEntriesButKeepsTheReply(t *testin
 	context.User("u", assessmentText("do the thing"))
 	for i := 0; i < 12; i++ {
 		id := fmt.Sprintf("a%d", i)
-		context.Assistant(&id, uint64(i), strings.Repeat("z", 1000))
+		context.Assistant(&id, uint64(i), strings.Repeat("z", 1000), "")
 	}
 	size := func(c *ContextHistory) int {
 		encoded, err := json.Marshal(c)
@@ -439,7 +441,7 @@ func TestALongFinalReplyIsTrimmedRatherThanOmitted(t *testing.T) {
 	context.User("u", assessmentText("write the report"))
 	reply := "reply"
 	for chunk := 0; chunk < 40; chunk++ {
-		context.Assistant(&reply, uint64(chunk), strings.Repeat("r", 1024))
+		context.Assistant(&reply, uint64(chunk), strings.Repeat("r", 1024), "")
 	}
 	if context.FinalReplyOmitted || !context.AuthorizationComplete {
 		t.Fatalf("final omitted %v complete %v", context.FinalReplyOmitted, context.AuthorizationComplete)
@@ -476,5 +478,384 @@ func TestContextHistoryUserReportsAttachmentOnlyExchanges(t *testing.T) {
 	}
 	if len(context.Messages) != 0 {
 		t.Fatalf("attachment-only prompt should not append blank message: %+v", context.Messages)
+	}
+}
+
+// A reply takes an entry only once it draws something, and the entry is the
+// whole reply trimmed, wherever the provider split it and whether or not the
+// history was saved between the chunks. A reply that never draws anything
+// leaves no entry and does not become the open reply.
+func TestAssistantEntryIsTheWholeReplyAtEverySplit(t *testing.T) {
+	osc := "\x1b]0;" + strings.Repeat("a", 7000)
+	csi := "\x1b[" + strings.Repeat("0", 7000)
+	invisible := strings.Repeat("\x1b[0m\u202c", 1000)
+	replies := []string{
+		osc + "\x07Done.", osc + "\x1b\\Done.", osc + "\x07", osc + "\x1b\\", osc,
+		csi + "mDone.", csi + "m", invisible + "\x1b(B", invisible + "\x1b(BDone.",
+		strings.Repeat(" \n", 3500) + "Done.", strings.Repeat(" \n", 3500),
+		"Done." + osc, "\x1b[0mDone.", "  \n", "\u202c\u2066", "",
+	}
+	prompt := []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Set the title."}}}
+	for _, reply := range replies {
+		blank, whole := VisibleTextBlank(reply), TrimMiddle(reply)
+		for split := range len(reply) + 1 {
+			if split < len(reply) && !utf8.RuneStart(reply[split]) || !assessmentTestSplitPoint(len(reply), split) {
+				continue
+			}
+			history := DefaultContextHistory()
+			history.User("0", prompt)
+			id := "reply"
+			for _, chunk := range []string{reply[:split], reply[split:]} {
+				history.Assistant(&id, 1, chunk, "")
+				if split%91 == 0 {
+					saved, err := json.Marshal(history)
+					if err != nil {
+						t.Fatal(err)
+					}
+					history = ContextHistory{}
+					if err := json.Unmarshal(saved, &history); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			replies := history.Messages[1:]
+			if blank {
+				if len(replies) != 0 || history.OpenAssistantID != nil {
+					t.Fatalf("%.40q split at %d: entries %.40q, open %v", reply, split, replies, history.OpenAssistantID)
+				}
+				continue
+			}
+			if len(replies) != 1 || replies[0].Text != whole || history.OpenAssistantID == nil || *history.OpenAssistantID != id {
+				t.Fatalf("%.40q split at %d: entries %.60q, want %.60q", reply, split, replies, whole)
+			}
+		}
+	}
+}
+
+// assessmentTestSplitPoint is every split near either end and around the
+// trim limits, and one in 7 elsewhere, so the splits of a 7 KB reply stay
+// quick under the race detector.
+func assessmentTestSplitPoint(length, split int) bool {
+	for _, edge := range []int{0, length, MessageHeadBytes, MessageTailBytes, MessageHeadBytes + MessageTailBytes, length - MessageTailBytes} {
+		if split >= edge-16 && split <= edge+16 {
+			return true
+		}
+	}
+	return split%7 == 0
+}
+
+// A reply that draws nothing is not the open reply: the one before it stays
+// open, so the turn's question message is the reply the evidence ends with.
+// Text that follows, named or not, still belongs to the reply that drew
+// nothing.
+func TestBlankReplyLeavesTheReplyBeforeItOpen(t *testing.T) {
+	prompt := []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Fix it."}}}
+	named := "blank"
+	for _, continued := range []*string{nil, &named} {
+		history := DefaultContextHistory()
+		history.User("0", prompt)
+		question, blank := "question", "blank"
+		history.Assistant(&question, 1, "Shall I commit?", "")
+		history.Assistant(&blank, 2, "\x1b[0m", "")
+		if open := history.OpenAssistantID; open == nil || *open != question {
+			t.Fatalf("open reply %v, want %q", open, question)
+		}
+		if evidence := history.Evidence(); evidence.Messages[len(evidence.Messages)-1].ID != question {
+			t.Fatalf("evidence %q", evidence.Messages)
+		}
+		history.Assistant(continued, 3, "Committed.", "")
+		last := history.Messages[len(history.Messages)-1]
+		if open := history.OpenAssistantID; open == nil || *open != blank || last.ID != blank || last.Text != "\x1b[0mCommitted." {
+			t.Fatalf("continued by %v: open %v, last %q", continued, open, last)
+		}
+	}
+}
+
+// A dismissal sets aside what came before the open replies. Replies of a
+// later turn stay visible however they interleave: with A, B and A again,
+// the open reply A comes before B, and both stay, also when the person
+// dismisses again and when A goes on. The question's turn may have completed
+// while a goal kept its replies open; they are set aside all the same.
+func TestDismissalKeepsInterleavedOpenRepliesVisible(t *testing.T) {
+	prompt := []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Fix it."}}}
+	visible := func(h *ContextHistory) []string {
+		var shown []string
+		for _, m := range h.ReaderView().Messages {
+			shown = append(shown, m.ID+"="+m.Text)
+		}
+		return shown
+	}
+	for _, completed := range []bool{true, false} {
+		history := DefaultContextHistory()
+		history.User("0", prompt)
+		question, a, b := "question", "A", "B"
+		history.Assistant(&question, 1, "Shall I commit?", "")
+		if completed {
+			history.CloseAssistant()
+		} else {
+			// The turn completed while a goal kept its replies open.
+			history.CompleteTurn()
+		}
+		history.Assistant(&a, 2, "First ", "")
+		history.Assistant(&b, 3, "Other.", "")
+		history.Assistant(&a, 4, "part.", "")
+		want := []string{"user:0=Fix it.", "B=Other.", "A=First part."}
+		for dismissal := range 2 {
+			history.SetAsideReplies(false)
+			if got := visible(&history); !slices.Equal(got, want) || *history.OpenAssistantID != a {
+				t.Fatalf("completed %v, dismissal %d: visible %q, open %q", completed, dismissal, got, *history.OpenAssistantID)
+			}
+		}
+		history.Assistant(&a, 5, " Done.", "")
+		want[len(want)-1] = "A=First part. Done."
+		if got := visible(&history); !slices.Equal(got, want) {
+			t.Fatalf("completed %v: after the dismissals A went on to %q", completed, got)
+		}
+	}
+}
+
+// trimCutEscapeTexts are messages whose trim cuts each escape sequence kind
+// at every byte: invisible payload ('a'), then text that draws. In the first
+// group each is visible filler, the sequence, "Done." and k more visible
+// bytes, so the tail cut, MessageTailBytes from the end, sweeps the sequence
+// as k grows; in the second the sequence moves across the head cut.
+func trimCutEscapeTexts() []string {
+	payload := strings.Repeat("a", 60)
+	sequences := []string{
+		"\x1b]0;" + payload + "\x07",
+		"\x1b]0;" + payload + "\x1b\\",
+		"\x1bP" + payload + "\x1b\\",
+		"\x1bX" + payload + "\x1b\\",
+		"\x1b^" + payload + "\x1b\\",
+		"\x1b_" + payload + "\x1b\\",
+		"\x1b[" + strings.Repeat("0;", 30) + "m",
+		strings.Repeat("\x1b(B\x1b7\x1b#8", 10),
+	}
+	var texts []string
+	for _, sequence := range sequences {
+		first := MessageTailBytes - len(sequence) - len("Done.") - 3
+		for k := first; k <= MessageTailBytes; k++ {
+			texts = append(texts, strings.Repeat("v", 6000)+sequence+"Done."+strings.Repeat("w", k))
+		}
+		// The head cut, at every byte of the sequence.
+		for j := range len(sequence) + 1 {
+			texts = append(texts, strings.Repeat("v", MessageHeadBytes-j)+sequence+strings.Repeat("w", 3000))
+		}
+	}
+	// A huge invisible sequence before a short reply, and one still open at
+	// the end of the text.
+	for _, end := range []string{"\x07", "\x1b\\", ""} {
+		for k := range 3 {
+			texts = append(texts, "\x1b]0;"+strings.Repeat("a", 7000)+end+"Done."+strings.Repeat("w", k))
+		}
+	}
+	return texts
+}
+
+// checkTrimmedHidesCutEscapes fails unless trimmed is text with its middle
+// replaced by the marker, the marker draws, the tail reads as it did in text (what it draws is
+// what the end of text draws, and none of the invisible payload), and the
+// counts add up.
+func checkTrimmedHidesCutEscapes(t *testing.T, text, trimmed string) {
+	t.Helper()
+	head := text[:agentFloorCharBoundary(text, MessageHeadBytes)]
+	rest, ok := strings.CutPrefix(trimmed, head+"\n[... ")
+	if !ok {
+		t.Fatalf("%.40q: trimmed text does not keep the head: %.60q", text, trimmed)
+	}
+	count, tail, ok := strings.Cut(rest, trimMiddleMarkerSuffix)
+	if !ok {
+		t.Fatalf("%.40q: no marker in %.60q", text, trimmed)
+	}
+	if omitted, err := strconv.Atoi(count); err != nil || omitted != len(text)-len(head)-len(tail) || len(tail) > MessageTailBytes {
+		t.Fatalf("%.40q: omitted %q with a %d-byte tail of a %d-byte text", text, count, len(tail), len(text))
+	}
+	if marker := "\n[... " + count + trimMiddleMarkerSuffix; !strings.Contains(SanitizeTerminalText(trimmed), marker) {
+		t.Fatalf("%.40q: the marker does not draw in %.80q", text, SanitizeTerminalText(trimmed))
+	}
+	drawn := SanitizeTerminalText(tail)
+	if strings.Contains(drawn, "a") || !strings.HasSuffix(SanitizeTerminalText(text), drawn) {
+		t.Fatalf("%.40q: the tail draws %.80q, which the end of the text does not", text, drawn)
+	}
+}
+
+// A trim that cuts an escape sequence must not leave the rest of its payload
+// to draw after the marker, whose line break ends the sequence, and it must
+// trim a reply the same way however it arrived in chunks.
+func TestTrimMiddleKeepsTheRestOfACutEscapeSequenceInvisible(t *testing.T) {
+	texts := trimCutEscapeTexts()
+	for i, text := range texts {
+		trimmed := TrimMiddle(text)
+		checkTrimmedHidesCutEscapes(t, text, trimmed)
+		// Every huge sequence and a spread of the cuts.
+		if i%23 != 0 && i < len(texts)-9 {
+			continue
+		}
+		for _, chunks := range [][]int{{1}, {3}, {2049}, {6145, 1}} {
+			if chunked := appendInChunks(text, chunks); chunked != trimmed {
+				t.Fatalf("%.40q in chunks of %v: %.60q, want %.60q", text, chunks, chunked, trimmed)
+			}
+		}
+	}
+}
+
+// The live history keeps a long prompt and a long reply trimmed; the part
+// after the marker must not draw a cut sequence's payload, wherever the
+// reply's chunks split it (here between the two bytes of the string
+// terminator the tail cut falls inside).
+func TestTrimmedHistoryEntriesKeepACutEscapePayloadInvisible(t *testing.T) {
+	sequence := "\x1b]0;" + strings.Repeat("a", 60) + "\x1b\\"
+	text := strings.Repeat("v", 6000) + sequence + "Done." + strings.Repeat("w", MessageTailBytes-6)
+	terminator := strings.LastIndex(text, "\x1b\\")
+	if len(text)-MessageTailBytes != terminator+1 {
+		t.Fatalf("the tail cut is at %d, not inside the terminator at %d", len(text)-MessageTailBytes, terminator)
+	}
+	history := DefaultContextHistory()
+	history.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: text}}})
+	id := "reply"
+	for _, chunk := range []string{text[:terminator+1], text[terminator+1:]} {
+		history.Assistant(&id, 1, chunk, "")
+	}
+	if len(history.Messages) != 2 {
+		t.Fatalf("entries %.60q", history.Messages)
+	}
+	for _, entry := range history.Messages {
+		checkTrimmedHidesCutEscapes(t, text, entry.Text)
+	}
+}
+
+func TestDismissalPartitionsResumedGoalReply(t *testing.T) {
+	h := DefaultContextHistory()
+	q, x := "Q", "X"
+	h.Assistant(&q, 1, "Ready?", "")
+	h.CompleteTurn()
+	h.Assistant(&x, 2, "Next.", "")
+	h.Assistant(&q, 3, " Waiting.", "")
+	if h.Messages[1].ID != q {
+		t.Fatalf("before dismissal: %q", h.Messages)
+	}
+	h.SetAsideReplies(false)
+	if got := h.ReaderView().Messages; len(got) != 1 || got[0].ID != x || h.Messages[0].ID != q || h.Messages[0].Text != "Ready? Waiting." || h.Messages[1].ID != x {
+		t.Fatalf("stored %q visible %q", h.Messages, got)
+	}
+	// The turn's reply is the one left visible, for the question link too.
+	snapshot := RelaySnapshot{AssessmentContext: &h}
+	if h.OpenAssistantID == nil || *h.OpenAssistantID != x || h.LastReplyID != x {
+		t.Fatalf("open %v, last %q after the dismissal", h.OpenAssistantID, h.LastReplyID)
+	}
+	if link := completedReplyMessage(&snapshot); link == nil || *link != "agent:X" {
+		t.Fatalf("completed reply links to %v", link)
+	}
+	// A dismissal that sets aside the only reply leaves none as the turn's.
+	only := DefaultContextHistory()
+	only.Assistant(&q, 1, "Ready?", "")
+	only.CompleteTurn()
+	only.Assistant(&q, 2, " Waiting.", "")
+	only.SetAsideReplies(false)
+	if only.OpenAssistantID != nil || only.LastReplyID != "" || len(only.ReaderView().Messages) != 0 {
+		t.Fatalf("open %v, last %q, visible %q", only.OpenAssistantID, only.LastReplyID, only.ReaderView().Messages)
+	}
+}
+
+// Each reply's ID counts once against the checkpoint budget: a reply with an
+// entry is stored without the ID its entry holds, and the history keeps its
+// replies' ids, whether they drew or not, across a round trip.
+func TestCheckpointStoresEachOpenReplyIDOnce(t *testing.T) {
+	text := func(s string) []schema.ContentBlock {
+		return []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: s}}}
+	}
+	for _, tc := range []struct {
+		name     string
+		idBytes  int
+		users    int
+		assessed bool
+	}{
+		{"turn in progress", 600, 1, false},
+		// User text whole up to its budget, kept in the assessment's copy too.
+		{"pending assessment", 250, UserBytes / (MessageHeadBytes + MessageTailBytes), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := DefaultContextHistory()
+			for i := range tc.users {
+				h.User(fmt.Sprint(i), text(strings.Repeat("x", MessageHeadBytes+MessageTailBytes)))
+			}
+			for i := range MaxMessages - tc.users {
+				id := fmt.Sprintf("%0*d", tc.idBytes, i)
+				h.Assistant(&id, uint64(i+1), fmt.Sprintf("Step %d.", i), "")
+			}
+			if len(h.Messages) != MaxMessages || len(h.OpenReplies) != MaxMessages-tc.users {
+				t.Fatalf("%d entries, %d open replies", len(h.Messages), len(h.OpenReplies))
+			}
+			state := Checkpoint{Version: 1, Context: &h}
+			if tc.assessed {
+				a := TurnAssessmentPending("turn", 1, 1, CompletionEvidence{})
+				view := h.ReaderView()
+				a.Evidence = &TurnEvidence{Authorization: &view}
+				state.Assessment = &a
+			}
+			encoded, err := json.Marshal(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := CheckpointDecode(json.RawMessage(encoded))
+			if err != nil {
+				t.Fatalf("checkpoint of %d bytes: %v", len(encoded), err)
+			}
+			if !reflect.DeepEqual(decoded.Context.OpenReplies, h.OpenReplies) {
+				t.Fatalf("open replies came back as %+v", decoded.Context.OpenReplies)
+			}
+		})
+	}
+}
+
+func TestContextHistoryRoundTripRestoresEntryReplyIDs(t *testing.T) {
+	h := DefaultContextHistory()
+	h.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Fix it."}}})
+	a, p, b := "A", "P", "B"
+	h.Assistant(&a, 1, "First.", "")
+	h.Assistant(&p, 2, "\x1b[", "")
+	h.Assistant(&b, 3, "Second.", "")
+	before := slices.Clone(h.OpenReplies)
+	encoded, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(h.OpenReplies, before) {
+		t.Fatalf("marshaling changed the open replies to %+v", h.OpenReplies)
+	}
+	var stored struct {
+		OpenReplies []map[string]any `json:"open_replies"`
+	}
+	if err := json.Unmarshal(encoded, &stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range stored.OpenReplies {
+		if _, named := r["id"]; named != (r["state"] == nil) {
+			t.Fatalf("stored open reply %v", r)
+		}
+	}
+	var decoded ContextHistory
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded, h) {
+		t.Fatalf("round trip gave %+v, want %+v", decoded, h)
+	}
+}
+
+func TestContextHistoryRefusesOpenRepliesThatDoNotMatchTheirEntries(t *testing.T) {
+	for name, fields := range map[string]string{
+		"more entries than messages": `"messages":[],"open_replies":[{"state":"entry"}]`,
+		"entry is a user message":    `"messages":[{"id":"user:0","role":"user","text":"Fix it."}],"open_replies":[{"state":"entry"}]`,
+		"entry has another id":       `"messages":[{"id":"user:0","role":"user","text":"Fix it."},{"id":"A","role":"assistant","text":"Done."}],"open_replies":[{"id":"B","state":"entry"}]`,
+		"unknown state":              `"messages":[],"open_replies":[{"id":"A","state":"gone"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var h ContextHistory
+			data := `{"authorization_complete":true,"assistant_history_omitted":false,` + fields + `}`
+			if err := json.Unmarshal([]byte(data), &h); err == nil {
+				t.Fatalf("accepted %s as %+v", data, h)
+			}
+		})
 	}
 }

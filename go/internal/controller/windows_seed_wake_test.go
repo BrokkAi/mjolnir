@@ -101,7 +101,7 @@ func TestWindowsWakePromotesThePreparedWorkerBeforePublishingSettings(t *testing
 	runtime := core.TargetRuntimeSettingsFromTemplate(template)
 	config := core.DefaultConfig()
 	config.Targets["windows"] = template
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
 	project := `C:\work\repo`
 	record := func(id string) core.SessionRecord {
 		session := store.CheckpointTestSession(id)
@@ -134,7 +134,7 @@ func TestWindowsWakePromotesThePreparedWorkerBeforePublishingSettings(t *testing
 			case "detect target platform":
 				return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 			case "inspect worker launch state":
-				return core.CommandOutput{Status: 1}, nil
+				return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 			}
 			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		},

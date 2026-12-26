@@ -21,11 +21,48 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerlaunch"
 )
 
-// DeliveryRegistry is the registry of rejected logins a sync pass reads and
-// writes (Rust's `Arc<std::sync::Mutex<RejectedLogins>>`). Mu guards Logins.
+// DeliveryRegistry is the daemon's one owner of what is delivered to each
+// session: the registry of rejected logins a sync pass reads and writes
+// (Rust's `Arc<std::sync::Mutex<RejectedLogins>>`), and each session's
+// delivery turn. Mu guards Logins.
 type DeliveryRegistry struct {
 	Mu     sync.Mutex
 	Logins core.RejectedLogins
+	// deliveries orders every delivery to one session: a sync pass of any
+	// profile and a branch push's GitHub token refresh each hold the
+	// session's turn from reading what to deliver to the end of delivering
+	// it, so no delivery can land after a later one that read a newer source.
+	deliveries SessionSteps
+}
+
+// DeliverGithubToken gives a session the GitHub token it should hold now,
+// resolved inside the session's delivery turn and handed to deliver, which
+// installs it, or removes the session's copy when it is nil. readSource gives
+// the GitHub settings that say where the token comes from; it is read inside
+// the turn too, from the owner that also decides whether a sync pass's target
+// is still current, so a push that waited does not use settings replaced
+// meanwhile. A failed read or lookup delivers nothing, as in a sync pass.
+//
+// A sync pass resolves and delivers inside the same turn, so whichever of the
+// two runs second resolves afresh and delivers last: a pass that read the
+// previous token cannot overwrite this one. A delivery through the session's
+// actor is queued there before the turn ends, and the actor runs its jobs in
+// order, so that order holds even when a waiter gives up.
+func (r *DeliveryRegistry) DeliverGithubToken(ctx context.Context, sessionID string, readSource func() (core.GithubConfig, error), deliver func(ctx context.Context, token *string) error) error {
+	turn, err := r.deliveries.Enter(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	defer turn.Release()
+	github, err := readSource()
+	if err != nil {
+		return err
+	}
+	token, err := GithubTokenForSession(ctx, sessionID, github)
+	if err != nil {
+		return err
+	}
+	return deliver(ctx, token)
 }
 
 // SessionRelays is how a reconciliation reaches each session's worker: a
@@ -1701,10 +1738,11 @@ func targetIsCurrent(ctx context.Context, runtime CredentialSyncRuntime, target 
 // reconcileTarget is one session's reconciliation in one pass. reported says
 // an earlier pass already recorded an outcome for it.
 func reconcileTarget(ctx context.Context, pass *passContext, target *core.CredentialSyncTarget, passNumber int, reported bool) targetResult {
-	// Keep the delivery result ordered with the next attempt on this session;
-	// the actor itself releases the AWS/relay turn before handing us its
-	// result.
-	delivery, err := pass.profile.deliveries.Enter(ctx, target.SessionID)
+	// Keep the delivery result ordered with the next attempt on this session,
+	// including a branch push's token refresh; the actor itself releases the
+	// AWS/relay turn before handing us its result. The GitHub token is
+	// resolved inside the turn (DeliverGithubToken).
+	delivery, err := pass.profile.rejected.deliveries.Enter(ctx, target.SessionID)
 	if err != nil {
 		return targetResult{reason: err.Error(), loginSkipped: true}
 	}
@@ -2535,10 +2573,9 @@ type ProfileLogin struct {
 	// one-slot semaphore, so a waiter can give up with its context.
 	decide chan struct{}
 	// current is the last reading: nil before the first.
-	current    *async.WatchSender[*async.Result[*CanonicalLogin]]
-	deliveries SessionSteps
-	rejected   *DeliveryRegistry
-	events     *async.Unbounded[PassEvent]
+	current  *async.WatchSender[*async.Result[*CanonicalLogin]]
+	rejected *DeliveryRegistry
+	events   *async.Unbounded[PassEvent]
 	// active counts the passes running with this owner: the coordinator keeps
 	// an owner that one still uses.
 	active atomic.Int32
@@ -3041,7 +3078,7 @@ func ReconcileOn(ctx context.Context, relay *RelayClient, target *core.Credentia
 	if target.SyncGithubToken {
 		switch github := canonical.Github.(type) {
 		case GithubSyncKnown:
-			action, err := reconcileGithubTokenObserved(ctx, relay, target, github.Token, observed["github_token_state"])
+			action, err := reconcileGithubTokenObserved(ctx, relay, target.SessionID, github.Token, observed["github_token_state"])
 			switch {
 			case err != nil:
 				note(core.SyncStepGithubToken, "GitHub token", err.Error())
@@ -3715,10 +3752,15 @@ func StoredLoginsPush(canonical *core.CredentialSnapshot, data []byte, session *
 }
 
 func ReconcileGithubToken(ctx context.Context, relay *RelayClient, target *core.CredentialSyncTarget, canonical *string) (*core.CredentialSyncAction, error) {
-	return reconcileGithubTokenObserved(ctx, relay, target, canonical, nil)
+	return reconcileGithubTokenObserved(ctx, relay, target.SessionID, canonical, nil)
 }
 
-func reconcileGithubTokenObserved(ctx context.Context, relay *RelayClient, target *core.CredentialSyncTarget, canonical *string, observed *async.Result[core.RelayResponsePayload]) (*core.CredentialSyncAction, error) {
+// reconcileGithubTokenObserved makes the session hold canonical: it installs
+// a token the session does not already hold, and removes the session's copy
+// when canonical is nil. observed is the session's prefetched token state,
+// nil to read it here. A worker that cannot report its state is skipped as
+// one that predates GitHub token sync.
+func reconcileGithubTokenObserved(ctx context.Context, relay *RelayClient, sessionID string, canonical *string, observed *async.Result[core.RelayResponsePayload]) (*core.CredentialSyncAction, error) {
 	var session core.GithubTokenSnapshot
 	var err error
 	if observed != nil {
@@ -3733,38 +3775,44 @@ func reconcileGithubTokenObserved(ctx context.Context, relay *RelayClient, targe
 	if err != nil {
 		if SyncMethodUnsupported(err) {
 			slog.Debug("worker predates GitHub token sync; skipping until the target is re-provisioned",
-				"session_id", target.SessionID, "profile_id", target.ProfileID)
+				"session_id", sessionID)
 			return nil, nil
 		}
 		return nil, err
 	}
-	switch {
-	case canonical != nil:
-		want := core.GithubTokenSnapshotOf(*canonical)
-		if session == want {
-			return nil, nil
-		}
-		installed, err := relay.InstallGithubToken(ctx, *canonical)
-		if err != nil {
-			return nil, err
-		}
-		if installed != want {
-			return nil, fmt.Errorf("session %s GitHub token fingerprint does not match the controller after install", target.SessionID)
-		}
-		action := core.CredentialSyncActionGithubTokenPushed
-		return &action, nil
-	case session.Present:
+	// Nothing to do when the session already holds what it should.
+	if (canonical == nil && !session.Present) || (canonical != nil && session == core.GithubTokenSnapshotOf(*canonical)) {
+		return nil, nil
+	}
+	return applyGithubToken(ctx, relay, sessionID, canonical)
+}
+
+// applyGithubToken installs canonical on the session, or removes the
+// session's copy when it is nil, and checks the state the worker reports
+// afterwards. Both are idempotent. A branch push calls it without reading the
+// session's state first, so a refusal is the push's error and an unreadable
+// copy is replaced.
+func applyGithubToken(ctx context.Context, relay *RelayClient, sessionID string, canonical *string) (*core.CredentialSyncAction, error) {
+	if canonical == nil {
 		removed, err := relay.RemoveGithubToken(ctx)
 		if err != nil {
 			return nil, err
 		}
 		if removed.Present {
-			return nil, fmt.Errorf("session %s retained its GitHub token after removal", target.SessionID)
+			return nil, fmt.Errorf("session %s retained its GitHub token after removal", sessionID)
 		}
 		action := core.CredentialSyncActionGithubTokenRemoved
 		return &action, nil
 	}
-	return nil, nil
+	installed, err := relay.InstallGithubToken(ctx, *canonical)
+	if err != nil {
+		return nil, err
+	}
+	if installed != core.GithubTokenSnapshotOf(*canonical) {
+		return nil, fmt.Errorf("session %s GitHub token fingerprint does not match the controller after install", sessionID)
+	}
+	action := core.CredentialSyncActionGithubTokenPushed
+	return &action, nil
 }
 
 // syncsSlopcopLogin is whether a session gets a copy of the host's slopcop

@@ -9,6 +9,7 @@ package workerreview
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -1625,11 +1626,15 @@ func EnsureSessionStartHead(runner checkpoint.GitCommandRunner, root, session st
 // Git repository that contains it. A directory that is not in a repository
 // is skipped, and two roots inside one repository collapse to a single
 // entry. A directory Git cannot answer for is skipped with a warning, so that
-// it does not stop the review of the others.
+// it does not stop the review of the others. A cancelled request ends the
+// search without a warning: nobody waits for its answer.
 func DiscoverRepositories(git checkpoint.GitCommandRunner, roots []string) []string {
 	var discovered []string
 	for _, root := range roots {
 		toplevel, found, err := RepositoryRoot(git, root)
+		if errors.Is(err, context.Canceled) {
+			return discovered
+		}
 		if err != nil {
 			slog.Warn("could not tell whether a workspace directory is in a Git repository; leaving it out of the review", "directory", root, "error", err)
 		}
@@ -1640,12 +1645,17 @@ func DiscoverRepositories(git checkpoint.GitCommandRunner, roots []string) []str
 	return discovered
 }
 
+// Tests replace repositoryRootStat to stall the read.
+var repositoryRootStat = os.Stat
+
 // RepositoryRoot is the top level of the work tree that contains directory,
 // and false when there is none to review: directory does not exist, is not a
 // directory, is in no repository, or is in a repository without a work tree.
 // Any other failure is an error, because directory may be in a repository.
 func RepositoryRoot(git checkpoint.GitCommandRunner, directory string) (string, bool, error) {
-	info, err := os.Stat(directory)
+	info, err := checkpoint.LocalFileRead(git, "workspace directory", func() (fs.FileInfo, error) {
+		return repositoryRootStat(directory)
+	})
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || (err == nil && !info.IsDir()) {
 		return "", false, nil
 	}

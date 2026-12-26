@@ -587,7 +587,10 @@ func TestResumeAndRollbackPreserveEditsCommittedAfterTheirSnapshot(t *testing.T)
 		Destination: "/new/destination",
 		Access:      core.MountAccessRo,
 	}}
-	if err := setSessionContainerSettingsTo(path, original.ID, allocation, mounts, "2026-11-13T00:00:00Z"); err != nil {
+	if err := setSessionContainerSettingsTo(path, original.ID, &ValidatedContainerSettings{
+		Change:   core.ContainerSettingsChange{ResourceAllocation: allocation, Mounts: mounts},
+		Baseline: ContainerSettingsBaselineOf(&current),
+	}, "2026-11-13T00:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
 	// The converted-checkpoint publication still holds the provisioning snapshot.
@@ -790,6 +793,51 @@ func TestLostSessionBlocksDiscardWithRecoveryCopy(t *testing.T) {
 			t.Fatalf("%s blocks discard = %t, want %t", tc.id, keep, tc.want)
 		}
 	}
+}
+
+// A final capture of a Suspend accepted without origins records the origins
+// its passing preflight observed, once: what it records first stays, and the
+// consent it was accepted with is kept. A session without a stored consent, or
+// no longer Closing, records nothing.
+func TestFinalCaptureRecordsOriginsOnlyForAnAcceptanceThatRecordedNone(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	observed := map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindURL, URL: "/source/repo"}}
+	other := map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindNoOrigin}}
+	none := map[string]core.AcceptedOrigin{}
+
+	record := session("history-only", "project")
+	record.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&record))
+	historyOnly := &core.SuspendConsent{HistoryOnly: true}
+	dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, historyOnly, none, false, nil, core.CloseKindSuspend))
+	full := &core.SuspendConsent{Interrupt: true}
+	dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, full, none, false, nil, core.CloseKindSuspend))
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(record.ID, observed)), observed)
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(record.ID, other)), observed)
+	dtEqual(t, dtMust(LoadClosingAcceptedOrigins(record.ID)), observed)
+	dtEqual(t, *dtMust(LoadClosingConsent(record.ID)), *full)
+
+	recorded := session("recorded", "project")
+	recorded.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&recorded))
+	dtOK(t, SaveSuspensionIntentWithOrigins(&recorded, nil, full, other, false, nil, core.CloseKindSuspend))
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(recorded.ID, observed)), other)
+
+	noConsent := session("no-consent", "project")
+	noConsent.State = core.SessionStateClosing
+	dtOK(t, SaveSession(&noConsent))
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(noConsent.ID, observed)), none)
+	if consent := dtMust(LoadClosingConsent(noConsent.ID)); consent != nil {
+		t.Fatalf("a session without a stored consent gained one: %+v", consent)
+	}
+
+	running := session("running", "project")
+	running.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&running))
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(running.ID, observed)), none)
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset("unknown", observed)), none)
 }
 
 // The origins a Suspend records are decided once, by the acceptance that

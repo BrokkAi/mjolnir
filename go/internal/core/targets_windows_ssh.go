@@ -268,6 +268,19 @@ func SSHWindowsDirectCommandInHome(class SshTrafficClass, ssh *SshTarget, args [
 	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
 }
 
+// WindowsHomeEntered is the line SSHWindowsDirectCommandInHomeReportingEntry
+// prints once the `cd` into the profile directory has succeeded.
+const WindowsHomeEntered = "home-entered"
+
+// SSHWindowsDirectCommandInHomeReportingEntry is SSHWindowsDirectCommandInHome
+// that prints WindowsHomeEntered after the `cd` and before the program starts.
+// A failed `cd`, like many programs, exits 1; output without that line says
+// the program never ran.
+func SSHWindowsDirectCommandInHomeReportingEntry(class SshTrafficClass, ssh *SshTarget, args []string) CommandSpec {
+	line, err := windowsDirectCommandLineInHome(args, "echo "+WindowsHomeEntered+"&& ")
+	return windowsSSHCommand(class, ssh, windowsDirect(line, err))
+}
+
 // SSHWindowsSystemTarCommandInHome runs the OS-provided tar, independent of PATH.
 func SSHWindowsSystemTarCommandInHome(class SshTrafficClass, ssh *SshTarget, args []string) CommandSpec {
 	argv := append([]string{"tar.exe"}, args...)
@@ -285,13 +298,19 @@ func SSHWindowsSystemTarCommandInHome(class SshTrafficClass, ssh *SshTarget, arg
 // WindowsDirectCommandLineInHome is WindowsDirectCommandLine after a change
 // into the profile directory.
 func WindowsDirectCommandLineInHome(args []string) (string, error) {
+	return windowsDirectCommandLineInHome(args, "")
+}
+
+// windowsDirectCommandLineInHome runs between the `cd` and the program,
+// joined by `&&` so each step runs only after the one before it succeeded.
+func windowsDirectCommandLineInHome(args []string, between string) (string, error) {
 	// The builder keeps `cmd.exe` from expanding the caller's arguments; the
 	// `%USERPROFILE%` here is the one expansion we want.
 	direct, err := WindowsDirectCommandLine(args)
 	if err != nil {
 		return "", err
 	}
-	line := `cd /d "%USERPROFILE%" && ` + direct
+	line := `cd /d "%USERPROFILE%" && ` + between + direct
 	if count := utf8.RuneCountInString(line); count > WindowsCmdMaxChars {
 		return "", fmt.Errorf("Windows command line is %d characters, over cmd.exe's limit of %d", count, WindowsCmdMaxChars)
 	}

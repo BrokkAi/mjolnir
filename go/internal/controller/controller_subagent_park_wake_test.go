@@ -475,7 +475,7 @@ func wakingControllerWithRelay(t *testing.T, root string, startupDelayMs uint64,
 	}
 	home := filepath.Join(root, "profile")
 	requireNoError(t, os.MkdirAll(home, 0o777))
-	controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	controller.Config.Profiles["codex"] = loggedInCodexProfile(t, home)
 	return controller
 }
 
@@ -1542,6 +1542,11 @@ func TestSlowUnparkReleasesHandoffAndItsNextActorPreservesTheLiveBoot(t *testing
 		}
 		if result.err == nil || !strings.Contains(result.err.Error(), "cancelled") {
 			t.Fatalf("%v", result.err)
+		}
+		// The next actor settles the boot, so a daemon shutdown that stopped
+		// this wake hands it over instead of reporting it.
+		if !errors.Is(result.err, ErrWakeBootPending) {
+			t.Fatalf("the live boot's wake error is not marked pending: %v", result.err)
 		}
 		state, known, err := store.LoadSessionState(core.LatchRelaySession)
 		requireNoError(t, err)

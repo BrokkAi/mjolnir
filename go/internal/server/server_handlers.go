@@ -223,7 +223,11 @@ func compareChildKey(a, b childCursor) int {
 	return strings.Compare(a.ID, b.ID)
 }
 
-func viewerSuspendedMatchesSearch(row *ViewerSession, needle string) bool {
+// viewerSuspendedMatchesSearch is whether the session, as a reader of
+// language reads it in its row and its detail (shownIn), holds needle.
+func viewerSuspendedMatchesSearch(session *ViewerSession, needle string, language l10n.Localizer) bool {
+	shown := session.shownIn(language, false)
+	row := &shown
 	matches := func(value string) bool { return strings.Contains(strings.ToLower(value), needle) }
 	for _, value := range []string{row.Title, row.ID, row.ProjectLabel, row.DisplayLocation, row.TargetID, string(row.Lifecycle), row.State, row.Activity} {
 		if matches(value) {
@@ -335,6 +339,7 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 		return nil, newApiError(http.StatusInternalServerError, "could not read viewer sessions") //l10n:ignore internal API query or server failure
 	}
 	snapshot := views.Current
+	language := requestLocalizer(ctx)
 	rows := []*ViewerSession{}
 	var feedScope browserFeedScope
 	includeExcludedChildren := false
@@ -353,12 +358,12 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 				include = viewerStoppedRoot(row)
 			}
 			if include {
-				if search == "" || viewerSuspendedMatchesSearch(row, search) {
+				if search == "" || viewerSuspendedMatchesSearch(row, search, language) {
 					rows = append(rows, row)
 				}
 				continue
 			}
-			if includeExcludedChildren && row.SubagentParentID != nil && !feedScope.includes(row.ID) && viewerSuspendedMatchesSearch(row, search) {
+			if includeExcludedChildren && row.SubagentParentID != nil && !feedScope.includes(row.ID) && viewerSuspendedMatchesSearch(row, search, language) {
 				rows = append(rows, row)
 			}
 		}
@@ -378,7 +383,7 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 	} else {
 		parent, ok := snapshot.Sessions.Get(parentID)
 		if !ok {
-			return nil, apiErrorNotFound(requestLocalizer(ctx).T("Session not found"))
+			return nil, apiErrorNotFound(language.T("Session not found"))
 		}
 		reviewerSet := make(map[string]struct{}, len(parent.ReviewerSessionIDs))
 		for _, id := range parent.ReviewerSessionIDs {
@@ -449,7 +454,7 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 	projected := make([]any, 0, len(emit))
 	interned := map[string]any{}
 	for _, row := range emit {
-		wire, err := WireRowOf(row, requestLocalizer(ctx))
+		wire, err := WireRowOf(row, language)
 		if err != nil {
 			return nil, err
 		}
@@ -563,19 +568,27 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 		if err != nil {
 			return nil, err
 		}
-		if card := session.NotificationCard; card != nil && card.Form != nil &&
-			card.ItemDestination(sessionID, len(card.Entries)) == *expected.Holder &&
-			card.Form.RequestID == *expected.RequestID && card.Form.RaisedAtMs == *expected.RaisedAtMs {
-			return JSONResponse(http.StatusOK, map[string]string{"session_id": *expected.Holder, "text": card.Form.In(requestLocalizer(ctx)).Message}), nil
-		}
-		// Other live requests can share a session. History already carries
-		// its prompt and must never satisfy a live form selector.
-		for ref := range core.PriorityReferences(snapshot.PriorityNotifications, nil) {
-			if !ref.Historical && ref.SessionID == sessionID && ref.Form != nil && ref.Form.Holder == *expected.Holder && ref.Form.RequestID == *expected.RequestID && ref.Form.RaisedAtMs == *expected.RaisedAtMs {
-				return JSONResponse(http.StatusOK, map[string]string{"session_id": ref.Form.Holder, "text": ref.Form.In(requestLocalizer(ctx)).Message}), nil
+		l := requestLocalizer(ctx)
+		message, found := func() (string, bool) {
+			if card := session.NotificationCard; card != nil && card.Form != nil &&
+				card.ItemDestination(sessionID, len(card.Entries)) == *expected.Holder &&
+				card.Form.RequestID == *expected.RequestID && card.Form.RaisedAtMs == *expected.RaisedAtMs {
+				return card.Form.In(l).Message, true
 			}
+			// Other live requests can share a session. History already carries
+			// its prompt and must never satisfy a live form selector.
+			for ref := range core.PriorityReferences(snapshot.PriorityNotifications, nil) {
+				if !ref.Historical && ref.SessionID == sessionID && ref.Form != nil && ref.Form.Holder == *expected.Holder && ref.Form.RequestID == *expected.RequestID && ref.Form.RaisedAtMs == *expected.RaisedAtMs {
+					return ref.Form.In(l).Message, true
+				}
+			}
+			return "", false
+		}()
+		if !found {
+			return nil, apiErrorNotFoundf("notification form not found")
 		}
-		return nil, apiErrorNotFoundf("notification form not found")
+		// The web viewer draws this text as it is, as readNotificationMessage's does.
+		return JSONResponse(http.StatusOK, map[string]string{"session_id": *expected.Holder, "text": core.SanitizeTerminalText(message)}), nil
 	}
 	var entry *core.NotificationStackEntry
 	{
@@ -929,10 +942,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 			}
 			selection, err := ResolvePrimarySessionSelection(ctx, NewSessionHost(created.TargetID, created.BundleID, created.ProjectDirectory, created.AdditionalMounts), backend, nil, subagents.PrimaryChoices(), created.Subagents)
 			if err != nil {
-				failure := ApiFailureFromError(ctx, err)
-				selectionFailure := newApiError(failure.Status, failure.Message)
-				selectionFailure.words = failure.Words
-				return nil, selectionFailure
+				return nil, apiErrorFromFailure(ApiFailureFromError(ctx, err))
 			}
 			created.ProfileID = selection.ProfileID
 			created.ExpectedHarness = &selection.SelectedHarness
@@ -1027,8 +1037,10 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 				autoPrimarySelection.ProfileID, model, err.Error()))
 		}
 	}
-	if _, created := decoded.(ControllerActionNew); created && accepted.Notice != nil {
-		return JSONResponse(http.StatusAccepted, map[string]string{"notice": *accepted.Notice}), nil
+	if _, created := decoded.(ControllerActionNew); created {
+		if notice := accepted.NoticeIn(requestLocalizer(ctx)); notice != nil {
+			return JSONResponse(http.StatusAccepted, map[string]string{"notice": *notice}), nil
+		}
 	}
 	return StatusResponse(http.StatusAccepted), nil
 }
@@ -1120,8 +1132,7 @@ func requestBundle(ctx context.Context, state *serverState, source string, exact
 func mutationAdmission(state *serverState, label string) (*core.UpgradeWork, error) {
 	admission, err := state.upgradeGate.EnterUnlessDraining(label)
 	if err != nil {
-		code := DaemonHandoffCode
-		return nil, newApiErrorf(http.StatusServiceUnavailable, "the Mjolnir daemon is being replaced by an upgrade; ask again").withCode(&code)
+		return nil, apiErrorFromFailure(ApiFailureHandoff())
 	}
 	return admission, nil
 }
@@ -1313,7 +1324,7 @@ func preflightNew(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, err
 	}
 	if !result.Failed {
-		return JSONResponse(http.StatusOK, result.Value), nil
+		return JSONResponse(http.StatusOK, result.Value.In(requestLocalizer(ctx))), nil
 	}
 	switch failure := result.Err.(type) {
 	case PreflightFailureTerminal:
@@ -1448,20 +1459,21 @@ func discoverProjects(ctx context.Context, state *serverState, r *http.Request) 
 		return nil, JSONDataRejection(err)
 	}
 	if err := mjimport.ValidateRequest(request); err != nil {
-		return nil, apiErrorBadRequest(mjimport.ErrorMessage(err))
+		return nil, err
 	}
 	backend, err := viewerBackend(state)
 	if err != nil {
 		return nil, err
 	}
-	result, err := preflightUntilShutdown(ctx, state, func(ctx context.Context) (InnerResult[core.ProjectDiscovery, string], error) {
-		return backend.DiscoverProjects(ctx, request)
+	direct := loopbackAuthenticated(state, r.Header)
+	result, err := preflightUntilShutdown(ctx, state, func(ctx context.Context) (InnerResult[core.ProjectDiscovery, PreflightFailureController], error) {
+		return backend.DiscoverProjects(ctx, request, direct)
 	})
 	if err != nil {
 		return nil, err
 	}
 	if result.Failed {
-		return nil, newApiError(http.StatusServiceUnavailable, result.Err)
+		return nil, newApiErrorf(http.StatusServiceUnavailable, "the controller could not look for projects")
 	}
 	return JSONResponse(http.StatusOK, result.Value), nil
 }
@@ -1960,7 +1972,7 @@ type projectCatalogQuery struct {
 
 // readProjects is `GET /api/v1/projects`.
 func readProjects(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	return catalogResponse(ctx, state, false, false)
+	return catalogResponse(ctx, state, r, false, false)
 }
 
 // refreshProjects is `POST /api/v1/projects`. Extractors: Query<ProjectCatalogQuery>.
@@ -1969,23 +1981,35 @@ func refreshProjects(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	return catalogResponse(ctx, state, true, query.Retry)
+	return catalogResponse(ctx, state, r, true, query.Retry)
 }
 
-func catalogResponse(ctx context.Context, state *serverState, refresh, retry bool) (*Response, error) {
+func catalogResponse(ctx context.Context, state *serverState, r *http.Request, refresh, retry bool) (*Response, error) {
 	backend, err := viewerBackend(state)
 	if err != nil {
 		return nil, err
 	}
-	result, err := backend.ProjectCatalog(ctx, refresh, retry)
+	direct := loopbackAuthenticated(state, r.Header)
+	result, err := backend.ProjectCatalog(ctx, refresh, retry, direct)
 	if err != nil {
 		return nil, err
 	}
 	if result.Failed {
-		slog.Warn("project catalog read failed", "error", result.Err)
 		return nil, apiErrorControllerUnavailable()
 	}
-	return JSONResponse(http.StatusOK, result.Value), nil
+	view := result.Value
+	// A failed discovery's errors name host paths and carry error chains,
+	// which are for a terminal (#2927); the daemon logged them. A browser
+	// reads how many there were. This replaces the slice, leaving the one
+	// the view shares with the controller's catalog as it was.
+	if !direct {
+		if summary := view.Status.FailureSummary(requestLocalizer(ctx)); summary != nil {
+			view.Status.Errors = []string{*summary}
+		} else {
+			view.Status.Errors = nil
+		}
+	}
+	return JSONResponse(http.StatusOK, view), nil
 }
 
 // readGitIdentity is the commit author in this host's global Git
@@ -2035,17 +2059,17 @@ func gitIdentityReadFailure(err error) *apiError {
 	return newApiErrorf(http.StatusInternalServerError, "could not read the Git identity: %v", err)
 }
 
-func askResolveSuspendBlockers(ctx context.Context, state *serverState, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
+func askResolveSuspendBlockers(ctx context.Context, state *serverState, sessionID string, direct bool) (core.ResolveSuspendBlockersResponse, error) {
 	backend, err := viewerBackend(state)
 	if err != nil {
 		return core.ResolveSuspendBlockersResponse{}, err
 	}
-	result, err := backend.ResolveSuspendBlockers(ctx, sessionID)
+	result, err := backend.ResolveSuspendBlockers(ctx, sessionID, direct)
 	if err != nil {
 		return core.ResolveSuspendBlockersResponse{}, err
 	}
 	if result.Failed {
-		return core.ResolveSuspendBlockersResponse{}, newApiError(http.StatusConflict, result.Err)
+		return core.ResolveSuspendBlockersResponse{}, newApiErrorf(http.StatusServiceUnavailable, "the controller could not fix this session's suspend blockers")
 	}
 	return result.Value, nil
 }

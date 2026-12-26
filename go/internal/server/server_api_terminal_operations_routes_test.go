@@ -53,7 +53,7 @@ func (b *terminalRecorder) TerminalSubmitSessionCommand(ctx context.Context, ses
 	return 41, nil
 }
 
-func (b *terminalRecorder) TerminalQueueStartupPrompt(ctx context.Context, sessionID string, request client.StartupPromptRequest, cancellation context.Context) error {
+func (b *terminalRecorder) TerminalQueueStartupPrompt(ctx context.Context, sessionID string, request client.StartupPromptRequest) error {
 	b.note("queue_startup_prompt(%s,%s,%s)", sessionID, request.CommandID, request.Text)
 	return b.queueFailure
 }

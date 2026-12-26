@@ -54,7 +54,7 @@ test('new session lazily loads catalogs, acknowledges a dirty repo and launches'
     json: {
       revision: 1,
       profiles: [{ id: 'p1', harness: 'fake' }],
-      targets: [{ id: 'localhost', kind: 'local', requires_project_directory: true, availability: 'ready' }],
+      targets: [{ id: 'localhost', kind: 'local', offers_attached_directories: false, requires_project_directory: true, availability: 'ready' }],
       bundles: [],
       default: { profile_id: 'p1', target_id: 'localhost' },
     },
@@ -136,8 +136,8 @@ test('additional mounts serialize with the exact read_only wire shape', async ({
       revision: 1,
       profiles: [{ id: 'p1', harness: 'fake' }],
       targets: [
-        { id: 'localhost', kind: 'local', requires_project_directory: false, availability: 'ready' },
-        { id: 'pod', kind: 'container', requires_project_directory: false, availability: 'ready' },
+        { id: 'localhost', kind: 'local', offers_attached_directories: true, requires_project_directory: false, availability: 'ready' },
+        { id: 'pod', kind: 'container', offers_attached_directories: true, requires_project_directory: false, availability: 'ready' },
       ],
       bundles: [{ id: 'b1', primary_repository: 'r1', repositories: [{ id: 'r1', destination: '/dest' }] }],
       default: { profile_id: 'p1', target_id: 'pod' },

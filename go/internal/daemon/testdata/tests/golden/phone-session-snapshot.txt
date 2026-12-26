@@ -855,6 +855,7 @@
     "subagent_parent_id": "session-1",
     "subagent_task_name": "piece",
     "borrowed_workspace": true,
+    "move_keeps_target": {},
     "harness_kind": "codex",
     "profile_id": "codex",
     "bundle_id": "project",
@@ -1608,6 +1609,24 @@
     "interrupt_all": false
   },
   "activity": "<relative activity clock>"
+}
+=== conversation preview in each reader's language (1 wire preview per language) ===
+{
+  "en": [
+    "Mjolnir: Settings",
+    "Message from your parent agent: hello",
+    "Agent: done"
+  ],
+  "fr": [
+    "Mjolnir: Paramètres",
+    "Message de votre agent parent: hello",
+    "Agent: done"
+  ],
+  "es": [
+    "Mjolnir: Configuración",
+    "Mensaje de tu agente principal: hello",
+    "Agente: done"
+  ]
 }
 === phone launch before provisioning completes (1 session card and action) ===
 {

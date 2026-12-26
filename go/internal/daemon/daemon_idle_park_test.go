@@ -30,10 +30,29 @@ func saveTopLevel(t *testing.T, id string, state core.SessionState) core.Session
 	return record
 }
 
+func seedCodexLogin(t *testing.T, home string) {
+	t.Helper()
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"OPENAI_API_KEY":"test-key"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loggedInCodexProfile(t *testing.T, home string) core.HarnessProfile {
+	t.Helper()
+	seedCodexLogin(t, home)
+	return core.NewHarnessProfile(core.HarnessKindCodex, home)
+}
+
 // configureTopLevel writes the configuration saveTopLevel's sessions name.
 func configureTopLevel(t *testing.T, harness core.HarnessKind) {
 	t.Helper()
 	repo, home := t.TempDir(), t.TempDir()
+	if harness == core.HarnessKindCodex {
+		seedCodexLogin(t, home)
+	}
 	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		config.Profiles["codex"] = core.NewHarnessProfile(harness, home)
 		config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Local: &repo, Destination: "app"}}}
@@ -419,7 +438,7 @@ func TestAPromptQueuedDuringAParkIsDeliveredOnce(t *testing.T) {
 	gate := state.startupDeliveryGate(record.ID)
 	gate.Lock()
 	request := queuedPromptAction("parked-once")
-	if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request, startupCancellation(t)); err != nil {
+	if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request); err != nil {
 		t.Fatal(err)
 	}
 	close(stop)
@@ -460,7 +479,7 @@ func TestAQueuedPromptReturnsToTheDraftWhenTheSessionCannotStart(t *testing.T) {
 		state := testRuntimeStateLoadingTheStore(t)
 		request := queuedPromptAction("return to draft")
 		request.CommandID = "queued-" + id
-		if err := state.TerminalQueueStartupPrompt(t.Context(), id, request, startupCancellation(t)); err != nil {
+		if err := state.TerminalQueueStartupPrompt(t.Context(), id, request); err != nil {
 			t.Fatal(err)
 		}
 		return state, request
@@ -477,15 +496,21 @@ func TestAQueuedPromptReturnsToTheDraftWhenTheSessionCannotStart(t *testing.T) {
 		})
 	})
 	t.Run("handoff", func(t *testing.T) {
+		logs := startupRetryLogs(t)
 		core.UpgradeGate().BeginDraining()
 		defer core.UpgradeGate().ExpireDrainForTest()
 		state, request := queue(t, "handed-over")
-		waitForStartupPause(t, state)
+		pollDaemonTest(t, daemonTestWait, "the queue to wait for the handoff", func() bool {
+			return startupLogLines(logs, "DEBUG", "startup delivery waits for a daemon upgrade handoff") > 0
+		})
 		if err := state.cancelAndJoinStartupPrompts(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if pending, err := store.NextStartupDelivery("handed-over"); err != nil || pending == nil || pending.CommandID != request.CommandID {
 			t.Fatalf("the queued prompt = %+v, %v; want it kept", pending, err)
+		}
+		if texts := noticeTexts(state); len(texts) != 0 {
+			t.Errorf("notices = %q, want none", texts)
 		}
 	})
 }

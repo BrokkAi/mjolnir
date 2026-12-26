@@ -115,6 +115,11 @@ func TestCancelSuspendMissingCheckout(t *testing.T) {
 				if !ok || !strings.Contains(refusal.Error(), path) || record.LastError == nil || !strings.Contains(*record.LastError, path) {
 					t.Fatalf("failure=%v, last error=%v", err, record.LastError)
 				}
+				// The refusal names every way on, so the published failure
+				// must not add advice to retry Suspend.
+				if !refusal.IsFinal() {
+					t.Fatalf("refusal invites a retry: %v", refusal)
+				}
 			}
 			for _, name := range []string{core.WorkerSuspendAccepted, core.WorkerSuspendRestart, core.WorkerSuspendReceipt, core.WorkerLaunchStateFile} {
 				lifecycleCRequireAbsent(t, filepath.Join(root, name), name)
@@ -188,6 +193,9 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") || !strings.Contains(err.Error(), "earlier checkpoint") || strings.Contains(err.Error(), "source repository") {
 			t.Fatalf("want refusal preserving the older archive, got %v, %v", prior, err)
 		}
+		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() {
+			t.Fatalf("refusal invites a retry: %v", err)
+		}
 	}
 	t.Run("older archive and no mirror", checkArchive)
 	// An ordinary sync already past its last cancellation point can still
@@ -256,6 +264,9 @@ func TestSuspendMissingCheckoutPriorGit(t *testing.T) {
 		prior, err := ctl.loadSuspendPriorGit(id, source, repos, core.ProcessExecutor{})
 		if prior != nil || err == nil || !strings.Contains(err.Error(), "--history-only") {
 			t.Fatalf("want refusal preserving saved Git, got %v, %v", prior, err)
+		}
+		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() {
+			t.Fatalf("refusal invites a retry: %v", err)
 		}
 		cause := err
 		record, err := store.LoadPublishedGeneration(id)

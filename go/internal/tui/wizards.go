@@ -150,13 +150,13 @@ const projectDirectoryCheckTTL = 60 * time.Second
 
 // WorktreeDirectoryCheck is the background check of a bare project
 // directory (Rust's `(String, String, ManagedWorktreeOptions, bool)`): the
-// target and directory it ran against, the checkout options, and whether
-// creation will turn review off.
+// target and directory it ran against, the checkout options, and any
+// notice explaining why review will be off.
 type WorktreeDirectoryCheck struct {
-	TargetID       string
-	Directory      string
-	Options        core.ManagedWorktreeOptions
-	ReviewTurnsOff bool
+	TargetID     string
+	Directory    string
+	Options      core.ManagedWorktreeOptions
+	ReviewNotice *string
 }
 
 // projectRequest is the project creation or removal a new-session draft waits
@@ -261,12 +261,14 @@ type ProfileChoice struct {
 	ID string
 	// ExpectedProvider pins the provider selected for an automatic Move.
 	ExpectedProvider core.QuotaProvider
-	// Target and ConfigRevision are the target an automatic Move's account
-	// was drawn for and the configuration it was drawn under. The account
-	// holds only for that target; on the profile and target steps also only
-	// under that configuration, since the client cannot tell which of its
-	// facts the daemon's draw read.
+	// Target, Settings and ConfigRevision are the target an automatic Move's
+	// account was drawn for, the attached directories and size the draw
+	// named, and the configuration it was drawn under. The account holds
+	// only for that target; on the profile and target steps also only for
+	// those settings and that configuration, since the client cannot tell
+	// which of its facts the daemon's draw read.
 	Target         string
+	Settings       moveDrawSettings
 	ConfigRevision uint64
 	// Invalid requires a fresh choice after the account or provider is lost.
 	Invalid bool
@@ -299,10 +301,31 @@ type profileSelectionNotice struct {
 // providerSelectionRequestsEqual is Rust's derived PartialEq of
 // ProviderProfileSelectionRequest: the provider and optional ids.
 func providerSelectionRequestsEqual(a, b *client.ProviderProfileSelectionRequest) bool {
-	return a.BundleID == b.BundleID && a.HasAdditionalMounts == b.HasAdditionalMounts && a.Provider == b.Provider &&
+	return a.BundleID == b.BundleID && drawSettingsOf(a).equal(drawSettingsOf(b)) && a.Provider == b.Provider &&
 		wizardOptionalStringsEqual(a.ProfileID, b.ProfileID) &&
 		wizardOptionalStringsEqual(a.TargetTemplateID, b.TargetTemplateID) &&
 		wizardOptionalStringsEqual(a.MoveSessionID, b.MoveSessionID)
+}
+
+// moveDrawSettings are the container settings a draw names: whether the
+// workspace has attached directories and, for a Move, the directories and size
+// it will carry. A change to any of them is a different question for the daemon.
+type moveDrawSettings struct {
+	hasMounts bool
+	mounts    *[]core.AdditionalMount
+	size      core.SessionResourceAllocation
+	clearSize bool
+}
+
+func drawSettingsOf(request *client.ProviderProfileSelectionRequest) moveDrawSettings {
+	return moveDrawSettings{request.HasAdditionalMounts, request.AdditionalMounts, request.ResourceAllocation, request.ClearResourceAllocation}
+}
+
+func (a moveDrawSettings) equal(b moveDrawSettings) bool {
+	if a.hasMounts != b.hasMounts || a.clearSize != b.clearSize || !reflect.DeepEqual(a.size, b.size) || (a.mounts == nil) != (b.mounts == nil) {
+		return false
+	}
+	return a.mounts == nil || slices.Equal(*a.mounts, *b.mounts)
 }
 
 // ProfilePickerItem is one row of the new-session profile picker:
@@ -544,12 +567,26 @@ func (w *NewWizard) providerSelectionRequest(dashboard *DashboardState) *client.
 		if provider := w.selectedProvider(dashboard); provider != nil {
 			return &client.ProviderProfileSelectionRequest{Provider: provider}
 		}
-	case WizardStepTarget:
+	case WizardStepTarget, WizardStepReview:
 		if resolved := w.resolvedProfile; resolved != nil {
 			id, target := resolved.id, w.target
-			return &client.ProviderProfileSelectionRequest{
+			request := &client.ProviderProfileSelectionRequest{
 				Provider: resolved.provider, ProfileID: &id, TargetTemplateID: &target,
 			}
+			// Before Bundle, the draft holds only a suggested project. It must
+			// not prevent reaching the page where a different one can be chosen.
+			if w.step == WizardStepTarget {
+				return request
+			}
+			if t, ok := dashboard.config.Get().Targets[target]; ok && !core.IsBareProjectTarget(t) {
+				request.BundleID = w.bundle
+				mounts, _ := dashboard.launchMounts(w)
+				request.HasAdditionalMounts = len(mounts) > 0
+			}
+			if resolved.confirmed.answers(request, dashboard.config.Revision()) {
+				return nil
+			}
+			return request
 		}
 	default:
 	}
@@ -622,11 +659,26 @@ func (w *NewWizard) selectedProfileLabel(dashboard *DashboardState) string {
 	return w.profile.ID
 }
 
-// newWizardResolvedProfile is the profile the daemon chose for a provider,
-// with that provider (Rust's `(String, QuotaProvider)`).
+// providerDraw is one provider question and the configuration revision it was asked under.
+type providerDraw struct {
+	request  client.ProviderProfileSelectionRequest
+	revision uint64
+}
+
+func (draw providerDraw) answers(request *client.ProviderProfileSelectionRequest, revision uint64) bool {
+	return request != nil && draw.revision == revision && providerSelectionRequestsEqual(&draw.request, request)
+}
+
+type providerRefusal struct {
+	providerDraw
+	message string
+}
+
 type newWizardResolvedProfile struct {
-	id       string
-	provider core.QuotaProvider
+	confirmed providerDraw
+	refused   *providerRefusal
+	id        string
+	provider  core.QuotaProvider
 }
 
 // effectiveExpandedProviders moves explicitly expanded resolving groups to
@@ -666,7 +718,7 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		maps.Equal(w.expandedProviders, other.expandedProviders) &&
 		w.focusedProvider == other.focusedProvider &&
 		wizardProviderSelectionsEqual(w.profileSelectionRequest, other.profileSelectionRequest) &&
-		wizardOptionalEqual(w.resolvedProfile, other.resolvedProfile) &&
+		wizardResolvedProfilesEqual(w.resolvedProfile, other.resolvedProfile) &&
 		w.bundle == other.bundle &&
 		w.target == other.target &&
 		w.profileStepSkipped == other.profileStepSkipped &&
@@ -700,6 +752,26 @@ func wizardProviderSelectionsEqual(left, right *ProviderSelection) bool {
 	}
 	return left.Generation == right.Generation && providerSelectionRequestsEqual(&left.Request, &right.Request) &&
 		left.ConfigRevision == right.ConfigRevision
+}
+
+// wizardResolvedProfilesEqual compares two resolved provider profiles by
+// value: the request each answered holds optional strings, which == would
+// compare by address.
+func wizardResolvedProfilesEqual(left, right *newWizardResolvedProfile) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	if left.id != right.id || left.provider != right.provider || !left.confirmed.answers(&right.confirmed.request, right.confirmed.revision) {
+		return false
+	}
+	return providerRefusalsEqual(left.refused, right.refused)
+}
+
+func providerRefusalsEqual(a, b *providerRefusal) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.message == b.message && a.answers(&b.request, b.revision)
 }
 
 // wizardOptionalEqual compares two Rust `Option<T>` values of a comparable T.
@@ -861,22 +933,20 @@ func (w *NewWizard) selectedWorktreeOptions() (core.ManagedWorktreeOptions, bool
 	return options, ok
 }
 
-// selectedReviewTurnsOff reports whether creating this session turns its
-// review off.
-func (w *NewWizard) selectedReviewTurnsOff() bool {
-	_, reviewTurnsOff, ok := w.selectedDirectoryCheck()
-	return ok && reviewTurnsOff
+func (w *NewWizard) selectedReviewNotice() *string {
+	_, notice, _ := w.selectedDirectoryCheck()
+	return notice
 }
 
 // selectedDirectoryCheck is the directory check, only while it still
 // matches the selection.
-func (w *NewWizard) selectedDirectoryCheck() (core.ManagedWorktreeOptions, bool, bool) {
+func (w *NewWizard) selectedDirectoryCheck() (core.ManagedWorktreeOptions, *string, bool) {
 	targetID := w.target
 	check := w.worktreeOptions
 	if check == nil || check.TargetID != targetID || check.Directory != strings.TrimSpace(w.projectDirectory.Value()) {
-		return core.ManagedWorktreeOptions{}, false, false
+		return core.ManagedWorktreeOptions{}, nil, false
 	}
-	return check.Options, check.ReviewTurnsOff, true
+	return check.Options, check.ReviewNotice, true
 }
 
 func (w *NewWizard) prepareDialogState() {
@@ -1045,6 +1115,7 @@ type ResumeWizard struct {
 	// preparationError is a failed preparation, which remains visible in the
 	// review modal so retry is an explicit, single action.
 	preparationError PreparationIssue
+	drawRefusal      *providerRefusal
 	consent          moveConsent
 	preflightError   *string
 	step             WizardStep
@@ -1088,6 +1159,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		wizardOptionalEqual(w.preparationRequestID, other.preparationRequestID) &&
 		w.pathCheck == other.pathCheck &&
 		wizardOptionalStringsEqual(w.preflightError, other.preflightError) &&
+		providerRefusalsEqual(w.drawRefusal, other.drawRefusal) &&
 		w.preparationError == other.preparationError &&
 		reflect.DeepEqual(w.consent, other.consent) &&
 		w.step == other.step &&
@@ -1104,7 +1176,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 }
 
 func profilePickersEqual(left, right profilePicker) bool {
-	return left.profile == right.profile && left.moveSessionID == right.moveSessionID && maps.Equal(left.expandedProviders, right.expandedProviders) && left.focusedProvider == right.focusedProvider && wizardProviderSelectionsEqual(left.profileSelectionRequest, right.profileSelectionRequest) && wizardOptionalEqual(left.resolvedProfile, right.resolvedProfile)
+	return left.profile == right.profile && left.moveSessionID == right.moveSessionID && maps.Equal(left.expandedProviders, right.expandedProviders) && left.focusedProvider == right.focusedProvider && wizardProviderSelectionsEqual(left.profileSelectionRequest, right.profileSelectionRequest) && wizardResolvedProfilesEqual(left.resolvedProfile, right.resolvedProfile)
 }
 
 func removeSelectedMount(mounts *MountWizard) {

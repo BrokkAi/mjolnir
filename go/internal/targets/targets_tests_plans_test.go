@@ -1920,34 +1920,38 @@ func TestHostCapacityCountsZfsArcAboveItsMinimumAsAvailableMemory(t *testing.T) 
 	}
 }
 
-// The host probe measures storage and still samples CPU and memory: the
-// storage loop must not leave its paths where the resource script reads its
+// The host probes sample CPU and memory and measure storage, each by its own
+// command, so a `df` that hangs on one path cannot cost the host its CPU and
+// memory reading, and the storage paths cannot reach the resource script's
 // optional /proc override.
 // Hard-won: 540c9202: full-disk hosts stopped workers while recovery retried writes endlessly.
 func TestHostCapacityProbeMeasuresStorageBesideCPUAndMemory(t *testing.T) {
 	skipUnlessLinux(t)
 	directory := t.TempDir()
 	ssh := core.SshTarget{Destination: "host", SSHArgs: []string{}}
-	remote := SSHHostCapacityCommand(&ssh, []string{filepath.Join(directory, "missing"), ".cache/mjolnir"})
 	// Run the remote words locally rather than over SSH.
-	words := lastArg(&remote)
-	command := core.NewCommandSpec("sh", []string{"-c", words}).WithPurpose("test host probe")
-	output, err := core.ProcessExecutor{}.Execute(&command)
-	if err != nil {
-		t.Fatal(err)
+	runRemote := func(remote core.CommandSpec) []byte {
+		t.Helper()
+		command := core.NewCommandSpec("sh", []string{"-c", lastArg(&remote)}).WithPurpose("test host probe")
+		output, err := core.ProcessExecutor{}.Execute(&command)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if output.Status != 0 {
+			t.Fatalf("%d: %s", output.Status, output.Stderr)
+		}
+		return output.Stdout
 	}
-	if output.Status != 0 {
-		t.Fatalf("%d: %s", output.Status, output.Stderr)
-	}
-	usage, err := ParseHostCapacity(output.Stdout, "host")
+	usage, err := ParseHostCapacity(runRemote(SSHHostCapacityCommand(&ssh)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if usage.MemoryTotalBytes == 0 {
 		t.Fatalf("%+v", usage)
 	}
-	if len(usage.Storage) == 0 || usage.Storage[0].Filesystems[0].TotalBytes == 0 {
-		t.Fatalf("%+v", usage.Storage)
+	storage := StorageSamples(runRemote(SSHHostStorageCommand(&ssh, []string{filepath.Join(directory, "missing"), ".cache/mjolnir"})), "host")
+	if len(storage) == 0 || storage[0].Filesystems[0].TotalBytes == 0 {
+		t.Fatalf("%+v", storage)
 	}
 	if usage.MemoryPool {
 		t.Fatal("a host's RAM read as a pool")
@@ -1962,18 +1966,18 @@ func TestHostCapacityProbeMeasuresStorageBesideCPUAndMemory(t *testing.T) {
 	writeExecutable(t, engine, "#!/bin/sh\nprintf '{\\n \"engine_version\":\"2.70.0\",\"state_format\":1,\"firecracker_version\":\"1.18.0\",\"kernel_version\":\"6.18.56\",\\n \"memory_pool_total_mib\":49152,\"memory_pool_free_mib\":45054,\"slots_in_use\":1,\"slots_total\":80,\"cpus\":16}\\n'\n")
 	fakes := t.TempDir()
 	core.InstallFakeCommand(fakes, "sudo", "#!/bin/sh\nshift\nexec \"$@\"\n")
-	nitro := SSHNitroHostCapacityCommand(&ssh, []string{".cache/mjolnir"})
+	nitro := SSHNitroHostCapacityCommand(&ssh)
 	probe := core.NewCommandSpec("sh", []string{"-c", lastArg(&nitro)}).WithPurpose("test Nitro host probe")
 	probe.Env["HOME"] = home
 	probe.Env["PATH"] = fakes + ":/usr/bin:/bin"
-	output, err = core.ProcessExecutor{}.Execute(&probe)
+	output, err := core.ProcessExecutor{}.Execute(&probe)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if output.Status != 0 {
 		t.Fatalf("%d: %s", output.Status, output.Stderr)
 	}
-	usage, err = ParseHostCapacity(output.Stdout, "host")
+	usage, err = ParseHostCapacity(output.Stdout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2298,7 +2302,7 @@ func TestAWSCloneReceivesGithubTokenOnStdinOnly(t *testing.T) {
 	token := "ghs_secret-token"
 	repositories := testBundle()
 	repositories.Repositories[0].URL = stringPointer("https://github.com/example/app.git")
-	plan, err := ProvisionOnLocatorPlan(locator, testSession, &repositories, &token)
+	plan, err := ProvisionOnLocatorPlan(locator, testSession, &repositories, core.FixedGithubToken(&token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2375,9 +2379,12 @@ func TestCheckoutAuthenticationUsesRealGitWithoutPersistingTheToken(t *testing.T
 	bundle := testBundle()
 	bundle.Repositories[0].URL = stringPointer("https://github.com/example/app.git")
 	bundle.Repositories[1].URL = stringPointer("https://example.invalid/non-github.git")
-	commands := CloneCommands(&bundle, "/workspace", &token, func(args []string) core.CommandSpec {
+	commands, err := CloneCommands(&bundle, "/workspace", core.FixedGithubToken(&token), func(args []string) core.CommandSpec {
 		return core.NewCommandSpec(args[0], args[1:])
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if input, ok := findPurpose(t, commands, "clone app").SensitiveStdin(); !ok || string(input) != "checkout-only-secret\n" {
 		t.Fatalf("%q %v", input, ok)
 	}
@@ -2398,7 +2405,10 @@ func cutoffBundle(reference *string) core.ProjectBundleSpec {
 func TestAHistoryCutoffInitializesAndFetchesByObjectIDInsteadOfCloning(t *testing.T) {
 	wrap := func(args []string) core.CommandSpec { return core.NewCommandSpec(args[0], args[1:]) }
 	bundle := cutoffBundle(nil)
-	commands := CloneCommands(&bundle, "/workspace", nil, wrap)
+	commands, err := CloneCommands(&bundle, "/workspace", nil, wrap)
+	if err != nil {
+		t.Fatal(err)
+	}
 	argv := make([]string, 0, len(commands))
 	for _, command := range commands {
 		argv = append(argv, strings.Join(append([]string{command.Program}, command.Args...), " "))
@@ -2427,7 +2437,10 @@ func TestAHistoryCutoffInitializesAndFetchesByObjectIDInsteadOfCloning(t *testin
 	}
 
 	bundle = cutoffBundle(stringPointer("/run/hel/git-cache/key.git"))
-	commands = CloneCommands(&bundle, "/workspace", nil, wrap)
+	commands, err = CloneCommands(&bundle, "/workspace", nil, wrap)
+	if err != nil {
+		t.Fatal(err)
+	}
 	argv = make([]string, 0, len(commands))
 	for _, command := range commands {
 		argv = append(argv, strings.Join(append([]string{command.Program}, command.Args...), " "))
@@ -2448,7 +2461,7 @@ func TestAWSCutoffFetchReceivesGithubTokenOnStdinOnly(t *testing.T) {
 	token := "ghs_secret-token"
 	repositories := cutoffBundle(nil)
 	repositories.Repositories[0].URL = stringPointer("https://github.com/example/app.git")
-	plan, err := ProvisionOnLocatorPlan(awsLocator(), testSession, &repositories, &token)
+	plan, err := ProvisionOnLocatorPlan(awsLocator(), testSession, &repositories, core.FixedGithubToken(&token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2468,7 +2481,7 @@ func TestAWSCutoffFetchReceivesGithubTokenOnStdinOnly(t *testing.T) {
 		t.Fatal("the rendered plan leaks the token")
 	}
 	repositories.Repositories[0].Reference = stringPointer("/run/hel/git-cache/key.git")
-	cached, err := ProvisionOnLocatorPlan(awsLocator(), testSession, &repositories, &token)
+	cached, err := ProvisionOnLocatorPlan(awsLocator(), testSession, &repositories, core.FixedGithubToken(&token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2564,7 +2577,7 @@ func TestHostCapacityProbeReadsTheWorkspacePrefixBelowHome(t *testing.T) {
 		config.Targets = map[string]core.TargetTemplate{"box": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: prefix}}
 		var state core.StateState
 		hosts := DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
-		if len(hosts) != 1 || len(hosts[0].Probes) != 1 {
+		if len(hosts) != 1 || len(hosts[0].Probes) != 1 || len(hosts[0].StorageProbes) != 1 {
 			t.Fatalf("%q: %+v", prefix, hosts)
 		}
 		paths := hosts[0].StableIdentity.Connections[0].Paths

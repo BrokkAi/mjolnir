@@ -3,33 +3,13 @@ package targets
 import (
 	"fmt"
 	"iter"
+	"log/slog"
 	"os"
 	"slices"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
-
-// The directories the live sessions on one target write to.
-func sessionStoragePaths(state *core.StateState, targetID string) []string {
-	paths := []string{}
-	for _, session := range state.Sessions.All() {
-		if session.TargetTemplateID != targetID || !session.State.IsActive() {
-			continue
-		}
-		checkout, err := state.Checkout(session.ID)
-		if err != nil || session.Target == nil {
-			continue
-		}
-		var projectDirectory *string
-		if directory, ok := checkout.ProjectDirectory(); ok {
-			projectDirectory = &directory
-		}
-		storage := core.SessionStoragePathsOf(session.Target, session.ID, projectDirectory)
-		paths = append(paths, storage.All()...)
-	}
-	return paths
-}
 
 // CapacityHosts groups the configured targets by the host or AWS fleet they
 // deploy to. It is the one owner of which capacity entry a target belongs to:
@@ -147,32 +127,182 @@ func StoredTargets(config *core.Config) core.Config {
 // readLocalStoragePaths supplies the local mbx paths and must not be nil.
 //
 // Every host CapacityHosts groups keeps its own paths. A runtime's own paths
-// (engine storage, worker roots, workspace prefix, build cache) are measured
-// while StoredTargets keeps it or a session still runs on it: a switched-off
-// runtime's sessions keep writing there. That is the session-record input
-// CapacityHosts reads for a Nitro host's memory. The first session on a
-// switched-off runtime and the end of its last change the schedule identity
-// once; the reading survives, because SameSource ignores paths.
+// (worker roots, workspace prefix, build cache) are measured while
+// StoredTargets keeps it. A live session brings the paths it writes to
+// whatever its target is configured as now (core.StateState.SessionStorage,
+// which needs state's environment-owner bindings): its engine storage, worker
+// root, project directory, staged profile and recorded build cache. They are
+// measured on the host the session's locator names, on every probe of it. A
+// host no configured target reaches (the target was removed or now points
+// elsewhere) is measured through an entry of its own, which has no targets and
+// is not published.
 func DeploymentCapacityTargets(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
 	hosts := CapacityHosts(config, state.Sessions.Values())
 	stored := StoredTargets(config)
 	measured := func(targetID string) bool {
 		_, offered := stored.Targets[targetID]
-		return offered || hasActiveSession(state.Sessions.Values(), targetID)
+		return offered
 	}
+	live := liveSessionStorage(state)
+	hosts = append(hosts, live.uncoveredHosts(hosts, config)...)
 	for index := range hosts {
 		host := &hosts[index]
-		host.Probes, host.LocalStoragePaths = []core.CommandSpec{}, []string{}
+		host.Probes, host.StorageProbes, host.LocalStoragePaths = []core.CommandSpec{}, []core.CommandSpec{}, []string{}
 		switch {
 		case host.Kind == core.DeploymentCapacityKindAwsFleet:
 			addFleetProbes(host, config, state)
 		case host.Local:
-			addLocalStoragePaths(host, config, state, measured, readLocalStoragePaths)
+			addLocalStoragePaths(host, config, live.local, measured, readLocalStoragePaths)
 		default:
-			addSSHHostProbes(host, config, state, measured)
+			addSSHHostProbes(host, config, live.ssh, measured)
 		}
 	}
 	return hosts
+}
+
+// liveStorage is what the live sessions write to: on this machine, and on
+// each SSH host by the storage board's name for it. An SSH host can be named
+// "local" too, so which machine a session runs on comes from its locator, not
+// from that name.
+type liveStorage struct {
+	local []string
+	ssh   map[string][]string
+	// sessions are the sessions on each SSH host, by ID. The first whose
+	// recorded connection resolves reaches a host no configured target does.
+	sessions map[string][]*core.SessionRecord
+}
+
+// liveSessionStorage reads each active session's paths once. A session that
+// has recorded no target yet is still being provisioned. An EC2 session is
+// measured through its fleet's probe.
+func liveSessionStorage(state *core.StateState) liveStorage {
+	live := liveStorage{local: []string{}, ssh: map[string][]string{}, sessions: map[string][]*core.SessionRecord{}}
+	sessions := slices.SortedFunc(state.Sessions.Values(), func(a, b *core.SessionRecord) int { return strings.Compare(a.ID, b.ID) })
+	for _, session := range sessions {
+		if !session.State.IsActive() || session.Target == nil {
+			continue
+		}
+		var local bool
+		switch session.Target.(type) {
+		case core.TargetLocatorLocalBare, core.TargetLocatorLocalPodman, core.TargetLocatorLocalDocker, core.TargetLocatorAppleContainer:
+			local = true
+		case core.TargetLocatorSshHostBare, core.TargetLocatorSshBare, core.TargetLocatorSshPodman, core.TargetLocatorSshDocker,
+			core.TargetLocatorSshAppleContainer, core.TargetLocatorSshNitro:
+			local = false
+		case core.TargetLocatorAwsEc2:
+			continue
+		}
+		storage, err := state.SessionStorage(session)
+		if err != nil {
+			// Every live session has an environment binding; one without
+			// is a broken invariant, and its directories go unmeasured.
+			// This runs on every probe refresh, so it is not a WARN that
+			// would repeat for the same session.
+			slog.Debug("a live session's storage cannot be measured", "session_id", session.ID, "error", err)
+			continue
+		}
+		if local {
+			live.local = append(live.local, storage.Measured()...)
+			continue
+		}
+		live.ssh[storage.Host] = append(live.ssh[storage.Host], storage.Measured()...)
+		live.sessions[storage.Host] = append(live.sessions[storage.Host], session)
+	}
+	live.local = slices.DeleteFunc(sortedDedup(live.local), func(path string) bool { return path == "" })
+	for host, paths := range live.ssh {
+		live.ssh[host] = slices.DeleteFunc(sortedDedup(paths), func(path string) bool { return path == "" })
+	}
+	return live
+}
+
+// uncoveredHosts are the entries for hosts that live sessions write to and no
+// entry of hosts probes: the local machine when no configured target is local,
+// and each SSH host no configured connection reaches.
+func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, config *core.Config) []core.DeploymentCapacityTarget {
+	localCovered, sshCovered := false, map[string]bool{}
+	for index := range hosts {
+		host := &hosts[index]
+		switch {
+		case host.Local:
+			localCovered = true
+		case host.Kind == core.DeploymentCapacityKindHost:
+			for _, connection := range host.StableIdentity.Connections {
+				sshCovered[core.SSHHostName(connection.SSH.Destination)] = true
+			}
+		}
+	}
+	extra := []core.DeploymentCapacityTarget{}
+	if len(l.local) != 0 && !localCovered {
+		extra = append(extra, core.DeploymentCapacityTarget{
+			ID: core.LocalCapacityHostID, Host: "local", Local: true, Kind: core.DeploymentCapacityKindHost,
+			TargetIDs: []string{},
+			StableIdentity: &core.HostCapacityIdentity{
+				Connections: []core.HostCapacityConnection{}, LocalTemplatePaths: []string{},
+			},
+		})
+	}
+	for _, name := range sortedKeys(l.ssh) {
+		if sshCovered[name] {
+			continue
+		}
+		host := core.DeploymentCapacityTarget{
+			ID: core.SSHCapacityHostID(name), Host: name, Kind: core.DeploymentCapacityKindHost, TargetIDs: []string{},
+			StableIdentity: &core.HostCapacityIdentity{
+				Connections: []core.HostCapacityConnection{}, LocalTemplatePaths: []string{},
+			},
+		}
+		connections, err := l.connectionsTo(name, config)
+		switch {
+		case err != nil:
+			message := err.Error()
+			host.ProbeError = &message
+		case len(connections) == 0:
+			// The capacity probe is a POSIX script, as for a configured
+			// Windows host.
+			continue
+		default:
+			for _, connection := range connections {
+				host.StableIdentity.Connections = append(host.StableIdentity.Connections, core.HostCapacityConnection{SSH: connection})
+			}
+		}
+		extra = append(extra, host)
+	}
+	return extra
+}
+
+// connectionsTo are the distinct SSH connections the sessions on the host
+// name recorded, in session ID order, that resolve to that host: alternative
+// probes, so one login that stops working does not leave the host unmeasured.
+// None, without an error, when every such connection is to a Windows host,
+// which no probe samples. It fails only when no session's connection resolves
+// to name.
+func (l liveStorage) connectionsTo(name string, config *core.Config) ([]core.SshTarget, error) {
+	var failures []string
+	connections, resolved := []core.SshTarget{}, false
+	for _, session := range l.sessions[name] {
+		locator, err := BackendLocator(session.Target, session, config)
+		switch {
+		case err != nil:
+			failures = append(failures, fmt.Sprintf("session %s: %v", session.ID, err))
+		case locator.SSH == nil:
+			failures = append(failures, fmt.Sprintf("session %s: no SSH connection", session.ID))
+		case core.SSHHostName(locator.SSH.Destination) != name:
+			// A session that recorded no connection takes its target's
+			// current one, which can be another host.
+			failures = append(failures, fmt.Sprintf("session %s: its target now connects to %s", session.ID, locator.SSH.Destination))
+		case locator.SSH.Os.IsWindows():
+			resolved = true
+		case !slices.ContainsFunc(connections, func(known core.SshTarget) bool { return core.SameSshTarget(&known, locator.SSH) }):
+			resolved = true
+			connections = append(connections, *locator.SSH)
+		default:
+			resolved = true
+		}
+	}
+	if !resolved {
+		return nil, fmt.Errorf("live sessions write to %s, whose SSH connection is unknown: %s", name, strings.Join(failures, "; "))
+	}
+	return connections, nil
 }
 
 // addFleetProbes gives an AWS fleet one probe per live instance.
@@ -197,8 +327,8 @@ func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, st
 
 // addLocalStoragePaths names the paths to measure on this machine. CPU and
 // memory come from sysinfo; storage is measured over the paths by
-// MeasureLocalStorage.
-func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Config, state *core.StateState, measured func(targetID string) bool, readLocalStoragePaths func() ([]string, error)) {
+// MeasureLocalStorage. sessionPaths are the live sessions' own.
+func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Config, sessionPaths []string, measured func(targetID string) bool, readLocalStoragePaths func() ([]string, error)) {
 	mbxPaths, err := readLocalStoragePaths()
 	if err != nil {
 		// The caller reports StorageWarning: only it knows whether this
@@ -207,47 +337,46 @@ func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Conf
 		warning := strings.Join(strings.Fields("mbx config: "+err.Error()), " ")
 		host.StorageWarning = &warning
 	}
-	paths, sessionPaths := []string{}, []string{}
+	paths := []string{}
 	pushUnique(&paths, localHostStoragePaths(mbxPaths))
 	for _, targetID := range host.TargetIDs {
 		if measured(targetID) {
 			pushUnique(&paths, localRuntimeStoragePaths(config.Targets[targetID]))
 		}
-		sessionPaths = append(sessionPaths, sessionStoragePaths(state, targetID)...)
 	}
 	paths = sortedDedup(paths)
 	host.StableIdentity.LocalTemplatePaths = slices.Clone(paths)
-	pushUnique(&paths, sessionPaths)
-	host.LocalStoragePaths = sortedDedup(paths)
+	host.LocalStoragePaths = sortedDedup(append(paths, sessionPaths...))
 }
 
-// addSSHHostProbes gives an SSH host one probe per connection, each measuring
-// the paths of the targets that use that connection.
-func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, state *core.StateState, measured func(targetID string) bool) {
+// addSSHHostProbes gives an SSH host one capacity probe and one storage probe
+// per connection, each storage probe measuring the paths of the targets that
+// use that connection and every live session's on the host (live, by the
+// storage board's name for it). A host no configured target reaches publishes
+// no CPU and memory, so it gets storage probes only.
+func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, live map[string][]string, measured func(targetID string) bool) {
 	connections := host.StableIdentity.Connections
-	sessionPaths := make([][]string, len(connections))
 	for _, targetID := range host.TargetIDs {
 		template := config.Targets[targetID]
 		index := connectionIndex(host.StableIdentity, template)
-		pushUnique(&connections[index].Paths, sshHostStoragePaths())
 		if measured(targetID) {
 			pushUnique(&connections[index].Paths, sshRuntimeStoragePaths(template))
 		}
-		// Each live session's own directories: a project or clone can sit
-		// on a filesystem of its own.
-		sessionPaths[index] = append(sessionPaths[index], sessionStoragePaths(state, targetID)...)
 	}
 	for index := range connections {
 		connection := &connections[index]
+		pushUnique(&connection.Paths, sshHostStoragePaths())
 		connection.Paths = sortedDedup(connection.Paths)
-		paths := slices.Clone(connection.Paths)
-		pushUnique(&paths, sessionPaths[index])
-		paths = sortedDedup(paths)
-		if connection.Nitro {
-			host.Probes = append(host.Probes, SSHNitroHostCapacityCommand(&connection.SSH, paths))
-		} else {
-			host.Probes = append(host.Probes, SSHHostCapacityCommand(&connection.SSH, paths))
+		// A session's project or clone can sit on a filesystem of its own.
+		paths := sortedDedup(append(slices.Clone(connection.Paths), live[core.SSHHostName(connection.SSH.Destination)]...))
+		switch {
+		case len(host.TargetIDs) == 0:
+		case connection.Nitro:
+			host.Probes = append(host.Probes, SSHNitroHostCapacityCommand(&connection.SSH))
+		default:
+			host.Probes = append(host.Probes, SSHHostCapacityCommand(&connection.SSH))
 		}
+		host.StorageProbes = append(host.StorageProbes, SSHHostStorageCommand(&connection.SSH, paths))
 	}
 }
 

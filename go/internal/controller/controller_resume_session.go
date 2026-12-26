@@ -24,7 +24,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
-	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -95,7 +94,11 @@ func (c *Controller) ResumeSessionControlledWithRepositoryPreflightAndAdmission(
 // resolving a larger size than the lease holds. Nil is only for callers
 // that make no admission decision (restart recovery, tests): the resume
 // then resolves the destination default itself, unclamped.
-func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
+//
+// Classification is what the daemon found when it classified the recorded
+// target, or nil when it did not classify it. Only a confirmed loss lets a
+// remote raw checkout convert; any other answer is refused in its own words.
+func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, classification TargetLossClassification, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
 	return c.resumeSessionWithOrigin(
 		ctx,
 		sessionID,
@@ -104,7 +107,7 @@ func (c *Controller) ResumeSessionWithConfirmedLoss(ctx context.Context, session
 		options,
 		repositoryPreflight,
 		nil,
-		loss,
+		classification,
 		executor,
 		onAccepted,
 		sizelessDefault,
@@ -172,12 +175,12 @@ func (c *Controller) retireDeadInPlaceMove(sessionID string, reason string) erro
 	return nil
 }
 
-func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionWithOrigin(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, classification TargetLossClassification, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(sessionID, &targetID, "resume"); err != nil {
 		return core.MaterializedSession{}, err
 	}
 	return store.Run(ctx, sessionID, "resume session with origin", executor, func(ctx context.Context) (core.MaterializedSession, error) {
-		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, loss, executor, onAccepted, sizelessDefault, prep)
+		return c.resumeSessionWithOriginUnderPermit(ctx, sessionID, profileID, targetID, options, repositoryPreflight, moveOperation, classification, executor, onAccepted, sizelessDefault, prep)
 	})
 }
 
@@ -191,8 +194,12 @@ type directMoveSource struct {
 
 // Rust: the body of `resume_session_with_origin`, run under the session's
 // worker permit (`worker_lifecycle::run`).
-func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, loss *ConfirmedTargetLoss, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
+func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, sessionID string, profileID string, targetID string, options store.SessionResumeOptions, repositoryPreflight *core.ResumeRepositorySourceReceipt, moveOperation *core.MoveOperation, classification TargetLossClassification, executor core.CommandExecutor, onAccepted func(), sizelessDefault core.SessionResourceAllocation, prep LifecycleWorker) (core.MaterializedSession, error) {
 	var none core.MaterializedSession
+	var loss *ConfirmedTargetLoss
+	if lost, confirmed := classification.(TargetLossClassificationLost); confirmed {
+		loss = lost.Value
+	}
 	owner, err := store.Require(ctx, sessionID)
 	if err != nil {
 		return none, err
@@ -237,9 +244,12 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if !transferringWorkspace &&
 		(previous.State == core.SessionStateError || previous.State == core.SessionStateRunning) &&
 		previous.Target != nil {
-		if loss != nil {
+		switch {
+		case loss != nil:
 			condition = resumeEnvironmentAbsent{}
-		} else {
+		case c.resumeLeavesHostToDaemon(&previous, targetID):
+			// Refused below, once the plan is known, in the daemon's words.
+		default:
 			condition = classifyResumeEnvironment(ctx, c, sessionID, executor)
 		}
 	}
@@ -311,12 +321,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return none, errors.New("the session's checkpoint changed; run Resume again")
 		}
 	}
-	if !transferringWorkspace &&
-		(previous.State == core.SessionStateError || previous.State == core.SessionStateRunning) &&
-		previous.Target != nil {
-		if condition == nil {
-			return none, errors.New("environment was classified")
-		}
+	if condition != nil {
 		_, retainedContainerMissing := condition.(resumeEnvironmentRetainedContainerMissing)
 		if previous.State == core.SessionStateRunning && !retainedContainerMissing {
 			return none, fmt.Errorf("session %s is not stopped, lost, or retryable", sessionID)
@@ -395,7 +400,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				record.Target = nil
 				record.State = core.SessionStateLost
 				record.UpdatedAt = now()
-				reason := fmt.Sprintf("The target is confirmed absent and this session has no checkpoint. Run `mj destroy --session %s` to clean its remaining resources, or restore another recovery archive.", sessionID)
+				refusal := core.RefusalPreconditionf("The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.", sessionID).Final()
+				reason := refusal.Message()
 				record.LastError = &reason
 				saved, err := store.SaveLostIfNoCheckpoint(record)
 				if err != nil {
@@ -410,7 +416,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					); err != nil {
 						return none, err
 					}
-					return none, errors.New(reason)
+					return none, refusal
 				}
 			}
 		}
@@ -477,18 +483,44 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	}
 	// Decide the representation before the record changes, so an
 	// incompatible target fails here instead of during provisioning.
-	if err := c.validateMuseResumeDestination(&previous, profile.Kind, targetID); err != nil {
-		return none, err
-	}
 	checkout, err := c.State.Checkout(sessionID)
 	if err != nil {
 		return none, err
+	}
+	// A session with no size of its own, such as an imported one, takes the
+	// size a Move would give it; a container target refuses a launch without
+	// one. The daemon resume path passes the allocation it already reserved
+	// capacity for (SizelessDefault), so this never re-resolves against a
+	// fresher capacity reading than the lease holds. Callers that made no
+	// admission decision pass nil and resolve here, unclamped.
+	inheritedSize := previous.ResourceAllocation
+	if inheritedSize == nil {
+		inheritedSize = sizelessDefault
+	}
+	if inheritedSize == nil {
+		inheritedSize = DefaultContainerAllocation(&c.State, targetTemplate, c.Config.BundleContainerSize(previous.BundleID), nil)
+	}
+	destinationResourceAllocation, destinationMounts, dropped := destinationSettings(
+		targetTemplate, inheritedSize, previous.AdditionalMounts, resourceAllocation, additionalMounts,
+	)
+	bundle, _ := previous.WorkspaceRoots(checkout, &c.Config)
+	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, len(destinationMounts) != 0); refused {
+		return none, core.RefusalUnusableMsg(words)
 	}
 	// The plan also decides whether a history-only recovery copy is
 	// rebuilt below for a raw checkout that converts.
 	plan, err := client.ResumeCompatibilityWithCheckout(&previous, checkout, &c.Config, targetID)
 	if err != nil {
 		return none, err
+	}
+	// Only a confirmed loss converts a remote raw checkout. Any other
+	// answer refuses here, in preflight's order, before the restore reads
+	// sources or builds an archive.
+	if plan == client.ResumePlanNeedsDaemonDecision && loss == nil {
+		if _, noSource := selectedSource.(restoreSourceNone); noSource && moveOperation == nil {
+			return none, noRecoveryCopyRefusal()
+		}
+		return none, remoteRawRecoveryRefusal(&previous, classification)
 	}
 	sourceToken := c.lazySessionGithubToken(ctx, sessionID)
 	var verifiedArchive verifiedResumeArchive
@@ -530,7 +562,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				defer phase.Drop()
 				preflightToken := sourceToken
 				if loss != nil && previousProjectDirectory != nil {
-					preflightToken = fixedGithubToken(nil)
+					preflightToken = core.FixedGithubToken(nil)
 				}
 				preflight, err := c.preflightRepositorySourcesWithSource(sessionID, targetID, false, preflightToken, executor, &selection)
 				if err != nil {
@@ -562,10 +594,10 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			verifiedArchive = *archive
 		case restoreSourceMirror:
 			// Every raw checkout the plan converts, attached or managed, is
-			// rebuilt for its workspace. A lost host's checkout converts only
-			// once the daemon has confirmed the loss (resolved below).
+			// rebuilt for its workspace. A lost host's checkout reaches here
+			// only once the daemon has confirmed the loss (resolved below).
 			convertingRaw := plan == client.ResumePlanRawToWorkspace ||
-				(plan == client.ResumePlanNeedsDaemonDecision && loss != nil)
+				plan == client.ResumePlanNeedsDaemonDecision
 			if convertingRaw && selection.Mirror != nil && selection.Mirror.Manifest().HistoryOnly {
 				conversion, err := planHistoryOnlyRawConversion(&previous, checkout, plan, &c.Config, executor)
 				if err != nil {
@@ -575,7 +607,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 			var conversionSource *core.NetworkGitSource
 			if historyConversion != nil {
-				conversionSource = &historyConversion.source
+				conversionSource = &historyConversion.source.Network
 			}
 			// A full mirror of a managed checkout keeps its repository IDs.
 			_, attached := checkout.Effective().(core.CheckoutAttached)
@@ -604,7 +636,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}{prepared.Mailbox, prepared.WorkerFieldsOrdinal}
 			verifiedArchive = verified
 		default:
-			return none, errors.New("session has no checkpoint")
+			return none, noRecoveryCopyRefusal()
 		}
 	}
 	archivePath := verifiedArchive.ArchivePath
@@ -619,11 +651,14 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return !(repository.Metadata.ReviewRefsMetadataOnly || repository.Metadata.PlainDirectory)
 	})
 	if plan == client.ResumePlanNeedsDaemonDecision {
-		if loss != nil && (selectedIsMirror || (selectedIsLegacy && historyOnlyArchive)) {
-			plan = client.ResumePlanRawToWorkspace
-		} else {
-			return none, remoteRawRecoveryRefusal(&previous)
+		if selectedIsLegacy {
+			if _, err := lostRawLegacyRepository(archiveManifest); err != nil {
+				return none, err
+			}
+		} else if !selectedIsMirror {
+			return none, noRecoveryCopyRefusal()
 		}
+		plan = client.ResumePlanRawToWorkspace
 	}
 	_, isAttachedCheckout := checkout.Effective().(core.CheckoutAttached)
 	isHistoryCutoffOriginDelta := false
@@ -640,7 +675,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	lostRawHistoryOnly := loss != nil && rawHistoryOnly
 	if loss != nil && isAttachedCheckout && plan == client.ResumePlanRawToWorkspace &&
 		!originDelta && !lostRawHistoryOnly {
-		return none, errors.New("The selected recovery copy contains no captured Git, and the original raw checkout was lost with its host; its checkout cannot be restored from this copy.")
+		return none, lostCheckoutWithoutGitError(&sourceRecord)
 	}
 
 	if originDelta && plan != client.ResumePlanInPlace {
@@ -774,25 +809,6 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			RebindWorkspaceID:  options.RebindWorkspaceID,
 		}
 	}
-	// A session with no size of its own, such as an imported one, takes the
-	// size a Move would give it; a container target refuses a launch without
-	// one. The daemon resume path passes the allocation it already reserved
-	// capacity for (SizelessDefault), so this never re-resolves against a
-	// fresher capacity reading than the lease holds. Callers that made no
-	// admission decision pass nil and resolve here, unclamped.
-	inheritedSize := previous.ResourceAllocation
-	if inheritedSize == nil {
-		inheritedSize = sizelessDefault
-	}
-	if inheritedSize == nil {
-		inheritedSize = DefaultContainerAllocation(&c.State, targetTemplate, c.Config.BundleContainerSize(previous.BundleID), nil)
-	}
-	destinationResourceAllocation, destinationMounts, dropped := destinationSettings(
-		targetTemplate, inheritedSize, previous.AdditionalMounts, resourceAllocation, additionalMounts,
-	)
-	if profile.Kind == core.HarnessKindMuse && len(destinationMounts) != 0 {
-		return none, fmt.Errorf("%s ACP supports one workspace root; attached directories are unsupported", profile.Kind.DisplayName())
-	}
 	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(targetTemplate), destinationResourceAllocation); err != nil {
 		return none, err
 	}
@@ -800,7 +816,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if len(destinationMounts) != 0 && !historyHostFound {
 		return none, errors.New("attached resources are unsupported for this target")
 	}
-	if err := core.ValidateAdditionalMounts(destinationMounts); err != nil {
+	if err := core.ValidateRequestedAdditionalMounts(targetTemplate, previous.AdditionalMounts, destinationMounts); err != nil {
 		return none, err
 	}
 	historyMounts := slices.Clone(destinationMounts)
@@ -1004,22 +1020,16 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return async.Result[core.MaterializedSession]{Value: materialized, Err: err}
 		})
 	}
-	var githubToken *string
+	var credentialState core.StateState
 	if raw := worktreeResumeConversionRawToWorkspace(conversion); loss != nil && raw != nil {
-		credentialState, err := rawRecoveryCredentialState(&previous, raw)
-		if err != nil {
-			return none, err
-		}
-		githubToken, err = sessionruntime.TokenForSession(ctx, &c.Config, &credentialState, sessionID)
+		credentialState, err = rawRecoveryCredentialState(&previous, raw)
 		if err != nil {
 			return none, err
 		}
 	} else {
-		githubToken, err = c.githubTokenForSessionOption(ctx, sessionID)
-		if err != nil {
-			return none, err
-		}
+		credentialState = credentialStateForSession(*c.State.Sessions.GetShared(sessionID))
 	}
+	githubToken := snapshotSessionGithubToken(ctx, c.Config, credentialState, sessionID)
 
 	// A session that leaves a non-container target for a container one is
 	// built a container it never had, so it starts using the per-session
@@ -1359,7 +1369,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				captured, err := captureLegacyRawCheckoutSnapshot(
 					rawToWorkspace.checkout,
 					rawToWorkspace.repositoryID,
-					&rawToWorkspace.source,
+					&rawToWorkspace.source.Network,
 					rawToWorkspace.destination,
 					checkpoint.SystemGit{},
 				)

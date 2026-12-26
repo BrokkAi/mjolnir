@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -98,7 +99,77 @@ func TestGoldenMailboxBrowserTranscript(t *testing.T) {
 		"Before-push review override requested by the agent. The agent declined to fix these findings:\n- Finding: [P2] Keep long review context\n  Reason: This finding is outside scope.\nOverridden synthesis (review long-review):\n%s\n%sEND_OF_LONG_REVIEW\nRepositories:\n/workspace/mjolnir: abc123..def456",
 		strings.Repeat("Review detail. ", 400), strings.Repeat("Additional review detail.\n", 30)))
 	browser := BrowserTranscript([]core.ChatEntry{entry, noticeEntry, longNotice}, 4, 0, nil)
+	// As the conversation route sends it to an English reader.
+	for i, entry := range browser.Entries {
+		worded := entry.WordedIn(l10n.For(l10n.English))
+		browser.Entries[i] = &worded
+	}
 	assertRestGolden(t, "mailbox-browser-transcript", transcriptPretty(t, transcriptEncode(t, browser)))
+
+	// A notice recorded with its words is worded for each reader, and the
+	// list it cut says so in the reader's language, as does one recorded
+	// before notices kept their words.
+	words := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
+		"- Finding: [P2] Keep the existing mailbox ordering\n  Reason: The current order is intentional.\n…[overrides truncated]…",
+		"review-18", "Review findings.", "/workspace/mjolnir: abc123..def456 (tree 789abc)\n")
+	wordedNotice := core.ChatEntryPlain(5, core.ChatRoleSystem, words.English())
+	wordedNotice.Words = &words
+	// Since the list kept its words too, its labels and the line that says
+	// it was cut are worded as well, and so are the headings of the
+	// synthesis, which its reviewers' outcomes word.
+	first, second := l10n.Msg("Reviewer %d (session %s)", 1, "alpha"), l10n.Msg("Reviewer %d (session %s)", 2, "beta")
+	synthesis := review.SynthesisOf([]core.ReviewerOutcomeSlot{
+		{Role: "reviewer-1", Outcome: core.ReviewVerdictFindings{Label: &first, Synthesis: first.English() + "\n[P2] Keep the mailbox order\nacross a restart"}},
+		{Role: "reviewer-2", Outcome: core.ReviewFailureOf(l10n.Msg("%s: %s", second, l10n.Msg("%s", "harness exited")))},
+	})
+	listed := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
+		review.DeclinedNotice([]review.Declined{
+			{Finding: review.Bounded{Head: "[P2] Keep the existing mailbox ordering\nacross a live update"}, Reason: review.Bounded{Head: "The current order is intentional."}},
+			{Finding: review.Bounded{Head: "[P3] 支持 Unicode and <script>literal text</script>"}, Reason: review.Bounded{Head: "This is outside the requested scope."}},
+		}, 168),
+		"review-19", synthesis.Within(16*1024, l10n.Msg("…[overridden findings truncated]…")), "/workspace/mjolnir: abc123..def456 (tree 789abc)\n")
+	listedNotice := core.ChatEntryPlain(6, core.ChatRoleSystem, listed.English())
+	listedNotice.Words = &listed
+	// A finding cut before it was stored ends in the line that says so, in
+	// the reader's language when collapsed as when expanded; the English
+	// summary is what it always was. A finding that quotes that line keeps
+	// the quote as written, in place, whether or not it was cut itself.
+	longFinding := "[P2] Keep the queue order\nacross a live update, which the protocol needs"
+	quoted := "[P3] As before:\n…[finding truncated]…\nstill applies"
+	quotedCut := quoted + ", and much more besides that the bound leaves out"
+	cut := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
+		review.DeclinedNotice([]review.Declined{
+			{Finding: review.BoundTailOf(longFinding, 64, "…[finding truncated]…"), Reason: review.Bounded{Head: "The order is intentional."}},
+			{Finding: review.BoundTailOf(quoted, 2*1024, "…[finding truncated]…"), Reason: review.Bounded{Head: "Already declined."}},
+			{Finding: review.BoundTailOf(quotedCut, len(quoted)+len("\n…[finding truncated]…"), "…[finding truncated]…"), Reason: review.Bounded{Head: "Already declined."}},
+		}, 24*1024),
+		"review-20", "Review findings.", "/workspace/mjolnir: abc123..def456 (tree 789abc)\n")
+	cutNotice := core.ChatEntryPlain(7, core.ChatRoleSystem, cut.English())
+	cutNotice.Words = &cut
+	summary := func(language l10n.Language) []string {
+		l := l10n.For(language)
+		return TranscriptDisclosures(core.ChatRoleSystem, rustLines(core.SanitizeTerminalText(cut.In(l))), &cut)[0].In(l).Summary
+	}
+	if got, want := summary(l10n.English), []string{
+		"- [P2] Keep the queue order across a liv …[finding truncated]…",
+		"- [P3] As before: …[finding truncated]… still applies",
+		"- [P3] As before: …[finding truncated]… still applies …[finding truncated]…",
+	}; !slices.Equal(got, want) {
+		t.Fatalf("the English summary is %q, want %q", got, want)
+	}
+	if got, want := summary("fr"), []string{
+		"- [P2] Keep the queue order across a liv …[constat tronqué]…",
+		"- [P3] As before: …[finding truncated]… still applies",
+		"- [P3] As before: …[finding truncated]… still applies …[constat tronqué]…",
+	}; !slices.Equal(got, want) {
+		t.Fatalf("the French summary is %q, want %q", got, want)
+	}
+	french := BrowserTranscript([]core.ChatEntry{noticeEntry, wordedNotice, listedNotice, cutNotice}, 7, 0, nil)
+	for i, entry := range french.Entries {
+		worded := entry.WordedIn(l10n.For("fr"))
+		french.Entries[i] = &worded
+	}
+	assertRestGolden(t, "review-override-browser-transcript-fr", transcriptPretty(t, transcriptEncode(t, french)))
 }
 
 // Turns the harness starts on its own, from relay events through the
@@ -902,7 +973,11 @@ func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
 			t.Fatalf("rows %v", projected.Entries)
 		}
 		fallback, terminal, escaped, tool := projected.Entries[0], projected.Entries[1], projected.Entries[2], projected.Entries[3]
-		if !slices.Equal(fallback.WordedIn(l10n.For("fr")).Lines, fallback.Lines) {
+		var clipped []string
+		for _, line := range fallback.Lines {
+			clipped = append(clipped, TruncateBrowserLine(l10n.For("fr"), line))
+		}
+		if !slices.Equal(fallback.WordedIn(l10n.For("fr")).Lines, clipped) {
 			t.Errorf("clipped fallback row reworded past its cut")
 		}
 		if terminal.Words != nil || terminal.LastLineWords == nil || terminal.LastLineWords.English() != "exited 2" {
@@ -950,7 +1025,9 @@ func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
 			return projected.Entries[0]
 		}
 		// The line a reader sees: the whole text, worded, sanitized, clipped.
-		shown := func(text string) string { return TruncateBrowserLine(core.SanitizeTerminalText(text)) }
+		shown := func(l l10n.Localizer, text string) string {
+			return TruncateBrowserLine(l, core.SanitizeTerminalText(text))
+		}
 		unavailable := func(output string) core.TerminalOutputRecord {
 			return core.TerminalOutputRecord{TerminalID: "a", Output: core.PackedTextPlain(output)}
 		}
@@ -983,11 +1060,11 @@ func TestInlineToolProjectionKeepsThoughtsAndPreviewsOutput(t *testing.T) {
 				"false\n" + redraws + "\nexited 1", "false\n" + redraws + "\ncode de sortie 1"},
 		} {
 			row := failed(c.outputs...)
-			if row.Lines[0] != shown(c.english) || row.WordedIn(l10n.For(l10n.English)).Lines[0] != row.Lines[0] {
-				t.Errorf("%s: English line %q", c.name, row.Lines[0])
+			if got := row.WordedIn(l10n.For(l10n.English)).Lines[0]; got != shown(l10n.For(l10n.English), c.english) {
+				t.Errorf("%s: English line %q", c.name, got)
 			}
 			got := row.WordedIn(l10n.For("fr")).Lines[0]
-			if want := shown(c.french); got != want {
+			if want := shown(l10n.For("fr"), c.french); got != want {
 				t.Errorf("%s: French line %q … %q, want %q … %q", c.name, got[:min(len(got), 32)], got[max(0, len(got)-32):], want[:min(len(want), 32)], want[max(0, len(want)-32):])
 			}
 			if len(got) > BrowserLineBytes || !utf8.ValidString(got) {
@@ -1184,5 +1261,113 @@ func TestHistoryStripsDisplayControlsFromAgentText(t *testing.T) {
 	history := HistoryEntries(&page, l10n.Localizer{})
 	if len(history) != 2 || history[0].Text != "abctxt.exe red bell" || history[1].Text != "abctxt.exe red bell" {
 		t.Fatalf("history with display controls: %#v", history)
+	}
+}
+
+// A line too long for the browser is clipped for each reader: the marker that
+// says so is in the reader's language, and the line with it still fits
+// BrowserLineBytes and ends on a whole character, whatever the marker's
+// length. That holds for text the browser only clips, for a line worded for
+// the reader, whose length depends on the language, and for a tool's preview.
+func TestAClippedBrowserLineEndsInTheReadersLanguage(t *testing.T) {
+	markers := map[l10n.Language]string{
+		l10n.English: "… [truncated]",
+		"es":         "… [truncado]",
+		"fr":         "… [tronqué]",
+		"pt-BR":      "… [truncado]",
+		// Longer than English, so the line keeps less of its text.
+		l10n.Pseudo: l10n.For(l10n.Pseudo).T("… [truncated]"),
+	}
+	if len(markers[l10n.Pseudo]) <= len(markers[l10n.English]) {
+		t.Errorf("the pseudo-language marker %q is no longer than English", markers[l10n.Pseudo])
+	}
+	// check is what a reader of language is shown of whole: whole when it
+	// fits, otherwise as much of its start as fits whole characters beside the
+	// marker.
+	end := func(text string) string {
+		start := max(0, len(text)-24)
+		for start > 0 && !utf8.RuneStart(text[start]) {
+			start--
+		}
+		return text[start:]
+	}
+	check := func(name string, language l10n.Language, got, whole string) {
+		t.Helper()
+		if len(whole) <= BrowserLineBytes {
+			if got != whole {
+				t.Errorf("%s in %s: a line that fits reads %d bytes ending %q", name, language, len(got), end(got))
+			}
+			return
+		}
+		kept, marked := strings.CutSuffix(got, markers[language])
+		if !marked || !strings.HasPrefix(whole, kept) || !utf8.ValidString(got) || len(got) > BrowserLineBytes || len(got) <= BrowserLineBytes-utf8.UTFMax {
+			t.Errorf("%s in %s: %d bytes, valid UTF-8 %t, ending %q", name, language, len(got), utf8.ValidString(got), end(got))
+		}
+	}
+	project := func(items ...*core.TranscriptItem) []*BrowserTranscriptEntry {
+		session := core.MaterializedSessionEmpty("clipped")
+		session.Transcript = items
+		session.AppliedEventOrdinal = uint64(len(items))
+		return new(BrowserTranscriptProjector).ProjectWithDisplay(&session, BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5}, nil).Entries
+	}
+
+	// Text an agent wrote, with every alignment of a 2-, 3- and 4-byte
+	// character at the cut, and lines just short of and just past the limit.
+	var texts []string
+	for _, char := range []string{"é", "€", "😀"} {
+		for pad := range utf8.UTFMax {
+			texts = append(texts, strings.Repeat("a", pad)+strings.Repeat(char, 5_000/len(char)))
+		}
+	}
+	texts = append(texts, strings.Repeat("a", BrowserLineBytes), strings.Repeat("a", BrowserLineBytes+1))
+	// A line Mjolnir recorded with its words, which fits in English and not
+	// in French.
+	settings := l10n.Msg("%s %s", strings.Repeat("s", BrowserLineBytes-len(" Settings")), l10n.Msg("Settings"))
+	// A failed command's row (#2793): a status that fits in English and not
+	// in French, and output too long for any reader, in characters of
+	// several bytes.
+	fits := strings.Repeat("x", BrowserLineBytes-len("false\n\nexit status unavailable"))
+	long := "x" + strings.Repeat("€", BrowserLineBytes)
+	failed := func(position uint64, output string) *core.TranscriptItem {
+		return transcriptItem(position, core.TranscriptBodyTool{
+			Call:            transcriptCall(t, fmt.Sprintf(`{"toolCallId":"fail-%d","title":"false","status":"failed","_meta":{"hel.dev/fallback-terminal":true}}`, position)),
+			TerminalOutputs: []core.TerminalOutputRecord{{TerminalID: "a", Output: core.PackedTextPlain(output)}},
+		})
+	}
+	// A tool's preview: a long output line, and a long error.
+	output := strings.Repeat("ü", BrowserLineBytes)
+	diagnostic := "z" + strings.Repeat("😀", BrowserLineBytes/4)
+	rows := project(
+		transcriptItem(1, core.TranscriptBodySystem{Text: settings.English(), Words: &settings}),
+		failed(2, fits),
+		failed(3, long),
+		transcriptItem(4, core.TranscriptBodyTool{Call: transcriptCall(t, fmt.Sprintf(`{"toolCallId":"out","title":"cat","status":"completed","kind":"execute","content":[{"type":"content","content":{"type":"text","text":%q}}]}`, output))}),
+		transcriptItem(5, core.TranscriptBodyTool{Call: transcriptCall(t, fmt.Sprintf(`{"toolCallId":"err","title":"cat","status":"failed","kind":"execute","rawOutput":{"error":%q}}`, diagnostic))}),
+	)
+	if len(rows) != 5 || rows[3].ToolPreview == nil || rows[4].ToolPreview == nil {
+		t.Fatalf("rows %v", rows)
+	}
+	for language := range markers {
+		l := l10n.For(language)
+		for i, text := range texts {
+			agent := core.ChatEntryPlain(uint64(i), core.ChatRoleAgent, text)
+			check(fmt.Sprintf("agent text %d", i), language, BrowserEntry(&agent).WordedIn(l).Lines[0], text)
+		}
+		check("worded system line", language, rows[0].WordedIn(l).Lines[0], settings.In(l))
+		// The pseudo-language marks the formats that join a failed command's
+		// pieces too, so its text is not a language's text.
+		if language != l10n.Pseudo {
+			status := l10n.Msg("exit status unavailable").In(l)
+			check("failed command that fits in English", language, rows[1].WordedIn(l).Lines[0], "false\n"+fits+"\n"+status)
+			check("long failed command", language, rows[2].WordedIn(l).Lines[0], "false\n"+long+"\n"+status)
+		}
+		check("tool output", language, rows[3].WordedIn(l).ToolPreview.Head[0].Text, output)
+		var shownError string
+		for _, line := range rows[4].WordedIn(l).ToolPreview.Head {
+			if line.Error != nil {
+				shownError = *line.Error
+			}
+		}
+		check("tool error", language, shownError, diagnostic)
 	}
 }

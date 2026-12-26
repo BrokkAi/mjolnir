@@ -36,13 +36,86 @@ func (o *RelayObservationSessionUpdate) quietText() bool {
 	return o.Quiet && o.Update.Kind == acpschema.SessionUpdateKindAgentMessageChunk
 }
 
+// SessionModeKeys are the configuration keys that hold the session's mode:
+// the Mode selector and Codex's collaboration mode.
+var SessionModeKeys = [...]string{"mode", "collaboration_mode"}
+
+// IsSessionModeKey is whether key is one of SessionModeKeys.
+func IsSessionModeKey(key string) bool {
+	return slices.Contains(SessionModeKeys[:], key)
+}
+
 // recordCatalogueMode: a catalogue and a legacy CurrentModeUpdate are both
 // ordered relay facts. Keep one effective value so a later recovery cut need
-// not guess precedence.
-func recordCatalogueMode(snapshot *RelaySnapshot) {
-	if mode := ConfigCurrentValue(snapshot.ConfigOptions, "mode"); mode != nil {
-		snapshot.Config["mode"] = *mode
+// not guess precedence. A selector the previous catalogue offered and this one
+// drops takes its value with it. The legacy modes are not a fallback here: on
+// the first catalogue after a fresh open they still belong to the previous
+// session, and the worker reports the new session's modes next. A mode the
+// catalogue never carried (Grok's unadvertised set_mode) stays.
+func recordCatalogueMode(snapshot *RelaySnapshot, previous []acpschema.SessionConfigOption) {
+	for _, key := range SessionModeKeys {
+		if value := ConfigCurrentValue(snapshot.ConfigOptions, key); value != nil {
+			snapshot.Config[key] = *value
+		} else if FindSessionConfigOption(snapshot.ConfigOptions, key) == nil &&
+			(key == "collaboration_mode" || FindSessionConfigOption(previous, key) != nil) {
+			// collaboration_mode has no channel outside the catalogue.
+			delete(snapshot.Config, key)
+		}
 	}
+}
+
+// ModeRestatements is what a journal reader that keeps only configuration
+// values needs to hold the mode this snapshot's fold resolved. The transcript
+// projection replaces its values with each catalogue and ignores mode lists
+// and set_mode completions, so a mode reported outside the catalogue (legacy
+// session modes, Grok's unadvertised set_mode) would be lost there. before and
+// after are the snapshots around observation. The result restates each mode
+// key the projection would otherwise lose or miss; it restates nothing for a
+// restatement, so callers can journal it right after observation. A mode the
+// fold dropped needs no restatement: the catalogue replacement that dropped it
+// replaced the projection's values too.
+func ModeRestatements(before, after *RelaySnapshot, observation RelayObservation) []RelayObservation {
+	var replaced []acpschema.SessionConfigOption
+	catalogue := false
+	var stated *RelayObservationConfigurationUpdated
+	var current *string
+	switch observed := observation.(type) {
+	case RelayObservationSessionConfigured:
+		replaced, catalogue = observed.ConfigOptions, true
+	case RelayObservationSessionUpdate:
+		switch {
+		case observed.Update.ConfigOptionUpdate != nil:
+			replaced, catalogue = observed.Update.ConfigOptionUpdate.ConfigOptions, true
+		case observed.Update.CurrentModeUpdate != nil:
+			mode := string(observed.Update.CurrentModeUpdate.CurrentModeID)
+			current = &mode
+		}
+	case RelayObservationConfigurationUpdated:
+		stated = &observed
+	default:
+	}
+	var restated []RelayObservation
+	for _, key := range SessionModeKeys {
+		value, ok := after.Config[key]
+		if !ok {
+			continue
+		}
+		var needed bool
+		if catalogue {
+			// The projection keys values by option ID, not by category.
+			index := slices.IndexFunc(replaced, func(option acpschema.SessionConfigOption) bool {
+				return string(option.ID) == key
+			})
+			needed = index < 0 || replaced[index].Select == nil || string(replaced[index].Select.CurrentValue) != value
+		} else if previous, had := before.Config[key]; !had || previous != value {
+			needed = !(stated != nil && stated.Key == key && stated.Value == value) &&
+				!(current != nil && key == "mode" && *current == value)
+		}
+		if needed {
+			restated = append(restated, RelayObservationConfigurationUpdated{Key: key, Value: value})
+		}
+	}
+	return restated
 }
 
 // ApplyNativeAgentEvent folds one native agent event and reports whether it
@@ -199,8 +272,9 @@ func (s *RelaySnapshot) ApplySessionOpened(nativeSessionID string, nativeContinu
 }
 
 func (s *RelaySnapshot) ApplySessionConfigured(configOptions []acpschema.SessionConfigOption) {
+	previous := s.ConfigOptions
 	s.ConfigOptions = relayNonNil(slices.Clone(configOptions))
-	recordCatalogueMode(s)
+	recordCatalogueMode(s, previous)
 }
 
 // ApplySessionModesConfigured: modes is Rust's Option: nil for none.
@@ -239,6 +313,10 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 		s.parkQuestionWorked(event.ParkWork)
 	}
 	oldID, oldOrdinal, oldKnown := s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown
+	oldEscapeItem, oldEscape := s.ReplyEscapeItem, s.ReplyEscape
+	if ClosesAssistantMessage(update) {
+		s.closeUnnamedReplyEscape()
+	}
 	if event.RatingItem != "" {
 		s.observeMessage(event, ordinal, at)
 	}
@@ -251,8 +329,9 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 	case acpschema.SessionUpdateKindAvailableCommandsUpdate:
 		snapshot.AvailableCommands = relayNonNil(slices.Clone(update.AvailableCommandsUpdate.AvailableCommands))
 	case acpschema.SessionUpdateKindConfigOptionUpdate:
+		previous := snapshot.ConfigOptions
 		snapshot.ConfigOptions = relayNonNil(slices.Clone(update.ConfigOptionUpdate.ConfigOptions))
-		recordCatalogueMode(snapshot)
+		recordCatalogueMode(snapshot, previous)
 	case acpschema.SessionUpdateKindCurrentModeUpdate:
 		if snapshot.Modes != nil {
 			modes := *snapshot.Modes
@@ -265,37 +344,59 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 
 	if update.Kind == acpschema.SessionUpdateKindAgentMessageChunk && update.AgentMessageChunk != nil && !event.Quiet {
 		chunk := update.AgentMessageChunk
-		if s.Execution != RelayExecutionStateIdle && chunk.Content.Kind == acpschema.ContentBlockKindText && chunk.Content.Text != nil && strings.TrimSpace(chunk.Content.Text.Text) != "" {
-			if event.RatingItem != "" {
-				s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.RatingItem, ordinal, true
-			} else if chunk.MessageID != nil {
-				nextID := "agent:" + string(*chunk.MessageID)
-				if s.LastReplyItemID != nextID || !s.LastReplyItemKnown {
-					s.LastReplyItemOrdinal = ordinal
-				}
-				s.LastReplyItemID, s.LastReplyItemKnown = nextID, true
-			} else {
-				s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = "", 0, false
-			}
-		}
 		if chunk.Content.Kind == acpschema.ContentBlockKindText && chunk.Content.Text != nil {
+			item := event.RatingItem
+			if item == "" && chunk.MessageID != nil {
+				item = "agent:" + string(*chunk.MessageID)
+			}
 			var messageID *string
 			if event.RatingItem != "" {
 				// Keep the raw provider ID for question lookup. For an
 				// unnamed continuation use the original item's identity.
-				id := event.RatingItem
-				if s.MessageStream.Position.Named {
-					id = strings.TrimPrefix(id, "agent:")
-				}
+				id := s.MessageStream.contextID()
 				messageID = &id
 			} else if chunk.MessageID != nil {
 				id := string(*chunk.MessageID)
 				messageID = &id
 			}
 			text := chunk.Content.Text.Text
-			editAssessmentContext(snapshot, func(context *ContextHistory) {
-				context.Assistant(messageID, ordinal, text)
-			})
+			// The history keeps each listed reply's open escape and decides
+			// whether the chunk draws. The relay keeps the last reply's,
+			// which outlives the history's open replies, as the transcript
+			// joins a named reply's fragments across turns. Unrated text
+			// that names no reply is a reply of its own to the relay, whose
+			// escape a tool call or turn start ends, while the history
+			// continues the reply that wrote last; until both name it the
+			// same way (#3147), the relay decides for itself.
+			carried := ""
+			if s.ReplyEscapeItem == item {
+				carried = s.ReplyEscape
+			}
+			draws, open := replyChunkDraws(carried, text)
+			if s.AssessmentContext != nil {
+				editAssessmentContext(snapshot, func(context *ContextHistory) {
+					historyDraws, historyOpen := context.Assistant(messageID, ordinal, text, carried)
+					if item != "" {
+						draws, open = historyDraws, historyOpen
+					}
+				})
+			}
+			s.ReplyEscapeItem, s.ReplyEscape = item, open
+			if open == "" {
+				s.ReplyEscapeItem = ""
+			}
+			if draws && s.Execution != RelayExecutionStateIdle {
+				if event.RatingItem != "" {
+					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.RatingItem, ordinal, true
+				} else if chunk.MessageID != nil {
+					if s.LastReplyItemID != item || !s.LastReplyItemKnown {
+						s.LastReplyItemOrdinal = ordinal
+					}
+					s.LastReplyItemID, s.LastReplyItemKnown = item, true
+				} else {
+					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = "", 0, false
+				}
+			}
 		}
 	}
 
@@ -303,7 +404,28 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 		// Trailing chunks have no later turn-completion event.
 		s.queueMessage()
 	}
-	return oldID != s.LastReplyItemID || oldOrdinal != s.LastReplyItemOrdinal || oldKnown != s.LastReplyItemKnown || event.RatingItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
+	return oldID != s.LastReplyItemID || oldOrdinal != s.LastReplyItemOrdinal || oldKnown != s.LastReplyItemKnown ||
+		oldEscapeItem != s.ReplyEscapeItem || oldEscape != s.ReplyEscape || event.RatingItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
+}
+
+// replyChunkDraws says whether a text chunk of a reply draws anything
+// (VisibleTextBlank) when the reply's text so far leaves escape sequence open
+// open ("" when none), and which sequence the reply leaves open after it.
+// The open sequence continues into the chunk, so a reply is judged the same
+// however it was split into chunks.
+func replyChunkDraws(open, text string) (bool, string) {
+	text = open + text
+	return !VisibleTextBlank(text), trailingOpenEscape(text)
+}
+
+// closeUnnamedReplyEscape ends a reply without a name: the transcript starts
+// a new message for the next unnamed text, so an escape the reply left open
+// does not continue into it. A named reply keeps its escape, because the
+// transcript joins every fragment of one provider id.
+func (s *RelaySnapshot) closeUnnamedReplyEscape() {
+	if s.ReplyEscapeItem == "" {
+		s.ReplyEscape = ""
+	}
 }
 
 func (s *RelaySnapshot) ApplyElicitationRequested(request *ElicitationRequest) {

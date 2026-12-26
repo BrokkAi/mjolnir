@@ -798,6 +798,9 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 		body  core.TranscriptBody
 	}{
 		{"user message", core.TranscriptBodyUser{Content: []json.RawMessage{transcriptTestJSON(map[string]any{"type": "text", "text": hostile})}}},
+		{"agent message", core.TranscriptBodyAgent{Chunks: []json.RawMessage{transcriptTestJSON(map[string]any{"content": map[string]any{"type": "text", "text": hostile}})}}},
+		{"thought", core.TranscriptBodyThought{Chunks: []json.RawMessage{transcriptTestJSON(map[string]any{"content": map[string]any{"type": "text", "text": hostile}})}}},
+		{"plan", core.TranscriptBodyPlan{Plan: transcriptTestJSON(map[string]any{"entries": []map[string]any{{"content": hostile, "priority": "high", "status": "pending"}}})}},
 		{"plan proposal", core.TranscriptBodyPlanProposal{ProposalID: "golden", Plan: hostile}},
 		{"system message", core.TranscriptBodySystem{Text: hostile}},
 	} {
@@ -808,8 +811,11 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 			LastChangedAtMs: 1,
 			Body:            row.body,
 		}
+		// A reader is drawn the text; the transcript API keeps it as written.
 		fmt.Fprintf(&output, "=== %s (transcript row) ===\n", row.label)
-		fmt.Fprintf(&output, "%s\n", TranscriptItemText(&item))
+		fmt.Fprintf(&output, "%s\n", TranscriptItemDrawnText(&item))
+		fmt.Fprintf(&output, "=== %s (transcript data) ===\n", row.label)
+		fmt.Fprintf(&output, "%q\n", TranscriptItemText(&item))
 	}
 	diff := acp.Diff{Path: "/workspace/new.txt", NewText: "one\ntwo\n"}
 	fmt.Fprintf(&output, "=== new file diff detail (transcript row) ===\n")
@@ -1088,6 +1094,47 @@ func TestGoldenTranscriptToolRowSummary(t *testing.T) {
 	}
 	transcriptAppendToolRow(&output, "non-execute tool title",
 		newTranscriptTestCall("read", "Read src/lib.rs").kind(acp.ToolKindRead).build())
+	// The flat text lists a call's terminals as the tool detail does: the
+	// output Codex reports for a terminal it opened itself, the bare id when
+	// nothing else is known, and no exit line (nor an empty line) while the
+	// call still runs.
+	for _, row := range []struct {
+		label, call string
+		records     []core.TerminalOutputRecord
+	}{
+		{"codex terminal output", `{"toolCallId":"codex","title":"Run cargo test","kind":"execute","status":"completed",
+			"rawInput":{"command":"cargo test"},"content":[{"type":"terminal","terminalId":"exec-1"}],
+			"rawOutput":{"formatted_output":"tests passed","exit_code":0}}`, nil},
+		{"codex terminal output without exit code", `{"toolCallId":"codex","title":"Run cargo test","kind":"execute","status":"completed",
+			"rawInput":{"command":"cargo test"},"content":[{"type":"terminal","terminalId":"exec-1"}],
+			"rawOutput":{"formatted_output":"tests passed"}}`, nil},
+		{"terminal without output", `{"toolCallId":"bare","title":"Run cargo test","kind":"execute","status":"completed",
+			"rawInput":{"command":"cargo test"},"content":[{"type":"terminal","terminalId":"exec-2\u001b[31m"}]}`, nil},
+		{"running terminal without output", `{"toolCallId":"running","title":"Run cargo test","kind":"execute","status":"in_progress",
+			"rawInput":{"command":"cargo test"},"content":[{"type":"terminal","terminalId":"term-1"}]}`,
+			[]core.TerminalOutputRecord{{TerminalID: "term-1"}}},
+		{"running terminal", `{"toolCallId":"running","title":"Run cargo test","kind":"execute","status":"in_progress",
+			"rawInput":{"command":"cargo test"},"content":[{"type":"terminal","terminalId":"term-1"}]}`,
+			[]core.TerminalOutputRecord{{TerminalID: "term-1", Output: core.NewPackedText("compiling")}}},
+	} {
+		var call acp.ToolCall
+		if err := json.Unmarshal([]byte(row.call), &call); err != nil {
+			t.Fatal(err)
+		}
+		presentation := ToolCallPresentation(&call)
+		item := core.TranscriptItem{
+			StableID:        "tool:terminal",
+			Position:        1,
+			CreatedAtMs:     1,
+			LastChangedAtMs: 1,
+			Body: core.TranscriptBodyTool{
+				Call:            core.OpaqueToolCallFromValue(json.RawMessage(row.call)),
+				Presentation:    &presentation,
+				TerminalOutputs: row.records,
+			},
+		}
+		fmt.Fprintf(&output, "\n=== %s (transcript row) ===\n%s\n", row.label, TranscriptItemText(&item))
+	}
 
 	assertTranscriptGolden(t, "transcript-tool-row-summary", output.String())
 }

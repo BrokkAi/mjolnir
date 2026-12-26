@@ -195,12 +195,6 @@ func (r *resumePhaseTimer) Drop() {
 	r.logCompleted()
 }
 
-// Muse has one workspace root, and its native restore relocates its
-// metadata.
-func (c *Controller) validateMuseResumeDestination(source *core.SessionRecord, destinationHarness core.HarnessKind, targetID string) error {
-	return c.validateMuseResumeDestinationOf(source, destinationHarness)
-}
-
 // Prove that each configured repository source still supplies the commit
 // boundary its checkpoint bundle expects, before provisioning anything,
 // and describe a local checkout's conversion so a person can confirm it.
@@ -219,7 +213,7 @@ func (c *Controller) PreflightResumeRepositorySources(ctx context.Context, sessi
 	if err != nil {
 		return nil, err
 	}
-	githubToken := fixedGithubToken(nil)
+	githubToken := core.FixedGithubToken(nil)
 	if _, raw := checkout.ProjectDirectory(); !raw {
 		githubToken = c.lazySessionGithubToken(ctx, sessionID)
 	}
@@ -229,7 +223,7 @@ func (c *Controller) PreflightResumeRepositorySources(ctx context.Context, sessi
 // Preflight when the caller already resolved the session's token and must
 // keep the remaining repository checks synchronous.
 func (c *Controller) PreflightResumeRepositorySourcesWithToken(sessionID string, targetID string, githubToken *string, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
-	return c.preflightRepositorySources(sessionID, targetID, true, fixedGithubToken(githubToken), executor)
+	return c.preflightRepositorySources(sessionID, targetID, true, core.FixedGithubToken(githubToken), executor)
 }
 
 // Retained placements can repair without repository credentials or an
@@ -283,24 +277,17 @@ func (c *Controller) repairPreflightReceipt(sessionID string, targetID string, e
 // checkout and a question to its remote. The resume itself only needs to
 // know whether a configured source moved, and the person has already
 // confirmed by then, so it asks for the cheap answer.
-func (c *Controller) preflightRepositorySources(sessionID string, targetID string, describeConversion bool, githubToken githubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
+func (c *Controller) preflightRepositorySources(sessionID string, targetID string, describeConversion bool, githubToken core.GithubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return nil, errors.New("session missing")
 	}
 	checkoutMissing := false
-	if (session.State == core.SessionStateError || session.State == core.SessionStateRunning) && session.Target != nil {
-		needsDaemonDecision := false
-		if checkout, err := c.State.Checkout(sessionID); err == nil {
-			if plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID); err == nil {
-				needsDaemonDecision = plan == client.ResumePlanNeedsDaemonDecision
-			}
-		}
-		if !needsDaemonDecision {
-			// The Rust preflight is synchronous; cancellation arrives through
-			// the executor, so this classification has no context of its own.
-			_, checkoutMissing = classifyResumeEnvironment(context.Background(), c, sessionID, executor).(resumeEnvironmentCheckoutMissing)
-		}
+	if (session.State == core.SessionStateError || session.State == core.SessionStateRunning) && session.Target != nil &&
+		!c.resumeLeavesHostToDaemon(session, targetID) {
+		// The Rust preflight is synchronous; cancellation arrives through
+		// the executor, so this classification has no context of its own.
+		_, checkoutMissing = classifyResumeEnvironment(context.Background(), c, sessionID, executor).(resumeEnvironmentCheckoutMissing)
 	}
 	scope := restoreScopeFullRestore
 	if checkoutMissing {
@@ -319,7 +306,41 @@ func (c *Controller) preflightRepositorySources(sessionID string, targetID strin
 	return c.preflightRepositorySourcesWithSource(sessionID, targetID, describeConversion, githubToken, executor, &selection)
 }
 
-func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targetID string, describeConversion bool, githubToken githubTokenSource, executor core.CommandExecutor, selected *restoreSelection) (core.ResumeRepositorySourcePreflight, error) {
+// resumeLeavesHostToDaemon reports whether Resume onto targetID converts a
+// remote raw checkout only on the daemon's classification of its host. The
+// existing environment is then not probed: a confirmed loss restores the
+// recovery copy, and any other answer is remoteRawRecoveryRefusal. Resume and
+// its preflight both decide here, so they answer alike for a session in Error.
+func (c *Controller) resumeLeavesHostToDaemon(session *core.SessionRecord, targetID string) bool {
+	checkout, err := c.State.Checkout(session.ID)
+	if err != nil {
+		return false
+	}
+	plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID)
+	return err == nil && plan == client.ResumePlanNeedsDaemonDecision
+}
+
+// noRecoveryCopyRefusal: recorded data shows that the session has no
+// recovery copy and that none failed to verify, so a retry cannot help.
+func noRecoveryCopyRefusal() core.Refusal {
+	return core.RefusalPreconditionf("This session has no checkpoint to restore on the selected target.").Final()
+}
+
+// lostRawLegacyRepository is the repository of a legacy archive that can
+// rebuild a raw checkout lost with its host: only a history-only capture can,
+// starting from the origin. Preflight and Resume both decide here.
+func lostRawLegacyRepository(manifest *core.ArchiveManifest) (*core.RepositoryManifest, error) {
+	if len(manifest.Repositories) != 1 {
+		return nil, errors.New("a raw checkout can only transition with a single-repository archive")
+	}
+	repository := &manifest.Repositories[0]
+	if !repository.Metadata.ReviewRefsMetadataOnly || repository.Metadata.OriginDelta != nil {
+		return nil, core.RefusalPreconditionf("This older checkpoint cannot restore a lost checkout.").Final()
+	}
+	return repository, nil
+}
+
+func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targetID string, describeConversion bool, githubToken core.GithubTokenSource, executor core.CommandExecutor, selected *restoreSelection) (core.ResumeRepositorySourcePreflight, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return nil, fmt.Errorf("unknown session %s", sessionID)
@@ -349,7 +370,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		return nil, err
 	}
 	if _, none := source.(restoreSourceNone); none {
-		return nil, core.RefusalPreconditionf("This session has no checkpoint to restore on the selected target.").Final()
+		return nil, noRecoveryCopyRefusal()
 	}
 	checkout, err := c.State.Checkout(sessionID)
 	if err != nil {
@@ -383,12 +404,8 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		if err != nil {
 			return nil, fmt.Errorf("check recorded target loss: %w", err)
 		}
-		switch classification.(type) {
-		case TargetLossClassificationLost:
-		case TargetLossClassificationReachable:
-			return nil, core.RefusalPreconditionf("The recorded SSH host %s is reachable. Resume this session there.", remoteRawHost(session)).Final()
-		default:
-			return nil, remoteRawRecoveryRefusal(session)
+		if _, lost := classification.(TargetLossClassificationLost); !lost {
+			return nil, remoteRawRecoveryRefusal(session, classification)
 		}
 	}
 	if mirrorSource, isMirror := source.(restoreSourceMirror); isMirror {
@@ -484,8 +501,8 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 						Checkout:             conversion.checkout,
 						Destination:          core.Join(workspace, conversion.destination),
 						Branch:               &branch,
-						FetchURL:             conversion.source.FetchURL,
-						PushURLs:             conversion.source.PushURLs,
+						FetchURL:             conversion.source.Network.FetchURL,
+						PushURLs:             conversion.source.Network.PushURLs,
 						DefaultBranch:        "unknown",
 						UnpushedCommits:      0,
 						StagedFiles:          0,
@@ -509,8 +526,10 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			fileIndex := slices.IndexFunc(manifest.Files, func(file checkpoint.ManifestFile) bool {
 				return gitPart(&file, "metadata.json")
 			})
+			// Only a lost host's checkout gets here without Git metadata:
+			// the copy holds no Git, as Resume finds.
 			if fileIndex < 0 {
-				return nil, errors.New("selected mirror has no raw checkout Git metadata")
+				return nil, lostCheckoutWithoutGitError(session)
 			}
 			var snapshot core.WorkspaceSnapshotMetadata
 			if err := readPublishedMirrorJSON(sessionDir, &manifest.Files[fileIndex], &snapshot); err != nil {
@@ -567,8 +586,8 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 					Checkout:        conversion.checkout,
 					Destination:     core.Join(workspace, conversion.destination),
 					Branch:          metadata.Branch,
-					FetchURL:        conversion.source.FetchURL,
-					PushURLs:        conversion.source.PushURLs,
+					FetchURL:        conversion.source.Network.FetchURL,
+					PushURLs:        conversion.source.Network.PushURLs,
 					DefaultBranch:   "unknown",
 					UnpushedCommits: 0,
 					StagedFiles:     0,
@@ -607,13 +626,9 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			if selection.Archive == nil {
 				return nil, errors.New("selected archive was not verified")
 			}
-			manifest := &selection.Archive.Manifest
-			if len(manifest.Repositories) != 1 {
-				return nil, errors.New("a raw checkout can only transition with a single-repository archive")
-			}
-			repository := &manifest.Repositories[0]
-			if !repository.Metadata.ReviewRefsMetadataOnly || repository.Metadata.OriginDelta != nil {
-				return nil, core.RefusalPreconditionf("This older checkpoint cannot restore a lost checkout.").Final()
+			repository, err := lostRawLegacyRepository(&selection.Archive.Manifest)
+			if err != nil {
+				return nil, err
 			}
 			conversion, err := planRawToWorkspaceFromMetadata(session, &repository.Metadata, &c.Config, executor)
 			if err != nil {
@@ -633,8 +648,8 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 					Checkout:             conversion.checkout,
 					Destination:          core.Join(workspace, conversion.destination),
 					Branch:               &branch,
-					FetchURL:             conversion.source.FetchURL,
-					PushURLs:             conversion.source.PushURLs,
+					FetchURL:             conversion.source.Network.FetchURL,
+					PushURLs:             conversion.source.Network.PushURLs,
 					DefaultBranch:        defaultBranch,
 					UnpushedCommits:      0,
 					StagedFiles:          0,
@@ -695,7 +710,7 @@ type preflightRepositorySourcesWithSourceCapturedCheckout struct {
 	CheckoutSubdirectory *string `json:"checkout_subdirectory"`
 }
 
-func (c *Controller) preflightVerifiedRepositorySources(sessionID string, verified resumeRepositoryBundles, skipRepositoryID *string, useArchivedNetworkSources bool, githubToken githubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
+func (c *Controller) preflightVerifiedRepositorySources(sessionID string, verified resumeRepositoryBundles, skipRepositoryID *string, useArchivedNetworkSources bool, githubToken core.GithubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return nil, fmt.Errorf("unknown session %s", sessionID)
@@ -868,7 +883,7 @@ type VerifiedResumeOrigin struct {
 	replacement  core.ProjectRepository
 	project      *core.ProjectBundleSnapshot
 	verified     resumeRepositoryBundles
-	githubToken  *string
+	githubToken  core.GithubTokenSource
 }
 
 func (v *VerifiedResumeOrigin) Save(controller *Controller) (SavedResumeOrigin, error) {
@@ -879,7 +894,7 @@ type SavedResumeOrigin struct {
 	sessionID    string
 	repositoryID string
 	verified     resumeRepositoryBundles
-	githubToken  *string
+	githubToken  core.GithubTokenSource
 }
 
 func (s *SavedResumeOrigin) CheckRemaining(controller *Controller, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
@@ -1090,6 +1105,6 @@ func replacementRepositorySource(id string, replacement string) (core.ProjectRep
 	return replacementRepositorySourceBody(id, replacement)
 }
 
-func checkpointSourceMissingCommit(configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, archived *checkpoint.CheckpointRepositoryBundle, executor core.CommandExecutor, githubToken githubTokenSource) (string, bool, error) {
+func checkpointSourceMissingCommit(configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, archived *checkpoint.CheckpointRepositoryBundle, executor core.CommandExecutor, githubToken core.GithubTokenSource) (string, bool, error) {
 	return checkpointSourceMissingCommitBody(configured, acceptedSource, archived, executor, githubToken)
 }

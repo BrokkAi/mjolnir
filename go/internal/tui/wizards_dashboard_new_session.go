@@ -42,7 +42,7 @@ func (d *DashboardState) advanceNewWizard(wizard *NewWizard) DashboardAction {
 			d.mode = ModeNew{wizard}
 			return DashboardActionNone{}
 		}
-		d.invalidateSessionPreflight()
+		d.invalidateNewRemotePreflight(wizard)
 		generation := d.SessionPreflightGeneration()
 		wizard.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: *request}
 		d.profileSelection = profileSelectionNotice{generation, d.notices.Set(l10n.T("Selecting profile…"))}
@@ -187,7 +187,14 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		picker.profileSelectionRequest = nil
 
 		// Only a draft that still asks the same question takes the answer.
-		if !wizard.drawCurrent(d, stamp) || !picker.providerOffered(d, stamp.Request.Provider) {
+		if !wizard.drawCurrent(d, stamp) {
+			return DashboardActionNone{}
+		}
+		if !picker.providerOffered(d, stamp.Request.Provider) {
+			// The provider may disappear while a dialog covers the wizard.
+			// Reconcile now so Review cannot keep asking for it.
+			wizard.drawRefusal = nil
+			d.reconcileResumeWizard()
 			return DashboardActionNone{}
 		}
 		profiles := d.resumeWizardProfiles(wizard)
@@ -196,13 +203,31 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 		}
 		if err != nil {
-			d.notices.Set(l10n.F("Could not select profile: %s", err))
+			message := l10n.F("Could not select profile: %s", err)
+			// Attached directories can be removed only on Review, which lists
+			// every directory a Move sends, and only where the Move may
+			// change them (reviewAttachments).
+			if _, fixed, _ := d.reviewAttachments(wizard); wizard.step != WizardStepReview && (!stamp.Request.HasAdditionalMounts || fixed) {
+				d.notices.Set(message)
+				return DashboardActionNone{}
+			}
+			wizard.drawRefusal = &providerRefusal{providerDraw{stamp.Request, stamp.ConfigRevision}, message}
+			if wizard.step != WizardStepReview {
+				// Review keeps confirmed accounts across config reloads. A failed
+				// destination redraw must leave only the provider selected.
+				picker.setProfileChoice(ProfileChoice{})
+				picker.focusedProvider = stamp.Request.Provider
+				return d.advanceResumeWizard(wizard)
+			}
 			return DashboardActionNone{}
 		}
 		picker.setProfileChoice(ProfileChoice{
 			ID: profileID, ExpectedProvider: stamp.Request.Provider,
-			Target: *stamp.Request.TargetTemplateID, ConfigRevision: stamp.ConfigRevision,
+			Settings: drawSettingsOf(&stamp.Request), Target: *stamp.Request.TargetTemplateID, ConfigRevision: stamp.ConfigRevision,
 		})
+		if wizard.step == WizardStepReview {
+			return d.requestMovePreparationForReview(wizard)
+		}
 		return d.advanceResumeWizard(wizard)
 	}
 	// The reply to the request in flight settles it, whatever the draft asks
@@ -226,7 +251,12 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 	}
 	if err != nil {
-		d.notices.Set(l10n.F("Could not select profile: %s", err))
+		message := l10n.F("Could not select profile: %s", err)
+		if wizard.step == WizardStepReview {
+			wizard.setProviderRefusal(&providerRefusal{providerDraw{asked, d.config.Revision()}, message})
+		} else {
+			d.notices.Set(message)
+		}
 		d.mode = wizard
 		return DashboardActionNone{}
 	}
@@ -236,9 +266,15 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 	}
 	wizard.setProfileChoice(profileChoiceProfile(profileID))
 	if provider != nil {
-		wizard.resolvedProfile = &newWizardResolvedProfile{id: profileID, provider: provider}
+		// The next request pins the returned account, even if it replaced the old pin.
+		asked.ProfileID = &profileID
+		wizard.resolvedProfile = &newWizardResolvedProfile{id: profileID, provider: provider, confirmed: providerDraw{asked, d.config.Revision()}}
 	}
 	wizard.subagents.refreshCreateFromState(profileID, provider, d.config.Get(), d.state.Get())
+	if wizard.step == WizardStepReview {
+		d.mode = wizard
+		return DashboardActionNone{}
+	}
 	return d.advanceNewWizardStep(wizard.NewWizard)
 }
 
@@ -291,6 +327,11 @@ func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) Dashboa
 	config := d.config.Get()
 	targetTemplateID := wizard.target
 	target, present := config.Targets[targetTemplateID]
+	if wizard.providerSelectionRequest(d) != nil {
+		wizard.setProviderRefusal(nil)
+		d.mode = ModeNew{wizard}
+		return DashboardActionNone{}
+	}
 	if !present || len(d.museWorkspaceConflicts(wizard)) != 0 {
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
@@ -427,6 +468,27 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 		return nil, false
 	}
 	wizard := mode.NewWizard
+	// All paths to Review, including project creation and mount edits, must
+	// settle the provider before checking the workspace with that profile.
+	if wizard.step == WizardStepReview {
+		request := wizard.providerSelectionRequest(d)
+		resolved := wizard.resolvedProfile
+		if resolved != nil && resolved.refused != nil && !resolved.refused.answers(request, d.config.Revision()) {
+			wizard.setProviderRefusal(nil)
+		}
+		if pending := wizard.profileSelectionRequest; pending != nil && (request == nil || !providerSelectionRequestsEqual(request, &pending.Request)) {
+			wizard.profileSelectionRequest = nil
+			if pending.Generation == d.profileSelection.generation {
+				d.notices.Clear(d.profileSelection.notice)
+			}
+		}
+		if request != nil {
+			if wizard.SelectionPending() || wizard.resolvedProfile.refused != nil {
+				return nil, false
+			}
+			return d.advanceNewWizard(wizard), true
+		}
+	}
 	if (wizard.step != WizardStepReview && wizard.step != WizardStepLaunching) ||
 		wizard.remotePreflightInFlight ||
 		wizard.remoteRepositories != nil ||
@@ -489,6 +551,30 @@ func (d *DashboardState) launchMounts(wizard WizardDraft) (sent, leftOut []core.
 	return mounts, nil
 }
 
+// reviewAttachments says what Review offers for the draft's attached
+// directories: it lists the ones the launch sends, and the user can remove
+// them, and it adds or edits them only where the target offers attached
+// directories. A Resume or Move onto Nitro sends the session's saved
+// directories, which stay on its record for a later Move, so Review removes
+// them there but adds none.
+//
+// The directories are fixed, listed but not changed, where the draft must
+// send the ones it has: a retry keeps the selection it sealed, and a
+// sub-agent's Move stays in place on its parent's target, where preparation
+// refuses any change to the environment it keeps (MoveKeepsTarget).
+func (d *DashboardState) reviewAttachments(wizard WizardDraft) (listed, fixed, addable bool) {
+	target := d.config.Get().Targets[wizard.TargetID(d)]
+	if target == nil {
+		return false, false, false
+	}
+	if resume, ok := wizard.(*ResumeWizard); ok {
+		fixed = resume.destinationLocked() || (resume.moving && d.state.Get().MoveKeepsTarget(resume.sessionID))
+	}
+	sent, _ := d.launchMounts(wizard)
+	offered := core.OffersAttachedDirectories(target)
+	return offered || len(sent) > 0, fixed, offered && !fixed
+}
+
 // museWorkspaceConflicts names why registration refuses the draft's profile,
 // one sentence for each conflict; none when it accepts it. Muse Code over ACP
 // opens one workspace root, so registration refuses it a multi-repository
@@ -498,7 +584,7 @@ func (d *DashboardState) launchMounts(wizard WizardDraft) (sent, leftOut []core.
 func (d *DashboardState) museWorkspaceConflicts(wizard *NewWizard) []string {
 	config := d.config.Get()
 	target, ok := config.Targets[wizard.target]
-	if !ok || core.IsBareProjectTarget(target) {
+	if !ok || core.IsBareProjectTarget(target) || wizard.providerSelectionRequest(d) != nil {
 		return nil
 	}
 	profileID, _ := wizard.selectedProfileID(d)
@@ -515,8 +601,11 @@ func (d *DashboardState) museWorkspaceConflicts(wizard *NewWizard) []string {
 	return conflicts
 }
 
-// leftOutMountsWarnings names the directories the launch leaves out, one
-// sentence for each thing that happens to them; none when it sends them all.
+// leftOutMountsWarnings names the directories the session starts without, one
+// sentence for each thing that happens to them; none when it gets them all.
+//
+// A Resume or Move onto Nitro sends the directories it keeps, so they stay on
+// the session's record for a later Move, but the sandbox starts without them.
 //
 // A bare target also leaves out what an existing session has saved, whatever
 // the draft now lists. A Move removes those from the session. Resume keeps
@@ -530,9 +619,12 @@ func (d *DashboardState) leftOutMountsWarnings(wizard WizardDraft) []string {
 		}
 		return paths
 	}
-	_, leftOut := d.launchMounts(wizard)
+	sent, leftOut := d.launchMounts(wizard)
 	without := sources(leftOut)
 	target := d.config.Get().Targets[wizard.TargetID(d)]
+	if target != nil && !core.OffersAttachedDirectories(target) {
+		without = append(without, sources(sent)...)
+	}
 	if resume, ok := wizard.(*ResumeWizard); ok && !resume.StartsNewSession() && target != nil && core.IsBareProjectTarget(target) {
 		if record := d.SessionRecord(resume.sessionID); record != nil {
 			saved := sources(record.AdditionalMounts)

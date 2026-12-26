@@ -24,6 +24,7 @@ type capacityConfigFixture struct {
 	state    *RuntimeState
 	probes   *async.WatchSender[capacityProbeSet]
 	readings *async.WatchSender[capacityReadings]
+	refresh  *async.WatchReceiver[uint64]
 }
 
 func sshPodman(connection core.SshConnection) core.TargetTemplate {
@@ -50,11 +51,11 @@ func newCapacityConfigFixture(t *testing.T, config core.Config, cores map[string
 	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: records})
 	probes, _ := async.NewWatch(capacityProbeSet{})
 	readings, states := async.NewWatch(capacityReadings{})
-	refresh, _ := async.NewWatch(uint64(0))
+	refresh, requests := async.NewWatch(uint64(0))
 	if !state.capacity.Set(capacityFeed{targets: probes.Subscribe(), states: states, refresh: refresh}) {
 		t.Fatal("the capacity feed was already set")
 	}
-	fixture := &capacityConfigFixture{t: t, state: state, probes: probes, readings: readings}
+	fixture := &capacityConfigFixture{t: t, state: state, probes: probes, readings: readings, refresh: requests}
 	refreshProbeTargets(state, probes, readings, nil)
 	taken := capacityReadings{}
 	for _, target := range probes.Borrow().targets {
@@ -555,9 +556,8 @@ func TestConcurrentReloadsNeverPublishAnotherConfigurationsCapacity(t *testing.T
 }
 
 // The poller measures a switched-off runtime's own storage only while a
-// session still runs there (#2949). It must see that session through the
-// daemon's own projection, which carries session records but no
-// environment-owner bindings.
+// session still runs there (#2949): the session brings its engine's storage
+// itself. It must see that session through the daemon's own projection.
 func TestASwitchedOffRuntimesStorageIsMeasuredOnlyWhileASessionRunsThere(t *testing.T) {
 	isolateTestStore(t)
 	config := capacityConfig(map[string]core.TargetTemplate{
@@ -585,6 +585,7 @@ func TestASwitchedOffRuntimesStorageIsMeasuredOnlyWhileASessionRunsThere(t *test
 		session.Target = core.TargetLocatorLocalDocker{ContainerID: "container"}
 		session.State = state
 		withOwner(fixture.state, func(owner *runtimeStateOwner) struct{} {
+			owner.controller().State.EnvironmentOwners.Insert(session.ID, session.ID)
 			owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
 				sessions.Insert(session.ID, session)
 				return nil

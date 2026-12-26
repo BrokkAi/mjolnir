@@ -504,7 +504,10 @@ func TestTerminalSetupAndViewerRoundTripAndOnlyWritesRefuseDuringDrain(t *testin
 	for _, err := range []error{
 		saveErr,
 		terminal.SaveSpinnerStyle(ctx, original.Spinner),
-		terminal.RefreshQuota(ctx),
+		func() error {
+			_, err := terminal.RefreshQuota(ctx, "")
+			return err
+		}(),
 	} {
 		if err == nil {
 			t.Fatal("a write was accepted while the daemon drains")

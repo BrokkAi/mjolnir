@@ -444,7 +444,14 @@ type ConfirmationConfigurationRepair struct {
 type ConfirmationLaunchFailed struct {
 	Error string
 	// Retry is the launch to retry; nil when there is none.
-	Retry    DashboardAction
+	Retry DashboardAction
+	// Final is a launch the daemon refused finally: the same settings
+	// cannot succeed, so the dialog offers no retry and says to follow the
+	// refusal's guidance instead.
+	Final bool
+	// Kept is a final refusal of a session the daemon had registered, which
+	// stays as a failed session for the person to remove.
+	Kept     bool
 	Previous Mode
 }
 
@@ -1357,9 +1364,27 @@ func (d *DashboardState) handleRepositoryOriginEvent(event tea.Msg, dialog Repos
 // replaces it now, with the dialog's own first sentence, while the details
 // stay in the dialog.
 func (d *DashboardState) ShowLaunchFailure(message string, retry DashboardAction) {
+	d.showLaunchFailure(ConfirmationLaunchFailed{Error: message, Retry: retry})
+}
+
+// ShowFinalLaunchFailure is ShowLaunchFailure for a launch the daemon
+// refused finally (core.Refusal.Final): the same launch cannot succeed, so
+// there is nothing to retry.
+func (d *DashboardState) ShowFinalLaunchFailure(message string) {
+	d.showLaunchFailure(ConfirmationLaunchFailed{Error: message, Final: true})
+}
+
+// ShowFinalSessionLaunchFailure is ShowFinalLaunchFailure for a session the
+// daemon registered before it refused the launch finally: the failed session
+// stays, offers no Retry launch, and is there to remove.
+func (d *DashboardState) ShowFinalSessionLaunchFailure(message string) {
+	d.showLaunchFailure(ConfirmationLaunchFailed{Error: message, Final: true, Kept: true})
+}
+
+func (d *DashboardState) showLaunchFailure(failure ConfirmationLaunchFailed) {
 	d.SetFailureNotice(l10n.T("The session could not start."))
-	previous := d.mode
-	dialog := newConfirmDialog(ConfirmationLaunchFailed{Error: message, Retry: retry, Previous: previous})
+	failure.Previous = d.mode
+	dialog := newConfirmDialog(failure)
 	d.mode = ModeConfirm{&dialog}
 }
 

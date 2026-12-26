@@ -415,6 +415,17 @@ func (f *FixtureRemoteExecutor) ExecuteCleanupWithTimeout(command *core.CommandS
 
 // Rust: `CommandExecutor::execute`.
 func (f *FixtureRemoteExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	rewritten := f.rewrite(command)
+	return core.ProcessExecutor{}.Execute(&rewritten)
+}
+
+// Rust: `CommandExecutor::execute_with_stdin`.
+func (f *FixtureRemoteExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	rewritten := f.rewrite(command)
+	return core.ProcessExecutor{}.ExecuteWithStdin(&rewritten, input)
+}
+
+func (f *FixtureRemoteExecutor) rewrite(command *core.CommandSpec) core.CommandSpec {
 	rewritten := *command
 	if rewritten.Program != "git" {
 		panic(fmt.Sprintf("assertion `left == right` failed: the fixture executes only Git\n  left: %s\n right: \"git\"", core.RustDebugString(rewritten.Program)))
@@ -425,7 +436,7 @@ func (f *FixtureRemoteExecutor) Execute(command *core.CommandSpec) (core.Command
 		args := []string{"-c", fmt.Sprintf("url.%s.insteadOf=%s", f.remote, FixtureFetchURL)}
 		rewritten.Args = append(args, rewritten.Args...)
 	}
-	return core.ProcessExecutor{}.Execute(&rewritten)
+	return rewritten
 }
 
 // A managed raw session whose worktree really exists in `repository`.

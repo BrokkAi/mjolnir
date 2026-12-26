@@ -86,7 +86,7 @@ func Canonicalize(path string) (string, error) {
 // path that passes through a junction (see that platform's resolveLinks).
 func EvalSymlinks(path string) (string, error) { return resolveLinks(path) }
 
-// resolveParentSteps is path with each `..` that directly follows a link
+// ResolveParentSteps is path with each `..` that directly follows a link
 // to a directory resolved as the system resolves it, so that filepath.Join,
 // which removes `name/..` as text, then names the same file. Unix follows a
 // link before it steps out with `..`, so `link/..` names the parent of the
@@ -96,7 +96,7 @@ func EvalSymlinks(path string) (string, error) { return resolveLinks(path) }
 // there the text names what the system names. Windows removes `..` as text
 // itself, so there path is returned as written, as is a path without a `..`
 // part.
-func resolveParentSteps(path string) string {
+func ResolveParentSteps(path string) string {
 	if runtime.GOOS == "windows" || !strings.Contains(path, "..") {
 		return path
 	}
@@ -118,6 +118,19 @@ func resolveParentSteps(path string) string {
 		kept = filepath.Join(kept, part)
 	}
 	return kept
+}
+
+// LocalDirectory is a directory that a variable names on this machine, ready
+// for filepath.Join: an absolute path with each `..` after a link resolved as
+// the system resolves it (ResolveParentSteps), or a relative path as set,
+// since what it names depends on the working directory of the program that
+// reads it (UserHome's rule). Call it only on a path on the machine this code
+// runs on.
+func LocalDirectory(path string) string {
+	if !filepath.IsAbs(path) {
+		return path
+	}
+	return ResolveParentSteps(path)
 }
 
 // linkTargetParent is the parent of the directory the link path leads to;

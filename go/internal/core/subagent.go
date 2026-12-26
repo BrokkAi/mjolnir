@@ -2422,7 +2422,11 @@ const PendingEc2AutoResumeGuidance = "This child's EC2 Spot host was interrupted
 // LoginInvalidReason is what a parent is told about a profile whose login
 // the provider refused.
 func LoginInvalidReason(profileID string) string {
-	return "the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile " + profileID + "`, then spawn again"
+	return LoginInvalidWords(profileID).English()
+}
+
+func LoginInvalidWords(profileID string) l10n.Message {
+	return l10n.Msg("the provider refused this login (not a task error); it stays unavailable until repaired with `%s`, then spawn again", MjCommand("login --profile "+profileID))
 }
 
 // Liveness is what a caller knows of the processes a child's last turn left

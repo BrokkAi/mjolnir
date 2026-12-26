@@ -357,21 +357,12 @@ func (c *Controller) RunCreate(ctx context.Context, sessionID string, executor c
 func (c *Controller) prepareOwnedCreate(ctx context.Context, sessionID string, executor core.CommandExecutor, child bool, rememberLaunchChoices bool) (preparedWorkerPayload, error) {
 	total := workerlaunch.NewLaunchPhaseTimer(sessionID, "provision session")
 	defer total.End()
-	credentials := workerlaunch.NewLaunchPhaseTimer(sessionID, "resolve GitHub credentials")
-	token, hasToken, err := c.GithubTokenForSession(ctx, sessionID)
-	credentials.End()
-	if err != nil {
-		return preparedWorkerPayload{}, fmt.Errorf("resolve GitHub credentials for session: %w", err)
-	}
-	var githubToken *string
-	if hasToken {
-		githubToken = &token
-	}
+	// Provisioning looks the token up only when a step takes it (#3021).
 	repositories, err := c.provisionSessionTargetWithFailureDisposition(
 		ctx,
 		sessionID,
 		executor,
-		githubToken,
+		c.lazySessionGithubToken(ctx, sessionID),
 		provisioningFailureDispositionPreserve,
 		repositorySeedConfiguredBundle{},
 		rememberLaunchChoices,
@@ -517,7 +508,11 @@ func (c *Controller) failStartup(ctx context.Context, sessionID string, errorArg
 		prefix = "sub-agent startup failed: "
 	}
 	cause := prefix + noteNewSessionLaunchFailure(sessionID, errorArg)
-	applyFailedStartup(&c.State, sessionID, cause)
+	var kind core.SessionFailureKind
+	if refusal, refused := core.RefusalOf(errorArg); refused && refusal.IsFinal() {
+		kind = core.SessionFailureFinalLaunch
+	}
+	applyFailedStartup(&c.State, sessionID, kind, cause)
 	if err := c.persistSessionTransitionOrRestore(sessionID, &previous, "record failed startup before teardown"); err != nil {
 		return err
 	}
@@ -626,16 +621,18 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 		if previous.LastError != nil {
 			cause = *previous.LastError
 		}
-		cause, _, _ = strings.Cut(cause, "; startup cleanup failed:")
+		cause, _, found := strings.Cut(cause, "; startup cleanup failed:")
+		// The text still records the failed startup, so it keeps its kind.
+		kind := previous.FailureKind()
 		if outcome == nil {
 			record.State = core.SessionStateError
-			record.SetLastFailure("", cause)
+			record.SetLastFailure(kind, cause)
 			if ownsEnvironment {
 				record.Target = nil
 			}
 		} else {
 			failed := fmt.Sprintf("%s; startup cleanup failed: %s", cause, alternateErrorText(outcome))
-			record.SetLastFailure("", failed)
+			record.SetLastFailure(kind, failed)
 		}
 		elapsed := time.Since(started).Milliseconds()
 		switch {
@@ -650,7 +647,12 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 		if archive {
 			record.Archived = true
 		}
-		if err := store.SaveStartupCleanupOutcome(record, archive); err != nil {
+		var notice *l10n.Message
+		if outcome != nil && !found {
+			words := l10n.Msg("Cleanup after the failed launch did not finish. Mjolnir will retry it automatically.")
+			notice = &words
+		}
+		if err := store.SaveStartupCleanupOutcome(record, archive, notice); err != nil {
 			c.State.Sessions.Insert(sessionID, previous)
 			return struct{}{}, fmt.Errorf("record startup cleanup outcome: %w", err)
 		}
@@ -679,7 +681,7 @@ func (c *Controller) reserveProvisioningTarget(sessionID string, target core.Tar
 	return c.persistSessionState(sessionID)
 }
 
-func (c *Controller) provisionSessionWithFailureDisposition(ctx context.Context, sessionID string, executor core.CommandExecutor, githubToken *string, failureDisposition provisioningFailureDisposition, repositorySeed repositorySeed) error {
+func (c *Controller) provisionSessionWithFailureDisposition(ctx context.Context, sessionID string, executor core.CommandExecutor, githubToken core.GithubTokenSource, failureDisposition provisioningFailureDisposition, repositorySeed repositorySeed) error {
 	repositories, err := c.provisionSessionTargetWithFailureDisposition(
 		ctx,
 		sessionID,
@@ -712,9 +714,11 @@ type provisionedTarget struct {
 	bundle              *core.ProjectBundleSpec
 	buildCache          *core.SessionBuildCache
 	creationObservation *targets.CreationObservation
+	// EC2 clones the bundle after discovering its locator.
+	githubToken core.GithubTokenSource
 }
 
-func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Context, sessionID string, executor core.CommandExecutor, githubToken *string, failureDisposition provisioningFailureDisposition, repositorySeed repositorySeed, rememberLaunchChoices bool, interrupted func() bool) (repositorySetup, error) {
+func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Context, sessionID string, executor core.CommandExecutor, githubToken core.GithubTokenSource, failureDisposition provisioningFailureDisposition, repositorySeed repositorySeed, rememberLaunchChoices bool, interrupted func() bool) (repositorySetup, error) {
 	return store.Run(ctx, sessionID, "provision session target with failure disposition", executor, func(ctx context.Context) (repositorySetup, error) {
 		targetTiming := workerlaunch.NewLaunchPhaseTimer(sessionID, "plan checkout and provision target")
 		defer targetTiming.End()
@@ -811,7 +815,7 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 				if created.bundle == nil {
 					return repositorySetup{}, errors.New("AWS provisioning requires a project bundle")
 				}
-				plan, resultErr = targets.ProvisionOnLocatorPlan(&located, sessionID, created.bundle, githubToken)
+				plan, resultErr = targets.ProvisionOnLocatorPlan(&located, sessionID, created.bundle, created.githubToken)
 			} else {
 				plan = created.remainder
 			}
@@ -838,7 +842,7 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 // `provision_session_target_with_failure_disposition`: validates the target
 // and profile, records the runtime, runs the binary and harness preflights
 // and plans the managed checkout.
-func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.SessionRecord, executor core.CommandExecutor, githubToken *string) (*preparedManagedCheckout, error) {
+func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.SessionRecord, executor core.CommandExecutor, githubToken core.GithubTokenSource) (*preparedManagedCheckout, error) {
 	selected, ok := c.Config.Targets[session.TargetTemplateID]
 	if !ok {
 		return nil, errors.New("target template disappeared before provisioning")
@@ -862,8 +866,8 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	if err != nil {
 		return nil, err
 	}
-	if err := profile.EnsureReadyAt(session.LastProfile, site); err != nil {
-		return nil, err
+	if err := profile.RefusalAt(session.LastProfile, site); err != nil {
+		return nil, core.ProfileRefusal(session.LastProfile, err)
 	}
 	// The placement saved once the target exists records the machine
 	// this template runs on.
@@ -908,7 +912,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	// Bare checkouts use the target's Git login unless the user explicitly
 	// configured a session token. Never forward the daemon's own gh login.
 	if c.Config.Github.SessionTokenPath == nil {
-		githubToken = nil
+		githubToken = core.FixedGithubToken(nil)
 	}
 	managed, planned, err := c.planManagedRawWorktree(sessionID, executor, githubToken)
 	if err != nil {
@@ -958,7 +962,7 @@ func sameTargetRuntimeSettings(left, right *core.TargetRuntimeSettings) bool {
 // createProvisionedTarget is the `result` closure of
 // `provision_session_target_with_failure_disposition`: plans the creation,
 // reserves the target, prepares the caches and runs the creation plan.
-func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID string, session *core.SessionRecord, executor core.CommandExecutor, githubToken *string, repositorySeed repositorySeed, projectDirectory string, hasProjectDirectory bool) (provisionedTarget, error) {
+func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID string, session *core.SessionRecord, executor core.CommandExecutor, source core.GithubTokenSource, repositorySeed repositorySeed, projectDirectory string, hasProjectDirectory bool) (provisionedTarget, error) {
 	resolvedTemplate, err := SessionTarget(&c.Config, session.BundleID, session.TargetTemplateID, executor)
 	if err != nil {
 		return provisionedTarget{}, err
@@ -1028,9 +1032,24 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 			return provisionedTarget{}, err
 		}
 	}
+	var githubToken core.GithubTokenSource
+	if bundle != nil && source != nil {
+		githubToken = core.GithubTokenSource(func() (*string, error) {
+			credentials := workerlaunch.NewLaunchPhaseTimer(sessionID, "resolve GitHub credentials")
+			defer credentials.End()
+			token, err := source()
+			if err != nil {
+				return nil, fmt.Errorf("resolve GitHub credentials for session: %w", err)
+			}
+			return token, nil
+		}).Once()
+	}
 	var containerGithubToken *string
-	if githubToken != nil && !session.NoGithubCredentials && configureGithubTokenEnvironment(&target) {
-		containerGithubToken = githubToken
+	if !session.NoGithubCredentials {
+		containerGithubToken, err = configureGithubTokenEnvironment(&target, githubToken)
+		if err != nil {
+			return provisionedTarget{}, err
+		}
 	}
 	if (containerGithubToken != nil || session.NoGithubCredentials) && bundle != nil {
 		useGithubHTTPSURLs(bundle)
@@ -1238,6 +1257,7 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 		bundle:              bundle,
 		buildCache:          buildCache,
 		creationObservation: creationObservation,
+		githubToken:         githubToken,
 	}, nil
 }
 
@@ -1569,30 +1589,51 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		return detail
 	}
 	// The session's host decided which of the profile's variables counted, and
-	// its target's environment can supply or override them. When the target's
-	// environment cannot be read again, which layer the launch used is unknown
-	// and the advice names neither.
+	// its target's environment can supply what the profile does not. When the
+	// target's environment cannot be read again, only a value the profile
+	// gives has a known place.
 	site := core.ProfileOnlySite(session.HostOS(config))
 	siteKnown := false
-	if runtime, err := session.TargetRuntimeSettings(config); err == nil {
-		site = core.ProfileOnlySite(runtime.HostOS())
-		if launch, err := runtime.LaunchSite(); err == nil {
+	targetRuntime, err := session.TargetRuntimeSettings(config)
+	if err == nil {
+		site = core.ProfileOnlySite(targetRuntime.HostOS())
+		if launch, err := targetRuntime.LaunchSite(); err == nil {
 			site, siteKnown = launch, true
 		}
 	}
-	profileSettings := fmt.Sprintf("Settings > Agent Profiles > %s > Environment variables", profileID)
-	// Where to change envKey: the layer that supplies it. The profile's own
-	// entry wins when both do.
-	where := func(envKey string) string {
-		if !siteKnown {
-			return profileSettings + ", or in the target's environment in Settings > Runtimes"
+	profileSettings := fmt.Sprintf("in Settings > Agent Profiles > %s > Environment variables", profileID)
+	// What to change for envKey, and where: the variable or secret the
+	// launch's value comes from.
+	where := func(envKey string) (string, string) {
+		source := profile.OriginAt(envKey, site)
+		if source.Origin == core.ValueOriginTarget {
+			source = targetRuntime.EnvironmentOrigin(envKey)
 		}
-		if _, inProfile := core.LookupEnvironmentForTarget(profile.Environment.Resolved(site.OS), envKey, site.OS); !inProfile {
-			if _, inTarget := core.LookupEnvironmentForTarget(site.Environment, envKey, site.OS); inTarget {
-				return "the target's environment in Settings > Runtimes"
+		name := envKey
+		if source.Name != "" {
+			name = source.Name
+		}
+		switch source.Origin {
+		case core.ValueOriginEntry:
+			return name, profileSettings
+		case core.ValueOriginTarget:
+			return name, "in the target's environment in Settings > Runtimes"
+		case core.ValueOriginProcess:
+			return name, fmt.Sprintf("in the environment Mjolnir started with and run `%s`", core.MjCommand("daemon restart"))
+		case core.ValueOriginSecret:
+			return "secret " + name, "in Mjolnir's secrets file, " + core.SecretsPath()
+		case core.ValueOriginDshStore:
+			return name, fmt.Sprintf("in DSH's Models settings for its home, %s", profile.Home)
+		case core.ValueOriginDshDotenv:
+			return name, fmt.Sprintf("in the .env file in DSH's home, %s", profile.Home)
+		case core.ValueOriginSignIn:
+			return name, fmt.Sprintf("by running `%s`", core.MjCommand("login --profile "+profileID))
+		case core.ValueOriginNone:
+			if !siteKnown {
+				return name, profileSettings + ", or in the target's environment in Settings > Runtimes"
 			}
 		}
-		return profileSettings
+		return name, "where it is set"
 	}
 	// Whose credentials a cloud provider uses: the profile's when it selects
 	// that provider itself; otherwise only where the session runs is known.
@@ -1601,7 +1642,10 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 	if !siteKnown {
 		used = "the session uses"
 	}
-	updateKey := func(envKey string) string { return fmt.Sprintf("Update %s in %s", envKey, where(envKey)) }
+	updateKey := func(envKey string) string {
+		name, place := where(envKey)
+		return fmt.Sprintf("Update %s %s", name, place)
+	}
 	var remedy string
 	switch scheme := profile.AuthSchemeAt(nil, site).(type) {
 	case core.AuthSchemeApiKey:
@@ -1637,15 +1681,19 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 				claudeTokens = auth.Tokens
 			}
 		}
-		storedLogin := fmt.Sprintf("For a stored login, run `mj login --profile %s`", profileID)
+		storedLogin := fmt.Sprintf("For a stored login, run `%s`", core.MjCommand("login --profile "+profileID))
 		if profile.Kind == core.HarnessKindClaude {
-			storedLogin += fmt.Sprintf(". For a stored setup token, run `mj login --profile %s --setup-token`", profileID)
+			storedLogin += fmt.Sprintf(". For a stored setup token, run `%s`", core.MjCommand("login --profile "+profileID+" --setup-token"))
 		}
 		switch {
 		case len(claudeTokens) > 0:
 			refresh := make([]string, 0, len(claudeTokens))
 			for _, name := range claudeTokens {
-				refresh = append(refresh, fmt.Sprintf("If the launch uses %s, refresh it in %s", name, where(name)))
+				source, place := where(name)
+				if source == name {
+					source = "it"
+				}
+				refresh = append(refresh, fmt.Sprintf("If the launch uses %s, refresh %s %s", name, source, place))
 			}
 			remedy = fmt.Sprintf("%s. %s. If the target selects a Claude cloud provider, refresh that provider's credentials",
 				strings.Join(refresh, ". "), storedLogin)
@@ -1656,7 +1704,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		case profile.Kind == core.HarnessKindKimi:
 			remedy = fmt.Sprintf("%s. If the profile or target supplies KIMI_API_KEY, update it where it is set", storedLogin)
 		default:
-			remedy = fmt.Sprintf("Run `mj login --profile %s`", profileID)
+			remedy = fmt.Sprintf("Run `%s`", core.MjCommand("login --profile "+profileID))
 		}
 	}
 	return fmt.Sprintf("Authentication failed while starting profile %s. %s. Then %s.\n%s", profileID, remedy, retry, detail)
@@ -1664,11 +1712,11 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 
 // Mark a startup failed while its record still names its target, so the record
 // is true while teardown removes that target.
-func applyFailedStartup(state *core.StateState, sessionID string, cause string) {
+func applyFailedStartup(state *core.StateState, sessionID string, kind core.SessionFailureKind, cause string) {
 	record := state.Sessions.GetMut(sessionID)
 	record.State = core.SessionStateStartupCleanup
 	record.UpdatedAt = now()
-	record.SetLastFailure("", cause)
+	record.SetLastFailure(kind, cause)
 }
 
 func installAttachedResources(state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor) error {

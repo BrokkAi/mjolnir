@@ -215,7 +215,7 @@ func TestARepeatedParkReservationIsRefused(t *testing.T) {
 
 // parkTestQueue opens the tool request queue of relay's worker.
 func parkTestQueue(relay *RelayCell, root string) *SubagentEndpoint {
-	return rtMust(subagentsOpenEndpoint(root, relay, nil, false, nil))
+	return rtMust(subagentsOpenEndpoint(root, relay, nil, nil, false, nil))
 }
 
 // parkTestRequest has queue accept a tool request of the session's agent.

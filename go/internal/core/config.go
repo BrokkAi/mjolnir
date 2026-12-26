@@ -2401,7 +2401,7 @@ func cloneProjectBundles(bundles map[string]ProjectBundle) map[string]ProjectBun
 func stripProjectCredentials(bundles map[string]ProjectBundle) {
 	for _, bundle := range bundles {
 		for index := range bundle.Repositories {
-			bundle.Repositories[index].stripHTTPUserinfo()
+			bundle.Repositories[index].stripURLCredentials()
 		}
 	}
 }
@@ -2767,7 +2767,7 @@ func (c Config) EnsureTargetEnabled(id string) (TargetTemplate, error) {
 func (c Config) SessionTargets(harness HarnessKind) iter.Seq2[string, TargetTemplate] {
 	return func(yield func(string, TargetTemplate) bool) {
 		for id, target := range c.EnabledTargets() {
-			if _, refused := TargetLaunchRefusal(harness, target); refused || target.EnsureReady(id) != nil {
+			if _, refused := TargetLaunchRefusal(harness, target.HostOS()); refused || target.EnsureReady(id) != nil {
 				continue
 			}
 			if !yield(id, target) {
@@ -2820,8 +2820,7 @@ func (c Config) SessionSites(harness HarnessKind) []SessionSite {
 }
 
 // EnsureProfileReady refuses a profile that is ready at none of SessionSites,
-// with the first one's reason. A launch asks EnsureReadyAt about its own
-// site.
+// with the first one's reason. A launch asks RefusalAt about its own site.
 func (c Config) EnsureProfileReady(id string, profile HarnessProfile) error {
 	var refusal error
 	for _, site := range c.SessionSites(profile.Kind) {

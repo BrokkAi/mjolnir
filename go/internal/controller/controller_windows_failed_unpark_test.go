@@ -34,7 +34,7 @@ func (e *failedWakeReadOnlyExecutor) Execute(command *core.CommandSpec) (core.Co
 		if e.layoutStatus != 0 {
 			return core.CommandOutput{Status: e.layoutStatus}, nil
 		}
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 	case "detect target platform":
 		e.platforms++
 		return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
@@ -130,7 +130,7 @@ func (truncatedWakeEvidenceExecutor) Execute(command *core.CommandSpec) (core.Co
 	case "probe Mjolnir worker daemon liveness":
 		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 	case "inspect worker launch state":
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 	case "read the Mjolnir worker's exit record":
 		return core.CommandOutput{Stdout: []byte(`{"reason":"truncated`)}, nil
 	default:

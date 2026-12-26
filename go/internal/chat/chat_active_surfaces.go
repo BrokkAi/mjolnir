@@ -318,8 +318,9 @@ func ElicitationPreviewDraft(request core.ElicitationRequest, active *ActiveChat
 	}
 	role, inner, reviewer := wiretypes.ParseReviewerQuestionID(requestID)
 	if current := active.elicitation; current != nil {
-		matches := current.req.ID == requestID || (reviewer && current.req.ID == inner && (!active.elicitationIsReviewers || active.elicitationRole != nil && *active.elicitationRole == role))
-		if matches && current.req.Equal(&request) {
+		received := current.request()
+		matches := received.ID == requestID || (reviewer && received.ID == inner && (!active.elicitationIsReviewers || active.elicitationRole != nil && *active.elicitationRole == role))
+		if matches && received.Equal(&request) {
 			draft := current.draft()
 			return &draft
 		}

@@ -6605,7 +6605,7 @@ func TestResumeUsesTheLatestRecordedIdentityBeforeTheLaunchIdentity(t *testing.T
 	if resume := selectResumeSession(&config, relay); resume != nil {
 		t.Fatalf("resume = %v", *resume)
 	}
-	if accepted := acceptedConfigForBoot(&config, relay, nil); accepted != (core.AcceptedSessionConfig{}) {
+	if accepted := acceptedConfigForBoot(&config, relay, nil); accepted != (bootSessionConfig{}) {
 		t.Fatalf("accepted = %#v", accepted)
 	}
 	runtimeRelaySessionOpened(t, relay, "new-harness", false)
@@ -6650,7 +6650,7 @@ func TestLaunchChangesRetireTheAcceptedPairForLaterWorkerStarts(t *testing.T) {
 	start := func(relay *DurableRelay, launch *core.WorkerLaunchConfig, thread string) core.AcceptedSessionConfig {
 		t.Helper()
 		runtimeRelayMust(t, relay.AdoptLaunch(launch))
-		accepted := acceptedConfigForBoot(launch, relay, &thread)
+		accepted := acceptedConfigForBoot(launch, relay, &thread).AcceptedSessionConfig
 		setShared(relay, accepted)
 		return accepted
 	}
@@ -6669,7 +6669,7 @@ func TestLaunchChangesRetireTheAcceptedPairForLaterWorkerStarts(t *testing.T) {
 	launch.InitialModel = text("gemini-next")
 	runtimeRelayMust(t, relay.AdoptLaunch(&launch))
 	expect(shared(relay), pair(nil, text("high")))
-	expect(acceptedConfigForBoot(&launch, relay, text("gemini-thread")), pair(nil, text("high")))
+	expect(acceptedConfigForBoot(&launch, relay, text("gemini-thread")).AcceptedSessionConfig, pair(nil, text("high")))
 	record(relay, "model", "gemini-4-neon")
 	record(relay, "effort", "high")
 	// A later launch that names no initial model keeps the accepted model.
@@ -8769,6 +8769,9 @@ func TestTheControlSocketAnswersWhileTheHarnessIsPrepared(t *testing.T) {
 // #1617: a harness that cannot be prepared ends the worker with the typed
 // startup failure its exit record carries, so the daemon stops restarting it
 // and shows why. It no longer leaves a relay that answers with no harness.
+// Its clients have ended before the relay closes (#2750): the accept task
+// removes control.sock only after every connection has exited, so the socket
+// must be gone when the teardown hook runs, just before the cell closes.
 // Hard-won: #1617: a failed preparation left a live worker that could never run a turn.
 func TestAHarnessThatCannotBePreparedEndsTheWorkerWithATypedFailure(t *testing.T) {
 	temp := t.TempDir()
@@ -8779,6 +8782,15 @@ func TestAHarnessThatCannotBePreparedEndsTheWorkerWithATypedFailure(t *testing.T
 	// Resolving a bridge that does not exist fails harness preparation.
 	config.BridgeCommand = filepath.Join(temp, "missing-bridge")
 	config.Cwd = temp
+	socket := filepath.Join(root, "control.sock")
+	// Written by the daemon's goroutine and read after joining it.
+	var hookRan bool
+	var socketErr error
+	runDaemonTeardownTestHook = func(*RelayCell) {
+		hookRan = true
+		_, socketErr = os.Lstat(socket)
+	}
+	t.Cleanup(func() { runDaemonTeardownTestHook = nil })
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	daemon := core.Spawn(func() error { return RunDaemon(ctx, root, config) })
@@ -8802,7 +8814,13 @@ func TestAHarnessThatCannotBePreparedEndsTheWorkerWithATypedFailure(t *testing.T
 	if !strings.HasPrefix(failure.Message, "harness preparation failed at harness-resolve: ") {
 		t.Fatalf("%#v", failure)
 	}
-	if runtimeRelayExists(filepath.Join(root, "control.sock")) {
+	if !hookRan {
+		t.Fatal("the worker returned without reaching its relay's teardown")
+	}
+	if !errors.Is(socketErr, fs.ErrNotExist) {
+		t.Fatalf("the worker's clients were still being served when its relay was about to close: %v", socketErr)
+	}
+	if runtimeRelayExists(socket) {
 		t.Fatal("the failed worker left its control socket behind")
 	}
 }
@@ -12102,7 +12120,7 @@ func TestLiveCkptSeedRunningPromptRestart(t *testing.T) {
 		OpenedOrdinal:   &opened,
 		Usage:           core.NativeSessionUseUnused,
 	}
-	seed, err := checkpoint.RelaySeedForRestore(&canonical, true, checkpoint.QueueRestorePolicyRestore)
+	seed, err := checkpoint.RelaySeedForRestore(&canonical, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyRestore)
 	runtimeRelayMust(t, err)
 	if seed.NativeUseEvidence == nil || seed.NativeUseEvidence.Usage != core.NativeSessionUseUnused {
 		t.Fatalf("native use evidence = %#v", seed.NativeUseEvidence)

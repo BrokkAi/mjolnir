@@ -8,10 +8,12 @@ package daemon
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 )
 
@@ -164,5 +166,55 @@ func TestConfiguredChoicesPinnedLegacyProfileSkipsUnrelatedLoginChecks(t *testin
 	}
 	if backend.readyCalls != 0 {
 		t.Fatalf("ReviewerReadyCandidates called %d times for pinned legacy profile, want 0", backend.readyCalls)
+	}
+}
+
+// failingReviewerBackend refuses every reviewer candidate lookup with err.
+type failingReviewerBackend struct {
+	server.SubagentBackend
+	err error
+}
+
+func (b failingReviewerBackend) ReviewerReadyCandidates(context.Context, server.CandidateHost, string, *core.HarnessKind) (accounts.SubagentCandidates, error) {
+	return accounts.SubagentCandidates{}, b.err
+}
+
+func (b failingReviewerBackend) ReviewerCandidatesForModel(context.Context, server.CandidateHost, string, []string, *core.SubagentChoice) (accounts.SubagentCandidates, error) {
+	return accounts.SubagentCandidates{}, b.err
+}
+
+// A reviewer or brief writer that cannot be chosen fails with the selection's
+// refusal: its words, which a French reader reads in French, and its code.
+// A handoff stays a handoff, to the daemon's retries and over HTTP (#3004).
+func TestAFailedReviewerSelectionKeepsTheRefusalsWordsCodeAndHandoff(t *testing.T) {
+	code := "test_refusal"
+	choice := core.SubagentChoice{Model: "luna"}
+	french := l10n.For("fr")
+	for _, test := range []struct {
+		name, french string
+		resolve      func(server.SubagentBackend) error
+	}{
+		{"reviewer", `modèle de relecteur "luna" : cette session`, func(backend server.SubagentBackend) error {
+			_, err := resolveReviewers(t.Context(), server.CandidateHost{}, backend, []core.SubagentChoice{choice}, nil, "", false)
+			return err
+		}},
+		{"brief writer", `modèle "luna" : cette session`, func(backend server.SubagentBackend) error {
+			_, err := resolveChoice(t.Context(), server.CandidateHost{}, backend, choice)
+			return err
+		}},
+	} {
+		err := test.resolve(failingReviewerBackend{err: server.ApiFailureConflictf("this session does not allow Mjolnir sub-agents").WithCode(&code)})
+		failure := server.ApiFailureFromError(t.Context(), err)
+		if failure.Status != 409 || failure.Code == nil || *failure.Code != code {
+			t.Errorf("%s: a refused selection answers %d %v, want 409 %s", test.name, failure.Status, failure.Code, code)
+		}
+		if words, ok := server.CallerFailureWords(err); !ok || !strings.Contains(words.In(french), test.french) {
+			t.Errorf("%s: a French reader reads %q, want %q", test.name, words.In(french), test.french)
+		}
+		err = test.resolve(failingReviewerBackend{err: core.UpgradeHandoffWaitingRefusal()})
+		failure = server.ApiFailureFromError(t.Context(), err)
+		if !isUpgradeHandoffRefusal(err) || failure.Status != 503 || failure.Code == nil || *failure.Code != server.DaemonHandoffCode {
+			t.Errorf("%s: a handoff during selection is %q, answering %d %v", test.name, err, failure.Status, failure.Code)
+		}
 	}
 }

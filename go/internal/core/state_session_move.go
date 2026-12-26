@@ -1225,6 +1225,16 @@ type MoveSourceReport struct {
 	Directory *string `json:"directory"`
 }
 
+// MoveRefusal keeps the refusal that ended a failed Move across rewrites
+// of its published sentence.
+type MoveRefusal struct {
+	// Sentence is the refusal's sentence (Refusal.Sentence), in pieces.
+	Sentence l10n.Message `json:"sentence"`
+	// IsRecovery means the refusal already says how to recover the source
+	// (its checkout is missing), so no other guidance follows.
+	IsRecovery bool `json:"is_recovery,omitempty"`
+}
+
 type MoveOperation struct {
 	SourceReport    *MoveSourceReport         `json:"source_report,omitempty"`
 	AcceptedOrigins map[string]AcceptedOrigin `json:"accepted_origins,omitempty"`
@@ -1297,12 +1307,13 @@ type MoveOperation struct {
 	Phase           MovePhase              `json:"phase"`
 	// QueueAdmissionStarted is a durable boundary: once set, never restore
 	// or replay on another relay.
-	QueueAdmissionStarted  bool    `json:"queue_admission_started"`
-	QueueAdmissionFinished bool    `json:"queue_admission_finished"`
-	CancellationRequested  bool    `json:"cancellation_requested"`
-	CreatedAt              string  `json:"created_at"`
-	UpdatedAt              string  `json:"updated_at"`
-	Error                  *string `json:"error"`
+	QueueAdmissionStarted  bool         `json:"queue_admission_started"`
+	QueueAdmissionFinished bool         `json:"queue_admission_finished"`
+	CancellationRequested  bool         `json:"cancellation_requested"`
+	CreatedAt              string       `json:"created_at"`
+	UpdatedAt              string       `json:"updated_at"`
+	Error                  *string      `json:"error"`
+	Refusal                *MoveRefusal `json:"refusal,omitempty"`
 }
 
 // MarshalJSON writes Rust's MoveOperationSerialize: every field in
@@ -1421,18 +1432,20 @@ func (o *MoveOperation) QueueCommandIDsFromPrompts(queuedPrompts []CanonicalQueu
 }
 
 // CaptureContainerSettings captures the two independently owned facts at
-// acceptance of each attempt.
-func (o *MoveOperation) CaptureContainerSettings(source *SessionRecord) {
+// acceptance of each attempt: what the source runs with, and what the Move
+// inherits where its selection names nothing (inherited, from
+// StateState.MoveInheritedSettings).
+func (o *MoveOperation) CaptureContainerSettings(source *SessionRecord, inherited AppliedContainerSettings) {
 	applied := AppliedContainerSettingsOf(source)
 	o.SourceResourceAllocation = applied.ResourceAllocation
 	o.SourceAdditionalMounts = append([]AdditionalMount{}, applied.AdditionalMounts...)
 	if o.Selection.ResourceAllocation == nil && !o.Selection.ClearResourceAllocation {
-		o.InheritedResourceAllocation = source.ResourceAllocation
+		o.InheritedResourceAllocation = inherited.ResourceAllocation
 	} else {
 		o.InheritedResourceAllocation = nil
 	}
 	if o.Selection.AdditionalMounts == nil {
-		o.InheritedAdditionalMounts = slices.Clone(source.AdditionalMounts)
+		o.InheritedAdditionalMounts = slices.Clone(inherited.AdditionalMounts)
 	} else {
 		o.InheritedAdditionalMounts = nil
 	}

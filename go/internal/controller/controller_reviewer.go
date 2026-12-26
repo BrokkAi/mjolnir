@@ -30,8 +30,8 @@ func (c *Controller) ReviewerLaunchConfig(sessionID string, profileID string, ge
 	if err != nil {
 		return core.ReviewerLaunchConfig{}, err
 	}
-	if err := profile.EnsureReadyAt(profileID, site); err != nil {
-		return core.ReviewerLaunchConfig{}, err
+	if err := profile.RefusalAt(profileID, site); err != nil {
+		return core.ReviewerLaunchConfig{}, core.ProfileRefusal(profileID, err)
 	}
 	executionPolicy := runtime.ExecutionPolicy
 	bridgeCommand, bridgeArgs := workerstaging.BridgeLaunch(profile.Kind, executionPolicy)

@@ -1134,11 +1134,11 @@ func prepareRepository[T repositoryPayloadBody](payloads *[]pendingPayload, repo
 			return core.RepositoryManifest{}, err
 		}
 	}
-	if OriginContainsCredentials(metadata.Origin) {
+	if core.OriginContainsCredentials(metadata.Origin) {
 		return core.RepositoryManifest{}, fmt.Errorf("repository '%s' origin contains credentials", metadata.ID)
 	}
 	for _, pushURL := range metadata.PushURLs {
-		if OriginContainsCredentials(pushURL) {
+		if core.OriginContainsCredentials(pushURL) {
 			return core.RepositoryManifest{}, fmt.Errorf("repository '%s' push URL contains credentials", metadata.ID)
 		}
 	}
@@ -2727,11 +2727,11 @@ func validateManifestRepository(manifest *core.ArchiveManifest, repository *core
 			return err
 		}
 	}
-	if OriginContainsCredentials(metadata.Origin) {
+	if core.OriginContainsCredentials(metadata.Origin) {
 		return fmt.Errorf("repository '%s' origin contains credentials", metadata.ID)
 	}
 	for _, pushURL := range metadata.PushURLs {
-		if OriginContainsCredentials(pushURL) {
+		if core.OriginContainsCredentials(pushURL) {
 			return fmt.Errorf("repository '%s' push URL contains credentials", metadata.ID)
 		}
 	}
@@ -3060,43 +3060,6 @@ func validateSecretFreeMap(values map[string]string) error {
 	return nil
 }
 
-// OriginContainsCredentials is whether origin is a URL, as the WHATWG URL
-// parser reads it, that carries a password, or an HTTP(S) URL that carries a
-// user name. An SSH user name alone is an account, not a secret.
-func OriginContainsCredentials(origin string) bool {
-	url, ok := core.ParseURL(origin)
-	if !ok {
-		return false
-	}
-	_, hasPassword := url.Password()
-	return hasPassword || ((url.Scheme() == "http" || url.Scheme() == "https") && url.Username() != "")
-}
-
-// RedactOriginCredentials removes embedded credentials before storing Git
-// provenance: the password of any URL, and also the user name of an HTTP(S)
-// one.
-func RedactOriginCredentials(origin string) (string, error) {
-	url, ok := core.ParseURL(origin)
-	if !ok {
-		return origin, nil
-	}
-	if !OriginContainsCredentials(origin) {
-		return origin, nil
-	}
-	if url.Scheme() == "http" || url.Scheme() == "https" {
-		redacted, ok := url.WithoutCredentials()
-		if !ok {
-			return "", errors.New("cannot redact username from Git origin")
-		}
-		return redacted.String(), nil
-	}
-	redacted, ok := url.WithoutPassword()
-	if !ok {
-		return "", errors.New("cannot redact password from Git origin")
-	}
-	return redacted.String(), nil
-}
-
 // MaxSessionFileBytes is the largest file the session file export will
 // return. A caller that wants a build artifact wants the bundle, not a
 // response the daemon has to hold in memory in full.
@@ -3111,24 +3074,21 @@ const MaxSessionFileBytes uint64 = 16 * 1024 * 1024
 // failure.
 func ReadSessionFile(root, relative string) ([]byte, error) {
 	if err := core.ValidateRelativeDestination(relative); err != nil {
-		return nil, SessionExportErrorRefused(err.Error())
+		return nil, destinationRefusal(err)
 	}
-	// The directory that was searched, as the caller spelled it, so a refusal
-	// names somewhere the person can look (#1079).
-	searched := root
 	resolvedRoot, err := core.Canonicalize(root)
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("resolve session workspace %s: %w", root, err)}
 	}
 	path, err := core.Canonicalize(filepath.Join(resolvedRoot, relative))
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is not in the session workspace %s", relative, searched))
+		return nil, sessionRefused("%s is not in the session workspace", relative)
 	}
 	if err != nil {
 		return nil, SessionExportErrorFailed{fmt.Errorf("resolve %s in the session workspace: %w", relative, err)}
 	}
 	if !archivePathStartsWith(path, resolvedRoot) {
-		return nil, SessionExportErrorRefused(fmt.Sprintf("%s leaves the session workspace %s", relative, searched))
+		return nil, sessionRefused("%s leaves the session workspace", relative)
 	}
 	failed := func(err error) ([]byte, error) {
 		return nil, SessionExportErrorFailed{fmt.Errorf("read %s in the session workspace: %w", relative, err)}
@@ -3142,7 +3102,7 @@ func ReadSessionFile(root, relative string) ([]byte, error) {
 	}
 	defer target.close()
 	if !target.info.Mode().IsRegular() {
-		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is not a regular file", relative))
+		return nil, sessionRefused("%s is not a regular file", relative)
 	}
 	file, info, err := openRegularFile(target.dir, target.name, target.info)
 	if err != nil {
@@ -3150,7 +3110,7 @@ func ReadSessionFile(root, relative string) ([]byte, error) {
 	}
 	defer file.Close() //nolint:errcheck // read-only handle
 	if uint64(info.Size()) > MaxSessionFileBytes {
-		return nil, SessionExportErrorRefused(fmt.Sprintf("%s is larger than %d bytes", relative, MaxSessionFileBytes))
+		return nil, sessionRefused("%s is larger than %d bytes", relative, MaxSessionFileBytes)
 	}
 	contents, err := io.ReadAll(file)
 	if err != nil {

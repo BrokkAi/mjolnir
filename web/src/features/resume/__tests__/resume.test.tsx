@@ -38,6 +38,7 @@ function viewerTarget(id: string, overrides: Partial<ViewerTarget> = {}): Viewer
     subagents_configured: true,
     oracle_configured: true,
     resource_allocation_kind: 'container',
+    offers_attached_directories: true,
     requires_project_directory: false,
     remembered_container_size: { cpus: 2, memory_bytes: 8 * GIB },
     default_resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 8 * GIB },
@@ -352,8 +353,108 @@ describe('resume and session history', () => {
     expect(bodies[0].resource_allocation).toEqual({ kind: 'container', cpus: 1, memory_bytes: 3 * GIB });
   });
 
+  it('warns about saved directories on Nitro before opening overrides and permits removal only', async () => {
+    seedStore([suspendedSummary()], [viewerTarget('t2', { kind: 'ssh-nitro', offers_attached_directories: false })]);
+    mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({
+        revision: 1,
+        row: {
+          ...suspendedDetail(),
+          compatible_resume_targets: ['t2'],
+          resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 4 * GIB },
+          additional_mounts: [{ source: '/host/x', destination: '/work/x', access: 'ro' }],
+        },
+      }),
+      '/api/v1/preflight/resume': () => jsonResponse({ kind: 'ready' }),
+    });
+    render(<ResumeView workspaceId="w1" sessionId="s1" />);
+    const replace = await screen.findByLabelText('Replace additional mounts');
+    expect(screen.getByText(/cannot attach directories.*[/]host[/]x/)).toBeInTheDocument();
+    fireEvent.click(replace);
+    expect(screen.queryByText('Add mount')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Mount (source|destination|access)/)).not.toBeInTheDocument();
+    expect(screen.getByText(/cannot attach directories.*[/]host[/]x/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Remove mount 1'));
+    expect(screen.queryByText(/cannot attach directories/)).not.toBeInTheDocument();
+  });
+
+  it('submits only original saved directories after editing resume overrides and switching to Nitro', async () => {
+    seedStore([suspendedSummary()], [viewerTarget('t2'), viewerTarget('nitro', { kind: 'ssh-nitro', offers_attached_directories: false })]);
+    const bodies: Record<string, unknown>[] = [];
+    mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({
+        revision: 1,
+        row: {
+          ...suspendedDetail(),
+          compatible_resume_targets: ['t2', 'nitro'],
+          resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 4 * GIB },
+          additional_mounts: [{ source: '/saved', destination: '/work', read_only: true }],
+        },
+      } as SessionRowResponse),
+      '/api/v1/preflight/resume': () => jsonResponse({ kind: 'ready' }),
+      '/api/v1/actions': (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response('', { status: 202 });
+      },
+    });
+    render(<ResumeView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByLabelText('Replace additional mounts'));
+    fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/edited' } });
+    fireEvent.click(screen.getByText('Add mount'));
+    fireEvent.change(screen.getByLabelText('Mount source 2'), { target: { value: '/host/x' } });
+    fireEvent.change(screen.getByLabelText('Mount destination 2'), { target: { value: '/work/x' } });
+    fireEvent.change(screen.getByLabelText('Resume target'), { target: { value: 'nitro' } });
+    expect(screen.getAllByLabelText(/^Remove mount/)).toHaveLength(1);
+    expect(screen.getByText(/[/]saved → [/]work/)).toBeInTheDocument();
+    expect(screen.getByText(/cannot attach directories.*[/]saved, [/]edited, [/]host[/]x/)).toBeInTheDocument();
+    const resumeButton = screen.getByRole('button', { name: 'Resume session' });
+    await waitFor(() => expect(resumeButton).toBeEnabled());
+    fireEvent.click(resumeButton);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({ target_id: 'nitro' });
+    expect(bodies[0].additional_mounts).toEqual([{ source: '/saved', destination: '/work', read_only: true }]);
+  });
+
+  it('omits a draft override when switching to Nitro with no saved directories', async () => {
+    seedStore([suspendedSummary()], [viewerTarget('t2'), viewerTarget('nitro', { kind: 'ssh-nitro', offers_attached_directories: false })]);
+    const bodies: Record<string, unknown>[] = [];
+    mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
+      '/api/v1/sessions/s1/row': () => jsonResponse({
+        revision: 1,
+        row: {
+          ...suspendedDetail(),
+          compatible_resume_targets: ['t2', 'nitro'],
+          resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 4 * GIB },
+          additional_mounts: [],
+        },
+      } as SessionRowResponse),
+      '/api/v1/preflight/resume': () => jsonResponse({ kind: 'ready' }),
+      '/api/v1/actions': (_url, init) => {
+        bodies.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+        return new Response('', { status: 202 });
+      },
+    });
+    render(<ResumeView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByLabelText('Replace additional mounts'));
+    fireEvent.click(screen.getByText('Add mount'));
+    fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/host/x' } });
+    fireEvent.change(screen.getByLabelText('Mount destination 1'), { target: { value: '/work/x' } });
+    fireEvent.change(screen.getByLabelText('Resume target'), { target: { value: 'nitro' } });
+    expect(screen.queryByLabelText('Replace additional mounts')).not.toBeInTheDocument();
+    expect(screen.getByText(/cannot attach directories.*[/]host[/]x/)).toBeInTheDocument();
+    const resumeButton = screen.getByRole('button', { name: 'Resume session' });
+    await waitFor(() => expect(resumeButton).toBeEnabled());
+    fireEvent.click(resumeButton);
+    await waitFor(() => expect(bodies).toHaveLength(1));
+    expect(bodies[0]).toMatchObject({ target_id: 'nitro' });
+    expect(bodies[0]).not.toHaveProperty('additional_mounts');
+  });
+
   it('leaves edited container settings out of a resume on a bare target and says that the saved ones are kept', async () => {
-    seedStore([suspendedSummary()], [viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', requires_project_directory: true })]);
+    seedStore([suspendedSummary()], [viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', offers_attached_directories: false, requires_project_directory: true })]);
     const bodies: Record<string, unknown>[] = [];
     mockFetch({
       '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
@@ -632,7 +733,7 @@ it('keeps the spaces of suspended session locations and saved directories and sh
   const name = ' t1/my  app\tx\ny\x1b[2J\u202E ';
   const shown = '" t1/my  app\\tx\\ny\\x1b[2J\\u202e "';
   const summary = { ...suspendedSummary(), display_location: name } as ViewerSession;
-  seedStore([summary], [viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', requires_project_directory: true })]);
+  seedStore([summary], [viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', offers_attached_directories: false, requires_project_directory: true })]);
   mockFetch({
     '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [summary], total: 1, has_more: false }),
     '/api/v1/sessions/s1/row': () => jsonResponse({

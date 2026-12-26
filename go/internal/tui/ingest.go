@@ -442,7 +442,7 @@ func PreparedMaterializedSessionSummaryFromMaterialized(summary core.Materialize
 	var lastUserMessage *string
 	if summary.LastUserMessage != nil {
 		visible := core.StripHiddenPromptContext(*summary.LastUserMessage)
-		if strings.TrimSpace(visible) != "" {
+		if !core.VisibleTextBlank(visible) {
 			lastUserMessage = &visible
 		}
 	}
@@ -523,7 +523,7 @@ func PreparedMaterializedSessionDetailFromAssessedMaterialized(session core.Mate
 		if words := core.TranscriptBodyWords(user); words != nil {
 			text = words.In(l10n.Current())
 		}
-		if strings.TrimSpace(text) != "" {
+		if !core.VisibleTextBlank(text) {
 			lastUser = &indexedText{index: index, text: text}
 			break
 		}
@@ -1345,32 +1345,24 @@ func (d *DashboardState) SetTargetStorage(views []core.TargetStorageView) {
 }
 
 // sessionFilesystems is the filesystems a session writes to, with the
-// daemon's verdict on each: its worker root, workspace, staged profile home
-// and /tmp.
+// daemon's verdict on each: its worker root, workspace, staged profile home,
+// /tmp and build cache.
 func (d *DashboardState) sessionFilesystems(sessionID string) []SessionFilesystem {
-	record := d.state.Get().Sessions.GetShared(sessionID)
-	if record == nil || record.Target == nil {
+	state := d.state.Get()
+	record := state.Sessions.GetShared(sessionID)
+	if record == nil {
 		return []SessionFilesystem{}
 	}
-	var projectDirectory *string
-	if checkout, err := d.state.Get().Checkout(sessionID); err == nil {
-		if directory, ok := checkout.ProjectDirectory(); ok {
-			projectDirectory = &directory
-		}
+	paths, err := state.SessionStorage(record)
+	if err != nil {
+		return []SessionFilesystem{}
 	}
-	paths := core.SessionStoragePathsOf(record.Target, sessionID, projectDirectory)
-	var view *core.TargetStorageView
-	for index := range d.targetStorage {
-		if d.targetStorage[index].Host == paths.Host {
-			view = &d.targetStorage[index]
-			break
-		}
-	}
+	view := paths.ViewIn(d.targetStorage)
 	if view == nil {
 		return []SessionFilesystem{}
 	}
 	filesystems := []SessionFilesystem{}
-	for _, path := range paths.All() {
+	for _, path := range paths.Measured() {
 		if path == "" {
 			continue
 		}
@@ -1385,28 +1377,19 @@ func (d *DashboardState) sessionFilesystems(sessionID string) []SessionFilesyste
 	return filesystems
 }
 
-// sessionStorageProblem is "disk full: …" while one of the session's own
-// filesystems is full.
+// sessionStorageProblem is "disk full: …" while one of the filesystems the
+// session's worker writes to is full.
 func (d *DashboardState) sessionStorageProblem(sessionID string) (string, bool) {
-	record := d.state.Get().Sessions.GetShared(sessionID)
-	if record == nil || record.Target == nil {
+	state := d.state.Get()
+	record := state.Sessions.GetShared(sessionID)
+	if record == nil {
 		return "", false
 	}
-	checkout, err := d.state.Get().Checkout(sessionID)
+	paths, err := state.SessionStorage(record)
 	if err != nil {
 		return "", false
 	}
-	var projectDirectory *string
-	if directory, ok := checkout.ProjectDirectory(); ok {
-		projectDirectory = &directory
-	}
-	paths := core.SessionStoragePathsOf(record.Target, sessionID, projectDirectory)
-	for index := range d.targetStorage {
-		if d.targetStorage[index].Host == paths.Host {
-			return d.targetStorage[index].ProblemFor(paths.All())
-		}
-	}
-	return "", false
+	return paths.ProblemIn(d.targetStorage)
 }
 
 func (d *DashboardState) SetHostCapacities(capacities []wiretypes.RuntimeHostCapacity) {

@@ -514,12 +514,14 @@ func (h *ManagedSessionHandle) ClaimSubagentRequests(ctx context.Context, reques
 	return claimed.Value, claimed.Err
 }
 
-// InstallGithubToken replaces the worker's token on its actor-owned relay
-// connection. This keeps export from opening a second connection while a turn
-// is active.
-func (h *ManagedSessionHandle) InstallGithubToken(ctx context.Context, token string) error {
+// SyncGithubToken makes the worker hold token, or no token when it is nil,
+// on its actor-owned relay connection, with credential sync's own install and
+// removal; a worker that refuses either reports it to the caller. This
+// keeps export from opening a second connection while a turn is active. The
+// caller holds the session's delivery turn (DeliveryRegistry.DeliverGithubToken).
+func (h *ManagedSessionHandle) SyncGithubToken(ctx context.Context, token *string) error {
 	reply, response := async.NewOneshot[error]()
-	h.RunOnConnection(ctx, &installGithubTokenJob{token: token, reply: reply})
+	h.RunOnConnection(ctx, &syncGithubTokenJob{sessionID: h.SessionID, token: token, reply: reply})
 	installed, err := response.Recv(ctx)
 	if err != nil {
 		return fmt.Errorf("GitHub token refresh did not receive a relay result: %w", err)
@@ -591,6 +593,8 @@ func (h *ManagedSessionHandle) leaseConnectionFor(ctx context.Context, mode Leas
 		Mode:      mode,
 		Reply:     reply,
 	}); err != nil {
+		// The actor never received the request, so the reservation is still ours.
+		relayAdmission.Release()
 		return nil, fmt.Errorf("session manager stopped: %w", err)
 	}
 	leased, err := response.Recv(ctx)
@@ -644,18 +648,15 @@ func (j *claimSubagentRequestsJob) Refuse(err error) {
 // WakeWhenUsable is the trait's default: false.
 func (j *claimSubagentRequestsJob) WakeWhenUsable() bool { return false }
 
-// installGithubTokenJob is the relay job behind InstallGithubToken.
-type installGithubTokenJob struct {
-	token string
-	reply *async.OneshotSender[error]
+// syncGithubTokenJob is the relay job behind SyncGithubToken.
+type syncGithubTokenJob struct {
+	sessionID string
+	token     *string
+	reply     *async.OneshotSender[error]
 }
 
-func (j *installGithubTokenJob) Run(ctx context.Context, relay *RelayClient) {
-	expected := core.GithubTokenSnapshotOf(j.token)
-	installed, err := relay.InstallGithubToken(ctx, j.token)
-	if err == nil && installed != expected {
-		err = errors.New("worker GitHub token fingerprint did not match after install")
-	}
+func (j *syncGithubTokenJob) Run(ctx context.Context, relay *RelayClient) {
+	_, err := applyGithubToken(ctx, relay, j.sessionID, j.token)
 	if err != nil {
 		err = errors.New(err.Error())
 	}
@@ -664,12 +665,12 @@ func (j *installGithubTokenJob) Run(ctx context.Context, relay *RelayClient) {
 	}
 }
 
-func (j *installGithubTokenJob) Refuse(err error) {
+func (j *syncGithubTokenJob) Refuse(err error) {
 	j.reply.Send(errors.New(err.Error()))
 }
 
 // WakeWhenUsable is the trait's default: false.
-func (j *installGithubTokenJob) WakeWhenUsable() bool { return false }
+func (j *syncGithubTokenJob) WakeWhenUsable() bool { return false }
 
 // askParkQuestionJob is the relay job behind AskParkQuestion.
 type askParkQuestionJob struct {

@@ -42,7 +42,7 @@ import { useUiStore } from '../../stores/useUiStore';
 import { NoContainerEngine } from '../../components/NoContainerEngine';
 import { ProfilePicker, providerForProfile, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } from '../Delegation';
-import { MountsEditor } from './MountsEditor';
+import { DirectoriesLeftOut, MountsEditor } from './MountsEditor';
 import { NewRepositoryForm, type FailedCreation } from './NewRepositoryForm';
 import { PathInput } from './PathInput';
 import {
@@ -221,8 +221,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [focusedBundleId, setFocusedBundleId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState<boolean | null>(null);
   const [targetId, setTargetId] = useState('');
-  const picker = useProfilePicker(options?.profiles ?? EMPTY_PROFILES, profileId, setProfileId, targetId);
-  const { providers, loaded: providersLoaded, autoProvider, pending: providerPending } = picker;
   const [bundleId, setBundleId] = useState('');
   const [projectDirectory, setProjectDirectory] = useState('');
 
@@ -230,6 +228,98 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [sizeEdit, setSizeEdit] = useState<SizeEdit>();
   const [rememberFor, setRememberFor] = useState('');
   const [mounts, setMounts] = useState<AdditionalMount[]>([]);
+
+  const viewerTarget = useMemo<ViewerTarget | undefined>(
+    () => meta?.targets.find(target => target.id === targetId),
+    [meta, targetId],
+  );
+  const launchTarget = useMemo<LaunchTarget | undefined>(
+    () => options?.targets.find(target => target.id === targetId),
+    [options, targetId],
+  );
+  const requiresProjectDirectory =
+    launchTarget?.requires_project_directory ?? viewerTarget?.requires_project_directory ?? false;
+  const attachable = launchTarget?.offers_attached_directories ?? viewerTarget?.offers_attached_directories ?? false;
+  const completeMounts = useMemo(
+    () => attachable ? mounts.filter(mount => mount.source.trim() && mount.destination.trim()) : [],
+    [attachable, mounts],
+  );
+
+  const [createdBundles, setCreatedBundles] = useState<BundleChoice[]>([]);
+
+  // Latest session activity per bundle. The launch options cover stopped
+  // sessions the live feed omits; the live feed keeps it current while the form
+  // stays open, and `seenActivity` keeps what a session contributed after it
+  // leaves the feed (for example when it is suspended).
+  const [seenActivity, setSeenActivity] = useState<ReadonlyMap<string, number>>(() => new Map());
+  useEffect(() => {
+    setSeenActivity(previous => {
+      let next: Map<string, number> | undefined;
+      for (const row of Object.values(sessions)) {
+        const stamp = sessionActivityMs(row);
+        if (row.bundle_id && stamp > ((next ?? previous).get(row.bundle_id) ?? -Infinity)) {
+          next ??= new Map(previous);
+          next.set(row.bundle_id, stamp);
+        }
+      }
+      return next ?? previous;
+    });
+  }, [sessions]);
+  const bundleActivity = useMemo(() => {
+    const latest = new Map<string, number>();
+    const note = (id: string | undefined, stamp: number) => {
+      if (id && stamp > (latest.get(id) ?? -Infinity)) latest.set(id, stamp);
+    };
+    for (const bundle of options?.recent_bundles ?? []) note(bundle.bundle_id, bundle.last_activity_at_ms);
+    for (const [id, stamp] of seenActivity) note(id, stamp);
+    for (const row of Object.values(sessions)) note(row.bundle_id, sessionActivityMs(row));
+    return latest;
+  }, [options, seenActivity, sessions]);
+
+  const bundleChoices = useMemo<BundleChoice[]>(() => {
+    const choices = new Map<string, BundleChoice>();
+    for (const bundle of options?.bundles ?? []) {
+      choices.set(bundle.id, {
+        id: bundle.id,
+        label: bundle.id,
+        repositories: bundle.repositories.map(repository => repository.github || repository.id),
+        search: [bundle.primary_repository, ...bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
+        saved: true,
+      });
+    }
+    for (const project of projects?.projects ?? []) {
+      const existing = choices.get(project.bundle_id);
+      choices.set(project.bundle_id, {
+        id: project.bundle_id,
+        label: project.name || existing?.label || project.bundle_id,
+        repositories: project.project.bundle.repositories.map(
+          repository => repository.github || repository.id,
+        ),
+        search: [existing?.search ?? '', project.project.bundle.primary_repo, ...project.project.bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
+        saved: true,
+      });
+    }
+    for (const bundle of createdBundles) {
+      if (!choices.has(bundle.id)) choices.set(bundle.id, bundle);
+    }
+    const defaultId = options?.default?.bundle_id;
+    const rank = (id: string) => (bundleActivity.has(id) ? 0 : id === defaultId ? 1 : 2);
+    return [...choices.values()].sort((a, b) =>
+      rank(a.id) - rank(b.id) ||
+      (bundleActivity.get(b.id) ?? 0) - (bundleActivity.get(a.id) ?? 0) ||
+      a.label.localeCompare(b.label));
+  }, [options, projects, createdBundles, bundleActivity]);
+  const selectedBundle = bundleChoices.find(bundle => bundle.id === bundleId);
+
+  const picker = useProfilePicker(options?.profiles ?? EMPTY_PROFILES, profileId, setProfileId, targetId,
+    undefined, requiresProjectDirectory ? null : {
+      bundleId,
+      hasMounts: attachable && mounts.length > 0,
+      // The project's repositories as this form knows them: a reload that
+      // changes them under the same ID draws again.
+      repositories: JSON.stringify(selectedBundle?.repositories ?? []),
+    });
+  const { providers, loaded: providersLoaded, autoProvider, pending: providerPending } = picker;
 
   const [preflight, setPreflight] = useState<PreflightNew | null>(null);
   const [preflightLoading, setPreflightLoading] = useState(false);
@@ -265,7 +355,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [newSource, setNewSource] = useState('');
   const [includeProject, setIncludeProject] = useState(true);
   const [creatingBundle, setCreatingBundle] = useState(false);
-  const [createdBundles, setCreatedBundles] = useState<BundleChoice[]>([]);
   const [projectError, setProjectError] = useState('');
   const [newRepositoryOpen, setNewRepositoryOpen] = useState(false);
   const [creatingProject, setCreatingProject] = useState(false);
@@ -344,17 +433,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (first) setBundleId(first);
   }, [options, projects, bundleId, providersLoaded]);
 
-  const viewerTarget = useMemo<ViewerTarget | undefined>(
-    () => meta?.targets.find(target => target.id === targetId),
-    [meta, targetId],
-  );
   const viewerProfile = useMemo<ViewerProfile | undefined>(
     () => meta?.profiles.find(profile => profile.id === profileId),
     [meta, profileId],
-  );
-  const launchTarget = useMemo<LaunchTarget | undefined>(
-    () => options?.targets.find(target => target.id === targetId),
-    [options, targetId],
   );
   // An empty profile asks the daemon to pick among the configured primary models.
   const autoPrimary = !autoProvider && options?.primary_configured === true && profileId === '';
@@ -363,85 +444,15 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     [options, profileId],
   );
 
-  const requiresProjectDirectory =
-    launchTarget?.requires_project_directory ?? viewerTarget?.requires_project_directory ?? false;
   const resourceKind = viewerTarget?.resource_allocation_kind ?? 'fixed';
 
-  // Latest session activity per bundle. The launch options cover stopped
-  // sessions the live feed omits; the live feed keeps it current while the form
-  // stays open, and `seenActivity` keeps what a session contributed after it
-  // leaves the feed (for example when it is suspended).
-  const [seenActivity, setSeenActivity] = useState<ReadonlyMap<string, number>>(() => new Map());
-  useEffect(() => {
-    setSeenActivity(previous => {
-      let next: Map<string, number> | undefined;
-      for (const row of Object.values(sessions)) {
-        const stamp = sessionActivityMs(row);
-        if (row.bundle_id && stamp > ((next ?? previous).get(row.bundle_id) ?? -Infinity)) {
-          next ??= new Map(previous);
-          next.set(row.bundle_id, stamp);
-        }
-      }
-      return next ?? previous;
-    });
-  }, [sessions]);
-  const bundleActivity = useMemo(() => {
-    const latest = new Map<string, number>();
-    const note = (id: string | undefined, stamp: number) => {
-      if (id && stamp > (latest.get(id) ?? -Infinity)) latest.set(id, stamp);
-    };
-    for (const bundle of options?.recent_bundles ?? []) note(bundle.bundle_id, bundle.last_activity_at_ms);
-    for (const [id, stamp] of seenActivity) note(id, stamp);
-    for (const row of Object.values(sessions)) note(row.bundle_id, sessionActivityMs(row));
-    return latest;
-  }, [options, seenActivity, sessions]);
-
-  const bundleChoices = useMemo<BundleChoice[]>(() => {
-    const choices = new Map<string, BundleChoice>();
-    for (const bundle of options?.bundles ?? []) {
-      choices.set(bundle.id, {
-        id: bundle.id,
-        label: bundle.id,
-        repositories: bundle.repositories.map(repository => repository.github || repository.id),
-        search: [bundle.primary_repository, ...bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
-        saved: true,
-      });
-    }
-    for (const project of projects?.projects ?? []) {
-      const existing = choices.get(project.bundle_id);
-      choices.set(project.bundle_id, {
-        id: project.bundle_id,
-        label: project.name || existing?.label || project.bundle_id,
-        repositories: project.project.bundle.repositories.map(
-          repository => repository.github || repository.id,
-        ),
-        search: [existing?.search ?? '', project.project.bundle.primary_repo, ...project.project.bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
-        saved: true,
-      });
-    }
-    for (const bundle of createdBundles) {
-      if (!choices.has(bundle.id)) choices.set(bundle.id, bundle);
-    }
-    const defaultId = options?.default?.bundle_id;
-    const rank = (id: string) => (bundleActivity.has(id) ? 0 : id === defaultId ? 1 : 2);
-    return [...choices.values()].sort((a, b) =>
-      rank(a.id) - rank(b.id) ||
-      (bundleActivity.get(b.id) ?? 0) - (bundleActivity.get(a.id) ?? 0) ||
-      a.label.localeCompare(b.label));
-  }, [options, projects, createdBundles, bundleActivity]);
   const recentBundleIds = useMemo(
     () => new Set([...bundleActivity.keys(), options?.default?.bundle_id].filter(Boolean)),
     [bundleActivity, options],
   );
   const filteredBundles = bundleChoices.filter(bundle => `${bundle.id} ${bundle.label} ${bundle.repositories.join(' ')} ${bundle.search ?? ''}`.toLowerCase().includes(bundleSearch.toLowerCase()));
-  const selectedBundle = bundleChoices.find(bundle => bundle.id === bundleId);
   const tabBundleId = filteredBundles.find(bundle => bundle.id === focusedBundleId)?.id ??
     filteredBundles.find(bundle => bundle.id === bundleId)?.id ?? filteredBundles[0]?.id;
-
-  const completeMounts = useMemo(
-    () => mounts.filter(mount => mount.source.trim() && mount.destination.trim()),
-    [mounts],
-  );
 
   /* ---------------------------------------------------------------------- */
   /* Sizing                                                                  */
@@ -815,8 +826,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // The history limit leaves the workspace no remote branches or tags, so the
   // daemon takes only a full commit ID as Diff base then.
   const baseInvalid = sendsHistoryLimit && !startPointUnavailable && Boolean(base.trim()) && !isObjectId(base.trim());
-  // A bare target hides the mounts and sends none, so their rows cannot block it.
-  const mountsIncomplete = !requiresProjectDirectory && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  // Hidden mount rows stay in the draft and cannot block launch.
+  const mountsIncomplete = attachable && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
   // Registration refuses Muse Code over ACP a second workspace root: a
   // multi-repository project or an attached directory. A bare target opens
   // one directory and sends no mounts. Any mount row warns, so an unfinished
@@ -824,7 +835,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // at launch, so its harness is unknown here.
   const museProfile = !providerPending && launchProfile?.harness === 'muse';
   const museMultiRepository = museProfile && multiRepository;
-  const museMounts = museProfile && !requiresProjectDirectory && mounts.length > 0;
+  const museMounts = museProfile && attachable && mounts.length > 0;
 
   const canLaunch =
     !loading &&
@@ -1044,7 +1055,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           </div>
       </Section>
 
-      {(resourceKind === 'container' || !requiresProjectDirectory) && (
+      {(resourceKind === 'container' || attachable) && (
         <Section
           title={t('Resources')}
           description={
@@ -1140,7 +1151,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               </label>
             </div>
           )}
-          {!requiresProjectDirectory && (
+          {attachable && (
             <div className="flex flex-col gap-2 border-t border-line pt-3">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">{t('Additional mounts')}</h3>
               <MountsEditor mounts={mounts} onChange={setMounts} />
@@ -1148,6 +1159,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           )}
         </Section>
       )}
+      {!attachable && <DirectoriesLeftOut sources={mounts.map(mount => mount.source)} />}
 
       <Section
         title={t('2 · Project')}

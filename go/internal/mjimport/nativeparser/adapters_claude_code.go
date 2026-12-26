@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // ClaudeCode reads Claude Code transcripts: one JSONL file per session under
@@ -62,7 +64,7 @@ func (a *ClaudeCode) Root() (string, bool) {
 	if a.root != nil {
 		return *a.root, true
 	}
-	home, ok := homeDir()
+	home, ok := core.UserHome()
 	if !ok {
 		return "", false
 	}

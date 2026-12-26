@@ -35,10 +35,26 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	type selectionContext struct {
 		config      core.Config
 		eligibility core.MoveProfileRestrictions
+		// targetID is the target the selection is for: the request's, or a
+		// Move's source target when the request omits it, as preparation
+		// resolves it.
+		targetID string
+		// The Move's source, its previous operation and the state its
+		// environment decision reads, copied so the decision runs outside
+		// the owner: it asks the host's capacity totals, which take the
+		// owner themselves.
+		source   *core.SessionRecord
+		previous *core.MoveOperation
+		state    core.StateState
+		// Workspace bundle of the retained environment.
+		bundle *core.ProjectBundle
 	}
 	current, err := withOwner2(r, func(owner *runtimeStateOwner) (selectionContext, error) {
 		ctl := owner.controller()
 		result := selectionContext{config: ctl.Config}
+		if request.TargetTemplateID != nil {
+			result.targetID = *request.TargetTemplateID
+		}
 		if request.MoveSessionID == nil {
 			return result, nil
 		}
@@ -52,6 +68,14 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		}
 		meta := ctl.State.Subagents.GetShared(session.ID)
 		result.eligibility = core.MoveProfileEligibility(session, checkout, &ctl.Config, meta != nil && meta.Kind == core.SubagentKindReviewer)
+		if request.TargetTemplateID == nil {
+			result.targetID = session.TargetTemplateID
+		}
+		result.source, result.state = session, ctl.State
+		if committed := owner.committed(); committed != nil {
+			result.previous = committed.Moves.GetShared(session.ID)
+		}
+		result.bundle, _ = candidateWorkspace(session, checkout, &ctl.Config)
 		return result, nil
 	})
 	if err != nil {
@@ -59,46 +83,51 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	}
 	config := current.config
 	var destination core.TargetTemplate
-	host := server.CandidateHost{}
-	if request.MoveSessionID == nil {
-		host.BundleID = request.BundleID
-		host.HasAdditionalMounts = request.HasAdditionalMounts
-	}
-	if request.TargetTemplateID != nil {
-		id := *request.TargetTemplateID
+	var host server.CandidateHost
+	if id := current.targetID; id != "" {
 		target, configured := config.Targets[id]
 		if !configured {
 			return "", fmt.Errorf("target %s is no longer configured", id)
 		}
 		destination = target
 		host.TargetTemplateID = id
-		// A bare target opens one folder: no bundle and no attached
-		// directories, as registration has it.
-		if core.IsBareProjectTarget(target) {
-			host.BundleID, host.HasAdditionalMounts = "", false
-		}
 	}
-	// profileUsableAtTarget: a new session's profile drawn before its target
-	// was chosen is checked again there, as its launch will be: its harness
-	// must launch on the target and the profile itself be usable there, for
-	// example with a key spelled the way that system reads it. It reads the
-	// profile's home.
-	profileUsableAtTarget := func(id string, profile core.HarnessProfile) (bool, error) {
-		if _, refused := core.WorkspaceLaunchRefusal(profile.Kind, host.Bundle(&config), host.HasAdditionalMounts); refused {
-			return false, nil
-		}
-		if destination == nil {
-			return true, nil
-		}
-		if _, refused := core.TargetLaunchRefusal(profile.Kind, destination); refused {
-			return false, nil
-		}
-		site := core.TemplateSite(destination)
-		return blocking(ctx, func() (bool, error) {
-			return profile.RefusalAt(id, site) == nil, nil
-		})
+	bare := destination != nil && core.IsBareProjectTarget(destination)
+	if !bare && request.MoveSessionID == nil {
+		host.BundleID, host.HasAdditionalMounts = request.BundleID, request.HasAdditionalMounts
 	}
+	// A Move is decided from the selection preparation seals, by the one
+	// function preparation uses: whether it keeps the session's environment
+	// and which attached directories it opens depend on its size and mounts
+	// as much as on its target.
 	if request.MoveSessionID != nil {
+		selection := core.MoveSelection{
+			SessionID:               *request.MoveSessionID,
+			TargetTemplateID:        &current.targetID,
+			AdditionalMounts:        request.AdditionalMounts,
+			ResourceAllocation:      request.ResourceAllocation,
+			ClearResourceAllocation: request.ClearResourceAllocation,
+		}
+		snapshot := controller.Controller{Config: config, State: current.state}
+		resolved, err := snapshot.ResolveMoveEnvironment(current.source, selection, current.previous, r.containerHostLimits(&config, current.targetID))
+		if err != nil {
+			return "", core.RefusalPrecondition(err.Error())
+		}
+		if _, err := config.EnsureTargetEnabled(current.targetID); err != nil {
+			return "", err
+		}
+		site, err := snapshot.MoveLaunchSite(resolved.LaunchSource, current.targetID, resolved.InPlace)
+		if err != nil {
+			return "", err
+		}
+		var bundle *core.ProjectBundle
+		if !bare {
+			host.HasAdditionalMounts = len(resolved.Mounts) != 0
+			if resolved.InPlace {
+				bundle = current.bundle
+			}
+		}
+		host.Placed = &server.PlacedHost{Config: config, Site: site, Bundle: bundle, Attached: host.HasAdditionalMounts}
 		profiles := make(map[string]core.HarnessProfile)
 		for id, profile := range config.EnabledProfiles() {
 			if current.eligibility.Allows(profile.Kind) {
@@ -120,13 +149,18 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if provider != request.Provider {
 				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
 			}
-			if destination != nil {
-				if refusal, refused := core.TargetLaunchRefusal(profile.Kind, destination); refused {
-					return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, *request.TargetTemplateID, refusal)
-				}
+			if reason, refused := current.eligibility.WorkspaceRefusal(profile.Kind, host.HasAdditionalMounts); refused {
+				return "", core.RefusalPreconditionMsg(reason)
+			}
+			if refusal, refused := core.TargetLaunchRefusal(profile.Kind, site.OS); refused {
+				return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, current.targetID, refusal)
 			}
 			return *request.ProfileID, nil
 		}
+	}
+	apiBackend := r.quotaReportBackend()
+	if apiBackend == nil {
+		return "", errors.New("session selection backend is unavailable")
 	}
 	if request.ProfileID != nil {
 		if profile, enabled := config.EnabledProfile(*request.ProfileID); enabled {
@@ -136,23 +170,21 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if err != nil {
 				return "", err
 			}
-			if provider != request.Provider {
-				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
-			}
-			// The draw below chooses again for the target when it refuses this
-			// profile.
-			usable, err := profileUsableAtTarget(*request.ProfileID, profile)
-			if err != nil {
-				return "", err
-			}
-			if usable {
-				return *request.ProfileID, nil
+			// For a new session the previous account is a preference: the draw
+			// below chooses again within the provider when the account has left
+			// it or the draw's candidate source would leave it out for this
+			// host, as it does an account that cannot launch this target or
+			// workspace or whose login cannot be used.
+			if provider == request.Provider {
+				eligible, err := apiBackend.sessionProfileEligible(ctx, host, *request.ProfileID)
+				if err != nil {
+					return "", err
+				}
+				if eligible {
+					return *request.ProfileID, nil
+				}
 			}
 		}
-	}
-	apiBackend := r.quotaReportBackend()
-	if apiBackend == nil {
-		return "", errors.New("session selection backend is unavailable")
 	}
 	backend, err := subagentBackendOf(apiBackend)
 	if err != nil {

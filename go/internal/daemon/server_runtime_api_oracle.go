@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -131,7 +132,7 @@ func (a *ApiBackend) askOracle(ctx context.Context, primaryID string, request *c
 			if found {
 				return a.askLiveOracle(ctx, oracle, question, request)
 			}
-			return nil, errors.New(apiFailureText(err))
+			return nil, server.RefusalFromFailure(err, l10n.Message{})
 		}
 		// A choice that pins a profile skips the health filter, so selection
 		// can return the exhausted pair itself; a fresh oracle there would

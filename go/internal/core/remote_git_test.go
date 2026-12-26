@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestDisplayNetworkURLNormalizesGithubAndKeepsAlternateRoutes(t *testing.T) {
@@ -239,19 +241,128 @@ func TestDisplayURLRemovesUserinfo(t *testing.T) {
 	}
 }
 
-// A repository link names the repository without credentials, which a
-// fetch URL may carry in its userinfo or its query (#2924).
-func TestDisplayRepositoryURLOmitsCredentials(t *testing.T) {
+// Git origins lose a password, and an HTTP(S) user name, but keep an SSH
+// login and every other byte as given: a rewritten path, host or port can
+// name another repository. A configured source and a resolved one are
+// stripped alike. Text the URL parser rejects is left as it is; each such
+// spelling that still carries credentials is refused as a network source
+// before anything records it.
+func TestOriginCredentialsAreRemovedAndEverythingElseKeptAsGiven(t *testing.T) {
+	for _, test := range []struct{ origin, want string }{
+		{"https://user:token@Example.COM:443/a/./%7Eb/r.git?x=1#y", "https://Example.COM:443/a/./%7Eb/r.git?x=1#y"},
+		{"https://user@example.com/repo", "https://example.com/repo"},
+		{"https://user:@example.com/repo", "https://example.com/repo"},
+		{"https://:pw@example.com/repo", "https://example.com/repo"},
+		{"https:///u:t@example.com/r.git", "https:///example.com/r.git"},
+		{"ssh://git:secret@host/srv/link/../repo.git", "ssh://git@host/srv/link/../repo.git"},
+		{"ssh://git:secret@host/~/../repo.git", "ssh://git@host/~/../repo.git"},
+		{"ssh://git:secret@host/a/%2e%2e/repo.git", "ssh://git@host/a/%2e%2e/repo.git"},
+		{`ssh://git:pa\ss@host/r.git`, "ssh://git@host/r.git"},
+		{"ssh://git:a:b@host/r.git", "ssh://git@host/r.git"},
+		{"ssh://git:p@ss@host/r.git", "ssh://git@host/r.git"},
+		{"ssh://git:pw@[::1]:22/r.git", "ssh://git@[::1]:22/r.git"},
+		{"ssh://:pw@host/r.git", "ssh://host/r.git"},
+		// An empty password is no password.
+		{"ssh://git:@host/r.git", "ssh://git:@host/r.git"},
+		{"ssh://git@host/r.git", "ssh://git@host/r.git"},
+		{"git@host:org/r.git", "git@host:org/r.git"},
+		{"file:///srv/repo.git", "file:///srv/repo.git"},
+		{"/srv/repo.git", "/srv/repo.git"},
+	} {
+		got := RedactOriginCredentials(test.origin)
+		if got != test.want {
+			t.Errorf("RedactOriginCredentials(%q) = %q, want %q", test.origin, got, test.want)
+		}
+		if contains := OriginContainsCredentials(test.origin); contains != (test.want != test.origin) {
+			t.Errorf("OriginContainsCredentials(%q) = %v", test.origin, contains)
+		}
+		if again := RedactOriginCredentials(got); again != got || OriginContainsCredentials(got) {
+			t.Errorf("redacted %q still contains credentials (%q)", got, again)
+		}
+		if ValidateNetworkURL(test.origin) != nil {
+			continue
+		}
+		source, stripped, err := ProjectSource(test.origin, ShorthandAllowed)
+		if err != nil || source != test.want || stripped != (test.want != test.origin) {
+			t.Errorf("ProjectSource(%q) = %q, %v, %v; want %q", test.origin, source, stripped, err, test.want)
+		}
+	}
+	if source, stripped, err := ProjectSource("org/repo", ShorthandAllowed); err != nil || source != "org/repo" || stripped {
+		t.Errorf("ProjectSource(org/repo) = %q, %v, %v", source, stripped, err)
+	}
+	for _, origin := range []string{
+		"file://user:pw@host/srv/repo.git",
+		"ssh://user:pw@/path",
+		"https://user:pw@/path",
+		"https://ci:secret@example.com:99999/r.git",
+	} {
+		if got := RedactOriginCredentials(origin); got != origin {
+			t.Errorf("RedactOriginCredentials(%q) = %q, want it unchanged", origin, got)
+		}
+		if ValidateNetworkURL(origin) == nil {
+			t.Errorf("accepted %q as a network source", origin)
+		}
+	}
+}
+
+// A displayed Git URL omits credentials, which a fetch URL may carry in its
+// userinfo or its query (#2924, #2967). Stored identity keys keep the query;
+// see TestGitRemoteKeepsTheIdentitiesStoredForEachRemoteSpelling.
+func TestDisplayedGitURLsOmitCredentials(t *testing.T) {
 	for _, test := range []struct{ source, want string }{
 		{"https://ci:secret@gitlab.example.com/acme/lib.git?access_token=secret#top", "https://gitlab.example.com/acme/lib.git"},
+		{"https://gitlab.example.com/acme/lib.git#secret", "https://gitlab.example.com/acme/lib.git"},
+		{"https://github.com/BrokkAi/mjolnir.git?access_token=secret", "https://github.com/BrokkAi/mjolnir.git"},
 		{"ssh://git@gitlab.example.com:2222/acme/lib.git", "ssh://gitlab.example.com:2222/acme/lib.git"},
+		// Git sends `?` and `#` to an SSH server as part of the path.
+		{"ssh://git@gitlab.example.com/srv/C#/lib.git?v=1", "ssh://gitlab.example.com/srv/C#/lib.git?v=1"},
 		{"git@gitlab.example.com:acme/lib#1.git", "gitlab.example.com:acme/lib#1.git"},
+		{"gitlab.example.com:acme/lib?1.git", "gitlab.example.com:acme/lib?1.git"},
 		// Unparsable; the fallback still cuts the query.
 		{"https://ci:secret@gitlab.example.com:99999/acme/lib.git?access_token=secret", "https://gitlab.example.com:99999/acme/lib.git"},
 	} {
-		if got := DisplayRepositoryURL(test.source); got != test.want {
-			t.Errorf("DisplayRepositoryURL(%q) = %q, want %q", test.source, got, test.want)
+		if got := DisplayURL(test.source); got != test.want {
+			t.Errorf("DisplayURL(%q) = %q, want %q", test.source, got, test.want)
 		}
+		if got := DisplayNetworkURL(test.source); got != test.want {
+			t.Errorf("DisplayNetworkURL(%q) = %q, want %q", test.source, got, test.want)
+		}
+	}
+	if got := DisplayNetworkURLs([]string{"https://git.example.com/r.git?access_token=a", "https://git.example.com/r.git?access_token=b"}); !slices.Equal(got, []string{"https://git.example.com/r.git"}) {
+		t.Errorf("DisplayNetworkURLs = %q", got)
+	}
+	if err := ValidateNetworkURL("https://git.example.com/r.git?access_token=secret "); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Errorf("ValidateNetworkURL error = %v", err)
+	}
+	// Git drops the userinfo and the fragment from the URL it names.
+	source := "https://ci:pw@git.example.com/r.git?access_token=secret#frag"
+	for _, diagnostic := range []string{
+		"fatal: unable to access 'https://git.example.com/r.git?access_token=secret/': refused",
+		"fatal: unable to access 'https://ci:pw@git.example.com/r.git#frag': refused",
+		"fatal: unable to access '" + source + "': refused",
+	} {
+		got := RedactGitDiagnostic(diagnostic, source)
+		if strings.Contains(got, "secret") || strings.Contains(got, "pw@") || strings.Contains(got, "frag") || !strings.Contains(got, "https://git.example.com/r.git") {
+			t.Errorf("RedactGitDiagnostic(%q) = %q", diagnostic, got)
+		}
+	}
+
+}
+
+// Git names the URL it could not reach without its userinfo or fragment and
+// with `/` appended, so its message does not contain the source as written.
+func TestDefaultBranchFailureOmitsQueryCredentials(t *testing.T) {
+	t.Setenv("no_proxy", "*")
+	t.Setenv("NO_PROXY", "*")
+	source := ResolvedGitSource{Network: NetworkGitSource{FetchURL: "https://ci:pw@127.0.0.1:1/acme/repo.git?access_token=secret#frag"}}
+	// A refused loopback connection fails at once; the bound only keeps a
+	// broken environment from hanging the test.
+	_, err := source.DefaultBranch(NewBoundedProcessExecutor(time.Minute))
+	if err == nil {
+		t.Fatal("reached a closed port")
+	}
+	if strings.Contains(err.Error(), "secret") || strings.Contains(err.Error(), "pw@") || strings.Contains(err.Error(), "frag") || !strings.Contains(err.Error(), "https://127.0.0.1:1/acme/repo.git") {
+		t.Fatalf("error = %v", err)
 	}
 }
 

@@ -4,7 +4,7 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
-
-	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -337,20 +335,9 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 				if executor.CancellationRequested() {
 					return core.OperationCancelled("move cancelled during queue admission; destination retained")
 				}
-				var command core.RelayCommand
-				switch queued.Kind.Kind {
-				case core.CanonicalQueuedCommandKindSetConfig:
-					command = core.RelayCommandSetConfig{Key: queued.Kind.Key, Value: queued.Kind.Value}
-				default:
-					blocks := make([]acpschema.ContentBlock, 0, len(queued.Content))
-					for _, content := range queued.Content {
-						var block acpschema.ContentBlock
-						if err := json.Unmarshal(content, &block); err != nil {
-							return err
-						}
-						blocks = append(blocks, block)
-					}
-					command = core.RelayCommandPrompt{Prompt: blocks}
+				command, err := queued.RelayCommand()
+				if err != nil {
+					return err
 				}
 				if _, err := relay.SubmitAccepted(ctx, queued.CommandID, command); err != nil {
 					return err
@@ -448,31 +435,44 @@ func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.Cano
 		return nil, nil, errors.New("Move generation has no worker fields")
 	}
 	fields := selection.MirrorFields
-	var queued []core.CanonicalQueuedPrompt
-	if fields.QueuedPrompts != nil {
-		queued = cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
-	} else {
+	mailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
+	if fields.QueuedPrompts == nil {
 		materialized, err := store.LoadSessionQueuedPrompts(id)
 		if err != nil {
 			return nil, nil, err
 		}
-		queued, err = transcript.CanonicalQueuedPromptsFromMaterialized(materialized)
+		queued, err := transcript.CanonicalQueuedPromptsFromMaterialized(materialized)
 		if err != nil {
 			return nil, nil, err
 		}
+		restoreQueue(&queued, fields.Mailbox.WakePrompts)
+		return queued, &mailbox, nil
+	}
+	if operation.QueueAdmissionStarted {
+		if operation.AcceptedPreparation == nil {
+			// Forward recovery of a legacy Move starts admission without a
+			// confirmation. Discarding needs only the cut's mail; starting
+			// work needs the confirmed commands and their IDs.
+			if operation.Queue == core.ResumeQueueDispositionDiscard {
+				return []core.CanonicalQueuedPrompt{}, &mailbox, nil
+			}
+			return nil, nil, errors.New("Move queue admission started without a confirmed queue")
+		}
+		queued := cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
+		restoreQueue(&queued, fields.Mailbox.WakePrompts)
+		selected, err := selectConfirmedMirrorQueue(operation.AcceptedPreparation.QueuedCommands, queued, &mailbox)
+		if err != nil {
+			return nil, nil, err
+		}
+		return selected, &mailbox, nil
+	}
+	loaded, _, queued, err := loadMirrorCut(id, fields)
+	if err != nil {
+		return nil, nil, err
 	}
 	restoreQueue(&queued, fields.Mailbox.WakePrompts)
-	mailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
-	if fields.QueuedPrompts != nil {
-		if !(operation.QueueAdmissionStarted && adoptConfirmedMirrorReplayIDs(operation.AcceptedPreparation, queued, &mailbox)) {
-			loaded, _, err := store.LoadMaterializedSessionWithGeneration(id)
-			if err != nil {
-				return nil, nil, err
-			}
-			if loaded != nil {
-				dedupeMirrorReplayQueuedPrompts(loaded, queued, &mailbox)
-			}
-		}
+	if loaded != nil {
+		dedupeMirrorReplayQueuedPrompts(loaded, queued, &mailbox)
 	}
 	return queued, &mailbox, nil
 }
@@ -502,8 +502,11 @@ func (c *Controller) validateMoveBundleSources(operation *core.MoveOperation, ma
 	var host string
 	if operation.SourceTarget == nil {
 		host = "the source host"
-	} else if sourceHost := core.SessionStoragePathsOf(operation.SourceTarget, operation.Selection.SessionID, nil).Host; sourceHost != core.LocalStorageHost {
-		host = sourceHost
+	} else if core.LocatorNeedsConnection(operation.SourceTarget) {
+		host = core.SessionStoragePathsOf(operation.SourceTarget, operation.Selection.SessionID, nil).Host
+		if host == "" {
+			host = "the source host"
+		}
 	} else {
 		// Read the name of the engine host, outside the source container.
 		command := core.NewCommandSpec("hostname", nil).WithPurpose("identify the source container host")
@@ -578,7 +581,7 @@ func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core
 	return c.validateMoveCheckpoint(&validation, preparation, githubToken, executor)
 }
 
-func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, preparation *core.MovePreparation, githubToken githubTokenSource, executor core.CommandExecutor) error {
+func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, preparation *core.MovePreparation, githubToken core.GithubTokenSource, executor core.CommandExecutor) error {
 	verifying := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageVerifying})
 	defer verifying.End()
 	config, err := core.ConfigLoad()

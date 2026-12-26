@@ -64,7 +64,7 @@ func TestResumeFromArchiveFinishesAnInterruptedPodmanRemoval(t *testing.T) {
 	session.TargetTemplateID = "podman"
 
 	config := ResumeCompatibilityConfig()
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
 	// Over SSH, so that the test does not need local Podman support.
 	config.Targets["podman"] = core.TargetTemplateSshPodman{
 		SSH: core.SshConnection{Host: "builder.example.test", ExtraArgs: []string{}},

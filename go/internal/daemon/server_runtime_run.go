@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -160,7 +161,6 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	actionTx, actionRx := async.NewMpsc[server.ControllerRequest](32)
 	// Captured before `options` is moved into the server.
 	optionsSessionTTL := server.DefaultSessionTTL()
-	activitySnapshots := snapshotRx.Clone()
 	controlSnapshots := snapshotRx.Clone()
 	options, err = server.NewServerOptions(
 		bind,
@@ -509,20 +509,17 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					}
 					continue
 				case server.ControllerActionRefreshCapacity:
+					// target_id is a target ID, as the web capacity card
+					// sends it from a row's target_ids; a row's own ID
+					// names its host. The poller refreshes every host, so
+					// this only decides that some row lists the target.
 					targetID := action.TargetID
-					known := false
-					for _, target := range controlSnapshots.Borrow().Capacity {
-						if target.ID == targetID {
-							known = true
-							break
-						}
-					}
-					accepted := false
-					if known {
-						if feed := daemonRuntime.capacityFeed(); feed != nil {
-							accepted = feed.requestRefresh()
-						}
-					}
+					known := slices.ContainsFunc(controlSnapshots.Borrow().Capacity, func(row server.ViewerTargetCapacity) bool {
+						return slices.Contains(row.TargetIDs, targetID)
+					})
+					// RefreshCapacity decides whether the poller is running, as
+					// it does for the dashboard's Refresh (#3040).
+					accepted := known && daemonRuntime.RefreshCapacity(ctx) == nil
 					if known && !accepted {
 						slog.Warn("phone capacity refresh rejected: poller stopped")
 					}
@@ -533,7 +530,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					case !known:
 						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusablef("no target named %s is configured", targetID)}
 					default:
-						outcome = server.ActionOutcomeFailed{Reference: "capacity-poller"}
+						outcome = server.ActionOutcomeUnavailable{Words: capacityServiceStopped}
 					}
 					if !request.Reply.Send(outcome) {
 						slog.Debug("phone capacity refresh reply dropped after client disconnect", "target_id", targetID)
@@ -541,16 +538,16 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					runtime.Gosched()
 					continue
 				case server.ControllerActionRefreshQuota:
+					// The dashboard's Refresh of all quota is admitted at the
+					// same point (#3001). The action carries no request ID, so
+					// it is never taken for a repeat and gets no receipt.
 					profileID := action.ProfileID
-					_, known := controllerArg.Config.EnabledProfile(profileID)
-					if known {
-						services.refreshQuotas()
-					}
-					var outcome server.ActionOutcome
-					if known {
-						outcome = server.AcceptedOutcome()
-					} else {
+					var outcome server.ActionOutcome = server.AcceptedOutcome()
+					if _, known := controllerArg.Config.EnabledProfile(profileID); !known {
 						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusablef("no enabled profile named %s is configured", profileID)}
+					} else if _, err := daemonRuntime.requestQuotaRefresh(""); err != nil {
+						slog.Warn("phone quota refresh rejected", "profile_id", profileID, "error", err)
+						outcome = server.ActionOutcomeUnavailable{Words: quotaServiceStopped}
 					}
 					if !request.Reply.Send(outcome) {
 						slog.Debug("phone quota refresh reply dropped after client disconnect", "profile_id", profileID)
@@ -771,22 +768,6 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	task = core.Spawn(func() async.Result[struct{}] {
 		// The server task is dropped with this one.
 		defer serve.Drop()
-		// The recorder runs beside the server, never as an arm of this select:
-		// a recording failure must not end the control loop and take the API down
-		// with it (issue 1117).
-		recorderCtx, stopRecorder := context.WithCancel(ctx)
-		recorder := core.Spawn(func() error {
-			return recordActivityStream(recorderCtx, activitySnapshots, func(changed []struct {
-				V0 string
-				V1 core.ApiActivityState
-			}, recordedAtMs int64) error {
-				updates := make([]store.APIActivityUpdate, len(changed))
-				for i, entry := range changed {
-					updates[i] = store.APIActivityUpdate{SessionID: entry.V0, Activity: entry.V1}
-				}
-				return store.RecordAPIActivities(updates, recordedAtMs)
-			})
-		})
 		browserCtx, stopBrowser := context.WithCancel(ctx)
 		browserViews := forward(func() error {
 			return browserRuntime.followBrowserViews(browserCtx, browserRevisions)
@@ -811,10 +792,6 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		terminationCancel()
 		stopBrowser()
 		browserRevisions.Close()
-		stopRecorder()
-		if _, err := recorder.Join(context.Background()); err != nil {
-			slog.Warn("native API activity recorder panicked", "error", err)
-		}
 		conversationProjectionShutdownCancel()
 		var listenerResult error
 		if !listenerStopped {
@@ -853,18 +830,11 @@ func publishPhoneActionStart(startedAction phoneActionStarted, activeActions map
 	startedSessionID := startedAction.sessionID
 	// Registration turned review off for a session it cannot
 	// review; tell whoever asked for it.
-	var startedNotices []string
+	var startedNotices []l10n.Message
 	if startedAction.reviewNotice != nil {
 		startedNotices = append(startedNotices, *startedAction.reviewNotice)
 	}
-	if startedAction.capacityWarning != nil {
-		startedNotices = append(startedNotices, *startedAction.capacityWarning)
-	}
-	var startedNotice *string
-	if len(startedNotices) != 0 {
-		joined := strings.Join(startedNotices, "\n")
-		startedNotice = &joined
-	}
+	startedNotices = append(startedNotices, startedAction.createNotices...)
 	var publication error
 	if _, known := actionCancellations[startedAction.actionID]; !known {
 		publication = errors.New("phone action completed before its provisional session was published")
@@ -883,7 +853,7 @@ func publishPhoneActionStart(startedAction phoneActionStarted, activeActions map
 	// point at: that is what its request was waiting for.
 	var outcome server.ActionOutcome
 	if publication == nil {
-		outcome = server.ActionOutcomeAccepted{ID: &startedSessionID, Notice: startedNotice}
+		outcome = server.ActionOutcomeAccepted{ID: &startedSessionID, Notices: startedNotices}
 	} else {
 		// Publication fails only for reasons this loop
 		// words itself -- a race for the new session, or

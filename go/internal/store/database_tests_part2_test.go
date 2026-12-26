@@ -20,19 +20,28 @@ func TestContainerSettingsWriteOverridesMountsAndRememberedSources(t *testing.T)
 	database := dtDatabase(t, "hel.sqlite3")
 	record := session("session-1", "project-1")
 	dtOK(t, SaveSessionTo(database, &record))
+	host := "local"
 
 	dtOK(t, setSessionContainerSettingsTo(
 		database,
 		"session-1",
-		dtContainerAllocation(6, 12<<30),
-		[]core.AdditionalMount{{
-			Source:      "/host/models",
-			Destination: "/mnt/models",
-			Access:      core.MountAccessRo,
-		}},
+		&ValidatedContainerSettings{
+			Change: core.ContainerSettingsChange{
+				ResourceAllocation: dtContainerAllocation(6, 12<<30),
+				Mounts: []core.AdditionalMount{{
+					Source:      "/host/models",
+					Destination: "/mnt/models",
+					Access:      core.MountAccessRo,
+				}},
+				// The dialog's edited list replaces the suggestions before the
+				// attached directory is remembered at their front.
+				MountHistory: &[]string{"/host/datasets", "/host/models"},
+			},
+			Baseline:         ContainerSettingsBaselineOf(&record),
+			MountHistoryHost: &host,
+		},
 		"2026-08-13T00:00:00Z",
 	))
-	dtOK(t, replaceMountHistoryIn(database, "local", []string{"/host/models"}))
 
 	loaded := dtMust(LoadStateFrom(database))
 	session := dtSessionOf(loaded, "session-1")
@@ -43,7 +52,7 @@ func TestContainerSettingsWriteOverridesMountsAndRememberedSources(t *testing.T)
 		Access:      core.MountAccessRo,
 	}})
 	dtEqual(t, session.UpdatedAt, "2026-08-13T00:00:00Z")
-	dtEqual(t, *loaded.MountHistory.Index("local"), []string{"/host/models"})
+	dtEqual(t, *loaded.MountHistory.Index("local"), []string{"/host/models", "/host/datasets"})
 }
 
 func TestMountReadOnlyRoundTripsThroughBothWriters(t *testing.T) {
@@ -102,8 +111,10 @@ func TestLifecycleSavePreservesContainerSettingsAndMounts(t *testing.T) {
 	dtOK(t, setSessionContainerSettingsTo(
 		database,
 		"session-1",
-		dtContainerAllocation(6, 12<<30),
-		[]core.AdditionalMount{attached},
+		&ValidatedContainerSettings{
+			Change:   core.ContainerSettingsChange{ResourceAllocation: dtContainerAllocation(6, 12<<30), Mounts: []core.AdditionalMount{attached}},
+			Baseline: ContainerSettingsBaselineOf(&stale),
+		},
 		"2026-08-15T00:00:00Z",
 	))
 
@@ -327,8 +338,10 @@ func TestCheckpointedSavePreservesContainerSettingsAndMounts(t *testing.T) {
 	dtOK(t, setSessionContainerSettingsTo(
 		database,
 		"session-1",
-		dtContainerAllocation(6, 12<<30),
-		[]core.AdditionalMount{attached},
+		&ValidatedContainerSettings{
+			Change:   core.ContainerSettingsChange{ResourceAllocation: dtContainerAllocation(6, 12<<30), Mounts: []core.AdditionalMount{attached}},
+			Baseline: ContainerSettingsBaselineOf(&stale),
+		},
 		"2026-08-15T00:00:00Z",
 	))
 
@@ -717,4 +730,18 @@ func TestQueueEntryKindsRoundTripAndDefaultToPrompt(t *testing.T) {
 	last := loaded.QueuedPrompts[len(loaded.QueuedPrompts)-1]
 	dtEqual(t, last.CommandID, "legacy-1")
 	dtEqual(t, last.Kind, core.QueuedCommandKind(core.QueuedCommandKindPrompt{}))
+}
+
+// The store writes back a saved directory the launch checks refuse: whether a
+// target accepts it is the controller's decision, not the store's (#3081).
+func TestContainerSettingsStoreLegacyDirectory(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	record := session("session-1", "project-1")
+	record.AdditionalMounts = []core.AdditionalMount{{Source: "/host/a,b", Destination: "/mnt/a", Access: core.MountAccessRo}}
+	dtOK(t, SaveSessionTo(database, &record))
+	dtOK(t, setSessionContainerSettingsTo(database, record.ID, &ValidatedContainerSettings{
+		Change:   core.ContainerSettingsChange{ResourceAllocation: dtContainerAllocation(6, 12<<30), Mounts: record.AdditionalMounts},
+		Baseline: ContainerSettingsBaselineOf(&record),
+	}, "2026-08-13T00:00:00Z"))
+	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).AdditionalMounts, record.AdditionalMounts)
 }

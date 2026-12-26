@@ -9,7 +9,6 @@ import (
 	"errors"
 	"iter"
 	"slices"
-	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -71,6 +70,11 @@ func EvidenceFromItems(items iter.Seq2[*core.TranscriptItem, error]) (core.Conti
 				stop = true
 				break
 			}
+			// A prompt that draws nothing is no message from the user: it
+			// takes no budget and no place in the window.
+			if core.VisibleTextBlank(text) {
+				continue
+			}
 			text = core.TrimMiddle(text)
 			if userBytes+len(text) > core.UserBytes {
 				assistantHistoryOmitted = assistantHistoryOmitted || len(messages) > window
@@ -105,16 +109,14 @@ func EvidenceFromItems(items iter.Seq2[*core.TranscriptItem, error]) (core.Conti
 		if failure != nil || stop {
 			break
 		}
-		if strings.TrimSpace(text) != "" {
-			if len(messages) >= core.MaxMessages {
-				assistantHistoryOmitted = assistantHistoryOmitted || len(messages) > window
-				messages = messages[:min(window, len(messages))]
-				break
-			}
-			messages = append(messages, core.EvidenceMessage{ID: item.StableID, Role: role, Text: text})
-			if role == "user" {
-				window = len(messages)
-			}
+		if len(messages) >= core.MaxMessages {
+			assistantHistoryOmitted = assistantHistoryOmitted || len(messages) > window
+			messages = messages[:min(window, len(messages))]
+			break
+		}
+		messages = append(messages, core.EvidenceMessage{ID: item.StableID, Role: role, Text: text})
+		if role == "user" {
+			window = len(messages)
 		}
 	}
 	if failure != nil {

@@ -29,6 +29,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -669,7 +670,7 @@ func interpretNetworkSource(source string, shorthand core.Shorthand) (interprete
 		return interpretedRepositorySource{}, fmt.Errorf("use a Git URL, GitHub owner/repository, or an existing local repository: %w", err)
 	}
 	if stripped {
-		slog.Warn("HTTP userinfo removed", "detail", core.HTTPUserinfoRemoved)
+		slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved)
 	}
 	identity := core.RepositoryIdentityFromRemoteWith(accepted, shorthand)
 	if identity == nil {
@@ -821,11 +822,11 @@ func uniqueID(base string, isUsed func(string) bool) string {
 	}
 }
 
-// A newly registered session, and whether registration turned its review
-// off because its folder has no Git commits.
+// A newly registered session and any notice about its review settings,
+// which the request that asked for the session words.
 type SessionRegistration struct {
 	ID           string
-	ReviewNotice *string
+	ReviewNotice *l10n.Message
 }
 
 type SessionLaunchOptions struct {
@@ -1309,8 +1310,8 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	}
 	// Before any session record: a harness with no launch on this host
 	// would otherwise fail only when the worker starts.
-	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
-		return SessionRegistration{}, core.RefusalUnusable(refusal)
+	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template.HostOS()); refused {
+		return SessionRegistration{}, core.RefusalUnusableMsg(refusal)
 	}
 	if !core.ManagedCloneSupported(template) && (branch != nil || launchBase != nil) {
 		return SessionRegistration{}, core.RefusalUnusablef(
@@ -1391,7 +1392,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, len(options.AdditionalMounts) != 0); refused {
 		return SessionRegistration{}, core.RefusalUnusableMsg(words)
 	}
-	plainDirectory := false
+	var plainDirectory core.PlainDirectoryReason
 	primaryCheckout := false
 	var project *core.ProjectBundleSnapshot
 	if bundle != nil {
@@ -1416,21 +1417,21 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		if err != nil {
 			return SessionRegistration{}, err
 		}
-		plainDirectory = resolved.PlainDirectory
+		plainDirectory = resolved.Plain
 		if options.ManagedWorktreeWhenAvailable {
 			// Decided from the reading that also records the project, so on
 			// a target that supports managed clones the session is plain
 			// exactly when it has no worktree.
-			managed := !plainDirectory && core.ManagedCloneSupported(template)
+			managed := plainDirectory == "" && core.ManagedCloneSupported(template)
 			options.CreateManagedWorktree = &managed
 		}
 		// Refuse before the session exists, rather than fail at launch.
-		if plainDirectory {
-			if err := plainDirectoryCheckoutRefusal(options.CreateManagedWorktree, branch, launchBase); err != nil {
+		if plainDirectory != "" {
+			if err := plainDirectoryCheckoutRefusal(options.CreateManagedWorktree, branch, launchBase, false, plainDirectory); err != nil {
 				return SessionRegistration{}, err
 			}
 		}
-		primaryCheckout = !resolved.PlainDirectory && core.HostPathEqual(resolved.CheckoutRoot, resolved.RepositoryRoot)
+		primaryCheckout = !resolved.IsPlain() && core.HostPathEqual(resolved.CheckoutRoot, resolved.RepositoryRoot)
 		id, snapshot, err := mjimport.AcceptResolvedDirectory(host, directory, resolved)
 		if err != nil {
 			return SessionRegistration{}, err
@@ -1442,12 +1443,12 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	// every launch; this reports what they do to this one.
 	managedClone := wantsManagedClone(options.CreateManagedWorktree, launchBranch, launchBase, primaryCheckout) &&
 		core.ManagedCloneSupported(template)
-	var reviewNotice *string
+	var reviewNotice *l10n.Message
 	if notice, ok := directCheckoutNotice(template, managedClone); ok {
 		// The one notice a Windows session gets; it also says there is no review gate.
 		reviewNotice = &notice
-	} else if off, ok := core.AutomaticReviewOffFor(&c.Config.Review, options.Review, plainDirectory); ok {
-		notice := off.Notice()
+	} else if off, ok := core.AutomaticReviewOffFor(&c.Config.Review, options.Review, plainDirectory != ""); ok {
+		notice := off.Notice(plainDirectory)
 		reviewNotice = &notice
 	}
 	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), options.ResourceAllocation); err != nil {
@@ -1898,11 +1899,14 @@ func decodeConfigRenameJournal(body []byte) (configRenameJournal, error) {
 	return journal, nil
 }
 
-func (c *Controller) ValidateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, executor core.CommandExecutor) error {
+// ValidateSessionContainerSettings checks settings against the session's
+// record and returns the baseline it read, which the save must still find.
+func (c *Controller) ValidateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, executor core.CommandExecutor) (store.ContainerSettingsBaseline, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
-		return fmt.Errorf("unknown session %s", sessionID)
+		return store.ContainerSettingsBaseline{}, fmt.Errorf("unknown session %s", sessionID)
 	}
+	baseline := store.ContainerSettingsBaselineOf(session)
 	// A directory the runtime cannot find is created by Docker, owned by
 	// root, when the container is recreated (launch finding J-24). Check
 	// each newly attached source where the container will read it: on
@@ -1916,29 +1920,33 @@ func (c *Controller) ValidateSessionContainerSettings(sessionID string, resource
 			continue
 		}
 		if _, _, err := c.ValidateMountSource(session.TargetTemplateID, mount.Source, executor); err != nil {
-			return err
+			return store.ContainerSettingsBaseline{}, err
 		}
 	}
 	template, ok := c.Config.Targets[session.TargetTemplateID]
 	if !ok {
-		return errors.New("session target template is missing")
+		return store.ContainerSettingsBaseline{}, errors.New("session target template is missing")
 	}
 	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), resourceAllocation); err != nil {
-		return err
+		return store.ContainerSettingsBaseline{}, err
 	}
 	if resourceAllocation != nil && !reflect.DeepEqual(resourceAllocation, session.ResourceAllocation) {
 		if err := resourceAllocation.ValidateMinimumUsefulContainer(); err != nil {
-			return err
+			return store.ContainerSettingsBaseline{}, err
 		}
 	}
-	return core.ValidateAdditionalMounts(additionalMounts)
+	if err := core.ValidateRequestedAdditionalMounts(template, session.AdditionalMounts, additionalMounts); err != nil {
+		return store.ContainerSettingsBaseline{}, err
+	}
+	return baseline, nil
 }
 
 // Record the per-session container size overrides and attached
 // directories. Nothing is applied to a running container: the values are
 // read the next time the session's container is created.
 func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, mountHistory *[]string, executor core.CommandExecutor) error {
-	if err := c.ValidateSessionContainerSettings(sessionID, resourceAllocation, additionalMounts, executor); err != nil {
+	baseline, err := c.ValidateSessionContainerSettings(sessionID, resourceAllocation, additionalMounts, executor)
+	if err != nil {
 		return err
 	}
 	admission, err := core.UpgradeActivityUnlessDraining("save deferred container settings")
@@ -1946,37 +1954,34 @@ func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAl
 		return err
 	}
 	defer admission.Release()
-	return c.SaveValidatedSessionContainerSettings(sessionID, resourceAllocation, additionalMounts, mountHistory)
+	return c.SaveValidatedSessionContainerSettings(sessionID, baseline, resourceAllocation, additionalMounts, mountHistory)
 }
 
 // Persist settings after validation. The caller holds upgrade admission.
-func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, mountHistory *[]string) error {
-	record := c.State.Sessions.GetShared(sessionID)
-	if record == nil {
+// baseline is what validation read; the save is refused if the stored record
+// has changed since.
+func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, baseline store.ContainerSettingsBaseline, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, mountHistory *[]string) error {
+	if c.State.Sessions.GetShared(sessionID) == nil {
 		return fmt.Errorf("unknown session %s", sessionID)
 	}
-	var host string
-	var hasHost bool
-	if template, ok := c.Config.Targets[record.TargetTemplateID]; ok {
-		host, hasHost = core.MountHistoryHost(template)
+	settings := store.ValidatedContainerSettings{
+		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, MountHistory: mountHistory},
+		Baseline: baseline,
+	}
+	if template, ok := c.Config.Targets[baseline.TargetTemplateID]; ok {
+		if host, hasHost := core.MountHistoryHost(template); hasHost {
+			settings.MountHistoryHost = &host
+		}
 	}
 	updatedAt := now()
-	if err := store.SetSessionContainerSettings(sessionID, resourceAllocation, additionalMounts, updatedAt); err != nil {
+	if err := store.SetSessionContainerSettings(sessionID, settings, updatedAt); err != nil {
 		return err
 	}
-	if hasHost {
-		// The dialog owns the suggestion list, so forgetting a directory
-		// there has to survive the mounts being remembered right after.
+	if host := settings.MountHistoryHost; host != nil {
 		if mountHistory != nil {
-			if err := store.ReplaceMountHistory(host, *mountHistory); err != nil {
-				return err
-			}
-			c.State.MountHistory.Insert(host, slices.Clone(*mountHistory))
+			c.State.MountHistory.Insert(*host, slices.Clone(*mountHistory))
 		}
-		if err := store.RememberMountSources(host, additionalMounts); err != nil {
-			return err
-		}
-		c.State.RememberMountSources(host, additionalMounts)
+		c.State.RememberMountSources(*host, additionalMounts)
 	}
 	updated := c.State.Sessions.GetMut(sessionID)
 	updated.ResourceAllocation = resourceAllocation

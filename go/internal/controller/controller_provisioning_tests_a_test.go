@@ -15,9 +15,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -100,7 +102,7 @@ func TestMoveProvisioningUsesTheCapturedManifestWithoutASessionCheckpoint(t *tes
 	session.LastProfile = "codex"
 	session.Target = nil
 	session.Checkpoint = nil
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	requireNoError(t, config.Save())
 	requireNoError(t, store.SaveSession(&session))
 	state := core.NewStateState()
@@ -186,7 +188,7 @@ func TestDockerDesktopAttachmentsAreMountedReadOnlyAndReported(t *testing.T) {
 
 func TestMacContainerAttachmentsAgreeInMountEditorAndLaunchPlan(t *testing.T) {
 	source := t.TempDir()
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	docker, ok := config.Targets["docker"].(core.TargetTemplateSshDocker)
 	if !ok {
 		t.Fatalf("the docker target is %T", config.Targets["docker"])
@@ -236,7 +238,7 @@ func TestMacContainerAttachmentsAgreeInMountEditorAndLaunchPlan(t *testing.T) {
 // Nitro target, whose host may not have it: nothing there reads it, and the
 // launch reports leaving it out.
 func TestNitroAcceptsAttachedDirectoriesItLeavesOut(t *testing.T) {
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	docker, ok := config.Targets["docker"].(core.TargetTemplateSshDocker)
 	if !ok {
 		t.Fatalf("the docker target is %T", config.Targets["docker"])
@@ -366,7 +368,7 @@ func TestCredentialFreeContainerCreationOmitsRuntimeTokenEnvironment(t *testing.
 		nil,
 		nil,
 		name,
-		targets.ProvisionOptions{GithubToken: ctlStr("checkout-secret")},
+		targets.ProvisionOptions{GithubToken: core.FixedGithubToken(ctlStr("checkout-secret"))},
 	)
 	requireNoError(t, err)
 	runArgs := plan.Commands[0].Args
@@ -398,6 +400,262 @@ func TestCredentialFreeContainerCreationOmitsRuntimeTokenEnvironment(t *testing.
 	}
 }
 
+// tokenPlacementExecutor models a Linux SSH host and records where each
+// command's sensitive standard input went.
+type tokenPlacementExecutor struct {
+	core.CommandExecutorDefaults
+	mu       sync.Mutex
+	commands []recordedCommand
+}
+
+type recordedCommand struct {
+	purpose string
+	args    string
+	stdin   string
+	hasIn   bool
+	creates bool
+}
+
+func (e *tokenPlacementExecutor) record(command *core.CommandSpec) {
+	input, present := command.SensitiveStdin()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.commands = append(e.commands, recordedCommand{command.Purpose, strings.Join(command.Args, " "), string(input), present, command.CreatesTarget})
+}
+
+func (e *tokenPlacementExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
+
+func (e *tokenPlacementExecutor) CancellationRequestedWithoutDeadline() bool {
+	return e.CancellationRequested()
+}
+
+func (e *tokenPlacementExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e *tokenPlacementExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, input)
+}
+
+func (e *tokenPlacementExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e *tokenPlacementExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e *tokenPlacementExecutor) ExecuteWithStdin(command *core.CommandSpec, _ io.Reader) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e *tokenPlacementExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	e.record(command)
+	stdout := []byte{}
+	switch command.Purpose {
+	case "check negotiated profile receiver support":
+		return core.CommandOutput{Status: 127}, nil // Host without Perl uses tar.
+	case "probe mount source filesystem":
+		stdout = []byte("ext4\next4\n")
+	case "inspect worker launch state":
+		return core.CommandOutput{Status: 1, Stdout: []byte("absent\n")}, nil
+	case "detect build cache host platform and home":
+		stdout = targets.SSHPodmanProbeFixture([]targets.ProbeFixture{{Name: "platform", Stdout: "Linux x86_64"}, {Name: "home", Stdout: "/home/agent"}})
+	case "detect target platform":
+		stdout = []byte("Linux x86_64\n")
+	}
+	return core.CommandOutput{Stdout: stdout, Stderr: []byte{}}, nil
+}
+
+func provisionBundleForTokenTest(t *testing.T, target, url string, noGithubCredentials bool, source core.GithubTokenSource) (*tokenPlacementExecutor, repositorySetup, error) {
+	t.Helper()
+	config := sshDockerRegistrationConfig(t)
+	docker := config.Targets["docker"].(core.TargetTemplateSshDocker)
+	docker.ContainerTemplate.BuildCache = &core.TargetBuildCache{Enabled: new(false)}
+	config.Targets["docker"] = docker
+	config.Targets["bare"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder"}, Permissions: core.PermissionModeYolo, WorkspacePrefix: "/srv"}
+	bundle := config.Bundles["project"]
+	bundle.Repositories[0].Github = &url
+	config.Bundles["project"] = bundle
+	requireNoError(t, config.Save())
+	controller := &Controller{Config: config, State: core.NewStateState()}
+	options := launchOptions([]core.AdditionalMount{})
+	options.NoGithubCredentials = noGithubCredentials
+	sessionID, err := controller.RegisterSessionWithResources("codex", "project", "docker", "token placement", options)
+	requireNoError(t, err)
+	// New bare sessions require a directory at registration. Exercise the
+	// provisioner with an existing bundle placed on a bare destination.
+	if target == "bare" {
+		record := controller.State.Sessions.GetMut(sessionID)
+		record.TargetTemplateID = target
+		record.TargetRuntime = nil
+		requireNoError(t, store.SaveSession(record))
+	}
+	executor := &tokenPlacementExecutor{}
+	var setup repositorySetup
+	err = store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
+		var err error
+		setup, err = controller.provisionSessionTargetWithFailureDisposition(
+			ctx, sessionID, executor, source, provisioningFailureDispositionDiscard,
+			repositorySeedConfiguredBundle{}, false, func() bool { return false })
+		return err
+	})
+	if err != nil {
+		record, loadErr := store.LoadSessionRecord(sessionID)
+		requireNoError(t, loadErr)
+		if record == nil || record.State != core.SessionStateError || record.Target != nil {
+			t.Fatalf("failed create did not roll back: %v, record=%+v", err, record)
+		}
+	}
+	return executor, setup, err
+}
+
+// The daemon looks the token up once for a create that clones from GitHub.
+// A credential-free session gets it only as the clone's standard input
+// (over HTTPS, whatever the origin's spelling) and its container gets no
+// GH_TOKEN; a credentialed session's container gets GH_TOKEN as an
+// environment secret and its clones carry no token.
+func TestAGithubBundleCreateLooksTheTokenUpOnceAndPlacesItByCredentialPolicy(t *testing.T) {
+	const marker = "MJ_TEST_GITHUB_BUNDLE_TOKEN_PLACEMENT"
+	if !checkpointTestsInChild(t, marker, func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root).
+			Env("MJ_INSTANCE", "github-token-placement").
+			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher())
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	const token = "checkout-secret"
+	for _, noGithubCredentials := range []bool{true, false} {
+		lookups := 0
+		executor, setup, err := provisionBundleForTokenTest(t, "docker", "git@github.com:owner/project.git", noGithubCredentials, core.GithubTokenSource(func() (*string, error) {
+			lookups++
+			return ctlStr(token), nil
+		}).Once())
+		requireNoError(t, err)
+		if lookups != 1 {
+			t.Fatalf("no_github_credentials=%v: %d token lookups, want 1", noGithubCredentials, lookups)
+		}
+		executed := append([]recordedCommand(nil), executor.commands...)
+		var all []recordedCommand
+		all = append(all, executed...)
+		for index := range setup.plan.Commands {
+			command := &setup.plan.Commands[index]
+			input, present := command.SensitiveStdin()
+			all = append(all, recordedCommand{command.Purpose, strings.Join(command.Args, " "), string(input), present, command.CreatesTarget})
+		}
+		clones, creates := 0, 0
+		for _, command := range all {
+			if strings.Contains(command.args, token) {
+				t.Fatalf("no_github_credentials=%v: the token is on the command line of %q", noGithubCredentials, command.purpose)
+			}
+			if strings.HasPrefix(command.purpose, "clone ") {
+				clones++
+				if !strings.Contains(command.args, "https://github.com/owner/project.git") {
+					t.Fatalf("no_github_credentials=%v: %q does not clone over HTTPS: %s", noGithubCredentials, command.purpose, command.args)
+				}
+				if got, want := command.hasIn && command.stdin == token+"\n", noGithubCredentials; got != want {
+					t.Fatalf("no_github_credentials=%v: %q stdin = %q (present %v)", noGithubCredentials, command.purpose, command.stdin, command.hasIn)
+				}
+				continue
+			}
+			if strings.Contains(command.args, "'--env' 'GH_TOKEN'") {
+				if noGithubCredentials || !command.creates {
+					t.Fatalf("unexpected GH_TOKEN on %q", command.purpose)
+				}
+				creates++
+				if got, want := command.hasIn && command.stdin == token+"\n", !noGithubCredentials; got != want {
+					t.Fatalf("no_github_credentials=%v: container GH_TOKEN secret = %q (present %v)", noGithubCredentials, command.stdin, command.hasIn)
+				}
+			} else if command.hasIn {
+				t.Fatalf("no_github_credentials=%v: %q has unexpected sensitive input", noGithubCredentials, command.purpose)
+			}
+		}
+		if clones == 0 {
+			t.Fatalf("no_github_credentials=%v: no clone ran or was planned: %+v", noGithubCredentials, all)
+		}
+		if want := !noGithubCredentials; (creates == 1) != want {
+			t.Fatalf("no_github_credentials=%v: %d container commands inherit GH_TOKEN", noGithubCredentials, creates)
+		}
+	}
+}
+
+// A failed lookup must roll back the reservation without an anonymous clone.
+// Host Git and non-GitHub clones need no token unless the container inherits it.
+func TestAGithubBundleCreateLooksUpCredentialsOnlyWhenNeeded(t *testing.T) {
+	const marker = "MJ_TEST_GITHUB_BUNDLE_TOKEN_LOOKUP_FAILURE"
+	if !checkpointTestsInChild(t, marker, func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root).
+			Env("MJ_INSTANCE", "github-token-failure").
+			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher())
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	const github = "https://github.com/owner/project.git"
+	const other = "https://example.org/owner/project.git"
+	for _, tc := range []struct {
+		name, target, url         string
+		noCredentials, needsToken bool
+	}{
+		{"bare outside GitHub", "bare", other, false, false},
+		{"bare clone outside GitHub", "bare", other, true, false},
+		{"container clone outside GitHub", "docker", other, true, false},
+		{"bare host Git", "bare", github, false, false},
+		{"bare GitHub clone", "bare", github, true, true},
+		{"container GitHub clone", "docker", github, true, true},
+		{"container environment", "docker", other, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lookups := 0
+			executor, _, err := provisionBundleForTokenTest(t, tc.target, tc.url, tc.noCredentials, func() (*string, error) {
+				lookups++
+				return nil, errors.New("credential provider unavailable")
+			})
+			if !tc.needsToken {
+				if err != nil || lookups != 0 {
+					t.Fatalf("create returned %v after %d lookups", err, lookups)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(alternateErrorText(err), "resolve GitHub credentials for session: credential provider unavailable") || lookups != 1 {
+				t.Fatalf("create returned %v after %d lookups", err, lookups)
+			}
+			for _, command := range executor.commands {
+				if command.creates || strings.HasPrefix(command.purpose, "clone ") {
+					t.Fatalf("created target after failed lookup: %q", command.purpose)
+				}
+			}
+		})
+	}
+}
+
+func TestResumeGithubTokenFailure(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_TEST_RESUME_TOKEN_FAILURE", func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root).Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher())
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	config := sshDockerRegistrationConfig(t)
+	config.Github.SessionTokenPath = ctlStr(t.TempDir())
+	session := store.CheckpointTestSession(failedSessionID)
+	session.State = core.SessionStateStopped
+	session.Target = nil
+	session.TargetTemplateID = "docker"
+	archive := WriteNetworkCheckpointArchive(t.TempDir(), session.ID, 0)
+	session.Checkpoint = &archive
+	c := preflightController(config, session)
+	requireNoError(t, store.SaveState(&c.State))
+	err := store.WorkerTestScopeAsync(t.Context(), session.ID, func(ctx context.Context) error {
+		_, err := c.ResumeSessionControlled(ctx, session.ID, "codex", "docker", store.SessionResumeOptions{}, &tokenPlacementExecutor{})
+		return err
+	})
+	if err == nil || !strings.Contains(alternateErrorText(err), "resolve GitHub credentials for session: read [github] session_token_path") {
+		t.Fatalf("resume error = %v", err)
+	}
+}
+
 const sshDockerFailureChild = "MJ_TEST_SSH_DOCKER_FAILURE_CHILD"
 
 func TestStaleWorkerFailsBeforeAnyContainerIsCreated(t *testing.T) {
@@ -412,7 +670,7 @@ func TestStaleWorkerFailsBeforeAnyContainerIsCreated(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	requireNoError(t, config.Save())
 	controller := &Controller{Config: config, State: core.NewStateState()}
 	options := launchOptions([]core.AdditionalMount{})
@@ -460,7 +718,7 @@ func TestFailedSshDockerPreflightRetainsDurableErrorRecord(t *testing.T) {
 		return
 	}
 	installIsolatedWriter(t)
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	requireNoError(t, config.Save())
 	controller := &Controller{Config: config, State: core.NewStateState()}
 	sessionID, err := controller.RegisterSessionWithResources("codex", "project", "docker", "failed image", launchOptions([]core.AdditionalMount{}))
@@ -569,6 +827,50 @@ func TestSubagentPlacementFailureKeepsUnverifiableCleanupPending(t *testing.T) {
 			t.Fatalf("unexpected durable error: %v", record.LastError)
 		}
 	}
+}
+
+func TestStartupCleanupNotifiesOnceAcrossRetries(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_TEST_STARTUP_CLEANUP_NOTICE", func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	containerID, err := core.ResourceName(provisionedSession)
+	requireNoError(t, err)
+	controller, childID := startupCleanupFixtureOn(t, false, func(id string) core.TargetLocator {
+		var owner *string
+		if id != provisionedSession {
+			owner = ctlStr(provisionedSession)
+		}
+		return core.TargetLocatorSshDocker{Host: "builder", ContainerID: containerID, BorrowedFrom: owner}
+	})
+	controller.Config.Targets["podman"] = controller.Config.Targets["docker"]
+	requireNoError(t, controller.Config.Save())
+	cleanup := func(executor core.CommandExecutor) error {
+		return store.WorkerTestScope(t.Context(), childID, func(ctx context.Context) error {
+			return controller.CleanupFailedStartupControlled(ctx, childID, executor)
+		})
+	}
+	checkNotice := func() {
+		t.Helper()
+		notices, err := store.LoadSessionNotices(childID)
+		requireNoError(t, err)
+		if len(notices) != 1 || notices[0].Text != "Cleanup after the failed launch did not finish. Mjolnir will retry it automatically." {
+			t.Fatalf("expected one automatic cleanup notice, got %+v", notices)
+		}
+	}
+	for range 2 {
+		if err := cleanup(provRecordingExecutorFailing("stop Mjolnir worker daemon")); err == nil {
+			t.Fatal("a failed stop finished the startup")
+		}
+		checkNotice()
+		reloaded, err := ControllerLoad()
+		requireNoError(t, err)
+		controller = &reloaded
+	}
+	requireNoError(t, cleanup(provRecordingExecutorSucceeding()))
+	checkNotice()
 }
 
 // A child that fails to stop owns its live slot across reopening the store.
@@ -1012,7 +1314,7 @@ func startupCleanupFixtureOn(t *testing.T, ownsEnvironment bool, target func(id 
 // child the create intent of an unfinished start.
 func subagentStartupFixture(t *testing.T, childState core.SessionState, ownsEnvironment bool, target func(id string) core.TargetLocator, childIDs ...string) (*Controller, string) {
 	t.Helper()
-	config := sshDockerRegistrationConfig()
+	config := sshDockerRegistrationConfig(t)
 	config.Targets["podman"] = core.TargetTemplateLocalBare{}
 	config.Subagents.MaxConcurrent = 1
 	requireNoError(t, config.Save())
@@ -1128,6 +1430,97 @@ func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 	}
 }
 
+// A key that Mjolnir found for the profile, rather than one an entry of its
+// `environment` spells, is changed where Mjolnir found it: the environment
+// Mjolnir started with, DSH's own credentials, or Vibe's sign-in. DSH's and
+// Vibe's keys outrank the profile's entry and Mjolnir's environment outranks
+// the target's, as in a launch. An entry of the profile's or the target's
+// environment that refers to a variable or a secret is changed there.
+// Values written `env:NAME` and `secret:NAME` stand for such references.
+func TestALaunchFailureNamesWhereMjolnirFoundTheRejectedKey(t *testing.T) {
+	secrets := map[string]string{"PROXY_SECRET": "s3cret-secret", "TARGET_SECRET": "s3cret-secret"}
+	environment := func(values map[string]string) core.Environment {
+		sources := map[string]core.EnvironmentValue{}
+		for name, value := range values {
+			if variable, ok := strings.CutPrefix(value, "env:"); ok {
+				sources[name] = core.EnvironmentValueFromEnv{Value: variable}
+			} else if secret, ok := strings.CutPrefix(value, "secret:"); ok {
+				sources[name] = core.EnvironmentValueFromSecret{Value: secret}
+			} else {
+				sources[name] = core.EnvironmentValueLiteral{Value: value}
+			}
+		}
+		return core.EnvironmentFromSources(sources)
+	}
+	const codexConfig = "model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n"
+	const dshStore = "version: 1\nrefs:\n  DEEPSEEK_API_KEY: s3cret-dsh\n"
+	for _, tc := range []struct {
+		name             string
+		kind             core.HarnessKind
+		files            map[string]string
+		process, profile map[string]string
+		target           map[string]string
+		want             string
+	}{
+		{"an inherited key", core.HarnessKindMcode, nil, map[string]string{"MINIMAX_API_KEY": "s3cret-process"}, nil, map[string]string{"MINIMAX_API_KEY": "s3cret-target"},
+			"Update MINIMAX_API_KEY in the environment Mjolnir started with and run `mj daemon restart`. Then retry the launch."},
+		{"a Codex env_key", core.HarnessKindCodex, map[string]string{"config.toml": codexConfig}, map[string]string{"MY_KEY": "s3cret-process"}, nil, nil,
+			"Update MY_KEY in the environment Mjolnir started with and run `mj daemon restart`. Then retry the launch."},
+		{"a key saved in DSH", core.HarnessKindDsh, map[string]string{".credentials.yaml": dshStore}, map[string]string{"DEEPSEEK_API_KEY": "s3cret-process"}, map[string]string{"DEEPSEEK_API_KEY": "s3cret-profile"}, nil,
+			"Update DEEPSEEK_API_KEY in DSH's Models settings for its home, HOME. Then retry the launch."},
+		{"DSH's exported key", core.HarnessKindDsh, map[string]string{".env": "DEEPSEEK_API_KEY=s3cret-dotenv\n"}, map[string]string{"DEEPSEEK_API_KEY": "s3cret-process"}, map[string]string{"DEEPSEEK_API_KEY": "s3cret-profile"}, nil,
+			"Update DEEPSEEK_API_KEY in the environment Mjolnir started with and run `mj daemon restart`. Then retry the launch."},
+		{"DSH's .env", core.HarnessKindDsh, map[string]string{".env": "DEEPSEEK_API_KEY=s3cret-dotenv\n"}, nil, map[string]string{"DEEPSEEK_API_KEY": "s3cret-profile"}, nil,
+			"Update DEEPSEEK_API_KEY in the .env file in DSH's home, HOME. Then retry the launch."},
+		{"a Vibe sign-in", core.HarnessKindVibe, map[string]string{"mjolnir-api-key": "s3cret-sign-in"}, nil, map[string]string{"MISTRAL_API_KEY": "s3cret-profile"}, nil,
+			"Update MISTRAL_API_KEY by running `mj login --profile p`. Then retry the launch."},
+		{"a Vibe profile's entry", core.HarnessKindVibe, nil, map[string]string{"MISTRAL_API_KEY": "s3cret-process"}, map[string]string{"MISTRAL_API_KEY": "s3cret-profile"}, nil,
+			"Update MISTRAL_API_KEY in Settings > Agent Profiles > p > Environment variables. Then retry the launch."},
+		{"a profile entry read from Mjolnir's environment", core.HarnessKindMcode, nil, map[string]string{"PROXY_KEY": "s3cret-process"}, map[string]string{"MINIMAX_API_KEY": "env:PROXY_KEY"}, nil,
+			"Update PROXY_KEY in the environment Mjolnir started with and run `mj daemon restart`. Then retry the launch."},
+		{"a profile entry naming a secret", core.HarnessKindMcode, nil, nil, map[string]string{"MINIMAX_API_KEY": "secret:PROXY_SECRET"}, nil,
+			"Update secret PROXY_SECRET in Mjolnir's secrets file, SECRETS. Then retry the launch."},
+		{"a target entry read from Mjolnir's environment", core.HarnessKindMcode, nil, map[string]string{"TARGET_KEY": "s3cret-process"}, nil, map[string]string{"MINIMAX_API_KEY": "env:TARGET_KEY"},
+			"Update TARGET_KEY in the environment Mjolnir started with and run `mj daemon restart`. Then retry the launch."},
+		{"a target entry naming a secret", core.HarnessKindMcode, nil, nil, nil, map[string]string{"MINIMAX_API_KEY": "secret:TARGET_SECRET", "OTHER": "literal"},
+			"Update secret TARGET_SECRET in Mjolnir's secrets file, SECRETS. Then retry the launch."},
+		{"a Claude token read from Mjolnir's environment", core.HarnessKindClaude, nil, map[string]string{"PROXY_KEY": "s3cret-process"}, map[string]string{"ANTHROPIC_API_KEY": "env:PROXY_KEY"}, nil,
+			"If the launch uses ANTHROPIC_API_KEY, refresh PROXY_KEY in the environment Mjolnir started with and run `mj daemon restart`. For a stored login, run `mj login --profile p`. For a stored setup token, run `mj login --profile p --setup-token`"},
+		{"a Grok login", core.HarnessKindGrok, nil, nil, nil, nil, "Run `mj login --profile p`"},
+	} {
+		for _, instance := range []string{"", "work"} {
+			t.Run(tc.name+"/"+instance, func(t *testing.T) {
+				t.Setenv("MJ_INSTANCE", instance)
+				home := t.TempDir()
+				for name, text := range tc.files {
+					if err := os.WriteFile(filepath.Join(home, name), []byte(text), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				resolver := core.SecretResolverFixed(tc.process, secrets)
+				got := core.WithSecretResolver(resolver, func() string {
+					profile := core.NewHarnessProfile(tc.kind, home)
+					profile.Environment = environment(tc.profile)
+					profile.InheritProviderKey()
+					config := core.DefaultConfig()
+					config.Profiles = map[string]core.HarnessProfile{"p": profile}
+					config.Targets = map[string]core.TargetTemplate{"box": core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+						Image: "example.test/dev:1", Environment: environment(tc.target)}}}
+					session := &core.SessionRecord{LastProfile: "p", HarnessKind: profile.Kind, TargetTemplateID: "box"}
+					return launchFailureText(&config, session, "create ACP session: 401 authentication_error", "retry the launch")
+				})
+				want := strings.NewReplacer("HOME", home, "SECRETS", core.SecretsPath()).Replace(tc.want)
+				if instance != "" {
+					want = strings.ReplaceAll(want, "`mj ", "`mj --instance=work ")
+				}
+				if !strings.Contains(got, want) || strings.Contains(got, "s3cret") {
+					t.Fatalf("got %s\nwant %s", got, want)
+				}
+			})
+		}
+	}
+}
+
 // A launch gives the harness the target's environment with the profile's over
 // it, so a key the target supplies is a key the profile has: provisioning is
 // refused only when neither names it (#2649).
@@ -1155,13 +1548,70 @@ func TestProvisioningTakesAProfilesKeyFromTheTargetEnvironment(t *testing.T) {
 			c.Config.Profiles = map[string]core.HarnessProfile{"mcode": profile}
 			session := &core.SessionRecord{ID: "test", TargetTemplateID: "box", LastProfile: "mcode"}
 			c.State.Sessions.Insert(session.ID, *session)
-			_, err := c.prepareProvisioningPlan(session.ID, session, nil, nil)
+			_, err := c.prepareProvisioningPlan(session.ID, session, nil, core.FixedGithubToken(nil))
 			// Later steps need an engine this test does not have; only the
 			// profile's readiness is in question.
 			refusedForKey := err != nil && strings.Contains(strings.Join(core.ErrorChain(err), " "), "MINIMAX_API_KEY")
 			if refusedForKey != tc.refused {
 				t.Fatalf("refused for the key = %v, want %v: %v", refusedForKey, tc.refused, err)
 			}
+		})
+	}
+}
+
+// Provisioning and a reviewer's launch ask RefusalAt, as candidate selection
+// and Move preparation do: a Codex profile that signs in with its own login,
+// has no auth.json and no key standing in for it, is refused before anything
+// starts, with the same translated reason.
+func TestALaunchRefusesACodexProfileWithoutItsLogin(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	for _, name := range core.CodexCredentialEnvironment {
+		t.Setenv(name, "")
+	}
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model = \"gpt-5\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	for _, tc := range []struct {
+		name        string
+		environment map[string]string
+		refused     bool
+	}{
+		{"nothing stands in for the login", nil, true},
+		{"the target supplies a key", map[string]string{"OPENAI_API_KEY": "fixture"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			box := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+				Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(tc.environment)}}
+			c := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+			c.Config.Targets = map[string]core.TargetTemplate{"box": box}
+			c.Config.Profiles = map[string]core.HarnessProfile{"codex": profile}
+			session := &core.SessionRecord{ID: "test", TargetTemplateID: "box", LastProfile: "codex", HarnessKind: core.HarnessKindCodex}
+			c.State.Sessions.Insert(session.ID, *session)
+			check := func(launch string, err error) {
+				t.Helper()
+				refusal, ok := core.RefusalOf(err)
+				refused := ok && refusal.Kind() == core.RefusalKindPrecondition && strings.Contains(err.Error(), "auth.json")
+				if refused != tc.refused {
+					t.Fatalf("%s refused for the login = %v, want %v: %v", launch, refused, tc.refused, err)
+				}
+				if !refused {
+					return
+				}
+				if got, want := refusal.Words().In(l10n.For("fr")), "profil \"codex\" : Le fichier de connexion Codex auth.json est absent"; !strings.HasPrefix(got, want) {
+					t.Fatalf("%s refusal = %q, want it to start with %q", launch, got, want)
+				}
+			}
+			// Later steps need an engine this test does not have; only the
+			// profile's login is in question.
+			_, err := c.prepareProvisioningPlan(session.ID, session, nil, core.FixedGithubToken(nil))
+			check("provisioning", err)
+			runtime := core.TargetRuntimeSettingsFromTemplate(box)
+			c.State.Sessions.GetMut(session.ID).TargetRuntime = &runtime
+			_, err = c.ReviewerLaunchConfig(session.ID, "codex", 1, nil)
+			check("reviewer launch", err)
 		})
 	}
 }

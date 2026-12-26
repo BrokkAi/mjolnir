@@ -7,6 +7,8 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 type SavedProject struct {
@@ -110,18 +112,18 @@ func (s *ProjectCatalogStatus) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// FailureSummary: discovery details are logged by the daemon; keep picker
-// notices bounded.
-func (s *ProjectCatalogStatus) FailureSummary() *string {
+// FailureSummary is how many errors a failed discovery reported, in l's
+// language. The errors themselves name host paths and carry error chains:
+// the daemon logs them, and only a terminal that authenticates over loopback
+// receives them.
+func (s *ProjectCatalogStatus) FailureSummary(l l10n.Localizer) *string {
 	if s.State != ProjectCatalogStateFailed {
 		return nil
 	}
 	count := len(s.Errors)
-	noun := "errors"
-	if count == 1 {
-		noun = "error"
-	}
-	summary := fmt.Sprintf("Project discovery reported %d %s. See daemon logs for details.", count, noun)
+	summary := l.Count(int64(count),
+		"Project discovery reported %d error. See daemon logs for details.",
+		"Project discovery reported %d errors. See daemon logs for details.", count)
 	return &summary
 }
 

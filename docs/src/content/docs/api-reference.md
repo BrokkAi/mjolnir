@@ -82,6 +82,10 @@ advice that fits its own interface. The sentence names no interface. For
 example, `subagent_choice_unavailable` means that a new session asked for a
 global task-type sub-agent model or effort that no enabled profile offers.
 
+A refusal that the same request cannot get past also carries `"final": true`,
+so a client should not offer to send that request again. The sentence says
+what to do instead, such as choosing another runtime.
+
 | Status | Meaning |
 | --- | --- |
 | `400` | The request was malformed: an empty prompt, a timeout outside 1–3600 seconds, a file path that is absolute or contains `..`. |
@@ -313,6 +317,7 @@ without reading `config.toml`. It never fails.
 - `targets[].requires_project_directory` is `true` when the target needs an
   existing directory (`project_directory` on create) instead of a bundle. Only
   SSH bare targets require that directory to be a Git project.
+- `targets[].offers_attached_directories` is `true` when launch can attach host directories.
 - `targets[].availability` is `ready` (the last check passed), `stale` (the
   reading is old), `unavailable` (the last check failed), or `unknown` (no
   check yet, normal just after startup). A local Podman, Docker, or Apple

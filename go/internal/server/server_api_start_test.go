@@ -94,8 +94,9 @@ func TestViewerNewReturnsAutoPrimaryDelegationNotice(t *testing.T) {
 		sessionModelCandidates: &accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{candidate}},
 	}
 	app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) { snapshot.PrimaryConfigured = true })
+	headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "fr"}
 	response := spawnRequest(func() *httptest.ResponseRecorder {
-		return postJSON(app, "/api/v1/actions", apiBearer, `{"action":"new","bundle_id":"hel","target_id":"podman","subagents":{"mode":"mjolnir","no_workers":true}}`)
+		return postJSON(app, "/api/v1/actions", headers, `{"action":"new","bundle_id":"hel","target_id":"podman","subagents":{"mode":"mjolnir","no_workers":true}}`)
 	})
 	request := receiveAction(t, server.actions)
 	action := requireNewAction(t, request)
@@ -103,9 +104,10 @@ func TestViewerNewReturnsAutoPrimaryDelegationNotice(t *testing.T) {
 		t.Fatalf("unexpected primary selection: %+v", action)
 	}
 	notice := "This profile does not support Mjolnir delegation."
-	request.Reply.Send(ActionOutcomeAccepted{ID: ptr("sess-primary-1"), Notice: &notice})
+	request.Reply.Send(ActionOutcomeAccepted{ID: ptr("sess-primary-1"), Notices: []l10n.Message{core.NoReviewersReviewOff(), l10n.Msg("%s", notice)}})
+	wantNotice := core.NoReviewersReviewOff().In(l10n.For("fr")) + "\n" + notice
 	got := response.Await(t)
-	if got.Code != http.StatusAccepted || jsonBody(t, got)["notice"] != notice {
+	if got.Code != http.StatusAccepted || jsonBody(t, got)["notice"] != wantNotice {
 		t.Fatalf("accepted launch lost its notice: %d %s", got.Code, got.Body.String())
 	}
 	if len(backend.followups.All()) != 1 {
@@ -122,7 +124,7 @@ func TestBareSessionStartWithPrimaryForwardsModelAndEffortToFollowup(t *testing.
 		},
 		sessionModelCandidates: &accounts.SubagentCandidates{
 			Offered:     []accounts.SubagentCandidate{candidateOfferingWithEfforts("codex-1", 80, "gpt-6.1-sol", []string{"high", "xhigh"})},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 	}
 	app, server := apiAppWithPreferences(t, backend, func(snapshot *ViewerSnapshot) {
@@ -157,7 +159,7 @@ func TestModelFirstSessionStartSelectsTheProfileThatOffersTheModel(t *testing.T)
 				candidateOfferingWithEfforts("codex-1", 80, "gpt-6.6", []string{}),
 				candidateOfferingForHarness("grok-main", 80, "grok-4.6", core.HarnessKindGrok),
 			},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 	}
 	app, server := apiAppWithPreferences(t, backend, func(snapshot *ViewerSnapshot) {
@@ -219,7 +221,7 @@ func TestModelFirstSessionStartReportsIncompatibleProfilesInTheApiError(t *testi
 	backend := &FakeBackend{
 		sessionModelCandidates: &accounts.SubagentCandidates{
 			Offered:     []accounts.SubagentCandidate{candidateOfferingWithEfforts("codex-1", 80, "gpt-6.6", []string{})},
-			Unavailable: [][2]string{{"claude-2", "authentication expired"}},
+			Unavailable: []accounts.UnavailableProfile{{ProfileID: "claude-2", Reason: l10n.Msg("%s", "authentication expired")}},
 		},
 	}
 	app, server := apiAppWithPreferences(t, backend, nil, preferencesPath)
@@ -282,8 +284,12 @@ func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.
 		t.Fatal("a refused start reached the controller")
 	}
 
-	response, request := startSessionAwaitingAction(t, app, server, startBody(
-		`,"prompt":"add a README line","no_github_events":true,"no_github_credentials":true,"remember_container_size":true`))
+	response := spawnRequest(func() *httptest.ResponseRecorder {
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": "fr"}
+		return postJSON(app, "/api/v1/sessions", headers, startBody(
+			`,"prompt":"add a README line","no_github_events":true,"no_github_credentials":true,"remember_container_size":true`))
+	})
+	request := receiveAction(t, server.actions)
 	// The Rust test's empty mounts and dirty acknowledgements are nil here: the
 	// handler leaves both unset. The size is nil too: the daemon resolves it.
 	want := ControllerActionNew{
@@ -316,7 +322,8 @@ func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.
 	if !reflect.DeepEqual(request.Action, ControllerAction(want)) {
 		t.Fatalf("action = %#v\nwant     %#v", request.Action, want)
 	}
-	request.Reply.Send(acceptedSession("session-2"))
+	const warning = "Capacity warning"
+	request.Reply.Send(ActionOutcomeAccepted{ID: ptr("session-2"), Notices: []l10n.Message{core.NoReviewersReviewOff(), l10n.Msg("%s", warning)}})
 
 	answered := response.Await(t)
 	if answered.Code != http.StatusCreated {
@@ -324,6 +331,9 @@ func TestStartReturnsTheCreatedSessionAndHandsItsPromptToTheFollowup(t *testing.
 	}
 	if got := jsonBody(t, answered)["session_id"]; got != "session-2" {
 		t.Fatalf("session_id = %v", got)
+	}
+	if got, want := jsonBody(t, answered)["notice"], core.NoReviewersReviewOff().In(l10n.For("fr"))+"\n"+warning; got != want {
+		t.Errorf("notice = %q, want %q", got, want)
 	}
 	followups := backend.followups.All()
 	if len(followups) != 1 {
@@ -374,11 +384,11 @@ func TestStartWithoutAProfileSelectsFromAllConfiguredProfilesByQuota(t *testing.
 			candidateOfferingWithEfforts("quota-wrong-effort", 99, "luna", []string{"low"}),
 			candidateOffering("quota-winner", 0, "luna"),
 		},
-		Unavailable: [][2]string{},
+		Unavailable: []accounts.UnavailableProfile{},
 	}
 	sessionCandidates := accounts.SubagentCandidates{
 		Offered:     append(slices.Clone(eligibleCandidates.Offered), candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude)),
-		Unavailable: [][2]string{},
+		Unavailable: []accounts.UnavailableProfile{},
 	}
 	backend := &FakeBackend{
 		sessionModelCandidates:  &sessionCandidates,
@@ -422,7 +432,7 @@ func TestSubagentModelSelectionUsesAnyEnabledProfile(t *testing.T) {
 				candidateOffering("codex-1", 5, "luna"),
 				candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude),
 			},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 		subagentModelCandidates: &accounts.SubagentCandidates{
 			Offered: []accounts.SubagentCandidate{
@@ -430,7 +440,7 @@ func TestSubagentModelSelectionUsesAnyEnabledProfile(t *testing.T) {
 				candidateOffering("codex-1", 0, "luna"),
 				candidateOfferingForHarness("claude4", 98, "luna", core.HarnessKindClaude),
 			},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 	}
 
@@ -457,7 +467,7 @@ func TestStartWithoutAProfileLoadBalancesWithAndWithoutExplicitEffort(t *testing
 				candidateOfferingForHarness("kimi-1", 80, "luna", core.HarnessKindKimi),
 				candidateOffering("codex-1", 80, "luna"),
 			},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 	}
 	app, server := apiAppWithPreferences(t, backend, func(snapshot *ViewerSnapshot) {
@@ -526,7 +536,7 @@ func TestModelFirstSonnetAliasUsesTheSelectedProfilesLaunchValue(t *testing.T) {
 			backend := &FakeBackend{
 				sessionModelCandidates: &accounts.SubagentCandidates{
 					Offered:     []accounts.SubagentCandidate{claude, gemini},
-					Unavailable: [][2]string{},
+					Unavailable: []accounts.UnavailableProfile{},
 				},
 			}
 			app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
@@ -582,7 +592,7 @@ func TestStartWithoutASavedDefaultSelectsAModelWithAnExplicitTarget(t *testing.T
 				candidateOffering("zeta", 80, "luna"),
 				candidateOffering("alpha", 80, "luna"),
 			},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 	}
 	app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
@@ -631,7 +641,7 @@ func TestStartWithoutAProfileReportsConfiguredProfilesForAnUnavailableModel(t *t
 	backend := &FakeBackend{
 		sessionModelCandidates: &accounts.SubagentCandidates{
 			Offered:     []accounts.SubagentCandidate{candidateOffering("codex-1", 5, "luna")},
-			Unavailable: [][2]string{{"broken-login", "login was rejected"}},
+			Unavailable: []accounts.UnavailableProfile{{ProfileID: "broken-login", Reason: l10n.Msg("%s", "login was rejected")}},
 		},
 	}
 	app, server := apiAppWithPreferences(t, backend, nil, preferences)
@@ -665,7 +675,7 @@ func TestStartWithoutAProfileRefusesAnEffortTheSelectedModelDoesNotOffer(t *test
 	backend := &FakeBackend{
 		sessionModelCandidates: &accounts.SubagentCandidates{
 			Offered:     []accounts.SubagentCandidate{candidateOffering("codex-1", 80, "luna")},
-			Unavailable: [][2]string{},
+			Unavailable: []accounts.UnavailableProfile{},
 		},
 	}
 	app, server := apiAppWithPreferences(t, backend, nil, preferences)
@@ -894,8 +904,8 @@ func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredenti
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201: %s", answered.Code, answered.Body.String())
 	}
-	if got := jsonBody(t, answered)["notice"]; got != core.HTTPUserinfoRemoved {
-		t.Fatalf("notice = %v, want %q", got, core.HTTPUserinfoRemoved)
+	if got := jsonBody(t, answered)["notice"]; got != core.GitURLCredentialsRemoved {
+		t.Fatalf("notice = %v, want %q", got, core.GitURLCredentialsRemoved)
 	}
 }
 

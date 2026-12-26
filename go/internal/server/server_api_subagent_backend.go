@@ -17,7 +17,6 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -62,14 +61,29 @@ func (b UploadBody) IntoParts() (io.Reader, func()) { return b.reader, b.abort }
 // profile is then checked by this machine's rules, and checked again where it
 // runs once its target is known.
 //
-// BundleID and HasAdditionalMounts describe a new session's workspace, so a
-// profile whose harness cannot open it is left out (core.WorkspaceLaunchRefusal).
-// They are empty for every other host.
+// A profile whose harness cannot open the host's workspace is left out
+// (core.WorkspaceLaunchRefusal). A session host's workspace is that
+// session's own roots (core.SessionRecord.WorkspaceRoots), which its
+// sub-agents, oracle and reviewers borrow. BundleID and HasAdditionalMounts
+// describe a new session's workspace; they are empty for every other host.
+// Placed, when set, is the launch site and workspace already resolved for a
+// Move, and the check reads it instead of looking anything up again.
 type CandidateHost struct {
+	// Placed carries a Move's request-local snapshot. Its launch environment
+	// may contain resolved secrets. Never log or serialize it.
+	Placed              *PlacedHost `json:"-"`
 	SessionID           string
 	TargetTemplateID    string
 	BundleID            string
 	HasAdditionalMounts bool
+}
+
+// PlacedHost is a launch and workspace resolved from one snapshot.
+type PlacedHost struct {
+	Config   core.Config
+	Site     core.LaunchSite
+	Bundle   *core.ProjectBundle
+	Attached bool
 }
 
 // NewSessionHost is the host of a new session launched on target with bundle
@@ -107,8 +121,14 @@ type SubagentBackend interface {
 	PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, direct bool, admission *core.UpgradeWork, shutdown context.Context) (InnerResult[client.PreflightNew, PreflightFailure], error)
 	PreflightResume(ctx context.Context, sessionID, targetID string) (InnerResult[PreflightResume, PreflightFailure], error)
 	CompletePath(ctx context.Context, host core.CompletionHost, prefix string, kind core.CompletionKind) (InnerResult[core.PathCompletion, string], error)
-	DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest) (InnerResult[core.ProjectDiscovery, string], error)
-	ProjectCatalog(ctx context.Context, refresh, retry bool) (InnerResult[core.ProjectCatalogView, string], error)
+	// DiscoverProjects, ProjectCatalog, ContainerUpgradePreview,
+	// ResolveSuspendBlockers and SuspendPreflight answer a refusal the
+	// caller can act on, a daemon handoff, and any failure of a direct
+	// (loopback-authenticated) request as its error; any other failure is
+	// one the controller could not complete, whose detail stays in the
+	// daemon log.
+	DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest, direct bool) (InnerResult[core.ProjectDiscovery, PreflightFailureController], error)
+	ProjectCatalog(ctx context.Context, refresh, retry, direct bool) (InnerResult[core.ProjectCatalogView, PreflightFailureController], error)
 	// PrepareMove: a refusal is `Err(Some(refusal))`; a failure with no
 	// refusal is `Err(None)`.
 	PrepareMove(ctx context.Context, selection core.MoveSelection, direct bool) (InnerResult[core.MovePreparation, *core.Refusal], error)
@@ -118,12 +138,8 @@ type SubagentBackend interface {
 	MarkWorkspaceRead(ctx context.Context, clientID, workspaceID string) (InnerResult[unit, string], error)
 	PromptHistory(ctx context.Context, sessionID, query, scope string) (InnerResult[ViewerPromptHistory, string], error)
 	SetContainerSettings(ctx context.Context, sessionID string, resourceAllocation *core.SessionResourceAllocation, mounts []core.AdditionalMount) (InnerResult[*core.ContainerUpgradePreview, ActionOutcome], error)
-	ContainerUpgradePreview(ctx context.Context, sessionID string) (InnerResult[core.ContainerUpgradePreview, string], error)
-	ResolveSuspendBlockers(ctx context.Context, sessionID string) (InnerResult[core.ResolveSuspendBlockersResponse, string], error)
-	// SuspendPreflight answers a refusal the caller can act on, a daemon
-	// handoff, and any failure of a direct (loopback-authenticated) request
-	// as its error; any other failure is a check that could not complete,
-	// whose detail stays in the daemon log.
+	ContainerUpgradePreview(ctx context.Context, sessionID string, direct bool) (InnerResult[core.ContainerUpgradePreview, PreflightFailureController], error)
+	ResolveSuspendBlockers(ctx context.Context, sessionID string, direct bool) (InnerResult[core.ResolveSuspendBlockersResponse, PreflightFailureController], error)
 	SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error)
 	PurgeUntracked(ctx context.Context, request PurgeUntrackedRequest) (InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure], error)
 	StopBackgroundTask(ctx context.Context, sessionID, backgroundTaskID string) (InnerResult[unit, BackgroundTaskStopFailure], error)
@@ -287,21 +303,28 @@ type SubagentBackend interface {
 	UsageTree(ctx context.Context, parent string) (*core.UsageTree, error)
 	GuardianStats(ctx context.Context) (core.GuardianStatsResponse, error)
 	UsageReport(ctx context.Context, query core.SessionUsageQuery) (core.SessionUsageReport, error)
-	// Diff is a unified diff of the session's work. The error is an
-	// ExportError.
-	Diff(ctx context.Context, sessionID string, options DiffOptions) (string, error)
+	// Diff, ReadFile, WriteFile, PushBranch, ExportPatch and Bundle answer
+	// a refusal the caller can act on, a daemon handoff, a cancelled request
+	// and any failure of a direct (loopback-authenticated) request as the
+	// error, which is an ExportErrorFailed or carries its own answer; any other
+	// failure is one the controller could not complete, whose detail stays
+	// in the daemon log.
+	//
+	// Diff is a unified diff of the session's work.
+	Diff(ctx context.Context, sessionID string, options DiffOptions, direct bool) (InnerResult[string, PreflightFailureController], error)
 	// ReadFile is one file, a directory as a zip archive, or a listing of
-	// either, from the session's target. The error is an ExportError.
-	ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error)
-	WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite bool) (uint64, error)
+	// either, from the session's target.
+	ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode, direct bool) (InnerResult[checkpoint.FetchedPath, PreflightFailureController], error)
+	// WriteFile writes body to path on the session's target.
+	WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite, direct bool) (InnerResult[uint64, PreflightFailureController], error)
 	// PushBranch pushes the session's branch to its repository's default
 	// remote.
-	PushBranch(ctx context.Context, sessionID, branch string) (PushedBranch, error)
+	PushBranch(ctx context.Context, sessionID, branch string, direct bool) (InnerResult[PushedBranch, PreflightFailureController], error)
 	// ExportPatch is the session's whole tracked work as a patch, from its
 	// target while it has one and from its checkpoint after it stopped.
-	ExportPatch(ctx context.Context, sessionID string) (ExportPatch, error)
+	ExportPatch(ctx context.Context, sessionID string, direct bool) (InnerResult[ExportPatch, PreflightFailureController], error)
 	// Bundle is a git bundle of the session's committed work.
-	Bundle(ctx context.Context, sessionID string) (BundleExport, error)
+	Bundle(ctx context.Context, sessionID string, direct bool) (InnerResult[BundleExport, PreflightFailureController], error)
 	WikiSyncRequest(native bool) (history.SyncRequest, error)
 	WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error)
 	WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab, importable ...[]client.WikiNativeKey) (client.WikiSearchPage, error)
@@ -382,12 +405,12 @@ func (SubagentBackendDefaults) CompletePath(ctx context.Context, host core.Compl
 	return InnerResult[core.PathCompletion, string]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest) (InnerResult[core.ProjectDiscovery, string], error) {
-	return InnerResult[core.ProjectDiscovery, string]{}, controllerUnavailable()
+func (SubagentBackendDefaults) DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest, direct bool) (InnerResult[core.ProjectDiscovery, PreflightFailureController], error) {
+	return InnerResult[core.ProjectDiscovery, PreflightFailureController]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) ProjectCatalog(ctx context.Context, refresh, retry bool) (InnerResult[core.ProjectCatalogView, string], error) {
-	return InnerResult[core.ProjectCatalogView, string]{}, controllerUnavailable()
+func (SubagentBackendDefaults) ProjectCatalog(ctx context.Context, refresh, retry, direct bool) (InnerResult[core.ProjectCatalogView, PreflightFailureController], error) {
+	return InnerResult[core.ProjectCatalogView, PreflightFailureController]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) PrepareMove(ctx context.Context, selection core.MoveSelection, direct bool) (InnerResult[core.MovePreparation, *core.Refusal], error) {
@@ -418,12 +441,12 @@ func (SubagentBackendDefaults) SetContainerSettings(ctx context.Context, session
 	return InnerResult[*core.ContainerUpgradePreview, ActionOutcome]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) ContainerUpgradePreview(ctx context.Context, sessionID string) (InnerResult[core.ContainerUpgradePreview, string], error) {
-	return InnerResult[core.ContainerUpgradePreview, string]{}, controllerUnavailable()
+func (SubagentBackendDefaults) ContainerUpgradePreview(ctx context.Context, sessionID string, direct bool) (InnerResult[core.ContainerUpgradePreview, PreflightFailureController], error) {
+	return InnerResult[core.ContainerUpgradePreview, PreflightFailureController]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) ResolveSuspendBlockers(ctx context.Context, sessionID string) (InnerResult[core.ResolveSuspendBlockersResponse, string], error) {
-	return InnerResult[core.ResolveSuspendBlockersResponse, string]{}, controllerUnavailable()
+func (SubagentBackendDefaults) ResolveSuspendBlockers(ctx context.Context, sessionID string, direct bool) (InnerResult[core.ResolveSuspendBlockersResponse, PreflightFailureController], error) {
+	return InnerResult[core.ResolveSuspendBlockersResponse, PreflightFailureController]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error) {
@@ -608,8 +631,8 @@ func (SubagentBackendDefaults) UsageReport(ctx context.Context, query core.Sessi
 	return store.LoadSessionUsageReport(&query, profilecatalog.AdvertisedModels(), map[string]string{})
 }
 
-func (SubagentBackendDefaults) WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite bool) (uint64, error) {
-	return 0, ExportErrorRefused{Message: "file injection is unavailable"}
+func (SubagentBackendDefaults) WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite, direct bool) (InnerResult[uint64, PreflightFailureController], error) {
+	return InnerResult[uint64, PreflightFailureController]{}, core.RefusalPreconditionf("file injection is unavailable")
 }
 
 func (SubagentBackendDefaults) WikiSyncRequest(native bool) (history.SyncRequest, error) {
@@ -693,16 +716,18 @@ func DefaultSubagentHandedBack(ctx context.Context, backend SubagentBackend, chi
 }
 
 // DefaultReadContextFile is the default of ReadContextFile: the file's
-// content, read through ReadFile. A directory is refused; the error is an
-// ExportError.
+// content, read through ReadFile. A directory is refused.
 func DefaultReadContextFile(ctx context.Context, backend SubagentBackend, sessionID, path string) ([]byte, error) {
-	fetched, err := backend.ReadFile(ctx, sessionID, path, checkpoint.FetchMode{})
+	// A sub-agent handoff reads the parent's file for its worker, which
+	// words the failure itself, so every failure answers as the error.
+	read, err := backend.ReadFile(ctx, sessionID, path, checkpoint.FetchMode{}, true)
 	if err != nil {
 		return nil, err
 	}
+	fetched := read.Value
 	defer fetched.Close() //nolint:errcheck // anonymous fetch spool: discarded on close, nothing to keep
 	if fetched.Kind != checkpoint.FetchedKindFile {
-		return nil, ExportErrorRefused{Message: fmt.Sprintf("%s is a directory, not a file", fetched.Path)}
+		return nil, core.RefusalPreconditionf("%s is a directory, not a file", path)
 	}
 	content, err := io.ReadAll(fetched.Reader())
 	if err != nil {

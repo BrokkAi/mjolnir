@@ -18,8 +18,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	acpschema "github.com/BrokkAi/acp-go/schema"
-
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -223,7 +221,7 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 
 	var stagedProfile *workerlaunch.StagedWorkerProfile
 	if retainNative {
-		stagedProfile, err = c.stageRetainedNativeRestore(ctx, sessionID, &backend, workerRoot, canonicalSession, queuePolicy, executor)
+		stagedProfile, err = c.stageRetainedNativeRestore(ctx, sessionID, &backend, workerRoot, canonicalSession, archive.Manifest.Session.HarnessKind, queuePolicy, executor)
 	} else {
 		stagedProfile, err = c.restoreCheckpointIntoFreshWorker(ctx, sessionID, &backend, restoreFreshWorker{
 			restore:            &restore,
@@ -443,7 +441,7 @@ func resetWorkerRoot(backend *core.TargetsTargetLocator, sessionID string, worke
 
 // A compatible native Move keeps its native home while replacing the
 // worker profile and relay continuation seed.
-func (c *Controller) stageRetainedNativeRestore(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, canonicalSession *core.CanonicalSessionSnapshot, queuePolicy checkpoint.QueueRestorePolicy, executor core.CommandExecutor) (*workerlaunch.StagedWorkerProfile, error) {
+func (c *Controller) stageRetainedNativeRestore(ctx context.Context, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, canonicalSession *core.CanonicalSessionSnapshot, harness core.HarnessKind, queuePolicy checkpoint.QueueRestorePolicy, executor core.CommandExecutor) (*workerlaunch.StagedWorkerProfile, error) {
 	syncing := newStagedExecutor(executor, core.ProvisionStage{Kind: core.ProvisionStageSyncing})
 	defer syncing.End()
 	staged, err := c.prepareWorkerFilesFor(
@@ -458,7 +456,7 @@ func (c *Controller) stageRetainedNativeRestore(ctx context.Context, sessionID s
 	if err != nil {
 		return nil, err
 	}
-	seed, err := checkpoint.RelaySeedForRestore(canonicalSession, true, queuePolicy)
+	seed, err := checkpoint.RelaySeedForRestore(canonicalSession, harness, true, queuePolicy)
 	if err != nil {
 		return nil, err
 	}
@@ -854,20 +852,9 @@ func replayArchivedQueue(ctx context.Context, relay *sessionruntime.StandaloneSe
 		// A queued configuration change is replayed as itself;
 		// rebuilding it as a prompt would send `/model x` to
 		// the agent as text.
-		var command core.RelayCommand
-		switch prompt.Kind.Kind {
-		case core.CanonicalQueuedCommandKindSetConfig:
-			command = core.RelayCommandSetConfig{Key: prompt.Kind.Key, Value: prompt.Kind.Value}
-		default:
-			blocks := make([]acpschema.ContentBlock, 0, len(prompt.Content))
-			for _, content := range prompt.Content {
-				var block acpschema.ContentBlock
-				if err := json.Unmarshal(content, &block); err != nil {
-					return err
-				}
-				blocks = append(blocks, block)
-			}
-			command = core.RelayCommandPrompt{Prompt: blocks}
+		command, err := prompt.RelayCommand()
+		if err != nil {
+			return err
 		}
 		if _, err := relay.Submit(ctx, prompt.CommandID, command); err != nil {
 			return err

@@ -150,7 +150,7 @@ type blockedCleanupRecoveryExecutor struct {
 func (e *blockedCleanupRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	switch command.Purpose {
 	case "inspect worker launch state":
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 	case "link shared Mjolnir worker":
 		if err := os.WriteFile(e.pinPath, []byte("linked"), 0600); err != nil {
 			return core.CommandOutput{}, err
@@ -426,7 +426,7 @@ func TestWindowsRecoveryFullDiskMissingControl(t *testing.T) {
 			paths := core.SessionStoragePathsOf(target, "", nil)
 			targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
 			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
-			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}
+			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}
 			fixture := &fullMissingControlExecutor{available: available}
 			outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 				fixture.CancellableProcessExecutor = executor
@@ -456,7 +456,7 @@ type storageFlapRecoveryExecutor struct {
 
 func (e *storageFlapRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Purpose == "inspect worker launch state" {
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 	}
 	if command.Purpose == "probe Mjolnir worker daemon liveness" && e.probes == e.clearAt {
 		targets.RecordSamples([]core.HostStorageSample{{Host: e.host}}, uint64(time.Now().Unix())+86400)
@@ -495,9 +495,9 @@ func TestWindowsRecoveryExitEvidenceMarksFull(t *testing.T) {
 	t.Setenv("MJ_WORKER_BINARY", source)
 	pinTestWindowsRecoverySource(t, source)
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
-	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
-	gate := core.NewRecoveryGate()
 	paths := core.SessionStoragePathsOf(target, id, nil)
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
+	gate := core.NewRecoveryGate()
 	fixture := &storageFlapRecoveryExecutor{observedRecoveryExecutor: observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{gate: gate, id: id, checkPermit: true}, answers: []string{"alive", "dead", "dead", "dead"}}, host: host, paths: paths.All(), clearAt: 2}
 	outcome, err := recoverWorkerForSession(context.Background(), gate, plan, false, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		fixture.CancellableProcessExecutor = executor
@@ -537,8 +537,8 @@ func TestWindowsRecoveryFullHintClearsBeforeAdmittedDecision(t *testing.T) {
 	t.Setenv("MJ_WORKER_BINARY", source)
 	pinTestWindowsRecoverySource(t, source)
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
-	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
 	paths := core.SessionStoragePathsOf(target, id, nil)
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
 	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
 	gate := core.NewRecoveryGate()
 	fixture := &storageFlapRecoveryExecutor{observedRecoveryExecutor: observedRecoveryExecutor{unresponsiveRecoveryExecutor: unresponsiveRecoveryExecutor{gate: gate, id: id, checkPermit: true}, answers: []string{"dead", "dead", "dead"}}, host: host, paths: paths.All(), marked: true, clearAt: 1}

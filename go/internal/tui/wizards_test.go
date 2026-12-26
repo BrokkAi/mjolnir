@@ -1636,7 +1636,7 @@ func TestBareSshNewSessionSelectsTargetThenRawProjectWithoutAttachments(t *testi
 	})
 
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/srv/repaired", "/srv/repaired",
-		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, false, nil)
+		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, nil, nil)
 
 	terminal.draw(dashboard)
 	rendered := wzBufferSymbols(terminal.buffer)
@@ -2536,7 +2536,7 @@ func TestRawLocalhostUsesLocalProjectHistory(t *testing.T) {
 		Directory:        "/home/me/project",
 	})
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/home/me/project", "/home/me/project",
-		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, false, nil)
+		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, nil, nil)
 	check, ok := dashboard.TakePrerequisiteCheck()
 	if !ok {
 		t.Fatal("the resolved directory starts the creation check")
@@ -3531,7 +3531,9 @@ func reloadWithout(dashboard *DashboardState, targets, profiles []string) {
 
 // Directories attached before a target that cannot take them was chosen are
 // left out of a new session and of a restore. The review names them, nothing
-// checks them there, and the draft still has them for the first target.
+// checks them there, and the draft still has them for the first target. A
+// Move onto Nitro keeps the saved ones on the record but starts without them,
+// so its review names them too until they are removed.
 func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 	configuration := config()
 	configuration.Targets["bare"] = core.TargetTemplateLocalBare{}
@@ -3598,13 +3600,31 @@ func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 		dashboard := openReview(t, "bare")
 		check, _ := dashboard.TakePrerequisiteCheck()
 		wzAction(t, check, DashboardActionValidateProjectDirectory{TargetTemplateID: "bare", Directory: "/work/fresh"})
-		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, true, nil)
+		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 		reviewed(t, dashboard, true)
 		newWizard(dashboard).form.Focus(WizardControlSubmit)
 		create, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionCreateSession)
 		if !ok || create.TargetTemplateID != "bare" || len(create.AdditionalMounts) != 0 {
 			t.Fatalf("create %+v, want a bare one without directories", create)
 		}
+	})
+	t.Run("move onto nitro", func(t *testing.T) {
+		session := runningSession()
+		session.AdditionalMounts = []core.AdditionalMount{cacheMount()}
+		dashboard := dashboardWithSession(session)
+		dashboard.config.Mut().Targets["nitro"] = configuration.Targets["nitro"]
+		dashboard.FocusSessions()
+		wzAction(t, dashboard.beginMove(), DashboardActionNone{})
+		wizard := resumeWizard(dashboard)
+		choose(dashboard, wizard, "nitro")
+		wizard.step = WizardStepReview
+		reviewed(t, dashboard, true)
+		wizard.form.Focus(WizardControlReviewAttachments)
+		readyKey(dashboard, key(tea.KeyDelete))
+		if len(wizard.mounts.mounts) != 0 {
+			t.Fatalf("directories %+v, want none after Delete", wizard.mounts.mounts)
+		}
+		reviewed(t, dashboard, false)
 	})
 	t.Run("new session on nitro", func(t *testing.T) {
 		dashboard := openReview(t, "nitro")
@@ -3630,7 +3650,7 @@ func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 		wizard.mounts.mounts = []core.AdditionalMount{cacheMount()}
 		typeSource(dashboard, "/work/fresh")
 		activateProjectControl(dashboard, WizardControlNext)
-		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, true, nil)
+		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 		if step := newWizard(dashboard).step; step != WizardStepReview {
 			t.Fatalf("step %v, want Review", step)
 		}
@@ -3964,7 +3984,7 @@ func TestAPathCheckOutlivesInterruptions(t *testing.T) {
 				}
 				context := dashboard.PathInputContext()
 				interrupt(dashboard, func() {
-					dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, false, nil)
+					dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, nil, nil)
 				})
 				wizard = newWizard(dashboard)
 				if _, checked := wizard.selectedWorktreeOptions(); !checked || wizard.step != WizardStepReview ||
@@ -4025,11 +4045,11 @@ func TestACancelledPathCheckDoesNotAnswerTheNext(t *testing.T) {
 		readyKey(dashboard, key('x'))
 		readyKey(dashboard, key(tea.KeyBackspace))
 		second := ask()
-		dashboard.ApplyResolvedProjectDirectory(first, "/work/p", "", core.ManagedWorktreeOptions{}, false, cancelled)
+		dashboard.ApplyResolvedProjectDirectory(first, "/work/p", "", core.ManagedWorktreeOptions{}, nil, cancelled)
 		if wizard := newWizard(dashboard); !wizard.form.SubmissionPending() || wizard.projectDirectoryError != nil {
 			t.Fatalf("pending %t, error %v", wizard.form.SubmissionPending(), wizard.projectDirectoryError)
 		}
-		dashboard.ApplyResolvedProjectDirectory(second, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, false, nil)
+		dashboard.ApplyResolvedProjectDirectory(second, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, nil, nil)
 		if step := newWizard(dashboard).step; step == WizardStepProjectDirectory {
 			t.Fatal("the second answer did not move the wizard on")
 		}
@@ -4077,7 +4097,7 @@ func TestAPathCheckLetsItsFieldAskForCompletionAgain(t *testing.T) {
 		again(t, dashboard, func() DashboardAction {
 			return readyKey(dashboard, key(tea.KeyEnter))
 		}, func(context string) {
-			dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "", core.ManagedWorktreeOptions{}, false, unreachable)
+			dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "", core.ManagedWorktreeOptions{}, nil, unreachable)
 			focusProjectControl(dashboard, WizardControlProjectDirectory)
 		})
 	})
@@ -6273,7 +6293,7 @@ func TestRawReviewWaitsForWorktreeInspectionAndPreservesExplicitSelection(t *tes
 	}
 	context := dashboard.PathInputContext()
 	resolved := core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}
-	dashboard.ApplyResolvedProjectDirectory(context, "/work/main", "/work/main", resolved, false, nil)
+	dashboard.ApplyResolvedProjectDirectory(context, "/work/main", "/work/main", resolved, nil, nil)
 	wizard = newWizard(dashboard)
 	if !wizard.createManagedWorktree {
 		t.Fatal("the inspection's default turns the managed worktree on")
@@ -6284,7 +6304,7 @@ func TestRawReviewWaitsForWorktreeInspectionAndPreservesExplicitSelection(t *tes
 		t.Fatal("Space turns the managed worktree off")
 	}
 	// Revalidating an unchanged directory keeps the explicit override.
-	dashboard.ApplyResolvedProjectDirectory(context, "/work/main", "/work/main", resolved, false, nil)
+	dashboard.ApplyResolvedProjectDirectory(context, "/work/main", "/work/main", resolved, nil, nil)
 	wizard = newWizard(dashboard)
 	if wizard.createManagedWorktree {
 		t.Fatal("revalidation overrode the explicit choice")
@@ -6313,14 +6333,14 @@ func TestWorktreeInspectionIgnoresOldDirectoriesAndAllowsLinkedCheckoutOptIn(t *
 	oldContext := dashboard.PathInputContext()
 	newWizard(dashboard).projectDirectory = chat.PathInputFromValue("/work/linked")
 	dashboard.ApplyResolvedProjectDirectory(oldContext, "/work/main", "/work/main",
-		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, false, nil)
+		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, nil, nil)
 	if options := newWizard(dashboard).worktreeOptions; options != nil {
 		t.Fatalf("an old directory's inspection was applied: %+v", *options)
 	}
 	newWizard(dashboard).remotePreflightInFlight = false
 	dashboard.TakePrerequisiteCheck()
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/linked", "/work/linked",
-		core.ManagedWorktreeOptions{Available: true, DefaultCreate: false}, false, nil)
+		core.ManagedWorktreeOptions{Available: true, DefaultCreate: false}, nil, nil)
 	wizard = newWizard(dashboard)
 	if wizard.createManagedWorktree {
 		t.Fatal("a linked checkout defaults to no managed worktree")
@@ -6924,7 +6944,7 @@ func newSessionSkipsTheTargetStepWhenOnlyOneTargetIsOffered(t *testing.T) {
 	// A folder without Git commits while review is on: the review page says
 	// the session will be created with review off.
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/project", "/work/project",
-		core.ManagedWorktreeOptions{}, true, nil)
+		core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 	if step := newWizard(dashboard).step; step != WizardStepReview {
 		t.Fatalf("step %v, want Review", step)
 	}
@@ -7519,7 +7539,7 @@ func TestTheReviewComputeRowDoesNotStartWithASeparator(t *testing.T) {
 	dashboard.TakePrerequisiteCheck()
 	context := dashboard.PathInputContext()
 	dashboard.ApplyResolvedProjectDirectory(context, "/work/main", "/work/main",
-		core.ManagedWorktreeOptions{Available: false, DefaultCreate: false}, false, nil)
+		core.ManagedWorktreeOptions{Available: false, DefaultCreate: false}, nil, nil)
 
 	lines := capturedDrawn(dashboard, 120, 40)
 	wzContains(t, lines[wizardsRowOf(lines, "Compute:")], "Compute: fixed/default resources")
@@ -7918,7 +7938,7 @@ func singleProfileAndRawTargetCreateFromProjectWithoutConfirm(t *testing.T) {
 		t.Fatalf("action %s, want a project directory validation", wzDebug(action))
 	}
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/project", "/work/project",
-		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, false, nil)
+		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, nil, nil)
 	if step := newWizard(dashboard).step; step != WizardStepLaunching {
 		t.Fatalf("step %v, want Launching", step)
 	}
@@ -8270,7 +8290,7 @@ func TestCreatingARepositoryDropsAnEarlierFolderCheck(t *testing.T) {
 	check := DashboardActionValidateProjectDirectory{TargetTemplateID: target, Directory: directory}
 	wzAction(t, activateProjectControl(dashboard, WizardControlNext), check)
 	pending := dashboard.PathInputContext()
-	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, true, nil)
+	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 	newWizard(dashboard).step = WizardStepProjectDirectory
 	wzAction(t, activateProjectControl(dashboard, WizardControlNext), check)
 	pending = dashboard.PathInputContext()
@@ -8280,13 +8300,13 @@ func TestCreatingARepositoryDropsAnEarlierFolderCheck(t *testing.T) {
 		RequestID: awaitedProject(dashboard),
 		Request:   core.CreateProjectRequest{Repository: "fresh", TargetID: target, Directory: directory},
 	})
-	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, true, nil)
+	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 	if step := newWizard(dashboard).step; step != WizardStepProjectDirectory {
 		t.Fatalf("the earlier check moved the draft to step %v", step)
 	}
 	dashboard.ApplyCreatedProjectDirectory(awaitedProject(dashboard), "me/fresh", directory)
-	if wizard := newWizard(dashboard); wizard.InputLocked() || wizard.selectedReviewTurnsOff() {
-		t.Fatalf("locked %v, review off %v", wizard.InputLocked(), wizard.selectedReviewTurnsOff())
+	if wizard := newWizard(dashboard); wizard.InputLocked() || wizard.selectedReviewNotice() != nil {
+		t.Fatalf("locked %v, review off %v", wizard.InputLocked(), wizard.selectedReviewNotice() != nil)
 	}
 	again, _ := dashboard.TakePrerequisiteCheck()
 	wzAction(t, again, check)
@@ -8954,6 +8974,13 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
 		mounts := slices.Clone(session.AdditionalMounts)
 		resources := session.ResourceAllocation
+		// Container Settings saved for the next container differ from the
+		// container the session has. Review shows the applied ones.
+		runtime := core.TargetRuntimeSettingsFromTemplate(standardLocalTargetsConfig().Targets["podman"])
+		runtime.ContainerSettings = &core.ContainerSettings{AdditionalMounts: slices.Clone(mounts), ResourceAllocation: resources}
+		session.TargetRuntime = &runtime
+		session.AdditionalMounts = append(slices.Clone(mounts), core.AdditionalMount{Source: "/pending", Destination: "/pending", Access: core.MountAccessRw})
+		session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 8, MemoryBytes: 16 << 30}
 		dashboard := dashboardWithSession(session)
 		dashboard.config.Set(standardLocalTargetsConfig())
 		configuration := dashboard.config.Mut()
@@ -8994,14 +9021,11 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		if move.ExpectedProvider != nil {
 			t.Fatal("named accounts must not carry an automatic provider expectation")
 		}
-		if !wzEqual(*move.AdditionalMounts, mounts) {
-			t.Fatalf("mounts %#v", *move.AdditionalMounts)
-		}
-		if !wzEqual(move.ResourceAllocation, resources) {
-			t.Fatalf("allocation %s", wzDebugAllocation(move.ResourceAllocation))
-		}
-		if move.ClearResourceAllocation {
-			t.Fatal("a sub-agent Move must keep its resources")
+		// The daemon keeps the environment of a Move that names none, and
+		// accepting a Move saves what it names over the saved settings.
+		if move.AdditionalMounts != nil || move.ResourceAllocation != nil || move.ClearResourceAllocation {
+			t.Fatalf("a sub-agent Move names settings: mounts %v, allocation %s, clear %v",
+				move.AdditionalMounts, wzDebugAllocation(move.ResourceAllocation), move.ClearResourceAllocation)
 		}
 		dashboard.takeSubagentDiscovery()
 		wizard := resumeWizard(dashboard)
@@ -9010,6 +9034,12 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		}
 		if wizard.step != WizardStepReview {
 			t.Fatalf("step %v", wizard.step)
+		}
+		view := museReviewText(dashboard)
+		wzContains(t, view, "/shared → /shared")
+		wzNotContains(t, view, "/pending")
+		if wizard.form.IsEnabled(WizardControlReviewAttachments) || wizard.form.IsEnabled(WizardControlAdd) {
+			t.Fatal("Review offers to change a sub-agent's directories")
 		}
 		if !wizard.targetStepSkipped {
 			t.Fatal("the target step is skipped")
@@ -9196,6 +9226,82 @@ func TestMoveProviderSelectionFailureCanRetry(t *testing.T) {
 	drawMoveProvider(t, dashboard)
 }
 
+func addMoveReviewDirectory(t *testing.T, d *DashboardState) {
+	t.Helper()
+	w := resumeWizard(d)
+	w.form.Focus(WizardControlAdd)
+	readyKey(d, key(tea.KeyEnter))
+	w.mounts.history = []string{"/opt/cache"}
+	w.form.Focus(WizardControlMountHistory)
+	if !isValidateMountSource(readyKey(d, key(tea.KeyEnter))) {
+		t.Fatal("expected mount validation")
+	}
+	d.ApplyMountSourceValidation("/opt/cache", nil, nil)
+}
+
+func TestMoveReviewProviderDisappearsDuringDraw(t *testing.T) {
+	for _, name := range []string{"reload", "covered"} {
+		t.Run(name, func(t *testing.T) {
+			session := runningSession()
+			session.HarnessKind = core.HarnessKindClaude
+			session.LastProfile = "claude-1"
+			d := dashboardWithSession(session)
+			d.FocusSessions()
+			wzAction(t, d.beginMove(), DashboardActionNone{})
+			w := resumeWizard(d)
+			w.picker.profile = ProfileChoice{}
+			w.picker.focusedProvider = core.QuotaProviderOpenAI{}
+			chooseMoveProvider(t, d)
+			draw := drawMoveProvider(t, d)
+			if _, ok := d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+				t.Fatal("expected preparation")
+			}
+			addMoveReviewDirectory(t, d)
+			action, _ := d.TakePrerequisiteCheck()
+			redraw, ok := action.(DashboardActionSelectProviderProfile)
+			if !ok || !redraw.Request.HasAdditionalMounts {
+				t.Fatalf("redraw %#v", action)
+			}
+			if name == "covered" {
+				d.ShowLaunchFailure("failed", nil)
+				// A reviewer can only move to its own harness. The state update
+				// removes OpenAI without changing the draw's config revision.
+				// This one owns its environment, so the Move still names the
+				// directories it drew for.
+				state := *d.state.Get()
+				relation := wzWorkerRelation(&session, "parent")
+				relation.Kind = core.SubagentKindReviewer
+				relation.Orchestrator = true
+				state.Subagents.Insert(session.ID, relation)
+				state.EnvironmentOwners.Insert(session.ID, session.ID)
+				d.SetState(state)
+				if !w.drawCurrent(d, w.picker.profileSelectionRequest) || w.picker.providerOffered(d, redraw.Request.Provider) {
+					t.Fatal("expected current draw for missing provider")
+				}
+			} else {
+				cfg := *d.config.Get()
+				cfg.Profiles = maps.Clone(cfg.Profiles)
+				delete(cfg.Profiles, "codex-1")
+				delete(cfg.Profiles, "codex-2")
+				d.SetConfig(cfg)
+			}
+			wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, "codex-1", nil), DashboardActionNone{})
+			if name == "covered" {
+				d.HandleKey(key(tea.KeyEsc))
+			}
+			if resumeWizard(d) != w || w.step != WizardStepProfile || w.SelectionPending() || w.destinationProfile() != "codex-2" || w.ProfileAdvanceEnabled(d) || len(w.mounts.mounts) != 1 {
+				t.Fatalf("lost unavailable choice or draft: step %v picker %+v", w.step, w.picker)
+			}
+			for range 2 {
+				if a, again := d.TakePrerequisiteCheck(); again {
+					t.Fatalf("unexpected action %#v", a)
+				}
+				wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, "codex-2", nil), DashboardActionNone{})
+			}
+		})
+	}
+}
+
 // A Move to a provider draws the provider's account for the target the
 // session will run on, so the target's own refusals (a harness that cannot
 // launch there, a login that system cannot read) decide the draw. The draw
@@ -9204,6 +9310,7 @@ func TestMoveProviderSelectionFailureCanRetry(t *testing.T) {
 // once.
 func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	session := runningSession()
+	session.AdditionalMounts = []core.AdditionalMount{{Source: "/extra", Destination: "/extra", Access: core.MountAccessRo}}
 	d := dashboardWithSession(session)
 	d.config.Mut().Targets["builder"] = bareSshTarget()
 	d.FocusSessions()
@@ -9221,7 +9328,7 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	}
 	d.selectWizardTarget(w, "podman")
 	draw, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	if !ok || draw.Request.TargetTemplateID == nil || *draw.Request.TargetTemplateID != "podman" ||
+	if !ok || !draw.Request.HasAdditionalMounts || draw.Request.TargetTemplateID == nil || *draw.Request.TargetTemplateID != "podman" ||
 		draw.Request.MoveSessionID == nil || *draw.Request.MoveSessionID != session.ID ||
 		draw.Request.Provider != (core.QuotaProviderOpenAI{}) || draw.Request.ProfileID != nil {
 		t.Fatalf("draw %#v", draw)
@@ -9249,6 +9356,66 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	if !ok || *move.ProfileID != "codex-2" || *move.TargetTemplateID != "podman" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
 		t.Fatalf("preparation %#v", move)
 	}
+	// The draw names the size and directories the Move is prepared with, and
+	// a change to either on Review draws again.
+	if draw.Request.AdditionalMounts == nil || !slices.Equal(*draw.Request.AdditionalMounts, *move.AdditionalMounts) ||
+		!reflect.DeepEqual(draw.Request.ResourceAllocation, move.ResourceAllocation) || draw.Request.ClearResourceAllocation != move.ClearResourceAllocation {
+		t.Fatalf("draw %#v is not for the Move %#v", draw.Request, move.MoveSelection)
+	}
+	size := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	w.resourceAllocation = size
+	action, _ := d.TakePrerequisiteCheck()
+	resized, ok := action.(DashboardActionSelectProviderProfile)
+	if !ok || resized.Request.ResourceAllocation != size || w.step != WizardStepReview {
+		t.Fatalf("a new size did not redraw: step %v action %#v", w.step, action)
+	}
+	move, ok = d.ApplyProviderProfileSelection(resized.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	if !ok || move.ResourceAllocation != size {
+		t.Fatalf("resized preparation %#v", move)
+	}
+	w.resourceAllocation = nil
+	action, _ = d.TakePrerequisiteCheck()
+	resized, ok = action.(DashboardActionSelectProviderProfile)
+	if !ok || resized.Request.ResourceAllocation != nil {
+		t.Fatalf("clearing the size did not redraw: %#v", action)
+	}
+	if _, ok := d.ApplyProviderProfileSelection(resized.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+		t.Fatal("the redraw for the unchanged size did not prepare")
+	}
+	// Removing the last directory redraws in place on Review.
+	w.form.Focus(WizardControlReviewAttachments)
+	readyKey(d, key(tea.KeyDelete))
+	if w.step != WizardStepReview || len(w.mounts.mounts) != 0 || w.picker.profile.ID != "codex-2" {
+		t.Fatalf("after removal: step %v, mounts %v, profile %q", w.step, w.mounts.mounts, w.picker.profile.ID)
+	}
+	action, _ = d.TakePrerequisiteCheck()
+	draw, ok = action.(DashboardActionSelectProviderProfile)
+	if w.step != WizardStepReview || !ok || draw.Request.HasAdditionalMounts {
+		t.Fatalf("redraw without the removed directory %#v", draw)
+	}
+	move, ok = d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	if !ok || move.AdditionalMounts == nil || len(*move.AdditionalMounts) != 0 {
+		t.Fatalf("redrawn preparation %#v", move)
+	}
+	// Adding it back also stays on Review. Delete while that draw is
+	// pending. The original account still answers the reverted draft.
+	addMoveReviewDirectory(t, d)
+	action, _ = d.TakePrerequisiteCheck()
+	pending, ok := action.(DashboardActionSelectProviderProfile)
+	if !ok || !pending.Request.HasAdditionalMounts || w.step != WizardStepReview {
+		t.Fatalf("after add: step %v action %#v", w.step, action)
+	}
+	w.form.Focus(WizardControlReviewAttachments)
+	readyKey(d, key(tea.KeyDelete))
+	action, _ = d.TakePrerequisiteCheck()
+	move, ok = action.(DashboardActionMoveSession)
+	if !ok || *move.ProfileID != "codex-2" || w.step != WizardStepReview || w.SelectionPending() {
+		t.Fatalf("after delete: step %v action %#v", w.step, action)
+	}
+	wzAction(t, d.ApplyProviderProfileSelection(pending.Generation, "codex-1", nil), DashboardActionNone{})
+	if w.destinationProfile() != "codex-2" {
+		t.Fatal("superseded draw replaced the kept account")
+	}
 	// Back on the same target keeps the account; another target draws again.
 	pressBack(t, d)
 	if w.step != WizardStepTarget {
@@ -9260,7 +9427,7 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	pressBack(t, d)
 	d.selectWizardTarget(w, "builder")
 	redraw, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	if !ok || *redraw.Request.TargetTemplateID != "builder" || redraw.Request.ProfileID != nil {
+	if !ok || redraw.Request.HasAdditionalMounts || *redraw.Request.TargetTemplateID != "builder" || redraw.Request.ProfileID != nil {
 		t.Fatalf("redraw %#v", redraw)
 	}
 	// Going back to the profile step drops a draw still in flight.
@@ -9416,7 +9583,23 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 		t.Fatalf("an environment edit interrupted the review: step %v choice %+v", w.step, w.picker.profile)
 	}
 	pressBack(t, d)
-	drawMoveProvider(t, d)
+	draw = drawMoveProvider(t, d)
+	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "", errors.New("redraw refused")), DashboardActionNone{})
+	if w.step != WizardStepReview || w.destinationProfile() != "" || w.preparing || w.preparation != nil {
+		t.Fatalf("failed redraw retained old account: step %v choice %+v", w.step, w.picker.profile)
+	}
+	if action, ok := d.TakePrerequisiteCheck(); ok {
+		t.Fatalf("automatic retry %#v", action)
+	}
+	view := museReviewText(d)
+	wzContains(t, view, "redraw refused")
+	wzContains(t, view, "Retry")
+	w.form.Focus(WizardControlSubmit)
+	retry := drawMoveProvider(t, d)
+	move, ok = d.ApplyProviderProfileSelection(retry.Generation, "codex-1", nil).(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID == nil || *move.ProfileID != "codex-1" {
+		t.Fatalf("retry preparation %#v", move)
+	}
 
 	// A second target the session can use comes online while a draw for the
 	// only one is in flight. The profile step no longer knows the target, so

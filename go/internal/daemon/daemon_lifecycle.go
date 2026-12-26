@@ -47,6 +47,9 @@ type lifecycleStart struct {
 	origin                 core.LifecycleOrigin
 	resumeWorkspaceID      *string
 	requestKey             *string
+	// A fresh upgrade also admits retries of the intent it will record,
+	// even before it publishes acceptance.
+	upgradeRetryKey *string
 	// The control the caller keeps to cancel or commit the operation; a new
 	// one when the caller does not need it.
 	control         *LifecycleControl
@@ -970,6 +973,7 @@ func (r *RuntimeState) admitLifecycleLocked(lifecycleOwner *runtimeStateOwner, s
 		resumeDestination: nil,
 		notice:            nil,
 		requestKey:        requestKey,
+		upgradeRetryKey:   start.upgradeRetryKey,
 		moveGuard:         moveGuard,
 		result:            resultRx.Clone(),
 		acceptance:        acceptance.Clone(),
@@ -1286,10 +1290,24 @@ func (t *lifecycleTask) run() {
 	}) {
 		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
 	}
-	// Unpark's last gate check is EndResumableWork("subagent unpark launch"),
-	// before BeginUnpark and StartWorkerDurably. A handoff refusal therefore
-	// means no launch was committed; wake does not re-enter the gate afterward.
-	handedOff := kind == lifecycleKindUnpark && result.Err != nil && isUpgradeHandoffRefusal(lifecycleResultError(result.Err))
+	// One read of the control: which cancel won, and whether shutdown has
+	// stopped the work's commands.
+	var cancelCause any
+	var cancelled, cancelledForFailure, shutdownCancel, stopped bool
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		if active, ok := owner.lifecycle[sessionID]; ok {
+			cancelled, cancelledForFailure, shutdownCancel = active.control.cancelState()
+			stopped = active.control.StoppedForShutdown()
+			if shutdownCancel {
+				cancelled = false
+			}
+			if cause, found := active.control.cancelCause(); found {
+				cancelCause = cause
+			}
+		}
+		return struct{}{}
+	})
+	var handedOff bool
 	stoppedForShutdown := func() bool {
 		return withOwner(state, func(owner *runtimeStateOwner) bool {
 			active, ok := owner.lifecycle[sessionID]
@@ -1311,42 +1329,49 @@ func (t *lifecycleTask) run() {
 	case lifecycleKindPark, lifecycleKindStartupCleanup:
 		// One that finished anyway left nothing for the replacement.
 		handedOff = result.Err != nil && stoppedForShutdown()
+	case lifecycleKindMove:
+		// A Move that failed once shutdown stopped it left its durable row
+		// unsettled, and the next daemon's recovery resumes it. One that a
+		// person or a failure cancelled first failed on its own, even when
+		// shutdown then stopped its cleanup.
+		handedOff = result.Err != nil && stopped && !cancelled && !cancelledForFailure
+	case lifecycleKindUnpark:
+		// Unpark's last gate check is EndResumableWork("session unpark
+		// launch"), before BeginUnpark and StartWorkerDurably, so a handoff
+		// refusal means no launch was committed. When shutdown's cancel won
+		// the control, the wake did not fail if all it ended with is a
+		// cancellation: no step that settles a wake's failure for good ends
+		// so, and whoever asked for the wake asks the next daemon (#3014).
+		// Nor did it fail if the controller left its launched boot pending:
+		// the next daemon's actor settles that boot (#2937). Every other
+		// failure is reported, whenever shutdown arrives, and so is any
+		// failure of a wake a person or a failure cancelled first.
+		failure, failed := lifecycleFailureOfResult(result)
+		handedOff = failed && (isUpgradeHandoffRefusal(lifecycleResultError(result.Err)) ||
+			(shutdownCancel && (failure.cancellationOnly || failure.wakeBootPending)))
 	default:
 	}
-	if handedOff && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup) {
-		// The replacement owns the retained locator. This is
-		// neither a teardown failure nor a caller refusal.
+	// The replacement owns the retained locator. This is
+	// neither a teardown failure nor a caller refusal.
+	replacementOwnsCleanup := handedOff && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup)
+	if replacementOwnsCleanup {
 		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
 	}
 	if handedOff && kind == lifecycleKindArchiveStopped && result.Err != nil {
 		yieldReason := core.RefusalPreconditionf("archive yielded to daemon handoff").WithCode(archiveHandoffRefusal)
 		result = failedLifecycleResult(lifecycleFailureOf(yieldReason))
 	}
-	// The outcome lines below describe the work: its result and its
-	// control as they stand here, before the controller reload. The reload
+	// The outcome lines below describe the work: its result as it stands
+	// here and its control as read above, before the controller reload. The reload
 	// is reported on its own, so neither can hide or repeat the other.
 	outcome := result
-	var cancelCause any
-	var cancelled, cancelledForFailure, stopped bool
-	withOwner(state, func(owner *runtimeStateOwner) struct{} {
-		if active, ok := owner.lifecycle[sessionID]; ok {
-			var shutdownCancel bool
-			cancelled, cancelledForFailure, shutdownCancel = active.control.cancelState()
-			stopped = active.control.StoppedForShutdown()
-			if shutdownCancel {
-				cancelled = false
-			}
-			if cause, found := active.control.cancelCause(); found {
-				cancelCause = cause
-			}
-		}
-		return struct{}{}
-	})
 	if err := state.ReloadController(ctx); err != nil {
 		reloadError := fmt.Sprintf("reload daemon state after lifecycle operation for %s: %s", sessionID, errorChainText(err))
 		slog.Error("could not reload the controller after a lifecycle operation", "session_id", sessionID, "reference", t.operationReference, "error", reloadError)
-		if result.Err == nil {
-			// The caller learns that the daemon's state may be stale.
+		// The caller learns that the daemon's state may be stale. A
+		// cleanup that yielded stays done: its waiters read an error as a
+		// retry this daemon still owns, and the replacement owns it.
+		if result.Err == nil && !replacementOwnsCleanup {
 			result = failedLifecycleResult(lifecycleFailureInternal(reloadError))
 		}
 	}
@@ -1435,7 +1460,11 @@ func (t *lifecycleTask) run() {
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
 	deferredCleanup = deferredCleanup && result.Err == nil
 	if handedOff {
-		slog.Info("lifecycle operation yielded to the replacement daemon", "session_id", sessionID, "kind", kind.logLabel())
+		attrs := []any{"session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference}
+		if outcomeFailed {
+			attrs = append(attrs, "error", outcomeFailure.detail)
+		}
+		slog.Info("lifecycle operation yielded to the replacement daemon", attrs...)
 	} else if outcomeFailed {
 		switch {
 		case !lifecycleWasAccepted && outcomeFailure.refusal != nil && kind == lifecycleKindSuspend:
@@ -1504,19 +1533,13 @@ func (t *lifecycleTask) run() {
 			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "cancel_cause", cancelCause, "error", detail)
 		}
 	}
+	// The retry owner reports the failure once across attempts.
 	var failureNotice *l10n.Message
-	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted && !unsavedWake {
+	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !failure.retryScheduled && !handedOff && lifecycleWasAccepted && !unsavedWake {
 		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
-	} else if result.Err == nil && isMove && moved.value.Outcome == "failed" {
-		// The Move carries the sentence it published. A queued
-		// turn starting on the retained worker may have cleared
-		// the session's last_error since.
-		failureNotice = moved.value.PublicWords
-		if failureNotice == nil && moved.value.PublicError != nil {
-			verbatim := l10n.Msg("%s", *moved.value.PublicError)
-			failureNotice = &verbatim
-		}
+	} else if result.Err == nil && isMove {
+		failureNotice = publishedMoveFailure(moved.value)
 	}
 	// Serialize final Move refusal disposition against any late
 	// startup enqueue, including cancellation before source work.
@@ -1539,14 +1562,17 @@ func (t *lifecycleTask) run() {
 			detail := refusalOrDetail(failure.refusal, failure.detail)
 			words = l10n.Msg("Move failed before destination delivery: %s", detail)
 		}
-		_, err := blocking(ctx, func() (struct{}, error) {
-			return struct{}{}, store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason, words)
+		refused, err := blocking(ctx, func() (int, error) {
+			return store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason, words)
 		})
-		if err == nil {
-			state.pushNoticef(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", words)
-		} else if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err) {
+		switch {
+		case err == nil:
+			if refused > 0 {
+				state.pushNoticef(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", words)
+			}
+		case errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err):
 			slog.Debug("Move prompt disposition remains saved", "session_id", sessionID, "error", errorChainText(err))
-		} else {
+		default:
 			slog.Warn("could not return the Move's queued prompts; startup delivery will", "session_id", sessionID, "error", errorChainText(err))
 		}
 	}

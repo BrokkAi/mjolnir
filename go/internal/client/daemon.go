@@ -1570,6 +1570,8 @@ type DaemonRefusal struct {
 	Message string
 	// Code names the refusal's reason when the daemon gave one.
 	Code string
+	// Final marks a refusal that the same request cannot get past.
+	Final bool
 }
 
 func (e DaemonRefusal) Error() string { return e.Message }
@@ -1595,6 +1597,19 @@ func IsElicitationNotPending(err error) bool {
 	return errors.As(err, &failure) && failure.Code != nil && *failure.Code == ElicitationNotPendingCode
 }
 
+// IsFinalRefusal is whether err, from a daemon handle of either kind, is a
+// refusal that the same request cannot get past, so nothing offers to send it
+// again: the daemon's own handle returns the refusal, a client's the HTTP
+// answer that marks it final, as it is or read as a DaemonRefusal.
+func IsFinalRefusal(err error) bool {
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusal.IsFinal()
+	}
+	var failure *HttpApiError
+	var refused DaemonRefusal
+	return (errors.As(err, &failure) && failure.Final) || (errors.As(err, &refused) && refused.Final)
+}
+
 // FailureCodeOf is the code a daemon answer carries for err: the fact the
 // client decides by, so the answer's words are free to change.
 func FailureCodeOf(err error) *string {
@@ -1607,7 +1622,7 @@ func FailureCodeOf(err error) *string {
 
 // refusalOf is the refusal for a failed HTTP answer, with its code.
 func refusalOf(failure *HttpApiError) DaemonRefusal {
-	refusal := DaemonRefusal{Message: failure.Message}
+	refusal := DaemonRefusal{Message: failure.Message, Final: failure.Final}
 	if failure.Code != nil {
 		refusal.Code = *failure.Code
 	}
@@ -2712,25 +2727,27 @@ func (c *DaemonClient) RefreshCapacity(ctx context.Context) error {
 
 // RefreshQuota asks the daemon to probe every profile that is not on hold.
 // It returns when the daemon has accepted the request, not when the probes
-// finish.
-func (c *DaemonClient) RefreshQuota(ctx context.Context) error {
+// finish. A daemon takes in a requestID once and ignores a repeat; "" is
+// never a repeat. See HttpDaemonClient.RefreshQuota for the receipt.
+func (c *DaemonClient) RefreshQuota(ctx context.Context, requestID string) (*QuotaRefreshReceipt, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return api.RefreshQuota(ctx)
+	return api.RefreshQuota(ctx, requestID)
 }
 
 // ProbeQuotaProfiles asks the daemon to probe exactly these profiles once,
 // even disabled ones. forced probes now, off each profile's schedule, even
 // with a fresh report. It returns when the daemon has queued the probes, not
-// when they finish; the reports arrive in the runtime feed.
-func (c *DaemonClient) ProbeQuotaProfiles(ctx context.Context, profileIDs []string, forced bool) error {
+// when they finish; the reports arrive in the runtime feed. requestID is as
+// for RefreshQuota, and holds for each profile.
+func (c *DaemonClient) ProbeQuotaProfiles(ctx context.Context, profileIDs []string, forced bool, requestID string) error {
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return err
 	}
-	return api.ProbeQuotaProfiles(ctx, profileIDs, forced)
+	return api.ProbeQuotaProfiles(ctx, profileIDs, forced, requestID)
 }
 
 func (c *DaemonClient) RenameProfile(ctx context.Context, oldID, newID string) error {
@@ -3392,7 +3409,14 @@ const (
 	// Older clients expect unit results for target tests and reject the new
 	// dropped_settings field in Move preparations.
 	targetTestResultProtocol = recoveryDestroyProtocol + 1
-	ProtocolVersion          = targetTestResultProtocol
+	// moveRefusalProtocol: a failed Move may carry its refusal, which older
+	// strict MoveOperation readers reject.
+	moveRefusalProtocol = targetTestResultProtocol + 1
+	// moveDrawSettingsProtocol: a Move's account draw carries the Move's
+	// attached directories and size, which an older daemon's strict reader
+	// rejects.
+	moveDrawSettingsProtocol = moveRefusalProtocol + 1
+	ProtocolVersion          = moveDrawSettingsProtocol
 	MaxFrameBytes            = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
@@ -3445,8 +3469,21 @@ type PreflightNew struct {
 	RemoteRepositories   []PreflightRepository       `json:"remote_repositories" serde:"default"`
 	LocalChangesExcluded bool                        `json:"local_changes_excluded"`
 	// ReviewNotice is why creating this session turns its review off, when
-	// it will.
+	// it will, in the language of the request that asked.
 	ReviewNotice *string `json:"review_notice,omitempty" serde:"default"`
+	// ReviewNoticeWords is ReviewNotice in pieces. The daemon fills both,
+	// with ReviewNotice in English, and the route that answers words it
+	// for its reader (In).
+	ReviewNoticeWords *l10n.Message `json:"-"`
+}
+
+// In is the preflight as a reader of l's language reads it.
+func (v PreflightNew) In(l l10n.Localizer) PreflightNew {
+	if v.ReviewNoticeWords != nil {
+		worded := v.ReviewNoticeWords.In(l)
+		v.ReviewNotice = &worded
+	}
+	return v
 }
 
 func (v PreflightNew) MarshalJSON() ([]byte, error) {

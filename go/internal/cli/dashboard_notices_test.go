@@ -591,6 +591,15 @@ func (answer dashboardIoUpdateQuotaRefreshRequested) accepted() dashboardIoUpdat
 	return answer
 }
 
+// acceptedBy is answer as the daemon publishing as daemon gives it when it
+// takes the request in, with the cycles it had finished then. accepted is the
+// answer of an older daemon, which sends no receipt.
+func (answer dashboardIoUpdateQuotaRefreshRequested) acceptedBy(daemon string, cycles uint64) dashboardIoUpdateQuotaRefreshRequested {
+	answer.err = nil
+	answer.receipt = &client.QuotaRefreshReceipt{Incarnation: daemon, Cycles: cycles}
+	return answer
+}
+
 // refused is answer as a daemon gives it when it refuses the request.
 func (answer dashboardIoUpdateQuotaRefreshRequested) refused() dashboardIoUpdateQuotaRefreshRequested {
 	answer.err = &client.HttpApiError{Status: http.StatusInternalServerError, Message: "quota service is not running"}
@@ -635,12 +644,12 @@ func TestAQuotaRefreshNoticeEndsAcrossADaemonReplacement(t *testing.T) {
 
 		publish("first", asked)
 		check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
-		c.applyDashboardIoUpdate(requireQuotaRequest(t, c).accepted())
+		c.applyDashboardIoUpdate(requireQuotaRequest(t, c).acceptedBy("first", asked))
 		publish("first", asked)
 		requireNotice(t, c.dashboard, quotaRefreshNotice)
 
 		publish("second", replacementCount)
-		c.applyDashboardIoUpdate(requireQuotaRequest(t, c).accepted())
+		c.applyDashboardIoUpdate(requireQuotaRequest(t, c).acceptedBy("second", replacementCount))
 		requireNotice(t, c.dashboard, quotaRefreshNotice)
 		publish("second", replacementCount)
 		requireNotice(t, c.dashboard, quotaRefreshNotice)
@@ -668,30 +677,27 @@ func TestAQuotaRefreshFollowsTheAnswerToItsLatestRequest(t *testing.T) {
 	}
 
 	// The daemon is replaced before it answers. The request may still reach
-	// the replacement, so the replacement is asked only after the answer, and
-	// the answer to that request decides. The first answer, applied again
-	// late, changes nothing.
+	// the replacement, so the replacement is asked only after the answer. The
+	// replacement took it in, so it is not asked again, and its next cycle
+	// ends the refresh.
 	publish("first", 1)
-	replaced := press()
+	first := press()
 	publish("second", 1)
-	if c.manualQuotaRefresh != replaced.request {
-		t.Fatal("the replacement was asked before the answer to the request that may reach it")
+	if c.manualQuotaRefresh.askedUnder != "first" {
+		t.Fatal("the replacement was asked before the answer to the ask that may reach it")
 	}
-	c.applyDashboardIoUpdate(replaced.accepted())
-	current := requireQuotaRequest(t, c)
+	c.applyDashboardIoUpdate(first.acceptedBy("second", 1))
+	if !c.manualQuotaRefresh.answered {
+		t.Fatal("the daemon that took the request in was asked again")
+	}
+	requireNotice(t, c.dashboard, quotaRefreshNotice)
 	publish("second", 2)
-	requireNotice(t, c.dashboard, quotaRefreshNotice)
-	c.applyDashboardIoUpdate(replaced)
-	requireNotice(t, c.dashboard, quotaRefreshNotice)
-	// The later cycle has ended already, so the answer completes the refresh.
-	c.applyDashboardIoUpdate(current.accepted())
 	requireNotice(t, c.dashboard, quotaRefreshedNotice)
-	c.applyDashboardIoUpdate(replaced)
-	requireNotice(t, c.dashboard, quotaRefreshedNotice)
+	requireNoQuotaRefreshWaiting(t, c)
 
 	// A second press replaces the first, also at the same count. A cycle that
 	// ends before the answer does not hide the refusal.
-	replaced, current = press(), press()
+	replaced, current := press(), press()
 	c.applyDashboardIoUpdate(replaced)
 	publish("second", 3)
 	requireNotice(t, c.dashboard, quotaRefreshNotice)
@@ -720,7 +726,7 @@ func TestAQuotaRefreshNoDaemonAnsweredIsSentToTheReplacement(t *testing.T) {
 	c.applyDashboardIoUpdate(lost)
 	requireNotice(t, c.dashboard, "Could not refresh quota: "+lost.err.Error())
 	publish("first", 2)
-	if c.manualQuotaRefresh != lost.request {
+	if c.manualQuotaRefresh != lost.request || !c.manualQuotaRefresh.answered {
 		t.Fatal("the request no daemon answered was dropped or asked again of the same daemon")
 	}
 
@@ -759,64 +765,149 @@ func TestAQuotaRefreshNoDaemonAnsweredAsksAReplacementAlreadyPublished(t *testin
 	}
 }
 
-// acceptedByDaemon is answer as the daemon publishing as daemon gives it
-// when it accepts the request.
-func (answer dashboardIoUpdateQuotaRefreshRequested) acceptedByDaemon(daemon string) dashboardIoUpdateQuotaRefreshRequested {
-	answer = answer.accepted()
-	answer.acceptedBy = daemon
-	return answer
-}
-
-// The feed still shows the daemon going away when a Refresh of all quota is
-// asked, and its replacement accepts the request. The replacement is not
-// asked again when it publishes, before or after the answer, and its first
-// cycle ends the refresh: it counts from zero. A daemon that takes over from
-// it before then is asked. A request no daemon accepted is asked of the
-// replacement: only an answer shows which daemon has a request.
-func TestAQuotaRefreshIsNotAskedAgainOfTheDaemonThatAcceptedIt(t *testing.T) {
-	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_REFRESH_ACCEPTED_BY_CHILD") {
+// The dashboard asks again when the feed shows a daemon it has not asked and
+// that did not take the request in, and cannot tell which that is: the feed
+// can be empty, lag behind the daemon the request reached, or show a
+// replacement that never saw it. The ask carries the request's ID, which a
+// daemon that took the request in ignores while it answers with the daemon
+// that did and the cycles it had finished then (#2823). A press makes a new
+// ID.
+func TestAQuotaRefreshAskedAgainCarriesItsID(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_REFRESH_SAME_ID_CHILD") {
 		return
 	}
-	for _, test := range []string{"accepted by the replacement", "replaced after accepting", "unanswered"} {
-		for _, published := range []string{"before the answer", "after the answer"} {
-			t.Run(test+"/"+published, func(t *testing.T) {
-				c := noticeOperations()
-				publish := quotaRefreshFeed(c)
-				publish("first", 3)
-				check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
-				answer := requireQuotaRequest(t, c)
-				if test != "unanswered" {
-					answer = answer.acceptedByDaemon("second")
-				}
-				if published == "before the answer" {
-					publish("second", 0)
-					if c.manualQuotaRefresh != answer.request {
-						t.Fatal("a daemon was asked before the answer to the request that may reach it")
-					}
-				}
-				c.applyDashboardIoUpdate(answer)
-				publish("second", 0)
-				switch test {
-				case "unanswered":
-					c.applyDashboardIoUpdate(requireQuotaRequest(t, c).accepted())
-					publish("second", 1)
-				case "replaced after accepting":
-					if c.manualQuotaRefresh != answer.request {
-						t.Fatal("the daemon that accepted the request was asked again")
-					}
-					publish("third", 0)
-					c.applyDashboardIoUpdate(requireQuotaRequest(t, c).acceptedByDaemon("third"))
-					publish("third", 1)
-				default:
-					if c.manualQuotaRefresh != answer.request {
-						t.Fatal("the daemon that accepted the request was asked again")
-					}
-					publish("second", 1)
-					requireNotice(t, c.dashboard, quotaRefreshedNotice)
-				}
-				requireNoQuotaRefreshWaiting(t, c)
-			})
+	press := func(t *testing.T, c *dashboardContext) dashboardIoUpdateQuotaRefreshRequested {
+		t.Helper()
+		check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
+		answer := requireQuotaRequest(t, c)
+		if answer.requestID == "" {
+			t.Fatal("the request has no ID")
 		}
+		return answer
+	}
+	t.Run("the feed was empty and lags behind the daemon that took it in", func(t *testing.T) {
+		c := noticeOperations()
+		publish := quotaRefreshFeed(c)
+		first := press(t, c)
+		c.applyDashboardIoUpdate(first.acceptedBy("B", 0))
+		publish("A", 5)
+		again := requireQuotaRequest(t, c)
+		if again.requestID != first.requestID {
+			t.Fatalf("asked again under %q, want %q", again.requestID, first.requestID)
+		}
+		// B ignores the repeat and says again where the request stands. The
+		// older daemon the feed shows is not asked twice, and does not end
+		// the refresh: only B's next cycle does.
+		c.applyDashboardIoUpdate(again.acceptedBy("B", 0))
+		publish("A", 6)
+		if !c.manualQuotaRefresh.answered {
+			t.Fatal("a daemon was asked again while the feed still shows the same one")
+		}
+		requireNotice(t, c.dashboard, quotaRefreshNotice)
+		publish("B", 1)
+		requireNotice(t, c.dashboard, quotaRefreshedNotice)
+		requireNoQuotaRefreshWaiting(t, c)
+	})
+	t.Run("a replacement takes over from the daemon that accepted it", func(t *testing.T) {
+		c := noticeOperations()
+		publish := quotaRefreshFeed(c)
+		publish("A", 3)
+		first := press(t, c)
+		c.applyDashboardIoUpdate(first.acceptedBy("A", 3))
+		publish("A", 3)
+		if !c.manualQuotaRefresh.answered {
+			t.Fatal("the daemon that accepted the request was asked again")
+		}
+		publish("C", 2)
+		again := requireQuotaRequest(t, c)
+		if again.requestID != first.requestID {
+			t.Fatalf("asked again under %q, want %q", again.requestID, first.requestID)
+		}
+		c.applyDashboardIoUpdate(again.acceptedBy("C", 2))
+		publish("C", 2)
+		requireNotice(t, c.dashboard, quotaRefreshNotice)
+		publish("C", 3)
+		requireNotice(t, c.dashboard, quotaRefreshedNotice)
+		requireNoQuotaRefreshWaiting(t, c)
+	})
+	t.Run("no daemon answered", func(t *testing.T) {
+		c := noticeOperations()
+		publish := quotaRefreshFeed(c)
+		publish("first", 3)
+		lost := press(t, c)
+		c.applyDashboardIoUpdate(lost)
+		publish("second", 0)
+		again := requireQuotaRequest(t, c)
+		if again.requestID != lost.requestID {
+			t.Fatalf("asked again under %q, want %q", again.requestID, lost.requestID)
+		}
+	})
+	t.Run("an older daemon sends no receipt", func(t *testing.T) {
+		// It does not ignore repeats, so the cycle that follows the ask ends the
+		// refresh, as before the receipt. With an empty feed at the ask that
+		// is the next daemon the feed shows, which is asked.
+		c := noticeOperations()
+		publish := quotaRefreshFeed(c)
+		publish("first", 3)
+		c.applyDashboardIoUpdate(press(t, c).accepted())
+		publish("first", 3)
+		requireNotice(t, c.dashboard, quotaRefreshNotice)
+		publish("first", 4)
+		requireNotice(t, c.dashboard, quotaRefreshedNotice)
+
+		c = noticeOperations()
+		publish = quotaRefreshFeed(c)
+		c.applyDashboardIoUpdate(press(t, c).accepted())
+		publish("A", 5)
+		c.applyDashboardIoUpdate(requireQuotaRequest(t, c).accepted())
+		requireNotice(t, c.dashboard, quotaRefreshNotice)
+		publish("A", 6)
+		requireNotice(t, c.dashboard, quotaRefreshedNotice)
+	})
+	t.Run("a second press makes a new ID", func(t *testing.T) {
+		c := noticeOperations()
+		publish := quotaRefreshFeed(c)
+		publish("first", 3)
+		first := press(t, c)
+		c.applyDashboardIoUpdate(first.acceptedBy("first", 3))
+		second := press(t, c)
+		if second.requestID == first.requestID {
+			t.Fatalf("two presses ask under %q", first.requestID)
+		}
+		c.applyDashboardIoUpdate(second.acceptedBy("first", 3))
+		publish("older", 0)
+		if again := requireQuotaRequest(t, c); again.requestID != second.requestID {
+			t.Fatalf("asked again under %q, want the latest press's %q", again.requestID, second.requestID)
+		}
+	})
+}
+
+// The daemon that took the request in can finish a cycle before the feed shows
+// it. The refresh then ends on the first cycle the feed shows of that daemon:
+// the request is not asked again, and no later cycle is awaited. The answer
+// to the ask can come before or after the feed shows the daemon.
+func TestAQuotaRefreshEndsOnTheFirstCycleSeenOfADaemonThatRanIt(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_REFRESH_FIRST_CYCLE_CHILD") {
+		return
+	}
+	for _, answerFirst := range []bool{false, true} {
+		t.Logf("the answer comes first: %v", answerFirst)
+		c := noticeOperations()
+		publish := quotaRefreshFeed(c)
+		publish("A", 3)
+		check(t, applyDashboardAction(t.Context(), c, tui.DashboardActionRefreshAll{}))
+		asked := requireQuotaRequest(t, c).acceptedBy("B", 0)
+		if answerFirst {
+			c.applyDashboardIoUpdate(asked)
+			requireNotice(t, c.dashboard, quotaRefreshNotice)
+			publish("B", 1)
+		} else {
+			publish("B", 1)
+			requireNotice(t, c.dashboard, quotaRefreshNotice)
+			c.applyDashboardIoUpdate(asked)
+		}
+		requireNotice(t, c.dashboard, quotaRefreshedNotice)
+		requireNoQuotaRefreshWaiting(t, c)
 	}
 }
 
@@ -1021,6 +1112,34 @@ func TestAQuotaProbeFollowsTheAnswerToItsLatestRequest(t *testing.T) {
 	waitingQuotaProbe(t, c, "codex-1")
 	c.applyDashboardIoUpdate(resent.accepted())
 	requireNoQuotaProbeWaiting(t, c, "codex-1")
+}
+
+// A probe asked again, for a feed that shows another daemon, keeps its ID so
+// a daemon that took it in ignores the repeat; a press makes a new one
+// (#2823).
+func TestAQuotaProbeAskedAgainCarriesItsID(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_QUOTA_PROBE_SAME_ID_CHILD") {
+		return
+	}
+	c := noticeOperations()
+	publish := quotaRefreshFeed(c)
+
+	lost := pressQuotaProbe(t, c, "codex-1")
+	other := pressQuotaProbe(t, c, "claude-1")
+	if lost.request.id == "" || lost.request.id == other.request.id {
+		t.Fatalf("the probes ask under %q and %q, want two IDs", lost.request.id, other.request.id)
+	}
+	c.applyDashboardIoUpdate(lost)
+	publish("older", 5)
+	again := requireQuotaProbes(t, c, "codex-1")["codex-1"]
+	if again.request.id != lost.request.id {
+		t.Fatalf("asked again under %q, want %q", again.request.id, lost.request.id)
+	}
+	c.applyDashboardIoUpdate(again)
+	pressed := pressQuotaProbe(t, c, "codex-1")
+	if pressed.request.id == lost.request.id {
+		t.Fatalf("a press asks under the earlier %q", pressed.request.id)
+	}
 }
 
 // waitingQuotaProbe is profileID's probe request that no daemon has accepted

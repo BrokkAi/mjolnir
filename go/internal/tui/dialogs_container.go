@@ -33,16 +33,20 @@ type ContainerEditor struct {
 	// opened; nil for none.
 	originalAllocation core.SessionResourceAllocation
 	memory             chat.TextInput
-	mounts             []core.AdditionalMount
-	suggestions        []string
-	source             chat.PathInput
-	destination        chat.PathInput
-	access             core.MountAccess
-	accessCombo        chat.ComboBoxState[ContainerEditFocus]
-	form               chat.Dialog[ContainerEditFocus]
-	mountIndex         int
-	suggestionIndex    int
-	error              *string
+	// offersDirectories is whether the session's target attaches host
+	// directories (core.OffersAttachedDirectories). A Nitro sandbox does not:
+	// the editor then only lists and removes the saved ones.
+	offersDirectories bool
+	mounts            []core.AdditionalMount
+	suggestions       []string
+	source            chat.PathInput
+	destination       chat.PathInput
+	access            core.MountAccess
+	accessCombo       chat.ComboBoxState[ContainerEditFocus]
+	form              chat.Dialog[ContainerEditFocus]
+	mountIndex        int
+	suggestionIndex   int
+	error             *string
 	// pathCheck is the path check the editor waits for, nil for none. The
 	// form's pending submission follows it.
 	pathCheck *containerPathCheck
@@ -283,33 +287,46 @@ func (e *ContainerEditor) rows() []containerRow {
 		containerRowField{ContainerEditFocusMemory, l10n.T("Memory (GiB):"), &e.memory},
 		containerRowText{chat.StyledLine(l10n.T("Empty keeps the target's value."), muted)},
 		containerRowText{chat.RawLine("")},
-		containerRowText{chat.RawLine(l10n.T("Attached directories"))},
 	)
-	if len(e.mounts) == 0 {
-		rows = append(rows, containerRowText{chat.StyledLine("  "+l10n.Tc("attached directories", "none"), muted)})
-	} else {
-		lines := make([]chat.Line, 0, len(e.mounts))
-		for _, mount := range e.mounts {
-			lines = append(lines, chat.RawLine(fmt.Sprintf("%s -> %s%s", mount.Source, mount.Destination, accessMarker(mount.Access))))
+	if e.offersDirectories || len(e.mounts) > 0 {
+		rows = append(rows,
+			containerRowText{chat.RawLine(l10n.T("Attached directories"))},
+		)
+		if len(e.mounts) == 0 {
+			rows = append(rows, containerRowText{chat.StyledLine("  "+l10n.Tc("attached directories", "none"), muted)})
+		} else {
+			lines := make([]chat.Line, 0, len(e.mounts))
+			for _, mount := range e.mounts {
+				lines = append(lines, chat.RawLine(fmt.Sprintf("%s -> %s%s", mount.Source, mount.Destination, accessMarker(mount.Access))))
+			}
+			rows = append(rows, containerRowList{ContainerEditFocusMounts, lines, e.mountIndex})
 		}
-		rows = append(rows, containerRowList{ContainerEditFocusMounts, lines, e.mountIndex})
 	}
-	rows = append(rows,
-		containerRowText{chat.RawLine("")},
-		containerRowField{ContainerEditFocusSource, l10n.T("Attach host directory:"), &e.source.TextInput},
-		containerRowField{ContainerEditFocusDestination, l10n.T("Container destination:"), &e.destination.TextInput},
-		containerRowAccess{accessComboKind(&e.accessCombo, accessChoices(false), e.access, ContainerEditFocusAccess)},
-	)
-	if len(e.suggestions) > 0 {
-		lines := make([]chat.Line, 0, len(e.suggestions))
-		for _, path := range e.suggestions {
-			lines = append(lines, chat.RawLine(path))
-		}
+	if e.offersDirectories {
 		rows = append(rows,
 			containerRowText{chat.RawLine("")},
-			containerRowText{chat.RawLine(l10n.T("Remembered directories"))},
-			containerRowList{ContainerEditFocusSuggestions, lines, e.suggestionIndex},
+			containerRowField{ContainerEditFocusSource, l10n.T("Attach host directory:"), &e.source.TextInput},
+			containerRowField{ContainerEditFocusDestination, l10n.T("Container destination:"), &e.destination.TextInput},
+			containerRowAccess{accessComboKind(&e.accessCombo, accessChoices(false), e.access, ContainerEditFocusAccess)},
 		)
+		if len(e.suggestions) > 0 {
+			lines := make([]chat.Line, 0, len(e.suggestions))
+			for _, path := range e.suggestions {
+				lines = append(lines, chat.RawLine(path))
+			}
+			rows = append(rows,
+				containerRowText{chat.RawLine("")},
+				containerRowText{chat.RawLine(l10n.T("Remembered directories"))},
+				containerRowList{ContainerEditFocusSuggestions, lines, e.suggestionIndex},
+			)
+		}
+	} else if len(e.mounts) > 0 {
+		sources := make([]string, len(e.mounts))
+		for i, mount := range e.mounts {
+			sources[i] = mount.Source
+		}
+		warning := l10n.F("This target cannot attach directories. The session starts without these: %s", strings.Join(sources, ", "))
+		rows = append(rows, containerRowText{chat.StyledLine(warning, dialogsWarningStyle())})
 	}
 	// No reason is recorded, only the outcome. The machine's settings page
 	// explains what a host does or does not offer.
@@ -424,7 +441,11 @@ func (e *ContainerEditor) removeSelected() {
 		e.editingMount = nil
 		e.mountIndex = min(e.mountIndex, max(len(e.mounts)-1, 0))
 		if len(e.mounts) == 0 {
-			e.form.Focus(ContainerEditFocusSource)
+			if e.offersDirectories {
+				e.form.Focus(ContainerEditFocusSource)
+			} else {
+				e.form.Focus(ContainerEditFocusSave)
+			}
 		}
 	case ContainerEditFocusSuggestions:
 		if len(e.suggestions) == 0 {
@@ -440,9 +461,6 @@ func (e *ContainerEditor) removeSelected() {
 }
 
 func (e *ContainerEditor) save() (DashboardActionSaveContainerSettings, error) {
-	if err := core.ValidateAdditionalMounts(e.mounts); err != nil {
-		return DashboardActionSaveContainerSettings{}, err
-	}
 	draft := ResourceEditor{cpu: e.cpus, memory: e.memory}
 	var allocation core.SessionResourceAllocation
 	if strings.TrimSpace(e.cpus.Value()) != "" || strings.TrimSpace(e.memory.Value()) != "" {
@@ -532,11 +550,18 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 		rowY += height
 	}
 	if inner.Dy() > 1 {
-		frame.RenderWidget(
-			chat.StyledLine(
-				l10n.T("Enter attaches/accepts · Space edits · d removes · Tab moves"),
-				chat.Style{}.Foreground(chat.ThemePalette().Muted),
-			),
+		// A target that cannot attach directories offers only removal of the
+		// saved ones.
+		hint := l10n.T("Tab moves")
+		switch {
+		case editor.offersDirectories:
+			hint = l10n.T("Enter attaches/accepts · Space edits · d removes · Tab moves")
+		case len(editor.mounts) > 0:
+			hint = l10n.T("d removes · Tab moves")
+		}
+		frame.RenderWidget(chat.StyledLine(hint,
+			chat.Style{}.Foreground(chat.ThemePalette().Muted),
+		),
 			uv.Rect(inner.Min.X, inner.Max.Y-2, inner.Dx(), 1),
 		)
 	}
@@ -567,7 +592,9 @@ func (d *DashboardState) beginContainerEdit() {
 		return
 	}
 	var suggestions []string
+	var offersDirectories bool
 	if target, ok := d.config.Get().Targets[session.TargetTemplateID]; ok {
+		offersDirectories = core.OffersAttachedDirectories(target)
 		if host, ok := core.MountHistoryHost(target); ok {
 			if history, ok := d.state.Get().MountHistory.Get(host); ok {
 				suggestions = slices.Clone(history)
@@ -591,6 +618,7 @@ func (d *DashboardState) beginContainerEdit() {
 		originalAllocation: session.ResourceAllocation,
 		cpus:               chat.TextInputFromValue(cpus),
 		memory:             chat.TextInputFromValue(memory),
+		offersDirectories:  offersDirectories,
 		mounts:             slices.Clone(session.AdditionalMounts),
 		suggestions:        suggestions,
 		source:             chat.NewPathInput(),
@@ -788,7 +816,7 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 		default:
 		}
 	case chat.InteractionToggle[ContainerEditFocus]:
-		if interaction.ID == ContainerEditFocusMounts {
+		if interaction.ID == ContainerEditFocusMounts && editor.offersDirectories {
 			editor.editSelectedMount()
 			changedStructure = true
 		}

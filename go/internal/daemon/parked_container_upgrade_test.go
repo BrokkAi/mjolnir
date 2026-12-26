@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,6 +22,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -32,10 +35,15 @@ import (
 // upgrade is accepted, a daemon handoff ends the request whatever it waits for:
 // a stalled engine, a fence of the host, or the wake's launch. The
 // parked-settings modes confirm new container settings instead of a new image.
+// A preview the person has to act on (an image that pull_policy "never" keeps
+// out, a container that is gone, or one borrowed from another session) is a
+// refusal their language words. A settings save that lands while the upgrade
+// plans after the wake makes the upgrade's validated settings stale, so the
+// upgrade is refused and leaves that save's settings and suggestions (#3097).
 func TestParkedContainerUpgrade(t *testing.T) {
-	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving",
+	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
 		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving",
-		"parked-settings-missing", "parked-settings-removed"} {
+		"parked-settings-missing", "parked-settings-removed", "parked-settings-overlapped"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
 	}
 }
@@ -71,7 +79,20 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
 	write("release", "") // Uploads are not what this test orders.
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateParked, false, func(session *core.SessionRecord, config *core.Config) {
+		seedCodexLogin(t, config.Profiles["codex"].Home)
 		locator, template := upgradeTestTarget(t, id)
+		if mode == "parked-uncached" {
+			podman := template.(core.TargetTemplateLocalPodman)
+			podman.ContainerTemplate.PullPolicy = core.ImagePullPolicyNever
+			template = podman
+		}
+		if mode == "parked-borrowed" {
+			owner := "owner-session"
+			podman := locator.(core.TargetLocatorLocalPodman)
+			podman.BorrowedFrom = &owner
+			podman.ContainerID = targets.ContainerUpgradeTestPlan(owner).Name
+			locator = podman
+		}
 		session.Target = locator
 		session.NoProjectMemory = true
 		config.Targets["podman"] = template
@@ -148,9 +169,11 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		if _, replaces, err := state.SetContainerSettings(ctx, id, settings); err != nil || replaces {
 			t.Fatalf("settings without a container: replaces %v, %v", replaces, err)
 		}
-		if _, err := state.PreviewContainerUpgrade(ctx, id); !errors.Is(err, targets.ErrRetainedContainerMissing) {
+		_, err := state.PreviewContainerUpgrade(ctx, id)
+		if !errors.Is(err, targets.ErrRetainedContainerMissing) {
 			t.Errorf("an image upgrade without a container: %v", err)
 		}
+		requireFrenchRefusal(t, err, "le conteneur existant est introuvable ; Redémarrer et la mise à niveau ne peuvent pas reconstruire son système de fichiers")
 		record, err := store.ReadDurableSessionRecord(id)
 		must(err)
 		if !reflect.DeepEqual(record.ResourceAllocation, settings.ResourceAllocation) || !slices.Equal(record.AdditionalMounts, settings.Mounts) {
@@ -159,6 +182,18 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		if applied := core.AppliedContainerSettingsOf(record); record.State != core.SessionStateParked || applied.ResourceAllocation != nil || exists("started") {
 			t.Errorf("saving left the session %s with %+v applied, container started %v", record.State, applied, exists("started"))
 		}
+		noUpgrade()
+		return
+	}
+	if mode == "parked-uncached" {
+		_, err := preview()
+		requireFrenchRefusal(t, err, "l'image cible n'est pas en cache et pull_policy vaut never ; récupérez l'image avant de demander une mise à niveau")
+		noUpgrade()
+		return
+	}
+	if mode == "parked-borrowed" {
+		_, err := preview()
+		requireFrenchRefusal(t, err, "un conteneur emprunté doit être mis à niveau depuis la session qui le possède")
 		noUpgrade()
 		return
 	}
@@ -175,6 +210,8 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		must(os.Remove(attached))
 	case "parked-settings-oversized":
 		readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 2)})
+	case "parked-settings-overlapped":
+		write("stall-plan", "")
 	}
 	if mode == "parked-stale" {
 		template := ctl.Config.Targets["podman"].(core.TargetTemplateLocalPodman)
@@ -244,6 +281,38 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	go func() {
 		done <- state.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true})
 	}()
+	if mode == "parked-settings-overlapped" {
+		startupTestWaitUntil(t, daemonTestWait, "the wake's launch", func() bool { return exists("start") || len(done) != 0 })
+		write("continue", "")
+		engineStalls()
+		// Another client saves while the upgrade plans. A copy-on-write
+		// directory waits for the next container, so this save is written at
+		// once, with the dialog's suggestions.
+		other := t.TempDir()
+		newer := core.ContainerSettingsChange{
+			Mounts:       []core.AdditionalMount{{Source: other, Destination: "/mnt/other", Access: core.MountAccessCow}},
+			MountHistory: &[]string{"/srv/newer"},
+		}
+		if _, replaces, err := state.SetContainerSettings(ctx, id, newer); err != nil || replaces {
+			t.Fatalf("the overlapping save: replaces %v, %v", replaces, err)
+		}
+		write("unstall", "")
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "container settings changed while saving") {
+			t.Fatalf("the upgrade answered %v, want a refusal of its stale settings", err)
+		}
+		noUpgrade()
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		if record.ResourceAllocation != nil || !slices.Equal(record.AdditionalMounts, newer.Mounts) {
+			t.Errorf("the refused upgrade left %+v, %+v, want the overlapping save's %+v", record.ResourceAllocation, record.AdditionalMounts, newer.Mounts)
+		}
+		loaded, err := store.LoadState()
+		must(err)
+		if history, _ := loaded.MountHistory.Get("local"); !slices.Equal(history, []string{other, "/srv/newer"}) {
+			t.Errorf("the refused upgrade left the suggestions %v, want the overlapping save's", history)
+		}
+		return
+	}
 	if moving {
 		startupTestWaitUntil(t, daemonTestWait, "the queued wake", func() bool { return queued() == 2 })
 		record, err := store.ReadDurableSessionRecord(id)
@@ -473,6 +542,22 @@ func TestContainerUpgradeNeverResumesASubagentBeingSuspended(t *testing.T) {
 	}
 }
 
+// requireFrenchRefusal: err is a refusal a browser reads as a 409 in its own
+// language, not a failure the controller hides.
+func requireFrenchRefusal(t *testing.T, err error, french string) {
+	t.Helper()
+	words, ok := server.CallerFailureWords(err)
+	if !ok {
+		t.Fatalf("%v is not a refusal the person can act on", err)
+	}
+	if status := server.ApiFailureFromError(t.Context(), err).Status; status != http.StatusConflict {
+		t.Errorf("the refusal answers %d, want 409", status)
+	}
+	if got := words.In(l10n.For("fr")); got != french {
+		t.Errorf("a French reader reads %q, want %q", got, french)
+	}
+}
+
 // fakeUpgradeEngine puts testdata/container-upgrade.sh on the PATH as podman,
 // with the session's container in it, and returns the directory it works in.
 func fakeUpgradeEngine(t *testing.T, sessionID, mode string) string {
@@ -486,7 +571,7 @@ func fakeUpgradeEngine(t *testing.T, sessionID, mode string) string {
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	podman, err := os.ReadFile("testdata/container-upgrade.sh")
 	resumeMust(t, err)
-	resumeMust(t, os.WriteFile(filepath.Join(dir, "podman"), podman, 0700))
+	core.InstallScriptOnlyFake(dir, "podman", string(podman))
 	if !slices.Contains([]string{"parked-running", "parked-broken", "parked-fenced", "parked-launching", "parked-settings-late"}, mode) {
 		resumeMust(t, os.WriteFile(filepath.Join(dir, "killed"), nil, 0600))
 	}

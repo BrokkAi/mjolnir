@@ -366,7 +366,7 @@ func (s *HostState) Compose(sessionID string) (core.TurnReviewState, error) {
 }
 
 // CheckinRefusal is why a review of roots may not start while a check-in is
-// due; nil when none is. The error is a StartRefusal.
+// due; nil when none is. The error is a core.Refusal.
 func (s *HostState) CheckinRefusal(sessionID string, roots []string) error {
 	if err := s.healCheckins(sessionID); err != nil {
 		return StartRefusal("could not reconcile review check-ins: " + err.Error())
@@ -644,7 +644,7 @@ func (s *HostState) ownsAnyRoot(sessionID string) bool {
 
 // OpenRefusal is the decision to open a prepared review, made once and in the
 // actor, where nothing else can run between it and the open: the refusal (a
-// StartRefusal), or nil when the review may open.
+// core.Refusal), or nil when the review may open.
 func (s *HostState) OpenRefusal(sessionID string, protocol uint32, roots []string) error {
 	if !ConcurrentReviews(protocol) {
 		if s.ownsAnyRoot(sessionID) {
@@ -681,7 +681,7 @@ func (s *HostState) OpenRefusal(sessionID string, protocol uint32, roots []strin
 }
 
 // Reserve reserves roots for an operation about to change refs, or refuses
-// (with a StartRefusal) because a review, a review being opened or another
+// (with a core.Refusal) because a review, a review being opened or another
 // operation owns one.
 func (s *HostState) Reserve(operation uint64, sessionID string, label string, protocol uint32, roots []string, findings *string) error {
 	var held ReservedRoots
@@ -740,7 +740,7 @@ func (s *HostState) Release(operation uint64, sessionID string) *Reservation {
 
 // SelectFindings is the outstanding findings verdict an override answers,
 // selected by the roots of its `path` or, with no path (roots nil), by being
-// the only one. The error is a StartRefusal.
+// the only one. The error is a core.Refusal.
 func (s *HostState) SelectFindings(sessionID string, protocol uint32, roots *[]string) (core.PushFindingsRecord, error) {
 	var records []core.PushFindingsRecord
 	if owner, loaded := s.ReviewState[sessionID]; loaded {

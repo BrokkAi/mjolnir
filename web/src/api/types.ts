@@ -270,7 +270,7 @@ export interface NotificationCard {
 export interface ViewerQueuedPrompt {
   id: string;
   /** Omitted when the command is a plain prompt. */
-  kind?: 'prompt' | { set_config: { key: string; value: string } };
+  kind?: QueuedCommandKind;
   text: string;
   created_at: string;
 }
@@ -621,6 +621,12 @@ export const INTERNED_FIELDS = [
 ] as const;
 export type InternedField = (typeof INTERNED_FIELDS)[number];
 
+/** The size and attached directories of the environment a sub-agent's Move keeps. */
+export interface KeptEnvironment {
+  resource_allocation?: SessionResourceAllocation;
+  additional_mounts?: AdditionalMountWire[];
+}
+
 /** Full detail row (`ViewerSession`, `deny_unknown_fields`). */
 export interface ViewerSession {
   attention: SessionAttention;
@@ -660,6 +666,13 @@ export interface ViewerSession {
   subagent_task_name?: string;
   subagent_orchestrator?: boolean;
   borrowed_workspace?: boolean;
+  /**
+   * Present when a Move must keep this sub-agent on its target, size and
+   * attached directories (`state.MoveKeepsTarget`). Holds the ones its
+   * environment runs with, which can differ from `resource_allocation` and
+   * `additional_mounts`, the settings saved for a later container.
+   */
+  move_keeps_target?: KeptEnvironment;
   subagent_session_ids?: string[];
   reviewer_session_ids?: string[];
   harness_kind: string;
@@ -835,7 +848,10 @@ export interface ViewerQuota {
 
 export type QuotaProvider = 'Anthropic' | 'OpenAI' | 'Google' | 'XAI' | 'Moonshot' | 'DeepSeek' | 'Zai' | 'Meta' | { Other: string };
 
-export interface ProviderProfileSelectionRequest {
+export type MoveContainerSettings = Pick<MoveSelection,
+  'additional_mounts' | 'resource_allocation' | 'clear_resource_allocation'>;
+
+export interface ProviderProfileSelectionRequest extends MoveContainerSettings {
   bundle_id?: string;
   has_additional_mounts?: boolean;
   move_session_id?: string;
@@ -864,6 +880,8 @@ export interface ViewerTarget {
   subagents_configured: boolean;
   oracle_configured: boolean;
   resource_allocation_kind: ResourceAllocationKind;
+  /** Whether launch forms offer attaching host directories on this target. */
+  offers_attached_directories: boolean;
   requires_project_directory: boolean;
   remembered_container_size?: HostContainerSize;
   container_host_limits?: HostContainerSize;
@@ -991,7 +1009,7 @@ export interface DecisionCard {
   headline: string; recommendation?: string; summary?: string; options: DecisionOption[];
   evidence?: DecisionEvidenceBlock[]; context_qa?: DecisionQA[];
   /** A review check-in cannot be dismissed. */
-  kind?: 'review_checkin'; review_root?: string; review_round?: number; review_id?: string;
+  kind?: 'review_checkin'; review_root?: string; review_root_name?: string; review_round?: number; review_id?: string;
   user_questions?: { question: string; asked_at_ms: number }[];
 }
 
@@ -1414,7 +1432,10 @@ export interface ViewerClientState {
 }
 
 export interface PromptHistory {
+  /** The matching prompts as written, which picking one puts back. */
   entries: string[];
+  /** Each of `entries` as a reader sees it, which the list shows. */
+  drawn: string[];
   truncated: boolean;
 }
 
@@ -1601,7 +1622,7 @@ export interface ContainerUpgradeRequest {
 
 export interface MaterializedQueuedPrompt {
   command_id: string;
-  kind?: 'prompt' | { set_config: { key: string; value: string } };
+  kind?: QueuedCommandKind;
   content: JsonObject[];
   queued_at_ms: number;
   accepted_ordinal?: number;
@@ -1718,6 +1739,7 @@ export interface LaunchHost {
 export interface LaunchTarget {
   id: string;
   kind: string;
+  offers_attached_directories: boolean;
   requires_project_directory: boolean;
   availability: LaunchAvailability;
   unavailable_reason?: string;
@@ -2447,3 +2469,9 @@ export interface ViewerSessionsResponse {
 export interface ViewerSessionsPage extends Omit<ViewerSessionsResponse, 'sessions' | 'interned'> {
   sessions: SessionRow[];
 }
+
+type QueuedCommandKind =
+  | 'prompt'
+  | { set_config: { key: string; value: string } }
+  | { set_session_mode: { mode_id: string } }
+  | 'restore_execution_mode';

@@ -11,6 +11,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"net/netip"
 	"slices"
+	"strings"
 )
 
 // WebBrowserTranscript is the conversation shape the phone reads. The chat
@@ -119,7 +120,8 @@ func (v BrowserTranscriptEntry) MarshalJSON() ([]byte, error) {
 
 // WordedIn is the entry as a reader of l's language sees it: its label is
 // worded in l, and so is a line recorded with its words. Text a person or an
-// agent wrote stays as it is.
+// agent wrote stays as it is, but a line too long for the browser is clipped
+// here, with a marker in l (TruncateBrowserLine).
 func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntry {
 	if !e.LabelWords.IsZero() {
 		e.Label = e.LabelWords.In(l)
@@ -132,42 +134,90 @@ func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntr
 	if e.ToolTitleWords != nil {
 		e.ToolTitle = e.ToolTitleWords.In(l)
 	}
-	hasWords := func(line ToolPreviewLine) bool { return line.Words != nil }
-	if p := e.ToolPreview; p != nil && l.Language() != l10n.English && (slices.ContainsFunc(p.Head, hasWords) || slices.ContainsFunc(p.Tail, hasWords)) {
-		preview := *p
-		preview.Head = slices.Clone(preview.Head)
-		preview.Tail = slices.Clone(preview.Tail)
-		for _, lines := range [][]ToolPreviewLine{preview.Head, preview.Tail} {
-			for i, line := range lines {
-				if line.Words != nil {
-					lines[i].Text = TruncateBrowserLine(line.In(l))
-				}
-			}
-		}
+	if e.ToolPreview != nil {
+		preview := e.ToolPreview.In(l)
 		e.ToolPreview = &preview
 	}
 	if e.LastLineWords != nil && len(e.Lines) > 0 {
 		e.Lines = slices.Clone(e.Lines)
-		e.Lines[len(e.Lines)-1] = TruncateBrowserLine(core.SanitizeTerminalText(e.LastLineWords.In(l)))
+		e.Lines[len(e.Lines)-1] = core.SanitizeTerminalText(e.LastLineWords.In(l))
 	}
-	if e.Words == nil || e.Words.IsZero() {
-		return e
-	}
-	// Words can quote the harness or the person, as the text beside them does.
-	text := core.SanitizeTerminalText(e.Words.In(l))
-	if e.Role == "tool" {
-		e.Lines = slices.Clone(e.Lines)
-		if len(e.Lines) > 0 {
-			e.Lines[0] = TruncateBrowserLine(text)
+	if e.Words != nil && !e.Words.IsZero() {
+		// Words can quote the harness or the person, as the text beside them does.
+		text := core.SanitizeTerminalText(e.Words.In(l))
+		if e.Role != "tool" {
+			e.Lines = rustLines(text)
+			if e.Role == "system" {
+				e.Disclosures = TranscriptDisclosures(core.ChatRoleSystem, e.Lines, e.Words)
+			}
+		} else if len(e.Lines) > 0 {
+			e.Lines = slices.Clone(e.Lines)
+			e.Lines[0] = text
 		}
-		return e
 	}
-	source := rustLines(text)
-	e.Lines = browserLines(source, e.WholeLines)
-	if e.Role == "system" {
-		e.Disclosures = TranscriptDisclosures(core.ChatRoleSystem, source)
+	if len(e.Disclosures) > 0 {
+		disclosures := make([]TranscriptDisclosure, len(e.Disclosures))
+		for i, disclosure := range e.Disclosures {
+			disclosures[i] = disclosure.In(l)
+		}
+		e.Disclosures = disclosures
+	}
+	// The projection keeps a line too long for the browser only as far as
+	// any reader is shown it; the reader's language decides where it ends.
+	if !e.WholeLines && slices.ContainsFunc(e.Lines, func(line string) bool { return len(line) > BrowserLineBytes }) {
+		e.Lines = slices.Clone(e.Lines)
+		for i, line := range e.Lines {
+			e.Lines[i] = TruncateBrowserLine(l, line)
+		}
 	}
 	return e
+}
+
+// previewLineCount is how many lines a session preview shows.
+const previewLineCount = 4
+
+// PreviewLines is a session's preview as a reader of l's language sees it:
+// the newest non-empty lines of its conversation's entries, in order, each
+// entry worded and clipped as the conversation shows it to that reader
+// (WordedIn), which leaves a message whole and clips a line before it is
+// trimmed here. Only a line that starts its entry carries the entry's label.
+func PreviewLines(entries []*BrowserTranscriptEntry, l l10n.Localizer) []string {
+	lines := make([]string, 0, previewLineCount)
+newest:
+	for entryIndex := len(entries) - 1; entryIndex >= 0; entryIndex-- {
+		entry := entries[entryIndex].WordedIn(l)
+		for index := len(entry.Lines) - 1; index >= 0; index-- {
+			line := strings.TrimSpace(entry.Lines[index])
+			if line == "" {
+				continue
+			}
+			if index == 0 {
+				line = entry.Label + ": " + line
+			}
+			lines = append(lines, line)
+			if len(lines) == previewLineCount {
+				break newest
+			}
+		}
+	}
+	slices.Reverse(lines)
+	return lines
+}
+
+// PreviewEntries is what a preview reads in any language: the newest
+// previewLineCount entries that show a line, in order, or nil when none does.
+// Whether an entry shows a line does not depend on the reader's language, but
+// how many lines it shows can, so the entries are counted rather than the
+// lines.
+func PreviewEntries(entries []*BrowserTranscriptEntry) []*BrowserTranscriptEntry {
+	var shown []*BrowserTranscriptEntry
+	for index := len(entries) - 1; index >= 0 && len(shown) < previewLineCount; index-- {
+		if len(PreviewLines(entries[index:index+1], l10n.For(l10n.English))) > 0 {
+			shown = append(shown, entries[index])
+		}
+	}
+	slices.Reverse(shown)
+	return shown
 }
 
 // toolStatusLabel is the translated state named by a tool row's label, for

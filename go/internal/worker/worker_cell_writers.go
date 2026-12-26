@@ -20,6 +20,7 @@ var runDaemonTeardownTestHook func(*RelayCell)
 type cellWriters struct {
 	ctx    context.Context
 	cancel context.CancelFunc
+	mu     sync.Mutex // serializes admission with cancellation
 	group  sync.WaitGroup
 }
 
@@ -28,13 +29,21 @@ func newCellWriters() *cellWriters {
 	return &cellWriters{ctx: ctx, cancel: cancel}
 }
 
-// run starts body on its own goroutine, owned until join.
-func (w *cellWriters) run(body func(ctx context.Context)) {
+// run starts body on its own goroutine, unless join has sealed admission.
+func (w *cellWriters) run(body func(ctx context.Context)) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.ctx.Err() != nil {
+		return false
+	}
 	w.group.Go(func() { body(w.ctx) })
+	return true
 }
 
 // join cancels the writers' context and waits for every one of them.
 func (w *cellWriters) join() {
+	w.mu.Lock()
 	w.cancel()
+	w.mu.Unlock()
 	w.group.Wait()
 }

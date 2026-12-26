@@ -193,9 +193,11 @@ var ErrMissingAPIEndpoint = errors.New(missingEndpoint)
 
 // HttpApiError is a non-success answer of the daemon's HTTP API.
 type HttpApiError struct {
-	Status        int
-	Code          *string
-	Message       string
+	Status  int
+	Code    *string
+	Message string
+	// Final marks a refusal that the same request cannot get past.
+	Final         bool
 	handoffHeader bool
 }
 
@@ -233,11 +235,13 @@ func httpApiErrorFromResponse(response *http.Response) (*HttpApiError, error) {
 	var decoded struct {
 		Error *string `json:"error"`
 		Code  *string `json:"code"`
+		Final bool    `json:"final"`
 	}
 	var message string
 	var code *string
+	var final bool
 	if err := json.Unmarshal(body, &decoded); err == nil && decoded.Error != nil {
-		message, code = *decoded.Error, decoded.Code
+		message, code, final = *decoded.Error, decoded.Code, decoded.Final
 	} else if strings.TrimSpace(string(body)) == "" {
 		message = httpStatusDisplay(response.StatusCode)
 	} else {
@@ -247,6 +251,7 @@ func httpApiErrorFromResponse(response *http.Response) (*HttpApiError, error) {
 		Status:        response.StatusCode,
 		Code:          code,
 		Message:       message,
+		Final:         final,
 		handoffHeader: handoffHeader,
 	}, nil
 }
@@ -584,23 +589,29 @@ func (c *HttpDaemonClient) send(ctx context.Context, spec *httpRequest, reconnec
 }
 
 func httpJSON[T any](ctx context.Context, c *HttpDaemonClient, spec *httpRequest, reconnect bool) (T, error) {
+	decoded, _, err := httpJSONHeader[T](ctx, c, spec, reconnect)
+	return decoded, err
+}
+
+// httpJSONHeader is httpJSON that also answers the response's headers.
+func httpJSONHeader[T any](ctx context.Context, c *HttpDaemonClient, spec *httpRequest, reconnect bool) (T, http.Header, error) {
 	var decoded T
 	// Keep the exact forward that delivered the response while reading its
 	// body. Other calls may have already refreshed the client endpoint.
 	response, lease, err := c.send(ctx, spec, reconnect)
 	if err != nil {
-		return decoded, err
+		return decoded, nil, err
 	}
 	defer runtime.KeepAlive(lease)
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return decoded, err
+		return decoded, nil, err
 	}
 	if err := json.Unmarshal(body, &decoded); err != nil {
-		return decoded, err
+		return decoded, nil, err
 	}
-	return decoded, nil
+	return decoded, response.Header, nil
 }
 
 // jsonBody is body serialized as the request's JSON.

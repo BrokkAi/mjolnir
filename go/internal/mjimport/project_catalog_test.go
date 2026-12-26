@@ -656,3 +656,38 @@ func TestAliasConsolidationPreservesTheAliasBundleSizing(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchSnapshotOmitsOriginCredentials(t *testing.T) {
+	const (
+		https     = "https://example.com/org/repo.git"
+		ssh       = "ssh://git@example.com/org/repo.git"
+		scp       = "git@example.com:org/repo.git"
+		authHTTPS = "https://user:secret@example.com/org/repo.git"
+		authSSH   = "ssh://git:secret@example.com/org/repo.git"
+	)
+	for _, tc := range []struct {
+		name, fetch string
+		pushes      []string
+		want        core.NetworkGitSource
+	}{
+		{"credentials", authHTTPS, []string{authHTTPS, authSSH}, core.NetworkGitSource{FetchURL: https, PushURLs: []string{https, ssh}}},
+		{"SSH logins", ssh, []string{ssh, scp}, core.NetworkGitSource{FetchURL: ssh, PushURLs: []string{ssh, scp}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			catalogGit(t, dir, "initialize checkout", "init", "-q")
+			catalogGit(t, dir, "add origin", "remote", "add", "origin", tc.fetch)
+			for _, push := range tc.pushes {
+				catalogGit(t, dir, "add push URL", "config", "--add", "remote.origin.pushurl", push)
+			}
+			bundle := core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{{ID: "project", Local: &dir, Destination: "project"}}}
+			project, err := Snapshot(&bundle, core.ProcessExecutor{}, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := project.NetworkSources["project"]; !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("network source = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

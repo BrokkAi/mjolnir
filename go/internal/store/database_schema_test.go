@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = mirrorManifestRevision
+const minimumCompatibleVersion int64 = moveRefusalRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -2834,6 +2834,19 @@ func restoreV162Targets(t testing.TB, connection *Connection) {
             PRAGMA foreign_keys=ON;`)
 }
 
+// rewindSchemaMetadata restores the ledger and compatibility floor when
+// a fixture has already restored the earlier schema on an open connection.
+func rewindSchemaMetadata(t testing.TB, connection Queryer, version int64) {
+	t.Helper()
+	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
+	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
+	if version >= mirrorManifestRevision && version < moveRefusalRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", mirrorManifestRevision)
+	} else if version >= compatibilityMetadataVersion {
+		schemaTestExec(t, connection, `UPDATE schema_compatibility SET minimum_compatible_version=min(minimum_compatible_version, ?1)`, version)
+	}
+}
+
 // stampSchemaVersion rewrites a store's recorded schema version the way
 // another build's migration ladder would, and forgets that this process
 // verified it.
@@ -2844,6 +2857,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < unplacedWorkersIndexRevision {
+		schemaTestExec(t, connection, "DROP INDEX IF EXISTS environment_workers_unplaced")
+	}
 	if version < mirrorManifestRevision {
 		schemaTestExecWhenColumn(t, connection, "session_mirrors", "manifest_sha256", "ALTER TABLE session_mirrors DROP COLUMN manifest_sha256")
 	}
@@ -3035,11 +3051,7 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 	if version < 93 {
 		schemaTestExecWhenColumn(t, connection, "session_turn_selections", "profile", `ALTER TABLE session_turn_selections DROP COLUMN profile;`)
 	}
-	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
-	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
-	if version >= compatibilityMetadataVersion {
-		schemaTestExec(t, connection, `UPDATE schema_compatibility SET minimum_compatible_version=min(minimum_compatible_version, ?1)`, version)
-	}
+	rewindSchemaMetadata(t, connection, version)
 	// Rewinding before the brief-writer fence restores the historical
 	// floor, including compatible revisions 133 through 135.
 	if 132 <= version && version < 136 {
@@ -3526,7 +3538,7 @@ func TestPendingQuestionWordsForwardMigration(t *testing.T) {
 	schemaTestMust(t, SaveMaterializedSessionTo(path, &saved))
 	previous := schemaTestOpen(t, path)
 	schemaTestExec(t, previous, "ALTER TABLE materialized_sessions DROP COLUMN pending_elicitation_words")
-	schemaTestExec(t, previous, fmt.Sprintf("DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", elicitationWordsRevision-1))
+	rewindSchemaMetadata(t, previous, elicitationWordsRevision-1)
 	schemaTestMust(t, previous.Close())
 	connection := schemaTestWriter(t, path)
 	schemaTestExpectState(t, schemaTestState(t, connection), schemaVersion, minimumCompatibleVersion)
@@ -4334,6 +4346,140 @@ func TestPromptHistoryKeepsTopLevelPromptsAndItsIndexFollowsPreviousWriters(t *t
 		t.Fatalf("a destroyed session's prompt is not stored: %d", count)
 	}
 	if _, err := connection.Exec(`INSERT INTO prompt_history_text(prompt_history_text) VALUES ('integrity-check')`); err != nil {
+		t.Fatalf("the index agrees with prompt_history: %v", err)
+	}
+}
+
+func TestPromptSearchMatchesStoredPromptsAsDrawnAndKeepsThemAsWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	connection := schemaTestWriter(t, path)
+	// Rewind to the revision before, whose index read the prompt as written.
+	schemaTestExec(t, connection, `DROP TRIGGER prompt_history_text_insert;
+                 DROP TRIGGER prompt_history_text_delete;
+                 DROP TRIGGER prompt_history_text_update;
+                 DROP TABLE prompt_history_text;
+                 ALTER TABLE prompt_history DROP COLUMN search_text;
+                 ALTER TABLE prompt_history DROP COLUMN drawn_text;
+                 CREATE VIRTUAL TABLE prompt_history_text USING fts5(
+                     text, content='prompt_history', content_rowid='history_id',
+                     tokenize='trigram');
+                 CREATE TRIGGER prompt_history_text_insert
+                     AFTER INSERT ON prompt_history BEGIN
+                         INSERT INTO prompt_history_text(rowid, text)
+                             VALUES (new.history_id, new.text);
+                     END;
+                 CREATE TRIGGER prompt_history_text_delete
+                     AFTER DELETE ON prompt_history BEGIN
+                         INSERT INTO prompt_history_text(prompt_history_text, rowid, text)
+                             VALUES ('delete', old.history_id, old.text);
+                     END;
+                 CREATE TRIGGER prompt_history_text_update
+                     AFTER UPDATE OF text ON prompt_history BEGIN
+                         INSERT INTO prompt_history_text(prompt_history_text, rowid, text)
+                             VALUES ('delete', old.history_id, old.text);
+                         INSERT INTO prompt_history_text(rowid, text)
+                             VALUES (new.history_id, new.text);
+                     END;`)
+	rewindSchemaMetadata(t, connection, promptHistoryDrawnRevision-1)
+	// What the older build stores, in plain SQL.
+	insert := func(ordinal int64, text string) {
+		t.Helper()
+		schemaTestExec(t, connection, `INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text)
+                     VALUES ('top', ?1, 'now', ?2)`, ordinal, text)
+	}
+	written := "find the nee\x1b[31mdle\x1b[0m in \u05e9\u200f.txt"
+	schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id, bundle_id, created_at)
+                     VALUES ('top', 'project', 'now');
+                 INSERT INTO sessions(session_id, title, harness_kind, last_profile,
+                                      target_template_id, state, updated_at)
+                     VALUES ('top', 'top', 'codex', 'codex', 'local', 'error', 'now');`)
+	insert(1, written)
+	insert(2, "plain haystack")
+	schemaTestMust(t, connection.Close())
+	forgetVerifiedSchema(path)
+
+	connection = schemaTestWriter(t, path)
+	state := schemaTestState(t, connection)
+	if state.revision != schemaVersion {
+		t.Fatalf("revision %d", state.revision)
+	}
+	if err := state.ensureSupportedBy(minimumCompatibleVersion); err != nil {
+		t.Fatalf("the store is readable at the compatibility floor: %v", err)
+	}
+	expectMatching := func(query string, expected ...string) {
+		t.Helper()
+		found := schemaTestTexts(t, connection, `SELECT p.text FROM prompt_history_text f
+                     JOIN prompt_history p ON p.history_id = f.rowid
+                     WHERE prompt_history_text MATCH ?1 ORDER BY f.rowid`, query)
+		if !slices.Equal(found, expected) {
+			t.Fatalf("%s matched %q, want %q", query, found, expected)
+		}
+	}
+	// Stored prompts keep their text and are found by the words they draw.
+	expectMatching(`"needle"`, written)
+	expectMatching("\"\u05e9.txt\"", written)
+	expectMatching(`"[31m"`)
+	expectMatching(`"haystack"`, "plain haystack")
+	if drawn := schemaTestTexts(t, connection, `SELECT COALESCE(drawn_text, 'NULL') FROM prompt_history ORDER BY history_id`); !slices.Equal(drawn, []string{"find the needle in \u05e9.txt", "NULL"}) {
+		t.Fatalf("drawn_text = %q", drawn)
+	}
+
+	// An older build's insert leaves drawn_text empty and is found as
+	// written; its delete removes the index entry of a prompt stored drawn.
+	insert(3, "older build's nee\x1b[1mdle")
+	expectMatching(`"older"`, "older build's nee\x1b[1mdle")
+	schemaTestExec(t, connection, `DELETE FROM prompt_history WHERE event_ordinal = 1`)
+	expectMatching(`"needle"`)
+	if _, err := connection.Exec(`INSERT INTO prompt_history_text(prompt_history_text, rank) VALUES ('integrity-check', 1)`); err != nil {
+		t.Fatalf("the index agrees with prompt_history: %v", err)
+	}
+	// Destroying the session removes the rest from the index.
+	schemaTestExec(t, connection, `DELETE FROM sessions WHERE session_id = 'top'`)
+	expectMatching(`"older"`)
+	expectMatching(`"haystack"`)
+}
+
+// The backfill reads the history in batches; every batch boundary falls
+// between prompts that need a drawn form and prompts that do not.
+func TestPromptDrawnBackfillCoversEveryBatch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	connection := schemaTestWriter(t, path)
+	schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id, bundle_id, created_at)
+                     VALUES ('top', 'project', 'now');
+                 INSERT INTO sessions(session_id, title, harness_kind, last_profile,
+                                      target_template_id, state, updated_at)
+                     VALUES ('top', 'top', 'codex', 'codex', 'local', 'error', 'now');`)
+	prompts := []string{
+		"plain one",
+		"nee\x1b[31mdle two",
+		"plain three",
+		"nee\u200fdle four",
+		"nee\x1b]0;title\x07dle five",
+		"plain six",
+		"nee\x1b[1mdle seven",
+	}
+	// As an older build stores them, without drawn_text.
+	for ordinal, text := range prompts {
+		schemaTestExec(t, connection, `INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text)
+                     VALUES ('top', ?1, 'now', ?2)`, ordinal+1, text)
+	}
+	tx, err := connection.BeginWith(TransactionImmediate)
+	schemaTestMust(t, err)
+	schemaTestMust(t, backfillPromptDrawnText(tx, 2))
+	schemaTestMust(t, tx.Commit())
+
+	drawn := schemaTestTexts(t, connection, `SELECT COALESCE(drawn_text, 'NULL') FROM prompt_history ORDER BY history_id`)
+	want := []string{"NULL", "needle two", "NULL", "needle four", "needle five", "NULL", "needle seven"}
+	if !slices.Equal(drawn, want) {
+		t.Fatalf("drawn_text = %q, want %q", drawn, want)
+	}
+	found := schemaTestTexts(t, connection, `SELECT p.text FROM prompt_history_text f
+                 JOIN prompt_history p ON p.history_id = f.rowid
+                 WHERE prompt_history_text MATCH '"needle"' ORDER BY f.rowid`)
+	if !slices.Equal(found, []string{prompts[1], prompts[3], prompts[4], prompts[6]}) {
+		t.Fatalf("needle matched %q", found)
+	}
+	if _, err := connection.Exec(`INSERT INTO prompt_history_text(prompt_history_text, rank) VALUES ('integrity-check', 1)`); err != nil {
 		t.Fatalf("the index agrees with prompt_history: %v", err)
 	}
 }
@@ -5771,13 +5917,16 @@ BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
 		t.Fatalf("preserved row = %q", got)
 	}
 	for _, tc := range []struct {
-		query string
-		want  []string
+		query     string
+		want      []string
+		arguments []any
 	}{
-		{pruneLegacyStartupStepsSQL, []string{"SCAN startup_steps USING INDEX startup_steps_session_sequence"}},
-		{pruneSupersededStartupStepsSQL, []string{"SCAN old USING COVERING INDEX startup_steps_session_sequence", "SEARCH latest USING COVERING INDEX startup_steps_session_sequence"}},
+		{pruneLegacyStartupStepsSQL, []string{"SCAN startup_steps USING INDEX startup_steps_session_sequence"}, nil},
+		{pruneSupersededStartupStepsSQL, []string{"SCAN old USING COVERING INDEX startup_steps_session_sequence", "SEARCH latest USING COVERING INDEX startup_steps_session_sequence"}, nil},
+		{nextStartupStepSessionSQL, []string{"SEARCH step USING COVERING INDEX startup_steps_session_sequence (session_id>?)"}, []any{""}},
+		{pruneOrphanedStartupStepsSQL, []string{"SEARCH startup_steps USING COVERING INDEX startup_steps_session_sequence (session_id=?)"}, []any{"", 1}},
 	} {
-		rows, err := connection.Query("EXPLAIN QUERY PLAN " + tc.query)
+		rows, err := connection.Query("EXPLAIN QUERY PLAN "+tc.query, tc.arguments...)
 		schemaTestMust(t, err)
 		var details []string
 		for rows.Next() {
@@ -5789,6 +5938,9 @@ BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
 		schemaTestMust(t, rows.Err())
 		schemaTestMust(t, rows.Close())
 		plan := strings.Join(details, "\n")
+		if strings.Contains(plan, "TEMP B-TREE") {
+			t.Fatalf("query sorts its rows: %s", plan)
+		}
 		for _, want := range tc.want {
 			if !strings.Contains(plan, want) {
 				t.Fatalf("query plan missing %q: %s", want, plan)
@@ -6023,7 +6175,25 @@ func TestEc2TerminatedOperationsForwardMigration(t *testing.T) {
 	stampSchemaVersion(t, path, ec2TerminatedOperationsRevision-1)
 	db = schemaTestWriter(t, path)
 	defer db.Close()
-	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, mirrorManifestRevision)
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+}
+
+// A Move may now record its refusal, which older strict Move decoders reject,
+// so the migration raises the floor past every build that cannot read it.
+func TestMoveRefusalForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	db := schemaTestWriter(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, moveRefusalRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, schemaVersion, moveRefusalRevision)
+	schemaTestIncompatible(t, state.ensureSupportedBy(moveRefusalRevision-1), moveRefusalRevision)
 	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
 		t.Fatal("migrated store differs from fresh schema")
 	}
@@ -6040,7 +6210,7 @@ func TestEc2ReplacementFencedForwardMigration(t *testing.T) {
 	stampSchemaVersion(t, path, 228)
 	db = schemaTestWriter(t, path)
 	defer db.Close()
-	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, mirrorManifestRevision)
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
 	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
 		t.Fatal("migrated store differs from fresh schema")
 	}
@@ -6048,6 +6218,35 @@ func TestEc2ReplacementFencedForwardMigration(t *testing.T) {
 		row, found, err := loadEc2TerminatedOperationWith(db, op)
 		if err != nil || !found || row.ReplacementFenced != (op == "old") {
 			t.Fatalf("%s: %+v %v", op, row, err)
+		}
+	}
+}
+
+func TestProjectOriginCredentialsForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	db := schemaTestWriter(t, path)
+	const fetch = "https://user:secret@Example.COM:443/org/./repo.git"
+	const push = "ssh://git:secret@example.com/~/../org/repo.git"
+	const ssh = "ssh://git@example.com/~/../org/repo.git"
+	const scp = "git@example.com:org/repo.git"
+	const format = `{"bundle":{"primary_repo":"repo","repositories":[{"id":"repo","destination":"repo","github":"org/repo"},{"id":"other","destination":"other","github":%q,"extra":true}]},"identities":{},"extra":{"keep":42},"network_sources":{"repo":{"fetch_url":%q,"push_urls":[%q,%q,%q]}}}`
+	raw := fmt.Sprintf(format, push, fetch, push, ssh, scp)
+	schemaTestExec(t, db, "INSERT INTO project_catalog(bundle_id,project_key,snapshot_json) VALUES('project','key',?)", raw)
+	schemaTestExec(t, db, "INSERT INTO project_aliases(bundle_id,canonical_id,snapshot_json) VALUES('alias','project',?)", raw)
+	schemaTestExec(t, db, "INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES('session','project','now')")
+	schemaTestExec(t, db, `INSERT INTO sessions(session_id,title,harness_kind,last_profile,target_template_id,state,updated_at,project_json)
+ VALUES('session','session','codex','codex','local','stopped','now',?)`, raw)
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, projectOriginCredentialsRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	var want map[string]any
+	schemaTestMust(t, json.Unmarshal([]byte(fmt.Sprintf(format, ssh, "https://Example.COM:443/org/./repo.git", ssh, ssh, scp)), &want))
+	for _, query := range []string{"SELECT project_json FROM sessions", "SELECT snapshot_json FROM project_catalog", "SELECT snapshot_json FROM project_aliases"} {
+		var got map[string]any
+		schemaTestMust(t, json.Unmarshal([]byte(schemaTestText(t, db, query)), &got))
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v, want %v", query, got, want)
 		}
 	}
 }

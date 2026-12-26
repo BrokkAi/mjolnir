@@ -1391,12 +1391,7 @@ func generatedCommands(root string, paths []string, seed uint64) {
 			snapGit(directory, "add", "-u")
 			snapGit(directory, "commit", "--allow-empty", "-m", fmt.Sprintf("generated %d", step))
 		case 3:
-			message := fmt.Sprintf("seed %d stash %d", seed, step)
-			if step%3 == 0 {
-				snapGit(directory, "stash", "push", "-u", "-m", message)
-			} else {
-				snapGit(directory, "stash", "push", "-m", message)
-			}
+			snapStash(directory, step%3 == 0, fmt.Sprintf("seed %d stash %d", seed, step))
 		case 4:
 			snapGit(directory, "tag", "-a", fmt.Sprintf("tag-%d", step), "-m", fmt.Sprintf("seed %d", seed))
 		case 5:
@@ -1555,14 +1550,11 @@ func forEachSeed(t *testing.T, first, last uint64, body func(t *testing.T, seed 
 	}
 }
 
-// gitSupportsSHA256Stash is whether this Git can `stash push` in a SHA-256
-// repository. Some packaged Git 2.43 builds answer "Cannot save the current
-// status"; `git stash create` works there, but it cannot represent an
-// untracked stash, so the property matrix runs those seeds as SHA-1 instead.
-// Git 2.39 cannot build the fixture: it clones an empty SHA-256 repository as
-// SHA-1.
-var gitSupportsSHA256Stash = sync.OnceValue(func() bool {
-	directory, err := os.MkdirTemp("", "sha256-stash-probe")
+// gitClonesEmptySHA256 is whether this Git clones an empty SHA-256
+// repository as SHA-256. Git 2.39 clones it as SHA-1 and cannot build the
+// fixture, so the property matrix runs those seeds as SHA-1 there.
+var gitClonesEmptySHA256 = sync.OnceValue(func() bool {
+	directory, err := os.MkdirTemp("", "sha256-clone-probe")
 	if err != nil {
 		panic(err)
 	}
@@ -1571,38 +1563,53 @@ var gitSupportsSHA256Stash = sync.OnceValue(func() bool {
 	checkout := filepath.Join(directory, "source")
 	snapGit(directory, "init", "--bare", "--initial-branch=main", "--object-format=sha256", origin)
 	snapGit(directory, "clone", origin, checkout)
-	if snapGit(checkout, "rev-parse", "--show-object-format") != "sha256" {
-		fmt.Fprintln(os.Stderr, "this git cannot clone an empty SHA-256 repository; running those seeds as SHA-1")
-		return false
+	if snapGit(checkout, "rev-parse", "--show-object-format") == "sha256" {
+		return true
 	}
-	snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("first\nsecond\nthird\n"), 0o644))
-	snapGit(checkout, "add", "file")
-	snapGit(checkout, "commit", "-m", "base")
-	snapGit(checkout, "push", "origin", "main")
-	snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte("probe\n"), 0o644))
-	output, err := fileGit{}.Run(checkout, &GitCommand{Arguments: []string{"stash", "push", "-m", "probe"}})
-	supported := err == nil && output.Status == 0
-	if !supported {
-		fmt.Fprintln(os.Stderr, "this git cannot stash in a SHA-256 repository; running those seeds as SHA-1")
-	}
-	return supported
+	fmt.Fprintln(os.Stderr, "this git cannot clone an empty SHA-256 repository; running those seeds as SHA-1")
+	return false
 })
+
+// snapStash saves the changes in directory as `git stash push -m message`
+// does, with -u when untracked is set. In a SHA-256 repository it uses
+// `stash create` and `update-ref` instead (#3049). From Git 2.43 on,
+// do_store_stash in builtin/stash.c writes the 65-byte hex name of a SHA-256
+// commit into a 64-byte buffer. In Ubuntu's Git 2.43.0 the stray NUL clears
+// the first byte of the stash commit ID that `stash push` then stores, so the
+// push fails with "Cannot save the current status" unless the ID starts with
+// 00. `stash create` cannot save untracked files, so a SHA-256 stash holds
+// tracked changes only.
+func snapStash(directory string, untracked bool, message string) {
+	if snapGit(directory, "rev-parse", "--show-object-format") != "sha256" {
+		arguments := []string{"stash", "push", "-m", message}
+		if untracked {
+			arguments = []string{"stash", "push", "-u", "-m", message}
+		}
+		snapGit(directory, arguments...)
+		return
+	}
+	commit := snapGit(directory, "stash", "create", message)
+	if commit == "" {
+		return
+	}
+	subject := snapGit(directory, "show", "-s", "--format=%s", commit)
+	snapGit(directory, "update-ref", "--create-reflog", "-m", subject, "refs/stash", commit)
+	snapGit(directory, "reset", "--hard", "--quiet")
+}
 
 func TestSeededGitRoundTripAfterSourceDeletionAndRawImmutability(t *testing.T) {
 	t.Parallel()
 	forEachSeed(t, 1, 32, func(t *testing.T, seed uint64) {
 		t.Logf("snapshot property seed=%d", seed)
-		// Some packaged Git 2.43 builds cannot stash in a SHA-256
-		// repository; keep the rest of the matrix running there.
 		format := "sha1"
-		if seed%8 == 0 && gitSupportsSHA256Stash() {
+		if seed%8 == 0 && gitClonesEmptySHA256() {
 			format = "sha256"
 		}
 		r := newSnapRepoWithFormat(t, format)
 		snapGit(r.checkout, "fetch", "origin")
 		snapGit(r.checkout, "branch", "user-before-launch")
 		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("baseline stash\n"), 0o644))
-		snapGit(r.checkout, "stash", "push", "-m", "baseline stash")
+		snapStash(r.checkout, false, "baseline stash")
 		snapMustDo(RecordLaunch(fileGit{}, r.checkout, "property"))
 		launch := snapMust(ReadLaunchRecord(fileGit{}, r.checkout, "property"))
 		if launch == nil {
@@ -2115,31 +2122,156 @@ func TestIntegrationReviewLegacyGitPreservesQuotedNestedWorktreePaths(t *testing
 // Hard-won: 1d7cc60a7: consecutive identical stash OIDs did not create consecutive reflog entries.
 func TestRestoreEdgeAdjacentStashEntriesPreserveEveryOIDAndMessage(t *testing.T) {
 	t.Parallel()
-	root := newSnapRepo(t)
-	snapMustDo(os.WriteFile(filepath.Join(root.checkout, "file"), []byte("stash A\n"), 0o644))
-	a := snapGit(root.checkout, "stash", "create")
-	snapMustDo(os.WriteFile(filepath.Join(root.checkout, "file"), []byte("stash B\n"), 0o644))
-	b := snapGit(root.checkout, "stash", "create")
-	snapGit(root.checkout, "stash", "store", "-m", "oldest A", a)
-	for _, message := range []string{"middle A", "newest A"} {
-		snapGit(root.checkout, "stash", "store", "-m", "temporary B", b)
-		snapGit(root.checkout, "stash", "store", "-m", message, a)
-		snapGit(root.checkout, "stash", "drop", "stash@{1}")
+	formats := []string{"sha1"}
+	if gitClonesEmptySHA256() {
+		formats = append(formats, "sha256")
 	}
-	snapGit(root.checkout, "reset", "--hard", "HEAD")
-	before := snapMust(readStash(fileGit{}, root.checkout))
-	if len(before) != 3 {
-		t.Fatalf("stash %+v", before)
+	for _, format := range formats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			root := newSnapRepoWithFormat(t, format)
+			snapMustDo(os.WriteFile(filepath.Join(root.checkout, "file"), []byte("stash A\n"), 0o644))
+			a := snapGit(root.checkout, "stash", "create")
+			snapMustDo(os.WriteFile(filepath.Join(root.checkout, "file"), []byte("stash B\n"), 0o644))
+			b := snapGit(root.checkout, "stash", "create")
+			// `git stash store` cannot store a SHA-256 stash (#3049).
+			store := func(message, commit string) {
+				arguments := []string{"update-ref", "--create-reflog"}
+				if message != "" {
+					arguments = append(arguments, "-m", message)
+				}
+				snapGit(root.checkout, append(arguments, "refs/stash", commit)...)
+			}
+			store("oldest A", a)
+			for _, message := range []string{"", "newest A"} {
+				store("temporary B", b)
+				store(message, a)
+				snapGit(root.checkout, "stash", "drop", "stash@{1}")
+			}
+			snapGit(root.checkout, "reset", "--hard", "HEAD")
+			before := snapMust(readStash(fileGit{}, root.checkout))
+			if len(before) != 3 || before[1].Message != "" {
+				t.Fatalf("stash %+v", before)
+			}
+			for _, entry := range before {
+				if entry.Commit != a {
+					t.Fatalf("stash %+v", before)
+				}
+			}
+			snapshot := root.capture(CheckoutOwnershipManaged())
+			restored := root.restore(snapshot)
+			if got := snapMust(readStash(fileGit{}, restored)); !reflect.DeepEqual(got, before) {
+				t.Fatalf("restored stash %+v != %+v", got, before)
+			}
+			// update-ref stores any object; one that is no commit would hide
+			// the whole stash from Git.
+			if err := storeStash(fileGit{}, restored, snapGit(restored, "rev-parse", "HEAD^{tree}"), "a tree"); err == nil {
+				t.Fatal("stored a tree in the stash")
+			}
+			if got := snapMust(readStash(fileGit{}, restored)); !reflect.DeepEqual(got, before) {
+				t.Fatalf("stash after a refused entry %+v != %+v", got, before)
+			}
+		})
 	}
-	for _, entry := range before {
-		if entry.Commit != a {
-			t.Fatalf("stash %+v", before)
+}
+
+// stoppedGit is the system Git without an identity and with signed commits
+// configured, as a user's repository can be. The command that stop matches
+// fails without running, as it does when the process is killed or the ref is
+// locked.
+type stoppedGit struct {
+	global string
+	stop   func(arguments []string) bool
+}
+
+func (g stoppedGit) Run(path string, command *GitCommand) (GitOutput, error) {
+	if g.stop != nil && g.stop(command.Arguments) {
+		return GitOutput{Status: 1, Stderr: []byte("fatal: stopped by the test\n")}, nil
+	}
+	configured := *command
+	configured.Arguments = append([]string{"-c", "commit.gpgsign=true", "-c", "gpg.program=false"}, command.Arguments...)
+	configured.Env = append([][2]string{
+		{"GIT_CONFIG_GLOBAL", g.global},
+		{"GIT_CONFIG_NOSYSTEM", "1"},
+		{"GIT_AUTHOR_NAME", ""},
+		{"GIT_AUTHOR_EMAIL", ""},
+		{"GIT_COMMITTER_NAME", ""},
+		{"GIT_COMMITTER_EMAIL", ""},
+	}, command.Env...)
+	return SystemGit{}.Run(path, &configured)
+}
+
+// A repeated stash entry first moves refs/stash away from the commit. A
+// restore that stops after that move must leave every earlier entry listed
+// and refs/stash on a commit (#3082).
+func TestRepeatedStashEntryStoppedMidwayKeepsEveryEntryListed(t *testing.T) {
+	t.Parallel()
+	formats := []string{"sha1"}
+	if gitClonesEmptySHA256() {
+		formats = append(formats, "sha256")
+	}
+	stops := map[string]func([]string) bool{
+		"finished":                 nil,
+		"stopped at the re-add":    func(arguments []string) bool { return slices.Contains(arguments, "--create-reflog") },
+		"stopped at reflog delete": func(arguments []string) bool { return slices.Contains(arguments, "reflog") },
+	}
+	for _, format := range formats {
+		for _, tip := range []string{"stash", "root commit"} {
+			for _, stop := range slices.Sorted(maps.Keys(stops)) {
+				t.Run(format+"/"+tip+"/"+stop, func(t *testing.T) {
+					t.Parallel()
+					root := newSnapRepoWithFormat(t, format)
+					checkout := root.checkout
+					// `git stash store` cannot store a SHA-256 stash (#3049).
+					store := func(message, commit string) {
+						snapGit(checkout, "update-ref", "--create-reflog", "-m", message, "refs/stash", commit)
+					}
+					for _, content := range []string{"stash A\n", "stash B\n"} {
+						snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte(content), 0o644))
+						store(content, snapGit(checkout, "stash", "create"))
+					}
+					if tip == "root commit" {
+						store("root", snapGit(checkout, "rev-parse", "HEAD"))
+					}
+					snapGit(checkout, "reset", "--hard", "HEAD")
+					repeated := snapGit(checkout, "rev-parse", "refs/stash")
+					before := snapMust(readStash(fileGit{}, checkout))
+					global := filepath.Join(t.TempDir(), "gitconfig")
+					snapMustDo(os.WriteFile(global, nil, 0o644))
+
+					err := storeStash(stoppedGit{global: global, stop: stops[stop]}, checkout, repeated, "")
+					if stops[stop] == nil {
+						if err != nil {
+							t.Fatal(err)
+						}
+						want := append([]SnapshotStashEntry{{Commit: repeated}}, before...)
+						if got := snapMust(readStash(fileGit{}, checkout)); !reflect.DeepEqual(got, want) {
+							t.Fatalf("stash %+v, want %+v", got, want)
+						}
+						return
+					}
+					if err == nil {
+						t.Fatal("a stopped store succeeded")
+					}
+					tip := snapGit(checkout, "rev-parse", "refs/stash")
+					if !snapMust(namesCommit(fileGit{}, checkout, tip)) {
+						t.Fatalf("refs/stash names %s, which is not a commit", tip)
+					}
+					listed := strings.Fields(snapGit(checkout, "stash", "list", "--format=%H"))
+					if len(listed) < len(before) {
+						t.Fatalf("stash list %q hides entries of %+v", listed, before)
+					}
+					for index, entry := range before {
+						if got := listed[len(listed)-len(before)+index]; got != entry.Commit {
+							t.Fatalf("stash list %q, want it to end with %+v", listed, before)
+						}
+					}
+					if _, err := readStash(fileGit{}, checkout); err != nil {
+						t.Fatalf("stash after a stopped store cannot be read: %v", err)
+					}
+				})
+			}
 		}
-	}
-	snapshot := root.capture(CheckoutOwnershipManaged())
-	restored := root.restore(snapshot)
-	if got := snapMust(readStash(fileGit{}, restored)); !reflect.DeepEqual(got, before) {
-		t.Fatalf("restored stash %+v != %+v", got, before)
 	}
 }
 
@@ -3710,6 +3842,48 @@ func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *test
 	again := snapMust(ResolveSafeSuspendBlockers(fileGit{}, []RepositoryInput{input}))
 	if len(again.ClearedHiddenPaths) != 0 || len(again.MovedWorktrees) != 0 {
 		t.Fatalf("%+v", again)
+	}
+}
+
+// The retained preview lists repositories that replace tracked files even
+// when Git skips those files. Checked-out submodules stay out of the list.
+func TestRetainedPreviewListsRepositoriesReplacingHiddenFiles(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	var want []string
+	for _, flag := range []string{"visible", "skip-worktree", "assume-unchanged"} {
+		dir, separate := flag+"-directory", flag+"-separate"
+		for _, name := range []string{dir, separate} {
+			snapMustDo(os.WriteFile(filepath.Join(r.checkout, name), nil, 0o644))
+			want = append(want, name+"/")
+		}
+		snapGit(r.checkout, "add", dir, separate)
+		if flag != "visible" {
+			sub := flag + "-sub"
+			snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, sub)
+			snapGit(r.checkout, "update-index", "--"+flag, dir, separate, sub)
+		}
+	}
+	snapGit(r.checkout, "commit", "-m", "tracked files and submodules")
+	for _, dir := range want {
+		path := filepath.Join(r.checkout, strings.TrimSuffix(dir, "/"))
+		snapMustDo(os.Remove(path))
+		if strings.HasSuffix(path, "-separate") {
+			snapGit(r.checkout, "init", "-q", "--separate-git-dir", t.TempDir(), path)
+		} else {
+			snapGit(r.checkout, "init", "-q", path)
+		}
+	}
+	snapGit(r.checkout, "remote", "rename", "origin", "kept")
+	inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
+	kept := snapMust(SessionInventory(fileGit{}, inputs))["root"]
+	var got []string
+	for _, path := range kept.Untracked {
+		got = append(got, path.Path)
+	}
+	slices.Sort(want)
+	if !kept.InPlaceOnly || !slices.Equal(got, want) {
+		t.Fatalf("in place %t, untracked %q, want in place with %q", kept.InPlaceOnly, got, want)
 	}
 }
 

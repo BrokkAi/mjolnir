@@ -990,10 +990,13 @@ func acquireStoreInitLock(key string) (*sync.RWMutex, func()) {
 // immediate parent directory may not exist yet, so canonicalize the nearest
 // existing ancestor and reattach any missing trailing segments; symlinked
 // temp roots (such as /var -> /private/var on macOS) then resolve to the same
-// key before and after directory creation.
+// key before and after directory creation. A `..` after a link is resolved
+// first, as the system resolves it, because the parent and the walk below
+// remove `name/..` as text.
 func schemaCacheKey(path string) string {
-	parent, ok := schemaPathParent(path)
-	name := filepath.Base(path)
+	resolved := core.ResolveParentSteps(path)
+	parent, ok := schemaPathParent(resolved)
+	name := filepath.Base(resolved)
 	if !ok || parent == "" || name == ".." || name == "." || name == string(filepath.Separator) {
 		return path
 	}
@@ -6752,6 +6755,73 @@ PRAGMA user_version=%[1]d;`, startupRefusalWordsRevision)); err != nil {
 		}
 	}
 
+	// Compatible: the index changes only an access path. Older builds do not
+	// name it, and SQLite maintains it on their writes.
+	if version < unplacedWorkersIndexRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			if _, err := tx.Exec(fmt.Sprintf(`CREATE INDEX IF NOT EXISTS environment_workers_unplaced
+    ON environment_workers(kind, target_template_id) WHERE machine_id IS NULL;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older readers and writers already accept credential-free Git URLs in these fields.
+	if version < projectOriginCredentialsRevision {
+		if err := migrateProjectOriginCredentials(connection); err != nil {
+			return err
+		}
+	}
+
+	// Breaking: older daemons strictly decode session_moves.operation_json
+	// and would treat a Move containing refusal as absent. O(1) metadata
+	// change only, since older rows already decode without the field.
+	if version < moveRefusalRevision {
+		if err := func() error {
+			transaction, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer transaction.Rollback()
+			if _, err := transaction.Exec(fmt.Sprintf(`UPDATE schema_compatibility SET minimum_compatible_version = %[1]d WHERE singleton = 1;
+             INSERT INTO schema_migrations(version, applied_at)
+                 VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+             PRAGMA user_version=%[1]d;`, moveRefusalRevision)); err != nil {
+				return err
+			}
+			return transaction.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: `text` keeps the prompt as written, which recall puts back,
+	// so older readers read the same rows. A nullable `drawn_text` holds the
+	// prompt as drawn where that differs, and the search index now reads the
+	// VIRTUAL generated column `search_text`, COALESCE(drawn_text, text): a
+	// visible word with a colour code or a bidirectional mark inside it is
+	// found. An older build's insert lists its columns and leaves `drawn_text`
+	// NULL, so it is indexed as written, as before; its deletes and destroys
+	// fire the same triggers. Older builds read and write no other column and
+	// never name the index's column. `prompt_history` holds only top-level
+	// prompts, so reading it once to fill `drawn_text` and rebuilding the
+	// index, as revision 116 did, is short.
+	if version < promptHistoryDrawnRevision {
+		if err := migratePromptHistoryDrawn(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -7896,4 +7966,262 @@ func migratePriorityRedesign(c *Connection) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func migrateProjectOriginCredentials(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, snapshot := range []struct{ table, column string }{
+		{"sessions", "project_json"},
+		{"project_catalog", "snapshot_json"},
+		{"project_aliases", "snapshot_json"},
+	} {
+		table, column := snapshot.table, snapshot.column
+		// A URL with credentials has an '@' in its authority.
+		rows, err := tx.Query(fmt.Sprintf("SELECT rowid,%[1]s FROM %[2]s WHERE %[1]s IS NOT NULL AND instr(%[1]s, '@') > 0", column, table))
+		if err != nil {
+			return err
+		}
+		updates := map[int64]string{}
+		for rows.Next() {
+			var id int64
+			var raw string
+			if err := rows.Scan(&id, &raw); err != nil {
+				rows.Close()
+				return err
+			}
+			clean, err := redactProjectOrigins(raw)
+			if err != nil {
+				rows.Close()
+				return fmt.Errorf("redact %s row %d: %w", table, id, err)
+			}
+			if clean != raw {
+				updates[id] = clean
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for id, clean := range updates {
+			if _, err := tx.Exec(fmt.Sprintf("UPDATE %s SET %s=? WHERE rowid=?", table, column), clean, id); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, projectOriginCredentialsRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// redactProjectOrigins removes URL credentials from a stored project
+// snapshot: its accepted network sources, with the rule resolvers now apply,
+// and its repositories' configured sources, with the rule configuration
+// loading now applies, so both stay equal to what this build records. The
+// rest of the snapshot is kept as stored.
+func redactProjectOrigins(raw string) (string, error) {
+	var snapshot map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
+		return "", err
+	}
+	changed := false
+	if data, ok := snapshot["network_sources"]; ok {
+		var sources map[string]core.NetworkGitSource
+		if err := json.Unmarshal(data, &sources); err != nil {
+			return "", err
+		}
+		redacted := false
+		redact := func(url string) string {
+			clean := core.RedactOriginCredentials(url)
+			redacted = redacted || clean != url
+			return clean
+		}
+		for id, source := range sources {
+			source.FetchURL = redact(source.FetchURL)
+			for i, url := range source.PushURLs {
+				source.PushURLs[i] = redact(url)
+			}
+			sources[id] = source
+		}
+		if redacted {
+			encoded, err := databaseMarshalJSON(sources)
+			if err != nil {
+				return "", err
+			}
+			snapshot["network_sources"], changed = encoded, true
+		}
+	}
+	if data, ok := snapshot["bundle"]; ok {
+		encoded, redacted, err := redactBundleSources(data)
+		if err != nil {
+			return "", err
+		}
+		if redacted {
+			snapshot["bundle"], changed = encoded, true
+		}
+	}
+	if !changed {
+		return raw, nil
+	}
+	encoded, err := databaseMarshalJSON(snapshot)
+	return string(encoded), err
+}
+
+// redactBundleSources is a stored bundle with core.ProjectSource's
+// credential removal applied to each repository's `github` source.
+func redactBundleSources(data json.RawMessage) (json.RawMessage, bool, error) {
+	var bundle map[string]json.RawMessage
+	if err := json.Unmarshal(data, &bundle); err != nil {
+		return nil, false, err
+	}
+	stored, ok := bundle["repositories"]
+	if !ok {
+		return data, false, nil
+	}
+	var repositories []map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &repositories); err != nil {
+		return nil, false, err
+	}
+	changed := false
+	for _, repository := range repositories {
+		var source *string
+		if err := json.Unmarshal(repository["github"], &source); err != nil || source == nil {
+			continue
+		}
+		clean, stripped, err := core.ProjectSource(*source, core.ShorthandAllowed)
+		if err != nil || !stripped {
+			continue
+		}
+		encoded, err := databaseMarshalJSON(clean)
+		if err != nil {
+			return nil, false, err
+		}
+		repository["github"], changed = encoded, true
+	}
+	if !changed {
+		return data, false, nil
+	}
+	encoded, err := databaseMarshalJSON(repositories)
+	if err != nil {
+		return nil, false, err
+	}
+	bundle["repositories"] = encoded
+	encoded, err = databaseMarshalJSON(bundle)
+	return encoded, true, err
+}
+
+// migratePromptHistoryDrawn fills `drawn_text` for stored prompts and
+// rebuilds the prompt search index over `search_text`.
+func migratePromptHistoryDrawn(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if present, err := tableHasColumn(tx, "prompt_history", "drawn_text"); err != nil {
+		return err
+	} else if !present {
+		if _, err := tx.Exec("ALTER TABLE prompt_history ADD COLUMN drawn_text TEXT"); err != nil {
+			return err
+		}
+	}
+	// pragma_table_info leaves generated columns out.
+	var generated bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('prompt_history') WHERE name = 'search_text')`).Scan(&generated); err != nil {
+		return err
+	}
+	if !generated {
+		if _, err := tx.Exec(`ALTER TABLE prompt_history ADD COLUMN search_text TEXT
+    GENERATED ALWAYS AS (COALESCE(drawn_text, text)) VIRTUAL`); err != nil {
+			return err
+		}
+	}
+	if err := backfillPromptDrawnText(tx, promptDrawnBackfillBatch); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`DROP TRIGGER IF EXISTS prompt_history_text_insert;
+DROP TRIGGER IF EXISTS prompt_history_text_delete;
+DROP TRIGGER IF EXISTS prompt_history_text_update;
+DROP TABLE IF EXISTS prompt_history_text;
+CREATE VIRTUAL TABLE prompt_history_text USING fts5(
+    search_text, content='prompt_history', content_rowid='history_id',
+    tokenize='trigram');
+CREATE TRIGGER prompt_history_text_insert AFTER INSERT ON prompt_history BEGIN
+    INSERT INTO prompt_history_text(rowid, search_text)
+        VALUES (new.history_id, new.search_text);
+END;
+CREATE TRIGGER prompt_history_text_delete AFTER DELETE ON prompt_history BEGIN
+    INSERT INTO prompt_history_text(prompt_history_text, rowid, search_text)
+        VALUES ('delete', old.history_id, old.search_text);
+END;
+CREATE TRIGGER prompt_history_text_update AFTER UPDATE OF text, drawn_text ON prompt_history BEGIN
+    INSERT INTO prompt_history_text(prompt_history_text, rowid, search_text)
+        VALUES ('delete', old.history_id, old.search_text);
+    INSERT INTO prompt_history_text(rowid, search_text)
+        VALUES (new.history_id, new.search_text);
+END;
+INSERT INTO prompt_history_text(prompt_history_text) VALUES ('rebuild');
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, promptHistoryDrawnRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// promptDrawnBackfillBatch is how many prompts backfillPromptDrawnText reads
+// at a time, so the migration holds one batch of prompt text, not the whole
+// history.
+const promptDrawnBackfillBatch = 1000
+
+// backfillPromptDrawnText sets `drawn_text` on every stored prompt whose
+// drawn form differs, reading batch prompts at a time in history order. Each
+// batch's rows are closed before its updates run.
+func backfillPromptDrawnText(tx *Transaction, batch int) error {
+	type drawnPrompt struct {
+		id    int64
+		drawn string
+	}
+	var last int64
+	for first := true; ; first = false {
+		var rows *sql.Rows
+		var err error
+		if first {
+			rows, err = tx.Query(`SELECT history_id, text FROM prompt_history
+    WHERE drawn_text IS NULL ORDER BY history_id LIMIT ?1`, batch)
+		} else {
+			rows, err = tx.Query(`SELECT history_id, text FROM prompt_history
+    WHERE history_id > ?1 AND drawn_text IS NULL ORDER BY history_id LIMIT ?2`, last, batch)
+		}
+		if err != nil {
+			return err
+		}
+		scanned := 0
+		var changed []drawnPrompt
+		for rows.Next() {
+			var text string
+			if err := rows.Scan(&last, &text); err != nil {
+				rows.Close()
+				return err
+			}
+			scanned++
+			if drawn := promptDrawnText(text); drawn.Valid {
+				changed = append(changed, drawnPrompt{last, drawn.String})
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for _, prompt := range changed {
+			if _, err := tx.Exec("UPDATE prompt_history SET drawn_text = ?2 WHERE history_id = ?1", prompt.id, prompt.drawn); err != nil {
+				return err
+			}
+		}
+		if scanned < batch {
+			return nil
+		}
+	}
 }

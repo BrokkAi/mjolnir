@@ -234,11 +234,65 @@ type SessionStoragePaths struct {
 	Host       string
 	WorkerRoot string
 	Others     []string
+	// BuildCache is where the mbx cache the session recorded lives on Host.
+	// A full cache slows builds but does not stop the worker, so it is not
+	// among the paths a restart waits on (All).
+	BuildCache []string
 }
 
-// All lists the worker root followed by the other paths.
+// All lists the worker root followed by the other paths: what the worker and
+// its harness write to.
 func (p *SessionStoragePaths) All() []string {
 	return append([]string{p.WorkerRoot}, p.Others...)
+}
+
+// Measured is every path the session writes to, which the capacity poller and
+// the session's disk details measure: All and the build cache.
+func (p *SessionStoragePaths) Measured() []string {
+	return append(p.All(), p.BuildCache...)
+}
+
+// ViewIn is the board's view of the session's host, nil when views has none.
+func (p *SessionStoragePaths) ViewIn(views []TargetStorageView) *TargetStorageView {
+	for index := range views {
+		if views[index].Host == p.Host {
+			return &views[index]
+		}
+	}
+	return nil
+}
+
+// ProblemIn is the sentence for a full filesystem the worker or its harness
+// writes to, from the board views.
+func (p *SessionStoragePaths) ProblemIn(views []TargetStorageView) (string, bool) {
+	view := p.ViewIn(views)
+	if view == nil {
+		return "", false
+	}
+	return view.ProblemFor(p.All())
+}
+
+// SessionStorage is the storage paths of session, whose checkout is the one
+// its environment owner holds (a sub-agent works in its owner's). It fails when
+// the session recorded no target or this state has no binding for it, so a
+// caller never guesses from the record alone.
+func (s *StateState) SessionStorage(session *SessionRecord) (SessionStoragePaths, error) {
+	if session.Target == nil {
+		return SessionStoragePaths{}, fmt.Errorf("session %s has recorded no target", session.ID)
+	}
+	checkout, err := s.CheckoutForRecord(session.ID, session)
+	if err != nil {
+		return SessionStoragePaths{}, err
+	}
+	var projectDirectory *string
+	if directory, ok := checkout.ProjectDirectory(); ok {
+		projectDirectory = &directory
+	}
+	paths := SessionStoragePathsOf(session.Target, session.ID, projectDirectory)
+	if session.BuildCache != nil {
+		paths.BuildCache = session.BuildCache.HostPaths()
+	}
+	return paths, nil
 }
 
 // SessionStoragePathsOf is SessionStoragePaths for a recorded target

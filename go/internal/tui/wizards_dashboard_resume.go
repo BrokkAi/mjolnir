@@ -40,7 +40,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 				d.mode = ModeResume{wizard}
 				return DashboardActionNone{}
 			}
-			if request := d.moveDraw(wizard); request != nil {
+			if request := d.moveDraw(wizard); request != nil && !wizard.drawRefused(d) {
 				return d.drawMoveProfile(wizard, *request)
 			}
 		}
@@ -71,7 +71,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 			d.mode = ModeResume{wizard}
 			return DashboardActionNone{}
 		}
-		if request := d.moveDraw(wizard); request != nil {
+		if request := d.moveDraw(wizard); request != nil && !wizard.drawRefused(d) {
 			return d.drawMoveProfile(wizard, *request)
 		}
 		wizard.mounts.historySelection = 0
@@ -132,19 +132,36 @@ func (d *DashboardState) moveDraw(wizard *ResumeWizard) *client.ProviderProfileS
 		}
 		targetID = fixed
 	}
+	size, mounts, clearSize := wizard.moveContainerSettings(d, targetID)
+	// The directories the session will run with, which a sub-agent's Move
+	// does not name.
+	sent, _ := d.launchMounts(wizard)
+	request := client.ProviderProfileSelectionRequest{
+		TargetTemplateID: &targetID, MoveSessionID: &wizard.sessionID,
+		HasAdditionalMounts: len(sent) > 0,
+		AdditionalMounts:    mounts, ResourceAllocation: size, ClearResourceAllocation: clearSize,
+	}
+	settings := drawSettingsOf(&request)
 	picker := &wizard.picker
 	provider := picker.effectiveFocusedProvider(d)
-	// On the review the account belongs to its preparation, so a reload that
-	// changed nothing it needs does not take it away there.
+	// A reload alone preserves a reviewed account. A change to the
+	// workspace can make that account unusable even on the same target.
 	destinationStep := wizard.step == WizardStepProfile || wizard.step == WizardStepTarget
 	if provider == nil && picker.profile.ExpectedProvider != nil &&
-		(picker.profile.Target != targetID || (destinationStep && picker.profile.ConfigRevision != d.config.Revision())) {
+		(picker.profile.Target != targetID ||
+			(destinationStep && picker.profile.ConfigRevision != d.config.Revision()) ||
+			((destinationStep || wizard.step == WizardStepReview) && !picker.profile.Settings.equal(settings))) {
 		provider = picker.profile.ExpectedProvider
 	}
 	if provider == nil {
 		return nil
 	}
-	return &client.ProviderProfileSelectionRequest{Provider: provider, TargetTemplateID: &targetID, MoveSessionID: &wizard.sessionID}
+	request.Provider = provider
+	return &request
+}
+
+func (w *ResumeWizard) drawRefused(d *DashboardState) bool {
+	return w.drawRefusal != nil && w.drawRefusal.answers(d.moveDraw(w), d.config.Revision())
 }
 
 // drawMoveProfile asks the daemon, in the background, for the account
@@ -156,6 +173,10 @@ func (d *DashboardState) drawMoveProfile(wizard *ResumeWizard, request client.Pr
 	d.mode = ModeResume{wizard}
 	if wizard.drawCurrent(d, wizard.picker.profileSelectionRequest) {
 		return DashboardActionNone{}
+	}
+	wizard.drawRefusal = nil
+	if wizard.step == WizardStepReview {
+		invalidateMovePreparation(wizard)
 	}
 	d.invalidateSessionPreflight()
 	generation := d.SessionPreflightGeneration()
@@ -202,7 +223,14 @@ func (d *DashboardState) ensureMoveAccount(wizard *ResumeWizard) bool {
 		}
 	}
 	wizard.picker.observeMoveAccount(d)
-	if d.moveDraw(wizard) == nil && wizard.picker.moveAccountEligible(d) {
+	request := d.moveDraw(wizard)
+	// An edited review waits in place. A submitted handoff must still
+	// reset the destination if the fixed target changed underneath it.
+	if wizard.step == WizardStepReview && !wizard.form.SubmissionPending() && (request != nil || wizard.SelectionPending()) {
+		d.mode = ModeResume{wizard}
+		return false
+	}
+	if request == nil && wizard.picker.moveAccountEligible(d) {
 		return true
 	}
 	invalidateMovePreparation(wizard)
@@ -251,24 +279,37 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 		return selection
 	}
 	profile, target := w.destinationProfile(), w.TargetID(d)
+	size, mounts, clearSize := w.moveContainerSettings(d, target)
+	return core.MoveSelection{
+		Consent:                 w.consent.given,
+		SessionID:               w.sessionID,
+		ProfileID:               &profile,
+		TargetTemplateID:        &target,
+		Subagents:               w.subagentChange(d),
+		AdditionalMounts:        mounts,
+		ResourceAllocation:      size,
+		ClearResourceAllocation: clearSize,
+	}
+}
+
+// moveContainerSettings is the size and attached directories this draft's Move
+// to target names, and whether it clears the session's size. The one place that
+// says it: the Move's selection and the draw of its account both read it, so
+// the daemon draws for the Move it will prepare. A session that keeps its
+// target names none: the daemon keeps the environment it runs in
+// (StateState.MoveInheritedSettings) and leaves the settings saved for a later
+// container alone.
+func (w *ResumeWizard) moveContainerSettings(d *DashboardState, target string) (core.SessionResourceAllocation, *[]core.AdditionalMount, bool) {
+	if d.state.Get().MoveKeepsTarget(w.sessionID) {
+		return nil, nil, false
+	}
 	size, mounts := core.RequestedContainerSettings(d.config.Get().Targets[target], w.resourceAllocation, w.mounts.mounts)
-	selection := core.MoveSelection{
-		Consent:            w.consent.given,
-		SessionID:          w.sessionID,
-		ProfileID:          &profile,
-		TargetTemplateID:   &target,
-		Subagents:          w.subagentChange(d),
-		AdditionalMounts:   mounts,
-		ResourceAllocation: size,
+	switch d.config.Get().Targets[target].(type) {
+	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
+		return size, mounts, true
+	default:
+		return size, mounts, false
 	}
-	if !d.state.Get().MoveKeepsTarget(w.sessionID) {
-		switch d.config.Get().Targets[target].(type) {
-		case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
-			selection.ClearResourceAllocation = true
-		default:
-		}
-	}
-	return selection
 }
 
 // takeStaleMovePreparation prepares a Move again once an edit on its review
@@ -280,6 +321,16 @@ func (d *DashboardState) takeStaleMovePreparation() (DashboardAction, bool) {
 		return nil, false
 	}
 	wizard := mode.ResumeWizard
+	if wizard.moving && wizard.step == WizardStepReview && !wizard.form.SubmissionPending() {
+		wizard.dropStaleDraw(d)
+		if wizard.drawRefused(d) || wizard.SelectionPending() {
+			return nil, false
+		}
+		wizard.drawRefusal = nil
+		if request := d.moveDraw(wizard); request != nil {
+			return d.drawMoveProfile(wizard, *request), true
+		}
+	}
 	if !wizard.moving ||
 		(wizard.step != WizardStepReview && wizard.step != WizardStepLaunching) ||
 		wizard.invalidDelegation(d) ||

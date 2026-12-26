@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -240,7 +243,8 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		// Auto (Primary) selected the only eligible harness. Its fallback
 		// must be announced and must not replace the requested preferences.
 		expected := config.Profiles[c.profile].Kind
-		registered, _, notice, err := state.StartCreateSessionControlled(t.Context(), launch, control, publication, &expected, c.profile == "kimi" && c.supplied != nil, core.ContainerSizeOverride{})
+		registered, _, notices, err := state.StartCreateSessionControlled(t.Context(), launch, control, publication, &expected, c.profile == "kimi" && c.supplied != nil, core.ContainerSizeOverride{})
+		notice := englishNotices(notices)
 		if err != nil {
 			publisher.Drop()
 			t.Fatalf("%s %s: %v", c.profile, c.model, err)
@@ -270,6 +274,13 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 			}
 			if !strings.Contains(*notice, "oracle (ask_oracle) requires Mjolnir delegation") {
 				t.Fatalf("fallback did not report disabled oracle: %s", *notice)
+			}
+			// Each notice stays in pieces, so the request that delivers it
+			// words it for its reader.
+			for _, created := range notices {
+				if created.In(l10n.For("fr")) == created.English() {
+					t.Fatalf("%s notice %q is not worded for a French reader", c.profile, created.English())
+				}
 			}
 		} else if explicitOracle {
 			if notice == nil || !strings.Contains(*notice, "oracle (ask_oracle) requires Mjolnir delegation") || !reflect.DeepEqual(persisted.OracleChoice, launch.OracleChoice) {
@@ -323,8 +334,8 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		publisher.Drop()
 		t.Fatal(err)
 	}
-	if notice != nil {
-		t.Fatalf("notice: %s", *notice)
+	if len(notice) != 0 {
+		t.Fatalf("notice: %v", notice)
 	}
 	stored, err := store.LoadState()
 	if err != nil {
@@ -469,6 +480,12 @@ func TestCopiedPlacementRegistersDowngradedPoliciesAndNotices(t *testing.T) {
 	}
 }
 
+type failedStartupExports struct{ delegationExports }
+
+func (failedStartupExports) QueueStartup(context.Context, string, string, store.StartFollowup) error {
+	return errors.New("startup queue unavailable")
+}
+
 // With no quota reports Antigravity is unknown (tier 1) and OpenCode is
 // usage-priced (tier 5), so the original Mjolnir draw always chose Antigravity.
 func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
@@ -489,6 +506,7 @@ func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
 	config.Profiles["z-opencode"] = core.NewHarnessProfile(core.HarnessKindOpenCode, openCodeHome)
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	config.Subagents.Straightforward = nil
+	config.Subagents.Primary = []core.SubagentChoice{{Model: "available-model"}}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -501,6 +519,7 @@ func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := parityRuntimeState(t, loaded)
+	state.controllerLoader = controller.ControllerLoad
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
@@ -518,7 +537,7 @@ func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
 	if !state.profileCatalog.Set(catalog) {
 		t.Fatal("catalog already set")
 	}
-	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, failedStartupExports{delegationExports{state}})
 	backend = backend.WithProfileCatalog(catalog)
 	state.installReportBackend(&backend)
 	source := "a-antigravity"
@@ -528,19 +547,56 @@ func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	state.pushNotice(registered.Session.ID, "Waiting for a worker")
+	publication, err := state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var notices []string
-	state.notices.With(func(entries *[]surfaceNotice) {
-		for _, entry := range *entries {
-			if entry.notice.SessionID == registered.Session.ID {
-				notices = append(notices, entry.notice.Text)
+	var creationID uint64
+	for _, notice := range publication.Metadata.Notices {
+		if notice.SessionID == registered.Session.ID {
+			if len(notices) == 0 {
+				creationID = notice.ID
 			}
+			notices = append(notices, notice.Text)
 		}
-	})
+	}
+	if !reflect.DeepEqual(publication.Metadata.CreationNoticeIDs, []uint64{creationID}) {
+		t.Fatalf("creation notices %v, want only %d", publication.Metadata.CreationNoticeIDs, creationID)
+	}
 	if registered.Session.LastProfile != "z-opencode" || registered.Session.Subagents == nil || registered.Session.Subagents.Mode != core.SubagentPolicyNative {
 		t.Fatalf("profile=%s policy=%+v notices=%q", registered.Session.LastProfile, registered.Session.Subagents, notices)
 	}
-	if len(notices) != 1 || !strings.Contains(notices[0], "Mjolnir delegation is unavailable") || !strings.Contains(notices[0], "native") {
+	if len(notices) != 2 || notices[1] != "Waiting for a worker" || !strings.Contains(notices[0], "Mjolnir delegation is unavailable") || !strings.Contains(notices[0], "native") {
 		t.Fatalf("downgrade notice: %q", notices)
+	}
+
+	// Auto (Primary) can register successfully even when applying the model fails.
+	project = t.TempDir()
+	primary, err := state.startCreateSession(t.Context(), client.CreateSessionRequest{
+		WorkspaceID: workspace.ID, BundleID: core.RawProjectContextID(project), ProjectDirectory: &project,
+		TargetTemplateID: "localhost", ManagedWorktreeWhenAvailable: true, AdditionalMounts: []core.AdditionalMount{},
+		Subagents: &core.SubagentPolicy{Mode: core.SubagentPolicyNone}, Title: "auto primary",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	publication, err = state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notices = nil
+	for _, notice := range publication.Metadata.Notices {
+		if notice.SessionID == primary.Session.ID {
+			notices = append(notices, notice.Text)
+			if !slices.Contains(publication.Metadata.CreationNoticeIDs, notice.ID) {
+				t.Errorf("notice %d missing from creation notices %v", notice.ID, publication.Metadata.CreationNoticeIDs)
+			}
+		}
+	}
+	if len(notices) != 1 || !strings.HasPrefix(notices[0], "No Git repo:") || !strings.Contains(notices[0], "applying primary model available-model failed (startup queue unavailable). Select the model manually in the session.") {
+		t.Fatalf("primary creation notices: %q", notices)
 	}
 }
 
@@ -706,4 +762,18 @@ func TestCreateSessionPreservesWorkCompleteIgnoredPreference(t *testing.T) {
 			t.Fatalf("wantIgnored=%v: applyPhoneAction did not exit after cancel", wantIgnored)
 		}
 	}
+}
+
+// englishNotices is creation's notices as an English reader reads them, one
+// per line, or nil for none.
+func englishNotices(notices []l10n.Message) *string {
+	if len(notices) == 0 {
+		return nil
+	}
+	lines := make([]string, 0, len(notices))
+	for _, notice := range notices {
+		lines = append(lines, notice.English())
+	}
+	joined := strings.Join(lines, "\n")
+	return &joined
 }

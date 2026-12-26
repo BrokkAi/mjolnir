@@ -803,10 +803,8 @@ func TestStuckCancelledInPlaceMove(t *testing.T) {
 		childRoot := filepath.Join(root, core.LatchRelaySession)
 		cancelledMoveWorkerCleanup(t, childRoot, core.LatchRelaySession)
 		seedLiveSession(t, root, childRoot)
-		binary, err := os.ReadFile(workerBinary)
-		movesMust(t, err)
-		movesMust(t, os.WriteFile(filepath.Join(childRoot, "hel"), binary, 0o755))
-		_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		movesMust(t, copyExecutable(workerBinary, filepath.Join(childRoot, "hel")))
+		_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 			config.Targets["local"] = core.TargetTemplateLocalBare{}
 			return struct{}{}, nil
 		})

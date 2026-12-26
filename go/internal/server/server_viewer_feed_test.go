@@ -9,7 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -167,6 +169,47 @@ func TestSummaryToDetailTransitionSendsTheCompleteDetailRow(t *testing.T) {
 	}
 	if got := row["preview"].([]any)[0]; got != "conversation preview" {
 		t.Fatalf("preview = %v, want the conversation preview", got)
+	}
+}
+
+// The preview a row carries is English, and English clips a long line
+// before Spanish does, so a change Spanish shows and English clips away
+// still changes the row, and a Spanish feed sends it.
+func TestAPreviewChangePastWhereEnglishClipsReachesASpanishFeed(t *testing.T) {
+	spanish := l10n.For("es")
+	shown := client.BrowserLineBytes - len(spanish.T("… [truncated]"))
+	if shown <= client.BrowserLineBytes-len(l10n.T("… [truncated]")) {
+		t.Fatal("Spanish clips a long line no later than English")
+	}
+	rowWith := func(last byte) ViewerSession {
+		line := []byte(strings.Repeat("x", client.BrowserLineBytes+10))
+		line[shown-1] = last
+		entry := &client.BrowserTranscriptEntry{Role: "agent", Label: "Agent", LabelWords: l10n.MsgC("transcript role", "Agent"), Lines: []string{string(line)}}
+		row := feedRow(t, "a", "live")
+		row.Capabilities.Open = true
+		row.PreviewEntries = client.PreviewEntries([]*client.BrowserTranscriptEntry{entry})
+		row.Preview = client.PreviewLines(row.PreviewEntries, l10n.For(l10n.English))
+		return row
+	}
+	before, after := rowWith('x'), rowWith('y')
+	if !reflect.DeepEqual(before.Preview, after.Preview) {
+		t.Fatal("the change shows in the English preview")
+	}
+	if before.Equal(&after) {
+		t.Fatal("the rows are equal although a Spanish reader sees them differ")
+	}
+	feed := testFeed{feed: viewerFeed{language: spanish}}
+	initial, err := feed.start(feedSnapshot(50, before), nil)
+	mustEncode(t, initial, err)
+	frames, err := feed.update(feedSnapshot(51, after))
+	frames = mustEncode(t, frames, err)
+	sessions := decodeFrame(t, frames[0])["sessions"].([]any)
+	if len(sessions) != 1 {
+		t.Fatalf("sessions = %v, want the changed row", sessions)
+	}
+	preview := sessions[0].([]any)[1].(map[string]any)["preview"].([]any)
+	if got := preview[0].(string); !strings.HasSuffix(got, "y"+spanish.T("… [truncated]")) {
+		t.Errorf("Spanish preview ends %q", got[max(0, len(got)-30):])
 	}
 }
 

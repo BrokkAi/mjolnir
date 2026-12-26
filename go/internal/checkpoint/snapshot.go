@@ -891,8 +891,8 @@ type WorkspaceInventory struct {
 	OriginsRemovedByTeardown       []Scoped[OriginDependency]      `json:"origins_removed_by_teardown"`
 	// uninitializedOrigins is not serialized (serde skip).
 	uninitializedOrigins []uninitializedOrigin
-	// submoduleUninspected, not serialized, is whether a folder that cannot
-	// be searched hid a registered submodule.
+	// submoduleUninspected, not serialized, is whether a registered
+	// submodule could not be read.
 	submoduleUninspected bool
 	Blockers             []InventoryBlocker `json:"blockers"`
 	InPlaceOnly          bool               `json:"in_place_only"`
@@ -1470,6 +1470,16 @@ func namedStash(runner GitCommandRunner, checkout string) ([]namedStashEntry, er
 		}
 		commit := strings.TrimSpace(currentText)
 		if len(entries) == 0 || entries[0].entry.Commit != commit {
+			// Git lists no entry while refs/stash names something other than
+			// a commit, as a manual update-ref can leave it, so the entries
+			// under it cannot be read and capture stops.
+			named, err := namesCommit(runner, checkout, commit)
+			if err != nil {
+				return nil, err
+			}
+			if !named {
+				return nil, nonCommitStashTip(runner, checkout, commit)
+			}
 			message, err := gitText(runner, checkout, []string{"show", "-s", "--format=%s", commit})
 			if err != nil {
 				return nil, err
@@ -1478,6 +1488,24 @@ func namedStash(runner GitCommandRunner, checkout string) ([]namedStashEntry, er
 		}
 	}
 	return entries, nil
+}
+
+// nonCommitStashTip is the capture error for a refs/stash that names tip,
+// which is not a commit, with the command that repairs it: dropping the tip's
+// reflog entry when an older one exists for Git to show again, or deleting
+// the ref when nothing is hidden under it.
+func nonCommitStashTip(runner GitCommandRunner, checkout, tip string) error {
+	// Git exits 1 without a reflog and 128 when the reflog has one entry.
+	prior, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "refs/stash@{1}"}, nil)
+	if err != nil {
+		return err
+	}
+	if prior.Status == 0 {
+		return fmt.Errorf("refs/stash names %s, which is not a commit, so Git hides the stashes under it; "+
+			"run `git reflog delete --updateref --rewrite refs/stash@{0}` to restore them", tip)
+	}
+	return fmt.Errorf("refs/stash names %s, which is not a commit, and holds no stash; "+
+		"run `git update-ref -d refs/stash` to remove it", tip)
 }
 
 func readHead(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
@@ -2063,18 +2091,13 @@ func (s *savedOperations) add(runner GitCommandRunner, checkout string, operatio
 	for _, content := range recorded {
 		// A file can be left empty or cut short, or name a commit that Git has
 		// removed or that is no stash. Git cannot use it then either, and it
-		// must not fail the capture or the restore of the other edits. A stash
-		// holds the index as its second parent, and `git stash store` refuses a
-		// commit without one.
+		// must not fail the capture or the restore of the other edits.
 		commit := strings.TrimSpace(content)
-		if !core.IsObjectID(commit) {
-			continue
-		}
-		found, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", commit + "^2^{commit}"}, nil)
+		stash, err := isStashCommit(runner, checkout, commit)
 		if err != nil {
 			return err
 		}
-		if found.Status == 0 {
+		if stash {
 			s.autostashes = append(s.autostashes, SnapshotStashEntry{Commit: commit, Message: "autostash"})
 		}
 	}
@@ -2194,25 +2217,11 @@ func redactSnapshotURL(value string) (string, error) {
 		}
 		return transport + redacted, nil
 	}
-	if url, ok := core.ParseURL(value); ok {
-		_, hasPassword := url.Password()
-		if url.Scheme() == "http" || url.Scheme() == "https" {
-			if url.Username() == "" && !hasPassword {
-				return value, nil
-			}
-			redacted, ok := url.WithoutCredentials()
-			if !ok {
-				return "", errors.New("cannot redact Git URL username")
-			}
-			return redacted.String(), nil
-		}
-		if hasPassword {
-			redacted, ok := url.WithoutPassword()
-			if !ok {
-				return "", errors.New("cannot redact Git URL password")
-			}
-			return redacted.String(), nil
-		}
+	if redacted := core.RedactOriginCredentials(value); redacted != value {
+		return redacted, nil
+	}
+	if url, ok := core.ParseURL(value); ok && (url.Scheme() == "http" || url.Scheme() == "https") {
+		return value, nil
 	}
 	if scheme := strings.Index(value, "://"); scheme >= 0 {
 		authority := scheme + 3
@@ -5380,46 +5389,93 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 	return nil
 }
 
-// withHiddenWorktrees is the root inventory's unreadable folders together
-// with those that hide linked worktrees, named from the root checkout, so one
-// cannot hide the other.
-func withHiddenWorktrees(unreadable *unreadableCheckoutError, hidden *unreadableCheckoutError) *unreadableCheckoutError {
-	if unreadable == nil || hidden == nil {
-		return cmp.Or(unreadable, hidden)
+// unreadableTogether is the folders Git cannot read that earlier and later
+// name, each refusal from a checkout in root, so one cannot hide the other.
+// Refusals from one checkout stay named from it; refusals from two are named
+// from root. A refusal that names no new folder adds nothing, and a line of
+// Git's report already given is not repeated.
+func unreadableTogether(root string, earlier *unreadableCheckoutError, later *unreadableCheckoutError) (*unreadableCheckoutError, error) {
+	if earlier == nil || later == nil {
+		return cmp.Or(earlier, later), nil
 	}
-	relative, ok := checkpointStripPrefix(unreadable.Checkout, hidden.Checkout)
-	if !ok {
-		return unreadable
-	}
-	folders := slices.Clone(hidden.Folders)
-	for _, folder := range unreadable.Folders {
-		if relative != "" {
-			folder = untrackedIn(relative, folder)
+	if !checkpointPathEqual(earlier.Checkout, later.Checkout) {
+		var err error
+		if earlier, err = earlier.from(root); err != nil {
+			return nil, err
 		}
-		folders = append(folders, folder)
+		if later, err = later.from(root); err != nil {
+			return nil, err
+		}
+	}
+	folders := slices.Clone(earlier.Folders)
+	for _, folder := range later.Folders {
+		if !slices.Contains(folders, folder) {
+			folders = append(folders, folder)
+		}
+	}
+	if len(folders) == len(earlier.Folders) {
+		return earlier, nil
 	}
 	slices.Sort(folders)
-	return &unreadableCheckoutError{Checkout: hidden.Checkout, Folders: slices.Compact(folders), Problems: unreadable.Problems + "\n" + hidden.Problems}
+	problems := problemLines(earlier.Problems)
+	for _, line := range problemLines(later.Problems) {
+		if !slices.Contains(problems, line) {
+			problems = append(problems, line)
+		}
+	}
+	return &unreadableCheckoutError{Checkout: earlier.Checkout, Folders: folders, Problems: strings.Join(problems, "\n")}, nil
+}
+
+// keepUnreadable is found together with err when err is a refusal from Git
+// (unreadableTogether), and err when it is any other error, which callers
+// return at once.
+func keepUnreadable(root string, found *unreadableCheckoutError, err error) (*unreadableCheckoutError, error) {
+	problem, ok := errors.AsType[*unreadableCheckoutError](err)
+	if !ok {
+		return found, err
+	}
+	return unreadableTogether(root, found, problem)
+}
+
+// from is the refusal named from root, which holds its checkout. Each folder
+// and each line of Git's report, which names paths from the checkout Git
+// scanned, is led by that checkout's path from root.
+func (e *unreadableCheckoutError) from(root string) (*unreadableCheckoutError, error) {
+	relative, ok := checkpointStripPrefix(e.Checkout, root)
+	switch {
+	case !ok:
+		return nil, fmt.Errorf("unreadable folders %q in %s are not in %s", e.Folders, e.Checkout, root)
+	case relative == "":
+		return e, nil
+	}
+	folders := make([]string, 0, len(e.Folders))
+	for _, folder := range e.Folders {
+		folders = append(folders, untrackedIn(relative, folder))
+	}
+	lines := problemLines(e.Problems)
+	for i, line := range lines {
+		lines[i] = relative + ": " + line
+	}
+	return &unreadableCheckoutError{Checkout: root, Folders: folders, Problems: strings.Join(lines, "\n")}, nil
+}
+
+// problemLines are the nonblank lines of a refusal's report.
+func problemLines(problems string) []string {
+	return slices.DeleteFunc(strings.Split(problems, "\n"), func(line string) bool { return strings.TrimSpace(line) == "" })
 }
 
 // inventoryCollect inventories one checkout (the inner `collect` of
 // Rust's workspace_inventory_scoped).
 func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested []string, key CheckoutKey, originOverride *string, historyCutoff bool) (WorkspaceInventory, error) {
 	paths, err := untrackedPaths(runner, checkout)
-	unreadable, ok := errors.AsType[*unreadableCheckoutError](err)
-	if err != nil && !ok {
+	unreadable, err := keepUnreadable(checkout, nil, err)
+	if err != nil {
 		return WorkspaceInventory{}, err
 	}
 	// Keep inventorying independent scans even when one blocks capture.
 	submodules, err := inspectSnapshotSubmodules(runner, checkout, originOverride, !raw && !historyCutoff)
-	if err != nil {
-		problem, ok := errors.AsType[*unreadableCheckoutError](err)
-		if !ok {
-			return WorkspaceInventory{}, err
-		}
-		if unreadable == nil {
-			unreadable = problem
-		}
+	if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
+		return WorkspaceInventory{}, err
 	}
 	var modulePaths []string
 	for _, link := range submodules.indexGitlinks {
@@ -5597,8 +5653,8 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	// A worktree hidden by a folder that cannot be searched blocks capture;
 	// the rest are still inventoried.
 	nested, err := discoverLinkedWorktreesScoped(runner, checkout, scope)
-	hidden, _ := errors.AsType[*unreadableCheckoutError](err)
-	if err != nil && hidden == nil {
+	hidden, err := keepUnreadable(checkout, nil, err)
+	if err != nil {
 		return WorkspaceInventory{}, err
 	}
 	for _, tree := range nested {
@@ -5616,7 +5672,9 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
-	result.unreadable = withHiddenWorktrees(result.unreadable, hidden)
+	if result.unreadable, err = unreadableTogether(checkout, result.unreadable, hidden); err != nil {
+		return WorkspaceInventory{}, err
+	}
 	stash, err := selectedStash(runner, checkout, ownership)
 	if err != nil {
 		return WorkspaceInventory{}, err
@@ -5686,6 +5744,9 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		result.UnrepresentedWorktrees = nil
 		for _, worktree := range structure.worktrees {
 			result.UnrepresentedWorktrees = append(result.UnrepresentedWorktrees, scoped(key, worktree))
+		}
+		if result.unreadable, err = unreadableTogether(checkout, result.unreadable, structure.unreadable); err != nil {
+			return WorkspaceInventory{}, err
 		}
 	}
 	blockers, err := inventoryBlockers(&result)
@@ -6108,7 +6169,8 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 		}
 	}
 	for index := len(metadata.Stash) - 1; index >= 0; index-- {
-		if err := storeSnapshotStash(runner, destination, metadata.Stash[index]); err != nil {
+		entry := metadata.Stash[index]
+		if err := storeStash(runner, destination, entry.Commit, entry.Message); err != nil {
 			return nil, err
 		}
 	}
@@ -6301,33 +6363,74 @@ func RepairWorkspaceSnapshot(runner GitCommandRunner, snapshot WorkspaceSnapshot
 	return nil
 }
 
-func storeSnapshotStash(runner GitCommandRunner, checkout string, entry SnapshotStashEntry) error {
-	// stash store elides an adjacent identical OID. A temporary parent
-	// transition and removal of its reflog row preserve repeated entries and
-	// their messages.
+// storeStash adds commit to the top of refs/stash with message, as
+// `git stash store -m` does. It uses update-ref because from Git 2.43 on
+// do_store_stash in builtin/stash.c writes the 65-byte hex name of a SHA-256
+// commit into a 64-byte buffer (#3049).
+func storeStash(runner GitCommandRunner, checkout, commit, message string) error {
+	// update-ref stores any object, and a stash ref that names no commit
+	// hides every entry from `git stash list`. A stash reflog can hold an
+	// ordinary commit (from a manual update-ref); Git lists it, so it stays.
+	if !core.IsObjectID(commit) {
+		return fmt.Errorf("saved stash entry %q is not an object ID", commit)
+	}
+	named, err := namesCommit(runner, checkout, commit)
+	if err != nil {
+		return err
+	}
+	if !named {
+		return fmt.Errorf("saved stash entry %s is missing or is not a commit", commit)
+	}
+	// update-ref writes no reflog entry when the ref already names commit, so
+	// a repeated entry first moves the ref to a new commit whose parent is
+	// commit, which therefore differs from it. Removing that move's reflog
+	// entry afterwards keeps repeated entries and their messages. A store that
+	// stops between the moves leaves one extra entry on top; the move is to a
+	// commit because Git lists no entry while refs/stash names anything else.
 	current, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "refs/stash"}, nil)
 	if err != nil {
 		return err
 	}
 	repeated := false
-	if current.Status == 0 {
+	switch current.Status {
+	case 0:
 		text, err := gitDecodeUTF8(current.Stdout)
 		if err != nil {
 			return err
 		}
-		repeated = strings.TrimSpace(text) == entry.Commit
+		repeated = strings.TrimSpace(text) == commit
+	case 1:
+	default:
+		return gitFailure("read current stash ref", &current)
 	}
 	if repeated {
-		parent, err := gitText(runner, checkout, []string{"rev-parse", entry.Commit + "^1"})
+		const unfinished = "Mjolnir: unfinished stash restore, not a stash"
+		output, err := gitSuccess(runner, checkout, &GitCommand{
+			Arguments: []string{"commit-tree", commit + "^{tree}", "-p", commit, "-m", unfinished},
+			Env:       syntheticGitCommitIdentity(),
+		}, "write the commit a repeated stash entry moves through")
 		if err != nil {
 			return err
 		}
-		if _, err := gitText(runner, checkout, []string{"update-ref", "refs/stash", parent}); err != nil {
+		hop, err := trimOutput(output, "decode the commit a repeated stash entry moves through")
+		if err != nil {
+			return err
+		}
+		if _, err := gitSuccess(runner, checkout, &GitCommand{
+			Arguments: []string{"update-ref", "-m", unfinished, "refs/stash", hop},
+			Env:       syntheticGitIdentity(),
+		}, "move refs/stash off a repeated entry"); err != nil {
 			return err
 		}
 	}
+	// update-ref refuses -m "", and without -m it records the empty message
+	// that `git stash store -m ""` does.
+	arguments := []string{"update-ref", "--create-reflog"}
+	if message != "" {
+		arguments = append(arguments, "-m", message)
+	}
 	output, err := runner.Run(checkout, &GitCommand{
-		Arguments: []string{"stash", "store", "-m", entry.Message, entry.Commit},
+		Arguments: append(arguments, "refs/stash", commit),
 		Env:       syntheticGitIdentity(),
 	})
 	if err != nil {
@@ -6342,6 +6445,29 @@ func storeSnapshotStash(runner GitCommandRunner, checkout string, entry Snapshot
 		}
 	}
 	return nil
+}
+
+// namesCommit is whether oid is the ID of a commit in checkout: the stash
+// entries restore can store and `git stash list` can show.
+func namesCommit(runner GitCommandRunner, checkout, oid string) (bool, error) {
+	named, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", oid + "^{commit}"}, nil)
+	if err != nil {
+		return false, err
+	}
+	return named.Status == 0 && strings.TrimSpace(string(named.Stdout)) == oid, nil
+}
+
+// isStashCommit is whether commit is the object ID of a stash: it holds the
+// index as its second parent, and `git stash` refuses a commit without one.
+func isStashCommit(runner GitCommandRunner, checkout, commit string) (bool, error) {
+	if !core.IsObjectID(commit) {
+		return false, nil
+	}
+	found, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", commit + "^2^{commit}"}, nil)
+	if err != nil {
+		return false, err
+	}
+	return found.Status == 0, nil
 }
 
 func missingTips(runner GitCommandRunner, checkout string, tips []string) ([]string, error) {

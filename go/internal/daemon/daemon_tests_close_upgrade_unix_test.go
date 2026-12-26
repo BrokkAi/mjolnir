@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -23,12 +24,16 @@ func TestOldCheckpointWorkerUpgradeRefusalDuringClose(t *testing.T) {
 		Action:    core.SubagentToolActionCloseAgent{ChildSessionID: child.ID},
 	}
 	result, err := backend.executeSubagentToolPreparedOutcome(liveTimeout(t, 60*time.Second), oldWorkerParentID, request, nil, nil, core.PeerEvidenceFromMailbox(false), nil)
-	const want = "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try again."
+	const want = "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure."
 	if !result.IsError {
 		t.Fatalf("close succeeded: %s", result.Message)
 	}
 	if refusal, ok := core.RefusalOf(err); !ok || refusal.Message() != want || !strings.Contains(result.Message, want) || strings.Contains(result.Message, "--without-checkpoint") {
 		t.Fatalf("close failure = %q", errorChainText(err))
+	}
+	// The published failure gives the advice to retry once.
+	if !strings.Contains(result.Message, want+" Follow this guidance, then retry the action. Reference ") {
+		t.Fatalf("published close failure = %q", result.Message)
 	}
 	liveMust(t, live.channels.Shutdown.Shutdown(t.Context()))
 }
@@ -43,9 +48,15 @@ func TestOldCheckpointWorkerUpgradeRefusalDuringChildSuspend(t *testing.T) {
 	}
 	live, child := liveEnvironmentOwningChildOnAnOldWorker(t)
 	err := live.state.SuspendSessionWithConsent(liveTimeout(t, 60*time.Second), child.ID, core.SuspendConsent{Interrupt: true})
-	const want = "Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint."
+	const want = "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure, or pass --without-checkpoint to skip the checkpoint."
 	if refusal, ok := core.RefusalOf(err); !ok || refusal.Message() != want {
 		t.Fatalf("suspend refusal = %q\nwant %q\nfailure = %v", refusal.Message(), want, err)
+	}
+	loaded, err := controller.ControllerLoad()
+	liveMust(t, err)
+	// The published failure gives the advice to retry once.
+	if published := liveSession(t, &loaded.State, child.ID).LastError; published == nil || !strings.Contains(*published, want+" Follow this guidance, then retry the action. Reference ") {
+		t.Fatalf("published suspend failure = %v", published)
 	}
 	liveMust(t, live.channels.Shutdown.Shutdown(t.Context()))
 }

@@ -29,9 +29,7 @@ def run(lab):
     config = config_path.read_text()
     second_home = lab.runtime_root / "second-profile"
     second_home.mkdir()
-    # The daemon spawns sub-agents only on a profile that is logged in.
-    for home in (lab.profile, second_home):
-        (home / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "fixture-token"}}))
+    (second_home / "auth.json").write_bytes((lab.profile / "auth.json").read_bytes())
     profile = config.split("[profiles.fake]", 1)[1].split("[bundles.fixture]", 1)[0]
     profile = replace_present(profile, str(lab.profile), str(second_home))
     profile = replace_present(profile, '"60000"', '"0"')

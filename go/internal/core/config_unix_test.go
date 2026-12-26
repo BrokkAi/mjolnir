@@ -70,9 +70,9 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 		{"./a..b/", "./a..b/"},
 		{link, link},
 	} {
-		got := resolveParentSteps(tc.input)
+		got := ResolveParentSteps(tc.input)
 		if got != tc.want {
-			t.Errorf("resolveParentSteps(%q) = %q, want %q", tc.input, got, tc.want)
+			t.Errorf("ResolveParentSteps(%q) = %q, want %q", tc.input, got, tc.want)
 		}
 		if raw, err := os.Stat(tc.input); err == nil {
 			if resolved, err := os.Stat(got); err != nil || !os.SameFile(raw, resolved) {
@@ -86,8 +86,8 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 	must(t, os.MkdirAll(at("Case", "sub"), 0o755))
 	if info, err := os.Stat(at("case")); err == nil && info.IsDir() {
 		must(t, os.Symlink(at("case", "sub"), at("Case", "link")))
-		if got, want := resolveParentSteps(at("Case")+"/link/.."), at("case"); got != want {
-			t.Errorf("resolveParentSteps through a link spelled in another case = %q, want %q", got, want)
+		if got, want := ResolveParentSteps(at("Case")+"/link/.."), at("case"); got != want {
+			t.Errorf("ResolveParentSteps through a link spelled in another case = %q, want %q", got, want)
 		}
 	}
 
@@ -137,6 +137,99 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 			check("XDG_DATA_HOME data directory", CurrentDataLayout().Root(), filepath.Join(tc.want, ProductDir))
 			t.Setenv("XDG_CONFIG_HOME", tc.override)
 			check("XDG_CONFIG_HOME config.toml", ConfigPath(), filepath.Join(tc.want, ProductDir, "config.toml"))
+		}
+
+		// XDG ignores a relative runtime directory, so the control sockets
+		// fall back to the data directory.
+		t.Setenv("XDG_RUNTIME_DIR", tc.override)
+		if filepath.IsAbs(tc.override) {
+			check("XDG_RUNTIME_DIR control sockets", defaultControlDir("default"), filepath.Join(tc.want, "mjolnir", "default"))
+		} else {
+			check("relative XDG_RUNTIME_DIR control sockets", defaultControlDir("default"), CurrentDataLayout().SSHDir())
+		}
+
+		// The home directory, and the skills and harness homes under it. A
+		// relative home is returned as set: it depends on the working
+		// directory, and ExpandHome refuses it.
+		t.Setenv("HOME", tc.override)
+		home, _ := UserHome()
+		if !filepath.IsAbs(tc.override) {
+			check("relative HOME", home, tc.override)
+		} else {
+			check("HOME", home, tc.want)
+			skills := CanonicalSkillSources(HarnessKindClaude)
+			check("HOME shared skills", *skills.SharedDir, filepath.Join(tc.want, ".agents", "skills"))
+			check("HOME Claude home", *skills.HarnessHome, filepath.Join(tc.want, ".claude"))
+			t.Setenv("XDG_CONFIG_HOME", tc.override)
+			check("XDG_CONFIG_HOME OpenCode skills home", *CanonicalSkillSources(HarnessKindOpenCode).HarnessHome,
+				filepath.Join(tc.want, HarnessKindOpenCode.ProductLeaf()))
+		}
+		t.Setenv("HOME", root)
+	}
+
+	// A test hook marks the directory the system reaches.
+	const hook = "parent_step"
+	t.Setenv("MJ_TEST_HOOK", hook)
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK_DIR", link+"/..")
+	EnableTestHooks()
+	t.Cleanup(func() { testHooksEnabled.Store(false) })
+	for _, dir := range []string{at("A"), b} {
+		must(t, os.WriteFile(filepath.Join(dir, hook+".continue"), nil, 0o644))
+	}
+	must(t, ReachTestHook(hook))
+	if _, err := os.Stat(filepath.Join(b, hook+".reached")); err != nil {
+		t.Errorf("test hook marker not in the directory MJ_TEST_HOOK_DIR names: %v", err)
+	}
+
+	// The resolved home is remembered until HOME changes, so a link
+	// retargeted while mj runs does not move it, and a path without `~`
+	// expands without asking for the home.
+	t.Setenv("HOME", link+"/..")
+	if home, _ := UserHome(); home != b {
+		t.Fatalf("UserHome = %q, want %q", home, b)
+	}
+	must(t, os.MkdirAll(at("C", "sub"), 0o755))
+	must(t, os.Remove(link))
+	must(t, os.Symlink(at("C", "sub"), link))
+	if home, _ := UserHome(); home != b {
+		t.Errorf("UserHome after the link moved = %q, want the remembered %q", home, b)
+	}
+	t.Setenv("HOME", link+"/../")
+	if home, _ := UserHome(); home != at("C") {
+		t.Errorf("UserHome after HOME changed = %q, want %q", home, at("C"))
+	}
+	must(t, os.Remove(link))
+	must(t, os.Symlink(at("B", "sub"), link))
+	t.Setenv("HOME", "")
+	must(t, os.Unsetenv("HOME"))
+	if got, err := ExpandLocal(at("A", "x")); err != nil || got != at("A", "x") {
+		t.Errorf("ExpandLocal of a path without ~ = %q, %v", got, err)
+	}
+	t.Setenv("HOME", root)
+
+	// AWS credentials staged at a path relative to `$HOME` are found there.
+	profile := filepath.Join(b, "profile")
+	must(t, os.MkdirAll(profile, 0o755))
+	if _, err := awsTestCredentials(t).Install(profile, "profile"); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", link+"/..")
+	if state, err := AwsCredentialsState(profile); err != nil || !state.Present {
+		t.Errorf("AWS credentials under HOME = %q: present %v, error %v", link+"/..", state.Present, err)
+	}
+	t.Setenv("HOME", root)
+
+	// Slopcop's stored login is read from the configuration directory the
+	// system reaches. macOS keeps that directory under the home directory.
+	if runtime.GOOS != "darwin" {
+		unset(TokenEnv)
+		unset(ServiceEnv)
+		t.Setenv("XDG_CONFIG_HOME", link+"/..")
+		must(t, os.MkdirAll(filepath.Join(b, "slopcop"), 0o755))
+		must(t, os.WriteFile(filepath.Join(b, "slopcop", "config.json"), []byte(`{"token":"stored"}`), 0o600))
+		if login, err := HostLogin(); err != nil || login == nil {
+			t.Errorf("slopcop login under XDG_CONFIG_HOME = %q: %v, error %v", link+"/..", login, err)
 		}
 	}
 
@@ -237,5 +330,36 @@ func TestTokenFileWriteReplacesAFIFOThePreflightAllows(t *testing.T) {
 	}
 	if token, ok, err := ReadClaudeOauthToken(path); err != nil || !ok || token != "sk-ant-oat01-example" {
 		t.Fatalf("read %q %v %v", token, ok, err)
+	}
+}
+
+// The managed cache root is joined under HOME or XDG_CACHE_HOME, so a `..`
+// after a link in either must step out of the link's target as the system
+// does, as the directory overrides do.
+func TestManagedCacheRootStepsOutOfALinkAsTheSystemDoes(t *testing.T) {
+	root, err := EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	must(t, os.MkdirAll(filepath.Join(root, "A"), 0o755))
+	must(t, os.MkdirAll(filepath.Join(root, "B", "sub"), 0o755))
+	must(t, os.Symlink(filepath.Join(root, "B", "sub"), filepath.Join(root, "A", "link")))
+	named := filepath.Join(root, "A", "link") + "/.."
+	b := filepath.Join(root, "B")
+	for _, tc := range []struct {
+		name        string
+		environment map[string]string
+		want        string
+	}{
+		{"HOME", map[string]string{"HOME": named}, filepath.Join(b, ".cache", managedRuntimesDir, managedHarnessesDir)},
+		{"XDG_CACHE_HOME", map[string]string{"HOME": "/unused", "XDG_CACHE_HOME": named}, filepath.Join(b, managedRuntimesDir, managedHarnessesDir)},
+	} {
+		got, err := ManagedHarnessCacheRoot(tc.environment)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got != tc.want {
+			t.Errorf("%s: ManagedHarnessCacheRoot = %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

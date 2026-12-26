@@ -64,8 +64,7 @@ func DeclinedFindingsContext(job *ReviewJob) (string, bool) {
 	}
 	entries := make([]string, 0, len(job.Declined))
 	for _, entry := range job.Declined {
-		entries = append(entries, fmt.Sprintf("- Finding: %s\n  Reason: %s",
-			indentContinuation(entry.Finding), indentContinuation(entry.Reason)))
+		entries = append(entries, declinedEntry(indentContinuation(entry.Finding), indentContinuation(entry.Reason)).English())
 	}
 	return "The author declined to fix the findings below, with these reasons. Do not report them again, or findings that restate them.\n<declined_findings>\n" +
 		strings.Join(entries, "\n") + "\n</declined_findings>", true

@@ -1088,6 +1088,8 @@ func TestWorkspaceLeaseBlocksPromptsAndReleasesWithoutAdvancingRecovery(t *testi
 		}
 		if _, err := IdleWorkspaceLeaseAcquire(ctx, &admission, handle, core.HarnessKindCodex); err == nil {
 			t.Fatal("a queued or running prompt must prevent file injection")
+		} else if _, refused := core.RefusalOf(err); !refused {
+			t.Fatalf("a busy session is not refused, so its caller cannot act on it: %v", err)
 		}
 	})
 }

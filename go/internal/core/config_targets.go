@@ -468,15 +468,15 @@ func (p ProjectBundle) MbxNamespaces() ([]string, error) {
 	return namespaces, nil
 }
 
-// stripHTTPUserinfo removes HTTP credentials from the repository's source,
+// stripURLCredentials removes URL credentials from the repository's source,
 // warning that it did.
-func (p *ProjectRepository) stripHTTPUserinfo() {
+func (p *ProjectRepository) stripURLCredentials() {
 	if p.Github == nil {
 		return
 	}
 	if clean, owned, err := ProjectSource(*p.Github, ShorthandAllowed); err == nil && owned {
 		p.Github = &clean
-		slog.Warn(HTTPUserinfoRemoved)
+		slog.Warn(GitURLCredentialsRemoved)
 	}
 }
 

@@ -876,10 +876,10 @@ type ViewerPromptImage struct {
 //
 // Only the outcome crosses this boundary. The controller's own failure text
 // names profile homes, project paths and SSH hosts, so it stays on the
-// controller. A caller therefore gets one of two things: a Refusal, whose
-// sentence was written for it at the place the failure was produced, or a
-// generic internal failure carrying a reference that also appears in the
-// daemon log.
+// controller. A caller therefore gets one of three things: a Refusal, whose
+// sentence was written for it at the place the failure was produced, the
+// sentence for a daemon service that is not running, or a generic internal
+// failure carrying a reference that also appears in the daemon log.
 //
 //sumtype:decl
 type ActionOutcome interface {
@@ -895,12 +895,25 @@ type ActionOutcome interface {
 // happens next.
 //
 // A `new` action carries the published session id, which is the only way its
-// caller learns what it just created. Notice is something the caller should
-// tell the person about what was created, such as review being turned off for
-// it.
+// caller learns what it just created. Notices are what the caller should tell
+// the person about what was created, such as review being turned off for it;
+// the route that answers words them for its reader (NoticeIn).
 type ActionOutcomeAccepted struct {
-	ID     *string
-	Notice *string
+	ID      *string
+	Notices []l10n.Message
+}
+
+// NoticeIn is the notices in l's language, one per line, or nil for none.
+func (o ActionOutcomeAccepted) NoticeIn(l l10n.Localizer) *string {
+	if len(o.Notices) == 0 {
+		return nil
+	}
+	lines := make([]string, 0, len(o.Notices))
+	for _, notice := range o.Notices {
+		lines = append(lines, notice.In(l))
+	}
+	joined := strings.Join(lines, "\n")
+	return &joined
 }
 
 // ActionOutcomeSessionBusy: this session already has an operation running.
@@ -913,6 +926,10 @@ type ActionOutcomeNotCancellable struct{}
 // act on, and the refusal says what it is.
 type ActionOutcomeRefused struct{ Refusal core.Refusal }
 
+// ActionOutcomeUnavailable means a daemon service the action needs is
+// not running. Words names it in the reader's language.
+type ActionOutcomeUnavailable struct{ Words l10n.Message }
+
 // ActionOutcomeFailed: the controller could not start the action, for a
 // reason that stays server-side. Reference is logged with the failure, so the
 // person who owns the daemon can find the entry that explains it.
@@ -922,6 +939,7 @@ func (ActionOutcomeAccepted) isActionOutcome()       {}
 func (ActionOutcomeSessionBusy) isActionOutcome()    {}
 func (ActionOutcomeNotCancellable) isActionOutcome() {}
 func (ActionOutcomeRefused) isActionOutcome()        {}
+func (ActionOutcomeUnavailable) isActionOutcome()    {}
 func (ActionOutcomeFailed) isActionOutcome()         {}
 
 // AcceptedOutcome is admitted, with no session id to report.
@@ -931,6 +949,7 @@ func (o ActionOutcomeAccepted) SessionID() *string     { return o.ID }
 func (ActionOutcomeSessionBusy) SessionID() *string    { return nil }
 func (ActionOutcomeNotCancellable) SessionID() *string { return nil }
 func (ActionOutcomeRefused) SessionID() *string        { return nil }
+func (ActionOutcomeUnavailable) SessionID() *string    { return nil }
 func (ActionOutcomeFailed) SessionID() *string         { return nil }
 
 func (ActionOutcomeAccepted) rejection() *apiError { return nil }
@@ -943,7 +962,8 @@ func (ActionOutcomeNotCancellable) rejection() *apiError {
 
 // rejection: a refusal is a precondition the caller can fix, so it answers 4xx
 // with the sentence written for it: 409 for a state that has to change first,
-// 422 for a request naming something unusable.
+// 422 for a request naming something unusable. A handoff refusal is the
+// handoff failure instead (apiErrorWording).
 func (o ActionOutcomeRefused) rejection() *apiError {
 	status := http.StatusUnprocessableEntity
 	if o.Refusal.Kind() == core.RefusalKindPrecondition {
@@ -951,11 +971,12 @@ func (o ActionOutcomeRefused) rejection() *apiError {
 	}
 	return apiErrorFromRefusal(status, o.Refusal)
 }
+func (o ActionOutcomeUnavailable) rejection() *apiError {
+	return &apiError{status: http.StatusServiceUnavailable, message: o.Words.English(), words: o.Words}
+}
 func (o ActionOutcomeFailed) rejection() *apiError {
-	return newApiError(
-		http.StatusInternalServerError,
-		LifecycleFailureMessage("the controller could not start this action", nil, nil, o.Reference),
-	)
+	words := LifecycleFailureWords(l10n.Msg("the controller could not start this action"), nil, nil, o.Reference)
+	return &apiError{status: http.StatusInternalServerError, message: words.English(), words: words}
 }
 
 // ControllerRequest is one action with the channel its outcome returns on.
@@ -1101,7 +1122,13 @@ type ViewerClientState struct {
 // ViewerPromptHistory is the answer of a prompt-history search. Rust:
 // deny_unknown_fields.
 type ViewerPromptHistory struct {
+	// Entries are the matching prompts as written, which picking one puts
+	// back in the composer.
 	Entries []string `json:"entries"`
+	// Drawn is each of Entries as a reader sees it, which the list shows:
+	// Drawn[i] is Entries[i] without escape sequences and other draw
+	// controls.
+	Drawn []string `json:"drawn"`
 	// Truncated is whether the search stopped before it ran out of history, so
 	// a phone can say the answer is partial rather than presenting it as
 	// complete.
@@ -1213,11 +1240,11 @@ func LifecycleFailureWords(prefix l10n.Message, refusal *core.Refusal, reason *s
 	var text l10n.Message
 	switch {
 	case refusal != nil && reason != nil && *reason == sessiontypes.LifecycleFailureReasonRestartCheckpoint:
-		text = l10n.Msg("Environment kept; the worker refused the checkpoint: %s.", refusalWords(refusal))
+		text = l10n.Msg("Environment kept; the worker refused the checkpoint: %s", refusal.Sentence())
 	case refusal != nil && refusal.IsFinal():
 		text = refusal.Sentence()
 	case refusal != nil:
-		text = l10n.Msg("%s. Follow this guidance, then retry the action.", refusalWords(refusal))
+		text = l10n.Msg("%s Follow this guidance, then retry the action.", refusal.Sentence())
 	case reason != nil:
 		text = reason.Words()
 	default:

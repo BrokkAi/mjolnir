@@ -516,6 +516,28 @@ func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, nam
 		WithPurpose("read the Mjolnir worker's exit record")
 }
 
+// WorkerRecoveryRecordsCommand reads a POSIX worker root's ownership marker for
+// recovery, or prints `absent` when the root provably has no marker. After the
+// marker comes what the root holds of the peer metadata, which records a bare
+// SSH worker's workspace: the JSON string "present", the bytes of peer.json
+// and "ok", or "unreadable" when cat failed; "absent" when the root provably
+// has no peer.json; or "unreadable" when that cannot be proven. A problem with
+// peer.json never costs the marker. Any other outcome exits non-zero, and a
+// command that never ran prints neither answer (#3052, #3117).
+// core.WorkerRecoveryRecords gives the same records on Windows.
+func WorkerRecoveryRecordsCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+	marker := workerRoot + "/ownership.json"
+	peer := workerRoot + "/" + core.WorkerPeerFile
+	script := "marker=" + core.PosixQuote(marker) + "; peer=" + core.PosixQuote(peer) + "; " +
+		"if [ -e \"$marker\" ]; then printf 'present\\n'; cat -- \"$marker\" || exit 1; printf '\\n'; " +
+		"if [ -e \"$peer\" ]; then printf '\"present\"\\n'; " +
+		"if cat -- \"$peer\"; then printf '\\n\"ok\"\\n'; else printf '\\n\"unreadable\"\\n'; fi; exit 0; fi; " +
+		"( " + provePathAbsent(peer, `"absent"`) + " exit 1 ) || printf '\"unreadable\"\\n'; exit 0; fi; " +
+		provePathAbsent(marker, "absent") + " exit 1"
+	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
+		WithPurpose("read worker ownership marker")
+}
+
 // RecordedExitReason is the reason a worker recorded for its exit, and when
 // (epoch seconds, nil when unknown), from what WorkerExitRecordReadOf read.
 // False when there is no readable record: a reserved record that says `null`

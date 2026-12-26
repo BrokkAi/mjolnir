@@ -462,6 +462,7 @@ func acceptCheckedQuiesce(relay *DurableRelay, request core.RelayRequest, setQui
 // first launch that needs it, at startup or at an in-place reload, starts it,
 // and stop ends it for good.
 type sharedSubagents struct {
+	writers  *cellWriters
 	mu       sync.Mutex
 	endpoint *SubagentEndpoint
 	guard    *subagentSocketGuard
@@ -471,8 +472,8 @@ type sharedSubagents struct {
 	presence *DaemonPresence
 }
 
-func newSharedSubagents(presence *DaemonPresence) *sharedSubagents {
-	return &sharedSubagents{presence: presence}
+func newSharedSubagents(presence *DaemonPresence, writers *cellWriters) *sharedSubagents {
+	return &sharedSubagents{presence: presence, writers: writers}
 }
 
 // currentEndpoint is the served endpoint, nil before the socket starts.
@@ -488,6 +489,7 @@ func (s *sharedSubagents) currentEndpoint() *SubagentEndpoint {
 // A newly opened endpoint is published in the preparation's services, so
 // connected clients and their waits see it at once.
 func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, relay *RelayCell, subagentKind *core.SubagentKind, handbackTool bool, serveSocket bool, preparation *async.WatchCell[preparationSnapshot]) (*SubagentEndpoint, error) {
+	var detached *subagentSocketGuard
 	endpoint, err := func() (*SubagentEndpoint, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -496,7 +498,7 @@ func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, rel
 		}
 		endpoint := s.endpoint
 		if endpoint == nil {
-			opened, err := subagentsOpenEndpoint(root, relay, subagentKind, handbackTool, s.presence)
+			opened, err := subagentsOpenEndpoint(root, relay, s.writers, subagentKind, handbackTool, s.presence)
 			if err != nil {
 				return nil, err
 			}
@@ -510,16 +512,13 @@ func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, rel
 			}
 			s.guard = guard
 		} else if !serveSocket {
-			if s.guard != nil {
-				s.guard.Release()
-				s.guard = nil
-			}
-			if err := os.Remove(filepath.Join(root, SubagentSocket)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return nil, err
-			}
+			var err error
+			detached, err = s.detachSocketLocked(root)
+			return endpoint, err
 		}
 		return endpoint, nil
 	}()
+	detached.join()
 	if err != nil {
 		return nil, err
 	}
@@ -538,15 +537,23 @@ func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, rel
 // closeSocket stops serving the socket and removes it, leaving the endpoint.
 func (s *sharedSubagents) closeSocket(root string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.guard != nil {
-		s.guard.Release()
+	guard, err := s.detachSocketLocked(root)
+	s.mu.Unlock()
+	guard.join()
+	return err
+}
+
+// Unlink before a replacement can bind the same path. Join after unlocking.
+func (s *sharedSubagents) detachSocketLocked(root string) (*subagentSocketGuard, error) {
+	guard := s.guard
+	if guard != nil {
+		guard.detach()
 		s.guard = nil
 	}
 	if err := os.Remove(filepath.Join(root, SubagentSocket)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return guard, err
 	}
-	return nil
+	return guard, nil
 }
 
 // stop closes the owner and stops the socket it serves.
@@ -595,6 +602,25 @@ type runningHarness struct {
 	// projectTools is stopped when the harness ends, before a closed session
 	// is checkpointed.
 	projectTools *backgroundInstall
+}
+
+// finishAfterBridge ends what the harness started beside its bridge, once the
+// bridge and the coordinator have stopped: the project tools install, the
+// shells, the sub-agent socket, the utility MCP service and the garbage
+// collector. Callers that own the harness call it on every way out, so none
+// of it can touch the relay after the worker closes it.
+func (h *runningHarness) finishAfterBridge() {
+	if h.projectTools != nil {
+		h.projectTools.stop(context.Background())
+	}
+	h.shellCleanup.Wait()
+	if h.subagentSocketGuard != nil {
+		h.subagentSocketGuard.Release()
+	}
+	h.utilMCPGuard.Shutdown()
+	if h.harnessGC != nil {
+		h.harnessGC()
+	}
 }
 
 // releaseLeases drops the runtime leases the running harness holds (Rust:
@@ -798,6 +824,13 @@ type preparedAcpSetup struct {
 	harness             core.HarnessKind
 }
 
+func (s *preparedAcpSetup) releaseSockets() {
+	if s.subagentSocketGuard != nil {
+		s.subagentSocketGuard.Release()
+	}
+	s.utilMCPGuard.Shutdown()
+}
+
 // startedBridgeTasks holds a bridge's tasks while it starts. Close (Rust's
 // Drop) stops whatever intoRunning has not taken.
 type startedBridgeTasks struct {
@@ -878,10 +911,10 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	events, eventsRx := newRuntimeEventChannel(acpEventChannelCapacity)
 	userShells := NewUserShellRegistry(config.Cwd, maps.Clone(setup.sessionEnvironment), events)
 	bootConfig := config
-	acceptedConfig, err := RelayWriteResult(relay, func(guard *DurableRelay) (core.AcceptedSessionConfig, error) {
+	boot, err := RelayWriteResult(relay, func(guard *DurableRelay) (bootSessionConfig, error) {
 		// Any committed reload has rolled forward into config by now.
 		if err := guard.AdoptLaunch(&bootConfig); err != nil {
-			return core.AcceptedSessionConfig{}, err
+			return bootSessionConfig{}, err
 		}
 		return acceptedConfigForBoot(&bootConfig, guard, setup.resumeSession), nil
 	})
@@ -951,7 +984,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	})
 	{
 		shared, unlock := accepted.Lock()
-		*shared = acceptedConfig
+		*shared = boot.AcceptedSessionConfig
 		unlock()
 	}
 	shellCleanup := userShells.completionTracker()
@@ -1023,6 +1056,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		ResumeSession:         setup.resumeSession,
 		NativeSessionHistory:  setup.nativeSessionHistory,
 		AcceptedConfig:        accepted,
+		RestorePlan:           boot.restorePlan,
 		InitialModel:          config.InitialModel,
 		Harness:               config.Harness,
 		ExecutionPolicy:       config.ExecutionPolicy,
@@ -1253,21 +1287,6 @@ func spawnEventCoordinator(setup *preparedAcpSetup, relay *RelayCell, wakes *dis
 		return coordinatorResult{accepted: accepted, err: err}
 	})
 	return task, eventAbort
-}
-
-// abortTaskOnDrop aborts a task when closed (Rust's Drop) and waits for it to
-// return. An aborted tokio task drops its future, and with it the guards the
-// task owns; a Go task releases them only by returning, so Close waits for
-// that and the caller never returns while the task still holds them (the
-// accept loop's control socket).
-type abortTaskOnDrop struct {
-	abort context.CancelFunc
-	done  <-chan struct{}
-}
-
-func (a abortTaskOnDrop) Close() {
-	a.abort()
-	<-a.done
 }
 
 // cancelPreparationOnDrop cancels a preparation when closed (Rust's Drop).
@@ -1801,34 +1820,13 @@ func acceptStopped(result error, joinErr error) error {
 	return errors.New("worker proxy accept task stopped")
 }
 
-// clientsSlot holds the accept task's cancellation until the daemon's
-// wrapper closes it (Rust: AbortSlotOnDrop).
-type clientsSlot struct {
-	abort context.CancelFunc
-	done  <-chan struct{}
-}
-
-func (c *clientsSlot) set(abort context.CancelFunc, done <-chan struct{}) {
-	c.abort, c.done = abort, done
-}
-
-// close aborts the accept task and waits for it, so the control socket is
-// gone before the daemon's caller sees the result.
-func (c *clientsSlot) close() {
-	if c.abort != nil {
-		abortTaskOnDrop{abort: c.abort, done: c.done}.Close()
-	}
-}
-
 // RunDaemonOwned runs the worker daemon in a root it owns.
 func RunDaemonOwned(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig) error {
 	// Clients watch their connection for the worker's death and then read its
 	// exit record, so the record is written before they are disconnected. The
-	// body never disconnects them on a failure; closing the slot does, after
-	// recording on an ordinary error.
-	var clients clientsSlot
-	defer clients.close()
-	err := runDaemonBody(ctx, owner, config, &clients)
+	// body disconnects its clients on every return, after recording its error;
+	// this records the errors of returns before the body has any client.
+	err := runDaemonBody(ctx, owner, config)
 	if err != nil {
 		owner.RecordExitError(err)
 	}
@@ -1881,7 +1879,7 @@ func checkWorkingDirectory(ctx context.Context, root, cwd string, timeout time.D
 	return core.WorkerHarnessStartupFailure{Message: message, Kind: &kind}
 }
 
-func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig, clients *clientsSlot) error {
+func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.WorkerLaunchConfig) (runErr error) {
 	root := owner.Root()
 	// The daemon owns its launch config, as Rust's takes it by value; the
 	// caller's maps stay untouched.
@@ -2084,11 +2082,12 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	// exit record is written and the root's ownership is released: every
 	// queued operation, the detached ones a guard queued while the worker was
 	// being torn down included, has run and the database is closed by then.
-	// The defers below run last in, first out: the goroutines of this
-	// function that write to the cell are joined first, then the teardown
-	// hook of the tests runs, then the cell is closed, which runs what is
-	// queued and joins the writer. The cell is closed only after every writer
-	// is joined: a write after the close panics, as it would in Rust.
+	// The defers below run last in, first out: the client connections end
+	// first, then the other goroutines of this function that write to the
+	// cell are joined, then the teardown hook of the tests runs, then the cell
+	// is closed, which runs what is queued and joins the writer. The cell is
+	// closed only after every writer is joined: a write after the close
+	// panics, as it would in Rust.
 	defer relay.Close()
 	defer func() {
 		if hook := runDaemonTeardownTestHook; hook != nil {
@@ -2265,7 +2264,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	runtime := defaultConnectionRuntime()
 	runtime.projectMemory = projectMemory
 	runtime.cpu = cpu
-	sharedSubagents := newSharedSubagents(presence)
+	sharedSubagents := newSharedSubagents(presence, writers)
 	runtime.sharedSubagents = sharedSubagents
 	runtime.preparation = preparationStatus
 	runtime.preparationCancel = preparationCancel
@@ -2286,9 +2285,21 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	clientTask := core.Spawn(func() error {
 		return acceptWorkerClients(clientContext, listener, guard, relay, dispatchWake, sharedCredentials, runtime, fatal)
 	})
-	// Every return below removes control.sock before the daemon's caller
-	// sees the result: the accept loop's socket guard ends with it.
-	clients.set(abortClients, clientTask.Done())
+	// Every return below ends the clients before the relay is closed, and
+	// removes control.sock before the daemon's caller sees the result: the
+	// accept loop's socket guard ends with it. Clients watch their connection
+	// for the worker's death and then read its exit record, so the error is
+	// recorded first. The accept task joins every connection, so none can
+	// reach the relay afterwards. This runs before the preparation writers,
+	// the session terminal and the relay are closed: cancelling the
+	// connections first lets a request that holds one of them let go.
+	defer func() {
+		if runErr != nil {
+			owner.RecordExitError(runErr)
+		}
+		abortClients()
+		<-clientTask.Done()
+	}()
 	clientStopped := func() error {
 		result, joinErr := clientTask.Join(context.Background())
 		return acceptStopped(result, joinErr)
@@ -2362,24 +2373,24 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	case report := <-fatal:
 		stopSuspendWait()
 		relay.quiesceShutdown.close()
-		stopPreparation(ctx, preparationCancel, prepTask)
+		stopPreparation(preparationCancel, prepTask)
 		return relayFatal(report)
 	case suspended := <-suspendRequests:
 		stopSuspendWait()
 		// Joined on this path too, so the preparation has taken its writer
 		// before the deferred close of the gate, and the close joins it.
-		stopPreparation(ctx, preparationCancel, prepTask)
+		stopPreparation(preparationCancel, prepTask)
 		if suspended.err != nil {
 			return suspended.err
 		}
 		return finishAcceptedSuspend(suspended.request)
 	case <-clientTask.Done():
 		stopSuspendWait()
-		stopPreparation(ctx, preparationCancel, prepTask)
+		stopPreparation(preparationCancel, prepTask)
 		return clientStopped()
 	case <-stopping:
 		stopSuspendWait()
-		return finishSignalShutdown(func() { stopPreparation(ctx, preparationCancel, prepTask) })
+		return finishSignalShutdown(func() { stopPreparation(preparationCancel, prepTask) })
 	}
 
 	var running *runningHarness
@@ -2413,7 +2424,6 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		select {
 		case suspended := <-suspendRequests:
 			if suspended.err != nil {
-				abortClients()
 				return suspended.err
 			}
 			return finishAcceptedSuspend(suspended.request)
@@ -2429,7 +2439,6 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		if accepted := relay.quiesceShutdown.closeAndWait(context.Background()); accepted != nil {
 			return finishAcceptedSuspend(*accepted)
 		}
-		abortClients()
 		return fmt.Errorf("harness preparation task stopped: unknown outcome %T", outcome)
 	}
 	defer running.releaseLeases()
@@ -2467,15 +2476,11 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 				stopFailedCoordinator(running.eventAbort, running.eventTask)
 				return stopPeerAndReturn(running.acpTask, running.acpShutdown, report, "relay durable state became unwritable")
 			case <-clientTask.Done():
-				result, joinErr := clientTask.Join(context.Background())
-				if joinErr != nil {
-					return fmt.Errorf("worker proxy accept task stopped: %w", joinErr)
-				}
-				if result == nil {
-					result = errors.New("worker proxy accept task stopped")
-				}
+				// A panicked accept task stops the harness the same way an
+				// ordinary accept failure does.
+				stopped := clientStopped()
 				stopFailedCoordinator(running.eventAbort, running.eventTask)
-				return stopPeerAndReturn(running.acpTask, running.acpShutdown, result, "accept worker proxy")
+				return stopPeerAndReturn(running.acpTask, running.acpShutdown, stopped, "accept worker proxy")
 			case <-coordinatorDone:
 				result, joinErr := running.eventTask.Join(context.Background())
 				switch {
@@ -2531,24 +2536,13 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 		return failure
 	}()
 
-	if suspendErr != nil {
-		abortClients()
-		return suspendErr
-	}
-	closed := executionClosed()
+	closed := suspendErr == nil && executionClosed()
 	// The install belongs to the harness: a closed relay stays attachable
 	// for checkpointing, which must not see an installer still writing
-	// files.
-	if running.projectTools != nil {
-		running.projectTools.stop(context.Background())
-	}
-	running.shellCleanup.Wait()
-	if running.subagentSocketGuard != nil {
-		running.subagentSocketGuard.Release()
-	}
-	running.utilMCPGuard.Shutdown()
-	if running.harnessGC != nil {
-		running.harnessGC()
+	// files. A failed suspend wait ends it too, before the relay is closed.
+	running.finishAfterBridge()
+	if suspendErr != nil {
+		return suspendErr
 	}
 	if suspendRequest != nil {
 		return finishAcceptedSuspend(*suspendRequest)
@@ -4262,6 +4256,24 @@ func (h *stepHandoff[T]) abandon() {
 	}
 }
 
+// A successful setup owns live sockets even when its caller stopped waiting.
+func boundedACPSetup(ctx context.Context, budget *preparationStepBudget, build func(context.Context) (*preparedAcpSetup, error)) (*preparedAcpSetup, error) {
+	handoff := newStepHandoff((*preparedAcpSetup).releaseSockets)
+	_, err := boundedBlockingPreparationStep(ctx, budget, func(stepCtx context.Context) (struct{}, error) {
+		setup, err := build(stepCtx)
+		if err == nil {
+			handoff.deliver(setup)
+		}
+		return struct{}{}, err
+	})
+	if err != nil {
+		handoff.abandon()
+		return nil, err
+	}
+	setup, _ := handoff.take()
+	return setup, nil
+}
+
 // prepareAndStartHarness prepares the session's harness and starts its
 // bridge. ctx and cancel are the preparation's cancellation token.
 func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setup harnessPreparationSetup, dispatchWakes **dispatchWakeChannel, status *async.WatchCell[preparationSnapshot]) (*runningHarness, error) {
@@ -4344,7 +4356,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	// The step's writer publishes or removes the setup, even if preparation
 	// stopped waiting for it.
 	heldGitSetup = nil
-	preparedACP, err := boundedBlockingPreparationStep(ctx, &acpBudget, func(stepCtx context.Context) (*preparedAcpSetup, error) {
+	preparedACP, err := boundedACPSetup(ctx, &acpBudget, func(stepCtx context.Context) (*preparedAcpSetup, error) {
 		if stepCtx.Err() != nil {
 			acpSetup.gitSetup.remove()
 			return nil, errors.New("preparation cancelled before ACP setup")
@@ -4356,20 +4368,14 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	}
 
 	if _, err := preparationStep(ctx, root, status, "bridge-start", localPreparationStepTimeout); err != nil {
-		if preparedACP.subagentSocketGuard != nil {
-			preparedACP.subagentSocketGuard.Release()
-		}
-		preparedACP.utilMCPGuard.Shutdown()
+		preparedACP.releaseSockets()
 		return nil, err
 	}
 	// This stage only schedules prepared tasks; it performs no filesystem or
 	// process I/O and cannot block, so it needs no bound of its own.
 	started, err := startBridge(ctx, cancel, preparedACP, setup.antigravityRefresh, relay, dispatchWakes, setup.taskMonitors, setup.capture, core.CurrentRuntime(), status)
 	if err != nil {
-		if preparedACP.subagentSocketGuard != nil {
-			preparedACP.subagentSocketGuard.Release()
-		}
-		preparedACP.utilMCPGuard.Shutdown()
+		preparedACP.releaseSockets()
 		return nil, err
 	}
 	refreshHandedOff = true
@@ -4385,31 +4391,24 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 
 // stopPreparation stops a preparation the worker no longer wants, including
 // a harness it started just before the stop.
-func stopPreparation(ctx context.Context, cancel context.CancelFunc, task *core.JoinHandle[preparationOutcome]) {
+func stopPreparation(cancel context.CancelFunc, task *core.JoinHandle[preparationOutcome]) {
 	cancel()
 	outcome, err := task.Join(context.Background())
 	if err != nil {
 		return
 	}
 	if started, ok := outcome.(preparationOutcomeStarted); ok {
-		shutdownRunningHarness(ctx, started.Value)
+		shutdownRunningHarness(started.Value)
 	}
 }
 
-func shutdownRunningHarness(ctx context.Context, running *runningHarness) {
+func shutdownRunningHarness(running *runningHarness) {
 	running.acpShutdown()
 	stopFailedCoordinator(running.eventAbort, running.eventTask)
 	if _, err := running.acpTask.Join(context.Background()); err != nil {
 		slog.Warn("ACP runtime stopped while cancelling harness preparation", "error", err)
 	}
-	running.shellCleanup.Wait()
-	if running.subagentSocketGuard != nil {
-		running.subagentSocketGuard.Release()
-	}
-	running.utilMCPGuard.Shutdown()
-	if running.harnessGC != nil {
-		running.harnessGC()
-	}
+	running.finishAfterBridge()
 	running.releaseLeases()
 }
 
@@ -5425,6 +5424,14 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 					response = unavailableRequest(envelope, "session is closed; review capture is unavailable")
 				} else {
 					response = reviewCaptureResponse(ctx, envelope, requestReviewer)
+					// An ended connection stopped the capture, so what it
+					// answered says nothing about the request: a delta read
+					// before Git was stopped would read as empty, and a
+					// refusal would read as permanent. Send no reply.
+					if err := ctx.Err(); err != nil {
+						releaseMutation()
+						return err
+					}
 				}
 				releaseMutation()
 				if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {

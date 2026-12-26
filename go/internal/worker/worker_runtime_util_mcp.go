@@ -497,6 +497,7 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 	g.once.Do(func() {
 		s := g.service
 		s.cancel()
+		g.listener.Close() //nolint:errcheck // listener: closing it cannot lose data
 		s.monitorDiscoveryMu.Lock()
 		s.monitorDiscoveryMu.Unlock() //nolint:staticcheck // wait for discovery registrations already in progress
 		s.monitorDiscovery.Wait()
@@ -517,8 +518,8 @@ func (g *UtilMCPShutdownGuard) Shutdown() {
 		s.monitorsMu.Lock()
 		s.monitorsMu.Unlock() //nolint:staticcheck // SA2001: waits for monitors still starting
 		s.supervisors.Wait()
-		g.listener.Close() //nolint:errcheck // listener: closing it cannot lose data
 		g.socket.Drop()
+		<-g.stopped
 	})
 }
 
@@ -563,9 +564,8 @@ func utilMCPStartService(workerRoot, cwd string, environment map[string]string, 
 			clients.Add(1)
 			go func() {
 				defer clients.Done()
-				stream, err := pending.Finish()
-				if err != nil {
-					slog.Warn("utility socket authentication failed", "error", err)
+				stream := finishMCPConnection(ctx, pending)
+				if stream == nil {
 					return
 				}
 				if err := serveUtilMCPClient(ctx, service, stream); err != nil {

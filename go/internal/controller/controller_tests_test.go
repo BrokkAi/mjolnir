@@ -99,6 +99,19 @@ func cloneConfigForTest(config core.Config) core.Config {
 	return clone
 }
 
+func loggedInCodexProfile(t *testing.T, home string) core.HarnessProfile {
+	t.Helper()
+	requireNoError(t, os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"OPENAI_API_KEY":"test-key"}`), 0o600))
+	return core.NewHarnessProfile(core.HarnessKindCodex, home)
+}
+
+func launchRegistrationConfig(t *testing.T) core.Config {
+	t.Helper()
+	config := registrationConfig()
+	config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
+	return config
+}
+
 // registrationConfig: one profile, one bundle with nothing checked out
 // locally, and one container target, which is all
 // `register_session_with_resources` reads.
@@ -490,7 +503,7 @@ func TestGithubCredentialsCreationDefaultIsResolvedOnceAndChildrenCanOptOut(t *t
 		return
 	}
 	installIsolatedWriter(t)
-	controller := registrationController(registrationConfig())
+	controller := registrationController(launchRegistrationConfig(t))
 	type accepted struct {
 		id       string
 		expected bool
@@ -751,7 +764,7 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	options.ProjectDirectory = &workspace
 	registration, err := controller.RegisterSessionReportingReview("codex", "project", "local", "plain", options)
 	requireNoError(t, err)
-	if registration.ReviewNotice == nil || *registration.ReviewNotice != core.PlainDirectoryReviewOff {
+	if registration.ReviewNotice == nil || registration.ReviewNotice.English() != core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English() {
 		t.Fatalf("review notice = %v", registration.ReviewNotice)
 	}
 	id := registration.ID
@@ -771,8 +784,8 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	if project == nil {
 		t.Fatal("plain project was recorded")
 	}
-	if !project.PrimaryIsPlainDirectory() {
-		t.Fatal("the project is not a plain directory")
+	if reason, ok := project.PrimaryPlainDirectory(); !ok || reason != core.PlainDirectoryNoRepository {
+		t.Fatalf("plain reason = %q", reason)
 	}
 	if got := project.Bundle.Repositories[0].Local; got == nil || *got != expected {
 		t.Fatalf("local = %v, want %q", got, expected)
@@ -786,7 +799,7 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	options.Review = core.SessionReviewPush{Reviewers: nil}
 	noReviewers, err := controller.RegisterSessionReportingReview("codex", "project", "local", "plain", options)
 	requireNoError(t, err)
-	if noReviewers.ReviewNotice == nil || *noReviewers.ReviewNotice != core.NoReviewersReviewOff {
+	if noReviewers.ReviewNotice == nil || noReviewers.ReviewNotice.English() != core.NoReviewersReviewOff().English() {
 		t.Fatalf("review notice = %v", noReviewers.ReviewNotice)
 	}
 	if got := controller.State.Sessions.Index(noReviewers.ID).Review; got == nil || !reflect.DeepEqual(*got, core.SessionReview(core.SessionReviewPush{Reviewers: nil})) {
@@ -809,7 +822,7 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	options.Review = review
 	emptyList, err := controller.RegisterSessionReportingReview("codex", "project", "local", "plain", options)
 	requireNoError(t, err)
-	if emptyList.ReviewNotice == nil || *emptyList.ReviewNotice != core.NoReviewersReviewOff {
+	if emptyList.ReviewNotice == nil || emptyList.ReviewNotice.English() != core.NoReviewersReviewOff().English() {
 		t.Fatalf("review notice = %v", emptyList.ReviewNotice)
 	}
 	want, err := core.UnmarshalSessionReviewJSON([]byte(`{"mode":"turn","reviewers":[]}`))

@@ -243,6 +243,19 @@ func (r *DurableRelay) commitPreparedRelayEvent(event core.RelayEvent, ack lease
 			return 0, err
 		}
 		r.timing.stageCloneUs += uint64(time.Since(started).Microseconds())
+		if restated := core.ModeRestatements(&r.snapshot, &next, event.Observation); len(restated) != 0 {
+			relayDebugAssert(ack == leaseAckNone, "a mode report is not a lease acknowledgement")
+			// The restatement commits with its event, so no reader of the
+			// journal holds one without the other.
+			batch := relayEventBatch{base: &r.snapshot, events: []core.RelayEvent{event}, after: []core.RelaySnapshot{next}}
+			if err := r.stageModeRestatements(&batch, restated); err != nil {
+				return 0, err
+			}
+			if err := r.commitRelayEventBatch(&batch); err != nil {
+				return 0, err
+			}
+			return ordinal, nil
+		}
 		started = time.Now()
 		if err := core.EnsureSerializedBudget(next.OperationalState(), core.RelayStateByteBudget, "relay operational state"); err != nil {
 			return 0, err
@@ -340,9 +353,24 @@ func (r *DurableRelay) stageRelayEvent(batch *relayEventBatch, commandID *string
 	if err != nil {
 		return 0, err
 	}
+	restated := core.ModeRestatements(current, &next, observation)
 	batch.events = append(batch.events, event)
 	batch.after = append(batch.after, next)
+	if err := r.stageModeRestatements(batch, restated); err != nil {
+		return 0, err
+	}
 	return event.Ordinal, nil
+}
+
+// stageModeRestatements stages the mode restatements (core.ModeRestatements)
+// of the event the batch staged last.
+func (r *DurableRelay) stageModeRestatements(batch *relayEventBatch, restated []core.RelayObservation) error {
+	for _, observation := range restated {
+		if _, err := r.stageRelayEvent(batch, nil, observation); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // commitRelayEventBatch makes the staged events durable in one transaction,

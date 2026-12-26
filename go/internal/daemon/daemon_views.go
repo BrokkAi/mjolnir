@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -20,6 +21,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -382,10 +384,10 @@ func (r *RuntimeState) SessionRecord(sessionID string) (core.SessionRecord, bool
 func (r *RuntimeState) WorkspaceSessionHandle(ctx context.Context, sessionID string) (sessionruntime.ManagedSessionHandle, error) {
 	record, ok := r.SessionRecord(sessionID)
 	if !ok {
-		return sessionruntime.ManagedSessionHandle{}, errors.New("unknown session")
+		return sessionruntime.ManagedSessionHandle{}, core.RefusalPreconditionf("unknown session")
 	}
 	if record.Target == nil || record.State != core.SessionStateRunning || r.CloseIsRequested(sessionID) {
-		return sessionruntime.ManagedSessionHandle{}, errors.New("session must have a live running target for file injection")
+		return sessionruntime.ManagedSessionHandle{}, core.RefusalPreconditionf("session must have a live running target for file injection")
 	}
 	handle, err := r.sessionManager.Session(ctx, sessionID)
 	if err != nil {
@@ -560,9 +562,15 @@ func (r *RuntimeState) controllerProjection() controller.Controller {
 
 func (r *RuntimeState) activeControllerProjection() controller.Controller {
 	return withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
+		source := &owner.controller().State
 		state := core.NewStateState()
 		for record := range owner.activeRecords() {
 			state.Sessions.Insert(record.ID, *record)
+		}
+		// Each session's environment binding and its owner's record travel
+		// with it: the checkout a session writes to is its owner's.
+		for _, id := range slices.Collect(state.Sessions.Keys()) {
+			state.CopyEnvironmentOf(source, id)
 		}
 		return controller.Controller{Config: owner.controller().Config, State: state}
 	})
@@ -867,24 +875,38 @@ func (r *RuntimeState) pushNoticeWithPublicTextf(words l10n.Message, public l10n
 }
 
 func (r *RuntimeState) pushSurfaceNotice(sessionID string, text string, publicText *string) {
-	r.recordSurfaceNotice(wiretypes.RuntimeNotice{SessionID: sessionID, Text: text}, publicText, nil)
+	r.recordSurfaceNotice(surfaceNotice{notice: wiretypes.RuntimeNotice{SessionID: sessionID, Text: text}, publicText: publicText})
 }
 
 // pushSurfaceNoticeWords is pushSurfaceNotice for a notice made in pieces;
 // public, when set, is the words a browser may see.
 func (r *RuntimeState) pushSurfaceNoticeWords(sessionID string, words l10n.Message, public *l10n.Message) {
-	var publicText *string
+	entry := wordedNotice(sessionID, words)
 	if public != nil {
 		text := public.English()
-		publicText = &text
+		entry.publicText = &text
+		entry.publicWords = public
 	}
-	r.recordSurfaceNotice(wiretypes.RuntimeNotice{SessionID: sessionID, Text: words.English(), Words: &words}, publicText, public)
+	r.recordSurfaceNotice(entry)
 }
 
-func (r *RuntimeState) recordSurfaceNotice(notice wiretypes.RuntimeNotice, publicText *string, publicWords *l10n.Message) {
+func wordedNotice(sessionID string, words l10n.Message) surfaceNotice {
+	return surfaceNotice{notice: wiretypes.RuntimeNotice{SessionID: sessionID, Text: words.English(), Words: &words}}
+}
+
+// pushCreationNoticeMsg is pushNoticeMsg for the one notice that reports
+// what a session's creation changed; the feed lists its id in
+// RuntimeMetadata.CreationNoticeIDs so a launch can show it again.
+func (r *RuntimeState) pushCreationNoticeMsg(sessionID string, words l10n.Message) {
+	entry := wordedNotice(sessionID, words)
+	entry.creation = true
+	r.recordSurfaceNotice(entry)
+}
+
+func (r *RuntimeState) recordSurfaceNotice(entry surfaceNotice) {
 	notices := r.notices.Lock()
-	notice.ID = r.nextNoticeID.Add(1) - 1
-	*notices = append(*notices, surfaceNotice{notice: notice, publicText: publicText, publicWords: publicWords})
+	entry.notice.ID = r.nextNoticeID.Add(1) - 1
+	*notices = append(*notices, entry)
 	if excess := len(*notices) - pushSurfaceNoticeRetainedNotices; excess > 0 {
 		*notices = slices.Delete(*notices, 0, excess)
 	}
@@ -904,30 +926,84 @@ func (r *RuntimeState) attachQuotaRefresh(refresh *async.Unbounded[quotaRefreshI
 	board.refresh = refresh
 }
 
+// The sentence for each poller that is not running, written once for every
+// surface that asks it for a refresh or a reading (#3040). The dashboard's
+// setup operations answer with serviceStopped, the web viewer's actions with
+// server.ActionOutcomeUnavailable: both a 503, worded in the reader's
+// language.
+var (
+	quotaServiceStopped    = l10n.Msg("the daemon's quota service is not running")
+	capacityServiceStopped = l10n.Msg("the daemon's capacity service is not running")
+)
+
+// serviceStopped is the failure for a request that needs the poller words
+// names, which is not running.
+func serviceStopped(words l10n.Message) error {
+	return server.NewApiFailureMsg(http.StatusServiceUnavailable, words)
+}
+
 // Ask the quota poller to probe now. The owner coalesces queued intents.
-func (r *RuntimeState) requestQuotaRefresh() error {
+// A request that carries the ID of one already taken in is a repeat: the
+// client could not tell that it arrived. It is dropped here, under the same
+// lock that admits it, so the daemon is the one place that decides. The
+// answer is the receipt of the first admission: this daemon's identity as
+// the runtime feed names it, and the cycles it had finished then, which the
+// client needs to know when the refresh is done. A request without an ID
+// gets none.
+func (r *RuntimeState) requestQuotaRefresh(requestID string) (*client.QuotaRefreshReceipt, error) {
 	board := r.quota.Lock()
 	defer r.quota.Unlock()
 	if board.refresh == nil {
-		return errors.New("the daemon's quota service is not running")
+		return nil, serviceStopped(quotaServiceStopped)
+	}
+	if receipt, taken := board.refreshReceipts[requestID]; requestID != "" && taken {
+		return &receipt, nil
 	}
 	if err := board.refresh.Send(quotaRefreshIntentForce{}); err != nil {
-		return fmt.Errorf("the daemon's quota service is not running: %w", err)
+		return nil, serviceStopped(quotaServiceStopped)
 	}
-	return nil
+	if requestID == "" {
+		return nil, nil
+	}
+	// Only a request that was taken in is remembered, so a refused one can be
+	// repeated.
+	receipt := client.QuotaRefreshReceipt{Incarnation: r.activity.incarnation, Cycles: board.snapshot.Get().Cycles}
+	if board.refreshReceipts == nil {
+		board.refreshReceipts = map[string]client.QuotaRefreshReceipt{}
+	}
+	board.refreshReceipts[requestID] = receipt
+	return &receipt, nil
 }
 
 // Ask the quota poller to probe these profiles once, even disabled ones.
 // A forced probe answers now, off the profile's schedule, even with a
-// fresh report.
-func (r *RuntimeState) probeQuotaProfiles(profileIDs []string, forced bool) error {
+// fresh report. A profile already probed under requestID is left out, as in
+// requestQuotaRefresh.
+func (r *RuntimeState) probeQuotaProfiles(profileIDs []string, forced bool, requestID string) error {
 	board := r.quota.Lock()
 	defer r.quota.Unlock()
 	if board.refresh == nil {
-		return errors.New("the daemon's quota service is not running")
+		return serviceStopped(quotaServiceStopped)
+	}
+	if requestID != "" {
+		profileIDs = slices.DeleteFunc(profileIDs, func(id string) bool {
+			_, taken := board.probesTaken[quotaProbeKey{profileID: id, requestID: requestID}]
+			return taken
+		})
+		if len(profileIDs) == 0 {
+			return nil
+		}
 	}
 	if err := board.refresh.Send(quotaRefreshIntentProbeProfiles{profileIDs: profileIDs, forced: forced}); err != nil {
-		return fmt.Errorf("the daemon's quota service is not running: %w", err)
+		return serviceStopped(quotaServiceStopped)
+	}
+	if requestID != "" {
+		if board.probesTaken == nil {
+			board.probesTaken = map[quotaProbeKey]struct{}{}
+		}
+		for _, id := range profileIDs {
+			board.probesTaken[quotaProbeKey{profileID: id, requestID: requestID}] = struct{}{}
+		}
 	}
 	return nil
 }

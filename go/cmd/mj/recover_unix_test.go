@@ -222,16 +222,17 @@ func TestRecoverAdoptRecordsTheWorkspaceStorageItsContainerHas(t *testing.T) {
 		target core.TargetTemplate
 		mounts string
 		want   core.PodmanWorkspaceLocator
-		// refusal is what adopt says when it saves nothing.
-		refusal string
+		// refusal is what adopt says when it saves nothing, and french is
+		// what it says to a French client.
+		refusal, french string
 	}{
 		"a volume through a target without one":   {target: layer, mounts: volumeMount, want: core.PodmanWorkspaceLocatorVolume{Name: resource}},
 		"a volume through a target with a helper": {target: helper, mounts: volumeMount, want: core.PodmanWorkspaceLocatorVolume{Name: resource}},
 		"no storage through a volume target":      {target: volume, mounts: "[]", want: core.PodmanWorkspaceLocatorContainerLayer{}},
 		"a user's own directory":                  {target: volume, mounts: mount("bind", "", "/home/me/project"), want: core.PodmanWorkspaceLocatorContainerLayer{}},
 		"a helper's directory":                    {target: helper, mounts: directoryMount, want: core.PodmanWorkspaceLocatorHostPath{Path: "/srv/work/" + resource, Helper: []string{"ws", "--now"}, Resource: resource}},
-		"a helper's directory without its helper": {target: volume, mounts: directoryMount, refusal: `keeps its workspace in /srv/work/` + resource},
-		"an inspection that says nothing":         {target: volume, mounts: "", refusal: "could not read where worker"},
+		"a helper's directory without its helper": {target: volume, mounts: directoryMount, refusal: `keeps its workspace in /srv/work/` + resource, french: "garde son espace de travail dans /srv/work/" + resource},
+		"an inspection that says nothing":         {target: volume, mounts: "", refusal: "could not read where worker", french: "impossible de lire où le worker"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -256,6 +257,10 @@ func TestRecoverAdoptRecordsTheWorkspaceStorageItsContainerHas(t *testing.T) {
 			if test.refusal != "" {
 				if ok || stdout != "" || !strings.Contains(stderr, test.refusal) || record != nil {
 					t.Fatalf("adopt printed %q, %q and saved %+v", stdout, stderr, record)
+				}
+				speakFrench(t, root)
+				if _, stderr, ok := recover("adopt", "--session", sessionID, "--target", "box-a"); ok || !strings.Contains(stderr, test.french) {
+					t.Fatalf("adopt in French printed %q", stderr)
 				}
 				return
 			}
@@ -501,7 +506,7 @@ func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recov
 	// The stand-in relay is this test binary, which must not build mj again.
 	// While the file `hold` exists, the worker answers one connection and keeps
 	// the next one waiting.
-	reach := fmt.Sprintf(`  *ownership.json*) cat %[1]s ;;
+	reach := fmt.Sprintf(`  *ownership.json*) if [ -e %[1]s ]; then printf 'present\n'; cat %[1]s; else printf 'absent\n'; fi ;;
   *proxy*)
     if [ -e %[2]s.used ]; then while [ -e %[2]s ]; do sleep 0.05; done; fi
     if [ -e %[2]s ]; then : > %[2]s.used; fi
@@ -526,12 +531,13 @@ if [ -n "$named" ]; then
   fi
   printf '%s\n' "$named" >> `+core.PosixQuote(filepath.Join(storage.path(), "used"))+`
   case "$*" in *ownership.json*)
-    if [ -e `+core.PosixQuote(marker)+`."$named" ]; then exec cat `+core.PosixQuote(marker)+`."$named"; fi ;;
+    if [ -e `+core.PosixQuote(marker)+`."$named" ]; then printf 'present\n'; exec cat `+core.PosixQuote(marker)+`."$named"; fi ;;
   esac
 fi
 case "$*" in
   ps*) cat `+core.PosixQuote(listing)+` ;;
   *" inspect "*) cat `+core.PosixQuote(filepath.Join(storage.path(), "mounts"))+` ;;
+  *"root='/workspace/`+sessionID+`'"*) printf 'present\n' ;;
 `+reach)
 	// The scan also asks this machine's other engines.
 	for _, engine := range []string{"docker", "container"} {
@@ -567,7 +573,7 @@ case "$*" in
 		t.Helper()
 		if marked {
 			if err := os.WriteFile(marker, fmt.Appendf(nil,
-				`{"version":3,"workspace_id":"default","session_id":%[1]q,"profile_id":"codex","bundle_id":"project","target_template_id":"old-name","instance_id":%[2]q}{"session_id":%[1]q,"orchestrator":false,"oracle":false}`,
+				`{"version":3,"workspace_id":"default","session_id":%[1]q,"profile_id":"codex","bundle_id":"project","target_template_id":"old-name","instance_id":%[2]q}`+"\n\"present\"\n"+`{"session_id":%[1]q,"orchestrator":false,"oracle":false}`+"\n\"ok\"\n",
 				sessionID, instance), 0o666); err != nil {
 				t.Fatal(err)
 			}
@@ -583,6 +589,21 @@ case "$*" in
 		listContainers(t, storage.path(), instance, container)
 	}
 	return recover, mark, storage.path()
+}
+
+// speakFrench has recoverFixture's mj speak French: the configured language
+// replaces the C locale that the fixture runs mj in.
+func speakFrench(t *testing.T, root string) {
+	t.Helper()
+	path := filepath.Join(root, "config/config.toml")
+	config, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Language = "fr"
+	if err := config.SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // listContainers has recoverFixture's Podman list these containers of its
@@ -601,5 +622,76 @@ func listContainers(t *testing.T, root, instance string, containers ...string) {
 	}
 	if err := os.WriteFile(filepath.Join(root, "listing"), listing, 0o666); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A worker whose ownership marker or peer.json could not be read is listed as
+// one that cannot be adopted, not as a v1 resource, and without advice on
+// adopting it (#3116). A bare SSH worker without a marker still gets that
+// advice.
+func TestRecoverScanSaysWhichRecordItCouldNotRead(t *testing.T) {
+	t.Parallel()
+	const sessionID = core.LatchRelaySession
+	marker := `{"version":3,"workspace_id":"default","session_id":"` + sessionID + `","profile_id":"codex","bundle_id":"project","target_template_id":"old-name","instance_id":"%s"}` + "\n"
+	for name, test := range map[string]struct {
+		// records is what the worker's root holds, with %s for this instance.
+		records                string
+		instance, row, warning string
+		unread                 *core.RecoveryUnread
+	}{
+		"no marker": {
+			instance: "unknown instance", row: "v1 resource; profile and bundle unknown",
+			warning: "note: Mjolnir could not tell which target created worker " + sessionID + ". It is listed under box-a, the first target that reaches it. Other targets that reach it: box-b. Use --target to adopt it through one of those.\n" +
+				"warning: worker " + sessionID + " recorded no usable workspace. Mjolnir assumes /srv/" + sessionID + ", from the current workspace_prefix of target box-a. If that setting has changed since the session was created, closing the adopted session leaves its real workspace behind.\n" +
+				"note: if a target's workspace_prefix has changed, put the old value back before you adopt the worker\n",
+		},
+		"unreadable marker": {
+			records:  "{not json\n",
+			instance: "unknown instance", row: "ownership marker unreadable; cannot be adopted",
+			warning: "warning: target box-a: the ownership marker of the worker (session " + sessionID + ") could not be read, so it cannot be adopted: the ownership marker is not valid: invalid character 'n' looking for beginning of object key string\n",
+			unread:  &core.RecoveryUnread{Record: core.RecoveryRecordOwnership, Reason: "the ownership marker is not valid: invalid character 'n' looking for beginning of object key string"},
+		},
+		"unreadable peer.json": {
+			records:  marker + "\"unreadable\"\n",
+			instance: "this instance", row: "ownership verified; workspace record unreadable; cannot be adopted",
+			warning: "warning: target box-a: the workspace of the worker (session " + sessionID + ") could not be read, so it cannot be adopted: the worker's peer.json could not be read\n",
+			unread:  &core.RecoveryUnread{Record: core.RecoveryRecordWorkspace, Reason: "the worker's peer.json could not be read"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			recover, _, root := recoverFixture(t, map[string]core.TargetTemplate{
+				"box-a": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: "/srv"},
+				"box-b": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, Permissions: core.PermissionModeYolo, WorkspacePrefix: "/srv"},
+			})
+			// The first scan starts the daemon and names this instance.
+			stdout, _, _ := recover("scan", "--json")
+			var scan core.RecoveryScan
+			if err := json.Unmarshal([]byte(stdout), &scan); err != nil {
+				t.Fatal(err)
+			}
+			if test.records != "" {
+				records := strings.ReplaceAll(test.records, "%s", scan.InstanceID)
+				if err := os.WriteFile(filepath.Join(root, "marker"), []byte(records), 0o666); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			stdout, stderr, ok := recover("scan", "--all-instances")
+			if want := sessionID + "\tbox-a\t" + test.instance + "\t" + test.row + "\n"; !ok || stdout != want {
+				t.Errorf("scan printed %q, want %q", stdout, want)
+			}
+			if stderr != test.warning {
+				t.Errorf("scan warned %q, want %q", stderr, test.warning)
+			}
+			stdout, _, _ = recover("scan", "--all-instances", "--json")
+			scan = core.RecoveryScan{}
+			if err := json.Unmarshal([]byte(stdout), &scan); err != nil {
+				t.Fatal(err)
+			}
+			if len(scan.Candidates) != 1 || !reflect.DeepEqual(scan.Candidates[0].Unread, test.unread) {
+				t.Errorf("scan --json listed %s, want one worker with unread %+v", stdout, test.unread)
+			}
+		})
 	}
 }

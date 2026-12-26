@@ -774,9 +774,10 @@ func TestTranscriptWithoutUserEntriesKeepsAgentActivityForTheSidebar(t *testing.
 	}
 }
 
-// The transcript keeps an agent's exact text, so a message that draws nothing
-// (it only resets the colour or closes a bidirectional run) must not become
-// the Sessions preview and hide the reply or thought before it.
+// The transcript keeps an agent's and a user's exact text, so a message that
+// draws nothing (it only resets the colour or closes a bidirectional run)
+// must not become the Sessions preview and hide the reply, thought or prompt
+// before it.
 func TestAMessageThatDrawsNothingDoesNotReplaceTheSessionPreview(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	applyMaterializedTranscript(dashboard, []*core.TranscriptItem{
@@ -790,6 +791,16 @@ func TestAMessageThatDrawsNothingDoesNotReplaceTheSessionPreview(t *testing.T) {
 	})
 	if got := ingestText(ingestDetail(t, dashboard, "session-1").lastAgentMessage); got != "The \x1b[1mchecks\x1b[0m passed" {
 		t.Fatalf("last agent message = %q", got)
+	}
+	prompt := func(position uint64, text string) *core.TranscriptItem {
+		encoded, _ := json.Marshal(map[string]string{"type": "text", "text": text})
+		return transcriptItem(position, core.TranscriptBodyUser{Content: []json.RawMessage{encoded}})
+	}
+	applyMaterializedTranscript(dashboard, []*core.TranscriptItem{
+		prompt(6, "Fix \x1b[1mthis\x1b[0m"), prompt(7, "\x1b[0m\u202c"),
+	})
+	if got := ingestText(ingestDetail(t, dashboard, "session-1").lastUserMessage); got != "Fix \x1b[1mthis\x1b[0m" {
+		t.Fatalf("last user message = %q", got)
 	}
 	// A line break ends a title sequence the agent left open, so the answer
 	// after it is what the Sessions row shows.

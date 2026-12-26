@@ -12,6 +12,7 @@ import (
 	"net/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // PurgeUntrackedRequest removes legacy untracked payloads from one stopped
@@ -54,6 +55,13 @@ type PurgeUntrackedSession struct {
 	Reason              *string                   `json:"reason" serde:"default"`
 	StashUntrackedNotes []PurgeUntrackedStashNote `json:"stash_untracked_notes" serde:"default"`
 	Warnings            []string                  `json:"warnings" serde:"default"`
+	// ReasonWords is Reason in pieces, when the daemon made it in pieces:
+	// purgeUntracked words it in the language of the request it answers.
+	ReasonWords *l10n.Message `json:"-"`
+	// WarningWords is Warnings as the daemon made them: purgeUntracked words
+	// them in the language of a loopback request and counts them for any
+	// other caller.
+	WarningWords []l10n.Message `json:"-"`
 }
 
 // PurgeUntrackedResponse is the purge the daemon finished, including a dry
@@ -64,21 +72,22 @@ type PurgeUntrackedResponse struct {
 	DryRun              bool                    `json:"dry_run"`
 }
 
-// PurgeUntrackedFailure is why a purge did not produce a report.
+// PurgeUntrackedFailure is why a purge did not produce a report. A failure
+// the caller reads keeps its sentence in pieces, which ErrorResponse words in
+// the request's language; an internal failure's detail is for a terminal
+// (purgeUntracked).
 //
 //sumtype:decl
 type PurgeUntrackedFailure interface{ isPurgeUntrackedFailure() }
 
-type PurgeUntrackedFailureBadRequest struct{ Message string }
-type PurgeUntrackedFailureNotFound struct{ Message string }
-type PurgeUntrackedFailureConflict struct{ Message string }
+type PurgeUntrackedFailureNotFound struct{ Words l10n.Message }
+type PurgeUntrackedFailureConflict struct{ Words l10n.Message }
 type PurgeUntrackedFailureUnavailable struct {
-	Message string
+	Words   l10n.Message
 	Handoff bool
 }
 type PurgeUntrackedFailureInternal struct{ Message string }
 
-func (PurgeUntrackedFailureBadRequest) isPurgeUntrackedFailure()  {}
 func (PurgeUntrackedFailureNotFound) isPurgeUntrackedFailure()    {}
 func (PurgeUntrackedFailureConflict) isPurgeUntrackedFailure()    {}
 func (PurgeUntrackedFailureUnavailable) isPurgeUntrackedFailure() {}
@@ -87,18 +96,15 @@ func (PurgeUntrackedFailureInternal) isPurgeUntrackedFailure()    {}
 // ApiFailureFromPurgeUntracked is `From<PurgeUntrackedFailure> for ApiFailure`.
 func ApiFailureFromPurgeUntracked(failure PurgeUntrackedFailure) *ApiFailure {
 	switch failure := failure.(type) {
-	case PurgeUntrackedFailureBadRequest:
-		return ApiFailureBadRequest(failure.Message)
 	case PurgeUntrackedFailureNotFound:
-		return ApiFailureNotFound(failure.Message)
+		return NewApiFailureMsg(http.StatusNotFound, failure.Words)
 	case PurgeUntrackedFailureConflict:
-		return ApiFailureConflict(failure.Message)
+		return NewApiFailureMsg(http.StatusConflict, failure.Words)
 	case PurgeUntrackedFailureUnavailable:
 		if failure.Handoff {
-			code := DaemonHandoffCode
-			return ApiFailureUnavailable(failure.Message).WithCode(&code)
+			return ApiFailureHandoff()
 		}
-		return ApiFailureUnavailable(failure.Message)
+		return NewApiFailureMsg(http.StatusServiceUnavailable, failure.Words)
 	case PurgeUntrackedFailureInternal:
 		return NewApiFailure(http.StatusInternalServerError, failure.Message)
 	}
@@ -106,12 +112,13 @@ func ApiFailureFromPurgeUntracked(failure PurgeUntrackedFailure) *ApiFailure {
 }
 
 // validatePurgeUntrackedRequest: `session_id` and `all` are alternatives. An
-// empty id is not a session.
+// empty id is not a session. The daemon's purge takes the selector as this
+// check leaves it.
 func validatePurgeUntrackedRequest(request *PurgeUntrackedRequest) error {
 	switch {
 	case request.SessionID != nil && !request.All && *request.SessionID != "":
 		if err := core.ValidateSessionID(*request.SessionID); err != nil {
-			return ApiFailureBadRequest(err.Error())
+			return ApiFailureBadRequestf("%s", err)
 		}
 		return nil
 	case request.SessionID == nil && request.All:
@@ -140,8 +147,45 @@ func purgeUntracked(ctx context.Context, state *serverState, r *http.Request) (*
 	if err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}
+	// An internal failure's detail (host paths, Git output) is for a
+	// terminal, which authenticates over loopback; the daemon logged it, for
+	// a batch row as for the whole purge.
+	direct := loopbackAuthenticated(state, r.Header)
 	if report.Failed {
+		if _, internal := report.Err.(PurgeUntrackedFailureInternal); internal && !direct {
+			return nil, ApiFailureUnavailablef("the controller could not purge untracked payloads")
+		}
 		return nil, ApiFailureFromPurgeUntracked(report.Err)
+	}
+	localizer := requestLocalizer(ctx)
+	for index := range report.Value.Sessions {
+		row := &report.Value.Sessions[index]
+		// A warning's detail (host paths, Git and I/O errors) is for a
+		// terminal as well; the daemon logged each one at WARN, so any other
+		// caller reads how many there were.
+		count := len(row.WarningWords)
+		if count == 0 {
+			count = len(row.Warnings)
+		}
+		switch {
+		case count > 0 && !direct:
+			row.Warnings = []string{localizer.Count(int64(count),
+				"Purge reported %d warning. See daemon logs for details.",
+				"Purge reported %d warnings. See daemon logs for details.", count)}
+		case row.WarningWords != nil:
+			row.Warnings = make([]string, len(row.WarningWords))
+			for warningIndex, warning := range row.WarningWords {
+				row.Warnings[warningIndex] = warning.In(localizer)
+			}
+		}
+		switch {
+		case row.Status == PurgeUntrackedStatusFailed && !direct:
+			reason := localizer.T("the controller could not purge untracked payloads")
+			row.Reason = &reason
+		case row.ReasonWords != nil:
+			reason := row.ReasonWords.In(localizer)
+			row.Reason = &reason
+		}
 	}
 	return JSONResponse(http.StatusOK, report.Value), nil
 }

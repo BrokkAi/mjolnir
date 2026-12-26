@@ -845,8 +845,8 @@ action: ValidateProjectDirectory { target_template_id: "localhost", directory: "
 │                           │ ☐ Create isolated checkout                                                       │                           │
 │                           │ Use the selected directory directly.                                             │                           │
 │                           │                                                                                  │                           │
-│                           │ Code review is off for this session: its folder has no Git commits, and review   │                           │
-│                           │ finds changes through Git history.                                               │                           │
+│                           │ Code review is off for this session: Mjolnir found no Git repository for its     │                           │
+│                           │ folder, and review finds changes through Git history.                            │                           │
 │                           │                                                                                  │                           │
 │                           │ Sub-agents                                                                       │                           │
 │                           │ ☐ Workers                                                                        │                           │

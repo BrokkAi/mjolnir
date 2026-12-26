@@ -433,7 +433,7 @@ func (s *RelaySnapshot) supersedeAssessmentForLifecycle() {
 }
 
 func (s *RelaySnapshot) closeAssistantContext() {
-	editAssessmentContext(s, func(context *ContextHistory) { context.OpenAssistantID = nil })
+	editAssessmentContext(s, (*ContextHistory).CloseAssistant)
 }
 
 func (s *RelaySnapshot) applyCommandStartedContext(commandID string, ordinal uint64) {
@@ -569,8 +569,10 @@ func (s *RelaySnapshot) applyPromptCompletionAssessment(commandID, stopReason st
 		recordNotification(snapshot, NotificationStackEntry{CompletedOrdinal: ordinal, CompletedAtMs: recordedAtMs, Kind: NotificationKindNeedsInput, Message: message}, ordinal)
 	}
 	snapshot.Assessment = &assessment
-	if !snapshot.Goal.Running() {
-		editAssessmentContext(snapshot, func(context *ContextHistory) { context.OpenAssistantID = nil })
+	if snapshot.Goal.Running() {
+		editAssessmentContext(snapshot, (*ContextHistory).CompleteTurn)
+	} else {
+		editAssessmentContext(snapshot, (*ContextHistory).CloseAssistant)
 	}
 }
 
@@ -578,6 +580,7 @@ func (s *RelaySnapshot) applyContextClearedAssessment(ordinal uint64) {
 	s.LastReplyItemID = ""
 	s.LastReplyItemOrdinal = ordinal
 	s.LastReplyItemKnown = true
+	s.closeUnnamedReplyEscape()
 	snapshot := s
 
 	context := DefaultContextHistory()
@@ -626,6 +629,7 @@ func editAssessmentContext(snapshot *RelaySnapshot, edit func(*ContextHistory)) 
 	}
 	context := *snapshot.AssessmentContext
 	context.Messages = slices.Clone(context.Messages)
+	context.OpenReplies = slices.Clone(context.OpenReplies)
 	edit(&context)
 	snapshot.AssessmentContext = &context
 }

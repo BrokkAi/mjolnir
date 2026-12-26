@@ -1631,7 +1631,7 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	if reload != nil {
 		if transition, applied, ok := reload.take(); ok {
 			var runtime *AppliedReloadRuntime
-			if err == nil {
+			if transition != nil && err == nil {
 				runtime, err = applyHarnessReloadTransition(ctx, relay, monitors, transition)
 			}
 			if err == nil {
@@ -1644,9 +1644,15 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 						*startup = newHarnessStartupOn(startup.clock)
 					}
 				}
-				applied <- reloadOutcome{runtime: runtime}
+				restorePlan := RelayReadValue(relay, func(guard *DurableRelay) bool {
+					return guard.savedPlan(reload.harness)
+				})
+				applied <- reloadOutcome{runtime: runtime, restorePlan: restorePlan}
 				deliverLocalFinish(subagents, recorded)
 				return recorded.stopped, nil
+			}
+			if transition == nil {
+				return false, err
 			}
 			resolution, resolveErr := reloadFailureResolution(relay, err.Error())
 			if resolveErr != nil {
@@ -2166,6 +2172,14 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		if err := relay.BeginPendingParkedMove(); err != nil {
 			return err
 		}
+		// A carried Plan must survive a stop before the catalogue arrives.
+		if !event.Resumed && !event.PlanCarried && hasSavedSessionMode(&relay.snapshot) {
+			next := relay.snapshot.Clone()
+			forgetSessionModes(&next)
+			if err := relay.commitSnapshot(next); err != nil {
+				return err
+			}
+		}
 		if err := observe(core.RelayObservationSessionOpened{
 			NativeSessionID:               event.NativeSessionID,
 			Resumed:                       event.Resumed,
@@ -2247,10 +2261,15 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 				core.RelayObservationConfigurationUpdated{Key: event.Key, Value: event.Value},
 			)
 		}
-		if err := observe(
-			core.RelayObservationConfigurationUpdated{Key: event.Key, Value: event.Value},
-			core.RelayObservationSessionConfigured{ConfigOptions: event.ConfigOptions},
-		); err != nil {
+		// A SetConfig of a mode selector is reported by its catalogue alone.
+		// The applied value can be the request's resolution even when the
+		// harness reported another value or dropped the selector, and on its
+		// own it would read as a mode no catalogue carries.
+		observations := []core.RelayObservation{core.RelayObservationSessionConfigured{ConfigOptions: event.ConfigOptions}}
+		if set, ok := relay.snapshot.Dispatches[event.RequestID].Command.(core.RelayCommandSetConfig); !ok || !core.IsSessionModeKey(set.Key) {
+			observations = slices.Insert(observations, 0, core.RelayObservation(core.RelayObservationConfigurationUpdated{Key: event.Key, Value: event.Value}))
+		}
+		if err := observe(observations...); err != nil {
 			return err
 		}
 		if err := complete(event.RequestID, core.RelayCommandOutcomeConfigured{}); err != nil {
@@ -2263,9 +2282,12 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		}
 		delete(inFlight, event.RequestID)
 	case core.RuntimeEventSessionModeApplied:
+		// State the applied mode before the completion, as ConfigApplied does
+		// for SetConfig: Grok's set_mode reports no mode list to carry it.
 		if err := observe(
 			core.RelayObservationSessionConfigured{ConfigOptions: event.ConfigOptions},
 			core.RelayObservationSessionModesConfigured{Modes: event.Modes},
+			core.RelayObservationConfigurationUpdated{Key: "mode", Value: event.ModeID},
 		); err != nil {
 			return err
 		}
@@ -2831,15 +2853,33 @@ func parkedMoveDiscardNativeSessionID(config *core.WorkerLaunchConfig) *string {
 	return config.ParkedMove.DiscardNativeSessionID
 }
 
-// acceptedConfigForBoot is the model settings the harness opens with: none
-// when the launch discards the recorded native identity and nothing else is
-// resumed, so a harness change does not carry the previous harness's model.
-func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay, resumeSession *string) core.AcceptedSessionConfig {
+type bootSessionConfig struct {
+	core.AcceptedSessionConfig
+	restorePlan bool
+}
+
+func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay, resumeSession *string) bootSessionConfig {
 	if parkedMoveDiscardNativeSessionID(config) != nil && resumeSession == nil {
-		return core.AcceptedSessionConfig{}
+		return bootSessionConfig{}
 	}
 	state := relay.OperationalState()
-	return core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions)
+	return bootSessionConfig{AcceptedSessionConfig: core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions), restorePlan: relay.savedPlan(config.Harness)}
+}
+
+func (r *DurableRelay) savedPlan(harness core.HarnessKind) bool {
+	state := &r.snapshot
+	key := harness.PlanSelectorKey()
+	selection := state.Config[key]
+	// collaboration_mode has no channel outside the catalogue, and a journal
+	// from a build whose fold mirrored only `mode` can hold a stale value. A
+	// seeded restore has no catalogue before its first open.
+	if key == "collaboration_mode" && len(state.ConfigOptions) > 0 {
+		selection = ""
+		if value := core.ConfigCurrentValue(state.ConfigOptions, key); value != nil {
+			selection = *value
+		}
+	}
+	return harness.IsPlanSelection(key, selection)
 }
 
 // selectResumeSession is which native thread this worker should try to

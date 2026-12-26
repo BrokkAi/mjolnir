@@ -41,6 +41,8 @@ func localReportChildEndpoint(t *testing.T, pair workerPair) (*SubagentEndpoint,
 	endpoint.relay = relay
 	endpoint.subagentKind = &worker
 	endpoint.handbackTool = true
+	endpoint.writers = newCellWriters()
+	t.Cleanup(endpoint.writers.join)
 	return endpoint, relay
 }
 

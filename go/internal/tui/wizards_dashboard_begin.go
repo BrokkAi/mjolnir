@@ -419,6 +419,7 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 		policy = *session.Subagents
 	}
 	delegation := newSubagentDraft(policy)
+	settings := d.moveStartSettings(&session)
 	workspaceID := ""
 	if active := d.activeWorkspaceID.Get(); *active != nil {
 		workspaceID = **active
@@ -434,8 +435,8 @@ func (d *DashboardState) beginMoveOfWithChoice(session core.SessionRecord, retai
 		step:               WizardStepProfile,
 		picker:             picker,
 		target:             target,
-		mounts:             mountWizardWithMounts(nil, slices.Clone(session.AdditionalMounts)),
-		resourceAllocation: session.ResourceAllocation,
+		mounts:             mountWizardWithMounts(nil, slices.Clone(settings.AdditionalMounts)),
+		resourceAllocation: settings.ResourceAllocation,
 		// Move's safe default is to leave pending work idle. The review
 		// checkbox can explicitly opt into starting it after readiness.
 		discardQueue: true,
@@ -502,19 +503,19 @@ func (d *DashboardState) BeginMoveRecovery(operation core.MoveOperation) {
 		d.SetFailureNotice(l10n.F("Move target %s is no longer configured.", targetID))
 		return
 	}
-	// A sub-agent that moves with its parent's environment keeps its own
-	// mounts and size; a standalone orchestrator takes the Move's.
+	// A sub-agent that moves with its parent's environment keeps the
+	// environment it has; a standalone orchestrator takes the Move's.
 	borrowed := d.state.Get().MoveKeepsTarget(session.ID)
 	wizard := d.moveRecoveryReview(&operation)
 	step := WizardStepProfile
 	if operation.HoldsRetryState() {
 		step = WizardStepReview
 	}
-	mounts := session.AdditionalMounts
+	start := d.moveStartSettings(&session)
+	mounts, allocation := start.AdditionalMounts, start.ResourceAllocation
 	if !borrowed && operation.Selection.AdditionalMounts != nil {
 		mounts = *operation.Selection.AdditionalMounts
 	}
-	allocation := session.ResourceAllocation
 	if !borrowed && operation.Selection.ResourceAllocation != nil {
 		allocation = operation.Selection.ResourceAllocation
 	}
@@ -659,4 +660,12 @@ func wizardClonedChoice(choice *core.SubagentChoice) *core.SubagentChoice {
 	}
 	copied := choice.Clone()
 	return &copied
+}
+
+// moveStartSettings is the size and attached directories a Move of session
+// starts from: what the Move inherits, which for a sub-agent that moves only
+// in place is the environment it has, not the settings saved for its next
+// container.
+func (d *DashboardState) moveStartSettings(session *core.SessionRecord) core.AppliedContainerSettings {
+	return d.state.Get().MoveInheritedSettings(session)
 }

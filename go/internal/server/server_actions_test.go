@@ -179,6 +179,7 @@ func TestControllerActionsWithInterfaceMembersRoundTrip(t *testing.T) {
 func TestLifecycleFailureWordsRefusal(t *testing.T) {
 	prefix := l10n.Msg("%s", "Restart failed")
 	retry := core.RefusalPrecondition("Wait for startup")
+	retryDot := core.RefusalPrecondition("Wait for startup.")
 	final := core.RefusalPrecondition("Resume the session").Final()
 	finalDot := core.RefusalPrecondition("Resume the session.").Final()
 	checkpoint := sessiontypes.LifecycleFailureReasonRestartCheckpoint
@@ -188,9 +189,11 @@ func TestLifecycleFailureWordsRefusal(t *testing.T) {
 		want    string
 	}{
 		{retry, nil, "Wait for startup. Follow this guidance, then retry the action."},
+		{retryDot, nil, "Wait for startup. Follow this guidance, then retry the action."},
 		{final, nil, "Resume the session."},
 		{finalDot, nil, "Resume the session."},
 		{final, &checkpoint, "Environment kept; the worker refused the checkpoint: Resume the session."},
+		{finalDot, &checkpoint, "Environment kept; the worker refused the checkpoint: Resume the session."},
 	} {
 		got := LifecycleFailureWords(prefix, &tc.refusal, tc.reason, "123").English()
 		if want := "Restart failed: " + tc.want + " Reference 123."; got != want {

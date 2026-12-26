@@ -382,10 +382,12 @@ type dashboardIoUpdateConfigRename struct {
 // (daemonAnswered).
 type dashboardIoUpdateQuotaRefreshRequested struct {
 	request *manualQuotaRequest
-	// acceptedBy is the daemon that accepted the request, "" unless it was
-	// accepted.
-	acceptedBy string
-	err        error
+	// requestID is what the daemon was asked under.
+	requestID string
+	// receipt is the daemon's receipt for an accepted request; nil when it
+	// sent none.
+	receipt *client.QuotaRefreshReceipt
+	err     error
 }
 
 type dashboardIoUpdateCapacityRefreshRequested struct{ err error }
@@ -760,12 +762,12 @@ type dashboardIoUpdateSetupPathResolved struct {
 // tui.DashboardState.ApplyResolvedProjectDirectory takes it.
 type dashboardIoUpdateProjectValidation struct {
 	progressNotice
-	context        string
-	directory      string
-	resolved       string
-	options        core.ManagedWorktreeOptions
-	reviewTurnsOff bool
-	err            error
+	context      string
+	directory    string
+	resolved     string
+	options      core.ManagedWorktreeOptions
+	reviewNotice *string
+	err          error
 }
 
 // dashboardIoUpdateClipboardText: clipboard providers may use a blocking
@@ -966,6 +968,9 @@ type dashboardCreateSessionUpdateRegistered struct {
 type dashboardCreateSessionUpdateFailed struct {
 	message     string
 	retryLaunch tui.DashboardAction
+	// final is whether the daemon refused the launch finally
+	// (client.IsFinalRefusal), so the dialog offers no Retry launch.
+	final bool
 }
 
 func (dashboardCreateSessionUpdateRemoteRepair) isDashboardCreateSessionUpdate() {}
@@ -1602,7 +1607,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.controller.State.MountHistory = history
 		c.dashboard.ApplyMountHistory(mountHistoryMap(history))
 		c.dashboard.ApplyProjectCatalogStatus(update.catalog.Status)
-		if summary := update.catalog.Status.FailureSummary(); summary != nil {
+		if summary := update.catalog.Status.FailureSummary(l10n.Current()); summary != nil {
 			c.dashboard.SetNotice(*summary)
 		} else {
 			c.dashboard.SetNotice(l10n.T("Recent projects refreshed."))
@@ -1653,7 +1658,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		case update.request != c.manualQuotaRefresh:
 			// A request ends only after its own answer, so a later request
 			// replaced this one. The answer to that one decides.
-			slog.Debug("ignored the answer to a replaced quota refresh request", "error", update.err)
+			slog.Debug("ignored the answer to a replaced quota refresh request", "request_id", update.requestID, "error", update.err)
 		case update.err != nil:
 			logRefreshFailure(update.err)
 			c.dashboard.SetNotice(l10n.F("Could not refresh quota: %s", update.err.Error()))
@@ -1668,9 +1673,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.manualQuotaRefresh.answered = true
 			c.advanceQuotaRefresh()
 		default:
-			c.manualQuotaRefresh.answered = true
-			c.manualQuotaRefresh.acceptedBy = update.acceptedBy
-			c.manualQuotaRefresh.accepted = true
+			c.manualQuotaRefresh.accept(update.receipt)
 			c.advanceQuotaRefresh()
 		}
 	case dashboardIoUpdateQuotaProbeRequested:
@@ -2117,7 +2120,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateSetupPathResolved:
 		c.dashboard.SetupPathResolved(update.generation, update.draft, update.path, update.value, update.resolved, update.err)
 	case dashboardIoUpdateProjectValidation:
-		c.dashboard.ApplyResolvedProjectDirectory(update.context, update.directory, update.resolved, update.options, update.reviewTurnsOff, update.err)
+		c.dashboard.ApplyResolvedProjectDirectory(update.context, update.directory, update.resolved, update.options, update.reviewNotice, update.err)
 	}
 }
 
@@ -2260,21 +2263,44 @@ func (c *dashboardContext) loadResumePreview() {
 	}
 }
 
-// reportedSessionNotice is the newest runtime notice about sessionID the
-// dashboard has already shown, as it showed it.
-func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, bool) {
+// reportedCreationNotice is the notice the daemon marked as what creation
+// changed for sessionID (RuntimeMetadata.CreationNoticeIDs), once the
+// dashboard has shown it, with the daemon incarnation that published it.
+// Other notices about the session, such as "Waiting for …", never qualify.
+func (c *dashboardContext) reportedCreationNotice(sessionID string) (string, wiretypes.RuntimeNotice, bool) {
 	if c.runtimeNotices == nil {
-		return "", false
+		return "", wiretypes.RuntimeNotice{}, false
 	}
 	published := c.runtimeNotices.Latest()
 	notices := published.Notices
 	for index := len(notices) - 1; index >= 0; index-- {
 		notice := notices[index]
-		if notice.SessionID == sessionID && c.reportedNotices.Reported(published.Incarnation, notice) {
-			return c.dashboard.NoticeNamingWorkspace(notice.SessionID, notice.Text), true
+		if notice.SessionID == sessionID && slices.Contains(published.CreationNoticeIDs, notice.ID) && c.reportedNotices.Reported(published.Incarnation, notice) {
+			return published.Incarnation, notice, true
 		}
 	}
-	return "", false
+	return "", wiretypes.RuntimeNotice{}, false
+}
+
+// showRuntimeNotice shows a notice that incarnation published, under the
+// key that keeps it one entry in Recent messages however often it is shown.
+func (c *dashboardContext) showRuntimeNotice(incarnation string, notice wiretypes.RuntimeNotice) {
+	c.dashboard.SetSessionNotice(notice.SessionID, notice.Text, chat.NoticeKey{Incarnation: incarnation, ID: notice.ID})
+}
+
+// showLaunchStatus is what the footer says as a launch registers or
+// finishes: what the daemon reported creation changed for sessionID (a
+// profile fallback, a folder edited directly), else status. The change
+// replaces the status instead of leading it, because the one-row footer
+// cuts an overflowing notice short to point to Recent messages, and that
+// would cut the change. The session row still shows the launch's progress,
+// and Recent messages names the session the change is about.
+func (c *dashboardContext) showLaunchStatus(sessionID, status string) {
+	if incarnation, changed, ok := c.reportedCreationNotice(sessionID); ok {
+		c.showRuntimeNotice(incarnation, changed)
+		return
+	}
+	c.dashboard.SetNotice(status)
 }
 
 func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessionUpdate) {
@@ -2305,14 +2331,8 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 			create.ProviderOfProfile = ""
 			action = create
 		}
-		launching := tui.DashboardActionAnnotateLaunchNotice(action, l10n.F("Launching %s…", noticeName))
-		// The daemon publishes what creation changed (a profile fallback, a
-		// delegation downgrade) before it answers. Lead with that change so a
-		// narrow single-line footer does not clip it behind the launch status.
-		if changed, ok := c.reportedSessionNotice(sessionID); ok {
-			launching = changed + " " + launching
-		}
-		c.dashboard.SetNotice(launching)
+		c.showLaunchStatus(sessionID,
+			tui.DashboardActionAnnotateLaunchNotice(action, l10n.F("Launching %s…", noticeName)))
 		if stillLaunching {
 			c.lifecycleOperations[sessionID] = &activeLifecycleOperation{
 				cancelled:   registered.cancelled,
@@ -2323,7 +2343,11 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 		}
 	case dashboardCreateSessionUpdateFailed:
 		c.dashboard.FinishArchiveRestore(update.retryLaunch)
-		c.dashboard.ShowLaunchFailure(update.message, update.retryLaunch)
+		if update.final {
+			c.dashboard.ShowFinalLaunchFailure(update.message)
+		} else {
+			c.dashboard.ShowLaunchFailure(update.message, update.retryLaunch)
+		}
 	}
 }
 
@@ -2395,11 +2419,17 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		case operation != nil && operation.kind == tui.SessionOperationKindSuspending:
 			showSuspensionFailure(c.dashboard, sessionID, message, failure.code, operation)
 		case operation != nil && operation.kind == tui.SessionOperationKindLaunching:
-			var retry tui.DashboardAction
-			if !c.controller.State.Sessions.ContainsKey(sessionID) {
-				retry = operation.retryLaunch
+			kept := c.controller.State.Sessions.ContainsKey(sessionID)
+			switch {
+			case failure.final && kept:
+				c.dashboard.ShowFinalSessionLaunchFailure(message)
+			case failure.final:
+				c.dashboard.ShowFinalLaunchFailure(message)
+			case kept:
+				c.dashboard.ShowLaunchFailure(message, nil)
+			default:
+				c.dashboard.ShowLaunchFailure(message, operation.retryLaunch)
 			}
-			c.dashboard.ShowLaunchFailure(message, retry)
 		default:
 			label := l10n.T("Operation")
 			if operation != nil {
@@ -2411,11 +2441,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	}
 	switch success := update.success.(type) {
 	case daemonfeed.LifecycleSuccessCreated:
-		ready := l10n.F("Session %s is ready", name)
-		if changed, ok := c.reportedSessionNotice(sessionID); ok {
-			ready = changed + " " + ready
-		}
-		c.dashboard.SetNotice(ready)
+		c.showLaunchStatus(sessionID, l10n.F("Session %s is ready", name))
 		// No quota probe here. Creating, resuming or moving a session reads
 		// the quota already held; only the explicit Refresh and the
 		// scheduled poll ask the usage endpoint.

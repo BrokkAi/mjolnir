@@ -37,7 +37,8 @@ func (s *ReviewSlot) View(sessionID string, reviewID string) wiretypes.RuntimeRe
 	case core.ReviewVerdictClean:
 		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindClean, Allowed: []core.Resolution{}}
 	case core.ReviewVerdictFindings:
-		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFindings, Text: last.Synthesis, Allowed: []core.Resolution{}}
+		words := s.Driver.SynthesisWords()
+		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFindings, Text: last.Synthesis, Words: &words, Allowed: []core.Resolution{}}
 	case core.ReviewVerdictFailed:
 		reason := last.Message()
 		verdict = &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFailed, Text: last.Reason, Words: &reason, Allowed: []core.Resolution{}}
@@ -82,7 +83,7 @@ func (s *ReviewSlot) View(sessionID string, reviewID string) wiretypes.RuntimeRe
 }
 
 // Answer tells the caller of `request_review` how its review went: what was
-// accepted, or why not (a StartRefusal). A nil reply (no caller) does
+// accepted, or why not (a core.Refusal). A nil reply (no caller) does
 // nothing.
 func Answer(reply *OpenReply, result error) {
 	if reply == nil {

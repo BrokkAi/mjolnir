@@ -50,14 +50,8 @@ func TestWorkerOperationsPOSIX(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(build, wantBuild) {
 		t.Fatalf("build ID got %#v want %#v err %v", build, wantBuild, err)
 	}
-	exec := &recordingOperationsExecutor{}
-	exists, err := ops.DirectoryExists(exec, id, root)
-	if err != nil || !exists {
-		t.Fatalf("exists=%v err=%v", exists, err)
-	}
-	want, err := core.CommandOnLocator(core.SshTrafficClassControl, locator, id, []string{"test", "-d", root}, "verify retained worker root")
-	if err != nil || !reflect.DeepEqual(exec.command, want) {
-		t.Fatalf("got %#v want %#v err %v", exec.command, want, err)
+	if exists, err := ops.WindowsDirectoryExists(&recordingOperationsExecutor{}, root); err == nil {
+		t.Fatalf("POSIX locator: exists=%v, want an error", exists)
 	}
 }
 
@@ -78,10 +72,10 @@ func TestWorkerOperationsWindowsCommand(t *testing.T) {
 	}
 }
 
-func TestDirectoryExistsWindowsProbe(t *testing.T) {
+func TestWindowsDirectoryExistsProbe(t *testing.T) {
 	locator := windowsLocator()
 	fixture := &windowsCleanupFixture{output: core.CommandOutput{Stdout: []byte("present\n")}}
-	exists, err := OperationsFor(locator, fixture).DirectoryExists(&testExecutor{}, windowsWorkerSession, `C:\worker root`)
+	exists, err := OperationsFor(locator, fixture).WindowsDirectoryExists(&testExecutor{}, `C:\worker root`)
 	if err != nil || !exists {
 		t.Fatalf("exists=%v err=%v", exists, err)
 	}

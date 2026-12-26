@@ -66,7 +66,7 @@ func TestQuiescenceDoesNotWaitForDaemonRoutedSubagentReply(t *testing.T) {
 	presence := openDaemonPresenceWithGrace(root, 2*time.Second)
 	connection := presence.connect()
 	presence.queueDrained(connection.ConnectionID())
-	endpoint, err := subagentsOpenEndpoint(root, relay, nil, false, presence)
+	endpoint, err := subagentsOpenEndpoint(root, relay, nil, nil, false, presence)
 	if err != nil {
 		t.Fatal(err)
 	}

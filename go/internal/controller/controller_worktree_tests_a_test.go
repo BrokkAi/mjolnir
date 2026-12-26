@@ -677,7 +677,7 @@ func TestExplicitWorktreeCreationRejectsPlainDirectories(t *testing.T) {
 		t.Fatalf("options for a plain directory = %+v", options)
 	}
 	_, err = controller.prepareManagedRawWorktree(id, core.ProcessExecutor{})
-	requireErrorContains(t, err, plainDirectoryRefusal("no checked-out Git commit", "a managed clone is not yet supported on Windows targets (#1791)"))
+	requireErrorContains(t, err, plainDirectoryRefusal("not in a Git repository", "a managed clone is not yet supported on Windows targets (#1791)"))
 	if _, err := os.Stat(filepath.Join(directory, ".git")); err == nil {
 		t.Fatal("the plain directory became a repository")
 	}
@@ -850,7 +850,7 @@ func TestConcurrentSessionStartsFetchOneRepositoryOneAtATime(t *testing.T) {
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
-			failures[i] = refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, repository, "https://example.test/repo.git", nil)
+			failures[i] = refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, repository, "https://example.test/repo.git", core.FixedGithubToken(nil))
 		}()
 	}
 	wait.Wait()
@@ -877,6 +877,9 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 		var fetches [][]string
 		executor := &ctlTestExecutor{}
 		executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if output, ok := gitSSHCommandUnset(command); ok {
+				return output, nil
+			}
 			if _, ok := command.SensitiveEnv("GH_TOKEN"); ok {
 				t.Fatal("host-only Git command received a token")
 			}
@@ -896,7 +899,7 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 			}
 			return core.CommandOutput{Status: 128, Stdout: []byte{}, Stderr: []byte(stderr)}, nil
 		}
-		err := refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, "/home/dev/ssh-origin-project", url, token)
+		err := refreshSourceOrigin(executor, core.ManagedWorktreeTargetLocal{}, "/home/dev/ssh-origin-project", url, core.FixedGithubToken(token))
 		mu.Lock()
 		defer mu.Unlock()
 		return fetchResult{err, fetches}
@@ -1013,7 +1016,7 @@ exec git upload-pack .
 			if _, remote := tc.target.(core.ManagedWorktreeTargetSsh); remote {
 				repo = "."
 			}
-			branch, remote, err := managedCloneStartingBranch(executor, tc.target, repo, nil, token)
+			branch, start, err := managedCloneStartingBranch(executor, tc.target, repo, nil, core.FixedGithubToken(token))
 			if got := store.TestGit(root, []string{"config", "--get", "remote.origin.url"}); got != tc.url {
 				t.Fatalf("origin changed to %q", got)
 			}
@@ -1030,8 +1033,8 @@ exec git upload-pack .
 			if got := store.TestGit(root, []string{"branch", "-r", "--list", "origin/retired"}); got != "" {
 				t.Fatalf("fetch ignored remote.origin.prune and retained %q", got)
 			}
-			if !remote || branch != "master" || lookups == 0 {
-				t.Fatalf("branch=%q remote=%t lookups=%d", branch, remote, lookups)
+			if start != "refs/remotes/origin/master" || branch != "master" || lookups == 0 {
+				t.Fatalf("branch=%q start=%q lookups=%d", branch, start, lookups)
 			}
 		})
 	}
@@ -1044,7 +1047,7 @@ func TestALaunchBaseOnAPlainDirectoryFailsInsteadOfBeingIgnored(t *testing.T) {
 	id := record.ID
 	controller := worktreeTestsController(worktreeTestsLocalBareConfig(), record)
 	_, err := controller.prepareManagedRawWorktree(id, core.ProcessExecutor{})
-	requireErrorContains(t, err, plainDirectoryRefusal("no checked-out Git commit", "`branch` and `base` need a managed clone"))
+	requireErrorContains(t, err, plainDirectoryRefusal("not in a Git repository", "`branch` and `base` need a managed clone"))
 }
 
 func TestLocalBareValidationAcceptsProjectsAndPlainDirectoriesButRejectsMissingPaths(t *testing.T) {
@@ -1422,7 +1425,7 @@ func TestRawConversionRefusesRemovedCheckout(t *testing.T) {
 	}
 }
 
-func TestRawConversionRedactsRecordedCredentials(t *testing.T) {
+func TestLaunchSnapshotAndRawConversionOmitRemoteCredentials(t *testing.T) {
 	path, _, _ := CheckoutWithNetworkRemote(t)
 	const origin = "https://example-user:password@example.test/repo.git"
 	store.TestGit(path, []string{"remote", "set-url", "origin", origin})
@@ -1432,12 +1435,12 @@ func TestRawConversionRedactsRecordedCredentials(t *testing.T) {
 	session.Project = &project
 	conversion, err := planRawHistoryOnlyMirror(&session, &core.Config{}, core.ProcessExecutor{})
 	requireNoError(t, err)
-	source := conversion.source
+	source := conversion.source.Network
 	if source.FetchURL != "https://example.test/repo.git" || !slices.Equal(source.PushURLs, []string{source.FetchURL}) {
 		t.Fatalf("unexpected redacted source %+v", source)
 	}
-	if !slices.Equal(project.NetworkSources["project"].PushURLs, []string{origin}) {
-		t.Fatal("planning modified the recorded push URLs")
+	if !slices.Equal(project.NetworkSources["project"].PushURLs, []string{source.FetchURL}) {
+		t.Fatal("snapshot retained credentials in recorded push URLs")
 	}
 }
 
@@ -1456,7 +1459,7 @@ func TestRawConversionRedactsTheConfiguredSourceItSelects(t *testing.T) {
 	conversion, err := planRawToWorkspaceFromMetadata(&session, &metadata, &core.Config{}, core.ProcessExecutor{})
 	requireNoError(t, err)
 	want := "ssh://git@github.com/owner/repo.git"
-	if source := conversion.source; source.FetchURL != want || !slices.Equal(source.PushURLs, []string{want}) {
+	if source := conversion.source.Network; source.FetchURL != want || !slices.Equal(source.PushURLs, []string{want}) {
 		t.Fatalf("unexpected planned source %+v", source)
 	}
 }
@@ -1469,7 +1472,7 @@ func TestLiveRawConversionRedactsTheSourceItSelects(t *testing.T) {
 	requireSource := func(t *testing.T, session *core.SessionRecord, conversion *rawToWorkspaceConversion, fetch string, push string) {
 		t.Helper()
 		requireNoError(t, applyRawToWorkspace(session, conversion))
-		for _, source := range []core.NetworkGitSource{conversion.source, session.Project.NetworkSources["project"]} {
+		for _, source := range []core.NetworkGitSource{conversion.source.Network, session.Project.NetworkSources["project"]} {
 			if source.FetchURL != fetch || !slices.Equal(source.PushURLs, []string{push}) {
 				t.Fatalf("source %+v, want fetch %s and push %s", source, fetch, push)
 			}

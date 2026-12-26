@@ -536,3 +536,58 @@ func TestDismissedPathCompletionIgnoresItsLateAnswer(t *testing.T) {
 		})
 	}
 }
+
+// On a target that cannot attach directories, the editor only lists and removes
+// the saved ones and saves their size without refusing a saved directory the
+// launch checks would refuse; the daemon decides (#3081).
+func TestContainerSettingsLegacyDirectoryOnNitro(t *testing.T) {
+	session := runningSession()
+	session.AdditionalMounts = []core.AdditionalMount{{Source: "/srv/a,b", Destination: "/mnt/a", Access: core.MountAccessRo}}
+	dashboard := dashboardWithSession(session)
+	dashboard.beginContainerEdit()
+	if !dialogsContainsLine(dialogsContainerDraw(dashboard, 100, 40), "Attach host directory:") {
+		t.Fatal("missing attachment editor on Podman")
+	}
+	configuration := *dashboard.config.Get()
+	configuration.Targets = maps.Clone(configuration.Targets)
+	configuration.Targets[session.TargetTemplateID] = core.TargetTemplateSshNitro{}
+	dashboard.SetRuntimeConfig(configuration, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
+	dashboard.beginContainerEdit()
+	editor := containerEditor(t, dashboard)
+	editor.suggestions = []string{"/remembered"}
+	editor.prepare()
+	lines := dialogsContainerDraw(dashboard, 100, 40)
+	for _, label := range []string{"Attach host directory:", "Container destination:", "Access:", "Remembered directories"} {
+		if dialogsContainsLine(lines, label) {
+			t.Errorf("unexpected %s on Nitro", label)
+		}
+	}
+	if !dialogsContainsLine(lines, "This target cannot attach directories.") || !dialogsContainsLine(lines, "/srv/a,b -> /mnt/a") {
+		t.Error("missing warning or directory")
+	}
+	editor.form.Focus(ContainerEditFocusMounts)
+	dashboard.HandleKey(key(' '))
+	editor = containerEditor(t, dashboard)
+	if editor.focused() != ContainerEditFocusMounts || !editor.source.IsEmpty() {
+		t.Error("Space edited a directory on Nitro")
+	}
+	editor.form.Focus(ContainerEditFocusMounts)
+	dashboard.HandleKey(key(tea.KeyDelete))
+	editor = containerEditor(t, dashboard)
+	lines = dialogsContainerDraw(dashboard, 100, 40)
+	if len(editor.mounts) != 0 || editor.focused() != ContainerEditFocusSave || dialogsContainsLine(lines, "Attached directories") || dialogsContainsLine(lines, "This target cannot attach directories.") {
+		t.Error("Delete did not clear directories and focus Save")
+	}
+	dashboard.beginContainerEdit()
+	containerEditor(t, dashboard).form.Focus(ContainerEditFocusMounts)
+	if _, saved := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionSaveContainerSettings); !saved {
+		t.Error("Enter on a directory did not save on Nitro")
+	}
+	if !containerEditor(t, dashboard).source.IsEmpty() {
+		t.Error("Enter edited a directory on Nitro")
+	}
+	action := saveContainerCpus(t, dashboard)
+	if !slices.Equal(action.AdditionalMounts, session.AdditionalMounts) {
+		t.Fatal("size change lost saved directory")
+	}
+}

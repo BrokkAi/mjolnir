@@ -157,37 +157,33 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		expectedHarness = core.CloneHarness(&primary.selected.SelectedHarness)
 	}
 	allowFallback := request.ProviderOfProfile != nil || (primary != nil && primary.selected.DelegationFallback)
-	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness, core.ContainerSizeOverride{})
+	registered, _, createNotices, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness, core.ContainerSizeOverride{})
 	if err != nil {
 		return client.RegisteredSession{}, err
 	}
 	sessionID := registered.Session.ID
 	providerReservation.CommitSession(&sessionID)
+	// What creation changed is one notice: the dashboard shows the latest
+	// notice in one slot, so separate ones would hide all but the last.
 	if primary != nil {
 		primary.selected.Reservation.CommitSession(&sessionID)
 		followup := store.StartFollowup{Model: &primary.selected.Model, Effort: primary.selected.Effort}
 		if err := primary.backend.StartFollowup(ctx, sessionID, followup); err != nil {
 			slog.Warn("failed to queue selected primary model/effort after creating session",
 				"session_id", sessionID, "model", primary.selected.Model, "effort", primary.selected.Effort, "error", err)
-			r.pushNoticef(sessionID,
+			placementNotices = append(placementNotices, l10n.Msg(
 				"Session created on profile %s, but applying primary model %s failed (%s). Select the model manually in the session.",
-				registered.Session.LastProfile, primary.selected.Model, errorChainText(err))
+				registered.Session.LastProfile, primary.selected.Model, errorChainText(err)))
 		}
 	}
-	// What creation changed is one notice: the dashboard shows the latest
-	// notice in one slot, so separate ones would hide all but the last.
-	if warning != nil {
-		// The delegation and container-size warnings are still built as
-		// English sentences by the code that decides them.
-		placementNotices = append(placementNotices, l10n.Msg("%s", *warning))
-	}
-	// A request for a worktree when available got none, because the folder
-	// has no Git commit. First, and short, so a one-line footer shows it.
-	if request.ManagedWorktreeWhenAvailable && registered.Session.Project != nil && registered.Session.Project.PrimaryIsPlainDirectory() {
-		placementNotices = append([]l10n.Message{l10n.Msg("No Git commit found: this conversation edits the folder directly.")}, placementNotices...)
+	placementNotices = append(placementNotices, createNotices...)
+	// A request for a worktree when available got none, because Mjolnir
+	// found no committed checkout. First, and short, so a one-line footer shows it.
+	if reason, plain := registered.Session.Project.PrimaryPlainDirectory(); request.ManagedWorktreeWhenAvailable && plain {
+		placementNotices = append([]l10n.Message{plainDirectoryNotice(reason)}, placementNotices...)
 	}
 	if len(placementNotices) > 0 {
-		r.pushNoticeMsg(sessionID, joinNotices(placementNotices))
+		r.pushCreationNoticeMsg(sessionID, joinNotices(placementNotices))
 	}
 	return registered, nil
 }
@@ -363,7 +359,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		selected, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{TargetTemplateID: targetID}, backend, parent.LastProfile, policy, core.SubagentTaskTypeOrchestrator)
 		if err != nil {
-			return core.SubagentRecord{}, errors.New(apiFailureMessage(err))
+			return core.SubagentRecord{}, server.RefusalFromFailure(err, l10n.Message{})
 		}
 		reservation = selected.Reservation
 		chosen := store.PreparedSpawn{
@@ -701,7 +697,7 @@ func (r *RuntimeState) startRegisteredSubagent(ctx context.Context, relation *co
 		return err
 	}
 	if delivery != nil {
-		r.startPersistedStartupDelivery(*delivery, context.Background())
+		r.startPersistedStartupDelivery(*delivery)
 	}
 	if !needsProvisioning {
 		if launch := relation.ReviewerLaunch; launch != nil {
@@ -796,7 +792,7 @@ func (r *RuntimeState) startReviewerChild(ctx context.Context, child string) err
 	return err
 }
 
-func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind, allowFallback bool, sizeOverride core.ContainerSizeOverride) (client.RegisteredSession, *string, *string, error) {
+func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind, allowFallback bool, sizeOverride core.ContainerSizeOverride) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
 	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, allowFallback, expectedHarness, sizeOverride)
 }
 
@@ -814,10 +810,10 @@ type createLaunchInputs struct {
 // review and the oracle choice.
 type createRegistration struct {
 	registered   client.RegisteredSession
-	reviewNotice *string
+	reviewNotice *l10n.Message
 }
 
-func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride) (client.RegisteredSession, *string, *string, error) {
+func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
 	// Rust drops it with the failed future.
@@ -888,7 +884,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.OracleChoice)
 	validationTiming.End()
 	downgraded := false
-	var delegationNotice *string
+	var delegationNotice *l10n.Message
 	if validation != nil {
 		refusal, refused := core.RefusalOf(validation)
 		code, coded := refusal.Code()
@@ -901,9 +897,9 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if policy.IsNative() {
 			mode = "native"
 		}
-		notice := l10n.F("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal.Message())
+		notice := l10n.Msg("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal)
 		if !kind.SupportsDelegationTools() {
-			notice = l10n.F("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
+			notice = l10n.Msg("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
 		}
 		// Where nobody set up Mjolnir delegation or asked for it, the
 		// harness's own mode is the ordinary default, and a notice would
@@ -1126,18 +1122,14 @@ prepareDestination:
 	registered := registration.registered
 	admissionTiming.SetSessionID(registered.Session.ID)
 	endAdmissionTiming()
-	var notices []string
-	for _, notice := range []*string{delegationNotice, containerAdmission.warning} {
+	var notices []l10n.Message
+	for _, notice := range []*l10n.Message{delegationNotice, containerAdmission.warning} {
 		if notice != nil {
 			notices = append(notices, *notice)
 		}
 	}
 	if !policy.UsesMjolnir() && (request.OracleChoice != nil || delegationNotice != nil) {
-		notices = append(notices, l10n.T("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."))
-	}
-	var warning *string
-	if joined := strings.Join(notices, "\n"); joined != "" {
-		warning = &joined
+		notices = append(notices, l10n.Msg("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."))
 	}
 	containerAdmission.Drop()
 	sessionID := registered.Session.ID
@@ -1158,7 +1150,7 @@ prepareDestination:
 	if err != nil {
 		return client.RegisteredSession{}, nil, nil, err
 	}
-	return registered, registration.reviewNotice, warning, nil
+	return registered, registration.reviewNotice, notices, nil
 }
 
 func recordedCreateIdentity(record *core.SessionRecord) (string, string) {
@@ -1830,6 +1822,11 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 		case store.CreateEndFinished:
 			return createWaitFinished{}
 		case store.CreateEndFailed:
+			if outcome.Final {
+				// The stored text is the refusal's, so a client offers no
+				// retry and says to follow it.
+				return createWaitFailed{value: core.RefusalPrecondition(outcome.Message).Final()}
+			}
 			return createWaitFailed{value: errors.New(outcome.Message)}
 		case store.CreateEndUnfinished:
 		}
@@ -1901,4 +1898,19 @@ func validateMinimumContainerAllocation(allocation core.SessionResourceAllocatio
 		return core.RefusalUnusable(err.Error()).WithCode("container-size-too-small")
 	}
 	return nil
+}
+
+func plainDirectoryNotice(reason core.PlainDirectoryReason) l10n.Message {
+	switch reason {
+	case core.PlainDirectoryNoRepository:
+		return l10n.Msg("No Git repo: this conversation edits the folder directly.")
+	case core.PlainDirectoryNoCommit:
+		return l10n.Msg("No Git commit yet: this conversation edits the folder directly.")
+	case core.PlainDirectoryRepositoryUnusable:
+		return l10n.Msg("Unusable Git repo: this conversation edits the folder directly.")
+	case core.PlainDirectoryGitUnavailable:
+		return l10n.Msg("Git not found: this conversation edits the folder directly.")
+	default:
+		return l10n.Msg("No Git commit found: this conversation edits the folder directly.")
+	}
 }

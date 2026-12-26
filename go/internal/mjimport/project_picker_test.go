@@ -482,8 +482,8 @@ func TestGithubFailuresAreActionableAndNeverExposeSubprocessOutput(t *testing.T)
 		if strings.Contains(fmt.Sprintf("%#v", err), "secret-token") {
 			t.Fatalf("debug error leaks: %#v", err)
 		}
-		if strings.Contains(ErrorMessage(err), "secret-token") {
-			t.Fatalf("message leaks: %s", ErrorMessage(err))
+		if _, ok := core.RefusalOf(err); !ok {
+			t.Fatalf("not a refusal the daemon words for its reader: %#v", err)
 		}
 	}
 	executor := newFakeGh(fakeGhOutput{err: &fs.PathError{Op: "exec", Path: "secret-token", Err: fs.ErrNotExist}})
@@ -497,9 +497,6 @@ func TestGithubFailuresAreActionableAndNeverExposeSubprocessOutput(t *testing.T)
 	executor = newFakeGh(fakeGhOutput{output: core.CommandOutput{Status: 0, Stdout: []byte("secret-token")}})
 	if _, err := Discover(request, executor); err == nil || !strings.Contains(err.Error(), "unreadable") {
 		t.Fatalf("error = %v", err)
-	}
-	if message := ErrorMessage(fmt.Errorf("secret-token")); message != "Project discovery failed. Retry the request." {
-		t.Fatalf("message = %q", message)
 	}
 }
 

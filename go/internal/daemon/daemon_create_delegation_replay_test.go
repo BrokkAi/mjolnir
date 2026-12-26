@@ -2,7 +2,9 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -53,6 +56,8 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 		{ID: "second", Github: &second, Destination: "second"},
 	}}
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	// The sessions' own target: a Move that omits its target keeps it.
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -129,6 +134,13 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 	request.MoveSessionID = &child.ID
 	if _, err := runtime.SelectProviderProfile(t.Context(), request); err == nil {
 		t.Fatal("reviewer selection accepted a provider with no eligible harness")
+	}
+	// A new session's previous account is a preference: one from another
+	// provider is drawn again within the selected provider, where the
+	// two-repository project leaves only Muse Code native.
+	fresh := client.ProviderProfileSelectionRequest{Provider: museProvider, ProfileID: &wrong, BundleID: "project"}
+	if got, err := runtime.SelectProviderProfile(t.Context(), fresh); err != nil || got != "muse-native" {
+		t.Fatalf("new-session pin from another provider = %q, %v; want muse-native", got, err)
 	}
 }
 
@@ -252,6 +264,85 @@ func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 			t.Errorf("move of %s to pos: selected %q, %v; want the named profile", profile, got, err)
 		}
 	}
+}
+
+// A new session's previous account is kept only when a draw for the same host
+// would consider it. An account the provider holds until its owner verifies
+// it, or whose login the provider refused, fails at launch, so another account
+// of the provider is drawn instead, before a target is chosen and at one.
+func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	root := core.CurrentDataLayout().Root()
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{}
+	for _, id := range []string{"held", "other"} {
+		home := filepath.Join(root, id)
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"auth_mode":"chatgpt","last_refresh":"2026-09-25T20:00:00.000Z"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	}
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := parityRuntimeState(t, loaded)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	registry := &sessionruntime.DeliveryRegistry{}
+	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
+	backend = backend.WithProfileCatalog(catalog)
+	backend = backend.WithRejectedLogins(registry)
+	runtime.installReportBackend(&backend)
+	held, localhost := "held", "localhost"
+	expect := func(want string) {
+		t.Helper()
+		for _, target := range []*string{nil, &localhost} {
+			got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}, ProfileID: &held, TargetTemplateID: target})
+			if err != nil || got != want {
+				t.Errorf("target %v: selected %q, %v; want %s", target != nil, got, err, want)
+			}
+		}
+	}
+	expect(held)
+	publish := func(page *string) {
+		t.Helper()
+		reports := backend.quotaReports.Lock()
+		defer backend.quotaReports.Unlock()
+		report := quotaReport(held, core.HarnessKindCodex, 60, 55)
+		if page != nil {
+			failure := "account verification required"
+			report.Windows, report.Error, report.AccountVerificationURL = nil, &failure, page
+		}
+		(*reports)[held] = accounts.QuotaReportPublication{CacheIdentity: "held-identity", Report: &report}
+	}
+	page := "https://accounts.google.com/v3/signin/continue"
+	publish(&page)
+	expect("other")
+	publish(nil)
+	expect(held)
+	profile := config.Profiles[held]
+	snapshot, _, err := core.ReadCredentialFile(core.HarnessKindCodex, filepath.Join(profile.Home, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := core.CredentialSyncResult{ProfileID: held, Trigger: &core.CredentialSyncCause{SessionID: "session-1", Ordinal: 1, Reason: core.CredentialSyncReasonAuthenticationFailure}, Outcomes: []core.CredentialSyncOutcome{{SessionID: "session-1", UnchangedLogin: &snapshot, Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{}}}}
+	registry.Logins.Observe(&refused, &profile)
+	expect("other")
 }
 
 func TestUnconfiguredMjolnirCreationIsRefusedBeforeRegistrationOrProvisioning(t *testing.T) {
@@ -454,11 +545,20 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "test"}}
 	config.Subagents.Primary = []core.SubagentChoice{{Model: "available-model"}}
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "nitro"}, ContainerTemplate: core.ContainerTemplate{Image: "test"}}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
 	workspace, err := store.CreateWorkspace("auto primary harness")
 	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("selection-single", workspace.ID, core.SessionStateRunning)
+	session.TargetTemplateID = "podman"
+	session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
+	session.BundleID = "single"
+	session.AdditionalMounts = []core.AdditionalMount{{Source: root, Destination: "/extra", Access: core.MountAccessRo}}
+	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := controller.ControllerLoad()
@@ -492,7 +592,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 			}
 			host := server.NewSessionHost(req.TargetTemplateID, req.BundleID, req.ProjectDirectory, req.AdditionalMounts)
 			pool, err := backend.SessionProfileCandidates(t.Context(), host, nil)
-			if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != "muse-native" || len(pool.Unavailable) != 1 || pool.Unavailable[0][0] != "muse" {
+			if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != "muse-native" || len(pool.Unavailable) != 1 || pool.Unavailable[0].ProfileID != "muse" {
 				t.Fatalf("pool = %+v, %v", pool, err)
 			}
 			got, err := state.startCreateSession(t.Context(), req)
@@ -527,19 +627,623 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 			t.Fatalf("one root %+v = %+v, %v", host, pool, err)
 		}
 	}
-	checkRefusal := func(err error) {
+	checkRefusal := func(t *testing.T, err error, status int) {
 		t.Helper()
 		if err == nil {
 			t.Fatal("expected workspace refusal")
 		}
 		failure := server.ApiFailureFromError(t.Context(), err)
-		if failure.Status != 400 || failure.Words.In(l10n.For("es")) != "El ACP de Muse Code admite una sola raíz de espacio de trabajo; usa un bundle de un solo repositorio sin directorios adjuntos" {
+		if failure.Status != status || failure.Words.In(l10n.For("es")) != "El ACP de Muse Code admite una sola raíz de espacio de trabajo; usa un bundle de un solo repositorio sin directorios adjuntos" {
 			t.Fatalf("workspace refusal = %+v", failure)
 		}
 	}
 	_, err = state.startCreateSession(t.Context(), client.CreateSessionRequest{WorkspaceID: workspace.ID, BundleID: "project", TargetTemplateID: "podman", Provider: provider, ProfileID: acp})
-	checkRefusal(err)
+	checkRefusal(t, err, 400)
 	kind := core.HarnessKindMuse
 	_, err = server.ResolvePrimarySessionSelection(t.Context(), server.CandidateHost{BundleID: "project"}, &backend, nil, []core.SubagentChoice{{Model: "available-model", Harness: &kind}}, nil)
-	checkRefusal(err)
+	checkRefusal(t, err, 400)
+	for _, tc := range []struct {
+		name, target string
+		size         core.SessionResourceAllocation
+	}{
+		{name: "podman", target: "podman"},
+		{name: "nitro", target: "nitro"},
+		{name: "localhost", target: "localhost"},
+		{name: "resize retaining directories", target: "podman", size: core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}},
+	} {
+		t.Run("move-"+tc.name, func(t *testing.T) {
+			target := tc.target
+			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, ResourceAllocation: tc.size}
+			if target != "localhost" {
+				if got, err := state.SelectProviderProfile(t.Context(), req); err != nil || got != "muse-native" {
+					t.Errorf("move draw = %q, %v", got, err)
+				}
+			}
+			req.ProfileID = &acp
+			got, err := state.SelectProviderProfile(t.Context(), req)
+			if target == "localhost" {
+				if err != nil || got != acp {
+					t.Fatalf("bare move = %q, %v", got, err)
+				}
+			} else {
+				checkRefusal(t, err, 409)
+			}
+		})
+	}
+}
+
+// A sub-agent, oracle or reviewer borrows its parent's workspace, so a draw
+// for it leaves out Muse Code ACP when that workspace has more than one root,
+// read from the parent's own bundle snapshot and attached directories.
+func TestMuseWorkspaceSelectionForBorrowedChildren(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	root := core.CurrentDataLayout().Root()
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{
+		"muse":        core.NewHarnessProfile(core.HarnessKindMuse, filepath.Join(root, "muse")),
+		"muse-native": core.NewHarnessProfile(core.HarnessKindMuseNative, filepath.Join(root, "native", "muse")),
+	}
+	first, second := "example/first", "example/second"
+	config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "first", Repositories: []core.ProjectRepository{
+		{ID: "first", Github: &first, Destination: "first"},
+		{ID: "second", Github: &second, Destination: "second"},
+	}}
+	config.Bundles["single"] = core.ProjectBundle{PrimaryRepo: "first", Repositories: config.Bundles["project"].Repositories[:1]}
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "test"}}
+	config.Subagents.Straightforward = []core.SubagentChoice{{Model: "available-model"}}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("borrowed workspace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	state.controllerLoader = controller.ControllerLoad
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	state.profileCatalog.Set(catalog)
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend = backend.WithProfileCatalog(catalog)
+	state.installReportBackend(&backend)
+
+	native := "muse-native"
+	parent := func(t *testing.T, bundle string, mounts []core.AdditionalMount) core.SessionRecord {
+		t.Helper()
+		created, err := state.startCreateSession(t.Context(), client.CreateSessionRequest{
+			WorkspaceID: workspace.ID, BundleID: bundle, TargetTemplateID: "podman", Title: bundle,
+			ProfileID: native, AdditionalMounts: mounts,
+			Subagents: &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return created.Session
+	}
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	choices := []core.SubagentChoice{{Model: "available-model"}}
+	// Each draw must leave the ACP account out, whatever the ranking picks.
+	checkDraws := func(t *testing.T, host server.CandidateHost) {
+		t.Helper()
+		pool, err := backend.SubagentCandidates(t.Context(), host, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var offered []string
+		for _, candidate := range pool.Offered {
+			offered = append(offered, candidate.ProfileID)
+		}
+		if len(offered) != 1 || offered[0] != native {
+			t.Errorf("pool offered %v, unavailable %v", offered, pool.Unavailable)
+		}
+		reviewers, err := backend.ReviewerCandidates(t.Context(), host, nil)
+		if err != nil || len(reviewers.Offered) != 1 || reviewers.Offered[0].ProfileID != native {
+			t.Errorf("reviewer pool = %+v, %v", reviewers, err)
+		}
+		drawn := map[string]int{}
+		for range 8 {
+			spawn, err := server.ResolveSubagentPolicySelection(t.Context(), host, &backend, native, &policy, core.SubagentTaskTypeStraightforward)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spawn.Reservation.Release()
+			oracle, err := server.ResolveOracleSelection(t.Context(), host, &backend, native, choices)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oracle.Reservation.Release()
+			drawn["spawn "+spawn.ProfileID]++
+			drawn["oracle "+oracle.ProfileID]++
+		}
+		if drawn["spawn "+native] != 8 || drawn["oracle "+native] != 8 {
+			t.Errorf("draws = %v", drawn)
+		}
+	}
+	extra := []core.AdditionalMount{{Source: root, Destination: "/extra", Access: core.MountAccessRo}}
+	t.Run("multi-repository bundle", func(t *testing.T) {
+		checkDraws(t, server.CandidateHost{SessionID: parent(t, "project", nil).ID})
+	})
+	t.Run("attached directory", func(t *testing.T) {
+		checkDraws(t, server.CandidateHost{SessionID: parent(t, "single", extra).ID})
+	})
+	// editLive edits the configuration the runtime places launches with; the
+	// profile catalogue keeps what it saw.
+	editLive := func(edit func(live *core.Config)) {
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			live := &owner.controller().Config
+			live.Profiles = maps.Clone(live.Profiles)
+			live.Bundles = maps.Clone(live.Bundles)
+			edit(live)
+			return struct{}{}
+		})
+	}
+	t.Run("bundle edited after launch", func(t *testing.T) {
+		// The parent keeps the two repositories it launched with.
+		host := server.CandidateHost{SessionID: parent(t, "project", nil).ID}
+		editLive(func(live *core.Config) { live.Bundles["project"] = config.Bundles["single"] })
+		defer editLive(func(live *core.Config) { live.Bundles["project"] = config.Bundles["project"] })
+		checkDraws(t, host)
+	})
+	t.Run("harness changed since the catalogue saw it", func(t *testing.T) {
+		host := server.CandidateHost{SessionID: parent(t, "project", nil).ID}
+		setKind := func(id string, kind core.HarnessKind) {
+			editLive(func(live *core.Config) {
+				profile := live.Profiles[id]
+				profile.Kind = kind
+				live.Profiles[id] = profile
+			})
+		}
+		defer setKind("muse-native", core.HarnessKindMuseNative)
+		defer setKind("muse", core.HarnessKindMuse)
+		reasons := func(err error) map[string]string {
+			t.Helper()
+			var none *server.NoAvailableProfilesError
+			if !errors.As(err, &none) {
+				t.Fatalf("pool error = %v; want no available profile", err)
+			}
+			out := map[string]string{}
+			for _, entry := range none.Unavailable {
+				out[entry.ProfileID] = entry.Reason.English()
+			}
+			return out
+		}
+		// Changed to Muse Code ACP: the catalogue's harness no longer
+		// launches it, so it is not drawn into a multi-root workspace.
+		setKind("muse-native", core.HarnessKindMuse)
+		_, err := backend.SubagentCandidates(t.Context(), host, nil)
+		got := reasons(err)
+		words := server.ApiFailureFromError(t.Context(), err).Words
+		for lang, parts := range map[l10n.Language][]string{
+			"en": {"no sub-agent profile is available: muse (Muse Code ACP supports one workspace root; use a single-repository bundle without attached directories); muse-native (its harness changed from muse-native to muse)"},
+			"fr": {"aucun profil de sous-agent", "son harness", "une seule racine"},
+			"es": {"ningún perfil de subagente", "su harness", "una sola raíz"},
+		} {
+			answer := words.In(l10n.For(lang))
+			for _, part := range parts {
+				if !strings.Contains(answer, part) {
+					t.Errorf("%s missing %s in %v (%v)", lang, part, answer, err)
+				}
+			}
+		}
+		if !strings.Contains(got["muse-native"], "harness changed") || !strings.Contains(got["muse"], "one workspace root") {
+			t.Fatalf("changed to Muse Code ACP: unavailable = %v", got)
+		}
+		// Changed from Muse Code ACP: the profile is not refused for the
+		// workspace its old harness could not open.
+		setKind("muse-native", core.HarnessKindMuseNative)
+		setKind("muse", core.HarnessKindMuseNative)
+		_, err = backend.SubagentCandidates(t.Context(), host, []core.HarnessKind{core.HarnessKindMuse})
+		if got := reasons(err); len(got) != 1 || !strings.Contains(got["muse"], "harness changed") {
+			t.Fatalf("changed from Muse Code ACP: unavailable = %v", got)
+		}
+	})
+	t.Run("one root keeps the ACP account", func(t *testing.T) {
+		host := server.CandidateHost{SessionID: parent(t, "single", nil).ID}
+		pool, err := backend.SubagentCandidates(t.Context(), host, []core.HarnessKind{core.HarnessKindMuse})
+		if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != "muse" {
+			t.Fatalf("pool = %+v, %v", pool, err)
+		}
+	})
+	t.Run("only the ACP account offers the choice", func(t *testing.T) {
+		host := server.CandidateHost{SessionID: parent(t, "project", nil).ID}
+		acp := core.HarnessKindMuse
+		pinned := policy
+		pinned.Straightforward = &core.SubagentChoice{Model: "available-model", Harness: &acp}
+		spawn, err := server.ResolveSubagentPolicySelection(t.Context(), host, &backend, native, &pinned, core.SubagentTaskTypeStraightforward)
+		if err == nil {
+			spawn.Reservation.Release()
+			t.Fatalf("spawn drew %s; want a workspace refusal", spawn.ProfileID)
+		}
+		failure := server.ApiFailureFromError(t.Context(), err)
+		want := "reemplazo --subagent-straightforward de la sesión: El ACP de Muse Code admite una sola raíz de espacio de trabajo; usa un bundle de un solo repositorio sin directorios adjuntos"
+		if failure.Status != 409 || failure.Words.In(l10n.For("es")) != want {
+			t.Fatalf("spawn refusal = %+v (%q)", failure, failure.Words.In(l10n.For("es")))
+		}
+		oracle, err := server.ResolveOracleSelection(t.Context(), host, &backend, native, []core.SubagentChoice{*pinned.Straightforward})
+		if err == nil {
+			oracle.Reservation.Release()
+			t.Fatalf("oracle drew %s; want a workspace refusal", oracle.ProfileID)
+		}
+		failure = server.ApiFailureFromError(t.Context(), err)
+		if failure.Status != 400 || failure.Words.In(l10n.For("es")) != "El ACP de Muse Code admite una sola raíz de espacio de trabajo; usa un bundle de un solo repositorio sin directorios adjuntos" {
+			t.Fatalf("oracle refusal = %+v", failure)
+		}
+	})
+}
+
+// Antigravity and DSH have no launch on a Windows host yet
+// (core.TargetLaunchRefusal), so every automatic draw for a Windows runtime
+// leaves them out: Auto (Primary), a single model choice (the candidate
+// source model-first `mj new --model` shares), Auto (provider), and a
+// sub-agent or the oracle of a session that runs there. A POSIX runtime
+// still draws them. When only they could take the launch, the draw answers
+// with the refusal itself.
+func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	root := core.CurrentDataLayout().Root()
+	codex := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex"))
+	codex.Environment = core.EnvironmentFromMap(map[string]string{"OPENAI_API_KEY": "key"})
+	dsh := core.NewHarnessProfile(core.HarnessKindDsh, filepath.Join(root, "dsh"))
+	dsh.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "key"})
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{
+		"antigravity":   core.NewHarnessProfile(core.HarnessKindAntigravity, filepath.Join(root, "antigravity")),
+		"antigravity-2": core.NewHarnessProfile(core.HarnessKindAntigravity, filepath.Join(root, "antigravity-2")),
+		"dsh":           dsh,
+		"codex":         codex,
+	}
+	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	config.Targets["pos"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	config.Subagents.Primary = []core.SubagentChoice{{Model: "available-model"}}
+	config.Subagents.Straightforward = []core.SubagentChoice{{Model: "available-model"}}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("windows harness draws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	state.controllerLoader = controller.ControllerLoad
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	state.profileCatalog.Set(catalog)
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend = backend.WithProfileCatalog(catalog)
+	state.installReportBackend(&backend)
+
+	offered := func(t *testing.T, host server.CandidateHost) []string {
+		t.Helper()
+		pool, err := backend.SessionProfileCandidates(t.Context(), host, nil)
+		if err != nil {
+			t.Fatalf("pool for %+v: %v", host, err)
+		}
+		var ids []string
+		for _, candidate := range pool.Offered {
+			ids = append(ids, candidate.ProfileID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	if got := offered(t, server.NewSessionHost("pos", "", nil, nil)); !slices.Equal(got, []string{"antigravity", "antigravity-2", "codex", "dsh"}) {
+		t.Errorf("POSIX pool offered %v", got)
+	}
+	if got := offered(t, server.NewSessionHost("win", "", nil, nil)); !slices.Equal(got, []string{"codex"}) {
+		t.Errorf("Windows pool offered %v", got)
+	}
+
+	// Each draw must leave Antigravity and DSH out, whatever the ranking
+	// picks.
+	win := server.NewSessionHost("win", "", nil, nil)
+	antigravityKind, dshKind := core.HarnessKindAntigravity, core.HarnessKindDsh
+	several := []core.SubagentChoice{{Model: "available-model", Harness: &antigravityKind}, {Model: "available-model", Harness: &dshKind}, {Model: "available-model"}}
+	single := []core.SubagentChoice{{Model: "available-model"}}
+	provider := config.Profiles["codex"].QuotaProvider()
+	drawn := map[string]int{}
+	for range 8 {
+		for name, choices := range map[string][]core.SubagentChoice{"primary": several, "model": single} {
+			selected, err := server.ResolvePrimarySessionSelection(t.Context(), win, &backend, nil, choices, nil)
+			if err != nil {
+				t.Fatalf("%s draw for Windows: %v", name, err)
+			}
+			selected.Reservation.Release()
+			drawn[name+" "+selected.ProfileID]++
+		}
+		selected, err := server.ResolveProviderSessionSelection(t.Context(), &backend, &config, provider, nil, win)
+		if err != nil {
+			t.Fatalf("provider draw for Windows: %v", err)
+		}
+		selected.Reservation.Release()
+		drawn["provider "+selected.ProfileID]++
+	}
+	if want := map[string]int{"primary codex": 8, "model codex": 8, "provider codex": 8}; !maps.Equal(drawn, want) {
+		t.Errorf("draws for Windows = %v; want %v", drawn, want)
+	}
+	// A POSIX runtime still draws Antigravity when the choice names it.
+	selected, err := server.ResolvePrimarySessionSelection(t.Context(), server.NewSessionHost("pos", "", nil, nil), &backend, nil, several[:1], nil)
+	if err != nil || !strings.HasPrefix(selected.ProfileID, "antigravity") {
+		t.Fatalf("Antigravity draw for POSIX = %q, %v", selected.ProfileID, err)
+	}
+	selected.Reservation.Release()
+
+	// Only Antigravity (two profiles, one reason) or only DSH can take the
+	// launch: the draw is refused with the reason, in the reader's language.
+	checkRefusal := func(t *testing.T, err error, want string) {
+		t.Helper()
+		if err == nil {
+			t.Error("expected the Windows launch refusal")
+			return
+		}
+		failure := server.ApiFailureFromError(t.Context(), err)
+		if failure.Status != 400 || !strings.Contains(failure.Message, want) || !strings.Contains(failure.Words.In(l10n.For("es")), "aún no están disponibles en destinos Windows") {
+			t.Errorf("refusal = %d %q", failure.Status, failure.Words.In(l10n.For("es")))
+		}
+	}
+	for _, choice := range several[:2] {
+		refused, err := server.ResolvePrimarySessionSelection(t.Context(), win, &backend, nil, []core.SubagentChoice{choice}, nil)
+		if err == nil {
+			refused.Reservation.Release()
+		}
+		checkRefusal(t, err, "sessions are not yet supported on Windows targets")
+	}
+	refused, err := server.ResolveProviderSessionSelection(t.Context(), &backend, &config, config.Profiles["antigravity"].QuotaProvider(), nil, win)
+	if err == nil {
+		refused.Reservation.Release()
+	}
+	checkRefusal(t, err, "Antigravity sessions are not yet supported on Windows targets")
+	// Antigravity and DSH together are refused for different reasons, so the
+	// answer keeps each profile's own.
+	mixed, err := server.ResolvePrimarySessionSelection(t.Context(), win, &backend, nil, several[:2], nil)
+	if err == nil {
+		mixed.Reservation.Release()
+		t.Errorf("Antigravity and DSH draw for Windows = %q", mixed.ProfileID)
+	} else {
+		message := server.ApiFailureFromError(t.Context(), err).Message
+		for _, want := range []string{"antigravity (Antigravity sessions are not yet supported", "antigravity-2 (Antigravity sessions are not yet supported", "dsh (DSH sessions are not yet supported"} {
+			if !strings.Contains(message, want) {
+				t.Errorf("mixed refusal %q lacks %q", message, want)
+			}
+		}
+	}
+	// A copy of an Antigravity session to the Windows runtime leaves the
+	// provider, which holds no profile that launches there, and says why.
+	for _, source := range []string{"antigravity", "removed"} {
+		copied, notice, err := server.ResolveCopiedSessionPlacement(t.Context(), &backend, &config, source, nil, win)
+		if err != nil || copied.ProfileID != "codex" || (source == "antigravity" && (notice == nil || !strings.Contains(notice.English(), "not yet supported on Windows"))) {
+			t.Errorf("copy of %s to Windows = %q, %v, %v", source, copied.ProfileID, notice, err)
+		}
+		if err == nil {
+			copied.Reservation.Release()
+		}
+	}
+
+	// A sub-agent or the oracle of a session on the Windows runtime runs
+	// there too.
+	record := runtimeTestSession("windows-parent", workspace.ID, core.SessionStateRunning)
+	record.TargetTemplateID, record.BundleID = "win", ""
+	record.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		live := &owner.controller().State
+		live.Sessions.Insert(record.ID, record)
+		live.EnvironmentOwners.Insert(record.ID, record.ID)
+		return struct{}{}
+	})
+	parent := server.CandidateHost{SessionID: record.ID}
+	pool, err := backend.SubagentCandidates(t.Context(), parent, nil)
+	if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != "codex" {
+		t.Errorf("sub-agent pool offered %d profiles, unavailable %v, %v", len(pool.Offered), pool.Unavailable, err)
+	}
+	oracles := map[string]int{}
+	for range 8 {
+		oracle, err := server.ResolveOracleSelection(t.Context(), parent, &backend, "codex", several)
+		if err != nil {
+			t.Fatalf("oracle draw: %v", err)
+		}
+		oracle.Reservation.Release()
+		oracles[oracle.ProfileID]++
+	}
+	if oracles["codex"] != 8 {
+		t.Errorf("oracle draws for a Windows parent = %v", oracles)
+	}
+}
+
+type moveDrawExports struct{ ExportRuntime }
+
+func (moveDrawExports) CandidatePlacement(server.CandidateHost) (CandidatePlacing, error) {
+	return CandidatePlacing{}, errors.New("Move draw read a second placement snapshot")
+}
+
+// A Move's draw checks profiles where the Move's launch runs. A Move that
+// keeps the session's environment (in place) launches at its recorded
+// runtime, so a key the session's container was given counts even after its
+// template lost it; any other Move launches from the destination template. A
+// Move that omits its target keeps the session's own, as preparation has it,
+// rather than being checked by this machine's rules, which would refuse both
+// profiles here. A Move that changes the container's size or attached
+// directories rebuilds it, so it is checked from the template whichever target
+// it names; the draw decides that from the same selection preparation seals.
+func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	for _, name := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "MY_KEY"} {
+		t.Setenv(name, "")
+	}
+	root := core.CurrentDataLayout().Root()
+	windowsOnly := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-windows"))
+	windowsOnly.Environment = core.EnvironmentFromMap(map[string]string{"OpenAI_Api_Key": "key"})
+	proxy := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-proxy"))
+	for _, home := range []string{windowsOnly.Home, proxy.Home} {
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	container := func(environment map[string]string) core.TargetTemplateLocalPodman {
+		return core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(environment)}}
+	}
+	keyed := map[string]string{"MY_KEY": "key"}
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-proxy": proxy}
+	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	config.Profiles["dsh"] = core.NewHarnessProfile(core.HarnessKindDsh, filepath.Join(root, "dsh"))
+	config.Targets["unix"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "unix"}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	// The session's container was created with the key; its template has
+	// since lost it.
+	recorded := core.TargetRuntimeSettingsFromTemplate(container(keyed))
+	config.Targets["box"] = container(nil)
+	config.Targets["keyed"] = container(keyed)
+	config.Targets["other"] = container(nil)
+	config.Targets["off"] = container(keyed)
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("move draw site")
+	if err != nil {
+		t.Fatal(err)
+	}
+	onWindows := runtimeTestSession("on-windows", workspace.ID, core.SessionStateRunning)
+	onWindows.TargetTemplateID = "win"
+	// The template now points at a different host, but this Move keeps the Windows runtime.
+	oldWindows := runtimeTestSession("old-windows", workspace.ID, core.SessionStateRunning)
+	oldWindows.TargetTemplateID = "unix"
+	oldWindows.Target = core.TargetLocatorSshBare{Host: "win", Workspace: "workspaces/" + oldWindows.ID}
+	windowsRuntime := core.TargetRuntimeSettingsFromTemplate(config.Targets["win"])
+	oldWindows.TargetRuntime = &windowsRuntime
+	boxed := func(id string, state core.SessionState) core.SessionRecord {
+		session := runtimeTestSession(id, workspace.ID, state)
+		session.TargetTemplateID = "box"
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("b", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		session.TargetRuntime = &recorded
+		return session
+	}
+	running, stopped := boxed("boxed", core.SessionStateRunning), boxed("boxed-stopped", core.SessionStateStopped)
+	// Parked containers with a size and an attached directory. One was given
+	// the key its template has since lost, the other lacks the key its
+	// template has, so the recorded runtime and the template never agree.
+	size, mounted := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}, []core.AdditionalMount{{Source: "/data/a", Destination: "/data/a", Access: core.MountAccessRo}}
+	parked := func(id, template string, runtime core.TargetRuntimeSettings) core.SessionRecord {
+		session := boxed(id, core.SessionStateParked)
+		session.TargetTemplateID, session.TargetRuntime = template, &runtime
+		session.ResourceAllocation, session.AdditionalMounts = size, mounted
+		return session
+	}
+	recordedKey, templateKey := parked("parked-recorded-key", "box", recorded), parked("parked-template-key", "keyed", core.TargetRuntimeSettingsFromTemplate(container(nil)))
+	// A session whose runtime was turned off is refused as preparation
+	// refuses it, even in place.
+	turnedOff := boxed("turned-off", core.SessionStateRunning)
+	turnedOff.TargetTemplateID = "off"
+	config.DisabledTargets = map[string]struct{}{"off": {}}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []*core.SessionRecord{&oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
+		if err := store.SaveSession(session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := parityRuntimeState(t, loaded)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, moveDrawExports{delegationExports{runtime}})
+	backend = backend.WithProfileCatalog(catalog)
+	runtime.installReportBackend(&backend)
+	t.Run("pinned recorded OS", func(t *testing.T) {
+		id := "dsh"
+		got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: config.Profiles[id].QuotaProvider(), ProfileID: &id, MoveSessionID: &oldWindows.ID})
+		if err == nil || !strings.Contains(err.Error(), "DSH sessions are not yet supported on Windows") {
+			t.Fatalf("pinned %q, %v; want Windows launch refusal", got, err)
+		}
+	})
+	win, box, keyedID, other := "win", "box", "keyed", "other"
+	bigger := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	swapped := []core.AdditionalMount{{Source: "/data/b", Destination: "/data/b", Access: core.MountAccessRo}}
+	for _, tc := range []struct {
+		name    string
+		session *core.SessionRecord
+		target  *string
+		mounts  bool
+		// The Move's settings as a client that names them sends them.
+		attached *[]core.AdditionalMount
+		size     core.SessionResourceAllocation
+		want     string
+	}{
+		{name: "omitted target on Windows", session: &onWindows, want: "codex-windows"},
+		{name: "named target on Windows", session: &onWindows, target: &win, want: "codex-windows"},
+		{name: "omitted target in place", session: &running, want: "codex-proxy"},
+		{name: "named target in place", session: &running, target: &box, want: "codex-proxy"},
+		{name: "mount flag alone does not attach directories", session: &running, target: &box, mounts: true, want: "codex-proxy"},
+		{name: "stopped session", session: &stopped, target: &box},
+		{name: "another target without the key", session: &running, target: &other},
+		{name: "another target with the key", session: &running, target: &keyedID, want: "codex-proxy"},
+		{name: "turned-off runtime", session: &turnedOff},
+		// A request that names the Move's size and directories is decided as
+		// preparation decides it: keeping both is in place, and the recorded
+		// runtime answers. Either change rebuilds the container, and the
+		// template answers instead, on the same target.
+		{name: "keeping size and directories", session: &recordedKey, target: &box, mounts: true, attached: &mounted, size: size, want: "codex-proxy"},
+		{name: "keeping size and directories without the recorded key", session: &templateKey, target: &keyedID, mounts: true, attached: &mounted, size: size},
+		{name: "resizing a container whose template lost the key", session: &recordedKey, target: &box, mounts: true, attached: &mounted, size: bigger},
+		{name: "resizing a container whose template has the key", session: &templateKey, target: &keyedID, mounts: true, attached: &mounted, size: bigger, want: "codex-proxy"},
+		{name: "swapping a directory of a container whose template lost the key", session: &recordedKey, target: &box, mounts: true, attached: &swapped, size: size},
+		{name: "swapping a directory of a container whose template has the key", session: &templateKey, target: &keyedID, mounts: true, attached: &swapped, size: size, want: "codex-proxy"},
+		{name: "detaching directories of a container whose template has the key", session: &templateKey, target: &keyedID, attached: &[]core.AdditionalMount{}, size: size, want: "codex-proxy"},
+		// Omitted directories are inherited even when the size changes.
+		{name: "omitted mounts keep the recorded key", session: &recordedKey, target: &box, want: "codex-proxy"},
+		{name: "omitted mounts keep the runtime without a key", session: &templateKey, target: &keyedID},
+		{name: "same size alone keeps the recorded key", session: &recordedKey, target: &box, size: size, want: "codex-proxy"},
+		{name: "same size alone keeps the runtime without a key", session: &templateKey, target: &keyedID, size: size},
+		{name: "resizing alone uses the template key", session: &templateKey, target: &keyedID, size: bigger, want: "codex-proxy"},
+	} {
+		profile := tc.want
+		if profile == "" {
+			profile = "codex-proxy"
+		}
+		got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{
+			Provider: config.Profiles[profile].QuotaProvider(), TargetTemplateID: tc.target, MoveSessionID: &tc.session.ID, HasAdditionalMounts: tc.mounts,
+			AdditionalMounts: tc.attached, ResourceAllocation: tc.size,
+		})
+		if tc.want == "" {
+			if err == nil {
+				t.Errorf("%s: drew %q; want no profile", tc.name, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("%s: drew %q, %v; want %s", tc.name, got, err, tc.want)
+		}
+	}
 }

@@ -5,7 +5,6 @@ package tui
 
 import (
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -445,7 +444,11 @@ func (c *streamContext) drawDecisionHeader(entry *NotificationEntry, frame *chat
 	if card.IsReviewCheckin() {
 		badge = " " + l10n.F("Review check-in (round %d)", card.ReviewRound) + " "
 		if card.ReviewRoot != "" {
-			where = filepath.Base(card.ReviewRoot) + " · " + workspace
+			name, ok := core.ProjectFileName(card.ReviewRoot)
+			if !ok {
+				name = card.ReviewRoot
+			}
+			where = core.VisiblePath(name) + " · " + workspace
 		}
 	}
 	leftWidth := max(row.Dx()-statusWidth, 0)
@@ -744,7 +747,7 @@ func (c *streamContext) elicitationInputs(entry *NotificationEntry, active bool)
 	if request != nil {
 		in.permission = request.ToolPermission != nil
 		if request.Title != nil {
-			in.headline = *request.Title
+			in.headline = core.SanitizeTerminalLine(*request.Title)
 		}
 	}
 
@@ -1095,10 +1098,11 @@ func (c *streamContext) drawNotificationReply(entry *NotificationEntry, frame *c
 }
 
 // wrappedRows is text as the rows a selection copies from, wrapped to width.
+// It draws the text as a notification does (wrapNotificationText), escape
+// sequences removed.
 func wrappedRows(text string, width int) []chat.Line {
 	var rows []chat.Line
-	for _, line := range chat.MarkdownLines(text, width, chat.Style{}) {
-		part := chat.NewSelectableStyledText(line.Line, width, line.ContinuationIndent)
+	for _, part := range wrapNotificationText("", text, width).parts {
 		rows = append(rows, part.Rows()...)
 	}
 	return rows

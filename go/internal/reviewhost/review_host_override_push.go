@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -31,14 +32,14 @@ const noticeOverridesBytes = 24 * 1024
 
 // validatedOverrides trims and bounds an `override_review` request, or says
 // how to fix it (the error text).
-func validatedOverrides(overrides []core.ReviewOverride) ([]core.ReviewOverride, error) {
+func validatedOverrides(overrides []core.ReviewOverride) ([]review.Declined, error) {
 	if len(overrides) == 0 {
 		return nil, errors.New("override_review needs at least one finding with a reason")
 	}
 	if len(overrides) > maxOverrides {
 		return nil, errors.New("override_review takes at most 32 findings; group related findings into one entry")
 	}
-	validated := make([]core.ReviewOverride, 0, len(overrides))
+	validated := make([]review.Declined, 0, len(overrides))
 	for _, entry := range overrides {
 		finding := strings.TrimSpace(entry.Finding)
 		reason := strings.TrimSpace(entry.Reason)
@@ -48,9 +49,9 @@ func validatedOverrides(overrides []core.ReviewOverride) ([]core.ReviewOverride,
 		case reason == "":
 			return nil, errors.New("every override_review entry needs a reason")
 		}
-		validated = append(validated, core.ReviewOverride{
-			Finding: review.BoundTail(finding, findingBytes, "finding"),
-			Reason:  review.BoundTail(reason, reasonBytes, "override reason"),
+		validated = append(validated, review.Declined{
+			Finding: review.BoundTailOf(finding, findingBytes, "…[finding truncated]…"),
+			Reason:  review.BoundTailOf(reason, reasonBytes, "…[override reason truncated]…"),
 		})
 	}
 	return validated, nil
@@ -67,13 +68,14 @@ func (s *HostState) OverridePush(sessionID string, path *string, overrides []cor
 		reply.Send(async.Result[any]{Err: StartRefusal(*refusal)})
 		return
 	}
+	environment := s.Environment
 	s.SpawnOperation(sessionID, reply, "override",
 		func(ctx context.Context, control sessionruntime.SessionManagerControl, link OperationLink, owner string) (any, error) {
-			return runOverride(ctx, control, link, owner, path, validated)
+			return runOverride(ctx, control, environment, link, owner, path, validated)
 		})
 }
 
-func runOverride(ctx context.Context, control sessionruntime.SessionManagerControl, link OperationLink, sessionID string, path *string, overrides []core.ReviewOverride) (any, error) {
+func runOverride(ctx context.Context, control sessionruntime.SessionManagerControl, environment ReviewEnvironment, link OperationLink, sessionID string, path *string, declined []review.Declined) (any, error) {
 	protocol, err := SessionProtocol(ctx, control, sessionID)
 	if err != nil {
 		return nil, err
@@ -105,16 +107,9 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 		return nil, err
 	}
 
-	declinedEntries := make([]string, len(overrides))
-	for index, entry := range overrides {
-		// Continuation lines cannot impersonate a field or section boundary.
-		declinedEntries[index] = fmt.Sprintf("- Finding: %s\n  Reason: %s",
-			strings.ReplaceAll(entry.Finding, "\n", "\n    "),
-			strings.ReplaceAll(entry.Reason, "\n", "\n    "))
-	}
-	declined := review.BoundTail(strings.Join(declinedEntries, "\n"), noticeOverridesBytes, "overrides")
-	synthesis := review.BoundTail(findings.Synthesis, 16*1024, "overridden findings")
-	var repositories strings.Builder
+	// Continuation lines cannot impersonate a field or section boundary.
+	listed := review.DeclinedNotice(declined, noticeOverridesBytes)
+	repositories := make([]review.OverriddenRepository, 0, len(deltas))
 	for _, delta := range deltas {
 		base, head := "?", "?"
 		if recorded, held := findings.BaseCommits[delta.Root]; held {
@@ -125,18 +120,15 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 		if delta.HeadCommit != nil {
 			head = *delta.HeadCommit
 		}
-		fmt.Fprintf(&repositories, "%s: %s..%s (tree %s)\n",
-			review.BoundTail(delta.Root, 1024, "repository path"),
-			review.BoundTail(base, 128, "base commit"),
-			review.BoundTail(head, 128, "head commit"),
-			review.BoundTail(delta.CurrentTree, 128, "tree"))
+		repositories = append(repositories, review.OverriddenRepository{Root: delta.Root, BaseCommit: base, HeadCommit: head, Tree: delta.CurrentTree})
 	}
 	// One sentence, the data between its headings as arguments: the
 	// findings, the synthesis and the repositories are what the reviewers and
 	// git wrote.
 	notice := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
-		declined, review.BoundTail(findings.ReviewID, 512, "review id"), synthesis,
-		review.BoundTail(repositories.String(), 8*1024, "repositories"))
+		listed, review.BoundTailOf(findings.ReviewID, 512, "…[review id truncated]…").Words(),
+		overriddenSynthesis(environment, sessionID, findings).Within(16*1024, l10n.Msg("…[overridden findings truncated]…")),
+		review.OverriddenRepositories(repositories, 8*1024))
 	handle, err := control.Session(ctx, sessionID)
 	if err != nil {
 		return nil, StartRefusal(err.Error())
@@ -159,6 +151,10 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 		} else if pair, held := findings.Trees[delta.Root]; held && pair[1] != "" {
 			headCommits[delta.Root] = pair[1]
 		}
+	}
+	overrides := make([]core.ReviewOverride, len(declined))
+	for i, entry := range declined {
+		overrides[i] = entry.Override()
 	}
 	if err := link.AskSaved(ctx, OperationRequestDeclineFindings{Overrides: overrides, HeadCommits: headCommits}); err != nil {
 		return nil, err
@@ -207,6 +203,26 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 		{Key: "repositories", Value: covered},
 		{Key: "message", Value: message},
 	}, nil
+}
+
+// overriddenSynthesis is the synthesis of findings worded for each reader,
+// rebuilt from its reviewers' recorded outcomes, which the synthesis is made
+// from. A review recorded before reviewers' outcomes held their words, or one
+// whose outcomes no longer give the synthesis, is quoted in English.
+func overriddenSynthesis(environment ReviewEnvironment, sessionID string, findings core.PushFindingsRecord) l10n.Message {
+	english := l10n.Msg("%s", findings.Synthesis)
+	roles, err := environment.ReviewerOutcomes(sessionID, findings.ReviewID)
+	if err != nil {
+		slog.Warn("could not read the overridden review's reports; the override notice quotes its synthesis in English", "session_id", sessionID, "review_id", findings.ReviewID, "error", err)
+		return english
+	}
+	if len(roles) == 0 || slices.ContainsFunc(roles, func(slot core.ReviewerOutcomeSlot) bool { return slot.Outcome == nil }) {
+		return english
+	}
+	if words := review.SynthesisOf(roles); words.English() == findings.Synthesis {
+		return words
+	}
+	return english
 }
 
 // captureOverriddenTrees captures the verdict's repositories again and checks

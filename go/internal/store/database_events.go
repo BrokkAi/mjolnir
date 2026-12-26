@@ -177,53 +177,9 @@ func insertAPIEvent(tx *Transaction, sessionID string, recordedAtMs int64, event
 	return nil
 }
 
-// APIActivityUpdate is one session's activity for RecordAPIActivities
-// (Rust's `(String, ApiActivityState)` pair).
-type APIActivityUpdate struct {
-	SessionID string
-	Activity  core.ApiActivityState
-}
-
-// RecordAPIActivities is called on a blocking task; the shared writer
-// serializes this with relay projection.
-func RecordAPIActivities(activities []APIActivityUpdate, recordedAtMs int64) error {
-	_, err := submitDatabaseWrite("record_api_activities", func(connection *Connection) (struct{}, error) {
-		return struct{}{}, recordAPIActivitiesWith(connection, activities, recordedAtMs)
-	})
-	return err
-}
-
-func recordAPIActivitiesWith(connection *Connection, activities []APIActivityUpdate, recordedAtMs int64) error {
-	tx, err := connection.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	// The initial viewer snapshot includes every session. Check membership
-	// and suppress unchanged writes in the same statement for each row.
-	upsert, err := tx.Prepare(`INSERT INTO api_session_activity(session_id, body)
-        SELECT session_id, ?2 FROM sessions WHERE session_id = ?1
-        ON CONFLICT(session_id) DO UPDATE SET body = excluded.body
-        WHERE api_session_activity.body <> excluded.body`)
-	if err != nil {
-		return err
-	}
-	defer upsert.Close()
-	for _, update := range activities {
-		body, err := eventsSerdeText(core.SerdeJSON(update.Activity))
-		if err != nil {
-			return err
-		}
-		if _, err := upsert.Exec(update.SessionID, body); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
-}
-
 // PruneAPIActivityEvents reclaims one batch of legacy activity history.
-// Only old releases appended activity to api_events. Once we reach the
-// end, all subsequent activity goes to api_session_activity.
+// Only old releases stored activity. The viewer snapshot is its only source
+// now, so the api_session_activity table is no longer written or read.
 func PruneAPIActivityEvents() (through uint64, removed int, ok bool, err error) {
 	type pruned struct {
 		through uint64

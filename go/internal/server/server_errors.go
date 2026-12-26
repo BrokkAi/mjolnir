@@ -11,11 +11,15 @@ import (
 )
 
 // errorBody is the JSON every phone-surface failure carries: `{"error": ..,
-// "code": ..}`, the code left out when there is none.
+// "code": .., "final": true}`, the code left out when there is none and final
+// when the refusal is not final.
 type errorBody struct {
 	Error string `json:"error"`
 	// Code names a refusal's reason for a client that chooses its own remedy.
 	Code *string `json:"code,omitempty"`
+	// Final marks a refusal that the same request cannot get past, so a
+	// client offers no retry of it. Left out when false.
+	Final bool `json:"final,omitempty"`
 }
 
 // apiError is a phone-surface failure.
@@ -31,6 +35,8 @@ type apiError struct {
 	// constructors), for ErrorResponse to word in the request's language.
 	words l10n.Message
 	code  *string
+	// final is the refusal's finality (core.Refusal.IsFinal).
+	final bool
 }
 
 func newApiError(status int, message string) *apiError {
@@ -39,10 +45,19 @@ func newApiError(status int, message string) *apiError {
 
 // apiErrorWording is the error for a refusal's sentence, with the pieces the
 // reader's language words it from when the refusal was made in pieces. It
-// carries no code.
+// carries no code for an ordinary refusal.
+//
+// It owns the one exception every refusal shares: a handoff refusal becomes
+// ApiFailureHandoff (503 with DaemonHandoffCode and the retry headers),
+// whatever status the caller names, so its client asks the next daemon
+// instead of reading a 4xx as final.
 func apiErrorWording(status int, refusal core.Refusal) *apiError {
+	if code, ok := refusal.Code(); ok && code == DaemonHandoffCode {
+		return apiErrorFromFailure(ApiFailureHandoff())
+	}
 	failure := newApiError(status, refusal.Message())
 	failure.words = refusal.Words()
+	failure.final = refusal.IsFinal()
 	return failure
 }
 
@@ -101,16 +116,17 @@ func (e *apiError) Error() string { return e.message }
 func apiErrorFromFailure(failure *ApiFailure) *apiError {
 	converted := newApiError(failure.Status, failure.Message).withCode(failure.Code)
 	converted.words = failure.Words
+	converted.final = failure.Final
 	return converted
 }
 
-// IntoResponse is `{"error": message[, "code": code]}` with the status. The
-// handoff code answers as ApiFailure does, with its retry marks.
+// IntoResponse is `{"error": message[, "code": code][, "final": true]}` with
+// the status. The handoff code answers as ApiFailure does, with its retry marks.
 func (e *apiError) IntoResponse() *Response {
 	if e.code != nil && *e.code == DaemonHandoffCode {
 		return apiFailureFromApiError(e).IntoResponse()
 	}
-	return JSONResponse(e.status, errorBody{Error: e.message, Code: e.code})
+	return JSONResponse(e.status, errorBody{Error: e.message, Code: e.code, Final: e.final})
 }
 
 // namedBodyLimit is a request body limit whose refusal says what the limit

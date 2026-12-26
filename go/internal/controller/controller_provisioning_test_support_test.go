@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -341,9 +342,9 @@ func probeBundle() core.ProjectBundleSpec {
 }
 
 // The configuration of a session whose SSH Docker target cannot start.
-func sshDockerRegistrationConfig() core.Config {
+func sshDockerRegistrationConfig(t *testing.T) core.Config {
 	config := core.DefaultConfig()
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, "/home/dev/.codex")
+	config.Profiles["codex"] = loggedInCodexProfile(t, t.TempDir())
 	config.Bundles["project"] = core.ProjectBundle{
 		PrimaryRepo: "project",
 		Repositories: []core.ProjectRepository{{

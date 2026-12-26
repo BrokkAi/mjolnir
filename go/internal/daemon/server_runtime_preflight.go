@@ -145,9 +145,9 @@ func runNewPreflightWithExecutor(config core.Config, bundleID string, targetID s
 		})
 	}
 	var reviewNotice *string
-	if result.ReviewTurnsOff {
-		notice := core.PlainDirectoryReviewOff
-		reviewNotice = &notice
+	if result.ReviewNotice != nil {
+		english := result.ReviewNotice.English()
+		reviewNotice = &english
 	}
 	return client.PreflightNew{
 		ProjectDirectory:     result.ProjectDirectory,
@@ -157,6 +157,7 @@ func runNewPreflightWithExecutor(config core.Config, bundleID string, targetID s
 		RemoteRepositories:   repositories,
 		LocalChangesExcluded: result.LocalChangesExcluded,
 		ReviewNotice:         reviewNotice,
+		ReviewNoticeWords:    result.ReviewNotice,
 	}, nil
 }
 

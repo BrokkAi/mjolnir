@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,6 +29,13 @@ func (e fillingExecutor) Execute(command *core.CommandSpec) (core.CommandOutput,
 	return e.ProcessExecutor.Execute(command)
 }
 
+func (e fillingExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if command.Purpose == e.purpose {
+		e.fill()
+	}
+	return e.ProcessExecutor.ExecuteWithStdin(command, input)
+}
+
 // `git` translates the full disk too (#2621).
 func TestGitOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 	sha := strings.Repeat("1", 40)
@@ -45,7 +53,7 @@ func TestGitOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 	}
 	refresh := func(url string, token *string) func(core.CommandExecutor, *targets.FullDiskHost, string) error {
 		return func(executor core.CommandExecutor, host *targets.FullDiskHost, project string) error {
-			return refreshSourceOrigin(executor, managed(host, project).Target, project, url, token)
+			return refreshSourceOrigin(executor, managed(host, project).Target, project, url, core.FixedGithubToken(token))
 		}
 	}
 	token := "token"

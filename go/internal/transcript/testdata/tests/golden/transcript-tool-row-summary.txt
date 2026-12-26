@@ -1,9 +1,27 @@
 === user message (transcript row) ===
 safered
+=== user message (transcript data) ===
+"safe\x1b]52;c;Y2xpcGJvYXJk\a\x1b[31mred\x1b[0m"
+=== agent message (transcript row) ===
+safered
+=== agent message (transcript data) ===
+"safe\x1b]52;c;Y2xpcGJvYXJk\a\x1b[31mred\x1b[0m"
+=== thought (transcript row) ===
+safered
+=== thought (transcript data) ===
+"safe\x1b]52;c;Y2xpcGJvYXJk\a\x1b[31mred\x1b[0m"
+=== plan (transcript row) ===
+[pending] safered
+=== plan (transcript data) ===
+"[pending] safe\x1b]52;c;Y2xpcGJvYXJk\a\x1b[31mred\x1b[0m"
 === plan proposal (transcript row) ===
 safered
+=== plan proposal (transcript data) ===
+"safe\x1b]52;c;Y2xpcGJvYXJk\a\x1b[31mred\x1b[0m"
 === system message (transcript row) ===
 safered
+=== system message (transcript data) ===
+"safe\x1b]52;c;Y2xpcGJvYXJk\a\x1b[31mred\x1b[0m"
 === new file diff detail (transcript row) ===
 /workspace/new.txt  +2 −0
 
@@ -457,3 +475,23 @@ mj ec2 tune
 
 === non-execute tool title (transcript row) ===
 Read lib.rs
+
+=== codex terminal output (transcript row) ===
+cargo test
+tests passed
+exited 0
+
+=== codex terminal output without exit code (transcript row) ===
+cargo test
+tests passed
+
+=== terminal without output (transcript row) ===
+cargo test
+terminal exec-2
+
+=== running terminal without output (transcript row) ===
+cargo test
+
+=== running terminal (transcript row) ===
+cargo test
+compiling

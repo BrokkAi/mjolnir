@@ -920,22 +920,6 @@ func retireInactiveEnvironments(ctx context.Context, session *core.SessionRecord
 	return retained, kept, nil
 }
 
-// Whether a recorded placement is on a remote machine.
-func RecordedPlacementIsRemote(locator core.TargetLocator) bool {
-	switch locator.(type) {
-	case core.TargetLocatorAwsEc2,
-		core.TargetLocatorSshHostBare,
-		core.TargetLocatorSshBare,
-		core.TargetLocatorSshPodman,
-		core.TargetLocatorSshDocker,
-		core.TargetLocatorSshAppleContainer,
-		core.TargetLocatorSshNitro:
-		return true
-	default:
-		return false
-	}
-}
-
 // Configuration evidence that a recorded remote placement was removed.
 // A legacy placement without a machine identity cannot prove removal.
 func PlacementNoLongerConfigured(locator core.TargetLocator, targetTemplateID string, machineID *core.MachineID, config *core.Config) bool {
@@ -943,7 +927,7 @@ func PlacementNoLongerConfigured(locator core.TargetLocator, targetTemplateID st
 		return false
 	}
 	machine := *machineID
-	if !RecordedPlacementIsRemote(locator) {
+	if !core.LocatorNeedsConnection(locator) {
 		return false
 	}
 	if _, configured := config.Machines[machine]; configured {
@@ -1095,7 +1079,7 @@ func locatorIsRemote(locator *core.TargetsTargetLocator) bool {
 // Directory evidence shared by advisory preflight and the lifecycle decision.
 func directoryAvailable(backend *core.TargetsTargetLocator, directory string, executor core.CommandExecutor) (bool, error) {
 	if _, windows := targets.WindowsTargetOf(backend); windows {
-		return targets.OperationsFor(backend, workerstaging.ControlWorker{}).DirectoryExists(executor, "", directory)
+		return targets.OperationsFor(backend, workerstaging.ControlWorker{}).WindowsDirectoryExists(executor, directory)
 	}
 	command := workerstaging.DirectoryPresenceCommand(backend, directory)
 	output, err := executor.Execute(&command)

@@ -156,7 +156,7 @@ func TestRepositoryPreflightDistinguishesTheOriginalSourceFromAReusedName(t *tes
 			Metadata:        snapshot.Metadata,
 			CommittedBundle: snapshot.CommittedBundle,
 		}
-		missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, fixedGithubToken(nil))
+		missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, core.FixedGithubToken(nil))
 		requireNoError(t, err)
 		if found {
 			t.Fatalf("the original source is missing %s", missing)
@@ -173,7 +173,7 @@ func TestRepositoryPreflightDistinguishesTheOriginalSourceFromAReusedName(t *tes
 			Metadata:        snapshot.Metadata,
 			CommittedBundle: snapshot.CommittedBundle,
 		}
-		if _, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, fixedGithubToken(nil)); err != nil {
+		if _, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, core.ProcessExecutor{}, core.FixedGithubToken(nil)); err != nil {
 			t.Fatal(err)
 		} else if !found {
 			t.Fatal("a reused name with different history passed the source check")
@@ -204,7 +204,7 @@ func TestRepositoryPreflightAsksForTheBaseOfABranchWithNoCommit(t *testing.T) {
 		missing, found, err := checkpointSourceMissingCommit(
 			&core.ProjectRepository{ID: "project", Local: &repository, Destination: "project"}, nil,
 			&checkpoint.CheckpointRepositoryBundle{Metadata: snapshot.Metadata, CommittedBundle: snapshot.CommittedBundle},
-			core.ProcessExecutor{}, fixedGithubToken(nil))
+			core.ProcessExecutor{}, core.FixedGithubToken(nil))
 		requireNoError(t, err)
 		return missing, found
 	}
@@ -260,12 +260,15 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 		}
 		var commands []core.CommandSpec
 		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if output, ok := gitSSHCommandUnset(command); ok {
+				return output, nil
+			}
 			commands = append(commands, *command)
 			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 		}}
 
 		token := "secret-token"
-		if missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, executor, fixedGithubToken(&token)); err != nil {
+		if missing, found, err := checkpointSourceMissingCommit(&configured, nil, &archived, executor, core.FixedGithubToken(&token)); err != nil {
 			t.Fatal(err)
 		} else if found {
 			t.Fatalf("missing commit %s", missing)
@@ -423,7 +426,7 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 	requireNoError(t, json.Unmarshal(stored, &recovered))
 	canonical := resumeOriginClaudePriorSnapshot()
 	applyMoveSourceSnapshot(&canonical, &recovered)
-	seed, err := checkpoint.RelaySeedForRestore(&canonical, true, checkpoint.QueueRestorePolicyDefer)
+	seed, err := checkpoint.RelaySeedForRestore(&canonical, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyDefer)
 	requireNoError(t, err)
 	if !reflect.DeepEqual(seed.UncertainSteering, &steering) {
 		t.Fatalf("uncertain steering = %#v", seed.UncertainSteering)
@@ -467,4 +470,66 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 			t.Fatalf("uncertain steering = %#v", removed.UncertainSteering)
 		}
 	})
+}
+
+func TestResumeOriginRepairOmitsCredentials(t *testing.T) {
+	dir := t.TempDir()
+	const origin = "https://user:secret@example.com/org/repo.git"
+	resumeOriginGit(t, dir, "init", "-q")
+	resumeOriginGit(t, dir, "remote", "add", "origin", origin)
+	resumeOriginGit(t, dir, "config", "remote.origin.pushurl", origin)
+	session := store.CheckpointTestSession("0123456789abcdef0123456789abcdef")
+	archive := WriteNetworkCheckpointArchive(t.TempDir(), session.ID, 0)
+	session.Checkpoint = &archive
+	session.Project = &core.ProjectBundleSnapshot{Bundle: core.ProjectBundle{PrimaryRepo: "project", Repositories: []core.ProjectRepository{{ID: "project", Github: ctlStr("acme/original"), Destination: "project"}}}}
+	c := &Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+	c.State.Sessions.Insert(session.ID, session)
+	// Run Git in the replacement checkout, but stub the network probes.
+	// The preflight repository is real, so Git can read it in the
+	// checkout's configuration.
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		inCheckout := len(cmd.Args) >= 2 && cmd.Args[0] == "-C" && cmd.Args[1] == dir
+		getURL := slices.Contains(cmd.Args, "--get-url")
+		switch {
+		case slices.Contains(cmd.Args, "fetch") || slices.Contains(cmd.Args, "ls-remote") && !getURL:
+			return core.CommandOutput{}, nil
+		case getURL && !inCheckout:
+			return core.CommandOutput{Stdout: []byte(cmd.Args[len(cmd.Args)-1])}, nil
+		case inCheckout || slices.Contains(cmd.Args, "init"):
+			return core.ProcessExecutor{}.Execute(cmd)
+		}
+		return core.CommandOutput{}, nil
+	}}
+	c.Config.Github.SessionTokenPath = ctlStr(t.TempDir())
+	t.Run("GitHub HTTPS", func(t *testing.T) {
+		_, err := c.PrepareResumeRepositoryOrigin(t.Context(), session.ID, "project", "https://github.com/acme/moved.git", executor)
+		if err == nil || !strings.Contains(alternateErrorText(err), "session_token_path") {
+			t.Fatalf("origin error = %v", err)
+		}
+	})
+	for _, tc := range []struct{ name, replacement, want string }{
+		{"checkout", dir, "https://example.com/org/repo.git"},
+		{"SSH", "ssh://git:secret@example.com/org/repo.git", "ssh://git@example.com/org/repo.git"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := c.PrepareResumeRepositoryOrigin(t.Context(), session.ID, "project", tc.replacement, executor)
+			requireNoError(t, err)
+			verified, ok := result.(ResumeOriginPreparationVerified)
+			if !ok {
+				t.Fatalf("preparation = %#v", result)
+			}
+			project := verified.Value.project
+			got := project.NetworkSources["project"]
+			if got.FetchURL != tc.want || !slices.Equal(got.PushURLs, []string{tc.want}) {
+				t.Errorf("network source = %+v, want fetch and push %q", got, tc.want)
+			}
+			// The configured source goes into the snapshot and the config.
+			for _, github := range []*string{project.Bundle.Repositories[0].Github, verified.Value.replacement.Github} {
+				if github != nil && *github != tc.want {
+					t.Errorf("recorded configured source = %q, want %q", *github, tc.want)
+				}
+			}
+			requireNoError(t, checkWorkspacePublication(executor, project, nil))
+		})
+	}
 }

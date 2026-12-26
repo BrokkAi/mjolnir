@@ -92,36 +92,16 @@ func (c *Controller) prepareResumeRepositoryOrigin(ctx context.Context, sessionI
 		edited.NetworkSources[repositoryID] = *replacementNetwork
 		project = &edited
 	}
-	var githubToken *string
-	switch app := c.Config.Github.App; {
-	case c.Config.Github.SessionTokenPath != nil:
-		githubToken, err = c.githubTokenForSessionOption(ctx, sessionID)
-		if err != nil {
-			return nil, err
-		}
-	case app != nil:
-		if project != nil {
-			provider, err := sessionruntime.SharedGithubAppTokenProvider(app)
-			if err != nil {
-				return nil, err
+	var githubToken core.GithubTokenSource
+	if app := c.Config.Github.App; c.Config.Github.SessionTokenPath == nil && app != nil {
+		githubToken = core.GithubTokenSource(func() (*string, error) {
+			if project == nil {
+				return nil, nil
 			}
-			scope, selection := provider.TokenForOwnerRepoPairs(ctx, bundleID, project.GithubRepositories())
-			if selection != nil {
-				return nil, selection.IntoError()
-			}
-			if scope != nil {
-				token, err := provider.TokenForInstallation(ctx, scope.InstallationID, scope.Repositories, app.SessionPermissions)
-				if err != nil {
-					return nil, err
-				}
-				githubToken = &token
-			}
-		}
-	default:
-		githubToken, err = c.githubTokenForSessionOption(ctx, sessionID)
-		if err != nil {
-			return nil, err
-		}
+			return sessionruntime.SessionAppToken(ctx, app, bundleID, project.GithubRepositories())
+		}).Once()
+	} else {
+		githubToken = snapshotSessionGithubToken(ctx, c.Config, credentialStateForSession(previous), sessionID)
 	}
 	repositories, err := checkpoint.ReadCheckpointRepositoryBundles(checkpointMetadata.ArchivePath)
 	if err != nil {
@@ -141,7 +121,7 @@ func (c *Controller) prepareResumeRepositoryOrigin(ctx context.Context, sessionI
 	if archived == nil {
 		return nil, fmt.Errorf("checkpoint does not contain repository %s", core.RustDebugString(repositoryID))
 	}
-	missingCommit, missing, err := checkpointSourceMissingCommit(&replacementSource, replacementNetwork, archived, executor, fixedGithubToken(githubToken))
+	missingCommit, missing, err := checkpointSourceMissingCommit(&replacementSource, replacementNetwork, archived, executor, githubToken)
 	if err != nil {
 		return nil, err
 	}
@@ -270,7 +250,7 @@ func (s *SavedResumeOrigin) checkRemaining(controller *Controller, executor core
 		s.verified,
 		&repositoryID,
 		false,
-		fixedGithubToken(s.githubToken),
+		s.githubToken,
 		executor,
 	)
 }
@@ -417,7 +397,7 @@ func replacementRepositorySourceBody(id string, replacement string) (core.Projec
 			return core.ProjectRepository{}, fmt.Errorf("origin must be a Git URL, GitHub owner/repository, or an absolute local repository path: %w", err)
 		}
 		if stripped {
-			slog.Warn("HTTP userinfo removed", "detail", core.HTTPUserinfoRemoved)
+			slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved)
 		}
 		github = &source
 	}
@@ -429,7 +409,7 @@ func replacementRepositorySourceBody(id string, replacement string) (core.Projec
 	}, nil
 }
 
-func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, archived *checkpoint.CheckpointRepositoryBundle, executor core.CommandExecutor, githubToken githubTokenSource) (string, bool, error) {
+func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, archived *checkpoint.CheckpointRepositoryBundle, executor core.CommandExecutor, githubToken core.GithubTokenSource) (string, bool, error) {
 	staging, err := os.MkdirTemp("", ".tmp*")
 	if err != nil {
 		return "", false, fmt.Errorf("create repository source preflight: %w", err)
@@ -466,8 +446,12 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 	// The restore clone will obtain the reachable ancestry. This probe only
 	// needs to establish that the source still serves each boundary object, so
 	// stop at that object instead of downloading and walking its whole graph.
+	fetch, err := prepareSourceCommitFetch(executor, repository, configured, acceptedSource, githubToken)
+	if err != nil {
+		return "", false, err
+	}
 	for _, commit := range missing {
-		output, err := fetchSourceCommit(executor, repository, configured, acceptedSource, commit, githubToken)
+		output, err := fetchSourceCommit(executor, fetch, commit)
 		if err != nil {
 			return "", false, err
 		}

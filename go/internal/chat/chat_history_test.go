@@ -373,3 +373,50 @@ func TestMoveHistoryWalksOnlyThisSessionsPrompts(t *testing.T) {
 		t.Fatalf("recalled = %q", recalled)
 	}
 }
+
+// The store matches a search against the prompt as drawn, so the preview
+// draws and highlights that form, and accepting keeps the prompt as written.
+func TestReverseSearchPreviewDrawsTheMatchAndAcceptKeepsThePromptAsWritten(t *testing.T) {
+	worker := snapshot()
+	chat := NewChatState(&worker, nil)
+	chat.SetHistoryContext("bundle")
+	chat.HandleKey(ctrl('r'))
+	typeQuery(chat, "needle")
+	written := "find the nee\x1b[31mdle\x1b[0m in \u202ecba\u202c\rsecond\rthird\rfourth"
+	answerHistoryPage(t, chat, []string{written}, nil)
+
+	screen := renderedChat(chat)
+	if !strings.Contains(screen, "find the needle in cba") || !strings.Contains(screen, "fourth") || strings.Contains(screen, "[31m") || strings.Contains(screen, "[0m") {
+		t.Fatalf("preview:\n%s", screen)
+	}
+	var highlighted, drawn strings.Builder
+	shown, _ := chat.displayedPrompt()
+	for _, line := range highlightedInputLines(shown, "needle") {
+		for _, span := range line.Spans {
+			drawn.WriteString(span.Content)
+			if span.Style != (Style{}) {
+				highlighted.WriteString(span.Content)
+			}
+		}
+	}
+	if highlighted.String() != "needle" || drawn.String() != "find the needle in cbasecondthirdfourth" {
+		t.Fatalf("highlighted %q in %q", highlighted.String(), drawn.String())
+	}
+
+	chat.HandleKey(key(tea.KeyEnter))
+	if chat.historySearch != nil || chat.input != written {
+		t.Fatalf("accepted input = %q", chat.input)
+	}
+
+	// A title sequence draws nothing, so the preview scrolls by the drawn
+	// prompt: in a narrow composer the raw sequence would wrap across many
+	// rows and scroll the match out of view.
+	chat.HandleKey(ctrl('r'))
+	typeQuery(chat, "needle")
+	answerHistoryPage(t, chat, []string{"\x1b]0;" + strings.Repeat("title ", 60) + "\x07find the needle"}, nil)
+	buffer := uv.NewBuffer(40, 24)
+	renderFullFrame(NewFrame(buffer), chat, false)
+	if narrow := strings.Join(BufferLines(buffer), "\n"); !strings.Contains(narrow, "find the needle") {
+		t.Fatalf("narrow preview:\n%s", narrow)
+	}
+}

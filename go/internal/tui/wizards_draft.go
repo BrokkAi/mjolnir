@@ -834,19 +834,44 @@ func (w *NewWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Di
 		form.DeclareWithEnabled(WizardControlCreateManagedWorktree, chat.ControlKindCheckbox{}, ok && options.Available)
 	}
 	w.subagents.declare(form)
-	if core.OffersAttachedDirectories(target) {
+	if listed, _, _ := dashboard.reviewAttachments(w); listed {
 		declareReviewAttachments(form, &w.mounts)
 	}
+	return w.reviewSubmitEnabled(dashboard, dashboard.museWorkspaceConflicts(w))
+}
+
+func (w *NewWizard) reviewError(d *DashboardState) *string {
+	request := w.providerSelectionRequest(d)
+	if request == nil {
+		return w.remotePreflightError
+	}
+	if refusal := w.resolvedProfile.refused; refusal != nil && refusal.answers(request, d.config.Revision()) {
+		return &refusal.message
+	}
+	return nil
+}
+
+func (w *NewWizard) setProviderRefusal(refusal *providerRefusal) {
+	resolved := *w.resolvedProfile
+	resolved.refused = refusal
+	w.resolvedProfile = &resolved
+}
+
+func (w *NewWizard) reviewSubmitEnabled(dashboard *DashboardState, conflicts []string) bool {
+	target := dashboard.config.Get().Targets[w.target]
 	_, checked := w.selectedWorktreeOptions()
-	ready := !core.IsBareProjectTarget(target) || checked || w.remotePreflightError != nil
+	ready := w.reviewError(dashboard) != nil || (w.providerSelectionRequest(dashboard) == nil && (!core.IsBareProjectTarget(target) || checked))
 	_, subagentError := w.subagents.error()
-	return ready && !w.remotePreflightInFlight && !subagentError && len(dashboard.museWorkspaceConflicts(w)) == 0
+	return ready && !w.remotePreflightInFlight && !subagentError && len(conflicts) == 0
 }
 
 func (w *ResumeWizard) Step() WizardStep { return w.step }
 func (w *ResumeWizard) SetStep(step WizardStep) {
 	if w.step != step {
 		w.expireMoveHandoff()
+		if step == WizardStepTarget || step == WizardStepProfile {
+			w.drawRefusal = nil
+		}
 		// A draw asked for on the step being left must not advance from
 		// the step shown now.
 		w.picker.profileSelectionRequest = nil
@@ -1024,6 +1049,9 @@ func (w *ResumeWizard) NoteDraftChange(dashboard *DashboardState, change DraftCh
 }
 
 func (w *ResumeWizard) SubmitReview(dashboard *DashboardState) DashboardAction {
+	if w.drawRefused(dashboard) {
+		return dashboard.drawMoveProfile(w, w.drawRefusal.request)
+	}
 	return dashboard.preflightResumeSessionAction(w)
 }
 
@@ -1178,9 +1206,7 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 	if w.subagentChoiceApplies(dashboard) {
 		w.subagents.declare(form)
 	}
-	config := dashboard.config.Get()
-	target := config.Targets[w.TargetID(dashboard)]
-	if !w.destinationLocked() && core.OffersAttachedDirectories(target) {
+	if listed, fixed, _ := dashboard.reviewAttachments(w); listed && !fixed {
 		declareReviewAttachments(form, &w.mounts)
 	}
 	if queue := w.reviewQueue(dashboard); queue != nil {
@@ -1192,6 +1218,9 @@ func (w *ResumeWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat
 // submitEnabled reports whether the review's Resume, Move or Retry can be
 // pressed.
 func (w *ResumeWizard) submitEnabled(dashboard *DashboardState) bool {
+	if w.drawRefused(dashboard) {
+		return true
+	}
 	if w.invalidDelegation(dashboard) {
 		return false
 	}

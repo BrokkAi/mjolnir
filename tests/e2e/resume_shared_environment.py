@@ -408,8 +408,6 @@ print(reply["result"]["message"])
     # Hard-won: 94d7 resume: Resume of a failed session deleted a container its live sub-agents used and restored older work
     def prepare_resume_fixture(self):
         self.prepare_container_fixture(self.args.image)
-        # The daemon spawns sub-agents only on a profile that is logged in.
-        (self.profile / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt", "tokens": {"access_token": "fixture-token"}}))
         bridge = self.runtime_root / "fake_acp.py"
         options = [{"id": "model", "name": "Model", "category": "model", "type": "select",
                     "currentValue": "tiny", "options": [{"value": "tiny", "name": "Tiny fixture"}]},

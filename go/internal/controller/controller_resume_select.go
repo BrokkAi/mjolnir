@@ -633,7 +633,7 @@ func validateMirrorGitPreflightOf(sessionDir string, manifest *checkpoint.Manife
 			if err := validateSnapshotOrigin(snapshotOriginConfigured{value: origin}, metadata.Prerequisites, worktree, destination, executor); err != nil {
 				return err
 			}
-			if checkpoint.OriginContainsCredentials(origin) {
+			if core.OriginContainsCredentials(origin) {
 				return errors.New("mirror origin contains credentials")
 			}
 		}
@@ -758,12 +758,15 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	// and file URLs exactly as the clone will; `rev-parse` could instead
 	// discover an enclosing repository when the origin path became a plain
 	// directory.
-	probe := targets.ManagedTargetCommand(
+	probe, err := unattendedOnManagedTarget(executor, destination, targets.ManagedTargetCommand(
 		core.SshTrafficClassControl,
 		destination,
 		"git",
 		[]string{"ls-remote", "--", local.Origin.URL},
-	).WithPurpose("check local checkpoint source")
+	).WithPurpose("check local checkpoint source"))
+	if err != nil {
+		return err
+	}
 	output, err := executor.Execute(&probe)
 	if err != nil {
 		return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)
@@ -827,23 +830,27 @@ func (c *Controller) ensureRecoveryCopyOwned(source restoreSource, sessionID str
 }
 
 // Preview and completion report what the destination removes from the
-// saved session, even if the request already cleared those settings.
-func moveDroppedSettings(bare bool, source *core.SessionRecord) droppedSettings {
-	if !bare || source == nil {
+// settings the Move inherits (StateState.MoveInheritedSettings), even if the
+// request already cleared them.
+func moveDroppedSettings(bare bool, inherited core.AppliedContainerSettings) droppedSettings {
+	if !bare {
 		return droppedSettings{}
 	}
-	dropped := containerOnlySettings(source.ResourceAllocation, source.AdditionalMounts)
+	dropped := containerOnlySettings(inherited.ResourceAllocation, inherited.AdditionalMounts)
 	// A bare target keeps no saved size of any kind: it refuses an inherited
 	// one, so a Move that reaches it has cleared it.
-	dropped.size = source.ResourceAllocation != nil
+	dropped.size = inherited.ResourceAllocation != nil
 	return dropped
 }
 
 // moveDestinationNotice words the settings a Move of source removes when its
 // destination is bare. source is the record from before the Move removes them.
 // It is nil when the Move removes nothing.
-func moveDestinationNotice(bare bool, source *core.SessionRecord) *l10n.Message {
-	if notice, ok := moveDroppedSettings(bare, source).moveNotice(); ok {
+func (c *Controller) moveDestinationNotice(bare bool, source *core.SessionRecord) *l10n.Message {
+	if source == nil {
+		return nil
+	}
+	if notice, ok := moveDroppedSettings(bare, c.State.MoveInheritedSettings(source)).moveNotice(); ok {
 		return &notice
 	}
 	return nil
@@ -854,20 +861,6 @@ func (r *resumePhaseTimer) logCompleted() {
 		"session_id", r.sessionID,
 		"phase", r.phase,
 		"elapsed_ms", time.Since(r.started).Milliseconds())
-}
-
-func (c *Controller) validateMuseResumeDestinationOf(source *core.SessionRecord, destinationHarness core.HarnessKind) error {
-	if destinationHarness != core.HarnessKindMuse {
-		return nil
-	}
-	checkout, err := c.State.Checkout(source.ID)
-	if err != nil {
-		return err
-	}
-	if !core.SessionSupportsMuseACP(source, checkout, &c.Config) {
-		return fmt.Errorf("%s ACP supports one workspace root; use a single-repository bundle", destinationHarness.DisplayName())
-	}
-	return nil
 }
 
 func (v *verifiedResumeArchive) nativeSessionToLoadOf(nativeContinuity bool) (string, bool) {

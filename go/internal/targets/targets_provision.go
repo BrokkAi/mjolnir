@@ -36,7 +36,7 @@ func ProvisionPlan(
 }
 
 type ProvisionOptions struct {
-	GithubToken    *string
+	GithubToken    core.GithubTokenSource
 	NitroMbxRemote *NitroMbxRemote
 }
 
@@ -95,7 +95,11 @@ func ProvisionPlanNamed(
 		}
 		commands = append(commands, run)
 		commands = append(commands, InstallGitPlan(ExecutionBoundaryContainer{Engine: "podman", ContainerID: name}).Commands...)
-		commands = append(commands, CloneCommands(bundle, workspace, githubToken, inContainer("podman"))...)
+		clones, err := CloneCommands(bundle, workspace, githubToken, inContainer("podman"))
+		if err != nil {
+			return core.CommandPlan{}, err
+		}
+		commands = append(commands, clones...)
 	case core.TargetsTargetTemplateLocalDocker, core.TargetsTargetTemplateSshDocker,
 		core.TargetsTargetTemplateAppleContainer, core.TargetsTargetTemplateSshAppleContainer:
 		var ssh *core.SshTarget
@@ -138,7 +142,11 @@ func ProvisionPlanNamed(
 				return core.CommandOverSSH(core.SshTrafficClassBulk, inContainer(engine)(args), ssh)
 			}
 		}
-		commands = append(commands, CloneCommands(bundle, workspace, githubToken, cloneWrap)...)
+		clones, err := CloneCommands(bundle, workspace, githubToken, cloneWrap)
+		if err != nil {
+			return core.CommandPlan{}, err
+		}
+		commands = append(commands, clones...)
 	case core.TargetsTargetTemplateSshBare:
 		ssh := template.SSH
 		if err := core.ValidateSSH(ssh); err != nil {
@@ -157,9 +165,13 @@ func ProvisionPlanNamed(
 			WithStage(provisioning).
 			WithCreatesTarget())
 		commands = append(commands, InstallGitPlan(ExecutionBoundarySsh{SSH: ssh}).Commands...)
-		commands = append(commands, CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
+		clones, err := CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
 			return core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, core.InEnglish(args)).WithWritesPath(workspace)
-		})...)
+		})
+		if err != nil {
+			return core.CommandPlan{}, err
+		}
+		commands = append(commands, clones...)
 	case core.TargetsTargetTemplateSshNitro:
 		ssh := template.SSH
 		if err := core.ValidateSSH(ssh); err != nil {
@@ -177,9 +189,13 @@ func ProvisionPlanNamed(
 		}
 		commands = append(commands, run...)
 		commands = append(commands, InstallGitPlan(ExecutionBoundarySshContainer{Engine: core.MicrovmEngine, SSH: ssh, ContainerID: name}).Commands...)
-		commands = append(commands, CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
+		clones, err := CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
 			return core.CommandOverSSH(core.SshTrafficClassBulk, core.ContainerExec(core.MicrovmEngine, name, core.InEnglish(args)), ssh)
-		})...)
+		})
+		if err != nil {
+			return core.CommandPlan{}, err
+		}
+		commands = append(commands, clones...)
 	case core.TargetsTargetTemplateSshPodman:
 		ssh := template.SSH
 		if err := core.ValidateSSH(ssh); err != nil {
@@ -195,9 +211,13 @@ func ProvisionPlanNamed(
 		}
 		commands = append(commands, run)
 		commands = append(commands, InstallGitPlan(ExecutionBoundarySshContainer{Engine: "podman", SSH: ssh, ContainerID: name}).Commands...)
-		commands = append(commands, CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
+		clones, err := CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
 			return core.CommandOverSSH(core.SshTrafficClassBulk, core.ContainerExec("podman", name, core.InEnglish(args)), ssh)
-		})...)
+		})
+		if err != nil {
+			return core.CommandPlan{}, err
+		}
+		commands = append(commands, clones...)
 	default:
 		return core.CommandPlan{}, fmt.Errorf("unknown target kind %s", core.RustDebugString(string(template.Kind)))
 	}
@@ -210,16 +230,30 @@ func ProvisionPlanNamed(
 // ProvisionLocalBundlePlan is an independent bundle workspace on the
 // controller's host. The controller supplies the recorded worker root so
 // provisioning and restoration agree.
-func ProvisionLocalBundlePlan(bundle *core.ProjectBundleSpec, workerRoot string, githubToken *string) (core.CommandPlan, error) {
+func ProvisionLocalBundlePlan(bundle *core.ProjectBundleSpec, workerRoot string, githubToken core.GithubTokenSource) (core.CommandPlan, error) {
 	if err := bundle.Validate(); err != nil {
 		return core.CommandPlan{}, err
 	}
-	return core.CommandPlan{
-		Description: "provision local bundle workspace",
-		Commands: CloneCommands(bundle, workerRoot, githubToken, func(args []string) core.CommandSpec {
-			return core.NewCommandSpec(args[0], append([]string(nil), args[1:]...))
-		}),
-	}, nil
+	commands, err := CloneCommands(bundle, workerRoot, githubToken, func(args []string) core.CommandSpec {
+		return checkoutStepOnThisMachine(core.NewCommandSpec(args[0], append([]string(nil), args[1:]...)))
+	})
+	if err != nil {
+		return core.CommandPlan{}, err
+	}
+	return core.CommandPlan{Description: "provision local bundle workspace", Commands: commands}, nil
+}
+
+// checkoutStepOnThisMachine is command, a step of CloneCommands that runs on
+// the controller's host, prepared for no one to answer it: Git and SSH must
+// not wait on a terminal the daemon inherited (#3167). The GitHub token
+// wrapper's shell passes the environment on to Git. Mjolnir names no SSH
+// command: Git reads a clone's configuration in the repository the clone
+// creates, and the cutoff fetch's in the one `git init` has just created, so
+// a core.sshCommand read while the plan is built could not see what Git uses
+// (#3139, #3168).
+func checkoutStepOnThisMachine(command core.CommandSpec) core.CommandSpec {
+	core.UnattendedGitEnvironment(&command)
+	return command
 }
 
 // ProvisionBareProjectPlan builds the no-op infrastructure plan for an

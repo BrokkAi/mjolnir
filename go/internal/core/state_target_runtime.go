@@ -87,6 +87,16 @@ func (s *TargetRuntimeSettings) LaunchEnvironment() (map[string]string, error) {
 	return environment, nil
 }
 
+// EnvironmentOrigin is where the value this target's environment gives key
+// comes from: the variable or secret a reference names, which outranks a
+// literal entry as in LaunchEnvironment, or the target's own entry.
+func (s *TargetRuntimeSettings) EnvironmentOrigin(key string) ValueSource {
+	if _, reference, found := LookupEnvironmentKeyForTarget(s.EnvironmentReferences, key, s.HostOS()); found {
+		return entrySource(reference, ValueOriginTarget)
+	}
+	return ValueSource{Origin: ValueOriginTarget}
+}
+
 // LaunchSite is where a harness launched from these settings runs: this
 // target's system and its LaunchEnvironment. It fails as LaunchEnvironment does.
 func (s *TargetRuntimeSettings) LaunchSite() (LaunchSite, error) {

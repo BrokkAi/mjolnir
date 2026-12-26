@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -86,6 +88,48 @@ func TestALifecycleFailureCarriesARefusalAcrossItsResultChannel(t *testing.T) {
 	}
 	if !strings.Contains(internal.detail, "build-07") {
 		t.Fatalf("the detail lost the host: %q", internal.detail)
+	}
+}
+
+// A waiter's error reads as the failure's detail, which already holds the
+// text of every layer, refusal and reason included: rebuilding the error must
+// not add them a second time (#3023).
+func TestARebuiltLifecycleFailureReadsAsItsDetail(t *testing.T) {
+	refusal := core.RefusalPrecondition(`profile "codex": Codex login file auth.json is missing; run ` + "`mj login --profile codex`")
+	reason := sessiontypes.LifecycleFailureReasonSuspendPending
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"wrapped refusal", fmt.Errorf("stage the current worker and profile login for the parked session: %w", refusal),
+			"stage the current worker and profile login for the parked session: " + refusal.Message()},
+		{"refusal with a cause", fmt.Errorf("wake: %w", refusal.Wrap(errors.New("auth.json: no such file"))),
+			"wake: " + refusal.Message() + ": auth.json: no such file"},
+		{"reason over a refusal", &errorContext{message: reason.String(), cause: fmt.Errorf("stop: %w", refusal), value: reason},
+			reason.String() + ": stop: " + refusal.Message()},
+		{"local store failure", &store.LocalFailure{Cause: fmt.Errorf("record the wake: %w", refusal)},
+			"record the wake: " + refusal.Message()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := lifecycleFailureOf(tc.err)
+			rebuilt := failure.intoError()
+			for _, got := range []string{failure.detail, errorChainText(rebuilt), phoneActionFailureOf(rebuilt).detail} {
+				if got != tc.want {
+					t.Fatalf("detail = %q, want %q", got, tc.want)
+				}
+			}
+			if _, ok := core.RefusalOf(rebuilt); !ok {
+				t.Fatal("the rebuilt error lost its refusal")
+			}
+			var carried sessiontypes.LifecycleFailureReason
+			if errors.As(tc.err, &carried) != errors.As(rebuilt, &carried) {
+				t.Fatal("the rebuilt error does not carry the same reason")
+			}
+			if store.IsLocalFailure(tc.err) != store.IsLocalFailure(rebuilt) {
+				t.Fatal("the rebuilt error does not carry the same local store failure")
+			}
+		})
 	}
 }
 

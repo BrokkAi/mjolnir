@@ -14,7 +14,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
-	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -129,9 +128,17 @@ func (v *viewerPublication) observeRuntime(next *wiretypes.RuntimeProjection, na
 	previousStorage := previous.Storage
 	storage := current.Storage
 	if !previousStorage.PtrEq(storage) && storageProblemInputsDiffer(*previousStorage.Get(), *storage.Get()) {
+		// A borrower writes where its owner's checkout is, so the problem is
+		// read through the bindings of the same projection.
+		records := core.NewStateState()
+		records.Sessions, records.EnvironmentOwners = next.Records, next.EnvironmentOwners
 		for id, record := range next.Records.All() {
-			before, hadBefore := targets.SessionProblemIn(*previousStorage.Get(), record)
-			after, hasAfter := targets.SessionProblemIn(*storage.Get(), record)
+			paths, err := records.SessionStorage(record)
+			if err != nil {
+				continue
+			}
+			before, hadBefore := paths.ProblemIn(*previousStorage.Get())
+			after, hasAfter := paths.ProblemIn(*storage.Get())
 			if hadBefore != hasAfter || before != after {
 				v.dirty[id] = struct{}{}
 			}
@@ -265,17 +272,18 @@ func (v *viewerPublication) snapshotAt(controllerArg *controller.Controller, wor
 		}
 	}
 	checkoutChanges := map[string]struct{}{}
-	hasProjectDirectory := func(record *core.SessionRecord) bool {
+	projectDirectory := func(record *core.SessionRecord) (string, bool) {
 		if record == nil {
-			return false
+			return "", false
 		}
-		_, found := record.RecordCheckout().ProjectDirectory()
-		return found
+		return record.RecordCheckout().ProjectDirectory()
 	}
 	for id, record := range v.records.Changes(controllerArg.State.Sessions, deepEqualValues[core.SessionRecord]) {
 		v.dirty[id] = struct{}{}
 		v.projectDirty[id] = struct{}{}
-		if hasProjectDirectory(v.records.GetShared(id)) != hasProjectDirectory(record) {
+		beforeDirectory, hadDirectory := projectDirectory(v.records.GetShared(id))
+		afterDirectory, hasDirectory := projectDirectory(record)
+		if hadDirectory != hasDirectory || beforeDirectory != afterDirectory {
 			checkoutChanges[id] = struct{}{}
 		}
 	}
@@ -283,8 +291,9 @@ func (v *viewerPublication) snapshotAt(controllerArg *controller.Controller, wor
 		v.dirty[id] = struct{}{}
 	}
 	// A borrower reads the physical owner's checkout, even when that owner
-	// is not its sub-agent parent. Only directory presence affects Move
-	// eligibility, so ordinary changes to an owner do not scan the bindings.
+	// is not its sub-agent parent. Only the project directory affects Move
+	// eligibility and the filesystems the borrower writes to, so ordinary
+	// changes to an owner do not scan the bindings.
 	if len(checkoutChanges) != 0 {
 		for id, owner := range controllerArg.State.EnvironmentOwners.All() {
 			if _, changed := checkoutChanges[*owner]; changed {

@@ -166,7 +166,7 @@ func (r *RuntimeState) CheckAvailability(ctx context.Context) error {
 // Rust: `SetupOperations::host_capacity`.
 func (r *RuntimeState) HostCapacity(ctx context.Context) ([]core.HostCapacityRow, error) {
 	if r.capacityFeed() == nil {
-		return nil, errors.New("the daemon capacity service is not running")
+		return nil, serviceStopped(capacityServiceStopped)
 	}
 	projection, err := r.runtimePublication()
 	if err != nil {
@@ -183,14 +183,14 @@ func (r *RuntimeState) HostCapacity(ctx context.Context) ([]core.HostCapacityRow
 // Rust: `SetupOperations::refresh_capacity`.
 func (r *RuntimeState) RefreshCapacity(ctx context.Context) error {
 	if feed := r.capacityFeed(); feed == nil || !feed.requestRefresh() {
-		return errors.New("the daemon capacity service is not running")
+		return serviceStopped(capacityServiceStopped)
 	}
 	return nil
 }
 
 // Rust: `SetupOperations::refresh_quota`.
-func (r *RuntimeState) RefreshQuota(ctx context.Context) error {
-	return r.requestQuotaRefresh()
+func (r *RuntimeState) RefreshQuota(ctx context.Context, requestID string) (*client.QuotaRefreshReceipt, error) {
+	return r.requestQuotaRefresh(requestID)
 }
 
 // Rust: `SetupOperations::probe_quota_profiles`.
@@ -201,7 +201,7 @@ func (r *RuntimeState) ProbeQuotaProfiles(ctx context.Context, request client.Pr
 			return fmt.Errorf("no profile named %s is configured", core.RustDebugString(id))
 		}
 	}
-	return r.probeQuotaProfiles(slices.Clone(request.ProfileIDs), request.Forced)
+	return r.probeQuotaProfiles(slices.Clone(request.ProfileIDs), request.Forced, request.RequestID)
 }
 
 // Rust: `SetupOperations::subagent_options`.

@@ -32,12 +32,12 @@ type OperationLink struct {
 	Events *async.Unbounded[HostEvent]
 }
 
-func hostStopped() StartRefusal {
+func hostStopped() core.Refusal {
 	return StartRefusal("the review host stopped")
 }
 
 // Ask sends the host a request and waits for its answer. The error is a
-// StartRefusal.
+// core.Refusal.
 func (l OperationLink) Ask(ctx context.Context, request OperationRequest) (OperationAnswer, error) {
 	reply, answer := async.NewOneshot[async.Result[OperationAnswer]]()
 	if err := sendHostEvent(l.Events, HostEventOperationRequest{Operation: l.ID, Request: request, Reply: reply}); err != nil {
@@ -55,7 +55,7 @@ func (l OperationLink) Ask(ctx context.Context, request OperationRequest) (Opera
 }
 
 // AskSaved asks for a change and waits until the host's save of it is
-// durable. The error is a StartRefusal.
+// durable. The error is a core.Refusal.
 func (l OperationLink) AskSaved(ctx context.Context, request OperationRequest) error {
 	answer, err := l.Ask(ctx, request)
 	if err != nil {
@@ -79,7 +79,7 @@ func (l OperationLink) AskSaved(ctx context.Context, request OperationRequest) e
 }
 
 // SessionProtocol is the relay protocol of the session's worker, as its
-// latest view reports it. The error is a StartRefusal.
+// latest view reports it. The error is a core.Refusal.
 func SessionProtocol(ctx context.Context, control sessionruntime.SessionManagerControl, sessionID string) (uint32, error) {
 	handle, err := control.Session(ctx, sessionID)
 	if err != nil {
@@ -97,7 +97,7 @@ func SessionProtocol(ctx context.Context, control sessionruntime.SessionManagerC
 
 // ResolveRoots is the repository roots paths select, or the working
 // directory's when it names none, from a worker that can resolve them without
-// a capture. The error is a StartRefusal.
+// a capture. The error is a core.Refusal.
 func ResolveRoots(ctx context.Context, control sessionruntime.SessionManagerControl, sessionID string, paths []string) ([]string, error) {
 	outcome, err := PushAction(ctx, control, sessionID, client.ReviewerActionResolveRepositories{Paths: paths})
 	if err != nil {
@@ -143,7 +143,7 @@ func (s *HostState) PushOperationRefusal(sessionID string) *string {
 // SpawnOperation runs one push-review operation in a task. The task holds the
 // session's background work off its worker until it ends. run is Rust's
 // closure that builds the operation's future; it runs inside the task, under
-// the context the operation's abort cancels. Its error is a StartRefusal.
+// the context the operation's abort cancels. Its error is a core.Refusal.
 func (s *HostState) SpawnOperation(sessionID string, reply *async.OneshotSender[async.Result[any]], name string, run func(ctx context.Context, control sessionruntime.SessionManagerControl, link OperationLink, owner string) (any, error)) {
 	if s.NextEpoch < math.MaxUint64 {
 		s.NextEpoch++

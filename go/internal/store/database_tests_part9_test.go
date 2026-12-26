@@ -478,19 +478,12 @@ func TestWriterConnectionsWaitForAConcurrentWriterInsteadOfFailing(t *testing.T)
 	}()
 	<-holding
 
-	activity := core.ApiActivityState{
-		State:           "running",
-		IsIdle:          false,
-		WaitingForInput: false,
-		CapacityRetry:   false,
-	}
-	dtOK(t, recordAPIActivitiesWith(recorder, []APIActivityUpdate{{SessionID: "session-1", Activity: activity}}, 1_000))
+	write := dtBegin(t, recorder)
+	before := dtQuery[int64](t, write, "SELECT count(*) FROM api_events")
+	dtOK(t, insertAPIEvent(write, "session-1", 1_000, core.ApiEventDataSessionFault{Reason: core.OutcomeReasonStartupFailed, Message: "fault"}))
+	dtOK(t, write.Commit())
 	dtOK(t, <-held)
-
-	body := dtQuery[string](t, recorder, "SELECT body FROM api_session_activity WHERE session_id = ?1", "session-1")
-	var stored core.ApiActivityState
-	dtOK(t, json.Unmarshal([]byte(body), &stored))
-	dtEqual(t, stored, activity)
+	dtEqual(t, dtQuery[int64](t, recorder, "SELECT count(*) FROM api_events"), before+1)
 }
 
 // Reader transactions must stay DEFERRED: fixture reads may
@@ -506,7 +499,7 @@ func TestTestReaderConnectionsKeepDeferredTransactions(t *testing.T) {
 
 	writer := dtOpen(t, database)
 	write := dtBegin(t, writer)
-	dtExec(t, write, "DELETE FROM api_session_activity")
+	dtExec(t, write, "DELETE FROM api_events")
 	dtOK(t, write.Commit())
 	dtOK(t, snapshot.Rollback())
 }

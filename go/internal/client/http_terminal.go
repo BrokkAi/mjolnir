@@ -62,15 +62,28 @@ func (v *ContainerSettingsResponse) UnmarshalJSON(data []byte) error {
 // ProviderProfileSelectionRequest is the body of
 // `POST /api/v1/profiles/select`.
 // Rust: deny_unknown_fields.
+//
+// ProfileID binds a Move: the daemon refuses it when it no longer fits. For a
+// new session it is a preference: the daemon keeps it when it still belongs
+// to Provider and can launch the target and workspace, and otherwise draws
+// again within Provider.
 type ProviderProfileSelectionRequest struct {
 	Provider         core.QuotaProvider `json:"provider"`
 	ProfileID        *string            `json:"profile_id"`
 	TargetTemplateID *string            `json:"target_template_id"`
 	MoveSessionID    *string            `json:"move_session_id,omitempty"`
 	// BundleID and HasAdditionalMounts describe a new session's workspace, so
-	// the draw leaves out a harness that cannot open it. A Move ignores them.
+	// the draw leaves out a harness that cannot open it. A Move ignores both fields.
 	BundleID            string `json:"bundle_id,omitempty"`
 	HasAdditionalMounts bool   `json:"has_additional_mounts,omitempty"`
+	// AdditionalMounts, ResourceAllocation and ClearResourceAllocation are
+	// the Move's container settings, named and encoded as core.MoveSelection
+	// names them, so the draw decides from the selection preparation seals.
+	// Omitting AdditionalMounts keeps the session's directories. An empty
+	// list detaches them. These settings apply only with MoveSessionID.
+	AdditionalMounts        *[]core.AdditionalMount        `json:"additional_mounts,omitempty"`
+	ResourceAllocation      core.SessionResourceAllocation `json:"resource_allocation,omitempty" serde:"default"`
+	ClearResourceAllocation bool                           `json:"clear_resource_allocation,omitempty"`
 }
 
 // MarshalJSON refuses a nil Provider: Rust's provider is not an Option, so

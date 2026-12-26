@@ -808,7 +808,7 @@ type ChatState struct {
 	sessionReview core.SessionReview
 	// reviewUnavailable is why review cannot run for this session, which
 	// `/review status` says instead of describing `[review]`.
-	reviewUnavailable *string
+	reviewUnavailable *l10n.Message
 	// elicitationIsReviewers is whether the dialog on screen belongs to the
 	// reviewer rather than the primary, so its answer is routed to the
 	// harness that asked.
@@ -1090,7 +1090,8 @@ func (s *ChatState) Draft() string {
 // draft still leaves an easy mouse target.
 func (s *ChatState) DesiredPromptHeight(width int) int {
 	contentWidth := promptContentWidth(width)
-	inputRows := InputVisualRows(s.input, contentWidth)
+	input, _ := s.displayedPrompt()
+	inputRows := InputVisualRows(input, contentWidth)
 	queued := min(len(s.queuedPrompts), 3)
 	rows := inputRows + queued + 2
 	if queued > 0 {
@@ -1779,6 +1780,23 @@ type NoticeRecord struct {
 	// Failure is whether it was a failure, which the log draws in the warning
 	// color.
 	Failure bool
+	// key is the daemon event the notice reports, zero for none.
+	key NoticeKey
+}
+
+// NoticeKey names the daemon event a notice reports: the daemon incarnation
+// that published it and the id it has there. The log keeps one entry per
+// event, however the notice is worded each time it is shown, and one per
+// event though two have the same text. The zero key names none.
+type NoticeKey struct {
+	Incarnation string
+	ID          uint64
+}
+
+// Valid reports whether k names an event. Daemons number their notices from
+// one.
+func (k NoticeKey) Valid() bool {
+	return k.ID != 0
 }
 
 // NoticeSlot is the shared state behind Notices.
@@ -1809,25 +1827,29 @@ func (s *NoticeSlot) nextID() NoticeID {
 	return s.lastID
 }
 
-// record adds notice to the log, unless it repeats the newest entry.
-func (s *NoticeSlot) record(notice *Notice) {
-	if len(s.history) > 0 && s.history[len(s.history)-1].Text == notice.text {
-		return
+// record adds text reporting the event key names to the log, unless the log
+// still holds that event. Text that reports no event is added unless it
+// repeats the newest entry, which reports none either. An open log shows it.
+func (s *NoticeSlot) record(text string, key NoticeKey, at time.Time, failure bool) {
+	if key.Valid() {
+		if slices.ContainsFunc(s.history, func(entry NoticeRecord) bool { return entry.key == key }) {
+			return
+		}
+	} else if len(s.history) > 0 {
+		if newest := s.history[len(s.history)-1]; !newest.key.Valid() && newest.Text == text {
+			return
+		}
 	}
-	s.history = append(s.history, NoticeRecord{
-		Text:    notice.text,
-		At:      notice.setAt,
-		Failure: notice.protected,
-	})
+	s.history = append(s.history, NoticeRecord{Text: text, At: at, Failure: failure, key: key})
 	if excess := len(s.history) - NoticeHistory; excess > 0 {
 		s.history = slices.Delete(s.history, 0, excess)
 	}
+	s.generation++
 }
 
+// write puts notice on the bar, or empties it for nil. The caller logs it.
 func (s *NoticeSlot) write(notice *Notice) {
-	if notice != nil {
-		s.record(notice)
-	} else {
+	if notice == nil {
 		s.stackedFailures = 0
 	}
 	var currentText, nextText *string
@@ -1895,17 +1917,25 @@ func (n Notices) Now() time.Time {
 // It returns the new notice's id, or zero when a fresh failure keeps the bar.
 // The notice then goes to the log only.
 func (n Notices) Set(notice string) NoticeID {
-	text := core.SanitizeTerminalLine(notice)
+	return n.SetWithLog(notice, notice, NoticeKey{})
+}
+
+// SetWithLog is Set for a notice reporting the daemon event key names (zero
+// for none) that the log words in full as logged, while the one-row bar shows
+// notice: what the bar leaves out so its message fits, such as the session a
+// daemon notice is about, Recent messages still says. Showing an event again
+// puts it on the bar; the log gets it only when it no longer holds it.
+func (n Notices) SetWithLog(notice, logged string, key NoticeKey) NoticeID {
+	text, loggedText := core.SanitizeTerminalLine(notice), core.SanitizeTerminalLine(logged)
 	slot, unlock := n.lock()
 	defer unlock()
-	if slot.notice != nil && slot.notice.protected && n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay {
-		slot.record(&Notice{text: text, setAt: n.Now()})
-		// An open log shows it.
-		slot.generation++
+	now := n.Now()
+	slot.record(loggedText, key, now, false)
+	if slot.notice != nil && slot.notice.protected && now.Sub(slot.notice.setAt) < NoticeMinimumDisplay {
 		return 0
 	}
 	id := slot.nextID()
-	slot.write(&Notice{id: id, text: text, setAt: n.Now(), protected: false})
+	slot.write(&Notice{id: id, text: text, setAt: now, protected: false})
 	return id
 }
 
@@ -1925,13 +1955,14 @@ func (n Notices) SetFailure(notice string) {
 	} else {
 		slot.stackedFailures = 1
 	}
-	stacked := slot.stackedFailures
-	slot.write(&Notice{id: slot.nextID(), text: text, setAt: n.Now(), protected: true})
-	if stacked > 1 && slot.notice != nil {
-		// The log keeps the plain text; only the bar carries the count.
-		slot.notice.text = l10n.F("%d failures · latest: %s", stacked, text)
-		slot.generation++
+	now := n.Now()
+	// The log keeps the plain text; only the bar carries the count.
+	slot.record(text, NoticeKey{}, now, true)
+	shown := text
+	if stacked := slot.stackedFailures; stacked > 1 {
+		shown = l10n.F("%d failures · latest: %s", stacked, text)
 	}
+	slot.write(&Notice{id: slot.nextID(), text: shown, setAt: now, protected: true})
 }
 
 // History is the notices seen so far, newest first, for the log overlay.
@@ -1957,7 +1988,9 @@ func (n Notices) Replace(id NoticeID, replacement string) bool {
 		return false
 	}
 	if text := core.SanitizeTerminalLine(replacement); text != slot.notice.text {
-		slot.write(&Notice{id: id, text: text, setAt: n.Now(), protected: false})
+		now := n.Now()
+		slot.record(text, NoticeKey{}, now, false)
+		slot.write(&Notice{id: id, text: text, setAt: now, protected: false})
 	}
 	return true
 }

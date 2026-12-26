@@ -364,6 +364,34 @@ type ViewerLaunchFailure struct {
 	Error *string `json:"error,omitempty" serde:"default"`
 }
 
+// ViewerKeptEnvironment is the size and attached directories of the
+// environment a sub-agent's Move keeps (ViewerSession.MoveKeepsTarget).
+type ViewerKeptEnvironment struct {
+	ResourceAllocation core.SessionResourceAllocation `json:"resource_allocation,omitempty" serde:"default"`
+	AdditionalMounts   []core.AdditionalMount         `json:"additional_mounts,omitempty" serde:"default"`
+}
+
+// UnmarshalJSON decodes the interface-typed size, which json cannot.
+func (e *ViewerKeptEnvironment) UnmarshalJSON(data []byte) error {
+	var decoded struct {
+		ResourceAllocation json.RawMessage        `json:"resource_allocation" serde:"default"`
+		AdditionalMounts   []core.AdditionalMount `json:"additional_mounts" serde:"default"`
+	}
+	if err := core.SerdeDecodeStruct(data, &decoded, true); err != nil {
+		return err
+	}
+	kept := ViewerKeptEnvironment{AdditionalMounts: decoded.AdditionalMounts}
+	if decoded.ResourceAllocation != nil && string(decoded.ResourceAllocation) != "null" {
+		allocation, err := core.UnmarshalSessionResourceAllocationJSON(decoded.ResourceAllocation)
+		if err != nil {
+			return err
+		}
+		kept.ResourceAllocation = allocation
+	}
+	*e = kept
+	return nil
+}
+
 // ViewerSnapshotFromConfigState builds the public projection. In particular,
 // this never copies profile homes/environment, SSH hosts/keys, container
 // environment, AWS details, concrete resource locators, native session IDs,
@@ -520,8 +548,11 @@ func ViewerSnapshotFromConfigRecords(
 			launchErrorWords = session.LastErrorWords()
 		}
 		var reviewUnavailable *string
+		var reviewUnavailableWords *l10n.Message
 		if reason, ok := session.ReviewUnavailable(); ok {
-			reviewUnavailable = &reason
+			english := reason.English()
+			reviewUnavailable = &english
+			reviewUnavailableWords = &reason
 		}
 		var executionEnforcement *core.ExecutionEnforcement
 		if enforcement, ok := session.ExecutionEnforcement(config); ok {
@@ -532,7 +563,16 @@ func ViewerSnapshotFromConfigRecords(
 			allocation := session.ResourceAllocation
 			resourceAllocation = &allocation
 		}
+		var moveKeepsTarget *ViewerKeptEnvironment
+		if state.MoveKeepsTarget(session.ID) {
+			applied := core.AppliedContainerSettingsOf(session)
+			moveKeepsTarget = &ViewerKeptEnvironment{
+				ResourceAllocation: applied.ResourceAllocation,
+				AdditionalMounts:   slices.Clone(applied.AdditionalMounts),
+			}
+		}
 		row := ViewerSession{
+			MoveKeepsTarget:           moveKeepsTarget,
 			MoveExcludedHarnesses:     core.MoveProfileEligibility(session, checkout, config, reviewerLaunch).ExcludedHarnesses(),
 			Attention:                 core.SessionAttentionUnknown,
 			NotificationsIgnored:      session.NotificationsIgnored,
@@ -589,6 +629,7 @@ func ViewerSnapshotFromConfigRecords(
 			ReviewTrigger:             review.Trigger(),
 			ReviewCount:               len(review.Reviewers),
 			ReviewUnavailable:         reviewUnavailable,
+			ReviewUnavailableWords:    reviewUnavailableWords,
 			IncompatibleResumeTargets: internList(incompatibleIDs),
 			ResumeRefusals:            resumeRefusals,
 			CompatibleResumeTargets:   internList(compatibleIDs),
@@ -637,13 +678,14 @@ func ViewerSnapshotFromConfigRecords(
 	var viewerTargets []ViewerTarget
 	for id, target := range config.EnabledTargets() {
 		viewerTarget := ViewerTarget{
-			ID:                     id,
-			Kind:                   target.KindName(),
-			Yolo:                   target.ExecutionPolicyWith(config.Guardian.ContainerPermissions) == core.ExecutionPolicyUnconstrained,
-			SubagentsConfigured:    config.Subagents.IsConfigured(),
-			OracleConfigured:       config.Subagents.OracleConfigured(),
-			ResourceAllocationKind: core.ResourceAllocationKindFrom(target),
-			DefaultCandidate:       config.IsDefaultTarget(id),
+			ID:                        id,
+			Kind:                      target.KindName(),
+			OffersAttachedDirectories: core.OffersAttachedDirectories(target),
+			Yolo:                      target.ExecutionPolicyWith(config.Guardian.ContainerPermissions) == core.ExecutionPolicyUnconstrained,
+			SubagentsConfigured:       config.Subagents.IsConfigured(),
+			OracleConfigured:          config.Subagents.OracleConfigured(),
+			ResourceAllocationKind:    core.ResourceAllocationKindFrom(target),
+			DefaultCandidate:          config.IsDefaultTarget(id),
 		}
 		if machine, ok := config.TemplateMachineID(id); ok {
 			viewerTarget.Machine = string(machine)
@@ -773,6 +815,10 @@ type ViewerSession struct {
 	// ReviewUnavailable is why review cannot run for this session, when it
 	// cannot.
 	ReviewUnavailable *string `json:"review_unavailable,omitempty" serde:"default"`
+	// ReviewUnavailableWords is ReviewUnavailable in pieces: each delivery
+	// words it in the language of the client it goes to (shownIn). Not on
+	// the wire.
+	ReviewUnavailableWords *l10n.Message `json:"-"`
 	// ContainerUpgradeSupported is the daemon's creation-settings comparison,
 	// also used by Restart itself.
 	ContainerUpgradeSupported bool `json:"container_upgrade_supported,omitempty" serde:"default"`
@@ -830,6 +876,14 @@ type ViewerSession struct {
 	// that may delegate to its own workers.
 	SubagentOrchestrator bool `json:"subagent_orchestrator,omitempty" serde:"default"`
 	BorrowedWorkspace    bool `json:"borrowed_workspace,omitempty" serde:"default"`
+	// MoveKeepsTarget is present when a Move must leave this session on its
+	// current target, size and attached directories (state.MoveKeepsTarget):
+	// a sub-agent working in another session's environment. It holds the size
+	// and directories that environment runs with
+	// (core.AppliedContainerSettingsOf), which preparation compares a Move's
+	// request with and which can differ from the ones saved on the record for
+	// a later container (ResourceAllocation, AdditionalMounts).
+	MoveKeepsTarget *ViewerKeptEnvironment `json:"move_keeps_target,omitempty" serde:"default"`
 	// SubagentSessionIDs are the direct children of this parent, workers and
 	// reviewers alike. Children are deliberately never nested.
 	SubagentSessionIDs []string `json:"subagent_session_ids,omitempty" serde:"default"`
@@ -871,16 +925,21 @@ type ViewerSession struct {
 	LaunchErrorKind core.SessionFailureKind `json:"launch_error_kind,omitempty" serde:"default"`
 	// LaunchErrorWords is LaunchError in pieces, when the controller made it
 	// in pieces: each delivery words it in the language of the client it
-	// goes to (LaunchErrorIn). Not on the wire.
+	// goes to (shownIn). Not on the wire.
 	LaunchErrorWords *l10n.Message `json:"-"`
 	// StorageProblem is "disk full: precision-3260 has 0 B free on / ..."
 	// while the disk this session's target writes to is full. The daemon's
 	// storage owner decides; automatic recovery waits on the same fact.
-	StorageProblem   *string                `json:"storage_problem,omitempty" serde:"default"`
-	Preview          []string               `json:"preview,omitempty" serde:"default"`
-	QueuedPrompts    []ViewerQueuedPrompt   `json:"queued_prompts,omitempty" serde:"default"`
-	ActiveUserShells []ViewerUserShell      `json:"active_user_shells,omitempty" serde:"default"`
-	BackgroundTasks  []ViewerBackgroundTask `json:"background_tasks,omitempty" serde:"default"`
+	StorageProblem *string `json:"storage_problem,omitempty" serde:"default"`
+	// Preview is the newest lines of the session's conversation, in
+	// English. Each delivery words them in the language of the client it
+	// goes to, from PreviewEntries (shownIn), which are not on
+	// the wire.
+	Preview          []string                         `json:"preview,omitempty" serde:"default"`
+	PreviewEntries   []*client.BrowserTranscriptEntry `json:"-"`
+	QueuedPrompts    []ViewerQueuedPrompt             `json:"queued_prompts,omitempty" serde:"default"`
+	ActiveUserShells []ViewerUserShell                `json:"active_user_shells,omitempty" serde:"default"`
+	BackgroundTasks  []ViewerBackgroundTask           `json:"background_tasks,omitempty" serde:"default"`
 	// PendingElicitations are the form questions the session is blocked on,
 	// published so a phone can answer them. These are the agent's own
 	// questions, already visible in the transcript, so they travel whole
@@ -1029,6 +1088,9 @@ func (s *ViewerSession) Equal(other *ViewerSession) bool {
 		s.ResumeSource == other.ResumeSource &&
 		reflect.DeepEqual(s.RelayState, other.RelayState) &&
 		reflect.DeepEqual(s.ResumeRefusals, other.ResumeRefusals) &&
+		// Preview is English: a reader of another language can see a
+		// change it does not show, such as one past where English clips.
+		slices.EqualFunc(s.PreviewEntries, other.PreviewEntries, (*client.BrowserTranscriptEntry).SameRendering) &&
 		reflect.DeepEqual(s.ExecutionEnforcement, other.ExecutionEnforcement)
 }
 
@@ -1334,8 +1396,12 @@ type ViewerTarget struct {
 	OracleConfigured bool `json:"oracle_configured" serde:"default"`
 	// ResourceAllocationKind is the target sizing class, used for create
 	// validation and the size picker.
-	ResourceAllocationKind   core.ResourceAllocationKind `json:"resource_allocation_kind" serde:"default"`
-	RequiresProjectDirectory bool                        `json:"requires_project_directory"`
+	ResourceAllocationKind core.ResourceAllocationKind `json:"resource_allocation_kind" serde:"default"`
+	// OffersAttachedDirectories is whether launch forms offer attaching host
+	// directories here (core.OffersAttachedDirectories): false for Nitro and
+	// bare targets.
+	OffersAttachedDirectories bool `json:"offers_attached_directories"`
+	RequiresProjectDirectory  bool `json:"requires_project_directory"`
 	// RememberedContainerSize is the size last saved for this target's
 	// physical container host. DefaultResourceAllocation already takes it
 	// into account; a size the target configures outranks it.
@@ -1506,10 +1572,59 @@ func clonePointer[T any](value *T) *T {
 	return &copied
 }
 
-// LaunchErrorIn is LaunchError in l's language, when it was made in pieces.
-func (s *ViewerSession) LaunchErrorIn(l l10n.Localizer) (string, bool) {
-	if s.LaunchError == nil || s.LaunchErrorWords == nil {
-		return "", false
+// shownIn is the session as a reader of l's language reads it: its pending
+// questions, its card's question, its review, why review is unavailable, its
+// launch error and the failed
+// Move's notice that repeats it when that error was made in pieces and, unless
+// summary, its preview are worded in l. A summary
+// row does not carry the preview, so it is not worded for one, and a row
+// that does not hold the entries Preview was made from has only Preview.
+// Every delivery of a row and every search over rows reads this one answer,
+// so a reader finds a session by the words they see.
+//
+// The browser draws that text as it is, and a browser shows an escape
+// sequence's payload and reorders text around a bidirectional control. So the
+// agent's text in the questions and the card's form is drawn as the terminal
+// draws it (ElicitationRequest.Drawn); IDs and answers stay as written.
+func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
+	shown := *s
+	if requests := core.ElicitationsIn(s.PendingElicitations, l); requests != nil {
+		shown.PendingElicitations = make([]core.ElicitationRequest, len(requests))
+		for i := range requests {
+			shown.PendingElicitations[i] = requests[i].Drawn()
+		}
 	}
-	return s.LaunchErrorWords.In(l), true
+	if !summary && s.PreviewEntries != nil {
+		shown.Preview = client.PreviewLines(s.PreviewEntries, l)
+	}
+	if card := s.NotificationCard; card != nil {
+		worded := card.In(l)
+		if worded.Form != nil {
+			// In copied the form, so its message is ours to replace.
+			worded.Form.Message = core.SanitizeTerminalText(worded.Form.Message)
+		}
+		shown.NotificationCard = &worded
+	}
+	if s.TurnReview != nil {
+		worded := s.TurnReview.In(l)
+		shown.TurnReview = &worded
+	}
+	if s.LaunchError != nil && s.LaunchErrorWords != nil {
+		worded := s.LaunchErrorWords.In(l)
+		shown.LaunchError = &worded
+	}
+	if s.ReviewUnavailable != nil && s.ReviewUnavailableWords != nil {
+		worded := s.ReviewUnavailableWords.In(l)
+		shown.ReviewUnavailable = &worded
+	}
+	// The notice is the launch error the Move owns (WithPublicFailure), so
+	// the error's words word it. The recovery is copied: s is shared by
+	// every reader.
+	if recovery := s.MoveRecovery; recovery != nil && recovery.FailureNotice != nil {
+		copied := *recovery
+		worded := s.LaunchErrorWords.WordedAs(*recovery.FailureNotice, l)
+		copied.FailureNotice = &worded
+		shown.MoveRecovery = &copied
+	}
+	return shown
 }

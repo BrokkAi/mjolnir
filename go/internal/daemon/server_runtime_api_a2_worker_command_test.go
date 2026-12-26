@@ -26,8 +26,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // apiTestsModule is `module_path!()` of server_runtime/api/tests.rs.
@@ -74,9 +74,9 @@ func (s controlStager) StageControlWorker(_ core.CommandExecutor, _ *core.Target
 
 func exportErrorReason(t *testing.T, err error) (string, bool) {
 	t.Helper()
-	var refused server.ExportErrorRefused
+	var refused core.Refusal
 	if errors.As(err, &refused) {
-		return refused.Message, true
+		return refused.Message(), true
 	}
 	return "", false
 }
@@ -266,7 +266,7 @@ func TestReadLinesArgumentsCarryFetchRootsAndRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"read-lines", "--path", "/home/dev/project/docs/big.txt", "--encoded",
+		"read-lines", "--path", "/home/dev/project/docs/big.txt", "--encoded", "--requested-path=docs/big.txt",
 		"--root", "/home/dev/project", "--root", "/home/dev/project/.mj/agents", "--temp",
 		"--start-line", "10", "--end-line", "20", "--byte-offset", "5",
 	}
@@ -360,7 +360,7 @@ func TestARenewedExportTokenLandsInARetainedRootWithoutALiveActor(t *testing.T) 
 	}
 	layout := localBareLayout(root)
 	sessions := client.NewSessionControl(noActorBackend{})
-	if err := installRenewedSessionGithubToken(t.Context(), &sessions, workerCommandTestSession, &layout, "github_app_token"); err != nil {
+	if err := deliverSessionGithubToken(t.Context(), &sessions, workerCommandTestSession, &layout, new("github_app_token"), workerstaging.ControlWorker{}); err != nil {
 		t.Fatal(err)
 	}
 	token, err := os.ReadFile(filepath.Join(root, "github-token"))
@@ -386,6 +386,11 @@ type stoppedExports struct {
 	record core.SessionRecord
 }
 
+func (stoppedExports) GithubConfig() (core.GithubConfig, error) {
+	config, err := core.ConfigLoad()
+	return config.Github, err
+}
+
 func (s stoppedExports) SessionRecord(sessionID string) (core.SessionRecord, bool) {
 	if sessionID == s.record.ID {
 		return s.record, true
@@ -407,7 +412,7 @@ func TestAStoppedSessionsPatchExportReadsItsCheckpointEvenWithALocator(t *testin
 	record.State = core.SessionStateStopped
 	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/nonexistent/worker-root"}
 	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedExports{record: record})
-	_, err := backend.ExportPatch(t.Context(), "stopped-1")
+	_, err := backend.exportPatch(t.Context(), "stopped-1")
 	reason, refused := exportErrorReason(t, err)
 	if !refused {
 		t.Fatalf("expected a refusal naming the missing checkpoint, got %#v", err)
@@ -418,7 +423,7 @@ func TestAStoppedSessionsPatchExportReadsItsCheckpointEvenWithALocator(t *testin
 	if strings.Contains(reason, "bundle") {
 		t.Errorf("%s", reason)
 	}
-	_, err = backend.ExportPatch(t.Context(), "unknown")
+	_, err = backend.exportPatch(t.Context(), "unknown")
 	reason, refused = exportErrorReason(t, err)
 	if !refused {
 		t.Fatalf("expected a refusal, got %#v", err)
@@ -501,7 +506,7 @@ func TestAStoppedSessionsBundleExportReadsItsStoredCheckpoint(t *testing.T) {
 		EventFrontier: 0,
 	}
 	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedExports{record: record})
-	_, err := backend.Bundle(t.Context(), "stopped-1")
+	_, err := backend.bundle(t.Context(), "stopped-1")
 	reason, refused := exportErrorReason(t, err)
 	if !refused {
 		t.Fatalf("expected the stored checkpoint to be read, got %#v", err)

@@ -377,8 +377,15 @@ type FakeBackend struct {
 	SubagentBackendDefaults
 	// wakeInput answers EnsureSessionAwakeForInput; nil parks nothing.
 	wakeInput func(ctx context.Context, sessionID string) (func(), error)
-	// suspendPreflight answers SuspendPreflight; nil answers as the defaults do.
-	suspendPreflight func(direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error)
+	// controllerAnswer answers ProjectCatalog, ContainerUpgradePreview,
+	// ResolveSuspendBlockers, SuspendPreflight, WriteFile, Diff, ReadFile,
+	// PushBranch, ExportPatch and Bundle with failure or err, or with each
+	// one's value when both are nil; nil answers as each does without it.
+	controllerAnswer func(direct bool) (failure *PreflightFailureController, err error)
+	// projectCatalog, when set and controllerAnswer is nil, is the view
+	// ProjectCatalog answers with every time, sharing its slices as the
+	// controller's catalog would if a handler wrote through them.
+	projectCatalog *core.ProjectCatalogView
 
 	// mu guards the fields a test may change while a handler reads them:
 	// turnStates, transcript, childReport, events, bundleCalls, purgeCalls
@@ -399,7 +406,9 @@ type FakeBackend struct {
 	purgeCalls           *async.MpscSender[PurgeCall]
 	wikiRestoreRequests  recorder[client.WikiRestoreRequest]
 	nativeHistoryCursors recorder[*NativeAgentHistoryCursor]
-	loginErrors          map[string]string
+	// nativeHistory is the native agent history page's items; nil is none.
+	nativeHistory []*core.TranscriptItem
+	loginErrors   map[string]string
 	// profileDiscoveryFailure: when set, profile discovery fails with this error.
 	profileDiscoveryFailure func() error
 	// recordGate: when set, a history write announces itself and waits.
@@ -566,18 +575,64 @@ func (b *FakeBackend) DashboardBackend() DashboardBackend {
 	return b.profile()
 }
 
-func (b *FakeBackend) ResolveSuspendBlockers(ctx context.Context, sessionID string) (InnerResult[core.ResolveSuspendBlockersResponse, string], error) {
-	return InnerOk[core.ResolveSuspendBlockersResponse, string](core.ResolveSuspendBlockersResponse{
+func (b *FakeBackend) ResolveSuspendBlockers(ctx context.Context, sessionID string, direct bool) (InnerResult[core.ResolveSuspendBlockersResponse, PreflightFailureController], error) {
+	resolved := core.ResolveSuspendBlockersResponse{
 		ClearedHiddenPaths: []string{"linked/file"},
 		MovedWorktrees:     []core.MovedWorktreeSummary{},
 		SkippedWorktrees:   []string{},
 		Preflight:          core.SuspendPreflight{SessionID: sessionID},
-	}), nil
+	}
+	if b.controllerAnswer == nil {
+		return InnerOk[core.ResolveSuspendBlockersResponse, PreflightFailureController](resolved), nil
+	}
+	return fakeControllerAnswer(b.controllerAnswer, direct, resolved)
+}
+
+// fakeControllerAnswer is value, or the failure or error answer gives.
+func fakeControllerAnswer[T any](answer func(direct bool) (*PreflightFailureController, error), direct bool, value T) (InnerResult[T, PreflightFailureController], error) {
+	failure, err := answer(direct)
+	switch {
+	case err != nil:
+		return InnerResult[T, PreflightFailureController]{}, err
+	case failure != nil:
+		return InnerErr[T](*failure), nil
+	}
+	return InnerOk[T, PreflightFailureController](value), nil
+}
+
+// fakeExportAnswer is an export's value or error as a request answers it
+// that reads every failure itself.
+func fakeExportAnswer[T any](value T, err error) (InnerResult[T, PreflightFailureController], error) {
+	if err != nil {
+		return InnerResult[T, PreflightFailureController]{}, err
+	}
+	return InnerOk[T, PreflightFailureController](value), nil
+}
+
+func (b *FakeBackend) ProjectCatalog(ctx context.Context, refresh, retry, direct bool) (InnerResult[core.ProjectCatalogView, PreflightFailureController], error) {
+	if b.controllerAnswer == nil {
+		if b.projectCatalog != nil {
+			return InnerOk[core.ProjectCatalogView, PreflightFailureController](*b.projectCatalog), nil
+		}
+		return b.SubagentBackendDefaults.ProjectCatalog(ctx, refresh, retry, direct)
+	}
+	return fakeControllerAnswer(b.controllerAnswer, direct, core.ProjectCatalogView{})
+}
+
+func (b *FakeBackend) ContainerUpgradePreview(ctx context.Context, sessionID string, direct bool) (InnerResult[core.ContainerUpgradePreview, PreflightFailureController], error) {
+	if b.controllerAnswer == nil {
+		return b.SubagentBackendDefaults.ContainerUpgradePreview(ctx, sessionID, direct)
+	}
+	return fakeControllerAnswer(b.controllerAnswer, direct, core.ContainerUpgradePreview{SessionID: sessionID})
 }
 
 func (b *FakeBackend) NativeAgentHistory(ctx context.Context, owner, child string, before *NativeAgentHistoryCursor) (core.NativeAgentHistoryPage, error) {
 	b.nativeHistoryCursors.Add(before)
-	return core.NativeAgentHistoryPage{GenerationOrdinal: 7, Items: []*core.TranscriptItem{}, HasMore: true}, nil
+	items := b.nativeHistory
+	if items == nil {
+		items = []*core.TranscriptItem{}
+	}
+	return core.NativeAgentHistoryPage{GenerationOrdinal: 7, Items: items, HasMore: true}, nil
 }
 
 func (b *FakeBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {
@@ -785,7 +840,7 @@ func (b *FakeBackend) SubagentCandidates(ctx context.Context, host CandidateHost
 			Quota:             accounts.CandidateQuota{Kind: accounts.CandidateQuotaUnknown},
 			MayConsumeCredits: false,
 		}},
-		Unavailable: [][2]string{},
+		Unavailable: []accounts.UnavailableProfile{},
 	}, nil
 }
 
@@ -919,25 +974,39 @@ func (b *FakeBackend) Transcript(ctx context.Context, sessionID string, afterSeq
 	return &page, nil
 }
 
-func (b *FakeBackend) Diff(ctx context.Context, sessionID string, options DiffOptions) (string, error) {
+func (b *FakeBackend) Diff(ctx context.Context, sessionID string, options DiffOptions, direct bool) (InnerResult[string, PreflightFailureController], error) {
+	if b.controllerAnswer != nil {
+		return fakeControllerAnswer(b.controllerAnswer, direct, "")
+	}
+	return fakeExportAnswer(b.answerDiff(options))
+}
+
+func (b *FakeBackend) answerDiff(options DiffOptions) (string, error) {
 	b.diffOptions.Add(options)
 	if b.diffFails {
 		return "", ExportErrorFailed{Err: errors.New("git exploded")}
 	}
 	if b.diff == nil {
-		return "", ExportErrorRefused{Message: "this session has no live target"}
+		return "", core.RefusalPrecondition("this session has no live target")
 	}
 	return *b.diff, nil
 }
 
-func (b *FakeBackend) ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
+func (b *FakeBackend) ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode, direct bool) (InnerResult[checkpoint.FetchedPath, PreflightFailureController], error) {
+	if b.controllerAnswer != nil {
+		return fakeControllerAnswer(b.controllerAnswer, direct, checkpoint.FetchedPath{})
+	}
+	return fakeExportAnswer(b.answerReadFile(ctx, sessionID, path, mode))
+}
+
+func (b *FakeBackend) answerReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
 	b.filePaths.Add(fakeFilePath{Path: path, Mode: mode})
 	if b.filePending {
 		<-ctx.Done()
 		return checkpoint.FetchedPath{}, ctx.Err()
 	}
 	if b.file == nil {
-		return checkpoint.FetchedPath{}, ExportErrorRefused{Message: "this session has no live target"}
+		return checkpoint.FetchedPath{}, core.RefusalPreconditionf("session %s has no live target; resume it first", sessionID)
 	}
 	// Every read answers its own copy of the payload, as the daemon's backend
 	// does: the handler owns what it is given and closes it when the response
@@ -961,7 +1030,14 @@ func copyFetchedPath(source *checkpoint.FetchedPath) (checkpoint.FetchedPath, er
 	return *copied, nil
 }
 
-func (b *FakeBackend) WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite bool) (uint64, error) {
+func (b *FakeBackend) WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite, direct bool) (InnerResult[uint64, PreflightFailureController], error) {
+	if b.controllerAnswer != nil {
+		return fakeControllerAnswer(b.controllerAnswer, direct, uint64(0))
+	}
+	return fakeExportAnswer(b.writeFile(path, body, expectedLen, overwrite))
+}
+
+func (b *FakeBackend) writeFile(path string, body UploadBody, expectedLen *uint64, overwrite bool) (uint64, error) {
 	reader, abort := body.IntoParts()
 	if b.abortUploadAfterReadStarts {
 		buf := make([]byte, 64)
@@ -995,7 +1071,7 @@ func (b *FakeBackend) WriteFile(ctx context.Context, sessionID, path string, bod
 		case err == nil:
 			return written, nil
 		case errors.As(err, &refused):
-			return 0, ExportErrorRefused{Message: string(refused)}
+			return 0, core.RefusalPreconditionMsg(refused.Words)
 		case errors.As(err, &failed):
 			return 0, ExportErrorFailed{Err: failed.Err}
 		}
@@ -1009,12 +1085,19 @@ func (b *FakeBackend) WriteFile(ctx context.Context, sessionID, path string, bod
 	return uint64(len(content)), nil
 }
 
-func (b *FakeBackend) PushBranch(ctx context.Context, sessionID, branch string) (PushedBranch, error) {
+func (b *FakeBackend) PushBranch(ctx context.Context, sessionID, branch string, direct bool) (InnerResult[PushedBranch, PreflightFailureController], error) {
+	if b.controllerAnswer != nil {
+		return fakeControllerAnswer(b.controllerAnswer, direct, PushedBranch{})
+	}
+	return fakeExportAnswer(b.answerPushBranch(branch))
+}
+
+func (b *FakeBackend) answerPushBranch(branch string) (PushedBranch, error) {
 	if b.targetAccessMissing {
 		return PushedBranch{}, missingTargetAccessError()
 	}
 	if b.pushed == nil {
-		return PushedBranch{}, ExportErrorRefused{Message: "this session is running a turn"}
+		return PushedBranch{}, core.RefusalPrecondition("this session is running a turn")
 	}
 	pushed := *b.pushed
 	pushed.Branch = branch
@@ -1063,7 +1146,14 @@ func asciiLower(text string) string {
 	}, text)
 }
 
-func (b *FakeBackend) ExportPatch(ctx context.Context, sessionID string) (ExportPatch, error) {
+func (b *FakeBackend) ExportPatch(ctx context.Context, sessionID string, direct bool) (InnerResult[ExportPatch, PreflightFailureController], error) {
+	if b.controllerAnswer != nil {
+		return fakeControllerAnswer(b.controllerAnswer, direct, ExportPatch{})
+	}
+	return fakeExportAnswer(b.answerExportPatch(ctx, sessionID))
+}
+
+func (b *FakeBackend) answerExportPatch(ctx context.Context, sessionID string) (ExportPatch, error) {
 	b.patchRequests.Add(sessionID)
 	if b.patchPending != nil {
 		<-ctx.Done()
@@ -1071,12 +1161,19 @@ func (b *FakeBackend) ExportPatch(ctx context.Context, sessionID string) (Export
 		return ExportPatch{}, ctx.Err()
 	}
 	if b.patch == nil {
-		return ExportPatch{}, ExportErrorRefused{Message: "this session has no checkpoint"}
+		return ExportPatch{}, core.RefusalPrecondition("this session has no checkpoint")
 	}
 	return *b.patch, nil
 }
 
-func (b *FakeBackend) Bundle(ctx context.Context, sessionID string) (BundleExport, error) {
+func (b *FakeBackend) Bundle(ctx context.Context, sessionID string, direct bool) (InnerResult[BundleExport, PreflightFailureController], error) {
+	if b.controllerAnswer != nil {
+		return fakeControllerAnswer(b.controllerAnswer, direct, BundleExport{})
+	}
+	return fakeExportAnswer(b.answerBundle(ctx, sessionID))
+}
+
+func (b *FakeBackend) answerBundle(ctx context.Context, sessionID string) (BundleExport, error) {
 	b.bundleRequests.Add(sessionID)
 	if b.bundlePending != nil {
 		<-ctx.Done()
@@ -1090,14 +1187,14 @@ func (b *FakeBackend) Bundle(ctx context.Context, sessionID string) (BundleExpor
 		return BundleExport{}, ExportErrorFailed{Err: errors.New("checkpoint storage failed")}
 	}
 	if b.bundle == nil {
-		return BundleExport{}, ExportErrorRefused{Message: "no commits beyond the session base"}
+		return BundleExport{}, core.RefusalPrecondition("no commits beyond the session base")
 	}
 	return *b.bundle, nil
 }
 
 // missingTargetAccessError is `missing_target_access_error`: the failure
 // resolving an export target for a session whose target cannot be reached.
-func missingTargetAccessError() ExportError {
+func missingTargetAccessError() error {
 	record := store.CheckpointTestSession("session-1")
 	config := core.DefaultConfig()
 	_, err := record.TargetRuntimeSettings(&config)
@@ -1261,10 +1358,10 @@ func apiApp(t *testing.T, backend *FakeBackend, adjust func(*ViewerSnapshot)) (h
 }
 
 func (b *FakeBackend) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error) {
-	if b.suspendPreflight == nil {
+	if b.controllerAnswer == nil {
 		return b.SubagentBackendDefaults.SuspendPreflight(ctx, sessionID, dryRun, withoutCheckpoint, historyOnly, direct)
 	}
-	return b.suspendPreflight(direct)
+	return fakeControllerAnswer(b.controllerAnswer, direct, core.SuspendPreflight{SessionID: sessionID})
 }
 
 func (b *FakeBackend) EnsureSessionAwakeForInput(ctx context.Context, sessionID string) (func(), error) {

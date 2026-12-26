@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -139,6 +140,14 @@ func refuseRestartDuringMove(sessionID string) error {
 	return nil
 }
 
+// restartIntentRequestKey identifies work carrying out one recorded Restart or upgrade.
+func restartIntentRequestKey(operationID string) string { return "recovery:" + operationID }
+
+// retireIntentRequestKey identifies work that ends one recorded upgrade without
+// carrying it out. A retry keyed by restartIntentRequestKey waits for retirement
+// to finish and checks what it left behind.
+func retireIntentRequestKey(operationID string) string { return "retire:" + operationID }
+
 // Recover an accepted Restart after a daemon replacement. Its durable
 // phase distinguishes a completed restore from a request that had only
 // begun stopping the old worker.
@@ -189,7 +198,7 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 			slog.Info("discarded stale Restart intent superseded by a later lifecycle", "session_id", sessionID, "state", stateText)
 			continue
 		}
-		key := "recovery:" + intent.OperationID
+		key := restartIntentRequestKey(intent.OperationID)
 		kind := lifecycleKindRestart
 		if intent.ContainerUpgrade != nil {
 			kind = lifecycleKindUpgradeContainer
@@ -202,8 +211,10 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 		var phase lifecyclePhase = lifecyclePhaseExecuting{}
 		switch {
 		case superseded:
+			key = retireIntentRequestKey(intent.OperationID)
 			phase, work = lifecyclePhaseCancellingRestart{}, retireSupersededUpgrade(intent.OperationID)
 		case cancelRequested:
+			key = retireIntentRequestKey(intent.OperationID)
 			phase, work = lifecyclePhaseCancellingRestart{}, retireCancelledUpgrade(intent.OperationID)
 		case intent.IsCommittedContainerUpgrade():
 			phase = lifecyclePhaseRetiringContainer{}
@@ -250,7 +261,7 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 // retireCancelledUpgradeLocked starts the lifecycle that ends an upgrade whose
 // own lifecycle has already failed.
 func (r *RuntimeState) retireCancelledUpgradeLocked(owner *runtimeStateOwner, sessionID, intentID string) (startedLifecycle, error) {
-	key := "retire:" + intentID
+	key := retireIntentRequestKey(intentID)
 	start := lifecycleStartRequest(key, nil, nil).holdingThroughDrain()
 	start.phase = lifecyclePhaseCancellingRestart{}
 	return r.admitLifecycleLocked(owner, sessionID, lifecycleKindUpgradeContainer, start,
@@ -547,24 +558,26 @@ func reloadAcceptedController(loaded *controller.Controller) (controller.Control
 // containerUpgradeGuidance tells the user how to proceed when the new image
 // lacks a command. A failed upgrade keeps the image it checked, so a corrected
 // image needs a new upgrade. That is possible only before the replacement is
-// committed.
+// committed. Each text names its own next step, and retrying the same upgrade
+// is never one, so the refusal is final.
 func containerUpgradeGuidance(err error, committed bool) error {
 	var missing *targets.MissingImageCommands
 	if !errors.As(err, &missing) {
 		return err
 	}
 	commands := strings.Join(missing.Commands, ", ")
-	if committed {
-		return core.RefusalPreconditionf("In the new image %s, Mjolnir found no working copy of these commands: %s. This upgrade is already committed, so it cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session", missing.Image, commands).Final().Wrap(err)
-	}
+	var words l10n.Message
 	switch {
+	case committed:
+		words = l10n.Msg("In the new image %s, Mjolnir found no working copy of these commands: %s. This upgrade is already committed, so it cannot be cancelled, and a retry uses the same image. The session's storage was kept. To end the upgrade, copy the files you need and destroy the session", missing.Image, commands)
 	case missing.SearchPath == nil:
-		return core.RefusalPreconditionf("The new image %s must have a working copy of each of these commands on its PATH: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again", missing.Image, commands).Wrap(err)
+		words = l10n.Msg("The new image %s must have a working copy of each of these commands on its PATH: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image, then upgrade again", missing.Image, commands)
 	case *missing.SearchPath == "":
-		return core.RefusalPreconditionf("The replacement keeps the PATH of the session's current container, which is empty, so it cannot find these commands in the new image %s: %s. Cancel this upgrade to keep the current container, or create a new session to use the image", missing.Image, commands).Wrap(err)
+		words = l10n.Msg("The replacement keeps the PATH of the session's current container, which is empty, so it cannot find these commands in the new image %s: %s. Cancel this upgrade to keep the current container, or create a new session to use the image", missing.Image, commands)
 	default:
-		return core.RefusalPreconditionf("The new image %s must have a working copy of each of these commands: %s. The replacement keeps the PATH of the session's current container, so Mjolnir looks for them only in these directories of the image: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image in one of those directories, then upgrade again", missing.Image, commands, *missing.SearchPath).Wrap(err)
+		words = l10n.Msg("The new image %s must have a working copy of each of these commands: %s. The replacement keeps the PATH of the session's current container, so Mjolnir looks for them only in these directories of the image: %s. A command that exists only on one of the session's mounts is not enough. Cancel this upgrade, add the commands to the image in one of those directories, then upgrade again", missing.Image, commands, *missing.SearchPath)
 	}
+	return core.RefusalPreconditionMsg(words).Final().Wrap(err)
 }
 
 func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmission *core.SessionAdmission, loaded *controller.Controller, control LifecycleControl, intent store.SessionRestartIntent, prepared *controller.PreparedWorker) (daemonLifecycleResult, error) {

@@ -277,21 +277,19 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		if err != nil {
 			return core.MoveOutcome{}, err
 		}
-		recoveryWords := failedMoveRecovery(operation, &c.State, generation != nil)
-		if missing != nil {
-			recoveryWords = missing.refusal.Words()
-		}
 		// The published sentence leads with a refusal's own words, which
 		// say how to proceed, as LifecycleFailureWords does for other
 		// lifecycle operations; any other error stays in the daemon log. A
 		// missing source's refusal already is the guidance, and a cancelled
-		// Move was stopped by the person, not refused. `recovery` stays the
-		// source's guidance alone: the quota notice publishes only refusals
-		// coded safe for the journal.
-		guidance := recoveryWords
-		if refusal, refused := core.RefusalOf(resultErr); refused && !cancelled && missing == nil {
-			guidance = l10n.Msg("%s %s", refusal.Sentence(), recoveryWords)
+		// Move was stopped by the person, not refused. The Move records the
+		// refusal so a later rewrite of the sentence keeps it.
+		operation.Refusal = nil
+		if missing != nil {
+			operation.Refusal = &core.MoveRefusal{Sentence: missing.refusal.Sentence(), IsRecovery: true}
+		} else if refusal, refused := core.RefusalOf(resultErr); refused && !cancelled {
+			operation.Refusal = &core.MoveRefusal{Sentence: refusal.Sentence()}
 		}
+		message, recoveryWords := failedMoveSentence(operation, &c.State, generation != nil, &phase, cancelled)
 		recoveryText := recoveryWords.English()
 		errorMessage := alternateErrorText(resultErr)
 		// The public error of a failed Move sends users to this operation
@@ -312,7 +310,7 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		)
 		if !settledReloadError {
 			published := core.SessionRecord{}
-			published.SetLastFailureWords(core.SessionFailureMove, failedMoveMessage(&phase, cancelled, guidance, operation.OperationID))
+			published.SetLastFailureWords(core.SessionFailureMove, message)
 			lastError, lastFailure = published.LastError, published.LastFailureFact()
 		}
 		operation.Error = moveFinishPtr(errorMessage)

@@ -361,12 +361,12 @@ type TranscriptHistoryBackend interface {
 	TranscriptHistory(ctx context.Context, before *core.TranscriptCursor) (core.TranscriptHistoryPage, error)
 }
 
-// GithubTokenBackend is the optional SessionHandleBackend method that
-// replaces the worker's ephemeral GitHub token before a controller-owned
-// operation that needs the newest installation credential. Without it the
-// refresh is unavailable.
+// GithubTokenBackend is the optional SessionHandleBackend method that makes
+// the worker hold the GitHub token a controller-owned operation resolved, or
+// no token when it is nil, before that operation needs the newest
+// credential. Without it the refresh is unavailable.
 type GithubTokenBackend interface {
-	InstallGithubToken(ctx context.Context, token string) error
+	SyncGithubToken(ctx context.Context, token *string) error
 }
 
 // SubagentClaimBackend is the optional SessionHandleBackend method that
@@ -563,30 +563,8 @@ func (h SessionHandle) ApplyPlanControl(ctx context.Context, commandID string, c
 		_, err := h.SetConfigWithID(ctx, commandID, control.Key, control.Value)
 		return err
 	case core.PlanControlSetSessionMode:
-		if _, err := h.Submit(ctx, commandID, core.RelayCommandSetSessionMode{ModeID: control.ModeID}); err != nil {
-			return err
-		}
-		wait, cancel := context.WithTimeout(ctx, 60*time.Second)
-		defer cancel()
-		timedOut := func(err error) error {
-			return sessionTimedOut(ctx, wait, "session mode change did not complete within 60 seconds", err)
-		}
-		for {
-			if err := h.SyncNow(wait); err != nil {
-				return timedOut(err)
-			}
-			if snapshot := h.View().Snapshot; snapshot != nil {
-				if modes := snapshot.Operational.Get().Modes; modes != nil && string(modes.CurrentModeID) == control.ModeID {
-					return nil
-				}
-			}
-			if h.IsStopped() {
-				return errors.New("session stopped while changing mode")
-			}
-			if err := daemonSleep(wait, 50*time.Millisecond); err != nil {
-				return timedOut(err)
-			}
-		}
+		_, err := h.applyConfigurationCommand(ctx, commandID, core.RelayCommandSetSessionMode{ModeID: control.ModeID})
+		return err
 	}
 	panic(fmt.Sprintf("unknown PlanControl %T", control))
 }
@@ -615,9 +593,9 @@ func (h SessionHandle) StopBackgroundTask(ctx context.Context, backgroundTaskID 
 	return h.backend.StopBackgroundTask(ctx, backgroundTaskID)
 }
 
-func (h SessionHandle) InstallGithubToken(ctx context.Context, token string) error {
+func (h SessionHandle) SyncGithubToken(ctx context.Context, token *string) error {
 	if github, ok := h.backend.(GithubTokenBackend); ok {
-		return github.InstallGithubToken(ctx, token)
+		return github.SyncGithubToken(ctx, token)
 	}
 	return errors.New("GitHub token refresh is unavailable")
 }

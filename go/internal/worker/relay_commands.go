@@ -269,6 +269,44 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 	return r.commitSnapshot(next)
 }
 
+// sessionModeKeys are the selectors that can carry Plan.
+var sessionModeKeys = core.SessionModeKeys
+
+// isSessionModeOption is whether option is a selector that can carry Plan.
+func isSessionModeOption(option acpschema.SessionConfigOption) bool {
+	for _, key := range sessionModeKeys {
+		if core.FindSessionConfigOption([]acpschema.SessionConfigOption{option}, key) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// hasSavedSessionMode is whether snapshot keeps any trace of a session mode.
+func hasSavedSessionMode(snapshot *core.RelaySnapshot) bool {
+	for _, key := range sessionModeKeys {
+		if _, ok := snapshot.Config[key]; ok {
+			return true
+		}
+	}
+	return slices.ContainsFunc(snapshot.ConfigOptions, isSessionModeOption)
+}
+
+// forgetSessionModes retires every saved trace of the session's mode: the
+// values and the selectors of the catalogue that reported them.
+func forgetSessionModes(snapshot *core.RelaySnapshot) {
+	for _, key := range sessionModeKeys {
+		delete(snapshot.Config, key)
+	}
+	options := make([]acpschema.SessionConfigOption, 0, len(snapshot.ConfigOptions))
+	for _, option := range snapshot.ConfigOptions {
+		if !isSessionModeOption(option) {
+			options = append(options, option)
+		}
+	}
+	snapshot.ConfigOptions = options
+}
+
 // AdoptLaunch makes launch the launch the accepted model and effort belong
 // to, retiring whatever it makes stale from the journal and from the
 // runtime's shared view in one step. Another harness cannot restore this
@@ -311,6 +349,9 @@ func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
 	}
 	next := r.snapshot.Clone()
 	retireSelectorValues(next.Config, next.ConfigOptions, model, effort)
+	if previous != nil && previous.Harness != launch.Harness {
+		forgetSessionModes(&next)
+	}
 	next.AcceptedLaunch = &adopted
 	if err := r.commitSnapshot(next); err != nil {
 		return err
@@ -558,18 +599,22 @@ func (r *DurableRelay) turnControls() core.TurnControls {
 			if dispatched {
 				headCommand = dispatch.Command
 			}
-			if _, isConfig := headCommand.(core.RelayCommandSetConfig); isConfig {
+			if core.RelayCommandIsConfiguration(headCommand) {
 				var settings []string
 				for _, queued := range r.snapshot.QueuedPrompts {
 					queuedDispatch, ok := r.snapshot.Dispatches[queued.CommandID]
 					if !ok {
 						break
 					}
-					config, ok := queuedDispatch.Command.(core.RelayCommandSetConfig)
-					if !ok {
+					config := core.QueueKind(queuedDispatch.Command)
+					if config.IsPrompt() {
 						break
 					}
-					settings = append(settings, config.Key+": "+config.Value)
+					label := config.ConfigText()
+					if config.Kind == core.CanonicalQueuedCommandKindSetConfig {
+						label = config.Key + ": " + config.Value
+					}
+					settings = append(settings, label)
 				}
 				controls.Message = message(fmt.Sprintf(
 					"Interrupts this turn to apply %s and queued input. Sub-agents continue.", strings.Join(settings, ", ")))
@@ -2489,16 +2534,9 @@ func (r *DurableRelay) queuedControlsBefore(beforeOrdinal uint64) []string {
 			}
 		}
 		runningTurn := r.turnInProgress()
-		// ACP rejects session configuration requests while its prompt loop
-		// is running. Keep these queued until that turn ends; GoalControl and
-		// turn controls have dedicated live-turn handlers, and user shells
-		// run outside the ACP command loop.
-		if runningTurn {
-			switch dispatch.Command.(type) {
-			case core.RelayCommandClearContext, core.RelayCommandRestoreExecutionMode, core.RelayCommandSetSessionMode:
-				continue
-			default:
-			}
+		// Context clearing must also wait for the running turn.
+		if _, clear := dispatch.Command.(core.RelayCommandClearContext); runningTurn && clear {
+			continue
 		}
 		cancelTurn := false
 		switch dispatch.Command.(type) {
@@ -3628,10 +3666,8 @@ func (r *DurableRelay) configurationDispatchInProgress() bool {
 		if dispatch.State != core.RelayDispatchStatePending && dispatch.State != core.RelayDispatchStateInFlight {
 			continue
 		}
-		switch dispatch.Command.(type) {
-		case core.RelayCommandSetConfig, core.RelayCommandSetSessionMode, core.RelayCommandRestoreExecutionMode:
+		if core.RelayCommandIsConfiguration(dispatch.Command) {
 			return true
-		default:
 		}
 	}
 	return false

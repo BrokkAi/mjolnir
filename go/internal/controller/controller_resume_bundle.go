@@ -36,7 +36,7 @@ func checkpointBundleImportCommand(repository string, bundle string) core.Comman
 	return command
 }
 
-// fetchUsesGithubToken is whether fetchSourceCommit authenticates with a
+// fetchUsesGithubToken is whether prepareSourceCommitFetch authenticates with a
 // GitHub token. An accepted network source does when it is GitHub over
 // HTTPS; SSH keeps its own authentication. Without one, a local repository
 // is read by its path, and a configured github.com source is fetched over
@@ -52,32 +52,42 @@ func fetchUsesGithubToken(repository *core.ProjectRepository, accepted *core.Net
 	return github != nil && github.IsDefaultEndpoint()
 }
 
-func fetchSourceCommit(executor core.CommandExecutor, repository string, configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, commit string, githubToken githubTokenSource) (core.CommandOutput, error) {
-	var arguments []string
+// sourceCommitFetch fetches commits from a repository's configured source
+// into a preflight repository.
+type sourceCommitFetch struct {
+	token  *string
+	source core.CheckoutSource
+}
+
+// prepareSourceCommitFetch prepares repository, the preflight repository,
+// once for every commit fetchSourceCommit then fetches into it. An accepted
+// network source is reached with the configuration of the project's local
+// checkout, if it has one (#3131).
+func prepareSourceCommitFetch(executor core.CommandExecutor, repository string, configured *core.ProjectRepository, acceptedSource *core.NetworkGitSource, githubToken core.GithubTokenSource) (sourceCommitFetch, error) {
 	var token *string
 	if fetchUsesGithubToken(configured, acceptedSource) {
 		var err error
 		token, err = githubToken()
 		if err != nil {
-			return core.CommandOutput{}, err
+			return sourceCommitFetch{}, err
 		}
 	}
-	if token != nil {
-		arguments = append(arguments, core.GithubTokenCredentialConfig()...)
-	}
-	var source string
+	var source, checkout string
 	if acceptedSource != nil {
 		source = acceptedSource.FetchURL
+		if configured.Local != nil {
+			checkout = *configured.Local
+		}
 	} else if configured.Local != nil {
 		source = *configured.Local
 	} else {
 		if configured.Github == nil {
-			return core.CommandOutput{}, errors.New("repository source is missing")
+			return sourceCommitFetch{}, errors.New("repository source is missing")
 		}
 		configuredSource := *configured.Github
 		expanded, err := core.ExpandGithubSource(configuredSource)
 		if err != nil {
-			return core.CommandOutput{}, err
+			return sourceCommitFetch{}, err
 		}
 		github := core.ParseGithubRemote(configuredSource, core.ShorthandAllowed)
 		switch {
@@ -89,20 +99,36 @@ func fetchSourceCommit(executor core.CommandExecutor, repository string, configu
 			source = expanded
 		}
 	}
+	prepared, err := core.ScratchCheckoutSource(executor, checkout, repository, source)
+	if err != nil {
+		return sourceCommitFetch{}, err
+	}
+	return sourceCommitFetch{token: token, source: prepared}, nil
+}
+
+func fetchSourceCommit(executor core.CommandExecutor, fetch sourceCommitFetch, commit string) (core.CommandOutput, error) {
+	var arguments []string
+	if fetch.token != nil {
+		arguments = append(arguments, core.GithubTokenCredentialConfig()...)
+	}
+	arguments = append(arguments, fetch.source.Args...)
 	arguments = append(arguments,
-		"-C",
-		repository,
 		"fetch",
 		"--no-tags",
 		"--depth=1",
 		"--filter=blob:none",
-		source,
+		"--refmap=",
+		"--no-recurse-submodules",
+		"--",
+		fetch.source.Address,
 		commit,
 	)
 	command := core.NewCommandSpec("git", arguments).WithPurpose("check checkpoint base commit")
-	core.UnattendedGitEnvironment(&command)
-	if token != nil {
-		command.Env["GH_TOKEN"] = *token
+	if err := core.UnattendedNetworkGit(&command, executor); err != nil {
+		return core.CommandOutput{}, err
+	}
+	if fetch.token != nil {
+		command.Env["GH_TOKEN"] = *fetch.token
 	}
 	return executor.Execute(&command)
 }
@@ -167,7 +193,7 @@ func rawRecoveryCredentialState(session *core.SessionRecord, conversion *rawToWo
 // cross-target (`RawToWorkspace`) resume. If the starting commit exists only
 // in `source_repository` on the original target, refuse with the ExecPlan's
 // exact guidance.
-func ensureLegacyWorktreeCrossTargetBaseOnOrigin(previous *core.SessionRecord, worktree *core.ManagedWorktree, archivePath string, archiveManifest *core.ArchiveManifest, executor core.CommandExecutor, githubToken githubTokenSource) error {
+func ensureLegacyWorktreeCrossTargetBaseOnOrigin(previous *core.SessionRecord, worktree *core.ManagedWorktree, archivePath string, archiveManifest *core.ArchiveManifest, executor core.CommandExecutor, githubToken core.GithubTokenSource) error {
 	refusal := func() error {
 		return core.RefusalPreconditionf(
 			"this older session's starting commit exists only in %s on %s; resume it there, push, then move it",

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -363,7 +364,9 @@ func TestInitialWorkerReceiptsSettleAfterTheFirstTurnHasAlreadyParked(t *testing
 			}
 			return row.Phase
 		}
-		state.startPersistedStartupDelivery(*first, startupCancellation(t))
+		state.startPersistedStartupDelivery(*first)
+		// The drain runs in the bubble, so it stops there too.
+		t.Cleanup(state.stopStartupQueues)
 		// Let the drain see a live child with no projected receipts, then
 		// advance beyond the old deadline while those receipts are still absent.
 		startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "the drain never started delivering", func() bool {
@@ -621,7 +624,55 @@ esac
 	if failed == nil {
 		t.Fatal("the unready child was not failed")
 	}
-	_, err = state.failSubagentStart(t.Context(), childID, group, startupRefusalFrom(errors.New(cause)))
+	// A live sync already owns the worker when the startup rejection arrives.
+	guard, turn, ok := state.sessionGate().ProjectMemorySyncSlot(childID).StartTurn()
+	if !ok {
+		t.Fatal("could not start live sync")
+	}
+	defer guard.Release()
+	done := make(chan error, 1)
+	go func() {
+		_, err := state.failSubagentStart(t.Context(), childID, group, startupRefusalFrom(errors.New(cause)))
+		done <- err
+	}()
+	// The stop waits for the sync to end on its own: it neither cancels it
+	// nor gives up, and while it waits its lifecycle holds no daemon handoff
+	// admission, so an upgrade does not wait for the sync.
+	waiting := func() bool {
+		running := withOwner(state, func(owner *runtimeStateOwner) bool {
+			active, ok := owner.lifecycle[childID]
+			return ok && active.kind == lifecycleKindPark && active.isRunning()
+		})
+		return running && !slices.ContainsFunc(core.UpgradeActiveLabels(), func(label string) bool {
+			return strings.HasPrefix(label, "session lifecycle")
+		})
+	}
+	wait := t.Context()
+	if deadline, ok := t.Deadline(); ok {
+		var cancelWait context.CancelFunc
+		wait, cancelWait = context.WithDeadline(wait, deadline.Add(-5*time.Second))
+		defer cancelWait()
+	}
+	for !waiting() {
+		select {
+		case err := <-done:
+			t.Fatalf("startup rejection finished during a live sync: %v", err)
+		case <-turn.Done():
+			t.Fatal("startup rejection cancelled the live sync")
+		case <-wait.Done():
+			t.Fatalf("the stop held daemon handoff admission while it waited for the live sync: %v", core.UpgradeActiveLabels())
+		case <-time.After(time.Millisecond):
+		}
+	}
+	controls, readErr := os.ReadFile(filepath.Join(root, "control.log"))
+	guard.Release()
+	if readErr != nil && !os.IsNotExist(readErr) {
+		t.Fatal(readErr)
+	}
+	if len(controls) != 0 {
+		t.Fatalf("startup rejection controlled the worker during a live sync: %q", controls)
+	}
+	err = <-done
 	if err == nil {
 		t.Fatal("a startup failure was published while the worker's stop was refused")
 	}
@@ -663,7 +714,7 @@ esac
 	if err := os.WriteFile(exitRecord, exit, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	state.startPersistedStartupDelivery(row(), context.Background())
+	state.startPersistedStartupDelivery(row())
 	startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "the step never started delivering", func() bool {
 		return row().Phase == "delivering"
 	})
@@ -727,7 +778,7 @@ func TestCancelledAPIStartupIsNotSubmittedAfterDaemonReconstruction(t *testing.T
 	}
 	recovered := durableRuntimeStateWithManager(t, manager)
 	publishStartupView(t, manager, readyStartupView())
-	if err := recovered.restoreStartupDeliveries(t.Context(), startupCancellation(t)); err != nil {
+	if err := recovered.restoreStartupDeliveries(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "cancelled work should finish receipt cleanup", func() bool {
@@ -778,7 +829,7 @@ func TestCancelledAPIStartupSettlesWithoutAManagedSession(t *testing.T) {
 		return err != nil
 	})
 	recovered := durableRuntimeStateWithManager(t, manager)
-	if err := recovered.restoreStartupDeliveries(t.Context(), startupCancellation(t)); err != nil {
+	if err := recovered.restoreStartupDeliveries(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	startupPollUntil(t, 5*time.Second, 10*time.Millisecond, "cancelled work should settle without waiting for its session", func() bool {
@@ -808,8 +859,7 @@ func TestStartupRetryKeepsEarlierUncertainInputAheadOfNewInput(t *testing.T) {
 	manager := newTestRemoteManager(t, "session-1")
 	state := durableRuntimeStateWithManager(t, manager)
 	insertStartingSession(t, state, "")
-	cancellation := startupCancellation(t)
-	if err := queueStartupPromptStep(t.Context(), state, "session-1", "first", cancellation); err != nil {
+	if err := queueStartupPromptStep(t.Context(), state, "session-1", "first"); err != nil {
 		t.Fatal(err)
 	}
 	publishStartupView(t, manager, readyStartupView())
@@ -819,7 +869,7 @@ func TestStartupRetryKeepsEarlierUncertainInputAheadOfNewInput(t *testing.T) {
 	}
 	answerStartupSubmit(t, reply, replyFailed(unconfirmed("transient disconnect")))
 	waitForStartupPause(t, state)
-	if err := queueStartupPromptStep(t.Context(), state, "session-1", "second", cancellation); err != nil {
+	if err := queueStartupPromptStep(t.Context(), state, "session-1", "second"); err != nil {
 		t.Fatal(err)
 	}
 	text, reply = nextSubmit(t, manager)

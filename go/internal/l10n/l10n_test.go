@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // directive is one formatting directive of a message: an optional explicit
@@ -351,9 +352,90 @@ func TestAMessageStoredAsJSONSaysTheSameThingWhenReadBack(t *testing.T) {
 	if got, want := nested.English(), "Answer was not sent: unknown session"; got != want {
 		t.Errorf("a nested message in English is %q, want %q", got, want)
 	}
+	// Shortening treats a quote and its translated last line as one text,
+	// even after storage. An unchanged quote still translates.
+	quoted := Msg("Answer was not sent: %s", CutQuote("gone", Msg("unknown session")))
+	data, err := json.Marshal(quoted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored Message
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if got := restored.WithQuotes(func(s string) string { return s }).In(french); got != "La réponse n'a pas été envoyée : gone\nsession inconnue" {
+		t.Errorf("unchanged: %q", got)
+	}
+	if got := restored.WithQuotes(func(s string) string { line, _, _ := strings.Cut(s, "\n"); return line }).In(french); got != "La réponse n'a pas été envoyée : gone" {
+		t.Errorf("shortened: %q", got)
+	}
 	// An older reader's field and a message with no format both read as empty.
 	var empty Message
 	if err := json.Unmarshal([]byte(`{}`), &empty); err != nil || !empty.IsZero() {
 		t.Errorf("an empty object read as %+v (%v)", empty, err)
+	}
+}
+
+// A long text of nested sentences is cut where a cut of its English would
+// fall, at every byte, on a UTF-8 boundary, but never inside a sentence: one
+// the cut would split is left out, unless the cut falls in the quote that
+// ends it. Stored and read back, the cut says the same in every language.
+func TestWithinCutsQuotesNeverSentences(t *testing.T) {
+	const preamble = "Independent reviewer reports may overlap. Check each finding against the source.\n\n"
+	heading := func(n int, session string) Message { return Msg("Reviewer %d (session %s)", n, session) }
+	words := Msg("Independent reviewer reports may overlap. Check each finding against the source.\n\n%s",
+		Msg("%s\n\n%s",
+			Msg("%s\n%s", heading(1, "alpha"), "[P2] perte é 支持\nde mise à jour"),
+			Msg("%s\n%s", heading(2, "beta"), Msg("Review failed: %s", CutQuote("blocked: ü 支持", Msg("…[review failure truncated]…"))))))
+	english := words.English()
+	// The sentences Mjolnir wrote, which a cut leaves out whole.
+	var sentences [][2]int
+	for _, sentence := range []string{preamble, "Reviewer 1 (session alpha)", "Reviewer 2 (session beta)", "Review failed: ", "…[review failure truncated]…"} {
+		start := strings.Index(english, sentence)
+		sentences = append(sentences, [2]int{start, start + len(sentence)})
+	}
+	cut := Msg("…[overridden findings truncated]…")
+	french := For("fr")
+	line := len("\n" + cut.English())
+	for n := 0; n+line <= len(english); n++ {
+		within := words.Within(n+line, cut)
+		if n+line == len(english) {
+			if within.English() != english {
+				t.Fatalf("a text that fits was changed: %q", within.English())
+			}
+			break
+		}
+		end := n
+		for end > 0 && !utf8.RuneStart(english[end]) {
+			end--
+		}
+		for _, sentence := range sentences {
+			if sentence[0] < end && end < sentence[1] {
+				end = sentence[0]
+			}
+		}
+		if got, want := within.English(), english[:end]+"\n"+cut.English(); got != want {
+			t.Fatalf("cut at %d: English %q, want %q", n, got, want)
+		}
+		stored, err := json.Marshal(within)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var read Message
+		if err := json.Unmarshal(stored, &read); err != nil {
+			t.Fatal(err)
+		}
+		worded := read.In(french)
+		if read.English() != within.English() || worded != within.In(french) {
+			t.Fatalf("cut at %d: read back as %q", n, worded)
+		}
+		for _, english := range []string{"Independent", "Reviewer", "Review failed", "truncated"} {
+			if strings.Contains(worded, english) {
+				t.Fatalf("cut at %d: the French keeps %q in English: %q", n, english, worded)
+			}
+		}
+		if !strings.HasSuffix(worded, "\n"+french.T("…[overridden findings truncated]…")) {
+			t.Fatalf("cut at %d: the French does not say it was cut: %q", n, worded)
+		}
 	}
 }

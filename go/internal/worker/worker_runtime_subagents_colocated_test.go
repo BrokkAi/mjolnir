@@ -174,7 +174,7 @@ func colocatedReturnedEvents(relay *RelayCell) []core.MailboxEvent {
 func TestOfflineColocatedLifecycleReportsLocallyAndRecoversOnDaemonReturn(t *testing.T) {
 	pair := newWorkerPair(t, peerTestInstance)
 	parentRelay := NewRelayCell(rtMust(openRelay(t, pair.parentRoot, peerTestParentID, "test")))
-	childRelay := NewRelayCell(rtMust(openRelay(t, pair.childRoot, peerTestChildID, "test")))
+	child, childRelay := localReportChildEndpoint(t, pair)
 	clock := newPausedClock()
 	parentPresence := openDaemonPresenceOn(pair.parentRoot, 80*time.Millisecond, clock)
 	childPresence := openDaemonPresenceOn(pair.childRoot, 80*time.Millisecond, clock)
@@ -184,15 +184,7 @@ func TestOfflineColocatedLifecycleReportsLocallyAndRecoversOnDaemonReturn(t *tes
 	}
 	parent.relay = parentRelay
 	parent.presence = parentPresence
-	child, err := SubagentEndpointOpen(pair.childRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	worker := core.SubagentKindWorker
-	child.relay = childRelay
 	child.presence = childPresence
-	child.subagentKind = &worker
-	child.handbackTool = true
 	abortParent := colocatedServeRoot(t, pair.parentRoot, parentRelay, parent, parentPresence)
 	abortChild := colocatedServeRoot(t, pair.childRoot, childRelay, child, childPresence)
 

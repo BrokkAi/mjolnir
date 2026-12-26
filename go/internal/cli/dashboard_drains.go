@@ -358,8 +358,7 @@ func (c *dashboardContext) drainRuntimeNotices() {
 		return
 	}
 	for _, notice := range c.reportedNotices.TakeNew(latest.Incarnation, latest.Notices) {
-		text := c.dashboard.NoticeNamingWorkspace(notice.SessionID, notice.Text)
-		c.dashboard.SetNotice(text)
+		c.showRuntimeNotice(latest.Incarnation, notice)
 	}
 }
 

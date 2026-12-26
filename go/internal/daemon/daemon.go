@@ -258,6 +258,22 @@ type quotaBoard struct {
 		V1 uint64
 	}
 	refresh *async.Unbounded[quotaRefreshIntent]
+	// refreshReceipts holds each refresh of all quota the daemon took in
+	// under a request ID, with what it answered, and probesTaken each
+	// profile probe taken in under one. A client repeats a request under its
+	// ID when it cannot tell whether the request arrived, and several
+	// clients can interleave their requests, so every ID is kept for the
+	// daemon's life: a repeat is ignored, also after its cycle has ended
+	// (requestQuotaRefresh). Only a person's press carries an ID, so these
+	// grow by one entry per press and start empty with each daemon.
+	refreshReceipts map[string]client.QuotaRefreshReceipt
+	probesTaken     map[quotaProbeKey]struct{}
+}
+
+// quotaProbeKey is one profile's probe under one request ID.
+type quotaProbeKey struct {
+	profileID string
+	requestID string
 }
 
 //sumtype:decl
@@ -288,6 +304,7 @@ func (quotaRefreshIntentProbeOnFault) isQuotaRefreshIntent()     {}
 func (quotaRefreshIntentProbeProfiles) isQuotaRefreshIntent()    {}
 
 type surfaceNotice struct {
+	creation   bool
 	notice     wiretypes.RuntimeNotice
 	publicText *string
 	// publicWords is publicText in pieces, when it was made in pieces.
@@ -348,7 +365,7 @@ type RuntimeState struct {
 	// Work waiting for one session's harness to become ready: the prompts a
 	// person typed while it started, and the hand-off a restored session
 	// carries. One ordered queue per session, each drained by one task.
-	startupPrompts async.Mutex[map[string]startupQueue]
+	startupPrompts async.Mutex[startupQueues]
 	startupEnqueue async.Mutex[struct{}]
 	// Orders worker admission against Move source sealing, independently per session.
 	startupDeliveryGates async.Mutex[map[string]weak.Pointer[async.Mutex[struct{}]]]
@@ -717,6 +734,15 @@ func durableSessionState(controllerArg *controller.Controller, sessionID string)
 	return session.State, true
 }
 
+// startupQueues is every running startup queue. Each one runs under stop, so
+// firing it ends them all, and once it has fired no queue registers again:
+// their rows stay in SQLite for the next daemon.
+type startupQueues struct {
+	running map[string]startupQueue
+	stop    context.Context
+	stopAll context.CancelFunc
+}
+
 // One supervised drain per session. Pending payloads stay in SQLite.
 type startupQueue struct {
 	identity *arcIdentity
@@ -777,6 +803,7 @@ type activeLifecycle struct {
 	resumeDestination *[2]string
 	notice            *string
 	requestKey        *string
+	upgradeRetryKey   *string
 	moveGuard         *sessionruntime.MoveMutationGuard
 	result            lifecycleWatch
 	acceptance        lifecycleAcceptance
@@ -824,7 +851,8 @@ func (a *activeLifecycle) isJoinable() bool {
 }
 
 func (a *activeLifecycle) checkRequest(sessionID string, kind lifecycleKind, key *string, workspace *string, childClose bool, permanentClose bool) error {
-	sameRequest := (a.requestKey == nil) == (key == nil) && (key == nil || *a.requestKey == *key)
+	sameRequest := optionalStringsEqual(a.requestKey, key) ||
+		(a.upgradeRetryKey != nil && key != nil && *a.upgradeRetryKey == *key)
 	sameWorkspace := workspace == nil || (a.resumeWorkspaceID != nil && *a.resumeWorkspaceID == *workspace)
 	switch core.AdmitJoin(childClose, sameRequest, a.kind == kind, sameWorkspace, !permanentClose || a.permanentClose) {
 	case core.JoinDecisionDifferentRequest:
@@ -1002,6 +1030,9 @@ type lifecycleFailure struct {
 	cancellationOnly           bool
 	retryScheduled             bool
 	replacementResumeHandedOff bool
+	// wakeBootPending: a failed wake left its launched boot pending, for the
+	// session actor to settle.
+	wakeBootPending bool
 	// localStore: this daemon could not use its own store, which says nothing
 	// about the session.
 	localStore bool
@@ -1075,6 +1106,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		cancellationOnly:           lifecycleCancellationOnly(errorArg),
 		retryScheduled:             errors.Is(errorArg, core.ErrRetryScheduled),
 		replacementResumeHandedOff: errors.Is(errorArg, controller.ErrReplacementResumeHandedOff),
+		wakeBootPending:            errors.Is(errorArg, controller.ErrWakeBootPending),
 		localStore:                 store.IsLocalFailure(errorArg),
 	}
 	if refusal, ok := core.RefusalOf(errorArg); ok {
@@ -1096,24 +1128,44 @@ func lifecycleFailureInternal(detail string) lifecycleFailure {
 	return lifecycleFailure{detail: detail}
 }
 
-// Rebuild the error a waiter sees, with the refusal still attached.
+// Rebuild the error a waiter sees, with the refusal and reason still
+// attached.
 func (l *lifecycleFailure) intoError() error {
 	if l.replacementResumeHandedOff {
 		return controller.ErrReplacementResumeHandedOff
 	}
-	var rebuilt error
-	if l.refusal != nil {
-		rebuilt = &errorContext{message: l.detail, cause: *l.refusal}
-	} else {
-		rebuilt = errors.New(l.detail)
-	}
+	var rebuilt error = &rebuiltLifecycleFailure{detail: l.detail, refusal: l.refusal, reason: l.reason}
 	if l.localStore {
 		rebuilt = &store.LocalFailure{Cause: rebuilt}
 	}
-	if l.reason != nil {
-		return &errorContext{message: l.reason.String(), cause: rebuilt, value: *l.reason}
-	}
 	return rebuilt
+}
+
+// rebuiltLifecycleFailure reads as the detail alone. The detail already holds
+// the text of every layer of the original error, the refusal and the reason
+// included, so they are carried as values errors.As finds, not as causes whose
+// text would be repeated after it (#3023).
+type rebuiltLifecycleFailure struct {
+	detail  string
+	refusal *core.Refusal
+	reason  *sessiontypes.LifecycleFailureReason
+}
+
+func (e *rebuiltLifecycleFailure) Error() string { return e.detail }
+
+func (e *rebuiltLifecycleFailure) Is(target error) bool {
+	return e.refusal != nil && errors.Is(*e.refusal, target)
+}
+
+func (e *rebuiltLifecycleFailure) As(target any) bool {
+	if e.refusal != nil && errors.As(*e.refusal, target) {
+		return true
+	}
+	if reason, ok := target.(*sessiontypes.LifecycleFailureReason); ok && e.reason != nil {
+		*reason = *e.reason
+		return true
+	}
+	return false
 }
 
 func (l *lifecycleFailure) publicMessage(prefix string, reference string) string {

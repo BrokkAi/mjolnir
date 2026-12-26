@@ -29,6 +29,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // SshTrafficClass: separate TCP connections keep file transfers from
@@ -360,21 +362,17 @@ func controlSocketDir() (string, bool) {
 		if value, ok := InstanceName(); ok {
 			instance = &value
 		}
-		identity := controlDirIdentity(instance, dataDirOverride)
-		var runtimeDir *string
-		if value, ok := os.LookupEnv("XDG_RUNTIME_DIR"); ok {
-			runtimeDir = &value
-		}
-		controlSocketDirValue, controlSocketDirOK = prepareControlDir(defaultControlDir(runtimeDir, identity))
+		controlSocketDirValue, controlSocketDirOK = prepareControlDir(defaultControlDir(controlDirIdentity(instance, dataDirOverride)))
 	})
 	return controlSocketDirValue, controlSocketDirOK
 }
 
 // defaultControlDir is where an instance keeps its sockets when no test pins
-// the directory.
-func defaultControlDir(runtimeDir *string, identity string) string {
-	if runtimeDir != nil && *runtimeDir != "" {
-		return filepath.Join(*runtimeDir, "mjolnir", identity)
+// the directory. `$XDG_RUNTIME_DIR` counts only when it is absolute, as XDG
+// requires (AbsoluteEnvironmentPath).
+func defaultControlDir(identity string) string {
+	if runtimeDir, ok := AbsoluteEnvironmentPath("XDG_RUNTIME_DIR"); ok {
+		return filepath.Join(runtimeDir, "mjolnir", identity)
 	}
 	// The data directory is already specific to the instance.
 	return CurrentDataLayout().SSHDir()
@@ -991,7 +989,7 @@ func ValidateSessionID(value string) error {
 		valid = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
 	}
 	if !valid {
-		return fmt.Errorf("session ID must be 8-128 ASCII letters, digits, '-' or '_'")
+		return l10n.NewError("session ID must be 8-128 ASCII letters, digits, '-' or '_'")
 	}
 	return nil
 }

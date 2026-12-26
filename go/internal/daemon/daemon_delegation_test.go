@@ -259,7 +259,7 @@ func TestARequestedQuotaRefreshRunsWhenItsSourceScanFails(t *testing.T) {
 	}
 	refresh := func() {
 		t.Helper()
-		if err := state.requestQuotaRefresh(); err != nil {
+		if _, err := state.requestQuotaRefresh(""); err != nil {
 			t.Fatal(err)
 		}
 	}

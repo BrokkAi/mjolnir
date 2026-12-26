@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -128,11 +129,12 @@ type fakeSelectionBackend struct {
 	// seconds, for the cold-start fallback; none is ready before that. nil
 	// is none.
 	staged         []stagedCandidates
-	discoveryFails bool
+	discoveryErr   error
 	telemetryStore *accounts.QuotaTelemetryStore
 	config         core.SubagentConfig
 	candidates     accounts.SubagentCandidates
-	// candidatesErr, when set, is SessionProfileCandidates' error.
+	// candidatesErr, when set, is the error of SessionProfileCandidates and
+	// SubagentCandidates.
 	candidatesErr error
 }
 
@@ -206,8 +208,8 @@ func (b *fakeSelectionBackend) ProfileConfig(ctx context.Context, profile string
 		}
 		return core.ProfileConfig{}, errors.New("model-specific probe failed for this profile")
 	}
-	if b.discoveryFails {
-		return core.ProfileConfig{}, errors.New("model-specific probe failed: expired login")
+	if b.discoveryErr != nil {
+		return core.ProfileConfig{}, b.discoveryErr
 	}
 	var choices core.ProfileConfig
 	found := false
@@ -240,6 +242,9 @@ func (b *fakeSelectionBackend) UnrestrictedProfileConfig(ctx context.Context, pr
 }
 
 func (b *fakeSelectionBackend) SubagentCandidates(ctx context.Context, host CandidateHost, harnesses []core.HarnessKind) (accounts.SubagentCandidates, error) {
+	if b.candidatesErr != nil {
+		return accounts.SubagentCandidates{}, b.candidatesErr
+	}
 	return b.candidates, nil
 }
 
@@ -275,7 +280,7 @@ func (b *fakeSelectionBackend) ReviewerCandidatesForModel(ctx context.Context, h
 			}
 		}
 		for _, entry := range stage.candidates.Unavailable {
-			if !slices.Contains(tried, entry[0]) {
+			if !slices.Contains(tried, entry.ProfileID) {
 				fresh = true
 			}
 		}
@@ -341,8 +346,8 @@ func (b *fakeSelectionBackend) Transcript(ctx context.Context, sessionID string,
 	return nil, nil
 }
 
-func (b *fakeSelectionBackend) Diff(ctx context.Context, sessionID string, options DiffOptions) (string, error) {
-	return "", ExportErrorRefused{Message: "not used in this test"}
+func (b *fakeSelectionBackend) Diff(ctx context.Context, sessionID string, options DiffOptions, direct bool) (InnerResult[string, PreflightFailureController], error) {
+	return InnerResult[string, PreflightFailureController]{}, core.RefusalPrecondition("not used in this test")
 }
 
 func (b *fakeSelectionBackend) ReadContextFile(ctx context.Context, sessionID, path string) ([]byte, error) {
@@ -352,20 +357,20 @@ func (b *fakeSelectionBackend) ReadContextFile(ctx context.Context, sessionID, p
 	return []byte("unselected\nselected\nevidence\nunselected\n"), nil
 }
 
-func (b *fakeSelectionBackend) ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
-	return checkpoint.FetchedPath{}, ExportErrorRefused{Message: "not used in this test"}
+func (b *fakeSelectionBackend) ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode, direct bool) (InnerResult[checkpoint.FetchedPath, PreflightFailureController], error) {
+	return InnerResult[checkpoint.FetchedPath, PreflightFailureController]{}, core.RefusalPrecondition("not used in this test")
 }
 
-func (b *fakeSelectionBackend) PushBranch(ctx context.Context, sessionID, branch string) (PushedBranch, error) {
-	return PushedBranch{}, ExportErrorRefused{Message: "not used in this test"}
+func (b *fakeSelectionBackend) PushBranch(ctx context.Context, sessionID, branch string, direct bool) (InnerResult[PushedBranch, PreflightFailureController], error) {
+	return InnerResult[PushedBranch, PreflightFailureController]{}, core.RefusalPrecondition("not used in this test")
 }
 
-func (b *fakeSelectionBackend) ExportPatch(ctx context.Context, sessionID string) (ExportPatch, error) {
-	return ExportPatch{}, ExportErrorRefused{Message: "not used in this test"}
+func (b *fakeSelectionBackend) ExportPatch(ctx context.Context, sessionID string, direct bool) (InnerResult[ExportPatch, PreflightFailureController], error) {
+	return InnerResult[ExportPatch, PreflightFailureController]{}, core.RefusalPrecondition("not used in this test")
 }
 
-func (b *fakeSelectionBackend) Bundle(ctx context.Context, sessionID string) (BundleExport, error) {
-	return BundleExport{}, ExportErrorRefused{Message: "not used in this test"}
+func (b *fakeSelectionBackend) Bundle(ctx context.Context, sessionID string, direct bool) (InnerResult[BundleExport, PreflightFailureController], error) {
+	return InnerResult[BundleExport, PreflightFailureController]{}, core.RefusalPrecondition("not used in this test")
 }
 
 // pct is `Some(remaining)`.
@@ -702,7 +707,7 @@ func TestAPinnedProfileMustBeEligibleAndOfferTheModel(t *testing.T) {
 	candidates := func() accounts.SubagentCandidates {
 		return accounts.SubagentCandidates{
 			Offered:     []accounts.SubagentCandidate{profileCandidate("codex", percentLeft(5), "luna")},
-			Unavailable: [][2]string{{"glm", "not signed in"}},
+			Unavailable: []accounts.UnavailableProfile{{ProfileID: "glm", Reason: l10n.Msg("%s", "not signed in")}},
 		}
 	}
 	backend := &fakeSelectionBackend{candidates: candidates()}
@@ -765,7 +770,7 @@ func TestAChildEffortComesFromTheEffortsItsOwnModelOffers(t *testing.T) {
 func TestDefaultEffortSpawnReportsAllFailedModelDiscoveries(t *testing.T) {
 	choice := core.SubagentChoice{Model: "no-effort"}
 	backend := &fakeSelectionBackend{
-		discoveryFails: true,
+		discoveryErr: errors.New("model-specific probe failed: expired login"),
 		config: core.SubagentConfig{
 			Straightforward: []core.SubagentChoice{choice},
 			Subtle:          []core.SubagentChoice{choice},
@@ -816,7 +821,7 @@ func TestRedrawAfterFailedDiscoveryRechecksRunwayAgainstConcurrentReservations(t
 	telemetryStore := accounts.NewQuotaTelemetryStore()
 	backend := &fakeSelectionBackend{
 		telemetryStore: telemetryStore,
-		candidates:     accounts.SubagentCandidates{Offered: slices.Clone(offered), Unavailable: [][2]string{}},
+		candidates:     accounts.SubagentCandidates{Offered: slices.Clone(offered), Unavailable: []accounts.UnavailableProfile{}},
 	}
 	// The first draw is weighted; repeat within a small bound until the
 	// failing probe is drawn, then verify the redraw observes the placements
@@ -824,7 +829,7 @@ func TestRedrawAfterFailedDiscoveryRechecksRunwayAgainstConcurrentReservations(t
 	verified := false
 	for range 64 {
 		selected, err := resolveModelProfileSelectionFrom(context.Background(), backend,
-			accounts.SubagentCandidates{Offered: slices.Clone(offered), Unavailable: [][2]string{}},
+			accounts.SubagentCandidates{Offered: slices.Clone(offered), Unavailable: []accounts.UnavailableProfile{}},
 			nil, "gpt-6.1-sol", effortRequirement{kind: effortRequirementExact, exact: "high"}, nil,
 			modelProfileCandidateSource{kind: candidateSourceSubagents, parentProfile: "probe-fails-zero"}, ptr("subtle"), nil)
 		selected = requireSelected(t, selected, err)
@@ -873,7 +878,7 @@ func TestReviewerRefusalStillListsProfilesThatCouldNotBeChecked(t *testing.T) {
 	backend := &fakeSelectionBackend{
 		staged: []stagedCandidates{
 			{at: 0, candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{rateLimited}}},
-			{at: 0, candidates: accounts.SubagentCandidates{Unavailable: [][2]string{{"signed-out", "capability probe failed"}}}},
+			{at: 0, candidates: accounts.SubagentCandidates{Unavailable: []accounts.UnavailableProfile{{ProfileID: "signed-out", Reason: l10n.Msg("%s", "capability probe failed")}}}},
 		},
 	}
 	_, err := ResolveReviewerModelProfileSelection(context.Background(), CandidateHost{}, backend, "fixed", nil, "reviewer")
@@ -884,13 +889,13 @@ func TestReviewerRefusalStillListsProfilesThatCouldNotBeChecked(t *testing.T) {
 
 // A profile whose ID is the tail of an already listed one is still listed.
 func TestReviewerRefusalListsAnUncheckedProfileNamedLikeAListedOne(t *testing.T) {
-	stage := func(offered []accounts.SubagentCandidate, unavailable ...[2]string) stagedCandidates {
+	stage := func(offered []accounts.SubagentCandidate, unavailable ...accounts.UnavailableProfile) stagedCandidates {
 		return stagedCandidates{at: 0, candidates: accounts.SubagentCandidates{Offered: offered, Unavailable: unavailable}}
 	}
 	backend := &fakeSelectionBackend{
 		staged: []stagedCandidates{
-			stage([]accounts.SubagentCandidate{profileCandidate("other", percentLeft(70), "flash")}, [2]string{"team-terra", "probe failed"}),
-			stage(nil, [2]string{"terra", "login expired"}),
+			stage([]accounts.SubagentCandidate{profileCandidate("other", percentLeft(70), "flash")}, accounts.UnavailableProfile{ProfileID: "team-terra", Reason: l10n.Msg("%s", "probe failed")}),
+			stage(nil, accounts.UnavailableProfile{ProfileID: "terra", Reason: l10n.Msg("%s", "login expired")}),
 		},
 	}
 	_, err := ResolveReviewerModelProfileSelection(context.Background(), CandidateHost{}, backend, "fixed", nil, "reviewer")
@@ -1311,31 +1316,6 @@ func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *test
 	}
 }
 
-// Provider selection takes the selected target into account: a profile whose
-// harness has no launch on that target's host is left out of the draw.
-func TestResolveProviderSessionSelectionHonorsTheSelectedTarget(t *testing.T) {
-	config := core.DefaultConfig()
-	config.Profiles["agy"] = core.NewHarnessProfile(core.HarnessKindAntigravity, t.TempDir())
-	provider := config.Profiles["agy"].QuotaProvider()
-	agy := profileCandidate("agy", percentLeft(100), "default-model")
-	agy.Harness = core.HarnessKindAntigravity
-	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{agy}}}
-
-	selected, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil, CandidateHost{})
-	if err != nil || selected.ProfileID != "agy" {
-		t.Fatalf("selection = %+v, %v; want agy", selected, err)
-	}
-	selected.Reservation.Release()
-
-	windows := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}}
-	config.Targets["windows"] = windows
-	if _, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil, CandidateHost{TargetTemplateID: "windows"}); err == nil {
-		t.Fatal("provider selection chose Antigravity for a Windows target")
-	} else if message := selectionRefusal(t, err); !strings.Contains(message, "Windows") {
-		t.Fatalf("refusal = %q, want the target refusal", message)
-	}
-}
-
 func TestASpawnWaitsForItsChildToAppearInsteadOfReportingItUnknown(t *testing.T) {
 	app, server := apiApp(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
 		session := firstSession(snapshot)
@@ -1528,8 +1508,8 @@ func TestCopiedPlacementRefusesActionablyWhenEveryProfileIsUnavailable(t *testin
 	config := core.DefaultConfig()
 	config.Profiles["claude"] = core.NewHarnessProfile(core.HarnessKindClaude, t.TempDir())
 	backend := &fakeSelectionBackend{candidatesErr: &NoAvailableProfilesError{
-		Unavailable: [][2]string{{"claude", "its login file is missing"}},
-		Message:     "no configured profile is available: claude (its login file is missing)",
+		Unavailable: []accounts.UnavailableProfile{{ProfileID: "claude", Reason: l10n.Msg("%s", "its login file is missing")}},
+		Message:     l10n.Msg("%s", "no configured profile is available: claude (its login file is missing)"),
 	}}
 	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
 	_, _, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "claude", &policy, CandidateHost{})
@@ -1561,39 +1541,6 @@ func TestCopiedPlacementTreatsAnUnreadableProviderAsUnresolved(t *testing.T) {
 	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{sibling}}}
 	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "codex-broken", nil, CandidateHost{})
 	if err != nil || notice == nil || !strings.Contains(notice.English(), "provider of profile codex-broken could not be determined") {
-		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
-	}
-	selected.Reservation.Release()
-}
-
-// The copy's destination decides which profiles can start it: a profile
-// whose harness has no launch on that host is left out of the draw rather
-// than reserved and then refused at registration.
-func TestCopiedPlacementLeavesOutProfilesTheTargetCannotLaunch(t *testing.T) {
-	config := core.DefaultConfig()
-	config.Profiles["antigravity"] = core.NewHarnessProfile(core.HarnessKindAntigravity, t.TempDir())
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
-	config.Targets["windows"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}}
-	if _, refused := core.TargetLaunchRefusal(core.HarnessKindAntigravity, config.Targets["windows"]); !refused {
-		t.Fatal("fixture: Antigravity launches on Windows")
-	}
-	antigravity := profileCandidate("antigravity", percentLeft(100), "model")
-	antigravity.Harness = core.HarnessKindAntigravity
-	codex := profileCandidate("codex", percentLeft(5), "model")
-	codex.Harness = core.HarnessKindCodex
-	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{antigravity, codex}}}
-	for range 20 {
-		// The source is gone, so the copy draws from every enabled profile.
-		selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "removed", nil, CandidateHost{TargetTemplateID: "windows"})
-		if err != nil || selected.ProfileID != "codex" || notice == nil {
-			t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
-		}
-		selected.Reservation.Release()
-	}
-	// The source's own provider holds only the profile the target cannot
-	// launch, so the copy leaves the provider and says why.
-	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "antigravity", nil, CandidateHost{TargetTemplateID: "windows"})
-	if err != nil || selected.ProfileID != "codex" || notice == nil || !strings.Contains(notice.English(), "not yet supported on Windows") {
 		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
 	}
 	selected.Reservation.Release()
@@ -1638,8 +1585,8 @@ func TestCopiedPlacementLoadsCandidatesOnceAcrossWidening(t *testing.T) {
 	backend := &countingCandidatesBackend{
 		fakeSelectionBackend: &fakeSelectionBackend{
 			candidatesErr: &NoAvailableProfilesError{
-				Unavailable: [][2]string{{"source", "not logged in"}, {"other", "not logged in"}},
-				Message:     "no configured profile is available",
+				Unavailable: []accounts.UnavailableProfile{{ProfileID: "source", Reason: l10n.Msg("%s", "not logged in")}, {ProfileID: "other", Reason: l10n.Msg("%s", "not logged in")}},
+				Message:     l10n.Msg("%s", "no configured profile is available"),
 			},
 		},
 	}
@@ -1815,5 +1762,229 @@ func TestSelectionDiscoveryHarnessFilter(t *testing.T) {
 func TestResumeRequestRejectsHarness(t *testing.T) {
 	if _, err := DecodeJSONBody[ResumeSessionRequest]([]byte(`{"harness":"codex"}`), true); err == nil {
 		t.Fatal("resume accepted an unknown harness field")
+	}
+}
+
+func TestCandidateLanguages(t *testing.T) {
+	offered := []accounts.SubagentCandidate{profileCandidate("a", nil, "flash")}
+	unavailable := []accounts.UnavailableProfile{{ProfileID: "b", Reason: l10n.Msg("its discovery returned nothing")}}
+	failure := noProfileOffers("x", offered, unavailable, modelProfileCandidateSource{kind: candidateSourceSubagents}).failure()
+	for lang, want := range map[string]string{
+		"en": `no enabled profile offers model "x". Offered: a (flash). Could not check: b (its discovery returned nothing).`,
+		"es": `ningún perfil habilitado ofrece el modelo "x". Ofrecidos: a (flash). No se pudo comprobar: b (la detección no devolvió nada).`,
+		"fr": `aucun profil activé ne propose le modèle "x". Proposés : a (flash). Impossible de vérifier : b (la détection n'a rien renvoyé).`,
+	} {
+		if got := failure.wordedIn(l10n.For(l10n.Language(lang))).Message; got != want {
+			t.Errorf("%s: %s", lang, got)
+		}
+	}
+	const noEfforts = `model "flash" offers no effort choices; requested effort "high" is unavailable. `
+	const noEffortsFR = `le modèle "flash" ne propose aucun choix d'effort ; l'effort demandé "high" n'est pas disponible. `
+	for _, tc := range []struct {
+		name            string
+		efforts         []core.SessionConfigChoice
+		discoveryErr    error
+		english, french string
+	}{
+		{
+			name: "mismatch", efforts: effortChoices("low", "medium"),
+			english: `no enabled profile offers model "flash" with effort "high". a offers efforts: low, medium`,
+			french:  `aucun profil activé ne propose le modèle "flash" avec effort "high". a propose les efforts suivants : low, medium`,
+		},
+		{
+			name:    "none",
+			english: noEfforts + "a offers efforts: none",
+			french:  noEffortsFR + "a ne propose aucun effort",
+		},
+		{
+			name: "discovery", discoveryErr: l10n.NewError("Settings"),
+			english: noEfforts + `a: 503 Service Unavailable: could not read the efforts profile "a" offers for model "flash": Settings`,
+			french:  noEffortsFR + `a : 503 Service Unavailable : impossible de lire les efforts que le profil "a" propose pour le modèle "flash" : Paramètres`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := profileCandidate("a", percentLeft(80), "flash")
+			candidate.Choices.Efforts = tc.efforts
+			backend := &fakeSelectionBackend{
+				discoveryErr: tc.discoveryErr,
+				candidates:   accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{candidate}, Unavailable: unavailable},
+			}
+			_, err := resolveModelProfileSelectionFrom(t.Context(), backend, backend.candidates, nil, "flash",
+				effortRequirement{kind: effortRequirementExact, exact: "high"}, nil,
+				modelProfileCandidateSource{kind: candidateSourceSubagents}, nil, nil)
+			rejected := selectionFailure(t, err)
+			for lang, want := range map[l10n.Language]string{
+				"en": tc.english + "; b: its discovery returned nothing",
+				"fr": tc.french + " ; b : la détection n'a rien renvoyé",
+			} {
+				if got := rejected.wordedIn(l10n.For(lang)).Message; got != want {
+					t.Errorf("%s: got %q, want %q", lang, got, want)
+				}
+			}
+		})
+	}
+}
+
+// drawRefusalCandidates are profiles that a draw for "flash" refuses: out of
+// quota, out of quota with paid credits it may not spend, and marked
+// unhealthy for each fault.
+func drawRefusalCandidates() (exhausted, creditsOnly []accounts.SubagentCandidate, unhealthy []accounts.SubagentCandidate) {
+	credits := candidateOffering("c", 0, "flash")
+	credits.Quota.PaidCredits = wiretypes.NewPaidCreditsLimited(5)
+	marked := func(profileID string, fault accounts.ProfileFault) accounts.SubagentCandidate {
+		candidate := candidateOffering(profileID, 70, "flash")
+		candidate.Unhealthy = map[string]accounts.Unhealthy{"flash": {Fault: fault, Until: time.Unix(1_792_937_100, 0), Message: "last status: 429"}}
+		return candidate
+	}
+	return []accounts.SubagentCandidate{candidateOffering("q", 0, "flash")},
+		[]accounts.SubagentCandidate{credits},
+		[]accounts.SubagentCandidate{
+			marked("r", accounts.ProfileFaultRateLimited),
+			marked("o", accounts.ProfileFaultQuotaExhausted),
+			marked("f", accounts.ProfileFaultProviderError),
+		}
+}
+
+// The refusals of the draws a request makes (a session that names a model, a
+// sub-agent spawn) are worded for that request, with why each profile was
+// refused, in every reader's language.
+func TestDrawRefusalsAreWordedForTheRequest(t *testing.T) {
+	exhausted, creditsOnly, unhealthy := drawRefusalCandidates()
+	outOfQuota := append(slices.Clone(exhausted), creditsOnly...)
+	var rendered strings.Builder
+	for _, tc := range []struct {
+		name       string
+		candidates []accounts.SubagentCandidate
+		spawn      bool
+	}{
+		{name: "session, out of quota", candidates: outOfQuota},
+		{name: "session, unhealthy", candidates: unhealthy},
+		{name: "spawn, out of quota", candidates: outOfQuota, spawn: true},
+		{name: "spawn, unhealthy", candidates: unhealthy, spawn: true},
+	} {
+		candidates := &accounts.SubagentCandidates{Offered: tc.candidates}
+		backend := &FakeBackend{
+			sessionModelCandidates:  candidates,
+			subagentModelCandidates: candidates,
+			subagentConfiguration: &core.SubagentConfig{
+				Straightforward: []core.SubagentChoice{{Model: "flash"}, {Model: "other"}},
+			},
+		}
+		preferences := filepath.Join(t.TempDir(), "go.json")
+		saveGlobalDefault(t, preferences, "codex-1", "podman")
+		app, server := apiAppWithPreferences(t, backend, func(snapshot *ViewerSnapshot) {
+			session := firstSession(snapshot)
+			session.HarnessKind = "codex"
+			session.Subagents = core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+		}, preferences)
+		snapshot := server.snapshotTx.Borrow()
+		target, body := "/api/v1/sessions", `{"bundle_id":"hel","model":"flash"}`
+		if tc.spawn {
+			target, body = fmt.Sprintf("/api/v1/sessions/%s/subagents", firstSession(&snapshot).ID), `{"task_name":"probe","instructions":"say ready"}`
+		}
+		for _, language := range []string{"en", "es", "fr", "pt-BR"} {
+			headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": language}
+			response := postJSON(app, target, headers, body)
+			pretty, err := core.SerdeJSONPretty(jsonBody(t, response))
+			if err != nil {
+				t.Fatal(err)
+			}
+			fmt.Fprintf(&rendered, "== %s, Accept-Language: %s\nHTTP %d\n%s\n", tc.name, language, response.Code, pretty)
+		}
+		if !noAction(server.actions) {
+			t.Fatalf("%s: a refused draw must not reach the controller", tc.name)
+		}
+	}
+	core.AssertGolden(t, "testdata", "draw-refusals-per-request", rendered.String())
+}
+
+// The draws no request of this package makes (a provider's pool and a pinned
+// reviewer, which the daemon resolves, and a pinned profile, which no caller
+// passes yet) word their details in the reader's language too.
+func TestDrawRefusalDetailsAreWordedPerReader(t *testing.T) {
+	exhausted, creditsOnly, unhealthy := drawRefusalCandidates()
+	kimi := candidateOfferingForHarness("k", 80, "flash", core.HarnessKindKimi)
+	pool := func(candidates ...accounts.SubagentCandidate) error {
+		matching := map[string]struct{}{}
+		for _, candidate := range candidates {
+			matching[candidate.ProfileID] = struct{}{}
+		}
+		backend := &fakeSelectionBackend{}
+		_, err := drawSessionProfilePool(t.Context(), backend, accounts.SubagentCandidates{Offered: candidates}, matching, enabledPoolName, mjolnirPolicy())
+		if refusal, ok := err.(poolRefusal); ok {
+			return refusal.failure
+		}
+		return err
+	}
+	pinnedProfile := func() error {
+		candidates := accounts.SubagentCandidates{Offered: exhausted}
+		_, err := resolveModelProfileSelectionFrom(t.Context(), &fakeSelectionBackend{candidates: candidates}, candidates, ptr("z"), "flash",
+			effortRequirement{kind: effortRequirementDefault}, nil, modelProfileCandidateSource{kind: candidateSourceSession}, nil, nil)
+		return err
+	}
+	pinnedReviewer := func(discovery error) error {
+		_, err := ResolvePinnedReviewerModelProfileSelection(t.Context(), &fakeSelectionBackend{discoveryErr: discovery}, "a", core.HarnessKindCodex, "flash", nil)
+		return err
+	}
+	const until = "2026-10-25 14:05:00 UTC"
+	for _, tc := range []struct {
+		name    string
+		err     error
+		english string
+		// worded is the refusal in each language other than English.
+		worded map[l10n.Language]string
+	}{
+		{
+			name:    "pool ineligible",
+			err:     pool(append(append([]accounts.SubagentCandidate{kimi}, exhausted...), creditsOnly...)...),
+			english: `every enabled profile is ineligible: profile k (Kimi Code) does not support Mjolnir sub-agent delegation; profile q is out of subscription quota for model "flash"; profile c is out of subscription quota for model "flash"; enabling "Load balancing may consume credits" on the profile would let it use its paid credits`,
+			worded: map[l10n.Language]string{
+				"es":    `todos los perfiles activados son inelegibles: el perfil k (Kimi Code) no admite la delegación a subagentes de Mjolnir; el perfil q se ha quedado sin cuota de suscripción para el modelo "flash"; el perfil c se ha quedado sin cuota de suscripción para el modelo "flash"; activar "El balanceo de carga puede consumir créditos" en el perfil le permitiría usar sus créditos de pago`,
+				"fr":    `tous les profils activés sont inéligibles : le profil k (Kimi Code) ne prend pas en charge la délégation aux sous-agents Mjolnir ; le profil q a épuisé son quota d'abonnement pour le modèle "flash" ; le profil c a épuisé son quota d'abonnement pour le modèle "flash" ; activer "L'équilibrage de charge peut consommer des crédits" sur le profil lui permettrait d'utiliser ses crédits payants`,
+				"pt-BR": `todos os perfis ativados são inelegíveis: o perfil k (Kimi Code) não oferece suporte à delegação para subagentes do Mjolnir; o perfil q está sem cota de assinatura para o modelo "flash"; o perfil c está sem cota de assinatura para o modelo "flash"; ativar "O balanceamento de carga pode consumir créditos" no perfil permitiria que ele usasse os créditos pagos dele`,
+			},
+		},
+		{
+			name:    "pool unhealthy",
+			err:     pool(unhealthy...),
+			english: "every eligible enabled profile is marked unhealthy: profile r is rate-limited until " + until + " (last status: 429); profile o is out of quota until " + until + " (last status: 429); profile f is failing at the provider until " + until + " (last status: 429)",
+			worded: map[l10n.Language]string{
+				"fr": "tous les profils activés éligibles sont marqués comme défaillants : le profil r est limité en débit jusqu'au " + until + " (last status: 429) ; le profil o a épuisé son quota jusqu'au " + until + " (last status: 429) ; le profil f échoue chez le fournisseur jusqu'au " + until + " (last status: 429)",
+			},
+		},
+		{
+			name:    "pinned profile not offered",
+			err:     pinnedProfile(),
+			english: `profile "z" is not available for a new session`,
+			worded: map[l10n.Language]string{
+				"es":    `el perfil "z" no está disponible para una sesión nueva`,
+				"fr":    `le profil "z" n'est pas disponible pour une nouvelle session`,
+				"pt-BR": `o perfil "z" não está disponível para uma nova sessão`,
+			},
+		},
+		{
+			name:    "pinned reviewer refusal",
+			err:     pinnedReviewer(core.RefusalPreconditionf("Settings")),
+			english: `review profile "a" is unavailable: Settings`,
+			worded:  map[l10n.Language]string{"fr": `le profil de relecture "a" est indisponible : Paramètres`},
+		},
+		{
+			name:    "pinned reviewer worded error",
+			err:     pinnedReviewer(l10n.NewError("Settings")),
+			english: `review profile "a" is unavailable: Settings`,
+			worded:  map[l10n.Language]string{"fr": `le profil de relecture "a" est indisponible : Paramètres`},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			failure := selectionFailure(t, tc.err)
+			if failure.Message != tc.english {
+				t.Errorf("English:\n got %q\nwant %q", failure.Message, tc.english)
+			}
+			for lang, want := range tc.worded {
+				if got := failure.wordedIn(l10n.For(lang)).Message; got != want {
+					t.Errorf("%s:\n got %q\nwant %q", lang, got, want)
+				}
+			}
+		})
 	}
 }

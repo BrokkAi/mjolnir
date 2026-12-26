@@ -29,6 +29,20 @@ func (h HarnessProfile) EnvironmentAt(site LaunchSite) map[string]string {
 	return LayerEnvironmentForTarget(nil, site.OS, site.Environment, h.Environment.Resolved(site.OS))
 }
 
+// OriginAt is where the value the harness at site reads as key comes from:
+// the profile's table, then the site's environment under it, as EnvironmentAt
+// layers them. A value from the site's environment is ValueOriginTarget;
+// TargetRuntimeSettings.EnvironmentOrigin says which of its entries gives it.
+func (h HarnessProfile) OriginAt(key string, site LaunchSite) ValueSource {
+	if source := h.Environment.source(key, site.OS); source.Origin != ValueOriginNone {
+		return source
+	}
+	if _, found := LookupEnvironmentForTarget(site.Environment, key, site.OS); found {
+		return ValueSource{Origin: ValueOriginTarget}
+	}
+	return ValueSource{}
+}
+
 // valueAt is the value the harness at site reads as key.
 func (h HarnessProfile) valueAt(key string, site LaunchSite) (string, bool) {
 	return LookupEnvironmentForTarget(h.EnvironmentAt(site), key, site.OS)
@@ -80,8 +94,10 @@ func TemplateSite(template TargetTemplate) LaunchSite {
 // (missingNativeLogin). The error keeps its sentence in pieces (l10n.Worded),
 // so a refusal that reports it is worded in its reader's language; it does
 // not name the profile, which its callers do. Refusals that belong to the
-// runtime, such as TargetLaunchRefusal, are not part of it. Candidate
-// selection and Move preparation ask it where the chosen profile will run.
+// runtime, such as TargetLaunchRefusal, are not part of it. Every launch
+// (provisioning, worker launch, sub-agent spawn and a reviewer's launch),
+// candidate selection and Move preparation ask it where the profile will run,
+// so a profile without a login is refused before anything starts.
 func (h HarnessProfile) RefusalAt(id string, site LaunchSite) error {
 	if err := h.ready(id, site); err != nil {
 		return err

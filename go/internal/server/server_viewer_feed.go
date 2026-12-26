@@ -258,14 +258,28 @@ func (viewerFrameDecisionCardsBatch) MarshalJSON() ([]byte, error) {
 }
 
 // MarshalJSON writes a frame with its `kind` tag.
+//
+// The browser draws the card's text as it is, so the frame carries the card as
+// a terminal draws it (DecisionCard.Drawn); the feed compares and stores the
+// card as received. The review root stays as received, and the frame adds
+// review_root_name, its base name drawn as the terminal's header draws it
+// (core.VisiblePath escapes what DecisionCard.Drawn would delete).
 func (f viewerFrameDecisionCard) MarshalJSON() ([]byte, error) {
-	card, err := core.SerdeJSON(f.Card)
+	drawn := f.Card.Drawn()
+	card, err := serdeObject(&drawn, "decision card")
 	if err != nil {
 		return nil, err
 	}
+	if root := f.Card.ReviewRoot; root != "" {
+		name, ok := core.ProjectFileName(root)
+		if !ok {
+			name = root
+		}
+		card.Set("review_root_name", core.VisiblePath(name))
+	}
 	return json.Marshal(struct {
-		Kind string          `json:"kind"`
-		Card json.RawMessage `json:"card"`
+		Kind string           `json:"kind"`
+		Card jsonvalue.Object `json:"card"`
 	}{"decision_card", card})
 }
 

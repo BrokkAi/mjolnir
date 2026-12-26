@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
@@ -87,7 +88,7 @@ func resolveReviewers(ctx context.Context, host server.CandidateHost, backend se
 			selected, selectErr = server.ResolveReviewerChoiceProfileSelection(ctx, host, backend, choice, "reviewer")
 		}
 		if selectErr != nil {
-			return nil, fmt.Errorf("reviewer model %s: %s", core.RustDebugString(choice.Model), apiFailureMessage(selectErr))
+			return nil, server.RefusalFromFailure(selectErr, l10n.Msg("reviewer model %s", core.RustDebugString(choice.Model)))
 		}
 		model := selected.Model
 		requested := choice.Clone()
@@ -108,21 +109,12 @@ func resolveReviewers(ctx context.Context, host server.CandidateHost, backend se
 	return selections, nil
 }
 
-// apiFailureMessage is Rust's `ApiError::message`.
-func apiFailureMessage(err error) string {
-	var failure *server.ApiFailure
-	if errors.As(err, &failure) {
-		return failure.Message
-	}
-	return err.Error()
-}
-
 // Resolves one model choice, such as the brief writer's, to a profile the
 // way every reviewer is resolved.
 func resolveChoice(ctx context.Context, host server.CandidateHost, backend server.SubagentBackend, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
 	selected, err := server.ResolveReviewerChoiceProfileSelection(ctx, host, backend, choice, "brief_writer")
 	if err != nil {
-		return core.ResolvedReviewSettings{}, fmt.Errorf("model %s: %s", core.RustDebugString(choice.Model), apiFailureMessage(err))
+		return core.ResolvedReviewSettings{}, server.RefusalFromFailure(err, l10n.Msg("model %s", core.RustDebugString(choice.Model)))
 	}
 	model := selected.Model
 	requested := choice.Clone()
@@ -143,7 +135,7 @@ func resolveChoice(ctx context.Context, host server.CandidateHost, backend serve
 func configuredChoices(ctx context.Context, host server.CandidateHost, settings core.ReviewConfig, config *core.Config, backend server.SubagentBackend) ([]core.SubagentChoice, bool, error) {
 	autoconfigured := settings.IsLegacy()
 	// Profiles automatic selection could not check, for the refusal below.
-	var unavailableProfiles [][2]string
+	var unavailableProfiles []accounts.UnavailableProfile
 	var choices []core.SubagentChoice
 	if autoconfigured {
 		var pinned *string
@@ -218,15 +210,11 @@ func configuredChoices(ctx context.Context, host server.CandidateHost, settings 
 		choices = settings.Reviewers
 	}
 	if len(choices) == 0 {
-		message := "No reviewers are configured; choose reviewers or press Autoconfigure in Settings › Code Review."
+		message := l10n.Msg("No reviewers are configured; choose reviewers or press Autoconfigure in Settings › Code Review.")
 		if len(unavailableProfiles) != 0 {
-			skipped := make([]string, 0, len(unavailableProfiles))
-			for _, unavailable := range unavailableProfiles {
-				skipped = append(skipped, fmt.Sprintf("%s (%s)", unavailable[0], unavailable[1]))
-			}
-			message += fmt.Sprintf(" Could not check: %s.", strings.Join(skipped, "; "))
+			message = l10n.Msg("%s Could not check: %s.", message, accounts.UnavailableReasons(unavailableProfiles))
 		}
-		return nil, false, errors.New(message)
+		return nil, false, l10n.NewError("%s", message)
 	}
 	return choices, autoconfigured, nil
 }

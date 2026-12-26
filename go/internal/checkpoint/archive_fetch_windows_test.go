@@ -36,7 +36,7 @@ func TestKeepListingIgnoresLetterCaseButNotLinks(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fetched, err := FetchSessionPath(filepath.Join(checkout, test.path), []string{checkout}, nil, FetchMode{List: true, Keep: true}, payload)
+		fetched, err := FetchSessionPath(filepath.Join(checkout, test.path), "", []string{checkout}, nil, FetchMode{List: true, Keep: true}, payload)
 		if err == nil {
 			if err := fetched.Close(); err != nil {
 				t.Fatal(err)

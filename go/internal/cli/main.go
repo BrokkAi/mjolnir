@@ -715,6 +715,9 @@ func runMain(parsed cli, hooks DaemonHooks) error {
 		printNoninteractiveWelcome()
 		return nil
 	}
+	// Resolve the home before any screen is drawn; later calls read the
+	// remembered answer (core.UserHome).
+	core.UserHome()
 	_, daemonRun := parsed.command.(commandDaemonRun)
 	if daemonRun {
 		// Set this before starting work: the launcher's session checkout can
@@ -847,13 +850,13 @@ func run(parsed cli, logFile *string, hooks DaemonHooks) error {
 // daemon, how many sessions it is still running, and the command that stops
 // them all. run prints it once the dashboard returns dashboardExitDetached.
 func detachNotice(sessions detachedSessions) string {
-	stopAll := l10n.F("`%s` suspends every session and stops the daemon.", mjCommand("daemon stop --suspend-sessions"))
+	stopAll := l10n.F("`%s` suspends every session and stops the daemon.", core.MjCommand("daemon stop --suspend-sessions"))
 	switch sessions := sessions.(type) {
 	case detachedSessionsKnown:
 		if sessions.count == 0 {
 			return l10n.F(
 				"The Mjolnir daemon is still running with no active sessions. `%s` stops it.",
-				mjCommand("daemon stop"))
+				core.MjCommand("daemon stop"))
 		}
 		return l10n.Count(sessions.count,
 			"The Mjolnir daemon is still running, and %d active session keeps working; Mjolnir reattaches to them on your next invocation.",
@@ -862,20 +865,11 @@ func detachNotice(sessions detachedSessions) string {
 	case detachedSessionsDaemonNotRunning:
 		return l10n.F(
 			"The Mjolnir daemon is not running. Sessions whose workers are still running keep working; `%s` suspends them.",
-			mjCommand("daemon stop --suspend-sessions"))
+			core.MjCommand("daemon stop --suspend-sessions"))
 	case nil, detachedSessionsUnknown:
 		return l10n.T("Active sessions keep working; Mjolnir reattaches to them on your next invocation.") + "\n" + stopAll
 	}
 	panic(fmt.Sprintf("unclassified detached sessions %T", sessions))
-}
-
-// mjCommand is an `mj` command line for this instance, for a message to
-// suggest.
-func mjCommand(arguments string) string {
-	if instance, ok := core.InstanceName(); ok {
-		return "mj --instance " + instance + " " + arguments
-	}
-	return "mj " + arguments
 }
 
 // listedSession is a session as a stop or detach message names it.
@@ -964,7 +958,7 @@ func awaitStoppingSession(ctx context.Context, sessionID string) (l10n.Text, err
 		case !ok:
 			return "Destroyed %s.", nil
 		default:
-			return "", l10n.Errorf("it failed to stop; `%s` says why", mjCommand("sessions --session "+sessionID))
+			return "", l10n.Errorf("it failed to stop; `%s` says why", core.MjCommand("sessions --session "+sessionID))
 		}
 	}
 }
@@ -2151,8 +2145,8 @@ func promptMoveConfirmation(ctx context.Context, preparation *core.MovePreparati
 			fmt.Fprintln(os.Stderr, l10n.Count(len(queued), "Queued work (%d command):", "Queued work (%d commands):", len(queued)))
 			for index, command := range queued {
 				kind, text := l10n.Tc("queued command kind", "prompt"), queuedContentText(command.Content)
-				if setConfig, ok := command.Kind.(core.QueuedCommandKindSetConfig); ok {
-					kind, text = l10n.Tc("queued command kind", "config"), core.ConfigCommandText(setConfig.Key, setConfig.Value)
+				if config := core.CanonicalQueueKind(command.Kind); !config.IsPrompt() {
+					kind, text = l10n.Tc("queued command kind", "config"), config.ConfigText()
 				}
 				text = strings.ReplaceAll(text, "\n", " ")
 				if runes := []rune(text); len(runes) > 180 {
@@ -2170,8 +2164,8 @@ func promptMoveConfirmation(ctx context.Context, preparation *core.MovePreparati
 	return confirmMovePrompt(ctx)
 }
 
-// queuedContentText is a queued prompt's text, as
-// core.MaterializedContentText reads its content blocks.
+// queuedContentText is a queued prompt's text as drawn, from the content
+// blocks core.MaterializedContentText reads.
 func queuedContentText(content []any) string {
 	blocks := make([]json.RawMessage, 0, len(content))
 	for _, block := range content {
@@ -2181,7 +2175,7 @@ func queuedContentText(content []any) string {
 		}
 		blocks = append(blocks, encoded)
 	}
-	return core.MaterializedContentText(blocks)
+	return core.SanitizeTerminalText(core.MaterializedContentText(blocks))
 }
 
 // confirmMovePrompt asks `Continue? [y/N]` on standard error and reads the
@@ -3046,7 +3040,7 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 			fmt.Println(l10n.T("Mjolnir daemon stopped."))
 			return nil
 		}
-		printReportLine(l10n.F("Mjolnir daemon stopped; detached workers remain active. `%s` suspends them too.", mjCommand("daemon stop --suspend-sessions")))
+		printReportLine(l10n.F("Mjolnir daemon stopped; detached workers remain active. `%s` suspends them too.", core.MjCommand("daemon stop --suspend-sessions")))
 	case daemonCommandFence:
 		outcome, err := fenceStore(ctx, command.args.to, command.args.note)
 		if err != nil {
@@ -3059,7 +3053,7 @@ func runDaemonCommand(ctx context.Context, args daemonArgs) error {
 			printReportLine(l10n.F("Replaced an earlier fence to %s.", outcome.replaced.Destination))
 		}
 		printReportLine(l10n.F("Fenced the store in %s to %s. No daemon will start on it, and clients will not spawn one, until `%s`. Detached workers keep running.",
-			outcome.fence.FencedDataDir, outcome.fence.Destination, mjCommand("daemon unfence")))
+			outcome.fence.FencedDataDir, outcome.fence.Destination, core.MjCommand("daemon unfence")))
 	case daemonCommandUnfence:
 		previous, err := unfenceStore(ctx)
 		if err != nil {
@@ -3262,6 +3256,16 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 			if candidate.Ownership != nil {
 				metadata = l10n.T("ownership verified")
 			}
+			// A worker whose records could not be read is neither a v1
+			// resource nor adoptable; the scan's warning says why.
+			if candidate.Unread != nil {
+				switch candidate.Unread.Record {
+				case core.RecoveryRecordOwnership:
+					metadata = l10n.T("ownership marker unreadable; cannot be adopted")
+				case core.RecoveryRecordWorkspace:
+					metadata = l10n.T("ownership verified; workspace record unreadable; cannot be adopted")
+				}
+			}
 			// A resource left behind by a session Mjolnir still tracks
 			// cannot be adopted under that session id, so say which of the
 			// two recovery actions applies to it.
@@ -3276,8 +3280,10 @@ func runRecover(ctx context.Context, args recoverArgs) error {
 		}
 		guessed := false
 		for _, candidate := range scan.Candidates {
-			// Only adopting a worker acts on the target and the guess.
-			if candidate.TrackedSession != nil {
+			// Only adopting a worker acts on the target and the guess, and
+			// neither a tracked session's resource nor a worker whose records
+			// could not be read can be adopted.
+			if candidate.TrackedSession != nil || candidate.Unread != nil {
 				continue
 			}
 			if len(candidate.OtherTargets) != 0 {

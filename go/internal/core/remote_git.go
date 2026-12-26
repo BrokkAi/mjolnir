@@ -120,16 +120,54 @@ func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*wire)(s))
 }
 
+// ResolvedGitSource is the network source a repository resolves to and, for
+// a checkout on this machine, where it was read. Only Network is stored or
+// sent: a checkout's configuration applies only where the checkout is.
+type ResolvedGitSource struct {
+	Network NetworkGitSource
+	// Checkout and Remote name the checkout and the remote whose fetch URL
+	// Network holds. Both are empty when no checkout configures the source,
+	// as for a GitHub repository.
+	Checkout string
+	Remote   string
+}
+
+// DefaultBranch asks the server for the branch its symbolic `HEAD` names.
+//
+// A remote read from a checkout is asked by name inside that checkout, as a
+// fetch there asks it: with the checkout's configuration, such as an
+// `http.extraHeader` holding its credentials, and with its URL rewritten
+// once. Network's fetch URL has already been rewritten, and asking it again
+// would rewrite it again. A source without a checkout is asked by URL.
+//
+// This is the only network operation in this module. The supplied executor
+// owns its timeout, cancellation, and subprocess supervision; this function
+// only makes the command noninteractive and parses its bounded result.
+func (s *ResolvedGitSource) DefaultBranch(executor CommandExecutor) (string, error) {
+	if s.Checkout == "" || s.Remote == "" {
+		return probeDefaultBranch("", s.Network.FetchURL, s.Network.FetchURL, executor)
+	}
+	return probeDefaultBranch(s.Checkout, s.Remote, s.Network.FetchURL, executor)
+}
+
+func resolvedNetworkSource(fetch string, pushes []string) NetworkGitSource {
+	clean := make([]string, len(pushes))
+	for i, push := range pushes {
+		clean[i] = RedactOriginCredentials(push)
+	}
+	return NetworkGitSource{FetchURL: RedactOriginCredentials(fetch), PushURLs: clean}
+}
+
 // ResolveRepository resolves a configured repository without contacting its
 // server.
 //
 // GitHub's `owner/repository` shorthand is expanded to the HTTPS clone URL.
 // The default branch is intentionally not inferred here; callers that need
-// it must make the separate DefaultBranch request.
+// it must make the separate ResolvedGitSource.DefaultBranch request.
 func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
 	source, err := resolveRepository(repository, executor)
 	if err == nil || repository.Local == nil || repository.Github != nil {
-		return source, err
+		return source.Network, err
 	}
 	// A checkout the person must fix, including tracking this caller cannot
 	// offer to repair, is refused so the reason travels to whoever asked for
@@ -148,38 +186,28 @@ func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 
 // resolveRepository is ResolveRepository with a local checkout's failures as
 // localCheckoutSource classifies them.
-func resolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
+func resolveRepository(repository *ProjectRepository, executor CommandExecutor) (ResolvedGitSource, error) {
 	if repository.GitRef != nil {
-		return NetworkGitSource{}, fmt.Errorf("repository %s sets obsolete `git_ref`; remove it so Hel can resolve the remote default branch", debugString(repository.ID))
+		return ResolvedGitSource{}, fmt.Errorf("repository %s sets obsolete `git_ref`; remove it so Hel can resolve the remote default branch", debugString(repository.ID))
 	}
 	switch {
 	case repository.Github != nil && repository.Local == nil:
 		fetchURL, err := ExpandGithubSource(*repository.Github)
 		if err != nil {
-			return NetworkGitSource{}, err
+			return ResolvedGitSource{}, err
 		}
-		return NetworkGitSource{FetchURL: fetchURL, PushURLs: []string{fetchURL}}, nil
+		return ResolvedGitSource{Network: resolvedNetworkSource(fetchURL, []string{fetchURL})}, nil
 	case repository.Github == nil && repository.Local != nil:
 		return localCheckoutSource(repository, executor)
 	case repository.Github == nil && repository.Local == nil:
-		return NetworkGitSource{}, fmt.Errorf("repository %s has no configured Git source", debugString(repository.ID))
+		return ResolvedGitSource{}, fmt.Errorf("repository %s has no configured Git source", debugString(repository.ID))
 	}
-	return NetworkGitSource{}, fmt.Errorf("repository %s must configure exactly one of `github` or `local`", debugString(repository.ID))
+	return ResolvedGitSource{}, fmt.Errorf("repository %s must configure exactly one of `github` or `local`", debugString(repository.ID))
 }
 
 // githubCredentialHelper answers Git's credential request for github.com
 // from GH_TOKEN or GITHUB_TOKEN, then the GitHub CLI.
 const githubCredentialHelper = `credential.https://github.com.helper=!f() { if [ "$1" = get ] && [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]; then printf '%s\n' username=x-access-token "password=${GH_TOKEN:-$GITHUB_TOKEN}"; else gh auth git-credential "$@"; fi; }; f`
-
-// DefaultBranch asks the configured server for the branch its symbolic
-// `HEAD` names.
-//
-// This is the only network operation in this module. The supplied executor
-// owns its timeout, cancellation, and subprocess supervision; this function
-// only makes the command noninteractive and parses its bounded result.
-func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, error) {
-	return probeDefaultBranch("", source.FetchURL, source.FetchURL, executor)
-}
 
 // probeDefaultBranch asks repository, a URL, or the name of a remote of
 // checkout when checkout is not empty, for the branch its HEAD names.
@@ -199,18 +227,22 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 	if checkout != "" {
 		args = append([]string{"-C", checkout}, args...)
 	}
-	command := UnattendedRemoteGit(fetchURL, args).WithPurpose("resolve remote default branch")
+	command, err := UnattendedRemoteGit(fetchURL, args, executor)
+	if err != nil {
+		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), RedactGitDiagnostic(err.Error(), fetchURL))
+	}
+	command = command.WithPurpose("resolve remote default branch")
 
 	output, err := executor.Execute(&command)
 	if err != nil {
-		detail := sanitizeDiagnostic(err.Error(), fetchURL)
+		detail := RedactGitDiagnostic(err.Error(), fetchURL)
 		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), detail)
 	}
 	if executor.CancellationRequested() {
 		return "", fmt.Errorf("%w while resolving the remote default branch", ErrOperationCancelled)
 	}
 	if output.Status != 0 {
-		detail := sanitizeDiagnostic(strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")), fetchURL)
+		detail := RedactGitDiagnostic(strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")), fetchURL)
 		if detail == "" {
 			return "", fmt.Errorf("could not resolve the default branch from %s (Git exited with status %d)", DisplayURL(fetchURL), output.Status)
 		}
@@ -223,16 +255,19 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 	return branch, nil
 }
 
-// UnattendedRemoteGit scopes GitHub token/CLI authentication to one
-// command. url is the URL Git reaches, even when args name a remote; use
-// DisplayURL for diagnostics.
-func UnattendedRemoteGit(url string, args []string) CommandSpec {
+// UnattendedRemoteGit is a Git command that reaches url, to run through
+// executor with no one present (UnattendedNetworkGit), with GitHub token/CLI
+// authentication scoped to it. url is the URL Git reaches, even when args
+// name a remote; use DisplayURL for diagnostics.
+func UnattendedRemoteGit(url string, args []string, executor CommandExecutor) (CommandSpec, error) {
 	command := NewCommandSpec("git", args)
 	if parsed, ok := parseRustURL(url); ok && parsed.scheme == "https" && parsed.hasHost && parsed.host == "github.com" {
 		command.Args = append([]string{"-c", githubCredentialHelper}, command.Args...)
 	}
-	UnattendedGitEnvironment(&command)
-	return command
+	if err := UnattendedNetworkGit(&command, executor); err != nil {
+		return CommandSpec{}, err
+	}
+	return command, nil
 }
 
 // ValidateNetworkURL validates that a Git endpoint uses a network transport.
@@ -246,9 +281,10 @@ func ValidateNetworkURL(url string) error {
 	return err
 }
 
-// ProjectSource parses a project source and removes HTTP userinfo before it
-// can be saved. It returns the accepted spelling verbatim except for its
-// HTTP credentials; stripped reports that credentials were removed (Rust's
+// ProjectSource parses a project source and removes URL credentials (the
+// userinfo of an HTTP(S) URL, the password of any other) before it can be
+// saved. It returns the accepted spelling verbatim except for those
+// credentials; stripped reports that credentials were removed (Rust's
 // Cow::Owned).
 func ProjectSource(source string, shorthand Shorthand) (accepted string, stripped bool, err error) {
 	source = strings.TrimSpace(source)
@@ -301,12 +337,13 @@ func ProjectSourceName(source string) (string, bool) {
 	return name, true
 }
 
-const HTTPUserinfoRemoved = "Removed credentials from the HTTP Git URL. Configure Git credentials on the target."
+const GitURLCredentialsRemoved = "Removed credentials from the Git URL. Configure Git credentials on the target."
 
-// networkURL validates a network Git URL. With stripHTTPUserinfo it removes
-// the userinfo of an HTTP(S) URL, keeping the rest exactly as entered;
+// networkURL validates a network Git URL. With stripCredentials it removes
+// what RedactOriginCredentials removes, the userinfo of an HTTP(S) URL and
+// the password of any other URL, keeping the rest exactly as entered;
 // stripped reports that it did (Rust's Cow::Owned).
-func networkURL(url string, stripHTTPUserinfo bool) (accepted string, stripped bool, err error) {
+func networkURL(url string, stripCredentials bool) (accepted string, stripped bool, err error) {
 	value := strings.TrimSpace(url)
 	if value == "" {
 		return "", false, l10n.NewError("Git URL is empty")
@@ -346,17 +383,9 @@ func networkURL(url string, stripHTTPUserinfo bool) (accepted string, stripped b
 		if !parsed.hasHost {
 			return "", false, l10n.NewError("Git URL %s does not use a supported network transport", DisplayURL(value))
 		}
-		if stripHTTPUserinfo && (scheme == "http" || scheme == "https") {
-			// Keep the path, query, fragment and escape spelling exactly as
-			// entered. The parsed URL establishes its transport and host.
-			_, endpoint, _ := strings.Cut(value, "://")
-			authority := strings.TrimLeft(endpoint, `/\`)
-			start := len(value) - len(authority)
-			if end := strings.IndexAny(authority, `/?#\`); end >= 0 {
-				authority = authority[:end]
-			}
-			if at := strings.LastIndex(authority, "@"); at >= 0 {
-				return value[:start] + value[start+at+1:], true, nil
+		if stripCredentials {
+			if clean, stripped := parsed.withoutCredentials(); stripped {
+				return clean, true, nil
 			}
 		}
 		return value, false, nil
@@ -432,10 +461,37 @@ func asciiEqualFold(left, right string) bool {
 	return len(left) == len(right) && ASCIILowercase(left) == ASCIILowercase(right)
 }
 
-// DisplayURL returns a URL suitable for diagnostics or persistence in
-// user-visible state. Userinfo is removed from both URL and scp-style SSH
-// spellings.
+// DisplayURL is a Git URL for people to read: diagnostics, errors, previews
+// and links. It removes the userinfo of a URL or scp-style SSH spelling and
+// the query and fragment of an HTTP(S) URL, where a fetch URL can carry an
+// access token. Git passes a `?` or `#` in any other spelling to the server
+// as part of the path, so those are kept.
 func DisplayURL(url string) string {
+	display := withoutUserinfo(url)
+	if start := httpQueryStart(display); start >= 0 {
+		display = display[:start]
+	}
+	return display
+}
+
+// httpQueryStart is where the query or fragment of an HTTP(S) URL begins in
+// url, or -1 when url is not HTTP(S) or has neither.
+func httpQueryStart(url string) int {
+	scheme, rest, found := strings.Cut(url, "://")
+	if !found || (!asciiEqualFold(scheme, "http") && !asciiEqualFold(scheme, "https")) {
+		return -1
+	}
+	if end := strings.IndexAny(rest, "?#"); end >= 0 {
+		return len(scheme) + len("://") + end
+	}
+	return -1
+}
+
+// withoutUserinfo removes the userinfo of a URL, as the URL parser
+// serializes it, or of an scp-style SSH spelling. Stored repository identity
+// keys are built from it, so it keeps a URL's query and fragment; show
+// DisplayURL instead.
+func withoutUserinfo(url string) string {
 	if parsed, ok := parseRustURL(url); ok {
 		parsed.username = ""
 		parsed.password = nil
@@ -461,29 +517,34 @@ func DisplayURL(url string) string {
 	return url
 }
 
-// DisplayRepositoryURL is DisplayURL without a URL's query or fragment, for
-// a link that names a repository: a fetch URL can carry an access token in
-// its query. An scp-style SSH spelling has neither, and a `#` in its path is
-// part of the path.
-func DisplayRepositoryURL(url string) string {
-	schemeEnd := strings.Index(url, "://")
-	if schemeEnd < 0 {
-		return DisplayURL(url)
+// RedactGitDiagnostic is text from Git, or an error about running it, with
+// source shown as DisplayURL shows it. Git names a URL in its own messages
+// without the userinfo or the fragment and with `/` or `/info/refs`
+// appended, so the parts of an HTTP(S) URL's address, query and fragment are
+// each replaced wherever they appear.
+func RedactGitDiagnostic(text string, source string) string {
+	display := DisplayURL(source)
+	text = strings.ReplaceAll(text, source, display)
+	start := httpQueryStart(source)
+	if start < 0 {
+		return text
 	}
-	if parsed, ok := parseRustURL(url); ok {
-		parsed.username = ""
-		parsed.password = nil
-		parsed.query = nil
-		parsed.fragment = nil
-		return parsed.String()
+	if address := source[:start]; address != display {
+		text = strings.ReplaceAll(text, address, display)
 	}
-	display := DisplayURL(url)
-	if schemeEnd = strings.Index(display, "://"); schemeEnd >= 0 {
-		if end := strings.IndexAny(display[schemeEnd+3:], "?#"); end >= 0 {
-			display = display[:schemeEnd+3+end]
+	// A lone `?` or `#` is no secret, and removing it everywhere would garble the text.
+	remove := func(part string) {
+		if len(part) > 1 {
+			text = strings.ReplaceAll(text, part, "")
 		}
 	}
-	return display
+	tail := source[start:]
+	remove(tail)
+	if query, fragment, both := strings.Cut(tail, "#"); both {
+		remove(query)
+		remove("#" + fragment)
+	}
+	return text
 }
 
 func ExpandGithubSource(source string) (string, error) {
@@ -934,10 +995,6 @@ func isWindowsAbsolutePath(value string) bool {
 		value[1] == ':' && (value[2] == '/' || value[2] == '\\')
 }
 
-func sanitizeDiagnostic(text string, source string) string {
-	return strings.ReplaceAll(text, source, DisplayURL(source))
-}
-
 // rustURL is a URL as Rust's `url` crate (the WHATWG URL standard) parses
 // it, for the parts this module reads: the scheme and host lowercased where
 // the standard does, a scheme's default port dropped, dot segments resolved,
@@ -956,6 +1013,39 @@ type rustURL struct {
 	path         string
 	query        *string
 	fragment     *string
+	// text is the input as parsed, after leading and trailing spaces and
+	// every tab and newline were removed; userinfo locates the authority's
+	// `userinfo@` in it, nil when the authority has none.
+	text     string
+	userinfo *urlUserinfoSpan
+}
+
+// urlUserinfoSpan is where `userinfo@` lies in rustURL.text: start is its
+// first byte, colon the first `:` in it (-1 without one) and at the `@`
+// that ends it.
+type urlUserinfoSpan struct{ start, colon, at int }
+
+// withoutCredentials is the parsed text with its credentials removed and
+// every other byte as given: the userinfo of an HTTP(S) URL, and the
+// password of any other URL (with the `@` too when its login is empty). An
+// SSH login is an account, not a secret, and an empty password is no
+// password. stripped is false when there is nothing to remove.
+func (u *rustURL) withoutCredentials() (text string, stripped bool) {
+	info := u.userinfo
+	if info == nil || !u.hasHost || u.host == "" || u.scheme == "file" {
+		return "", false
+	}
+	switch {
+	case u.scheme == "http" || u.scheme == "https":
+		if u.username == "" && u.password == nil {
+			return "", false
+		}
+	case u.password == nil:
+		return "", false
+	case u.username != "":
+		return u.text[:info.colon] + u.text[info.at:], true
+	}
+	return u.text[:info.start] + u.text[info.at+1:], true
 }
 
 func (u *rustURL) String() string {
@@ -996,10 +1086,7 @@ func parseRustURL(input string) (*rustURL, bool) {
 	return url, err == nil
 }
 
-// URL is a URL as Rust's `url::Url::parse` reads it and `Url::to_string`
-// writes it. Crates above core that call the url crate directly (the
-// checkpoint archive's origin redaction) use it, so every port of url::Url
-// shares the one parser above.
+// URL exposes the parsed scheme for Git rewrite prefixes.
 type URL struct{ parsed *rustURL }
 
 // ParseURL is `url::Url::parse`; ok is false for text the url crate rejects.
@@ -1014,44 +1101,32 @@ func ParseURL(text string) (URL, bool) {
 // Scheme is `Url::scheme`, lowercased as the standard does.
 func (u URL) Scheme() string { return u.parsed.scheme }
 
-// Username is `Url::username`, percent-encoded; empty when there is none.
-func (u URL) Username() string { return u.parsed.username }
-
-// Password is `Url::password`; an empty password is no password.
-func (u URL) Password() (string, bool) {
-	if u.parsed.password == nil {
-		return "", false
+// OriginContainsCredentials reports whether a Git origin carries a password
+// or an HTTP(S) user name. An SSH login alone is not a credential.
+func OriginContainsCredentials(origin string) bool {
+	u, ok := parseRustURL(origin)
+	if !ok {
+		return false
 	}
-	return *u.parsed.password, true
+	_, stripped := u.withoutCredentials()
+	return stripped
 }
 
-// WithoutCredentials is the URL after `set_username("")` and
-// `set_password(None)`. ok is false where the url crate refuses both: a URL
-// without a host, with an empty host, or with the file scheme.
-func (u URL) WithoutCredentials() (URL, bool) {
-	if !u.parsed.hasHost || u.parsed.host == "" || u.parsed.scheme == "file" {
-		return URL{}, false
+// RedactOriginCredentials removes embedded credentials from a Git origin
+// before Mjolnir records or uses it: the password of any URL, and also the
+// user name of an HTTP(S) one. An SSH login without a password is kept. Text
+// with nothing to remove, including text the URL parser rejects such as an
+// scp-style address, is returned exactly as given; so is everything around
+// the credentials, because a rewritten path or host can name another
+// repository.
+func RedactOriginCredentials(origin string) string {
+	if u, ok := parseRustURL(origin); ok {
+		if clean, stripped := u.withoutCredentials(); stripped {
+			return clean
+		}
 	}
-	redacted := *u.parsed
-	redacted.username = ""
-	redacted.password = nil
-	return URL{parsed: &redacted}, true
+	return origin
 }
-
-// WithoutPassword is the URL after `set_password(None)`. ok is false where
-// the url crate refuses it: a URL without a host, with an empty host, or
-// with the file scheme.
-func (u URL) WithoutPassword() (URL, bool) {
-	if !u.parsed.hasHost || u.parsed.host == "" || u.parsed.scheme == "file" {
-		return URL{}, false
-	}
-	redacted := *u.parsed
-	redacted.password = nil
-	return URL{parsed: &redacted}, true
-}
-
-// String is `Url::to_string`.
-func (u URL) String() string { return u.parsed.String() }
 
 // rustURLDefaultPorts is the WHATWG special schemes and their default ports;
 // `file` is special and has none.
@@ -1086,7 +1161,7 @@ func parseRustURLWithError(input string) (*rustURL, error) {
 			return nil, errors.New("relative URL without a base")
 		}
 	}
-	url := &rustURL{scheme: ASCIILowercase(input[:colon])}
+	url := &rustURL{scheme: ASCIILowercase(input[:colon]), text: input}
 	rest := input[colon+1:]
 	special := rustURLIsSpecial(url.scheme)
 
@@ -1112,12 +1187,14 @@ func parseRustURLWithError(input string) (*rustURL, error) {
 	case special && url.scheme != "file":
 		// A special URL always has an authority, however many slashes
 		// precede it.
-		rest = strings.TrimLeft(rest, "/")
+		trimmed := strings.TrimLeft(rest, "/")
+		start := colon + 1 + len(rest) - len(trimmed)
+		rest = trimmed
 		authority, path := rest, ""
 		if slash := strings.Index(rest, "/"); slash >= 0 {
 			authority, path = rest[:slash], rest[slash:]
 		}
-		if err := url.parseAuthority(authority, true); err != nil {
+		if err := url.parseAuthority(authority, start, true); err != nil {
 			return nil, err
 		}
 		if !url.hasHost {
@@ -1137,7 +1214,7 @@ func parseRustURLWithError(input string) (*rustURL, error) {
 			url.path = resolveURLPath(path, true)
 			break
 		}
-		if err := url.parseAuthority(authority, false); err != nil {
+		if err := url.parseAuthority(authority, colon+3, false); err != nil {
 			return nil, err
 		}
 		if path != "" {
@@ -1160,13 +1237,19 @@ func parseRustURLWithError(input string) (*rustURL, error) {
 	return url, nil
 }
 
-// parseAuthority reads `[userinfo@]host[:port]`.
-func (u *rustURL) parseAuthority(authority string, special bool) error {
+// parseAuthority reads `[userinfo@]host[:port]`, which starts at byte start
+// of u.text.
+func (u *rustURL) parseAuthority(authority string, start int, special bool) error {
 	u.hasAuthority = true
 	hostPort := authority
 	if at := strings.LastIndex(authority, "@"); at >= 0 {
 		userinfo := authority[:at]
 		hostPort = authority[at+1:]
+		span := urlUserinfoSpan{start: start, colon: -1, at: start + at}
+		if colon := strings.Index(userinfo, ":"); colon >= 0 {
+			span.colon = start + colon
+		}
+		u.userinfo = &span
 		username, password, hasPassword := strings.Cut(userinfo, ":")
 		u.username = percentEncodeURL(username, urlUserinfoSet)
 		if hasPassword {

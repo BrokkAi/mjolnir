@@ -1048,9 +1048,10 @@ func (d *bridgeDriver) createTerminal(ctx context.Context, request schema.Create
 			terminal := core.ActiveAgentTerminal{
 				TerminalID: terminalID, Command: command, StartedAtMs: startedAtMs,
 			}
-			if err := RelayWriteValue(owner, func(relay *DurableRelay) error {
+			record, closed := RelayTryWriteValue(owner, func(relay *DurableRelay) error {
 				return relay.AgentTerminalStarted(terminal)
-			}); err != nil {
+			})
+			if err := cmp.Or(closed, record); err != nil {
 				return err
 			}
 			registered = true

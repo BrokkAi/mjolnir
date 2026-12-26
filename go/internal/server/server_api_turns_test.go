@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"net/http"
 	"net/http/httptest"
@@ -472,6 +473,58 @@ func TestAReviewThatCannotStartIsAConflictWithItsReason(t *testing.T) {
 	}
 }
 
+// A review the daemon refuses because an upgrade handoff is underway answers
+// as every other handoff does, in the reader's language, so the client asks
+// the next daemon instead of reporting a conflict.
+func TestAReviewRefusedByAnUpgradeHandoffAnswersTheHandoff(t *testing.T) {
+	handoff, ok := core.RefusalOf(core.UpgradeHandoffWaitingRefusal())
+	if !ok {
+		t.Fatal("the handoff refusal is not a refusal")
+	}
+	for _, test := range []struct{ language, message string }{
+		{"en", "the Mjolnir daemon is being replaced by an upgrade; ask again"},
+		{"fr", "le démon Mjolnir est remplacé par une mise à niveau ; refaites la demande"},
+		{"es", "el daemon de Mjolnir se está reemplazando por una actualización; vuelve a pedirlo"},
+	} {
+		t.Run(test.language, func(t *testing.T) {
+			app, server := apiApp(t, &FakeBackend{}, nil)
+			done := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/review",
+				map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": test.language}, "")
+			receiveAction(t, server.actions).Reply.Send(ActionOutcomeRefused{Refusal: handoff})
+			response := awaitResponse(t, done)
+			if response.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503: %s", response.Code, response.Body.String())
+			}
+			if got := response.Header().Get("Retry-After"); got != "1" {
+				t.Fatalf("Retry-After = %q, want 1", got)
+			}
+			if got := response.Header().Get(UpgradeHeader); got != "pending" {
+				t.Fatalf("%s = %q, want pending", UpgradeHeader, got)
+			}
+			want, err := json.Marshal(map[string]string{"error": test.message, "code": DaemonHandoffCode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireJSONEqual(t, response.Body.String(), string(want))
+		})
+	}
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	listener := httptest.NewServer(app)
+	defer listener.Close()
+	daemon, err := client.NewHttpDaemonClient(listener.URL, "test-api-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := spawnRequest(func() error {
+		return daemon.StartTurnReview(context.Background(), "session-1")
+	})
+	receiveAction(t, server.actions).Reply.Send(ActionOutcomeRefused{Refusal: handoff})
+	var failure *client.HttpApiError
+	if err := response.Await(t); !errors.As(err, &failure) || !failure.IsHandoff() {
+		t.Fatalf("error = %v, want a handoff the client asks the next daemon about", err)
+	}
+}
+
 func TestReviewStatusReportsTheOpenReviewOrNone(t *testing.T) {
 	app, server := apiApp(t, &FakeBackend{}, nil)
 	get := func() *httptest.ResponseRecorder {
@@ -925,6 +978,43 @@ func TestNativeAgentHistoryFullPagePreservesTheBrowserContractAndCursor(t *testi
 	}
 }
 
+// The transcript API is data: agents read an agent's reply and thoughts
+// there exactly as written, escape sequences, controls and bidirectional
+// marks included. The history routes are drawn by the web viewer, which
+// shows text as it is, so they serve what a terminal would draw.
+func TestTheTranscriptKeepsAgentTextAsWrittenWhileHistoryRoutesServeItDrawn(t *testing.T) {
+	// The escape sequence is split across the two chunks.
+	first, second := "safe\x1b]52;c;Y2xpcGJvYXJk\x07\x1b[3", "1mred\x1b[0m\u202e\rend"
+	written, drawn := first+second, "safered\nend"
+	agent := turnsAgentItem("agent:4", 4, 4, first, second)
+	thought := turnsAgentItem("thought:5", 5, 5, first, second)
+	thought.Body = core.TranscriptBodyThought{Chunks: thought.Body.(core.TranscriptBodyAgent).Chunks}
+	items := []*core.TranscriptItem{agent, thought}
+	backend := &FakeBackend{
+		transcript:    &core.TranscriptPage{NextAfterSeq: 5, Items: items, LatestSeq: 5, Execution: core.MaterializedExecutionStateIdle{}},
+		history:       &core.TranscriptHistoryPage{Items: items, Frontier: 5},
+		nativeHistory: items,
+	}
+	app, _ := apiApp(t, backend, nil)
+	for _, route := range []struct{ path, want string }{
+		{"/api/v1/sessions/session-1/transcript", written},
+		{"/api/v1/sessions/session-1/history", drawn},
+		{"/api/v1/sessions/session-1/native-agents/child/history", drawn},
+	} {
+		response := turnsGet(app, route.path)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200: %s", route.path, response.Code, response.Body.String())
+		}
+		body := mustParse(t, response.Body.String())
+		for i, role := range []string{"agent", "thought"} {
+			turnsRequireJSON(t, body, mustMarshal(t, role), "items", i, "role")
+			if got := turnsValueAt(body, "items", i, "text"); got != route.want {
+				t.Errorf("%s: %s text = %q, want %q", route.path, role, got, route.want)
+			}
+		}
+	}
+}
+
 func TestSuspendResolveBlockersEndpointReturnsRefreshedPreflight(t *testing.T) {
 	app, _ := apiApp(t, &FakeBackend{}, nil)
 	response := request(app, http.MethodPost, "/api/v1/sessions/session-1/suspend-resolve-blockers", apiBearer, "")
@@ -946,103 +1036,217 @@ func TestSuspendResolveBlockersEndpointReturnsRefreshedPreflight(t *testing.T) {
 	}
 }
 
-// A browser reads why a session cannot suspend in its own language, and a
-// check the controller could not finish as just that, without the details of
-// why: a host path, Git's output or an SSH diagnostic. That answer is not the
-// handoff refusal, which a browser asks again after. A terminal, which
-// authenticates over loopback, reads the failure itself.
-func TestASuspendPreflightWordsItsRefusalAndHidesWhyItCouldNotCheck(t *testing.T) {
+// A browser reads why the controller refused a suspend preflight, a fix of
+// suspend blockers, a container upgrade preview, the project catalog, a file
+// upload, a file read, a session diff or a patch, branch or bundle export in
+// its own language, and an operation the controller could not
+// finish as just that, without the details of why: a host path, Git's output
+// or an SSH diagnostic. That answer is not the handoff refusal, which a browser asks
+// again after. A terminal, which authenticates over loopback, reads the
+// failure itself.
+func TestAControllerAnswerWordsItsRefusalAndHidesWhyItCouldNotComplete(t *testing.T) {
 	const diagnostic = "inventory repository /home/private/project: git status failed: ssh: connect to host builder.invalid port 22: Connection refused"
-	type answer = InnerResult[core.SuspendPreflight, PreflightFailureController]
-	for _, test := range []struct {
-		name     string
-		session  string
-		loopback bool
-		answer   func() (answer, error)
-		status   int
-		body     string
-		upgrade  string
-		answered bool
+	for _, endpoint := range []struct {
+		method, path, body string
+		// couldNot is the French answer to an operation that could not finish.
+		couldNot string
+		// readsSession: the route answers an unknown session before it asks.
+		readsSession bool
 	}{
-		{
-			name:    "refused",
-			session: "session-1",
-			answer: func() (answer, error) {
-				return answer{}, core.RefusalPreconditionf("Orchestrators with their own placement are not yet supported on Windows targets (#1791)").Wrap(errors.New(diagnostic))
-			},
-			status:   http.StatusConflict,
-			body:     `{"error":"Les orchestrateurs ayant leur propre emplacement ne sont pas encore disponibles sur les cibles Windows (#1791)"}`,
-			answered: true,
-		},
-		{
-			name:    "could not check",
-			session: "session-1",
-			answer: func() (answer, error) {
-				return InnerErr[core.SuspendPreflight](PreflightFailureController{Message: diagnostic}), nil
-			},
-			status:   http.StatusServiceUnavailable,
-			body:     `{"error":"le contrôleur n'a pas pu vérifier cette session"}`,
-			answered: true,
-		},
-		{
-			name:    "handoff",
-			session: "session-1",
-			answer: func() (answer, error) {
-				return answer{}, core.RefusalPreconditionf("daemon upgrade handoff is underway").WithCode(core.HandoffRefusalCode)
-			},
-			status:   http.StatusServiceUnavailable,
-			body:     `{"error":"le démon Mjolnir est remplacé par une mise à niveau ; refaites la demande","code":"daemon_handoff"}`,
-			upgrade:  "pending",
-			answered: true,
-		},
-		{
-			name:     "terminal",
-			session:  "session-1",
-			loopback: true,
-			answer: func() (answer, error) {
-				return answer{}, errors.New(diagnostic)
-			},
-			status:   http.StatusInternalServerError,
-			body:     `{"error":"` + diagnostic + `"}`,
-			answered: true,
-		},
-		{
-			name:    "unknown session",
-			session: "missing",
-			answer: func() (answer, error) {
-				return InnerOk[core.SuspendPreflight, PreflightFailureController](core.SuspendPreflight{}), nil
-			},
-			status: http.StatusNotFound,
-			body:   `{"error":"session inconnue"}`,
-		},
+		{http.MethodGet, "/api/v1/sessions/%s/suspend-preflight", "", "le contrôleur n'a pas pu vérifier cette session", true},
+		{http.MethodPost, "/api/v1/sessions/%s/suspend-resolve-blockers", "", "le contrôleur n'a pas pu corriger les blocages de suspension de cette session", false},
+		{http.MethodGet, "/api/v1/sessions/%s/container-upgrade", "", "le contrôleur n'a pas pu vérifier cette session", true},
+		{http.MethodGet, "/api/v1/projects", "", "contrôleur indisponible", false},
+		{http.MethodPost, "/api/v1/projects?retry=true", "", "contrôleur indisponible", false},
+		{http.MethodPut, "/api/v1/sessions/%s/files?path=a.txt", "", "le contrôleur n'a pas pu écrire ce fichier", true},
+		{http.MethodGet, "/api/v1/sessions/%s/files?path=a.txt", "", "le contrôleur n'a pas pu lire ce chemin", false},
+		{http.MethodGet, "/api/v1/sessions/%s/diff", "", "le contrôleur n'a pas pu lire les modifications de cette session", false},
+		{http.MethodPost, "/api/v1/sessions/%s/export", `{"kind":"patch"}`, "le contrôleur n'a pas pu exporter le patch de cette session", false},
+		{http.MethodPost, "/api/v1/sessions/%s/export", `{"kind":"branch","branch":"work"}`, "le contrôleur n'a pas pu faire le push de cette branche", false},
+		{http.MethodPost, "/api/v1/sessions/%s/export", `{"kind":"bundle"}`, "le contrôleur n'a pas pu créer de bundle git de cette session", false},
 	} {
-		t.Run(test.name, func(t *testing.T) {
-			answered := false
-			server := apiOptionsWithClientState(t, &FakeBackend{suspendPreflight: func(direct bool) (answer, error) {
-				answered = true
-				if direct != test.loopback {
-					t.Errorf("direct = %v, want %v", direct, test.loopback)
+		for _, test := range []struct {
+			name     string
+			session  string
+			loopback bool
+			failure  *PreflightFailureController
+			err      error
+			status   int
+			body     string
+			upgrade  string
+			answered bool
+		}{
+			{
+				name:     "refused",
+				session:  "session-1",
+				err:      core.RefusalPreconditionf("Orchestrators with their own placement are not yet supported on Windows targets (#1791)").Wrap(errors.New(diagnostic)),
+				status:   http.StatusConflict,
+				body:     `{"error":"Les orchestrateurs ayant leur propre emplacement ne sont pas encore disponibles sur les cibles Windows (#1791)"}`,
+				answered: true,
+			},
+			{
+				name:     "could not complete",
+				session:  "session-1",
+				failure:  &PreflightFailureController{Message: diagnostic},
+				status:   http.StatusServiceUnavailable,
+				body:     `{"error":"` + endpoint.couldNot + `"}`,
+				answered: true,
+			},
+			{
+				name:     "handoff",
+				session:  "session-1",
+				err:      core.RefusalPreconditionf("daemon upgrade handoff is underway").WithCode(core.HandoffRefusalCode),
+				status:   http.StatusServiceUnavailable,
+				body:     `{"error":"le démon Mjolnir est remplacé par une mise à niveau ; refaites la demande","code":"daemon_handoff"}`,
+				upgrade:  "pending",
+				answered: true,
+			},
+			{
+				name:     "terminal",
+				session:  "session-1",
+				loopback: true,
+				err:      errors.New(diagnostic),
+				status:   http.StatusInternalServerError,
+				body:     `{"error":"` + diagnostic + `"}`,
+				answered: true,
+			},
+			{
+				name:    "unknown session",
+				session: "missing",
+				status:  http.StatusNotFound,
+				body:    `{"error":"session inconnue"}`,
+			},
+		} {
+			path := endpoint.path
+			if strings.Contains(path, "%s") {
+				path = fmt.Sprintf(path, test.session)
+			} else if test.session != "session-1" {
+				continue
+			}
+			if test.name == "unknown session" && !endpoint.readsSession {
+				continue
+			}
+			t.Run(endpoint.method+" "+path+" "+endpoint.body+" "+test.name, func(t *testing.T) {
+				answered := false
+				server := apiOptionsWithClientState(t, &FakeBackend{controllerAnswer: func(direct bool) (*PreflightFailureController, error) {
+					answered = true
+					if direct != test.loopback {
+						t.Errorf("direct = %v, want %v", direct, test.loopback)
+					}
+					return test.failure, test.err
+				}}, func(snapshot *ViewerSnapshot) { firstSession(snapshot).IsIdle = true }, absentPreferencesPath(t), nil)
+				server.options.SetLoopbackToken("terminal-token")
+				authorization := apiBearer["Authorization"]
+				if test.loopback {
+					authorization = "Bearer terminal-token"
 				}
-				return test.answer()
-			}}, nil, absentPreferencesPath(t), nil)
-			server.options.SetLoopbackToken("terminal-token")
-			authorization := apiBearer["Authorization"]
-			if test.loopback {
-				authorization = "Bearer terminal-token"
-			}
-			response := getWith(serve(server.options), "/api/v1/sessions/"+test.session+"/suspend-preflight",
-				map[string]string{"Authorization": authorization, "Accept-Language": "fr"})
-			if response.Code != test.status {
-				t.Fatalf("status = %d, want %d: %s", response.Code, test.status, response.Body.String())
-			}
-			requireJSONEqual(t, response.Body.String(), test.body)
-			if got := response.Header().Get(UpgradeHeader); got != test.upgrade {
-				t.Errorf("%s = %q, want %q", UpgradeHeader, got, test.upgrade)
-			}
-			if answered != test.answered {
-				t.Errorf("the controller was asked: %v, want %v", answered, test.answered)
-			}
-		})
+				headers := map[string]string{"Authorization": authorization, "Accept-Language": "fr"}
+				if endpoint.body != "" {
+					headers["Content-Type"] = "application/json"
+				}
+				response := request(serve(server.options), endpoint.method, path, headers, endpoint.body)
+				if response.Code != test.status {
+					t.Fatalf("status = %d, want %d: %s", response.Code, test.status, response.Body.String())
+				}
+				requireJSONEqual(t, response.Body.String(), test.body)
+				if got := response.Header().Get(UpgradeHeader); got != test.upgrade {
+					t.Errorf("%s = %q, want %q", UpgradeHeader, got, test.upgrade)
+				}
+				if answered != test.answered {
+					t.Errorf("the controller was asked: %v, want %v", answered, test.answered)
+				}
+			})
+		}
+	}
+}
+
+// A browser reads a failed project discovery as how many errors it reported,
+// in its own language, beside the projects and locations that did load; the
+// host profile directories and error chains of the daemon's list are for a
+// terminal, which authenticates over loopback. Answering either, at once and
+// again, leaves the catalog the controller holds as it was.
+func TestAFailedProjectCatalogTellsABrowserOnlyHowManyErrorsDiscoveryReported(t *testing.T) {
+	diagnostics := []string{
+		"Claude profile /home/private/.claude: read recent projects: open /home/private/.claude/projects: permission denied",
+		"/home/private/work/app: git rev-parse failed: ssh: connect to host builder.invalid port 22: Connection refused",
+	}
+	catalog := core.ProjectCatalogView{
+		Projects: []core.SavedProject{{BundleID: "bundle-1", Name: "app"}},
+		Locations: []core.ProjectLocation{{
+			Host: "local", Directory: "/home/user/app", CheckoutRoot: "/home/user/app",
+			RepositoryRoot: "/home/user/app", SeenAt: "2026-12-26T00:00:00Z",
+		}},
+		Status: core.ProjectCatalogStatus{State: core.ProjectCatalogStateFailed, Errors: slices.Clone(diagnostics)},
+	}
+	wantProjects, err := json.Marshal(catalog.Projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLocations, err := json.Marshal(catalog.Locations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := apiOptionsWithClientState(t, &FakeBackend{projectCatalog: &catalog}, nil, absentPreferencesPath(t), nil)
+	server.options.SetLoopbackToken("terminal-token")
+	handler := serve(server.options)
+	type answer struct {
+		Projects  json.RawMessage `json:"projects"`
+		Locations json.RawMessage `json:"locations"`
+		Status    struct {
+			State  string   `json:"state"`
+			Errors []string `json:"errors"`
+		} `json:"status"`
+	}
+	type call struct {
+		name, method, path, authorization, language string
+		errors                                      []string
+	}
+	var calls []call
+	for _, endpoint := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/projects"},
+		{http.MethodPost, "/api/v1/projects?retry=true"},
+	} {
+		calls = append(calls,
+			call{"terminal", endpoint.method, endpoint.path, "Bearer terminal-token", "fr", diagnostics},
+			call{"browser en", endpoint.method, endpoint.path, apiBearer["Authorization"], "en",
+				[]string{"Project discovery reported 2 errors. See daemon logs for details."}},
+			call{"browser fr", endpoint.method, endpoint.path, apiBearer["Authorization"], "fr",
+				[]string{"La découverte des projets a signalé 2 erreurs. Consultez les journaux du démon pour plus de détails."}},
+		)
+	}
+	check := func(test call, response *httptest.ResponseRecorder) {
+		t.Helper()
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s %s %s: status = %d, want 200: %s", test.method, test.path, test.name, response.Code, response.Body.String())
+		}
+		var got answer
+		if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s %s %s: %v: %s", test.method, test.path, test.name, err, response.Body.String())
+		}
+		if got.Status.State != "failed" || !slices.Equal(got.Status.Errors, test.errors) {
+			t.Errorf("%s %s %s: status = %+v, want failed with %q", test.method, test.path, test.name, got.Status, test.errors)
+		}
+		requireJSONEqual(t, string(got.Projects), string(wantProjects))
+		requireJSONEqual(t, string(got.Locations), string(wantLocations))
+	}
+	send := func(test call) *httptest.ResponseRecorder {
+		return request(handler, test.method, test.path,
+			map[string]string{"Authorization": test.authorization, "Accept-Language": test.language}, "")
+	}
+	for _, test := range calls {
+		check(test, send(test))
+	}
+	inFlight := make([]*pending[*httptest.ResponseRecorder], 0, 4*len(calls))
+	for range 4 {
+		for _, test := range calls {
+			inFlight = append(inFlight, spawnRequest(func() *httptest.ResponseRecorder { return send(test) }))
+		}
+	}
+	for index, response := range inFlight {
+		check(calls[index%len(calls)], response.Await(t))
+	}
+	if !slices.Equal(catalog.Status.Errors, diagnostics) {
+		t.Errorf("the controller's catalog errors = %q, want %q", catalog.Status.Errors, diagnostics)
 	}
 }
 

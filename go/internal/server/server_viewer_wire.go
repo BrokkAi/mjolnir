@@ -495,11 +495,12 @@ func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cur
 // wireMetadata is the snapshot's metadata members as an ordered object.
 //
 // The notices and the questions in Priority are worded in language, the language
-// of the browser it is for.
+// of the browser it is for. The browser draws Priority's text as it is, so it is
+// drawn as the terminal draws it (PriorityItem.Drawn).
 func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
 	return serdeObject(snapshotMetadata{
-		PriorityNotifications:   snapshot.PriorityNotifications.In(language),
-		PriorityActivity:        snapshot.PriorityActivity.In(language),
+		PriorityNotifications:   snapshot.PriorityNotifications.In(language).Drawn(),
+		PriorityActivity:        snapshot.PriorityActivity.In(language).Drawn(),
 		OperatorAway:            snapshot.OperatorAway,
 		OperatorAwayRevision:    snapshot.OperatorAwayRevision,
 		AutoAfkMinutes:          snapshot.AutoAfkMinutes,
@@ -532,29 +533,18 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Lo
 // WireRowOf is `viewer_wire::row`: the session projected for a browser, with
 // interned members replaced by their keys.
 //
-// The session's failure sentence, its review, its pending questions and the
-// question on its card are worded in language, the language of the client the row is for.
+// The session's failure sentence, its review, its pending questions, the
+// question on its card and its preview are worded in language, the language
+// of the client the row is for.
 func WireRowOf(session *ViewerSession, language l10n.Localizer) (WireRow, error) {
 	return projectRow(session, isSummary(session), language)
 }
 
 func projectRow(session *ViewerSession, summary bool, language l10n.Localizer) (WireRow, error) {
-	shown := *session
-	shown.PendingElicitations = core.ElicitationsIn(session.PendingElicitations, language)
-	if card := session.NotificationCard; card != nil {
-		worded := card.In(language)
-		shown.NotificationCard = &worded
-	}
-	if session.TurnReview != nil {
-		worded := session.TurnReview.In(language)
-		shown.TurnReview = &worded
-	}
+	shown := session.shownIn(language, summary)
 	row, err := serdeObject(&shown, "viewer session")
 	if err != nil {
 		return WireRow{}, err
-	}
-	if worded, ok := session.LaunchErrorIn(language); ok {
-		row.Set("launch_error", worded)
 	}
 	if summary {
 		row = slices.DeleteFunc(row, func(member jsonvalue.Member) bool {

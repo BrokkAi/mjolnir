@@ -15,6 +15,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -41,7 +42,7 @@ func (a *CodexHistory) codexHome() (string, bool) {
 	if a.home != nil {
 		return *a.home, true
 	}
-	home, ok := homeDir()
+	home, ok := core.UserHome()
 	if !ok {
 		return "", false
 	}

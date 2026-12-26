@@ -28,6 +28,7 @@ import (
 	"math"
 	"reflect"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
@@ -824,7 +825,7 @@ func TranscriptBodyWords(body TranscriptBody) *l10n.Message {
 			return body.Words
 		}
 	case TranscriptBodyUser:
-		if body.Words != nil && SanitizeTerminalText(body.Words.English()) == MaterializedContentText(body.Content) {
+		if body.Words != nil && body.Words.English() == MaterializedContentText(body.Content) {
 			return body.Words
 		}
 	default:
@@ -1786,27 +1787,20 @@ func PlanStatusOf(status acp.PlanEntryStatus) PlanStatus {
 // sequences and every other draw control (see visible_text.go), turns a lone
 // carriage return into a line break, and keeps line feeds, tabs and all other
 // text, including the invisible runes emoji and translations need.
+//
+// It reads text rune by rune as []rune(text) would: an invalid byte is one
+// U+FFFD.
 func SanitizeTerminalText(text string) string {
 	var sanitized strings.Builder
 	sanitized.Grow(len(text))
-	chars := []rune(text)
-	for i := 0; i < len(chars); {
-		ch := chars[i]
-		i++
+	for i := 0; i < len(text); {
+		ch, size := utf8.DecodeRuneInString(text[i:])
+		i += size
 		switch {
 		case ch == '\x1b':
-			// One escape can end at the ESC introducing the next one, so keep
-			// consuming rather than recursing: transcript text is untrusted
-			// and may nest these arbitrarily deep.
-			for {
-				var more bool
-				i, more = consumeEscapeBody(chars, i)
-				if !more {
-					break
-				}
-			}
+			i, _ = consumeEscape(text, i)
 		case ch == '\r':
-			if i >= len(chars) || chars[i] != '\n' {
+			if i >= len(text) || text[i] != '\n' {
 				sanitized.WriteByte('\n')
 			}
 		case ch == '\n' || ch == '\t' || !drawControl(ch):
@@ -1816,10 +1810,32 @@ func SanitizeTerminalText(text string) string {
 	return sanitized.String()
 }
 
+// trailingOpenEscape is the escape sequence text leaves open at its end, as
+// its introducer ("" when none is open). Text that follows reads the same
+// after it as after all of text: no sequence depends on the bytes before its
+// terminator.
+//
+// Outside a sequence only an ESC changes what follows means, so it skips
+// from one ESC to the next and copies nothing: a long message costs one pass
+// and no allocation.
+func trailingOpenEscape(text string) string {
+	for i := 0; i < len(text); {
+		esc := strings.IndexByte(text[i:], '\x1b')
+		if esc < 0 {
+			return ""
+		}
+		var open string
+		if i, open = consumeEscape(text, i+esc+1); open != "" {
+			return open
+		}
+	}
+	return ""
+}
+
 // VisibleTextBlank says whether text draws nothing but white space: it is
 // empty once SanitizeTerminalText removes escape sequences and controls. It
-// decides which agent message is "the last one with text", so a message that
-// only resets a colour never stands in for the reply before it.
+// decides which agent message or prompt is "the last one with text", so a
+// message that only resets a colour never stands in for the one before it.
 func VisibleTextBlank(text string) bool {
 	return strings.TrimSpace(SanitizeTerminalText(text)) == ""
 }
@@ -1830,45 +1846,80 @@ func SanitizeTerminalLine(text string) string {
 	return strings.Join(strings.Fields(SanitizeTerminalText(text)), " ")
 }
 
+// consumeEscape consumes the escape sequences that follow an ESC ending at
+// byte i of text. It returns the next index and the introducer of the
+// sequence text ends inside ("" when none is open).
+//
+// One escape can end at the ESC introducing the next one, so it keeps
+// consuming rather than recursing: transcript text is untrusted and may nest
+// these arbitrarily deep.
+func consumeEscape(text string, i int) (int, string) {
+	for {
+		next, more, open := consumeEscapeBody(text, i)
+		if !more {
+			return next, open
+		}
+		i = next
+	}
+}
+
 // consumeEscapeBody consumes one escape sequence's body, after its
-// introducing ESC, from chars starting at index i. It returns the next index
-// and whether the body ended at another ESC, which introduces the next
-// sequence.
+// introducing ESC, from text starting at byte i. It returns the next index,
+// whether the body ended at another ESC, which introduces the next sequence,
+// and the sequence's introducer when text ends before it does.
+//
+// Every character that ends or shapes a sequence is ASCII, which never occurs
+// inside a multi-byte rune, so the bodies are read byte by byte. The one
+// character after ESC, and after a two-byte introducer, is a whole rune.
 //
 // Dropping the ESC alone is not enough: an OSC payload (a build tool setting
 // the window title) or the second byte of a charset selection would
 // otherwise reach the transcript as visible text.
-func consumeEscapeBody(chars []rune, i int) (int, bool) {
-	if i >= len(chars) || endsEscape(chars[i]) {
-		// A trailing ESC with nothing after it, or one a line ends.
-		return i, false
+func consumeEscapeBody(text string, i int) (int, bool, string) {
+	if i >= len(text) {
+		// A trailing ESC with nothing after it yet.
+		return i, false, "\x1b"
 	}
-	ch := chars[i]
-	i++
+	ch, size := utf8.DecodeRuneInString(text[i:])
+	if endsEscape(ch) {
+		// An ESC a line ends.
+		return i, false, ""
+	}
+	i += size
 	switch ch {
 	// CSI: parameter and intermediate bytes up to a final byte.
 	case '[':
-		for i < len(chars) && !endsEscape(chars[i]) {
-			final := chars[i]
+		for i < len(text) && !endsEscape(rune(text[i])) {
+			final := text[i]
 			i++
 			if final >= '@' && final <= '~' {
-				break
+				return i, false, ""
 			}
 		}
-		return i, false
+		if i >= len(text) {
+			return i, false, "\x1b["
+		}
+		return i, false, ""
 	// OSC, DCS, SOS, PM, and APC all carry a string payload.
 	case ']', 'P', 'X', '^', '_':
-		return consumeStringBody(chars, i)
+		next, more, ended := consumeStringBody(text, i)
+		if !ended {
+			return next, more, "\x1b" + string(ch)
+		}
+		return next, more, ""
 	// Two-byte sequences: charset selection (ESC ( B), ESC # 8, ESC SP F.
 	case '(', ')', '*', '+', '-', '.', '/', '#', '%', ' ':
-		if i < len(chars) && !endsEscape(chars[i]) {
-			i++
+		if i >= len(text) {
+			return i, false, "\x1b" + string(ch)
 		}
-		return i, false
+		if second, size := utf8.DecodeRuneInString(text[i:]); !endsEscape(second) {
+			i += size
+		}
+		return i, false, ""
 	}
 	// Everything else is a complete one-byte escape: ESC 7, ESC 8, ESC M,
 	// ESC =.
-	return i, false
+	return i, false, ""
 }
 
 // endsEscape is whether ch aborts an escape sequence: a line break or a
@@ -1880,22 +1931,28 @@ func endsEscape(ch rune) bool {
 
 // consumeStringBody consumes a string payload, which ends at BEL or at ST
 // (ESC \). A line break or a cancel control aborts it instead, so one
-// malformed OSC cannot swallow the rest of a transcript.
-func consumeStringBody(chars []rune, i int) (int, bool) {
-	for i < len(chars) {
+// malformed OSC cannot swallow the rest of a transcript. It reports whether
+// the payload ended before text did.
+func consumeStringBody(text string, i int) (int, bool, bool) {
+	for i < len(text) {
 		switch {
-		case endsEscape(chars[i]):
-			return i, false
-		case chars[i] == '\x07':
-			return i + 1, false
-		case chars[i] == '\x1b':
-			return i + 1, true
+		case endsEscape(rune(text[i])):
+			return i, false, true
+		case text[i] == '\x07':
+			return i + 1, false, true
+		case text[i] == '\x1b':
+			return i + 1, true, true
 		}
 		i++
 	}
-	return i, false
+	return i, false, false
 }
 
+// MaterializedContentText is the text of stored prompt content blocks exactly
+// as the user wrote it, without Mjolnir's hidden context. It is data: agents,
+// reviewers, the classifiers and prompt history read it, so it keeps escape
+// sequences and controls. Code that draws it, and the history index, apply
+// SanitizeTerminalText to the joined text, as for MaterializedChunksText.
 func MaterializedContentText(content []json.RawMessage) string {
 	texts := make([]string, 0, len(content))
 	for _, value := range content {
@@ -1979,17 +2036,17 @@ func materializedValueText(value json.RawMessage) string {
 	var block acp.ContentBlock
 	if err := json.Unmarshal(value, &block); err == nil {
 		if text, ok := ContentBlockText(&block); ok {
-			return SanitizeTerminalText(text)
+			return text
 		}
 	}
 	if text, ok := transcriptParse(value).(string); ok {
-		return SanitizeTerminalText(text)
+		return text
 	}
 	encoded, err := transcriptNormalizeValue(value)
 	if err != nil {
-		return SanitizeTerminalText("[content]")
+		return "[content]"
 	}
-	return SanitizeTerminalText(string(encoded))
+	return string(encoded)
 }
 
 // ToolStatusOf maps an ACP tool call status. (Rust tool_status; renamed

@@ -86,6 +86,18 @@ const BrowserLineBytes = 4 * 1024
 type TranscriptDisclosure struct {
 	Summary []string `json:"summary"`
 	Body    []string `json:"body"`
+	// Truncated says the notice left out part of what Summary lists. In
+	// ends Summary with a marker in the reader's language. Never sent.
+	Truncated bool `json:"-"`
+}
+
+// In is the disclosure as a reader of l's language is shown it.
+func (d TranscriptDisclosure) In(l l10n.Localizer) TranscriptDisclosure {
+	if d.Truncated {
+		d.Summary = append(slices.Clone(d.Summary), l.T("… [truncated]"))
+		d.Truncated = false
+	}
+	return d
 }
 
 // MarshalJSON writes empty lists as [], as serde writes the Vecs.
@@ -102,7 +114,7 @@ func (d TranscriptDisclosure) MarshalJSON() ([]byte, error) {
 }
 
 func transcriptDisclosureEqual(a, b TranscriptDisclosure) bool {
-	return slices.Equal(a.Summary, b.Summary) && slices.Equal(a.Body, b.Body)
+	return slices.Equal(a.Summary, b.Summary) && slices.Equal(a.Body, b.Body) && a.Truncated == b.Truncated
 }
 
 // reviewOverrideNoticeHeader opens the system notice a review override
@@ -110,12 +122,22 @@ func transcriptDisclosureEqual(a, b TranscriptDisclosure) bool {
 const reviewOverrideNoticeHeader = "Before-push review override requested by the agent. The agent declined to fix these findings:"
 
 // TranscriptDisclosures interprets system notices once for terminal and
-// browser disclosures.
-func TranscriptDisclosures(role core.ChatRole, lines []string) []TranscriptDisclosure {
-	if role != core.ChatRoleSystem || len(lines) == 0 {
+// browser disclosures. lines are what the reader is shown; words are the
+// entry's words, when it was recorded with them. A notice is recognized by its
+// English text, which is what the agent reads, so it is recognized in every
+// language. Each disclosure's Body is lines.
+func TranscriptDisclosures(role core.ChatRole, lines []string, words *l10n.Message) []TranscriptDisclosure {
+	if role != core.ChatRoleSystem {
 		return nil
 	}
-	switch lines[0] {
+	english := lines
+	if words != nil && !words.IsZero() {
+		english = rustLines(core.SanitizeTerminalText(words.English()))
+	}
+	if len(lines) == 0 || len(english) == 0 {
+		return nil
+	}
+	switch english[0] {
 	case "Mailbox events:":
 		var events []TranscriptDisclosure
 		for _, line := range lines[1:] {
@@ -132,7 +154,16 @@ func TranscriptDisclosures(role core.ChatRole, lines []string) []TranscriptDiscl
 		var findings []string
 		inFinding := false
 		truncated := false
-		for _, line := range lines[1:] {
+		// The English says where each finding starts and ends; what the
+		// reader is shown supplies the lines that continue one, so a line
+		// Mjolnir wrote there (a cut finding's last) is in their language.
+		shown := lines
+		if len(shown) != len(english) {
+			shown = english
+		}
+		for i := 1; i < len(english); i++ {
+			line := english[i]
+			// The final line of a cut list in review.DeclinedNotice.
 			if line == "…[overrides truncated]…" {
 				truncated = true
 				break
@@ -146,7 +177,7 @@ func TranscriptDisclosures(role core.ChatRole, lines []string) []TranscriptDiscl
 			} else if strings.HasPrefix(line, "  Reason: ") {
 				inFinding = false
 			} else if inFinding && len(findings) > 0 {
-				findings[len(findings)-1] += " " + line
+				findings[len(findings)-1] += " " + shown[i]
 			}
 		}
 		if len(findings) == 0 {
@@ -156,10 +187,7 @@ func TranscriptDisclosures(role core.ChatRole, lines []string) []TranscriptDiscl
 		for i, finding := range findings {
 			summary[i] = "- " + strings.Join(strings.Fields(finding), " ")
 		}
-		if truncated {
-			summary = append(summary, "…[overrides truncated]…")
-		}
-		return []TranscriptDisclosure{{Summary: summary, Body: slices.Clone(lines)}}
+		return []TranscriptDisclosure{{Summary: summary, Body: slices.Clone(lines), Truncated: truncated}}
 	}
 	return nil
 }
@@ -208,7 +236,7 @@ func HistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer) []Histor
 			recordedAt := item.CreatedAtMs
 			entry.RecordedAtMs = &recordedAt
 		} else {
-			entry.Text = transcript.TranscriptItemTextIn(item, l)
+			entry.Text = transcript.TranscriptItemDrawnTextIn(item, l)
 			if _, ok := item.Body.(core.TranscriptBodyUser); ok {
 				// Mjolnir sends some prompts itself: the label says who sent
 				// this one, as the live conversation does.
@@ -848,9 +876,9 @@ func browserLineWords(summary string, details []core.ToolDetail) l10n.Message {
 	shown := 0
 	// clip is text as the line shows it. Sanitizing never joins text to the
 	// line after it, so text followed by a line break is sanitized as when
-	// that break follows it. Text that does not fit keeps one character more
-	// than the room left, so the line is still clipped inside it. What it
-	// keeps is copied out of the sanitizer's buffer, which is as large as
+	// that break follows it. Text that does not fit is kept only past the
+	// room left (keepToClip), so the line is still clipped inside it. What
+	// it keeps is copied out of the sanitizer's buffer, which is as large as
 	// the whole output.
 	clip := func(text string, broken bool) string {
 		if broken {
@@ -862,12 +890,9 @@ func browserLineWords(summary string, details []core.ToolDetail) l10n.Message {
 			shown += len(text)
 			return strings.Clone(text)
 		}
-		end := BrowserLineBytes - shown + 1
-		for end < len(text) && !utf8.RuneStart(text[end]) {
-			end++
-		}
+		kept := keepToClip(text, BrowserLineBytes-shown)
 		shown = BrowserLineBytes + 1
-		return strings.Clone(text[:end])
+		return kept
 	}
 	words := l10n.Msg("%s", clip(summary, len(details) > 0))
 	// Each detail is the lines of core.ToolDetail.Message, decided by the
@@ -945,7 +970,7 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 	}
 	// Expanded notices retain the stored text, including long review
 	// paragraphs.
-	disclosures := TranscriptDisclosures(entry.Role, source)
+	disclosures := TranscriptDisclosures(entry.Role, source, entry.Words)
 	var commandID *string
 	if item := entry.Source.Item; item != nil {
 		if id, ok := strings.CutPrefix(item.StableID, "user:"); ok {
@@ -1031,13 +1056,14 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 	}
 }
 
-// browserLines is a row's lines as they are sent: whole for a message a person
-// or a session wrote, clipped for everything else.
+// browserLines is a row's lines as the projection keeps them: whole for a
+// message a person or a session wrote, and otherwise only as much as each
+// request needs to clip them in its reader's language (WordedIn).
 func browserLines(source []string, whole bool) []string {
 	lines := make([]string, len(source))
 	for i, line := range source {
 		if !whole {
-			line = TruncateBrowserLine(line)
+			line = keepToClip(line, BrowserLineBytes)
 		}
 		lines[i] = line
 	}
@@ -1280,16 +1306,37 @@ func parseRustUint32(text string) (uint32, error) {
 	}
 	return uint32(value), nil
 }
-func TruncateBrowserLine(line string) string {
+
+// TruncateBrowserLine is line as a reader of l's language is shown it: whole
+// when it fits BrowserLineBytes, otherwise as much of its start as fits whole
+// characters beside the marker in l, which says the rest is left out. The
+// marker's length depends on the language, so a line is clipped only once its
+// reader is known.
+func TruncateBrowserLine(l l10n.Localizer, line string) string {
 	if len(line) <= BrowserLineBytes {
 		return line
 	}
-	const suffix = "… [truncated]"
-	end := BrowserLineBytes - len(suffix)
+	marker := l.T("… [truncated]")
+	end := BrowserLineBytes - len(marker)
 	for !utf8.RuneStart(line[end]) {
 		end--
 	}
-	return line[:end] + suffix
+	return line[:end] + marker
+}
+
+// keepToClip is text, or when it is longer than room bytes a copy of its
+// start through the character that does not fit: everything
+// TruncateBrowserLine shows of it in any language, and still too long, so it
+// is still clipped. A copy, so a row does not keep a large output alive.
+func keepToClip(text string, room int) string {
+	if len(text) <= room {
+		return text
+	}
+	end := room + 1
+	for end < len(text) && !utf8.RuneStart(text[end]) {
+		end++
+	}
+	return strings.Clone(text[:end])
 }
 
 const ToolAwaitingApproval = "waiting for approval"
@@ -1686,8 +1733,18 @@ func (p *BrowserTranscriptProjector) ProjectWithDisplay(session *core.Materializ
 	return transcript
 }
 
+// SameRendering is whether two entries render the same for every reader,
+// whatever cursor they carry. Either may be nil.
+func (e *BrowserTranscriptEntry) SameRendering(other *BrowserTranscriptEntry) bool {
+	if e == nil || other == nil {
+		return e == other
+	}
+	return sameRendering(e, other)
+}
+
 // sameRendering is whether two published entries render the same, whatever
-// cursor they carry.
+// cursor they carry: every field the wire sends, and every field WordedIn
+// words them from for a reader.
 func sameRendering(previous, next *BrowserTranscriptEntry) bool {
 	return optionalStringEqual(previous.StableID, next.StableID) &&
 		optionalStringEqual(previous.CommandID, next.CommandID) &&
@@ -1705,6 +1762,8 @@ func sameRendering(previous, next *BrowserTranscriptEntry) bool {
 		previous.ToolDetailTrimmed == next.ToolDetailTrimmed &&
 		previous.ToolTitle == next.ToolTitle &&
 		reflect.DeepEqual(previous.Words, next.Words) &&
+		previous.WholeLines == next.WholeLines &&
+		reflect.DeepEqual(previous.LabelWords, next.LabelWords) &&
 		reflect.DeepEqual(previous.ToolTitleWords, next.ToolTitleWords) &&
 		reflect.DeepEqual(previous.LastLineWords, next.LastLineWords) &&
 		browserToolPreviewEqual(previous.ToolPreview, next.ToolPreview) &&

@@ -124,7 +124,7 @@ type ExactCheckout struct {
 // misses and checkout can reach the remote. githubToken and exactCheckout
 // are nil when absent. hostWorker puts mj-worker on an SSH container host,
 // which does the work there.
-func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.ProjectBundleSpec, mounts *[]core.AdditionalMount, githubToken *string, exactCheckout *ExactCheckout, hostWorker HostWorker, executor core.CommandExecutor) (*PreparedCloneCache, error) {
+func Prepare(target *core.TargetsTargetTemplate, sessionID string, bundle *core.ProjectBundleSpec, mounts *[]core.AdditionalMount, githubToken core.GithubTokenSource, exactCheckout *ExactCheckout, hostWorker HostWorker, executor core.CommandExecutor) (*PreparedCloneCache, error) {
 	host, hostOK := CacheHostForTarget(target)
 	engine, engineOK := target.ContainerEngine()
 	if !hostOK || !engineOK {
@@ -324,11 +324,11 @@ func MirrorRepoRelativePath(source string) string {
 
 const defaultStaleLockAttempts = 1500
 
-func prepareRepository(location cacheLocation, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken *string, executor core.CommandExecutor) error {
+func prepareRepository(location cacheLocation, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken core.GithubTokenSource, executor core.CommandExecutor) error {
 	return prepareRepositoryWithStaleCap(location, cacheRoot, engine, key, source, snapshot, cutoff, exact, githubToken, executor, defaultStaleLockAttempts)
 }
 
-func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken *string, executor core.CommandExecutor, staleCap int) error {
+func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, key, source, snapshot string, cutoff *core.HistoryCutoff, exact *string, githubToken core.GithubTokenSource, executor core.CommandExecutor, staleCap int) error {
 	exactRef := ""
 	if exact != nil {
 		if !core.IsObjectID(*exact) {
@@ -336,13 +336,12 @@ func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, ke
 		}
 		exactRef = core.HostSnapshotExactRefs + "/" + *exact
 	}
-	var token *string
-	if githubToken != nil && core.IsGithubHTTPSURL(source) {
-		token = githubToken
+	if !core.IsGithubHTTPSURL(source) {
+		githubToken = nil
 	}
 	var sshCommand string
 	if location.host.IsLocal() {
-		sshCommand, _ = core.LocalGitSSHCommand()
+		sshCommand, _ = core.LocalGitSSHCommand(false)
 	} else {
 		var err error
 		if sshCommand, err = core.RemoteGitSSHCommand(); err != nil {
@@ -351,18 +350,18 @@ func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, ke
 	}
 	sourceID := sha256.Sum256([]byte(source))
 	operation := gitCachePrepare{
-		CacheRoot:  cacheRoot,
-		Key:        key,
-		Source:     source,
-		Snapshot:   snapshot,
-		Token:      token,
-		SSHCommand: sshCommand,
-		SourceID:   core.LowerHex(sourceID[:]),
-		HostOnly:   core.IsHostOnlyGitSource(source),
-		ExactRef:   exactRef,
-		CutoffKey:  cutoffKey(key, cutoff),
-		Engine:     engine,
-		StaleCap:   staleCap,
+		CacheRoot:   cacheRoot,
+		Key:         key,
+		Source:      source,
+		Snapshot:    snapshot,
+		tokenSource: githubToken,
+		SSHCommand:  sshCommand,
+		SourceID:    core.LowerHex(sourceID[:]),
+		HostOnly:    core.IsHostOnlyGitSource(source),
+		ExactRef:    exactRef,
+		CutoffKey:   cutoffKey(key, cutoff),
+		Engine:      engine,
+		StaleCap:    staleCap,
 	}
 	if cutoff != nil {
 		if err := cutoff.Validate(); err != nil {
@@ -375,7 +374,7 @@ func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, ke
 		return nil
 	}
 	// Git names the source, which may carry credentials, in its own messages.
-	if message := strings.ReplaceAll(err.Error(), source, core.DisplayURL(source)); message != err.Error() {
+	if message := core.RedactGitDiagnostic(err.Error(), source); message != err.Error() {
 		return redactedError{message: message, cause: err}
 	}
 	return err

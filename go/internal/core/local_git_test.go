@@ -271,7 +271,7 @@ func TestProjectIdentityUsesDefaultBranchTrackingAndKeepsSelectedWorktree(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if source.FetchURL != "https://github.com/me/fork.git" || !slices.Equal(source.PushURLs, []string{"https://github.com/me/fork.git"}) {
+	if source.Network.FetchURL != "https://github.com/me/fork.git" || !slices.Equal(source.Network.PushURLs, []string{"https://github.com/me/fork.git"}) {
 		t.Fatalf("source = %#v", source)
 	}
 }
@@ -491,7 +491,7 @@ func TestStaleTrackingRepairIsReviewableAndPreservesFetchAndPushIntent(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		if source.FetchURL != repairs[0].FetchURL || !slices.Equal(source.PushURLs, []string{pushURL}) {
+		if source.Network.FetchURL != repairs[0].FetchURL || !slices.Equal(source.Network.PushURLs, []string{pushURL}) {
 			t.Fatalf("source = %#v", source)
 		}
 		_, again, err := ResolveBundleRepositories(&bundle, ProcessExecutor{})
@@ -548,7 +548,7 @@ func TestResolverUsesANonoriginSoleRemoteForFetchAndPush(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if source.FetchURL != "https://example.com/upstream.git" || !slices.Equal(source.PushURLs, []string{"https://example.com/upstream.git"}) {
+	if source.Network.FetchURL != "https://example.com/upstream.git" || !slices.Equal(source.Network.PushURLs, []string{"https://example.com/upstream.git"}) {
 		t.Fatalf("source = %#v", source)
 	}
 }
@@ -565,8 +565,8 @@ func TestResolverHonorsBranchPushRemoteAndMultiplePushURLs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if source.FetchURL != "https://example.com/fetch.git" ||
-		!slices.Equal(source.PushURLs, []string{"ssh://git@example.com/one.git", "ssh://git@example.com/two.git"}) {
+	if source.Network.FetchURL != "https://example.com/fetch.git" ||
+		!slices.Equal(source.Network.PushURLs, []string{"ssh://git@example.com/one.git", "ssh://git@example.com/two.git"}) {
 		t.Fatalf("source = %#v", source)
 	}
 
@@ -596,7 +596,7 @@ func TestResolverUsesRemotePushDefaultWhenBranchHasNoPushRemote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if source.FetchURL != "https://example.com/fetch.git" || !slices.Equal(source.PushURLs, []string{"https://example.com/publish.git"}) {
+	if source.Network.FetchURL != "https://example.com/fetch.git" || !slices.Equal(source.Network.PushURLs, []string{"https://example.com/publish.git"}) {
 		t.Fatalf("source = %#v", source)
 	}
 }
@@ -613,7 +613,7 @@ func TestResolverAppliesFetchAndPushURLRewrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if source.FetchURL != "https://example.com/org/repo.git" || !slices.Equal(source.PushURLs, []string{"ssh://git@example.com/org/repo.git"}) {
+	if source.Network.FetchURL != "https://example.com/org/repo.git" || !slices.Equal(source.Network.PushURLs, []string{"ssh://git@example.com/org/repo.git"}) {
 		t.Fatalf("source = %#v", source)
 	}
 }

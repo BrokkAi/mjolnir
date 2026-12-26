@@ -25,6 +25,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -123,28 +124,14 @@ func stringsValue(values []string) []any {
 	return items
 }
 
-// exportFailure is the error `fetch_error` makes of an `ExportError`: the
-// refusal's reason, or the failure itself.
+// exportFailure is the error `fetch_error` makes of an export's error: a
+// refusal as it is, whose English the agent reads, or the failure itself.
 func exportFailure(err error) error {
-	var refused server.ExportErrorRefused
-	if errors.As(err, &refused) {
-		return errors.New(refused.Message)
-	}
 	var failed server.ExportErrorFailed
 	if errors.As(err, &failed) {
 		return failed.Err
 	}
 	return err
-}
-
-// apiFailureText is `failure.message` of the `ApiFailure` a server helper
-// refused with.
-func apiFailureText(err error) string {
-	var failure *server.ApiFailure
-	if errors.As(err, &failure) {
-		return failure.Message
-	}
-	return err.Error()
 }
 
 // asSubagentBackend is `self.clone()` coerced to `Arc<dyn SubagentBackend>`.
@@ -212,10 +199,10 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 	mode := checkpoint.FetchMode{List: action.Ls}
 	if !action.Ls {
 		// Both sessions on one remote host: the payload stays there.
-		if err := a.requireLiveTarget(targetID); err != nil {
+		if err := a.requireLiveTarget(ctx, targetID); err != nil {
 			return nil, exportFailure(err)
 		}
-		if err := a.requireLiveTarget(parentSessionID); err != nil {
+		if err := a.requireLiveTarget(ctx, parentSessionID); err != nil {
 			return nil, exportFailure(err)
 		}
 		output, found, err := a.exports.TryFetchSameHost(ctx, parentSessionID, targetID, path)
@@ -226,7 +213,7 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 			return decodeSavedFetch(output)
 		}
 	}
-	fetched, err := a.ReadFile(ctx, targetID, path, mode)
+	fetched, err := a.readFile(ctx, targetID, path, mode)
 	if err != nil {
 		return nil, exportFailure(err)
 	}
@@ -248,7 +235,7 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 		}
 		return serdeValue(listing)
 	}
-	if err := a.requireLiveTarget(parentSessionID); err != nil {
+	if err := a.requireLiveTarget(ctx, parentSessionID); err != nil {
 		return nil, exportFailure(err)
 	}
 	output, err := fetchTransferStore(ctx, parentSessionID, targetID, fetched)
@@ -273,7 +260,7 @@ func (a *ApiBackend) executeReadRemote(ctx context.Context, action *core.Subagen
 	if err != nil {
 		return nil, err
 	}
-	if err := a.requireLiveTarget(targetID); err != nil {
+	if err := a.requireLiveTarget(ctx, targetID); err != nil {
 		return nil, exportFailure(err)
 	}
 	layout, err := exportLayout(ctx, targetID)
@@ -345,7 +332,7 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 		}
 		resolved, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{SessionID: parentSessionID}, backend, parent.LastProfile, &policy, action.TaskType)
 		if err != nil {
-			return nil, errors.New(apiFailureText(err))
+			return nil, server.RefusalFromFailure(err, l10n.Message{})
 		}
 		// Hold the atomic placement reservation until registration succeeds.
 		reservation = resolved.Reservation
@@ -359,7 +346,7 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 		}
 		prompt, err := server.BuildLegacySubagentPrompt(ctx, backend, parentSessionID, action.Instructions, action.Context, ranges)
 		if err != nil {
-			return nil, errors.New(apiFailureText(err))
+			return nil, server.RefusalFromFailure(err, l10n.Message{})
 		}
 		selected := store.PreparedSpawn{
 			Harness:   &resolved.SelectedHarness,

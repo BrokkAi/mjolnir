@@ -384,41 +384,43 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		}
 		conflicts := dashboard.museWorkspaceConflicts(wizard)
 		submitLabel := l10n.T("Create")
-		if wizard.remotePreflightError != nil && len(conflicts) == 0 {
+		reviewError := wizard.reviewError(dashboard)
+		if reviewError != nil && len(conflicts) == 0 {
 			submitLabel = l10n.T("Retry")
 		}
-		_, subagentError := wizard.subagents.error()
 		size := dashboard.wizardSize(wizard)
 		var reviewNotice *string
-		if rawProject && wizard.selectedReviewTurnsOff() {
-			notice := core.PlainDirectoryReviewOff
-			reviewNotice = &notice
+		if rawProject {
+			reviewNotice = wizard.selectedReviewNotice()
 		}
+		listed, fixed, addable := dashboard.reviewAttachments(wizard)
 		renderReviewWizard(
 			frame,
 			area,
 			dashboard,
 			ReviewWizardView{
-				worktree:       worktree,
-				profileID:      wizard.selectedProfileLabel(dashboard),
-				projectLabel:   projectLabel,
-				project:        project,
-				projectNote:    projectNote,
-				targetID:       targetID,
-				allocation:     size,
-				sizeNote:       dashboard.defaultSizeNote(wizard),
-				sizeWarning:    dashboard.wizardSizeWarning(wizard, size),
-				mountsWarnings: dashboard.leftOutMountsWarnings(wizard),
-				mounts:         &wizard.mounts,
-				title:          title,
-				submitLabel:    submitLabel,
-				conflicts:      conflicts,
-				submitEnabled: (!rawProject || hasOptions || wizard.remotePreflightError != nil) &&
-					!subagentError && len(conflicts) == 0,
+				worktree:                worktree,
+				profileID:               wizard.selectedProfileLabel(dashboard),
+				projectLabel:            projectLabel,
+				project:                 project,
+				projectNote:             projectNote,
+				targetID:                targetID,
+				allocation:              size,
+				sizeNote:                dashboard.defaultSizeNote(wizard),
+				sizeWarning:             dashboard.wizardSizeWarning(wizard, size),
+				mountsWarnings:          dashboard.leftOutMountsWarnings(wizard),
+				mounts:                  &wizard.mounts,
+				attachmentsListed:       listed,
+				attachmentsFixed:        fixed,
+				attachmentsAddable:      addable,
+				title:                   title,
+				submitLabel:             submitLabel,
+				conflicts:               conflicts,
+				submitEnabled:           wizard.reviewSubmitEnabled(dashboard, conflicts),
 				subagents:               wizard.subagents,
 				remoteRepositories:      wizard.remoteRepositories,
 				remotePreflightInFlight: wizard.remotePreflightInFlight,
-				remotePreflightError:    wizard.remotePreflightError,
+				remotePreflightError:    reviewError,
 				localChangesExcluded:    !rawProject,
 				reviewNotice:            reviewNotice,
 			},
@@ -868,8 +870,13 @@ type ReviewWizardView struct {
 	sizeNote    string
 	sizeWarning string
 	// mountsWarnings name the attached directories this launch leaves out.
-	mountsWarnings     []string
-	mounts             *MountWizard
+	mountsWarnings []string
+	mounts         *MountWizard
+	// attachmentsListed, attachmentsFixed and attachmentsAddable are
+	// reviewAttachments.
+	attachmentsListed  bool
+	attachmentsFixed   bool
+	attachmentsAddable bool
 	title              string
 	submitLabel        string
 	moving             bool
@@ -931,8 +938,7 @@ func wizardsContentRaw(content []any) []json.RawMessage {
 
 func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardState, view ReviewWizardView, form *chat.Dialog[WizardControl], surfaces *chat.FrameSurfaces) {
 	config := dashboard.config.Get()
-	target, targetPresent := config.Targets[view.targetID]
-	canAttach := targetPresent && target != nil && core.OffersAttachedDirectories(target)
+	target := config.Targets[view.targetID]
 	muted := chat.Muted()
 	warning := chat.Style{}.Foreground(chat.ThemePalette().Warning)
 	errorStyle := chat.Style{}.Foreground(chat.ThemePalette().Error)
@@ -1110,7 +1116,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		lines = append(lines, blank, chat.RawLine(l10n.F("Queued prompts: %d", view.queue.count)))
 	}
 	lines = append(lines, blank)
-	if canAttach {
+	if view.attachmentsListed {
 		lines = append(lines, chat.LineFrom(
 			chat.StyledSpan(l10n.T("Attached directories:")+" ", muted),
 			chat.StyledSpan(strconv.Itoa(len(mounts.mounts)), chat.Title(false)),
@@ -1129,7 +1135,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			lines = append(lines, chat.RawLine(reason))
 		}
 	}
-	if len(mounts.mounts) == 0 || !canAttach {
+	if len(mounts.mounts) == 0 || !view.attachmentsListed {
 		for len(lines) > lastControlRow && lines[len(lines)-1].Width() == 0 {
 			lines = lines[:len(lines)-1]
 		}
@@ -1152,7 +1158,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	summaryHeight := min(len(wrapped), dialogsMaxU16)
 	listHeight := 0
-	if canAttach {
+	if view.attachmentsListed {
 		listHeight = len(mounts.mounts)
 	}
 	queueHeight := 0
@@ -1204,13 +1210,13 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	for i, box := range boxes {
 		chat.CheckboxRender(frame, viewport.Row(rows[i], 1), box.label, box.checked, box.enabled, &form.Form, box.id)
 	}
-	if canAttach && len(mounts.mounts) > 0 {
+	if view.attachmentsListed && len(mounts.mounts) > 0 {
 		listArea := viewport.Row(summaryHeight, listHeight)
 		rows := make([]chat.Line, 0, len(mounts.mounts))
 		for _, mount := range mounts.mounts {
 			rows = append(rows, chat.RawLine(fmt.Sprintf("%s → %s%s", mount.Source, mount.Destination, accessMarker(mount.Access))))
 		}
-		if view.destinationLocked {
+		if view.attachmentsFixed {
 			frame.RenderWidget(dialogsParagraph(rows), listArea)
 		} else {
 			chat.ChoiceListRender(frame, listArea, rows, mounts.selectedMount, &form.Form, WizardControlReviewAttachments)
@@ -1241,8 +1247,8 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		entryWidth := max(body.Dx()-4, 0)
 		for index, entry := range view.queuedEntries {
 			text := l10n.T("[empty command]")
-			if strings.TrimSpace(entry.Text) != "" {
-				text = strings.ReplaceAll(entry.Text, "\n", " ")
+			if visible := core.SanitizeTerminalText(entry.Text); strings.TrimSpace(visible) != "" {
+				text = strings.ReplaceAll(visible, "\n", " ")
 			}
 			attachmentNote := ""
 			if count := len(entry.Attachments); count > 0 {
@@ -1259,11 +1265,10 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		}
 		for index, entry := range view.preparedEntries {
 			config, text := false, ""
-			switch command := entry.Kind.(type) {
-			case core.QueuedCommandKindSetConfig:
-				config, text = true, core.ConfigCommandText(command.Key, command.Value)
-			default:
-				text = core.MaterializedContentText(wizardsContentRaw(entry.Content))
+			if k := core.CanonicalQueueKind(entry.Kind); !k.IsPrompt() {
+				config, text = true, k.ConfigText()
+			} else {
+				text = core.SanitizeTerminalText(core.MaterializedContentText(wizardsContentRaw(entry.Content)))
 			}
 			flattened := strings.ReplaceAll(text, "\n", " ")
 			switch {
@@ -1291,7 +1296,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	if !view.destinationLocked {
 		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlBack, Label: l10n.T("Back"), Enabled: true})
 	}
-	if !view.destinationLocked && canAttach {
+	if view.attachmentsAddable {
 		buttons = append(buttons, chat.ButtonSpec[WizardControl]{ID: WizardControlAdd, Label: l10n.T("Add directory…"), Enabled: true})
 	}
 	if view.addMachineNote != "" {
@@ -1675,9 +1680,13 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	}
 	counter := stepCounter(3, 3, targetStepHidden(dashboard, wizard), wizard)
 	reviewTitle := resumeWizardTitle(wizard, l10n.F("%s review", counter), l10n.F("%s confirm", counter))
+	var refusal *string
+	if wizard.drawRefused(dashboard) {
+		refusal = &wizard.drawRefusal.message
+	}
 	submitLabel := l10n.T("Resume")
 	switch {
-	case wizard.moving && wizard.preparationError != nil:
+	case refusal != nil || (wizard.moving && wizard.preparationError != nil):
 		submitLabel = l10n.T("Retry")
 	case wizard.moving:
 		submitLabel = l10n.T("Move")
@@ -1719,6 +1728,7 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 		queuedEntries = detail.queuedPrompts
 	}
 	addMachineNote, _ := dashboard.addMachineNote(wizard)
+	listed, fixed, addable := dashboard.reviewAttachments(wizard)
 	renderReviewWizard(
 		frame,
 		area,
@@ -1734,6 +1744,9 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			sizeNote:           sizeNote,
 			mountsWarnings:     mountsWarnings,
 			mounts:             &wizard.mounts,
+			attachmentsListed:  listed,
+			attachmentsFixed:   fixed,
+			attachmentsAddable: addable,
 			title:              reviewTitle,
 			submitLabel:        submitLabel,
 			moving:             wizard.moving,
@@ -1756,6 +1769,8 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			queuedEntries:   queuedEntries,
 			preparedEntries: preparedEntries,
 			conversion:      conversion,
+
+			remotePreflightError: refusal,
 		},
 		&wizard.form,
 		surfaces,

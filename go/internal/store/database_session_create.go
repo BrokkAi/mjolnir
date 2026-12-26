@@ -59,9 +59,12 @@ type CreateEndUnfinished struct{}
 
 type CreateEndFinished struct{}
 
-// CreateEndFailed carries the failure the record shows.
+// CreateEndFailed carries the failure the record shows. Final is a launch
+// refused finally (core.SessionFailureFinalLaunch), read from the same
+// record, so the same launch cannot succeed.
 type CreateEndFailed struct {
 	Message string
+	Final   bool
 }
 
 func (CreateEndUnfinished) isCreateEnd() {}
@@ -102,7 +105,7 @@ func SessionCreateEnd(sessionID string) (CreateEnd, error) {
 		if record.LastError != nil {
 			message = *record.LastError
 		}
-		return CreateEndFailed{Message: message}, nil
+		return CreateEndFailed{Message: message, Final: record.FailureKind() == core.SessionFailureFinalLaunch}, nil
 	default:
 		return CreateEndFinished{}, nil
 	}
@@ -214,9 +217,11 @@ func deleteWorkerRestartIntentWith(tx Queryer, sessionID string) error {
 }
 
 // FailedFirstLaunch is the only classification of a failed create that
-// Resume may launch again.
+// Resume may launch again. A launch that failed with a final refusal is not
+// one: the same request would be refused again.
 func FailedFirstLaunch(session *core.SessionRecord, isSubagent bool, movement *core.MoveOperation) bool {
 	return !isSubagent &&
+		session.FailureKind() != core.SessionFailureFinalLaunch &&
 		!core.IsViewID(session.ID) &&
 		!session.Archived &&
 		session.Checkpoint == nil &&

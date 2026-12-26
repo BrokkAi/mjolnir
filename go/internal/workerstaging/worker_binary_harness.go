@@ -61,8 +61,8 @@ func BridgeLaunch(harness core.HarnessKind, policy core.ExecutionPolicy) (string
 
 func PreflightHarness(template core.TargetTemplate, profile *core.HarnessProfile, executor core.CommandExecutor) error {
 	if template.HostOS().IsWindows() {
-		if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
-			return errors.New(refusal)
+		if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template.HostOS()); refused {
+			return errors.New(refusal.English())
 		}
 		command := core.NewCommandSpec("git", []string{"--version"})
 		if sshBare, ok := template.(core.TargetTemplateSshBare); ok {

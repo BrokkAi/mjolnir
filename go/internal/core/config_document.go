@@ -77,8 +77,8 @@ func editInPlace(existing, loaded, updated string) (string, bool) {
 			}
 		}
 	}
-	// Loading removes HTTP userinfo. Compare those bundles against their raw
-	// values so saving also removes the credentials from the file.
+	// Loading removes URL credentials. Compare those bundles against their
+	// raw values so saving also removes the credentials from the file.
 	if rawBundles, ok := raw["bundles"].(map[string]any); ok {
 		if bundles, ok := before["bundles"].(map[string]any); ok {
 			for _, id := range sortedKeys(rawBundles) {

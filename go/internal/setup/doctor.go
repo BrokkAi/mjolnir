@@ -713,7 +713,7 @@ func harnessDiscoveryCheck(config configStatus, executor core.CommandExecutor) D
 		if !kind.DiscoveredBySetup() {
 			continue
 		}
-		if value, ok := os.LookupEnv(kind.HomeEnv()); ok {
+		if value, ok := kind.HostHomeEnvironment(); ok {
 			overrides = append(overrides, HarnessHomeOverride{Kind: kind, Path: kind.HomeFromEnvironment(value)})
 		}
 	}

@@ -16,7 +16,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
-	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -565,10 +564,11 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		session.QueuedPrompts = nil
 		if materialized != nil {
 			for _, prompt := range materialized.QueuedPrompts {
+				// The viewer draws the text as it is.
 				session.QueuedPrompts = append(session.QueuedPrompts, server.ViewerQueuedPrompt{
 					ID:        prompt.ID,
 					Kind:      prompt.Kind,
-					Text:      prompt.Text,
+					Text:      core.SanitizeTerminalText(prompt.Text),
 					CreatedAt: strconv.FormatInt(prompt.CreatedAtMs, 10),
 				})
 			}
@@ -623,8 +623,10 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		}
 		session.StorageProblem = nil
 		if record := controllerArg.State.Sessions.GetShared(session.ID); record != nil {
-			if problem, ok := targets.SessionProblemIn(*metadata.Storage.Get(), record); ok {
-				session.StorageProblem = &problem
+			if storage, err := controllerArg.State.SessionStorage(record); err == nil {
+				if problem, ok := storage.ProblemIn(*metadata.Storage.Get()); ok {
+					session.StorageProblem = &problem
+				}
 			}
 		}
 		session.NativeSubagents = slices.Clone(views.nativeAgents[session.ID])
@@ -852,6 +854,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 			session.ConversationAvailable = true
 			if !session.Transitioning {
 				session.Preview = slices.Clone(preview.lines)
+				session.PreviewEntries = preview.entries
 			}
 		}
 		// `conversation_available` is only known after the transcript loop

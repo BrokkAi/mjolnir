@@ -244,6 +244,7 @@ func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := barePreflightConfigS2()
+	config.Review.Reviewers = []core.SubagentChoice{{Model: "gpt-6-astra"}}
 	// A disabled profile can be named explicitly but cannot be auto-selected.
 	profile := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
 	profile.Enabled = false
@@ -297,6 +298,33 @@ func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
 	if preflight.ProjectDirectory == nil || *preflight.ProjectDirectory != project {
 		t.Fatalf("preflight project directory = %v, want %q", preflight.ProjectDirectory, project)
 	}
+	t.Run("localized review notices", func(t *testing.T) {
+		previous := l10n.Active()
+		t.Cleanup(func() { l10n.Configure(string(previous)) })
+		notice := core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)
+		for _, lang := range []l10n.Language{"en", "fr", "es", "pt-BR"} {
+			want := notice.In(l10n.For(lang))
+			if (want == notice.English()) != (lang == "en") {
+				t.Fatalf("unexpected %s translation %q", lang, want)
+			}
+			l10n.Configure(string(lang))
+			launch, err := http.PreflightNewSession(ctx, &client.NewSessionPreflightRequest{ProfileID: "agent", WorkspaceID: workspace.ID, TargetID: "raw", ProjectDirectory: &project})
+			if err != nil {
+				t.Fatal(err)
+			}
+			directory, err := http.ValidateProjectDirectory(ctx, "raw", project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for route, result := range map[string]client.PreflightNew{"preflight": launch, "validate": directory} {
+				if result.ReviewNotice == nil {
+					t.Errorf("%s %s missing review_notice", lang, route)
+				} else if got := *result.ReviewNotice; got != want {
+					t.Errorf("%s %s review_notice = %q, want %q", lang, route, got, want)
+				}
+			}
+		}
+	})
 	t.Run("localized preflight failures", func(t *testing.T) {
 		// The isolated HTTP client sends the active language as Accept-Language.
 		language := l10n.Active()
@@ -315,6 +343,12 @@ func TestProjectAndWorkspaceHTTPClientsUseTheDaemonsState(t *testing.T) {
 			if !errors.As(err, &failure) || failure.Status != 400 || failure.Message != test.message {
 				t.Errorf("expected HTTP 400 %q, got %v", test.message, err)
 			}
+		}
+		const missing = "Ce répertoire n'existe plus. Choisissez un autre répertoire."
+		_, err := http.DiscoverProjects(ctx, core.ProjectDiscoveryRequestDirectory{Path: filepath.Join(root, "missing")})
+		var failure *client.HttpApiError
+		if !errors.As(err, &failure) || failure.Status != 400 || failure.Message != missing {
+			t.Errorf("expected HTTP 400 %q, got %v", missing, err)
 		}
 	})
 	discovered, err := http.DiscoverProjects(ctx, core.ProjectDiscoveryRequestDirectory{Path: root, Filter: "project"})

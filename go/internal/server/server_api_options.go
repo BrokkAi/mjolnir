@@ -132,14 +132,15 @@ func launchTarget(target *ViewerTarget, hosts []ViewerTargetCapacity) LaunchTarg
 		reason = &missing
 	}
 	return LaunchTarget{
-		ID:                       target.ID,
-		Kind:                     target.Kind,
-		RequiresProjectDirectory: target.RequiresProjectDirectory,
-		Availability:             launchAvailability(target.Availability),
-		UnavailableReason:        reason,
-		RuntimeMissing:           target.RuntimeMissing,
-		DefaultCandidate:         target.DefaultCandidate,
-		Host:                     host,
+		ID:                        target.ID,
+		Kind:                      target.Kind,
+		RequiresProjectDirectory:  target.RequiresProjectDirectory,
+		OffersAttachedDirectories: target.OffersAttachedDirectories,
+		Availability:              launchAvailability(target.Availability),
+		UnavailableReason:         reason,
+		RuntimeMissing:            target.RuntimeMissing,
+		DefaultCandidate:          target.DefaultCandidate,
+		Host:                      host,
 	}
 }
 

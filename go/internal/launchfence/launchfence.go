@@ -156,11 +156,16 @@ func ReadLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocato
 // probe that did not run, is an error.
 func probeRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, name, purpose string) (bool, error) {
 	var command core.CommandSpec
-	windows, isWindows := targets.WindowsTargetOf(locator)
-	if isWindows {
+	// Status 1 is absence only with this line from the probe itself, because
+	// whatever fails before the probe runs can exit 1 too.
+	marker := "absent"
+	if windows, ok := targets.WindowsTargetOf(locator); ok {
 		// where.exe's path:pattern form checks only this root; status 1
-		// means absent, while 2 reports an error in the check itself.
-		command = core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, []string{"where.exe", "/Q", root + ":" + name})
+		// means absent, while 2 reports an error in the check itself. A
+		// failed `cd` into the profile directory also exits 1, without the
+		// line printed once it succeeded (#2947).
+		command = core.SSHWindowsDirectCommandInHomeReportingEntry(core.SshTrafficClassControl, windows.SSH, []string{"where.exe", "/Q", root + ":" + name})
+		marker = core.WindowsHomeEntered
 	} else {
 		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", posixLayoutProbe, "sh", root, name})
 	}
@@ -169,8 +174,7 @@ func probeRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator
 	if err != nil {
 		return false, err
 	}
-	// where.exe prints nothing: its status 1 alone is absence.
-	if output.Status == 1 && (isWindows || strings.TrimSpace(string(output.Stdout)) == "absent") {
+	if output.Status == 1 && strings.TrimSpace(string(output.Stdout)) == marker {
 		return false, nil
 	}
 	if _, err := targets.CheckOutput(&command, output); err != nil {

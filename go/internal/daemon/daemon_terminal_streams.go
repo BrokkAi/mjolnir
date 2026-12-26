@@ -293,7 +293,7 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 			return loadedController{controller: loaded, err: err}
 		}).Join(ctx)
 		if err != nil {
-			return controller.AdoptionOutcome{}, fmt.Errorf("load adoption controller task: %w", err)
+			return controller.AdoptionOutcome{}, l10n.NewError("load adoption controller task: %s", err)
 		}
 		if loaded.err != nil {
 			return controller.AdoptionOutcome{}, loaded.err
@@ -434,16 +434,16 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 	adoptionErr := outcome.Err
 	switch {
 	case joinErr != nil:
-		adoptionErr = fmt.Errorf("adoption task failed: %w", joinErr)
+		adoptionErr = l10n.NewError("adoption task failed: %s", joinErr)
 	case outcome.Err == nil:
 		adopted = outcome.Value
 		adoptionErr = adopted.Result.Err
 	}
 	var event client.AdoptionEvent = client.AdoptionEventDone{}
 	if adoptionErr != nil {
-		// A refusal is worded for the adopting client. An error that only
-		// wraps one keeps its whole English chain, which says what the
-		// refusal's words do not.
+		// A refusal or a worded error is worded for the adopting client. An
+		// error that only wraps one keeps its whole English chain, which says
+		// what the inner words do not.
 		text := errorChainText(adoptionErr)
 		if worded, ok := adoptionErr.(l10n.Worded); ok && !worded.Words().IsZero() {
 			text = worded.Words().In(localizer)
@@ -595,7 +595,7 @@ func spawnAdoptionOperation[T any](operation func(ctx context.Context) (T, error
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					slog.Error("adoption controller task panicked", "panic", recovered)
-					result = async.Result[T]{Err: errors.New("adoption controller task panicked; check session state before retrying")}
+					result = async.Result[T]{Err: l10n.NewError("adoption controller task panicked; check session state before retrying")}
 				}
 			}()
 			value, err := operation(context.Background())

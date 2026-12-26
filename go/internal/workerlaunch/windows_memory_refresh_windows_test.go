@@ -37,6 +37,9 @@ func TestWindowsRefreshAndCandidateStageProjectMemory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(profileHome, "config.toml"), []byte(""), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(profileHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"test-key"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
 	config := core.DefaultConfig().WithLocalTargets()
 	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
 	session := store.CheckpointTestSession(id)

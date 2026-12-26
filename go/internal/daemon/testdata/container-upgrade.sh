@@ -36,9 +36,13 @@ case "$MJ_TEST_MODE $*" in
         esac
         echo '[{"Name":"'"$MJ_TEST_NAME"'","Image":"sha256:source","ImageName":"source","HostConfig":{},"Mounts":[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true}],"Id":"'"$current"'","Config":{"Image":"source","Cmd":["sleep","infinity"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$MJ_TEST_ID"'","dev.mj.container-upgrade":"'"$label"'"}},"State":{"Running":'"$running"',"Status":"'"$status"'"}}]'
         exit ;;
+    parked-uncached*" image inspect "*) echo "Error: no such image" >&2; exit 125 ;;
     parked*" image inspect "*) echo sha256:target; exit ;;
     parked*" run --rm "*"uname -sm"*) echo Linux x86_64; echo absent; exit ;;
-    parked*"tar --help"*) echo --one-file-system --unlink-first --strip-components --no-recursion --occurrence; exit ;;
+    parked*"tar --help"*)
+        # The upgrade's plan after the wake checks tar; the test can hold it there.
+        if [ -f stall-plan ]; then echo $$ >stalling; mv stalling stalled; hold unstall; fi
+        echo --one-file-system --unlink-first --strip-components --no-recursion --occurrence; exit ;;
     parked*liveness*) if [ -f awake ]; then echo alive; else echo dead; fi; exit ;;
     parked*" worker proxy "*) [ -f awake ] || exit 1; exec sh -c "$MJ_TEST_RELAY" ;;
     parked-broken*"worker publish-launch"*) echo "no space left on device" >&2; exit 1 ;;
@@ -84,6 +88,9 @@ case "$*" in
             no-sh) echo 'Error: crun: executable file `sh` not found in $PATH' >&2; exit 127 ;;
         esac ;;
     "run --detach "*)
+        if [ "$MJ_TEST_MODE" = committed-missing-bind ]; then
+            echo "Error: statfs /missing/bind: no such file or directory" >&2; exit 125
+        fi
         echo x >>replace
         echo upgrade-test >replaced
         rm -f hel ;;

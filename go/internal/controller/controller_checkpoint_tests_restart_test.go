@@ -129,7 +129,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		if strings.Contains(message, "suspend") || strings.Contains(message, "upgrade older worker") {
 			t.Fatalf("%s", message)
 		}
-		if labels := executor.endResumableLabels(); len(labels) != 0 {
+		if labels := executor.endResumableLabels(); !slices.Equal(labels, []string{syncHeldAdmissionLabel}) {
 			t.Fatalf("end resumable labels = %v", labels)
 		}
 
@@ -190,7 +190,9 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		if !strings.Contains(suspendRefusal.Message(), "cannot upgrade older worker before suspend: worker is not idle") {
 			t.Fatalf("%s", suspendRefusal.Message())
 		}
-		wantLabels := []string{"prepare worker upgrade for suspend", "finish worker upgrade for suspend"}
+		// The two restarts above took admission back once each.
+		wantLabels := []string{syncHeldAdmissionLabel, syncHeldAdmissionLabel,
+			"prepare worker upgrade for suspend", syncHeldAdmissionLabel, "finish worker upgrade for suspend"}
 		if labels := executor.endResumableLabels(); !slices.Equal(labels, wantLabels) {
 			t.Fatalf("end resumable labels = %v, want %v", labels, wantLabels)
 		}

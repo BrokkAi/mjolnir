@@ -173,7 +173,7 @@ func TestReviewLegacyPinnedProfileRegistersChild(t *testing.T) {
 	root := t.TempDir()
 	config := core.DefaultConfig()
 	profile := "codex-high"
-	config.Profiles[profile] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "profile"))
+	config.Profiles[profile] = loggedInCodexProfile(t, filepath.Join(root, "profile"))
 	config.Targets["local"] = core.TargetTemplateLocalBare{}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)

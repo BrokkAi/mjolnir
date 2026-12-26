@@ -38,6 +38,28 @@ type IdleWorkspaceLease struct {
 	unverified bool
 }
 
+// holdLiveSyncForWorkerStop keeps live and project-memory syncs away from a
+// worker that Restart or Suspend is about to stop: it cancels the running one,
+// waits for it to end, and lets none start until the guard is released. The
+// session's actor runs a cancelled sync again afterwards. Take it without
+// daemon handoff admission, because the wait has no bound of its own, and
+// before the idle lease, so the lease never takes the connection from a
+// running sync. A swap that retries on its own takes the slot only when it is
+// free, so that its attempts never keep a sync from finishing.
+func holdLiveSyncForWorkerStop(ctx context.Context, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, sessionID string) (*core.ProjectMemorySyncGuard, error) {
+	// The wait is for a slot, so it does not count against a deadline.
+	slotWait := executor.PauseDeadline()
+	defer slotWait.End()
+	wait, finish := core.CommandExecutorCancellationContext(ctx, executor, "wait for live sync before stopping the worker")
+	guard, err := manager.HoldLiveSync(wait, sessionID)
+	finish(&err)
+	if err != nil {
+		guard.Release()
+		return nil, err
+	}
+	return guard, nil
+}
+
 // withTimeout is `tokio::time::timeout(limit, work).await.context(message)?`:
 // work runs on a context that ends at limit, and a failure that comes with
 // the end of that deadline reads as the timeout, with the context message
@@ -450,7 +472,7 @@ func IdleWorkspaceLeaseAcquire(ctx context.Context, admission *core.SessionAdmis
 			}
 			idleContext := core.NewIdleContext(harness, core.WorkerReplacementOther)
 			if !snapshot.Operational.Get().IdleFor(&idleContext).IsIdle() {
-				return IdleWorkspaceLease{}, errors.New("session must be live and idle with no queued or background work")
+				return IdleWorkspaceLease{}, core.RefusalPreconditionf("session must be live and idle with no queued or background work")
 			}
 			commandID, err := core.NewCommandID("workspace-write")
 			if err != nil {
@@ -493,7 +515,7 @@ func IdleWorkspaceLeaseAcquire(ctx context.Context, admission *core.SessionAdmis
 				// ask whether anything *else* is running.
 				facts := snapshot.Operational.Get().Facts()
 				if core.HasWorkInFlight(&facts) {
-					return IdleWorkspaceLease{}, errors.New("session started work before the file barrier was ready")
+					return IdleWorkspaceLease{}, core.RefusalPreconditionf("session started work before the file barrier was ready")
 				}
 				if err := sleepWithContext(ctx, 25*time.Millisecond); err != nil {
 					return IdleWorkspaceLease{}, err
@@ -519,7 +541,7 @@ func (i *IdleWorkspaceLease) Verify(ctx context.Context) error {
 	// releases. Their arrival does not invalidate an in-progress write.
 	idleContext := core.NewIdleContext(i.harness, core.WorkerReplacementOther).HoldingBarrier().ToleratingQueuedPrompts()
 	if !snapshot.Operational.Get().IdleFor(&idleContext).IsIdle() {
-		return errors.New("session is no longer idle for the file write")
+		return core.RefusalPreconditionf("session is no longer idle for the file write")
 	}
 	return nil
 }
