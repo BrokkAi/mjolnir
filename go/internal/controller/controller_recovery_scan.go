@@ -636,7 +636,7 @@ func (c *Controller) stateRepresents(candidate *core.RecoveryCandidate) bool {
 // is, because its target may have been changed or removed since.
 //
 // This says whose worker it is, not whose files: deleting a workspace still
-// needs the exact path (DestroyOrphanWorker).
+// needs the exact path that the worker recorded (DestroyOrphanWorker).
 func (c *Controller) placementNames(candidate *core.RecoveryCandidate, sessionID string, placement *store.EnvironmentPlacement) bool {
 	if placement.Target == nil {
 		return false
@@ -1443,9 +1443,11 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 		}
 		// A reclaimed record is a tombstone: its retirement already removed
 		// what it owned, so a live resource with the same name is not its own.
+		// A guessed workspace is only a path: the worker never said it uses
+		// it, so no environment there is taken as the worker's (#3162).
 		var owned []store.EnvironmentRecord
 		for _, environment := range environments {
-			if environment.OwnerSessionID == sessionID &&
+			if candidate.GuessedWorkspace == "" && environment.OwnerSessionID == sessionID &&
 				environment.Placement.Target != nil &&
 				environment.Placement.Target.SameResource(candidate.Locator) {
 				owned = append(owned, environment)

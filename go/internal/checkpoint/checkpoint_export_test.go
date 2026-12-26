@@ -1731,3 +1731,108 @@ func TestAWorkspaceRestoreRefusesABranchBeingRebasedOnlyInAnotherWorktree(t *tes
 		})
 	}
 }
+
+// A destination already on the restored branch may move it only when no
+// other worktree has it checked out or will move it when its rebase
+// finishes. The destination's own rebase does not count, whether the
+// destination is the main worktree or a linked one.
+func TestAWorkspaceRestoreOntoTheDestinationsOwnBranchChecksTheOtherWorktrees(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		// destinationMain restores into the main worktree; otherwise into a
+		// linked one.
+		destinationMain bool
+		// holder is how the branch is held besides the destination's HEAD:
+		// "" not at all, "head" by another worktree's HEAD, "update-refs" by
+		// another worktree's `rebase --update-refs`, "own update-refs" by
+		// the destination's, and "tag" not at all while a tag has its name.
+		holder  string
+		refused bool
+	}{
+		{name: "linked, held nowhere else", holder: ""},
+		{name: "main, held nowhere else", destinationMain: true, holder: ""},
+		{name: "linked, beside a tag of its name", holder: "tag"},
+		{name: "linked, on another worktree's HEAD", holder: "head", refused: true},
+		{name: "main, on another worktree's HEAD", destinationMain: true, holder: "head", refused: true},
+		{name: "linked, in another worktree's update-refs", holder: "update-refs", refused: true},
+		{name: "main, in another worktree's update-refs", destinationMain: true, holder: "update-refs", refused: true},
+		{name: "linked, in its own update-refs", holder: "own update-refs"},
+		{name: "main, in its own update-refs", destinationMain: true, holder: "own update-refs"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			temp := t.TempDir()
+			spec, archivePath := checkpointFixture(t, temp)
+			repo := filepath.Join(spec.WorkspaceRoot, "app")
+			gitLine(repo, "switch", "-c", "mj/session")
+			checkpointWriteFile(t, filepath.Join(repo, "README.md"), []byte("session"))
+			gitLine(repo, "commit", "-am", "session")
+			saved := gitLine(repo, "rev-parse", "HEAD")
+			checkpointMust(ExportCheckpoint(&spec))(t)
+			// The branch moves on after the checkpoint, and a branch above it
+			// gives a rebase something to carry it along with.
+			checkpointWriteFile(t, filepath.Join(repo, "later.txt"), []byte("later"))
+			gitLine(repo, "add", "later.txt")
+			gitLine(repo, "commit", "-m", "later")
+			moved := gitLine(repo, "rev-parse", "HEAD")
+			gitLine(repo, "switch", "-c", "above")
+			checkpointWriteFile(t, filepath.Join(repo, "above.txt"), []byte("above"))
+			gitLine(repo, "add", "above.txt")
+			gitLine(repo, "commit", "-m", "above")
+			gitLine(repo, "switch", "--detach", moved)
+
+			root, destination, other := spec.WorkspaceRoot, repo, filepath.Join(temp, "other")
+			gitLine(repo, "worktree", "add", "--detach", other, moved)
+			if !test.destinationMain {
+				root = filepath.Join(temp, "restore")
+				destination, other = filepath.Join(root, "app"), repo
+				gitLine(repo, "worktree", "add", "--detach", destination, moved)
+			}
+			// A rebase that stops after its first commit, with the branch
+			// listed in rebase-merge/update-refs and HEAD detached at it.
+			rebase := func(checkout string) {
+				gitLine(checkout, "switch", "above")
+				output, err := runGit(SystemGit{}, checkout,
+					[]string{"rebase", "--update-refs", "--exec", "false", saved}, nil)
+				checkpointNoError(t, err)
+				refs, err := os.ReadFile(gitLine(checkout, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge/update-refs"))
+				if output.Status == 0 || err != nil || !strings.HasPrefix(string(refs), "refs/heads/mj/session\n") ||
+					gitLine(checkout, "rev-parse", "HEAD") != moved {
+					t.Fatalf("expected a stopped rebase holding the branch: %v %q %s", err, refs, output.Stderr)
+				}
+			}
+			switch test.holder {
+			case "head":
+				gitLine(other, "symbolic-ref", "HEAD", "refs/heads/mj/session")
+			case "update-refs":
+				rebase(other)
+			case "own update-refs":
+				rebase(destination)
+			case "tag":
+				gitLine(repo, "tag", "mj/session", moved)
+			}
+			gitLine(destination, "symbolic-ref", "HEAD", "refs/heads/mj/session")
+
+			err := RestoreRepositories(archivePath, root, git231{})
+
+			if test.refused {
+				if err == nil || !strings.Contains(err.Error(), "is checked out in another worktree") {
+					t.Fatalf("error = %v; branch moved to the saved commit: %v", err,
+						gitLine(repo, "rev-parse", "refs/heads/mj/session") == saved)
+				}
+				if gitLine(repo, "rev-parse", "refs/heads/mj/session") != moved ||
+					gitLine(destination, "symbolic-ref", "HEAD") != "refs/heads/mj/session" ||
+					gitLine(destination, "status", "--porcelain") != "" {
+					t.Fatal("a refused restore changed the branch or the destination")
+				}
+				return
+			}
+			checkpointNoError(t, err)
+			if gitLine(repo, "rev-parse", "refs/heads/mj/session") != saved ||
+				gitLine(destination, "symbolic-ref", "HEAD") != "refs/heads/mj/session" {
+				t.Fatal("the restore did not put the destination on the saved branch commit")
+			}
+		})
+	}
+}
