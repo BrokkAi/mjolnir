@@ -5132,6 +5132,9 @@ func TestConfigurationNoticeIsRecordedOnlyAfterConfirmedCompletion(t *testing.T)
 	relay := rtMust(openRelay(t, temp, session, "1.0.0"))
 	submitRelay(relay, "change-model", core.RelayCommandSetConfig{Key: "model", Value: "new-model"})
 	rtMust(relay.ClaimPendingCommands(true))
+	// What the worker journals ahead of the completion: the applied value
+	// and the catalogue the reply carried.
+	runtimeRelayRecordAcceptedModel(t, relay, runtimeRelayModelOption("new-model", [2]string{"new-model", "New"}), "new-model")
 	if rtCountObservations[core.RelayObservationNotice](observations(t, relay)) != 0 {
 		t.Fatal("no notice before completion")
 	}

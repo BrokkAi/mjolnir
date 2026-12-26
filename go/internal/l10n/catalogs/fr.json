@@ -4278,6 +4278,7 @@
     "The existing composer draft is kept; copy the unsent text from this notice.": "Le brouillon existant de la zone de saisie est conservé ; copiez le texte non envoyé depuis cet avis.",
     "The first prompt. `-` reads it from standard input": "Le premier prompt. `-` le lit depuis l'entrée standard",
     "The full URL requests are posted to, such as http://localhost:8000/v1/systemone. Each session's worker sends them, so a container session needs an address it can reach. Changing it clears the API key.": "L'URL complète à laquelle les requêtes sont envoyées, comme http://localhost:8000/v1/systemone. Le worker de chaque session les envoie : une session en conteneur a donc besoin d'une adresse qu'elle peut joindre. La changer efface la clé d'API.",
+    "The harness accepted the %s change but no longer offers this setting": "Le harness a accepté la modification de %s, mais ne propose plus ce paramètre",
     "The harness refused %s.": "Le harness a refusé %s.",
     "The hidden key was changed or removed in another client. Reopen Settings, then enter it again.": "La clé masquée a été modifiée ou supprimée dans un autre client. Rouvrez les Paramètres, puis saisissez-la à nouveau.",
     "The hidden value of %s in MCP server %s was changed or removed in another client. Reopen Settings, then enter it again.": "La valeur masquée de %s dans le serveur MCP %s a été modifiée ou supprimée dans un autre client. Rouvrez les Paramètres, puis saisissez-la à nouveau.",

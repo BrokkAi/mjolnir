@@ -4278,6 +4278,7 @@
     "The existing composer draft is kept; copy the unsent text from this notice.": "O rascunho existente da caixa de mensagem foi mantido; copie o texto não enviado deste aviso.",
     "The first prompt. `-` reads it from standard input": "O primeiro prompt. `-` o lê da entrada padrão",
     "The full URL requests are posted to, such as http://localhost:8000/v1/systemone. Each session's worker sends them, so a container session needs an address it can reach. Changing it clears the API key.": "A URL completa para a qual as requisições são enviadas, como http://localhost:8000/v1/systemone. O worker de cada sessão as envia, então uma sessão em contêiner precisa de um endereço que consiga alcançar. Alterá-la apaga a chave de API.",
+    "The harness accepted the %s change but no longer offers this setting": "O harness aceitou a alteração de %s, mas não oferece mais essa configuração",
     "The harness refused %s.": "O harness recusou %s.",
     "The hidden key was changed or removed in another client. Reopen Settings, then enter it again.": "A chave oculta foi alterada ou removida em outro cliente. Reabra as Configurações e informe-a novamente.",
     "The hidden value of %s in MCP server %s was changed or removed in another client. Reopen Settings, then enter it again.": "O valor oculto de %s no servidor MCP %s foi alterado ou removido em outro cliente. Reabra as Configurações e digite-o novamente.",

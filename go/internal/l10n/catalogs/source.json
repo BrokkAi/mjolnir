@@ -19575,6 +19575,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "The harness accepted the %s change but no longer offers this setting": {
+      "in": [
+        "internal/worker/relay_commands.go"
+      ]
+    },
     "The harness refused %s.": {
       "in": [
         "internal/worker/acp_session_config.go"
