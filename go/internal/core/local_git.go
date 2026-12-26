@@ -732,8 +732,8 @@ func localStatus(path string) (*string, error) {
 // ResolveLocalRepository resolves the fetch and push endpoints Git would use
 // for a host checkout.
 //
-// Git performs URL rewriting while answering `remote get-url`, so the values
-// returned here are the actual network endpoints that should be persisted
+// Git rewrites URLs while answering `remote get-url`. The resolver strips
+// embedded credentials from those endpoints before returning them
 // for the target checkout. The local checkout may be dirty or have commits
 // that are not published; neither affects endpoint selection.
 func ResolveLocalRepository(path string, executor CommandExecutor) (NetworkGitSource, error) {
@@ -1052,8 +1052,7 @@ const noNetworkRemote = "the project's Git repository has no remote; SSH and con
 
 // DiscoverProjectSource reads the fetch URL for a project discovered from a
 // checkout. Ordinary local-backed projects keep their independent branch and
-// push routing. stripped reports that HTTP credentials were removed from the
-// URL.
+// push routing. stripped reports that credentials were removed from the URL.
 func DiscoverProjectSource(path string, executor CommandExecutor) (source string, stripped bool, err error) {
 	url, originErr := remoteURL(path, "origin", false, executor)
 	if originErr != nil {
@@ -1240,7 +1239,7 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 			return NetworkGitSource{}, RefusalUnusablef("Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.", index+1, len(pushURLs), pushRemote, pushRemote, pushRemote).Wrap(detail)
 		}
 	}
-	return NetworkGitSource{FetchURL: fetchURL, PushURLs: pushURLs}, nil
+	return resolvedNetworkSource(fetchURL, pushURLs), nil
 }
 
 func gitCommand(path string, args []string) CommandSpec {

@@ -82,7 +82,8 @@ const ec2ReplacementFencedRevision int64 = adoptedWorkspaceGuessRevision + 1
 const archiveRecoveryFailureRevision int64 = ec2ReplacementFencedRevision + 1
 const startupRefusalWordsRevision int64 = archiveRecoveryFailureRevision + 1
 const unplacedWorkersIndexRevision int64 = startupRefusalWordsRevision + 1
-const schemaVersion int64 = unplacedWorkersIndexRevision
+const projectOriginCredentialsRevision int64 = unplacedWorkersIndexRevision + 1
+const schemaVersion int64 = projectOriginCredentialsRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

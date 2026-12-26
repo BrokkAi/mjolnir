@@ -6773,6 +6773,13 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible: older readers and writers already accept credential-free Git URLs in these fields.
+	if version < projectOriginCredentialsRevision {
+		if err := migrateProjectOriginCredentials(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -7917,4 +7924,150 @@ func migratePriorityRedesign(c *Connection) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func migrateProjectOriginCredentials(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, snapshot := range []struct{ table, column string }{
+		{"sessions", "project_json"},
+		{"project_catalog", "snapshot_json"},
+		{"project_aliases", "snapshot_json"},
+	} {
+		table, column := snapshot.table, snapshot.column
+		// A URL with credentials has an '@' in its authority.
+		rows, err := tx.Query(fmt.Sprintf("SELECT rowid,%[1]s FROM %[2]s WHERE %[1]s IS NOT NULL AND instr(%[1]s, '@') > 0", column, table))
+		if err != nil {
+			return err
+		}
+		updates := map[int64]string{}
+		for rows.Next() {
+			var id int64
+			var raw string
+			if err := rows.Scan(&id, &raw); err != nil {
+				rows.Close()
+				return err
+			}
+			clean, err := redactProjectOrigins(raw)
+			if err != nil {
+				rows.Close()
+				return fmt.Errorf("redact %s row %d: %w", table, id, err)
+			}
+			if clean != raw {
+				updates[id] = clean
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for id, clean := range updates {
+			if _, err := tx.Exec(fmt.Sprintf("UPDATE %s SET %s=? WHERE rowid=?", table, column), clean, id); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, projectOriginCredentialsRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// redactProjectOrigins removes URL credentials from a stored project
+// snapshot: its accepted network sources, with the rule resolvers now apply,
+// and its repositories' configured sources, with the rule configuration
+// loading now applies, so both stay equal to what this build records. The
+// rest of the snapshot is kept as stored.
+func redactProjectOrigins(raw string) (string, error) {
+	var snapshot map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
+		return "", err
+	}
+	changed := false
+	if data, ok := snapshot["network_sources"]; ok {
+		var sources map[string]core.NetworkGitSource
+		if err := json.Unmarshal(data, &sources); err != nil {
+			return "", err
+		}
+		redacted := false
+		redact := func(url string) string {
+			clean := core.RedactOriginCredentials(url)
+			redacted = redacted || clean != url
+			return clean
+		}
+		for id, source := range sources {
+			source.FetchURL = redact(source.FetchURL)
+			for i, url := range source.PushURLs {
+				source.PushURLs[i] = redact(url)
+			}
+			sources[id] = source
+		}
+		if redacted {
+			encoded, err := databaseMarshalJSON(sources)
+			if err != nil {
+				return "", err
+			}
+			snapshot["network_sources"], changed = encoded, true
+		}
+	}
+	if data, ok := snapshot["bundle"]; ok {
+		encoded, redacted, err := redactBundleSources(data)
+		if err != nil {
+			return "", err
+		}
+		if redacted {
+			snapshot["bundle"], changed = encoded, true
+		}
+	}
+	if !changed {
+		return raw, nil
+	}
+	encoded, err := databaseMarshalJSON(snapshot)
+	return string(encoded), err
+}
+
+// redactBundleSources is a stored bundle with core.ProjectSource's
+// credential removal applied to each repository's `github` source.
+func redactBundleSources(data json.RawMessage) (json.RawMessage, bool, error) {
+	var bundle map[string]json.RawMessage
+	if err := json.Unmarshal(data, &bundle); err != nil {
+		return nil, false, err
+	}
+	stored, ok := bundle["repositories"]
+	if !ok {
+		return data, false, nil
+	}
+	var repositories []map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &repositories); err != nil {
+		return nil, false, err
+	}
+	changed := false
+	for _, repository := range repositories {
+		var source *string
+		if err := json.Unmarshal(repository["github"], &source); err != nil || source == nil {
+			continue
+		}
+		clean, stripped, err := core.ProjectSource(*source, core.ShorthandAllowed)
+		if err != nil || !stripped {
+			continue
+		}
+		encoded, err := databaseMarshalJSON(clean)
+		if err != nil {
+			return nil, false, err
+		}
+		repository["github"], changed = encoded, true
+	}
+	if !changed {
+		return data, false, nil
+	}
+	encoded, err := databaseMarshalJSON(repositories)
+	if err != nil {
+		return nil, false, err
+	}
+	bundle["repositories"] = encoded
+	encoded, err = databaseMarshalJSON(bundle)
+	return encoded, true, err
 }

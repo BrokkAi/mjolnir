@@ -120,6 +120,14 @@ func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*wire)(s))
 }
 
+func resolvedNetworkSource(fetch string, pushes []string) NetworkGitSource {
+	clean := make([]string, len(pushes))
+	for i, push := range pushes {
+		clean[i] = RedactOriginCredentials(push)
+	}
+	return NetworkGitSource{FetchURL: RedactOriginCredentials(fetch), PushURLs: clean}
+}
+
 // ResolveRepository resolves a configured repository without contacting its
 // server.
 //
@@ -158,7 +166,7 @@ func resolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 		if err != nil {
 			return NetworkGitSource{}, err
 		}
-		return NetworkGitSource{FetchURL: fetchURL, PushURLs: []string{fetchURL}}, nil
+		return resolvedNetworkSource(fetchURL, []string{fetchURL}), nil
 	case repository.Github == nil && repository.Local != nil:
 		return localCheckoutSource(repository, executor)
 	case repository.Github == nil && repository.Local == nil:
@@ -246,9 +254,10 @@ func ValidateNetworkURL(url string) error {
 	return err
 }
 
-// ProjectSource parses a project source and removes HTTP userinfo before it
-// can be saved. It returns the accepted spelling verbatim except for its
-// HTTP credentials; stripped reports that credentials were removed (Rust's
+// ProjectSource parses a project source and removes URL credentials (the
+// userinfo of an HTTP(S) URL, the password of any other) before it can be
+// saved. It returns the accepted spelling verbatim except for those
+// credentials; stripped reports that credentials were removed (Rust's
 // Cow::Owned).
 func ProjectSource(source string, shorthand Shorthand) (accepted string, stripped bool, err error) {
 	source = strings.TrimSpace(source)
@@ -301,12 +310,13 @@ func ProjectSourceName(source string) (string, bool) {
 	return name, true
 }
 
-const HTTPUserinfoRemoved = "Removed credentials from the HTTP Git URL. Configure Git credentials on the target."
+const GitURLCredentialsRemoved = "Removed credentials from the Git URL. Configure Git credentials on the target."
 
-// networkURL validates a network Git URL. With stripHTTPUserinfo it removes
-// the userinfo of an HTTP(S) URL, keeping the rest exactly as entered;
+// networkURL validates a network Git URL. With stripCredentials it removes
+// what RedactOriginCredentials removes, the userinfo of an HTTP(S) URL and
+// the password of any other URL, keeping the rest exactly as entered;
 // stripped reports that it did (Rust's Cow::Owned).
-func networkURL(url string, stripHTTPUserinfo bool) (accepted string, stripped bool, err error) {
+func networkURL(url string, stripCredentials bool) (accepted string, stripped bool, err error) {
 	value := strings.TrimSpace(url)
 	if value == "" {
 		return "", false, l10n.NewError("Git URL is empty")
@@ -346,17 +356,9 @@ func networkURL(url string, stripHTTPUserinfo bool) (accepted string, stripped b
 		if !parsed.hasHost {
 			return "", false, l10n.NewError("Git URL %s does not use a supported network transport", DisplayURL(value))
 		}
-		if stripHTTPUserinfo && (scheme == "http" || scheme == "https") {
-			// Keep the path, query, fragment and escape spelling exactly as
-			// entered. The parsed URL establishes its transport and host.
-			_, endpoint, _ := strings.Cut(value, "://")
-			authority := strings.TrimLeft(endpoint, `/\`)
-			start := len(value) - len(authority)
-			if end := strings.IndexAny(authority, `/?#\`); end >= 0 {
-				authority = authority[:end]
-			}
-			if at := strings.LastIndex(authority, "@"); at >= 0 {
-				return value[:start] + value[start+at+1:], true, nil
+		if stripCredentials {
+			if clean, stripped := parsed.withoutCredentials(); stripped {
+				return clean, true, nil
 			}
 		}
 		return value, false, nil
@@ -956,6 +958,39 @@ type rustURL struct {
 	path         string
 	query        *string
 	fragment     *string
+	// text is the input as parsed, after leading and trailing spaces and
+	// every tab and newline were removed; userinfo locates the authority's
+	// `userinfo@` in it, nil when the authority has none.
+	text     string
+	userinfo *urlUserinfoSpan
+}
+
+// urlUserinfoSpan is where `userinfo@` lies in rustURL.text: start is its
+// first byte, colon the first `:` in it (-1 without one) and at the `@`
+// that ends it.
+type urlUserinfoSpan struct{ start, colon, at int }
+
+// withoutCredentials is the parsed text with its credentials removed and
+// every other byte as given: the userinfo of an HTTP(S) URL, and the
+// password of any other URL (with the `@` too when its login is empty). An
+// SSH login is an account, not a secret, and an empty password is no
+// password. stripped is false when there is nothing to remove.
+func (u *rustURL) withoutCredentials() (text string, stripped bool) {
+	info := u.userinfo
+	if info == nil || !u.hasHost || u.host == "" || u.scheme == "file" {
+		return "", false
+	}
+	switch {
+	case u.scheme == "http" || u.scheme == "https":
+		if u.username == "" && u.password == nil {
+			return "", false
+		}
+	case u.password == nil:
+		return "", false
+	case u.username != "":
+		return u.text[:info.colon] + u.text[info.at:], true
+	}
+	return u.text[:info.start] + u.text[info.at+1:], true
 }
 
 func (u *rustURL) String() string {
@@ -996,10 +1031,7 @@ func parseRustURL(input string) (*rustURL, bool) {
 	return url, err == nil
 }
 
-// URL is a URL as Rust's `url::Url::parse` reads it and `Url::to_string`
-// writes it. Crates above core that call the url crate directly (the
-// checkpoint archive's origin redaction) use it, so every port of url::Url
-// shares the one parser above.
+// URL exposes the parsed scheme for Git rewrite prefixes.
 type URL struct{ parsed *rustURL }
 
 // ParseURL is `url::Url::parse`; ok is false for text the url crate rejects.
@@ -1014,44 +1046,32 @@ func ParseURL(text string) (URL, bool) {
 // Scheme is `Url::scheme`, lowercased as the standard does.
 func (u URL) Scheme() string { return u.parsed.scheme }
 
-// Username is `Url::username`, percent-encoded; empty when there is none.
-func (u URL) Username() string { return u.parsed.username }
-
-// Password is `Url::password`; an empty password is no password.
-func (u URL) Password() (string, bool) {
-	if u.parsed.password == nil {
-		return "", false
+// OriginContainsCredentials reports whether a Git origin carries a password
+// or an HTTP(S) user name. An SSH login alone is not a credential.
+func OriginContainsCredentials(origin string) bool {
+	u, ok := parseRustURL(origin)
+	if !ok {
+		return false
 	}
-	return *u.parsed.password, true
+	_, stripped := u.withoutCredentials()
+	return stripped
 }
 
-// WithoutCredentials is the URL after `set_username("")` and
-// `set_password(None)`. ok is false where the url crate refuses both: a URL
-// without a host, with an empty host, or with the file scheme.
-func (u URL) WithoutCredentials() (URL, bool) {
-	if !u.parsed.hasHost || u.parsed.host == "" || u.parsed.scheme == "file" {
-		return URL{}, false
+// RedactOriginCredentials removes embedded credentials from a Git origin
+// before Mjolnir records or uses it: the password of any URL, and also the
+// user name of an HTTP(S) one. An SSH login without a password is kept. Text
+// with nothing to remove, including text the URL parser rejects such as an
+// scp-style address, is returned exactly as given; so is everything around
+// the credentials, because a rewritten path or host can name another
+// repository.
+func RedactOriginCredentials(origin string) string {
+	if u, ok := parseRustURL(origin); ok {
+		if clean, stripped := u.withoutCredentials(); stripped {
+			return clean
+		}
 	}
-	redacted := *u.parsed
-	redacted.username = ""
-	redacted.password = nil
-	return URL{parsed: &redacted}, true
+	return origin
 }
-
-// WithoutPassword is the URL after `set_password(None)`. ok is false where
-// the url crate refuses it: a URL without a host, with an empty host, or
-// with the file scheme.
-func (u URL) WithoutPassword() (URL, bool) {
-	if !u.parsed.hasHost || u.parsed.host == "" || u.parsed.scheme == "file" {
-		return URL{}, false
-	}
-	redacted := *u.parsed
-	redacted.password = nil
-	return URL{parsed: &redacted}, true
-}
-
-// String is `Url::to_string`.
-func (u URL) String() string { return u.parsed.String() }
 
 // rustURLDefaultPorts is the WHATWG special schemes and their default ports;
 // `file` is special and has none.
@@ -1086,7 +1106,7 @@ func parseRustURLWithError(input string) (*rustURL, error) {
 			return nil, errors.New("relative URL without a base")
 		}
 	}
-	url := &rustURL{scheme: ASCIILowercase(input[:colon])}
+	url := &rustURL{scheme: ASCIILowercase(input[:colon]), text: input}
 	rest := input[colon+1:]
 	special := rustURLIsSpecial(url.scheme)
 
@@ -1112,12 +1132,14 @@ func parseRustURLWithError(input string) (*rustURL, error) {
 	case special && url.scheme != "file":
 		// A special URL always has an authority, however many slashes
 		// precede it.
-		rest = strings.TrimLeft(rest, "/")
+		trimmed := strings.TrimLeft(rest, "/")
+		start := colon + 1 + len(rest) - len(trimmed)
+		rest = trimmed
 		authority, path := rest, ""
 		if slash := strings.Index(rest, "/"); slash >= 0 {
 			authority, path = rest[:slash], rest[slash:]
 		}
-		if err := url.parseAuthority(authority, true); err != nil {
+		if err := url.parseAuthority(authority, start, true); err != nil {
 			return nil, err
 		}
 		if !url.hasHost {
@@ -1137,7 +1159,7 @@ func parseRustURLWithError(input string) (*rustURL, error) {
 			url.path = resolveURLPath(path, true)
 			break
 		}
-		if err := url.parseAuthority(authority, false); err != nil {
+		if err := url.parseAuthority(authority, colon+3, false); err != nil {
 			return nil, err
 		}
 		if path != "" {
@@ -1160,13 +1182,19 @@ func parseRustURLWithError(input string) (*rustURL, error) {
 	return url, nil
 }
 
-// parseAuthority reads `[userinfo@]host[:port]`.
-func (u *rustURL) parseAuthority(authority string, special bool) error {
+// parseAuthority reads `[userinfo@]host[:port]`, which starts at byte start
+// of u.text.
+func (u *rustURL) parseAuthority(authority string, start int, special bool) error {
 	u.hasAuthority = true
 	hostPort := authority
 	if at := strings.LastIndex(authority, "@"); at >= 0 {
 		userinfo := authority[:at]
 		hostPort = authority[at+1:]
+		span := urlUserinfoSpan{start: start, colon: -1, at: start + at}
+		if colon := strings.Index(userinfo, ":"); colon >= 0 {
+			span.colon = start + colon
+		}
+		u.userinfo = &span
 		username, password, hasPassword := strings.Cut(userinfo, ":")
 		u.username = percentEncodeURL(username, urlUserinfoSet)
 		if hasPassword {

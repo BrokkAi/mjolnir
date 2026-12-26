@@ -770,10 +770,7 @@ func collectGitIdentity(runner GitCommandRunner, repository string, originOverri
 	}
 	var origin string
 	if originOverride != nil {
-		origin, err = RedactOriginCredentials(*originOverride)
-		if err != nil {
-			return collectedGitIdentity{}, err
-		}
+		origin = core.RedactOriginCredentials(*originOverride)
 	} else {
 		output, err := runGit(runner, repository, []string{"remote", "get-url", "origin"}, nil)
 		if err != nil {
@@ -784,9 +781,7 @@ func collectGitIdentity(runner GitCommandRunner, repository string, originOverri
 			if err != nil {
 				return collectedGitIdentity{}, err
 			}
-			if origin, err = RedactOriginCredentials(text); err != nil {
-				return collectedGitIdentity{}, err
-			}
+			origin = core.RedactOriginCredentials(text)
 		}
 	}
 	pushURLs, err := collectGitPushURLs(runner, repository)
@@ -832,11 +827,7 @@ func collectGitPushURLs(runner GitCommandRunner, repository string) ([]string, e
 			if strings.TrimSpace(url) == "" {
 				continue
 			}
-			redacted, err := RedactOriginCredentials(strings.TrimSpace(url))
-			if err != nil {
-				return nil, err
-			}
-			urls = append(urls, redacted)
+			urls = append(urls, core.RedactOriginCredentials(strings.TrimSpace(url)))
 		}
 		return urls, nil
 	case 1:
