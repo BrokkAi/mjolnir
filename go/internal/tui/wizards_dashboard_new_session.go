@@ -196,13 +196,26 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 		}
 		if err != nil {
-			d.notices.Set(l10n.F("Could not select profile: %s", err))
+			message := l10n.F("Could not select profile: %s", err)
+			// Attached directories can be removed only on Review.
+			target := d.config.Get().Targets[*stamp.Request.TargetTemplateID]
+			if wizard.step != WizardStepReview && (!stamp.Request.HasAdditionalMounts || !core.OffersAttachedDirectories(target)) {
+				d.notices.Set(message)
+				return DashboardActionNone{}
+			}
+			wizard.drawRefusal = &providerRefusal{providerDraw{stamp.Request, stamp.ConfigRevision}, message}
+			if wizard.step != WizardStepReview {
+				return d.advanceResumeWizard(wizard)
+			}
 			return DashboardActionNone{}
 		}
 		picker.setProfileChoice(ProfileChoice{
 			ID: profileID, ExpectedProvider: stamp.Request.Provider,
 			HasAdditionalMounts: stamp.Request.HasAdditionalMounts, Target: *stamp.Request.TargetTemplateID, ConfigRevision: stamp.ConfigRevision,
 		})
+		if wizard.step == WizardStepReview {
+			return d.requestMovePreparationForReview(wizard)
+		}
 		return d.advanceResumeWizard(wizard)
 	}
 	// The reply to the request in flight settles it, whatever the draft asks

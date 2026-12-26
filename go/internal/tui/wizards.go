@@ -743,7 +743,10 @@ func wizardResolvedProfilesEqual(left, right *newWizardResolvedProfile) bool {
 	if left.id != right.id || left.provider != right.provider || !left.confirmed.answers(&right.confirmed.request, right.confirmed.revision) {
 		return false
 	}
-	a, b := left.refused, right.refused
+	return providerRefusalsEqual(left.refused, right.refused)
+}
+
+func providerRefusalsEqual(a, b *providerRefusal) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -1093,6 +1096,7 @@ type ResumeWizard struct {
 	// preparationError is a failed preparation, which remains visible in the
 	// review modal so retry is an explicit, single action.
 	preparationError PreparationIssue
+	drawRefusal      *providerRefusal
 	consent          moveConsent
 	preflightError   *string
 	step             WizardStep
@@ -1136,6 +1140,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		wizardOptionalEqual(w.preparationRequestID, other.preparationRequestID) &&
 		w.pathCheck == other.pathCheck &&
 		wizardOptionalStringsEqual(w.preflightError, other.preflightError) &&
+		providerRefusalsEqual(w.drawRefusal, other.drawRefusal) &&
 		w.preparationError == other.preparationError &&
 		reflect.DeepEqual(w.consent, other.consent) &&
 		w.step == other.step &&

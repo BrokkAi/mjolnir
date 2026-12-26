@@ -9196,6 +9196,19 @@ func TestMoveProviderSelectionFailureCanRetry(t *testing.T) {
 	drawMoveProvider(t, dashboard)
 }
 
+func addMoveReviewDirectory(t *testing.T, d *DashboardState) {
+	t.Helper()
+	w := resumeWizard(d)
+	w.form.Focus(WizardControlAdd)
+	readyKey(d, key(tea.KeyEnter))
+	w.mounts.history = []string{"/opt/cache"}
+	w.form.Focus(WizardControlMountHistory)
+	if !isValidateMountSource(readyKey(d, key(tea.KeyEnter))) {
+		t.Fatal("expected mount validation")
+	}
+	d.ApplyMountSourceValidation("/opt/cache", nil, nil)
+}
+
 // A Move to a provider draws the provider's account for the target the
 // session will run on, so the target's own refusals (a harness that cannot
 // launch there, a login that system cannot read) decide the draw. The draw
@@ -9250,22 +9263,39 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	if !ok || *move.ProfileID != "codex-2" || *move.TargetTemplateID != "podman" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
 		t.Fatalf("preparation %#v", move)
 	}
-	// Removing the last directory on the review keeps the drawn account there
-	// (the daemon checks it against the edited directories before preparing);
-	// the target step draws again, because the draw was for kept directories.
+	// Removing the last directory redraws in place on Review.
 	w.form.Focus(WizardControlReviewAttachments)
 	readyKey(d, key(tea.KeyDelete))
 	if w.step != WizardStepReview || len(w.mounts.mounts) != 0 || w.picker.profile.ID != "codex-2" {
 		t.Fatalf("after removal: step %v, mounts %v, profile %q", w.step, w.mounts.mounts, w.picker.profile.ID)
 	}
-	pressBack(t, d)
-	draw, ok = readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	if !ok || draw.Request.HasAdditionalMounts {
+	action, _ := d.TakePrerequisiteCheck()
+	draw, ok = action.(DashboardActionSelectProviderProfile)
+	if w.step != WizardStepReview || !ok || draw.Request.HasAdditionalMounts {
 		t.Fatalf("redraw without the removed directory %#v", draw)
 	}
 	move, ok = d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession)
 	if !ok || move.AdditionalMounts == nil || len(*move.AdditionalMounts) != 0 {
 		t.Fatalf("redrawn preparation %#v", move)
+	}
+	// Adding it back also stays on Review. Delete while that draw is
+	// pending, then deliver the superseded reply first.
+	addMoveReviewDirectory(t, d)
+	action, _ = d.TakePrerequisiteCheck()
+	pending, ok := action.(DashboardActionSelectProviderProfile)
+	if !ok || !pending.Request.HasAdditionalMounts || w.step != WizardStepReview {
+		t.Fatalf("after add: step %v action %#v", w.step, action)
+	}
+	w.form.Focus(WizardControlReviewAttachments)
+	readyKey(d, key(tea.KeyDelete))
+	action, _ = d.TakePrerequisiteCheck()
+	fresh, ok := action.(DashboardActionSelectProviderProfile)
+	if !ok || fresh.Request.HasAdditionalMounts || w.step != WizardStepReview {
+		t.Fatalf("after delete: step %v action %#v", w.step, action)
+	}
+	wzAction(t, d.ApplyProviderProfileSelection(pending.Generation, "codex-1", nil), DashboardActionNone{})
+	if _, ok := d.ApplyProviderProfileSelection(fresh.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+		t.Fatal("expected a preparation for the latest draft")
 	}
 	// Back on the same target keeps the account; another target draws again.
 	pressBack(t, d)
