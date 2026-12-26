@@ -764,6 +764,41 @@ func LoadPromptAcceptance(sessionID string, commandID string) (uint64, bool, err
 	panic("unexpected prompt acceptance state")
 }
 
+// LoadSettledCommands is the subset of commandIDs that the projection saw
+// accepted at or before acceptedThrough and then reach a terminal outcome:
+// completion, rejection, interruption or removal from the queue. A command
+// accepted again after acceptedThrough does not count.
+func LoadSettledCommands(sessionID string, acceptedThrough uint64, commandIDs []string) (map[string]struct{}, error) {
+	settled := map[string]struct{}{}
+	if len(commandIDs) == 0 {
+		return settled, nil
+	}
+	encoded, err := json.Marshal(commandIDs)
+	if err != nil {
+		return nil, err
+	}
+	connection, done, err := openReadSnapshot(DatabasePath())
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	rows, err := connection.Query(`SELECT command_id FROM materialized_accepted_commands
+ WHERE session_id = ?1 AND discarded = 0 AND accepted_ordinal <= ?2 AND terminal_ordinal IS NOT NULL AND command_id IN (SELECT value FROM json_each(?3))`,
+		sessionID, acceptedThrough, string(encoded))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var commandID string
+		if err := rows.Scan(&commandID); err != nil {
+			return nil, err
+		}
+		settled[commandID] = struct{}{}
+	}
+	return settled, rows.Err()
+}
+
 func loadPromptAcceptanceStateWith(connection Queryer, sessionID, commandID string) (CommandSubmissionState, error) {
 	var acceptedOrdinal uint64
 	var discarded bool

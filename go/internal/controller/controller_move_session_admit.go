@@ -450,7 +450,10 @@ func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.Cano
 	fields := selection.MirrorFields
 	var queued []core.CanonicalQueuedPrompt
 	if fields.QueuedPrompts != nil {
-		queued = cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
+		queued, err = mirrorCutQueue(id, fields)
+		if err != nil {
+			return nil, nil, err
+		}
 	} else {
 		materialized, err := store.LoadSessionQueuedPrompts(id)
 		if err != nil {
