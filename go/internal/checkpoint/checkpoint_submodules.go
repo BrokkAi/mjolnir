@@ -200,7 +200,35 @@ func submoduleCheckedOut(checkout string, link string) (bool, error) {
 // gitlink marked skip-worktree or assume-unchanged, and looks up each stage
 // of a conflicted one. Any other refusal is left to the scan and to the
 // submodule checks.
-func unreadableGitFiles(runner GitCommandRunner, checkout string, env [][2]string, action string) error {
+//
+// A status that compares submodules runs another in each one it looks up, at
+// every level, and stops with its own error at any whose .git it cannot
+// read, as a file or as a repository (#3009). Before one, nested refuses
+// every such submodule below checkout, each level from the checkout that
+// holds it.
+func unreadableGitFiles(runner GitCommandRunner, checkout string, env [][2]string, action string, nested bool) error {
+	var visited map[string]bool
+	if nested {
+		visited = map[string]bool{}
+	}
+	return unreadableGitFilesVisited(runner, checkout, env, action, visited)
+}
+
+// unreadableGitFilesVisited is unreadableGitFiles, nested when visited holds
+// the checkouts already walked, so a gitlink that leads back to one of them
+// ends the walk there.
+func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][2]string, action string, visited map[string]bool) error {
+	nested := visited != nil
+	if nested {
+		canonical, err := core.Canonicalize(checkout)
+		if err != nil {
+			return err
+		}
+		if visited[canonical] {
+			return nil
+		}
+		visited[canonical] = true
+	}
 	listed, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "-z"}, Env: env}, action)
 	if err != nil {
 		return err
@@ -209,23 +237,36 @@ func unreadableGitFiles(runner GitCommandRunner, checkout string, env [][2]strin
 	if err != nil {
 		return err
 	}
-	var folders, problems []string
+	var folders, problems, present []string
+	gitFile := true
 	for _, raw := range links {
 		link, err := core.FromGitBytes(raw)
 		if err != nil {
 			return err
 		}
-		_, err = submoduleCheckedOut(checkout, link)
-		if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok && problem.gitFile {
+		checkedOut, err := submoduleCheckedOut(checkout, link)
+		problem, unreadable := errors.AsType[*unreadableCheckoutError](err)
+		switch {
+		case unreadable && (nested || problem.gitFile):
 			folders = append(folders, problem.Folders...)
 			problems = append(problems, problem.Problems)
+			gitFile = gitFile && problem.gitFile
+		case nested && err != nil:
+			return err
+		case nested && checkedOut:
+			present = append(present, link)
 		}
 	}
-	if len(folders) == 0 {
-		return nil
+	if len(folders) != 0 {
+		slices.Sort(folders)
+		return &unreadableCheckoutError{Checkout: checkout, Folders: slices.Compact(folders), Problems: strings.Join(problems, "\n"), gitFile: gitFile}
 	}
-	slices.Sort(folders)
-	return &unreadableCheckoutError{Checkout: checkout, Folders: slices.Compact(folders), Problems: strings.Join(problems, "\n"), gitFile: true}
+	for _, link := range present {
+		if err := unreadableGitFilesVisited(runner, gitJoin(checkout, link), nil, action, visited); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // gitlinks are the gitlink paths in the checkout's index, sorted and
