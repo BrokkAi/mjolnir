@@ -292,6 +292,7 @@ func (p *GithubAppTokenProvider) resolveRepositoryScope(ctx context.Context, bun
 	for _, repository := range repositories {
 		installationID, err := p.InstallationForRepo(ctx, repository.Owner, repository.Repository)
 		if err != nil {
+			err = fmt.Errorf("%s/%s: %w", repository.Owner, repository.Repository, err)
 			return nil, &GithubBundleSelectionError{Kind: GithubBundleSelectionErrorKindProvider, Err: err}
 		}
 		selected[installationID] = append(selected[installationID], repository.Owner+"/"+repository.Repository)
@@ -848,13 +849,17 @@ func TokenForRepository(ctx context.Context, config *core.Config, state *core.St
 }
 
 func repositoryAppToken(ctx context.Context, provider *GithubAppTokenProvider, app *core.GithubAppConfig, owner string, repo string) (*string, error) {
-	token, err := func() (string, error) {
-		id, err := provider.InstallationForRepo(ctx, owner, repo)
-		if err != nil {
-			return "", err
-		}
-		return provider.TokenForInstallation(ctx, id, []string{asciiLower(repo)}, app.SessionPermissions)
-	}()
+	id, err := provider.InstallationForRepo(ctx, owner, repo)
+	if err != nil {
+		return noTokenWhenUncovered("", err)
+	}
+	return noTokenWhenUncovered(provider.TokenForInstallation(ctx, id, []string{asciiLower(repo)}, app.SessionPermissions))
+}
+
+// noTokenWhenUncovered is a minted token, or nil when the App is not
+// installed on a repository it needs: the App has no token for it then,
+// which is not a failure. Other errors stay errors.
+func noTokenWhenUncovered(token string, err error) (*string, error) {
 	if err != nil {
 		var uncovered repositoryNotCoveredByApp
 		if errors.As(err, &uncovered) {
@@ -887,22 +892,30 @@ func AppTokenForSession(ctx context.Context, config *core.Config, state *core.St
 			return nil, err
 		}
 	}
+	return SessionAppToken(ctx, app, session.BundleID, repositories)
+}
+
+// SessionAppToken is the App token of a session whose project has these
+// GitHub repositories, whatever transport their checkouts use: `gh` uses it
+// by repository, a container fetches every GitHub repository over HTTPS with
+// it, and a failed SSH fetch retries over HTTPS with it. It is one token
+// from the one installation that covers all of them. Nil when there are
+// none, or when the App is not installed on one of them: the session then
+// holds no token, and a bare session's `gh` and Git use the target's own
+// login (#2938). Repositories over several installations stay an error.
+func SessionAppToken(ctx context.Context, app *core.GithubAppConfig, bundleID string, repositories []core.GithubRepository) (*string, error) {
 	provider, err := SharedGithubAppTokenProvider(app)
 	if err != nil {
 		return nil, err
 	}
-	scope, selectionErr := provider.TokenForOwnerRepoPairs(ctx, session.BundleID, repositories)
+	scope, selectionErr := provider.TokenForOwnerRepoPairs(ctx, bundleID, repositories)
 	if selectionErr != nil {
-		return nil, selectionErr.IntoError()
+		return noTokenWhenUncovered("", selectionErr.IntoError())
 	}
 	if scope == nil {
 		return nil, nil
 	}
-	token, err := provider.TokenForInstallation(ctx, scope.InstallationID, scope.Repositories, app.SessionPermissions)
-	if err != nil {
-		return nil, err
-	}
-	return &token, nil
+	return noTokenWhenUncovered(provider.TokenForInstallation(ctx, scope.InstallationID, scope.Repositories, app.SessionPermissions))
 }
 
 func GithubTokenForSession(ctx context.Context, sessionID string, github core.GithubConfig) (*string, error) {

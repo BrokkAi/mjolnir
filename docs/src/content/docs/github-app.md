@@ -90,8 +90,13 @@ database or session checkpoints.
 
 Each session can use repositories from one GitHub App installation. Session
 creation reports an error when its bundle needs more than one installation.
-Session tokens are limited to the repositories in that bundle; the controller
-keeps a separate cache entry for each installation and sorted repository set.
+Session tokens are limited to the repositories in that bundle, including ones
+cloned over SSH: `gh` uses the token for them, and a container fetches them over
+HTTPS. The controller keeps a separate cache entry for each installation and
+sorted repository set. When the App is not installed on one of a session's
+repositories, the session gets no App token, and on a bare target its `gh` and
+Git use the target's own GitHub login. Session creation for a configured bundle
+still reports an error that names the repository.
 Tokens refresh when fewer than 10 minutes of validity remain. Running local, remote,
 and container sessions receive the refreshed token through credential sync.
 

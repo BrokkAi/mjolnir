@@ -334,22 +334,34 @@ func TestRepositoryAppTokenScopesTheTargetRepository(t *testing.T) {
 	}
 }
 
+// The App not covering a repository means the App has no token for it: a
+// watch falls back to the controller's token, and a session holds none, so a
+// bare session's gh and Git use the target's own login (#2938). A provider
+// failure stays an error everywhere. Admission still refuses a bundle the App
+// does not cover, naming the repository; it looks installations up and mints
+// nothing.
 // Hard-won: review round 2: transient App failures must leave cross-repo watches retryable.
 func TestRepositoryAppTokenDistinguishesProviderFailuresFromMissingCoverage(t *testing.T) {
 	for _, test := range []struct {
 		lookupStatus, mintStatus int
 		expectError              bool
+		// admission is text the bundle's admission refusal contains;
+		// empty when admission accepts it.
+		admission string
 	}{
-		{http.StatusServiceUnavailable, http.StatusOK, true},
-		{http.StatusOK, http.StatusBadGateway, true},
-		{http.StatusNotFound, http.StatusOK, false},
-		{http.StatusOK, http.StatusUnprocessableEntity, false},
+		{http.StatusServiceUnavailable, http.StatusOK, true, "acme/external"},
+		{http.StatusOK, http.StatusBadGateway, true, ""},
+		{http.StatusNotFound, http.StatusOK, false, "acme/external: no GitHub App installation was found"},
+		{http.StatusOK, http.StatusUnprocessableEntity, false, ""},
 	} {
 		mux := http.NewServeMux()
 		mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(test.lookupStatus)
 			_, _ = w.Write([]byte(`{"id":77331}`))
+		})
+		mux.HandleFunc("GET /app/installations/{id}", func(w http.ResponseWriter, r *http.Request) {
+			githubAppWriteJSON(w, map[string]any{"id": 77331, "permissions": map[string]string{"contents": "write"}})
 		})
 		mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(test.mintStatus)
@@ -359,19 +371,60 @@ func TestRepositoryAppTokenDistinguishesProviderFailuresFromMissingCoverage(t *t
 		if err != nil {
 			t.Fatal(err)
 		}
-		app := githubAppTestConfig()
-		provider := seededProvider(t, app, base, fixedClock(1_800_000_000))
-
-		token, err := repositoryAppToken(context.Background(), provider, &app, "acme", "external")
-		server.Close()
-		if test.expectError {
-			if err == nil {
-				t.Fatalf("lookup=%d, mint=%d: no error", test.lookupStatus, test.mintStatus)
+		lookups := []struct {
+			name   string
+			lookup func(app *core.GithubAppConfig) (*string, error)
+		}{
+			{"watch", func(app *core.GithubAppConfig) (*string, error) {
+				provider := seededProvider(t, *app, base, fixedClock(1_800_000_000))
+				return repositoryAppToken(context.Background(), provider, app, "acme", "external")
+			}},
+			{"session", func(app *core.GithubAppConfig) (*string, error) {
+				installSharedTestProvider(t, app, seededProvider(t, *app, base, fixedClock(1_800_000_000)))
+				config, state := uncoveredSessionConfig(app)
+				return AppTokenForSession(context.Background(), &config, &state, "s")
+			}},
+		}
+		for _, lookup := range lookups {
+			app := githubAppTestConfig()
+			app.AppID += uint64(len(lookup.name)) // a shared provider of its own
+			token, err := lookup.lookup(&app)
+			if test.expectError {
+				if err == nil {
+					t.Errorf("%s: lookup=%d, mint=%d: no error", lookup.name, test.lookupStatus, test.mintStatus)
+				}
+			} else if err != nil || token != nil {
+				t.Errorf("%s: lookup=%d, mint=%d: got %v, %v; want None", lookup.name, test.lookupStatus, test.mintStatus, token, err)
 			}
-		} else if err != nil || token != nil {
-			t.Fatalf("lookup=%d, mint=%d: got %v, %v; want None", test.lookupStatus, test.mintStatus, token, err)
+		}
+		app := githubAppTestConfig()
+		app.AppID += 100
+		installSharedTestProvider(t, &app, seededProvider(t, app, base, fixedClock(1_800_000_000)))
+		config, _ := uncoveredSessionConfig(&app)
+		refusal := ValidateBundleInstallations(context.Background(), &config, "b")
+		server.Close()
+		switch {
+		case test.admission == "" && refusal != nil:
+			t.Errorf("lookup=%d: admission refused: %v", test.lookupStatus, refusal)
+		case test.admission != "" && (refusal == nil || !strings.Contains(refusal.Error(), test.admission)):
+			t.Errorf("lookup=%d: admission = %v, want %q", test.lookupStatus, refusal, test.admission)
 		}
 	}
+}
+
+// uncoveredSessionConfig is a configuration whose bundle b has one GitHub
+// repository, acme/external, fetched over SSH, and a session s on it.
+func uncoveredSessionConfig(app *core.GithubAppConfig) (core.Config, core.StateState) {
+	config := core.DefaultConfig()
+	config.Github.App = app
+	source := "git@github.com:acme/external.git"
+	config.Bundles["b"] = core.ProjectBundle{
+		PrimaryRepo:  "external",
+		Repositories: []core.ProjectRepository{{ID: "external", Github: &source, Destination: "external"}},
+	}
+	state := core.NewStateState()
+	state.Sessions.Insert("s", core.SessionRecord{ID: "s", BundleID: "b", TargetTemplateID: "local"})
+	return config, state
 }
 
 func TestInstallationLookupAndTokenCacheRefreshBelowTenMinutes(t *testing.T) {

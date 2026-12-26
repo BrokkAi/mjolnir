@@ -241,7 +241,7 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 		{
 			name: "rejected push outside the App", remote: "https://github.com/uncovered/widgets.git", token: expired,
 			push:    "echo 'Git rejected it' >&2; exit 1",
-			failure: []string{"Git rejected it", "no GitHub App installation was found"},
+			failure: []string{"Git rejected it"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
