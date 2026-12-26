@@ -909,9 +909,12 @@ func TestLiveSyncModeOrder(t *testing.T) {
 
 // A file journal from a worker that kept mode changes outside the queue
 // replays under that worker's rules: its queue clears and starts still
-// match, and opening the relay adopts the mode change that still waits.
-func TestLegacyQueuedModeAdoptedBeforeLaterPrompt(t *testing.T) {
+// match. Opening the relay finishes what that worker left unfinished, then
+// adopts the mode change that still waits behind the saved queue, whose
+// order it keeps.
+func TestLegacyQueuedModeAdoptedBehindSavedQueue(t *testing.T) {
 	modeID, laterID, clearID := "mode-command", "later-prompt", "clear-queue"
+	earlierID, frontID := "earlier-prompt", "move-continuation"
 	mode := core.RelayCommandSetSessionMode{ModeID: "plan"}
 	queued := func(id string, command core.RelayCommand, at int64) core.RelayObservation {
 		return core.RelayObservationCommandQueued{CommandID: id, Command: command, CreatedAtMs: at}
@@ -931,18 +934,31 @@ func TestLegacyQueuedModeAdoptedBeforeLaterPrompt(t *testing.T) {
 		saved, tail []core.RelayObservation
 		queue       []string
 		modeState   core.RelayDispatchState
+		// removed are prompts the clear removed.
+		removed []string
 	}{
 		{name: "waiting", saved: []core.RelayObservation{queued(modeID, mode, 1), queued(laterID, prompt("work"), 2)},
-			queue: []string{modeID, laterID}, modeState: core.RelayDispatchStateQueued},
+			queue: []string{laterID, modeID}, modeState: core.RelayDispatchStateQueued},
+		// A continuation submitted to the front stays ahead of prompts
+		// accepted before it.
+		{name: "front entry", saved: []core.RelayObservation{
+			queued(earlierID, prompt("first"), 1), queued(modeID, mode, 2), queued(laterID, prompt("work"), 3),
+			core.RelayObservationCommandQueued{CommandID: frontID, Command: prompt("continue"), CreatedAtMs: 4, InsertAtFront: true},
+		}, queue: []string{frontID, earlierID, laterID, modeID}, modeState: core.RelayDispatchStateQueued},
 		{name: "started in tail", saved: []core.RelayObservation{queued(modeID, mode, 1), queued(laterID, prompt("work"), 2)},
 			tail:  []core.RelayObservation{core.RelayObservationCommandStarted{CommandID: modeID, StartedAtMs: 3}},
 			queue: []string{laterID}, modeState: core.RelayDispatchStatePending},
 		{name: "cleared in tail", saved: []core.RelayObservation{queued(modeID, mode, 1), queued(laterID, prompt("work"), 2)},
 			tail:  clearQueue,
-			queue: []string{modeID}, modeState: core.RelayDispatchStateQueued},
+			queue: []string{modeID}, modeState: core.RelayDispatchStateQueued, removed: []string{laterID}},
+		// Before 3ec9db7bdd a worker could stop after accepting a clear and
+		// before finishing it; opening finishes it against that worker's queue.
+		{name: "clear accepted in tail", saved: []core.RelayObservation{queued(modeID, mode, 1), queued(laterID, prompt("work"), 2)},
+			tail:  clearQueue[:1],
+			queue: []string{modeID}, modeState: core.RelayDispatchStateQueued, removed: []string{laterID}},
 		{name: "queued and cleared in tail", saved: []core.RelayObservation{queued(laterID, prompt("work"), 2)},
 			tail:  append([]core.RelayObservation{queued(modeID, core.RelayCommandRestoreExecutionMode{}, 3)}, clearQueue...),
-			queue: []string{modeID}, modeState: core.RelayDispatchStateQueued},
+			queue: []string{modeID}, modeState: core.RelayDispatchStateQueued, removed: []string{laterID}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -991,14 +1007,24 @@ func TestLegacyQueuedModeAdoptedBeforeLaterPrompt(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			opened := rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
-			defer opened.Shutdown()
-			var queue []string
-			for _, entry := range opened.snapshot.QueuedPrompts {
-				queue = append(queue, entry.CommandID)
-			}
-			if !slices.Equal(queue, test.queue) || opened.snapshot.Dispatches[modeID].State != test.modeState {
-				t.Fatalf("queue = %v, mode dispatch = %+v", queue, opened.snapshot.Dispatches[modeID])
+			// The second open finds nothing more to adopt.
+			for range 2 {
+				opened := rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
+				var queue []string
+				for _, entry := range opened.snapshot.QueuedPrompts {
+					queue = append(queue, entry.CommandID)
+				}
+				mode := opened.snapshot.Dispatches[modeID]
+				var removed []string
+				for _, id := range []string{earlierID, laterID} {
+					if failure := opened.snapshot.HandledCommands[id].Failure; failure != nil && *failure == "queued command was removed" {
+						removed = append(removed, id)
+					}
+				}
+				opened.Shutdown()
+				if !slices.Equal(queue, test.queue) || mode.State != test.modeState || !slices.Equal(removed, test.removed) {
+					t.Fatalf("queue = %v, mode dispatch = %+v, removed = %v", queue, mode, removed)
+				}
 			}
 		})
 	}
