@@ -14,9 +14,10 @@ func openUntrackedFile(path string) (*os.File, error) {
 	return os.Open(path)
 }
 
-// isNonRegistrationLinkError is whether following a link failed because it
-// loops (ERROR_CANT_RESOLVE_FILENAME) or leads through something that is not
-// a folder (ERROR_DIRECTORY), so it names no worktree registration.
+// isNonRegistrationLinkError is whether following a path failed because a
+// link in it loops (ERROR_CANT_RESOLVE_FILENAME) or it leads through
+// something that is not a folder (ERROR_DIRECTORY), so there is no worktree
+// registration, or gitdir file, there.
 func isNonRegistrationLinkError(err error) bool {
 	return errors.Is(err, windows.ERROR_CANT_RESOLVE_FILENAME) || errors.Is(err, windows.ERROR_DIRECTORY)
 }

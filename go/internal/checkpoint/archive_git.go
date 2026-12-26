@@ -2392,30 +2392,30 @@ func readWorktreeRegistrations(gitDir string) (registrations []worktreeRegistrat
 		unreadable[admin] = err
 	}
 	for _, entry := range entries {
-		admin := filepath.Join(folder, entry.Name())
-		if _, err := os.Lstat(admin); errors.Is(err, fs.ErrPermission) {
-			return nil, map[string]error{folder: err}, nil
-		}
-		if core.ModeIsLink(entry.Type()) {
-			// Git follows the link. One that leads nowhere, in a loop, or to
-			// something that is not a folder is not a registration; one whose
-			// way cannot be searched may hide one.
-			info, err := os.Stat(admin)
-			switch {
-			case err == nil && info.IsDir():
-			case err == nil, errors.Is(err, fs.ErrNotExist), isNonRegistrationLinkError(err):
-				continue
-			case errors.Is(err, fs.ErrPermission):
-				refuse(admin, err)
-				continue
-			default:
-				return nil, nil, fmt.Errorf("read worktree registration: %w", err)
-			}
-		} else if !entry.IsDir() {
+		if !entry.IsDir() && !core.ModeIsLink(entry.Type()) {
 			continue
 		}
+		// Git follows a link. One that leads nowhere, in a loop, or to
+		// something that is not a folder is not a registration; one whose way
+		// cannot be searched may hide one.
+		admin := filepath.Join(folder, entry.Name())
+		info, err := os.Stat(admin)
+		switch {
+		case err == nil && info.IsDir():
+		case err == nil, errors.Is(err, fs.ErrNotExist), isNonRegistrationLinkError(err):
+			continue
+		case errors.Is(err, fs.ErrPermission):
+			if _, err := os.Lstat(admin); errors.Is(err, fs.ErrPermission) {
+				// The worktrees folder cannot be searched, which hides them all.
+				return nil, map[string]error{folder: err}, nil
+			}
+			refuse(admin, err)
+			continue
+		default:
+			return nil, nil, fmt.Errorf("read worktree registration: %w", err)
+		}
 		gitdir := filepath.Join(admin, "gitdir")
-		info, err := os.Stat(gitdir)
+		info, err = os.Stat(gitdir)
 		var raw []byte
 		if err == nil {
 			if !info.Mode().IsRegular() {
@@ -2428,7 +2428,7 @@ func readWorktreeRegistrations(gitDir string) (registrations []worktreeRegistrat
 		switch {
 		case err == nil:
 			registrations = append(registrations, worktreeRegistration{admin: admin, gitdir: bytes.TrimSuffix(raw, []byte("\n"))})
-		case errors.Is(err, fs.ErrNotExist):
+		case errors.Is(err, fs.ErrNotExist), isNonRegistrationLinkError(err):
 			registrations = append(registrations, worktreeRegistration{admin: admin, missing: true})
 		case errors.Is(err, fs.ErrPermission):
 			refuse(admin, err)
