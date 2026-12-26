@@ -488,6 +488,7 @@ func (s *sharedSubagents) currentEndpoint() *SubagentEndpoint {
 // A newly opened endpoint is published in the preparation's services, so
 // connected clients and their waits see it at once.
 func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, relay *RelayCell, subagentKind *core.SubagentKind, handbackTool bool, serveSocket bool, preparation *async.WatchCell[preparationSnapshot]) (*SubagentEndpoint, error) {
+	var detached *subagentSocketGuard
 	endpoint, err := func() (*SubagentEndpoint, error) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -510,16 +511,13 @@ func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, rel
 			}
 			s.guard = guard
 		} else if !serveSocket {
-			if s.guard != nil {
-				s.guard.Release()
-				s.guard = nil
-			}
-			if err := os.Remove(filepath.Join(root, SubagentSocket)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return nil, err
-			}
+			var err error
+			detached, err = s.detachSocketLocked(root)
+			return endpoint, err
 		}
 		return endpoint, nil
 	}()
+	detached.join()
 	if err != nil {
 		return nil, err
 	}
@@ -538,15 +536,23 @@ func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, rel
 // closeSocket stops serving the socket and removes it, leaving the endpoint.
 func (s *sharedSubagents) closeSocket(root string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.guard != nil {
-		s.guard.Release()
+	guard, err := s.detachSocketLocked(root)
+	s.mu.Unlock()
+	guard.join()
+	return err
+}
+
+// Unlink before a replacement can bind the same path. Join after unlocking.
+func (s *sharedSubagents) detachSocketLocked(root string) (*subagentSocketGuard, error) {
+	guard := s.guard
+	if guard != nil {
+		guard.detach()
 		s.guard = nil
 	}
 	if err := os.Remove(filepath.Join(root, SubagentSocket)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
+		return guard, err
 	}
-	return nil
+	return guard, nil
 }
 
 // stop closes the owner and stops the socket it serves.
@@ -815,6 +821,13 @@ type preparedAcpSetup struct {
 	shellCleanup        *sync.WaitGroup
 	managedCacheRoot    *string
 	harness             core.HarnessKind
+}
+
+func (s *preparedAcpSetup) releaseSockets() {
+	if s.subagentSocketGuard != nil {
+		s.subagentSocketGuard.Release()
+	}
+	s.utilMCPGuard.Shutdown()
 }
 
 // startedBridgeTasks holds a bridge's tasks while it starts. Close (Rust's
@@ -4241,6 +4254,24 @@ func (h *stepHandoff[T]) abandon() {
 	}
 }
 
+// A successful setup owns live sockets even when its caller stopped waiting.
+func boundedACPSetup(ctx context.Context, budget *preparationStepBudget, build func(context.Context) (*preparedAcpSetup, error)) (*preparedAcpSetup, error) {
+	handoff := newStepHandoff((*preparedAcpSetup).releaseSockets)
+	_, err := boundedBlockingPreparationStep(ctx, budget, func(stepCtx context.Context) (struct{}, error) {
+		setup, err := build(stepCtx)
+		if err == nil {
+			handoff.deliver(setup)
+		}
+		return struct{}{}, err
+	})
+	if err != nil {
+		handoff.abandon()
+		return nil, err
+	}
+	setup, _ := handoff.take()
+	return setup, nil
+}
+
 // prepareAndStartHarness prepares the session's harness and starts its
 // bridge. ctx and cancel are the preparation's cancellation token.
 func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setup harnessPreparationSetup, dispatchWakes **dispatchWakeChannel, status *async.WatchCell[preparationSnapshot]) (*runningHarness, error) {
@@ -4323,7 +4354,7 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	// The step's writer publishes or removes the setup, even if preparation
 	// stopped waiting for it.
 	heldGitSetup = nil
-	preparedACP, err := boundedBlockingPreparationStep(ctx, &acpBudget, func(stepCtx context.Context) (*preparedAcpSetup, error) {
+	preparedACP, err := boundedACPSetup(ctx, &acpBudget, func(stepCtx context.Context) (*preparedAcpSetup, error) {
 		if stepCtx.Err() != nil {
 			acpSetup.gitSetup.remove()
 			return nil, errors.New("preparation cancelled before ACP setup")
@@ -4335,20 +4366,14 @@ func prepareAndStartHarness(ctx context.Context, cancel context.CancelFunc, setu
 	}
 
 	if _, err := preparationStep(ctx, root, status, "bridge-start", localPreparationStepTimeout); err != nil {
-		if preparedACP.subagentSocketGuard != nil {
-			preparedACP.subagentSocketGuard.Release()
-		}
-		preparedACP.utilMCPGuard.Shutdown()
+		preparedACP.releaseSockets()
 		return nil, err
 	}
 	// This stage only schedules prepared tasks; it performs no filesystem or
 	// process I/O and cannot block, so it needs no bound of its own.
 	started, err := startBridge(ctx, cancel, preparedACP, setup.antigravityRefresh, relay, dispatchWakes, setup.taskMonitors, setup.capture, core.CurrentRuntime(), status)
 	if err != nil {
-		if preparedACP.subagentSocketGuard != nil {
-			preparedACP.subagentSocketGuard.Release()
-		}
-		preparedACP.utilMCPGuard.Shutdown()
+		preparedACP.releaseSockets()
 		return nil, err
 	}
 	refreshHandedOff = true

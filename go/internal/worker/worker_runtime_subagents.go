@@ -3996,6 +3996,26 @@ func subagentsOpenEndpoint(root string, relay *RelayCell, subagentKind *core.Sub
 	return endpoint, nil
 }
 
+// finishMCPConnection covers authentication until the handler takes over
+// cancellation of the stream. A peer can stall before sending its proof.
+func finishMCPConnection(ctx context.Context, pending *core.LocalPendingConn) net.Conn {
+	stop := context.AfterFunc(ctx, func() { _ = pending.Close() })
+	stream, err := pending.Finish()
+	if !stop() {
+		if err == nil {
+			_ = stream.Close()
+		}
+		return nil
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("MCP socket authentication failed", "error", err)
+		}
+		return nil
+	}
+	return stream
+}
+
 // subagentsServe binds the sub-agent socket in `root` and serves endpoint
 // through it until the returned guard is released.
 func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoint) (*subagentSocketGuard, error) {
@@ -4012,8 +4032,6 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 		var tasks sync.WaitGroup
 		defer tasks.Wait()
 		slots := make(chan struct{}, maxSocketTasks)
-		stop := context.AfterFunc(ctx, func() { listener.Close() }) //nolint:errcheck // listener: closing it cannot lose data
-		defer stop()
 		for {
 			select {
 			case slots <- struct{}{}:
@@ -4041,9 +4059,8 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 						slog.Error("sub-agent socket task panicked", "error", fmt.Sprint(recovered))
 					}
 				}()
-				stream, err := pending.Finish()
-				if err != nil {
-					slog.Warn("sub-agent socket authentication failed", "error", err.Error())
+				stream := finishMCPConnection(ctx, pending)
+				if stream == nil {
 					return
 				}
 				if err := subagentsServeOne(ctx, stream, service); err != nil {
@@ -4052,20 +4069,35 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 			})
 		}
 	})
-	return &subagentSocketGuard{cancel: cancel, task: task, socket: socket}, nil
+	return &subagentSocketGuard{cancel: cancel, task: task, listener: listener, socket: socket}, nil
 }
 
 // subagentSocketGuard stops the socket's accept loop and removes the socket
 // when released (Rust's Drop).
 type subagentSocketGuard struct {
-	cancel context.CancelFunc
-	task   *core.JoinHandle[struct{}]
-	socket *core.SocketGuard
+	listener *core.LocalListener
+	cancel   context.CancelFunc
+	task     *core.JoinHandle[struct{}]
+	socket   *core.SocketGuard
 }
 
-// Release is Rust's Drop: it aborts the accept loop and removes the socket.
+// Release stops admission and joins the accept loop and its clients.
 func (g *subagentSocketGuard) Release() {
+	g.detach()
+	g.join()
+}
+
+func (g *subagentSocketGuard) join() {
+	if g != nil {
+		if _, err := g.task.Join(context.Background()); err != nil {
+			slog.Warn("sub-agent socket task failed during shutdown", "error", err)
+		}
+	}
+}
+
+func (g *subagentSocketGuard) detach() {
 	g.cancel()
+	_ = g.listener.Close()
 	if g.socket != nil {
 		g.socket.Drop()
 		g.socket = nil
