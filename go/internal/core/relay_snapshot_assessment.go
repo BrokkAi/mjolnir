@@ -433,7 +433,7 @@ func (s *RelaySnapshot) supersedeAssessmentForLifecycle() {
 }
 
 func (s *RelaySnapshot) closeAssistantContext() {
-	editAssessmentContext(s, func(context *ContextHistory) { context.OpenAssistantID = nil })
+	editAssessmentContext(s, (*ContextHistory).CloseAssistant)
 }
 
 func (s *RelaySnapshot) applyCommandStartedContext(commandID string, ordinal uint64) {
@@ -570,7 +570,7 @@ func (s *RelaySnapshot) applyPromptCompletionAssessment(commandID, stopReason st
 	}
 	snapshot.Assessment = &assessment
 	if !snapshot.Goal.Running() {
-		editAssessmentContext(snapshot, func(context *ContextHistory) { context.OpenAssistantID = nil })
+		editAssessmentContext(snapshot, (*ContextHistory).CloseAssistant)
 	}
 }
 
