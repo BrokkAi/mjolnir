@@ -1379,6 +1379,38 @@ func (s SessionState) EndWords() l10n.Message {
 	}
 }
 
+// Words is the state for a sentence each reader words, such as "session is
+// %s". Its English is the wire spelling.
+func (s SessionState) Words() l10n.Message {
+	switch s {
+	case SessionStateProvisioning:
+		return l10n.MsgC("session state", "provisioning")
+	case SessionStateStartupCleanup:
+		return l10n.MsgC("session state", "startup-cleanup")
+	case SessionStateRunning:
+		return l10n.MsgC("session state", "running")
+	case SessionStateDisconnected:
+		return l10n.MsgC("session state", "disconnected")
+	case SessionStateCheckpointing:
+		return l10n.MsgC("session state", "checkpointing")
+	case SessionStateClosing:
+		return l10n.MsgC("session state", "closing")
+	case SessionStateDestroying:
+		return l10n.MsgC("session state", "destroying")
+	case SessionStateStopped:
+		return l10n.MsgC("session state", "stopped")
+	case SessionStateParked:
+		return l10n.MsgC("session state", "parked")
+	case SessionStateLost:
+		return l10n.MsgC("session state", "lost")
+	case SessionStateError:
+		return l10n.MsgC("session state", "error")
+	case SessionStateDestroyedWithDataLoss:
+		return l10n.MsgC("session state", "destroyed-with-data-loss")
+	}
+	return l10n.Msg("%s", s.AsStr())
+}
+
 // SessionStateFromStored reads a stored spelling. Rows written before the
 // verb was renamed still say "archived".
 func SessionStateFromStored(value string) (SessionState, bool) {

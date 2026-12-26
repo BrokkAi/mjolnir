@@ -26,6 +26,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -47,7 +48,8 @@ type PurgeSessionOutcomeDryRunWouldPurge struct {
 }
 
 type PurgeSessionOutcomeSkipped struct {
-	Reason string
+	// Reason is worded in the language of whoever reads the report.
+	Reason l10n.Message
 }
 
 // Verification or rewriting stopped before the archive was replaced.
@@ -177,10 +179,10 @@ func purgeLoaded(admission *core.SessionAdmission, sessionID string, dryRun bool
 		return nil, fmt.Errorf("unknown session %s", sessionID)
 	}
 	if session.State != core.SessionStateStopped {
-		return PurgeSessionOutcomeSkipped{Reason: fmt.Sprintf("session is %s", session.State.AsStr())}, nil
+		return PurgeSessionOutcomeSkipped{Reason: l10n.Msg("session is %s", session.State.Words())}, nil
 	}
 	if session.Checkpoint == nil {
-		return PurgeSessionOutcomeSkipped{Reason: "session has no checkpoint"}, nil
+		return PurgeSessionOutcomeSkipped{Reason: l10n.Msg("session has no checkpoint")}, nil
 	}
 	recorded := *session.Checkpoint
 	fileName, ok := core.HostPathFileName(recorded.ArchivePath)
@@ -188,7 +190,7 @@ func purgeLoaded(admission *core.SessionAdmission, sessionID string, dryRun bool
 		return nil, fmt.Errorf("checkpoint archive %s has no file name", recorded.ArchivePath)
 	}
 	if _, referenced := recovery[fileName]; referenced {
-		return PurgeSessionOutcomeSkipped{Reason: "referenced by durable recovery state"}, nil
+		return PurgeSessionOutcomeSkipped{Reason: l10n.Msg("referenced by durable recovery state")}, nil
 	}
 	if info, err := os.Stat(recorded.ArchivePath); err != nil || !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("checkpoint archive %s is missing", recorded.ArchivePath)
@@ -237,7 +239,7 @@ func purgeLoaded(admission *core.SessionAdmission, sessionID string, dryRun bool
 		report := prepared.Report
 		switch report.Kind.(type) {
 		case checkpoint.ArchiveUntrackedPurgeKindAlreadyNewFormat:
-			return PurgeSessionOutcomeSkipped{Reason: "archive is already origin-delta format"}, nil
+			return PurgeSessionOutcomeSkipped{Reason: l10n.Msg("archive is already origin-delta format")}, nil
 		case checkpoint.ArchiveUntrackedPurgeKindAlreadyClean:
 			return PurgeSessionOutcomeSkipped{Reason: alreadyEmptyReason(report.StashUntrackedNotes, report.Warnings)}, nil
 		case checkpoint.ArchiveUntrackedPurgeKindDryRun:
@@ -263,20 +265,17 @@ func purgeLoaded(admission *core.SessionAdmission, sessionID string, dryRun bool
 	panic(fmt.Sprintf("unknown prepared purge %T", prepared))
 }
 
-func alreadyEmptyReason(notes []checkpoint.StashUntrackedNote, warnings []string) string {
-	if len(notes) == 0 && len(warnings) == 0 {
-		return "untracked payloads are already empty"
-	}
-	reason := "untracked payloads are already empty"
+func alreadyEmptyReason(notes []checkpoint.StashUntrackedNote, warnings []string) l10n.Message {
+	reason := l10n.Msg("untracked payloads are already empty")
 	if len(notes) > 0 {
-		reason += "; stash entries still hold untracked files:"
+		var listed strings.Builder
 		for _, note := range notes {
-			reason += fmt.Sprintf(" %s %s (%s);", note.RepositoryID, note.Commit, note.Message)
+			fmt.Fprintf(&listed, " %s %s (%s);", note.RepositoryID, note.Commit, note.Message)
 		}
+		reason = l10n.Msg("%s; stash entries still hold untracked files:%s", reason, listed.String())
 	}
 	if len(warnings) > 0 {
-		reason += "; warnings: "
-		reason += strings.Join(warnings, "; ")
+		reason = l10n.Msg("%s; warnings: %s", reason, strings.Join(warnings, "; "))
 	}
 	return reason
 }

@@ -861,7 +861,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 		// Interrupt any running turn before attempting the atomic idle lease.
 		if interrupt {
-			if err := interruptRunningTurn(ctx, admission, handle, purpose); err != nil {
+			if err := interruptRunningTurn(ctx, admission, handle, executor, purpose); err != nil {
 				return err
 			}
 		}
@@ -1031,14 +1031,17 @@ func takeSuspendWorkerSwap(executor core.CommandExecutor, label string) (*core.U
 // interruptRunningTurn asks a running turn to stop and waits up to five
 // seconds for it to settle, so the atomic idle lease that follows can be
 // taken. It leases the connection for that and gives it back.
-func interruptRunningTurn(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, purpose workerSwapPurpose) error {
-	lease, err := handle.LeaseConnection(ctx, admission)
+func interruptRunningTurn(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, executor core.CommandExecutor, purpose workerSwapPurpose) error {
+	wait, finish := core.CommandExecutorCancellationContext(ctx, executor, "interrupt the running turn")
+	lease, err := handle.LeaseConnection(wait, admission)
 	if err != nil {
+		finish(&err)
 		return err
 	}
 	// A lease that is not handed back is dropped, with its connection.
 	defer lease.Close()
-	snapshot, err := lease.ConnectionMut().Sync(ctx)
+	snapshot, err := lease.ConnectionMut().Sync(wait)
+	finish(&err)
 	if err != nil {
 		return err
 	}
@@ -1046,6 +1049,11 @@ func interruptRunningTurn(ctx context.Context, admission *core.SessionAdmission,
 		commandID, err := core.NewCommandID(purpose.interruptCommandPrefix())
 		if err != nil {
 			return err
+		}
+		// Submission cannot be undone, so this is the last place cancellation can stop it.
+		if executor.CancellationRequested() {
+			lease.Release()
+			return core.OperationCancelled("cancelled before the running turn was interrupted")
 		}
 		if _, err := lease.ConnectionMut().Submit(ctx, commandID, core.RelayCommandCancelTurn{}); err != nil {
 			return err

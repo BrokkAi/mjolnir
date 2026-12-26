@@ -106,7 +106,7 @@ func TestHungLaunchCommandsLeaveTheDaemonServingAndEndWhenCancelled(t *testing.T
 	})
 
 	config := core.DefaultConfig()
-	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	profile := loggedInCodexProfile(t, home)
 	profile.Environment = core.EnvironmentFromMap(map[string]string{"PATH": tools})
 	config.Profiles["codex"] = profile
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
