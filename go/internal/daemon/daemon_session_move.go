@@ -286,7 +286,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 			sourceTarget:    source.TargetTemplateID,
 			hasRequestQueue: controllerArg.SourceHasRequestQueue(source.ID),
 			remoteRecovery: (source.State == core.SessionStateError || active) &&
-				controller.RecordedPlacementIsRemote(source.Target),
+				core.LocatorNeedsConnection(source.Target),
 		}, nil
 	})
 	if err != nil {
@@ -623,7 +623,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 			lost := false
 			if quotaMove == nil &&
 				(source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected || source.State == core.SessionStateError) &&
-				controller.RecordedPlacementIsRemote(source.Target) {
+				core.LocatorNeedsConnection(source.Target) {
 				_, found, err := state.inspectDisconnectedTarget(ctx, source, &control)
 				if err != nil {
 					return core.MoveOutcome{}, err

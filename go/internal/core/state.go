@@ -3438,10 +3438,37 @@ func (r *SessionRecord) HasPollableTarget() bool {
 // locator of a host that was removed or a target that is gone; neither
 // target holds a checkout this session may still read. Every reader of a
 // session's checkout asks here: patch and bundle exports of a session without
-// one read its checkpoint; diffs, file reads, branch pushes, git status and
-// the export layout are refused; the dashboard offers and probes accordingly.
+// one read its checkpoint, unless the target may still hold a checkout no
+// verified recovery copy covers (controller.Controller.StoppedCheckoutKept);
+// diffs, file reads, branch pushes, git status and the export layout are
+// refused; the dashboard offers and probes accordingly.
 func (r *SessionRecord) HasLiveCheckout() bool {
 	return r.Target != nil && r.State.IsActive()
+}
+
+// KeptCheckoutRefusal is the refusal of an export or checkout read of a
+// stopped session whose target may still hold a checkout that no verified
+// recovery copy covers (controller.Controller.StoppedCheckoutKept). It names
+// the target, the remote host recorded for the checkout's storage and, for a
+// container or instance, the resource, so the person can copy the work out
+// before Destroy removes it, even when the target's configuration has
+// changed since. It names no paths, like every export refusal.
+func (r *SessionRecord) KeptCheckoutRefusal() Refusal {
+	resource := RecoveryResource(r.Target)
+	host := ""
+	if LocatorNeedsConnection(r.Target) {
+		host = SessionStoragePathsOf(r.Target, r.ID, nil).Host
+	}
+	switch {
+	case resource != "" && host != "":
+		return RefusalPreconditionf("Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, host, r.TargetTemplateID)
+	case resource != "":
+		return RefusalPreconditionf("Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, r.TargetTemplateID)
+	case host != "":
+		return RefusalPreconditionf("Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, host, r.TargetTemplateID)
+	default:
+		return RefusalPreconditionf("Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, r.TargetTemplateID)
+	}
 }
 
 // BorrowedRecoveryRefusal is why a sub-agent that works in another session's
@@ -4009,6 +4036,11 @@ const (
 	// SessionFailureDeferredCleanup: a target cleanup that ran after the
 	// session quiesced failed. Not public: its text is a raw error.
 	SessionFailureDeferredCleanup SessionFailureKind = "deferred_cleanup"
+	// SessionFailureDeferredCleanupKeptCheckout: a deferred target cleanup
+	// kept the checkout because no verified recovery copy covers it. The
+	// cleanup is not retried at startup while that holds. Not public: its
+	// text is a raw error.
+	SessionFailureDeferredCleanupKeptCheckout SessionFailureKind = "deferred_cleanup_kept_checkout"
 	// Only physical loss permits automatic disposal of a retained remote target.
 	SessionFailureTargetMissing SessionFailureKind = "target_missing"
 	SessionFailureHostRemoved   SessionFailureKind = "host_removed"
@@ -4030,7 +4062,7 @@ func (k SessionFailureKind) Public() bool {
 	case SessionFailureClose, SessionFailureRestart, SessionFailureMove,
 		SessionFailureContainerUpgrade, SessionFailureDestruction:
 		return true
-	case SessionFailureDeferredCleanup, SessionFailureTargetMissing, SessionFailureHostRemoved,
+	case SessionFailureDeferredCleanup, SessionFailureDeferredCleanupKeptCheckout, SessionFailureTargetMissing, SessionFailureHostRemoved,
 		SessionFailureArchiveRecovery, SessionFailureFinalLaunch:
 		return false
 	}
@@ -4050,7 +4082,7 @@ func (k SessionFailureKind) PrefixWords() l10n.Message {
 		return l10n.Msg(ContainerUpgradeFailurePrefix)
 	case SessionFailureDestruction:
 		return l10n.Msg(DestructionFailurePrefix)
-	case SessionFailureDeferredCleanup, SessionFailureTargetMissing, SessionFailureHostRemoved,
+	case SessionFailureDeferredCleanup, SessionFailureDeferredCleanupKeptCheckout, SessionFailureTargetMissing, SessionFailureHostRemoved,
 		SessionFailureArchiveRecovery, SessionFailureFinalLaunch:
 		// Not published: its text is a raw error, with no sentence to begin.
 		return l10n.Message{}
