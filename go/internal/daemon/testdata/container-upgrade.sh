@@ -85,6 +85,9 @@ case "$*" in
             no-sh) echo 'Error: crun: executable file `sh` not found in $PATH' >&2; exit 127 ;;
         esac ;;
     "run --detach "*)
+        if [ "$MJ_TEST_MODE" = committed-missing-bind ]; then
+            echo "Error: statfs /missing/bind: no such file or directory" >&2; exit 125
+        fi
         echo x >>replace
         echo upgrade-test >replaced
         rm -f hel ;;
