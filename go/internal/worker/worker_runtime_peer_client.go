@@ -179,9 +179,9 @@ func (l *localPeer) prepareSendMessage(targetID, requestID, text string, created
 		source = "parent"
 		body = core.MailboxEventBodyParentMessage{Text: text}
 	} else {
-		title := l.peer.SessionID
-		if l.peer.TaskName != nil {
-			title = *l.peer.TaskName
+		title := l.peer.DisplayTitle()
+		if title == "" {
+			title = l.peer.SessionID
 		}
 		eventKey = core.SessionMessageEventKey(requestID)
 		source = "session_message"

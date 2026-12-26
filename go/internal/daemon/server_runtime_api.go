@@ -6858,6 +6858,9 @@ func subagentMessageResult(ctx context.Context, delivery server.SessionMessageRe
 			result.Set("turn_id", nil)
 		}
 	}
+	if delivery.SessionTitle != nil && strings.TrimSpace(*delivery.SessionTitle) != "" {
+		result.Set("session_title", *delivery.SessionTitle)
+	}
 	if delivery.MailboxDelivery != nil {
 		mode, err := json.Marshal(delivery.MailboxDelivery)
 		if err != nil {

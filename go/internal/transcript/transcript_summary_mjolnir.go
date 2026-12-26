@@ -2,9 +2,11 @@ package transcript
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -85,13 +87,27 @@ func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *
 	if tool.Tool != "" && safeShortToken(tool.Tool, 64) == tool.Tool {
 		verb = tool.DisplayName()
 	}
+	// A summary read from the result outlives updates that carry none, such
+	// as a status or title change.
+	if mjToolUsesOutput(tool) && toolCallStatus(call) != acp.ToolCallStatusFailed &&
+		call.RawOutput == nil && len(call.Content) == 0 && previous != nil &&
+		previous.SourceKind == core.ToolSummarySourceKindRawOutput && strings.HasPrefix(previous.Summary, verb+" ") {
+		kept := *previous
+		kept.ToolKind = kind
+		return kept
+	}
 	if call.RawInput == nil && previous != nil && previous.SourceKind == core.ToolSummarySourceKindRawInput && strings.HasPrefix(previous.Summary, verb+" ") {
 		kept := *previous
 		kept.ToolKind = kind
 		return kept
 	}
 	p := core.ToolCallPresentation{Summary: verb, Source: core.NewPackedText(verb), SourceKind: core.ToolSummarySourceKindTitle, ToolKind: kind, SummaryVersion: ToolSummaryVersion}
-	target, source := mjolnirToolTarget(tool, mjolnirRawArgs(call.RawInput))
+	var source string
+	target := mjolnirOutputTarget(call, tool)
+	fromOutput := target != ""
+	if !fromOutput {
+		target, source = mjolnirToolTarget(tool, mjolnirRawArgs(call.RawInput))
+	}
 	if target != "" {
 		if utf8.RuneCountInString(target) > commandPreviewLimit {
 			target = string([]rune(target)[:commandPreviewLimit-1]) + "…"
@@ -107,9 +123,112 @@ func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *
 		}
 		p.Source = core.NewPackedText(boundSummarySource(verb + " " + OneLine(core.SanitizeTerminalText(source), commandPreviewLimit)))
 		p.SourceKind = core.ToolSummarySourceKindRawInput
+		if fromOutput {
+			p.SourceKind = core.ToolSummarySourceKindRawOutput
+		}
 	}
 	return p
 }
+
+// mjToolUsesOutput is whether a tool's summary names what its result
+// reports, so its presentation is rebuilt when the result arrives.
+func mjToolUsesOutput(tool core.MjolnirMCPTool) bool {
+	switch tool.CanonicalTitle() {
+	case "mj-agents.send_message":
+		return true
+	}
+	return false
+}
+
+func callUsesMjolnirOutput(call *acp.ToolCall) bool {
+	tool, protected := ResolveMjolnirMCPCall(call)
+	return protected && mjToolUsesOutput(tool)
+}
+
+// callContentTexts is the text blocks of a call's content, the place some
+// harnesses deliver an MCP result instead of rawOutput.
+func callContentTexts(content []acp.ToolCallContent) []string {
+	var texts []string
+	for i := range content {
+		if content[i].Content == nil {
+			continue
+		}
+		if text, ok := core.ContentBlockText(&content[i].Content.Content); ok {
+			texts = append(texts, text)
+		}
+	}
+	return texts
+}
+
+func toolContentTextsEqual(a, b []acp.ToolCallContent) bool {
+	return slices.Equal(callContentTexts(a), callContentTexts(b))
+}
+
+// mjolnirOutputTarget is the summary target a tool's result gives, empty
+// when it gives none and the call's input is read instead.
+func mjolnirOutputTarget(call *acp.ToolCall, tool core.MjolnirMCPTool) string {
+	if !mjToolUsesOutput(tool) || toolCallStatus(call) == acp.ToolCallStatusFailed {
+		return ""
+	}
+	objects := core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content))
+	switch tool.CanonicalTitle() {
+	case "mj-agents.send_message":
+		return sendMessageOutputTarget(objects)
+	}
+	return ""
+}
+
+// sendMessageOutputTarget names the recipients by session title: the
+// `session_title` of a single recipient, or the `results` list of several,
+// an untitled recipient shown by its short id. Without a title anywhere the
+// call's ids stand.
+func sendMessageOutputTarget(objects []map[string]any) string {
+	for _, object := range objects {
+		if title, _ := object["session_title"].(string); title != "" {
+			if safe := safeLabel(title, 64); safe != "" {
+				return safe
+			}
+		}
+		results, _ := object["results"].([]any)
+		var names []string
+		titled := false
+		for _, item := range results {
+			entry, _ := item.(map[string]any)
+			title, _ := entry["session_title"].(string)
+			name := safeLabel(title, 48)
+			if name != "" {
+				titled = true
+			} else {
+				for _, key := range []string{"recipient", "session_id", "child_session_id"} {
+					id, _ := entry[key].(string)
+					if short, ok := shortSessionID(id); ok {
+						name = short
+						break
+					}
+				}
+			}
+			if name != "" {
+				names = append(names, name)
+			}
+		}
+		if titled {
+			return formatRecipientList(names)
+		}
+	}
+	return ""
+}
+
+// formatRecipientList shows the first two names and counts the rest.
+func formatRecipientList(names []string) string {
+	if len(names) <= 2 {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:2], ", ") + fmt.Sprintf(" +%d", len(names)-2)
+}
+
+// SafeSessionTitle is a session title fit for a summary: one line of at
+// most n characters, empty when it holds a secret.
+func SafeSessionTitle(title string, n int) string { return safeLabel(title, n) }
 
 func safeLabel(s string, n int) string {
 	s = core.SanitizeTerminalText(strings.TrimSpace(s))

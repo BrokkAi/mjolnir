@@ -314,12 +314,25 @@ type WorkerPeerInfo struct {
 	Orchestrator    bool          `json:"orchestrator" serde:"default"`
 	Oracle          bool          `json:"oracle" serde:"default"`
 	TaskName        *string       `json:"task_name,omitempty"`
+	Title           *string       `json:"title,omitempty"`
 	ReportDir       *string       `json:"report_dir,omitempty"`
 	// Workspace is the directory a bare SSH session owns on its host, as its
 	// locator records it, for recovery to find once the session's record is
 	// lost. It is absent for every other target, for a sub-agent in its
 	// parent's workspace, and in files from older builds.
 	Workspace *string `json:"workspace,omitempty"`
+}
+
+// DisplayTitle prefers the assigned task and omits session ID fallbacks.
+func (i WorkerPeerInfo) DisplayTitle() string {
+	for _, name := range []*string{i.TaskName, i.Title} {
+		if name != nil {
+			if title := strings.TrimSpace(*name); title != "" && title != i.SessionID {
+				return title
+			}
+		}
+	}
+	return ""
 }
 
 func (i *WorkerPeerInfo) UnmarshalJSON(data []byte) error {

@@ -316,6 +316,9 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		Orchestrator: relation != nil && relation.Orchestrator,
 		Oracle:       relation != nil && relation.Kind == core.SubagentKindOracle,
 	}
+	if title := session.MessageName(); title != "" && title != sessionID {
+		peer.Title = &title
+	}
 	if relation != nil {
 		parent, task := relation.ParentSessionID, relation.TaskName
 		peer.ParentSessionID, peer.TaskName = &parent, &task

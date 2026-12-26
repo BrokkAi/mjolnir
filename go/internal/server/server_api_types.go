@@ -45,8 +45,9 @@ type MailboxEventResponse struct {
 // for a message from the user, as the user's prompt (`via: "turn"`). Rust:
 // deny_unknown_fields.
 type SessionMessageResponse struct {
-	SessionID string `json:"session_id"`
-	Via       string `json:"via"`
+	SessionID    string  `json:"session_id"`
+	SessionTitle *string `json:"session_title,omitempty" serde:"default"`
+	Via          string  `json:"via"`
 	// MailboxDelivery is worker-reported delivery timing for mailbox
 	// messages. Omitted when the live worker has not published this
 	// capability.
