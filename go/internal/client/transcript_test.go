@@ -124,7 +124,23 @@ func TestGoldenMailboxBrowserTranscript(t *testing.T) {
 		"review-19", "Review findings.", "/workspace/mjolnir: abc123..def456 (tree 789abc)\n")
 	listedNotice := core.ChatEntryPlain(6, core.ChatRoleSystem, listed.English())
 	listedNotice.Words = &listed
-	french := BrowserTranscript([]core.ChatEntry{noticeEntry, wordedNotice, listedNotice}, 6, 0, nil)
+	// A finding cut before it was stored ends in the line that says so, in
+	// the reader's language when collapsed as when expanded; the English
+	// summary is what it always was.
+	longFinding := "[P2] Keep the queue order\nacross a live update, which the protocol needs"
+	cut := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
+		review.DeclinedNotice([]review.Declined{{
+			Finding: review.BoundTailOf(longFinding, 64, "…[finding truncated]…"),
+			Reason:  review.Bounded{Head: "The order is intentional."},
+		}}, 24*1024),
+		"review-20", "Review findings.", "/workspace/mjolnir: abc123..def456 (tree 789abc)\n")
+	cutNotice := core.ChatEntryPlain(7, core.ChatRoleSystem, cut.English())
+	cutNotice.Words = &cut
+	english := TranscriptDisclosures(core.ChatRoleSystem, rustLines(cut.English()), &cut)[0].In(l10n.For(l10n.English))
+	if want := []string{"- " + strings.Join(strings.Fields(review.BoundTail(longFinding, 64, "finding")), " ")}; !slices.Equal(english.Summary, want) {
+		t.Fatalf("the English summary is %q, want %q", english.Summary, want)
+	}
+	french := BrowserTranscript([]core.ChatEntry{noticeEntry, wordedNotice, listedNotice, cutNotice}, 7, 0, nil)
 	for i, entry := range french.Entries {
 		worded := entry.WordedIn(l10n.For("fr"))
 		french.Entries[i] = &worded
