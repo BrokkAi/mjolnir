@@ -147,7 +147,7 @@ func (c *ControllerEnvironment) ReviewRefusal(sessionID string) error {
 					if resolveErr != nil {
 						return alternateError(resolveErr)
 					}
-					legacyPlain = resolved.PlainDirectory
+					legacyPlain = resolved.IsPlain()
 				}
 			}
 		}

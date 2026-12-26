@@ -21,7 +21,7 @@
   "dirty_repositories": [],
   "remote_repositories": [],
   "local_changes_excluded": false,
-  "review_notice": "Code review is off for this session: its folder has no Git commits, and review finds changes through Git history."
+  "review_notice": "Code review is off for this session: Mjolnir found no Git repository for its folder, and review finds changes through Git history."
 }
 === shared HTTP/control launch validation ===
 result: rejected
