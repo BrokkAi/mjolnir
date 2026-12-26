@@ -265,7 +265,7 @@ func (b *profileBackend) RefreshCapacity(ctx context.Context) error {
 	panic("not implemented")
 }
 
-func (b *profileBackend) RefreshQuota(ctx context.Context) error {
+func (b *profileBackend) RefreshQuota(ctx context.Context, requestID string) (*client.QuotaRefreshReceipt, error) {
 	panic("not implemented")
 }
 
