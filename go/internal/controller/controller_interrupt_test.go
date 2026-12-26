@@ -24,6 +24,9 @@ func TestInterruptRunningTurnCancellation(t *testing.T) {
 		return
 	}
 	synctest.Test(t, func(t *testing.T) {
+		// Runs last: a dropped connection's reaper polls its proxy, and the
+		// bubble advances time for it only while this function still runs.
+		defer func() { requireNoError(t, sessionruntime.RelayProxiesEndedForTest(t.Context())) }()
 		installIsolatedWriter(t)
 		sessionruntime.RegisterLeasedRelaySession()
 		relay, err := worker.DurableRelayOpen(t.TempDir(), core.LeasedRelaySession, "test")
