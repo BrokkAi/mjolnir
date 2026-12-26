@@ -579,12 +579,14 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	signedInConfig := func(text string) Config {
 		return configTestRead(t, text, map[string]string{}, map[string]string{})
 	}
+	t.Setenv("MJ_INSTANCE", "work")
 	err := signedInConfig(textWithoutSecret).Profiles["dsh"].EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS()))
 	if err == nil {
 		t.Fatal("no API key")
 	}
 	configTestContains(t, err.Error(), "signed in to a DeepSeek account")
 	configTestLacks(t, err.Error(), "account-token")
+	configTestContains(t, err.Error(), "run `mj --instance=work daemon restart`")
 
 	// DSH refuses a store others can read, so its key is never used. A key
 	// from another source still works, because the session sends only the
@@ -4294,4 +4296,29 @@ func TestAStandardRuntimeCopyCountsAsConfiguredOnceAnEditChangesIt(t *testing.T)
 		t.Fatal("the edited docker target is the user's")
 	}
 	configTestContains(t, configTestReadFile(t, path), "example.test/own:1")
+}
+
+func TestCredentialAdviceTargetsTheCurrentInstance(t *testing.T) {
+	home := t.TempDir()
+	site := ProfileOnlySite(ThisMachineOS())
+	for _, tc := range []struct{ instance, command string }{{"", "mj"}, {"work", "mj --instance=work"}, {"-work", "mj --instance=-work"}} {
+		t.Run(tc.command, func(t *testing.T) {
+			t.Setenv("MJ_INSTANCE", tc.instance)
+			login := tc.command + " login --profile p"
+			restart := tc.command + " daemon restart"
+			invalid := "the provider refused this login (not a task error); it stays unavailable until repaired with `" + login + "`, then spawn again"
+			for _, check := range []struct{ got, want string }{
+				{LoginInvalidReason("p"), invalid},
+				{LoginInvalidWords("p").English(), invalid},
+				{fmt.Sprint(NewHarnessProfile(HarnessKindCodex, home).missingNativeLogin("p", site)), "Codex login file auth.json is missing; run `" + login + "`"},
+				{fmt.Sprint(NewHarnessProfile(HarnessKindVibe, home).ready("p", site)), "Vibe needs MISTRAL_API_KEY. Run `" + login + "` to sign in to Mistral, or supply the key under [profiles.p.environment]"},
+				{fmt.Sprint(NewHarnessProfile(HarnessKindDsh, home).ready("p", site)), fmt.Sprintf("DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `%[5]s`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]", "DEEPSEEK_API_KEY", filepath.Join(home, ".credentials.yaml"), filepath.Join(home, ".env"), "p", restart)},
+				{fmt.Sprint(NewHarnessProfile(HarnessKindMcode, home).ready("p", site)), fmt.Sprintf("%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `%[4]s`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]", "MiniMax Code", "MINIMAX_API_KEY", "p", restart)},
+			} {
+				if check.got != check.want {
+					t.Errorf("got %q, want %q", check.got, check.want)
+				}
+			}
+		})
+	}
 }

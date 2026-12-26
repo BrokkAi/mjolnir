@@ -2298,7 +2298,7 @@ func TestAWSCloneReceivesGithubTokenOnStdinOnly(t *testing.T) {
 	token := "ghs_secret-token"
 	repositories := testBundle()
 	repositories.Repositories[0].URL = stringPointer("https://github.com/example/app.git")
-	plan, err := ProvisionOnLocatorPlan(locator, testSession, &repositories, &token)
+	plan, err := ProvisionOnLocatorPlan(locator, testSession, &repositories, core.FixedGithubToken(&token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2375,9 +2375,12 @@ func TestCheckoutAuthenticationUsesRealGitWithoutPersistingTheToken(t *testing.T
 	bundle := testBundle()
 	bundle.Repositories[0].URL = stringPointer("https://github.com/example/app.git")
 	bundle.Repositories[1].URL = stringPointer("https://example.invalid/non-github.git")
-	commands := CloneCommands(&bundle, "/workspace", &token, func(args []string) core.CommandSpec {
+	commands, err := CloneCommands(&bundle, "/workspace", core.FixedGithubToken(&token), func(args []string) core.CommandSpec {
 		return core.NewCommandSpec(args[0], args[1:])
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if input, ok := findPurpose(t, commands, "clone app").SensitiveStdin(); !ok || string(input) != "checkout-only-secret\n" {
 		t.Fatalf("%q %v", input, ok)
 	}
@@ -2398,7 +2401,10 @@ func cutoffBundle(reference *string) core.ProjectBundleSpec {
 func TestAHistoryCutoffInitializesAndFetchesByObjectIDInsteadOfCloning(t *testing.T) {
 	wrap := func(args []string) core.CommandSpec { return core.NewCommandSpec(args[0], args[1:]) }
 	bundle := cutoffBundle(nil)
-	commands := CloneCommands(&bundle, "/workspace", nil, wrap)
+	commands, err := CloneCommands(&bundle, "/workspace", nil, wrap)
+	if err != nil {
+		t.Fatal(err)
+	}
 	argv := make([]string, 0, len(commands))
 	for _, command := range commands {
 		argv = append(argv, strings.Join(append([]string{command.Program}, command.Args...), " "))
@@ -2427,7 +2433,10 @@ func TestAHistoryCutoffInitializesAndFetchesByObjectIDInsteadOfCloning(t *testin
 	}
 
 	bundle = cutoffBundle(stringPointer("/run/hel/git-cache/key.git"))
-	commands = CloneCommands(&bundle, "/workspace", nil, wrap)
+	commands, err = CloneCommands(&bundle, "/workspace", nil, wrap)
+	if err != nil {
+		t.Fatal(err)
+	}
 	argv = make([]string, 0, len(commands))
 	for _, command := range commands {
 		argv = append(argv, strings.Join(append([]string{command.Program}, command.Args...), " "))
@@ -2448,7 +2457,7 @@ func TestAWSCutoffFetchReceivesGithubTokenOnStdinOnly(t *testing.T) {
 	token := "ghs_secret-token"
 	repositories := cutoffBundle(nil)
 	repositories.Repositories[0].URL = stringPointer("https://github.com/example/app.git")
-	plan, err := ProvisionOnLocatorPlan(awsLocator(), testSession, &repositories, &token)
+	plan, err := ProvisionOnLocatorPlan(awsLocator(), testSession, &repositories, core.FixedGithubToken(&token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2468,7 +2477,7 @@ func TestAWSCutoffFetchReceivesGithubTokenOnStdinOnly(t *testing.T) {
 		t.Fatal("the rendered plan leaks the token")
 	}
 	repositories.Repositories[0].Reference = stringPointer("/run/hel/git-cache/key.git")
-	cached, err := ProvisionOnLocatorPlan(awsLocator(), testSession, &repositories, &token)
+	cached, err := ProvisionOnLocatorPlan(awsLocator(), testSession, &repositories, core.FixedGithubToken(&token))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -2260,21 +2260,29 @@ func (c *dashboardContext) loadResumePreview() {
 	}
 }
 
-// reportedSessionNotice is the newest runtime notice about sessionID the
-// dashboard has already shown.
-func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, bool) {
+// reportedCreationNotice is the notice the daemon marked as what creation
+// changed for sessionID (RuntimeMetadata.CreationNoticeIDs), once the
+// dashboard has shown it, with the daemon incarnation that published it.
+// Other notices about the session, such as "Waiting for …", never qualify.
+func (c *dashboardContext) reportedCreationNotice(sessionID string) (string, wiretypes.RuntimeNotice, bool) {
 	if c.runtimeNotices == nil {
-		return "", false
+		return "", wiretypes.RuntimeNotice{}, false
 	}
 	published := c.runtimeNotices.Latest()
 	notices := published.Notices
 	for index := len(notices) - 1; index >= 0; index-- {
 		notice := notices[index]
-		if notice.SessionID == sessionID && c.reportedNotices.Reported(published.Incarnation, notice) {
-			return notice.Text, true
+		if notice.SessionID == sessionID && slices.Contains(published.CreationNoticeIDs, notice.ID) && c.reportedNotices.Reported(published.Incarnation, notice) {
+			return published.Incarnation, notice, true
 		}
 	}
-	return "", false
+	return "", wiretypes.RuntimeNotice{}, false
+}
+
+// showRuntimeNotice shows a notice that incarnation published, under the
+// key that keeps it one entry in Recent messages however often it is shown.
+func (c *dashboardContext) showRuntimeNotice(incarnation string, notice wiretypes.RuntimeNotice) {
+	c.dashboard.SetSessionNotice(notice.SessionID, notice.Text, chat.NoticeKey{Incarnation: incarnation, ID: notice.ID})
 }
 
 // showLaunchStatus is what the footer says as a launch registers or
@@ -2285,8 +2293,8 @@ func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, bool
 // would cut the change. The session row still shows the launch's progress,
 // and Recent messages names the session the change is about.
 func (c *dashboardContext) showLaunchStatus(sessionID, status string) {
-	if changed, ok := c.reportedSessionNotice(sessionID); ok {
-		c.dashboard.SetSessionNotice(sessionID, changed)
+	if incarnation, changed, ok := c.reportedCreationNotice(sessionID); ok {
+		c.showRuntimeNotice(incarnation, changed)
 		return
 	}
 	c.dashboard.SetNotice(status)

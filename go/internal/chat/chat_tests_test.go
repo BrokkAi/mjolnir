@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -688,6 +689,60 @@ func TestAnOperationReachesOnlyItsOwnNotice(t *testing.T) {
 	}
 	notices.SetPersistentFailure(nil)
 	requireNoCurrent(t, notices)
+}
+
+// The log keeps one entry per daemon event a notice reports. Showing the
+// event again, worded the same or not, puts it on the bar and adds no entry
+// while the log holds it, and one once it has dropped out. Another event is
+// an entry of its own though its text is the same, and a daemon that replaced
+// this one numbers its events from one again.
+func TestTheLogKeepsOneEntryPerDaemonEvent(t *testing.T) {
+	clock := time.Now()
+	notices := NewNoticesWithClock(func() time.Time { return clock })
+	const logged = "Session A: No Git commit yet"
+	event := NoticeKey{Incarnation: "daemon", ID: 1}
+	notices.SetWithLog("No Git commit yet", logged, event)
+	notices.Set("Launching B…")
+	history := notices.History()
+	requireLog := func(stage string, want []NoticeRecord) {
+		t.Helper()
+		if got := notices.History(); !slices.Equal(got, want) {
+			t.Fatalf("%s: Recent messages %+v, want %+v", stage, got, want)
+		}
+	}
+
+	shown := notices.SetWithLog("In workspace Main: No Git commit yet", "In workspace Main: "+logged, event)
+	if id, text := notices.Shown(); shown == 0 || id != shown || text != "In workspace Main: No Git commit yet" {
+		t.Fatalf("bar %d %q, want the event shown again as %d", id, text, shown)
+	}
+	requireLog("shown again", history)
+
+	notices.SetWithLog("No Git commit yet", logged, NoticeKey{Incarnation: "daemon", ID: 2})
+	notices.SetWithLog("No Git commit yet", logged, NoticeKey{Incarnation: "replacement", ID: 1})
+	if history = notices.History(); len(history) != 4 || history[0].Text != logged || history[1].Text != logged {
+		t.Fatalf("Recent messages %+v, want an entry for each of two more events", history)
+	}
+
+	for index := range NoticeHistory {
+		notices.Set(fmt.Sprintf("Unrelated notice %d", index))
+	}
+	notices.SetWithLog("No Git commit yet", logged, event)
+	history = notices.History()
+	if len(history) != NoticeHistory || history[0].Text != logged || history[1].Text != fmt.Sprintf("Unrelated notice %d", NoticeHistory-1) {
+		t.Fatalf("Recent messages %+v, want %q back newest", history, logged)
+	}
+	notices.Set("Launching C…")
+	history = notices.History()
+	notices.SetWithLog("No Git commit yet", logged, event)
+	requireLog("shown again while back in the log", history)
+
+	notices.SetFailure("Could not save the layout.")
+	history = notices.History()
+	if refused := notices.SetWithLog("No Git commit yet", logged, event); refused != 0 {
+		t.Fatalf("SetWithLog returned %d over a fresh failure, want 0", refused)
+	}
+	requireCurrent(t, notices, "Could not save the layout.")
+	requireLog("over a fresh failure", history)
 }
 
 func TestAFreshFailureNoticeSurvivesRoutineBackgroundNotices(t *testing.T) {

@@ -26,11 +26,11 @@ func (s stoppedLocatorExports) ChildParkSnapshot(id string) (core.SessionRecord,
 }
 
 // A stopped session keeps its locator while cleanup of its target is
-// deferred, and its checkpoint is then the only copy of its work. Patch and
-// bundle exports read that checkpoint, so a diff, a file read, a context-file
-// read and a branch push are refused the same way, and none of them runs a
-// command on the target it left (#3104).
-func TestAStoppedSessionKeepingItsLocatorRefusesEveryCheckoutRead(t *testing.T) {
+// deferred, and a lost one keeps the locator of a removed host or a missing
+// target. Patch and bundle exports of either read its checkpoint, so a diff,
+// a file read, a context-file read and a branch push are refused the same
+// way, and none of them runs a command on the target it left (#3104, #3120).
+func TestASessionKeepingTheLocatorOfATargetItLeftRefusesEveryCheckoutRead(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
@@ -50,7 +50,6 @@ case "$last" in *push-branch*) echo '{"remote":"origin","branch":"topic"}' ;; es
 	settings := core.TargetRuntimeSettingsFromTemplate(template)
 	session := store.CheckpointTestSession(id)
 	session.WorkspaceID = workspace.ID
-	session.State = core.SessionStateStopped
 	session.TargetTemplateID = "host"
 	session.TargetRuntime = &settings
 	session.Target = core.TargetLocatorSshBare{Host: "host.test", Workspace: ".local/share/hel/workspaces/" + id}
@@ -61,9 +60,16 @@ case "$last" in *push-branch*) echo '{"remote":"origin","branch":"topic"}' ;; es
 		Identities:       map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityLocal{Root: checkout}},
 		PlainDirectories: []string{},
 	}
-	liveMust(t, store.SaveSession(&session))
+	for _, state := range []core.SessionState{core.SessionStateStopped, core.SessionStateLost} {
+		session.State = state
+		liveMust(t, store.SaveSession(&session))
+		backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedLocatorExports{stoppedExports{record: session}})
+		refusesEveryCheckoutRead(t, backend, id, log, state)
+	}
+}
 
-	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedLocatorExports{stoppedExports{record: session}})
+func refusesEveryCheckoutRead(t *testing.T, backend ApiBackend, id, log string, state core.SessionState) {
+	t.Helper()
 	ctx := t.Context()
 	for _, request := range []struct {
 		name string
@@ -94,10 +100,10 @@ case "$last" in *push-branch*) echo '{"remote":"origin","branch":"topic"}' ;; es
 		commands, readErr := os.ReadFile(log)
 		liveMust(t, readErr)
 		if err == nil || !strings.Contains(err.Error(), "has no live target") {
-			t.Errorf("%s of a stopped session that keeps its locator: got %v, want the no-live-target refusal", request.name, err)
+			t.Errorf("%s of a %s session that keeps its locator: got %v, want the no-live-target refusal", request.name, state, err)
 		}
 		if len(commands) != 0 {
-			t.Errorf("%s ran commands on the stopped session's target:\n%s", request.name, commands)
+			t.Errorf("%s ran commands on the %s session's target:\n%s", request.name, state, commands)
 		}
 	}
 }

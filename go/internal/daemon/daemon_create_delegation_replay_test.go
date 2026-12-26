@@ -56,6 +56,8 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 		{ID: "second", Github: &second, Destination: "second"},
 	}}
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	// The sessions' own target: a Move that omits its target keeps it.
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -552,6 +554,8 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 		t.Fatal(err)
 	}
 	session := runtimeTestSession("selection-single", workspace.ID, core.SessionStateRunning)
+	session.TargetTemplateID = "podman"
+	session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
 	session.BundleID = "single"
 	session.AdditionalMounts = []core.AdditionalMount{{Source: root, Destination: "/extra", Access: core.MountAccessRo}}
 	if err := store.SaveSession(&session); err != nil {
@@ -638,9 +642,18 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	kind := core.HarnessKindMuse
 	_, err = server.ResolvePrimarySessionSelection(t.Context(), server.CandidateHost{BundleID: "project"}, &backend, nil, []core.SubagentChoice{{Model: "available-model", Harness: &kind}}, nil)
 	checkRefusal(t, err, 400)
-	for _, target := range []string{"podman", "nitro", "localhost"} {
-		t.Run("move-"+target, func(t *testing.T) {
-			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, HasAdditionalMounts: true}
+	for _, tc := range []struct {
+		name, target string
+		size         core.SessionResourceAllocation
+	}{
+		{name: "podman", target: "podman"},
+		{name: "nitro", target: "nitro"},
+		{name: "localhost", target: "localhost"},
+		{name: "resize retaining directories", target: "podman", size: core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}},
+	} {
+		t.Run("move-"+tc.name, func(t *testing.T) {
+			target := tc.target
+			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, ResourceAllocation: tc.size}
 			if target != "localhost" {
 				if got, err := state.SelectProviderProfile(t.Context(), req); err != nil || got != "muse-native" {
 					t.Errorf("move draw = %q, %v", got, err)
@@ -1053,5 +1066,184 @@ func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
 	}
 	if oracles["codex"] != 8 {
 		t.Errorf("oracle draws for a Windows parent = %v", oracles)
+	}
+}
+
+type moveDrawExports struct{ ExportRuntime }
+
+func (moveDrawExports) CandidatePlacement(server.CandidateHost) (CandidatePlacing, error) {
+	return CandidatePlacing{}, errors.New("Move draw read a second placement snapshot")
+}
+
+// A Move's draw checks profiles where the Move's launch runs. A Move that
+// keeps the session's environment (in place) launches at its recorded
+// runtime, so a key the session's container was given counts even after its
+// template lost it; any other Move launches from the destination template. A
+// Move that omits its target keeps the session's own, as preparation has it,
+// rather than being checked by this machine's rules, which would refuse both
+// profiles here. A Move that changes the container's size or attached
+// directories rebuilds it, so it is checked from the template whichever target
+// it names; the draw decides that from the same selection preparation seals.
+func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	for _, name := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "MY_KEY"} {
+		t.Setenv(name, "")
+	}
+	root := core.CurrentDataLayout().Root()
+	windowsOnly := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-windows"))
+	windowsOnly.Environment = core.EnvironmentFromMap(map[string]string{"OpenAI_Api_Key": "key"})
+	proxy := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-proxy"))
+	for _, home := range []string{windowsOnly.Home, proxy.Home} {
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	container := func(environment map[string]string) core.TargetTemplateLocalPodman {
+		return core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(environment)}}
+	}
+	keyed := map[string]string{"MY_KEY": "key"}
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-proxy": proxy}
+	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	config.Profiles["dsh"] = core.NewHarnessProfile(core.HarnessKindDsh, filepath.Join(root, "dsh"))
+	config.Targets["unix"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "unix"}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	// The session's container was created with the key; its template has
+	// since lost it.
+	recorded := core.TargetRuntimeSettingsFromTemplate(container(keyed))
+	config.Targets["box"] = container(nil)
+	config.Targets["keyed"] = container(keyed)
+	config.Targets["other"] = container(nil)
+	config.Targets["off"] = container(keyed)
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("move draw site")
+	if err != nil {
+		t.Fatal(err)
+	}
+	onWindows := runtimeTestSession("on-windows", workspace.ID, core.SessionStateRunning)
+	onWindows.TargetTemplateID = "win"
+	// The template now points at a different host, but this Move keeps the Windows runtime.
+	oldWindows := runtimeTestSession("old-windows", workspace.ID, core.SessionStateRunning)
+	oldWindows.TargetTemplateID = "unix"
+	oldWindows.Target = core.TargetLocatorSshBare{Host: "win", Workspace: "workspaces/" + oldWindows.ID}
+	windowsRuntime := core.TargetRuntimeSettingsFromTemplate(config.Targets["win"])
+	oldWindows.TargetRuntime = &windowsRuntime
+	boxed := func(id string, state core.SessionState) core.SessionRecord {
+		session := runtimeTestSession(id, workspace.ID, state)
+		session.TargetTemplateID = "box"
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("b", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		session.TargetRuntime = &recorded
+		return session
+	}
+	running, stopped := boxed("boxed", core.SessionStateRunning), boxed("boxed-stopped", core.SessionStateStopped)
+	// Parked containers with a size and an attached directory. One was given
+	// the key its template has since lost, the other lacks the key its
+	// template has, so the recorded runtime and the template never agree.
+	size, mounted := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}, []core.AdditionalMount{{Source: "/data/a", Destination: "/data/a", Access: core.MountAccessRo}}
+	parked := func(id, template string, runtime core.TargetRuntimeSettings) core.SessionRecord {
+		session := boxed(id, core.SessionStateParked)
+		session.TargetTemplateID, session.TargetRuntime = template, &runtime
+		session.ResourceAllocation, session.AdditionalMounts = size, mounted
+		return session
+	}
+	recordedKey, templateKey := parked("parked-recorded-key", "box", recorded), parked("parked-template-key", "keyed", core.TargetRuntimeSettingsFromTemplate(container(nil)))
+	// A session whose runtime was turned off is refused as preparation
+	// refuses it, even in place.
+	turnedOff := boxed("turned-off", core.SessionStateRunning)
+	turnedOff.TargetTemplateID = "off"
+	config.DisabledTargets = map[string]struct{}{"off": {}}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []*core.SessionRecord{&oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
+		if err := store.SaveSession(session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := parityRuntimeState(t, loaded)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, moveDrawExports{delegationExports{runtime}})
+	backend = backend.WithProfileCatalog(catalog)
+	runtime.installReportBackend(&backend)
+	t.Run("pinned recorded OS", func(t *testing.T) {
+		id := "dsh"
+		got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: config.Profiles[id].QuotaProvider(), ProfileID: &id, MoveSessionID: &oldWindows.ID})
+		if err == nil || !strings.Contains(err.Error(), "DSH sessions are not yet supported on Windows") {
+			t.Fatalf("pinned %q, %v; want Windows launch refusal", got, err)
+		}
+	})
+	win, box, keyedID, other := "win", "box", "keyed", "other"
+	bigger := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	swapped := []core.AdditionalMount{{Source: "/data/b", Destination: "/data/b", Access: core.MountAccessRo}}
+	for _, tc := range []struct {
+		name    string
+		session *core.SessionRecord
+		target  *string
+		mounts  bool
+		// The Move's settings as a client that names them sends them.
+		attached *[]core.AdditionalMount
+		size     core.SessionResourceAllocation
+		want     string
+	}{
+		{name: "omitted target on Windows", session: &onWindows, want: "codex-windows"},
+		{name: "named target on Windows", session: &onWindows, target: &win, want: "codex-windows"},
+		{name: "omitted target in place", session: &running, want: "codex-proxy"},
+		{name: "named target in place", session: &running, target: &box, want: "codex-proxy"},
+		{name: "mount flag alone does not attach directories", session: &running, target: &box, mounts: true, want: "codex-proxy"},
+		{name: "stopped session", session: &stopped, target: &box},
+		{name: "another target without the key", session: &running, target: &other},
+		{name: "another target with the key", session: &running, target: &keyedID, want: "codex-proxy"},
+		{name: "turned-off runtime", session: &turnedOff},
+		// A request that names the Move's size and directories is decided as
+		// preparation decides it: keeping both is in place, and the recorded
+		// runtime answers. Either change rebuilds the container, and the
+		// template answers instead, on the same target.
+		{name: "keeping size and directories", session: &recordedKey, target: &box, mounts: true, attached: &mounted, size: size, want: "codex-proxy"},
+		{name: "keeping size and directories without the recorded key", session: &templateKey, target: &keyedID, mounts: true, attached: &mounted, size: size},
+		{name: "resizing a container whose template lost the key", session: &recordedKey, target: &box, mounts: true, attached: &mounted, size: bigger},
+		{name: "resizing a container whose template has the key", session: &templateKey, target: &keyedID, mounts: true, attached: &mounted, size: bigger, want: "codex-proxy"},
+		{name: "swapping a directory of a container whose template lost the key", session: &recordedKey, target: &box, mounts: true, attached: &swapped, size: size},
+		{name: "swapping a directory of a container whose template has the key", session: &templateKey, target: &keyedID, mounts: true, attached: &swapped, size: size, want: "codex-proxy"},
+		{name: "detaching directories of a container whose template has the key", session: &templateKey, target: &keyedID, attached: &[]core.AdditionalMount{}, size: size, want: "codex-proxy"},
+		// Omitted directories are inherited even when the size changes.
+		{name: "omitted mounts keep the recorded key", session: &recordedKey, target: &box, want: "codex-proxy"},
+		{name: "omitted mounts keep the runtime without a key", session: &templateKey, target: &keyedID},
+		{name: "same size alone keeps the recorded key", session: &recordedKey, target: &box, size: size, want: "codex-proxy"},
+		{name: "same size alone keeps the runtime without a key", session: &templateKey, target: &keyedID, size: size},
+		{name: "resizing alone uses the template key", session: &templateKey, target: &keyedID, size: bigger, want: "codex-proxy"},
+	} {
+		profile := tc.want
+		if profile == "" {
+			profile = "codex-proxy"
+		}
+		got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{
+			Provider: config.Profiles[profile].QuotaProvider(), TargetTemplateID: tc.target, MoveSessionID: &tc.session.ID, HasAdditionalMounts: tc.mounts,
+			AdditionalMounts: tc.attached, ResourceAllocation: tc.size,
+		})
+		if tc.want == "" {
+			if err == nil {
+				t.Errorf("%s: drew %q; want no profile", tc.name, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("%s: drew %q, %v; want %s", tc.name, got, err, tc.want)
+		}
 	}
 }

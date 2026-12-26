@@ -1015,8 +1015,21 @@ describe('move session', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
     expect(requests[0]).toMatchObject({ move_session_id: 's1', provider: 'Anthropic', has_additional_mounts: true });
+    fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/host/typed' } });
+    await waitFor(() => expect(requests[1]).toMatchObject({
+      profile_id: null, additional_mounts: [{ source: '/host/typed', destination: '/work/x', read_only: true }],
+    }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove mount 1' }));
-    await waitFor(() => expect(requests[1]).toMatchObject({ profile_id: null, has_additional_mounts: false }));
+    await waitFor(() => expect(requests[2]).toMatchObject({ profile_id: null, additional_mounts: [] }));
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
+    await waitFor(() => expect(requests[3]).toMatchObject({
+      profile_id: null, resource_allocation: { kind: 'container', cpus: 3, memory_bytes: 8 * GIB },
+      clear_resource_allocation: false,
+    }));
+    fireEvent.click(screen.getByLabelText("Use the destination's default resource sizing"));
+    await waitFor(() => expect(requests[4]).toMatchObject({
+      profile_id: null, resource_allocation: null, clear_resource_allocation: true,
+    }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await screen.findByRole('heading', { name: 'Preparation' });
@@ -1116,6 +1129,8 @@ describe('move session', () => {
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await screen.findByRole('heading', { name: 'Preparation' });
+    const { additional_mounts, resource_allocation, clear_resource_allocation } = prepared[0];
+    expect(pinned[0]).toMatchObject({ additional_mounts, resource_allocation, clear_resource_allocation });
     expect(pinned).toHaveLength(1);
     expect(pinned[0]).toMatchObject({ provider: 'Anthropic', profile_id: 'p1', target_template_id: 't2', move_session_id: 's1', has_additional_mounts: true });
     const acknowledgement = screen.getByRole('checkbox', { name: /active turn is interrupted and the session is checkpointed/i });

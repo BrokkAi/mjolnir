@@ -223,7 +223,7 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		}
 		picker.setProfileChoice(ProfileChoice{
 			ID: profileID, ExpectedProvider: stamp.Request.Provider,
-			HasAdditionalMounts: stamp.Request.HasAdditionalMounts, Target: *stamp.Request.TargetTemplateID, ConfigRevision: stamp.ConfigRevision,
+			Settings: drawSettingsOf(&stamp.Request), Target: *stamp.Request.TargetTemplateID, ConfigRevision: stamp.ConfigRevision,
 		})
 		if wizard.step == WizardStepReview {
 			return d.requestMovePreparationForReview(wizard)

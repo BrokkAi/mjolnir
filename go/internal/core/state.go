@@ -3433,13 +3433,15 @@ func (r *SessionRecord) HasPollableTarget() bool {
 }
 
 // HasLiveCheckout reports whether the session's checkout can be read on its
-// target. A stopped session can keep its locator while cleanup of its target
-// is deferred, but its checkpoint is then the only copy of its work, so it has
-// no live checkout. Every reader of a session's checkout asks here: patch and
-// bundle exports of a session without one read its checkpoint, and diffs,
-// file reads and branch pushes are refused.
+// target. Only an active session has one. A stopped session can keep its
+// locator while cleanup of its target is deferred, and a lost one keeps the
+// locator of a host that was removed or a target that is gone; neither
+// target holds a checkout this session may still read. Every reader of a
+// session's checkout asks here: patch and bundle exports of a session without
+// one read its checkpoint; diffs, file reads, branch pushes, git status and
+// the export layout are refused; the dashboard offers and probes accordingly.
 func (r *SessionRecord) HasLiveCheckout() bool {
-	return r.Target != nil && r.State != SessionStateStopped
+	return r.Target != nil && r.State.IsActive()
 }
 
 // BorrowedRecoveryRefusal is why a sub-agent that works in another session's

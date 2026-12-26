@@ -761,11 +761,13 @@ func configureGitConfigFile(root string, environment map[string]string, paths *G
 		if err != nil {
 			return fmt.Errorf("make session HOME absolute: %w", err)
 		}
+		home = core.ResolveParentSteps(home)
 		xdgHome := filepath.Join(home, ".config")
 		if configHome, _ := core.LookupEnvironment(environment, "XDG_CONFIG_HOME"); configHome != "" {
 			if xdgHome, err = core.AbsolutePath(configHome); err != nil {
 				return fmt.Errorf("make XDG_CONFIG_HOME absolute: %w", err)
 			}
+			xdgHome = core.ResolveParentSteps(xdgHome)
 		}
 		entries = []gitConfigEntry{
 			{key: "include.path", value: filepath.Join(xdgHome, "git/config")},
