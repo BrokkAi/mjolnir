@@ -139,13 +139,23 @@ func purgeUntracked(ctx context.Context, state *serverState, r *http.Request) (*
 	if err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}
+	// An internal failure's detail (host paths, Git output) is for a
+	// terminal, which authenticates over loopback; the daemon logged it, for
+	// a batch row as for the whole purge.
+	direct := loopbackAuthenticated(state, r.Header)
 	if report.Failed {
-		// An internal failure's detail (host paths, Git output) is for a
-		// terminal, which authenticates over loopback; the daemon logged it.
-		if _, internal := report.Err.(PurgeUntrackedFailureInternal); internal && !loopbackAuthenticated(state, r.Header) {
+		if _, internal := report.Err.(PurgeUntrackedFailureInternal); internal && !direct {
 			return nil, ApiFailureUnavailablef("the controller could not purge untracked payloads")
 		}
 		return nil, ApiFailureFromPurgeUntracked(report.Err)
+	}
+	if !direct {
+		reason := requestLocalizer(ctx).T("the controller could not purge untracked payloads")
+		for index := range report.Value.Sessions {
+			if report.Value.Sessions[index].Status == PurgeUntrackedStatusFailed {
+				report.Value.Sessions[index].Reason = &reason
+			}
+		}
 	}
 	return JSONResponse(http.StatusOK, report.Value), nil
 }
