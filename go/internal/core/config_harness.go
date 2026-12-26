@@ -3179,20 +3179,20 @@ func (h *HarnessProfile) resolveDshKey() {
 	}
 	stored, storedErr := dshStored(home, envKey)
 	accountSignedIn := storedErr == nil && stored.AccountSignedIn
-	key := usable(stored.APIKey, storedErr)
+	key, origin := usable(stored.APIKey, storedErr), ValueOriginDshStore
 	if key == nil {
 		if value, found := environmentFromProcess(envKey); found {
-			key = usable(&value, nil)
+			key, origin = usable(&value, nil), ValueOriginProcess
 		}
 	}
 	if key == nil {
-		key = usable(dshDotenv(home, envKey))
+		key, origin = usable(dshDotenv(home, envKey)), ValueOriginDshDotenv
 	}
 	if len(problems) > 0 {
 		slog.Warn("DSH credentials have problems", "problems", joinedReasons(problems), "home", home)
 	}
 	if key != nil {
-		h.Environment.supply(envKey, *key)
+		h.Environment.supply(envKey, *key, origin)
 		return
 	}
 	// Whether the profile's own entry is a key depends on the session's host.

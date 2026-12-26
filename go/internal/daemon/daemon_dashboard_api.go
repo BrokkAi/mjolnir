@@ -89,7 +89,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		if destination == nil {
 			return true, nil
 		}
-		if _, refused := core.TargetLaunchRefusal(profile.Kind, destination); refused {
+		if _, refused := core.TargetLaunchRefusal(profile.Kind, destination.HostOS()); refused {
 			return false, nil
 		}
 		site := core.TemplateSite(destination)
@@ -123,7 +123,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 				return "", core.RefusalPreconditionMsg(reason)
 			}
 			if destination != nil {
-				if refusal, refused := core.TargetLaunchRefusal(profile.Kind, destination); refused {
+				if refusal, refused := core.TargetLaunchRefusal(profile.Kind, destination.HostOS()); refused {
 					return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, *request.TargetTemplateID, refusal)
 				}
 			}

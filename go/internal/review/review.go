@@ -77,6 +77,55 @@ func BoundTail(text string, limit int, label string) string {
 	return text[:head] + marker
 }
 
+// BoundTailWords is text bounded as BoundTail bounds it, worded for each
+// reader: cut is the line that ends it when it was cut, which BoundTail
+// writes as "…[label truncated]…". Its English is what BoundTail writes.
+func BoundTailWords(text string, limit int, cut l10n.Text) l10n.Message {
+	if len(text) <= limit {
+		return l10n.Msg("%s", text)
+	}
+	marker := l10n.Msg(cut)
+	head := floorCharBoundary(text, max(limit-len(l10n.Msg("%s\n%s", "", marker).English()), 0))
+	return l10n.Msg("%s\n%s", text[:head], marker)
+}
+
+// OverriddenRepository is a repository an override's notice lists: its root,
+// the commits the overridden review covered and the tree it captured.
+type OverriddenRepository struct {
+	Root, BaseCommit, HeadCommit, Tree string
+}
+
+// OverriddenRepositories is the list of repositories an override's notice
+// holds, a line for each that ends in a newline, worded for each reader. When
+// its English passes limit bytes, it keeps the whole lines that fit and ends
+// in a line that says it was cut.
+func OverriddenRepositories(repositories []OverriddenRepository, limit int) l10n.Message {
+	lines := make([]l10n.Message, len(repositories), len(repositories)+1)
+	sizes := make([]int, len(repositories))
+	size := 0
+	for i, repository := range repositories {
+		lines[i] = l10n.Msg("%s: %s..%s (tree %s)",
+			BoundTailWords(repository.Root, 1024, "…[repository path truncated]…"),
+			BoundTailWords(repository.BaseCommit, 128, "…[base commit truncated]…"),
+			BoundTailWords(repository.HeadCommit, 128, "…[head commit truncated]…"),
+			BoundTailWords(repository.Tree, 128, "…[tree truncated]…"))
+		sizes[i] = len(lines[i].English())
+		size += sizes[i] + len("\n")
+	}
+	if size <= limit {
+		// The empty line after the last gives it its newline.
+		return joinLines(append(lines, l10n.Msg("%s", "")))
+	}
+	cut := l10n.Msg("…[repositories truncated]…")
+	room := limit - len(cut.English())
+	kept, used := 0, 0
+	for used+sizes[kept]+len("\n") <= room {
+		used += sizes[kept] + len("\n")
+		kept++
+	}
+	return joinLines(append(lines[:kept:kept], cut))
+}
+
 // declinedEntry is a finding the author declined to fix and the reason they
 // gave, as the reviewers' prompt and the override's notice list it.
 func declinedEntry(finding, reason string) l10n.Message {

@@ -621,6 +621,12 @@ export const INTERNED_FIELDS = [
 ] as const;
 export type InternedField = (typeof INTERNED_FIELDS)[number];
 
+/** The size and attached directories of the environment a sub-agent's Move keeps. */
+export interface KeptEnvironment {
+  resource_allocation?: SessionResourceAllocation;
+  additional_mounts?: AdditionalMountWire[];
+}
+
 /** Full detail row (`ViewerSession`, `deny_unknown_fields`). */
 export interface ViewerSession {
   attention: SessionAttention;
@@ -660,6 +666,13 @@ export interface ViewerSession {
   subagent_task_name?: string;
   subagent_orchestrator?: boolean;
   borrowed_workspace?: boolean;
+  /**
+   * Present when a Move must keep this sub-agent on its target, size and
+   * attached directories (`state.MoveKeepsTarget`). Holds the ones its
+   * environment runs with, which can differ from `resource_allocation` and
+   * `additional_mounts`, the settings saved for a later container.
+   */
+  move_keeps_target?: KeptEnvironment;
   subagent_session_ids?: string[];
   reviewer_session_ids?: string[];
   harness_kind: string;
