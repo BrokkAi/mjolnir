@@ -758,12 +758,15 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	// and file URLs exactly as the clone will; `rev-parse` could instead
 	// discover an enclosing repository when the origin path became a plain
 	// directory.
-	probe := targets.ManagedTargetCommand(
+	probe, err := unattendedOnManagedTarget(executor, destination, targets.ManagedTargetCommand(
 		core.SshTrafficClassControl,
 		destination,
 		"git",
 		[]string{"ls-remote", "--", local.Origin.URL},
-	).WithPurpose("check local checkpoint source")
+	).WithPurpose("check local checkpoint source"))
+	if err != nil {
+		return err
+	}
 	output, err := executor.Execute(&probe)
 	if err != nil {
 		return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)

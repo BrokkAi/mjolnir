@@ -1,0 +1,80 @@
+== session, out of quota, Accept-Language: en
+HTTP 409
+{
+  "error": "every configured profile that can run model \"flash\" is out of subscription quota: profile q is out of subscription quota for model \"flash\"; profile c is out of subscription quota for model \"flash\"; enabling \"Load balancing may consume credits\" on the profile would let it use its paid credits. Try again after the quota resets."
+}
+== session, out of quota, Accept-Language: es
+HTTP 409
+{
+  "error": "todos los perfiles configurados que pueden ejecutar el modelo \"flash\" se han quedado sin cuota de suscripción: el perfil q se ha quedado sin cuota de suscripción para el modelo \"flash\"; el perfil c se ha quedado sin cuota de suscripción para el modelo \"flash\"; activar \"El balanceo de carga puede consumir créditos\" en el perfil le permitiría usar sus créditos de pago. Vuelve a intentarlo cuando se reinicie la cuota."
+}
+== session, out of quota, Accept-Language: fr
+HTTP 409
+{
+  "error": "tous les profils configurés pouvant exécuter le modèle \"flash\" ont épuisé leur quota d'abonnement : le profil q a épuisé son quota d'abonnement pour le modèle \"flash\" ; le profil c a épuisé son quota d'abonnement pour le modèle \"flash\" ; activer \"L'équilibrage de charge peut consommer des crédits\" sur le profil lui permettrait d'utiliser ses crédits payants. Réessayez après la réinitialisation du quota."
+}
+== session, out of quota, Accept-Language: pt-BR
+HTTP 409
+{
+  "error": "todos os perfis configurados que podem executar o modelo \"flash\" estão sem cota de assinatura: o perfil q está sem cota de assinatura para o modelo \"flash\"; o perfil c está sem cota de assinatura para o modelo \"flash\"; ativar \"O balanceamento de carga pode consumir créditos\" no perfil permitiria que ele usasse os créditos pagos dele. Tente novamente depois que a cota for redefinida."
+}
+== session, unhealthy, Accept-Language: en
+HTTP 409
+{
+  "error": "every configured profile that can run model \"flash\" failed at the provider just now: profile r is rate-limited until 2026-10-25 14:05:00 UTC (last status: 429); profile o is out of quota until 2026-10-25 14:05:00 UTC (last status: 429); profile f is failing at the provider until 2026-10-25 14:05:00 UTC (last status: 429). Try again after that time."
+}
+== session, unhealthy, Accept-Language: es
+HTTP 409
+{
+  "error": "todos los perfiles configurados que pueden ejecutar el modelo \"flash\" fallaron hace un momento en el proveedor: el perfil r tiene la tasa limitada hasta 2026-10-25 14:05:00 UTC (last status: 429); el perfil o se ha quedado sin cuota hasta 2026-10-25 14:05:00 UTC (last status: 429); el perfil f falla en el proveedor hasta 2026-10-25 14:05:00 UTC (last status: 429). Vuelve a intentarlo después de esa hora."
+}
+== session, unhealthy, Accept-Language: fr
+HTTP 409
+{
+  "error": "tous les profils configurés pouvant exécuter le modèle \"flash\" ont échoué auprès du fournisseur à l'instant : le profil r est limité en débit jusqu'au 2026-10-25 14:05:00 UTC (last status: 429) ; le profil o a épuisé son quota jusqu'au 2026-10-25 14:05:00 UTC (last status: 429) ; le profil f échoue chez le fournisseur jusqu'au 2026-10-25 14:05:00 UTC (last status: 429). Réessayez après cette heure."
+}
+== session, unhealthy, Accept-Language: pt-BR
+HTTP 409
+{
+  "error": "todos os perfis configurados que podem executar o modelo \"flash\" falharam agora há pouco no provedor: o perfil r está com a taxa limitada até 2026-10-25 14:05:00 UTC (last status: 429); o perfil o está sem cota até 2026-10-25 14:05:00 UTC (last status: 429); o perfil f está falhando no provedor até 2026-10-25 14:05:00 UTC (last status: 429). Tente novamente depois desse horário."
+}
+== spawn, out of quota, Accept-Language: en
+HTTP 409
+{
+  "error": "[subagents.straightforward]: every enabled profile that can run configured models (flash, other) is ineligible: profile q is out of subscription quota for model \"flash\"; profile c is out of subscription quota for model \"flash\"; enabling \"Load balancing may consume credits\" on the profile would let it use its paid credits."
+}
+== spawn, out of quota, Accept-Language: es
+HTTP 409
+{
+  "error": "[subagents.straightforward]: todos los perfiles activados que pueden ejecutar los modelos configurados (flash, other) son inelegibles: el perfil q se ha quedado sin cuota de suscripción para el modelo \"flash\"; el perfil c se ha quedado sin cuota de suscripción para el modelo \"flash\"; activar \"El balanceo de carga puede consumir créditos\" en el perfil le permitiría usar sus créditos de pago."
+}
+== spawn, out of quota, Accept-Language: fr
+HTTP 409
+{
+  "error": "[subagents.straightforward] : tous les profils activés pouvant exécuter les modèles configurés (flash, other) sont inéligibles : le profil q a épuisé son quota d'abonnement pour le modèle \"flash\" ; le profil c a épuisé son quota d'abonnement pour le modèle \"flash\" ; activer \"L'équilibrage de charge peut consommer des crédits\" sur le profil lui permettrait d'utiliser ses crédits payants."
+}
+== spawn, out of quota, Accept-Language: pt-BR
+HTTP 409
+{
+  "error": "[subagents.straightforward]: todos os perfis ativados que podem executar os modelos configurados (flash, other) são inelegíveis: o perfil q está sem cota de assinatura para o modelo \"flash\"; o perfil c está sem cota de assinatura para o modelo \"flash\"; ativar \"O balanceamento de carga pode consumir créditos\" no perfil permitiria que ele usasse os créditos pagos dele."
+}
+== spawn, unhealthy, Accept-Language: en
+HTTP 409
+{
+  "error": "[subagents.straightforward]: every eligible profile is marked unhealthy: profile r is rate-limited until 2026-10-25 14:05:00 UTC (last status: 429); profile o is out of quota until 2026-10-25 14:05:00 UTC (last status: 429); profile f is failing at the provider until 2026-10-25 14:05:00 UTC (last status: 429)"
+}
+== spawn, unhealthy, Accept-Language: es
+HTTP 409
+{
+  "error": "[subagents.straightforward]: todos los perfiles elegibles están marcados como en mal estado: el perfil r tiene la tasa limitada hasta 2026-10-25 14:05:00 UTC (last status: 429); el perfil o se ha quedado sin cuota hasta 2026-10-25 14:05:00 UTC (last status: 429); el perfil f falla en el proveedor hasta 2026-10-25 14:05:00 UTC (last status: 429)"
+}
+== spawn, unhealthy, Accept-Language: fr
+HTTP 409
+{
+  "error": "[subagents.straightforward] : tous les profils éligibles sont marqués comme défaillants : le profil r est limité en débit jusqu'au 2026-10-25 14:05:00 UTC (last status: 429) ; le profil o a épuisé son quota jusqu'au 2026-10-25 14:05:00 UTC (last status: 429) ; le profil f échoue chez le fournisseur jusqu'au 2026-10-25 14:05:00 UTC (last status: 429)"
+}
+== spawn, unhealthy, Accept-Language: pt-BR
+HTTP 409
+{
+  "error": "[subagents.straightforward]: todos os perfis elegíveis estão marcados como com falhas: o perfil r está com a taxa limitada até 2026-10-25 14:05:00 UTC (last status: 429); o perfil o está sem cota até 2026-10-25 14:05:00 UTC (last status: 429); o perfil f está falhando no provedor até 2026-10-25 14:05:00 UTC (last status: 429)"
+}

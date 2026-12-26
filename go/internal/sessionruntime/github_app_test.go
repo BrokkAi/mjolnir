@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
 //go:embed testdata/github-app-test.pem
@@ -932,4 +933,46 @@ func derLengthSize(firstLen byte) int {
 		return 1
 	}
 	return int(firstLen&0x7f) + 1
+}
+
+// Loading session records for an App lookup must not switch to a PAT
+// configured on disk after the daemon chose the source (#2783).
+func TestGithubTokenForSessionUsesTheCallersAppSettings(t *testing.T) {
+	const child = "MJ_TEST_GITHUB_APP_SETTINGS"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, t.Name())
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "token")
+	githubAppMustWrite(t, path, []byte("disk-pat"))
+	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Github.SessionTokenPath = &path
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	session := store.CheckpointTestSession(SessionID)
+	session.Project = &core.ProjectBundleSnapshot{
+		Bundle:         store.LocalBundle(dir),
+		Identities:     map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityLocal{Root: dir}},
+		NetworkSources: map[string]core.NetworkGitSource{},
+	}
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	app := githubAppTestConfig()
+	app.PrivateKeyPath = filepath.Join(dir, "test.pem")
+	githubAppMustWrite(t, app.PrivateKeyPath, githubAppTestKey)
+	github := core.DefaultGithubConfig()
+	github.App = &app
+	token, err := GithubTokenForSession(t.Context(), session.ID, github)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != nil {
+		t.Fatal("used a token for a local project outside the caller's App")
+	}
 }

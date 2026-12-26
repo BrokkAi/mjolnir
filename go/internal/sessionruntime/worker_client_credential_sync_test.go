@@ -1368,3 +1368,49 @@ func TestAReplyToAnInstallInFlightSurvivesTheTargetReturning(t *testing.T) {
 		t.Fatalf("the returning pass's entry stays its own: %#v", registry.Logins.DeliveryState("profile", "child"))
 	}
 }
+
+// An old worker may reject GitHub token sync. A periodic pass skips it,
+// but a push must try its write directly and report a refusal (#2783).
+func TestGithubTokenRefusalOnPushAndPeriodicSync(t *testing.T) {
+	ctx := t.Context()
+	controller, worker := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer worker.Close()
+		reader := bufio.NewReader(worker)
+		for _, want := range []string{"install_github_token", "remove_github_token", "github_token_state"} {
+			request, err := readRequestFrame(reader)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if method := core.RelayRequestMethodName(request.Request); method != want {
+				t.Errorf("request = %s, want %s", method, want)
+			}
+			if err := writeResponseFrame(worker, core.RelayResponseEnvelope{
+				RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion,
+				Body: core.RelayError(core.RelayErrorCodeInvalidRequest, "token operation refused", false, nil),
+			}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for _, token := range []*string{new("replacement"), nil} {
+		reply, response := async.NewOneshot[error]()
+		job := syncGithubTokenJob{sessionID: SessionID, token: token, reply: reply}
+		job.Run(ctx, client)
+		result, err := response.Recv(ctx)
+		if err != nil || result == nil || !strings.Contains(result.Error(), "token operation refused") {
+			t.Errorf("push job (remove=%v) returned %v, receive error %v, want worker refusal", token == nil, result, err)
+		}
+	}
+	target := core.CredentialSyncTarget{SessionID: SessionID, SyncGithubToken: true}
+	if action, err := ReconcileGithubToken(ctx, client, &target, new("replacement")); action != nil || err != nil {
+		t.Errorf("periodic sync = %v, %v, want unsupported worker skipped", action, err)
+	}
+	client.Close()
+	<-done
+}

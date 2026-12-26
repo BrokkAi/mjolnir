@@ -876,6 +876,8 @@ type RuntimeEventSessionStarted struct {
 	// replaced because the harness had no record of it and this session
 	// never used it.
 	ReplacedUnusedNativeSessionID *string `json:"replaced_unused_native_session_id,omitempty"`
+	// PlanCarried tells the worker that a fresh open retained the saved Plan.
+	PlanCarried bool `json:"-"`
 	// WorkLeftOpen is what the harness's own journal showed unfinished just
 	// before this harness process started, so an earlier process owned it. It
 	// is the worker's own value and never serialized.
@@ -1550,12 +1552,12 @@ func AcceptedSessionConfigFromConfiguration(values map[string]string, options []
 	return AcceptedSessionConfig{Model: accepted("model"), Effort: accepted("effort")}
 }
 
-// AcceptedSessionConfigFromArchivedValues returns the accepted pair as an
-// archived session stored it, keyed by the canonical names. The archive keeps
+// AcceptedSessionConfigFromArchivedValues returns model, effort and active
+// Plan. Other execution modes belong to the destination policy. The archive keeps
 // each value under the harness's own option id (Codex publishes effort as
 // `reasoning_effort`) and no option catalogue, so the known effort ids are
 // read here. values holds decoded JSON values.
-func AcceptedSessionConfigFromArchivedValues(values map[string]any) map[string]string {
+func AcceptedSessionConfigFromArchivedValues(harness HarnessKind, values map[string]any) map[string]string {
 	read := func(ids []string) (string, bool) {
 		for _, id := range ids {
 			if value, ok := values[id].(string); ok {
@@ -1567,6 +1569,10 @@ func AcceptedSessionConfigFromArchivedValues(values map[string]any) map[string]s
 		return "", false
 	}
 	accepted := map[string]string{}
+	key := harness.PlanSelectorKey()
+	if value, ok := values[key].(string); ok && harness.IsPlanSelection(key, value) {
+		accepted[key] = value
+	}
 	if model, ok := read([]string{"model"}); ok {
 		accepted["model"] = model
 	}

@@ -562,9 +562,15 @@ func (r *RuntimeState) controllerProjection() controller.Controller {
 
 func (r *RuntimeState) activeControllerProjection() controller.Controller {
 	return withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
+		source := &owner.controller().State
 		state := core.NewStateState()
 		for record := range owner.activeRecords() {
 			state.Sessions.Insert(record.ID, *record)
+		}
+		// Each session's environment binding and its owner's record travel
+		// with it: the checkout a session writes to is its owner's.
+		for _, id := range slices.Collect(state.Sessions.Keys()) {
+			state.CopyEnvironmentOf(source, id)
 		}
 		return controller.Controller{Config: owner.controller().Config, State: state}
 	})

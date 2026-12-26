@@ -995,6 +995,11 @@ func workerMain(argv []string) int {
 		_ = os.Stdout.Sync()
 		return 1
 	}
+	if errors.Is(err, buildcache.ErrGitCacheTokenRequired) {
+		// Not a failure: the helper wrote its reply and the controller
+		// retries with the token.
+		return buildcache.GitCacheTokenRequiredExitCode
+	}
 	if errors.Is(err, workerstore.ErrWindowsStoreDigestMismatch) {
 		core.DiagnosticStderr("%v", err)
 		return workerstore.WindowsStoreDigestMismatchExitCode

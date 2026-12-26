@@ -1224,6 +1224,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 		unlock()
 		if openedSession != nil {
 			spec.ContextRestore = nil
+			spec.RestorePlan = false
 			if !openedSession.resumed {
 				// session/new establishes the proof for this new identity,
 				// including when it just replaced another unused thread.
