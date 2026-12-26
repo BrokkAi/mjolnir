@@ -1112,10 +1112,17 @@ func sourceFetchLock(target core.ManagedWorktreeTarget, repository string) (*syn
 }
 
 // A Git command that contacts the remote, which must fail rather than wait
-// for credentials no one is present to give. Over SSH the far side has no
-// terminal, so Git cannot prompt there.
+// for credentials no one is present to give (unattendedOnManagedTarget).
 func managedNetworkGitCommand(executor core.CommandExecutor, class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) (core.CommandSpec, error) {
-	command := managedGitCommand(class, target, directory, args, purpose)
+	return unattendedOnManagedTarget(executor, target, managedGitCommand(class, target, directory, args, purpose))
+}
+
+// unattendedOnManagedTarget prepares command, Git that may reach a remote and
+// that targets.ManagedTargetCommand built for target, to run with no one
+// present: on this machine through core.UnattendedNetworkGit. Over SSH the
+// far side has no terminal, so Git cannot prompt there, and the command is
+// returned as built.
+func unattendedOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, command core.CommandSpec) (core.CommandSpec, error) {
 	if _, local := target.(core.ManagedWorktreeTargetLocal); local {
 		if err := core.UnattendedNetworkGit(&command, executor); err != nil {
 			return core.CommandSpec{}, err
@@ -3524,6 +3531,10 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				"git",
 				[]string{"clone", "--no-checkout", "--", origin, staging},
 			).WithPurpose("seed independent managed clone from origin")
+			clone, err = unattendedOnManagedTarget(executor, checkout.Target, clone)
+			if err != nil {
+				return nil, err
+			}
 			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
@@ -4005,6 +4016,10 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 				"git",
 				[]string{"clone", "--no-checkout", "--", origin, staging},
 			).WithPurpose("clone origin for legacy worktree resume")
+			clone, err = unattendedOnManagedTarget(executor, checkout.Target, clone)
+			if err != nil {
+				return nil, err
+			}
 			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
