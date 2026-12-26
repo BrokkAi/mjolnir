@@ -1973,7 +1973,7 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 }
 
 func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string, failures *core.FailureLog) error {
-	// The controller reports a failure it saved on the record, once per cause.
+	// The controller warns on a changed cause and queues one notice per pending cleanup.
 	var reported atomic.Bool
 	result, err := r.startAutomaticLifecycle(ctx, sessionID, lifecycleKindStartupCleanup,
 		func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
