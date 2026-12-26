@@ -1040,7 +1040,7 @@ func newCliCommand(parsed *cli) *cobra.Command {
 					"Require a worker that runs Git with the session's Git setup on every system", false)
 				addClapArg(flags, clapChoiceValue{&pushBranch.githubCredential, core.BranchPushGithubCredentials}, clapArgSpec{
 					id: "github_credential", long: "github-credential", action: clapSet, possibleValues: core.BranchPushGithubCredentials,
-					help: "The GitHub credential Git uses instead of the session's stored token; with token, the token is one line on standard input",
+					help: "The GitHub credential Git uses instead of the session's stored token; with token, the token is on standard input",
 				})
 			}, func() workerCommand { return pushBranch }),
 	)

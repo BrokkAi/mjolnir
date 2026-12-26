@@ -866,7 +866,7 @@ func GithubCredentialHelperConfig(helper string) [][2]string {
 type BranchPushGithubCredential string
 
 const (
-	// BranchPushGithubToken: the session's token, one line on the push's
+	// BranchPushGithubToken: the session's token, alone on the push's
 	// standard input.
 	BranchPushGithubToken BranchPushGithubCredential = "token"
 	// BranchPushGithubTargetLogin: the session holds no token, so GitHub

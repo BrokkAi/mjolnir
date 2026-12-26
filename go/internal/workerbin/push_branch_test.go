@@ -42,11 +42,12 @@ func TestBranchPushUsesTheSessionGitSetup(t *testing.T) {
 		password string
 	}{
 		{name: "with GitHub credentials", password: "session-token"},
-		{name: "with the resolved token", credential: "token", input: "resolved-token\n", password: "resolved-token"},
+		{name: "with the resolved token", credential: "token", input: "resolved-token", password: "resolved-token"},
+		{name: "with a resolved token at the size limit", credential: "token", input: strings.Repeat("t", core.MaxGithubTokenBytes), password: strings.Repeat("t", core.MaxGithubTokenBytes)},
 		{name: "with the target's login", credential: "target-login", password: "unset"},
 		{name: "with no resolved credential", credential: "none"},
 		{name: "without GitHub credentials", credentialFree: true},
-		{name: "without GitHub credentials given a token", credentialFree: true, credential: "token", input: "resolved-token\n"},
+		{name: "without GitHub credentials given a token", credentialFree: true, credential: "token", input: "resolved-token"},
 	} {
 		credentialFree := test.credentialFree
 		t.Run(test.name, func(t *testing.T) {

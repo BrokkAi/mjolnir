@@ -6863,8 +6863,8 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 			return server.PushedBranch{}, server.ExportErrorFailed{Err: err}
 		}
 		if token != nil {
-			line := []byte(*token + "\n")
-			input = &line
+			bare := []byte(*token)
+			input = &bare
 		}
 	}
 	repository, err := agentWorkingDirectory(&layout)

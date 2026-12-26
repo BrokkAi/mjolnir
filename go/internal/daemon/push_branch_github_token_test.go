@@ -199,7 +199,7 @@ esac
 			if wrote := string(input) == "renewed-app-token\n"; wrote != test.writesToken {
 				t.Errorf("wrote the token = %v (input %q), want %v; target commands:\n%s", wrote, input, test.writesToken, commands)
 			}
-			if pushed, readErr := os.ReadFile(pushInput); readErr != nil || (string(pushed) == "renewed-app-token\n") != test.writesToken {
+			if pushed, readErr := os.ReadFile(pushInput); readErr != nil || (string(pushed) == "renewed-app-token") != test.writesToken {
 				t.Errorf("the push read %q (%v); want the token = %v", pushed, readErr, test.writesToken)
 			}
 			windows := test.os.IsWindows()
@@ -305,9 +305,12 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 		refusal string
 		failure []string
 	}{
-		{name: "expired token", remote: "https://github.com/acme/widgets.git", push: pushes, token: "renewed-app-token\n"},
+		{name: "expired token", remote: "https://github.com/acme/widgets.git", push: pushes, token: "renewed-app-token"},
 		{name: "without GitHub credentials", remote: "https://github.com/acme/widgets.git", credentialFree: true, push: pushes, token: expired},
-		{name: "rotated configured token", remote: "https://github.com/acme/widgets.git", configured: "rotated-pat\n", push: pushes, token: "rotated-pat\n"},
+		{name: "rotated configured token", remote: "https://github.com/acme/widgets.git", configured: "rotated-pat\n", push: pushes, token: "rotated-pat"},
+		// The push's input is the token alone, so a token as long as a token
+		// may be stays within the limit the worker reads it with.
+		{name: "configured token at the size limit", remote: "https://github.com/acme/widgets.git", configured: strings.Repeat("p", core.MaxGithubTokenBytes), push: pushes, token: strings.Repeat("p", core.MaxGithubTokenBytes)},
 		{name: "configured token without GitHub credentials", remote: "https://github.com/acme/widgets.git", configured: "rotated-pat\n", credentialFree: true, push: pushes, token: expired},
 		{
 			name: "missing configured token", remote: "https://github.com/acme/widgets.git", configured: "missing", token: "no credential",
