@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -451,5 +452,122 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 	installed = false
 	if status, err := controller.SessionGitStatus(id, host); err == nil || !strings.Contains(err.Error(), "may not be installed yet") {
 		t.Errorf("status = %#v, error = %v", status, err)
+	}
+}
+
+func TestManagedCloneResolvesCredentialsOnlyForGithubHTTPS(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_TEST_MANAGED_CLONE_CREDENTIALS", func(test *targets.IsolatedTest, root string) { test.IsolatedStore(root) }) {
+		return
+	}
+	installIsolatedWriter(t)
+	const https = "https://github.com/owner/repo.git"
+	const ssh = "git@github.com:owner/repo.git"
+	for _, tc := range []struct {
+		name, origin string
+		broken       bool
+		wantLookups  int
+	}{
+		{"no origin", "", true, 0},
+		{"other host", "https://git.example.test/repo.git", true, 0},
+		{"GitHub HTTPS", https, false, 1},
+		{"GitHub SSH retry", ssh, false, 1},
+		{"broken credentials", https, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := core.DefaultConfig()
+			config.Targets["box"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test", Os: core.SshHostOsPosix}, Permissions: core.PermissionModeGuardian}
+			session := RawSessionOn("box", "/repo")
+			session.Target = core.TargetLocatorSshHostBare{Host: "box.test", DataRoot: "/data"}
+			settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["box"])
+			settings.Kind = core.LocatorKindName(session.Target)
+			session.TargetRuntime = &settings
+			enabled := true
+			session.CreateManagedWorktree = &enabled
+			requireNoError(t, store.SaveSession(&session))
+			controller := worktreeTestsController(config, session)
+			token := "test-session-token"
+			lookups := 0
+			source := githubTokenSource(func() (*string, error) {
+				lookups++
+				if tc.broken {
+					return nil, fmt.Errorf("unreadable token file")
+				}
+				return &token, nil
+			}).once()
+			var authenticated []string
+			host := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+				if _, ok := cmd.SensitiveEnv("GH_TOKEN"); ok || strings.Contains(fmt.Sprint(cmd.Args, cmd.Env), token) {
+					t.Errorf("%s leaked token", cmd.Purpose)
+				}
+				if input, ok := cmd.SensitiveStdin(); ok {
+					if !strings.Contains(string(input), token) {
+						t.Errorf("%s missing token", cmd.Purpose)
+					}
+					authenticated = append(authenticated, cmd.Purpose)
+				}
+				var stdout string
+				switch cmd.Purpose {
+				case "check retained project directory", "check whether retained project is a Git checkout":
+				case inspectRawProjectOverSSHPurpose:
+					return core.CommandOutput{Stdout: targets.SSHPodmanProbeFixture([]targets.ProbeFixture{
+						{Name: "toplevel", Stdout: "/repo"}, {Name: "prefix"}, {Name: "git_dir", Stdout: "/repo/.git"}, {Name: "common_git_dir", Stdout: "/repo/.git"}, {Name: "branch", Stdout: "main"}, {Name: "upstream"},
+					})}, nil
+				case "inspect origin remote":
+					if tc.origin == "" {
+						return core.CommandOutput{Status: 2}, nil
+					}
+					stdout = tc.origin
+				case "fetch origin":
+					if tc.origin == ssh {
+						if lookups != 0 {
+							t.Error("credentials resolved before SSH failed")
+						}
+						return core.CommandOutput{Status: 128}, nil
+					}
+				case "inspect HTTPS retry remote":
+					stdout = https
+				case "fetch origin over HTTPS":
+				case "read origin fetch refspecs":
+					stdout = "remote.origin.fetch\n+refs/heads/*:refs/remotes/origin/*\x00"
+				case "read cached origin branches":
+					stdout = "refs/remotes/origin/main\x00\x00commit\x00abc123"
+				case "resolve remote default branch":
+					stdout = "ref: refs/heads/main\tHEAD\n"
+				case "resolve source checkout branch":
+					stdout = "main"
+				case "check managed worktree path":
+					return core.CommandOutput{Status: 1}, nil
+				case "resolve selected branch tip":
+					stdout = "abc123"
+				default:
+					return core.CommandOutput{}, fmt.Errorf("unexpected command %q", cmd.Purpose)
+				}
+				return core.CommandOutput{Stdout: []byte(stdout)}, nil
+			}}
+			_, planned, err := controller.planManagedRawWorktree(session.ID, host, source)
+			if lookups != tc.wantLookups {
+				t.Errorf("got %d lookups, want %d", lookups, tc.wantLookups)
+			}
+			if tc.broken && tc.origin == https {
+				if err == nil || !strings.Contains(err.Error(), "resolve GitHub credentials for session") {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			requireNoError(t, err)
+			if !planned {
+				t.Fatal("managed checkout not planned")
+			}
+			var want []string
+			switch tc.origin {
+			case https:
+				want = []string{"fetch origin", "resolve remote default branch"}
+			case ssh:
+				want = []string{"fetch origin over HTTPS"}
+			}
+			if !slices.Equal(authenticated, want) {
+				t.Errorf("commands with sensitive stdin = %q, want %q", authenticated, want)
+			}
+		})
 	}
 }
