@@ -51,7 +51,7 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	command := core.NewCommandSpec("fixture", nil).WithPurpose("exit evidence")
-	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: session.Target, LaunchRoot: root, LaunchLocator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, ExitRecord: &targets.WorkerExitRecordRead{Command: &command}}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: session.Target, Storage: core.SessionStoragePathsOf(session.Target, id, nil), LaunchRoot: root, LaunchLocator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}, ExitRecord: &targets.WorkerExitRecordRead{Command: &command}}
 	launchID := "old"
 	reason := "crash"
 	executor := &ctExecutor{}
@@ -99,7 +99,7 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 	if _, err := deadWorkerStartupFailure(&plan, &id, executor); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, blocked := targets.WorkerRestartProblem(plan.SourceTarget, id, nil); blocked {
+	if _, _, blocked := targets.WorkerRestartProblem(&plan.Storage); blocked {
 		t.Fatal("stale exit marked storage full")
 	}
 	_, err = store.WorkerTestRunBlocking(context.Background(), id, "finish evidence", core.ProcessExecutor{}, func(ctx context.Context) (struct{}, error) {
@@ -117,7 +117,7 @@ func TestRecoveryFencedExitEvidence(t *testing.T) {
 	if _, err := deadWorkerStartupFailure(&plan, &id, executor); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, blocked := targets.WorkerRestartProblem(plan.SourceTarget, id, nil); !blocked {
+	if _, _, blocked := targets.WorkerRestartProblem(&plan.Storage); !blocked {
 		t.Fatal("matching exit did not mark storage full")
 	}
 }

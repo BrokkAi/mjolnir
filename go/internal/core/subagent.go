@@ -2426,7 +2426,7 @@ func LoginInvalidReason(profileID string) string {
 }
 
 func LoginInvalidWords(profileID string) l10n.Message {
-	return l10n.Msg("the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile %s`, then spawn again", profileID)
+	return l10n.Msg("the provider refused this login (not a task error); it stays unavailable until repaired with `%s`, then spawn again", MjCommand("login --profile "+profileID))
 }
 
 // Liveness is what a caller knows of the processes a child's last turn left

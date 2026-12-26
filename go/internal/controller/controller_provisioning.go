@@ -1614,7 +1614,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		case core.ValueOriginTarget:
 			return name, "in the target's environment in Settings > Runtimes"
 		case core.ValueOriginProcess:
-			return name, "in the environment Mjolnir started with and run `mj daemon restart`"
+			return name, fmt.Sprintf("in the environment Mjolnir started with and run `%s`", core.MjCommand("daemon restart"))
 		case core.ValueOriginSecret:
 			return "secret " + name, "in Mjolnir's secrets file, " + core.SecretsPath()
 		case core.ValueOriginDshStore:
@@ -1622,7 +1622,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		case core.ValueOriginDshDotenv:
 			return name, fmt.Sprintf("in the .env file in DSH's home, %s", profile.Home)
 		case core.ValueOriginSignIn:
-			return name, fmt.Sprintf("by running `mj login --profile %s`", profileID)
+			return name, fmt.Sprintf("by running `%s`", core.MjCommand("login --profile "+profileID))
 		case core.ValueOriginNone:
 			if !siteKnown {
 				return name, profileSettings + ", or in the target's environment in Settings > Runtimes"
@@ -1676,9 +1676,9 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 				claudeTokens = auth.Tokens
 			}
 		}
-		storedLogin := fmt.Sprintf("For a stored login, run `mj login --profile %s`", profileID)
+		storedLogin := fmt.Sprintf("For a stored login, run `%s`", core.MjCommand("login --profile "+profileID))
 		if profile.Kind == core.HarnessKindClaude {
-			storedLogin += fmt.Sprintf(". For a stored setup token, run `mj login --profile %s --setup-token`", profileID)
+			storedLogin += fmt.Sprintf(". For a stored setup token, run `%s`", core.MjCommand("login --profile "+profileID+" --setup-token"))
 		}
 		switch {
 		case len(claudeTokens) > 0:
@@ -1699,7 +1699,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		case profile.Kind == core.HarnessKindKimi:
 			remedy = fmt.Sprintf("%s. If the profile or target supplies KIMI_API_KEY, update it where it is set", storedLogin)
 		default:
-			remedy = fmt.Sprintf("Run `mj login --profile %s`", profileID)
+			remedy = fmt.Sprintf("Run `%s`", core.MjCommand("login --profile "+profileID))
 		}
 	}
 	return fmt.Sprintf("Authentication failed while starting profile %s. %s. Then %s.\n%s", profileID, remedy, retry, detail)

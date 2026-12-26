@@ -1468,7 +1468,7 @@ func MbxPrepare(target *core.TargetsTargetTemplate, session *core.SessionRecord,
 			return nil
 		}
 		return &core.SessionBuildCache{
-			Host:      "nitro:" + session.ID,
+			Host:      core.NitroBuildCacheHostPrefix + session.ID,
 			Directory: nitroCacheDirectory,
 		}
 	}

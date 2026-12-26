@@ -60,13 +60,25 @@ func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMark
 	}
 	installIsolatedWriter(t)
 	// The primary checkout and the other checkouts are staged by separate
-	// code, so each case puts the marker's name on one of them.
-	for index, test := range []struct{ name, primary, second string }{
-		{"under the marker for another repository", "project", ".mj-checkouts-restored/sub"},
-		{"the marker for the primary repository", ".mj-checkouts-restored", "second"},
+	// code, so each case puts the marker's name on one of them. A legacy case
+	// starts from a recovery that a daemon from before #2795 planned and left
+	// unfinished: its saved specification staged the checkouts at the top of
+	// the staging directory, and the checkout named like the marker was cloned
+	// there. That recovery can never finish, so Resume must stage it again
+	// (#3108), but only when it is this session's recovery from the selected
+	// recovery copy; one from another copy is kept untouched.
+	for index, test := range []struct {
+		name, primary, second string
+		legacy, otherCopy     bool
+	}{
+		{"under the marker for another repository", "project", ".mj-checkouts-restored/sub", false, false},
+		{"the marker for the primary repository", ".mj-checkouts-restored", "second", false, false},
+		{"under the marker for another repository, after a recovery from before #2795", "project", ".mj-checkouts-restored/sub", true, false},
+		{"the marker for the primary repository, after a recovery from before #2795", ".mj-checkouts-restored", "second", true, false},
+		{"the marker for the primary repository, after a recovery from before #2795 from another copy", ".mj-checkouts-restored", "second", true, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			sessionID := strings.Repeat(string("ab"[index]), 32)
+			sessionID := strings.Repeat(string("abcde"[index]), 32)
 			temp := t.TempDir()
 			type repository struct {
 				id, destination, origin, source, head string
@@ -176,11 +188,59 @@ func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMark
 			requireNoError(t, err)
 			requireNoError(t, os.MkdirAll(workspace, 0o777))
 
+			var legacyStage string
+			if test.legacy {
+				legacyStage = filepath.Join(workspace, ".mj-resume-"+sessionID+"-legacy")
+				// The clone the old recovery made where the worker looks for its
+				// marker.
+				requireNoError(t, os.MkdirAll(filepath.Join(legacyStage, ".mj-checkouts-restored"), 0o777))
+				requireNoError(t, os.WriteFile(filepath.Join(legacyStage, "left-by-the-old-recovery"), nil, 0o666))
+				copyID := restoreSourceIdReceiptKey(resumeRestoreSourceId(selection.Source))
+				if test.otherCopy {
+					copyID = strings.Repeat("0", 64)
+				}
+				spec, err := core.SerdeJSON(checkpoint.CheckoutRecoverySpec{
+					Version:             1,
+					CheckpointSha256:    copyID,
+					StagingRoot:         legacyStage,
+					StagedCheckout:      filepath.Join(legacyStage, test.primary),
+					DestinationCheckout: filepath.Join(workspace, test.primary),
+					AdditionalCheckouts: []checkpoint.CheckoutRecoveryPublication{{
+						StagedCheckout:      filepath.Join(legacyStage, test.second),
+						DestinationCheckout: filepath.Join(workspace, test.second),
+					}},
+					Restore: checkpoint.CheckpointRestoreSpec{
+						ArchivePath:         "~/" + core.SshBareWorkerRoot(core.SshHostOsPosix, sessionID) + "/resume-checkout-recovery.hel.zip",
+						WorkspaceRoot:       legacyStage,
+						RelayRoot:           "~/" + core.SshBareWorkerRoot(core.SshHostOsPosix, sessionID),
+						HarnessHome:         home,
+						RestoreRepositories: true,
+						QueuePolicy:         checkpoint.QueueRestorePolicyRestore,
+					},
+				})
+				requireNoError(t, err)
+				requireNoError(t, os.WriteFile(filepath.Join(workerRoot, "resume-checkout-recovery.json"), spec, 0o666))
+			}
+
 			executor := &bundleRecoveryExecutor{}
 			err = store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
 				_, err := controller.recoverMissingCheckout(ctx, sessionID, false, executor, &selection, nil, LifecycleWorker{})
 				return err
 			})
+			if test.otherCopy {
+				if err == nil || !strings.Contains(err.Error(), "pending checkout recovery identity changed") {
+					t.Fatalf("recovery ended with %v, want the identity refusal", err)
+				}
+				if executor.workerRan {
+					t.Fatal("the worker's recovery step ran")
+				}
+				for _, kept := range []string{".mj-checkouts-restored", "left-by-the-old-recovery"} {
+					if _, err := os.Lstat(filepath.Join(legacyStage, kept)); err != nil {
+						t.Errorf("the old recovery's %s was not kept: %v", kept, err)
+					}
+				}
+				return
+			}
 			// The recovery ends at the liveness probe that follows the worker.
 			if !executor.workerRan {
 				t.Fatalf("the worker's recovery step never ran; the recovery ended with: %v", err)
@@ -200,6 +260,11 @@ func TestMissingBundleCheckoutRecoveryPublishesADestinationNamedLikeTheReadyMark
 				requireNoError(t, err)
 				if string(tracked) != r.id+" edited\n" {
 					t.Errorf("%s: tracked = %q", r.id, tracked)
+				}
+			}
+			if test.legacy {
+				if _, err := os.Lstat(legacyStage); !os.IsNotExist(err) {
+					t.Errorf("the old recovery's staging directory was kept: %v", err)
 				}
 			}
 		})
