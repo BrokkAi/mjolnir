@@ -4374,6 +4374,7 @@
     "This session can no longer be moved.": "Cette session ne peut plus être déplacée.",
     "This session cannot be resumed. Mjolnir kept its container. Start a new session to continue the work.": "Cette session ne peut pas être reprise. Mjolnir a conservé son conteneur. Lancez une nouvelle session pour continuer le travail.",
     "This session changed while Retry launch was waiting. Check its current status.": "Cette session a changé pendant l'attente de Réessayer le lancement. Vérifiez son état actuel.",
+    "This session failed to start, and Mjolnir is still cleaning up after it, so it has no agent to restart. Wait for the cleanup to finish, then try again.": "Cette session n’a pas pu démarrer et Mjolnir est encore en train de nettoyer ce qu’elle a laissé, elle n’a donc aucun agent à redémarrer. Attendez la fin du nettoyage, puis réessayez.",
     "This session failed without a recorded error.": "Cette session a échoué sans erreur enregistrée.",
     "This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.": "Cette session a échoué et n’a donc aucun agent en cours d’exécution à redémarrer. Reprenez-la avec `mj resume --session %s`.",
     "This session has no checkpoint to restore on the selected target.": "Cette session n'a aucun point de contrôle à restaurer sur la cible sélectionnée.",
@@ -6317,6 +6318,7 @@
     "writing a relation brief for the reviewers…": "rédaction d'une note de relations pour les relecteurs…",
     "wrote %d bytes to %s": "%d octets écrits dans %s",
     "zone %s is outside the requested regions": "la zone %s est en dehors des régions demandées",
+    "… [truncated]": "… [tronqué]",
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": "←/→ onglets · ↑/↓ sessions · Enter ouvrir · Esc fermer"
   },
   "name": "Français"

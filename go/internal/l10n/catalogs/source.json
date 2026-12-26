@@ -20068,6 +20068,11 @@
         "internal/daemon/daemon_create.go"
       ]
     },
+    "This session failed to start, and Mjolnir is still cleaning up after it, so it has no agent to restart. Wait for the cleanup to finish, then try again.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "This session failed without a recorded error.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -29778,6 +29783,11 @@
     "zone %s is outside the requested regions": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "… [truncated]": {
+      "in": [
+        "internal/client/transcript.go"
       ]
     },
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": {
