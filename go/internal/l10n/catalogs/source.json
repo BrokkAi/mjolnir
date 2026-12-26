@@ -5838,17 +5838,12 @@
         "internal/tui/resume.go"
       ]
     },
-    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try again.": {
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure, or pass --without-checkpoint to skip the checkpoint.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]
     },
-    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.": {
-      "in": [
-        "internal/controller/controller_lifecycle.go"
-      ]
-    },
-    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.": {
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]
