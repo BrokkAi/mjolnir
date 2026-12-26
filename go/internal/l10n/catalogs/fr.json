@@ -5767,6 +5767,7 @@
     "session %s no longer exists": "la session %s n'existe plus",
     "session %s was already adopted with %s %q; retry without --%s": "la session %s a déjà été adoptée avec %s %q ; réessayez sans --%s",
     "session %s: task %s; parent %s; %s": "session %s : tâche %s ; parent %s ; %s",
+    "session --subagent-%s override": "remplacement --subagent-%s de la session",
     "session and item are required": "la session et l'élément sont obligatoires",
     "session command queue is full": "la file de commandes de la session est pleine",
     "session error: %s": "erreur de session : %s",

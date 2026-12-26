@@ -3738,6 +3738,7 @@
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
+        "internal/server/server_api_subagents.go",
         "internal/setup/doctor.go",
         "internal/setup/doctor_internal_inference.go",
         "internal/setup/doctor_ssh.go",
@@ -27011,6 +27012,11 @@
     "session %s: task %s; parent %s; %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "session --subagent-%s override": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "session and item are required": {

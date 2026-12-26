@@ -929,10 +929,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 			}
 			selection, err := ResolvePrimarySessionSelection(ctx, NewSessionHost(created.TargetID, created.BundleID, created.ProjectDirectory, created.AdditionalMounts), backend, nil, subagents.PrimaryChoices(), created.Subagents)
 			if err != nil {
-				failure := ApiFailureFromError(ctx, err)
-				selectionFailure := newApiError(failure.Status, failure.Message)
-				selectionFailure.words = failure.Words
-				return nil, selectionFailure
+				return nil, apiErrorFromFailure(ApiFailureFromError(ctx, err))
 			}
 			created.ProfileID = selection.ProfileID
 			created.ExpectedHarness = &selection.SelectedHarness
