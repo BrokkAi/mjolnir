@@ -666,15 +666,15 @@ func raceAdoptionStops[T any](ctx context.Context, control *AdoptionControl, wor
 
 // adoptionRace is raceAdoptionStops for work whose failure is the failure of
 // the adoption: each stop is an error that says why.
-func adoptionRace[T any](ctx context.Context, control *AdoptionControl, cancelledMessage string, drainingMessage string, work func(ctx context.Context) (T, error)) (T, error) {
+func adoptionRace[T any](ctx context.Context, control *AdoptionControl, cancelledMessage l10n.Text, drainingMessage l10n.Text, work func(ctx context.Context) (T, error)) (T, error) {
 	value, stop, err := raceAdoptionStops(ctx, control, work)
 	switch stop {
 	case adoptionStopCancelled:
 		var zero T
-		return zero, errors.New(cancelledMessage)
+		return zero, l10n.NewError(cancelledMessage)
 	case adoptionStopDraining:
 		var zero T
-		return zero, errors.New(drainingMessage)
+		return zero, l10n.NewError(drainingMessage)
 	case adoptionNotStopped:
 	}
 	return value, err
@@ -709,7 +709,7 @@ func (c *Controller) AdoptOrphanWorkerControlled(ctx context.Context, request *c
 				admission = &AdoptionInstall{session: owner, handoff: work}
 				result = c.recordAdoptionFailure(expected, result)
 			} else {
-				result = fmt.Errorf("could not retain adoption failure: %s: %w", enterErr, result)
+				result = l10n.NewError("could not retain adoption failure: %s: %s", enterErr, result)
 			}
 		}
 	}
@@ -857,7 +857,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	targetDefinition, hasTargetDefinition := c.Config.Targets[record.TargetTemplateID]
 	locator := record.Target
 	if locator == nil {
-		return errors.New("adopted session has no target locator")
+		return l10n.NewError("adopted session has no target locator")
 	}
 	backend, err := targets.BackendLocator(locator, &record, &c.Config)
 	if err != nil {
@@ -868,7 +868,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		return err
 	}
 	if len(plan.Commands) == 0 {
-		return errors.New("reconnect plan is empty")
+		return l10n.NewError("reconnect plan is empty")
 	}
 	spec := plan.Commands[0]
 	// Rust's `.await.context("read adoption projection generation")??` names
@@ -886,7 +886,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		func(ctx context.Context) (*sessionruntime.RelayClient, error) {
 			relay, err := sessionruntime.PrepareAdoption(ctx, &spec, sessionID)
 			if err != nil {
-				return nil, fmt.Errorf("orphan relay could not attach: %w", err)
+				return nil, l10n.NewError("orphan relay could not attach: %s", err)
 			}
 			return relay, nil
 		})
@@ -914,9 +914,9 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	})
 	switch stop {
 	case adoptionStopCancelled:
-		return errors.New("adoption cancelled; worker continues running")
+		return l10n.NewError("adoption cancelled; worker continues running")
 	case adoptionStopDraining:
-		return errors.New("adoption cancelled for daemon handoff; rerun recover adopt")
+		return l10n.NewError("adoption cancelled for daemon handoff; rerun recover adopt")
 	case adoptionNotStopped:
 	}
 	var baseline *core.LiveSessionBaseline
@@ -1023,7 +1023,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		func(ctx context.Context) (core.RelayOperationalState, error) {
 			state, err := relay.Status(ctx)
 			if err != nil {
-				return core.RelayOperationalState{}, fmt.Errorf("worker disappeared before adoption install; cut discarded: %w", err)
+				return core.RelayOperationalState{}, l10n.NewError("worker disappeared before adoption install; cut discarded: %s", err)
 			}
 			return state, nil
 		})
@@ -1061,11 +1061,11 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	// its harness/access metadata and must not depend on deleted templates.
 	if !alreadyInstalled {
 		if _, ok := locked.config.Profiles[record.LastProfile]; !ok {
-			return fmt.Errorf("profile %q is no longer configured; worker continues running; retry recover adopt with --profile selecting a configured profile", record.LastProfile)
+			return core.RefusalPreconditionf("profile %q is no longer configured; worker continues running; retry recover adopt with --profile selecting a configured profile", record.LastProfile)
 		}
 		currentTemplate, stillConfigured := locked.config.Targets[record.TargetTemplateID]
 		if !hasTargetDefinition || !stillConfigured || !reflect.DeepEqual(currentTemplate, targetDefinition) {
-			return fmt.Errorf("target template %q changed or is no longer configured; worker continues running; retry recover adopt selecting its current target template", record.TargetTemplateID)
+			return core.RefusalPreconditionf("target template %q changed or is no longer configured; worker continues running; retry recover adopt selecting its current target template", record.TargetTemplateID)
 		}
 	}
 	handoff, err := core.UpgradeActivityUnlessDraining("adoption install")
@@ -1108,7 +1108,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		V0 *core.CommandSpec
 		V1 *sessionruntime.RelayClient
 	}{V0: &spec, V1: relay}, current, reply.Guard.install, executor, control, installAdmission); err != nil {
-		return fmt.Errorf("worker adopted; reattaching failed: %w", err)
+		return l10n.NewError("worker adopted; reattaching failed: %s", err)
 	}
 	return nil
 }
@@ -1198,16 +1198,16 @@ func (c *Controller) finishAdoptionAttachment(ctx context.Context, prepared stru
 		if !installed.Send(AdoptionPublication{Admission: guard, Acknowledged: acknowledged, GuessedWorkspace: expected.AdoptedWorkspaceGuess}) {
 			guard.Release()
 			acknowledged.Drop()
-			return errors.New("worker adopted; reattaching interrupted before installed notice")
+			return l10n.NewError("worker adopted; reattaching interrupted before installed notice")
 		}
 		if _, err := notice.Recv(ctx); err != nil {
-			return fmt.Errorf("worker adopted; reattaching interrupted before installed notice: %w", err)
+			return l10n.NewError("worker adopted; reattaching interrupted before installed notice: %s", err)
 		}
 	} else {
 		guard.Release()
 	}
 	if err := relay.Detach(ctx); err != nil {
-		return fmt.Errorf("worker adopted; could not close preparation connection: %w", err)
+		return l10n.NewError("worker adopted; could not close preparation connection: %s", err)
 	}
 	connection, err := adoptionRace(ctx, control, "attachment interrupted", "attachment interrupted for daemon handoff",
 		func(ctx context.Context) (*sessionruntime.StandaloneSession, error) {
@@ -1236,7 +1236,7 @@ func (c *Controller) finishAdoptionAttachment(ctx context.Context, prepared stru
 			return connection, nil
 		})
 	if err != nil {
-		return fmt.Errorf("worker adopted; reattaching failed: %w", err)
+		return l10n.NewError("worker adopted; reattaching failed: %s", err)
 	}
 	native := connection.OperationalState().NativeSessionID
 	if native != nil {
@@ -1245,7 +1245,7 @@ func (c *Controller) finishAdoptionAttachment(ctx context.Context, prepared stru
 	}
 	// Close this ordinary connection before another actor attaches.
 	if err := connection.Detach(ctx); err != nil {
-		return fmt.Errorf("worker adopted; detaching attachment probe failed: %w", err)
+		return l10n.NewError("worker adopted; detaching attachment probe failed: %s", err)
 	}
 	var cancelled atomic.Bool
 	owner, err := adoptionRace(ctx, control, "worker adopted; reattaching interrupted before publication", "worker adopted; reattaching interrupted for daemon handoff",
@@ -1293,11 +1293,11 @@ func (c *Controller) revalidateAdoptionResource(expected *core.SessionRecord) er
 		return err
 	}
 	if expected.Target == nil {
-		return errors.New("adoption has no worker locator")
+		return l10n.NewError("adoption has no worker locator")
 	}
 	for current := range state.Sessions.Values() {
 		if current.ID != expected.ID && current.Target != nil && sameResource(current.Target, expected.Target) {
-			return fmt.Errorf("worker is already named by session %s in state %s; adoption cut discarded", current.ID, current.State.AsStr())
+			return l10n.NewError("worker is already named by session %s in state %s; adoption cut discarded", current.ID, current.State.AsStr())
 		}
 	}
 	if current := state.Sessions.GetShared(expected.ID); current != nil {
@@ -1311,7 +1311,7 @@ func (c *Controller) revalidateAdoptionResource(expected *core.SessionRecord) er
 		}
 		if !(reflect.DeepEqual(current.Target, expected.Target) &&
 			current.LastProfile == expected.LastProfile && current.BundleID == expected.BundleID) {
-			return fmt.Errorf("session %s changed before adoption; cut discarded", expected.ID)
+			return l10n.NewError("session %s changed before adoption; cut discarded", expected.ID)
 		}
 	}
 	c.State = state
@@ -1332,7 +1332,7 @@ func (c *Controller) recordAdoptionFailure(expected *core.SessionRecord, errorAr
 	current, err := store.RecordAdoptionFailureIfCurrent(expected, fmt.Sprintf("orphan adoption failed: %s", errorArg), now())
 	switch {
 	case err != nil:
-		return fmt.Errorf("could not record the adoption failure: %s: %w", err, errorArg)
+		return l10n.NewError("could not record the adoption failure: %s: %s", err, errorArg)
 	case current != nil:
 		c.State.Sessions.Insert(expected.ID, *current)
 	default:
@@ -1425,7 +1425,7 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 }
 
 func unsupportedOrphanAdoption(sessionID string, target string, resource *string, allInstances bool) error {
-	return fmt.Errorf("the worker's history no longer reaches its start, and it predates live-cut recovery, so it cannot be adopted. The agent's work continues on the worker, and its harness session files remain on the target. When you are done, run: %s",
+	return core.RefusalPreconditionf("the worker's history no longer reaches its start, and it predates live-cut recovery, so it cannot be adopted. The agent's work continues on the worker, and its harness session files remain on the target. When you are done, run: %s",
 		RecoveryDestroyCommand(sessionID, target, resource, allInstances))
 }
 
@@ -1529,10 +1529,10 @@ func requireInstanceAccess(candidate *core.RecoveryCandidate, scanInstance strin
 
 func ensureAdoptableWorker(state *core.RelayOperationalState) error {
 	if failed, ok := state.HarnessPreparation.(core.HarnessPreparationFailed); ok {
-		return fmt.Errorf("worker has no runnable harness: preparation failed at %s: %s", failed.Step, failed.Error)
+		return core.RefusalPreconditionf("worker has no runnable harness: preparation failed at %s: %s", failed.Step, failed.Error)
 	}
 	if state.CheckpointOnly || state.Execution == core.RelayExecutionStateClosing || state.Execution == core.RelayExecutionStateClosed {
-		return errors.New("worker has no runnable harness (checkpoint-only or closed relay); recover its saved checkpoint or destroy the leftover worker")
+		return core.RefusalPreconditionf("worker has no runnable harness (checkpoint-only or closed relay); recover its saved checkpoint or destroy the leftover worker")
 	}
 	// A preparing worker may acquire its native identity after attachment.
 	return nil
@@ -1556,11 +1556,11 @@ func adoptedWorkspaceStorage(template core.TargetTemplate, locator core.TargetLo
 		storage, err := targets.InspectPodmanWorkspaceStorage(&backend, sessionID, target.Container, executor)
 		var unmanaged *targets.UnmanagedWorkspaceDirectoryError
 		if errors.As(err, &unmanaged) {
-			return nil, fmt.Errorf("worker %s keeps its workspace in %s, which the workspace_storage of target %q does not manage, so closing the adopted session would leave it behind; worker continues running; retry recover adopt with --resource %s and a --target whose workspace_storage is a host-helper with root %q",
+			return nil, core.RefusalPreconditionf("worker %s keeps its workspace in %s, which the workspace_storage of target %q does not manage, so closing the adopted session would leave it behind; worker continues running; retry recover adopt with --resource %s and a --target whose workspace_storage is a host-helper with root %q",
 				sessionID, unmanaged.Path, targetID, core.RecoveryResource(locator), unmanaged.Root)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("could not read where worker %s keeps its workspace; worker continues running; retry recover adopt: %w", sessionID, err)
+			return nil, l10n.NewError("could not read where worker %s keeps its workspace; worker continues running; retry recover adopt: %s", sessionID, err)
 		}
 		return core.PodmanWorkspaceLocatorFromTargetsPodmanWorkspaceLocator(storage), nil
 	}
@@ -1664,7 +1664,7 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 	psArguments := func(engine ...string) []string {
 		return append(slices.Clone(engine), "ps", "--all", "--filter", managedFilter, "--format", "json")
 	}
-	remoteScan := func(ssh *core.SshConnection, remote []string, operation string) ([]core.RecoveryCandidate, error) {
+	remoteScan := func(ssh *core.SshConnection, remote []string, operation l10n.Text) ([]core.RecoveryCandidate, error) {
 		output, err := executeScan(executor, sshSpec(ssh, remote), operation)
 		if err != nil {
 			return nil, err
@@ -1728,7 +1728,7 @@ func scanTargetWorkers(group []string, templates map[string]core.TargetTemplate,
 			}
 		}
 	default:
-		err = fmt.Errorf("unsupported target template %T", template)
+		err = l10n.NewError("unsupported target template %T", template)
 	}
 	if err != nil {
 		return nil, err
@@ -1756,7 +1756,7 @@ func scanStopped(executor core.CommandExecutor) error {
 	case executor.CancellationRequestedWithoutDeadline():
 		return core.OperationCancelled("recovery scan cancelled")
 	default:
-		return fmt.Errorf("recovery scan timed out: %w", context.DeadlineExceeded)
+		return l10n.NewError("recovery scan timed out: %s", context.DeadlineExceeded)
 	}
 }
 
@@ -1964,7 +1964,7 @@ func candidatesFromAwsInstances(targetID string, addressSource core.AwsAddressSo
 			return nil, err
 		}
 		if instance.InstanceId == nil {
-			return nil, errors.New("managed EC2 instance omitted InstanceId")
+			return nil, l10n.NewError("managed EC2 instance omitted InstanceId")
 		}
 		var address *string
 		switch addressSource {
@@ -1989,13 +1989,13 @@ func candidatesFromAwsInstances(targetID string, addressSource core.AwsAddressSo
 	return result, nil
 }
 
-func executeScan(executor core.CommandExecutor, command core.CommandSpec, operation string) (core.CommandOutput, error) {
+func executeScan(executor core.CommandExecutor, command core.CommandSpec, operation l10n.Text) (core.CommandOutput, error) {
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return core.CommandOutput{}, err
 	}
 	if output.Status != 0 {
-		return core.CommandOutput{}, fmt.Errorf("%s failed with status %d: %s", operation, output.Status, strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")))
+		return core.CommandOutput{}, l10n.NewError("%s failed with status %d: %s", l10n.Msg(operation), output.Status, strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "�")))
 	}
 	return output, nil
 }
@@ -2130,7 +2130,7 @@ func recoveryBackendLocator(template core.TargetTemplate, locator core.TargetLoc
 	case core.TargetTemplateSshAppleContainer:
 		if locator, ok := locator.(core.TargetLocatorSshAppleContainer); ok {
 			if locator.Host != template.SSH.Host {
-				return core.TargetsTargetLocator{}, errors.New("recovery SSH Apple container host does not match target template")
+				return core.TargetsTargetLocator{}, l10n.NewError("recovery SSH Apple container host does not match target template")
 			}
 			ssh := core.SshTargetFromSshConnection(&template.SSH)
 			return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshAppleContainer, SSH: &ssh, ContainerID: locator.ContainerID}, nil
@@ -2138,7 +2138,7 @@ func recoveryBackendLocator(template core.TargetTemplate, locator core.TargetLoc
 	case core.TargetTemplateSshNitro:
 		if locator, ok := locator.(core.TargetLocatorSshNitro); ok {
 			if locator.Host != template.SSH.Host {
-				return core.TargetsTargetLocator{}, errors.New("recovery SSH Nitro host does not match target template")
+				return core.TargetsTargetLocator{}, l10n.NewError("recovery SSH Nitro host does not match target template")
 			}
 			ssh := core.SshTargetFromSshConnection(&template.SSH)
 			return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshNitro, SSH: &ssh, ContainerID: locator.ContainerID}, nil
@@ -2156,7 +2156,7 @@ func recoveryBackendLocator(template core.TargetTemplate, locator core.TargetLoc
 	case core.TargetTemplateSshDocker:
 		if locator, ok := locator.(core.TargetLocatorSshDocker); ok {
 			if locator.Host != template.SSH.Host {
-				return core.TargetsTargetLocator{}, errors.New("recovery SSH Docker host does not match target template")
+				return core.TargetsTargetLocator{}, l10n.NewError("recovery SSH Docker host does not match target template")
 			}
 			ssh := core.SshTargetFromSshConnection(&template.SSH)
 			return core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshDocker, SSH: &ssh, ContainerID: locator.ContainerID}, nil
@@ -2185,5 +2185,5 @@ func recoveryBackendLocator(template core.TargetTemplate, locator core.TargetLoc
 			}, nil
 		}
 	}
-	return core.TargetsTargetLocator{}, errors.New("recovery target locator does not match target template")
+	return core.TargetsTargetLocator{}, l10n.NewError("recovery target locator does not match target template")
 }

@@ -3036,6 +3036,11 @@
         "internal/setup/setup_availability.go"
       ]
     },
+    "%s failed with status %d: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "%s failed: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -22172,6 +22177,11 @@
         "internal/core/targets.go"
       ]
     },
+    "adopted session has no target locator": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "adopted worker %s": {
       "in": [
         "internal/cli/main.go"
@@ -22182,9 +22192,84 @@
         "internal/cli/main.go"
       ]
     },
+    "adoption cancelled": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "adoption cancelled before configuration validation": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "adoption cancelled before install; cut discarded": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "adoption cancelled before writer acceptance; cut discarded": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "adoption cancelled for daemon handoff": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "adoption cancelled for daemon handoff while waiting; rerun recover adopt": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "adoption cancelled for daemon handoff; rerun recover adopt": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "adoption cancelled while waiting; the worker continues running; rerun recover adopt": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "adoption cancelled; cut discarded": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "adoption cancelled; the worker continues running": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "adoption cancelled; the worker continues running; rerun recover adopt": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "adoption cancelled; worker continues running": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "adoption controller task panicked; check session state before retrying": {
+      "in": [
+        "internal/daemon/daemon_terminal_streams.go"
+      ]
+    },
+    "adoption has no worker locator": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "adoption outcome unknown: no final reply was received; the install may still complete. Check this instance's session state before retrying recover adopt": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "adoption task failed: %s": {
+      "in": [
+        "internal/daemon/daemon_terminal_streams.go"
       ]
     },
     "after_seq and Last-Event-ID disagree": {
@@ -22342,6 +22427,16 @@
     "attachment cancelled": {
       "in": [
         "internal/chat/chat_composer.go"
+      ]
+    },
+    "attachment interrupted": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "attachment interrupted for daemon handoff": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "attempts cleaned up": {
@@ -23045,6 +23140,16 @@
         "internal/server/server_validation.go"
       ]
     },
+    "could not read where worker %s keeps its workspace; worker continues running; retry recover adopt: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "could not record the adoption failure: %s: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "could not resolve GitHub App installation for bundle %s: %v": {
       "in": [
         "internal/server/server_api_sessions.go"
@@ -23053,6 +23158,11 @@
     "could not resolve the network repository; check its remote URL, authentication, connectivity, and default branch. Repositories without network remotes require a raw local session": {
       "in": [
         "internal/server/server_handlers.go"
+      ]
+    },
+    "could not retain adoption failure: %s: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "could not retrieve a GitHub App token: %v": {
@@ -23225,6 +23335,31 @@
     "daemon did not return a runtime snapshot for quota reports": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "daemon handoff began before adoption install; cut discarded; rerun recover adopt": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "daemon handoff began before configuration validation": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "daemon handoff began before writer acceptance; cut discarded; rerun recover adopt": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "daemon handoff began during the worker probe; cut discarded; rerun recover adopt": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "daemon handoff began; cut discarded; rerun recover adopt": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "daemon is shutting down; deferred cleanup remains pending": {
@@ -24414,6 +24549,11 @@
         "internal/worker/relay.go"
       ]
     },
+    "load adoption controller task: %s": {
+      "in": [
+        "internal/daemon/daemon_terminal_streams.go"
+      ]
+    },
     "load project workspace bindings task failed: %w": {
       "in": [
         "internal/cli/go.go"
@@ -24610,6 +24750,11 @@
     "managed EC2 host %s already exists in %s": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "managed EC2 instance omitted InstanceId": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "managed host disappeared before teardown": {
@@ -25537,6 +25682,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "orphan relay could not attach: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "output %d": {
       "in": [
         "internal/cli/api_commands.go"
@@ -25837,6 +25987,11 @@
     "process tree": {
       "in": [
         "internal/tui/session_cpu_report.go"
+      ]
+    },
+    "profile %q is no longer configured; worker continues running; retry recover adopt with --profile selecting a configured profile": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "profile %s cannot launch on target %s: %s": {
@@ -26353,6 +26508,11 @@
         "internal/server/server_api_sessions.go"
       ]
     },
+    "reconnect plan is empty": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "record operator activity: %w": {
       "in": [
         "internal/cli/dashboard_auto_afk.go"
@@ -26363,9 +26523,34 @@
         "internal/tui/actions.go"
       ]
     },
+    "recovery SSH Apple container host does not match target template": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "recovery SSH Docker host does not match target template": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "recovery SSH Nitro host does not match target template": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "recovery required": {
       "in": [
         "internal/tui/combined.go"
+      ]
+    },
+    "recovery scan timed out: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "recovery target locator does not match target template": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "refresh": {
@@ -26886,6 +27071,36 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "scan bare SSH worker markers": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "scan managed container workers": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "scan remote Apple container workers": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "scan remote Docker workers": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "scan remote Nitro sandbox workers": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "scan remote Podman workers": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "scanning %d/%d": {
       "in": [
         "internal/tui/resume.go"
@@ -26986,6 +27201,11 @@
       "in": [
         "internal/chat/chat_history.go",
         "internal/tui/actions.go"
+      ]
+    },
+    "session %s changed before adoption; cut discarded": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "session %s has no stored projection": {
@@ -27703,6 +27923,11 @@
         "internal/daemon/server_runtime_api_subagent_input.go"
       ]
     },
+    "target template %q changed or is no longer configured; worker continues running; retry recover adopt selecting its current target template": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "target template %s build cache directory must be absolute": {
       "in": [
         "internal/core/config_targets.go"
@@ -28338,6 +28563,11 @@
     "the worker's current turn, blocked on a pending question or approval, to finish": {
       "in": [
         "internal/worker/relay.go"
+      ]
+    },
+    "the worker's history no longer reaches its start, and it predates live-cut recovery, so it cannot be adopted. The agent's work continues on the worker, and its harness session files remain on the target. When you are done, run: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name": {
@@ -29078,6 +29308,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "unsupported target template %T": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "unsupported terminal upgrade handoff version %d": {
       "in": [
         "internal/cli/dashboard_upgrade.go"
@@ -29304,6 +29539,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "worker %s keeps its workspace in %s, which the workspace_storage of target %q does not manage, so closing the adopted session would leave it behind; worker continues running; retry recover adopt with --resource %s and a --target whose workspace_storage is a host-helper with root %q": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.": {
       "in": [
         "internal/cli/main.go",
@@ -29325,9 +29565,64 @@
         "internal/daemon/daemon_state.go"
       ]
     },
+    "worker adopted; could not close preparation connection: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "worker adopted; detaching attachment probe failed: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "worker adopted; reattaching failed: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "worker adopted; reattaching interrupted before installed notice": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "worker adopted; reattaching interrupted before installed notice: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "worker adopted; reattaching interrupted before publication": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "worker adopted; reattaching interrupted for daemon handoff": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "worker adopted; reattaching interrupted; check this instance's session state": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "worker disappeared before adoption install; cut discarded: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "worker has no runnable harness (checkpoint-only or closed relay); recover its saved checkpoint or destroy the leftover worker": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "worker has no runnable harness: preparation failed at %s: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "worker is already named by session %s in state %s; adoption cut discarded": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "worker relay is %s": {
