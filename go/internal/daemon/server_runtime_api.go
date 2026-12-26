@@ -712,9 +712,7 @@ func (r *RuntimeState) WikiSession2(ctx context.Context, wikiID string) (client.
 
 // Rust: `ExportRuntime::wiki_restore`.
 func (r *RuntimeState) WikiRestore(ctx context.Context, request client.WikiRestoreRequest) (client.RegisteredSession, bool, error) {
-	// The HTTP API has no request-scoped cancellation; the daemon's
-	// shutdown drain cancels the queue's own token directly.
-	return r.RestoreWikiSession(ctx, request, context.Background())
+	return r.RestoreWikiSession(ctx, request)
 }
 
 // Rust: `ExportRuntime::request_ui`.

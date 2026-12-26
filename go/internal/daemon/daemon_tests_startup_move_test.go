@@ -118,7 +118,7 @@ func startupTestPublish(t *testing.T, manager *testRemoteManager, id string, vie
 // startupTestQueue is `TerminalOperations::terminal_queue_startup_prompt(..).await.unwrap()`.
 func startupTestQueue(t *testing.T, state *RuntimeState, action client.StartupPromptRequest) {
 	t.Helper()
-	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", action, t.Context()); err != nil {
+	if err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", action); err != nil {
 		t.Fatalf("queue the startup prompt %q: %v", action.CommandID, err)
 	}
 }
@@ -353,7 +353,7 @@ func TestStartupDeliveryWaitsForDurableMoveAfterDaemonRestart(t *testing.T) {
 	}
 	startupTestCancelAndJoin(t, state)
 	restarted := testRuntimeStateWithManager(t, manager)
-	if err := restarted.restoreStartupDeliveries(t.Context(), t.Context()); err != nil {
+	if err := restarted.restoreStartupDeliveries(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if !manager.noRequestWithin(300 * time.Millisecond) {
@@ -397,7 +397,7 @@ func TestOversizedStartupPromptIsRefusedBeforePersistence(t *testing.T) {
 	insertStartingSession(t, state, "")
 	action := queuedPromptAction("oversized")
 	action.Prompt = []schema.ContentBlock{startupTestTextBlock(strings.Repeat("x", core.RelayCommandByteBudget))}
-	err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", action, t.Context())
+	err := state.TerminalQueueStartupPrompt(t.Context(), "session-1", action)
 	if err == nil {
 		t.Fatal("oversized startup prompt was accepted")
 	}
@@ -607,7 +607,7 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 		Prompt:          []schema.ContentBlock{startupTestImageBlock(t, reference)},
 		EncodedDraft:    recovered,
 		InheritedDraft:  &inherited,
-	}, t.Context())
+	})
 	if err == nil || !errors.As(err, &conflict) {
 		t.Fatalf("a conflicting replay gave %v, want a StartupPromptIdentityConflict", err)
 	}

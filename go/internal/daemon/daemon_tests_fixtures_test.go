@@ -192,7 +192,9 @@ func testRuntimeStateLoadingTheStore(t *testing.T) *RuntimeState {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	t.Cleanup(state.stopStartupQueues)
+	return state
 }
 
 // testRuntimeStateLoadingTheStoreWithLiveRecovery is
@@ -213,6 +215,7 @@ func testRuntimeStateLoadingTheStoreWithLiveRecovery(t *testing.T) (*RuntimeStat
 		t.Fatalf("load the controller: %v", err)
 	}
 	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+	t.Cleanup(state.stopStartupQueues)
 	return state, recovery, upgrades
 }
 
@@ -228,6 +231,8 @@ func storeRuntimeWithManager(t *testing.T, ids ...string) (*RuntimeState, *testR
 		t.Fatalf("load the controller: %v", err)
 	}
 	state := runtimeStateNewWithControllerLoader(manager.control, loaded, gate, upgrades.Observer(), nil, controller.ControllerLoad)
+	// The startup queues stop when the test ends, before its store closes.
+	t.Cleanup(state.stopStartupQueues)
 	return state, manager, upgrades
 }
 

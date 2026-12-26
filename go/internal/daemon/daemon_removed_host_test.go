@@ -138,7 +138,7 @@ func TestRemovedHostEndsFailedStartsThatAnOfflineHostKeepsRetrying(t *testing.T)
 
 	// The configured host only stops answering. Its sessions keep their state
 	// and each cause is reported once.
-	resumeMust(t, state.restoreStartupDeliveries(t.Context(), startupCancellation(t)))
+	resumeMust(t, state.restoreStartupDeliveries(t.Context()))
 	cleanupPass := func() {
 		t.Helper()
 		state.resumeStartupCleanups(t.Context(), t.Context(), true)
