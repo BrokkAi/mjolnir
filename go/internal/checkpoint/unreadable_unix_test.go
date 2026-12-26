@@ -2384,6 +2384,7 @@ func TestStatusNamesAnUnreadableFolderBesideAChangedSubmodule(t *testing.T) {
 		{name: "change the status lists", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-b/secret"}}, changed: "sub-a"},
 		{name: "change hidden from the status", unreadableSubmodules: unreadableSubmodules{modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-b/secret"}}, changed: "sub-a", hidden: true},
 		{name: "change above a folder in a nested submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, nested: []string{"a"}, locked: []string{"a/nested/secret"}}, changed: "a"},
+		{name: "change beside a folder in the same submodule", unreadableSubmodules: unreadableSubmodules{modules: []string{"a"}, locked: []string{"a/secret"}}, changed: "a"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, want := tc.build(t)

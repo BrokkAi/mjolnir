@@ -5148,7 +5148,9 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 }
 
 // scanTrackedFiles is gitScanTracked once the submodules that would stop Git
-// have been refused.
+// have been refused. With a refusal it also returns what the scan found
+// outside the folders it names: Git's output and the paths it can have left
+// out that could be looked up.
 func scanTrackedFiles(runner GitCommandRunner, checkout string, command *GitCommand, action string) (trackedScan, error) {
 	output, err := gitScanWorktree(runner, checkout, command, action)
 	scan := trackedScan{GitOutput: output}
@@ -5183,7 +5185,7 @@ func scanTrackedFiles(runner GitCommandRunner, checkout string, command *GitComm
 	}
 	warning := scanWarning(output.Stderr)
 	if len(denied) > 0 {
-		return trackedScan{}, &unreadableCheckoutError{Checkout: checkout, Folders: slices.Sorted(maps.Keys(denied)), Problems: warning}
+		return scan, &unreadableCheckoutError{Checkout: checkout, Folders: slices.Sorted(maps.Keys(denied)), Problems: warning}
 	}
 	slog.Debug("Git scan warning with readable tracked paths", "checkout", checkout, "action", action, "warning", warning)
 	return scan, nil
@@ -5345,23 +5347,28 @@ var submoduleStatus = []string{
 // names each folder Git cannot read in any of them, and a change does not
 // hide a folder Git cannot read: both are returned.
 //
-// Where Git refuses the metadata of a submodule below checkout, or
-// checkout's own tracked scan, it cannot compare that tree, so no status
-// runs in it: the tracked paths of every checkout the metadata check reached
-// are looked up instead (unreadableTrackedFolders). That refusal names every
-// folder there that hides a tracked path Git looks up, and nothing below a
-// submodule whose .git Git cannot read; no change in that tree is reported.
+// Where Git refuses the metadata of a submodule below checkout, it cannot
+// compare that tree, so no status runs in it, and where it refuses
+// checkout's own tracked scan, no further one runs: the tracked paths of
+// every checkout the metadata check reached are looked up instead
+// (unreadableTrackedFolders). That refusal names every folder there that
+// hides a tracked path Git looks up, and nothing below a submodule whose
+// .git Git cannot read. A change checkout's own scan found is returned with
+// it; no other change in that tree is reported.
 func statusDirty(runner GitCommandRunner, checkout string, arguments []string, untracked bool, action string) (bool, error) {
 	walked, err := unreadableGitFiles(runner, checkout, nil, action, true)
 	if err != nil {
 		return false, unreadableTrackedFolders(runner, checkout, walked, err, action)
 	}
 	scan, err := scanTrackedFiles(runner, checkout, &GitCommand{Arguments: arguments}, action)
-	if err != nil {
-		// The scan looked up every tracked path of checkout itself.
-		return false, unreadableTrackedFolders(runner, checkout, walked[1:], err, action)
-	}
 	dirty := len(bytes.TrimSpace(scan.Stdout)) != 0 || len(scan.changed) != 0
+	if _, refused := errors.AsType[*unreadableCheckoutError](err); refused {
+		// The scan looked up every tracked path of checkout itself.
+		return dirty, unreadableTrackedFolders(runner, checkout, walked[1:], err, action)
+	}
+	if err != nil {
+		return false, err
+	}
 	if len(bytes.TrimSpace(scan.Stderr)) == 0 {
 		return dirty, nil
 	}
