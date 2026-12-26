@@ -940,7 +940,10 @@ func TestResumeRefusesABorrowedSubagentsLegacyCheckpoint(t *testing.T) {
 func TestMuseResumeWorkspaceRoots(t *testing.T) {
 	const child = "MJ_TEST_MUSE_RESUME_ROOTS"
 	if os.Getenv(child) == "" {
-		runIsolatedChild(t, failedIsolatedTest(t).Env(child, "1").IsolatedStore(t.TempDir()))
+		// The in-place Nitro case reaches the worker preflight, which only
+		// reads the source's build stamp, so it gets the same stamped worker
+		// on every OS; the launcher supplies none on Windows.
+		runIsolatedChild(t, failedIsolatedTest(t).Env(child, "1").Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher()).IsolatedStore(t.TempDir()))
 		return
 	}
 	archive := WriteNetworkCheckpointArchive(t.TempDir(), failedSessionID, 3)

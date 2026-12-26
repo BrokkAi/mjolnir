@@ -221,10 +221,6 @@ func bareMoveFixture(t *testing.T, dir string, executor core.CommandExecutor) (*
 	session.LastProfile = "codex"
 	session.TargetTemplateID = "podman"
 	session.AdditionalMounts = []core.AdditionalMount{{Source: dir, Destination: "/attached", Access: core.MountAccessRo}}
-	session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("b", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
-	runtimeSettings := core.TargetRuntimeSettingsFromTemplate(config.Targets["podman"])
-	runtimeSettings.ContainerSettings = &core.ContainerSettings{AdditionalMounts: session.AdditionalMounts}
-	session.TargetRuntime = &runtimeSettings
 	requireNoError(t, store.SaveSession(&session))
 	controller := Controller{Config: config, State: core.NewStateState()}
 	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
@@ -308,9 +304,16 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 		}
 	}
 	t.Run("reconfigured-podman", func(t *testing.T) {
+		live := session
+		live.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("b", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		runtimeSettings := core.TargetRuntimeSettingsFromTemplate(controller.Config.Targets["podman"])
+		runtimeSettings.ContainerSettings = &core.ContainerSettings{AdditionalMounts: live.AdditionalMounts}
+		live.TargetRuntime = &runtimeSettings
+		requireNoError(t, store.SaveSession(&live))
+		controller.State.Sessions.Insert(live.ID, live)
 		controller.Config.Targets["podman"] = controller.Config.Targets["nitro"]
-		selection := core.MoveSelection{SessionID: session.ID, TargetTemplateID: &session.TargetTemplateID, ProfileID: &profile}
-		resolved, err := controller.ResolveMoveEnvironment(&session, selection, nil, nil)
+		selection := core.MoveSelection{SessionID: live.ID, TargetTemplateID: &live.TargetTemplateID, ProfileID: &profile}
+		resolved, err := controller.ResolveMoveEnvironment(&live, selection, nil, nil)
 		requireNoError(t, err)
 		if !resolved.InPlace {
 			t.Fatal("profile-only Move should keep the live Podman container")
