@@ -139,6 +139,15 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 			check("XDG_CONFIG_HOME config.toml", ConfigPath(), filepath.Join(tc.want, ProductDir, "config.toml"))
 		}
 
+		// XDG ignores a relative runtime directory, so the control sockets
+		// fall back to the data directory.
+		t.Setenv("XDG_RUNTIME_DIR", tc.override)
+		if filepath.IsAbs(tc.override) {
+			check("XDG_RUNTIME_DIR control sockets", defaultControlDir("default"), filepath.Join(tc.want, "mjolnir", "default"))
+		} else {
+			check("relative XDG_RUNTIME_DIR control sockets", defaultControlDir("default"), CurrentDataLayout().SSHDir())
+		}
+
 		// The home directory, and the skills and harness homes under it. A
 		// relative home is returned as set: it depends on the working
 		// directory, and ExpandHome refuses it.
