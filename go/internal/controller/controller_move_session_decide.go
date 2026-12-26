@@ -461,6 +461,77 @@ func resolveMoveSizeForEnvironment(source *core.SessionRecord, selection *core.M
 	return inPlace, sizedByDestinationDefault, nil
 }
 
+// MoveEnvironment is a Move's environment decision: the selection with the
+// destination's settings applied, and whether the session's environment is
+// kept.
+type MoveEnvironment struct {
+	// Selection is the request with the settings the destination cannot hold
+	// removed and the destination's size resolved, which is what preparation
+	// seals.
+	Selection core.MoveSelection
+	// InPlace is whether the Move keeps the session's environment.
+	InPlace bool
+	// ResolvedByDefault is whether the size applied is the destination's
+	// default.
+	ResolvedByDefault bool
+}
+
+// ResolveMoveEnvironment decides, for a selection that names its target, the
+// settings the destination holds and then whether the Move keeps the
+// session's environment. Preparation seals what it returns and the draw of
+// the Move's account asks it the same question, so no second reader can
+// disagree about which environment the Move launches in. Previous is the
+// session's stored Move operation. Limits are the destination host's latest
+// totals, as for PrepareMoveSessionControlled.
+func (c *Controller) ResolveMoveEnvironment(source *core.SessionRecord, selection core.MoveSelection, previous *core.MoveOperation, limits *core.HostContainerSize) (MoveEnvironment, error) {
+	if selection.TargetTemplateID == nil {
+		return MoveEnvironment{}, errors.New("a Move's environment is decided for a named destination")
+	}
+	target, ok := c.Config.Targets[*selection.TargetTemplateID]
+	if !ok {
+		return MoveEnvironment{}, errors.New("unknown destination target")
+	}
+	// A failed Move whose source is running again as it was is captured
+	// afresh, so its earlier operation decides nothing.
+	if previous != nil && core.MoveNeedsFreshCapture(previous, source) {
+		previous = nil
+	}
+	inheritedSize := source.ResourceAllocation
+	if selection.ClearResourceAllocation {
+		inheritedSize = nil
+	}
+	size, mounts, dropped := destinationSettings(
+		target,
+		inheritedSize,
+		source.AdditionalMounts,
+		selection.ResourceAllocation,
+		selection.AdditionalMounts,
+	)
+	if dropped.any() {
+		if size == nil {
+			selection.ClearResourceAllocation = true
+		}
+		selection.AdditionalMounts = &mounts
+	}
+	// The environment decision and the destination size are one decision,
+	// so one function makes both and the sealed selection is what it
+	// decided from.
+	inPlace, resolvedByDefault, err := resolveMoveSizeForEnvironment(
+		source,
+		&selection,
+		&c.State,
+		c.Config.Targets,
+		target,
+		previous,
+		c.Config.BundleContainerSize(source.BundleID),
+		limits,
+	)
+	if err != nil {
+		return MoveEnvironment{}, err
+	}
+	return MoveEnvironment{Selection: selection, InPlace: inPlace, ResolvedByDefault: resolvedByDefault}, nil
+}
+
 // What a Move applies where its selection names no size, or where it clears
 // the inherited one: the inherited size, or the destination's default.
 // Returns whether the applied size is that default.

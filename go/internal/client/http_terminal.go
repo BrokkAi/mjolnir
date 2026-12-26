@@ -77,6 +77,15 @@ type ProviderProfileSelectionRequest struct {
 	// and sets HasAdditionalMounts when it keeps attached directories.
 	BundleID            string `json:"bundle_id,omitempty"`
 	HasAdditionalMounts bool   `json:"has_additional_mounts,omitempty"`
+	// AdditionalMounts, ResourceAllocation and ClearResourceAllocation are
+	// the Move's container settings, named and encoded as core.MoveSelection
+	// names them, so the draw decides from the selection preparation seals.
+	// Omitted, each keeps the session's own, and HasAdditionalMounts says
+	// whether the Move attaches directories. They mean nothing without
+	// MoveSessionID.
+	AdditionalMounts        *[]core.AdditionalMount        `json:"additional_mounts,omitempty"`
+	ResourceAllocation      core.SessionResourceAllocation `json:"resource_allocation,omitempty" serde:"default"`
+	ClearResourceAllocation bool                           `json:"clear_resource_allocation,omitempty"`
 }
 
 // MarshalJSON refuses a nil Provider: Rust's provider is not an Option, so

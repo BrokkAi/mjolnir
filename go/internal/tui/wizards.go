@@ -261,15 +261,15 @@ type ProfileChoice struct {
 	ID string
 	// ExpectedProvider pins the provider selected for an automatic Move.
 	ExpectedProvider core.QuotaProvider
-	// Target, HasAdditionalMounts and ConfigRevision are the target an
-	// automatic Move's account was drawn for, whether that Move kept attached
-	// directories, and the configuration it was drawn under. The account
-	// holds only for that target; on the profile and target steps also only
-	// for those directories and that configuration, since the client cannot
-	// tell which of its facts the daemon's draw read.
-	Target              string
-	HasAdditionalMounts bool
-	ConfigRevision      uint64
+	// Target, Settings and ConfigRevision are the target an automatic Move's
+	// account was drawn for, the attached directories and size the draw
+	// named, and the configuration it was drawn under. The account holds
+	// only for that target; on the profile and target steps also only for
+	// those settings and that configuration, since the client cannot tell
+	// which of its facts the daemon's draw read.
+	Target         string
+	Settings       moveDrawSettings
+	ConfigRevision uint64
 	// Invalid requires a fresh choice after the account or provider is lost.
 	Invalid bool
 }
@@ -301,10 +301,31 @@ type profileSelectionNotice struct {
 // providerSelectionRequestsEqual is Rust's derived PartialEq of
 // ProviderProfileSelectionRequest: the provider and optional ids.
 func providerSelectionRequestsEqual(a, b *client.ProviderProfileSelectionRequest) bool {
-	return a.BundleID == b.BundleID && a.HasAdditionalMounts == b.HasAdditionalMounts && a.Provider == b.Provider &&
+	return a.BundleID == b.BundleID && drawSettingsOf(a).equal(drawSettingsOf(b)) && a.Provider == b.Provider &&
 		wizardOptionalStringsEqual(a.ProfileID, b.ProfileID) &&
 		wizardOptionalStringsEqual(a.TargetTemplateID, b.TargetTemplateID) &&
 		wizardOptionalStringsEqual(a.MoveSessionID, b.MoveSessionID)
+}
+
+// moveDrawSettings are the container settings a draw names: whether the
+// workspace has attached directories and, for a Move, the directories and size
+// it will carry. A change to any of them is a different question for the daemon.
+type moveDrawSettings struct {
+	hasMounts bool
+	mounts    *[]core.AdditionalMount
+	size      core.SessionResourceAllocation
+	clearSize bool
+}
+
+func drawSettingsOf(request *client.ProviderProfileSelectionRequest) moveDrawSettings {
+	return moveDrawSettings{request.HasAdditionalMounts, request.AdditionalMounts, request.ResourceAllocation, request.ClearResourceAllocation}
+}
+
+func (a moveDrawSettings) equal(b moveDrawSettings) bool {
+	if a.hasMounts != b.hasMounts || a.clearSize != b.clearSize || !reflect.DeepEqual(a.size, b.size) || (a.mounts == nil) != (b.mounts == nil) {
+		return false
+	}
+	return a.mounts == nil || slices.Equal(*a.mounts, *b.mounts)
 }
 
 // ProfilePickerItem is one row of the new-session profile picker:

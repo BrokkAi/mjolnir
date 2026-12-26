@@ -3394,7 +3394,11 @@ const (
 	// Older clients expect unit results for target tests and reject the new
 	// dropped_settings field in Move preparations.
 	targetTestResultProtocol = recoveryDestroyProtocol + 1
-	ProtocolVersion          = targetTestResultProtocol
+	// moveDrawSettingsProtocol: a Move's account draw carries the Move's
+	// attached directories and size, which an older daemon's strict reader
+	// rejects.
+	moveDrawSettingsProtocol = targetTestResultProtocol + 1
+	ProtocolVersion          = moveDrawSettingsProtocol
 	MaxFrameBytes            = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.

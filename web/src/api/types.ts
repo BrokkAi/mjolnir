@@ -848,7 +848,10 @@ export interface ViewerQuota {
 
 export type QuotaProvider = 'Anthropic' | 'OpenAI' | 'Google' | 'XAI' | 'Moonshot' | 'DeepSeek' | 'Zai' | 'Meta' | { Other: string };
 
-export interface ProviderProfileSelectionRequest {
+export type MoveContainerSettings = Pick<MoveSelection,
+  'additional_mounts' | 'resource_allocation' | 'clear_resource_allocation'>;
+
+export interface ProviderProfileSelectionRequest extends MoveContainerSettings {
   bundle_id?: string;
   has_additional_mounts?: boolean;
   move_session_id?: string;

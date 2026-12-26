@@ -1135,6 +1135,11 @@ func validateMoveProvider(ctx context.Context, api *client.HttpDaemonClient, pro
 		TargetTemplateID:    selection.TargetTemplateID,
 		MoveSessionID:       &selection.SessionID,
 		HasAdditionalMounts: selection.AdditionalMounts != nil && len(*selection.AdditionalMounts) > 0,
+		// The settings the Move will be prepared with, so the daemon checks
+		// the Move that launches.
+		AdditionalMounts:        selection.AdditionalMounts,
+		ResourceAllocation:      selection.ResourceAllocation,
+		ClearResourceAllocation: selection.ClearResourceAllocation,
 	})
 	if err != nil {
 		return err

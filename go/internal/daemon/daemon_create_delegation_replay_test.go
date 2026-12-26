@@ -1051,7 +1051,9 @@ func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
 // template lost it; any other Move launches from the destination template. A
 // Move that omits its target keeps the session's own, as preparation has it,
 // rather than being checked by this machine's rules, which would refuse both
-// profiles here.
+// profiles here. A Move that changes the container's size or attached
+// directories rebuilds it, so it is checked from the template whichever target
+// it names; the draw decides that from the same selection preparation seals.
 func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
 		return
@@ -1102,6 +1104,17 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 		return session
 	}
 	running, stopped := boxed("boxed", core.SessionStateRunning), boxed("boxed-stopped", core.SessionStateStopped)
+	// Parked containers with a size and an attached directory. One was given
+	// the key its template has since lost, the other lacks the key its
+	// template has, so the recorded runtime and the template never agree.
+	size, mounted := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}, []core.AdditionalMount{{Source: "/data/a", Destination: "/data/a", Access: core.MountAccessRo}}
+	parked := func(id, template string, runtime core.TargetRuntimeSettings) core.SessionRecord {
+		session := boxed(id, core.SessionStateParked)
+		session.TargetTemplateID, session.TargetRuntime = template, &runtime
+		session.ResourceAllocation, session.AdditionalMounts = size, mounted
+		return session
+	}
+	recordedKey, templateKey := parked("parked-recorded-key", "box", recorded), parked("parked-template-key", "keyed", core.TargetRuntimeSettingsFromTemplate(container(nil)))
 	// A session whose runtime was turned off is refused as preparation
 	// refuses it, even in place.
 	turnedOff := boxed("turned-off", core.SessionStateRunning)
@@ -1110,7 +1123,7 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
-	for _, session := range []*core.SessionRecord{&onWindows, &running, &stopped, &turnedOff} {
+	for _, session := range []*core.SessionRecord{&onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
 		if err := store.SaveSession(session); err != nil {
 			t.Fatal(err)
 		}
@@ -1131,12 +1144,17 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	backend = backend.WithProfileCatalog(catalog)
 	runtime.installReportBackend(&backend)
 	win, box, keyedID, other := "win", "box", "keyed", "other"
+	bigger := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	swapped := []core.AdditionalMount{{Source: "/data/b", Destination: "/data/b", Access: core.MountAccessRo}}
 	for _, tc := range []struct {
 		name    string
 		session *core.SessionRecord
 		target  *string
 		mounts  bool
-		want    string
+		// The Move's settings as a client that names them sends them.
+		attached *[]core.AdditionalMount
+		size     core.SessionResourceAllocation
+		want     string
 	}{
 		{name: "omitted target on Windows", session: &onWindows, want: "codex-windows"},
 		{name: "named target on Windows", session: &onWindows, target: &win, want: "codex-windows"},
@@ -1147,6 +1165,21 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 		{name: "another target without the key", session: &running, target: &other},
 		{name: "another target with the key", session: &running, target: &keyedID, want: "codex-proxy"},
 		{name: "turned-off runtime", session: &turnedOff},
+		// A request that names the Move's size and directories is decided as
+		// preparation decides it: keeping both is in place, and the recorded
+		// runtime answers. Either change rebuilds the container, and the
+		// template answers instead, on the same target.
+		{name: "keeping size and directories", session: &recordedKey, target: &box, mounts: true, attached: &mounted, size: size, want: "codex-proxy"},
+		{name: "keeping size and directories without the recorded key", session: &templateKey, target: &keyedID, mounts: true, attached: &mounted, size: size},
+		{name: "resizing a container whose template lost the key", session: &recordedKey, target: &box, mounts: true, attached: &mounted, size: bigger},
+		{name: "resizing a container whose template has the key", session: &templateKey, target: &keyedID, mounts: true, attached: &mounted, size: bigger, want: "codex-proxy"},
+		{name: "swapping a directory of a container whose template lost the key", session: &recordedKey, target: &box, mounts: true, attached: &swapped, size: size},
+		{name: "swapping a directory of a container whose template has the key", session: &templateKey, target: &keyedID, mounts: true, attached: &swapped, size: size, want: "codex-proxy"},
+		{name: "detaching directories of a container whose template has the key", session: &templateKey, target: &keyedID, attached: &[]core.AdditionalMount{}, size: size, want: "codex-proxy"},
+		// A client that does not name them says only whether directories are
+		// attached, as before.
+		{name: "older client keeping directories", session: &recordedKey, target: &box, mounts: true, want: "codex-proxy"},
+		{name: "older client changing whether directories are attached", session: &recordedKey, target: &box},
 	} {
 		profile := tc.want
 		if profile == "" {
@@ -1154,6 +1187,7 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 		}
 		got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{
 			Provider: config.Profiles[profile].QuotaProvider(), TargetTemplateID: tc.target, MoveSessionID: &tc.session.ID, HasAdditionalMounts: tc.mounts,
+			AdditionalMounts: tc.attached, ResourceAllocation: tc.size,
 		})
 		if tc.want == "" {
 			if err == nil {

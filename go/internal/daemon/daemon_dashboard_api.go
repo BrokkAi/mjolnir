@@ -39,10 +39,16 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		// Move's source target when the request omits it, as preparation
 		// resolves it.
 		targetID string
-		// inPlace is whether a Move to targetID that changes only the
-		// profile keeps the session's environment (MoveInPlaceForRecord),
-		// and attached whether that environment has attached directories.
-		inPlace, attached bool
+		// The Move's source, its previous operation and the state its
+		// environment decision reads, copied so the decision runs outside
+		// the owner: it asks the host's capacity totals, which take the
+		// owner themselves.
+		source   *core.SessionRecord
+		previous *core.MoveOperation
+		state    core.StateState
+		// attached is whether the source's environment has attached
+		// directories, for a request that does not say which it keeps.
+		attached bool
 	}
 	current, err := withOwner2(r, func(owner *runtimeStateOwner) (selectionContext, error) {
 		ctl := owner.controller()
@@ -66,14 +72,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		if request.TargetTemplateID == nil {
 			result.targetID = session.TargetTemplateID
 		}
-		var previous *core.MoveOperation
+		result.source, result.state = session, ctl.State
 		if committed := owner.committed(); committed != nil {
-			previous = committed.Moves.GetShared(session.ID)
-		}
-		selection := core.MoveSelection{SessionID: session.ID, TargetTemplateID: &result.targetID}
-		result.inPlace, err = controller.MoveInPlaceForRecord(session, &selection, ctl.Config.Targets, previous)
-		if err != nil {
-			return result, core.RefusalPrecondition(err.Error())
+			result.previous = committed.Moves.GetShared(session.ID)
 		}
 		_, result.attached = session.WorkspaceRoots(checkout, &ctl.Config)
 		return result, nil
@@ -94,11 +95,35 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		}
 		destination = target
 		host.TargetTemplateID = id
-		// A bare target opens one folder: no bundle and no attached
-		// directories, as registration has it.
-		if core.IsBareProjectTarget(target) {
-			host.BundleID, host.HasAdditionalMounts = "", false
+	}
+	// A Move is decided from the selection preparation seals, by the one
+	// function preparation uses: whether it keeps the session's environment
+	// and which attached directories it opens depend on its size and mounts
+	// as much as on its target.
+	inPlace := false
+	if request.MoveSessionID != nil {
+		selection := core.MoveSelection{
+			SessionID:               *request.MoveSessionID,
+			TargetTemplateID:        &current.targetID,
+			AdditionalMounts:        request.AdditionalMounts,
+			ResourceAllocation:      request.ResourceAllocation,
+			ClearResourceAllocation: request.ClearResourceAllocation,
 		}
+		snapshot := controller.Controller{Config: config, State: current.state}
+		resolved, err := snapshot.ResolveMoveEnvironment(current.source, selection, current.previous, r.containerHostLimits(&config, current.targetID))
+		if err != nil {
+			return "", core.RefusalPrecondition(err.Error())
+		}
+		inPlace = resolved.InPlace
+		if request.AdditionalMounts != nil {
+			mounts := resolved.Selection.AdditionalMounts
+			host.HasAdditionalMounts = mounts != nil && len(*mounts) > 0
+		}
+	}
+	// A bare target opens one folder: no bundle and no attached directories,
+	// as registration has it.
+	if destination != nil && core.IsBareProjectTarget(destination) {
+		host.BundleID, host.HasAdditionalMounts = "", false
 	}
 	if request.MoveSessionID != nil {
 		profiles := make(map[string]core.HarnessProfile)
@@ -137,7 +162,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		// the draw asks for the session itself. Its runtime must still be
 		// turned on, as preparation requires. Any other Move launches from
 		// the destination template with the workspace the request describes.
-		if current.inPlace && host.HasAdditionalMounts == current.attached {
+		// A request that does not name the Move's directories says only
+		// whether it attaches some, which must be what the session has.
+		if inPlace && (request.AdditionalMounts != nil || host.HasAdditionalMounts == current.attached) {
 			if _, err := config.EnsureTargetEnabled(current.targetID); err != nil {
 				return "", err
 			}

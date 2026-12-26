@@ -277,39 +277,12 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if _, err := client.ResumeCompatibilityWithCheckout(source, checkout, &c.Config, targetID); err != nil {
 		return none, err
 	}
-	inheritedSize := source.ResourceAllocation
-	if selection.ClearResourceAllocation {
-		inheritedSize = nil
-	}
-	size, mounts, dropped := destinationSettings(
-		target,
-		inheritedSize,
-		source.AdditionalMounts,
-		selection.ResourceAllocation,
-		selection.AdditionalMounts,
-	)
-	if dropped.any() {
-		if size == nil {
-			selection.ClearResourceAllocation = true
-		}
-		selection.AdditionalMounts = &mounts
-	}
-	// The environment decision and the destination size are one decision,
-	// so one function makes both and the sealed selection is what it
-	// decided from.
-	inPlace, resolvedByDefault, err := resolveMoveSizeForEnvironment(
-		source,
-		&selection,
-		&c.State,
-		c.Config.Targets,
-		target,
-		previous,
-		c.Config.BundleContainerSize(source.BundleID),
-		limits,
-	)
+	resolved, err := c.ResolveMoveEnvironment(source, selection, previous, limits)
 	if err != nil {
 		return none, err
 	}
+	selection = resolved.Selection
+	inPlace, resolvedByDefault := resolved.InPlace, resolved.ResolvedByDefault
 	if c.State.MoveKeepsTarget(source.ID) && !(inPlace && targetID == source.TargetTemplateID) {
 		detail := "environment unavailable"
 		if targetID != source.TargetTemplateID {
