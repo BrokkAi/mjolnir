@@ -829,6 +829,50 @@ func TestSubagentPlacementFailureKeepsUnverifiableCleanupPending(t *testing.T) {
 	}
 }
 
+func TestStartupCleanupNotifiesOnceAcrossRetries(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_TEST_STARTUP_CLEANUP_NOTICE", func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	containerID, err := core.ResourceName(provisionedSession)
+	requireNoError(t, err)
+	controller, childID := startupCleanupFixtureOn(t, false, func(id string) core.TargetLocator {
+		var owner *string
+		if id != provisionedSession {
+			owner = ctlStr(provisionedSession)
+		}
+		return core.TargetLocatorSshDocker{Host: "builder", ContainerID: containerID, BorrowedFrom: owner}
+	})
+	controller.Config.Targets["podman"] = controller.Config.Targets["docker"]
+	requireNoError(t, controller.Config.Save())
+	cleanup := func(executor core.CommandExecutor) error {
+		return store.WorkerTestScope(t.Context(), childID, func(ctx context.Context) error {
+			return controller.CleanupFailedStartupControlled(ctx, childID, executor)
+		})
+	}
+	checkNotice := func() {
+		t.Helper()
+		notices, err := store.LoadSessionNotices(childID)
+		requireNoError(t, err)
+		if len(notices) != 1 || notices[0].Text != "Cleanup after the failed launch did not finish. Mjolnir will retry it automatically." {
+			t.Fatalf("expected one automatic cleanup notice, got %+v", notices)
+		}
+	}
+	for range 2 {
+		if err := cleanup(provRecordingExecutorFailing("stop Mjolnir worker daemon")); err == nil {
+			t.Fatal("a failed stop finished the startup")
+		}
+		checkNotice()
+		reloaded, err := ControllerLoad()
+		requireNoError(t, err)
+		controller = &reloaded
+	}
+	requireNoError(t, cleanup(provRecordingExecutorSucceeding()))
+	checkNotice()
+}
+
 // A child that fails to stop owns its live slot across reopening the store.
 func TestFailedStartupCleanupRetainsCapacityAndResumesWithoutRelaunching(t *testing.T) {
 	skipLocalBareOnWindows(t)

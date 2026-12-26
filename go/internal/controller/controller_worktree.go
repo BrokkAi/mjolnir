@@ -35,14 +35,14 @@ import (
 // The notice a new session on template gets about the checkout it runs in:
 // the Windows one, or none. managedClone says whether this session will run in
 // a managed clone rather than the selected checkout.
-func directCheckoutNotice(template core.TargetTemplate, managedClone bool) (string, bool) {
+func directCheckoutNotice(template core.TargetTemplate, managedClone bool) (l10n.Message, bool) {
 	if !template.HostOS().IsWindows() {
-		return "", false
+		return l10n.Message{}, false
 	}
 	if managedClone && core.IsBareProjectTarget(template) {
-		return l10n.T("This Windows session runs in a managed clone, not in the selected checkout. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
+		return l10n.Msg("This Windows session runs in a managed clone, not in the selected checkout. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
 	}
-	return l10n.T("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
+	return l10n.Msg("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
 }
 
 // wantsManagedClone says whether a session in a committed checkout, on a

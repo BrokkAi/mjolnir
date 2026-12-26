@@ -998,3 +998,32 @@ func TestConversationCancellationLogging(t *testing.T) {
 		t.Fatalf("unexpected log: %s", got)
 	}
 }
+
+func TestViewerSessionRowWordsReviewUnavailablePerReader(t *testing.T) {
+	app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+		config, state := sampleConfigState()
+		state.Sessions.GetMut("session-1").Project = &core.ProjectBundleSnapshot{
+			Bundle:                core.ProjectBundle{PrimaryRepo: "repo", Repositories: []core.ProjectRepository{{ID: "repo"}}},
+			Identities:            map[string]core.RepositoryIdentity{"repo": core.RepositoryIdentityLocal{Root: t.TempDir()}},
+			PlainDirectories:      []string{"repo"},
+			PlainDirectoryReasons: map[string]core.PlainDirectoryReason{"repo": core.PlainDirectoryNoRepository},
+		}
+		*snapshot = ViewerSnapshotFromConfigState(&config, &state, 1)
+	}, nil)
+	headers := cookieHeader(loginCookie(t, app.handler))
+	notice := core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)
+	for _, lang := range []l10n.Language{"en", "fr", "es", "pt-BR"} {
+		want := notice.In(l10n.For(lang))
+		if (want == notice.English()) != (lang == "en") {
+			t.Fatalf("unexpected %s translation %q", lang, want)
+		}
+		headers["Accept-Language"] = string(lang)
+		response := request(app.handler, http.MethodGet, "/api/v1/sessions/session-1/row", headers, "")
+		if response.Code != http.StatusOK {
+			t.Fatal(response.Body.String())
+		}
+		if got := jsonBody(t, response)["row"].(map[string]any)["review_unavailable"]; got != want {
+			t.Errorf("%s review_unavailable = %q, want %q", lang, got, want)
+		}
+	}
+}

@@ -326,9 +326,10 @@ func renderComposerBand(frame *Frame, promptArea uv.Rectangle, chat *ChatState, 
 		promptLines = append(promptLines, Line{})
 	}
 	queueRows := len(promptLines)
+	shown, shownCursor := chat.displayedPrompt()
 	switch {
 	case chat.historySearch != nil:
-		promptLines = append(promptLines, highlightedInputLines(chat.input, chat.historySearch.query.Value())...)
+		promptLines = append(promptLines, highlightedInputLines(shown, chat.historySearch.query.Value())...)
 	case chat.input == "":
 		placeholder := l10n.T("Message the agent, or / for commands")
 		switch {
@@ -370,7 +371,7 @@ func renderComposerBand(frame *Frame, promptArea uv.Rectangle, chat *ChatState, 
 			promptLines = append(promptLines, LineFrom(spans...))
 		}
 	}
-	_, cursorRow := InputCursorVisualPosition(chat.input, chat.inputCursor, promptWidth)
+	_, cursorRow := InputCursorVisualPosition(shown, shownCursor, promptWidth)
 	cursorRow += queueRows
 	contentHeight := max(promptInner.Dy(), 1)
 	inputScroll := max(cursorRow+1-contentHeight, 0)

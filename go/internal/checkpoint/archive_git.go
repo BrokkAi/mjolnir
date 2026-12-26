@@ -3294,7 +3294,7 @@ func gitPathIsAbsolute(path string) bool {
 // read from the .git file in folder, name: a relative path is joined to
 // folder, where the system resolves "..", as for Git, through any link.
 // Contents Git cannot parse are left to the Git command that follows.
-func gitFileRefusal(folder string, contents []byte) error {
+func gitFileRefusal(runner GitCommandRunner, checkout string, folder string, contents []byte) error {
 	named, ok, err := gitFilePointer(contents)
 	if err != nil || !ok || named == "" {
 		return nil
@@ -3303,7 +3303,7 @@ func gitFileRefusal(folder string, contents []byte) error {
 	if !gitPathIsAbsolute(named) {
 		gitDir = gitJoin(folder, named)
 	}
-	err = gitFolderRefusal(gitDir)
+	err = gitFolderRefusal(runner, checkout, gitDir)
 	if lookup, ok := errors.AsType[*fs.PathError](err); ok {
 		err = lookup.Err
 	}
@@ -3319,10 +3319,12 @@ func gitFileRefusal(folder string, contents []byte) error {
 // objects and refs in its common folder (gitCommonFolder), as its
 // is_git_directory does. It then reads packed-refs and config in the common
 // folder and the index in path, and stops when it cannot read one that
-// exists (#3062). Any other failure, and a file that does not exist, is left
-// to the Git command that follows. Only regular files are opened, so a pipe
-// cannot block the check.
-func gitFolderRefusal(path string) error {
+// exists (#3062). When that config turns on extensions.worktreeConfig, Git
+// also reads config.worktree in path and stops when it cannot (#3175). Any
+// other failure, and a file that does not exist, is left to the Git command
+// that follows. Only regular files are opened, so a pipe cannot block the
+// check. runner asks Git, in checkout, how it reads the config.
+func gitFolderRefusal(runner GitCommandRunner, checkout string, path string) error {
 	// path can hold a link followed by "..", which the system resolves where
 	// the link leads, as it does for Git, so it is joined without cleaning.
 	for _, file := range []string{"HEAD", "index"} {
@@ -3346,7 +3348,33 @@ func gitFolderRefusal(path string) error {
 			return err
 		}
 	}
-	return nil
+	err = openRegularGitFile(gitJoin(path, "config.worktree"))
+	if !errors.Is(err, fs.ErrPermission) {
+		return nil
+	}
+	// Git reads extensions.worktreeConfig, with the repository's format,
+	// from the common config without following includes; the last value
+	// wins, and one that is not a boolean stops Git before it gets here.
+	// Git runs in checkout, so a relative path is taken from here first.
+	config := gitJoin(common, "config")
+	if !gitPathIsAbsolute(config) {
+		directory, wdErr := os.Getwd()
+		if wdErr != nil {
+			return wdErr
+		}
+		config = directory + string(filepath.Separator) + config
+	}
+	// Git reads only a regular file here, so a pipe cannot block it.
+	if info, statErr := os.Stat(config); statErr != nil || !info.Mode().IsRegular() {
+		return nil
+	}
+	// With --file, Git ignores configuration from -c and the environment.
+	arguments := []string{"config", "--file=" + config, "--no-includes", "--type=bool", "--get", "extensions.worktreeConfig"}
+	output, runErr := runner.Run(checkout, &GitCommand{Arguments: arguments})
+	if runErr != nil || output.Status != 0 || string(bytes.TrimSpace(output.Stdout)) != "true" {
+		return runErr
+	}
+	return err
 }
 
 // gitCommonFolder is the folder holding what the worktrees of the
@@ -5003,7 +5031,10 @@ var submoduleStatus = []string{
 // the walk for untracked files is checked when status lists them. Status
 // also leaves out a submodule it cannot look up, and the tracked scan
 // compares only a submodule's commit, so each submodule present is then
-// asked in turn, as status asks it, untracked files included.
+// asked in turn, as status asks it, untracked files included. After a
+// warning every one is asked, even once a change is found, so a refusal
+// names each folder Git cannot read in any of them, and a change does not
+// hide a folder Git cannot read.
 func statusDirty(runner GitCommandRunner, checkout string, arguments []string, untracked bool, action string) (bool, error) {
 	if err := unreadableGitFiles(runner, checkout, nil, action, true); err != nil {
 		return false, err
@@ -5012,34 +5043,33 @@ func statusDirty(runner GitCommandRunner, checkout string, arguments []string, u
 	if err != nil {
 		return false, err
 	}
-	if len(bytes.TrimSpace(scan.Stdout)) != 0 || len(scan.changed) != 0 {
-		return true, nil
-	}
+	dirty := len(bytes.TrimSpace(scan.Stdout)) != 0 || len(scan.changed) != 0
 	if len(bytes.TrimSpace(scan.Stderr)) == 0 {
-		return false, nil
+		return dirty, nil
 	}
+	var unreadable *unreadableCheckoutError
 	if untracked {
 		listed, err := scanUntracked(runner, checkout, nil)
-		if err != nil {
+		if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
 			return false, err
 		}
-		if listed.skipped != "" || len(listed.files) != 0 {
-			return true, nil
-		}
+		dirty = dirty || listed.skipped != "" || len(listed.files) != 0
 	}
 	for _, link := range scan.gitlinks {
-		checkedOut, err := submoduleCheckedOut(checkout, link)
-		if err != nil {
+		checkedOut, err := submoduleCheckedOut(runner, checkout, link)
+		if err == nil && checkedOut {
+			var changed bool
+			changed, err = statusDirty(runner, gitJoin(checkout, link), submoduleStatus, true, action)
+			dirty = dirty || changed
+		}
+		if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
 			return false, err
 		}
-		if !checkedOut {
-			continue
-		}
-		if dirty, err := statusDirty(runner, gitJoin(checkout, link), submoduleStatus, true, action); dirty || err != nil {
-			return dirty, err
-		}
 	}
-	return false, nil
+	if unreadable != nil {
+		return false, unreadable
+	}
+	return dirty, nil
 }
 
 // unsearchableFolders names, for each path that cannot be looked up, the

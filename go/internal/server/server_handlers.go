@@ -1037,8 +1037,10 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 				autoPrimarySelection.ProfileID, model, err.Error()))
 		}
 	}
-	if _, created := decoded.(ControllerActionNew); created && accepted.Notice != nil {
-		return JSONResponse(http.StatusAccepted, map[string]string{"notice": *accepted.Notice}), nil
+	if _, created := decoded.(ControllerActionNew); created {
+		if notice := accepted.NoticeIn(requestLocalizer(ctx)); notice != nil {
+			return JSONResponse(http.StatusAccepted, map[string]string{"notice": *notice}), nil
+		}
 	}
 	return StatusResponse(http.StatusAccepted), nil
 }
@@ -1322,7 +1324,7 @@ func preflightNew(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, err
 	}
 	if !result.Failed {
-		return JSONResponse(http.StatusOK, result.Value), nil
+		return JSONResponse(http.StatusOK, result.Value.In(requestLocalizer(ctx))), nil
 	}
 	switch failure := result.Err.(type) {
 	case PreflightFailureTerminal:

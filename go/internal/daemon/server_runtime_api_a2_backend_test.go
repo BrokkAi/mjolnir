@@ -7,6 +7,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -147,6 +148,45 @@ func TestLiveSyncDetailReadsPublishedStoreTime(t *testing.T) {
 	}
 	if published == nil || *published != row.PublishedAt {
 		t.Errorf("published at %v, want %q", published, row.PublishedAt)
+	}
+}
+
+// apiRecordExports gives the backend one stored session record.
+type apiRecordExports struct {
+	apiNoExports
+	record core.SessionRecord
+}
+
+func (e apiRecordExports) SessionRecord(sessionID string) (core.SessionRecord, bool) {
+	return e.record, sessionID == e.record.ID
+}
+
+// The viewer lists each prompt as drawn and puts it back as written, so the
+// answer carries both: the search matches a word a colour code splits.
+func TestPromptHistoryAnswersEachPromptAsWrittenAndAsDrawn(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	record := apiParentRecord("parent-1", "parent")
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	written := "find the nee\x1b[31mdle\x1b[0m in \u202ecba\u202c"
+	if err := store.RecordUserPrompt(record.ID, "command-1", written); err != nil {
+		t.Fatal(err)
+	}
+	backend := NewApiBackend(client.SessionControl{}, nil, apiRecordExports{record: record})
+	result, err := backend.PromptHistory(t.Context(), record.ID, "needle", "session")
+	if err != nil || result.Failed {
+		t.Fatalf("prompt history: %#v, %v", result, err)
+	}
+	encoded, err := json.Marshal(result.Value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"entries":["find the nee\u001b[31mdle\u001b[0m in ` + "\u202ecba\u202c" + `"],"drawn":["find the needle in cba"],"truncated":false}`
+	if string(encoded) != want {
+		t.Fatalf("answer %s\nwant   %s", encoded, want)
 	}
 }
 

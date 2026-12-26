@@ -343,8 +343,6 @@ func TestDeferredCleanupHandoffReloadFailureIsSilent(t *testing.T) {
 	if !interrupted {
 		t.Fatal("cleanup did not yield to shutdown")
 	}
-	if _, err := waitLifecycleOutcome(t.Context(), result); err == nil || !strings.Contains(err.Error(), "reload failed during handoff") {
-		t.Fatalf("expected controller reload failure, got %v", err)
-	}
+	waitLifecycleDone(t, t.Context(), result)
 	checkCleanupNotices(t, state, session.ID, 0)
 }

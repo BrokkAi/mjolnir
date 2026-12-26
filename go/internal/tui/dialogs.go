@@ -448,7 +448,10 @@ type ConfirmationLaunchFailed struct {
 	// Final is a launch the daemon refused finally: the same settings
 	// cannot succeed, so the dialog offers no retry and says to follow the
 	// refusal's guidance instead.
-	Final    bool
+	Final bool
+	// Kept is a final refusal of a session the daemon had registered, which
+	// stays as a failed session for the person to remove.
+	Kept     bool
 	Previous Mode
 }
 
@@ -1369,6 +1372,13 @@ func (d *DashboardState) ShowLaunchFailure(message string, retry DashboardAction
 // there is nothing to retry.
 func (d *DashboardState) ShowFinalLaunchFailure(message string) {
 	d.showLaunchFailure(ConfirmationLaunchFailed{Error: message, Final: true})
+}
+
+// ShowFinalSessionLaunchFailure is ShowFinalLaunchFailure for a session the
+// daemon registered before it refused the launch finally: the failed session
+// stays, offers no Retry launch, and is there to remove.
+func (d *DashboardState) ShowFinalSessionLaunchFailure(message string) {
+	d.showLaunchFailure(ConfirmationLaunchFailed{Error: message, Final: true, Kept: true})
 }
 
 func (d *DashboardState) showLaunchFailure(failure ConfirmationLaunchFailed) {

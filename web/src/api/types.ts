@@ -1432,7 +1432,10 @@ export interface ViewerClientState {
 }
 
 export interface PromptHistory {
+  /** The matching prompts as written, which picking one puts back. */
   entries: string[];
+  /** Each of `entries` as a reader sees it, which the list shows. */
+  drawn: string[];
   truncated: boolean;
 }
 

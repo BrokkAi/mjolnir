@@ -345,7 +345,17 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 
 // Select the stored source while publication is excluded and stage a mirror
 // as the existing archive format. The returned archive owns its temp files.
+// A stopped session whose target may still hold a checkout no verified
+// recovery copy covers is refused (StoppedCheckoutKept): its checkpoint may
+// lack work that only that checkout holds.
 func (c *Controller) CheckpointForExport(record *core.SessionRecord, syncExclusion *core.ProjectMemorySyncGuard) (core.SessionRecord, *checkpoint.TransientArchive, error) {
+	kept, err := c.StoppedCheckoutKept(record)
+	if err != nil {
+		return core.SessionRecord{}, nil, err
+	}
+	if kept {
+		return core.SessionRecord{}, nil, record.KeptCheckoutRefusal()
+	}
 	exported := *record
 	selection, err := selectRestoreSource(&exported, &c.Config, restoreScopeGitOnly, nil)
 	if err != nil {

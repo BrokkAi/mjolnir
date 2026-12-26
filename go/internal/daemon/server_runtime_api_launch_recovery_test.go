@@ -186,7 +186,7 @@ func TestDestroyingPreservesWorkerMailboxAcceptance(t *testing.T) {
 	}
 	check()
 	child.State = core.SessionStateError
-	if err := store.SaveStartupCleanupOutcome(child, true); err != nil {
+	if err := store.SaveStartupCleanupOutcome(child, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	check()
@@ -244,7 +244,7 @@ func TestLaunchReservationReleasesOnPrecommitAbortAndTerminalPublication(t *test
 			child.State = core.SessionStateError
 			failure := "launch never published a target"
 			child.LastError = &failure
-			if err := store.SaveStartupCleanupOutcome(child, true); err != nil {
+			if err := store.SaveStartupCleanupOutcome(child, true, nil); err != nil {
 				t.Fatal(err)
 			}
 		}
