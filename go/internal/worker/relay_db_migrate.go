@@ -504,7 +504,7 @@ func relayDBReadLegacy(root, sessionID string, source relayDBSource, tx relayDBE
 				snapshot.IdleSinceMs = nil
 				snapshot.ActivityWasIdle = nil
 			}
-			if err := core.ApplyRelayEvent(&snapshot, &event); err != nil {
+			if err := core.ApplyFileJournalEvent(&snapshot, &event); err != nil {
 				return err
 			}
 			payload, err := core.SerdeJSON(&event)

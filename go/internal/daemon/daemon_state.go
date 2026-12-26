@@ -237,7 +237,8 @@ func runtimeStateNewWithWorkspaceListingAndControllerLoader(sessionManager sessi
 	initLocked(&state.loginTerminals, map[string]loginInput{})
 	initLocked(&state.sessionTerminals, map[string]*sessionTerminalLink{})
 	initLocked(&state.workspaceResumeAdmission, map[string]*async.RwLock[struct{}]{})
-	initLocked(&state.startupPrompts, map[string]startupQueue{})
+	startupStop, stopStartup := context.WithCancel(context.Background())
+	initLocked(&state.startupPrompts, startupQueues{running: map[string]startupQueue{}, stop: startupStop, stopAll: stopStartup})
 	initLocked(&state.startupDeliveryGates, map[string]weak.Pointer[async.Mutex[struct{}]]{})
 	initLocked(&state.interruptAdmissions, map[string][]interruptAdmissionEntry{})
 	initLocked(&state.borrowerRegistrationGates, map[string]weak.Pointer[async.RwLock[struct{}]]{})
@@ -578,7 +579,7 @@ func wikiRestoreCreateRequest(ctx context.Context, request client.WikiRestoreReq
 // several summarizer requests and the caller should not hold a socket
 // open for them.
 // `None` means the index holds no session with that id.
-func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.WikiRestoreRequest, cancellation context.Context) (client.RegisteredSession, bool, error) {
+func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.WikiRestoreRequest) (client.RegisteredSession, bool, error) {
 	archived, err := blocking(ctx, func() (*history.ArchivedSession, error) {
 		return history.LoadArchivedSession(request.WikiID)
 	})
@@ -612,7 +613,7 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 	if err := r.queueStartupStepsAdmitted(ctx, sessionID, []struct {
 		V0 string
 		V1 store.StartupStep
-	}{{commandID, store.StartupStepInstallHandoff{Value: &snapshot}}}, nil, cancellation); err != nil {
+	}{{commandID, store.StartupStepInstallHandoff{Value: &snapshot}}}, nil); err != nil {
 		return client.RegisteredSession{}, false, err
 	}
 	return registered, true, nil
@@ -1153,17 +1154,17 @@ func (r *RuntimeState) refreshWorkspaces(ctx context.Context) error {
 func (r *RuntimeState) queueStartupStepsWithIDs(ctx context.Context, sessionID string, steps []struct {
 	V0 string
 	V1 store.StartupStep
-}, groupID *string, cancellation context.Context) error {
+}, groupID *string) error {
 	r.startupEnqueue.Lock()
 	defer r.startupEnqueue.Unlock()
-	return r.queueStartupStepsAdmitted(ctx, sessionID, steps, groupID, cancellation)
+	return r.queueStartupStepsAdmitted(ctx, sessionID, steps, groupID)
 }
 
 // Caller holds startup_enqueue across durable insertion and drain registration.
 func (r *RuntimeState) queueStartupStepsAdmitted(ctx context.Context, sessionID string, steps []struct {
 	V0 string
 	V1 store.StartupStep
-}, groupID *string, cancellation context.Context) error {
+}, groupID *string) error {
 	// A session that takes no steps will never become ready, so queueing
 	// would only lose the text later.
 	destination := r.startupDestination(sessionID)
@@ -1206,7 +1207,7 @@ func (r *RuntimeState) queueStartupStepsAdmitted(ctx context.Context, sessionID 
 		return err
 	}
 	for _, delivery := range inserted {
-		r.startPersistedStartupDelivery(delivery, cancellation)
+		r.startPersistedStartupDelivery(delivery)
 	}
 	return nil
 }
@@ -1218,7 +1219,7 @@ func (r *RuntimeState) withdrawStartupPrompt(ctx context.Context, sessionID stri
 	return blocking(ctx, func() (bool, error) { return store.WithdrawStartupPrompt(sessionID, commandID) })
 }
 
-func (r *RuntimeState) restoreStartupDeliveries(ctx context.Context, cancellation context.Context) error {
+func (r *RuntimeState) restoreStartupDeliveries(ctx context.Context) error {
 	pruned, err := blocking(ctx, store.PruneSettledStartupDeliveries)
 	if err != nil {
 		return err
@@ -1231,30 +1232,45 @@ func (r *RuntimeState) restoreStartupDeliveries(ctx context.Context, cancellatio
 		return err
 	}
 	for _, delivery := range deliveries {
-		r.startPersistedStartupDelivery(delivery, cancellation)
+		r.startPersistedStartupDelivery(delivery)
 	}
 	return nil
 }
 
-func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDelivery, cancellation context.Context) {
+// startPersistedStartupDelivery starts the session's queue unless it is
+// running or the queues are stopped. A queue only ever runs under the queues'
+// stop: the check and the registration share the lock that stopStartupQueues
+// fires under, so no queue starts after it.
+func (r *RuntimeState) startPersistedStartupDelivery(delivery store.StartupDelivery) {
 	sessionID := delivery.SessionID
 	queues := r.startupPrompts.Lock()
 	defer r.startupPrompts.Unlock()
-	if _, running := (*queues)[sessionID]; running {
+	if _, running := queues.running[sessionID]; running || queues.stop.Err() != nil {
 		return
 	}
-	cancelCtx, cancel := context.WithCancel(cancellation)
+	cancelCtx, cancel := context.WithCancel(queues.stop)
 	identity := &arcIdentity{}
 	// The drain's own database work is never cancelled with the queue: only the
 	// waits are, as in Rust, so a settled step reaches the store.
-	work := context.WithoutCancel(cancellation)
+	work := context.WithoutCancel(cancelCtx)
 	// One owned task: cancelling and joining it also settles the producer
 	// before a cancellation releases its durable command receipts.
 	task := core.Spawn(func() struct{} {
 		r.runStartupQueue(work, sessionID, cancelCtx, identity)
 		return struct{}{}
 	})
-	(*queues)[sessionID] = startupQueue{identity: identity, cancelCtx: cancelCtx, cancel: cancel, task: task}
+	queues.running[sessionID] = startupQueue{identity: identity, cancelCtx: cancelCtx, cancel: cancel, task: task}
+}
+
+// stopStartupQueues ends every startup queue and keeps new ones from
+// starting; their rows stay for the next daemon. Daemon exit calls it before
+// it interrupts the lifecycles, because a queue waits on a session's wake: a
+// queue that is stopped first sees its own cancellation before the wake's
+// failure, and never takes the interruption for a refusal (#3069).
+func (r *RuntimeState) stopStartupQueues() {
+	queues := r.startupPrompts.Lock()
+	defer r.startupPrompts.Unlock()
+	queues.stopAll()
 }
 
 // startupRetry counts consecutive failures at one thing: using this daemon's
@@ -1397,9 +1413,9 @@ func (r *RuntimeState) reportStartupFailure(sessionID string, retry *startupRetr
 func (r *RuntimeState) retireStartupDrain(sessionID string, identity *arcIdentity) {
 	queues := r.startupPrompts.Lock()
 	defer r.startupPrompts.Unlock()
-	if queue, ok := (*queues)[sessionID]; ok && queue.identity == identity {
+	if queue, ok := queues.running[sessionID]; ok && queue.identity == identity {
 		queue.cancel()
-		delete(*queues, sessionID)
+		delete(queues.running, sessionID)
 	}
 }
 
@@ -1972,12 +1988,12 @@ var errStartupDrainSlow = errors.New("a startup prompt delivery task did not sto
 func (r *RuntimeState) cancelAndJoinStartupPrompts(ctx context.Context) error {
 	queues := r.startupPrompts.Lock()
 	var tasks []*core.JoinHandle[struct{}]
-	for sessionID, queue := range *queues {
+	for sessionID, queue := range queues.running {
 		queue.cancel()
 		if queue.task != nil {
 			tasks = append(tasks, queue.task)
 			queue.task = nil
-			(*queues)[sessionID] = queue
+			queues.running[sessionID] = queue
 		}
 	}
 	r.startupPrompts.Unlock()
@@ -2055,9 +2071,9 @@ func (r *RuntimeState) nextStartupStep(ctx context.Context, sessionID string, ca
 	}
 	if step == nil {
 		queues := r.startupPrompts.Lock()
-		if queue, ok := (*queues)[sessionID]; ok {
+		if queue, ok := queues.running[sessionID]; ok {
 			queue.cancel()
-			delete(*queues, sessionID)
+			delete(queues.running, sessionID)
 		}
 		r.startupPrompts.Unlock()
 	}

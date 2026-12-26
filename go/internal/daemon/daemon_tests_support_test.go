@@ -241,6 +241,9 @@ func testRuntimeStateWithManager(t *testing.T, manager *testRemoteManager) *Runt
 			state.committed = committed
 		}
 	})
+	if state != nil {
+		t.Cleanup(state.stopStartupQueues)
+	}
 	return state
 }
 
