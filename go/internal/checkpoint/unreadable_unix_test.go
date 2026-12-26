@@ -1602,7 +1602,8 @@ func TestASubmoduleWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T
 // link leads, may hold work Git cannot see: every check names the submodule
 // unreadable rather than failing with Git's error (#2973), as when its folder
 // cannot be searched (#2899). A .git folder Git cannot read as a repository
-// is unreadable too. A dangling .git link is a submodule never checked out.
+// is unreadable too, and so is the Git directory a readable .git file names
+// (#3047). A dangling .git link is a submodule never checked out.
 func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
@@ -1615,8 +1616,17 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		// folder replaces sub/.git with the submodule's Git directory, as a
 		// submodule cloned before Git kept them in .git/modules.
 		folder bool
+		// gitdir keeps the .git file and locks the Git directory it names,
+		// .git/modules/sub, or what locked names in it; commondir first moves
+		// objects and refs to .git/common, which the commondir file in
+		// .git/modules/sub names, as in a linked worktree's Git directory;
+		// with linkedCommondir that file is a link to one in .git/linked.
+		gitdir, commondir, linkedCommondir bool
+		// stopsScans is whether Git stops at the submodule even in a scan
+		// that does not look into it, as at a commondir file it cannot read.
+		stopsScans bool
 		// locked is made unreadable with mode, relative to the .git folder
-		// when folder is set.
+		// when folder is set and to the Git directory when gitdir is.
 		locked string
 		mode   os.FileMode
 		// dangling replaces sub/.git with a link to nothing.
@@ -1631,6 +1641,17 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		{name: ".git folder whose HEAD cannot be read", folder: true, locked: "HEAD"},
 		{name: ".git folder whose objects cannot be searched", folder: true, locked: "objects"},
 		{name: ".git folder whose refs cannot be searched", folder: true, locked: "refs"},
+		{name: "unlistable Git directory named by the .git file", gitdir: true},
+		{name: "unsearchable Git directory named by the .git file", gitdir: true, mode: 0o600},
+		{name: "Git directory named by the .git file below a folder that cannot be searched", gitdir: true, locked: ".."},
+		{name: "Git directory named by the .git file whose HEAD cannot be read", gitdir: true, locked: "HEAD"},
+		{name: "Git directory named by the .git file whose objects cannot be searched", gitdir: true, locked: "objects"},
+		{name: "Git directory named by the .git file whose refs cannot be searched", gitdir: true, locked: "refs"},
+		{name: "Git directory named by a linked .git file, which cannot be searched", gitdir: true, link: true},
+		{name: "Git directory named by an absolute .git file, which cannot be searched", gitdir: true, locked: "."},
+		{name: "common directory whose objects cannot be searched", gitdir: true, commondir: true, locked: "../../common/objects"},
+		{name: "unreadable commondir file", gitdir: true, commondir: true, locked: "commondir", stopsScans: true},
+		{name: "commondir linked through a folder that cannot be searched", gitdir: true, commondir: true, linkedCommondir: true, locked: "../../linked", stopsScans: true},
 		{name: "dangling .git link", dangling: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1640,6 +1661,38 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			gitFile := filepath.Join(sub, ".git")
 			locked := gitFile
 			switch {
+			case tc.gitdir:
+				modules := filepath.Join(r.checkout, ".git", "modules")
+				gitDir := filepath.Join(modules, "sub")
+				if tc.commondir {
+					common := filepath.Join(r.checkout, ".git", "common")
+					snapMustDo(os.Mkdir(common, 0o755))
+					for _, name := range []string{"objects", "refs"} {
+						snapMustDo(os.Rename(filepath.Join(gitDir, name), filepath.Join(common, name)))
+					}
+					commondir := filepath.Join(gitDir, "commondir")
+					if tc.linkedCommondir {
+						linked := filepath.Join(r.checkout, ".git", "linked")
+						snapMustDo(os.Mkdir(linked, 0o755))
+						snapMustDo(os.Symlink(filepath.Join(linked, "commondir"), commondir))
+						commondir = filepath.Join(linked, "commondir")
+					}
+					// Git reads a relative path from the Git directory, not
+					// from the folder holding the file a link leads to.
+					snapMustDo(os.WriteFile(commondir, []byte("../../common\n"), 0o644))
+				}
+				switch {
+				case tc.link:
+					// Git reads the relative gitdir from the folder holding
+					// the link, not from the folder holding the file.
+					copied := filepath.Join(t.TempDir(), "gitfile")
+					snapMustDo(os.WriteFile(copied, snapMust(os.ReadFile(gitFile)), 0o644))
+					snapMustDo(os.Remove(gitFile))
+					snapMustDo(os.Symlink(copied, gitFile))
+				case tc.locked == ".":
+					snapMustDo(os.WriteFile(gitFile, []byte("gitdir: "+gitDir+"\r\n"), 0o644))
+				}
+				locked = filepath.Join(gitDir, tc.locked)
 			case tc.link:
 				outside := t.TempDir()
 				folder := outside
@@ -1728,8 +1781,10 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			}
 			// Git cannot compare the index with the disk past a .git file it
 			// cannot open, so that is refused before Git compares; a scan
-			// that runs keeps Git's failure.
-			gitFileRefused := !tc.folder && !tc.dangling && !tc.linkBelow
+			// that runs keeps Git's failure. Git compares past a readable
+			// .git file without reading the Git directory it names, but not
+			// past a commondir file it cannot read.
+			gitFileRefused := !tc.folder && !tc.dangling && !tc.linkBelow && (!tc.gitdir || tc.stopsScans)
 			logged := &commandLog{}
 			_, err = gitScanTracked(logged, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--no-such-option"}}, "probe")
 			_, refused := errors.AsType[*unreadableCheckoutError](err)
@@ -1752,7 +1807,7 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 				}
 				kept := inventories["root"]
 				named := slices.DeleteFunc(slices.Clone(kept.Notices), func(notice string) bool {
-					return !strings.Contains(notice, "sub/.git: permission denied")
+					return !strings.Contains(notice, "sub/.git: ") || !strings.Contains(notice, "permission denied")
 				})
 				if !kept.InPlaceOnly || len(named) != 1 {
 					t.Errorf("retained preview notices %q, want sub named once", kept.Notices)
@@ -1809,13 +1864,17 @@ func TestADeeplyNestedSubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		name string
 		// link replaces deep/.git with a link to an unreadable copy; folder
 		// replaces it with an unlistable Git directory, inner's when middle
-		// is set.
-		link, folder, middle, unregistered bool
+		// is set. gitdir keeps the .git file and locks the Git directory it
+		// names, or the folder holding that directory when holding is set.
+		link, folder, gitdir, holding, middle, unregistered bool
 	}{
 		{name: "unreadable .git file"},
 		{name: ".git linked to an unreadable file", link: true},
 		{name: "unlistable .git folder", folder: true},
 		{name: "unlistable .git folder one level down", folder: true, middle: true},
+		{name: "unlistable Git directory named by the .git file", gitdir: true},
+		{name: "unlistable Git directory named by the .git file one level down", gitdir: true, middle: true},
+		{name: "Git directory named by the .git file below a folder that cannot be searched", gitdir: true, holding: true},
 		{name: "below a gitlink with no .gitmodules entry", unregistered: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1840,6 +1899,11 @@ func TestADeeplyNestedSubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 				snapMustDo(os.Remove(gitFile))
 				snapMustDo(os.Rename(filepath.Join(r.checkout, modules), gitFile))
 				snapGit(r.checkout, "config", "--file", filepath.Join(gitFile, "config"), "--unset", "core.worktree")
+			case tc.gitdir:
+				locked = filepath.Join(r.checkout, modules)
+				if tc.holding {
+					locked = filepath.Dir(locked)
+				}
 			}
 			mode := snapMust(os.Stat(locked)).Mode().Perm()
 			t.Cleanup(func() { snapMustDo(os.Chmod(locked, mode)) })
