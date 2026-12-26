@@ -186,7 +186,9 @@ func liveSessionStorage(state *core.StateState) liveStorage {
 		if err != nil {
 			// Every live session has an environment binding; one without
 			// is a broken invariant, and its directories go unmeasured.
-			slog.Warn("a live session's storage cannot be measured", "session_id", session.ID, "error", err)
+			// This runs on every probe refresh, so it is not a WARN that
+			// would repeat for the same session.
+			slog.Debug("a live session's storage cannot be measured", "session_id", session.ID, "error", err)
 			continue
 		}
 		live.paths[storage.Host] = append(live.paths[storage.Host], storage.Measured()...)

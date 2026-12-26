@@ -870,12 +870,6 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 	if err != nil {
 		return fail(err)
 	}
-	// A borrower can launch in a directory off its owner's checkout. A bare
-	// target's worker runs in launch.Cwd; a container's is inside its engine's
-	// storage.
-	if workspace != nil && workspace.Directory != "" && !slices.Contains(storage.All(), workspace.Directory) {
-		storage.Others = append(storage.Others, workspace.Directory)
-	}
 	target, err := targets.TargetRecoveryPlan(&backend, sessionID)
 	if err != nil {
 		return fail(err)

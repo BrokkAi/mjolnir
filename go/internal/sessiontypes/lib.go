@@ -83,10 +83,11 @@ type WorkerRecoveryPlan struct {
 	SourceTarget core.TargetLocator
 	Target       *core.TargetRecoveryPlan
 	Workspace    *WorkerWorkspace
-	// Storage is what a restart of the worker writes to, from the session's
-	// checkout and the directory its worker launches in
-	// (core.StateState.SessionStorage). Recovery waits while one of them is
-	// full.
+	// Storage is what a restart of the worker writes to, as the capacity
+	// poller and the dashboard see it (core.StateState.SessionStorage).
+	// Recovery waits while one of them is full. A borrower's workspace is its
+	// environment owner's checkout; a working directory outside it is not
+	// listed yet (#3142).
 	Storage core.SessionStoragePaths
 	// LivenessProbe runs the control worker, so it installs it first.
 	LivenessProbe targets.WorkerControlPlan
