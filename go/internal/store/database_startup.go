@@ -860,6 +860,23 @@ func PruneSettledStartupDeliveries() (int, error) {
 	})
 }
 
+const pruneOrphanedStartupStepsSQL = `DELETE FROM startup_steps WHERE sequence IN (
+    SELECT step.sequence FROM startup_steps AS step INDEXED BY startup_steps_session_sequence
+     WHERE step.phase IN ('done','failed')
+       AND NOT EXISTS (SELECT 1 FROM sessions WHERE session_id = step.session_id)
+     LIMIT ?1)`
+
+// PruneOrphanedStartupSteps removes one batch of settled steps whose session
+// no longer exists, and returns how many it removed. Deleting a session
+// deletes its steps, but older builds left them, and every start then read
+// them again. A settled step only answers requests about its session.
+func PruneOrphanedStartupSteps(limit int) (int, error) {
+	return submitDatabaseWrite("prune startup steps of deleted sessions", func(connection *Connection) (int, error) {
+		removed, err := startupRowsAffected(connection.Exec(pruneOrphanedStartupStepsSQL, limit))
+		return int(removed), err
+	})
+}
+
 // FailUnavailableStartupGroups rejects pending API input of a session that
 // is not starting or live. A late readiness failure must not fail a newer,
 // already resumed session. Only pending API input can be rejected:

@@ -48,6 +48,41 @@ func startupTestRemaining(t *testing.T) []string {
 	return remaining
 }
 
+// Hard-won: #2996: steps that older builds left behind deleted sessions stayed for good, and every start read them.
+func TestStepsLeftByDeletedSessionsAreRemovedInBatches(t *testing.T) {
+	const child = "MJ_TEST_STARTUP_ORPHANS"
+	if _, ok := os.LookupEnv(child); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::startup::tests",
+			"TestStepsLeftByDeletedSessionsAreRemovedInBatches",
+		)).
+			Env(child, "1").
+			IsolatedStore(root).
+			Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	live := session("live", "project")
+	dtOK(t, SaveSession(&live))
+	raw := dtRaw(t, DatabasePath())
+	dtMust(raw.Exec(`INSERT INTO startup_steps(session_id,group_id,command_id,step_json,phase)
+             VALUES ('gone-1','a','gone-done','{}','done'),
+                    ('live','b','live-done','{}','done'),
+                    ('gone-1','a','gone-failed','{}','failed'),
+                    ('live',NULL,'live-receipt','{"Prompt":{"prompt":[]}}','failed'),
+                    ('gone-2',NULL,'gone-receipt','{"Prompt":{"prompt":[]}}','done'),
+                    ('gone-2','c','gone-pending','{}','pending')`))
+	for _, want := range []int{2, 1, 0} {
+		if removed := dtMust(PruneOrphanedStartupSteps(2)); removed != want {
+			t.Fatalf("a batch removed %d steps, want %d", removed, want)
+		}
+	}
+	// An unfinished step is recovery's to settle, whatever its session.
+	dtEqual(t, startupTestRemaining(t), []string{"live-done", "live-receipt", "gone-pending"})
+}
+
 func TestSettledStepsLeaveTheTableOnceNothingWillReadThem(t *testing.T) {
 	const child = "MJ_TEST_STARTUP_PRUNING"
 	if _, ok := os.LookupEnv(child); !ok {
