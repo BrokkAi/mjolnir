@@ -2246,3 +2246,67 @@ func TestASubmoduleWorktreeRegistrationLinkIsScannedOnlyWhereTeardownReaches(t *
 		})
 	}
 }
+
+// While Git cannot compare the index with the disk, past a folder it cannot
+// search or a submodule .git file it cannot open, the retained-files preview
+// of a checkout that stays in place still lists the repositories standing
+// where the index holds a file, as it does once Git can compare.
+func TestTheRetainedPreviewListsRepositoriesInPlaceOfFilesGitCannotCompare(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, locked := range []string{"folder", "git file"} {
+		t.Run(locked, func(t *testing.T) {
+			r := newSnapRepo(t)
+			snapMustDo(os.Mkdir(filepath.Join(r.checkout, "d"), 0o755))
+			for _, name := range []string{"replaced", "hidden", "d/tracked"} {
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, name), []byte("tracked\n"), 0o644))
+			}
+			snapMustDo(os.Symlink("file", filepath.Join(r.checkout, "link")))
+			snapGit(r.checkout, "add", "replaced", "hidden", "link", "d")
+			snapGit(r.checkout, "commit", "-m", "tracked files")
+			lock := filepath.Join(r.checkout, "d")
+			mode := os.FileMode(0o600)
+			if locked == "git file" {
+				snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, "sub")
+				snapGit(r.checkout, "commit", "-m", "sub")
+				lock, mode = filepath.Join(r.checkout, "sub", ".git"), 0
+			}
+			snapGit(r.checkout, "update-index", "--skip-worktree", "hidden")
+			for _, name := range []string{"replaced", "hidden", "link"} {
+				path := filepath.Join(r.checkout, name)
+				snapMustDo(os.Remove(path))
+				snapGit(r.checkout, "init", "-q", path)
+			}
+			original := snapMust(os.Lstat(lock)).Mode().Perm()
+			restore := func() { snapMustDo(os.Chmod(lock, original)) }
+			t.Cleanup(restore)
+			snapMustDo(os.Chmod(lock, mode))
+			managed := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
+			if !slices.ContainsFunc(managed.Blockers, func(blocker InventoryBlocker) bool {
+				return blocker.Kind.refusedKind() == "unreadable_checkout"
+			}) {
+				t.Errorf("managed blockers %v, want unreadable_checkout", managed.Blockers)
+			}
+			snapGit(r.checkout, "remote", "rename", "origin", "kept")
+			preview := func() ([]string, []string) {
+				inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
+				kept := snapMust(SessionInventory(fileGit{}, inputs))["root"]
+				if !kept.InPlaceOnly {
+					t.Fatalf("checkout not kept in place: %+v", kept)
+				}
+				var paths []string
+				for _, path := range kept.Untracked {
+					paths = append(paths, path.Path)
+				}
+				return paths, kept.Notices
+			}
+			got, notices := preview()
+			restore()
+			want, _ := preview()
+			if len(notices) == 0 || !slices.Equal(got, want) || !slices.Contains(want, "replaced/") || !slices.Contains(want, "link/") {
+				t.Errorf("retained preview %q (notices %q), want %q as once readable, with replaced/ and link/", got, notices, want)
+			}
+		})
+	}
+}

@@ -1707,27 +1707,13 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 		savedRefs[name] = oid
 		nonCommitTip = nonCommitTip || kind != "commit"
 	}
-	stashPresent, err := runGit(runner, repository, []string{"show-ref", "--verify", "--quiet", "refs/stash"}, nil)
+	stash, err := readStash(runner, repository)
 	if err != nil {
 		return cloneRefState[B]{}, err
 	}
 	var stashStack []core.SavedStashEntry
-	switch stashPresent.Status {
-	case 0:
-		reflog, err := gitText(runner, repository, []string{"reflog", "show", "--format=%H%x09%gs", "refs/stash", "--"})
-		if err != nil {
-			return cloneRefState[B]{}, err
-		}
-		for _, line := range gitLines(reflog) {
-			commit, message, found := strings.Cut(line, "\t")
-			if !found {
-				return cloneRefState[B]{}, errors.New("malformed stash reflog")
-			}
-			stashStack = append(stashStack, core.SavedStashEntry{Commit: commit, Message: message})
-		}
-	case 1:
-	default:
-		return cloneRefState[B]{}, gitFailure("inspect clone stash", &stashPresent)
+	for _, entry := range stash {
+		stashStack = append(stashStack, core.SavedStashEntry(entry))
 	}
 	var temporaryRefs []string
 	captureID, err := core.NewSessionID()
@@ -3658,13 +3644,7 @@ func restoreGitSnapshotForSessionWithOptions(
 		if restoreContents {
 			for index := len(metadata.StashStack) - 1; index >= 0; index-- {
 				entry := metadata.StashStack[index]
-				if _, err := gitBytes(runner, repository, []string{"cat-file", "-e", entry.Commit}, nil,
-					"verify saved stash commit"); err != nil {
-					return nil, err
-				}
-				if _, err := gitBytes(runner, repository,
-					[]string{"update-ref", "--create-reflog", "-m", entry.Message, "refs/stash", entry.Commit}, nil,
-					"restore saved stash entry"); err != nil {
+				if err := storeStash(runner, repository, entry.Commit, entry.Message); err != nil {
 					return nil, err
 				}
 			}
@@ -4656,9 +4636,20 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 //
 // `git diff` would write the refreshed index to the checkout. Submodules are
 // ignored because a damaged one must not stop the listing of the other files.
+//
+// When Git cannot compare the index with the disk, the repositories are
+// looked for at every path the index holds, and the refusal is returned with
+// them.
 func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
-	scan, err := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}},
-		"list the tracked files that are gone")
+	action := "list the tracked files that are gone"
+	scan, err := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}}, action)
+	if unreadable, ok := errors.AsType[*unreadableCheckoutError](err); ok {
+		found, err := repositoriesInPlaceOfIndexFiles(runner, checkout, action)
+		if err != nil {
+			return nil, err
+		}
+		return found, unreadable
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -4696,22 +4687,64 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 			continue
 		}
 		seen[path] = true
-		directory := gitJoin(checkout, path)
 		metadata, err := gitWorktreeEntry(checkout, path)
 		if err != nil {
 			return nil, fmt.Errorf("look for a repository in place of a tracked file: %w", err)
 		}
-		if metadata == nil {
-			continue
-		}
-		// Git cannot list what is in a directory that cannot be read either, so
-		// it needs the same consent.
-		nested, err := isNestedRepository(directory, metadata)
-		if nested || err != nil {
+		if repositoryInPlaceOfFile(checkout, path, metadata) {
 			found = append(found, path+"/")
 		}
 	}
 	return found, nil
+}
+
+// repositoriesInPlaceOfIndexFiles is repositoriesInPlaceOfFiles without
+// Git's comparison: it looks up each path the index holds that Git's scans
+// look up, other than a submodule. A path in a folder that cannot be searched
+// is left out; the scan's refusal names that folder or the submodule that
+// stopped Git.
+func repositoriesInPlaceOfIndexFiles(runner GitCommandRunner, checkout string, action string) ([]string, error) {
+	listing, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "-z"}}, action)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := scannedIndexEntries(listing.Stdout, action)
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	for _, entry := range entries {
+		if entry.hidden || entry.gitlink {
+			continue
+		}
+		path, err := core.FromGitBytes(entry.raw)
+		if err != nil {
+			return nil, err
+		}
+		metadata, err := gitWorktreeEntry(checkout, path)
+		switch {
+		case errors.Is(err, fs.ErrPermission):
+			continue
+		case err != nil:
+			return nil, fmt.Errorf("look for a repository in place of a tracked file: %w", err)
+		}
+		if repositoryInPlaceOfFile(checkout, path, metadata) {
+			found = append(found, path+"/")
+		}
+	}
+	return found, nil
+}
+
+// repositoryInPlaceOfFile is whether a repository stands at the tracked
+// path, whose entry metadata describes, or nil when nothing is there. Git
+// cannot list what is in a directory that cannot be read either, so that
+// needs the same consent.
+func repositoryInPlaceOfFile(checkout string, path string, metadata fs.FileInfo) bool {
+	if metadata == nil {
+		return false
+	}
+	nested, err := isNestedRepository(gitJoin(checkout, path), metadata)
+	return nested || err != nil
 }
 
 // HiddenTrackedPaths lists the tracked paths whose index flags

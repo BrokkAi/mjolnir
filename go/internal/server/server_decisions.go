@@ -62,9 +62,6 @@ func decisionResponseError(ctx context.Context, err error) error {
 		return newApiError(http.StatusBadRequest, budget.Error())
 	}
 	if refusal, ok := core.RefusalOf(err); ok && refusal.Kind() == core.RefusalKindPrecondition {
-		if code, ok := refusal.Code(); ok && code == DaemonHandoffCode {
-			return apiErrorFromFailure(ApiFailureHandoff())
-		}
 		return apiErrorWording(http.StatusConflict, refusal)
 	}
 	var invalid core.InvalidDecisionResponse

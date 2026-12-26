@@ -2122,31 +2122,56 @@ func TestIntegrationReviewLegacyGitPreservesQuotedNestedWorktreePaths(t *testing
 // Hard-won: 1d7cc60a7: consecutive identical stash OIDs did not create consecutive reflog entries.
 func TestRestoreEdgeAdjacentStashEntriesPreserveEveryOIDAndMessage(t *testing.T) {
 	t.Parallel()
-	root := newSnapRepo(t)
-	snapMustDo(os.WriteFile(filepath.Join(root.checkout, "file"), []byte("stash A\n"), 0o644))
-	a := snapGit(root.checkout, "stash", "create")
-	snapMustDo(os.WriteFile(filepath.Join(root.checkout, "file"), []byte("stash B\n"), 0o644))
-	b := snapGit(root.checkout, "stash", "create")
-	snapGit(root.checkout, "stash", "store", "-m", "oldest A", a)
-	for _, message := range []string{"middle A", "newest A"} {
-		snapGit(root.checkout, "stash", "store", "-m", "temporary B", b)
-		snapGit(root.checkout, "stash", "store", "-m", message, a)
-		snapGit(root.checkout, "stash", "drop", "stash@{1}")
+	formats := []string{"sha1"}
+	if gitClonesEmptySHA256() {
+		formats = append(formats, "sha256")
 	}
-	snapGit(root.checkout, "reset", "--hard", "HEAD")
-	before := snapMust(readStash(fileGit{}, root.checkout))
-	if len(before) != 3 {
-		t.Fatalf("stash %+v", before)
-	}
-	for _, entry := range before {
-		if entry.Commit != a {
-			t.Fatalf("stash %+v", before)
-		}
-	}
-	snapshot := root.capture(CheckoutOwnershipManaged())
-	restored := root.restore(snapshot)
-	if got := snapMust(readStash(fileGit{}, restored)); !reflect.DeepEqual(got, before) {
-		t.Fatalf("restored stash %+v != %+v", got, before)
+	for _, format := range formats {
+		t.Run(format, func(t *testing.T) {
+			t.Parallel()
+			root := newSnapRepoWithFormat(t, format)
+			snapMustDo(os.WriteFile(filepath.Join(root.checkout, "file"), []byte("stash A\n"), 0o644))
+			a := snapGit(root.checkout, "stash", "create")
+			snapMustDo(os.WriteFile(filepath.Join(root.checkout, "file"), []byte("stash B\n"), 0o644))
+			b := snapGit(root.checkout, "stash", "create")
+			// `git stash store` cannot store a SHA-256 stash (#3049).
+			store := func(message, commit string) {
+				arguments := []string{"update-ref", "--create-reflog"}
+				if message != "" {
+					arguments = append(arguments, "-m", message)
+				}
+				snapGit(root.checkout, append(arguments, "refs/stash", commit)...)
+			}
+			store("oldest A", a)
+			for _, message := range []string{"", "newest A"} {
+				store("temporary B", b)
+				store(message, a)
+				snapGit(root.checkout, "stash", "drop", "stash@{1}")
+			}
+			snapGit(root.checkout, "reset", "--hard", "HEAD")
+			before := snapMust(readStash(fileGit{}, root.checkout))
+			if len(before) != 3 || before[1].Message != "" {
+				t.Fatalf("stash %+v", before)
+			}
+			for _, entry := range before {
+				if entry.Commit != a {
+					t.Fatalf("stash %+v", before)
+				}
+			}
+			snapshot := root.capture(CheckoutOwnershipManaged())
+			restored := root.restore(snapshot)
+			if got := snapMust(readStash(fileGit{}, restored)); !reflect.DeepEqual(got, before) {
+				t.Fatalf("restored stash %+v != %+v", got, before)
+			}
+			// update-ref stores any object; one that is no commit would hide
+			// the whole stash from Git.
+			if err := storeStash(fileGit{}, restored, snapGit(restored, "rev-parse", "HEAD^{tree}"), "a tree"); err == nil {
+				t.Fatal("stored a tree in the stash")
+			}
+			if got := snapMust(readStash(fileGit{}, restored)); !reflect.DeepEqual(got, before) {
+				t.Fatalf("stash after a refused entry %+v != %+v", got, before)
+			}
+		})
 	}
 }
 

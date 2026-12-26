@@ -239,6 +239,10 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 		s.parkQuestionWorked(event.ParkWork)
 	}
 	oldID, oldOrdinal, oldKnown := s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown
+	oldEscapeItem, oldEscape := s.ReplyEscapeItem, s.ReplyEscape
+	if ClosesAssistantMessage(update) {
+		s.closeUnnamedReplyEscape()
+	}
 	if event.RatingItem != "" {
 		s.observeMessage(event, ordinal, at)
 	}
@@ -265,20 +269,23 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 
 	if update.Kind == acpschema.SessionUpdateKindAgentMessageChunk && update.AgentMessageChunk != nil && !event.Quiet {
 		chunk := update.AgentMessageChunk
-		if s.Execution != RelayExecutionStateIdle && chunk.Content.Kind == acpschema.ContentBlockKindText && chunk.Content.Text != nil && strings.TrimSpace(chunk.Content.Text.Text) != "" {
-			if event.RatingItem != "" {
-				s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.RatingItem, ordinal, true
-			} else if chunk.MessageID != nil {
-				nextID := "agent:" + string(*chunk.MessageID)
-				if s.LastReplyItemID != nextID || !s.LastReplyItemKnown {
-					s.LastReplyItemOrdinal = ordinal
-				}
-				s.LastReplyItemID, s.LastReplyItemKnown = nextID, true
-			} else {
-				s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = "", 0, false
-			}
-		}
 		if chunk.Content.Kind == acpschema.ContentBlockKindText && chunk.Content.Text != nil {
+			item := event.RatingItem
+			if item == "" && chunk.MessageID != nil {
+				item = "agent:" + string(*chunk.MessageID)
+			}
+			if s.continueReplyText(item, chunk.Content.Text.Text) && s.Execution != RelayExecutionStateIdle {
+				if event.RatingItem != "" {
+					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.RatingItem, ordinal, true
+				} else if chunk.MessageID != nil {
+					if s.LastReplyItemID != item || !s.LastReplyItemKnown {
+						s.LastReplyItemOrdinal = ordinal
+					}
+					s.LastReplyItemID, s.LastReplyItemKnown = item, true
+				} else {
+					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = "", 0, false
+				}
+			}
 			var messageID *string
 			if event.RatingItem != "" {
 				// Keep the raw provider ID for question lookup. For an
@@ -300,7 +307,33 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 		// Trailing chunks have no later turn-completion event.
 		s.queueMessage()
 	}
-	return oldID != s.LastReplyItemID || oldOrdinal != s.LastReplyItemOrdinal || oldKnown != s.LastReplyItemKnown || event.RatingItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
+	return oldID != s.LastReplyItemID || oldOrdinal != s.LastReplyItemOrdinal || oldKnown != s.LastReplyItemKnown ||
+		oldEscapeItem != s.ReplyEscapeItem || oldEscape != s.ReplyEscape || event.RatingItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
+}
+
+// continueReplyText adds a text chunk of reply item ("" when it has no name)
+// and reports whether the chunk draws anything (VisibleTextBlank). An escape
+// sequence the reply's text left open continues into the chunk, so a reply is
+// judged the same however it was split into chunks.
+func (s *RelaySnapshot) continueReplyText(item, text string) bool {
+	if s.ReplyEscapeItem == item {
+		text = s.ReplyEscape + text
+	}
+	s.ReplyEscapeItem, s.ReplyEscape = item, trailingOpenEscape(text)
+	if s.ReplyEscape == "" {
+		s.ReplyEscapeItem = ""
+	}
+	return !VisibleTextBlank(text)
+}
+
+// closeUnnamedReplyEscape ends a reply without a name: the transcript starts
+// a new message for the next unnamed text, so an escape the reply left open
+// does not continue into it. A named reply keeps its escape, because the
+// transcript joins every fragment of one provider id.
+func (s *RelaySnapshot) closeUnnamedReplyEscape() {
+	if s.ReplyEscapeItem == "" {
+		s.ReplyEscape = ""
+	}
 }
 
 func (s *RelaySnapshot) ApplyElicitationRequested(request *ElicitationRequest) {

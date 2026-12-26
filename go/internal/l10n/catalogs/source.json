@@ -2570,6 +2570,11 @@
         "internal/core/elicitation.go"
       ]
     },
+    "%s\n    %s": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
     "%s\n%s": {
       "in": [
         "internal/client/transcript.go",
@@ -28381,8 +28386,7 @@
     "the Mjolnir daemon is being replaced by an upgrade; ask again": {
       "in": [
         "internal/daemon/daemon_purge.go",
-        "internal/server/server_api_failure.go",
-        "internal/server/server_handlers.go"
+        "internal/server/server_api_failure.go"
       ]
     },
     "the Mjolnir daemon was left running; %d session did not stop:\n  %s": {
@@ -30226,12 +30230,22 @@
         "internal/review/review.go"
       ]
     },
+    "…[finding truncated]…": {
+      "in": [
+        "internal/reviewhost/review_host_override_push.go"
+      ]
+    },
     "…[head commit truncated]…": {
       "in": [
         "internal/review/review.go"
       ]
     },
     "…[overridden findings truncated]…": {
+      "in": [
+        "internal/reviewhost/review_host_override_push.go"
+      ]
+    },
+    "…[override reason truncated]…": {
       "in": [
         "internal/reviewhost/review_host_override_push.go"
       ]
