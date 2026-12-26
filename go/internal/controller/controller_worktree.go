@@ -849,8 +849,10 @@ type sourceOriginBranches struct {
 	// all is every ref that holds one of origin's branches, in Git's
 	// order by name.
 	all []string
+	// commits maps each ref in refs to the commit it held when listed.
+	commits map[string]string
 	// head is the branch origin's cached HEAD shows (core.CachedRemoteHead)
-	// when refs holds it, or empty.
+	// when refs holds it and its name is UTF-8 text, or empty.
 	head string
 }
 
@@ -870,7 +872,7 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 	}
 	// A broken symref is left out, with a warning on standard error.
 	listCommand := managedGitCommand(core.SshTrafficClassControl, target, repository,
-		append([]string{"for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)", "--", "refs/remotes/origin/HEAD"}, prefixes...),
+		append([]string{"for-each-ref", "--format=%(refname)%00%(symref)%00%(objecttype)%00%(objectname)", "--", "refs/remotes/origin/HEAD"}, prefixes...),
 		"read cached origin branches")
 	listed, err := executor.Execute(&listCommand)
 	if err != nil {
@@ -879,18 +881,20 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 	if listed.Status != 0 {
 		return sourceOriginBranches{}, fmt.Errorf("read cached origin branches failed with status %d: %s", listed.Status, strings.TrimSpace(lossyText(listed.Stderr)))
 	}
-	branches := sourceOriginBranches{refs: map[string]string{}}
+	branches := sourceOriginBranches{refs: map[string]string{}, commits: map[string]string{}}
 	// Patterns can overlap.
 	seen := map[string]bool{}
 	for _, line := range strings.Split(string(listed.Stdout), "\n") {
 		fields := strings.Split(line, "\x00")
-		if len(fields) != 3 || seen[fields[0]] {
+		if len(fields) != 4 || seen[fields[0]] {
 			continue
 		}
-		name, symref, kind := fields[0], fields[1], fields[2]
+		name, symref, kind, commit := fields[0], fields[1], fields[2], fields[3]
 		seen[name] = true
 		if symref != "" {
-			if head, ok := core.CachedRemoteHead(specs, "origin", symref); ok && name == "refs/remotes/origin/HEAD" {
+			// The default branch becomes a session's branch, which is
+			// text; another one is asked of the remote instead.
+			if head, ok := core.CachedRemoteHead(specs, "origin", symref); ok && name == "refs/remotes/origin/HEAD" && utf8.ValidString(head) {
 				branches.head = head
 			}
 			continue
@@ -904,6 +908,7 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 			branches.all = append(branches.all, name)
 			if _, held := branches.refs[branch]; !held {
 				branches.refs[branch] = name
+				branches.commits[name] = commit
 			}
 		}
 	}
@@ -3655,17 +3660,21 @@ func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedW
 	// Dissociation copies objects reachable from the clone's own refs, not
 	// source-only remote refs whose objects live in an alternate store.
 	// Fetch their objects and refs together from the trusted local seed.
-	// Thousands of branches can exceed the command-line limit, so the
-	// refspecs go on standard input.
+	// Each branch is fetched by the commit the listing read, so a ref the
+	// source hides from upload-pack (`uploadpack.hideRefs`) or prunes
+	// meanwhile cannot fail the fetch; protocol version 2 accepts any
+	// object the source holds. Thousands of branches can exceed the
+	// command-line limit, so the refspecs go on standard input.
 	var refspecs strings.Builder
 	for _, branch := range slices.Sorted(maps.Keys(origin.refs)) {
-		refspecs.WriteString("+" + origin.refs[branch] + ":refs/remotes/origin/" + branch + "\n")
+		refspecs.WriteString("+" + origin.commits[origin.refs[branch]] + ":refs/remotes/origin/" + branch + "\n")
 	}
 	fetch := managedGitCommand(
 		core.SshTrafficClassBulk,
 		checkout.Target,
 		staging,
 		[]string{
+			"-c", "protocol.version=2",
 			"fetch",
 			"--no-write-fetch-head",
 			"--no-tags",
@@ -3684,7 +3693,7 @@ func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedW
 	if _, err := targets.CheckOutput(&fetch, output); err != nil {
 		return err
 	}
-	if origin.head != "" && utf8.ValidString(origin.head) {
+	if origin.head != "" {
 		preserve := managedGitCommand(
 			core.SshTrafficClassControl,
 			checkout.Target,

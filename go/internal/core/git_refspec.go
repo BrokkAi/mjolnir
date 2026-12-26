@@ -137,10 +137,10 @@ func ParseFetchRefspecs(output *CommandOutput) (map[string][]string, error) {
 		}
 		return nil, fmt.Errorf("read Git fetch refspecs failed: %s", detail)
 	}
-	text, err := decodeUTF8(output.Stdout, "decode Git fetch refspecs")
-	if err != nil {
-		return nil, err
-	}
+	// A refspec can name a ref that is not UTF-8, and dropping one could
+	// leave a ref uncontested or a branch not negated, so the bytes are
+	// kept as they are.
+	text := string(output.Stdout)
 	// Each entry is `key\nvalue\0`; a key set without a value has no
 	// newline and no refspec.
 	for _, entry := range strings.Split(strings.TrimSuffix(text, "\x00"), "\x00") {

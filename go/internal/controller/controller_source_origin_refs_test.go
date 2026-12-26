@@ -165,6 +165,12 @@ func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
 			setup: cacheNamespaceOnly,
 		},
 		{
+			// The seed fetches each branch by its commit.
+			name:  "refs the source hides from upload-pack",
+			setup: [][]string{{"config", "uploadpack.hideRefs", "refs/remotes/"}},
+			head:  "master",
+		},
+		{
 			name:  "a custom namespace under origin's own name",
 			clone: []string{"-c", "remote.origin.fetch=+refs/heads/*:refs/remotes/origin/mirror/*"},
 			setup: [][]string{
