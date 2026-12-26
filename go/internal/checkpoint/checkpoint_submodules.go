@@ -152,10 +152,10 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 
 // submoduleCheckedOut reports whether the submodule at link in checkout was
 // ever checked out, which is whether Git finds link/.git. A folder that cannot
-// be searched, or a .git file, a .git folder or the Git directory a .git file
-// names that Git cannot read, hides the answer, and the submodule may hold
-// work, so that is an unreadable checkout rather than a submodule never
-// checked out.
+// be searched, or a .git file, a .git folder, the Git directory a .git file
+// names or the common folder its commondir names that Git cannot read, hides
+// the answer, and the submodule may hold work, so that is an unreadable
+// checkout rather than a submodule never checked out.
 func submoduleCheckedOut(checkout string, link string) (bool, error) {
 	gitFile := gitJoin(link, ".git")
 	metadata, err := gitWorktreeEntry(checkout, gitFile)
@@ -205,13 +205,14 @@ func submoduleCheckedOut(checkout string, link string) (bool, error) {
 // gitlink marked skip-worktree or assume-unchanged, and looks up each stage
 // of a conflicted one.
 //
-// Git also stops where it resolves a submodule's HEAD through a packed-refs
-// it cannot read (#3107), which depends on how Git follows HEAD and the refs
-// it names. Rather than predict that, Git is asked (gitStopsAtGitlink): for
-// a submodule whose Git directory refuses a read, the submodule is refused
-// when a comparison limited to its gitlink stops and the same comparison of
-// no entry does not. Any other refusal is left to the scan and to the
-// submodule checks.
+// Git also stops where it cannot read a submodule's commondir or find the
+// folder it names (#3057), and where it resolves a submodule's HEAD through
+// a packed-refs it cannot read (#3107), which depends on how Git follows HEAD
+// and the refs it names. Rather than predict that, Git is asked
+// (gitStopsAtGitlink): for a submodule whose Git directory refuses a read,
+// the submodule is refused when a comparison limited to its gitlink stops
+// and the same comparison of no entry does not. Any other refusal is left to
+// the scan and to the submodule checks.
 //
 // A status that compares submodules runs another in each one it looks up, at
 // every level, and stops with its own error at any whose .git it cannot
