@@ -2135,6 +2135,56 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	}
 }
 
+// An interrupted storeStash can leave refs/stash on a tree. A tree is not a
+// stash, so a clone snapshot never records it and still restores. Whether
+// Git lists the entries under such a tip is not relied on.
+func TestManagedCloneSnapshotSkipsAStashRefOnATree(t *testing.T) {
+	t.Parallel()
+	for _, overEntries := range []bool{false, true} {
+		directory := t.TempDir()
+		origin := filepath.Join(directory, "origin")
+		initializeRepository(t, origin)
+		commitFile(t, origin, "tracked.txt", []byte("base\n"), "base")
+		base := gitLine(origin, "rev-parse", "HEAD")
+		source := cloneRepository(t, directory, origin, "source")
+		real := map[string]bool{}
+		if overEntries {
+			for _, content := range []string{"first stash\n", "second stash\n"} {
+				archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte(content))
+				git(source, "stash", "push", "-q", "-m", content)
+				real[gitLine(source, "rev-parse", "refs/stash")] = true
+			}
+		}
+		tree := gitLine(source, "rev-parse", "HEAD^{tree}")
+		if overEntries {
+			// storeStash's hop before it adds a repeated entry.
+			tree = gitLine(source, "rev-parse", "refs/stash^{tree}")
+		}
+		git(source, "update-ref", "refs/stash", tree)
+
+		snapshot, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
+			ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(base),
+		})
+		if err != nil {
+			t.Fatalf("over entries %v: %v", overEntries, err)
+		}
+		for _, entry := range snapshot.Metadata.StashStack {
+			if !real[entry.Commit] {
+				t.Fatalf("over entries %v: stash stack %q holds %s, not a stash", overEntries, snapshot.Metadata.StashStack, entry.Commit)
+			}
+		}
+		destination := cloneRepository(t, directory, origin, "restored")
+		if err := RestoreGitSnapshot(SystemGit{}, destination, &snapshot); err != nil {
+			t.Fatalf("over entries %v: %v", overEntries, err)
+		}
+		for index, entry := range snapshot.Metadata.StashStack {
+			if got := gitLine(destination, "rev-parse", fmt.Sprintf("refs/stash@{%d}", index)); got != entry.Commit {
+				t.Fatalf("over entries %v: refs/stash@{%d} = %q, want %s", overEntries, index, got, entry.Commit)
+			}
+		}
+	}
+}
+
 // A stash ref whose reflog has expired is still the stash `git stash apply`
 // uses, so a clone snapshot keeps it, as a workspace snapshot does.
 func TestManagedCloneSnapshotKeepsAStashRefWithoutReflogEntries(t *testing.T) {

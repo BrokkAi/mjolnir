@@ -1456,7 +1456,9 @@ func namedStash(runner GitCommandRunner, checkout string) ([]namedStashEntry, er
 		}
 		entries = append(entries, namedStashEntry{name, SnapshotStashEntry{Commit: commit, Message: message}})
 	}
-	current, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "refs/stash"}, nil)
+	// Only a commit tip is a stash entry: an interrupted storeStash can leave
+	// refs/stash on a tree, which restore would refuse.
+	current, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "refs/stash^{commit}"}, nil)
 	if err != nil {
 		return nil, err
 	}
