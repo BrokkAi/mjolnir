@@ -126,12 +126,12 @@ func TestNewSessionReviewRefusesMuseCodeACPASecondWorkspaceRoot(t *testing.T) {
 		assertMuseAllowed(t, museReviewDashboard(t, "muse-native-1", "podman", "pair", museMounts()))
 	})
 	t.Run("Auto provider drawing Muse Code", func(t *testing.T) {
-		// The draw on leaving the profile step, repeated for the target, names
-		// the profile the review checks.
+		// Profile and Target both pick ACP before the project is chosen.
 		dashboard := museReviewDashboard(t, "muse-1", "podman", "pair", nil)
 		museBack(t, dashboard, WizardStepProfile)
 		wizard := newWizard(dashboard)
 		wizard.focusedProvider = newWizardProviderForProfile(dashboard, "muse-1")
+		wizard.bundle = "hel"
 		for range 2 {
 			dashboard.mode = ModeDashboard{}
 			draw, ok := dashboard.advanceNewWizard(wizard).(DashboardActionSelectProviderProfile)
@@ -140,12 +140,66 @@ func TestNewSessionReviewRefusesMuseCodeACPASecondWorkspaceRoot(t *testing.T) {
 			}
 			dashboard.ApplyProviderProfileSelection(draw.Generation, "muse-1", nil)
 		}
+		wizard.bundle = "pair"
 		museAdvance(t, dashboard)
-		assertMuseBlocked(t, dashboard, museProjectConflict)
+		draw := func(mounts bool) uint64 {
+			action, _ := dashboard.TakePrerequisiteCheck()
+			check, ok := action.(DashboardActionSelectProviderProfile)
+			if !ok || check.Request.BundleID != "pair" || check.Request.HasAdditionalMounts != mounts || check.Request.ProfileID == nil || *check.Request.ProfileID != "muse-1" {
+				t.Fatalf("want workspace redraw, got %#v", action)
+			}
+			return check.Generation
+		}
+		dashboard.ApplyProviderProfileSelection(draw(false), "", errors.New("offline"))
+		if _, ok := dashboard.TakePrerequisiteCheck(); ok {
+			t.Fatal("retried without input")
+		}
+		wzContains(t, museReviewText(dashboard), "Retry")
+		dashboard.preflightCreateSessionAction(wizard)
+		wizard.mounts.mounts = museMounts()
+		late := draw(true)
+		wizard.mounts.mounts = nil
+		dashboard.ApplyProviderProfileSelection(late, "muse-native-1", nil)
+		if wizard.profile.ID != "muse-1" {
+			t.Fatal("accepted stale reply")
+		}
+		wizard.mounts.mounts = museMounts()
+		dashboard.ApplyProviderProfileSelection(draw(true), "muse-native-1", nil)
+		assertMuseAllowed(t, dashboard)
+		// The same project ID can now describe different repositories.
+		configuration := *dashboard.config.Get()
+		configuration.Bundles = maps.Clone(configuration.Bundles)
+		configuration.Bundles["pair"] = configuration.Bundles["hel"]
+		dashboard.SetConfig(configuration)
+		action, _ := dashboard.TakePrerequisiteCheck()
+		recheck, ok := action.(DashboardActionSelectProviderProfile)
+		if !ok || recheck.Request.ProfileID == nil || *recheck.Request.ProfileID != "muse-native-1" {
+			t.Fatalf("reload should recheck the native account, got %#v", action)
+		}
+		dashboard.ApplyProviderProfileSelection(recheck.Generation, "muse-native-1", nil)
+		assertMuseAllowed(t, dashboard)
+		dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), wzRemoteHel(), nil)
+		create := dashboard.preflightCreateSessionAction(wizard).(DashboardActionCreateSession)
+		if create.ProfileID != "muse-native-1" || len(create.AdditionalMounts) != 1 {
+			t.Fatalf("wrong launch %#v", create)
+		}
 	})
 	t.Run("bare target", func(t *testing.T) {
 		// A bare target opens one directory and sends no attached directories.
-		assertMuseAllowed(t, museReviewDashboard(t, "muse-1", "machine", "", museMounts()))
+		dashboard := museReviewDashboard(t, "muse-1", "machine", "", museMounts())
+		assertMuseAllowed(t, dashboard)
+		museBack(t, dashboard, WizardStepProfile)
+		wizard := newWizard(dashboard)
+		wizard.focusedProvider = newWizardProviderForProfile(dashboard, "muse-1")
+		dashboard.mode = ModeDashboard{}
+		draw := dashboard.advanceNewWizard(wizard).(DashboardActionSelectProviderProfile)
+		dashboard.ApplyProviderProfileSelection(draw.Generation, "muse-1", nil)
+		wizard.bundle = "pair"
+		dashboard.mode = ModeDashboard{}
+		draw = dashboard.advanceNewWizard(wizard).(DashboardActionSelectProviderProfile)
+		if draw.Request.BundleID != "" || draw.Request.HasAdditionalMounts {
+			t.Fatalf("bare draw sent workspace: %#v", draw.Request)
+		}
 	})
 }
 

@@ -42,7 +42,7 @@ func (d *DashboardState) advanceNewWizard(wizard *NewWizard) DashboardAction {
 			d.mode = ModeNew{wizard}
 			return DashboardActionNone{}
 		}
-		d.invalidateSessionPreflight()
+		d.invalidateNewRemotePreflight(wizard)
 		generation := d.SessionPreflightGeneration()
 		wizard.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: *request}
 		d.profileSelection = profileSelectionNotice{generation, d.notices.Set(l10n.T("Selecting profile…"))}
@@ -226,7 +226,12 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 	}
 	if err != nil {
-		d.notices.Set(l10n.F("Could not select profile: %s", err))
+		message := l10n.F("Could not select profile: %s", err)
+		if wizard.step == WizardStepReview {
+			wizard.remotePreflightError = &message
+		} else {
+			d.notices.Set(message)
+		}
 		d.mode = wizard
 		return DashboardActionNone{}
 	}
@@ -236,9 +241,15 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 	}
 	wizard.setProfileChoice(profileChoiceProfile(profileID))
 	if provider != nil {
-		wizard.resolvedProfile = &newWizardResolvedProfile{id: profileID, provider: provider}
+		// The next request pins the returned account, even if it replaced the old pin.
+		asked.ProfileID = &profileID
+		wizard.resolvedProfile = &newWizardResolvedProfile{id: profileID, provider: provider, confirmed: asked, revision: d.config.Revision()}
 	}
 	wizard.subagents.refreshCreateFromState(profileID, provider, d.config.Get(), d.state.Get())
+	if wizard.step == WizardStepReview {
+		d.mode = wizard
+		return DashboardActionNone{}
+	}
 	return d.advanceNewWizardStep(wizard.NewWizard)
 }
 
@@ -291,6 +302,11 @@ func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) Dashboa
 	config := d.config.Get()
 	targetTemplateID := wizard.target
 	target, present := config.Targets[targetTemplateID]
+	if wizard.providerSelectionRequest(d) != nil {
+		wizard.remotePreflightError = nil
+		d.mode = ModeNew{wizard}
+		return DashboardActionNone{}
+	}
 	if !present || len(d.museWorkspaceConflicts(wizard)) != 0 {
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
@@ -427,6 +443,14 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 		return nil, false
 	}
 	wizard := mode.NewWizard
+	// All paths to Review, including project creation and mount edits, must
+	// settle the provider before checking the workspace with that profile.
+	if wizard.step == WizardStepReview && wizard.providerSelectionRequest(d) != nil {
+		if wizard.SelectionPending() || wizard.remotePreflightError != nil {
+			return nil, false
+		}
+		return d.advanceNewWizard(wizard), true
+	}
 	if (wizard.step != WizardStepReview && wizard.step != WizardStepLaunching) ||
 		wizard.remotePreflightInFlight ||
 		wizard.remoteRepositories != nil ||
@@ -498,7 +522,7 @@ func (d *DashboardState) launchMounts(wizard WizardDraft) (sent, leftOut []core.
 func (d *DashboardState) museWorkspaceConflicts(wizard *NewWizard) []string {
 	config := d.config.Get()
 	target, ok := config.Targets[wizard.target]
-	if !ok || core.IsBareProjectTarget(target) {
+	if !ok || core.IsBareProjectTarget(target) || wizard.providerSelectionRequest(d) != nil {
 		return nil
 	}
 	profileID, _ := wizard.selectedProfileID(d)

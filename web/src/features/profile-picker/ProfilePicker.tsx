@@ -28,6 +28,7 @@ export function useProfilePicker(
   setProfileId: (id: string) => void,
   targetId: string,
   move?: { sessionId: string; catalogRevision: string },
+  workspace?: { bundleId: string; hasMounts: boolean } | null,
 ) {
   const [providers, setProviders] = useState<Record<string, QuotaProvider>>({});
   const [lookupError, setLookupError] = useState<string | null>(null);
@@ -39,10 +40,13 @@ export function useProfilePicker(
   const [retry, setRetry] = useState(0);
   const [autoProvider, setAutoProvider] = useState<QuotaProvider | null>(null);
   const [invalidated, setInvalidated] = useState<{ sessionId: string; choice: string } | null>(null);
-  const [resolution, setResolution] = useState<{ id: string; target: string; revision?: string; sessionId?: string; confirmed: boolean } | null>(null);
+  const bundleId = workspace?.bundleId;
+  const hasMounts = workspace?.hasMounts;
+  const [resolution, setResolution] = useState<{ id: string; target: string; bundleId?: string; hasMounts?: boolean; revision?: string; sessionId?: string; confirmed: boolean } | null>(null);
   const resolutionRef = useRef(resolution);
   resolutionRef.current = resolution;
-  const resolvedTarget = resolution?.confirmed && resolution.revision === catalogRevision && resolution.sessionId === moveSessionId
+  const resolvedTarget = resolution?.confirmed && resolution.revision === catalogRevision && resolution.sessionId === moveSessionId &&
+    resolution.bundleId === bundleId && resolution.hasMounts === hasMounts
     ? resolution.target : null;
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState<string[]>([]);
@@ -146,17 +150,17 @@ export function useProfilePicker(
     const request = ++generation.current;
     setError('');
     const previous = resolutionRef.current;
-    const pinnedId = moveSessionId && previous?.sessionId === moveSessionId &&
+    const pinnedId = previous && previous.sessionId === moveSessionId &&
       previous.target === targetId ? previous.id : null;
     selectProviderProfile({
       provider: autoProvider, profile_id: pinnedId, target_template_id: targetId || null,
-      ...(moveSessionId ? { move_session_id: moveSessionId } : {}),
+      ...(moveSessionId ? { move_session_id: moveSessionId } : { bundle_id: bundleId, has_additional_mounts: hasMounts }),
     }, controller.signal)
       .then(id => {
         if (!controller.signal.aborted && generation.current === request) {
-          if (pinnedId && id !== pinnedId) throw new Error(t('The selected account is no longer available.'));
+          if (moveSessionId && pinnedId && id !== pinnedId) throw new Error(t('The selected account is no longer available.'));
           setProfileId(id);
-          setResolution({ id, target: targetId, revision: catalogRevision, sessionId: moveSessionId, confirmed: true });
+          setResolution({ id, target: targetId, bundleId, hasMounts, revision: catalogRevision, sessionId: moveSessionId, confirmed: true });
         }
       })
       .catch(failure => {
@@ -166,7 +170,7 @@ export function useProfilePicker(
         }
       });
     return () => controller.abort();
-  }, [autoProvider, providerAvailable, choiceInvalid, targetId, retry, setProfileId, moveSessionId, catalogRevision, choice]);
+  }, [autoProvider, providerAvailable, choiceInvalid, targetId, bundleId, hasMounts, retry, setProfileId, moveSessionId, catalogRevision, choice]);
 
   useEffect(() => {
     const provider = providerForProfile(currentProviders, profileId);

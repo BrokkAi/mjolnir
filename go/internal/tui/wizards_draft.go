@@ -837,10 +837,15 @@ func (w *NewWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Di
 	if core.OffersAttachedDirectories(target) {
 		declareReviewAttachments(form, &w.mounts)
 	}
+	return w.reviewSubmitEnabled(dashboard, dashboard.museWorkspaceConflicts(w))
+}
+
+func (w *NewWizard) reviewSubmitEnabled(dashboard *DashboardState, conflicts []string) bool {
+	target := dashboard.config.Get().Targets[w.target]
 	_, checked := w.selectedWorktreeOptions()
-	ready := !core.IsBareProjectTarget(target) || checked || w.remotePreflightError != nil
+	ready := w.remotePreflightError != nil || (w.providerSelectionRequest(dashboard) == nil && (!core.IsBareProjectTarget(target) || checked))
 	_, subagentError := w.subagents.error()
-	return ready && !w.remotePreflightInFlight && !subagentError && len(dashboard.museWorkspaceConflicts(w)) == 0
+	return ready && !w.remotePreflightInFlight && !subagentError && len(conflicts) == 0
 }
 
 func (w *ResumeWizard) Step() WizardStep { return w.step }

@@ -221,8 +221,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [focusedBundleId, setFocusedBundleId] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState<boolean | null>(null);
   const [targetId, setTargetId] = useState('');
-  const picker = useProfilePicker(options?.profiles ?? EMPTY_PROFILES, profileId, setProfileId, targetId);
-  const { providers, loaded: providersLoaded, autoProvider, pending: providerPending } = picker;
   const [bundleId, setBundleId] = useState('');
   const [projectDirectory, setProjectDirectory] = useState('');
 
@@ -230,6 +228,25 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [sizeEdit, setSizeEdit] = useState<SizeEdit>();
   const [rememberFor, setRememberFor] = useState('');
   const [mounts, setMounts] = useState<AdditionalMount[]>([]);
+
+  const viewerTarget = useMemo<ViewerTarget | undefined>(
+    () => meta?.targets.find(target => target.id === targetId),
+    [meta, targetId],
+  );
+  const launchTarget = useMemo<LaunchTarget | undefined>(
+    () => options?.targets.find(target => target.id === targetId),
+    [options, targetId],
+  );
+  const requiresProjectDirectory =
+    launchTarget?.requires_project_directory ?? viewerTarget?.requires_project_directory ?? false;
+  const completeMounts = useMemo(
+    () => mounts.filter(mount => mount.source.trim() && mount.destination.trim()),
+    [mounts],
+  );
+
+  const picker = useProfilePicker(options?.profiles ?? EMPTY_PROFILES, profileId, setProfileId, targetId,
+    undefined, requiresProjectDirectory ? null : { bundleId, hasMounts: mounts.length > 0 });
+  const { providers, loaded: providersLoaded, autoProvider, pending: providerPending } = picker;
 
   const [preflight, setPreflight] = useState<PreflightNew | null>(null);
   const [preflightLoading, setPreflightLoading] = useState(false);
@@ -344,17 +361,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (first) setBundleId(first);
   }, [options, projects, bundleId, providersLoaded]);
 
-  const viewerTarget = useMemo<ViewerTarget | undefined>(
-    () => meta?.targets.find(target => target.id === targetId),
-    [meta, targetId],
-  );
   const viewerProfile = useMemo<ViewerProfile | undefined>(
     () => meta?.profiles.find(profile => profile.id === profileId),
     [meta, profileId],
-  );
-  const launchTarget = useMemo<LaunchTarget | undefined>(
-    () => options?.targets.find(target => target.id === targetId),
-    [options, targetId],
   );
   // An empty profile asks the daemon to pick among the configured primary models.
   const autoPrimary = !autoProvider && options?.primary_configured === true && profileId === '';
@@ -363,8 +372,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     [options, profileId],
   );
 
-  const requiresProjectDirectory =
-    launchTarget?.requires_project_directory ?? viewerTarget?.requires_project_directory ?? false;
   const resourceKind = viewerTarget?.resource_allocation_kind ?? 'fixed';
 
   // Latest session activity per bundle. The launch options cover stopped
@@ -437,11 +444,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const selectedBundle = bundleChoices.find(bundle => bundle.id === bundleId);
   const tabBundleId = filteredBundles.find(bundle => bundle.id === focusedBundleId)?.id ??
     filteredBundles.find(bundle => bundle.id === bundleId)?.id ?? filteredBundles[0]?.id;
-
-  const completeMounts = useMemo(
-    () => mounts.filter(mount => mount.source.trim() && mount.destination.trim()),
-    [mounts],
-  );
 
   /* ---------------------------------------------------------------------- */
   /* Sizing                                                                  */

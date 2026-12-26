@@ -544,12 +544,27 @@ func (w *NewWizard) providerSelectionRequest(dashboard *DashboardState) *client.
 		if provider := w.selectedProvider(dashboard); provider != nil {
 			return &client.ProviderProfileSelectionRequest{Provider: provider}
 		}
-	case WizardStepTarget:
+	case WizardStepTarget, WizardStepReview:
 		if resolved := w.resolvedProfile; resolved != nil {
 			id, target := resolved.id, w.target
-			return &client.ProviderProfileSelectionRequest{
+			request := &client.ProviderProfileSelectionRequest{
 				Provider: resolved.provider, ProfileID: &id, TargetTemplateID: &target,
 			}
+			// Before Bundle, the draft holds only a suggested project. It must
+			// not prevent reaching the page where a different one can be chosen.
+			if w.step == WizardStepTarget {
+				return request
+			}
+			if t, ok := dashboard.config.Get().Targets[target]; ok && !core.IsBareProjectTarget(t) {
+				request.BundleID = w.bundle
+				mounts, _ := dashboard.launchMounts(w)
+				request.HasAdditionalMounts = len(mounts) > 0
+			}
+			if resolved.revision == dashboard.config.Revision() &&
+				providerSelectionRequestsEqual(request, &resolved.confirmed) {
+				return nil
+			}
+			return request
 		}
 	default:
 	}
@@ -625,8 +640,10 @@ func (w *NewWizard) selectedProfileLabel(dashboard *DashboardState) string {
 // newWizardResolvedProfile is the profile the daemon chose for a provider,
 // with that provider (Rust's `(String, QuotaProvider)`).
 type newWizardResolvedProfile struct {
-	id       string
-	provider core.QuotaProvider
+	confirmed client.ProviderProfileSelectionRequest
+	revision  uint64
+	id        string
+	provider  core.QuotaProvider
 }
 
 // effectiveExpandedProviders moves explicitly expanded resolving groups to
@@ -666,7 +683,7 @@ func (w *NewWizard) equal(other *NewWizard) bool {
 		maps.Equal(w.expandedProviders, other.expandedProviders) &&
 		w.focusedProvider == other.focusedProvider &&
 		wizardProviderSelectionsEqual(w.profileSelectionRequest, other.profileSelectionRequest) &&
-		wizardOptionalEqual(w.resolvedProfile, other.resolvedProfile) &&
+		wizardResolvedProfilesEqual(w.resolvedProfile, other.resolvedProfile) &&
 		w.bundle == other.bundle &&
 		w.target == other.target &&
 		w.profileStepSkipped == other.profileStepSkipped &&
@@ -700,6 +717,17 @@ func wizardProviderSelectionsEqual(left, right *ProviderSelection) bool {
 	}
 	return left.Generation == right.Generation && providerSelectionRequestsEqual(&left.Request, &right.Request) &&
 		left.ConfigRevision == right.ConfigRevision
+}
+
+// wizardResolvedProfilesEqual compares two resolved provider profiles by
+// value: the request each answered holds optional strings, which == would
+// compare by address.
+func wizardResolvedProfilesEqual(left, right *newWizardResolvedProfile) bool {
+	if left == nil || right == nil {
+		return left == nil && right == nil
+	}
+	return left.id == right.id && left.provider == right.provider && left.revision == right.revision &&
+		providerSelectionRequestsEqual(&left.confirmed, &right.confirmed)
 }
 
 // wizardOptionalEqual compares two Rust `Option<T>` values of a comparable T.
