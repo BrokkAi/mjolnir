@@ -640,6 +640,11 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		workerUpgrades.Observer(),
 		workspaces,
 	)
+	// Every exit stops the startup queues before the outer runner shuts the
+	// store writer down, including the early ones such as a failed HTTP API
+	// bind or start. The epilogues still stop them explicitly first, before
+	// cancelAndWaitLifecycles.
+	defer state.stopStartupQueues()
 	if err := state.initActivity(metadata.InstanceID, activity); err != nil {
 		return err
 	}
