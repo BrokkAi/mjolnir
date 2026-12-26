@@ -3466,13 +3466,24 @@ func (r *SessionRecord) KeptCheckout() bool {
 
 // KeptCheckoutRefusal is the refusal of an export or checkout read of a
 // session whose cleanup kept its checkout (KeptCheckout). It names the
-// target and, for a container or instance, the resource that holds the
-// checkout, so the person can copy the work out before Destroy deletes it.
+// target, the remote host that holds the checkout's storage
+// (SessionStoragePathsOf) and, for a container or instance, the resource,
+// so the person can copy the work out before Destroy deletes it, even when
+// the target's configuration has changed since. It names no paths, like
+// every export refusal.
 func (r *SessionRecord) KeptCheckoutRefusal() Refusal {
-	if resource := RecoveryResource(r.Target); resource != "" {
+	resource := RecoveryResource(r.Target)
+	host := SessionStoragePathsOf(r.Target, r.ID, nil).Host
+	switch {
+	case resource != "" && host != LocalStorageHost:
+		return RefusalPreconditionf("The only complete copy of session %s's work is the checkout that cleanup kept in %s on host %s for its stopped target %s, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which deletes it.", r.ID, resource, host, r.TargetTemplateID)
+	case resource != "":
 		return RefusalPreconditionf("The only complete copy of session %s's work is the checkout that cleanup kept in %s on its stopped target %s, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which deletes it.", r.ID, resource, r.TargetTemplateID)
+	case host != LocalStorageHost:
+		return RefusalPreconditionf("The only complete copy of session %s's work is the checkout that cleanup kept on host %s for its stopped target %s, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which deletes it.", r.ID, host, r.TargetTemplateID)
+	default:
+		return RefusalPreconditionf("The only complete copy of session %s's work is the checkout that cleanup kept on its stopped target %s, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which deletes it.", r.ID, r.TargetTemplateID)
 	}
-	return RefusalPreconditionf("The only complete copy of session %s's work is the checkout that cleanup kept on its stopped target %s, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which deletes it.", r.ID, r.TargetTemplateID)
 }
 
 // BorrowedRecoveryRefusal is why a sub-agent that works in another session's

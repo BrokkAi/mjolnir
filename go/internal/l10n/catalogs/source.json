@@ -19635,7 +19635,17 @@
         "internal/daemon/daemon_restart.go"
       ]
     },
+    "The only complete copy of session %s's work is the checkout that cleanup kept in %s on host %s for its stopped target %s, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which deletes it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
     "The only complete copy of session %s's work is the checkout that cleanup kept in %s on its stopped target %s, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which deletes it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "The only complete copy of session %s's work is the checkout that cleanup kept on host %s for its stopped target %s, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which deletes it.": {
       "in": [
         "internal/core/state.go"
       ]
