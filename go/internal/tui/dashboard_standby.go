@@ -242,14 +242,20 @@ func (d *DashboardState) NoticeNamingWorkspace(sessionID string, text string) st
 // (NoticeNamingWorkspace), so the notice itself fits one row (#3083); Recent
 // messages also names the session, which several launching at once need.
 // The log keeps the notice about each session even when two have the same
-// name, and drops only a repeat about the same session, such as a launch
-// showing the change it reported again.
+// name, and drops only a repeat about the same session.
 func (d *DashboardState) SetSessionNotice(sessionID string, text string) chat.NoticeID {
 	logged := text
 	if sessionID != "" {
 		logged = l10n.F("Session %s: %s", d.SessionNoticeTitle(sessionID), text)
 	}
 	return d.notices.SetWithLog(d.NoticeNamingWorkspace(sessionID, text), d.NoticeNamingWorkspace(sessionID, logged), sessionID)
+}
+
+// ShowSessionNoticeAgain puts a daemon notice about sessionID that
+// SetSessionNotice already showed back on the bar, worded as that showed it,
+// without a second entry in Recent messages.
+func (d *DashboardState) ShowSessionNoticeAgain(sessionID string, text string) chat.NoticeID {
+	return d.notices.ShowAgain(d.NoticeNamingWorkspace(sessionID, text))
 }
 
 // TransitionFailureKind is the durable transition that failed before it

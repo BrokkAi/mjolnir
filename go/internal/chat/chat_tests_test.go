@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -688,6 +689,34 @@ func TestAnOperationReachesOnlyItsOwnNotice(t *testing.T) {
 	}
 	notices.SetPersistentFailure(nil)
 	requireNoCurrent(t, notices)
+}
+
+// A notice shown again is already in the log, so the bar takes it and the log
+// does not; a fresh failure keeps the bar from it as from any routine notice.
+func TestANoticeShownAgainLeavesTheLog(t *testing.T) {
+	clock := time.Now()
+	notices := NewNoticesWithClock(func() time.Time { return clock })
+	notices.SetWithLog("No Git commit yet", "Session A: No Git commit yet", "a")
+	notices.Set("Launching B…")
+	logged := notices.History()
+
+	shown := notices.ShowAgain("No Git commit yet")
+	if id, text := notices.Shown(); shown == 0 || id != shown || text != "No Git commit yet" {
+		t.Fatalf("bar %d %q, want the notice shown again as %d", id, text, shown)
+	}
+	if history := notices.History(); !slices.Equal(history, logged) {
+		t.Fatalf("Recent messages %+v, want %+v", history, logged)
+	}
+
+	notices.SetFailure("Could not save the layout.")
+	logged = notices.History()
+	if refused := notices.ShowAgain("No Git commit yet"); refused != 0 {
+		t.Fatalf("ShowAgain returned %d over a fresh failure, want 0", refused)
+	}
+	requireCurrent(t, notices, "Could not save the layout.")
+	if history := notices.History(); !slices.Equal(history, logged) {
+		t.Fatalf("Recent messages %+v, want %+v", history, logged)
+	}
 }
 
 func TestAFreshFailureNoticeSurvivesRoutineBackgroundNotices(t *testing.T) {

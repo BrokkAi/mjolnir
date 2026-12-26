@@ -1905,16 +1905,29 @@ func (n Notices) Set(notice string) NoticeID {
 // leaves out so its message fits, such as the session a daemon notice is
 // about, Recent messages still says.
 func (n Notices) SetWithLog(notice, logged, sessionID string) NoticeID {
-	text, loggedText := core.SanitizeTerminalLine(notice), core.SanitizeTerminalLine(logged)
 	slot, unlock := n.lock()
 	defer unlock()
 	now := n.Now()
-	slot.record(loggedText, sessionID, now, false)
-	if slot.notice != nil && slot.notice.protected && now.Sub(slot.notice.setAt) < NoticeMinimumDisplay {
+	slot.record(core.SanitizeTerminalLine(logged), sessionID, now, false)
+	return slot.show(core.SanitizeTerminalLine(notice), now)
+}
+
+// ShowAgain is Set for a notice the log already holds: it puts notice back
+// on the bar and adds nothing to the log.
+func (n Notices) ShowAgain(notice string) NoticeID {
+	slot, unlock := n.lock()
+	defer unlock()
+	return slot.show(core.SanitizeTerminalLine(notice), n.Now())
+}
+
+// show puts text on the bar as a routine notice set at now, unless a fresh
+// failure keeps the bar; it then returns zero. The caller logs it.
+func (s *NoticeSlot) show(text string, now time.Time) NoticeID {
+	if s.notice != nil && s.notice.protected && now.Sub(s.notice.setAt) < NoticeMinimumDisplay {
 		return 0
 	}
-	id := slot.nextID()
-	slot.write(&Notice{id: id, text: text, setAt: now, protected: false})
+	id := s.nextID()
+	s.write(&Notice{id: id, text: text, setAt: now, protected: false})
 	return id
 }
 

@@ -5,6 +5,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -312,6 +313,69 @@ func TestRuntimeNoticesAboutSameNamedSessionsStaySeparateInRecentMessages(t *tes
 			t.Fatalf("titles %q: Recent messages %+v, want %q once per session", titles, history, named)
 		}
 	}
+}
+
+// A launch shows the change the daemon reported for its session again when
+// it registers and when it is ready. The drain already put that notice in
+// Recent messages, so showing it again adds no entry, even when another
+// session's notice came between. A later notice about the session is a new
+// event and gets its own entry, though its text is the same.
+func TestLaunchShowingItsChangeAgainAddsNoEntryAfterAnotherNotice(t *testing.T) {
+	const direct = "No Git commit yet: this conversation edits the folder directly."
+	state := core.NewStateState()
+	for _, session := range []struct{ id, title string }{{"first-session", "Fix the parser"}, {"second-session", "Write the docs"}} {
+		record := lifecycleSession(session.id, "main", core.SessionStateRunning)
+		record.SessionTitleOverride = pointer(session.title)
+		state.Sessions.Insert(session.id, record)
+	}
+	config := core.DefaultConfig()
+	dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	dashboard.SetActiveWorkspace(pointer("main"))
+	notices := chat.NewNotices()
+	dashboard.ShareNotices(notices)
+	watch := async.NewWatchCell(daemonfeed.NoticePublication{})
+	c := dashboardContext{
+		dashboard:      dashboard,
+		controller:     controller.Controller{Config: config, State: state},
+		runtimeNotices: daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch)),
+	}
+	first, second := "Session Fix the parser: "+direct, "Session Write the docs: "+direct
+	wantRecent := func(stage string, want ...string) {
+		t.Helper()
+		var got []string
+		for _, record := range notices.History() {
+			got = append(got, record.Text)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: Recent messages %q, want %q", stage, got, want)
+		}
+	}
+	published := []wiretypes.RuntimeNotice{
+		{ID: 1, SessionID: "first-session", Text: direct},
+		{ID: 2, SessionID: "second-session", Text: direct},
+	}
+	watch.SendReplace(daemonfeed.NoticePublication{Incarnation: "daemon", Notices: published})
+	c.drainRuntimeNotices()
+	wantRecent("drained", second, first)
+
+	c.applyCreateSessionUpdate(dashboardCreateSessionUpdateRegistered{registered: &registeredDashboardSession{
+		retryLaunch: tui.DashboardActionCreateSession{},
+		session:     lifecycleSession("first-session", "main", core.SessionStateProvisioning),
+		cancelled:   new(atomic.Bool),
+	}})
+	drainsTestEqualNotice(t, drainsTestNotice(dashboard), new(direct))
+	wantRecent("registered", second, first)
+
+	c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{update: dashboardLifecycleUpdate{
+		sessionID: "first-session", success: daemonfeed.LifecycleSuccessCreated{},
+	}}})
+	drainsTestEqualNotice(t, drainsTestNotice(dashboard), new(direct))
+	wantRecent("ready", second, first)
+
+	published = append(published, wiretypes.RuntimeNotice{ID: 3, SessionID: "first-session", Text: direct})
+	watch.SendReplace(daemonfeed.NoticePublication{Incarnation: "daemon", Notices: published})
+	c.drainRuntimeNotices()
+	wantRecent("a later notice", first, second, first)
 }
 
 // Every daemon numbers its notices from one. A dashboard that outlives a
