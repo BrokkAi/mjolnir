@@ -762,7 +762,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				return none, err
 			}
 		}
-		operation.CaptureContainerSettings(&source)
+		operation.CaptureContainerSettings(&source, c.State.MoveInheritedSettings(&source))
 		core.MoveMachineStep(&operation, core.MoveMachineEventAccepted(&checked, request.AcknowledgeInterruption))
 		if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
 			if retry != nil {

@@ -497,6 +497,14 @@ func TestASubagentMoveWithoutSettingsKeepsItsEnvironment(t *testing.T) {
 		if prepared.DroppedSettings != "" {
 			t.Errorf("%s: the Move says it drops saved settings: %s", tc.name, prepared.DroppedSettings)
 		}
+		// A retained Move shows its destination from what acceptance
+		// captured, so recovery shows the environment a retry keeps.
+		accepted := core.MoveOperation{Selection: prepared.Selection}
+		accepted.CaptureContainerSettings(&session, controller.State.MoveInheritedSettings(&session))
+		environment := core.AppliedContainerSettingsOf(&session)
+		if destination := accepted.DestinationContainerSettings(); !reflect.DeepEqual(destination.ResourceAllocation, environment.ResourceAllocation) || !slices.Equal(destination.AdditionalMounts, environment.AdditionalMounts) {
+			t.Errorf("%s: recovery would show the destination %v with %v", tc.name, destination.ResourceAllocation, destination.AdditionalMounts)
+		}
 		if tc.size == nil && tc.mounts == nil {
 			requireNoError(t, store.AcceptUnchangedMove(prepared.OperationID, &prepared.Selection, nil))
 			accepted, err := store.LoadSessionRecord(session.ID)
@@ -704,7 +712,7 @@ func TestMoveOnABareTargetIgnoresTheSavedContainerSettings(t *testing.T) {
 					return
 				}
 				operation := core.MoveOperation{Selection: core.MoveSelection{TargetTemplateID: &container}}
-				operation.CaptureContainerSettings(&session)
+				operation.CaptureContainerSettings(&session, controller.State.MoveInheritedSettings(&session))
 				if operation.SourceResourceAllocation != nil || len(operation.SourceAdditionalMounts) != 0 {
 					t.Fatalf("the bare source is recorded with %v and %v", operation.SourceResourceAllocation, operation.SourceAdditionalMounts)
 				}
