@@ -2038,6 +2038,22 @@ func TestMoveConfirmationMatchesLaggingMirrorQueue(t *testing.T) {
 		t.Fatalf("retry admitted queue = %+v, want stable %v with the cut's content", retryAdmitted, wantQueue)
 	}
 
+	// 2b. Forward recovery of a legacy Move starts admission without a
+	// confirmation. Discarding admits the cut's mail and no command; starting
+	// work without confirmed IDs is refused rather than given new ones.
+	legacy := operation
+	legacy.AcceptedPreparation = nil
+	legacy.Queue = core.ResumeQueueDispositionDiscard
+	discarded, discardedMail, err := controller.moveMirrorQueue(&legacy)
+	requireNoError(t, err)
+	if len(discarded) != 0 || discardedMail == nil || !mirrorMailboxEqual(*discardedMail, fields.Mailbox.Mailbox) {
+		t.Fatalf("legacy discard admitted queue = %+v, mail = %+v; want no commands and the cut's mail", discarded, discardedMail)
+	}
+	legacy.Queue = core.ResumeQueueDispositionStart
+	if started, _, err := controller.moveMirrorQueue(&legacy); err == nil {
+		t.Fatalf("legacy start without a confirmation admitted %+v, want an error", started)
+	}
+
 	// 3. Explicit user discard on Resume (discardQueuedPrompts=true,
 	// preserveMoveQueue=false) must PRESERVE acceptance receipts for prompts
 	// accepted at or before the restore cut (so an API retry cannot re-execute

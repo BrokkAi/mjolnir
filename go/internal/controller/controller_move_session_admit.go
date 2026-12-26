@@ -463,6 +463,12 @@ func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.Cano
 	}
 	if operation.QueueAdmissionStarted {
 		if operation.AcceptedPreparation == nil {
+			// Forward recovery of a legacy Move starts admission without a
+			// confirmation. Discarding needs only the cut's mail; starting
+			// work needs the confirmed commands and their IDs.
+			if operation.Queue == core.ResumeQueueDispositionDiscard {
+				return []core.CanonicalQueuedPrompt{}, &mailbox, nil
+			}
 			return nil, nil, errors.New("Move queue admission started without a confirmed queue")
 		}
 		queued := cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
