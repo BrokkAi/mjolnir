@@ -1388,11 +1388,8 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			launchBase = &lowered
 		}
 	}
-	if profile.Kind == core.HarnessKindMuse &&
-		(len(options.AdditionalMounts) != 0 || (bundle != nil && len(bundle.Repositories) > 1)) {
-		return SessionRegistration{}, core.RefusalUnusablef(
-			"%s ACP supports one workspace root; use a single-repository bundle without attached directories",
-			profile.Kind.DisplayName())
+	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, len(options.AdditionalMounts) != 0); refused {
+		return SessionRegistration{}, core.RefusalUnusableMsg(words)
 	}
 	plainDirectory := false
 	primaryCheckout := false

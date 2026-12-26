@@ -248,8 +248,9 @@ type WorkerUpgradeOutcomeAlreadyCurrent struct {
 	Build string
 }
 
-// The session was working when the upgrade reached it. A worker restart
-// would have killed that work, so nothing was touched.
+// The session was working, or its live sync was running, when the upgrade
+// reached it. A worker restart would have killed that work, so nothing was
+// touched.
 type WorkerUpgradeOutcomeDeferred struct{}
 
 func (WorkerUpgradeOutcomeUpgraded) isWorkerUpgradeOutcome()       {}
@@ -536,6 +537,14 @@ func (c *Controller) upgradeSessionWorker(ctx context.Context, admission *core.S
 	if err != nil {
 		return nil, err
 	}
+	// Nobody asked for this upgrade now, and a busy worker can still refuse
+	// it. Cancelling the running sync on every attempt could keep a long one
+	// from ever finishing, so let it end and try again.
+	syncExclusion, free := manager.SessionGate.ProjectMemorySyncSlot(sessionID).TryExclusive()
+	if !free {
+		return WorkerUpgradeOutcomeDeferred{}, nil
+	}
+	defer syncExclusion.Release()
 	harness := session.HarnessKind
 	// Reserve handoff admission before taking the worker's atomic idle
 	// reservation. A draining daemon must not take a worker connection.
@@ -725,6 +734,10 @@ func (c *Controller) upgradeSessionWorkerForSuspend(ctx context.Context, admissi
 	}, onAccepted)
 }
 
+// syncHeldAdmissionLabel names the lifecycle admission a worker replacement
+// takes back once it holds the session's sync slot.
+const syncHeldAdmissionLabel = "replace worker after live sync"
+
 // replaceSessionWorkerFor builds the replacement; nothing runs until the
 // returned function is called, under the caller's worker permit. Rust builds
 // the boxed future here because embedding it in checkpoint capture exhausted
@@ -826,6 +839,26 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		if err != nil {
 			return err
 		}
+		// How long the cancelled sync takes to end is not known here, and a
+		// daemon handoff must not wait for it. This swap has changed nothing
+		// yet, so a handoff that closes meanwhile refuses it as it does during
+		// preparation.
+		if err := executor.BeginResumableWork(); err != nil {
+			return err
+		}
+		syncExclusion, holdErr := holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+		defer syncExclusion.Release()
+		if err := executor.EndResumableWork(syncHeldAdmissionLabel); err != nil {
+			return err
+		}
+		if holdErr != nil {
+			return holdErr
+		}
+		// The slot can become free just as the user cancels, and the wait then
+		// succeeds. Nothing has changed yet, so this is the last place to stop.
+		if executor.CancellationRequested() {
+			return core.OperationCancelled("cancelled before the worker was replaced")
+		}
 		// Interrupt any running turn before attempting the atomic idle lease.
 		if interrupt {
 			if err := interruptRunningTurn(ctx, admission, handle, purpose); err != nil {
@@ -836,7 +869,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		harness := session.HarnessKind
 		var swap *core.UpgradeWork
 		// readmit takes lifecycle admission back after the swap, once. A
-		// Restart keeps its admission throughout and has nothing to take.
+		// Restart keeps its admission during the swap and has nothing to take.
 		readmit := func() error { return nil }
 		if purpose == workerSwapPurposeSuspendUpgrade {
 			swap, err = takeSuspendWorkerSwap(executor, purpose.swapAdmissionLabel())

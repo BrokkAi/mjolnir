@@ -37,7 +37,7 @@ import (
 
 type AdoptionControl struct {
 	Cancelled     context.Context
-	Progress      *async.WatchSender[*[]string]
+	Progress      *async.WatchSender[*[]l10n.Message]
 	Installed     *async.OneshotSender[AdoptionPublication]
 	LifecycleGate *core.RecoveryGate
 	// Chosen receives the adviceResource of the worker being adopted. It is
@@ -179,16 +179,16 @@ func recoveryAWSProfile(template core.TargetTemplateAwsEc2) string {
 func (c *Controller) ScanOrphanWorkersOnTarget(targetID string, executor core.CommandExecutor, allInstances bool) (OrphanScan, error) {
 	scan := OrphanScan{Candidates: []core.RecoveryCandidate{}}
 	if _, ok := c.Config.Targets[targetID]; !ok {
-		return scan, fmt.Errorf("target %s is not configured", targetID)
+		return scan, core.RefusalUnusablef("target %s is not configured", targetID)
 	}
 	identity, err := store.OwnershipIdentity()
 	if err != nil {
-		return scan, fmt.Errorf("cannot resolve this daemon's ownership identity: %w", err)
+		return scan, l10n.NewError("cannot resolve this daemon's ownership identity: %s", err)
 	}
 	scan.InstanceID = identity.String()
 	candidates, err := scanTargetWorkers([]string{targetID}, c.Config.Targets, executor, "")
 	if err != nil {
-		return scan, fmt.Errorf("target %s: %w", targetID, err)
+		return scan, l10n.NewError("target %s: %s", targetID, err)
 	}
 	if err := c.filterOrphanCandidates(&scan, candidates); err != nil {
 		return scan, err
@@ -747,7 +747,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 			{"bundle", bundleOverride, existing.BundleID},
 		} {
 			if check.requested != nil && *check.requested != check.adopted {
-				return fmt.Errorf("session %s was already adopted with %s %q; retry without --%s", sessionID, check.flag, check.adopted, check.flag)
+				return core.RefusalPreconditionf("session %s was already adopted with %s %q; retry without --%s", sessionID, check.flag, check.adopted, check.flag)
 			}
 		}
 		if adopted := core.RecoveryResource(existing.Target); request.Resource != nil && *request.Resource != adopted {
@@ -780,7 +780,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		case candidate.Ownership != nil:
 			profileID = candidate.Ownership.ProfileID
 		default:
-			return errors.New("orphan has no ownership marker; pass --profile")
+			return core.RefusalPreconditionf("orphan has no ownership marker; pass --profile")
 		}
 		var bundleID string
 		switch {
@@ -789,11 +789,11 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		case candidate.Ownership != nil:
 			bundleID = candidate.Ownership.BundleID
 		default:
-			return errors.New("orphan has no ownership marker; pass --bundle")
+			return core.RefusalPreconditionf("orphan has no ownership marker; pass --bundle")
 		}
 		profile, ok := c.Config.Profiles[profileID]
 		if !ok {
-			return fmt.Errorf("unknown profile %q", profileID)
+			return core.RefusalPreconditionf("unknown profile %q", profileID)
 		}
 		canonical, saved, found, err := store.SavedProject(bundleID)
 		if err != nil {
@@ -805,7 +805,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		} else {
 			bundle, ok := c.Config.Bundles[bundleID]
 			if !ok {
-				return fmt.Errorf("unknown project %q", bundleID)
+				return core.RefusalPreconditionf("unknown project %q", bundleID)
 			}
 			project, err = mjimport.Snapshot(&bundle, executor, false)
 			if err != nil {
@@ -1344,7 +1344,7 @@ func (c *Controller) recordAdoptionFailure(expected *core.SessionRecord, errorAr
 // ValidateRecoveryDestroyConfirmation checks the destructive recovery consent.
 func ValidateRecoveryDestroyConfirmation(sessionID, confirmation string) error {
 	if confirmation != sessionID {
-		return errors.New("refusing destructive recovery: --confirm must exactly match the session ID")
+		return core.RefusalUnusablef("refusing destructive recovery: --confirm must exactly match the session ID")
 	}
 	return nil
 }
@@ -1375,10 +1375,7 @@ func (c *Controller) DestroyOrphanWorker(ctx context.Context, sessionID string, 
 	if err != nil {
 		return core.RecoveryDestroyOutcome{}, err
 	}
-	template, ok := c.Config.Targets[targetID]
-	if !ok {
-		return core.RecoveryDestroyOutcome{}, fmt.Errorf("target %q is not configured", targetID)
-	}
+	template := c.Config.Targets[targetID]
 	backend, err := recoveryBackendLocator(template, candidate.Locator, sessionID)
 	if err != nil {
 		return core.RecoveryDestroyOutcome{}, err
@@ -1524,9 +1521,9 @@ func requireInstanceAccess(candidate *core.RecoveryCandidate, scanInstance strin
 	case candidate.InstanceID != nil && *candidate.InstanceID == scanInstance:
 		return nil
 	case candidate.InstanceID != nil:
-		return fmt.Errorf("worker %s belongs to instance %q, not this instance %q; pass --all-instances to act on it", candidate.SessionID, *candidate.InstanceID, scanInstance)
+		return core.RefusalPreconditionf("worker %s belongs to instance %q, not this instance %q; pass --all-instances to act on it", candidate.SessionID, *candidate.InstanceID, scanInstance)
 	default:
-		return fmt.Errorf("worker %s has no instance stamp (created by an older build); pass --all-instances to act on it", candidate.SessionID)
+		return core.RefusalPreconditionf("worker %s has no instance stamp (created by an older build); pass --all-instances to act on it", candidate.SessionID)
 	}
 }
 

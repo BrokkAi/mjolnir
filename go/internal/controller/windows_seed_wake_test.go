@@ -134,7 +134,7 @@ func TestWindowsWakePromotesThePreparedWorkerBeforePublishingSettings(t *testing
 			case "detect target platform":
 				return core.CommandOutput{Stdout: []byte("AMD64\n")}, nil
 			case "inspect worker launch state":
-				return core.CommandOutput{Status: 1}, nil
+				return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 			}
 			return core.CommandOutput{Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		},

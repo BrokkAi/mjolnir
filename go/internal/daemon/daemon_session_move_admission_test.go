@@ -116,6 +116,7 @@ func admissionProfiles(t *testing.T, config *core.Config, root string) {
 			t.Fatal(err)
 		}
 		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+		admissionUnwrap(t, os.WriteFile(filepath.Join(home, "auth.json"), []byte("{}"), 0o600))
 	}
 }
 

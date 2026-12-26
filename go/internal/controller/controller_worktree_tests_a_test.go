@@ -1085,34 +1085,66 @@ func TestAPlainLocalDirectoryStartsWithoutCreatingAGitWorktree(t *testing.T) {
 	}
 }
 
-func TestAPlainLocalDirectoryCannotConvertIntoABundleWorkspace(t *testing.T) {
-	plain := t.TempDir()
-	resolved, err := core.ResolveLocalDirectory(plain, core.ProcessExecutor{})
+// plainDirectories are the directories a bare local session accepts as
+// plain: a folder, and a clone of an empty GitHub repository, which also
+// records its GitHub source (#2815).
+func plainDirectories(t *testing.T) map[string]string {
+	t.Helper()
+	clone := t.TempDir()
+	for _, args := range [][]string{
+		{"init", "-q", clone},
+		{"-C", clone, "remote", "add", "origin", "https://github.com/acme/widgets.git"},
+	} {
+		if output, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, output)
+		}
+	}
+	return map[string]string{"folder": t.TempDir(), "empty GitHub clone": clone}
+}
+
+// acceptPlainDirectory is the project a bare local session records for a
+// directory from plainDirectories.
+func acceptPlainDirectory(t *testing.T, name string, directory string) core.ProjectBundleSnapshot {
+	t.Helper()
+	resolved, err := core.ResolveLocalDirectory(directory, core.ProcessExecutor{})
 	requireNoError(t, err)
 	project := mjimport.DirectorySnapshot(&resolved)
-	if len(project.PlainDirectories) == 0 {
-		t.Fatal("the snapshot records no plain directory")
+	if !project.PrimaryIsPlainDirectory() {
+		t.Fatalf("the snapshot records no plain directory: %+v", project)
 	}
-	session := RawSessionOn("localhost", plain)
-	session.TargetTemplateID = "local-bare"
-	session.Project = &project
-	config := ResumeCompatibilityConfig()
+	github := len(project.GithubRepositories()) != 0
+	if want := name == "empty GitHub clone"; github != want {
+		t.Fatalf("GitHub repositories = %v", project.GithubRepositories())
+	}
+	return project
+}
 
-	_, err = client.ResumeCompatibility(&session, &config, "podman")
-	if err == nil {
-		t.Fatal("a plain directory resumed on a container")
-	}
-	detail := err.Error()
-	if !strings.Contains(detail, "without a committed Git checkout") {
-		t.Fatalf("%s", detail)
-	}
-	if !strings.Contains(detail, "resume it on a local bare target") {
-		t.Fatalf("%s", detail)
-	}
+func TestAPlainLocalDirectoryCannotConvertIntoABundleWorkspace(t *testing.T) {
+	for name, plain := range plainDirectories(t) {
+		t.Run(name, func(t *testing.T) {
+			project := acceptPlainDirectory(t, name, plain)
+			session := RawSessionOn("localhost", plain)
+			session.TargetTemplateID = "local-bare"
+			session.Project = &project
+			config := ResumeCompatibilityConfig()
 
-	checkout := session.RecordCheckout()
-	_, err = planRawToWorkspaceForSession(&session, checkout, &config, core.ProcessExecutor{})
-	requireWorkspaceRefusal(t, err, core.RefusalKindUnusable, "This session's project is a directory without a committed Git checkout, so it cannot move into an isolated workspace. Choose a local bare target.")
+			_, err := client.ResumeCompatibility(&session, &config, "podman")
+			if err == nil {
+				t.Fatal("a plain directory resumed on a container")
+			}
+			detail := err.Error()
+			if !strings.Contains(detail, "without a committed Git checkout") {
+				t.Fatalf("%s", detail)
+			}
+			if !strings.Contains(detail, "resume it on a local bare target") {
+				t.Fatalf("%s", detail)
+			}
+
+			checkout := session.RecordCheckout()
+			_, err = planRawToWorkspaceForSession(&session, checkout, &config, core.ProcessExecutor{})
+			requireWorkspaceRefusal(t, err, core.RefusalKindUnusable, "This session's project is a directory without a committed Git checkout, so it cannot move into an isolated workspace. Choose a local bare target.")
+		})
+	}
 }
 
 func TestManagedWorktreeOriginUsesSourceRepositoryWhileCheckoutIsRetired(t *testing.T) {

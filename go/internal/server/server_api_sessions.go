@@ -329,9 +329,15 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		}
 	}()
 	if request.ProfileID == nil {
+		bundleID := ""
+		if request.BundleID != nil {
+			bundleID = *request.BundleID
+		}
+		// This route takes no attached directories.
+		host := NewSessionHost(targetID, bundleID, request.ProjectDirectory, nil)
 		switch {
 		case request.Model != nil:
-			selection, err := resolveSessionModelProfileSelection(ctx, CandidateHost{TargetTemplateID: targetID}, backend, profileHint, *request.Model, request.Effort, request.Harness)
+			selection, err := resolveSessionModelProfileSelection(ctx, host, backend, profileHint, *request.Model, request.Effort, request.Harness)
 			if err != nil {
 				return nil, err
 			}
@@ -345,7 +351,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 				return nil, ApiFailureFromError(ctx, err)
 			}
 			if subagents.PrimaryConfigured() {
-				selection, err := ResolvePrimarySessionSelection(ctx, CandidateHost{TargetTemplateID: targetID}, backend, profileHint, subagents.PrimaryChoices(), request.Subagents)
+				selection, err := ResolvePrimarySessionSelection(ctx, host, backend, profileHint, subagents.PrimaryChoices(), request.Subagents)
 				if err != nil {
 					return nil, err
 				}

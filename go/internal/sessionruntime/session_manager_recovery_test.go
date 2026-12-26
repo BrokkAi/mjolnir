@@ -707,7 +707,7 @@ func (e *missingWindowsEvidenceExecutor) Execute(command *core.CommandSpec) (cor
 	}
 	switch command.Purpose {
 	case "inspect worker launch state":
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 	case "probe Mjolnir worker daemon liveness":
 		return core.CommandOutput{Stdout: []byte("dead\n")}, nil
 	case "detect target platform":

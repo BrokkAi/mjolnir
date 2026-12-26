@@ -530,6 +530,18 @@ func TestFinalLiveSyncRealWorkerBulkPublishesAndDisconnectReleasesStaging(t *tes
 	if _, kept := liveSyncRealWorkerPublished(t); !core.ValueEqual(kept.GitCaptureTimes, chosen.GitCaptureTimes) || !liveSyncRealWorkerHasFile(kept, "git/primary/pack") {
 		t.Fatalf("captured the returned checkout: %v, want %v", kept.GitCaptureTimes, chosen.GitCaptureTimes)
 	}
+	// A sync preempted while it copies to S3 has published, but is still owed.
+	unpreempted, _ := liveSyncRealWorkerPublished(t)
+	turn, preempt := context.WithCancel(ctx)
+	defer preempt()
+	_, err = runOrdinaryLiveSync(turn, &target, guard, "preempted", SyncInputs{Repositories: repositories}, nil,
+		func(ctx context.Context, _ string, _ *RelayClient) error {
+			preempt()
+			return ctx.Err()
+		})
+	if after, _ := liveSyncRealWorkerPublished(t); !isSyncCancelled(err) || after.Generation != unpreempted.Generation+1 {
+		t.Fatalf("a sync preempted after generation %d published %d and returned %v", unpreempted.Generation, after.Generation, err)
+	}
 	// An empty repository list publishes only native state.
 	if _, err := RunLiveSync(ctx, &target, guard, "unresolved", SyncInputs{Repositories: []core.SyncRepository{}}); err != nil {
 		t.Fatal(err)

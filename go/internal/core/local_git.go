@@ -740,33 +740,44 @@ func ResolveLocalRepository(path string, executor CommandExecutor) (NetworkGitSo
 	return resolveLocalRepositoryWithRemote(path, executor, nil)
 }
 
+// initialIdentityRemote is the remote that identifies the project at path
+// unless its default branch fetches from another one: the only remote, or
+// origin among several. Its URL is nil when the repository has no remote or
+// that remote is not on the network. Several remotes without an origin are
+// refused as ambiguous. remotes is every remote's name.
+func initialIdentityRemote(path string, executor CommandExecutor) (remotes []string, initial string, url *string, err error) {
+	listed, err := gitOutput(path, []string{"remote"}, executor, "list project remotes")
+	if err != nil {
+		return nil, "", nil, err
+	}
+	remotes, err = parseLines(listed.Stdout, "project remotes")
+	if err != nil || len(remotes) == 0 {
+		return nil, "", nil, err
+	}
+	initial, err = defaultFetchRemote(remotes)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	initialURL, err := remoteURL(path, initial, false, executor)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	// A filesystem remote cannot identify a network-backed project.
+	if ValidateNetworkURL(initialURL) != nil {
+		return remotes, initial, nil, nil
+	}
+	return remotes, initial, &initialURL, nil
+}
+
 // IdentityFetchURL: the default branch's fetch remote identifies the
 // project. Feature-branch tracking and push destinations describe execution,
 // not repository identity.
 func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
-	listed, err := gitOutput(path, []string{"remote"}, executor, "list project remotes")
-	if err != nil {
+	remotes, initial, found, err := initialIdentityRemote(path, executor)
+	if err != nil || found == nil {
 		return nil, err
 	}
-	remotes, err := parseLines(listed.Stdout, "project remotes")
-	if err != nil {
-		return nil, err
-	}
-	if len(remotes) == 0 {
-		return nil, nil
-	}
-	initial, err := defaultFetchRemote(remotes)
-	if err != nil {
-		return nil, err
-	}
-	initialURL, err := remoteURL(path, initial, false, executor)
-	if err != nil {
-		return nil, err
-	}
-	// A filesystem remote cannot identify a network-backed project.
-	if ValidateNetworkURL(initialURL) != nil {
-		return nil, nil
-	}
+	initialURL := *found
 	trackingCommand := gitCommand(path, []string{"config", "--get-regexp", `^branch\..*\.remote$`}).
 		WithPurpose("read project branch remotes")
 	tracking, err := executor.Execute(&trackingCommand)

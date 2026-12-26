@@ -54,13 +54,15 @@ func NewApiFailureMsg(status int, words l10n.Message) *ApiFailure {
 }
 
 // wordedIn is the failure with its message in l's language: f itself when
-// it was made from a plain sentence.
+// it was made from a plain sentence. Words count only while they still say
+// Message in English, so a caller that adds to Message (withCouldNotCheck)
+// keeps what it added.
 func (f *ApiFailure) wordedIn(l l10n.Localizer) *ApiFailure {
 	if f.Words.IsZero() {
 		return f
 	}
 	worded := *f
-	worded.Message = f.Words.In(l)
+	worded.Message = f.Words.WordedAs(f.Message, l)
 	return &worded
 }
 
@@ -212,7 +214,8 @@ func CallerFailureWords(err error) (l10n.Message, bool) {
 	if !ok || failure.Status >= http.StatusInternalServerError {
 		return l10n.Message{}, false
 	}
-	if failure.Words.IsZero() {
+	// Words count only while they still say Message, as in wordedIn.
+	if failure.Words.IsZero() || failure.Words.English() != failure.Message {
 		return l10n.Msg("%s", failure.Message), true
 	}
 	return failure.Words, true
@@ -227,15 +230,24 @@ func CallerFailureWords(err error) (l10n.Message, bool) {
 // is made (ApiFailureInternal) with the request context ctx carries. The error
 // that ends a request whose client went away is that request's own context
 // error: Rust drops the cancelled future before it makes the failure, so that
-// 500 is answered without a log entry.
+// 500 is answered without a log entry. When err itself keeps its sentence in
+// pieces (l10n.Worded), the 500 keeps them too, so ErrorResponse words it for
+// the request while the log and Message keep the English; an error that only
+// wraps one keeps its whole English chain, as Localizer.Reason does.
 func ApiFailureFromError(ctx context.Context, err error) *ApiFailure {
 	if failure, ok := requestFailure(err); ok {
 		return failure
 	}
+	var failure *ApiFailure
 	if ctx != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-		return NewApiFailure(http.StatusInternalServerError, err.Error())
+		failure = NewApiFailure(http.StatusInternalServerError, err.Error())
+	} else {
+		failure = ApiFailureInternal(ctx, err.Error()).WithCode(client.FailureCodeOf(err))
 	}
-	return ApiFailureInternal(ctx, err.Error()).WithCode(client.FailureCodeOf(err))
+	if worded, ok := err.(l10n.Worded); ok {
+		failure.Words = worded.Words()
+	}
+	return failure
 }
 
 // IntoResponse is `{"error": message[, "code": code]}` with the status. A

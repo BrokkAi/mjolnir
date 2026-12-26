@@ -157,8 +157,13 @@ export function applyTranscriptResponse(
 
 /** Position of the oldest live row; stored messages at or after it are already in the feed. */
 export function oldestLivePosition(cached: CachedTranscript): number | null {
-  const first = cached.orderedIds[0];
-  return first === undefined ? null : cached.entriesById[first].id;
+  let oldest: number | null = null;
+  for (const key of cached.orderedIds) {
+    const entry = cached.entriesById[key];
+    if (!entry) continue;
+    if (oldest === null || entry.id < oldest) oldest = entry.id;
+  }
+  return oldest;
 }
 
 /** Older stored messages that are not also live rows. */

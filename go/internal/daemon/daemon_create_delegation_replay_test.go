@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
@@ -128,6 +129,13 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 	request.MoveSessionID = &child.ID
 	if _, err := runtime.SelectProviderProfile(t.Context(), request); err == nil {
 		t.Fatal("reviewer selection accepted a provider with no eligible harness")
+	}
+	// A new session's previous account is a preference: one from another
+	// provider is drawn again within the selected provider, where the
+	// two-repository project leaves only Muse Code native.
+	fresh := client.ProviderProfileSelectionRequest{Provider: museProvider, ProfileID: &wrong, BundleID: "project"}
+	if got, err := runtime.SelectProviderProfile(t.Context(), fresh); err != nil || got != "muse-native" {
+		t.Fatalf("new-session pin from another provider = %q, %v; want muse-native", got, err)
 	}
 }
 
@@ -432,4 +440,113 @@ func TestTerminalAutoPrimaryRejectsChangedHarness(t *testing.T) {
 	if err := <-result; err == nil || !strings.Contains(err.Error(), "harness changed") {
 		t.Fatalf("expected harness changed, got %v", err)
 	}
+}
+
+func TestMuseWorkspaceSelection(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	root := core.CurrentDataLayout().Root()
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{
+		"muse":        core.NewHarnessProfile(core.HarnessKindMuse, filepath.Join(root, "muse")),
+		"muse-native": core.NewHarnessProfile(core.HarnessKindMuseNative, filepath.Join(root, "native", "muse")),
+	}
+	first, second := "example/first", "example/second"
+	config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "first", Repositories: []core.ProjectRepository{
+		{ID: "first", Github: &first, Destination: "first"},
+		{ID: "second", Github: &second, Destination: "second"},
+	}}
+	config.Bundles["single"] = core.ProjectBundle{PrimaryRepo: "first", Repositories: config.Bundles["project"].Repositories[:1]}
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "test"}}
+	config.Subagents.Primary = []core.SubagentChoice{{Model: "available-model"}}
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("auto primary harness")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	state.controllerLoader = controller.ControllerLoad
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	state.profileCatalog.Set(catalog)
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend = backend.WithProfileCatalog(catalog)
+	state.installReportBackend(&backend)
+
+	provider := config.Profiles["muse"].QuotaProvider()
+	for _, name := range []string{"primary", "attached", "provider"} {
+		t.Run(name, func(t *testing.T) {
+			req := client.CreateSessionRequest{WorkspaceID: workspace.ID, BundleID: "project", TargetTemplateID: "podman", Title: "test", Subagents: &core.SubagentPolicy{Mode: core.SubagentPolicyNone}}
+			if name == "attached" {
+				req.BundleID = "single"
+				req.AdditionalMounts = []core.AdditionalMount{{Source: root, Destination: "/extra", Access: core.MountAccessRo}}
+			}
+			if name == "provider" {
+				req.Provider = provider
+			}
+			host := server.NewSessionHost(req.TargetTemplateID, req.BundleID, req.ProjectDirectory, req.AdditionalMounts)
+			pool, err := backend.SessionProfileCandidates(t.Context(), host, nil)
+			if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != "muse-native" || len(pool.Unavailable) != 1 || pool.Unavailable[0][0] != "muse" {
+				t.Fatalf("pool = %+v, %v", pool, err)
+			}
+			got, err := state.startCreateSession(t.Context(), req)
+			if err != nil || got.Session.LastProfile != "muse-native" {
+				t.Fatalf("draw = %s, %v", got.Session.LastProfile, err)
+			}
+		})
+	}
+	acp := "muse"
+	for _, req := range []client.ProviderProfileSelectionRequest{
+		{Provider: provider, BundleID: "project"},
+		{Provider: provider, BundleID: "project", ProfileID: &acp},
+		{Provider: provider, HasAdditionalMounts: true, ProfileID: &acp},
+	} {
+		if got, err := state.SelectProviderProfile(t.Context(), req); err != nil || got != "muse-native" {
+			t.Fatalf("select %+v = %q, %v", req, got, err)
+		}
+	}
+	// A bare target opens one folder, whatever bundle or mounts the form
+	// still holds, so the pinned ACP profile stays.
+	bare := "localhost"
+	keep := client.ProviderProfileSelectionRequest{Provider: provider, BundleID: "project", HasAdditionalMounts: true, ProfileID: &acp, TargetTemplateID: &bare}
+	if got, err := state.SelectProviderProfile(t.Context(), keep); err != nil || got != acp {
+		t.Fatalf("bare select = %q, %v", got, err)
+	}
+	for _, host := range []server.CandidateHost{
+		server.NewSessionHost("localhost", "project", &root, nil),
+		server.NewSessionHost("podman", "single", nil, nil),
+	} {
+		pool, err := backend.SessionProfileCandidates(t.Context(), host, []core.HarnessKind{core.HarnessKindMuse})
+		if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != acp {
+			t.Fatalf("one root %+v = %+v, %v", host, pool, err)
+		}
+	}
+	checkRefusal := func(err error) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("expected workspace refusal")
+		}
+		failure := server.ApiFailureFromError(t.Context(), err)
+		if failure.Status != 400 || failure.Words.In(l10n.For("es")) != "El ACP de Muse Code admite una sola raíz de espacio de trabajo; usa un bundle de un solo repositorio sin directorios adjuntos" {
+			t.Fatalf("workspace refusal = %+v", failure)
+		}
+	}
+	_, err = state.startCreateSession(t.Context(), client.CreateSessionRequest{WorkspaceID: workspace.ID, BundleID: "project", TargetTemplateID: "podman", Provider: provider, ProfileID: acp})
+	checkRefusal(err)
+	kind := core.HarnessKindMuse
+	_, err = server.ResolvePrimarySessionSelection(t.Context(), server.CandidateHost{BundleID: "project"}, &backend, nil, []core.SubagentChoice{{Model: "available-model", Harness: &kind}}, nil)
+	checkRefusal(err)
 }

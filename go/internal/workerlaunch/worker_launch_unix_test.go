@@ -761,7 +761,7 @@ func (h *windowsLaunchHost) NotifyNotice(message string) { h.notices = append(h.
 
 func (h *windowsLaunchHost) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Purpose == "inspect worker launch state" {
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 	}
 	// The controller host's Keychain is not the fake target. Answer a login
 	// read as an absent item (security's exit status 44) so staging takes the

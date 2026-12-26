@@ -1978,6 +1978,12 @@
       ],
       "other": "%d drafts"
     },
+    "%d earlier tool call": {
+      "in": [
+        "internal/chat/chat_transcript.go"
+      ],
+      "other": "%d earlier tool calls"
+    },
     "%d entry": {
       "in": [
         "internal/client/settings_page.go"
@@ -2486,6 +2492,7 @@
         "internal/server/server_actions.go",
         "internal/server/server_api_failure.go",
         "internal/server/server_viewer_types.go",
+        "internal/sessionruntime/worker_client_exchange.go",
         "internal/sessiontypes/lib.go",
         "internal/store/database_startup.go",
         "internal/worker/acp_instructions.go",
@@ -2659,7 +2666,7 @@
     },
     "%s ACP supports one workspace root; use a single-repository bundle without attached directories": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/core/move_profile_eligibility.go"
       ]
     },
     "%s Check %s.": {
@@ -2680,6 +2687,11 @@
     "%s Choosing a profile from %s's provider.": {
       "in": [
         "internal/tui/lib.go"
+      ]
+    },
+    "%s Could not check: %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "%s Could not compare it with the daemon's start time: %s": {
@@ -3672,6 +3684,11 @@
     "%s. A review is open now.": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "%s. Could not check: %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "%s. Follow this guidance, then retry the action.": {
@@ -6305,6 +6322,11 @@
     "Code review reviewers were configured from your profiles: %s; %s.": {
       "in": [
         "internal/profilecatalog/profile_catalog.go"
+      ]
+    },
+    "Codex login file auth.json is missing; run `mj login --profile %s`": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": {
@@ -9881,7 +9903,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Grouped folds finished calls into one row of names. Inline shows each call with its command and output, like Codex.": {
+    "Grouped shows the latest 6 calls in order. Expand the list to see earlier calls. Inline shows each call with its command and output, like Codex.": {
       "in": [
         "internal/client/settings_schema.go"
       ]
@@ -9999,6 +10021,11 @@
     "Hide answers and work completions for this session in Notifications.": {
       "in": [
         "internal/tui/actions.go"
+      ]
+    },
+    "Hide earlier": {
+      "in": [
+        "internal/chat/chat_transcript.go"
       ]
     },
     "History ID of a session to continue, whoever ran it: a Mjolnir session is resumed or restored, another tool's session is imported and then resumed": {
@@ -20025,6 +20052,11 @@
         "internal/tui/wizards_dashboard_targets.go"
       ]
     },
+    "This session cannot be resumed. Mjolnir kept its container. Start a new session to continue the work.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
     "This session changed while Retry launch was waiting. Check its current status.": {
       "in": [
         "internal/daemon/daemon_create.go"
@@ -23735,6 +23767,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "foreground tool %s to finish": {
+      "in": [
+        "internal/worker/relay.go"
+      ]
+    },
     "generate EC2 operation ID: %w": {
       "in": [
         "internal/controller/ec2_record.go"
@@ -24370,6 +24407,11 @@
     "list searched instance operation tags; destroy searches instance client-token and operation tags, and spot request operation tags": {
       "in": [
         "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "live harness terminal %s to exit": {
+      "in": [
+        "internal/worker/relay.go"
       ]
     },
     "load project workspace bindings task failed: %w": {
@@ -25485,6 +25527,16 @@
         "internal/cli/pollers.go"
       ]
     },
+    "orphan has no ownership marker; pass --bundle": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "orphan has no ownership marker; pass --profile": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "output %d": {
       "in": [
         "internal/cli/api_commands.go"
@@ -25789,6 +25841,7 @@
     },
     "profile %s cannot launch on target %s: %s": {
       "in": [
+        "internal/controller/controller_move_session_prepare.go",
         "internal/daemon/daemon_dashboard_api.go"
       ]
     },
@@ -26338,6 +26391,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    "refusing destructive recovery: --confirm must exactly match the session ID": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "refusing to replace a newer daemon with this client: %s": {
       "in": [
         "internal/cli/daemon.go"
@@ -26728,6 +26786,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "running shell %s to finish": {
+      "in": [
+        "internal/worker/relay.go"
+      ]
+    },
     "running, %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -26938,6 +27001,11 @@
     "session %s no longer exists": {
       "in": [
         "internal/server/server_api_mailbox.go"
+      ]
+    },
+    "session %s was already adopted with %s %q; retry without --%s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "session %s: task %s; parent %s; %s": {
@@ -27481,6 +27549,11 @@
         "internal/core/config.go"
       ]
     },
+    "target %s is not configured": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "target %s must be a table": {
       "in": [
         "internal/core/config.go"
@@ -27538,6 +27611,7 @@
     },
     "target %s: %s": {
       "in": [
+        "internal/controller/controller_recovery_scan.go",
         "internal/core/config_targets.go"
       ]
     },
@@ -27787,6 +27861,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "the accepted native goal resume to finish": {
+      "in": [
+        "internal/worker/relay.go"
+      ]
+    },
     "the account shell": {
       "in": [
         "internal/setup/doctor.go"
@@ -28031,6 +28110,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "the in-flight configuration change to finish": {
+      "in": [
+        "internal/worker/relay.go"
+      ]
+    },
     "the indexed session %s records no profile; name one with --profile": {
       "in": [
         "internal/cli/api_commands.go"
@@ -28059,6 +28143,11 @@
     "the move did not finish": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "the pending turn cancellation to finish": {
+      "in": [
+        "internal/worker/relay.go"
       ]
     },
     "the pinned worker cache holds %s instead": {
@@ -28234,6 +28323,21 @@
     "the worker": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's context reset (/clear) to finish": {
+      "in": [
+        "internal/worker/relay.go"
+      ]
+    },
+    "the worker's current turn to finish": {
+      "in": [
+        "internal/worker/relay.go"
+      ]
+    },
+    "the worker's current turn, blocked on a pending question or approval, to finish": {
+      "in": [
+        "internal/worker/relay.go"
       ]
     },
     "the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name": {
@@ -28809,6 +28913,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "unknown profile %q": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "unknown profile %s; choose another profile, or add it in Settings › Profiles": {
       "in": [
         "internal/core/config.go"
@@ -28817,6 +28926,11 @@
     "unknown profile %s; configured profiles: %s": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "unknown project %q": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "unknown runtime %s; choose another runtime, or add it in Settings › Runtimes": {
@@ -29178,6 +29292,16 @@
     "work completion acknowledgement": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "worker %s belongs to instance %q, not this instance %q; pass --all-instances to act on it": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "worker %s has no instance stamp (created by an older build); pass --all-instances to act on it": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.": {

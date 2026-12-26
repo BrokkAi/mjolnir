@@ -23,7 +23,7 @@ const (
 	lfMutantReview
 	lfMutantUnfinished
 	lfMutantMissingHandback
-	lfMutantResumed
+	lfMutantIncomplete
 	lfMutantEmptyWake
 	lfMutantWrongSource
 )
@@ -35,13 +35,13 @@ type localModel struct {
 func (m localModel) facts(s lfState, mutate bool) LocalTurnFacts {
 	bit := func(n uint) bool { return s.mask&(1<<n) != 0 }
 	return LocalTurnFacts{
-		Busy:             bit(0) && (!mutate || m.mutant != lfMutantBusy),
-		ReviewOpen:       bit(1) && (!mutate || m.mutant != lfMutantReview),
-		Unfinished:       bit(2) && (!mutate || m.mutant != lfMutantUnfinished),
-		HandbackRequired: bit(3) && (!mutate || m.mutant != lfMutantMissingHandback),
-		HasHandback:      bit(4),
-		ResumedMessage:   bit(5) && (!mutate || m.mutant != lfMutantResumed),
-		EmptyMailboxWake: bit(6) && (!mutate || m.mutant != lfMutantEmptyWake),
+		Busy:              bit(0) && (!mutate || m.mutant != lfMutantBusy),
+		ReviewOpen:        bit(1) && (!mutate || m.mutant != lfMutantReview),
+		Unfinished:        bit(2) && (!mutate || m.mutant != lfMutantUnfinished),
+		HandbackRequired:  bit(3) && (!mutate || m.mutant != lfMutantMissingHandback),
+		HasHandback:       bit(4),
+		IncompleteMessage: bit(5) && (!mutate || m.mutant != lfMutantIncomplete),
+		EmptyMailboxWake:  bit(6) && (!mutate || m.mutant != lfMutantEmptyWake),
 	}
 }
 
@@ -77,7 +77,7 @@ func (m localModel) system() *modelcheck.System[lfState] {
 			facts.ReviewOpen ||
 			facts.Unfinished ||
 			(facts.HandbackRequired && !facts.HasHandback) ||
-			(!facts.HasHandback && (facts.ResumedMessage || facts.EmptyMailboxWake))
+			(!facts.HasHandback && (facts.IncompleteMessage || facts.EmptyMailboxWake))
 		_, deferred := m.decision(s).(LocalFinishDeferToDaemon)
 		if blocked && !deferred {
 			return fmt.Errorf("blocked turn reported locally")
@@ -145,9 +145,9 @@ func TestMissingHandbackReportsLocallyMutant(t *testing.T) {
 	lfMutantCaught(t, lfMutantMissingHandback)
 }
 
-func TestResumedSuffixReportsLocallyMutant(t *testing.T) {
+func TestIncompleteMessageReportsLocallyMutant(t *testing.T) {
 	t.Parallel()
-	lfMutantCaught(t, lfMutantResumed)
+	lfMutantCaught(t, lfMutantIncomplete)
 }
 
 func TestEmptyWakeReportsLocallyMutant(t *testing.T) {

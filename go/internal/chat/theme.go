@@ -842,6 +842,7 @@ type Glyphs struct {
 	Check                string
 	Running              string
 	Pending              string
+	DisclosureClosed     string
 	Dropdown             string
 	// Dropup closes what a Dropdown mark opened.
 	Dropup string
@@ -912,6 +913,7 @@ var UnicodeGlyphs = Glyphs{
 	Check:                "✓",
 	Running:              "●",
 	Pending:              "○",
+	DisclosureClosed:     "▸",
 	Dropdown:             "▾",
 	Dropup:               "▴",
 	Navigate:             "›",
@@ -971,6 +973,7 @@ var ASCIIGlyphs = Glyphs{
 	Check:                "x",
 	Running:              "*",
 	Pending:              "o",
+	DisclosureClosed:     ">",
 	Dropdown:             "v",
 	Dropup:               "^",
 	Navigate:             ">",

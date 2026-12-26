@@ -415,6 +415,19 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if previous != nil && !previous.QueueAdmissionStarted && !previous.IsResolved() && previous.RecoverySession != nil {
 		sourceRecord = previous.RecoverySession
 	}
+	// Refuse here, before anything is confirmed or stopped, a profile the
+	// launch this Move makes would refuse. Three preparations launch nothing:
+	// a container replacement preview (its own command relaunches the current
+	// profile), a Move that changes nothing, and a retry that only finishes
+	// admitting queued work on a destination that already runs.
+	launches := containerUpgrade == nil &&
+		!(!retry && moveChangesNothing(source, &selection)) &&
+		!(previous != nil && previous.QueueAdmissionIncomplete())
+	if launches {
+		if err := c.moveLaunchRefusal(sourceRecord, profileID, profile, targetID, inPlace); err != nil {
+			return none, err
+		}
+	}
 	continuity, err := c.Config.NativeContinuity(sourceRecord.HarnessKind, sourceRecord.LastProfile, profileID)
 	if err != nil {
 		return none, err
@@ -824,6 +837,41 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		}
 		return c.finishMoveResultWithSubagentRecovery(ctx, admission, &operation, async.Result[struct{}]{Err: executed}, executor, manager)
 	})
+}
+
+// moveLaunchRefusal is why the Move's launch of profile would refuse it, as a
+// precondition refusal, or nil. It asks at the runtime that launch uses: an
+// in-place Move keeps the session's recorded runtime, under the destination
+// template that settling records (workerlaunch reads it the same way); any
+// other Move records a new runtime from the destination template, as
+// provisioning does.
+func (c *Controller) moveLaunchRefusal(source *core.SessionRecord, profileID string, profile core.HarnessProfile, targetID string, inPlace bool) error {
+	template := c.Config.Targets[targetID]
+	// Move refuses Windows sources and destinations first
+	// (EnsureSupportedOnWindowsTarget), so this refuses nothing yet; it keeps
+	// Move asking what every other launch asks once Windows can move.
+	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
+		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, refusal)
+	}
+	var runtime *core.TargetRuntimeSettings
+	if inPlace {
+		recorded, err := core.TargetRuntimeSettingsFor(source.ID, targetID, source.MachineID, source.Target, source.TargetRuntime, &c.Config)
+		if err != nil {
+			return err
+		}
+		runtime = recorded
+	} else {
+		created := core.TargetRuntimeSettingsFromTemplateWithGuardian(template, c.Config.Guardian)
+		runtime = &created
+	}
+	site, err := runtime.LaunchSite()
+	if err != nil {
+		return err
+	}
+	if err := profile.RefusalAt(profileID, site); err != nil {
+		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, err)
+	}
+	return nil
 }
 
 func validateMoveExpectedProvider(config *core.Config, selection *core.MoveSelection, expected core.QuotaProvider) (core.HarnessProfile, error) {

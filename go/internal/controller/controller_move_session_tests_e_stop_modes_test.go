@@ -405,6 +405,7 @@ func (s *teSourceStop) reconcile() {
 	destinationHome := filepath.Join(root, "destination-home")
 	requireNoError(t, os.MkdirAll(destinationHome, 0o777))
 	controller.Config.Profiles["destination"] = core.NewHarnessProfile(core.HarnessKindCodex, destinationHome)
+	requireNoError(t, os.WriteFile(filepath.Join(destinationHome, "auth.json"), []byte("{}"), 0o600))
 	controller.Config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
 	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, saved.Selection, executor, nil); err != nil {
 		t.Fatalf("the restored source must admit an ordinary Move: %s", alternateErrorText(err))
