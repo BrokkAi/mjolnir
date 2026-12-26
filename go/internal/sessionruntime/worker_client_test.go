@@ -1173,18 +1173,32 @@ func TestSlopcopLoginSyncConvergesCurrentWorkersAndNeverAsksOlderOnes(t *testing
 	}
 }
 
-func TestAnUnsupportedMethodAnswerStillReadsAsMissingSkillsSync(t *testing.T) {
-	// Workers that predate skills sync answer the unknown method with an
-	// `InvalidRequest` rejection, and so does a current worker's structured
-	// unsupported-method response. Both must skip the session quietly.
-	response := core.UnsupportedRelayMethodResponse("relay-1", core.RelayProtocolVersion, "skills_state")
-	encoded, err := core.SerdeJSON(response)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = DecodeRelayResponse(string(encoded), "relay-1", core.RelayProtocolVersion)
-	if err == nil || !SyncMethodUnsupported(err) {
-		t.Fatalf("%v", err)
+func TestAnUnsupportedMethodAnswerReadsAsMissingSyncOnlyOnOlderWorkers(t *testing.T) {
+	// Workers that predate a sync method answer it with an `InvalidRequest`
+	// rejection, and so does a worker's failed read. Only the protocol version
+	// tells them apart (#3217).
+	for _, test := range []struct {
+		method    string
+		knownFrom uint32
+	}{
+		{"skills_state", skillsSyncKnownProtocol},
+		{"github_token_state", githubTokenSyncKnownProtocol},
+	} {
+		for _, version := range []uint32{test.knownFrom - 1, test.knownFrom, core.RelayProtocolVersion} {
+			response := core.UnsupportedRelayMethodResponse("relay-1", version, test.method)
+			encoded, err := core.SerdeJSON(response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = DecodeRelayResponse(string(encoded), "relay-1", version)
+			if err == nil {
+				t.Fatalf("%s at protocol %d: no rejection", test.method, version)
+			}
+			relay := &RelayClient{protocolVersion: version}
+			if got, want := syncMethodUnsupported(relay, test.knownFrom, err), version < test.knownFrom; got != want {
+				t.Errorf("%s at protocol %d: unsupported = %v, want %v (%v)", test.method, version, got, want, err)
+			}
+		}
 	}
 }
 
@@ -6553,9 +6567,10 @@ func promptBlocksOf(image *core.AttachmentRef, file *core.FileAttachmentRef) (ac
 	return imageBlock, fileBlock
 }
 
-func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
-	// Short: the test dials the worker's control socket here by its full path.
-	root := core.ShortTempDir(t)
+// realWorkerClient starts a real worker over root and returns a relay client
+// connected to its control socket. The worker stops when the test ends.
+func realWorkerClient(t *testing.T, root string) *RelayClient {
+	t.Helper()
 	durable, err := worker.DurableRelayOpen(root, SessionID, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -6581,14 +6596,14 @@ func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
 	daemon := make(chan error, 1)
 	go func() { daemon <- worker.RunDaemon(daemonCtx, root, config) }()
 	exited := false
-	defer func() {
+	t.Cleanup(func() {
 		stopDaemon()
 		if !exited {
 			if err := <-daemon; err != nil {
 				t.Errorf("real worker: %v", err)
 			}
 		}
-	}()
+	})
 	var stream net.Conn
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -6615,6 +6630,13 @@ func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
 	client.input = stream
 	client.output = bufio.NewReader(stream)
 	client.outputCloser = stream
+	t.Cleanup(client.Close)
+	return client
+}
+
+func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
+	// Short: the test dials the worker's control socket here by its full path.
+	client := realWorkerClient(t, core.ShortTempDir(t))
 	ctx := context.Background()
 	replies, err := client.CallMany(ctx, []core.RelayRequest{core.RelayRequestStatus{}, core.RelayRequestHistoryRequests{}})
 	if err != nil {
@@ -6634,7 +6656,6 @@ func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
 	if _, err := client.Status(ctx); err != nil {
 		t.Fatal(err)
 	}
-	client.Close()
 }
 
 func TestPipelineDrainsRepliesWhileFeedingMoreThanPipeCapacity(t *testing.T) {

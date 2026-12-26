@@ -3415,6 +3415,7 @@
     "Remove queued prompt": "Retirer le prompt en file d'attente",
     "Remove reviewer %d": "Retirer le relecteur %d",
     "Remove the fence from this instance's store. Does not start a daemon": "Retirer la barrière du stockage de cette instance. Ne démarre pas de démon",
+    "Removed credentials from the Git URL. Configure Git credentials on the target.": "Identifiants retirés de l'URL Git. Configurez les identifiants Git sur la cible.",
     "Removed machine %s and its %d runtime %s.": {
       "one": "Machine %s retirée avec son %d environnement d'exécution %s.",
       "other": "Machine %s retirée avec ses %d environnements d'exécution %s."

@@ -337,7 +337,11 @@ func ProjectSourceName(source string) (string, bool) {
 	return name, true
 }
 
-const GitURLCredentialsRemoved = "Removed credentials from the Git URL. Configure Git credentials on the target."
+// GitURLCredentialsRemoved tells the person that credentials were taken out
+// of a Git URL they gave. Routes word it for their reader; logs use English.
+func GitURLCredentialsRemoved() l10n.Message {
+	return l10n.Msg("Removed credentials from the Git URL. Configure Git credentials on the target.")
+}
 
 // networkURL validates a network Git URL. With stripCredentials it removes
 // what RedactOriginCredentials removes, the userinfo of an HTTP(S) URL and
