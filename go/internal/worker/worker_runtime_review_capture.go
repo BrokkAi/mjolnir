@@ -32,46 +32,35 @@ type reviewCapture struct {
 	Operation sync.Mutex
 }
 
-// reviewCaptureOutcome is one capture operation's result, carried out of
-// its task.
-type reviewCaptureOutcome struct {
-	body core.RelayResponseBody
-	err  error
-}
-
-// Handle runs one reviewer request on its own task, logging a failure. The
-// task finishes the operation even when the caller stops waiting, as a
-// spawned Rust task does.
+// Handle runs one reviewer request on the caller's goroutine, logging a
+// failure. The caller is a connection that its server joins before the relay
+// cell is closed, so the request's admission is taken and returned while the
+// cell is open; ending ctx stops the Git work in progress.
 func (c *reviewCapture) Handle(ctx context.Context, request core.ReviewerRequest) (core.RelayResponseBody, error) {
-	task := core.Spawn(func() reviewCaptureOutcome {
-		body, err := c.run(context.WithoutCancel(ctx), request)
-		if err != nil {
-			slog.Warn("review capture operation failed", "error", err)
-		}
-		return reviewCaptureOutcome{body: body, err: err}
-	})
-	outcome, err := task.Join(ctx)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("review capture task stopped: %w", err)
+	body, err := c.run(ctx, request)
+	if err != nil && ctx.Err() == nil {
+		slog.Warn("review capture operation failed", "error", err)
 	}
-	return outcome.body, outcome.err
+	return body, err
 }
 
 func (c *reviewCapture) run(ctx context.Context, request core.ReviewerRequest) (core.RelayResponseBody, error) {
 	c.Operation.Lock()
 	defer c.Operation.Unlock()
+	// Waiting for the lock is not interruptible, so the request may have
+	// ended meanwhile: start no Git work for it.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	admission, err := reviewerAdmissionAcquire(c.PrimaryRelay, "review capture")
 	if err != nil {
 		return nil, err
 	}
 	defer admission.Release()
-	git := checkpoint.SystemGit{}
+	git := checkpoint.SystemGit{Context: ctx}
 	switch request := request.(type) {
 	case core.ReviewerRequestCaptureDelta:
-		return c.captureDelta(ctx, request)
+		return c.captureDelta(git, request)
 	case core.ReviewerRequestRecordReviewed:
 		for _, root := range slices.Sorted(maps.Keys(request.Trees)) {
 			tree, commit := request.Trees[root][0], request.Trees[root][1]
@@ -97,9 +86,9 @@ func (c *reviewCapture) run(ctx context.Context, request core.ReviewerRequest) (
 		}
 		return core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadReviewBaselineAdvanced{}}, nil
 	case core.ReviewerRequestSetReviewBase:
-		return c.setReviewBase(ctx, request.Path, request.Commit)
+		return c.setReviewBase(git, request.Path, request.Commit)
 	case core.ReviewerRequestResolveRepositories:
-		return c.resolveRepositories(request.Paths)
+		return c.resolveRepositories(git, request.Paths)
 	}
 	return nil, fmt.Errorf("unknown reviewer request %T", request)
 }
@@ -112,17 +101,15 @@ func (c *reviewCapture) roots() []string {
 // captureDelta captures committed work since the push review base in each
 // repository.
 //
-// Git work is blocking and can take a moment on a large tree, so it runs
-// on the blocking pool rather than on the runtime that also serves the
-// primary session's relay.
-func (c *reviewCapture) captureDelta(ctx context.Context, request core.ReviewerRequestCaptureDelta) (core.RelayResponseBody, error) {
+// Git work is blocking and can take a moment on a large tree; git runs
+// under the request's context, so a connection that ends stops it.
+func (c *reviewCapture) captureDelta(git checkpoint.SystemGit, request core.ReviewerRequestCaptureDelta) (core.RelayResponseBody, error) {
 	requested := request.Repositories
-	git := checkpoint.SystemGit{}
 	discovered := workerreview.DiscoverRepositories(git, c.roots())
 	repositories, origins := discovered, map[string]string{}
 	if requested != nil {
 		var err error
-		repositories, origins, err = scopedRepositories(c.Cwd, discovered, *requested)
+		repositories, origins, err = scopedRepositories(git, c.Cwd, discovered, *requested)
 		if err != nil {
 			return nil, err
 		}
@@ -184,9 +171,9 @@ func (c *reviewCapture) captureDelta(ctx context.Context, request core.ReviewerR
 // resolveRepositories names the repository root each path selects and
 // changes nothing: the resolution half of a scoped capture, without its
 // start ref or its diff.
-func (c *reviewCapture) resolveRepositories(paths []string) (core.RelayResponseBody, error) {
-	discovered := workerreview.DiscoverRepositories(checkpoint.SystemGit{}, c.roots())
-	roots, _, err := scopedRepositories(c.Cwd, discovered, paths)
+func (c *reviewCapture) resolveRepositories(git checkpoint.SystemGit, paths []string) (core.RelayResponseBody, error) {
+	discovered := workerreview.DiscoverRepositories(git, c.roots())
+	roots, _, err := scopedRepositories(git, c.Cwd, discovered, paths)
 	if err != nil {
 		return nil, err
 	}
@@ -195,14 +182,13 @@ func (c *reviewCapture) resolveRepositories(paths []string) (core.RelayResponseB
 
 // setReviewBase makes a reviewed or overridden commit the base of the next
 // push review.
-func (c *reviewCapture) setReviewBase(ctx context.Context, path *string, commit string) (core.RelayResponseBody, error) {
-	git := checkpoint.SystemGit{}
+func (c *reviewCapture) setReviewBase(git checkpoint.SystemGit, path *string, commit string) (core.RelayResponseBody, error) {
 	discovered := workerreview.DiscoverRepositories(git, c.roots())
 	selected := c.Cwd
 	if path != nil {
 		selected = *path
 	}
-	repositories, _, err := scopedRepositories(c.Cwd, discovered, []string{selected})
+	repositories, _, err := scopedRepositories(git, c.Cwd, discovered, []string{selected})
 	if err != nil {
 		return nil, err
 	}
@@ -234,8 +220,7 @@ func (c *reviewCapture) setReviewBase(ctx context.Context, path *string, commit 
 // scopedRepositories returns the requested repositories, each with the
 // workspace checkout of the same repository it belongs to when it is not
 // itself a workspace root.
-func scopedRepositories(cwd string, discovered []string, paths []string) ([]string, map[string]string, error) {
-	git := checkpoint.SystemGit{}
+func scopedRepositories(git checkpoint.SystemGit, cwd string, discovered []string, paths []string) ([]string, map[string]string, error) {
 	common := func(root string) (string, error) {
 		output, err := workerreview.CheckedGit(git, root, []string{"rev-parse", "--path-format=absolute", "--git-common-dir"})
 		if err != nil {
