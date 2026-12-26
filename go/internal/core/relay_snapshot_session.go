@@ -64,17 +64,18 @@ func (s *RelaySnapshot) ConfigurationRetirement(selectors ...string) RelayObserv
 	return RelayObservationConfigurationRetired{Keys: keys}
 }
 
-// RetireConfiguration also removes stale mode selectors so the next
-// catalogue cannot inherit the previous native session's Plan.
+// RetireConfiguration deletes the retired values and the selectors that
+// reported them. ConfigurationRetirement names each such selector by ID. A
+// kept selector would still report its current value to the live baseline
+// (transcript.MaterializedSessionFromLiveBaseline), and the next catalogue
+// could inherit it.
 func (s *RelaySnapshot) RetireConfiguration(keys []string) {
 	for _, key := range keys {
 		delete(s.Config, key)
 	}
-	if slices.ContainsFunc(keys, IsSessionModeKey) {
-		s.ConfigOptions = slices.DeleteFunc(s.ConfigOptions, func(option acpschema.SessionConfigOption) bool {
-			return slices.Contains(keys, string(option.ID)) && (IsSessionModeKey(string(option.ID)) || (option.Category != nil && *option.Category == acpschema.SessionConfigOptionCategoryMode))
-		})
-	}
+	s.ConfigOptions = slices.DeleteFunc(s.ConfigOptions, func(option acpschema.SessionConfigOption) bool {
+		return slices.Contains(keys, string(option.ID))
+	})
 }
 
 // IsSessionModeKey is whether key is one of SessionModeKeys.

@@ -12539,14 +12539,19 @@ func TestRuntimeRelayRetiresConfigurationBeforeCatalogue(t *testing.T) {
 						t.Errorf("model adoption retired more than the model: %d %v %v", relay.LatestOrdinal(), values, relay.snapshot.Config)
 					}
 				}
-				if path != "fresh" && projection.Configuration.ModelIdentity != nil {
-					t.Error("retained model identity")
+				// A daemon adopting the live worker builds its projection
+				// from the snapshot's catalogue; it must agree.
+				adopted, err := transcript.MaterializedSessionFromLiveBaseline(&core.LiveSessionBaseline{State: relay.OperationalState()})
+				runtimeRelayMust(t, err)
+				if path != "fresh" && (projection.Configuration.ModelIdentity != nil || adopted.Configuration.ModelIdentity != nil) {
+					t.Errorf("retained model identity: projection=%v adopted=%v", projection.Configuration.ModelIdentity, adopted.Configuration.ModelIdentity)
 				}
 				for _, key := range keys {
 					_, saved := relay.snapshot.Config[key]
 					_, projected := values[key]
-					if saved || projected {
-						t.Errorf("stale %s: snapshot=%v projection=%v", key, relay.snapshot.Config, values)
+					_, live := adopted.Configuration.Values[key]
+					if saved || projected || live {
+						t.Errorf("stale %s: snapshot=%v projection=%v adopted=%v", key, relay.snapshot.Config, values, adopted.Configuration.Values)
 					}
 				}
 				sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []acpschema.SessionConfigOption{runtimeRelayModelOption("new")}})
