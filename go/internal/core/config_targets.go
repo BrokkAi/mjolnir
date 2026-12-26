@@ -476,7 +476,7 @@ func (p *ProjectRepository) stripURLCredentials() {
 	}
 	if clean, owned, err := ProjectSource(*p.Github, ShorthandAllowed); err == nil && owned {
 		p.Github = &clean
-		slog.Warn(GitURLCredentialsRemoved)
+		slog.Warn("Git URL credentials removed", "detail", GitURLCredentialsRemoved().English())
 	}
 }
 

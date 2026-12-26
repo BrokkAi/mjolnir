@@ -116,7 +116,7 @@ func TestAFailedTurnReadsItsReasonFromTheProjectedReportView(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,body_json) VALUES ('child-1','answer',5,5,5,5,'agent',?1)`, string(body)); err != nil {
+	if _, err := conn.Exec(`INSERT INTO materialized_transcript_items(session_id,stable_id,position,latest_content_event_ordinal,created_at_ms,last_changed_at_ms,item_kind,update_ordinal,body_json) VALUES ('child-1','answer',5,5,5,5,'agent',5,?1)`, string(body)); err != nil {
 		t.Fatal(err)
 	}
 	if err := conn.Close(); err != nil {

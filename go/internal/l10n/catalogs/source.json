@@ -15457,6 +15457,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Removed credentials from the Git URL. Configure Git credentials on the target.": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
     "Removed machine %s and its %d runtime %s.": {
       "in": [
         "internal/client/settings_edit.go"
