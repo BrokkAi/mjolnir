@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -97,5 +98,23 @@ func TestBrowserToolDisplayControlsProjection(t *testing.T) {
 	groupedKey.display = nextRevision
 	if retry := state.installBrowserConversation(id, groupedKey, *grouped, gen); retry != nil {
 		t.Fatalf("grouped install returned retry %+v", retry)
+	}
+}
+
+// A session's preview is made from its conversation's projection, which keeps
+// a long line unclipped for each reader to clip. The preview clips it before
+// trimming it, so a line that starts or ends with spaces at the cut still
+// shows that it is clipped.
+func TestASessionPreviewClipsALongLineBeforeTrimmingIt(t *testing.T) {
+	agent := core.ChatEntryPlain(1, core.ChatRoleAgent, "first\n    "+strings.Repeat("y", 5_000)+"\n"+strings.Repeat("z", client.BrowserLineBytes)+"     tail")
+	entry := client.BrowserEntry(&agent)
+	preview := conversationPreviewOf(conversationProjectionKey{ordinal: 1}, &client.WebBrowserTranscript{Entries: []*client.BrowserTranscriptEntry{&entry}})
+	if len(preview.lines) != 3 || preview.lines[0] != "Agent: first" {
+		t.Fatalf("preview %q", preview.lines)
+	}
+	for _, line := range preview.lines[1:] {
+		if !strings.HasSuffix(line, "… [truncated]") || len(line) > client.BrowserLineBytes {
+			t.Errorf("preview line of %d bytes ends %q", len(line), line[len(line)-20:])
+		}
 	}
 }

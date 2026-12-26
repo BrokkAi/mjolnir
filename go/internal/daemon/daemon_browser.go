@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -35,7 +36,10 @@ newest:
 	for entryIndex := len(transcriptArg.Entries) - 1; entryIndex >= 0; entryIndex-- {
 		entry := transcriptArg.Entries[entryIndex]
 		for index := len(entry.Lines) - 1; index >= 0; index-- {
-			line := strings.TrimSpace(entry.Lines[index])
+			// The projection leaves clipping a long line to whoever shows
+			// it; the preview is English, like its labels, and is clipped
+			// before trimming can hide that the line is too long.
+			line := strings.TrimSpace(client.TruncateBrowserLine(l10n.For(l10n.English), entry.Lines[index]))
 			if line == "" {
 				continue
 			}

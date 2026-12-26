@@ -29785,6 +29785,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    "… [truncated]": {
+      "in": [
+        "internal/client/transcript.go"
+      ]
+    },
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": {
       "in": [
         "internal/tui/dialogs_render.go"
