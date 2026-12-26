@@ -595,6 +595,94 @@ func TestPhonePublicationFailureLogsCauseInBothOrderings(t *testing.T) {
 	}
 }
 
+func savePendingMoveCleanup(t *testing.T, session core.SessionRecord) string {
+	t.Helper()
+	operation := controller.SourceRecoveryOperation(&session)
+	operation.OperationID = session.ID
+	operation.Phase = core.MovePhaseCancelled
+	instance := "i-0123456789abcdef0"
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS})
+	operation.PreparedDestination = &core.PreparedMoveDestination{Runtime: runtime, State: core.PreparedDestinationStateCleanupPending{InstanceID: &instance}}
+	if err := store.SaveMoveOperation(&operation); err != nil {
+		t.Fatal(err)
+	}
+	return instance
+}
+
+func captureLifecycleLogs(t *testing.T) *lifecycleLogBuffer {
+	previous := slog.Default()
+	logs := &lifecycleLogBuffer{}
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return logs
+}
+
+func TestMoveDestinationCleanupClosedGate(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := captureLifecycleLogs(t)
+	session := runtimeTestSession("move-closed", core.DefaultWorkspaceID, core.SessionStateStopped)
+	resumeMust(t, store.SaveSession(&session))
+	savePendingMoveCleanup(t, session)
+	state := testRuntimeStateLoadingTheStore(t)
+	committed, err := store.SubscribeCommittedState()
+	resumeMust(t, err)
+	state.committed = committed
+	state.sessionGate().Close()
+	state.resumeMoveDestinationCleanups(t.Context(), true)
+	if text := logs.String(); strings.Contains(text, "EC2 Move destination cleanup could not start") || !strings.Contains(text, `level=DEBUG msg="EC2 Move destination cleanup left to the replacement daemon"`) {
+		t.Fatalf("unexpected admission diagnostics:\n%s", text)
+	}
+}
+
+func TestCleanupHandoffReloadFailureDoesNotReportRetry(t *testing.T) {
+	for _, kind := range []string{"startup", "move"} {
+		t.Run(kind, func(t *testing.T) {
+			if !startupPromptTestStore(t) {
+				return
+			}
+			logs := captureLifecycleLogs(t)
+			session := runtimeTestSession("cleanup-"+kind, core.DefaultWorkspaceID, core.SessionStateStartupCleanup)
+			if kind == "move" {
+				session.State = core.SessionStateStopped
+			}
+			resumeMust(t, store.SaveSession(&session))
+			if kind == "move" {
+				savePendingMoveCleanup(t, session)
+			}
+			state := testRuntimeStateLoadingTheStore(t)
+			committed, err := store.SubscribeCommittedState()
+			resumeMust(t, err)
+			state.committed = committed
+			// With a committed store subscription, reload reads config from disk.
+			config := core.DefaultConfig()
+			resumeMust(t, config.Save())
+			resumeMust(t, os.WriteFile(core.ConfigPath(), []byte("invalid = ["), 0o600))
+			// Hold the task before it can touch either durable cleanup record.
+			hold, refusal := state.sessionGate().TryEnterForeground(session.ID, "test hold", core.LifecycleOriginPerson)
+			if refusal != nil {
+				t.Fatal(refusal)
+			}
+			defer hold.Release()
+			state.resumeStartupCleanups(t.Context(), t.Context(), true)
+			if !withOwner(state, func(owner *runtimeStateOwner) bool {
+				active := owner.lifecycle[session.ID]
+				return active != nil && active.interruptForShutdown()
+			}) {
+				t.Fatal("cleanup did not yield")
+			}
+			pollDaemonTest(t, 30*time.Second, "cleanup waiter removal", func() bool {
+				return withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[session.ID] == nil })
+			})
+			text := logs.String()
+			if !strings.Contains(text, `level=INFO msg="lifecycle operation yielded to the replacement daemon"`) || !strings.Contains(text, `level=ERROR msg="could not reload the controller after a lifecycle operation"`) || strings.Contains(text, "cleanup remains pending") {
+				t.Fatalf("unexpected handoff diagnostics:\n%s", text)
+			}
+		})
+	}
+}
+
 func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !startupPromptTestStore(t) {
@@ -609,15 +697,7 @@ func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
-	operation := controller.SourceRecoveryOperation(&session)
-	operation.OperationID = "move-cleanup-retry"
-	operation.Phase = core.MovePhaseCancelled
-	instance := "i-0123456789abcdef0"
-	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS})
-	operation.PreparedDestination = &core.PreparedMoveDestination{Runtime: runtime, State: core.PreparedDestinationStateCleanupPending{InstanceID: &instance}}
-	if err := store.SaveMoveOperation(&operation); err != nil {
-		t.Fatal(err)
-	}
+	instance := savePendingMoveCleanup(t, session)
 	state := testRuntimeStateLoadingTheStore(t)
 	committed, err := store.SubscribeCommittedState()
 	if err != nil {

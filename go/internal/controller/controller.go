@@ -29,6 +29,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -821,10 +822,11 @@ func uniqueID(base string, isUsed func(string) bool) string {
 	}
 }
 
-// A newly registered session and any notice about its review settings.
+// A newly registered session and any notice about its review settings,
+// which the request that asked for the session words.
 type SessionRegistration struct {
 	ID           string
-	ReviewNotice *string
+	ReviewNotice *l10n.Message
 }
 
 type SessionLaunchOptions struct {
@@ -1441,7 +1443,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	// every launch; this reports what they do to this one.
 	managedClone := wantsManagedClone(options.CreateManagedWorktree, launchBranch, launchBase, primaryCheckout) &&
 		core.ManagedCloneSupported(template)
-	var reviewNotice *string
+	var reviewNotice *l10n.Message
 	if notice, ok := directCheckoutNotice(template, managedClone); ok {
 		// The one notice a Windows session gets; it also says there is no review gate.
 		reviewNotice = &notice

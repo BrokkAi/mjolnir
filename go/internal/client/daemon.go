@@ -3469,8 +3469,21 @@ type PreflightNew struct {
 	RemoteRepositories   []PreflightRepository       `json:"remote_repositories" serde:"default"`
 	LocalChangesExcluded bool                        `json:"local_changes_excluded"`
 	// ReviewNotice is why creating this session turns its review off, when
-	// it will.
+	// it will, in the language of the request that asked.
 	ReviewNotice *string `json:"review_notice,omitempty" serde:"default"`
+	// ReviewNoticeWords is ReviewNotice in pieces. The daemon fills both,
+	// with ReviewNotice in English, and the route that answers words it
+	// for its reader (In).
+	ReviewNoticeWords *l10n.Message `json:"-"`
+}
+
+// In is the preflight as a reader of l's language reads it.
+func (v PreflightNew) In(l l10n.Localizer) PreflightNew {
+	if v.ReviewNoticeWords != nil {
+		worded := v.ReviewNoticeWords.In(l)
+		v.ReviewNotice = &worded
+	}
+	return v
 }
 
 func (v PreflightNew) MarshalJSON() ([]byte, error) {
