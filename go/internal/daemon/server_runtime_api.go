@@ -5665,7 +5665,7 @@ func controllerAnswer[T any](ctx context.Context, value T, err error, direct boo
 		return server.InnerResult[T, server.PreflightFailureController]{}, err
 	}
 	message := errorChainText(err)
-	if !errors.Is(err, core.ErrOperationCancelled) {
+	if isOperationalFailure(err) {
 		attrs := []any{"operation", operation, "error", message}
 		if sessionID != "" {
 			attrs = append([]any{"session_id", sessionID}, attrs...)
@@ -5673,6 +5673,13 @@ func controllerAnswer[T any](ctx context.Context, value T, err error, direct boo
 		slog.Warn("the controller could not complete a viewer request", attrs...)
 	}
 	return server.InnerErr[T](server.PreflightFailureController{Message: message}), nil
+}
+
+// isOperationalFailure is whether err is the controller failing, which is
+// worth a WARN: not a refusal the caller can act on, a daemon handoff or a
+// cancellation, which are expected.
+func isOperationalFailure(err error) bool {
+	return !isUpgradeHandoffRefusal(err) && !server.IsCallerFailure(err) && !errors.Is(err, core.ErrOperationCancelled)
 }
 
 // Rust: `SubagentBackend::purge_untracked`.
@@ -6606,13 +6613,22 @@ func (a *ApiBackend) writeFile(ctx context.Context, sessionID string, path strin
 	}
 	task := core.Spawn(func() written {
 		bytes, err := writeWorkspaceFile(detached, a.exports, sessionID, path, body, expectedLen, overwrite, cancelled)
-		if err != nil {
-			slog.Warn("API file injection failed", "error", err)
-		}
 		return written{bytes, err}
 	})
 	joined, joinErr := task.Join(ctx)
 	if joinErr != nil {
+		if ctx.Err() != nil && errors.Is(joinErr, ctx.Err()) {
+			// The requester left, so the request's answer reports nothing; the
+			// task still holds the lease and ends on the cancellation. Whoever
+			// receives its result reports it, and here that is this waiter. A
+			// panic is already logged by the task.
+			core.Spawn(func() struct{} {
+				if late, err := task.Join(context.Background()); err == nil && late.err != nil && isOperationalFailure(late.err) {
+					slog.Warn("a workspace file upload failed after its request ended", "session_id", sessionID, "error", errorChainText(late.err))
+				}
+				return struct{}{}
+			})
+		}
 		return 0, server.ExportErrorFailed{Err: joinErr}
 	}
 	return joined.bytes, joined.err
