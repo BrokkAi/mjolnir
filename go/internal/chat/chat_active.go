@@ -219,7 +219,7 @@ func applySessionSnapshot(state *ChatState, snapshot *core.ManagedSessionSnapsho
 		operational.AvailableCommands,
 		&goal,
 	)
-	state.SetSessionModes(cloneSessionModes(operational.Modes))
+	state.adoptOperationalModes(operational)
 	state.setActiveUserShells(operational.ActiveUserShells)
 	state.setActiveAgentTerminals(operational.ActiveAgentTerminals, &snapshot.Materialized)
 	state.setCurrentStepStart(operational.CurrentStepStartedAtMs)
@@ -494,12 +494,8 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 		state.SetDetailedActivityClocks(sessionContext.Config.Advanced.DetailedActivityClocks)
 		state.SetToolDisplay(ToolDisplayFromConfig(&sessionContext.Config.Advanced))
 	}
-	var modes *schema.SessionModeState
 	if operational != nil {
-		modes = cloneSessionModes(operational.Modes)
-	}
-	state.SetSessionModes(modes)
-	if operational != nil {
+		state.adoptOperationalModes(operational)
 		state.setActiveUserShells(operational.ActiveUserShells)
 		state.setActiveAgentTerminals(operational.ActiveAgentTerminals, &snapshot.Materialized)
 		state.setCurrentStepStart(operational.CurrentStepStartedAtMs)
@@ -507,6 +503,8 @@ func activeChatFromPrepared(prepared PreparedChat, composer *LiveComposer) *Acti
 		state.setPromptInFlight(operational.ActivePrompt != nil)
 		state.steeringSupported = cloneBool(operational.SteeringSupported)
 		state.setSessionActivity(client.SessionActivityOf(operational))
+	} else {
+		state.SetSessionModes(nil)
 	}
 	state.SetHistoryContext(prepared.bundleID)
 	state.SetSubagentCount(header.SubagentCount)

@@ -38,7 +38,11 @@ func (s *projectingConfigSession) View() client.ManagedSessionView {
 	if s.currentMode == "" {
 		return client.ManagedSessionView{}
 	}
-	operational := core.RelayOperationalState{Modes: &acpschema.SessionModeState{CurrentModeID: acpschema.SessionModeId(s.currentMode)}}
+	// The relay fold holds the mode in Config; the legacy list repeats it.
+	operational := core.RelayOperationalState{
+		Config: map[string]string{"mode": s.currentMode},
+		Modes:  &acpschema.SessionModeState{CurrentModeID: acpschema.SessionModeId(s.currentMode)},
+	}
 	return client.ManagedSessionView{Snapshot: &core.ManagedSessionSnapshot{Operational: core.NewSharedSnapshot(operational)}}
 }
 
