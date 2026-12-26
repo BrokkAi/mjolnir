@@ -1371,19 +1371,21 @@ func TestAdoptionRevalidationTellsAFinishedAdoptionFromAnotherOwner(t *testing.T
 		// saved is what the store holds when the retry checks again.
 		saved func(expected core.SessionRecord, otherID string) core.SessionRecord
 		// says is the whole answer, with %[1]s for the session and %[2]s for
-		// the other one; none lets the retry install.
+		// the other one; none lets the retry install. french is part of the
+		// same answer worded for a French client.
 		says    string
+		french  string
 		refusal bool
 	}{
 		{name: "still unfinished", saved: func(expected core.SessionRecord, _ string) core.SessionRecord { return expected }},
 		{name: "finished first", saved: func(expected core.SessionRecord, _ string) core.SessionRecord {
 			expected.State, expected.NativeSessionID = core.SessionStateRunning, &native
 			return expected
-		}, says: "Mjolnir already has session %[1]s, in state running. Nothing was changed.", refusal: true},
+		}, says: "Mjolnir already has session %[1]s, in state running. Nothing was changed.", french: "Mjolnir a déjà la session %[1]s", refusal: true},
 		{name: "named by another session", saved: func(expected core.SessionRecord, otherID string) core.SessionRecord {
 			expected.ID, expected.State, expected.NativeSessionID = otherID, core.SessionStateRunning, &native
 			return expected
-		}, says: "worker is already named by session %[2]s in state running; adoption cut discarded"},
+		}, says: "worker is already named by session %[2]s in state running; adoption cut discarded", french: "le worker est déjà désigné par la session %[2]s"},
 	} {
 		// Each case has its own sessions, as the store keeps them all.
 		sessionID, otherID := fmt.Sprintf("%032x", index+1), fmt.Sprintf("%032x", index+101)
@@ -1425,6 +1427,9 @@ func TestAdoptionRevalidationTellsAFinishedAdoptionFromAnotherOwner(t *testing.T
 		}
 		if want := fmt.Sprintf(test.says, sessionID, otherID); err == nil || err.Error() != want {
 			t.Errorf("%s: the retry answered %v, want %q", test.name, err, want)
+		}
+		if want, got := fmt.Sprintf(test.french, sessionID, otherID), l10n.For("fr").Reason(err); !strings.Contains(got, want) {
+			t.Errorf("%s: a French client reads %q, want %q in it", test.name, got, want)
 		}
 		if refusal, ok := errors.AsType[core.Refusal](err); ok != test.refusal || ok && refusal.Kind() != core.RefusalKindPrecondition {
 			t.Errorf("%s: the answer is a precondition refusal %v, want %v: %#v", test.name, ok, test.refusal, err)
