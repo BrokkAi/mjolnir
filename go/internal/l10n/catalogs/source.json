@@ -2682,6 +2682,11 @@
         "internal/tui/lib.go"
       ]
     },
+    "%s Could not check: %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "%s Could not compare it with the daemon's start time: %s": {
       "in": [
         "internal/setup/doctor.go"
@@ -3672,6 +3677,11 @@
     "%s. A review is open now.": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "%s. Could not check: %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "%s. Follow this guidance, then retry the action.": {
