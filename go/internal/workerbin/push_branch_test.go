@@ -18,7 +18,11 @@ import (
 // credentials of the account or of the process that starts it: the
 // session's own token when it has GitHub credentials, and none at all when it
 // has not, on Windows as on Unix (#2639). The pre-push hook asks Git for
-// github.com credentials the way the push itself would.
+// github.com credentials the way the push itself would. When the daemon
+// names the credential, Git uses that one and never the session's stored
+// token, which a failed removal or replacement leaves behind (#3156): the
+// token on standard input, the target's own `gh` login, or none. A
+// credential-free session ignores it.
 func TestBranchPushUsesTheSessionGitSetup(t *testing.T) {
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -29,12 +33,23 @@ func TestBranchPushUsesTheSessionGitSetup(t *testing.T) {
 		t.Fatal(err)
 	}
 	const hostHelper = "!f() { echo username=host-user; echo password=host-secret; }; f"
-	for _, credentialFree := range []bool{false, true} {
-		name := "with GitHub credentials"
-		if credentialFree {
-			name = "without GitHub credentials"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name           string
+		credentialFree bool
+		credential     string
+		input          string
+		// password is the password Git finds for github.com, empty for none.
+		password string
+	}{
+		{name: "with GitHub credentials", password: "session-token"},
+		{name: "with the resolved token", credential: "token", input: "resolved-token\n", password: "resolved-token"},
+		{name: "with the target's login", credential: "target-login", password: "unset"},
+		{name: "with no resolved credential", credential: "none"},
+		{name: "without GitHub credentials", credentialFree: true},
+		{name: "without GitHub credentials given a token", credentialFree: true, credential: "token", input: "resolved-token\n"},
+	} {
+		credentialFree := test.credentialFree
+		t.Run(test.name, func(t *testing.T) {
 			directory := core.ShortTempDir(t)
 			root := filepath.Join(directory, "worker root")
 			home := filepath.Join(directory, "home")
@@ -132,13 +147,17 @@ fi
 				}
 			}
 
-			command := exec.Command(self, "worker", "push-branch", "--root", root, "--repository", repository, "--branch", "review/topic", "--session-git-environment")
+			arguments := []string{"worker", "push-branch", "--root", root, "--repository", repository, "--branch", "review/topic", "--session-git-environment"}
+			if test.credential != "" {
+				arguments = append(arguments, "--github-credential", test.credential)
+			}
+			command := exec.Command(self, arguments...)
 			command.Env = os.Environ()
 			for name, value := range hostCredentials {
 				command.Env = append(command.Env, name+"="+value)
 			}
 			command.Env = append(command.Env, "GIT_CONFIG_GLOBAL="+filepath.Join(home, ".gitconfig"))
-			output, err := core.RunWithInput(command, nil)
+			output, err := core.RunWithInput(command, []byte(test.input))
 			if err != nil || !output.Status.Success() {
 				t.Fatalf("push: %v\nstdout: %s\nstderr: %s", err, output.Stdout, output.Stderr)
 			}
@@ -156,13 +175,17 @@ fi
 			if strings.Contains(string(filled), "host-secret") {
 				t.Fatalf("Git used the host's credentials:\n%s", filled)
 			}
-			if credentialFree {
+			if test.password == "" {
 				if strings.Contains(string(filled), "password=") {
-					t.Fatalf("Git found credentials for a credential-free session:\n%s", filled)
+					t.Fatalf("Git found credentials where it should find none:\n%s", filled)
 				}
-			} else if !strings.Contains(string(filled), "password=session-token\n") {
-				t.Fatalf("Git did not use the session's token:\n%s", filled)
-			} else if email, err := os.ReadFile(filepath.Join(repository, ".git", "email")); err != nil || string(email) != "inherited@example.invalid\n" {
+			} else if !strings.Contains(string(filled), "password="+test.password+"\n") {
+				t.Fatalf("Git did not use the password %q:\n%s", test.password, filled)
+			}
+			if credentialFree {
+				return
+			}
+			if email, err := os.ReadFile(filepath.Join(repository, ".git", "email")); err != nil || string(email) != "inherited@example.invalid\n" {
 				t.Fatalf("the push saw user.email %q (%v), want the inherited one", email, err)
 			}
 		})

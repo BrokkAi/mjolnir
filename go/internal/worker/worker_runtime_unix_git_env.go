@@ -239,6 +239,59 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 	return nil
 }
 
+// ApplyBranchPushGithubCredential makes credential the only GitHub credential
+// of a branch push whose environment AttachSessionGitEnvironment prepared for
+// a session with GitHub credentials. That setup's helper and its `gh` read
+// the session's stored token, which a failed removal or replacement leaves
+// behind after the daemon resolved another (#3156). Git applies
+// GIT_CONFIG_PARAMETERS after every configuration file and the session's own
+// entry, so the helpers appended here replace the session's. The session's
+// launcher directories leave PATH too, so Git, the push's hooks and the
+// target-login helper reach the target's own `gh`. token is used only with
+// core.BranchPushGithubToken.
+func ApplyBranchPushGithubCredential(environment map[string]string, credential core.BranchPushGithubCredential, token string) error {
+	var helper string
+	switch credential {
+	case core.BranchPushGithubToken:
+		helper = core.GithubTokenCredentialHelper
+		applyEnvOverrides(environment, map[string]string{"GH_TOKEN": token})
+	case core.BranchPushGithubTargetLogin:
+		helper = "!gh auth git-credential"
+	case core.BranchPushGithubNone:
+		// quit stops Git from asking anything else, such as an askpass
+		// program.
+		helper = `!f() { if [ "$1" = get ]; then echo quit=1; fi; }; f`
+	default:
+		return fmt.Errorf("unknown branch push GitHub credential %q", credential)
+	}
+	host := core.ThisMachineOS()
+	if key, inherited, ok := core.LookupEnvironmentKeyForTarget(environment, "PATH", host); ok {
+		var entries []string
+		for _, entry := range core.SplitPathListForTarget(inherited, host) {
+			if !isSessionLauncherDirectory(entry) {
+				entries = append(entries, entry)
+			}
+		}
+		path, err := core.JoinPathListForTarget(entries, host)
+		if err != nil {
+			return fmt.Errorf("remove the session's launchers from PATH: %w", err)
+		}
+		core.SetEnvironmentForTarget(environment, key, path, host)
+	}
+	key, parameters, ok := core.LookupEnvironmentKeyForTarget(environment, "GIT_CONFIG_PARAMETERS", host)
+	if !ok {
+		key = "GIT_CONFIG_PARAMETERS"
+	}
+	for _, entry := range core.GithubCredentialHelperConfig(helper) {
+		if parameters != "" {
+			parameters += " "
+		}
+		parameters += core.PosixQuote(entry[0] + "=" + entry[1])
+	}
+	core.SetEnvironmentForTarget(environment, key, parameters, host)
+	return nil
+}
+
 // wrapperPreamble is the start of every wrapper in the session's `bin`
 // directory: drop session launcher directories so an inherited parent's
 // wrapper cannot restore its authentication when this wrapper runs the

@@ -529,12 +529,19 @@ func (l *launcher) cleanPath() []string {
 		if entry == "" || launcherSamePath(entry, l.bin) {
 			continue
 		}
-		if info, err := os.Stat(filepath.Join(entry, "..", shellEnvironmentMarker)); err == nil && info.Mode().IsRegular() {
+		if isSessionLauncherDirectory(entry) {
 			continue
 		}
 		clean = append(clean, entry)
 	}
 	return clean
+}
+
+// isSessionLauncherDirectory is whether entry, a PATH entry, is a session's
+// launcher directory, which has the shell environment marker beside it.
+func isSessionLauncherDirectory(entry string) bool {
+	info, err := os.Stat(filepath.Join(entry, "..", shellEnvironmentMarker))
+	return err == nil && info.Mode().IsRegular()
 }
 
 func launcherSamePath(a, b string) bool {

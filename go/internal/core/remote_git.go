@@ -836,14 +836,50 @@ func IsGithubHTTPSURL(source string) bool {
 // same URL.
 func GithubTokenCredentialConfig() []string {
 	var args []string
-	for _, host := range []string{"github.com", "gist.github.com"} {
-		args = append(args,
-			"-c", fmt.Sprintf("credential.https://%s.helper=", host),
-			"-c", fmt.Sprintf(`credential.https://%s.helper=!f() { if [ "$1" = get ]; then printf '%%s\n' username=x-access-token "password=$GH_TOKEN"; fi; }; f`, host),
-		)
+	for _, entry := range GithubCredentialHelperConfig(GithubTokenCredentialHelper) {
+		args = append(args, "-c", entry[0]+"="+entry[1])
 	}
 	return args
 }
+
+// GithubTokenCredentialHelper is the Git credential helper that answers with
+// the token in its environment's `GH_TOKEN`.
+const GithubTokenCredentialHelper = `!f() { if [ "$1" = get ]; then printf '%s\n' username=x-access-token "password=$GH_TOKEN"; fi; }; f`
+
+// GithubCredentialHelperConfig is the Git configuration, as key and value,
+// that makes helper the only credential helper for GitHub's web hosts. An
+// empty helper first clears every helper Git read before it, so these must be
+// the last helpers Git reads.
+func GithubCredentialHelperConfig(helper string) [][2]string {
+	var entries [][2]string
+	for _, host := range []string{"github.com", "gist.github.com"} {
+		key := "credential.https://" + host + ".helper"
+		entries = append(entries, [2]string{key, ""}, [2]string{key, helper})
+	}
+	return entries
+}
+
+// BranchPushGithubCredential is the GitHub credential the daemon gives a
+// branch push (`hel worker push-branch --github-credential`), in place of the
+// session's stored copy, which a failed removal or replacement can leave
+// behind (#3156).
+type BranchPushGithubCredential string
+
+const (
+	// BranchPushGithubToken: the session's token, one line on the push's
+	// standard input.
+	BranchPushGithubToken BranchPushGithubCredential = "token"
+	// BranchPushGithubTargetLogin: the session holds no token, so GitHub
+	// requests use the target's own `gh` login, as the session's `gh` does
+	// then (#2938).
+	BranchPushGithubTargetLogin BranchPushGithubCredential = "target-login"
+	// BranchPushGithubNone: the daemon could not tell which token the
+	// session holds, so GitHub requests get no credential.
+	BranchPushGithubNone BranchPushGithubCredential = "none"
+)
+
+// BranchPushGithubCredentials are the values of BranchPushGithubCredential.
+var BranchPushGithubCredentials = []string{string(BranchPushGithubToken), string(BranchPushGithubTargetLogin), string(BranchPushGithubNone)}
 
 // GithubOwnerRepo is the owner and repository of a GitHub source, in the
 // case written. Accepts the spellings ResolveRepository does, including
