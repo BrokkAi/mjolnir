@@ -216,7 +216,7 @@ func TestBarePreflightAcceptsNonGitAndUnbornDirectoriesButRejectsMissingProjects
 		if result.ManagedWorktree.Available {
 			t.Fatal("a managed worktree is available for a plain directory")
 		}
-		if result.ReviewNotice == nil || *result.ReviewNotice != core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository) {
+		if result.ReviewNotice == nil || result.ReviewNotice.English() != core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English() {
 			t.Fatal("wrong review notice for a plain directory")
 		}
 		missing := filepath.Join(directory, "missing")
@@ -229,7 +229,7 @@ func TestBarePreflightAcceptsNonGitAndUnbornDirectoriesButRejectsMissingProjects
 		if result.ManagedWorktree.Available {
 			t.Fatal("a managed worktree is available for an unborn repository")
 		}
-		if result.ReviewNotice == nil || *result.ReviewNotice != core.PlainDirectoryReviewOff(core.PlainDirectoryNoCommit) {
+		if result.ReviewNotice == nil || result.ReviewNotice.English() != core.PlainDirectoryReviewOff(core.PlainDirectoryNoCommit).English() {
 			t.Fatal("review stays on for an unborn repository")
 		}
 

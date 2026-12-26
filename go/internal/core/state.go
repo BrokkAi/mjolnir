@@ -4216,12 +4216,13 @@ func (r *SessionRecord) IsCleanlyStopped() bool {
 }
 
 // ReviewUnavailable is why review cannot run for this session, when it
-// cannot: it was accepted without a committed Git checkout.
-func (r *SessionRecord) ReviewUnavailable() (string, bool) {
+// cannot: it was accepted without a committed Git checkout. The record
+// stores only the reason, so each reader words it in its own language.
+func (r *SessionRecord) ReviewUnavailable() (l10n.Message, bool) {
 	if reason, ok := r.Project.PrimaryPlainDirectory(); ok {
 		return PlainDirectoryReviewOff(reason), true
 	}
-	return "", false
+	return l10n.Message{}, false
 }
 
 // RecordCheckout is SessionRecord::checkout (renamed: the record has a

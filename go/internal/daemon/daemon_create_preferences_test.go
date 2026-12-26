@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -242,7 +243,8 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		// Auto (Primary) selected the only eligible harness. Its fallback
 		// must be announced and must not replace the requested preferences.
 		expected := config.Profiles[c.profile].Kind
-		registered, _, notice, err := state.StartCreateSessionControlled(t.Context(), launch, control, publication, &expected, c.profile == "kimi" && c.supplied != nil, core.ContainerSizeOverride{})
+		registered, _, notices, err := state.StartCreateSessionControlled(t.Context(), launch, control, publication, &expected, c.profile == "kimi" && c.supplied != nil, core.ContainerSizeOverride{})
+		notice := englishNotices(notices)
 		if err != nil {
 			publisher.Drop()
 			t.Fatalf("%s %s: %v", c.profile, c.model, err)
@@ -272,6 +274,13 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 			}
 			if !strings.Contains(*notice, "oracle (ask_oracle) requires Mjolnir delegation") {
 				t.Fatalf("fallback did not report disabled oracle: %s", *notice)
+			}
+			// Each notice stays in pieces, so the request that delivers it
+			// words it for its reader.
+			for _, created := range notices {
+				if created.In(l10n.For("fr")) == created.English() {
+					t.Fatalf("%s notice %q is not worded for a French reader", c.profile, created.English())
+				}
 			}
 		} else if explicitOracle {
 			if notice == nil || !strings.Contains(*notice, "oracle (ask_oracle) requires Mjolnir delegation") || !reflect.DeepEqual(persisted.OracleChoice, launch.OracleChoice) {
@@ -325,8 +334,8 @@ func TestCreateResolvesOmittedDelegationBeforePersistingSessionAndPreferences(t 
 		publisher.Drop()
 		t.Fatal(err)
 	}
-	if notice != nil {
-		t.Fatalf("notice: %s", *notice)
+	if len(notice) != 0 {
+		t.Fatalf("notice: %v", notice)
 	}
 	stored, err := store.LoadState()
 	if err != nil {
@@ -753,4 +762,18 @@ func TestCreateSessionPreservesWorkCompleteIgnoredPreference(t *testing.T) {
 			t.Fatalf("wantIgnored=%v: applyPhoneAction did not exit after cancel", wantIgnored)
 		}
 	}
+}
+
+// englishNotices is creation's notices as an English reader reads them, one
+// per line, or nil for none.
+func englishNotices(notices []l10n.Message) *string {
+	if len(notices) == 0 {
+		return nil
+	}
+	lines := make([]string, 0, len(notices))
+	for _, notice := range notices {
+		lines = append(lines, notice.English())
+	}
+	joined := strings.Join(lines, "\n")
+	return &joined
 }

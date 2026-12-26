@@ -31,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -1197,6 +1198,28 @@ func TestReviewStatusConfigurationIsAppliedOnOpenAndRefresh(t *testing.T) {
 
 	if got := chat.ReviewConfig(); !reflect.DeepEqual(got, reloaded.Review) {
 		t.Fatalf("review config = %#v", got)
+	}
+
+	previous := l10n.Active()
+	t.Cleanup(func() { l10n.Configure(string(previous)) })
+	chat.SetSessionReview(&core.SessionRecord{Project: &core.ProjectBundleSnapshot{
+		Bundle:                core.ProjectBundle{PrimaryRepo: "repo", Repositories: []core.ProjectRepository{{ID: "repo"}}},
+		Identities:            map[string]core.RepositoryIdentity{"repo": core.RepositoryIdentityLocal{Root: t.TempDir()}},
+		PlainDirectories:      []string{"repo"},
+		PlainDirectoryReasons: map[string]core.PlainDirectoryReason{"repo": core.PlainDirectoryNoRepository},
+	}})
+	notice := core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)
+	for _, lang := range []l10n.Language{"en", "fr", "es", "pt-BR"} {
+		want := notice.In(l10n.For(lang))
+		if (want == notice.English()) != (lang == "en") {
+			t.Fatalf("unexpected %s translation %q", lang, want)
+		}
+		l10n.Configure(string(lang))
+		chat.restoreDraft("/review status")
+		chat.submitDraft()
+		if got, _ := chat.Notice(); got != want {
+			t.Errorf("%s /review status = %q, want %q", lang, got, want)
+		}
 	}
 }
 
