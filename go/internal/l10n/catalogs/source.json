@@ -23177,6 +23177,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "cannot read the workspace of %s (session %s): %s. Nothing was changed. Run the command again once its peer.json can be read.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "cannot resolve this daemon's ownership identity: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -28671,6 +28676,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "target %s: the workspace of %s (session %s) could not be read, so it cannot be adopted: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "target %s: worker %s records the unsafe workspace %q, which was ignored": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -29492,6 +29502,11 @@
       ]
     },
     "the worker's history no longer reaches its start, and it predates live-cut recovery, so it cannot be adopted. The agent's work continues on the worker, and its harness session files remain on the target. When you are done, run: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json could not be read": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
       ]

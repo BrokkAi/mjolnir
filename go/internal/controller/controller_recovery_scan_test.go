@@ -1618,8 +1618,8 @@ func ownershipMarker(sessionID, targetID, instanceID string) string {
 }
 
 // withPeer is a marker followed by the answer that the worker has peer.json,
-// and its bytes.
-func withPeer(marker, peer string) string { return marker + "\n\"present\"\n" + peer }
+// its bytes, and the answer that all of them were read.
+func withPeer(marker, peer string) string { return marker + "\n\"present\"\n" + peer + "\n\"ok\"\n" }
 
 // withoutPeer is a marker followed by the answer that the worker has no
 // peer.json.
@@ -1718,9 +1718,9 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 }
 
 // A bare SSH worker's peer metadata records its workspace. When it is there
-// but cannot be decoded, even when it is empty, the worker is reported like one whose ownership
-// marker cannot be read, and is not adopted at a workspace guessed from the
-// prefix (#3117).
+// but cannot be used, even when it is empty, the worker is listed under its
+// verified marker with a warning, is not adopted at a workspace guessed from
+// the prefix, and can still be destroyed without --all-instances (#3117).
 func TestABareSSHWorkerWhosePeerMetadataCannotBeReadIsNotAdoptedAtAGuess(t *testing.T) {
 	if !isolatedScan(t) {
 		return
@@ -1734,25 +1734,80 @@ func TestABareSSHWorkerWhosePeerMetadataCannotBeReadIsNotAdoptedAtAGuess(t *test
 	config := core.DefaultConfig()
 	config.Targets["box"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/srv"}
 	controller := Controller{Config: config, State: state}
-	for name, peer := range map[string]string{
-		"torn":  `{"session_id":"` + sessionID + `","workspace":`,
-		"empty": "",
+	marker := ownershipMarker(sessionID, "box", identity.String())
+	for name, records := range map[string]string{
+		"torn":       withPeer(marker, `{"session_id":"`+sessionID+`","workspace":`),
+		"empty":      withPeer(marker, ""),
+		"unreadable": marker + "\n\"unreadable\"\n",
 	} {
-		host := bareMarkerHost(map[string]string{sessionID: withPeer(ownershipMarker(sessionID, "box", identity.String()), peer)}, nil)
+		host := bareMarkerHost(map[string]string{sessionID: records}, nil)
 
-		scan := controller.ScanOrphanWorkers(host, true)
+		scan := controller.ScanOrphanWorkers(host, false)
 
-		if len(scan.Candidates) != 1 || scan.Candidates[0].OwnershipUnread == nil || scan.Candidates[0].Ownership != nil ||
-			len(scan.Warnings) != 1 || !strings.Contains(scan.Warnings[0].English(), "peer.json") {
+		if len(scan.Candidates) != 1 || scan.Candidates[0].Ownership == nil || scan.Candidates[0].OwnershipUnread != nil ||
+			scan.Candidates[0].WorkspaceUnread == nil || len(scan.Warnings) != 1 || !strings.Contains(scan.Warnings[0].English(), "peer.json") {
 			t.Fatalf("%s: scan: %+v", name, scan)
 		}
-		err = controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, true, host)
-		if err == nil || !strings.Contains(err.Error(), "cannot read the ownership marker") || !strings.Contains(err.Error(), "peer.json") {
+		err = controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, false, host)
+		if err == nil || !strings.Contains(err.Error(), "cannot read the workspace") || !strings.Contains(err.Error(), "peer.json") {
 			t.Fatalf("%s: adoption: %v", name, err)
 		}
 		if _, tracked := controller.State.Sessions.Get(sessionID); tracked {
 			t.Fatalf("%s: the failed adoption recorded the session", name)
 		}
+		requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "box", nil, sessionID, false, host)
+			if err != nil {
+				return err
+			}
+			if kept := outcome.Retained; kept == nil || kept.Workspace != "" {
+				t.Errorf("%s: retained %+v, want no workspace", name, kept)
+			}
+			return nil
+		}))
+	}
+}
+
+// Only a bare SSH worker's peer metadata says anything recovery uses, so a
+// container worker whose peer.json is broken keeps its verified marker and
+// can be adopted (#3117).
+func TestAContainerWorkerKeepsItsOwnershipBesideBrokenPeerMetadata(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
+	row := listedContainer(sessionID, resourceName(sessionID))
+	row["Labels"].(map[string]any)["dev.mj.instance"] = identity.String()
+	listing, err := json.Marshal([]any{row})
+	requireNoError(t, err)
+	controller := Controller{Config: config, State: core.NewStateState()}
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch {
+		case command.Program == "podman" && len(command.Args) > 0 && command.Args[0] == "ps":
+			return core.CommandOutput{Stdout: listing}, nil
+		case command.Purpose == "read worker ownership marker":
+			return core.CommandOutput{Stdout: presentMarker(withPeer(ownershipMarker(sessionID, "local", identity.String()), `{"session_id":`))}, nil
+		}
+		t.Fatalf("unexpected command %s %q", command.Program, command.Args)
+		return core.CommandOutput{}, nil
+	}}
+
+	scan := controller.ScanOrphanWorkers(executor, false)
+
+	if len(scan.Candidates) != 1 || len(scan.Warnings) != 0 {
+		t.Fatalf("scan: %+v", scan)
+	}
+	candidate := scan.Candidates[0]
+	if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" || candidate.OwnershipUnread != nil || candidate.WorkspaceUnread != nil {
+		t.Fatalf("candidate: %+v", candidate)
+	}
+	if err := unreadAdoptionRefusal(&scan, sessionID, nil, false); err != nil {
+		t.Fatalf("adoption refused: %v", err)
 	}
 }
 
@@ -2645,28 +2700,35 @@ func TestRecoveryMarkerReadIsAnAnswerOnlyWhenTheTargetGaveOne(t *testing.T) {
 		output  core.CommandOutput
 		err     error
 		present bool
-		fails   bool
+		// unread is what the reason peer.json was not used says.
+		unread string
+		fails  bool
 	}{
-		"absent":                          {output: core.CommandOutput{Stdout: []byte("absent\n")}},
-		"a marker":                        {output: core.CommandOutput{Stdout: presentMarker(marker)}, present: true},
-		"a marker that says absent":       {output: core.CommandOutput{Stdout: presentMarker("absent\n")}, fails: true},
-		"an untagged marker":              {output: core.CommandOutput{Stdout: []byte(marker)}, fails: true},
-		"engine refuses exec":             {output: core.CommandOutput{Status: 1, Stderr: []byte("Error response from daemon: container is not running\n")}, fails: true},
-		"SSH transport fails":             {output: core.CommandOutput{Status: 255, Stderr: []byte("ssh: connect to host box.test port 22: Connection refused\n")}, fails: true},
-		"the executor fails":              {err: errors.New("ssh: executable file not found"), fails: true},
-		"no answer":                       {fails: true},
-		"a marker that is broken":         {output: core.CommandOutput{Stdout: presentMarker(`{"version":3,`)}, fails: true},
-		"another session's":               {output: core.CommandOutput{Stdout: presentMarker(bareMarker("fedcba9876543210fedcba9876543210", "t", "i", ""))}, fails: true},
-		"no answer about peer metadata":   {output: core.CommandOutput{Stdout: presentMarker(own)}, fails: true},
-		"another answer about it":         {output: core.CommandOutput{Stdout: presentMarker(own + `"maybe"`)}, fails: true},
-		"no peer metadata, then more":     {output: core.CommandOutput{Stdout: presentMarker(withoutPeer(own) + "{}")}, fails: true},
-		"a marker and peer metadata":      {output: core.CommandOutput{Stdout: presentMarker(bareMarker(session, "t", "i", "/srv/"+session))}, present: true},
-		"empty peer metadata":             {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, ""))}, fails: true},
-		"blank peer metadata":             {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, " \n"))}, fails: true},
-		"null peer metadata":              {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, "null"))}, fails: true},
-		"torn peer metadata":              {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, `{"session_id":`))}, fails: true},
-		"peer metadata and more":          {output: core.CommandOutput{Stdout: presentMarker(bareMarker(session, "t", "i", "/srv/"+session) + "{}")}, fails: true},
-		"another session's peer metadata": {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, `{"session_id":"fedcba9876543210fedcba9876543210","workspace":"/srv/x"}`))}, fails: true},
+		"absent":                           {output: core.CommandOutput{Stdout: []byte("absent\n")}},
+		"a marker":                         {output: core.CommandOutput{Stdout: presentMarker(marker)}, present: true},
+		"a marker that says absent":        {output: core.CommandOutput{Stdout: presentMarker("absent\n")}, fails: true},
+		"an untagged marker":               {output: core.CommandOutput{Stdout: []byte(marker)}, fails: true},
+		"engine refuses exec":              {output: core.CommandOutput{Status: 1, Stderr: []byte("Error response from daemon: container is not running\n")}, fails: true},
+		"SSH transport fails":              {output: core.CommandOutput{Status: 255, Stderr: []byte("ssh: connect to host box.test port 22: Connection refused\n")}, fails: true},
+		"the executor fails":               {err: errors.New("ssh: executable file not found"), fails: true},
+		"no answer":                        {fails: true},
+		"a marker that is broken":          {output: core.CommandOutput{Stdout: presentMarker(`{"version":3,`)}, fails: true},
+		"another session's":                {output: core.CommandOutput{Stdout: presentMarker(bareMarker("fedcba9876543210fedcba9876543210", "t", "i", ""))}, fails: true},
+		"no answer about peer metadata":    {output: core.CommandOutput{Stdout: presentMarker(own)}, fails: true},
+		"another answer about it":          {output: core.CommandOutput{Stdout: presentMarker(own + `"maybe"`)}, fails: true},
+		"no peer metadata, then more":      {output: core.CommandOutput{Stdout: presentMarker(withoutPeer(own) + "{}")}, fails: true},
+		"unreadable, then more":            {output: core.CommandOutput{Stdout: presentMarker(own + "\n\"unreadable\"\n{}")}, fails: true},
+		"a marker and peer metadata":       {output: core.CommandOutput{Stdout: presentMarker(bareMarker(session, "t", "i", "/srv/"+session))}, present: true},
+		"peer metadata that is unreadable": {output: core.CommandOutput{Stdout: presentMarker(own + "\n\"unreadable\"\n")}, present: true, unread: "could not be read"},
+		"a cat that failed at once":        {output: core.CommandOutput{Stdout: presentMarker(own + "\n\"present\"\n\n\"unreadable\"\n")}, present: true, unread: "could not be read"},
+		"a cat that failed part way":       {output: core.CommandOutput{Stdout: presentMarker(own + "\n\"present\"\n{\"session_id\":\"" + session + "\"}\n\"unreadable\"\n")}, present: true, unread: "could not be read"},
+		"no last answer":                   {output: core.CommandOutput{Stdout: presentMarker(own + "\n\"present\"\n{\"session_id\":\"" + session + "\"}")}, present: true, unread: "trailing data"},
+		"empty peer metadata":              {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, ""))}, present: true, unread: "not valid"},
+		"blank peer metadata":              {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, " \n"))}, present: true, unread: "not valid"},
+		"null peer metadata":               {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, "null"))}, present: true, unread: "not valid"},
+		"torn peer metadata":               {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, `{"session_id":`))}, present: true, unread: "not valid"},
+		"peer metadata and more":           {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, `{"session_id":"`+session+`"}{}`))}, present: true, unread: "trailing data"},
+		"another session's peer metadata":  {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, `{"session_id":"fedcba9876543210fedcba9876543210","workspace":"/srv/x"}`))}, present: true, unread: "names session"},
 	} {
 		for kind, backend := range backends {
 			executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -2675,7 +2737,7 @@ func TestRecoveryMarkerReadIsAnAnswerOnlyWhenTheTargetGaveOne(t *testing.T) {
 				}
 				return test.output, test.err
 			}}
-			_, _, present, err := readRecoveryMarker(&backend, ".local/share/hel/workers/"+session, session, executor)
+			got, workspace, present, err := readRecoveryMarker(&backend, ".local/share/hel/workers/"+session, session, executor)
 			if test.fails {
 				if err == nil {
 					t.Errorf("%s/%s: present %v, want an error", name, kind, present)
@@ -2683,8 +2745,11 @@ func TestRecoveryMarkerReadIsAnAnswerOnlyWhenTheTargetGaveOne(t *testing.T) {
 				continue
 			}
 			requireNoError(t, err)
-			if present != test.present {
-				t.Errorf("%s/%s: present %v, want %v", name, kind, present, test.present)
+			if present != test.present || present && got.SessionID != session {
+				t.Errorf("%s/%s: present %v, marker %+v", name, kind, present, got)
+			}
+			if (workspace.unread == nil) != (test.unread == "") || workspace.unread != nil && !strings.Contains(workspace.unread.Error(), test.unread) {
+				t.Errorf("%s/%s: peer.json unread %v, want %q", name, kind, workspace.unread, test.unread)
 			}
 		}
 	}

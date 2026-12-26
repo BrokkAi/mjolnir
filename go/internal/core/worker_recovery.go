@@ -36,12 +36,12 @@ func WorkerOwnershipMarkers(workersRoot string) ([]string, error) {
 	return markers, nil
 }
 
-// WorkerRecoveryRecords is a worker root's ownership marker, then the JSON
-// string "present" and its peer metadata's bytes, or "absent" when it has
-// none: the records workerstaging.WorkerRecoveryRecordsCommand prints on
-// POSIX, which the recovery scan decodes. Older workers wrote no peer
-// metadata, so a missing one is not an error, but one that is there and
-// cannot be read is, and so is a link that names nothing (#3117).
+// WorkerRecoveryRecords is a worker root's ownership marker followed by what
+// the root holds of its peer metadata, as workerstaging's
+// WorkerRecoveryRecordsCommand prints them on POSIX: the JSON string "present",
+// the bytes of peer.json and "ok"; "absent" when there is no peer.json; or
+// "unreadable" when it is there and cannot be read, a link to nothing
+// included. A problem with peer.json never costs the marker (#3117).
 func WorkerRecoveryRecords(root string) ([]byte, error) {
 	records, err := os.ReadFile(filepath.Join(root, "ownership.json"))
 	if err != nil {
@@ -49,15 +49,13 @@ func WorkerRecoveryRecords(root string) ([]byte, error) {
 	}
 	path := filepath.Join(root, WorkerPeerFile)
 	peer, err := os.ReadFile(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		if _, lstatErr := os.Lstat(path); !errors.Is(lstatErr, fs.ErrNotExist) {
-			return nil, err
-		}
+	if err == nil {
+		records = append(records, "\n\"present\"\n"...)
+		records = append(records, peer...)
+		return append(records, "\n\"ok\"\n"...), nil
+	}
+	if _, lstatErr := os.Lstat(path); errors.Is(err, fs.ErrNotExist) && errors.Is(lstatErr, fs.ErrNotExist) {
 		return append(records, "\n\"absent\"\n"...), nil
 	}
-	if err != nil {
-		return nil, err
-	}
-	records = append(records, "\n\"present\"\n"...)
-	return append(records, peer...), nil
+	return append(records, "\n\"unreadable\"\n"...), nil
 }

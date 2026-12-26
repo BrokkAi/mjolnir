@@ -517,21 +517,22 @@ func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, nam
 }
 
 // WorkerRecoveryRecordsCommand reads a POSIX worker root's ownership marker for
-// recovery. It prints `present` and a line break, then the marker, then the
-// JSON string "present" and the peer metadata's bytes, or "absent" when the
-// root provably has no peer metadata; or it prints `absent` when the root
-// provably has no marker. Older workers wrote no peer metadata, so a missing
-// one never fails the read, but one that is there and cannot be read, or whose
-// absence cannot be proven, does (#3117). Any other outcome exits non-zero,
-// and a command that never ran prints neither answer (#3052).
+// recovery, or prints `absent` when the root provably has no marker. After the
+// marker comes what the root holds of the peer metadata, which records a bare
+// SSH worker's workspace: the JSON string "present", the bytes of peer.json
+// and "ok", or "unreadable" when cat failed; "absent" when the root provably
+// has no peer.json; or "unreadable" when that cannot be proven. A problem with
+// peer.json never costs the marker. Any other outcome exits non-zero, and a
+// command that never ran prints neither answer (#3052, #3117).
 // core.WorkerRecoveryRecords gives the same records on Windows.
 func WorkerRecoveryRecordsCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
 	marker := workerRoot + "/ownership.json"
 	peer := workerRoot + "/" + core.WorkerPeerFile
 	script := "marker=" + core.PosixQuote(marker) + "; peer=" + core.PosixQuote(peer) + "; " +
 		"if [ -e \"$marker\" ]; then printf 'present\\n'; cat -- \"$marker\" || exit 1; printf '\\n'; " +
-		"if [ -e \"$peer\" ]; then printf '\"present\"\\n'; cat -- \"$peer\" || exit 1; exit 0; fi; " +
-		provePathAbsent(peer, `"absent"`) + " exit 1; fi; " +
+		"if [ -e \"$peer\" ]; then printf '\"present\"\\n'; " +
+		"if cat -- \"$peer\"; then printf '\\n\"ok\"\\n'; else printf '\\n\"unreadable\"\\n'; fi; exit 0; fi; " +
+		"( " + provePathAbsent(peer, `"absent"`) + " exit 1 ) || printf '\"unreadable\"\\n'; exit 0; fi; " +
 		provePathAbsent(marker, "absent") + " exit 1"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
 		WithPurpose("read worker ownership marker")
