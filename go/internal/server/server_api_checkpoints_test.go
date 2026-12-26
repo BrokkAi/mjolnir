@@ -86,7 +86,7 @@ func TestPurgeUntrackedValidatesTheSelectorAndReturnsTheDaemonReport(t *testing.
 				Commit:       "abcdef",
 				Message:      "WIP notes",
 			}},
-			Warnings: []string{"could not read one stash"},
+			Warnings: []string{"could not read one stash", "missing bundle"},
 		}},
 		TotalBytesReclaimed: 4096,
 		DryRun:              true,
@@ -97,6 +97,7 @@ func TestPurgeUntrackedValidatesTheSelectorAndReturnsTheDaemonReport(t *testing.
 	if response.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", response.Code, response.Body.String())
 	}
+	dry.Sessions[0].Warnings = []string{"Purge reported 2 warnings. See daemon logs for details."}
 	requireJSONEqual(t, response.Body.String(), encode(dry))
 
 	reason := "lifecycle operation in progress"
@@ -209,43 +210,46 @@ func TestPurgeUntrackedValidatesTheSelectorAndReturnsTheDaemonReport(t *testing.
 		`{"error":"l'identifiant de session doit comporter de 8 à 128 lettres ASCII, chiffres, '-' ou '_'"}`)
 
 	// A batch row whose purge failed tells a browser only that, in its
-	// language, and a skip reason the daemon made in pieces is in the
-	// request's language for every caller; the rest of the report and every
-	// warning stay as the daemon wrote them. A terminal reads the row's
-	// failure itself.
+	// language, and a browser reads each row's warnings as how many there
+	// were. A skip reason the daemon made in pieces is in the request's
+	// language for every caller. A terminal reads the row's failure itself
+	// and each warning in its language with the detail kept.
 	batch := func() PurgeUntrackedResponse {
-		busyWords := l10n.Msg("lifecycle operation in progress")
-		busy, failure := busyWords.English(), diagnostic
+		cleanWords := l10n.Msg("untracked payloads are already empty")
+		warning := l10n.Msg("repository %s: could not read bundle to inspect stash entries (%s); stash entries may still contain untracked files", "project", "/private/archive")
+		clean, failure := cleanWords.English(), diagnostic
 		return PurgeUntrackedResponse{
 			Sessions: []PurgeUntrackedSession{
-				{SessionID: "aaaaaaaa", Status: PurgeUntrackedStatusPurged, BytesReclaimed: 4096, StashUntrackedNotes: []PurgeUntrackedStashNote{}, Warnings: []string{"could not read one stash"}},
+				{SessionID: "aaaaaaaa", Status: PurgeUntrackedStatusPurged, BytesReclaimed: 4096, StashUntrackedNotes: []PurgeUntrackedStashNote{}, Warnings: []string{warning.English()}, WarningWords: []l10n.Message{warning}},
 				{SessionID: "bbbbbbbb", Status: PurgeUntrackedStatusFailed, Reason: &failure, StashUntrackedNotes: []PurgeUntrackedStashNote{}, Warnings: []string{}},
-				{SessionID: "cccccccc", Status: PurgeUntrackedStatusSkipped, Reason: &busy, ReasonWords: &busyWords, StashUntrackedNotes: []PurgeUntrackedStashNote{}, Warnings: []string{}},
+				{SessionID: "cccccccc", Status: PurgeUntrackedStatusSkipped, Reason: &clean, ReasonWords: &cleanWords, StashUntrackedNotes: []PurgeUntrackedStashNote{}, Warnings: []string{warning.English()}, WarningWords: []l10n.Message{warning}},
 			},
 			TotalBytesReclaimed: 4096,
 		}
 	}
-	report := func(failed string) string {
+	report := func(failed, clean, warning string) string {
 		return `{"sessions":[` +
-			`{"session_id":"aaaaaaaa","status":"purged","bytes_reclaimed":4096,"reason":null,"stash_untracked_notes":[],"warnings":["could not read one stash"]},` +
+			`{"session_id":"aaaaaaaa","status":"purged","bytes_reclaimed":4096,"reason":null,"stash_untracked_notes":[],"warnings":["` + warning + `"]},` +
 			`{"session_id":"bbbbbbbb","status":"failed","bytes_reclaimed":0,"reason":"` + failed + `","stash_untracked_notes":[],"warnings":[]},` +
-			`{"session_id":"cccccccc","status":"skipped","bytes_reclaimed":0,"reason":"opération de cycle de vie en cours","stash_untracked_notes":[],"warnings":[]}` +
+			`{"session_id":"cccccccc","status":"skipped","bytes_reclaimed":0,"reason":"` + clean + `","stash_untracked_notes":[],"warnings":["` + warning + `"]}` +
 			`],"total_bytes_reclaimed":4096,"dry_run":false}`
 	}
 	for _, test := range []struct {
-		name, authorization, body string
+		lang, authorization, body string
 	}{
-		{"browser batch", apiBearer["Authorization"], report("le contrôleur n'a pas pu purger les données non suivies")},
-		{"terminal batch", "Bearer terminal-token", report(diagnostic)},
+		{"fr", apiBearer["Authorization"], report("le contrôleur n'a pas pu purger les données non suivies", "les données non suivies sont déjà vides", "La purge a signalé 1 avertissement. Consultez les journaux du démon pour plus de détails.")},
+		{"fr", "Bearer terminal-token", report(diagnostic, "les données non suivies sont déjà vides", "dépôt project : impossible de lire le bundle pour vérifier les entrées de stash (/private/archive) ; les entrées de stash peuvent encore contenir des fichiers non suivis")},
+		{"es", apiBearer["Authorization"], report("el controlador no pudo purgar los datos sin seguimiento", "los datos sin seguimiento ya están vacíos", "La purga generó 1 advertencia. Consulte los registros del demonio para obtener más detalles.")},
+		{"en", apiBearer["Authorization"], report("the controller could not purge untracked payloads", "untracked payloads are already empty", "Purge reported 1 warning. See daemon logs for details.")},
 	} {
 		inFlight := spawnRequest(func() *httptest.ResponseRecorder {
 			return postJSON(handler, "/api/v1/checkpoints/purge-untracked",
-				map[string]string{"Authorization": test.authorization, "Accept-Language": "fr"}, `{"all": true}`)
+				map[string]string{"Authorization": test.authorization, "Accept-Language": test.lang}, `{"all": true}`)
 		})
 		nextPurgeCall(t, server).Reply.Send(InnerOk[PurgeUntrackedResponse, PurgeUntrackedFailure](batch()))
 		response := inFlight.Await(t)
 		if response.Code != http.StatusOK {
-			t.Fatalf("%s: status = %d, want 200: %s", test.name, response.Code, response.Body.String())
+			t.Fatalf("%s: status = %d, want 200: %s", test.lang, response.Code, response.Body.String())
 		}
 		requireJSONEqual(t, response.Body.String(), test.body)
 	}
