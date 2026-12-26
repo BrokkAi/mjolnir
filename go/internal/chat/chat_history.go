@@ -557,11 +557,22 @@ func historySearchFooter(search *historySearch) string {
 	return historySearchPrompt(search.scope) + search.query.String() + "  " + status + hints
 }
 
-// highlightedInputLines draws the reverse search's match with query
-// highlighted. It draws the prompt as a reader sees it, which the store
-// matched the query against; accepting keeps the prompt as written.
+// displayedPrompt is the text the composer shows and the cursor's byte
+// offset in it, which its height, lines and scroll all follow. While reverse
+// search is open it is the match as a reader sees it, which the store matched
+// the query against, with the cursor at its end; accepting keeps the prompt
+// as written.
+func (c *ChatState) displayedPrompt() (string, int) {
+	if c.historySearch == nil {
+		return c.input, c.inputCursor
+	}
+	drawn := core.SanitizeTerminalText(c.input)
+	return drawn, len(drawn)
+}
+
+// highlightedInputLines draws the reverse search's match, displayedPrompt's
+// text, with query highlighted.
 func highlightedInputLines(input string, query string) []Line {
-	input = core.SanitizeTerminalText(input)
 	ranges := caseInsensitiveMatchRanges(input, query)
 	var lines []Line
 	lineStart := 0

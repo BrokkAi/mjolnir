@@ -1090,12 +1090,7 @@ func (s *ChatState) Draft() string {
 // draft still leaves an easy mouse target.
 func (s *ChatState) DesiredPromptHeight(width int) int {
 	contentWidth := promptContentWidth(width)
-	input := s.input
-	if s.historySearch != nil {
-		// The search preview draws the prompt as a reader sees it
-		// (highlightedInputLines), where a lone carriage return breaks the line.
-		input = core.SanitizeTerminalText(input)
-	}
+	input, _ := s.displayedPrompt()
 	inputRows := InputVisualRows(input, contentWidth)
 	queued := min(len(s.queuedPrompts), 3)
 	rows := inputRows + queued + 2

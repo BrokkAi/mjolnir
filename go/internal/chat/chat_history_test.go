@@ -390,7 +390,8 @@ func TestReverseSearchPreviewDrawsTheMatchAndAcceptKeepsThePromptAsWritten(t *te
 		t.Fatalf("preview:\n%s", screen)
 	}
 	var highlighted, drawn strings.Builder
-	for _, line := range highlightedInputLines(chat.input, "needle") {
+	shown, _ := chat.displayedPrompt()
+	for _, line := range highlightedInputLines(shown, "needle") {
 		for _, span := range line.Spans {
 			drawn.WriteString(span.Content)
 			if span.Style != (Style{}) {
@@ -405,5 +406,17 @@ func TestReverseSearchPreviewDrawsTheMatchAndAcceptKeepsThePromptAsWritten(t *te
 	chat.HandleKey(key(tea.KeyEnter))
 	if chat.historySearch != nil || chat.input != written {
 		t.Fatalf("accepted input = %q", chat.input)
+	}
+
+	// A title sequence draws nothing, so the preview scrolls by the drawn
+	// prompt: in a narrow composer the raw sequence would wrap across many
+	// rows and scroll the match out of view.
+	chat.HandleKey(ctrl('r'))
+	typeQuery(chat, "needle")
+	answerHistoryPage(t, chat, []string{"\x1b]0;" + strings.Repeat("title ", 60) + "\x07find the needle"}, nil)
+	buffer := uv.NewBuffer(40, 24)
+	renderFullFrame(NewFrame(buffer), chat, false)
+	if narrow := strings.Join(BufferLines(buffer), "\n"); !strings.Contains(narrow, "find the needle") {
+		t.Fatalf("narrow preview:\n%s", narrow)
 	}
 }
