@@ -974,9 +974,10 @@ func (r *RuntimeState) CandidatePlacement(host server.CandidateHost) (CandidateP
 // refuses the account until its owner verifies it, or a launch where host
 // places it would refuse the profile itself (core.HarnessProfile.RefusalAt): a
 // key or reference that runtime's system does not read, or a missing login
-// file. When every profile is refused for its harness, the answer is that
-// refusal. The file checks run on a blocking goroutine so they never hold up
-// the caller's context.
+// file. When every profile is refused for its harness with the same reason,
+// the answer is that refusal; refusals that differ stay each profile's own
+// reason, so none is hidden. The file checks run on a blocking goroutine so
+// they never hold up the caller's context.
 func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.CandidateHost, ids []struct {
 	V0 string
 	V1 core.HarnessKind
@@ -1005,7 +1006,10 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		harness   core.HarnessKind
 		profile   core.HarnessProfile
 	}
+	// launchErr is the refusal every profile refused so far shares, nil once
+	// two differ.
 	var launchErr error
+	var sharedEnglish string
 	refusedCount := 0
 	eligible := make([]profileKind, 0, len(ids))
 	var unavailable []profileReason
@@ -1038,9 +1042,14 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 				continue
 			}
 			if words, refused := check.launchRefusal(profile.Kind); refused {
-				launchErr = core.RefusalUnusableMsg(words)
+				english := words.English()
+				if refusedCount == 0 {
+					launchErr, sharedEnglish = core.RefusalUnusableMsg(words), english
+				} else if english != sharedEnglish {
+					launchErr = nil
+				}
 				refusedCount++
-				unavailable = append(unavailable, profileReason{profileID, words.English()})
+				unavailable = append(unavailable, profileReason{profileID, english})
 				continue
 			}
 			if reason, found := rejected.Refusal(profileID); found {

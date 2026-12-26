@@ -794,9 +794,10 @@ func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
 	dsh.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "key"})
 	config := core.DefaultConfig()
 	config.Profiles = map[string]core.HarnessProfile{
-		"antigravity": core.NewHarnessProfile(core.HarnessKindAntigravity, filepath.Join(root, "antigravity")),
-		"dsh":         dsh,
-		"codex":       codex,
+		"antigravity":   core.NewHarnessProfile(core.HarnessKindAntigravity, filepath.Join(root, "antigravity")),
+		"antigravity-2": core.NewHarnessProfile(core.HarnessKindAntigravity, filepath.Join(root, "antigravity-2")),
+		"dsh":           dsh,
+		"codex":         codex,
 	}
 	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
 	config.Targets["pos"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
@@ -840,7 +841,7 @@ func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	if got := offered(t, server.NewSessionHost("pos", "", nil, nil)); !slices.Equal(got, []string{"antigravity", "codex", "dsh"}) {
+	if got := offered(t, server.NewSessionHost("pos", "", nil, nil)); !slices.Equal(got, []string{"antigravity", "antigravity-2", "codex", "dsh"}) {
 		t.Errorf("POSIX pool offered %v", got)
 	}
 	if got := offered(t, server.NewSessionHost("win", "", nil, nil)); !slices.Equal(got, []string{"codex"}) {
@@ -876,13 +877,13 @@ func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
 	}
 	// A POSIX runtime still draws Antigravity when the choice names it.
 	selected, err := server.ResolvePrimarySessionSelection(t.Context(), server.NewSessionHost("pos", "", nil, nil), &backend, nil, several[:1], nil)
-	if err != nil || selected.ProfileID != "antigravity" {
+	if err != nil || !strings.HasPrefix(selected.ProfileID, "antigravity") {
 		t.Fatalf("Antigravity draw for POSIX = %q, %v", selected.ProfileID, err)
 	}
 	selected.Reservation.Release()
 
-	// Only Antigravity or DSH can take the launch: the draw is refused with
-	// the reason, in the reader's language.
+	// Only Antigravity (two profiles, one reason) or only DSH can take the
+	// launch: the draw is refused with the reason, in the reader's language.
 	checkRefusal := func(t *testing.T, err error, want string) {
 		t.Helper()
 		if err == nil {
@@ -906,6 +907,20 @@ func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
 		refused.Reservation.Release()
 	}
 	checkRefusal(t, err, "Antigravity sessions are not yet supported on Windows targets")
+	// Antigravity and DSH together are refused for different reasons, so the
+	// answer keeps each profile's own.
+	mixed, err := server.ResolvePrimarySessionSelection(t.Context(), win, &backend, nil, several[:2], nil)
+	if err == nil {
+		mixed.Reservation.Release()
+		t.Errorf("Antigravity and DSH draw for Windows = %q", mixed.ProfileID)
+	} else {
+		message := server.ApiFailureFromError(t.Context(), err).Message
+		for _, want := range []string{"antigravity (Antigravity sessions are not yet supported", "antigravity-2 (Antigravity sessions are not yet supported", "dsh (DSH sessions are not yet supported"} {
+			if !strings.Contains(message, want) {
+				t.Errorf("mixed refusal %q lacks %q", message, want)
+			}
+		}
+	}
 	// A copy of an Antigravity session to the Windows runtime leaves the
 	// provider, which holds no profile that launches there, and says why.
 	for _, source := range []string{"antigravity", "removed"} {
