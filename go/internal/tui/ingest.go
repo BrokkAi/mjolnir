@@ -442,7 +442,7 @@ func PreparedMaterializedSessionSummaryFromMaterialized(summary core.Materialize
 	var lastUserMessage *string
 	if summary.LastUserMessage != nil {
 		visible := core.StripHiddenPromptContext(*summary.LastUserMessage)
-		if strings.TrimSpace(visible) != "" {
+		if !core.VisibleTextBlank(visible) {
 			lastUserMessage = &visible
 		}
 	}
@@ -523,7 +523,7 @@ func PreparedMaterializedSessionDetailFromAssessedMaterialized(session core.Mate
 		if words := core.TranscriptBodyWords(user); words != nil {
 			text = words.In(l10n.Current())
 		}
-		if strings.TrimSpace(text) != "" {
+		if !core.VisibleTextBlank(text) {
 			lastUser = &indexedText{index: index, text: text}
 			break
 		}

@@ -565,10 +565,11 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		session.QueuedPrompts = nil
 		if materialized != nil {
 			for _, prompt := range materialized.QueuedPrompts {
+				// The viewer draws the text as it is.
 				session.QueuedPrompts = append(session.QueuedPrompts, server.ViewerQueuedPrompt{
 					ID:        prompt.ID,
 					Kind:      prompt.Kind,
-					Text:      prompt.Text,
+					Text:      core.SanitizeTerminalText(prompt.Text),
 					CreatedAt: strconv.FormatInt(prompt.CreatedAtMs, 10),
 				})
 			}

@@ -2170,8 +2170,8 @@ func promptMoveConfirmation(ctx context.Context, preparation *core.MovePreparati
 	return confirmMovePrompt(ctx)
 }
 
-// queuedContentText is a queued prompt's text, as
-// core.MaterializedContentText reads its content blocks.
+// queuedContentText is a queued prompt's text as drawn, from the content
+// blocks core.MaterializedContentText reads.
 func queuedContentText(content []any) string {
 	blocks := make([]json.RawMessage, 0, len(content))
 	for _, block := range content {
@@ -2181,7 +2181,7 @@ func queuedContentText(content []any) string {
 		}
 		blocks = append(blocks, encoded)
 	}
-	return core.MaterializedContentText(blocks)
+	return core.SanitizeTerminalText(core.MaterializedContentText(blocks))
 }
 
 // confirmMovePrompt asks `Continue? [y/N]` on standard error and reads the
