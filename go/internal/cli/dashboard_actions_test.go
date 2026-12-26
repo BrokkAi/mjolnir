@@ -197,7 +197,7 @@ func TestMoveProviderValidationPinsThePreparedAccount(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if request.Provider != (core.QuotaProviderOpenAI{}) || request.ProfileID == nil || *request.ProfileID != "codex-2" || request.MoveSessionID == nil || *request.MoveSessionID != "session-1" || request.TargetTemplateID == nil || *request.TargetTemplateID != "local" {
+		if !request.HasAdditionalMounts || request.Provider != (core.QuotaProviderOpenAI{}) || request.ProfileID == nil || *request.ProfileID != "codex-2" || request.MoveSessionID == nil || *request.MoveSessionID != "session-1" || request.TargetTemplateID == nil || *request.TargetTemplateID != "local" {
 			t.Errorf("unexpected selection request: %+v", request)
 		}
 		calls.Add(1)
@@ -212,6 +212,7 @@ func TestMoveProviderValidationPinsThePreparedAccount(t *testing.T) {
 	}
 	profile, target := "codex-2", "local"
 	selection := core.MoveSelection{SessionID: "session-1", ProfileID: &profile, TargetTemplateID: &target}
+	selection.AdditionalMounts = &[]core.AdditionalMount{{Source: "/extra", Destination: "/extra", Access: core.MountAccessRo}}
 	if err := validateMoveProvider(t.Context(), api, nil, &selection); err != nil || calls.Load() != 0 {
 		t.Fatalf("named account should not query the provider: %v, calls %d", err, calls.Load())
 	}

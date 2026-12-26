@@ -14311,6 +14311,12 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Project discovery reported %d error. See daemon logs for details.": {
+      "in": [
+        "internal/core/project_catalog.go"
+      ],
+      "other": "Project discovery reported %d errors. See daemon logs for details."
+    },
     "Project memory index %s unavailable: %s": {
       "in": [
         "internal/worker/acp_instructions.go"
@@ -29783,6 +29789,11 @@
     "zone %s is outside the requested regions": {
       "in": [
         "internal/cli/ec2_create.go"
+      ]
+    },
+    "… [truncated]": {
+      "in": [
+        "internal/client/transcript.go"
       ]
     },
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": {

@@ -751,7 +751,10 @@ describe('move session', () => {
     render(<MoveView workspaceId="w1" sessionId="s1" />);
     fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
-    expect(requests[0]).toMatchObject({ move_session_id: 's1', provider: 'Anthropic' });
+    expect(requests[0]).toMatchObject({ move_session_id: 's1', provider: 'Anthropic', has_additional_mounts: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Remove mount 1' }));
+    await waitFor(() => expect(requests[1]).toMatchObject({ profile_id: null, has_additional_mounts: false }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await screen.findByRole('heading', { name: 'Preparation' });
 
@@ -851,7 +854,7 @@ describe('move session', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await screen.findByRole('heading', { name: 'Preparation' });
     expect(pinned).toHaveLength(1);
-    expect(pinned[0]).toMatchObject({ provider: 'Anthropic', profile_id: 'p1', target_template_id: 't2', move_session_id: 's1' });
+    expect(pinned[0]).toMatchObject({ provider: 'Anthropic', profile_id: 'p1', target_template_id: 't2', move_session_id: 's1', has_additional_mounts: true });
     const acknowledgement = screen.getByRole('checkbox', { name: /active turn is interrupted and the session is checkpointed/i });
     fireEvent.click(acknowledgement);
     fireEvent.click(screen.getByRole('button', { name: 'Confirm move' }));

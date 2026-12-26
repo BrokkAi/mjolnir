@@ -59,10 +59,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	}
 	config := current.config
 	var destination core.TargetTemplate
-	host := server.CandidateHost{}
+	host := server.CandidateHost{HasAdditionalMounts: request.HasAdditionalMounts}
 	if request.MoveSessionID == nil {
 		host.BundleID = request.BundleID
-		host.HasAdditionalMounts = request.HasAdditionalMounts
 	}
 	if request.TargetTemplateID != nil {
 		id := *request.TargetTemplateID
@@ -119,6 +118,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			}
 			if provider != request.Provider {
 				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
+			}
+			if reason, refused := current.eligibility.WorkspaceRefusal(profile.Kind, host.HasAdditionalMounts); refused {
+				return "", core.RefusalPreconditionMsg(reason)
 			}
 			if destination != nil {
 				if refusal, refused := core.TargetLaunchRefusal(profile.Kind, destination); refused {

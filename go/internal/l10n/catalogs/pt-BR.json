@@ -3183,6 +3183,10 @@
     "Project directory on the daemon host (defaults to the recorded directory)": "Diretório do projeto no host do daemon (por padrão, o diretório registrado)",
     "Project directory:": "Diretório do projeto:",
     "Project discovery failed: %s": "Falha na descoberta de projetos: %s",
+    "Project discovery reported %d error. See daemon logs for details.": {
+      "one": "A descoberta de projetos relatou %d erro. Consulte o log do daemon para ver os detalhes.",
+      "other": "A descoberta de projetos relatou %d erros. Consulte o log do daemon para ver os detalhes."
+    },
     "Project memory index %s unavailable: %s": "Índice da memória do projeto %s indisponível: %s",
     "Project root on daemon host:": "Raiz do projeto no host do daemon:",
     "Project:": "Projeto:",
@@ -6318,6 +6322,7 @@
     "writing a relation brief for the reviewers…": "redigindo um resumo de relações para os revisores…",
     "wrote %d bytes to %s": "%d bytes gravados em %s",
     "zone %s is outside the requested regions": "a zona %s está fora das regiões solicitadas",
+    "… [truncated]": "… [truncado]",
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": "←/→ abas · ↑/↓ sessões · Enter abrir · Esc fechar"
   },
   "name": "Português (Brasil)"

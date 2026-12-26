@@ -1543,6 +1543,11 @@ func TestSlowUnparkReleasesHandoffAndItsNextActorPreservesTheLiveBoot(t *testing
 		if result.err == nil || !strings.Contains(result.err.Error(), "cancelled") {
 			t.Fatalf("%v", result.err)
 		}
+		// The next actor settles the boot, so a daemon shutdown that stopped
+		// this wake hands it over instead of reporting it.
+		if !errors.Is(result.err, ErrWakeBootPending) {
+			t.Fatalf("the live boot's wake error is not marked pending: %v", result.err)
+		}
 		state, known, err := store.LoadSessionState(core.LatchRelaySession)
 		requireNoError(t, err)
 		if !known || state != core.SessionStateRunning {

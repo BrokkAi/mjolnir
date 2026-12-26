@@ -1974,14 +1974,27 @@ func catalogResponse(ctx context.Context, state *serverState, r *http.Request, r
 	if err != nil {
 		return nil, err
 	}
-	result, err := backend.ProjectCatalog(ctx, refresh, retry, loopbackAuthenticated(state, r.Header))
+	direct := loopbackAuthenticated(state, r.Header)
+	result, err := backend.ProjectCatalog(ctx, refresh, retry, direct)
 	if err != nil {
 		return nil, err
 	}
 	if result.Failed {
 		return nil, apiErrorControllerUnavailable()
 	}
-	return JSONResponse(http.StatusOK, result.Value), nil
+	view := result.Value
+	// A failed discovery's errors name host paths and carry error chains,
+	// which are for a terminal (#2927); the daemon logged them. A browser
+	// reads how many there were. This replaces the slice, leaving the one
+	// the view shares with the controller's catalog as it was.
+	if !direct {
+		if summary := view.Status.FailureSummary(requestLocalizer(ctx)); summary != nil {
+			view.Status.Errors = []string{*summary}
+		} else {
+			view.Status.Errors = nil
+		}
+	}
+	return JSONResponse(http.StatusOK, view), nil
 }
 
 // readGitIdentity is the commit author in this host's global Git
