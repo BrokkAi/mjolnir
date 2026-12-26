@@ -5,13 +5,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
 // controllerAnswerExports answers every operation controllerAnswer decides
@@ -128,5 +132,83 @@ func TestAControllerAnswerTellsARefusalFromAnOperationThatFailed(t *testing.T) {
 				t.Errorf("an answer the request words itself was logged here too: %s", logged)
 			}
 		})
+	}
+}
+
+// workspaceUploadExports fails the step of a workspace file upload that err
+// is set for.
+type workspaceUploadExports struct {
+	ExportRuntime
+	admission, session error
+	unknown            bool
+}
+
+func (workspaceUploadExports) StartupStatus(context.Context, string) (sessionruntime.StartStatus, error) {
+	return sessionruntime.StartStatusSubmitted{}, nil
+}
+
+func (e workspaceUploadExports) WorkspaceAdmission(context.Context, string, *atomic.Bool) (core.SessionAdmission, error) {
+	return core.SessionAdmission{}, e.admission
+}
+
+func (e workspaceUploadExports) SessionRecord(string) (core.SessionRecord, bool) {
+	return core.SessionRecord{}, !e.unknown
+}
+
+func (e workspaceUploadExports) WorkspaceSession(context.Context, string) (sessionruntime.ManagedSessionHandle, error) {
+	return sessionruntime.ManagedSessionHandle{}, e.session
+}
+
+// A workspace file upload hands the request what its admission and its
+// workspace session fail with, as controllerAnswer decides: a handoff keeps
+// the marks a client asks again after, a refusal its words for the reader's
+// language and its code, and a session the daemon does not know stays a
+// conflict. Any other failure reaches a browser as one the controller could
+// not complete, and a terminal as itself.
+func TestAWorkspaceUploadAnswersHowItsAdmissionAndSessionFailed(t *testing.T) {
+	const private = "/home/private/project"
+	handoff := core.RefusalPreconditionf("a daemon upgrade handoff is waiting").WithCode(core.HandoffRefusalCode)
+	refusal := core.RefusalPreconditionf("unknown session").WithCode("example_code").Wrap(errors.New(private))
+	internal := fmt.Errorf("open relay journal %s: %w", private, errors.New("ssh: connect to host builder.invalid port 22: Connection refused"))
+	upload := func(exports ExportRuntime, direct bool) (server.InnerResult[uint64, server.PreflightFailureController], error) {
+		body := server.NewUploadBody(io.NopCloser(strings.NewReader("x")), func() {})
+		return (&ApiBackend{exports: exports}).WriteFile(t.Context(), "session-1", "a.txt", body, nil, false, direct)
+	}
+	for _, step := range []struct {
+		name    string
+		exports func(err error) ExportRuntime
+	}{
+		{"admission", func(err error) ExportRuntime { return workspaceUploadExports{admission: err} }},
+		{"workspace session", func(err error) ExportRuntime { return workspaceUploadExports{session: err} }},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			if result, err := upload(step.exports(handoff), false); result.Failed || !isUpgradeHandoffRefusal(err) {
+				t.Fatalf("a handoff answered %#v, %v", result, err)
+			} else if response := server.ApiFailureFromError(t.Context(), err).IntoResponse(); response.Status != http.StatusServiceUnavailable || response.Header.Get(server.UpgradeHeader) != "pending" || response.Header.Get("Retry-After") != "1" {
+				t.Errorf("a handoff is answered %d without its marks: %v", response.Status, response.Header)
+			}
+
+			result, err := upload(step.exports(refusal), false)
+			failure := server.ApiFailureFromError(t.Context(), err)
+			if result.Failed || failure.Status != http.StatusConflict || failure.Code == nil || *failure.Code != "example_code" {
+				t.Fatalf("a refusal answered %#v, %v", result, err)
+			}
+			if french := failure.Words.In(l10n.For("fr")); french != "session inconnue" {
+				t.Errorf("a French reader reads the refusal as %q", french)
+			}
+
+			result, err = upload(step.exports(internal), false)
+			if err != nil || !result.Failed || !strings.Contains(result.Err.Message, private) {
+				t.Errorf("an internal failure reaches a browser as %#v, %v", result, err)
+			}
+			if result, err := upload(step.exports(internal), true); result.Failed || !errors.Is(err, internal) {
+				t.Errorf("an internal failure reaches a terminal as %#v, %v", result, err)
+			}
+		})
+	}
+	result, err := upload(workspaceUploadExports{unknown: true}, false)
+	var refused server.ExportErrorRefused
+	if result.Failed || !errors.As(err, &refused) || server.ApiFailureFromError(t.Context(), err).Status != http.StatusConflict {
+		t.Errorf("an upload to a session the daemon does not know answered %#v, %v", result, err)
 	}
 }

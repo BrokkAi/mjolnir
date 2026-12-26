@@ -27335,6 +27335,11 @@
         "internal/daemon/daemon_dashboard_api.go"
       ]
     },
+    "session is no longer idle for the file write": {
+      "in": [
+        "internal/controller/controller_checkpoint_workspace_lease.go"
+      ]
+    },
     "session lifecycle operation task failed: %s": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
@@ -27343,6 +27348,16 @@
     "session must be live and idle for file injection": {
       "in": [
         "internal/server/server_api_files.go"
+      ]
+    },
+    "session must be live and idle with no queued or background work": {
+      "in": [
+        "internal/controller/controller_checkpoint_workspace_lease.go"
+      ]
+    },
+    "session must have a live running target for file injection": {
+      "in": [
+        "internal/daemon/daemon_views.go"
       ]
     },
     "session not found": {
@@ -27363,6 +27378,11 @@
     "session record not found": {
       "in": [
         "internal/server/server_api_dashboard.go"
+      ]
+    },
+    "session started work before the file barrier was ready": {
+      "in": [
+        "internal/controller/controller_checkpoint_workspace_lease.go"
       ]
     },
     "session state: %s": {
@@ -28228,6 +28248,11 @@
     "the controller could not reach stored viewer state": {
       "in": [
         "internal/server/server_handlers.go"
+      ]
+    },
+    "the controller could not write that file": {
+      "in": [
+        "internal/server/server_api_files.go"
       ]
     },
     "the controller dropped this action": {
@@ -29245,6 +29270,7 @@
       "in": [
         "internal/controller/controller_lifecycle.go",
         "internal/daemon/daemon_close.go",
+        "internal/daemon/daemon_views.go",
         "internal/server/server_api_wait.go",
         "internal/server/server_handlers.go",
         "internal/server/server_validation.go"

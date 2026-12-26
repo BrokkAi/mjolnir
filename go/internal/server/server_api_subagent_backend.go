@@ -294,7 +294,12 @@ type SubagentBackend interface {
 	// ReadFile is one file, a directory as a zip archive, or a listing of
 	// either, from the session's target. The error is an ExportError.
 	ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error)
-	WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite bool) (uint64, error)
+	// WriteFile writes body to path on the session's target. A refusal the
+	// caller can act on, a daemon handoff, and any failure of a direct
+	// (loopback-authenticated) request answer as the error, which is an
+	// ExportError or carries its own answer; any other failure is one the
+	// controller could not complete, whose detail stays in the daemon log.
+	WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite, direct bool) (InnerResult[uint64, PreflightFailureController], error)
 	// PushBranch pushes the session's branch to its repository's default
 	// remote.
 	PushBranch(ctx context.Context, sessionID, branch string) (PushedBranch, error)
@@ -609,8 +614,8 @@ func (SubagentBackendDefaults) UsageReport(ctx context.Context, query core.Sessi
 	return store.LoadSessionUsageReport(&query, profilecatalog.AdvertisedModels(), map[string]string{})
 }
 
-func (SubagentBackendDefaults) WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite bool) (uint64, error) {
-	return 0, ExportErrorRefused{Message: "file injection is unavailable"}
+func (SubagentBackendDefaults) WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite, direct bool) (InnerResult[uint64, PreflightFailureController], error) {
+	return InnerResult[uint64, PreflightFailureController]{}, ExportErrorRefused{Message: "file injection is unavailable"}
 }
 
 func (SubagentBackendDefaults) WikiSyncRequest(native bool) (history.SyncRequest, error) {

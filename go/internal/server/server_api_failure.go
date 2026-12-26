@@ -179,7 +179,8 @@ func apiFailureFromApiError(err *apiError) *ApiFailure {
 }
 
 // requestFailure is the answer err already carries for its caller: an
-// *ApiFailure or *apiError in its chain, or a core.Refusal. ok is false for any
+// *ApiFailure or *apiError in its chain, a core.Refusal, or an
+// ExportErrorRefused, which is a 409 with its reason. ok is false for any
 // other error, which ApiFailureFromError answers as an internal failure.
 func requestFailure(err error) (*ApiFailure, bool) {
 	var failure *ApiFailure
@@ -206,6 +207,10 @@ func requestFailure(err error) (*ApiFailure, bool) {
 			out = out.WithCode(&code)
 		}
 		return out, true
+	}
+	var refused ExportErrorRefused
+	if errors.As(err, &refused) {
+		return ApiFailureConflict(refused.Message), true
 	}
 	return nil, false
 }

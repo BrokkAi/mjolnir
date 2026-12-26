@@ -382,10 +382,10 @@ func (r *RuntimeState) SessionRecord(sessionID string) (core.SessionRecord, bool
 func (r *RuntimeState) WorkspaceSessionHandle(ctx context.Context, sessionID string) (sessionruntime.ManagedSessionHandle, error) {
 	record, ok := r.SessionRecord(sessionID)
 	if !ok {
-		return sessionruntime.ManagedSessionHandle{}, errors.New("unknown session")
+		return sessionruntime.ManagedSessionHandle{}, core.RefusalPreconditionf("unknown session")
 	}
 	if record.Target == nil || record.State != core.SessionStateRunning || r.CloseIsRequested(sessionID) {
-		return sessionruntime.ManagedSessionHandle{}, errors.New("session must have a live running target for file injection")
+		return sessionruntime.ManagedSessionHandle{}, core.RefusalPreconditionf("session must have a live running target for file injection")
 	}
 	handle, err := r.sessionManager.Session(ctx, sessionID)
 	if err != nil {
