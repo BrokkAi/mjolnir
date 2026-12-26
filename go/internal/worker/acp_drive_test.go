@@ -741,3 +741,103 @@ func TestDelegatedQuestionFromARetiredBridgeIsNotRecorded(t *testing.T) {
 		t.Fatal("a retired bridge's question was answered")
 	}
 }
+
+// A plan review's ID names the bridge that raised it, as a form's does
+// (#3208). A dead bridge's request handler can report its review closed after
+// the worker has restarted the harness; if the next bridge's first review had
+// the same ID, that late answer would close the review the new bridge still
+// waits on.
+func TestARetiredBridgesLatePlanAnswerLeavesTheNextBridgesReviewOpen(t *testing.T) {
+	raw, err := json.Marshal(planPermission(t, "The approved plan", []string{"exit-plan-auto", "reject"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request schema.RequestPermissionRequest
+	if err := json.Unmarshal(raw, &request); err != nil {
+		t.Fatal(err)
+	}
+	plan := planPermissionRecognize(&request, core.HarnessKindClaude)
+	if plan == nil {
+		t.Fatal("not a plan permission request")
+	}
+	value, err := jsonvalue.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both bridges belong to one worker: one presence owner, one event queue.
+	spec := acpDriveSpec("plan-bridges", core.HarnessKindClaude, core.ExecutionPolicyUnconstrained, t.TempDir())
+	var deadRequested, deadResolved, liveRequested core.RuntimeEvent
+	synctest.Test(t, func(t *testing.T) {
+		events, rx := newRuntimeEventChannel(16)
+		// openReview starts a bridge and its first plan review, and returns
+		// what the worker does to the bridge on its way out.
+		openReview := func(bridgeID string) (core.RuntimeEvent, func() []core.RuntimeEvent) {
+			bridgeCtx, endBridge := context.WithCancel(t.Context())
+			pending := spec.OperatorAway.pendingForBridgeWithSource(spec.Verdict, spec.TurnContext)
+			d := &bridgeDriver{
+				spec: &spec, events: events.forBridge(), bridgeCtx: bridgeCtx, taskCtx: context.WithoutCancel(bridgeCtx),
+				pending: &pending, enforcement: sessionEnforcement(&spec), planSlot: &PlanImplementationSlot{},
+				bridgeElicitationID: bridgeID, permissionIDPrefix: core.ToolPermissionIDPrefix + bridgeID + "-",
+				nativeAgents: NewShared(NativeAgentRouter{}),
+			}
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				_, _ = d.planReview(bridgeCtx, pending.approvalTurn(), &request, *plan, value)
+			}()
+			synctest.Wait()
+			queued := drainRuntimeEvents(rx)
+			if len(queued) != 1 {
+				t.Fatalf("bridge %s queued %#v; want its plan review", bridgeID, queued)
+			}
+			return queued[0], func() []core.RuntimeEvent {
+				endBridge()
+				pending.close()
+				<-returned
+				return drainRuntimeEvents(rx)
+			}
+		}
+		var retire func() []core.RuntimeEvent
+		deadRequested, retire = openReview("dead-bridge")
+		closed := retire()
+		if len(closed) != 1 {
+			t.Fatalf("the dead bridge queued %#v; want its review closed", closed)
+		}
+		deadResolved = closed[0]
+		liveRequested, retire = openReview("live-bridge")
+		retire()
+	})
+	durable, err := openRelay(t, t.TempDir(), "plan-bridges", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	record := func(event core.RuntimeEvent) {
+		t.Helper()
+		if _, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The worker restarts the harness while the dead bridge's handler is
+	// still on its way to report the review closed.
+	record(deadRequested)
+	relay.Write(func(guard *DurableRelay) {
+		_, err = guard.RecordObservation(core.RelayObservationSessionRestarted{})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record(liveRequested)
+	record(deadResolved)
+	live := liveRequested.(core.RuntimeEventElicitationRequested).Request.ID
+	if !core.IsPlanReviewID(live) {
+		t.Fatalf("%s is not a plan review ID", live)
+	}
+	open := RelayReadValue(relay, func(guard *DurableRelay) []string {
+		return slices.Collect(maps.Keys(guard.snapshot.PendingElicitations))
+	})
+	if !reflect.DeepEqual(open, []string{live}) {
+		t.Fatalf("open questions %v after the dead bridge closed %s; want the live bridge's %s",
+			open, deadResolved.(core.RuntimeEventElicitationResolved).ElicitationID, live)
+	}
+}
