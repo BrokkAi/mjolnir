@@ -15,6 +15,7 @@ const target = (overrides: Partial<ViewerTarget> = {}): ViewerTarget => ({
   subagents_configured: true,
   oracle_configured: false,
   resource_allocation_kind: 'container',
+  offers_attached_directories: false,
   requires_project_directory: true,
   remembered_container_size: { cpus: 4, memory_bytes: 8 * GiB },
   container_host_limits: { cpus: 16, memory_bytes: 64 * GiB },

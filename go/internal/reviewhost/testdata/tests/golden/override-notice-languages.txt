@@ -1,0 +1,51 @@
+== en ==
+Before-push review override requested by the agent. The agent declined to fix these findings:
+- Finding: [P2] Keep the queue order
+    across a live update
+  Reason: The order is intentional.
+    It matches the protocol.
+- Finding: [P3] 支持 Unicode é
+  Reason: Outside the requested scope.
+Overridden synthesis (review review-1):
+fix the regression
+Repositories:
+/workspace/app: aaaaaaa123..bbbbbbb456 (tree newtree)
+
+== fr ==
+Dérogation à la relecture avant push demandée par l'agent. L'agent a refusé de corriger ces constats :
+- Constat : [P2] Keep the queue order
+    across a live update
+  Raison : The order is intentional.
+    It matches the protocol.
+- Constat : [P3] 支持 Unicode é
+  Raison : Outside the requested scope.
+Synthèse ayant fait l'objet de la dérogation (relecture review-1) :
+fix the regression
+Dépôts :
+/workspace/app : aaaaaaa123..bbbbbbb456 (arbre newtree)
+
+== es ==
+Anulación de la revisión previa al push solicitada por el agente. El agente se negó a corregir estos hallazgos:
+- Hallazgo: [P2] Keep the queue order
+    across a live update
+  Motivo: The order is intentional.
+    It matches the protocol.
+- Hallazgo: [P3] 支持 Unicode é
+  Motivo: Outside the requested scope.
+Síntesis anulada (revisión review-1):
+fix the regression
+Repositorios:
+/workspace/app: aaaaaaa123..bbbbbbb456 (árbol newtree)
+
+== pt-BR ==
+Exceção à revisão antes do push solicitada pelo agente. O agente se recusou a corrigir estes achados:
+- Achado: [P2] Keep the queue order
+    across a live update
+  Motivo: The order is intentional.
+    It matches the protocol.
+- Achado: [P3] 支持 Unicode é
+  Motivo: Outside the requested scope.
+Síntese sob exceção (revisão review-1):
+fix the regression
+Repositórios:
+/workspace/app: aaaaaaa123..bbbbbbb456 (árvore newtree)

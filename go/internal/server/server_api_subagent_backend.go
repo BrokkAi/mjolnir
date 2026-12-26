@@ -291,26 +291,28 @@ type SubagentBackend interface {
 	UsageTree(ctx context.Context, parent string) (*core.UsageTree, error)
 	GuardianStats(ctx context.Context) (core.GuardianStatsResponse, error)
 	UsageReport(ctx context.Context, query core.SessionUsageQuery) (core.SessionUsageReport, error)
-	// Diff is a unified diff of the session's work. The error is an
-	// ExportError.
-	Diff(ctx context.Context, sessionID string, options DiffOptions) (string, error)
+	// Diff, ReadFile, WriteFile, PushBranch, ExportPatch and Bundle answer
+	// a refusal the caller can act on, a daemon handoff, a cancelled request
+	// and any failure of a direct (loopback-authenticated) request as the
+	// error, which is an ExportError or carries its own answer; any other
+	// failure is one the controller could not complete, whose detail stays
+	// in the daemon log.
+	//
+	// Diff is a unified diff of the session's work.
+	Diff(ctx context.Context, sessionID string, options DiffOptions, direct bool) (InnerResult[string, PreflightFailureController], error)
 	// ReadFile is one file, a directory as a zip archive, or a listing of
-	// either, from the session's target. The error is an ExportError.
-	ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error)
-	// WriteFile writes body to path on the session's target. A refusal the
-	// caller can act on, a daemon handoff, and any failure of a direct
-	// (loopback-authenticated) request answer as the error, which is an
-	// ExportError or carries its own answer; any other failure is one the
-	// controller could not complete, whose detail stays in the daemon log.
+	// either, from the session's target.
+	ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode, direct bool) (InnerResult[checkpoint.FetchedPath, PreflightFailureController], error)
+	// WriteFile writes body to path on the session's target.
 	WriteFile(ctx context.Context, sessionID, path string, body UploadBody, expectedLen *uint64, overwrite, direct bool) (InnerResult[uint64, PreflightFailureController], error)
 	// PushBranch pushes the session's branch to its repository's default
 	// remote.
-	PushBranch(ctx context.Context, sessionID, branch string) (PushedBranch, error)
+	PushBranch(ctx context.Context, sessionID, branch string, direct bool) (InnerResult[PushedBranch, PreflightFailureController], error)
 	// ExportPatch is the session's whole tracked work as a patch, from its
 	// target while it has one and from its checkpoint after it stopped.
-	ExportPatch(ctx context.Context, sessionID string) (ExportPatch, error)
+	ExportPatch(ctx context.Context, sessionID string, direct bool) (InnerResult[ExportPatch, PreflightFailureController], error)
 	// Bundle is a git bundle of the session's committed work.
-	Bundle(ctx context.Context, sessionID string) (BundleExport, error)
+	Bundle(ctx context.Context, sessionID string, direct bool) (InnerResult[BundleExport, PreflightFailureController], error)
 	WikiSyncRequest(native bool) (history.SyncRequest, error)
 	WikiSyncWatch(ctx context.Context, epoch string, after uint64) (client.WikiSyncStatus, error)
 	WikiSearch(ctx context.Context, query string, limit int, userOnly bool, recent bool, tab client.WikiSearchTab, importable ...[]client.WikiNativeKey) (client.WikiSearchPage, error)
@@ -705,10 +707,13 @@ func DefaultSubagentHandedBack(ctx context.Context, backend SubagentBackend, chi
 // content, read through ReadFile. A directory is refused; the error is an
 // ExportError.
 func DefaultReadContextFile(ctx context.Context, backend SubagentBackend, sessionID, path string) ([]byte, error) {
-	fetched, err := backend.ReadFile(ctx, sessionID, path, checkpoint.FetchMode{})
+	// A sub-agent handoff reads the parent's file for its worker, which
+	// words the failure itself, so every failure answers as the error.
+	read, err := backend.ReadFile(ctx, sessionID, path, checkpoint.FetchMode{}, true)
 	if err != nil {
 		return nil, err
 	}
+	fetched := read.Value
 	defer fetched.Close() //nolint:errcheck // anonymous fetch spool: discarded on close, nothing to keep
 	if fetched.Kind != checkpoint.FetchedKindFile {
 		return nil, ExportErrorRefused{Message: fmt.Sprintf("%s is a directory, not a file", fetched.Path)}

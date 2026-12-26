@@ -847,7 +847,7 @@ func (c *Controller) moveLaunchRefusal(source *core.SessionRecord, profileID str
 	// Move refuses Windows sources and destinations first
 	// (EnsureSupportedOnWindowsTarget), so this refuses nothing yet; it keeps
 	// Move asking what every other launch asks once Windows can move.
-	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template); refused {
+	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template.HostOS()); refused {
 		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, refusal)
 	}
 	var runtime *core.TargetRuntimeSettings

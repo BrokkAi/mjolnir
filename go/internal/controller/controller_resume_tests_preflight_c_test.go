@@ -161,6 +161,66 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 		} else if _, refused := core.RefusalOf(err); refused || !strings.Contains(err.Error(), "could not be checked") {
 			t.Fatalf("a probe that could not run answered %v", err)
 		}
+		profileDirectory := t.TempDir()
+		controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileDirectory)
+		// After Suspend, Resume onto another target refuses a reachable host
+		// in the words its preflight uses, and a host the daemon did not
+		// classify as an unconfirmed loss (#3037). Resume on the reachable host
+		// itself is not refused.
+		suspended := *controller.State.Sessions.GetShared(id)
+		withoutTarget := suspended
+		withoutTarget.State = core.SessionStateStopped
+		withoutTarget.Target = nil
+		requireNoError(t, store.SaveSession(&withoutTarget))
+		controller.State.Sessions.Insert(id, withoutTarget)
+		reachable, err := ClassifyTargetLoss(controller, id, preflightProbe(0))
+		requireNoError(t, err)
+		_, err = controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(0))
+		previewRefusal, _ := core.RefusalOf(err)
+		if previewRefusal.Message() != "The recorded SSH host gone.example.test is reachable. Resume this session there." {
+			t.Fatalf("preflight answered %v", err)
+		}
+		resume := func(targetID string, classification TargetLossClassification, executor core.CommandExecutor, accepted *atomic.Bool) error {
+			_, err := store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
+				materialized, err := controller.ResumeSessionWithConfirmedLoss(
+					ctx, id, "codex", targetID, store.SessionResumeOptions{}, nil, classification,
+					executor, func() { accepted.Store(true) },
+					nil,
+					LifecycleWorker{},
+				)
+				return preflightResumeOutcome{materialized: materialized, err: err}
+			}).unpack()
+			return err
+		}
+		for _, check := range []struct {
+			classification TargetLossClassification
+			want           string
+		}{
+			{reachable, previewRefusal.Message()},
+			{nil, "Loss of SSH host gone.example.test is unconfirmed. Restore access and resume this session there."},
+		} {
+			var accepted atomic.Bool
+			err := resume("podman", check.classification, preflightProbe(0), &accepted)
+			if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || refusal.Message() != check.want || accepted.Load() {
+				t.Errorf("%#v: Resume answered %v, want %q", check.classification, err, check.want)
+			}
+		}
+		if _, err := controller.PreflightResumeRepositorySourcesWithToken(id, "lost-host", nil, preflightProbe(0)); err != nil {
+			t.Fatalf("preflight on the reachable host answered %v", err)
+		}
+		// Resuming there checks the checkout on the host, past the point where
+		// Resume onto another target is refused.
+		var hostChecked atomic.Bool
+		reachableHost := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			hostChecked.Store(hostChecked.Load() || command.Program == "ssh")
+			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
+		}}
+		err = resume("lost-host", reachable, reachableHost, new(atomic.Bool))
+		if refusal, ok := core.RefusalOf(err); (ok && strings.Contains(refusal.Message(), "gone.example.test")) || !hostChecked.Load() {
+			t.Fatalf("Resume on the reachable host answered %v", err)
+		}
+		requireNoError(t, store.SaveSession(&suspended))
+		controller.State.Sessions.Insert(id, suspended)
 		controller.Config.Targets["lost-host"] = core.TargetTemplateLocalBare{}
 		_, err = controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(0))
 		if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "differs from recorded kind") {
@@ -171,22 +231,6 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 		if err == nil || !strings.Contains(alternateErrorText(err), "gone.example.test") {
 			t.Fatalf("%v", err)
 		}
-		controller.State.Sessions.GetMut(id).State = core.SessionStateStopped
-		profileDirectory := t.TempDir()
-		controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileDirectory)
-		_, err = store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
-			materialized, err := controller.ResumeSessionWithConfirmedLoss(
-				ctx, id, "codex", "podman", store.SessionResumeOptions{}, nil, nil,
-				preflightProbe(0), func() {},
-				nil,
-				LifecycleWorker{},
-			)
-			return preflightResumeOutcome{materialized: materialized, err: err}
-		}).unpack()
-		if err == nil || !strings.Contains(alternateErrorText(err), "gone.example.test") {
-			t.Fatalf("%v", err)
-		}
-		controller.State.Sessions.GetMut(id).State = core.SessionStateError
 		controller.Config.Machines = map[core.MachineID]core.Machine{}
 		delete(controller.Config.Targets, "lost-host")
 		requireNoError(t, os.RemoveAll(checkout))
@@ -526,7 +570,7 @@ func TestResumeConfirmedLossWithoutRecoveryCopy(t *testing.T) {
 	controller := preflightController(config, session)
 	requireNoError(t, store.SaveState(&controller.State))
 	_, err := store.WorkerTestScopeAsync(context.Background(), session.ID, func(ctx context.Context) preflightResumeOutcome {
-		m, err := controller.ResumeSessionWithConfirmedLoss(ctx, session.ID, "codex", "podman", store.SessionResumeOptions{}, nil, &ConfirmedTargetLoss{}, preflightProbe(0), func() {}, nil, LifecycleWorker{})
+		m, err := controller.ResumeSessionWithConfirmedLoss(ctx, session.ID, "codex", "podman", store.SessionResumeOptions{}, nil, TargetLossClassificationLost{Value: &ConfirmedTargetLoss{}}, preflightProbe(0), func() {}, nil, LifecycleWorker{})
 		return preflightResumeOutcome{materialized: m, err: err}
 	}).unpack()
 	r, ok := core.RefusalOf(err)

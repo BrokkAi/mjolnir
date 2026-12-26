@@ -363,7 +363,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		selected, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{TargetTemplateID: targetID}, backend, parent.LastProfile, policy, core.SubagentTaskTypeOrchestrator)
 		if err != nil {
-			return core.SubagentRecord{}, errors.New(apiFailureMessage(err))
+			return core.SubagentRecord{}, server.RefusalFromFailure(err, l10n.Message{})
 		}
 		reservation = selected.Reservation
 		chosen := store.PreparedSpawn{

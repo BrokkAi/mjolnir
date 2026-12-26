@@ -473,6 +473,58 @@ func TestAReviewThatCannotStartIsAConflictWithItsReason(t *testing.T) {
 	}
 }
 
+// A review the daemon refuses because an upgrade handoff is underway answers
+// as every other handoff does, in the reader's language, so the client asks
+// the next daemon instead of reporting a conflict.
+func TestAReviewRefusedByAnUpgradeHandoffAnswersTheHandoff(t *testing.T) {
+	handoff, ok := core.RefusalOf(core.UpgradeHandoffWaitingRefusal())
+	if !ok {
+		t.Fatal("the handoff refusal is not a refusal")
+	}
+	for _, test := range []struct{ language, message string }{
+		{"en", "the Mjolnir daemon is being replaced by an upgrade; ask again"},
+		{"fr", "le démon Mjolnir est remplacé par une mise à niveau ; refaites la demande"},
+		{"es", "el daemon de Mjolnir se está reemplazando por una actualización; vuelve a pedirlo"},
+	} {
+		t.Run(test.language, func(t *testing.T) {
+			app, server := apiApp(t, &FakeBackend{}, nil)
+			done := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/review",
+				map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": test.language}, "")
+			receiveAction(t, server.actions).Reply.Send(ActionOutcomeRefused{Refusal: handoff})
+			response := awaitResponse(t, done)
+			if response.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503: %s", response.Code, response.Body.String())
+			}
+			if got := response.Header().Get("Retry-After"); got != "1" {
+				t.Fatalf("Retry-After = %q, want 1", got)
+			}
+			if got := response.Header().Get(UpgradeHeader); got != "pending" {
+				t.Fatalf("%s = %q, want pending", UpgradeHeader, got)
+			}
+			want, err := json.Marshal(map[string]string{"error": test.message, "code": DaemonHandoffCode})
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireJSONEqual(t, response.Body.String(), string(want))
+		})
+	}
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	listener := httptest.NewServer(app)
+	defer listener.Close()
+	daemon, err := client.NewHttpDaemonClient(listener.URL, "test-api-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := spawnRequest(func() error {
+		return daemon.StartTurnReview(context.Background(), "session-1")
+	})
+	receiveAction(t, server.actions).Reply.Send(ActionOutcomeRefused{Refusal: handoff})
+	var failure *client.HttpApiError
+	if err := response.Await(t); !errors.As(err, &failure) || !failure.IsHandoff() {
+		t.Fatalf("error = %v, want a handoff the client asks the next daemon about", err)
+	}
+}
+
 func TestReviewStatusReportsTheOpenReviewOrNone(t *testing.T) {
 	app, server := apiApp(t, &FakeBackend{}, nil)
 	get := func() *httptest.ResponseRecorder {
@@ -926,6 +978,43 @@ func TestNativeAgentHistoryFullPagePreservesTheBrowserContractAndCursor(t *testi
 	}
 }
 
+// The transcript API is data: agents read an agent's reply and thoughts
+// there exactly as written, escape sequences, controls and bidirectional
+// marks included. The history routes are drawn by the web viewer, which
+// shows text as it is, so they serve what a terminal would draw.
+func TestTheTranscriptKeepsAgentTextAsWrittenWhileHistoryRoutesServeItDrawn(t *testing.T) {
+	// The escape sequence is split across the two chunks.
+	first, second := "safe\x1b]52;c;Y2xpcGJvYXJk\x07\x1b[3", "1mred\x1b[0m\u202e\rend"
+	written, drawn := first+second, "safered\nend"
+	agent := turnsAgentItem("agent:4", 4, 4, first, second)
+	thought := turnsAgentItem("thought:5", 5, 5, first, second)
+	thought.Body = core.TranscriptBodyThought{Chunks: thought.Body.(core.TranscriptBodyAgent).Chunks}
+	items := []*core.TranscriptItem{agent, thought}
+	backend := &FakeBackend{
+		transcript:    &core.TranscriptPage{NextAfterSeq: 5, Items: items, LatestSeq: 5, Execution: core.MaterializedExecutionStateIdle{}},
+		history:       &core.TranscriptHistoryPage{Items: items, Frontier: 5},
+		nativeHistory: items,
+	}
+	app, _ := apiApp(t, backend, nil)
+	for _, route := range []struct{ path, want string }{
+		{"/api/v1/sessions/session-1/transcript", written},
+		{"/api/v1/sessions/session-1/history", drawn},
+		{"/api/v1/sessions/session-1/native-agents/child/history", drawn},
+	} {
+		response := turnsGet(app, route.path)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200: %s", route.path, response.Code, response.Body.String())
+		}
+		body := mustParse(t, response.Body.String())
+		for i, role := range []string{"agent", "thought"} {
+			turnsRequireJSON(t, body, mustMarshal(t, role), "items", i, "role")
+			if got := turnsValueAt(body, "items", i, "text"); got != route.want {
+				t.Errorf("%s: %s text = %q, want %q", route.path, role, got, route.want)
+			}
+		}
+	}
+}
+
 func TestSuspendResolveBlockersEndpointReturnsRefreshedPreflight(t *testing.T) {
 	app, _ := apiApp(t, &FakeBackend{}, nil)
 	response := request(app, http.MethodPost, "/api/v1/sessions/session-1/suspend-resolve-blockers", apiBearer, "")
@@ -948,8 +1037,9 @@ func TestSuspendResolveBlockersEndpointReturnsRefreshedPreflight(t *testing.T) {
 }
 
 // A browser reads why the controller refused a suspend preflight, a fix of
-// suspend blockers, a container upgrade preview, the project catalog or a file
-// upload in its own language, and an operation the controller could not
+// suspend blockers, a container upgrade preview, the project catalog, a file
+// upload, a file read, a session diff or a patch, branch or bundle export in
+// its own language, and an operation the controller could not
 // finish as just that, without the details of why: a host path, Git's output
 // or an SSH diagnostic. That answer is not the handoff refusal, which a browser asks
 // again after. A terminal, which authenticates over loopback, reads the
@@ -957,18 +1047,23 @@ func TestSuspendResolveBlockersEndpointReturnsRefreshedPreflight(t *testing.T) {
 func TestAControllerAnswerWordsItsRefusalAndHidesWhyItCouldNotComplete(t *testing.T) {
 	const diagnostic = "inventory repository /home/private/project: git status failed: ssh: connect to host builder.invalid port 22: Connection refused"
 	for _, endpoint := range []struct {
-		method, path string
+		method, path, body string
 		// couldNot is the French answer to an operation that could not finish.
 		couldNot string
 		// readsSession: the route answers an unknown session before it asks.
 		readsSession bool
 	}{
-		{http.MethodGet, "/api/v1/sessions/%s/suspend-preflight", "le contrôleur n'a pas pu vérifier cette session", true},
-		{http.MethodPost, "/api/v1/sessions/%s/suspend-resolve-blockers", "le contrôleur n'a pas pu corriger les blocages de suspension de cette session", false},
-		{http.MethodGet, "/api/v1/sessions/%s/container-upgrade", "le contrôleur n'a pas pu vérifier cette session", true},
-		{http.MethodGet, "/api/v1/projects", "contrôleur indisponible", false},
-		{http.MethodPost, "/api/v1/projects?retry=true", "contrôleur indisponible", false},
-		{http.MethodPut, "/api/v1/sessions/%s/files?path=a.txt", "le contrôleur n'a pas pu écrire ce fichier", true},
+		{http.MethodGet, "/api/v1/sessions/%s/suspend-preflight", "", "le contrôleur n'a pas pu vérifier cette session", true},
+		{http.MethodPost, "/api/v1/sessions/%s/suspend-resolve-blockers", "", "le contrôleur n'a pas pu corriger les blocages de suspension de cette session", false},
+		{http.MethodGet, "/api/v1/sessions/%s/container-upgrade", "", "le contrôleur n'a pas pu vérifier cette session", true},
+		{http.MethodGet, "/api/v1/projects", "", "contrôleur indisponible", false},
+		{http.MethodPost, "/api/v1/projects?retry=true", "", "contrôleur indisponible", false},
+		{http.MethodPut, "/api/v1/sessions/%s/files?path=a.txt", "", "le contrôleur n'a pas pu écrire ce fichier", true},
+		{http.MethodGet, "/api/v1/sessions/%s/files?path=a.txt", "", "le contrôleur n'a pas pu lire ce chemin", false},
+		{http.MethodGet, "/api/v1/sessions/%s/diff", "", "le contrôleur n'a pas pu lire les modifications de cette session", false},
+		{http.MethodPost, "/api/v1/sessions/%s/export", `{"kind":"patch"}`, "le contrôleur n'a pas pu exporter le patch de cette session", false},
+		{http.MethodPost, "/api/v1/sessions/%s/export", `{"kind":"branch","branch":"work"}`, "le contrôleur n'a pas pu faire le push de cette branche", false},
+		{http.MethodPost, "/api/v1/sessions/%s/export", `{"kind":"bundle"}`, "le contrôleur n'a pas pu créer de bundle git de cette session", false},
 	} {
 		for _, test := range []struct {
 			name     string
@@ -1031,7 +1126,7 @@ func TestAControllerAnswerWordsItsRefusalAndHidesWhyItCouldNotComplete(t *testin
 			if test.name == "unknown session" && !endpoint.readsSession {
 				continue
 			}
-			t.Run(endpoint.method+" "+path+" "+test.name, func(t *testing.T) {
+			t.Run(endpoint.method+" "+path+" "+endpoint.body+" "+test.name, func(t *testing.T) {
 				answered := false
 				server := apiOptionsWithClientState(t, &FakeBackend{controllerAnswer: func(direct bool) (*PreflightFailureController, error) {
 					answered = true
@@ -1045,8 +1140,11 @@ func TestAControllerAnswerWordsItsRefusalAndHidesWhyItCouldNotComplete(t *testin
 				if test.loopback {
 					authorization = "Bearer terminal-token"
 				}
-				response := request(serve(server.options), endpoint.method, path,
-					map[string]string{"Authorization": authorization, "Accept-Language": "fr"}, "")
+				headers := map[string]string{"Authorization": authorization, "Accept-Language": "fr"}
+				if endpoint.body != "" {
+					headers["Content-Type"] = "application/json"
+				}
+				response := request(serve(server.options), endpoint.method, path, headers, endpoint.body)
 				if response.Code != test.status {
 					t.Fatalf("status = %d, want %d: %s", response.Code, test.status, response.Body.String())
 				}

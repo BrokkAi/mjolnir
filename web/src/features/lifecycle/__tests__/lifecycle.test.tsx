@@ -35,6 +35,7 @@ const target: ViewerTarget = {
   subagents_configured: false,
   oracle_configured: false,
   resource_allocation_kind: 'container',
+  offers_attached_directories: false,
   requires_project_directory: true,
   container_host_limits: { cpus: 8, memory_bytes: 16 * GiB },
   availability: { status: 'available' },

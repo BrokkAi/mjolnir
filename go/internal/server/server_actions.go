@@ -949,7 +949,8 @@ func (ActionOutcomeNotCancellable) rejection() *apiError {
 
 // rejection: a refusal is a precondition the caller can fix, so it answers 4xx
 // with the sentence written for it: 409 for a state that has to change first,
-// 422 for a request naming something unusable.
+// 422 for a request naming something unusable. A handoff refusal is the
+// handoff failure instead (apiErrorWording).
 func (o ActionOutcomeRefused) rejection() *apiError {
 	status := http.StatusUnprocessableEntity
 	if o.Refusal.Kind() == core.RefusalKindPrecondition {
@@ -1220,11 +1221,11 @@ func LifecycleFailureWords(prefix l10n.Message, refusal *core.Refusal, reason *s
 	var text l10n.Message
 	switch {
 	case refusal != nil && reason != nil && *reason == sessiontypes.LifecycleFailureReasonRestartCheckpoint:
-		text = l10n.Msg("Environment kept; the worker refused the checkpoint: %s.", refusalWords(refusal))
+		text = l10n.Msg("Environment kept; the worker refused the checkpoint: %s", refusal.Sentence())
 	case refusal != nil && refusal.IsFinal():
 		text = refusal.Sentence()
 	case refusal != nil:
-		text = l10n.Msg("%s. Follow this guidance, then retry the action.", refusalWords(refusal))
+		text = l10n.Msg("%s Follow this guidance, then retry the action.", refusal.Sentence())
 	case reason != nil:
 		text = reason.Words()
 	default:

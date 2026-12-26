@@ -891,8 +891,8 @@ type WorkspaceInventory struct {
 	OriginsRemovedByTeardown       []Scoped[OriginDependency]      `json:"origins_removed_by_teardown"`
 	// uninitializedOrigins is not serialized (serde skip).
 	uninitializedOrigins []uninitializedOrigin
-	// submoduleUninspected, not serialized, is whether a folder that cannot
-	// be searched hid a registered submodule.
+	// submoduleUninspected, not serialized, is whether a registered
+	// submodule could not be read.
 	submoduleUninspected bool
 	Blockers             []InventoryBlocker `json:"blockers"`
 	InPlaceOnly          bool               `json:"in_place_only"`
@@ -2063,18 +2063,13 @@ func (s *savedOperations) add(runner GitCommandRunner, checkout string, operatio
 	for _, content := range recorded {
 		// A file can be left empty or cut short, or name a commit that Git has
 		// removed or that is no stash. Git cannot use it then either, and it
-		// must not fail the capture or the restore of the other edits. A stash
-		// holds the index as its second parent, and `git stash store` refuses a
-		// commit without one.
+		// must not fail the capture or the restore of the other edits.
 		commit := strings.TrimSpace(content)
-		if !core.IsObjectID(commit) {
-			continue
-		}
-		found, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", commit + "^2^{commit}"}, nil)
+		stash, err := isStashCommit(runner, checkout, commit)
 		if err != nil {
 			return err
 		}
-		if found.Status == 0 {
+		if stash {
 			s.autostashes = append(s.autostashes, SnapshotStashEntry{Commit: commit, Message: "autostash"})
 		}
 	}
@@ -6095,7 +6090,8 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 		}
 	}
 	for index := len(metadata.Stash) - 1; index >= 0; index-- {
-		if err := storeSnapshotStash(runner, destination, metadata.Stash[index]); err != nil {
+		entry := metadata.Stash[index]
+		if err := storeStash(runner, destination, entry.Commit, entry.Message); err != nil {
 			return nil, err
 		}
 	}
@@ -6288,33 +6284,64 @@ func RepairWorkspaceSnapshot(runner GitCommandRunner, snapshot WorkspaceSnapshot
 	return nil
 }
 
-func storeSnapshotStash(runner GitCommandRunner, checkout string, entry SnapshotStashEntry) error {
-	// stash store elides an adjacent identical OID. A temporary parent
-	// transition and removal of its reflog row preserve repeated entries and
-	// their messages.
+// storeStash adds commit to the top of refs/stash with message, as
+// `git stash store -m` does. It uses update-ref because from Git 2.43 on
+// do_store_stash in builtin/stash.c writes the 65-byte hex name of a SHA-256
+// commit into a 64-byte buffer (#3049).
+func storeStash(runner GitCommandRunner, checkout, commit, message string) error {
+	// update-ref stores any object, and a stash ref that names no commit
+	// hides every entry from `git stash list`. A stash reflog can hold an
+	// ordinary commit (from a manual update-ref); Git lists it, so it stays.
+	if !core.IsObjectID(commit) {
+		return fmt.Errorf("saved stash entry %q is not an object ID", commit)
+	}
+	named, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", commit + "^{commit}"}, nil)
+	if err != nil {
+		return err
+	}
+	if named.Status != 0 || strings.TrimSpace(string(named.Stdout)) != commit {
+		return fmt.Errorf("saved stash entry %s is missing or is not a commit", commit)
+	}
+	// update-ref writes no reflog entry when the ref already names commit, so
+	// a repeated entry first moves the ref to the commit's tree: every commit
+	// has one, and its ID never equals a commit's. Removing that move's reflog
+	// entry afterwards keeps repeated entries and their messages.
 	current, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "refs/stash"}, nil)
 	if err != nil {
 		return err
 	}
 	repeated := false
-	if current.Status == 0 {
+	switch current.Status {
+	case 0:
 		text, err := gitDecodeUTF8(current.Stdout)
 		if err != nil {
 			return err
 		}
-		repeated = strings.TrimSpace(text) == entry.Commit
+		repeated = strings.TrimSpace(text) == commit
+	case 1:
+	default:
+		return gitFailure("read current stash ref", &current)
 	}
 	if repeated {
-		parent, err := gitText(runner, checkout, []string{"rev-parse", entry.Commit + "^1"})
+		hop, err := runner.Run(checkout, &GitCommand{
+			Arguments: []string{"update-ref", "refs/stash", commit + "^{tree}"},
+			Env:       syntheticGitIdentity(),
+		})
 		if err != nil {
 			return err
 		}
-		if _, err := gitText(runner, checkout, []string{"update-ref", "refs/stash", parent}); err != nil {
-			return err
+		if hop.Status != 0 {
+			return gitFailure("move saved stash to its tree", &hop)
 		}
 	}
+	// update-ref refuses -m "", and without -m it records the empty message
+	// that `git stash store -m ""` does.
+	arguments := []string{"update-ref", "--create-reflog"}
+	if message != "" {
+		arguments = append(arguments, "-m", message)
+	}
 	output, err := runner.Run(checkout, &GitCommand{
-		Arguments: []string{"stash", "store", "-m", entry.Message, entry.Commit},
+		Arguments: append(arguments, "refs/stash", commit),
 		Env:       syntheticGitIdentity(),
 	})
 	if err != nil {
@@ -6329,6 +6356,19 @@ func storeSnapshotStash(runner GitCommandRunner, checkout string, entry Snapshot
 		}
 	}
 	return nil
+}
+
+// isStashCommit is whether commit is the object ID of a stash: it holds the
+// index as its second parent, and `git stash` refuses a commit without one.
+func isStashCommit(runner GitCommandRunner, checkout, commit string) (bool, error) {
+	if !core.IsObjectID(commit) {
+		return false, nil
+	}
+	found, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", commit + "^2^{commit}"}, nil)
+	if err != nil {
+		return false, err
+	}
+	return found.Status == 0, nil
 }
 
 func missingTips(runner GitCommandRunner, checkout string, tips []string) ([]string, error) {

@@ -152,9 +152,10 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 
 // submoduleCheckedOut reports whether the submodule at link in checkout was
 // ever checked out, which is whether Git finds link/.git. A folder that cannot
-// be searched, or a .git file or folder that Git cannot read, hides the
-// answer, and the submodule may hold work, so that is an unreadable checkout
-// rather than a submodule never checked out.
+// be searched, or a .git file, a .git folder or the Git directory a .git file
+// names that Git cannot read, hides the answer, and the submodule may hold
+// work, so that is an unreadable checkout rather than a submodule never
+// checked out.
 func submoduleCheckedOut(checkout string, link string) (bool, error) {
 	gitFile := gitJoin(link, ".git")
 	metadata, err := gitWorktreeEntry(checkout, gitFile)
@@ -167,13 +168,17 @@ func submoduleCheckedOut(checkout string, link string) (bool, error) {
 		return false, err
 	default:
 		var info fs.FileInfo
-		info, err = openGitFile(gitJoin(checkout, gitFile))
+		var contents []byte
+		info, contents, err = openGitFile(gitJoin(checkout, gitFile))
 		switch {
-		case err == nil && info.IsDir():
-			err = gitFolderRefusal(gitJoin(checkout, gitFile))
 		case err != nil && info != nil:
-			// Only a regular file is opened.
+			// Only a regular file is read.
 			refusedFile = errors.Is(err, fs.ErrPermission)
+		case err != nil:
+		case info.IsDir():
+			err = gitFolderRefusal(gitJoin(checkout, gitFile))
+		case info.Mode().IsRegular():
+			err = gitFileRefusal(gitJoin(checkout, link), contents)
 		}
 	}
 	switch {
@@ -501,8 +506,8 @@ type snapshotSubmoduleInspection struct {
 	remoteRefsStale       bool
 	uninitializedOrigins  []uninitializedOrigin
 	untrackedRegistration []string
-	// submoduleUninspected is whether a folder that cannot be searched hid a
-	// registered submodule, so its Git directory is unknown.
+	// submoduleUninspected is whether a registered submodule could not be
+	// read, so its Git directory is unknown.
 	submoduleUninspected bool
 }
 
@@ -949,6 +954,11 @@ func (s *structuralInspection) modules(path string) error {
 		slog.Warn("ignoring empty regular file at Git modules path", "path", path)
 		return nil
 	}
+	// A folder that cannot be listed or searched may hide the Git directory
+	// of the submodule that could not be read; see unclaimedUnknown.
+	if errors.Is(err, fs.ErrPermission) && s.unclaimedUnknown {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -957,6 +967,9 @@ func (s *structuralInspection) modules(path string) error {
 			continue
 		}
 		entryPath, err := core.Canonicalize(gitJoin(path, entry.Name()))
+		if errors.Is(err, fs.ErrPermission) && s.unclaimedUnknown {
+			continue
+		}
 		if err != nil {
 			return err
 		}

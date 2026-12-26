@@ -352,9 +352,9 @@ func ResolvePrimarySessionSelection(ctx context.Context, host CandidateHost, bac
 
 // ResolveProviderSessionSelection load-balances across enabled profiles
 // belonging to provider using the shared quota-weighted profile scheduler.
-// host.TargetTemplateID, when not empty, names the destination runtime: a profile whose
-// harness cannot launch there, or whose login that runtime cannot read, is
-// ineligible.
+// host.TargetTemplateID, when not empty, names the destination runtime: the
+// candidate source leaves out a profile whose harness cannot launch there, or
+// whose login that runtime cannot read.
 func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBackend, config *core.Config, provider core.QuotaProvider, subagents *core.SubagentPolicy, host CandidateHost) (ProviderSessionSelection, error) {
 	type enabledProfile struct {
 		id      string
@@ -393,8 +393,7 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 	if err != nil {
 		return ProviderSessionSelection{}, err
 	}
-	destination := config.Targets[host.TargetTemplateID]
-	selected, err := drawSessionProfilePool(ctx, backend, candidates, matching, provider.DisplayName(), subagents, destination)
+	selected, err := drawSessionProfilePool(ctx, backend, candidates, matching, provider.DisplayName(), subagents)
 	if refusal, ok := err.(poolRefusal); ok {
 		return ProviderSessionSelection{}, refusal.failure
 	}
@@ -435,10 +434,7 @@ func loadSessionProfileCandidates(ctx context.Context, host CandidateHost, backe
 // drawSessionProfilePool distinguishes an exhausted pool from backend failures.
 // poolName names the pool's profiles in refusals: a provider's display name,
 // or "enabled" for every enabled profile.
-//
-// target, when set, is the destination runtime: a profile whose harness
-// cannot launch there is ineligible.
-func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candidates accounts.SubagentCandidates, matching map[string]struct{}, poolName string, subagents *core.SubagentPolicy, target core.TargetTemplate) (ProviderSessionSelection, error) {
+func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candidates accounts.SubagentCandidates, matching map[string]struct{}, poolName string, subagents *core.SubagentPolicy) (ProviderSessionSelection, error) {
 	offered, unavailable := candidates.Offered, candidates.Unavailable
 	now := nowEpochSeconds()
 	matchedAny := false
@@ -455,12 +451,6 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 			continue
 		}
 		matchedAny = true
-		if target != nil {
-			if refusal, refused := core.TargetLaunchRefusal(candidate.Harness, target); refused {
-				excluded = append(excluded, fmt.Sprintf("profile %s: %s", candidate.ProfileID, strings.TrimRight(refusal, ".")))
-				continue
-			}
-		}
 		if subagents != nil && subagents.UsesMjolnir() && !candidate.Harness.SupportsDelegationTools() {
 			excluded = append(excluded, fmt.Sprintf(
 				"profile %s (%s) does not support Mjolnir sub-agent delegation",
@@ -561,10 +551,9 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 
 // ResolveCopiedSessionPlacement resolves the source's current provider at admission.
 //
-// host.TargetTemplateID is the destination runtime; profiles that cannot launch there are
-// left out of every draw.
+// host.TargetTemplateID is the destination runtime; the candidate source
+// leaves out profiles that cannot launch there.
 func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend, config *core.Config, sourceProfile string, subagents *core.SubagentPolicy, host CandidateHost) (ProviderSessionSelection, *l10n.Message, error) {
-	target := config.Targets[host.TargetTemplateID]
 	type pools struct {
 		provider      core.QuotaProvider
 		configured    bool
@@ -608,7 +597,7 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 		var selected ProviderSessionSelection
 		var err error
 		for _, policy := range attempts {
-			selected, err = drawSessionProfilePool(ctx, backend, candidates, pool, name, policy, target)
+			selected, err = drawSessionProfilePool(ctx, backend, candidates, pool, name, policy)
 			if _, refused := err.(poolRefusal); !refused {
 				break
 			}
@@ -1655,11 +1644,7 @@ func BuildLegacySubagentPrompt(ctx context.Context, backend SubagentBackend, par
 		}
 		content, err := backend.ReadContextFile(ctx, parentSessionID, sourceRange.File)
 		if err != nil {
-			var exportErr ExportError
-			if errors.As(err, &exportErr) {
-				return "", ApiFailureFromExportError(ctx, exportErr)
-			}
-			return "", ApiFailureFromError(ctx, err)
+			return "", exportFailure(ctx, err)
 		}
 		if !utf8.Valid(content) {
 			return "", ApiFailureBadRequest(fmt.Sprintf("source file %s is not UTF-8 text", sourceRange.File)) //l10n:ignore reply to a legacy worker's spawn request

@@ -4,9 +4,10 @@ import { ApiError, prepareMove, selectProviderProfile } from '../../api/client';
 import {
   checkoutLabel,
   isSummaryRow,
+  type AdditionalMount,
+  type AdditionalMountWire,
   normalizeMountAccess,
   serializeAdditionalMount,
-  type AdditionalMount,
   type ExistingCheckpointSummary,
   type MovePreparation,
   type MoveSelection,
@@ -22,7 +23,7 @@ import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } f
 import { ContainerUpgradeReview, upgradeContainerAction } from '../lifecycle/ContainerUpgradeReview';
 import { BlockerList, UntrackedLists, countUntracked, operationsLeftBehind } from '../lifecycle/UntrackedLists';
 import { visiblePath } from '../../visibleText';
-import { MountsEditor } from '../new-session/MountsEditor';
+import { activeMounts, DirectoriesLeftOut, type MountDraft, mountDrafts, MountDraftEditor, omittedSources } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
 import {
@@ -115,6 +116,16 @@ function allocationSummary(sourceAllocation?: SessionResourceAllocation | null) 
       : t('No container sizing recorded.');
 }
 
+/** Directories a Move sends as they are: a retained selection's, or those of the environment a sub-agent keeps. */
+function FixedMounts({ mounts, leftOut }: { mounts: (AdditionalMount | AdditionalMountWire)[]; leftOut: boolean }) {
+  return <>
+    {leftOut && <DirectoriesLeftOut sources={mounts.map(mount => mount.source)} />}
+    {mounts.map((mount, index) => (
+      <p key={index} className="whitespace-pre-wrap break-all">{visiblePath(mount.source)} → {visiblePath(mount.destination)} ({normalizeMountAccess(mount).access})</p>
+    ))}
+  </>;
+}
+
 export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const row = useSessionStore(state => selectSessionRow(state, sessionId));
   const meta = useSessionStore(state => state.meta);
@@ -131,10 +142,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   const retry = detail?.move_recovery;
   const retained = retry?.destination_locked ? retry : undefined;
+  // A sub-agent in another session's environment moves only in place, with the size and directories it runs with.
+  const kept = detail?.move_keeps_target;
   const [chosenProfile, setProfileId] = useState('');
   const [chosenTarget, setTargetId] = useState('');
   const profileId = retained?.destination_profile_id ?? chosenProfile;
-  const targetId = retained?.destination_target_template_id ?? chosenTarget;
+  const targetId = retained?.destination_target_template_id ?? (kept && detail ? detail.target_id : chosenTarget);
   const eligibleProfiles = useMemo(() => {
     const excluded = new Set(detail?.move_excluded_harnesses ?? []);
     return (meta?.profiles ?? []).filter(profile => !excluded.has(profile.harness_kind));
@@ -146,13 +159,20 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const catalogRevision = useMemo(() => JSON.stringify(eligibleProfiles
     .map(profile => [profile.id, profile.harness_kind, profile.capabilities_key])
     .sort((a, b) => a[0].localeCompare(b[0]))), [eligibleProfiles]);
-  const [mounts, setMounts] = useState<AdditionalMount[]>([]);
+  const [drafts, setDrafts] = useState<MountDraft[]>([]);
   const destinationTarget = useMemo(
     () => meta?.targets.find(target => target.id === targetId),
     [meta, targetId],
   );
   // Only a bare target requires a project directory. It cannot attach others, so edits wait for another target.
   const bareDestination = !!destinationTarget?.requires_project_directory;
+  // A Nitro sandbox attaches none either, but the session keeps its saved ones for a later Move, so they can only be removed.
+  const removeOnly = !!destinationTarget && !bareDestination && !destinationTarget.offers_attached_directories;
+  const mounts = useMemo(
+    () => kept ? (kept.additional_mounts ?? []).map(normalizeMountAccess) : activeMounts(drafts, removeOnly),
+    [kept, drafts, removeOnly],
+  );
+  const omitted = removeOnly ? omittedSources(mounts, drafts) : [];
   const hasMounts = !bareDestination && mounts.length > 0;
   const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision }, { hasMounts });
   const { profileOffered } = picker;
@@ -207,10 +227,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     setTargetId(compatible.includes(target) ? target : (compatible[0] ?? detail.target_id));
     const profile = retry?.destination_profile_id || detail.profile_id;
     picker.chooseProfile(profiles.some(item => item.id === profile) ? profile : (profiles[0]?.id ?? ''));
-    // A Move to a bare target records no directories, which is not a choice to remove the saved ones.
-    const retryTarget = meta.targets.find(item => item.id === retry?.destination_target_template_id);
-    const chosenMounts = retryTarget?.requires_project_directory ? undefined : retry?.destination_additional_mounts;
-    setMounts((chosenMounts ?? detail.additional_mounts ?? []).map(normalizeMountAccess));
+    setDrafts(mountDrafts((detail.additional_mounts ?? []).map(normalizeMountAccess)));
     setDelegationEdit(undefined);
     setQueueChoice(retry?.queue === 'start' ? 'start' : 'discard');
   }, [detail, meta, profiles, destinationKey]);
@@ -236,7 +253,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     ? delegationPolicy(draft) : undefined;
   // Metadata can change the displayed grants even without a user edit.
   const choiceKey = JSON.stringify([
-    sessionId, targetId, profileId, catalogRevision, autoProvider, profileValid, retry, policy, draft, subagents, delegationError,
+    sessionId, targetId, profileId, catalogRevision, autoProvider, profileValid, retry, policy, draft, subagents, delegationError, kept,
   ]);
   const currentChoice = useRef(choiceKey);
   currentChoice.current = choiceKey;
@@ -261,7 +278,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       : undefined),
     [sizeEdit, targetId, destinationKind, clearAllocation, destinationTarget],
   );
-  const allocationError = retained ? '' : (typedSize?.error ?? '');
+  const allocationError = retained || kept ? '' : (typedSize?.error ?? '');
   const ownSize = containerSizeOf(detail?.resource_allocation);
   // On its own target a session of unknown size may keep its container, so no default is shown for it.
   const defaultSize = ownSize || targetId === detail?.target_id
@@ -276,7 +293,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     invalidate();
   };
 
-  const mountsIncomplete = !retained && !bareDestination && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  const mountsIncomplete = !retained && !kept && !bareDestination && !removeOnly && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
 
   const invalidate = useCallback(() => {
     prepareController.current?.abort();
@@ -327,10 +344,13 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         profile_id: profileId || null,
         target_template_id: targetId || null,
         ...(subagents ? { subagents } : {}),
-        clear_resource_allocation: destinationKind !== 'container' || clearAllocation,
+        // A sub-agent keeps its environment's size, except on a bare target, which takes none and may hold a saved EC2 size.
+        clear_resource_allocation: kept ? bareDestination : destinationKind !== 'container' || clearAllocation,
         // Null keeps the session's saved directories, so an emptied list is sent as one.
         additional_mounts: bareDestination ? null : mounts.map(serializeAdditionalMount),
-        resource_allocation: typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
+        // Null would also mean the saved size, which can differ from the size of the environment a sub-agent keeps.
+        resource_allocation: kept && !bareDestination ? (kept.resource_allocation ?? null)
+          : typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
         skip_keep_paths: skip,
         ...(consent ? { consent } : {}),
       };
@@ -346,6 +366,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       typedSize,
       subagents,
       retained,
+      kept,
     ],
   );
 
@@ -574,9 +595,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 {retained.selection.skip_keep_paths?.map(path => (
                   <p key={path}>{t('Skip')} {path}</p>
                 ))}
-                {retained.destination_additional_mounts.map((mount, index) => (
-                  <p key={index}>{mount.source} → {mount.destination} ({normalizeMountAccess(mount).access})</p>
-                ))}
+                <FixedMounts mounts={retained.destination_additional_mounts} leftOut={removeOnly} />
               </div>
             ) : <>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -592,7 +611,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                   )}
                   <ProfilePicker picker={picker} profileId={profileId} onChange={invalidate} />
                 </div>
-                <label className="flex flex-col gap-1 text-xs text-muted">
+                {kept ? (
+                  <div className="flex flex-col gap-1 text-xs text-muted">
+                    <span>{t('Target')}</span>
+                    <p className="whitespace-pre-wrap break-words py-2 text-sm text-fg">{tfc('target', '%s (current)', targetId)}</p>
+                  </div>
+                ) : <label className="flex flex-col gap-1 text-xs text-muted">
                   <span>{t('Target')}</span>
                   <select
                     value={targetId}
@@ -610,10 +634,12 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                       </option>
                     ))}
                   </select>
-                </label>
+                </label>}
               </div>
 
-              {destinationKind === 'container' && (
+              {kept ? (
+                <p className="border-t border-line pt-3 text-xs text-muted">{allocationSummary(kept.resource_allocation)}</p>
+              ) : destinationKind === 'container' && (
                 <div className="flex flex-col gap-2 border-t border-line pt-3">
                   <label className="flex items-center gap-2 text-sm text-fg">
                     <input
@@ -686,18 +712,25 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </div>
               )}
 
-              {!bareDestination && (
+              {!bareDestination && (kept ? mounts.length > 0 : !removeOnly || mounts.length > 0 || omitted.length > 0) && (
                 <details className="border-t border-line pt-3" open>
                   <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
-                  <div className="mt-2">
-                    <MountsEditor
-                      mounts={mounts}
-                      onChange={next => {
-                        setMounts(next);
-                        invalidate();
-                      }}
-                    />
-                  </div>
+                  {kept ? (
+                    <div className="mt-2 text-xs text-muted"><FixedMounts mounts={mounts} leftOut={removeOnly} /></div>
+                  ) : <div className="mt-2">
+                    {removeOnly && <DirectoriesLeftOut sources={omitted} />}
+                    {(!removeOnly || mounts.length > 0) && (
+                      <MountDraftEditor
+                        drafts={drafts}
+                        removeOnly={removeOnly}
+                        mounts={mounts}
+                        onChange={next => {
+                          setDrafts(next);
+                          invalidate();
+                        }}
+                      />
+                    )}
+                  </div>}
                 </details>
               )}
             </>}

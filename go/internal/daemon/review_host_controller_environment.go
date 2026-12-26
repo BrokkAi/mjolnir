@@ -340,11 +340,7 @@ func (c *ControllerEnvironment) Resolve(ctx context.Context, handle *sessionrunt
 	if err != nil {
 		return nil, err
 	}
-	selections, err := resolve(ctx, handle, &config, subagentBackend)
-	if err != nil {
-		return nil, alternateError(err)
-	}
-	return selections, nil
+	return resolve(ctx, handle, &config, subagentBackend)
 }
 
 // Rust: `ReviewEnvironment::resolve_choice`.
@@ -357,11 +353,7 @@ func (c *ControllerEnvironment) ResolveChoice(ctx context.Context, sessionID str
 	if err != nil {
 		return core.ResolvedReviewSettings{}, err
 	}
-	selected, err := resolveChoice(ctx, server.CandidateHost{SessionID: sessionID}, subagentBackend, choice)
-	if err != nil {
-		return core.ResolvedReviewSettings{}, alternateError(err)
-	}
-	return selected, nil
+	return resolveChoice(ctx, server.CandidateHost{SessionID: sessionID}, subagentBackend, choice)
 }
 
 // Rust: `ReviewEnvironment::load_state`.

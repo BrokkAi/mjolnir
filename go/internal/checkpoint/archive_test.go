@@ -2056,12 +2056,24 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	git(source, "tag", "-a", "side-tag", "-m", "side tag")
 	git(source, "switch", "-q", "main")
 	commitFile(t, source, "main.txt", []byte("main work\n"), "main work")
+	// Two adjacent entries for an ordinary root commit under the stashes, as
+	// a manual update-ref and a removed entry between them leave it.
+	git(source, "update-ref", "--create-reflog", "-m", "ordinary", "refs/stash", base)
+	git(source, "update-ref", "-m", "side", "refs/stash", sideTip)
+	git(source, "update-ref", "-m", "ordinary again", "refs/stash", base)
+	git(source, "reflog", "delete", "--rewrite", "refs/stash@{1}")
 	archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte("first stash\n"))
 	git(source, "stash", "push", "-q", "-m", "first")
 	archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte("second stash\n"))
 	git(source, "stash", "push", "-q", "-m", "second")
 	stashLatest := gitLine(source, "rev-parse", "stash@{0}")
 	stashOlder := gitLine(source, "rev-parse", "stash@{1}")
+	// An entry with an empty message, and two adjacent entries that name the
+	// same commit, as `git stash drop` can leave them.
+	git(source, "update-ref", "refs/stash", stashOlder)
+	git(source, "update-ref", "--create-reflog", "-m", "third", "refs/stash", stashLatest)
+	git(source, "stash", "drop", "-q", "stash@{2}")
+	sourceStash := gitLine(source, "stash", "list", "--format=%H %gs")
 	archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte("working change\n"))
 
 	snapshot, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
@@ -2074,11 +2086,8 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	for _, entry := range snapshot.Metadata.StashStack {
 		stashCommits = append(stashCommits, entry.Commit)
 	}
-	if !slices.Equal(stashCommits, []string{stashLatest, stashOlder}) {
+	if !slices.Equal(stashCommits, []string{stashLatest, stashOlder, stashOlder, base, base}) {
 		t.Fatalf("stash stack %q", stashCommits)
-	}
-	if !strings.Contains(snapshot.Metadata.StashStack[0].Message, "second") {
-		t.Fatalf("newest stash message %q", snapshot.Metadata.StashStack[0].Message)
 	}
 	if snapshot.Metadata.SavedRefs["refs/heads/side"] != sideTip {
 		t.Fatalf("saved side %q", snapshot.Metadata.SavedRefs["refs/heads/side"])
@@ -2107,14 +2116,15 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 		t.Fatalf("side = %q", got)
 	}
 	archiveAssertNotExists(t, filepath.Join(destination, "side.bin"))
-	if got := gitLine(destination, "rev-parse", "stash@{0}"); got != stashLatest {
-		t.Fatalf("stash@{0} = %q", got)
+	if got := gitLine(destination, "stash", "list", "--format=%H %gs"); got != sourceStash {
+		t.Fatalf("stash list %q, want %q", got, sourceStash)
 	}
-	if got := gitLine(destination, "rev-parse", "stash@{1}"); got != stashOlder {
-		t.Fatalf("stash@{1} = %q", got)
-	}
-	if stashList := gitLine(destination, "stash", "list"); !strings.Contains(stashList, "second") || !strings.Contains(stashList, "first") {
-		t.Fatalf("stash list %q", stashList)
+	// `git stash list` skips a reflog entry that names no commit; reading each
+	// entry by position does not.
+	for index, commit := range stashCommits {
+		if got := gitLine(destination, "rev-parse", fmt.Sprintf("refs/stash@{%d}", index)); got != commit {
+			t.Fatalf("refs/stash@{%d} = %q, want %q", index, got, commit)
+		}
 	}
 	if got := archiveReadFile(t, filepath.Join(destination, "tracked.txt")); string(got) != "working change\n" {
 		t.Fatalf("tracked.txt = %q", got)
@@ -3936,6 +3946,44 @@ func TestPushingASessionBranchReachesOriginAndReportsAMissingRemote(t *testing.T
 	if gitLine(remote, "rev-parse", "refs/heads/review/one") != gitLine(repository, "rev-parse", "HEAD") {
 		t.Fatal("the pushed branch names the session's current commit")
 	}
+
+	// The remote branch moves on from elsewhere. The push is refused as one
+	// the caller can act on, naming no path and none of Git's output, both
+	// before this repository has the remote's commits (fetch first) and
+	// after (non-fast-forward).
+	other := cloneRepository(t, parent, remote, "other", "-b", "review/one")
+	commitFile(t, other, "tracked.txt", []byte("elsewhere\n"), "elsewhere")
+	git(other, "push", "-q", "origin", "HEAD:refs/heads/review/one")
+	commitFile(t, repository, "tracked.txt", []byte("session\n"), "session")
+	behind := func(when string) {
+		t.Helper()
+		_, failure := PushBranch(SystemGit{}, repository, "review/one")
+		refused, ok := failure.(PushBranchErrorNonFastForward)
+		if !ok {
+			t.Fatalf("%s: a push behind the remote branch = %#v", when, failure)
+		}
+		if want := `branch "review/one" on remote "origin" already has commits that are not in this session; choose a different branch name or reconcile the remote branch`; refused.Error() != want {
+			t.Fatalf("%s: the refusal reads %q", when, refused.Error())
+		}
+		if refused.Err == nil || !strings.Contains(refused.Err.Error(), filepath.Base(remote)) {
+			t.Fatalf("%s: Git's output is not kept for the log: %v", when, refused.Err)
+		}
+	}
+	behind("fetch first")
+	git(repository, "fetch", "-q", "origin")
+	behind("non-fast-forward")
+
+	// A push the remote itself rejects, here into a branch checked out in a
+	// repository with a work tree, stays a failure.
+	checkedOut := cloneRepository(t, parent, repository, "checked-out")
+	git(checkedOut, "checkout", "-q", "-b", "review/two", "HEAD~1")
+	git(repository, "remote", "add", "checked-out", checkedOut)
+	git(repository, "config", "remote.pushDefault", "checked-out")
+	_, failure = PushBranch(SystemGit{}, repository, "review/two")
+	if _, ok := failure.(PushBranchErrorFailed); !ok {
+		t.Fatalf("a push the remote rejected = %#v", failure)
+	}
+	archiveAssertErrorContains(t, failure, "remote rejected")
 }
 
 func TestASessionFileReadStaysInsideTheWorkspace(t *testing.T) {

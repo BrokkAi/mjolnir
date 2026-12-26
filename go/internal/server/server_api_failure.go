@@ -145,8 +145,9 @@ func apiFailureShutdown(state *serverState) *ApiFailure {
 }
 
 // DaemonHandoffCode is the failure code of ApiFailureHandoff: the daemon is
-// being replaced by an automatic upgrade.
-const DaemonHandoffCode = "daemon_handoff"
+// being replaced by an automatic upgrade. It is the handoff refusal's code, so
+// RefusalFromFailure and requestFailure carry a handoff both ways.
+const DaemonHandoffCode = core.HandoffRefusalCode
 
 // Error is Rust's Display: the status as `http::StatusCode` shows it (the code
 // and its canonical reason), then the message.
@@ -192,27 +193,87 @@ func requestFailure(err error) (*ApiFailure, bool) {
 		return apiFailureFromApiError(typed), true
 	}
 	if refusal, ok := core.RefusalOf(err); ok {
-		code, hasCode := refusal.Code()
-		if hasCode && code == core.HandoffRefusalCode {
-			return ApiFailureHandoff(), true
-		}
-		var out *ApiFailure
+		status := http.StatusBadRequest
 		if refusal.Kind() == core.RefusalKindPrecondition {
-			out = ApiFailureConflict(refusal.Message())
-		} else {
-			out = ApiFailureBadRequest(refusal.Message())
+			status = http.StatusConflict
 		}
-		out.Words = refusal.Words()
-		if hasCode {
-			out = out.WithCode(&code)
-		}
-		return out, true
+		return apiFailureFromApiError(apiErrorFromRefusal(status, refusal)), true
 	}
 	var refused ExportErrorRefused
 	if errors.As(err, &refused) {
 		return ApiFailureConflict(refused.Message), true
 	}
 	return nil, false
+}
+
+// RefusalFromFailure is the *ApiFailure in err as an error of the daemon's
+// own, for daemon code that calls a server helper and answers in its own
+// words: requestFailure read backwards. The refusal keeps the failure's English
+// sentence without its status, so agents read what they read before, and its
+// words and code, so a person's language words it and a client chooses its
+// remedy. A 400 or 404 is an unusable request, any other failure a
+// precondition. A 500 was never written for a caller and stays a plain error.
+//
+// subject, when not zero, names what was being chosen ("reviewer model %s")
+// ahead of the sentence, whatever err is: a refusal keeps its kind, code and
+// finality, and any other error stays in the chain. A handoff answers as it
+// is, without the subject (as a sub-agent selection's does), and keeps
+// daemon_handoff, which isUpgradeHandoffRefusal and requestFailure read.
+func RefusalFromFailure(err error, subject l10n.Message) error {
+	if err == nil {
+		return nil
+	}
+	var failure *ApiFailure
+	if !errors.As(err, &failure) {
+		if subject.IsZero() {
+			return err
+		}
+		refusal, ok := core.RefusalOf(err)
+		if !ok {
+			return fmt.Errorf("%s: %w", subject.English(), err)
+		}
+		if code, _ := refusal.Code(); code == DaemonHandoffCode {
+			return refusal
+		}
+		inner := refusal.Words()
+		if inner.IsZero() {
+			inner = l10n.Msg("%s", refusal.Message())
+		}
+		return withRefusalShape(refusal, l10n.Msg("%s: %s", subject, inner))
+	}
+	if failure.Code != nil && *failure.Code == DaemonHandoffCode {
+		return core.RefusalPreconditionMsg(failure.words()).WithCode(DaemonHandoffCode)
+	}
+	words := failure.words()
+	if !subject.IsZero() {
+		words = l10n.Msg("%s: %s", subject, words)
+	}
+	if failure.Status == http.StatusInternalServerError {
+		return errors.New(words.English())
+	}
+	refusal := core.RefusalPreconditionMsg(words)
+	if failure.Status == http.StatusBadRequest || failure.Status == http.StatusNotFound {
+		refusal = core.RefusalUnusableMsg(words)
+	}
+	if failure.Code != nil {
+		refusal = refusal.WithCode(*failure.Code)
+	}
+	return refusal
+}
+
+// withRefusalShape is words as a refusal of shape's kind, code and finality.
+func withRefusalShape(shape core.Refusal, words l10n.Message) core.Refusal {
+	refusal := core.RefusalPreconditionMsg(words)
+	if shape.Kind() == core.RefusalKindUnusable {
+		refusal = core.RefusalUnusableMsg(words)
+	}
+	if code, ok := shape.Code(); ok {
+		refusal = refusal.WithCode(code)
+	}
+	if shape.IsFinal() {
+		refusal = refusal.Final()
+	}
+	return refusal
 }
 
 // IsCallerFailure reports whether the caller can correct a rejected request.

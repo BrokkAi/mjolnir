@@ -2548,6 +2548,7 @@
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
         "internal/review/driver.go",
+        "internal/review/review.go",
         "internal/reviewhost/review_host_dispatch.go",
         "internal/reviewhost/review_host_persist.go",
         "internal/reviewhost/review_host_reviewer_child.go",
@@ -2574,7 +2575,8 @@
         "internal/client/transcript.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/core/elicitation.go",
-        "internal/core/transcript.go"
+        "internal/core/transcript.go",
+        "internal/review/review.go"
       ]
     },
     "%s\nRunning · %s": {
@@ -2770,6 +2772,11 @@
     "%s Every container takes a session keyring, so `podman run` fails with `crun: create keyring` once the quota is gone.": {
       "in": [
         "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "%s Follow this guidance, then retry the action.": {
+      "in": [
+        "internal/server/server_actions.go"
       ]
     },
     "%s GB": {
@@ -3759,11 +3766,6 @@
         "internal/server/server_api_subagents.go"
       ]
     },
-    "%s. Follow this guidance, then retry the action.": {
-      "in": [
-        "internal/server/server_actions.go"
-      ]
-    },
     "%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `mj doctor` afterwards.": {
       "in": [
         "internal/setup/doctor_github.go"
@@ -3806,6 +3808,7 @@
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
+        "internal/server/server_api_failure.go",
         "internal/server/server_api_subagents.go",
         "internal/setup/doctor.go",
         "internal/setup/doctor_internal_inference.go",
@@ -3830,6 +3833,11 @@
       "in": [
         "internal/server/server_settings.go",
         "internal/tui/review_settings.go"
+      ]
+    },
+    "%s: %s..%s (tree %s)": {
+      "in": [
+        "internal/review/review.go"
       ]
     },
     "%s: %v": {
@@ -4035,6 +4043,16 @@
     ", disabled": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "- Finding: %s": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "- Finding: %s\n  Reason: %s": {
+      "in": [
+        "internal/review/review.go"
       ]
     },
     "--after-seq and --limit require --session": {
@@ -5010,6 +5028,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "Antigravity sessions are not yet supported on Windows targets: its launcher needs an absolute home directory": {
+      "in": [
+        "internal/core/harness_runtime.go"
+      ]
+    },
     "Antigravity usage could not be reconciled; turn accounting is incomplete: %s": {
       "in": [
         "internal/worker/acp_session.go"
@@ -5820,17 +5843,12 @@
         "internal/tui/resume.go"
       ]
     },
-    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try again.": {
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure, or pass --without-checkpoint to skip the checkpoint.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]
     },
-    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again.": {
-      "in": [
-        "internal/controller/controller_lifecycle.go"
-      ]
-    },
-    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint.": {
+    "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure.": {
       "in": [
         "internal/controller/controller_lifecycle.go"
       ]
@@ -7861,6 +7879,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "DSH sessions are not yet supported on Windows targets: its launcher prepares its home and checks its version": {
+      "in": [
+        "internal/core/harness_runtime.go"
+      ]
+    },
     "Daemon": {
       "in": [
         "internal/client/settings_schema.go"
@@ -9138,7 +9161,7 @@
         "internal/sessiontypes/lib.go"
       ]
     },
-    "Environment kept; the worker refused the checkpoint: %s.": {
+    "Environment kept; the worker refused the checkpoint: %s": {
       "in": [
         "internal/server/server_actions.go"
       ]
@@ -19591,7 +19614,7 @@
     },
     "The recorded SSH host %s is reachable. Resume this session there.": {
       "in": [
-        "internal/controller/controller_resume.go"
+        "internal/controller/controller_worktree.go"
       ]
     },
     "The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.": {
@@ -25256,6 +25279,11 @@
         "internal/worker/acp_drive.go"
       ]
     },
+    "model %s": {
+      "in": [
+        "internal/daemon/review_host_selection.go"
+      ]
+    },
     "model %s does not offer %s as effort; choices: %s": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -27222,6 +27250,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "reviewer model %s": {
+      "in": [
+        "internal/daemon/review_host_selection.go"
+      ]
+    },
     "reviewer model discovery timed out for model %s": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -28428,8 +28461,7 @@
     "the Mjolnir daemon is being replaced by an upgrade; ask again": {
       "in": [
         "internal/daemon/daemon_purge.go",
-        "internal/server/server_api_failure.go",
-        "internal/server/server_handlers.go"
+        "internal/server/server_api_failure.go"
       ]
     },
     "the Mjolnir daemon was left running; %d session did not stop:\n  %s": {
@@ -28525,6 +28557,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "the controller could not export that session's patch": {
+      "in": [
+        "internal/server/server_api_files.go"
+      ]
+    },
     "the controller could not fix this session's suspend blockers": {
       "in": [
         "internal/server/server_handlers.go"
@@ -28540,14 +28577,34 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "the controller could not make a git bundle of that session": {
+      "in": [
+        "internal/server/server_api_files.go"
+      ]
+    },
     "the controller could not purge untracked payloads": {
       "in": [
         "internal/server/server_api_checkpoints.go"
       ]
     },
+    "the controller could not push that branch": {
+      "in": [
+        "internal/server/server_api_files.go"
+      ]
+    },
     "the controller could not reach stored viewer state": {
       "in": [
         "internal/server/server_handlers.go"
+      ]
+    },
+    "the controller could not read that path": {
+      "in": [
+        "internal/server/server_api_files.go"
+      ]
+    },
+    "the controller could not read that session's changes": {
+      "in": [
+        "internal/server/server_api_files.go"
       ]
     },
     "the controller could not start this action": {
@@ -28665,12 +28722,12 @@
     },
     "the daemon's capacity service is not running": {
       "in": [
-        "internal/daemon/server_runtime_run.go"
+        "internal/daemon/daemon_views.go"
       ]
     },
     "the daemon's quota service is not running": {
       "in": [
-        "internal/daemon/server_runtime_run.go"
+        "internal/daemon/daemon_views.go"
       ]
     },
     "the daemon's view of this session is %s": {
@@ -30241,6 +30298,46 @@
     "… [truncated]": {
       "in": [
         "internal/client/transcript.go"
+      ]
+    },
+    "…[base commit truncated]…": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "…[head commit truncated]…": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "…[overridden findings truncated]…": {
+      "in": [
+        "internal/reviewhost/review_host_override_push.go"
+      ]
+    },
+    "…[overrides truncated]…": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "…[repositories truncated]…": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "…[repository path truncated]…": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "…[review id truncated]…": {
+      "in": [
+        "internal/reviewhost/review_host_override_push.go"
+      ]
+    },
+    "…[tree truncated]…": {
+      "in": [
+        "internal/review/review.go"
       ]
     },
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": {

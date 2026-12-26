@@ -28,6 +28,11 @@
 
 package review
 
+import (
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+)
+
 // UserMessagesLimit is how much of the primary's user messages a review
 // prompt embeds.
 const UserMessagesLimit = 128 * 1024
@@ -70,6 +75,118 @@ func BoundTail(text string, limit int, label string) string {
 	marker := "\n…[" + label + " truncated]…"
 	head := floorCharBoundary(text, max(limit-len(marker), 0))
 	return text[:head] + marker
+}
+
+// BoundTailWords is text bounded as BoundTail bounds it, worded for each
+// reader: cut is the line that ends it when it was cut, which BoundTail
+// writes as "…[label truncated]…". Its English is what BoundTail writes.
+func BoundTailWords(text string, limit int, cut l10n.Text) l10n.Message {
+	if len(text) <= limit {
+		return l10n.Msg("%s", text)
+	}
+	marker := l10n.Msg(cut)
+	head := floorCharBoundary(text, max(limit-len(l10n.Msg("%s\n%s", "", marker).English()), 0))
+	return l10n.Msg("%s\n%s", text[:head], marker)
+}
+
+// OverriddenRepository is a repository an override's notice lists: its root,
+// the commits the overridden review covered and the tree it captured.
+type OverriddenRepository struct {
+	Root, BaseCommit, HeadCommit, Tree string
+}
+
+// OverriddenRepositories is the list of repositories an override's notice
+// holds, a line for each that ends in a newline, worded for each reader. When
+// its English passes limit bytes, it keeps the whole lines that fit and ends
+// in a line that says it was cut.
+func OverriddenRepositories(repositories []OverriddenRepository, limit int) l10n.Message {
+	lines := make([]l10n.Message, len(repositories), len(repositories)+1)
+	sizes := make([]int, len(repositories))
+	size := 0
+	for i, repository := range repositories {
+		lines[i] = l10n.Msg("%s: %s..%s (tree %s)",
+			BoundTailWords(repository.Root, 1024, "…[repository path truncated]…"),
+			BoundTailWords(repository.BaseCommit, 128, "…[base commit truncated]…"),
+			BoundTailWords(repository.HeadCommit, 128, "…[head commit truncated]…"),
+			BoundTailWords(repository.Tree, 128, "…[tree truncated]…"))
+		sizes[i] = len(lines[i].English())
+		size += sizes[i] + len("\n")
+	}
+	if size <= limit {
+		// The empty line after the last gives it its newline.
+		return joinLines(append(lines, l10n.Msg("%s", "")))
+	}
+	cut := l10n.Msg("…[repositories truncated]…")
+	room := limit - len(cut.English())
+	kept, used := 0, 0
+	for used+sizes[kept]+len("\n") <= room {
+		used += sizes[kept] + len("\n")
+		kept++
+	}
+	return joinLines(append(lines[:kept:kept], cut))
+}
+
+// declinedEntry is a finding the author declined to fix and the reason they
+// gave, as the reviewers' prompt and the override's notice list it.
+func declinedEntry(finding, reason string) l10n.Message {
+	return l10n.Msg("- Finding: %s\n  Reason: %s", finding, reason)
+}
+
+// DeclinedNotice is the list of overrides an override's notice holds, worded
+// for each reader. When its English passes limit bytes, the list is cut as
+// BoundTail cuts text, inside a finding or a reason but never inside a label,
+// and ends in a line that says it was cut.
+func DeclinedNotice(overrides []core.ReviewOverride, limit int) l10n.Message {
+	entries := make([]l10n.Message, len(overrides))
+	sizes := make([]int, len(overrides))
+	size := -len("\n")
+	for i, entry := range overrides {
+		entries[i] = declinedEntry(indentContinuation(entry.Finding), indentContinuation(entry.Reason))
+		sizes[i] = len(entries[i].English())
+		size += len("\n") + sizes[i]
+	}
+	if size <= limit {
+		return joinLines(entries)
+	}
+	cut := l10n.Msg("…[overrides truncated]…")
+	room := limit - len(l10n.Msg("%s\n%s", "", cut).English())
+	// head is the start of text that fits in the bytes left, "" when none does.
+	head := func(text string, left int) string {
+		if left <= 0 {
+			return ""
+		}
+		return text[:floorCharBoundary(text, left)]
+	}
+	kept := 0
+	used := -len("\n")
+	for kept < len(entries) && used+len("\n")+sizes[kept] <= room {
+		used += len("\n") + sizes[kept]
+		kept++
+	}
+	list := entries[:kept:kept]
+	if kept < len(entries) {
+		used += len("\n")
+		finding, reason := indentContinuation(overrides[kept].Finding), indentContinuation(overrides[kept].Reason)
+		if part := head(reason, room-used-len(declinedEntry(finding, "").English())); part != "" {
+			list = append(list, declinedEntry(finding, part))
+		} else if part := head(finding, room-used-len(l10n.Msg("- Finding: %s", "").English())); part != "" {
+			list = append(list, l10n.Msg("- Finding: %s", part))
+		}
+	}
+	return joinLines(append(list, cut))
+}
+
+// joinLines is parts on lines of their own, joined as a balanced tree so a
+// long list nests only as deep as its logarithm.
+func joinLines(parts []l10n.Message) l10n.Message {
+	switch len(parts) {
+	case 0:
+		return l10n.Message{}
+	case 1:
+		return parts[0]
+	}
+	middle := len(parts) / 2
+	return l10n.Msg("%s\n%s", joinLines(parts[:middle]), joinLines(parts[middle:]))
 }
 
 // floorCharBoundary is Rust's str::floor_char_boundary: the largest UTF-8

@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -261,6 +262,85 @@ func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 			t.Errorf("move of %s to pos: selected %q, %v; want the named profile", profile, got, err)
 		}
 	}
+}
+
+// A new session's previous account is kept only when a draw for the same host
+// would consider it. An account the provider holds until its owner verifies
+// it, or whose login the provider refused, fails at launch, so another account
+// of the provider is drawn instead, before a target is chosen and at one.
+func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	root := core.CurrentDataLayout().Root()
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{}
+	for _, id := range []string{"held", "other"} {
+		home := filepath.Join(root, id)
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"auth_mode":"chatgpt","last_refresh":"2026-09-25T20:00:00.000Z"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	}
+	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := parityRuntimeState(t, loaded)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	registry := &sessionruntime.DeliveryRegistry{}
+	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
+	backend = backend.WithProfileCatalog(catalog)
+	backend = backend.WithRejectedLogins(registry)
+	runtime.installReportBackend(&backend)
+	held, localhost := "held", "localhost"
+	expect := func(want string) {
+		t.Helper()
+		for _, target := range []*string{nil, &localhost} {
+			got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}, ProfileID: &held, TargetTemplateID: target})
+			if err != nil || got != want {
+				t.Errorf("target %v: selected %q, %v; want %s", target != nil, got, err, want)
+			}
+		}
+	}
+	expect(held)
+	publish := func(page *string) {
+		t.Helper()
+		reports := backend.quotaReports.Lock()
+		defer backend.quotaReports.Unlock()
+		report := quotaReport(held, core.HarnessKindCodex, 60, 55)
+		if page != nil {
+			failure := "account verification required"
+			report.Windows, report.Error, report.AccountVerificationURL = nil, &failure, page
+		}
+		(*reports)[held] = accounts.QuotaReportPublication{CacheIdentity: "held-identity", Report: &report}
+	}
+	page := "https://accounts.google.com/v3/signin/continue"
+	publish(&page)
+	expect("other")
+	publish(nil)
+	expect(held)
+	profile := config.Profiles[held]
+	snapshot, _, err := core.ReadCredentialFile(core.HarnessKindCodex, filepath.Join(profile.Home, "auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused := core.CredentialSyncResult{ProfileID: held, Trigger: &core.CredentialSyncCause{SessionID: "session-1", Ordinal: 1, Reason: core.CredentialSyncReasonAuthenticationFailure}, Outcomes: []core.CredentialSyncOutcome{{SessionID: "session-1", UnchangedLogin: &snapshot, Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{}}}}
+	registry.Logins.Observe(&refused, &profile)
+	expect("other")
 }
 
 func TestUnconfiguredMjolnirCreationIsRefusedBeforeRegistrationOrProvisioning(t *testing.T) {
@@ -774,4 +854,191 @@ func TestMuseWorkspaceSelectionForBorrowedChildren(t *testing.T) {
 			t.Fatalf("oracle refusal = %+v", failure)
 		}
 	})
+}
+
+// Antigravity and DSH have no launch on a Windows host yet
+// (core.TargetLaunchRefusal), so every automatic draw for a Windows runtime
+// leaves them out: Auto (Primary), a single model choice (the candidate
+// source model-first `mj new --model` shares), Auto (provider), and a
+// sub-agent or the oracle of a session that runs there. A POSIX runtime
+// still draws them. When only they could take the launch, the draw answers
+// with the refusal itself.
+func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	root := core.CurrentDataLayout().Root()
+	codex := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex"))
+	codex.Environment = core.EnvironmentFromMap(map[string]string{"OPENAI_API_KEY": "key"})
+	dsh := core.NewHarnessProfile(core.HarnessKindDsh, filepath.Join(root, "dsh"))
+	dsh.Environment = core.EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "key"})
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{
+		"antigravity":   core.NewHarnessProfile(core.HarnessKindAntigravity, filepath.Join(root, "antigravity")),
+		"antigravity-2": core.NewHarnessProfile(core.HarnessKindAntigravity, filepath.Join(root, "antigravity-2")),
+		"dsh":           dsh,
+		"codex":         codex,
+	}
+	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	config.Targets["pos"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "pos", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	config.Subagents.Primary = []core.SubagentChoice{{Model: "available-model"}}
+	config.Subagents.Straightforward = []core.SubagentChoice{{Model: "available-model"}}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("windows harness draws")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	state.controllerLoader = controller.ControllerLoad
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	state.profileCatalog.Set(catalog)
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend = backend.WithProfileCatalog(catalog)
+	state.installReportBackend(&backend)
+
+	offered := func(t *testing.T, host server.CandidateHost) []string {
+		t.Helper()
+		pool, err := backend.SessionProfileCandidates(t.Context(), host, nil)
+		if err != nil {
+			t.Fatalf("pool for %+v: %v", host, err)
+		}
+		var ids []string
+		for _, candidate := range pool.Offered {
+			ids = append(ids, candidate.ProfileID)
+		}
+		slices.Sort(ids)
+		return ids
+	}
+	if got := offered(t, server.NewSessionHost("pos", "", nil, nil)); !slices.Equal(got, []string{"antigravity", "antigravity-2", "codex", "dsh"}) {
+		t.Errorf("POSIX pool offered %v", got)
+	}
+	if got := offered(t, server.NewSessionHost("win", "", nil, nil)); !slices.Equal(got, []string{"codex"}) {
+		t.Errorf("Windows pool offered %v", got)
+	}
+
+	// Each draw must leave Antigravity and DSH out, whatever the ranking
+	// picks.
+	win := server.NewSessionHost("win", "", nil, nil)
+	antigravityKind, dshKind := core.HarnessKindAntigravity, core.HarnessKindDsh
+	several := []core.SubagentChoice{{Model: "available-model", Harness: &antigravityKind}, {Model: "available-model", Harness: &dshKind}, {Model: "available-model"}}
+	single := []core.SubagentChoice{{Model: "available-model"}}
+	provider := config.Profiles["codex"].QuotaProvider()
+	drawn := map[string]int{}
+	for range 8 {
+		for name, choices := range map[string][]core.SubagentChoice{"primary": several, "model": single} {
+			selected, err := server.ResolvePrimarySessionSelection(t.Context(), win, &backend, nil, choices, nil)
+			if err != nil {
+				t.Fatalf("%s draw for Windows: %v", name, err)
+			}
+			selected.Reservation.Release()
+			drawn[name+" "+selected.ProfileID]++
+		}
+		selected, err := server.ResolveProviderSessionSelection(t.Context(), &backend, &config, provider, nil, win)
+		if err != nil {
+			t.Fatalf("provider draw for Windows: %v", err)
+		}
+		selected.Reservation.Release()
+		drawn["provider "+selected.ProfileID]++
+	}
+	if want := map[string]int{"primary codex": 8, "model codex": 8, "provider codex": 8}; !maps.Equal(drawn, want) {
+		t.Errorf("draws for Windows = %v; want %v", drawn, want)
+	}
+	// A POSIX runtime still draws Antigravity when the choice names it.
+	selected, err := server.ResolvePrimarySessionSelection(t.Context(), server.NewSessionHost("pos", "", nil, nil), &backend, nil, several[:1], nil)
+	if err != nil || !strings.HasPrefix(selected.ProfileID, "antigravity") {
+		t.Fatalf("Antigravity draw for POSIX = %q, %v", selected.ProfileID, err)
+	}
+	selected.Reservation.Release()
+
+	// Only Antigravity (two profiles, one reason) or only DSH can take the
+	// launch: the draw is refused with the reason, in the reader's language.
+	checkRefusal := func(t *testing.T, err error, want string) {
+		t.Helper()
+		if err == nil {
+			t.Error("expected the Windows launch refusal")
+			return
+		}
+		failure := server.ApiFailureFromError(t.Context(), err)
+		if failure.Status != 400 || !strings.Contains(failure.Message, want) || !strings.Contains(failure.Words.In(l10n.For("es")), "aún no están disponibles en destinos Windows") {
+			t.Errorf("refusal = %d %q", failure.Status, failure.Words.In(l10n.For("es")))
+		}
+	}
+	for _, choice := range several[:2] {
+		refused, err := server.ResolvePrimarySessionSelection(t.Context(), win, &backend, nil, []core.SubagentChoice{choice}, nil)
+		if err == nil {
+			refused.Reservation.Release()
+		}
+		checkRefusal(t, err, "sessions are not yet supported on Windows targets")
+	}
+	refused, err := server.ResolveProviderSessionSelection(t.Context(), &backend, &config, config.Profiles["antigravity"].QuotaProvider(), nil, win)
+	if err == nil {
+		refused.Reservation.Release()
+	}
+	checkRefusal(t, err, "Antigravity sessions are not yet supported on Windows targets")
+	// Antigravity and DSH together are refused for different reasons, so the
+	// answer keeps each profile's own.
+	mixed, err := server.ResolvePrimarySessionSelection(t.Context(), win, &backend, nil, several[:2], nil)
+	if err == nil {
+		mixed.Reservation.Release()
+		t.Errorf("Antigravity and DSH draw for Windows = %q", mixed.ProfileID)
+	} else {
+		message := server.ApiFailureFromError(t.Context(), err).Message
+		for _, want := range []string{"antigravity (Antigravity sessions are not yet supported", "antigravity-2 (Antigravity sessions are not yet supported", "dsh (DSH sessions are not yet supported"} {
+			if !strings.Contains(message, want) {
+				t.Errorf("mixed refusal %q lacks %q", message, want)
+			}
+		}
+	}
+	// A copy of an Antigravity session to the Windows runtime leaves the
+	// provider, which holds no profile that launches there, and says why.
+	for _, source := range []string{"antigravity", "removed"} {
+		copied, notice, err := server.ResolveCopiedSessionPlacement(t.Context(), &backend, &config, source, nil, win)
+		if err != nil || copied.ProfileID != "codex" || (source == "antigravity" && (notice == nil || !strings.Contains(notice.English(), "not yet supported on Windows"))) {
+			t.Errorf("copy of %s to Windows = %q, %v, %v", source, copied.ProfileID, notice, err)
+		}
+		if err == nil {
+			copied.Reservation.Release()
+		}
+	}
+
+	// A sub-agent or the oracle of a session on the Windows runtime runs
+	// there too.
+	record := runtimeTestSession("windows-parent", workspace.ID, core.SessionStateRunning)
+	record.TargetTemplateID, record.BundleID = "win", ""
+	record.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		live := &owner.controller().State
+		live.Sessions.Insert(record.ID, record)
+		live.EnvironmentOwners.Insert(record.ID, record.ID)
+		return struct{}{}
+	})
+	parent := server.CandidateHost{SessionID: record.ID}
+	pool, err := backend.SubagentCandidates(t.Context(), parent, nil)
+	if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != "codex" {
+		t.Errorf("sub-agent pool offered %d profiles, unavailable %v, %v", len(pool.Offered), pool.Unavailable, err)
+	}
+	oracles := map[string]int{}
+	for range 8 {
+		oracle, err := server.ResolveOracleSelection(t.Context(), parent, &backend, "codex", several)
+		if err != nil {
+			t.Fatalf("oracle draw: %v", err)
+		}
+		oracle.Reservation.Release()
+		oracles[oracle.ProfileID]++
+	}
+	if oracles["codex"] != 8 {
+		t.Errorf("oracle draws for a Windows parent = %v", oracles)
+	}
 }
