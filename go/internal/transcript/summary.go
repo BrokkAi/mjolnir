@@ -92,6 +92,16 @@ type SummaryEntry struct {
 	// always holds an object).
 	Tool         jsonvalue.Object
 	terminalRefs []string
+	// written is the latest content ordinal of a stored agent message, which
+	// keeps the Position where it began though later fragments join it; zero
+	// for every other entry.
+	written uint64
+}
+
+// writtenAt is when the entry was last written, as far as the transcript
+// records it: a stored reply's latest content ordinal, else its position.
+func (e *SummaryEntry) writtenAt() uint64 {
+	return max(e.Position, e.written)
 }
 
 func (e *SummaryEntry) Body() string {
@@ -363,6 +373,7 @@ func TranscriptSummaryFromSnapshotKeeping(snapshot *core.CanonicalSessionSnapsho
 		var role SummaryRole
 		var text string
 		var tool jsonvalue.Object
+		var written uint64
 		switch body := item.Body.(type) {
 		case core.CanonicalTranscriptBodyUser:
 			role, text = SummaryRoleUser, UserText(core.MaterializedContentText(body.Content))
@@ -375,6 +386,9 @@ func TranscriptSummaryFromSnapshotKeeping(snapshot *core.CanonicalSessionSnapsho
 			role, text = SummaryRoleMessage, body.Text
 		case core.CanonicalTranscriptBodyAgent:
 			role, text = SummaryRoleAssistant, core.MaterializedChunksText(body.Chunks)
+			if item.LatestContentEventOrdinal != nil {
+				written = *item.LatestContentEventOrdinal
+			}
 		case core.CanonicalTranscriptBodyTool:
 			tool = toolValue(body.Call, body.Presentation, item.Position >= cutoff)
 			var attached []attachedTerminal
@@ -399,6 +413,7 @@ func TranscriptSummaryFromSnapshotKeeping(snapshot *core.CanonicalSessionSnapsho
 			Text:         text,
 			terminalRefs: toolTerminalRefs(tool),
 			Tool:         tool,
+			written:      written,
 		})
 	}
 	summary.nextPosition = saturatingIncrement(snapshot.EventFrontier)
@@ -476,6 +491,7 @@ func TranscriptSummaryFromMaterializedKeeping(session *core.MaterializedSession,
 		var role SummaryRole
 		var text string
 		var tool jsonvalue.Object
+		var written uint64
 		switch body := item.Body.(type) {
 		case core.TranscriptBodyUser:
 			role, text = SummaryRoleUser, UserText(core.MaterializedContentText(body.Content))
@@ -488,6 +504,7 @@ func TranscriptSummaryFromMaterializedKeeping(session *core.MaterializedSession,
 			role, text = SummaryRoleMessage, body.Text
 		case core.TranscriptBodyAgent:
 			role, text = SummaryRoleAssistant, core.MaterializedChunksText(body.Chunks)
+			written = item.Seq()
 		case core.TranscriptBodyTool:
 			tool = toolValue(body.Call.Value(), body.Presentation, item.Position >= cutoff)
 			var attached []attachedTerminal
@@ -512,6 +529,7 @@ func TranscriptSummaryFromMaterializedKeeping(session *core.MaterializedSession,
 			Text:         text,
 			terminalRefs: toolTerminalRefs(tool),
 			Tool:         tool,
+			written:      written,
 		})
 	}
 	summary.nextPosition = saturatingIncrement(session.AppliedEventOrdinal)
@@ -558,14 +576,18 @@ func (s *TranscriptSummary) push(role SummaryRole, id, text string, tool jsonval
 	}
 }
 
-// latestIndex is the index of the last entry with role, -1 when none.
+// latestIndex is the index of the entry with role written last, -1 when
+// none. Entries stand where their items began, so a reply that resumed after
+// a later reply is not the last entry with its role; of entries written at
+// the same ordinal, the later one wins.
 func (s *TranscriptSummary) latestIndex(role SummaryRole) int {
-	for i := len(s.Entries) - 1; i >= 0; i-- {
-		if s.Entries[i].Role == role {
-			return i
+	latest := -1
+	for i := range s.Entries {
+		if s.Entries[i].Role == role && (latest < 0 || s.Entries[i].writtenAt() >= s.Entries[latest].writtenAt()) {
+			latest = i
 		}
 	}
-	return -1
+	return latest
 }
 
 // toolEntry is the tool entry for a call, nil when none.
