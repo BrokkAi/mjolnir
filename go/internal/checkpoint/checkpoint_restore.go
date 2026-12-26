@@ -1066,7 +1066,7 @@ func restoreOriginDeltaRepository(
 	for _, notice := range notices {
 		slog.Info("repository restore notice", "notice", notice, "repository_id", id)
 	}
-	if err := RepairWorkspaceSnapshot(git, snapshot, path); err != nil {
+	if err := RepairWorkspaceSnapshot(git, snapshot, path, path); err != nil {
 		return nil, fmt.Errorf("repair repository %s: %w", checkpointDebugString(id), err)
 	}
 	if err := restoreManagedBase(git, path, &repository.Metadata); err != nil {

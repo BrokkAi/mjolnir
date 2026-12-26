@@ -2432,44 +2432,71 @@ func readWorktreeRegistrations(gitDir string) (registrations []worktreeRegistrat
 		// something that is not a folder is not a registration; one whose way
 		// cannot be searched may hide one.
 		admin := filepath.Join(folder, entry.Name())
-		info, err := os.Stat(admin)
+		reg, err := readWorktreeRegistration(admin)
 		switch {
-		case err == nil && info.IsDir():
-		case err == nil, errors.Is(err, fs.ErrNotExist), isNonRegistrationLinkError(err):
-			continue
+		case err == nil:
+			if reg.admin != "" {
+				registrations = append(registrations, reg)
+			}
 		case errors.Is(err, fs.ErrPermission):
 			if _, err := os.Lstat(admin); errors.Is(err, fs.ErrPermission) {
 				// The worktrees folder cannot be searched, which hides them all.
 				return nil, map[string]error{folder: err}, nil
 			}
 			refuse(admin, err)
-			continue
-		default:
-			return nil, nil, fmt.Errorf("read worktree registration: %w", err)
-		}
-		gitdir := filepath.Join(admin, "gitdir")
-		info, err = os.Stat(gitdir)
-		var raw []byte
-		if err == nil {
-			if !info.Mode().IsRegular() {
-				// Git reads only a gitdir file and skips the registration.
-				registrations = append(registrations, worktreeRegistration{admin: admin, missing: true})
-				continue
-			}
-			raw, err = os.ReadFile(gitdir)
-		}
-		switch {
-		case err == nil:
-			registrations = append(registrations, worktreeRegistration{admin: admin, gitdir: bytes.TrimSuffix(raw, []byte("\n"))})
-		case errors.Is(err, fs.ErrNotExist), isNonRegistrationLinkError(err):
-			registrations = append(registrations, worktreeRegistration{admin: admin, missing: true})
-		case errors.Is(err, fs.ErrPermission):
-			refuse(admin, err)
 		default:
 			return nil, nil, fmt.Errorf("read worktree registration: %w", err)
 		}
 	}
 	return registrations, unreadable, nil
+}
+
+// A zero registration means the entry is not a directory. Git ignores a
+// missing or non-regular gitdir, but a requested relink must report it.
+func readWorktreeRegistration(admin string) (worktreeRegistration, error) {
+	info, err := os.Stat(admin)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || isNonRegistrationLinkError(err) {
+			return worktreeRegistration{}, nil
+		}
+		return worktreeRegistration{}, err
+	}
+	if !info.IsDir() {
+		return worktreeRegistration{}, nil
+	}
+	reg := worktreeRegistration{admin: admin, missing: true}
+	file := filepath.Join(admin, "gitdir")
+	info, err = os.Stat(file)
+	if err == nil {
+		if !info.Mode().IsRegular() {
+			return reg, nil
+		}
+		var raw []byte
+		raw, err = os.ReadFile(file)
+		if err == nil {
+			reg.gitdir = bytes.TrimSuffix(raw, []byte("\n"))
+			reg.missing = false
+			return reg, nil
+		}
+	}
+	if errors.Is(err, fs.ErrNotExist) || isNonRegistrationLinkError(err) {
+		return reg, nil
+	}
+	return reg, err
+}
+
+func (r worktreeRegistration) checkout(base string) (string, error) {
+	named, err := core.FromGitBytes(bytes.TrimRight(r.gitdir, "\r\n"))
+	if err != nil {
+		return "", err
+	}
+	if filepath.Base(named) != ".git" {
+		return "", fmt.Errorf("invalid backlink in %s", filepath.Join(r.admin, "gitdir"))
+	}
+	if !gitPathIsAbsolute(named) {
+		named = gitJoin(base, named)
+	}
+	return physicalPath(filepath.Dir(named))
 }
 
 // unreadableRegistrationsError is the error for registrations in the
@@ -2741,21 +2768,11 @@ func (l projectPublicationLink) attach(runner GitCommandRunner, directory string
 		if registration.missing {
 			continue
 		}
-		named, err := core.FromGitBytes(bytes.TrimSuffix(registration.gitdir, []byte("\r")))
-		if err != nil || named == "" {
-			continue
-		}
 		base, err := core.Canonicalize(registration.admin)
 		if err != nil {
 			continue
 		}
-		if !gitPathIsAbsolute(named) {
-			named = filepath.Join(base, named)
-		}
-		if filepath.Base(named) != ".git" {
-			continue
-		}
-		if worktree, err := core.Canonicalize(filepath.Dir(named)); err != nil || worktree != canonical {
+		if worktree, err := registration.checkout(base); err != nil || !core.HostPathEqual(worktree, canonical) {
 			continue
 		}
 		if admin != "" {
@@ -2790,7 +2807,7 @@ func (l projectPublicationLink) attach(runner GitCommandRunner, directory string
 	if len(l.gitFile) == 0 || !bytes.Equal(current, l.gitFile) {
 		return false, nil
 	}
-	err = linkWorktree(runner, canonical, admin, relative)
+	err = publishWorktreePointer(runner, canonical, admin, relative.pointer, true)
 	return err == nil, err
 }
 
@@ -2835,11 +2852,27 @@ func missingWorktreePath(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
 }
 
-// RelinkWorktrees performs `git worktree repair <path>` for the named paths
-// only. It refuses invalid gitfiles, missing registrations, links to another
-// repository and registrations still claimed by another live worktree.
-func RelinkWorktrees(runner GitCommandRunner, repository string, paths []string) error {
-	if len(paths) == 0 {
+// physicalPath resolves links in the surviving ancestor of a moved path.
+func physicalPath(path string) (string, error) {
+	resolved, err := core.Canonicalize(path)
+	if err == nil || !missingWorktreePath(err) {
+		return resolved, err
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return "", err
+	}
+	base, err := physicalPath(parent)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(base, filepath.Base(path)), nil
+}
+
+// RelinkWorktrees repairs only the named worktrees after a rename.
+// Paths are relative to the root moved from "from" to "to". An empty path names the root itself.
+func RelinkWorktrees(runner GitCommandRunner, repository, from, to string, rels []string) error {
+	if len(rels) == 0 {
 		return nil
 	}
 	_, common, err := gitDirectories(runner, repository)
@@ -2850,164 +2883,183 @@ func RelinkWorktrees(runner GitCommandRunner, repository string, paths []string)
 	if err != nil {
 		return err
 	}
-	for _, path := range paths {
-		directory, err := core.Canonicalize(path)
-		if err != nil {
-			return err
+	common, err = core.Canonicalize(common)
+	if err != nil {
+		return err
+	}
+	to, err = core.Canonicalize(to)
+	if err != nil {
+		return err
+	}
+	from, err = physicalPath(from)
+	if err != nil {
+		return err
+	}
+	oldCommon := common
+	if rel, err := filepath.Rel(to, common); err == nil && filepath.IsLocal(rel) {
+		oldCommon = filepath.Join(from, rel)
+	}
+	folder := filepath.Join(common, "worktrees")
+	oldFolder, err := physicalPath(filepath.Join(oldCommon, "worktrees"))
+	if err != nil {
+		return err
+	}
+	current, err := core.Canonicalize(folder)
+	if err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return err
+	}
+	move := worktreeMove{from: from, to: to, folder: folder, current: current, former: oldFolder, relative: relative}
+	for _, entry := range entries {
+		if core.ModeIsLink(entry.Type()) {
+			move.aliases = append(move.aliases, entry.Name())
 		}
-		target, err := worktreePointer(directory)
-		if err != nil {
-			return err
-		}
-		if target == "" {
-			return fmt.Errorf("expected a linked worktree at %s", path)
-		}
-		// A move leaves the pointer naming the old place, or, when it is
-		// relative, whatever now lies at that path. As Git's
-		// read_gitfile_gently and infer_backlink do, the registration's name
-		// is then taken from the pointer, and only a Git directory of
-		// another repository is refused.
-		name := filepath.Base(target)
-		if resolved, err := core.Canonicalize(target); err == nil {
-			inside, err := sameDirectory(filepath.Dir(resolved), filepath.Join(common, "worktrees"))
-			if err != nil && !missingWorktreePath(err) {
-				return err
-			}
-			if inside {
-				name = filepath.Base(resolved)
-			} else {
-				// --resolve-git-dir is Git's own test for a Git directory
-				// (is_git_directory), run before any repository setup, so
-				// an unknown extension or another owner does not make a
-				// foreign Git directory look stale.
-				out, err := runGit(runner, repository, []string{"rev-parse", "--resolve-git-dir", resolved}, nil)
-				switch {
-				case err != nil:
-					return err
-				case out.Status == 0:
-					return fmt.Errorf("%s is linked to %s, which is not a registration of %s", path, target, common)
-				case out.Status != 128:
-					return gitFailure("check whether "+resolved+" is a Git directory", &out)
-				}
-			}
-		} else if !missingWorktreePath(err) {
-			return err
-		}
-		if name == "." || name == ".." || !filepath.IsLocal(name) {
-			return fmt.Errorf("no registration for %s", path)
-		}
-		admin := filepath.Join(common, "worktrees", name)
-		info, err := os.Lstat(admin)
-		if err != nil && !missingWorktreePath(err) {
-			return err
-		}
-		if info == nil || !info.IsDir() {
-			return fmt.Errorf("no registration for %s at %s", path, admin)
-		}
-		admin, err = core.Canonicalize(admin)
-		if err != nil {
-			return err
-		}
-		if err := linkWorktree(runner, directory, admin, relative); err != nil {
-			return fmt.Errorf("relink worktree %s: %w", path, err)
+	}
+	for _, rel := range rels {
+		if err := move.relink(runner, rel); err != nil {
+			return fmt.Errorf("relink worktree %s: %w", filepath.Join(to, rel), err)
 		}
 	}
 	return nil
 }
 
-func worktreePointer(directory string) (string, error) {
-	raw, err := stagedGitFile(directory)
-	if err != nil || len(raw) == 0 {
-		return "", err
-	}
-	path, ok, err := gitFilePointer(raw)
-	if err != nil || !ok || path == "" {
-		return "", err
-	}
-	if !gitPathIsAbsolute(path) {
-		path = gitJoin(directory, path)
-	}
-	return path, nil
+type worktreeMove struct {
+	from, to        string
+	folder          string // Preserve entry names when publishing a gitfile.
+	current, former string // Physical registration directories.
+	aliases         []string
+	relative        relativeLinks
 }
 
-// linkWorktree writes only stale sides of the .git and gitdir link pair.
-// Each path is absolute unless its relative format is enabled and possible.
-// Git must then confirm the registration via rev-parse --absolute-git-dir.
-func linkWorktree(runner GitCommandRunner, directory, admin string, relative relativeLinks) error {
-	write := func(base, name, prefix, target string, useRelative bool) error {
-		if useRelative {
-			// Across Windows volumes Git uses an absolute path.
-			if rel, err := filepath.Rel(base, target); err == nil {
-				target = rel
-			}
-		}
-		// The replacement keeps the permissions of the file it replaces,
-		// as Git's in-place write does, so a shared checkout stays shared.
-		dir, err := core.ConfinedDirOpenRoot(base)
+func (m worktreeMove) relink(runner GitCommandRunner, rel string) error {
+	dir, err := core.Canonicalize(filepath.Join(m.to, rel))
+	if err != nil {
+		return err
+	}
+	oldDir, err := physicalPath(filepath.Join(m.from, rel))
+	if err != nil {
+		return err
+	}
+	raw, err := stagedGitFile(dir)
+	if err != nil {
+		return err
+	}
+	pointer, ok, err := gitFilePointer(raw)
+	if err != nil {
+		return err
+	}
+	if !ok || pointer == "" {
+		return fmt.Errorf("expected a linked worktree at %s", dir)
+	}
+	candidates := []string{pointer}
+	if !gitPathIsAbsolute(pointer) {
+		candidates = []string{gitJoin(dir, pointer), gitJoin(oldDir, pointer)}
+	}
+	id, err := m.registrationID(candidates)
+	if err != nil {
+		return err
+	}
+	if _, ok := core.HostPathSingleNormal(id); !ok {
+		return fmt.Errorf("%s is linked to %s, which is not a registration of %s", dir, pointer, filepath.Dir(m.folder))
+	}
+	admin := filepath.Join(m.folder, id)
+	reg, err := readWorktreeRegistration(admin)
+	if err != nil {
+		return err
+	}
+	if reg.admin == "" || reg.missing {
+		return fmt.Errorf("missing or non-regular %s", filepath.Join(admin, "gitdir"))
+	}
+	base, err := core.Canonicalize(admin)
+	if err != nil {
+		return err
+	}
+	named, err := reg.checkout(base)
+	if err != nil {
+		return err
+	}
+	same, err := sameDirectory(candidates[0], admin)
+	if err != nil && !missingWorktreePath(err) {
+		return err
+	}
+	if !core.HostPathEqual(named, dir) {
+		former, err := reg.checkout(filepath.Join(m.former, id))
 		if err != nil {
 			return err
 		}
-		if dir == nil {
-			return fmt.Errorf("write %s: %w", filepath.Join(base, name), fs.ErrNotExist)
+		if !core.HostPathEqual(former, oldDir) && !core.HostPathEqual(named, oldDir) && !core.HostPathEqual(former, dir) {
+			return fmt.Errorf("registration %s already claimed by %s", admin, named)
 		}
-		defer dir.Close() //nolint:errcheck // the write syncs and reports its own errors
-		if err := dir.WriteAtomically(name, []byte(prefix+filepath.ToSlash(target)+"\n"), core.PublishReplace); err != nil {
-			return fmt.Errorf("write %s: %w", filepath.Join(base, name), err)
+		// Publishing the backlink first leaves the old pointer usable on retry.
+		if err := writeWorktreeLink(base, "gitdir", "", filepath.Join(dir, ".git"), m.relative.backlink); err != nil {
+			return err
 		}
+	}
+	return publishWorktreePointer(runner, dir, admin, m.relative.pointer, !same)
+}
+
+// Match the parent before following the entry itself. Git may also have
+// written the resolved target of a symlinked registration into the gitfile.
+func (m worktreeMove) registrationID(candidates []string) (string, error) {
+	id := ""
+	accept := func(name string) error {
+		if id != "" && !core.HostPathEqual(id, name) {
+			return fmt.Errorf("ambiguous worktree registrations %s and %s", id, name)
+		}
+		id = name
 		return nil
 	}
-	raw, err := os.ReadFile(filepath.Join(admin, "gitdir"))
-	if err != nil && !missingWorktreePath(err) {
-		return err
-	}
-	named, err := core.FromGitBytes(bytes.TrimRight(raw, "\r\n"))
-	if err != nil {
-		return err
-	}
-	// An empty or missing gitdir file names nothing, so it is stale.
-	old := ""
-	if named != "" {
-		if !gitPathIsAbsolute(named) {
-			named = gitJoin(admin, named)
+	for _, candidate := range candidates {
+		parent, err := physicalPath(filepath.Dir(candidate))
+		if err != nil {
+			return "", err
 		}
-		old, err = core.Canonicalize(filepath.Dir(named))
-		if err != nil && !missingWorktreePath(err) {
-			return err
-		}
-	}
-	if old == "" || !core.HostPathEqual(old, directory) || filepath.Base(named) != ".git" {
-		if old != "" && filepath.Base(named) == ".git" {
-			pointer, err := worktreePointer(old)
-			if err != nil && !missingWorktreePath(err) {
-				return err
+		if core.HostPathEqual(parent, m.current) || core.HostPathEqual(parent, m.former) {
+			if err := accept(filepath.Base(candidate)); err != nil {
+				return "", err
 			}
-			if pointer != "" {
-				same, err := sameDirectory(pointer, admin)
-				if err != nil && !missingWorktreePath(err) {
-					return err
-				}
-				if same {
-					return fmt.Errorf("registration %s already claimed by %s", admin, old)
+		}
+		for _, alias := range m.aliases {
+			target, err := core.Canonicalize(filepath.Join(m.current, alias))
+			if err == nil && core.HostPathEqual(target, filepath.Join(parent, filepath.Base(candidate))) {
+				if err := accept(alias); err != nil {
+					return "", err
 				}
 			}
 		}
-		if err := write(admin, "gitdir", "", filepath.Join(directory, ".git"), relative.backlink); err != nil {
-			return err
+	}
+	return id, nil
+}
+
+func writeWorktreeLink(base, name, prefix, target string, useRelative bool) error {
+	if useRelative {
+		// Across Windows volumes Git uses an absolute path.
+		if rel, err := filepath.Rel(base, target); err == nil {
+			target = rel
 		}
 	}
-	pointer, err := worktreePointer(directory)
+	// The replacement keeps the permissions of the file it replaces,
+	// as Git's in-place write does, so a shared checkout stays shared.
+	dir, err := core.ConfinedDirOpenRoot(base)
 	if err != nil {
 		return err
 	}
-	if pointer == "" {
-		return fmt.Errorf("invalid .git file in %s", directory)
+	if dir == nil {
+		return fmt.Errorf("write %s: %w", filepath.Join(base, name), fs.ErrNotExist)
 	}
-	same, err := sameDirectory(pointer, admin)
-	if err != nil && !missingWorktreePath(err) {
-		return err
+	defer dir.Close() //nolint:errcheck // the write syncs and reports its own errors
+	if err := dir.WriteAtomically(name, []byte(prefix+filepath.ToSlash(target)+"\n"), core.PublishReplace); err != nil {
+		return fmt.Errorf("write %s: %w", filepath.Join(base, name), err)
 	}
-	if !same {
-		if err := write(directory, ".git", "gitdir: ", admin, relative.pointer); err != nil {
+	return nil
+}
+
+func publishWorktreePointer(runner GitCommandRunner, directory, admin string, relative, stale bool) error {
+	if stale {
+		if err := writeWorktreeLink(directory, ".git", "gitdir: ", admin, relative); err != nil {
 			return err
 		}
 	}
@@ -3118,13 +3170,10 @@ func FinishCheckoutPublication(runner GitCommandRunner, stage, staged, destinati
 		if same, err := sameDirectory(gitDir, commonDir); err != nil {
 			return err
 		} else if !same {
-			paths = append(paths, destination)
+			paths = append(paths, "")
 		}
 	}
-	for _, relative := range nested {
-		paths = append(paths, gitJoin(destination, relative))
-	}
-	if err := RelinkWorktrees(runner, repairFrom, paths); err != nil {
+	if err := RelinkWorktrees(runner, repairFrom, staged, destination, append(paths, nested...)); err != nil {
 		return err
 	}
 	if recorded {

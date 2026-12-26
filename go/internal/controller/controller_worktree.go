@@ -3569,7 +3569,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		}
 		published = true
 		if local {
-			if err := checkpoint.RepairWorkspaceSnapshot(git, *snapshot, checkout.WorktreeRoot); err != nil {
+			if err := checkpoint.RepairWorkspaceSnapshot(git, *snapshot, staging, checkout.WorktreeRoot); err != nil {
 				return nil, err
 			}
 		}
@@ -4158,9 +4158,9 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 		movedToDestination = true
 		var paths []string
 		for _, nested := range repository.LinkedWorktrees {
-			paths = append(paths, core.Join(checkout.WorktreeRoot, nested.Metadata.Path))
+			paths = append(paths, nested.Metadata.Path)
 		}
-		if err := checkpoint.RelinkWorktrees(&git, checkout.WorktreeRoot, paths); err != nil {
+		if err := checkpoint.RelinkWorktrees(&git, checkout.WorktreeRoot, staging, checkout.WorktreeRoot, paths); err != nil {
 			return nil, err
 		}
 		return notices, nil
