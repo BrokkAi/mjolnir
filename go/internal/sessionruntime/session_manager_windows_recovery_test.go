@@ -150,7 +150,7 @@ type blockedCleanupRecoveryExecutor struct {
 func (e *blockedCleanupRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	switch command.Purpose {
 	case "inspect worker launch state":
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 	case "link shared Mjolnir worker":
 		if err := os.WriteFile(e.pinPath, []byte("linked"), 0600); err != nil {
 			return core.CommandOutput{}, err
@@ -456,7 +456,7 @@ type storageFlapRecoveryExecutor struct {
 
 func (e *storageFlapRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if command.Purpose == "inspect worker launch state" {
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 	}
 	if command.Purpose == "probe Mjolnir worker daemon liveness" && e.probes == e.clearAt {
 		targets.RecordSamples([]core.HostStorageSample{{Host: e.host}}, uint64(time.Now().Unix())+86400)
