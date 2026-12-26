@@ -148,12 +148,19 @@ func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntr
 		if e.Role != "tool" {
 			e.Lines = rustLines(text)
 			if e.Role == "system" {
-				e.Disclosures = TranscriptDisclosures(core.ChatRoleSystem, e.Lines)
+				e.Disclosures = TranscriptDisclosures(core.ChatRoleSystem, e.Lines, e.Words)
 			}
 		} else if len(e.Lines) > 0 {
 			e.Lines = slices.Clone(e.Lines)
 			e.Lines[0] = text
 		}
+	}
+	if len(e.Disclosures) > 0 {
+		disclosures := make([]TranscriptDisclosure, len(e.Disclosures))
+		for i, disclosure := range e.Disclosures {
+			disclosures[i] = disclosure.In(l)
+		}
+		e.Disclosures = disclosures
 	}
 	// The projection keeps a line too long for the browser only as far as
 	// any reader is shown it; the reader's language decides where it ends.

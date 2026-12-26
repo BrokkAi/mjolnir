@@ -12,6 +12,7 @@ import (
 	"net/http"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // PurgeUntrackedRequest removes legacy untracked payloads from one stopped
@@ -54,6 +55,9 @@ type PurgeUntrackedSession struct {
 	Reason              *string                   `json:"reason" serde:"default"`
 	StashUntrackedNotes []PurgeUntrackedStashNote `json:"stash_untracked_notes" serde:"default"`
 	Warnings            []string                  `json:"warnings" serde:"default"`
+	// ReasonWords is Reason in pieces, when the daemon made it in pieces:
+	// purgeUntracked words it in the language of the request it answers.
+	ReasonWords *l10n.Message `json:"-"`
 }
 
 // PurgeUntrackedResponse is the purge the daemon finished, including a dry
@@ -64,21 +68,22 @@ type PurgeUntrackedResponse struct {
 	DryRun              bool                    `json:"dry_run"`
 }
 
-// PurgeUntrackedFailure is why a purge did not produce a report.
+// PurgeUntrackedFailure is why a purge did not produce a report. A failure
+// the caller reads keeps its sentence in pieces, which ErrorResponse words in
+// the request's language; an internal failure's detail is for a terminal
+// (purgeUntracked).
 //
 //sumtype:decl
 type PurgeUntrackedFailure interface{ isPurgeUntrackedFailure() }
 
-type PurgeUntrackedFailureBadRequest struct{ Message string }
-type PurgeUntrackedFailureNotFound struct{ Message string }
-type PurgeUntrackedFailureConflict struct{ Message string }
+type PurgeUntrackedFailureNotFound struct{ Words l10n.Message }
+type PurgeUntrackedFailureConflict struct{ Words l10n.Message }
 type PurgeUntrackedFailureUnavailable struct {
-	Message string
+	Words   l10n.Message
 	Handoff bool
 }
 type PurgeUntrackedFailureInternal struct{ Message string }
 
-func (PurgeUntrackedFailureBadRequest) isPurgeUntrackedFailure()  {}
 func (PurgeUntrackedFailureNotFound) isPurgeUntrackedFailure()    {}
 func (PurgeUntrackedFailureConflict) isPurgeUntrackedFailure()    {}
 func (PurgeUntrackedFailureUnavailable) isPurgeUntrackedFailure() {}
@@ -87,17 +92,15 @@ func (PurgeUntrackedFailureInternal) isPurgeUntrackedFailure()    {}
 // ApiFailureFromPurgeUntracked is `From<PurgeUntrackedFailure> for ApiFailure`.
 func ApiFailureFromPurgeUntracked(failure PurgeUntrackedFailure) *ApiFailure {
 	switch failure := failure.(type) {
-	case PurgeUntrackedFailureBadRequest:
-		return ApiFailureBadRequest(failure.Message)
 	case PurgeUntrackedFailureNotFound:
-		return ApiFailureNotFound(failure.Message)
+		return NewApiFailureMsg(http.StatusNotFound, failure.Words)
 	case PurgeUntrackedFailureConflict:
-		return ApiFailureConflict(failure.Message)
+		return NewApiFailureMsg(http.StatusConflict, failure.Words)
 	case PurgeUntrackedFailureUnavailable:
 		if failure.Handoff {
 			return ApiFailureHandoff()
 		}
-		return ApiFailureUnavailable(failure.Message)
+		return NewApiFailureMsg(http.StatusServiceUnavailable, failure.Words)
 	case PurgeUntrackedFailureInternal:
 		return NewApiFailure(http.StatusInternalServerError, failure.Message)
 	}
@@ -105,12 +108,13 @@ func ApiFailureFromPurgeUntracked(failure PurgeUntrackedFailure) *ApiFailure {
 }
 
 // validatePurgeUntrackedRequest: `session_id` and `all` are alternatives. An
-// empty id is not a session.
+// empty id is not a session. The daemon's purge takes the selector as this
+// check leaves it.
 func validatePurgeUntrackedRequest(request *PurgeUntrackedRequest) error {
 	switch {
 	case request.SessionID != nil && !request.All && *request.SessionID != "":
 		if err := core.ValidateSessionID(*request.SessionID); err != nil {
-			return ApiFailureBadRequest(err.Error())
+			return ApiFailureBadRequestf("%s", err)
 		}
 		return nil
 	case request.SessionID == nil && request.All:
@@ -149,12 +153,16 @@ func purgeUntracked(ctx context.Context, state *serverState, r *http.Request) (*
 		}
 		return nil, ApiFailureFromPurgeUntracked(report.Err)
 	}
-	if !direct {
-		reason := requestLocalizer(ctx).T("the controller could not purge untracked payloads")
-		for index := range report.Value.Sessions {
-			if report.Value.Sessions[index].Status == PurgeUntrackedStatusFailed {
-				report.Value.Sessions[index].Reason = &reason
-			}
+	localizer := requestLocalizer(ctx)
+	for index := range report.Value.Sessions {
+		row := &report.Value.Sessions[index]
+		switch {
+		case row.Status == PurgeUntrackedStatusFailed && !direct:
+			reason := localizer.T("the controller could not purge untracked payloads")
+			row.Reason = &reason
+		case row.ReasonWords != nil:
+			reason := row.ReasonWords.In(localizer)
+			row.Reason = &reason
 		}
 	}
 	return JSONResponse(http.StatusOK, report.Value), nil

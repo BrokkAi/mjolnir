@@ -1594,7 +1594,7 @@ Tab pane │ ctrl+b then q detach · : / ? palette
 ╭ Conversation ────────────────────────────────────────────────────╮
 │ ▸ - [P2] Keep the existing mailbox ordering across a live update▐│
 │   - [P3] 支 持  Unicode and <script>literal text</script>         ▐│
-│   …[overrides truncated]…                                       ▐│
+│   … [truncated]                                                 ▐│
 │                                                                 ▐│
 │                                                                 ▐│
 │                                                                 ▐│
@@ -1620,7 +1620,7 @@ Tab pane · Cmd-V paste │ ctrl+b then q detach · : / ? palette
 ╭ Conversation ────────────────────────────────────────────────────╮
 │ ▾ - [P2] Keep the existing mailbox ordering across a live update▐│
 │   - [P3] 支 持  Unicode and <script>literal text</script>         ▐│
-│   …[overrides truncated]…                                       ▐│
+│   … [truncated]                                                 ▐│
 │ │ Before-push review override requested by the agent. The agent ▐│
 │ │ declined to fix these findings:                               ▐│
 │ │ - Finding: [P2] Keep the existing mailbox ordering            ▐│
@@ -1672,7 +1672,7 @@ Tab pane · Cmd-V paste │ ctrl+b then q detach · : / ? palette
 │   ordering across a live update         ▐│
 │   - [P3] 支 持  Unicode and               ▐│
 │   <script>literal text</script>         ▐│
-│   …[overrides truncated]…               ▐│
+│   … [truncated]                         ▐│
 │ │ Before-push review override requested ▐│
 │ │ by the agent. The agent declined to   ▐│
 │ │ fix these findings:                   ▐│
@@ -1724,7 +1724,7 @@ ctrl+b then q detach · : / ? palette
 ╭ Conversation ────────────────────────────╮
 │ ▸ - [P2] Keep the existing mailbox orde…▐│
 │   - [P3] 支 持  Unicode and <script>liter…▐│
-│   …[overrides truncated]…               ▐│
+│   … [truncated]                         ▐│
 │                                         ▐│
 │                                         ▐│
 │                                         ▐│

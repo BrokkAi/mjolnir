@@ -86,6 +86,18 @@ const BrowserLineBytes = 4 * 1024
 type TranscriptDisclosure struct {
 	Summary []string `json:"summary"`
 	Body    []string `json:"body"`
+	// Truncated says the notice left out part of what Summary lists. In
+	// ends Summary with a marker in the reader's language. Never sent.
+	Truncated bool `json:"-"`
+}
+
+// In is the disclosure as a reader of l's language is shown it.
+func (d TranscriptDisclosure) In(l l10n.Localizer) TranscriptDisclosure {
+	if d.Truncated {
+		d.Summary = append(slices.Clone(d.Summary), l.T("… [truncated]"))
+		d.Truncated = false
+	}
+	return d
 }
 
 // MarshalJSON writes empty lists as [], as serde writes the Vecs.
@@ -102,7 +114,7 @@ func (d TranscriptDisclosure) MarshalJSON() ([]byte, error) {
 }
 
 func transcriptDisclosureEqual(a, b TranscriptDisclosure) bool {
-	return slices.Equal(a.Summary, b.Summary) && slices.Equal(a.Body, b.Body)
+	return slices.Equal(a.Summary, b.Summary) && slices.Equal(a.Body, b.Body) && a.Truncated == b.Truncated
 }
 
 // reviewOverrideNoticeHeader opens the system notice a review override
@@ -110,12 +122,22 @@ func transcriptDisclosureEqual(a, b TranscriptDisclosure) bool {
 const reviewOverrideNoticeHeader = "Before-push review override requested by the agent. The agent declined to fix these findings:"
 
 // TranscriptDisclosures interprets system notices once for terminal and
-// browser disclosures.
-func TranscriptDisclosures(role core.ChatRole, lines []string) []TranscriptDisclosure {
-	if role != core.ChatRoleSystem || len(lines) == 0 {
+// browser disclosures. lines are what the reader is shown; words are the
+// entry's words, when it was recorded with them. A notice is recognized by its
+// English text, which is what the agent reads, so it is recognized in every
+// language. Each disclosure's Body is lines.
+func TranscriptDisclosures(role core.ChatRole, lines []string, words *l10n.Message) []TranscriptDisclosure {
+	if role != core.ChatRoleSystem {
 		return nil
 	}
-	switch lines[0] {
+	english := lines
+	if words != nil && !words.IsZero() {
+		english = rustLines(core.SanitizeTerminalText(words.English()))
+	}
+	if len(lines) == 0 || len(english) == 0 {
+		return nil
+	}
+	switch english[0] {
 	case "Mailbox events:":
 		var events []TranscriptDisclosure
 		for _, line := range lines[1:] {
@@ -132,7 +154,8 @@ func TranscriptDisclosures(role core.ChatRole, lines []string) []TranscriptDiscl
 		var findings []string
 		inFinding := false
 		truncated := false
-		for _, line := range lines[1:] {
+		for _, line := range english[1:] {
+			// The marker review.BoundTail leaves where it cut the list.
 			if line == "…[overrides truncated]…" {
 				truncated = true
 				break
@@ -156,10 +179,7 @@ func TranscriptDisclosures(role core.ChatRole, lines []string) []TranscriptDiscl
 		for i, finding := range findings {
 			summary[i] = "- " + strings.Join(strings.Fields(finding), " ")
 		}
-		if truncated {
-			summary = append(summary, "…[overrides truncated]…")
-		}
-		return []TranscriptDisclosure{{Summary: summary, Body: slices.Clone(lines)}}
+		return []TranscriptDisclosure{{Summary: summary, Body: slices.Clone(lines), Truncated: truncated}}
 	}
 	return nil
 }
@@ -942,7 +962,7 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 	}
 	// Expanded notices retain the stored text, including long review
 	// paragraphs.
-	disclosures := TranscriptDisclosures(entry.Role, source)
+	disclosures := TranscriptDisclosures(entry.Role, source, entry.Words)
 	var commandID *string
 	if item := entry.Source.Item; item != nil {
 		if id, ok := strings.CutPrefix(item.StableID, "user:"); ok {

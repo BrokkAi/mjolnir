@@ -27,17 +27,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-const lifecycleBusy = "lifecycle operation in progress"
+var lifecycleBusy = l10n.Msg("lifecycle operation in progress")
 
-const shuttingDown = "daemon is shutting down"
-
-const handoffMessage = "the Mjolnir daemon is being replaced by an upgrade; ask again"
-
-const cancelled = "purge untracked was cancelled"
+var shuttingDown = l10n.Msg("daemon is shutting down")
 
 // PurgeUntrackedError is a server.PurgeUntrackedFailure travelling as an
 // error: Rust's `Result<_, PurgeUntrackedFailure>` has no other Go form.
@@ -50,14 +47,12 @@ type PurgeUntrackedError struct {
 
 func (e *PurgeUntrackedError) Error() string {
 	switch failure := e.Failure.(type) {
-	case server.PurgeUntrackedFailureBadRequest:
-		return failure.Message
 	case server.PurgeUntrackedFailureNotFound:
-		return failure.Message
+		return failure.Words.English()
 	case server.PurgeUntrackedFailureConflict:
-		return failure.Message
+		return failure.Words.English()
 	case server.PurgeUntrackedFailureUnavailable:
-		return failure.Message
+		return failure.Words.English()
 	case server.PurgeUntrackedFailureInternal:
 		return failure.Message
 	}
@@ -172,17 +167,11 @@ func (r *RuntimeState) purgeUntracked(ctx context.Context, request server.PurgeU
 	return purgeReport(sessions, dryRun), nil
 }
 
+// purgeSessionIDs is every session, or the one the request names. The
+// handler has checked the selector (server.validatePurgeUntrackedRequest).
 func purgeSessionIDs(ctx context.Context, request *server.PurgeUntrackedRequest) ([]string, error) {
-	var selected *string
-	switch {
-	case request.SessionID != nil && !request.All && *request.SessionID != "":
-		if err := core.ValidateSessionID(*request.SessionID); err != nil {
-			return nil, purgeFailure(server.PurgeUntrackedFailureBadRequest{Message: errorChainText(err)})
-		}
-		selected = request.SessionID
-	case request.SessionID == nil && request.All:
-	default:
-		return nil, purgeFailure(server.PurgeUntrackedFailureBadRequest{Message: "name exactly one of session_id or all"})
+	if !request.All && (request.SessionID == nil || *request.SessionID == "") {
+		return nil, purgeFailure(server.PurgeUntrackedFailureInternal{Message: "purge request missing session_id"})
 	}
 	type loaded struct {
 		state core.StateState
@@ -198,11 +187,12 @@ func purgeSessionIDs(ctx context.Context, request *server.PurgeUntrackedRequest)
 	if state.err != nil {
 		return nil, purgeFailure(server.PurgeUntrackedFailureInternal{Message: errorChainText(state.err)})
 	}
-	if selected != nil {
-		if !state.state.Sessions.ContainsKey(*selected) {
-			return nil, purgeFailure(server.PurgeUntrackedFailureNotFound{Message: fmt.Sprintf("unknown session %s", *selected)})
+	if !request.All {
+		selected := *request.SessionID
+		if !state.state.Sessions.ContainsKey(selected) {
+			return nil, purgeFailure(server.PurgeUntrackedFailureNotFound{Words: l10n.Msg("unknown session %s", selected)})
 		}
-		return []string{*selected}, nil
+		return []string{selected}, nil
 	}
 	ids := []string{}
 	for id := range state.state.Sessions.Keys() {
@@ -214,7 +204,7 @@ func purgeSessionIDs(ctx context.Context, request *server.PurgeUntrackedRequest)
 func busyRow(single bool, sessionID string) (server.PurgeUntrackedSession, error) {
 	if single {
 		return server.PurgeUntrackedSession{}, purgeFailure(server.PurgeUntrackedFailureConflict{
-			Message: fmt.Sprintf("%s for session %s", lifecycleBusy, sessionID),
+			Words: l10n.Msg("lifecycle operation in progress for session %s", sessionID),
 		})
 	}
 	return skipped(sessionID, lifecycleBusy), nil
@@ -222,14 +212,17 @@ func busyRow(single bool, sessionID string) (server.PurgeUntrackedSession, error
 
 func cancelledReport(sessions []server.PurgeUntrackedSession, dryRun bool) (server.PurgeUntrackedResponse, error) {
 	if len(sessions) == 0 {
-		return server.PurgeUntrackedResponse{}, purgeFailure(server.PurgeUntrackedFailureUnavailable{Message: cancelled, Handoff: false})
+		return server.PurgeUntrackedResponse{}, purgeFailure(server.PurgeUntrackedFailureUnavailable{Words: l10n.Msg("purge untracked was cancelled")})
 	}
 	return purgeReport(append([]server.PurgeUntrackedSession(nil), sessions...), dryRun), nil
 }
 
 func handoffReport(sessions []server.PurgeUntrackedSession, remaining []string, dryRun bool) (server.PurgeUntrackedResponse, error) {
 	if len(sessions) == 0 {
-		return server.PurgeUntrackedResponse{}, purgeFailure(server.PurgeUntrackedFailureUnavailable{Message: handoffMessage, Handoff: true})
+		return server.PurgeUntrackedResponse{}, purgeFailure(server.PurgeUntrackedFailureUnavailable{
+			Words:   l10n.Msg("the Mjolnir daemon is being replaced by an upgrade; ask again"),
+			Handoff: true,
+		})
 	}
 	sessions = append([]server.PurgeUntrackedSession(nil), sessions...)
 	for _, sessionID := range remaining {
@@ -246,12 +239,14 @@ func purgeReport(sessions []server.PurgeUntrackedSession, dryRun bool) server.Pu
 	return server.PurgeUntrackedResponse{Sessions: sessions, TotalBytesReclaimed: total, DryRun: dryRun}
 }
 
-func skipped(sessionID string, reason string) server.PurgeUntrackedSession {
+func skipped(sessionID string, reason l10n.Message) server.PurgeUntrackedSession {
+	english := reason.English()
 	return server.PurgeUntrackedSession{
 		SessionID:           sessionID,
 		Status:              server.PurgeUntrackedStatusSkipped,
 		BytesReclaimed:      0,
-		Reason:              &reason,
+		Reason:              &english,
+		ReasonWords:         &reason,
 		StashUntrackedNotes: []server.PurgeUntrackedStashNote{},
 		Warnings:            []string{},
 	}
