@@ -199,15 +199,36 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 				}).unpack()
 				return err
 			}
-			// An archive that fails to verify might still hold the checkout,
-			// so neither preflight nor Resume refuses for good while it does.
+			// While the session also records an archive, that archive might
+			// restore it, so neither preflight nor Resume refuses for good:
+			// not when the archive fails to verify, nor when it verifies but
+			// the newer mirror outranks it.
+			snapshot, err := checkpoint.CollectGitMetadataSnapshot(checkpoint.SystemGit{}, checkout, &checkpoint.GitCollectionSpec{
+				ID:                  HostCheckoutRepository,
+				RelativeDestination: "source",
+				History:             checkpoint.GitHistoryModeNoBundle{},
+				OriginOverride:      nil,
+			})
+			requireNoError(t, err)
+			historyOnlyArchive := WriteCheckpointArchiveInput(t.TempDir(), sessionID, CheckpointArchiveInput(sessionID, 0, []checkpoint.RepositorySnapshot{snapshot}, nil))
+			historyOnlyArchive.CreatedAt = "2020-01-01T00:00:00Z"
 			unreadable := checkpointMetadata
 			unreadable.ArchivePath = filepath.Join(archiveDirectory, "unreadable.tar")
-			controller.State.Sessions.GetMut(sessionID).Checkpoint = &unreadable
-			requireNoError(t, store.SaveState(&controller.State))
-			for what, err := range map[string]error{"preflight": preflight(), "resume": resume()} {
-				if _, refused := core.RefusalOf(err); refused || err == nil || !strings.Contains(err.Error(), "no recovery copy verifies") {
-					t.Fatalf("%s: want plain verification error, got %T: %v", what, err, err)
+			for _, archive := range []struct {
+				name     string
+				metadata core.CheckpointMetadata
+			}{{"unreadable archive", unreadable}, {"outranked history-only archive", historyOnlyArchive}} {
+				controller.State.Sessions.GetMut(sessionID).Checkpoint = &archive.metadata
+				requireNoError(t, store.SaveState(&controller.State))
+				selected, err := selectRestoreSource(controller.State.Sessions.GetShared(sessionID), &controller.Config, restoreScopeFullRestore, nil)
+				requireNoError(t, err)
+				if _, mirror := selected.Source.(restoreSourceMirror); !mirror {
+					t.Fatalf("%s: selected %T, want the mirror", archive.name, selected.Source)
+				}
+				for what, err := range map[string]error{"preflight": preflight(), "resume": resume()} {
+					if _, refused := core.RefusalOf(err); refused || err == nil {
+						t.Fatalf("%s, %s: want a plain error, got %T: %v", archive.name, what, err, err)
+					}
 				}
 			}
 			controller.State.Sessions.GetMut(sessionID).Checkpoint = nil

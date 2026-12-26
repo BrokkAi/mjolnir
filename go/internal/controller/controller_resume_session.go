@@ -640,7 +640,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	lostRawHistoryOnly := loss != nil && rawHistoryOnly
 	if loss != nil && isAttachedCheckout && plan == client.ResumePlanRawToWorkspace &&
 		!originDelta && !lostRawHistoryOnly {
-		return none, checkoutUnrestorableError(selection.Failures)
+		return none, lostCheckoutWithoutGitError(&sourceRecord)
 	}
 
 	if originDelta && plan != client.ResumePlanInPlace {
