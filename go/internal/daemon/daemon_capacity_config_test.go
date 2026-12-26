@@ -24,6 +24,7 @@ type capacityConfigFixture struct {
 	state    *RuntimeState
 	probes   *async.WatchSender[capacityProbeSet]
 	readings *async.WatchSender[capacityReadings]
+	refresh  *async.WatchReceiver[uint64]
 }
 
 func sshPodman(connection core.SshConnection) core.TargetTemplate {
@@ -50,11 +51,11 @@ func newCapacityConfigFixture(t *testing.T, config core.Config, cores map[string
 	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: records})
 	probes, _ := async.NewWatch(capacityProbeSet{})
 	readings, states := async.NewWatch(capacityReadings{})
-	refresh, _ := async.NewWatch(uint64(0))
+	refresh, requests := async.NewWatch(uint64(0))
 	if !state.capacity.Set(capacityFeed{targets: probes.Subscribe(), states: states, refresh: refresh}) {
 		t.Fatal("the capacity feed was already set")
 	}
-	fixture := &capacityConfigFixture{t: t, state: state, probes: probes, readings: readings}
+	fixture := &capacityConfigFixture{t: t, state: state, probes: probes, readings: readings, refresh: requests}
 	refreshProbeTargets(state, probes, readings, nil)
 	taken := capacityReadings{}
 	for _, target := range probes.Borrow().targets {

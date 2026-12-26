@@ -541,6 +541,7 @@ func TestEachRejectedActionKeepsItsOwnStatusAndGuidance(t *testing.T) {
 		guidance string
 		code     *string
 	}{
+		{"unavailable", ActionOutcomeUnavailable{Words: l10n.Msg("the daemon's quota service is not running")}, http.StatusServiceUnavailable, "the daemon's quota service is not running", nil},
 		{"busy", ActionOutcomeSessionBusy{}, http.StatusConflict, "another operation is already running", nil},
 		{"not cancellable", ActionOutcomeNotCancellable{}, http.StatusConflict, "no cancellable operation", nil},
 		{
