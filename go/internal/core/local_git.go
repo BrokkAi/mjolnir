@@ -1284,9 +1284,9 @@ func UnattendedGitEnvironment(command *CommandSpec) {
 // same executor and in the command's own repository and configuration,
 // whether core.sshCommand is set, unless the operator or the command itself
 // already names an SSH command. command names its repository and settings
-// only with -C and -c before its subcommand. Git is not asked through an
-// executor that runs it on a remote host (RemoteHostGitExecutor); the
-// command gets the default.
+// only with -C, --git-dir= and -c before its subcommand (CheckoutSource). Git
+// is not asked through an executor that runs it on a remote host
+// (RemoteHostGitExecutor); the command gets the default.
 func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error {
 	UnattendedGitEnvironment(command)
 	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {
@@ -1324,11 +1324,16 @@ type RemoteHostGitExecutor interface {
 // the Git that reaches the remote never reads.
 func gitSSHCommandConfigured(command *CommandSpec, executor CommandExecutor) (bool, error) {
 	var global []string
-	for index := 0; index < len(command.Args); index += 2 {
+	for index := 0; index < len(command.Args); {
 		option := command.Args[index]
+		if strings.HasPrefix(option, "--git-dir=") {
+			global = append(global, option)
+			index++
+			continue
+		}
 		if option != "-C" && option != "-c" {
 			if strings.HasPrefix(option, "-") {
-				return false, fmt.Errorf("cannot read core.sshCommand for a Git command that starts with %s; name the repository with -C and settings with -c", debugString(option))
+				return false, fmt.Errorf("cannot read core.sshCommand for a Git command that starts with %s; name the repository with -C or --git-dir= and settings with -c", debugString(option))
 			}
 			break
 		}
@@ -1336,6 +1341,7 @@ func gitSSHCommandConfigured(command *CommandSpec, executor CommandExecutor) (bo
 			return false, fmt.Errorf("Git option %s has no value", option)
 		}
 		global = append(global, option, command.Args[index+1])
+		index += 2
 	}
 	read := NewCommandSpec(command.Program, append(global, "config", "--get", "core.sshCommand"))
 	read.Env = maps.Clone(command.Env)

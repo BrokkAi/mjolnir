@@ -254,6 +254,13 @@ func driveWithTerminals(ctx context.Context, transport ByteStreams, spec LaunchS
 	boundary := newResponseTap(transport)
 	connection := acp.Connect(boundary.incoming(), boundary.outgoing(), driver.handle, driver.notify,
 		acp.WithRequestObserver(driver.observeRequest))
+	// The reader belongs to this bridge: the driver returns only once it has
+	// stopped, so every notification the bridge sent is queued, or refused,
+	// before the worker retires the bridge and restarts it (#3173). Every
+	// return below has already ended bridgeCtx, which frees a reader waiting
+	// for room, and has started a Shutdown or Close, which closes the input.
+	// Handlers are not joined: they may wait on the bridge.
+	defer func() { <-connection.InputClosed() }()
 	type driven struct {
 		restart SessionRestart
 		err     error
@@ -1163,7 +1170,7 @@ func (d *bridgeDriver) extRequest(ctx context.Context, method string, params jso
 		// A parent agent can answer a question with a message, but it cannot
 		// grant an approval, so approvals stay open for a person.
 		if spec.ManagedSubagent && request.GoesToParent() {
-			if err := recordDelegatedQuestion(d.bridgeCtx, d.events, request); err != nil {
+			if err := d.recordDelegatedQuestion(request); err != nil {
 				return nil, err
 			}
 			return jsonvalue.Object{{Key: "action", Value: "cancel"}}, nil
@@ -2524,20 +2531,21 @@ func harnessReportsMissingNativeSession(spec *LaunchSpec, err error) bool {
 	return core.ErrorReportsMissingNativeSession(spec.Harness, *spec.ResumeSession, err)
 }
 
-// recordDelegatedQuestion: the original ACP responder closes the form; no
-// later RPC can cancel a reused id.
-func recordDelegatedQuestion(ctx context.Context, events *RuntimeEventSender, request core.ElicitationRequest) error {
-	return recordRefusedQuestion(ctx, events, request, "cancel")
-}
-
-func recordRefusedQuestion(ctx context.Context, events *RuntimeEventSender, request core.ElicitationRequest, action string) error {
-	elicitationID := request.ID
-	if emitRuntimeEvent(ctx, events, core.RuntimeEventElicitationRequested{Request: request}) != nil {
+// recordDelegatedQuestion records a question that goes to the parent as
+// shown and closed at once: the original ACP responder closes the form, and
+// no later RPC can cancel a reused id. It is one event, queued while the
+// bridge is open (#3198): the relay never keeps a card nothing resolves, and
+// a handler that outlives its bridge records nothing.
+func (d *bridgeDriver) recordDelegatedQuestion(request core.ElicitationRequest) error {
+	room, err := d.events.Reserve(d.bridgeCtx)
+	if err != nil {
 		return relayEventChannelError()
 	}
-	resolved := core.RuntimeEventElicitationResolved{ElicitationID: elicitationID, Action: action}
-	if emitRuntimeEvent(ctx, events, resolved) != nil {
-		return relayEventChannelError()
+	if !d.pending.whileOpen(func() {
+		room.Send(core.RuntimeEventElicitationRequested{Request: request, DelegatedToParent: true})
+	}) {
+		room.Release()
+		return errRequestCancelled
 	}
 	return nil
 }

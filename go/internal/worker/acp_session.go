@@ -1121,10 +1121,12 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 		opencodeWholeTurns:      opencodeWholeTurns,
 		antigravityWholeTurns:   antigravityWholeTurns,
 		firstPromptNotBefore:    firstPromptNotBefore,
-		goalControls:            &PendingControls{},
+		goalControls:            newPendingControls(ctx),
 		mcodeStaleTurnRestarted: sessionOpen.mcodeStaleTurnRestarted,
 	}
 	defer func() {
+		// Startup can fail before serve runs; serve stops them too.
+		session.goalControls.stop()
 		// The open questions this loop owns end with it (Rust drops them).
 		if session.configRecovery != nil {
 			session.configRecovery.Close()
@@ -1191,6 +1193,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 // interrupts a turn, and a command that arrives meanwhile waits for the
 // fresh bridge.
 func (s *servedSession) serve() (SessionRestart, error) {
+	defer s.goalControls.stop()
 	spec := s.spec
 	// tokio's interval ticks at once, then every checkInterval; a tick it
 	// missed fires as soon as it is polled again (MissedTickBehavior::Delay).
@@ -1465,7 +1468,7 @@ func (s *servedSession) command(request CommandRequest) (restart SessionRestart,
 		}
 		if prepared {
 			expected := controlIdentity(spec, request.RequestID)
-			s.goalControls.start(ctx, spec, s.events, connection, s.sessionID, request.RequestID, request.Action, expected)
+			s.goalControls.start(spec, s.events, connection, s.sessionID, request.RequestID, request.Action, expected)
 		}
 		return nil, false, nil
 	case CommandRequestSetConfig:
@@ -2451,7 +2454,7 @@ func (s *servedSession) prompt(requestID string, prompt []schema.ContentBlock) (
 				}
 				if prepared {
 					expected := controlIdentity(spec, command.RequestID)
-					s.goalControls.start(ctx, spec, s.events, connection, s.sessionID, command.RequestID, command.Action, expected)
+					s.goalControls.start(spec, s.events, connection, s.sessionID, command.RequestID, command.Action, expected)
 				}
 			case CommandRequestClearContext, CommandRequestRestoreExecutionMode, CommandRequestSetConfig:
 				var id string
