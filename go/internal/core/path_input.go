@@ -1,6 +1,8 @@
 // Port of mj-core/src/path_input.rs.
 
-// Interpretation of explicitly entered paths, without shell evaluation or I/O.
+// Interpretation of explicitly entered paths, without shell evaluation or I/O,
+// and the user's home directory (UserHome), which reads the file system only
+// to resolve a `..` after a link in it.
 
 package core
 
@@ -21,7 +23,21 @@ import (
 // `os.homedir()`, and so Claude Code, reads `USERPROFILE` first. Honouring
 // it keeps mj on the same home as the agents it starts, and lets an isolated
 // test instance relocate the home as `HOME` does on Unix.
+//
+// A `..` after a link in the home is resolved as the system resolves it
+// (ResolveParentSteps), so the paths callers join under it name what the
+// system reaches.
 func UserHome() (string, bool) {
+	home, ok := userHomeAsSet()
+	if !ok {
+		return "", false
+	}
+	return ResolveParentSteps(home), true
+}
+
+// userHomeAsSet is UserHome as the environment or the account database
+// spells it.
+func userHomeAsSet() (string, bool) {
 	if runtime.GOOS == "windows" {
 		if profile := os.Getenv("USERPROFILE"); profile != "" && filepath.IsAbs(profile) {
 			return profile, true

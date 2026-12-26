@@ -522,10 +522,12 @@ func ocDisplayPath(key string) string {
 }
 
 // ocDataDir is `$XDG_DATA_HOME/opencode`, or `~/.local/share/opencode`.
+// OpenCode takes a relative XDG_DATA_HOME as it is; a `..` after a link is
+// resolved as the system resolves it, because filepath.Join removes it as text.
 func ocDataDir() (string, bool) {
-	base := os.Getenv("XDG_DATA_HOME")
+	base := core.ResolveParentSteps(os.Getenv("XDG_DATA_HOME"))
 	if base == "" {
-		home, ok := homeDir()
+		home, ok := core.UserHome()
 		if !ok {
 			return "", false
 		}

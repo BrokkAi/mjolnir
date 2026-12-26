@@ -86,7 +86,7 @@ func KimiCodeDefault() *KimiCode {
 	if home := os.Getenv("KIMI_CODE_HOME"); home != "" {
 		return &KimiCode{home: &home}
 	}
-	if home, ok := homeDir(); ok {
+	if home, ok := core.UserHome(); ok {
 		path := kgJoin(home, ".kimi-code")
 		return &KimiCode{home: &path}
 	}

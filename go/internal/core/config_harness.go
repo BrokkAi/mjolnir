@@ -735,14 +735,16 @@ func derefString(value *string) (string, bool) {
 	return *value, true
 }
 
-// absoluteEnvironmentPath is an XDG base directory variable's value, when it
-// names an absolute path. XDG requires a relative value to be ignored.
-func absoluteEnvironmentPath(name string) (string, bool) {
+// AbsoluteEnvironmentPath is an XDG base directory variable's value, when it
+// names an absolute path, with a `..` after a link resolved as the system
+// resolves it (ResolveParentSteps). XDG requires a relative value to be
+// ignored.
+func AbsoluteEnvironmentPath(name string) (string, bool) {
 	value, ok := os.LookupEnv(name)
 	if !ok || !filepath.IsAbs(value) {
 		return "", false
 	}
-	return value, true
+	return ResolveParentSteps(value), true
 }
 
 // HarnessAuthenticationMarker is the file inside a harness home that proves
@@ -890,14 +892,19 @@ func (k HarnessKind) CanonicalHomeIn(userHome, xdgConfigHome *string) (string, b
 // CanonicalHome is the canonical user home for this harness on the current
 // host.
 func (k HarnessKind) CanonicalHome() (string, bool) {
-	var userHome, xdgConfigHome *string
+	return k.CanonicalHomeIn(hostHomeInputs())
+}
+
+// hostHomeInputs are the user's home and $XDG_CONFIG_HOME on this host, as
+// CanonicalHomeIn and CanonicalSkillSourcesIn take them.
+func hostHomeInputs() (userHome, xdgConfigHome *string) {
 	if home, ok := UserHome(); ok {
 		userHome = &home
 	}
-	if config, ok := absoluteEnvironmentPath("XDG_CONFIG_HOME"); ok {
+	if config, ok := AbsoluteEnvironmentPath("XDG_CONFIG_HOME"); ok {
 		xdgConfigHome = &config
 	}
-	return k.CanonicalHomeIn(userHome, xdgConfigHome)
+	return userHome, xdgConfigHome
 }
 
 // IsOwnNestedHome reports whether home is the person's own home for a harness
@@ -926,7 +933,7 @@ func (k HarnessKind) NestedDataDir(home string) (string, bool) {
 	if !k.IsOwnNestedHome(home) {
 		return staged, true
 	}
-	if data, ok := absoluteEnvironmentPath("XDG_DATA_HOME"); ok {
+	if data, ok := AbsoluteEnvironmentPath("XDG_DATA_HOME"); ok {
 		return filepath.Join(data, k.ProductLeaf()), true
 	}
 	if user, ok := UserHome(); ok {
