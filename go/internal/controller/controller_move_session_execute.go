@@ -1240,9 +1240,9 @@ func (c *Controller) commitMoveDestinationOwns(operation *core.MoveOperation, de
 		return err
 	}
 	bare := core.TargetLocatorIsBare(destination.Target)
-	dropped := moveDestinationNotice(bare, stored)
+	dropped := c.moveDestinationNotice(bare, stored)
 	if dropped == nil {
-		dropped = moveDestinationNotice(bare, accepted)
+		dropped = c.moveDestinationNotice(bare, accepted)
 	}
 	if err := store.CommitMoveDestinationOwns(operation, destination, dropped); err != nil {
 		return err

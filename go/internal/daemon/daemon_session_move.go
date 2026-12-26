@@ -232,18 +232,11 @@ func (r *RuntimeState) reserveContainerCapacityForMove(ctx context.Context, requ
 		if committed := owner.committed(); committed != nil {
 			previous = committed.Moves.GetShared(source.ID)
 		}
-		inPlace, err := controller.MoveInPlaceForRecord(source, selection, controllerArg.Config.Targets, previous)
+		inPlace, err := controller.MoveInPlaceForRecord(&controllerArg.State, source, selection, controllerArg.Config.Targets, previous)
 		if err != nil {
 			return admission{}, core.RefusalPrecondition(err.Error())
 		}
-		var allocation core.SessionResourceAllocation
-		if !selection.ClearResourceAllocation {
-			allocation = selection.ResourceAllocation
-			if allocation == nil {
-				allocation = source.ResourceAllocation
-			}
-		}
-		return admission{targetID, allocation, inPlace}, nil
+		return admission{targetID, controller.MoveRequestedAllocation(&controllerArg.State, source, selection), inPlace}, nil
 	})
 	if err != nil {
 		return containerAdmission{}, false, err

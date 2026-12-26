@@ -864,9 +864,10 @@ describe('move session', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled());
   });
 
-  // A sub-agent in another session's environment moves only in place, and
-  // preparation compares its request with the environment it runs in, not with
-  // the settings saved for a later container.
+  // A sub-agent in another session's environment moves only in place. The form
+  // shows the environment it runs in, not the settings saved for a later
+  // container, and names neither, so the daemon keeps the one and leaves the
+  // other saved.
   it.each([
     ['container', 't1', false],
     // Nitro is sized like a container but attaches no directories.
@@ -919,15 +920,15 @@ describe('move session', () => {
       profile_id: 'p1',
       target_template_id: targetId,
       clear_resource_allocation: false,
-      additional_mounts: SESSION.additional_mounts,
-      resource_allocation: applied,
+      additional_mounts: null,
+      resource_allocation: null,
       skip_keep_paths: [],
     });
   });
 
-  // A bare target drops only a saved container size by itself; a saved EC2
-  // size has to be cleared by the request.
-  it('clears the saved size of a sub-agent on a bare target', async () => {
+  // A bare environment has no size, and the saved EC2 size is for a later
+  // container, so the request leaves it alone.
+  it('keeps the saved size of a sub-agent on a bare target', async () => {
     const row = liveRow('s1', {
       ...SESSION,
       target_id: 'bare',
@@ -958,7 +959,7 @@ describe('move session', () => {
     await waitFor(() => expect(selections).toHaveLength(1));
     expect(selections[0]).toMatchObject({
       target_template_id: 'bare',
-      clear_resource_allocation: true,
+      clear_resource_allocation: false,
       resource_allocation: null,
       additional_mounts: null,
     });

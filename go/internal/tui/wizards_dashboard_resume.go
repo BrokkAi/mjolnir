@@ -133,9 +133,12 @@ func (d *DashboardState) moveDraw(wizard *ResumeWizard) *client.ProviderProfileS
 		targetID = fixed
 	}
 	size, mounts, clearSize := wizard.moveContainerSettings(d, targetID)
+	// The directories the session will run with, which a sub-agent's Move
+	// does not name.
+	sent, _ := d.launchMounts(wizard)
 	request := client.ProviderProfileSelectionRequest{
 		TargetTemplateID: &targetID, MoveSessionID: &wizard.sessionID,
-		HasAdditionalMounts: mounts != nil && len(*mounts) > 0,
+		HasAdditionalMounts: len(sent) > 0,
 		AdditionalMounts:    mounts, ResourceAllocation: size, ClearResourceAllocation: clearSize,
 	}
 	settings := drawSettingsOf(&request)
@@ -292,18 +295,21 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 // moveContainerSettings is the size and attached directories this draft's Move
 // to target names, and whether it clears the session's size. The one place that
 // says it: the Move's selection and the draw of its account both read it, so
-// the daemon draws for the Move it will prepare.
+// the daemon draws for the Move it will prepare. A session that keeps its
+// target names none: the daemon keeps the environment it runs in
+// (StateState.MoveInheritedSettings) and leaves the settings saved for a later
+// container alone.
 func (w *ResumeWizard) moveContainerSettings(d *DashboardState, target string) (core.SessionResourceAllocation, *[]core.AdditionalMount, bool) {
-	size, mounts := core.RequestedContainerSettings(d.config.Get().Targets[target], w.resourceAllocation, w.mounts.mounts)
-	clearSize := false
-	if !d.state.Get().MoveKeepsTarget(w.sessionID) {
-		switch d.config.Get().Targets[target].(type) {
-		case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
-			clearSize = true
-		default:
-		}
+	if d.state.Get().MoveKeepsTarget(w.sessionID) {
+		return nil, nil, false
 	}
-	return size, mounts, clearSize
+	size, mounts := core.RequestedContainerSettings(d.config.Get().Targets[target], w.resourceAllocation, w.mounts.mounts)
+	switch d.config.Get().Targets[target].(type) {
+	case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
+		return size, mounts, true
+	default:
+		return size, mounts, false
+	}
 }
 
 // takeStaleMovePreparation prepares a Move again once an edit on its review

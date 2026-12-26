@@ -5234,6 +5234,19 @@ func (s *StateState) MoveKeepsTarget(sessionID string) bool {
 	return ok && !(child.Orchestrator && s.ownsEnvironmentKnown(sessionID))
 }
 
+// MoveInheritedSettings is what a Move of session keeps where its request
+// names no size or no attached directories. A session that must stay on its
+// target (MoveKeepsTarget) moves only in place, so it keeps the environment it
+// runs in; the settings its record saves are for a later container, and an
+// in-place Move leaves them saved. Any other session takes its saved
+// settings, which a Move that provisions applies.
+func (s *StateState) MoveInheritedSettings(session *SessionRecord) AppliedContainerSettings {
+	if s.MoveKeepsTarget(session.ID) {
+		return AppliedContainerSettingsOf(session)
+	}
+	return AppliedContainerSettings{ResourceAllocation: session.ResourceAllocation, AdditionalMounts: session.AdditionalMounts}
+}
+
 // ownsEnvironmentKnown is `owns_environment(id) == Some(true)`.
 func (s *StateState) ownsEnvironmentKnown(sessionID string) bool {
 	owns, known := s.OwnsEnvironment(sessionID)
