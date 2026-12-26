@@ -856,20 +856,6 @@ func (r *resumePhaseTimer) logCompleted() {
 		"elapsed_ms", time.Since(r.started).Milliseconds())
 }
 
-func (c *Controller) validateMuseResumeDestinationOf(source *core.SessionRecord, destinationHarness core.HarnessKind) error {
-	if destinationHarness != core.HarnessKindMuse {
-		return nil
-	}
-	checkout, err := c.State.Checkout(source.ID)
-	if err != nil {
-		return err
-	}
-	if !core.SessionSupportsMuseACP(source, checkout, &c.Config) {
-		return fmt.Errorf("%s ACP supports one workspace root; use a single-repository bundle", destinationHarness.DisplayName())
-	}
-	return nil
-}
-
 func (v *verifiedResumeArchive) nativeSessionToLoadOf(nativeContinuity bool) (string, bool) {
 	if nativeContinuity && checkpoint.ArchiveHoldsNativeConversation(&v.Manifest) {
 		return v.Manifest.Session.NativeSessionID, true

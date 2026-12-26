@@ -195,12 +195,6 @@ func (r *resumePhaseTimer) Drop() {
 	r.logCompleted()
 }
 
-// Muse has one workspace root, and its native restore relocates its
-// metadata.
-func (c *Controller) validateMuseResumeDestination(source *core.SessionRecord, destinationHarness core.HarnessKind, targetID string) error {
-	return c.validateMuseResumeDestinationOf(source, destinationHarness)
-}
-
 // Prove that each configured repository source still supplies the commit
 // boundary its checkpoint bundle expects, before provisioning anything,
 // and describe a local checkout's conversion so a person can confirm it.
