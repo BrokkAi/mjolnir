@@ -28990,6 +28990,36 @@
         "internal/server/server_validation.go"
       ]
     },
+    "this session has no checkpoint to resume from, because it failed before it saved one.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from, because it failed before it saved one. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
+    "this session has no checkpoint to resume from. Remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_sessions.go"
+      ]
+    },
     "this session has no recovery copy": {
       "in": [
         "internal/tui/actions.go"
