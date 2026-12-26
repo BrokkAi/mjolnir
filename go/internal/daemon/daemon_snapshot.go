@@ -58,7 +58,7 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 		ctrl := owner.controller()
 		var observed []removedHostObservation
 		for session := range owner.activeRecords() {
-			if _, retires := core.RemovedHostOutcome(session.State, ctrl.State.Subagents.ContainsKey(session.ID), session.HasRecoveryCopy()); !retires {
+			if _, retires := core.RemovedHostOutcome(session.State, ctrl.State.Subagents.ContainsKey(session.ID), session.HasRecoveryCopy(), session.PlacementLoss != ""); !retires {
 				continue
 			}
 			if active, ok := owner.lifecycle[session.ID]; ok &&

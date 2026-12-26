@@ -2448,13 +2448,13 @@ const sessionQuery = `SELECT s.session_id, s.title, s.harness_kind, s.last_profi
                 (SELECT f.kind FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_kind,
                 (SELECT f.words FROM session_failure_facts f WHERE f.session_id=s.session_id AND f.text IS s.last_error) AS last_error_words, s.work_complete_ignored,
                 m.generation, m.build_dir, seal.generation IS NOT NULL, s.decisions_discarded_through_ordinal, s.decisions_epoch,
-                s.adopted_workspace_guess
+                s.adopted_workspace_guess, s.placement_loss
          FROM sessions s JOIN session_contexts c USING(session_id)
          LEFT JOIN session_mirrors m ON m.session_id=s.session_id
          LEFT JOIN session_mirror_seals seal ON seal.session_id=m.session_id AND seal.generation=m.generation`
 
 // sessionQueryColumns is the number of columns sessionQuery selects.
-const sessionQueryColumns = 51
+const sessionQueryColumns = 52
 
 // saveFailureFact stores the kind of the record's failure beside the text it
 // belongs to. A record whose failure has no kind writes nothing: a fact
@@ -2690,6 +2690,16 @@ func decodeSession(row []any, interns *sessionInterns) (*core.SessionRecord, err
 	}
 	if record.LastCheckpointError, err = sqlRowOptText(row, 15); err != nil {
 		return nil, err
+	}
+	loss, err := sqlRowOptText(row, 51)
+	if err != nil {
+		return nil, err
+	}
+	if loss != nil {
+		record.PlacementLoss = core.SessionFailureKind(*loss)
+		if !validPlacementLoss(record.PlacementLoss) {
+			return nil, sqlConversionFailure(51, fmt.Errorf("invalid placement loss %q", *loss))
+		}
 	}
 	guess, err := sqlRowOptText(row, 50)
 	if err != nil {

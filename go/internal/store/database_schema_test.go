@@ -6150,6 +6150,8 @@ func TestAdoptedWorkspaceGuessForwardMigration(t *testing.T) {
 	schemaTestSaveSession(t, path, session("kept", "project"))
 	db := schemaTestOpen(t, path)
 	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "DROP TRIGGER clear_placement_loss")
+	schemaTestExec(t, db, "ALTER TABLE sessions DROP COLUMN placement_loss")
 	schemaTestExec(t, db, "ALTER TABLE sessions DROP COLUMN adopted_workspace_guess")
 	schemaTestMust(t, db.Close())
 	stampSchemaVersion(t, path, adoptedWorkspaceGuessRevision-1)
@@ -6161,8 +6163,57 @@ func TestAdoptedWorkspaceGuessForwardMigration(t *testing.T) {
 	}
 	kept, err := loadSessionWith(db, "kept", sessionsRootFor(path))
 	schemaTestMust(t, err)
-	if kept == nil || kept.AdoptedWorkspaceGuess != "" {
+	if kept == nil || kept.AdoptedWorkspaceGuess != "" || kept.PlacementLoss != "" {
 		t.Fatalf("the session saved before the upgrade reads %+v", kept)
+	}
+}
+
+// Revision 236 adds sessions.placement_loss and the trigger that clears it
+// when a worker returns. A session saved before it reads no loss, a later
+// failure that rewrites last_error keeps a recorded loss, and only a worker
+// state clears it (#3152).
+func TestPlacementLossForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	kept := session("kept", "project")
+	kept.State = core.SessionStateRunning
+	schemaTestSaveSession(t, path, kept)
+	db := schemaTestOpen(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "DROP TRIGGER clear_placement_loss")
+	schemaTestExec(t, db, "ALTER TABLE sessions DROP COLUMN placement_loss")
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, placementLossRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	read := func() *core.SessionRecord {
+		t.Helper()
+		record, err := loadSessionWith(db, "kept", sessionsRootFor(path))
+		schemaTestMust(t, err)
+		if record == nil {
+			t.Fatal("the session saved before the upgrade is missing")
+		}
+		return record
+	}
+	if loaded := read(); loaded.PlacementLoss != "" || !loaded.HasLiveCheckout() {
+		t.Fatalf("the session saved before the upgrade reads %+v", loaded)
+	}
+	state, changed, err := markSessionTargetMissingWith(db, "kept", "managed target is missing", "2026-12-26T00:00:01Z", nil, "", core.SessionFailureTargetMissing)
+	schemaTestMust(t, err)
+	if !changed || state != core.SessionStateError {
+		t.Fatalf("marking the target missing = %v (changed %v), want Error", state, changed)
+	}
+	schemaTestExec(t, db, "UPDATE sessions SET state='closing' WHERE session_id='kept'")
+	schemaTestExec(t, db, "UPDATE sessions SET state='error', last_error='the suspension did not finish' WHERE session_id='kept'")
+	if loaded := read(); loaded.PlacementLoss != core.SessionFailureTargetMissing || loaded.HasLiveCheckout() {
+		t.Fatalf("a failed close cleared the placement loss: %+v", loaded)
+	}
+	schemaTestExec(t, db, "UPDATE sessions SET state='running', last_error=NULL WHERE session_id='kept'")
+	if loaded := read(); loaded.PlacementLoss != "" || !loaded.HasLiveCheckout() {
+		t.Fatalf("a returned worker kept the placement loss: %+v", loaded)
 	}
 }
 

@@ -203,6 +203,7 @@ type SessionVerdict struct {
 	Resume            SessionOffer `json:"resume"`
 	// RecoveryAvailable is omitted when false.
 	RecoveryAvailable bool `json:"recovery_available,omitempty"`
+	LiveCheckout      bool `json:"live_checkout,omitempty"`
 	// PublishedMirrorAtMs is omitted when absent.
 	PublishedMirrorAtMs *int64 `json:"published_mirror_at_ms,omitempty"`
 	WorkingChildren     int    `json:"working_children"`

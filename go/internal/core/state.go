@@ -1517,8 +1517,8 @@ func (s SessionState) HasRelayActor() bool {
 // Lost keeps the target and every recovery copy. A sub-agent becomes Lost from
 // Error too, because an Error record with a target still asks for its worker to
 // be stopped, and that host can never answer. A top-level Error session already
-// shows its failure and can be resumed, so it stays as it is.
-func RemovedHostOutcome(state SessionState, isSubagent, hasRecoveryCopy bool) (SessionState, bool) {
+// shows its failure and can be resumed, so it only records the placement loss once.
+func RemovedHostOutcome(state SessionState, isSubagent, hasRecoveryCopy, placementLost bool) (SessionState, bool) {
 	switch state {
 	case SessionStateRunning, SessionStateDisconnected, SessionStateParked, SessionStateStartupCleanup:
 		if hasRecoveryCopy && !isSubagent {
@@ -1526,7 +1526,10 @@ func RemovedHostOutcome(state SessionState, isSubagent, hasRecoveryCopy bool) (S
 		}
 		return SessionStateLost, true
 	case SessionStateError:
-		return SessionStateLost, isSubagent
+		if !isSubagent {
+			return SessionStateError, !placementLost
+		}
+		return SessionStateLost, true
 	default:
 		return "", false
 	}
@@ -3341,6 +3344,8 @@ type SessionRecord struct {
 	// FailureGeneration is the database-owned failure occurrence; omitted
 	// from portable session formats.
 	FailureGeneration uint64 `json:"-"`
+	// PlacementLoss records a missing target or removed host until a worker returns.
+	PlacementLoss SessionFailureKind `json:"-"`
 	// DecisionsEpoch fences snapshots from before a decision discard.
 	DecisionsEpoch uint64 `json:"-"`
 	// DismissedFailure is the database-owned dismissal receipt.
@@ -3433,7 +3438,9 @@ func (r *SessionRecord) HasPollableTarget() bool {
 }
 
 // HasLiveCheckout reports whether the session's checkout can be read on its
-// target. Only an active session has one. A stopped session can keep its
+// target. A failed session whose host was removed from configuration or
+// whose target was confirmed missing keeps its locator for Resume repair
+// and Destroy but has no checkout to read. A stopped session can keep its
 // locator while cleanup of its target is deferred, and a lost one keeps the
 // locator of a host that was removed or a target that is gone; neither
 // target holds a checkout this session may still read. Every reader of a
@@ -3443,7 +3450,7 @@ func (r *SessionRecord) HasPollableTarget() bool {
 // diffs, file reads, branch pushes, git status and the export layout are
 // refused; the dashboard offers and probes accordingly.
 func (r *SessionRecord) HasLiveCheckout() bool {
-	return r.Target != nil && r.State.IsActive()
+	return r.Target != nil && r.State.IsActive() && r.PlacementLoss == ""
 }
 
 // KeptCheckoutRefusal is the refusal of an export or checkout read of a

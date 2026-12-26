@@ -208,7 +208,7 @@ func TestRemovedHostEndsFailedStartsThatAnOfflineHostKeepsRetrying(t *testing.T)
 			t.Errorf("%s lost the cause of its failure: %q", id, *saved.LastError)
 		}
 	}
-	if saved := resumeDurableRecord(t, "lead-session"); saved.State != core.SessionStateError || *saved.LastError != failure {
+	if saved := resumeDurableRecord(t, "lead-session"); saved.State != core.SessionStateError || *saved.LastError != failure || saved.PlacementLoss != core.SessionFailureHostRemoved || saved.HasLiveCheckout() {
 		t.Errorf("the top-level failure was rewritten: %+v", saved)
 	}
 	startupTestWaitUntil(t, 60*time.Second, "every startup queue to end", func() bool {

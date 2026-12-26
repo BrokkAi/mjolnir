@@ -44,9 +44,11 @@ func (s stoppedLocatorExports) StoppedCheckoutKept(_ context.Context, id string)
 
 // A stopped session keeps its locator while cleanup of its target is
 // deferred, and a lost one keeps the locator of a removed host or a missing
-// target. Patch and bundle exports of either read its verified checkpoint, so a diff,
-// a file read, a context-file read and a branch push are refused the same
-// way, and none of them runs a command on the target it left (#3104, #3120).
+// target. So does a failed one with a recovery copy whose host was removed
+// from configuration or whose target was confirmed missing. Patch and bundle
+// exports of each read its verified checkpoint, so a diff, a file read, a
+// context-file read and a branch push are refused the same way, and none of
+// them runs a command on the target it left (#3104, #3120, #3152).
 func TestASessionKeepingTheLocatorOfATargetItLeftRefusesEveryCheckoutRead(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -83,11 +85,36 @@ case "$last" in *push-branch*) echo '{"remote":"origin","branch":"topic"}' ;; es
 		session.State = state
 		liveMust(t, store.SaveSession(&session))
 		backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedLocatorExports{stoppedExports{record: session}})
-		refusesEveryCheckoutRead(t, backend, id, log, state)
+		refusesEveryCheckoutRead(t, backend, id, log, string(state))
+	}
+	for name, mark := range map[string]func(updatedAt string) (core.SessionState, bool, error){
+		"host removed": func(updatedAt string) (core.SessionState, bool, error) {
+			return store.MarkRemovedHostSessionMissingIfCurrent(id, "Session target was removed from configuration", "2026-12-26T00:00:01Z", updatedAt)
+		},
+		"target missing": func(updatedAt string) (core.SessionState, bool, error) {
+			return store.MarkSessionTargetMissingIfCurrent(id, "managed target is missing", "2026-12-26T00:00:01Z", updatedAt)
+		},
+	} {
+		session.State = core.SessionStateRunning
+		session.LastError, session.LastFailure = nil, nil
+		session.UpdatedAt = "2026-12-26T00:00:00Z"
+		liveMust(t, store.SaveSession(&session))
+		state, changed, err := mark(session.UpdatedAt)
+		liveMust(t, err)
+		if !changed || state != core.SessionStateError {
+			t.Fatalf("%s: marking the placement lost = %v (changed %v), want Error", name, state, changed)
+		}
+		record, err := store.ReadDurableSessionRecord(id)
+		liveMust(t, err)
+		if record == nil || record.Target == nil {
+			t.Fatalf("%s: the failed record = %+v, want it to keep its locator", name, record)
+		}
+		backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedLocatorExports{stoppedExports{record: *record}})
+		refusesEveryCheckoutRead(t, backend, id, log, "failed ("+name+")")
 	}
 }
 
-func refusesEveryCheckoutRead(t *testing.T, backend ApiBackend, id, log string, state core.SessionState) {
+func refusesEveryCheckoutRead(t *testing.T, backend ApiBackend, id, log, kind string) {
 	t.Helper()
 	ctx := t.Context()
 	for _, request := range []struct {
@@ -119,10 +146,10 @@ func refusesEveryCheckoutRead(t *testing.T, backend ApiBackend, id, log string, 
 		commands, readErr := os.ReadFile(log)
 		liveMust(t, readErr)
 		if err == nil || !strings.Contains(err.Error(), "has no live target") {
-			t.Errorf("%s of a %s session that keeps its locator: got %v, want the no-live-target refusal", request.name, state, err)
+			t.Errorf("%s of a %s session that keeps its locator: got %v, want the no-live-target refusal", request.name, kind, err)
 		}
 		if len(commands) != 0 {
-			t.Errorf("%s ran commands on the %s session's target:\n%s", request.name, state, commands)
+			t.Errorf("%s ran commands on the %s session's target:\n%s", request.name, kind, commands)
 		}
 	}
 }
