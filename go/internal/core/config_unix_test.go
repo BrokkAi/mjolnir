@@ -139,14 +139,18 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 			check("XDG_CONFIG_HOME config.toml", ConfigPath(), filepath.Join(tc.want, ProductDir, "config.toml"))
 		}
 
-		// The home directory, and the skills and harness homes under it.
+		// The home directory, and the skills and harness homes under it. A
+		// relative home is returned as set: it depends on the working
+		// directory, and ExpandHome refuses it.
 		t.Setenv("HOME", tc.override)
 		home, _ := UserHome()
-		check("HOME", home, tc.want)
-		skills := CanonicalSkillSources(HarnessKindClaude)
-		check("HOME shared skills", *skills.SharedDir, filepath.Join(tc.want, ".agents", "skills"))
-		check("HOME Claude home", *skills.HarnessHome, filepath.Join(tc.want, ".claude"))
-		if filepath.IsAbs(tc.override) {
+		if !filepath.IsAbs(tc.override) {
+			check("relative HOME", home, tc.override)
+		} else {
+			check("HOME", home, tc.want)
+			skills := CanonicalSkillSources(HarnessKindClaude)
+			check("HOME shared skills", *skills.SharedDir, filepath.Join(tc.want, ".agents", "skills"))
+			check("HOME Claude home", *skills.HarnessHome, filepath.Join(tc.want, ".claude"))
 			t.Setenv("XDG_CONFIG_HOME", tc.override)
 			check("XDG_CONFIG_HOME OpenCode skills home", *CanonicalSkillSources(HarnessKindOpenCode).HarnessHome,
 				filepath.Join(tc.want, HarnessKindOpenCode.ProductLeaf()))

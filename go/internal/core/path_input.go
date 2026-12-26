@@ -31,15 +31,16 @@ import (
 // home is remembered until the home as set changes: process start asks once
 // (cli's run), and a screen that draws a path under the home never waits on
 // the file system. A link retargeted while mj runs keeps its old target
-// until restart, so paths built before and after agree. A relative home
-// depends on the working directory and is resolved on every call.
+// until restart, so paths built before and after agree. A relative home is
+// returned as set, unresolved: what it names depends on the working
+// directory, which the daemon changes, and ExpandHome refuses it anyway.
 func UserHome() (string, bool) {
 	home, ok := userHomeAsSet()
 	if !ok {
 		return "", false
 	}
 	if !filepath.IsAbs(home) {
-		return ResolveParentSteps(home), true
+		return home, true
 	}
 	resolvedHome.Lock()
 	defer resolvedHome.Unlock()
