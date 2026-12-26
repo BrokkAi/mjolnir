@@ -6302,31 +6302,36 @@ func storeStash(runner GitCommandRunner, checkout, commit, message string) error
 	if named.Status != 0 || strings.TrimSpace(string(named.Stdout)) != commit {
 		return fmt.Errorf("saved stash entry %s is missing or is not a commit", commit)
 	}
-	// update-ref writes no reflog entry when the ref already names commit. A
-	// temporary move to its parent, whose reflog entry is then removed, keeps
-	// repeated entries and their messages.
+	// update-ref writes no reflog entry when the ref already names commit, so
+	// a repeated entry first moves the ref to the commit's tree: every commit
+	// has one, and its ID never equals a commit's. Removing that move's reflog
+	// entry afterwards keeps repeated entries and their messages.
 	current, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", "refs/stash"}, nil)
 	if err != nil {
 		return err
 	}
 	repeated := false
-	if current.Status == 0 {
+	switch current.Status {
+	case 0:
 		text, err := gitDecodeUTF8(current.Stdout)
 		if err != nil {
 			return err
 		}
 		repeated = strings.TrimSpace(text) == commit
+	case 1:
+	default:
+		return gitFailure("read current stash ref", &current)
 	}
 	if repeated {
 		hop, err := runner.Run(checkout, &GitCommand{
-			Arguments: []string{"update-ref", "refs/stash", commit + "^1"},
+			Arguments: []string{"update-ref", "refs/stash", commit + "^{tree}"},
 			Env:       syntheticGitIdentity(),
 		})
 		if err != nil {
 			return err
 		}
 		if hop.Status != 0 {
-			return gitFailure("move saved stash to its parent", &hop)
+			return gitFailure("move saved stash to its tree", &hop)
 		}
 	}
 	// update-ref refuses -m "", and without -m it records the empty message

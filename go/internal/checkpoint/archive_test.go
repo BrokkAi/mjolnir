@@ -2056,8 +2056,12 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	git(source, "tag", "-a", "side-tag", "-m", "side tag")
 	git(source, "switch", "-q", "main")
 	commitFile(t, source, "main.txt", []byte("main work\n"), "main work")
-	// An ordinary commit under the stashes, as a manual update-ref leaves it.
+	// Two adjacent entries for an ordinary root commit under the stashes, as
+	// a manual update-ref and a removed entry between them leave it.
 	git(source, "update-ref", "--create-reflog", "-m", "ordinary", "refs/stash", base)
+	git(source, "update-ref", "-m", "side", "refs/stash", sideTip)
+	git(source, "update-ref", "-m", "ordinary again", "refs/stash", base)
+	git(source, "reflog", "delete", "--rewrite", "refs/stash@{1}")
 	archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte("first stash\n"))
 	git(source, "stash", "push", "-q", "-m", "first")
 	archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte("second stash\n"))
@@ -2082,7 +2086,7 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	for _, entry := range snapshot.Metadata.StashStack {
 		stashCommits = append(stashCommits, entry.Commit)
 	}
-	if !slices.Equal(stashCommits, []string{stashLatest, stashOlder, stashOlder, base}) {
+	if !slices.Equal(stashCommits, []string{stashLatest, stashOlder, stashOlder, base, base}) {
 		t.Fatalf("stash stack %q", stashCommits)
 	}
 	if snapshot.Metadata.SavedRefs["refs/heads/side"] != sideTip {
@@ -2114,6 +2118,13 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	archiveAssertNotExists(t, filepath.Join(destination, "side.bin"))
 	if got := gitLine(destination, "stash", "list", "--format=%H %gs"); got != sourceStash {
 		t.Fatalf("stash list %q, want %q", got, sourceStash)
+	}
+	// `git stash list` skips a reflog entry that names no commit; reading each
+	// entry by position does not.
+	for index, commit := range stashCommits {
+		if got := gitLine(destination, "rev-parse", fmt.Sprintf("refs/stash@{%d}", index)); got != commit {
+			t.Fatalf("refs/stash@{%d} = %q, want %q", index, got, commit)
+		}
 	}
 	if got := archiveReadFile(t, filepath.Join(destination, "tracked.txt")); string(got) != "working change\n" {
 		t.Fatalf("tracked.txt = %q", got)
