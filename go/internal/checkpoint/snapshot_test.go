@@ -2163,10 +2163,10 @@ func TestRestoreEdgeAdjacentStashEntriesPreserveEveryOIDAndMessage(t *testing.T)
 			if got := snapMust(readStash(fileGit{}, restored)); !reflect.DeepEqual(got, before) {
 				t.Fatalf("restored stash %+v != %+v", got, before)
 			}
-			// update-ref stores any object; one that is no stash would hide
+			// update-ref stores any object; one that is no commit would hide
 			// the whole stash from Git.
-			if err := storeStash(fileGit{}, restored, snapGit(restored, "rev-parse", "HEAD"), "not a stash"); err == nil {
-				t.Fatal("stored a commit that is no stash")
+			if err := storeStash(fileGit{}, restored, snapGit(restored, "rev-parse", "HEAD^{tree}"), "a tree"); err == nil {
+				t.Fatal("stored a tree in the stash")
 			}
 			if got := snapMust(readStash(fileGit{}, restored)); !reflect.DeepEqual(got, before) {
 				t.Fatalf("stash after a refused entry %+v != %+v", got, before)

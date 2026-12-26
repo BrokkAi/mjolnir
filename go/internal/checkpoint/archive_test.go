@@ -2056,6 +2056,8 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	git(source, "tag", "-a", "side-tag", "-m", "side tag")
 	git(source, "switch", "-q", "main")
 	commitFile(t, source, "main.txt", []byte("main work\n"), "main work")
+	// An ordinary commit under the stashes, as a manual update-ref leaves it.
+	git(source, "update-ref", "--create-reflog", "-m", "ordinary", "refs/stash", base)
 	archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte("first stash\n"))
 	git(source, "stash", "push", "-q", "-m", "first")
 	archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte("second stash\n"))
@@ -2080,7 +2082,7 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	for _, entry := range snapshot.Metadata.StashStack {
 		stashCommits = append(stashCommits, entry.Commit)
 	}
-	if !slices.Equal(stashCommits, []string{stashLatest, stashOlder, stashOlder}) {
+	if !slices.Equal(stashCommits, []string{stashLatest, stashOlder, stashOlder, base}) {
 		t.Fatalf("stash stack %q", stashCommits)
 	}
 	if snapshot.Metadata.SavedRefs["refs/heads/side"] != sideTip {

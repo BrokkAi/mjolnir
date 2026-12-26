@@ -6289,14 +6289,18 @@ func RepairWorkspaceSnapshot(runner GitCommandRunner, snapshot WorkspaceSnapshot
 // do_store_stash in builtin/stash.c writes the 65-byte hex name of a SHA-256
 // commit into a 64-byte buffer (#3049).
 func storeStash(runner GitCommandRunner, checkout, commit, message string) error {
-	// update-ref does not check what it stores, and a stash ref that names no
-	// stash hides every entry from `git stash list`.
-	stash, err := isStashCommit(runner, checkout, commit)
+	// update-ref stores any object, and a stash ref that names no commit
+	// hides every entry from `git stash list`. A stash reflog can hold an
+	// ordinary commit (from a manual update-ref); Git lists it, so it stays.
+	if !core.IsObjectID(commit) {
+		return fmt.Errorf("saved stash entry %q is not an object ID", commit)
+	}
+	named, err := runGit(runner, checkout, []string{"rev-parse", "--verify", "--quiet", commit + "^{commit}"}, nil)
 	if err != nil {
 		return err
 	}
-	if !stash {
-		return fmt.Errorf("saved stash entry %s is missing or is not a stash", commit)
+	if named.Status != 0 || strings.TrimSpace(string(named.Stdout)) != commit {
+		return fmt.Errorf("saved stash entry %s is missing or is not a commit", commit)
 	}
 	// update-ref writes no reflog entry when the ref already names commit. A
 	// temporary move to its parent, whose reflog entry is then removed, keeps
