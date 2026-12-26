@@ -1779,6 +1779,9 @@ type NoticeRecord struct {
 	// Failure is whether it was a failure, which the log draws in the warning
 	// color.
 	Failure bool
+	// sessionID is the session the notice is about, "" for none: the same
+	// text about two sessions is two entries.
+	sessionID string
 }
 
 // NoticeSlot is the shared state behind Notices.
@@ -1809,25 +1812,24 @@ func (s *NoticeSlot) nextID() NoticeID {
 	return s.lastID
 }
 
-// record adds notice to the log, unless it repeats the newest entry.
-func (s *NoticeSlot) record(notice *Notice) {
-	if len(s.history) > 0 && s.history[len(s.history)-1].Text == notice.text {
-		return
+// record adds text about sessionID ("" for none) to the log, unless it
+// repeats the newest entry. An open log shows it.
+func (s *NoticeSlot) record(text, sessionID string, at time.Time, failure bool) {
+	if len(s.history) > 0 {
+		if newest := s.history[len(s.history)-1]; newest.Text == text && newest.sessionID == sessionID {
+			return
+		}
 	}
-	s.history = append(s.history, NoticeRecord{
-		Text:    notice.text,
-		At:      notice.setAt,
-		Failure: notice.protected,
-	})
+	s.history = append(s.history, NoticeRecord{Text: text, At: at, Failure: failure, sessionID: sessionID})
 	if excess := len(s.history) - NoticeHistory; excess > 0 {
 		s.history = slices.Delete(s.history, 0, excess)
 	}
+	s.generation++
 }
 
+// write puts notice on the bar, or empties it for nil. The caller logs it.
 func (s *NoticeSlot) write(notice *Notice) {
-	if notice != nil {
-		s.record(notice)
-	} else {
+	if notice == nil {
 		s.stackedFailures = 0
 	}
 	var currentText, nextText *string
@@ -1895,17 +1897,24 @@ func (n Notices) Now() time.Time {
 // It returns the new notice's id, or zero when a fresh failure keeps the bar.
 // The notice then goes to the log only.
 func (n Notices) Set(notice string) NoticeID {
-	text := core.SanitizeTerminalLine(notice)
+	return n.SetWithLog(notice, notice, "")
+}
+
+// SetWithLog is Set for a notice about sessionID ("" for none) that the log
+// words in full as logged, while the one-row bar shows notice: what the bar
+// leaves out so its message fits, such as the session a daemon notice is
+// about, Recent messages still says.
+func (n Notices) SetWithLog(notice, logged, sessionID string) NoticeID {
+	text, loggedText := core.SanitizeTerminalLine(notice), core.SanitizeTerminalLine(logged)
 	slot, unlock := n.lock()
 	defer unlock()
-	if slot.notice != nil && slot.notice.protected && n.Now().Sub(slot.notice.setAt) < NoticeMinimumDisplay {
-		slot.record(&Notice{text: text, setAt: n.Now()})
-		// An open log shows it.
-		slot.generation++
+	now := n.Now()
+	slot.record(loggedText, sessionID, now, false)
+	if slot.notice != nil && slot.notice.protected && now.Sub(slot.notice.setAt) < NoticeMinimumDisplay {
 		return 0
 	}
 	id := slot.nextID()
-	slot.write(&Notice{id: id, text: text, setAt: n.Now(), protected: false})
+	slot.write(&Notice{id: id, text: text, setAt: now, protected: false})
 	return id
 }
 
@@ -1925,13 +1934,14 @@ func (n Notices) SetFailure(notice string) {
 	} else {
 		slot.stackedFailures = 1
 	}
-	stacked := slot.stackedFailures
-	slot.write(&Notice{id: slot.nextID(), text: text, setAt: n.Now(), protected: true})
-	if stacked > 1 && slot.notice != nil {
-		// The log keeps the plain text; only the bar carries the count.
-		slot.notice.text = l10n.F("%d failures · latest: %s", stacked, text)
-		slot.generation++
+	now := n.Now()
+	// The log keeps the plain text; only the bar carries the count.
+	slot.record(text, "", now, true)
+	shown := text
+	if stacked := slot.stackedFailures; stacked > 1 {
+		shown = l10n.F("%d failures · latest: %s", stacked, text)
 	}
+	slot.write(&Notice{id: slot.nextID(), text: shown, setAt: now, protected: true})
 }
 
 // History is the notices seen so far, newest first, for the log overlay.
@@ -1957,7 +1967,9 @@ func (n Notices) Replace(id NoticeID, replacement string) bool {
 		return false
 	}
 	if text := core.SanitizeTerminalLine(replacement); text != slot.notice.text {
-		slot.write(&Notice{id: id, text: text, setAt: n.Now(), protected: false})
+		now := n.Now()
+		slot.record(text, "", now, false)
+		slot.write(&Notice{id: id, text: text, setAt: now, protected: false})
 	}
 	return true
 }

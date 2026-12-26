@@ -4255,7 +4255,7 @@ type unreadableCheckoutError struct {
 	Folders  []string
 	Checkout string
 	Problems string
-	// gitFile is whether every folder is a submodule whose .git file Git
+	// gitFile is whether the one folder is a submodule whose .git file Git
 	// cannot open, which also stops Git's scans of the checkout.
 	gitFile bool
 }
@@ -4690,8 +4690,9 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 //
 // Check the paths Git reports and the ones it skips because they are
 // marked skip-worktree or assume-unchanged. If Git cannot compare the
-// index with the disk, check every indexed file and return the refusal
-// alongside the repositories we could find.
+// index with the disk, check every indexed file. The repositories found
+// are returned with Git's refusal and the folders that refused a lookup,
+// which Git's scans do not name when they skip every path behind one.
 func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
 	action := "list the tracked files that are gone"
 	scan, scanErr := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}}, action)
@@ -4738,6 +4739,7 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 	}
 	keep()
 	var found []string
+	denied := map[string]string{}
 	for _, raw := range candidates {
 		path, err := core.FromGitBytes(raw)
 		if err != nil {
@@ -4746,6 +4748,13 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 		metadata, err := gitWorktreeEntry(checkout, path)
 		switch {
 		case errors.Is(err, fs.ErrPermission):
+			if folder := hidingFolder(err); denied[folder] == "" {
+				cause := err
+				if lookup, ok := errors.AsType[*fs.PathError](err); ok {
+					cause = lookup.Err
+				}
+				denied[folder] = fmt.Sprintf("%s: %v", path, cause)
+			}
 			continue
 		case err != nil:
 			return nil, fmt.Errorf("look for a repository in place of a tracked file: %w", err)
@@ -4754,7 +4763,28 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 			found = append(found, path+"/")
 		}
 	}
-	return found, scanErr
+	refusal, _ := errors.AsType[*unreadableCheckoutError](scanErr)
+	var problems []string
+	if refusal != nil {
+		for _, folder := range refusal.Folders {
+			delete(denied, folder)
+		}
+		if refusal.Problems != "" {
+			problems = append(problems, refusal.Problems)
+		}
+	}
+	if len(denied) == 0 {
+		return found, scanErr
+	}
+	folders := slices.Sorted(maps.Keys(denied))
+	for _, folder := range folders {
+		problems = append(problems, denied[folder])
+	}
+	if refusal != nil {
+		folders = append(folders, refusal.Folders...)
+		slices.Sort(folders)
+	}
+	return found, &unreadableCheckoutError{Checkout: checkout, Folders: folders, Problems: strings.Join(problems, "\n")}
 }
 
 // repositoryInPlaceOfFile is whether a repository stands at the tracked

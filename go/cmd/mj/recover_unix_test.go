@@ -506,7 +506,7 @@ func recoverFixture(t *testing.T, targets map[string]core.TargetTemplate) (recov
 	// The stand-in relay is this test binary, which must not build mj again.
 	// While the file `hold` exists, the worker answers one connection and keeps
 	// the next one waiting.
-	reach := fmt.Sprintf(`  *ownership.json*) cat %[1]s ;;
+	reach := fmt.Sprintf(`  *ownership.json*) if [ -e %[1]s ]; then printf 'present\n'; cat %[1]s; else printf 'absent\n'; fi ;;
   *proxy*)
     if [ -e %[2]s.used ]; then while [ -e %[2]s ]; do sleep 0.05; done; fi
     if [ -e %[2]s ]; then : > %[2]s.used; fi
@@ -531,7 +531,7 @@ if [ -n "$named" ]; then
   fi
   printf '%s\n' "$named" >> `+core.PosixQuote(filepath.Join(storage.path(), "used"))+`
   case "$*" in *ownership.json*)
-    if [ -e `+core.PosixQuote(marker)+`."$named" ]; then exec cat `+core.PosixQuote(marker)+`."$named"; fi ;;
+    if [ -e `+core.PosixQuote(marker)+`."$named" ]; then printf 'present\n'; exec cat `+core.PosixQuote(marker)+`."$named"; fi ;;
   esac
 fi
 case "$*" in
