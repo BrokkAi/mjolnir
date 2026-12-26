@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -634,10 +635,12 @@ func TestViewerSessionsSearchesSnippetAndLocation(t *testing.T) {
 	if len(rows) != 1 || rows[0].(map[string]any)["id"] != "db" {
 		t.Fatalf("da: %v", rows)
 	}
-	// A search matches the words its reader reads. The launch error and the
-	// preview are delivered in the language of the request, so a reader of
-	// Spanish finds them by the Spanish words and not by English ones they
-	// never see, in any letter case.
+	// A search matches the words its reader reads. The launch error, the
+	// failed Move's notice that repeats it, and the preview are delivered in
+	// the language of the request, so a reader of Spanish finds them by the
+	// Spanish words and not by English ones they never see, in any letter
+	// case.
+	var launchRecovery *sessiontypes.ViewerMoveRecovery
 	app3 := newViewerApp(t, nil, func(s *ViewerSnapshot) {
 		settings := l10n.Msg("Settings")
 		launch := feedRow(t, "launch", "suspended")
@@ -645,6 +648,8 @@ func TestViewerSessionsSearchesSnippetAndLocation(t *testing.T) {
 		launch.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
 		launch.LaunchError = ptr(settings.English())
 		launch.LaunchErrorWords = &settings
+		launch.MoveRecovery = &sessiontypes.ViewerMoveRecovery{OperationID: "move-1", Phase: "failed", FailureNotice: ptr(settings.English())}
+		launchRecovery = launch.MoveRecovery
 		preview := feedRow(t, "preview", "suspended")
 		preview.State = "suspended"
 		preview.Lifecycle = sessionruntime.ViewerLifecycleCategorySuspended
@@ -675,7 +680,11 @@ func TestViewerSessionsSearchesSnippetAndLocation(t *testing.T) {
 		}
 		ids := []string{}
 		for _, row := range jsonBody(t, response)["sessions"].([]any) {
-			ids = append(ids, row.(map[string]any)["id"].(string))
+			fields := row.(map[string]any)
+			ids = append(ids, fields["id"].(string))
+			if recovery, ok := fields["move_recovery"].(map[string]any); ok && recovery["failure_notice"] != fields["launch_error"] {
+				t.Errorf("%s %q: move_recovery.failure_notice %q beside launch_error %q", tc.language, tc.query, recovery["failure_notice"], fields["launch_error"])
+			}
 		}
 		slices.Sort(ids)
 		want := []string{}
@@ -685,6 +694,11 @@ func TestViewerSessionsSearchesSnippetAndLocation(t *testing.T) {
 		if !slices.Equal(ids, want) {
 			t.Errorf("%s %q: found %v, want %v", tc.language, tc.query, ids, want)
 		}
+	}
+	// Wording a row for a reader copies the Move it shows; the snapshot's
+	// own stays English for the next reader.
+	if got := *launchRecovery.FailureNotice; got != "Settings" {
+		t.Errorf("snapshot failure notice = %q, want Settings", got)
 	}
 }
 
