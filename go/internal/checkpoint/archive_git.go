@@ -2866,16 +2866,8 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 		if directory == topLevel {
 			continue
 		}
-		gitFile := filepath.Join(directory, ".git")
-		info, err := os.Stat(gitFile)
-		if err == nil && info.Mode().IsRegular() {
-			// Git opens the .git file it finds, as here; one it cannot read
-			// hides whether the worktree is ours.
-			var file *os.File
-			if file, err = os.Open(gitFile); err == nil {
-				err = file.Close()
-			}
-		}
+		// A .git that Git cannot read hides whether the worktree is ours.
+		info, err := openGitEntry(filepath.Join(directory, ".git"))
 		if errors.Is(err, fs.ErrPermission) {
 			// Reached past a link Git does not follow, so hidingWorktreeFolder
 			// did not see it, or the .git file cannot be read. Only a worktree
@@ -2967,6 +2959,44 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 		return found, &unreadableCheckoutError{Checkout: repository, Folders: slices.Sorted(maps.Keys(hidden)), Problems: strings.Join(problems, "\n")}
 	}
 	return found, nil
+}
+
+// openGitEntry looks up the .git at path, following a link, and makes the
+// reads Git makes before it takes the folder holding it for a checkout: it
+// opens a .git file, and in a .git folder opens HEAD and searches objects and
+// refs, as Git's is_git_directory does. Git cannot tell what a .git it cannot
+// read holds, so a refused read is returned, wrapping fs.ErrPermission. Any
+// other failure of those reads is left to the Git command that follows.
+func openGitEntry(path string) (fs.FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	var opened, searched []string
+	switch {
+	case info.Mode().IsRegular():
+		opened = []string{path}
+	case info.IsDir():
+		opened = []string{filepath.Join(path, "HEAD")}
+		searched = []string{filepath.Join(path, "objects"), filepath.Join(path, "refs")}
+	}
+	for _, name := range opened {
+		file, err := os.Open(name)
+		if err == nil {
+			err = file.Close()
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			return nil, err
+		}
+	}
+	for _, folder := range searched {
+		// Looking up "." in a folder needs only search permission, which
+		// is what Git asks for.
+		if _, err := os.Stat(folder + string(filepath.Separator) + "."); errors.Is(err, fs.ErrPermission) {
+			return nil, err
+		}
+	}
+	return info, nil
 }
 
 // hidingWorktreeFolder names the folder of the checkout that refuses the
@@ -4137,13 +4167,18 @@ func (e *unreadableCheckoutError) Error() string {
 }
 
 // Git can skip files on success and only warn. Filters and configuration
-// write to stderr too, so callers check what a warning means.
+// write to stderr too, so callers check what a warning means. Git stops at a
+// submodule whose .git file it cannot read, even one it is told to ignore, so
+// a failed scan reports such a submodule as unreadable.
 func gitScanWorktree(runner GitCommandRunner, checkout string, command *GitCommand, action string) (GitOutput, error) {
 	scan := *command
 	scan.Arguments = append([]string{"-c", "core.fsmonitor=false"}, command.Arguments...)
 	output, err := runner.Run(checkout, &scan)
 	if err == nil && output.Status != 0 {
 		err = gitFailure(action, &output)
+		if unreadable := unreadableSubmodules(runner, checkout); unreadable != nil {
+			err = unreadable
+		}
 	}
 	return output, err
 }

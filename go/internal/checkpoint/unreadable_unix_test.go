@@ -299,7 +299,11 @@ func TestCheckpointUnreadableFolders(t *testing.T) {
 				withOrigin := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, raw))
 				snapGit(r.checkout, "remote", "remove", "origin")
 				inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: raw}}
-				kept := snapMust(SessionInventory(fileGit{}, inputs))["root"]
+				inventories, err := SessionInventory(fileGit{}, inputs)
+				if err != nil {
+					t.Fatalf("retained preview: %v", err)
+				}
+				kept := inventories["root"]
 				if !kept.InPlaceOnly || len(kept.Blockers) != 0 {
 					t.Fatalf("retained checkout blockers: %v", kept.Blockers)
 				}
@@ -1417,5 +1421,192 @@ func TestALinkedWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T) {
 				t.Fatalf("once readable: blockers %q, worktrees %q", blockers, worktrees)
 			}
 		})
+	}
+}
+
+// A checked-out submodule whose .git Git cannot read, itself or where its
+// link leads, may hold work Git cannot see: every check names the submodule
+// unreadable rather than failing with Git's error (#2973), as when its folder
+// cannot be searched (#2899). A .git folder Git cannot read as a repository
+// is unreadable too. A dangling .git link is a submodule never checked out.
+func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		// link replaces sub/.git with a link to a copy: outside the checkout,
+		// below a folder outside it, or in the submodule.
+		link, linkBelow, linkInside bool
+		// folder replaces sub/.git with the submodule's Git directory, as a
+		// submodule cloned before Git kept them in .git/modules.
+		folder bool
+		// locked is made unreadable with mode, relative to the .git folder
+		// when folder is set.
+		locked string
+		mode   os.FileMode
+		// dangling replaces sub/.git with a link to nothing.
+		dangling bool
+	}{
+		{name: "unreadable .git file"},
+		{name: ".git linked to an unreadable file outside", link: true},
+		{name: ".git linked to a file below a folder that cannot be searched", link: true, linkBelow: true},
+		{name: ".git linked to an unreadable file in the submodule", link: true, linkInside: true},
+		{name: "unlistable .git folder", folder: true},
+		{name: "unsearchable .git folder", folder: true, mode: 0o600},
+		{name: ".git folder whose HEAD cannot be read", folder: true, locked: "HEAD"},
+		{name: ".git folder whose objects cannot be searched", folder: true, locked: "objects"},
+		{name: ".git folder whose refs cannot be searched", folder: true, locked: "refs"},
+		{name: "dangling .git link", dangling: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSnapRepo(t)
+			sub := addSubmodule(r, newSnapRepo(t))
+			snapMustDo(os.WriteFile(filepath.Join(sub, "file"), []byte("uncommitted\n"), 0o644))
+			gitFile := filepath.Join(sub, ".git")
+			locked := gitFile
+			switch {
+			case tc.link:
+				outside := t.TempDir()
+				folder := outside
+				if tc.linkBelow {
+					folder = filepath.Join(outside, "locked")
+					snapMustDo(os.Mkdir(folder, 0o755))
+				}
+				copied := filepath.Join(folder, "gitfile")
+				target := copied
+				if tc.linkInside {
+					copied = filepath.Join(sub, "gitfile")
+					target = "gitfile"
+				}
+				// The copy keeps the relative gitdir, which Git reads from
+				// the folder holding the link.
+				snapMustDo(os.WriteFile(copied, snapMust(os.ReadFile(gitFile)), 0o644))
+				snapMustDo(os.Remove(gitFile))
+				snapMustDo(os.Symlink(target, gitFile))
+				locked = copied
+				if tc.linkBelow {
+					locked = folder
+				}
+			case tc.folder:
+				snapMustDo(os.Remove(gitFile))
+				snapMustDo(os.Rename(filepath.Join(r.checkout, ".git", "modules", "sub"), gitFile))
+				snapGit(r.checkout, "config", "--file", filepath.Join(gitFile, "config"), "--unset", "core.worktree")
+				locked = filepath.Join(gitFile, tc.locked)
+			case tc.dangling:
+				snapMustDo(os.Remove(gitFile))
+				snapMustDo(os.Symlink("missing", gitFile))
+				locked = ""
+			}
+			restore := func() {}
+			if locked != "" {
+				mode := snapMust(os.Stat(locked)).Mode().Perm()
+				restore = func() { snapMustDo(os.Chmod(locked, mode)) }
+				t.Cleanup(restore)
+				snapMustDo(os.Chmod(locked, tc.mode))
+			}
+			unreadable := func(what string, err error) {
+				t.Helper()
+				problem, ok := errors.AsType[*unreadableCheckoutError](err)
+				switch {
+				case tc.dangling && ok:
+					t.Errorf("%s: error %v, want none unreadable", what, err)
+				case !tc.dangling && (!ok || !slices.Equal(problem.Folders, []string{"sub"})):
+					t.Errorf("%s: error %v, want sub named unreadable", what, err)
+				}
+			}
+			_, err := InspectSubmodules(fileGit{}, r.checkout)
+			unreadable("submodule inspection", err)
+			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
+			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, nil, true)
+			unreadable("snapshot submodule inspection", err)
+			unreadableBlockers := func() []string {
+				t.Helper()
+				inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+				if err != nil {
+					t.Errorf("inventory: %v", err)
+				}
+				var blockers []string
+				for _, blocker := range inv.Blockers {
+					if blocker.Kind.refusedKind() == "unreadable_checkout" {
+						for _, path := range blocker.Paths {
+							blockers = append(blockers, path.Value)
+						}
+					}
+				}
+				return blockers
+			}
+			want := []string{"sub"}
+			if tc.dangling {
+				want = nil
+			}
+			if got := unreadableBlockers(); !slices.Equal(got, want) {
+				t.Errorf("inventory unreadable blockers %q, want %q", got, want)
+			}
+			_, err = CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(r.temp, "live"), nil, nil, nil, false, true)
+			unreadable("live capture", err)
+			// Export leaves submodules to the dirty submodule check before
+			// it, but Git cannot scan the checkout past an unreadable .git
+			// file.
+			_, err = CollectGitSnapshot(fileGit{}, r.checkout, &GitCollectionSpec{ID: "repo", RelativeDestination: "repo", History: GitHistoryModeNoBundle{}})
+			if err != nil {
+				unreadable("export", err)
+			}
+			if !tc.dangling {
+				// The retained-files preview of a checkout that stays in
+				// place names the submodule it could not read.
+				snapGit(r.checkout, "remote", "rename", "origin", "kept")
+				inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
+				inventories, err := SessionInventory(fileGit{}, inputs)
+				if err != nil {
+					t.Fatalf("retained preview: %v", err)
+				}
+				kept := inventories["root"]
+				named := slices.DeleteFunc(slices.Clone(kept.Notices), func(notice string) bool {
+					return !strings.Contains(notice, "sub/.git: permission denied")
+				})
+				if !kept.InPlaceOnly || len(named) != 1 {
+					t.Errorf("retained preview notices %q, want sub named once", kept.Notices)
+				}
+				snapGit(r.checkout, "remote", "rename", "kept", "origin")
+				restore()
+				if got := unreadableBlockers(); len(got) != 0 {
+					t.Errorf("once readable: unreadable blockers %q", got)
+				}
+			}
+		})
+	}
+}
+
+// When Git cannot scan a kept checkout past the unreadable .git files of two
+// submodules, the retained-files preview names each submodule once.
+func TestTheRetainedPreviewNamesEachUnreadableSubmoduleOnce(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	r := newSnapRepo(t)
+	for _, path := range []string{"one", "two"} {
+		snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, path)
+		snapGit(r.checkout, "commit", "-m", path)
+	}
+	for _, path := range []string{"one", "two"} {
+		gitFile := filepath.Join(r.checkout, path, ".git")
+		t.Cleanup(func() { snapMustDo(os.Chmod(gitFile, 0o644)) })
+		snapMustDo(os.Chmod(gitFile, 0))
+	}
+	snapGit(r.checkout, "remote", "remove", "origin")
+	inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
+	inventories, err := SessionInventory(fileGit{}, inputs)
+	if err != nil {
+		t.Fatalf("retained preview: %v", err)
+	}
+	notices := inventories["root"].Notices
+	for _, path := range []string{"one", "two"} {
+		named := slices.DeleteFunc(slices.Clone(notices), func(notice string) bool {
+			return !strings.Contains(notice, path+"/.git: permission denied")
+		})
+		if len(named) != 1 {
+			t.Errorf("notices %q, want %s named once", notices, path)
+		}
 	}
 }

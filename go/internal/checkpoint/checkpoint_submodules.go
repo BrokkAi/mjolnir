@@ -153,36 +153,60 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 
 // submoduleCheckedOut reports whether the submodule at link in checkout was
 // ever checked out, which is whether Git finds link/.git. A folder that cannot
-// be searched hides the answer, and the submodule may hold work, so that is an
-// unreadable checkout rather than a submodule never checked out.
+// be searched, or a .git that Git cannot read (openGitEntry), hides the
+// answer, and the submodule may hold work, so that is an unreadable checkout
+// rather than a submodule never checked out.
 func submoduleCheckedOut(checkout string, link string) (bool, error) {
 	gitFile := gitJoin(link, ".git")
 	metadata, err := gitWorktreeEntry(checkout, gitFile)
-	if errors.Is(err, fs.ErrPermission) {
+	folder := link
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		folder = hidingFolder(err)
+	case err != nil || metadata == nil:
+		return false, err
+	default:
+		_, err = openGitEntry(gitJoin(checkout, gitFile))
+	}
+	switch {
+	case errors.Is(err, fs.ErrPermission):
 		cause := err
 		if lookup, ok := errors.AsType[*fs.PathError](err); ok {
 			cause = lookup.Err
 		}
 		problem := fmt.Sprintf("%s: %v", gitFile, cause)
-		return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{hidingFolder(err)}, Problems: problem}
-	}
-	if err != nil || metadata == nil {
-		return false, err
-	}
-	if !core.ModeIsLink(metadata.Mode()) {
-		return true, nil
-	}
-	// Git follows a .git link and takes a dangling one as never checked out.
-	_, err = os.Stat(gitJoin(checkout, gitFile))
-	switch {
-	case err == nil:
+		return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{folder}, Problems: problem}
+	case err == nil || !core.ModeIsLink(metadata.Mode()):
 		return true, nil
 	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+		// Git follows a .git link and takes a dangling one as never checked
+		// out.
 		return false, nil
-	case errors.Is(err, fs.ErrPermission):
-		return false, &unreadableCheckoutError{Checkout: checkout, Folders: []string{link}, Problems: err.Error()}
 	}
 	return false, err
+}
+
+// unreadableSubmodules names the submodules of checkout that
+// submoduleCheckedOut finds unreadable, or is nil when it finds none or the
+// index cannot be listed.
+func unreadableSubmodules(runner GitCommandRunner, checkout string) *unreadableCheckoutError {
+	links, err := gitlinks(runner, checkout)
+	if err != nil {
+		return nil
+	}
+	var folders, problems []string
+	for _, link := range links {
+		_, err := submoduleCheckedOut(checkout, link)
+		if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok {
+			folders = append(folders, problem.Folders...)
+			problems = append(problems, problem.Problems)
+		}
+	}
+	if len(folders) == 0 {
+		return nil
+	}
+	slices.Sort(folders)
+	return &unreadableCheckoutError{Checkout: checkout, Folders: slices.Compact(folders), Problems: strings.Join(problems, "\n")}
 }
 
 // gitlinks are the gitlink paths in the checkout's index, sorted and
@@ -232,8 +256,12 @@ func GitlinkPaths(listed []byte) ([]string, error) {
 // retained files cannot block a suspend on a stale submodule Git directory.
 func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, notices *[]string) ([]string, error) {
 	paths, err := untrackedPaths(runner, checkout)
+	// When Git cannot scan the checkout, the scan names its unreadable
+	// submodules in one notice, with the problem each one has below.
+	var reported *unreadableCheckoutError
 	if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok {
 		*notices = append(*notices, problem.Error())
+		reported = problem
 	} else if err != nil {
 		return nil, err
 	}
@@ -244,7 +272,11 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, noti
 	for _, link := range links {
 		checkedOut, err := submoduleCheckedOut(checkout, link)
 		if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok {
-			*notices = append(*notices, problem.Error())
+			named := reported != nil && slices.Contains(strings.Split(reported.Problems, "\n"), problem.Problems) &&
+				!slices.ContainsFunc(problem.Folders, func(folder string) bool { return !slices.Contains(reported.Folders, folder) })
+			if !named {
+				*notices = append(*notices, problem.Error())
+			}
 			continue
 		}
 		if err == nil && checkedOut {
