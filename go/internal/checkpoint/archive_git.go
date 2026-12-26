@@ -3304,38 +3304,95 @@ func gitFileRefusal(folder string, contents []byte) error {
 	}
 	err = gitFolderRefusal(gitDir)
 	if lookup, ok := errors.AsType[*fs.PathError](err); ok {
-		err = fmt.Errorf("gitdir %s: %w", named, lookup.Err)
+		err = lookup.Err
+	}
+	if err != nil {
+		err = fmt.Errorf("gitdir %s: %w", named, err)
 	}
 	return err
 }
 
 // gitFolderRefusal is the refused read, wrapping fs.ErrPermission, among
 // those Git makes of the folder at path as a submodule's repository. Git
-// takes the folder for a repository when it can open HEAD and search
-// objects and refs, as its is_git_directory does. It then reads packed-refs,
-// config and the index, and stops when it cannot read one that exists
-// (#3062). Any other failure, and a file that does not exist, is left to the
-// Git command that follows. Only regular files are opened, so a pipe cannot
-// block the check.
+// takes the folder for a repository when it can open HEAD in it and search
+// objects and refs in its common folder (gitCommonFolder), as its
+// is_git_directory does. It then reads packed-refs and config in the common
+// folder and the index in path, and stops when it cannot read one that
+// exists (#3062). Any other failure, and a file that does not exist, is left
+// to the Git command that follows. Only regular files are opened, so a pipe
+// cannot block the check.
 func gitFolderRefusal(path string) error {
 	// path can hold a link followed by "..", which the system resolves where
 	// the link leads, as it does for Git, so it is joined without cleaning.
-	if err := openRegularGitFile(gitJoin(path, "HEAD")); errors.Is(err, fs.ErrPermission) {
+	for _, file := range []string{"HEAD", "index"} {
+		if err := openRegularGitFile(gitJoin(path, file)); errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+	}
+	common, ok, err := gitCommonFolder(path)
+	if err != nil || !ok {
 		return err
 	}
 	for _, folder := range []string{"objects", "refs"} {
 		// Looking up "." in a folder needs only search permission, which
 		// is what Git asks for.
-		if _, err := os.Stat(gitJoin(gitJoin(path, folder), ".")); errors.Is(err, fs.ErrPermission) {
+		if _, err := os.Stat(gitJoin(gitJoin(common, folder), ".")); errors.Is(err, fs.ErrPermission) {
 			return err
 		}
 	}
-	for _, file := range []string{"packed-refs", "config", "index"} {
-		if err := openRegularGitFile(gitJoin(path, file)); errors.Is(err, fs.ErrPermission) {
+	for _, file := range []string{"packed-refs", "config"} {
+		if err := openRegularGitFile(gitJoin(common, file)); errors.Is(err, fs.ErrPermission) {
 			return err
 		}
 	}
 	return nil
+}
+
+// gitCommonFolder is the folder holding what the worktrees of the
+// repository at path share: path itself, or the folder its commondir file
+// names, as a linked worktree's Git directory has (#3057). Git reads the
+// whole file, up to a NUL, less the line ends at its end, and takes a
+// relative name from path. It resolves the name as core.Canonicalize does:
+// it follows each link and then removes ".." as text, so it never searches
+// the folder that ".." leaves. A refused read or lookup wraps
+// fs.ErrPermission; any other failure, which Git also stops at or after,
+// is false, left to the Git command that follows.
+func gitCommonFolder(path string) (string, bool, error) {
+	file := gitJoin(path, "commondir")
+	if _, err := os.Lstat(file); err != nil {
+		// Git takes a commondir it cannot look up for one that is not there.
+		return path, true, nil
+	}
+	refused := func(what string, err error) error {
+		if lookup, ok := errors.AsType[*fs.PathError](err); ok {
+			err = lookup.Err
+		}
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	info, err := os.Stat(file)
+	var contents []byte
+	if err == nil && info.Mode().IsRegular() {
+		contents, err = os.ReadFile(file)
+	}
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		return "", false, refused("commondir", err)
+	case err != nil || len(contents) == 0:
+		return "", false, nil
+	}
+	contents, _, _ = bytes.Cut(bytes.TrimRight(contents, "\r\n"), []byte{0})
+	named, err := core.FromGitBytes(contents)
+	if err != nil {
+		return "", false, nil
+	}
+	common := named
+	if !gitPathIsAbsolute(named) {
+		common = gitJoin(path, named)
+	}
+	if common, err = core.Canonicalize(common); errors.Is(err, fs.ErrPermission) {
+		return "", false, refused("commondir "+named, err)
+	}
+	return common, err == nil, nil
 }
 
 // openRegularGitFile opens and closes the file at path, without reading it,
