@@ -6752,6 +6752,13 @@ PRAGMA user_version=%[1]d;`, startupRefusalWordsRevision)); err != nil {
 		}
 	}
 
+	// Compatible: older readers and writers already accept credential-free Git URLs in these fields.
+	if version < projectOriginCredentialsRevision {
+		if err := migrateProjectOriginCredentials(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -7896,4 +7903,94 @@ func migratePriorityRedesign(c *Connection) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+func migrateProjectOriginCredentials(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, snapshot := range []struct{ table, column string }{
+		{"sessions", "project_json"},
+		{"project_catalog", "snapshot_json"},
+		{"project_aliases", "snapshot_json"},
+	} {
+		table, column := snapshot.table, snapshot.column
+		// A URL with credentials has an '@' in its authority.
+		rows, err := tx.Query(fmt.Sprintf("SELECT rowid,%[1]s FROM %[2]s WHERE %[1]s IS NOT NULL AND instr(%[1]s, '@') > 0", column, table))
+		if err != nil {
+			return err
+		}
+		updates := map[int64]string{}
+		for rows.Next() {
+			var id int64
+			var raw string
+			if err := rows.Scan(&id, &raw); err != nil {
+				rows.Close()
+				return err
+			}
+			clean, err := redactProjectOrigins(raw)
+			if err != nil {
+				rows.Close()
+				return fmt.Errorf("redact %s row %d: %w", table, id, err)
+			}
+			if clean != raw {
+				updates[id] = clean
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for id, clean := range updates {
+			if _, err := tx.Exec(fmt.Sprintf("UPDATE %s SET %s=? WHERE rowid=?", table, column), clean, id); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, projectOriginCredentialsRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func redactProjectOrigins(raw string) (string, error) {
+	var snapshot map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
+		return "", err
+	}
+	data, ok := snapshot["network_sources"]
+	if !ok {
+		return raw, nil
+	}
+	var sources map[string]core.NetworkGitSource
+	if err := json.Unmarshal(data, &sources); err != nil {
+		return "", err
+	}
+	changed := false
+	redact := func(url string) string {
+		clean := core.RedactOriginCredentials(url)
+		if clean != url {
+			changed = true
+		}
+		return clean
+	}
+	for id, source := range sources {
+		source.FetchURL = redact(source.FetchURL)
+		for i, url := range source.PushURLs {
+			source.PushURLs[i] = redact(url)
+		}
+		sources[id] = source
+	}
+	if !changed {
+		return raw, nil
+	}
+	encoded, err := databaseMarshalJSON(sources)
+	if err != nil {
+		return "", err
+	}
+	snapshot["network_sources"] = encoded
+	encoded, err = databaseMarshalJSON(snapshot)
+	return string(encoded), err
 }

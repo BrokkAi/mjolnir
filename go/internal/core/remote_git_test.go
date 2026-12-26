@@ -239,6 +239,50 @@ func TestDisplayURLRemovesUserinfo(t *testing.T) {
 	}
 }
 
+// Git origins lose a password, and an HTTP(S) user name, but keep an SSH
+// login and every spelling they had nothing to remove from. Text the URL
+// parser rejects is left as it is; each such spelling that still carries
+// credentials is refused as a network source before anything records it.
+func TestRedactOriginCredentialsKeepsSSHLoginsAndRejectedSpellings(t *testing.T) {
+	for _, test := range []struct{ origin, want string }{
+		{"https://user:token@Example.COM:443/r.git", "https://example.com/r.git"},
+		{"https://user@example.com/repo", "https://example.com/repo"},
+		{"https://user:@example.com/repo", "https://example.com/repo"},
+		{"ssh://git:secret@example.com/r.git", "ssh://git@example.com/r.git"},
+		{"ssh://:secret@example.com/r.git", "ssh://example.com/r.git"},
+		// An empty password is no password.
+		{"ssh://git:@example.com/r.git", "ssh://git:@example.com/r.git"},
+		{"ssh://git@example.com/r.git", "ssh://git@example.com/r.git"},
+		{"git@example.com:org/r.git", "git@example.com:org/r.git"},
+		{"file:///srv/repo.git", "file:///srv/repo.git"},
+		{"/srv/repo.git", "/srv/repo.git"},
+	} {
+		got := RedactOriginCredentials(test.origin)
+		if got != test.want {
+			t.Errorf("RedactOriginCredentials(%q) = %q, want %q", test.origin, got, test.want)
+		}
+		if contains := OriginContainsCredentials(test.origin); contains != (test.want != test.origin) {
+			t.Errorf("OriginContainsCredentials(%q) = %v", test.origin, contains)
+		}
+		if OriginContainsCredentials(got) {
+			t.Errorf("redacted %q still contains credentials", got)
+		}
+	}
+	for _, origin := range []string{
+		"file://user:pw@host/srv/repo.git",
+		"ssh://user:pw@/path",
+		"https://user:pw@/path",
+		"https://ci:secret@example.com:99999/r.git",
+	} {
+		if got := RedactOriginCredentials(origin); got != origin {
+			t.Errorf("RedactOriginCredentials(%q) = %q, want it unchanged", origin, got)
+		}
+		if ValidateNetworkURL(origin) == nil {
+			t.Errorf("accepted %q as a network source", origin)
+		}
+	}
+}
+
 // A repository link names the repository without credentials, which a
 // fetch URL may carry in its userinfo or its query (#2924).
 func TestDisplayRepositoryURLOmitsCredentials(t *testing.T) {

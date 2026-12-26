@@ -120,6 +120,14 @@ func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*wire)(s))
 }
 
+func resolvedNetworkSource(fetch string, pushes []string) NetworkGitSource {
+	clean := make([]string, len(pushes))
+	for i, push := range pushes {
+		clean[i] = RedactOriginCredentials(push)
+	}
+	return NetworkGitSource{FetchURL: RedactOriginCredentials(fetch), PushURLs: clean}
+}
+
 // ResolveRepository resolves a configured repository without contacting its
 // server.
 //
@@ -158,7 +166,7 @@ func resolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 		if err != nil {
 			return NetworkGitSource{}, err
 		}
-		return NetworkGitSource{FetchURL: fetchURL, PushURLs: []string{fetchURL}}, nil
+		return resolvedNetworkSource(fetchURL, []string{fetchURL}), nil
 	case repository.Github == nil && repository.Local != nil:
 		return localCheckoutSource(repository, executor)
 	case repository.Github == nil && repository.Local == nil:
@@ -996,10 +1004,7 @@ func parseRustURL(input string) (*rustURL, bool) {
 	return url, err == nil
 }
 
-// URL is a URL as Rust's `url::Url::parse` reads it and `Url::to_string`
-// writes it. Crates above core that call the url crate directly (the
-// checkpoint archive's origin redaction) use it, so every port of url::Url
-// shares the one parser above.
+// URL exposes the parsed scheme for Git rewrite prefixes.
 type URL struct{ parsed *rustURL }
 
 // ParseURL is `url::Url::parse`; ok is false for text the url crate rejects.
@@ -1014,44 +1019,32 @@ func ParseURL(text string) (URL, bool) {
 // Scheme is `Url::scheme`, lowercased as the standard does.
 func (u URL) Scheme() string { return u.parsed.scheme }
 
-// Username is `Url::username`, percent-encoded; empty when there is none.
-func (u URL) Username() string { return u.parsed.username }
-
-// Password is `Url::password`; an empty password is no password.
-func (u URL) Password() (string, bool) {
-	if u.parsed.password == nil {
-		return "", false
-	}
-	return *u.parsed.password, true
+// OriginContainsCredentials reports whether a Git origin carries a password
+// or an HTTP(S) user name. An SSH login alone is not a credential.
+func OriginContainsCredentials(origin string) bool {
+	return RedactOriginCredentials(origin) != origin
 }
 
-// WithoutCredentials is the URL after `set_username("")` and
-// `set_password(None)`. ok is false where the url crate refuses both: a URL
-// without a host, with an empty host, or with the file scheme.
-func (u URL) WithoutCredentials() (URL, bool) {
-	if !u.parsed.hasHost || u.parsed.host == "" || u.parsed.scheme == "file" {
-		return URL{}, false
+// RedactOriginCredentials removes embedded credentials from a Git origin
+// before Mjolnir records or uses it: the password of any URL, and also the
+// user name of an HTTP(S) one. An SSH login without a password is kept. Text
+// with nothing to remove, including text the URL parser rejects such as an
+// scp-style address, is returned exactly as given.
+func RedactOriginCredentials(origin string) string {
+	u, ok := parseRustURL(origin)
+	if !ok {
+		return origin
 	}
-	redacted := *u.parsed
-	redacted.username = ""
-	redacted.password = nil
-	return URL{parsed: &redacted}, true
-}
-
-// WithoutPassword is the URL after `set_password(None)`. ok is false where
-// the url crate refuses it: a URL without a host, with an empty host, or
-// with the file scheme.
-func (u URL) WithoutPassword() (URL, bool) {
-	if !u.parsed.hasHost || u.parsed.host == "" || u.parsed.scheme == "file" {
-		return URL{}, false
+	http := u.scheme == "http" || u.scheme == "https"
+	if u.password == nil && (!http || u.username == "") {
+		return origin
 	}
-	redacted := *u.parsed
-	redacted.password = nil
-	return URL{parsed: &redacted}, true
+	if http {
+		u.username = ""
+	}
+	u.password = nil
+	return u.String()
 }
-
-// String is `Url::to_string`.
-func (u URL) String() string { return u.parsed.String() }
 
 // rustURLDefaultPorts is the WHATWG special schemes and their default ports;
 // `file` is special and has none.

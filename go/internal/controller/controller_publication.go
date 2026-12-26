@@ -14,7 +14,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
-	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -291,7 +290,7 @@ func checkPublicationCopies(session *core.SessionRecord, checkout core.Checkout,
 				urls = []string{e.origin}
 			}
 			for _, url := range urls {
-				if checkpoint.OriginContainsCredentials(url) {
+				if core.OriginContainsCredentials(url) {
 					return errors.New("checkpoint contains credentials")
 				}
 				destinations[url] = struct{}{}
@@ -349,7 +348,7 @@ func checkWorkspacePublication(executor core.CommandExecutor, project *core.Proj
 		accepted := project.NetworkSources[repo.ID]
 		evidence := groups[repo.ID]
 		url := accepted.FetchURL
-		if core.ValidateNetworkURL(url) != nil || checkpoint.OriginContainsCredentials(url) {
+		if core.ValidateNetworkURL(url) != nil || core.OriginContainsCredentials(url) {
 			return errors.New("workspace lacks an accepted network origin")
 		}
 		for _, push := range accepted.PushURLs {
@@ -543,7 +542,7 @@ func publicationOrigin(executor core.CommandExecutor, checkout *core.ManagedWork
 	if strings.ContainsAny(url, "\r\n") {
 		return "", errors.New("source origin has multiple URLs")
 	}
-	return checkpoint.RedactOriginCredentials(url)
+	return core.RedactOriginCredentials(url), nil
 }
 
 func publicationRefArgs(url string) []string {

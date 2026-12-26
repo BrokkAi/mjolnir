@@ -5001,14 +5001,14 @@ func TestMirrorArchiveTrimsPublishedLogsAndRemovesStaging(t *testing.T) {
 func TestArchiveOriginRejectsAndRedactsSshPasswords(t *testing.T) {
 	t.Parallel()
 	origin := "ssh://git:secret@example.com/project"
-	if !OriginContainsCredentials(origin) {
+	if !core.OriginContainsCredentials(origin) {
 		t.Fatal("an SSH password was not recognized")
 	}
-	redacted := archiveMust[string](t)(RedactOriginCredentials(origin))
+	redacted := core.RedactOriginCredentials(origin)
 	if redacted != "ssh://git@example.com/project" {
 		t.Fatalf("redacted %q", redacted)
 	}
-	if OriginContainsCredentials("ssh://git@example.com/project") {
+	if core.OriginContainsCredentials("ssh://git@example.com/project") {
 		t.Fatal("an SSH user name alone was taken for a credential")
 	}
 }
