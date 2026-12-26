@@ -1069,6 +1069,7 @@
     "%s: %s\n%s": "%s: %s\n%s",
     "%s: %s Reference %s.": "%s: %s Referencia %s.",
     "%s: %s → %s": "%s: %s → %s",
+    "%s: %s..%s (tree %s)": "%s: %s..%s (árbol %s)",
     "%s: %v": "%s: %v",
     "%s: failed (%s)": "%s: falló (%s)",
     "%s: none": "%s: ninguno",
@@ -6408,7 +6409,14 @@
     "wrote %d bytes to %s": "se escribieron %d bytes en %s",
     "zone %s is outside the requested regions": "la zona %s está fuera de las regiones solicitadas",
     "… [truncated]": "… [truncado]",
+    "…[base commit truncated]…": "…[commit base truncado]…",
+    "…[head commit truncated]…": "…[commit final truncado]…",
+    "…[overridden findings truncated]…": "…[hallazgos anulados truncados]…",
     "…[overrides truncated]…": "…[anulaciones truncadas]…",
+    "…[repositories truncated]…": "…[repositorios truncados]…",
+    "…[repository path truncated]…": "…[ruta del repositorio truncada]…",
+    "…[review id truncated]…": "…[ID de revisión truncado]…",
+    "…[tree truncated]…": "…[árbol truncado]…",
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": "←/→ pestañas · ↑/↓ sesiones · Enter abrir · Esc cerrar"
   },
   "name": "Español"

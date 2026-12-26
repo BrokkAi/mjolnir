@@ -107,8 +107,7 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 
 	// Continuation lines cannot impersonate a field or section boundary.
 	declined := review.DeclinedNotice(overrides, noticeOverridesBytes)
-	synthesis := review.BoundTail(findings.Synthesis, 16*1024, "overridden findings")
-	var repositories strings.Builder
+	repositories := make([]review.OverriddenRepository, 0, len(deltas))
 	for _, delta := range deltas {
 		base, head := "?", "?"
 		if recorded, held := findings.BaseCommits[delta.Root]; held {
@@ -119,18 +118,15 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 		if delta.HeadCommit != nil {
 			head = *delta.HeadCommit
 		}
-		fmt.Fprintf(&repositories, "%s: %s..%s (tree %s)\n",
-			review.BoundTail(delta.Root, 1024, "repository path"),
-			review.BoundTail(base, 128, "base commit"),
-			review.BoundTail(head, 128, "head commit"),
-			review.BoundTail(delta.CurrentTree, 128, "tree"))
+		repositories = append(repositories, review.OverriddenRepository{Root: delta.Root, BaseCommit: base, HeadCommit: head, Tree: delta.CurrentTree})
 	}
 	// One sentence, the data between its headings as arguments: the
 	// findings, the synthesis and the repositories are what the reviewers and
 	// git wrote.
 	notice := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
-		declined, review.BoundTail(findings.ReviewID, 512, "review id"), synthesis,
-		review.BoundTail(repositories.String(), 8*1024, "repositories"))
+		declined, review.BoundTailWords(findings.ReviewID, 512, "…[review id truncated]…"),
+		review.BoundTailWords(findings.Synthesis, 16*1024, "…[overridden findings truncated]…"),
+		review.OverriddenRepositories(repositories, 8*1024))
 	handle, err := control.Session(ctx, sessionID)
 	if err != nil {
 		return nil, StartRefusal(err.Error())
