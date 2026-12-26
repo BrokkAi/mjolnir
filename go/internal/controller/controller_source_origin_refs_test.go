@@ -149,6 +149,10 @@ func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
 		setup [][]string
 		// head is the branch the clone's origin/HEAD names, if any.
 		head string
+		// held are more branches the clone holds, at the source's HEAD.
+		held []string
+		// launch are branches a session can still start from.
+		launch []string
 	}{
 		{
 			// A ref to a tree is no branch.
@@ -163,6 +167,21 @@ func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
 		{
 			name:  "a namespace outside refs/remotes",
 			setup: cacheNamespaceOnly,
+		},
+		{
+			// A ref of deleted branch topic stays beside topic/sub's.
+			// Neither is copied, and topic-foo, which sorts between them,
+			// is.
+			name: "branch names that cannot coexist under Git's refspec",
+			setup: [][]string{
+				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/cache/*-snapshot"},
+				{"fetch", "-q", "origin"},
+				{"update-ref", "refs/cache/topic-snapshot", "HEAD"},
+				{"update-ref", "refs/cache/topic-foo-snapshot", "HEAD"},
+				{"update-ref", "refs/cache/topic/sub-snapshot", "HEAD"},
+			},
+			held:   []string{"topic-foo"},
+			launch: []string{"master", "topic", "topic/sub"},
 		},
 		{
 			// The seed fetches each branch by its commit.
@@ -198,6 +217,10 @@ func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
 				"refs/remotes/origin/feature " + store.TestGit(upstream, []string{"rev-parse", "feature"}),
 				"refs/remotes/origin/master " + store.TestGit(upstream, []string{"rev-parse", "master"}),
 			}
+			for _, branch := range test.held {
+				want = append(want, "refs/remotes/origin/"+branch+" "+base)
+			}
+			slices.Sort(want)
 			var got []string
 			for _, line := range strings.Split(store.TestGit(clone, []string{"for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes/"}), "\n") {
 				if !strings.HasPrefix(line, "refs/remotes/origin/HEAD ") {
@@ -211,6 +234,11 @@ func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
 			head := strings.TrimPrefix(strings.TrimSpace(string(output.Stdout)), "refs/remotes/origin/")
 			if head != test.head {
 				t.Fatalf("clone's origin/HEAD names %q, want %q", head, test.head)
+			}
+			for _, branch := range test.launch {
+				if _, _, err := managedCloneStartingCommit(source, &branch); err != nil {
+					t.Fatalf("start from %s: %v", branch, err)
+				}
 			}
 		})
 	}

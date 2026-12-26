@@ -3665,9 +3665,29 @@ func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedW
 	// meanwhile cannot fail the fetch; protocol version 2 accepts any
 	// object the source holds. Thousands of branches can exceed the
 	// command-line limit, so the refspecs go on standard input.
+	//
+	// Git's refspec cannot hold both `topic` and `topic/sub`, but another
+	// one, such as `+refs/heads/*:refs/cache/*-snapshot`, can keep a
+	// deleted branch's ref beside its successor's. Which is stale is
+	// unknown, so neither is copied; the clone's own fetch writes origin's
+	// current one. A session still starts from either, by its source ref.
+	colliding := map[string]bool{}
+	for branch := range origin.refs {
+		for i := 0; i < len(branch); i++ {
+			if branch[i] != '/' {
+				continue
+			}
+			if _, held := origin.refs[branch[:i]]; held {
+				colliding[branch[:i]] = true
+				colliding[branch] = true
+			}
+		}
+	}
 	var refspecs strings.Builder
 	for _, branch := range slices.Sorted(maps.Keys(origin.refs)) {
-		refspecs.WriteString("+" + origin.commits[origin.refs[branch]] + ":refs/remotes/origin/" + branch + "\n")
+		if !colliding[branch] {
+			refspecs.WriteString("+" + origin.commits[origin.refs[branch]] + ":refs/remotes/origin/" + branch + "\n")
+		}
 	}
 	fetch := managedGitCommand(
 		core.SshTrafficClassBulk,
@@ -3693,7 +3713,7 @@ func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedW
 	if _, err := targets.CheckOutput(&fetch, output); err != nil {
 		return err
 	}
-	if origin.head != "" {
+	if origin.head != "" && !colliding[origin.head] {
 		preserve := managedGitCommand(
 			core.SshTrafficClassControl,
 			checkout.Target,
