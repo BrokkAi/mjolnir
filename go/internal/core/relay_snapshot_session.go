@@ -55,6 +55,60 @@ func recordCatalogueMode(snapshot *RelaySnapshot, previous []acpschema.SessionCo
 	}
 }
 
+// ModeRestatements is what a journal reader that keeps only configuration
+// values needs to hold the mode this snapshot's fold resolved. The transcript
+// projection replaces its values with each catalogue and ignores mode lists
+// and set_mode completions, so a mode reported outside the catalogue (legacy
+// session modes, Grok's unadvertised set_mode) would be lost there. before and
+// after are the snapshots around observation. The result restates each mode
+// key the projection would otherwise lose or miss; it restates nothing for a
+// restatement, so callers can journal it right after observation. A mode the
+// fold dropped needs no restatement: the catalogue replacement that dropped it
+// replaced the projection's values too.
+func ModeRestatements(before, after *RelaySnapshot, observation RelayObservation) []RelayObservation {
+	var replaced []acpschema.SessionConfigOption
+	catalogue := false
+	var stated *RelayObservationConfigurationUpdated
+	var current *string
+	switch observed := observation.(type) {
+	case RelayObservationSessionConfigured:
+		replaced, catalogue = observed.ConfigOptions, true
+	case RelayObservationSessionUpdate:
+		switch {
+		case observed.Update.ConfigOptionUpdate != nil:
+			replaced, catalogue = observed.Update.ConfigOptionUpdate.ConfigOptions, true
+		case observed.Update.CurrentModeUpdate != nil:
+			mode := string(observed.Update.CurrentModeUpdate.CurrentModeID)
+			current = &mode
+		}
+	case RelayObservationConfigurationUpdated:
+		stated = &observed
+	default:
+	}
+	var restated []RelayObservation
+	for _, key := range []string{"mode", "collaboration_mode"} {
+		value, ok := after.Config[key]
+		if !ok {
+			continue
+		}
+		var needed bool
+		if catalogue {
+			// The projection keys values by option ID, not by category.
+			index := slices.IndexFunc(replaced, func(option acpschema.SessionConfigOption) bool {
+				return string(option.ID) == key
+			})
+			needed = index < 0 || replaced[index].Select == nil || string(replaced[index].Select.CurrentValue) != value
+		} else if previous, had := before.Config[key]; !had || previous != value {
+			needed = !(stated != nil && stated.Key == key && stated.Value == value) &&
+				!(current != nil && key == "mode" && *current == value)
+		}
+		if needed {
+			restated = append(restated, RelayObservationConfigurationUpdated{Key: key, Value: value})
+		}
+	}
+	return restated
+}
+
 // ApplyNativeAgentEvent folds one native agent event and reports whether it
 // changed state (everything but an Update).
 func (s *RelaySnapshot) ApplyNativeAgentEvent(event NativeAgentEvent) bool {

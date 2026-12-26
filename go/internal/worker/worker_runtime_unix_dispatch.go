@@ -2277,9 +2277,12 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		}
 		delete(inFlight, event.RequestID)
 	case core.RuntimeEventSessionModeApplied:
+		// State the applied mode before the completion, as ConfigApplied does
+		// for SetConfig: Grok's set_mode reports no mode list to carry it.
 		if err := observe(
 			core.RelayObservationSessionConfigured{ConfigOptions: event.ConfigOptions},
 			core.RelayObservationSessionModesConfigured{Modes: event.Modes},
+			core.RelayObservationConfigurationUpdated{Key: "mode", Value: event.ModeID},
 		); err != nil {
 			return err
 		}
