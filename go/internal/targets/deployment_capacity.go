@@ -152,19 +152,22 @@ func DeploymentCapacityTargets(config *core.Config, state *core.StateState, read
 		case host.Kind == core.DeploymentCapacityKindAwsFleet:
 			addFleetProbes(host, config, state)
 		case host.Local:
-			addLocalStoragePaths(host, config, live.paths[core.LocalStorageHost], measured, readLocalStoragePaths)
+			addLocalStoragePaths(host, config, live.local, measured, readLocalStoragePaths)
 		default:
-			addSSHHostProbes(host, config, live.paths, measured)
+			addSSHHostProbes(host, config, live.ssh, measured)
 		}
 	}
 	return hosts
 }
 
-// liveStorage is what the live sessions write to, by the storage board's name
-// for the host.
+// liveStorage is what the live sessions write to: on this machine, and on
+// each SSH host by the storage board's name for it. An SSH host can be named
+// "local" too, so which machine a session runs on comes from its locator, not
+// from that name.
 type liveStorage struct {
-	paths map[string][]string
-	// sessions are the sessions on each host, by ID. The first whose
+	local []string
+	ssh   map[string][]string
+	// sessions are the sessions on each SSH host, by ID. The first whose
 	// recorded connection resolves reaches a host no configured target does.
 	sessions map[string][]*core.SessionRecord
 }
@@ -173,13 +176,20 @@ type liveStorage struct {
 // has recorded no target yet is still being provisioned. An EC2 session is
 // measured through its fleet's probe.
 func liveSessionStorage(state *core.StateState) liveStorage {
-	live := liveStorage{paths: map[string][]string{}, sessions: map[string][]*core.SessionRecord{}}
+	live := liveStorage{local: []string{}, ssh: map[string][]string{}, sessions: map[string][]*core.SessionRecord{}}
 	sessions := slices.SortedFunc(state.Sessions.Values(), func(a, b *core.SessionRecord) int { return strings.Compare(a.ID, b.ID) })
 	for _, session := range sessions {
 		if !session.State.IsActive() || session.Target == nil {
 			continue
 		}
-		if _, fleet := session.Target.(core.TargetLocatorAwsEc2); fleet {
+		var local bool
+		switch session.Target.(type) {
+		case core.TargetLocatorLocalBare, core.TargetLocatorLocalPodman, core.TargetLocatorLocalDocker, core.TargetLocatorAppleContainer:
+			local = true
+		case core.TargetLocatorSshHostBare, core.TargetLocatorSshBare, core.TargetLocatorSshPodman, core.TargetLocatorSshDocker,
+			core.TargetLocatorSshAppleContainer, core.TargetLocatorSshNitro:
+			local = false
+		case core.TargetLocatorAwsEc2:
 			continue
 		}
 		storage, err := state.SessionStorage(session)
@@ -191,11 +201,16 @@ func liveSessionStorage(state *core.StateState) liveStorage {
 			slog.Debug("a live session's storage cannot be measured", "session_id", session.ID, "error", err)
 			continue
 		}
-		live.paths[storage.Host] = append(live.paths[storage.Host], storage.Measured()...)
+		if local {
+			live.local = append(live.local, storage.Measured()...)
+			continue
+		}
+		live.ssh[storage.Host] = append(live.ssh[storage.Host], storage.Measured()...)
 		live.sessions[storage.Host] = append(live.sessions[storage.Host], session)
 	}
-	for host, paths := range live.paths {
-		live.paths[host] = slices.DeleteFunc(sortedDedup(paths), func(path string) bool { return path == "" })
+	live.local = slices.DeleteFunc(sortedDedup(live.local), func(path string) bool { return path == "" })
+	for host, paths := range live.ssh {
+		live.ssh[host] = slices.DeleteFunc(sortedDedup(paths), func(path string) bool { return path == "" })
 	}
 	return live
 }
@@ -204,31 +219,30 @@ func liveSessionStorage(state *core.StateState) liveStorage {
 // entry of hosts probes: the local machine when no configured target is local,
 // and each SSH host no configured connection reaches.
 func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, config *core.Config) []core.DeploymentCapacityTarget {
-	covered := map[string]bool{}
+	localCovered, sshCovered := false, map[string]bool{}
 	for index := range hosts {
 		host := &hosts[index]
 		switch {
 		case host.Local:
-			covered[core.LocalStorageHost] = true
+			localCovered = true
 		case host.Kind == core.DeploymentCapacityKindHost:
 			for _, connection := range host.StableIdentity.Connections {
-				covered[core.SSHHostName(connection.SSH.Destination)] = true
+				sshCovered[core.SSHHostName(connection.SSH.Destination)] = true
 			}
 		}
 	}
 	extra := []core.DeploymentCapacityTarget{}
-	for _, name := range sortedKeys(l.paths) {
-		if covered[name] {
-			continue
-		}
-		if name == core.LocalStorageHost {
-			extra = append(extra, core.DeploymentCapacityTarget{
-				ID: core.LocalCapacityHostID, Host: "local", Local: true, Kind: core.DeploymentCapacityKindHost,
-				TargetIDs: []string{},
-				StableIdentity: &core.HostCapacityIdentity{
-					Connections: []core.HostCapacityConnection{}, LocalTemplatePaths: []string{},
-				},
-			})
+	if len(l.local) != 0 && !localCovered {
+		extra = append(extra, core.DeploymentCapacityTarget{
+			ID: core.LocalCapacityHostID, Host: "local", Local: true, Kind: core.DeploymentCapacityKindHost,
+			TargetIDs: []string{},
+			StableIdentity: &core.HostCapacityIdentity{
+				Connections: []core.HostCapacityConnection{}, LocalTemplatePaths: []string{},
+			},
+		})
+	}
+	for _, name := range sortedKeys(l.ssh) {
+		if sshCovered[name] {
 			continue
 		}
 		host := core.DeploymentCapacityTarget{
