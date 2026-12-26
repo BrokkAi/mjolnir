@@ -155,7 +155,8 @@ func TranscriptDisclosures(role core.ChatRole, lines []string, words *l10n.Messa
 		inFinding := false
 		truncated := false
 		for _, line := range english[1:] {
-			// The marker review.BoundTail leaves where it cut the list.
+			// The line review.DeclinedNotice, and review.BoundTail before
+			// it, ends a cut list with.
 			if line == "…[overrides truncated]…" {
 				truncated = true
 				break
@@ -228,7 +229,7 @@ func HistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer) []Histor
 			recordedAt := item.CreatedAtMs
 			entry.RecordedAtMs = &recordedAt
 		} else {
-			entry.Text = transcript.TranscriptItemTextIn(item, l)
+			entry.Text = transcript.TranscriptItemDrawnTextIn(item, l)
 			if _, ok := item.Body.(core.TranscriptBodyUser); ok {
 				// Mjolnir sends some prompts itself: the label says who sent
 				// this one, as the live conversation does.

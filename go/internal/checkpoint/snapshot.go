@@ -891,8 +891,8 @@ type WorkspaceInventory struct {
 	OriginsRemovedByTeardown       []Scoped[OriginDependency]      `json:"origins_removed_by_teardown"`
 	// uninitializedOrigins is not serialized (serde skip).
 	uninitializedOrigins []uninitializedOrigin
-	// submoduleUninspected, not serialized, is whether a folder that cannot
-	// be searched hid a registered submodule.
+	// submoduleUninspected, not serialized, is whether a registered
+	// submodule could not be read.
 	submoduleUninspected bool
 	Blockers             []InventoryBlocker `json:"blockers"`
 	InPlaceOnly          bool               `json:"in_place_only"`

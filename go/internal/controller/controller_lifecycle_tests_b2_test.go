@@ -1042,11 +1042,15 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	const child = "MJ_FINAL_SUSPEND_FAILURE_CHILD"
 	mode, inChild := os.LookupEnv(child)
 	if !inChild {
-		for _, mode := range []string{"normal", "history"} {
+		for _, mode := range []string{"normal", "history", "upgrade"} {
+			protocol := uint64(core.RelayManagedWorktreeSyncProtocol)
+			if mode == "upgrade" {
+				protocol--
+			}
 			runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(lifecycleTestsModule, t.Name())).
 				Env(child, mode).
 				Env("MJ_INSTANCE", "final-suspend-failure").
-				Env(core.LatchRelayMaxProtocol, strconv.FormatUint(uint64(core.RelayManagedWorktreeSyncProtocol), 10)).
+				Env(core.LatchRelayMaxProtocol, strconv.FormatUint(protocol, 10)).
 				IsolatedStore(t.TempDir()))
 		}
 		return
@@ -1102,6 +1106,7 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	suspendCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	historyOnly := mode == "history"
+	stopped := false
 	yielded, probed, prepared := false, false, false
 	executor := &checkpointTestsExecutor{
 		beginResumable: func() error {
@@ -1120,6 +1125,15 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 			return nil
 		},
 		execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+			if mode == "upgrade" && cmd.Purpose == "stop Mjolnir worker daemon" && !stopped {
+				stopped = true
+				slot := channels.Control.SessionGate.ProjectMemorySyncSlot(core.LatchRelaySession)
+				if guard, free := slot.TryExclusive(); free {
+					guard.Release()
+					t.Error("live sync could start while replacing the checkpoint worker")
+				}
+				return core.CommandOutput{Status: 1}, nil
+			}
 			if cmd.Purpose == "probe retained environment directory" {
 				probed = true
 			}
@@ -1147,7 +1161,11 @@ func TestFinalSyncFailureRetainsTheStoppedCheckout(t *testing.T) {
 	if err == nil {
 		t.Fatal("the suspend succeeded")
 	}
-	if !strings.Contains(alternateErrorText(err), "connection-only requests must be handled by the live relay transport") {
+	if mode == "upgrade" {
+		if !prepared || !stopped {
+			t.Fatalf("expected checkpoint worker replacement after final sync preparation: %v", alternateErrorText(err))
+		}
+	} else if !strings.Contains(alternateErrorText(err), "connection-only requests must be handled by the live relay transport") {
 		t.Fatalf("%v", alternateErrorText(err))
 	}
 	if !prepared || yielded {

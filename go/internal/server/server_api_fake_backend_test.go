@@ -406,7 +406,9 @@ type FakeBackend struct {
 	purgeCalls           *async.MpscSender[PurgeCall]
 	wikiRestoreRequests  recorder[client.WikiRestoreRequest]
 	nativeHistoryCursors recorder[*NativeAgentHistoryCursor]
-	loginErrors          map[string]string
+	// nativeHistory is the native agent history page's items; nil is none.
+	nativeHistory []*core.TranscriptItem
+	loginErrors   map[string]string
 	// profileDiscoveryFailure: when set, profile discovery fails with this error.
 	profileDiscoveryFailure func() error
 	// recordGate: when set, a history write announces itself and waits.
@@ -626,7 +628,11 @@ func (b *FakeBackend) ContainerUpgradePreview(ctx context.Context, sessionID str
 
 func (b *FakeBackend) NativeAgentHistory(ctx context.Context, owner, child string, before *NativeAgentHistoryCursor) (core.NativeAgentHistoryPage, error) {
 	b.nativeHistoryCursors.Add(before)
-	return core.NativeAgentHistoryPage{GenerationOrdinal: 7, Items: []*core.TranscriptItem{}, HasMore: true}, nil
+	items := b.nativeHistory
+	if items == nil {
+		items = []*core.TranscriptItem{}
+	}
+	return core.NativeAgentHistoryPage{GenerationOrdinal: 7, Items: items, HasMore: true}, nil
 }
 
 func (b *FakeBackend) CreateBundle(ctx context.Context, source string, exactSources *[]string, discovered, includeProject bool, admission *core.UpgradeWork) (InnerResult[CreateBundleResponse, BundleFailure], error) {

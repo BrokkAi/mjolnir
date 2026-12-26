@@ -440,9 +440,8 @@ func (r *RuntimeState) RequestReview(ctx context.Context, sessionID string, path
 	}
 	accepted, err := r.reviewHost.BeginPushWithBase(ctx, sessionID, scope, defaultBase)
 	if err != nil {
-		var refusal reviewhost.StartRefusal
-		if errors.As(err, &refusal) {
-			return nil, fmt.Errorf("request_review refused: %s", string(refusal))
+		if refusal, ok := core.RefusalOf(err); ok {
+			return nil, fmt.Errorf("request_review refused: %s", refusal.Message())
 		}
 		return nil, err
 	}
@@ -458,9 +457,8 @@ func (r *RuntimeState) RequestReview(ctx context.Context, sessionID string, path
 func (r *RuntimeState) OverrideReview(ctx context.Context, sessionID string, path *string, overrides []core.ReviewOverride) (any, error) {
 	overridden, err := r.reviewHost.OverridePush(ctx, sessionID, path, overrides)
 	if err != nil {
-		var refusal reviewhost.StartRefusal
-		if errors.As(err, &refusal) {
-			return nil, fmt.Errorf("override_review refused: %s", string(refusal))
+		if refusal, ok := core.RefusalOf(err); ok {
+			return nil, fmt.Errorf("override_review refused: %s", refusal.Message())
 		}
 		return nil, err
 	}
@@ -471,9 +469,8 @@ func (r *RuntimeState) OverrideReview(ctx context.Context, sessionID string, pat
 func (r *RuntimeState) SetReviewBaseline(ctx context.Context, sessionID string, commit string, path *string) (any, error) {
 	moved, err := r.reviewHost.SetPushBase(ctx, sessionID, commit, path)
 	if err != nil {
-		var refusal reviewhost.StartRefusal
-		if errors.As(err, &refusal) {
-			return nil, fmt.Errorf("set_baseline refused: %s", string(refusal))
+		if refusal, ok := core.RefusalOf(err); ok {
+			return nil, fmt.Errorf("set_baseline refused: %s", refusal.Message())
 		}
 		return nil, err
 	}

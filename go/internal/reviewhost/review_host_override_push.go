@@ -105,14 +105,8 @@ func runOverride(ctx context.Context, control sessionruntime.SessionManagerContr
 		return nil, err
 	}
 
-	declinedEntries := make([]string, len(overrides))
-	for index, entry := range overrides {
-		// Continuation lines cannot impersonate a field or section boundary.
-		declinedEntries[index] = fmt.Sprintf("- Finding: %s\n  Reason: %s",
-			strings.ReplaceAll(entry.Finding, "\n", "\n    "),
-			strings.ReplaceAll(entry.Reason, "\n", "\n    "))
-	}
-	declined := review.BoundTail(strings.Join(declinedEntries, "\n"), noticeOverridesBytes, "overrides")
+	// Continuation lines cannot impersonate a field or section boundary.
+	declined := review.DeclinedNotice(overrides, noticeOverridesBytes)
 	synthesis := review.BoundTail(findings.Synthesis, 16*1024, "overridden findings")
 	var repositories strings.Builder
 	for _, delta := range deltas {

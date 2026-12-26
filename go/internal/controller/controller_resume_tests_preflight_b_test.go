@@ -33,15 +33,14 @@ func preflightPublishManifest(t *testing.T, sessionID string, generation int64, 
 	requireNoError(t, err)
 }
 
-func preflightClassifyLoss(t *testing.T, controller *Controller, sessionID string, executor core.CommandExecutor) *ConfirmedTargetLoss {
+func preflightClassifyLoss(t *testing.T, controller *Controller, sessionID string, executor core.CommandExecutor) TargetLossClassification {
 	t.Helper()
 	classification, err := ClassifyTargetLoss(controller, sessionID, executor)
 	requireNoError(t, err)
-	lost, ok := classification.(TargetLossClassificationLost)
-	if !ok {
+	if _, ok := classification.(TargetLossClassificationLost); !ok {
 		t.Fatalf("expected lost host: %#v", classification)
 	}
-	return lost.Value
+	return classification
 }
 
 // preflightClone clones remote into target with the system Git.

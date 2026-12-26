@@ -344,6 +344,9 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		// so it travels as a refusal: the phone shows that sentence and
 		// the API answers 409 with it, not a 500 behind a log reference.
 		if err := services.daemonRuntime.ReviewHost().Start(ctx, action.SessionID); err != nil {
+			if refusal, ok := core.RefusalOf(err); ok {
+				return refusal
+			}
 			return core.RefusalPrecondition(err.Error())
 		}
 		return nil
