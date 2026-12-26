@@ -12,6 +12,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
@@ -48,6 +49,18 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 			)),
 		}}, "ssh-bare")
 	}
+	// A session with nothing to resume from is refused with its way out and
+	// its launch error, which is worded too when it was made in pieces.
+	missingSource := func(context.Context, *serverState, *http.Request) (*Response, error) {
+		launchError := l10n.Msg("Settings")
+		return nil, missingResumeSource(&ViewerSession{
+			ID:               "session-1",
+			Lifecycle:        sessionruntime.ViewerLifecycleCategoryFailed,
+			Capabilities:     ViewerSessionCapabilities{Destroy: true},
+			LaunchError:      ptr(launchError.English()),
+			LaunchErrorWords: &launchError,
+		})
+	}
 	// A sub-agent selection that fails says which configuration it came
 	// from, in the words of the failure it wraps and with its code (#2989).
 	// A failure that is not the caller's, such as a handoff, answers as it is.
@@ -75,6 +88,7 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		Route(http.MethodGet, "/failed", failed).
 		Route(http.MethodGet, "/phone", phone).
 		Route(http.MethodGet, "/resume-refusal", resume).
+		Route(http.MethodGet, "/missing-resume-source", missingSource).
 		Route(http.MethodGet, "/subagent-config", selection(mjolnirPolicy(), coded)).
 		Route(http.MethodGet, "/subagent-override", selection(overridden, coded)).
 		Route(http.MethodGet, "/subagent-handoff", selection(mjolnirPolicy(), ApiFailureHandoff())).
@@ -117,6 +131,9 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		{call{"/subagent-override", ""}, `"error":"session --subagent-straightforward override: Settings","code":"test_refusal"`},
 		{call{"/subagent-override", "fr"}, `"error":"remplacement --subagent-straightforward de la session : Paramètres","code":"test_refusal"`},
 		{call{"/resume-refusal", "fr"}, `"error":"cette session ne peut pas reprendre sur la cible « ssh-bare » : cette session ouvre /srv/project sur dev@builder ; reprenez-la sur une cible bare de cet hôte"`},
+		{call{"/missing-resume-source", ""}, "\"error\":\"this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session session-1`. It failed with: Settings\""},
+		{call{"/missing-resume-source", "fr"}, "\"error\":\"cette session n'a aucun point de contrôle à partir duquel reprendre, car elle a échoué avant d'en enregistrer un. Supprimez-la avec `mj destroy --session session-1`. Elle a échoué avec l'erreur : Paramètres\""},
+		{call{"/missing-resume-source", "es"}, "\"error\":\"esta sesión no tiene ningún punto de control desde el que reanudar, porque falló antes de guardar uno. Elimínala con `mj destroy --session session-1`. Falló con el error: Configuración\""},
 	} {
 		if got := body(test.call); !strings.Contains(got, test.want) {
 			t.Errorf("%+v answered %s, want %s", test.call, got, test.want)

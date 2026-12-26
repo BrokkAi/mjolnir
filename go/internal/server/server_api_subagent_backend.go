@@ -62,9 +62,11 @@ func (b UploadBody) IntoParts() (io.Reader, func()) { return b.reader, b.abort }
 // profile is then checked by this machine's rules, and checked again where it
 // runs once its target is known.
 //
-// BundleID and HasAdditionalMounts describe a new session's workspace, so a
-// profile whose harness cannot open it is left out (core.WorkspaceLaunchRefusal).
-// They are empty for every other host.
+// A profile whose harness cannot open the host's workspace is left out
+// (core.WorkspaceLaunchRefusal). A session host's workspace is that
+// session's own roots (core.SessionRecord.WorkspaceRoots), which its
+// sub-agents, oracle and reviewers borrow. BundleID and HasAdditionalMounts
+// describe a new session's workspace; they are empty for every other host.
 type CandidateHost struct {
 	SessionID           string
 	TargetTemplateID    string
@@ -107,12 +109,13 @@ type SubagentBackend interface {
 	PreflightNew(ctx context.Context, request client.NewSessionPreflightRequest, direct bool, admission *core.UpgradeWork, shutdown context.Context) (InnerResult[client.PreflightNew, PreflightFailure], error)
 	PreflightResume(ctx context.Context, sessionID, targetID string) (InnerResult[PreflightResume, PreflightFailure], error)
 	CompletePath(ctx context.Context, host core.CompletionHost, prefix string, kind core.CompletionKind) (InnerResult[core.PathCompletion, string], error)
-	DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest) (InnerResult[core.ProjectDiscovery, string], error)
-	// ProjectCatalog, ContainerUpgradePreview, ResolveSuspendBlockers and
-	// SuspendPreflight answer a refusal the caller can act on, a daemon
-	// handoff, and any failure of a direct (loopback-authenticated) request
-	// as its error; any other failure is one the controller could not
-	// complete, whose detail stays in the daemon log.
+	// DiscoverProjects, ProjectCatalog, ContainerUpgradePreview,
+	// ResolveSuspendBlockers and SuspendPreflight answer a refusal the
+	// caller can act on, a daemon handoff, and any failure of a direct
+	// (loopback-authenticated) request as its error; any other failure is
+	// one the controller could not complete, whose detail stays in the
+	// daemon log.
+	DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest, direct bool) (InnerResult[core.ProjectDiscovery, PreflightFailureController], error)
 	ProjectCatalog(ctx context.Context, refresh, retry, direct bool) (InnerResult[core.ProjectCatalogView, PreflightFailureController], error)
 	// PrepareMove: a refusal is `Err(Some(refusal))`; a failure with no
 	// refusal is `Err(None)`.
@@ -383,8 +386,8 @@ func (SubagentBackendDefaults) CompletePath(ctx context.Context, host core.Compl
 	return InnerResult[core.PathCompletion, string]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest) (InnerResult[core.ProjectDiscovery, string], error) {
-	return InnerResult[core.ProjectDiscovery, string]{}, controllerUnavailable()
+func (SubagentBackendDefaults) DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest, direct bool) (InnerResult[core.ProjectDiscovery, PreflightFailureController], error) {
+	return InnerResult[core.ProjectDiscovery, PreflightFailureController]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) ProjectCatalog(ctx context.Context, refresh, retry, direct bool) (InnerResult[core.ProjectCatalogView, PreflightFailureController], error) {

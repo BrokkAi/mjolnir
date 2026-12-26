@@ -532,8 +532,9 @@ func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Lo
 // WireRowOf is `viewer_wire::row`: the session projected for a browser, with
 // interned members replaced by their keys.
 //
-// The session's failure sentence, its review, its pending questions and the
-// question on its card are worded in language, the language of the client the row is for.
+// The session's failure sentence, its review, its pending questions, the
+// question on its card and its preview are worded in language, the language
+// of the client the row is for.
 func WireRowOf(session *ViewerSession, language l10n.Localizer) (WireRow, error) {
 	return projectRow(session, isSummary(session), language)
 }
@@ -541,6 +542,9 @@ func WireRowOf(session *ViewerSession, language l10n.Localizer) (WireRow, error)
 func projectRow(session *ViewerSession, summary bool, language l10n.Localizer) (WireRow, error) {
 	shown := *session
 	shown.PendingElicitations = core.ElicitationsIn(session.PendingElicitations, language)
+	if !summary {
+		shown.Preview = session.PreviewIn(language)
+	}
 	if card := session.NotificationCard; card != nil {
 		worded := card.In(language)
 		shown.NotificationCard = &worded

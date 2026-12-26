@@ -15,7 +15,9 @@ import (
 // still runs directly in that folder; a committed repository keeps the
 // automatic rule, and one whose repository vanished fails rather than turning
 // into direct edits of a session recorded as a Git checkout. A session
-// recorded as plain that asks for a managed worktree is still refused.
+// recorded as plain that asks for a managed worktree or a `base` is still
+// refused, finally: the record outlives the first commit, so the refusal
+// points to a new session instead of a retry that cannot help (#2905).
 //
 // `branch` asks for a managed clone as `base` does, so a linked worktree
 // given one gets the clone registration reported (#2839). A record that says
@@ -53,9 +55,13 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 		// recordedCreate is stored after registration, as a session
 		// registered before admission refused it (c841f1b0c0, #2839) carries it.
 		recordedCreate *bool
-		plain          bool
-		managedClone   bool
-		failure        string
+		// recordedBase is stored after registration the same way.
+		recordedBase *string
+		plain        bool
+		managedClone bool
+		failure      string
+		// final is whether the failure is a final refusal.
+		final bool
 	}{
 		{
 			name:                         "plain folder that gets its first commit",
@@ -79,7 +85,17 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 			betweenRegistrationAndLaunch: firstCommit,
 			recordedCreate:               &yes,
 			plain:                        true,
-			failure:                      "no checked-out Git commit",
+			failure:                      "Start a new session in the folder",
+			final:                        true,
+		},
+		{
+			name:                         "plain folder with a base that gets its first commit",
+			directory:                    t.TempDir,
+			betweenRegistrationAndLaunch: firstCommit,
+			recordedBase:                 ctlStr("HEAD"),
+			plain:                        true,
+			failure:                      "Start a new session in the folder",
+			final:                        true,
 		},
 		{
 			name:         "primary checkout",
@@ -145,6 +161,9 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 		if tc.recordedCreate != nil {
 			controller.State.Sessions.GetMut(registration.ID).CreateManagedWorktree = tc.recordedCreate
 		}
+		if tc.recordedBase != nil {
+			controller.State.Sessions.GetMut(registration.ID).LaunchBase = tc.recordedBase
+		}
 		if tc.betweenRegistrationAndLaunch != nil {
 			tc.betweenRegistrationAndLaunch(directory)
 		}
@@ -153,6 +172,9 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 		session, _ = controller.State.Sessions.Get(registration.ID)
 		if tc.failure != "" {
 			requireErrorContains(t, err, tc.failure)
+			if refusal, refused := core.RefusalOf(err); (refused && refusal.IsFinal()) != tc.final {
+				t.Fatalf("%s: final refusal = %v, want %v", tc.name, refused && refusal.IsFinal(), tc.final)
+			}
 		} else if err != nil {
 			t.Fatalf("%s: %v", tc.name, err)
 		}

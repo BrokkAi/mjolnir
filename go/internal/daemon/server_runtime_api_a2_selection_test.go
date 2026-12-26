@@ -53,9 +53,9 @@ func (e *recordingExports) SessionRecord(sessionID string) (core.SessionRecord, 
 
 // CandidatePlacement is config, the configuration the runtime places
 // launches with, and the parent's record.
-func (e *recordingExports) CandidatePlacement(host server.CandidateHost) (core.Config, core.SessionRecord, bool) {
+func (e *recordingExports) CandidatePlacement(host server.CandidateHost) (CandidatePlacing, error) {
 	record, found := e.SessionRecord(host.SessionID)
-	return e.config, record, found
+	return CandidatePlacing{Config: e.config, Session: record, Found: found}, nil
 }
 
 func (e *recordingExports) SpawnSubagent(_ context.Context, request sessiontypes.RegisterSubagentRequest) (core.SubagentRecord, error) {
