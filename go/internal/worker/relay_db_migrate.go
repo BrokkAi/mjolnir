@@ -492,9 +492,6 @@ func relayDBReadLegacy(root, sessionID string, source relayDBSource, tx relayDBE
 	// Phase B: the unpersisted crash tail (above originalOrdinal) replays
 	// strictly.
 	if last > originalOrdinal {
-		// A mode change accepted outside the queue by an older worker may
-		// start in the tail, and a start requires a queue entry.
-		adoptUnqueuedQueueCommands(&snapshot)
 		latestDigest := snapshot.LatestDigest
 		if _, _, err := relayDBWalkJournalRange(files, originalOrdinal, latestDigest, last, func(event core.RelayEvent) error {
 			if requested, ok := event.Observation.(core.RelayObservationElicitationRequested); ok && len(initialMissingQuestions) != 0 {
@@ -507,7 +504,7 @@ func relayDBReadLegacy(root, sessionID string, source relayDBSource, tx relayDBE
 				snapshot.IdleSinceMs = nil
 				snapshot.ActivityWasIdle = nil
 			}
-			if err := core.ApplyRelayEvent(&snapshot, &event); err != nil {
+			if err := core.ApplyFileJournalEvent(&snapshot, &event); err != nil {
 				return err
 			}
 			payload, err := core.SerdeJSON(&event)

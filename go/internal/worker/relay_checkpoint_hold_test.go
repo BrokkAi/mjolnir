@@ -907,31 +907,99 @@ func TestLiveSyncModeOrder(t *testing.T) {
 	}
 }
 
+// A file journal from a worker that kept mode changes outside the queue
+// replays under that worker's rules: its queue clears and starts still
+// match, and opening the relay adopts the mode change that still waits.
 func TestLegacyQueuedModeAdoptedBeforeLaterPrompt(t *testing.T) {
-	for _, started := range []bool{false, true} {
-		root := t.TempDir()
-		r := holdConfigured(t, root)
-		// Write just the acceptance events, before the idle worker promotes the head.
-		modeID, laterID := "mode-command", "later-prompt"
-		rtMust(r.appendRelayEvent(&modeID, core.RelayObservationCommandQueued{CommandID: modeID, Command: core.RelayCommandSetSessionMode{ModeID: "plan"}, CreatedAtMs: 1}))
-		rtMust(r.appendRelayEvent(&laterID, core.RelayObservationCommandQueued{CommandID: laterID, Command: prompt("work"), CreatedAtMs: 2}))
-		// Before mode changes joined the queue, only the prompt had a FIFO entry.
-		old := r.snapshot.Clone()
-		old.QueuedPrompts = old.QueuedPrompts[1:]
-		if started {
-			rtMust(r.appendRelayEvent(&modeID, core.RelayObservationCommandStarted{CommandID: modeID, StartedAtMs: 3}))
-		}
-		exportLegacyRoot(r)
-		journalTestWriteFile(t, filepath.Join(root, "relay-state.json"), rtMust(core.SerdeJSON(&old)))
-		opened := rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
-		defer opened.Shutdown()
-		q := opened.snapshot.QueuedPrompts
-		if started {
-			if len(q) != 1 || q[0].CommandID != laterID || opened.snapshot.Dispatches[modeID].State != core.RelayDispatchStatePending {
-				t.Fatalf("after start: queue = %+v, dispatch = %+v", q, opened.snapshot.Dispatches[modeID])
+	modeID, laterID, clearID := "mode-command", "later-prompt", "clear-queue"
+	mode := core.RelayCommandSetSessionMode{ModeID: "plan"}
+	queued := func(id string, command core.RelayCommand, at int64) core.RelayObservation {
+		return core.RelayObservationCommandQueued{CommandID: id, Command: command, CreatedAtMs: at}
+	}
+	clearKind := core.RelayCommandKindClearQueuedPrompts
+	// An older worker cleared only what its queue held, which left out the
+	// mode change.
+	clearQueue := []core.RelayObservation{
+		queued(clearID, core.RelayCommandClearQueuedPrompts{}, 4),
+		core.RelayObservationCommandCompleted{CommandID: clearID, Command: &clearKind,
+			Outcome: core.RelayCommandOutcomeQueueChanged{RemovedCommandIds: []string{laterID}}},
+	}
+	for _, test := range []struct {
+		name string
+		// saved is journaled and saved in the snapshot; tail is the
+		// crash tail the snapshot does not hold.
+		saved, tail []core.RelayObservation
+		queue       []string
+		modeState   core.RelayDispatchState
+	}{
+		{name: "waiting", saved: []core.RelayObservation{queued(modeID, mode, 1), queued(laterID, prompt("work"), 2)},
+			queue: []string{modeID, laterID}, modeState: core.RelayDispatchStateQueued},
+		{name: "started in tail", saved: []core.RelayObservation{queued(modeID, mode, 1), queued(laterID, prompt("work"), 2)},
+			tail:  []core.RelayObservation{core.RelayObservationCommandStarted{CommandID: modeID, StartedAtMs: 3}},
+			queue: []string{laterID}, modeState: core.RelayDispatchStatePending},
+		{name: "cleared in tail", saved: []core.RelayObservation{queued(modeID, mode, 1), queued(laterID, prompt("work"), 2)},
+			tail:  clearQueue,
+			queue: []string{modeID}, modeState: core.RelayDispatchStateQueued},
+		{name: "queued and cleared in tail", saved: []core.RelayObservation{queued(laterID, prompt("work"), 2)},
+			tail:  append([]core.RelayObservation{queued(modeID, core.RelayCommandRestoreExecutionMode{}, 3)}, clearQueue...),
+			queue: []string{modeID}, modeState: core.RelayDispatchStateQueued},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			r := holdConfigured(t, root)
+			for _, observation := range test.saved {
+				var id string
+				switch o := observation.(type) {
+				case core.RelayObservationCommandQueued:
+					id = o.CommandID
+				default:
+					t.Fatalf("unexpected saved observation %T", observation)
+				}
+				rtMust(r.appendRelayEvent(&id, observation))
 			}
-		} else if len(q) != 2 || q[0].CommandID != modeID {
-			t.Fatalf("queue = %+v", q)
-		}
+			// The older worker's snapshot, where only prompts are queued.
+			old := r.snapshot.Clone()
+			old.QueuedPrompts = slices.DeleteFunc(old.QueuedPrompts, func(entry core.QueuedRelayPrompt) bool {
+				return entry.CommandID == modeID
+			})
+			exportLegacyRoot(r)
+			journalTestWriteFile(t, filepath.Join(root, core.RelayStateFile), rtMust(core.SerdeJSON(&old)))
+			journal := filepath.Join(root, core.RelayJournalDir, core.RelayActiveSegment)
+			ordinal, digest := old.LatestOrdinal, old.LatestDigest
+			for index, observation := range test.tail {
+				var id string
+				switch o := observation.(type) {
+				case core.RelayObservationCommandQueued:
+					id = o.CommandID
+				case core.RelayObservationCommandStarted:
+					id = o.CommandID
+				case core.RelayObservationCommandCompleted:
+					id = o.CommandID
+				default:
+					t.Fatalf("unexpected tail observation %T", observation)
+				}
+				ordinal++
+				event := core.RelayEvent{Format: core.RelayEventFormatV1, Ordinal: ordinal, PreviousDigest: digest,
+					RecordedAtMs: int64(10 + index), CommandID: &id, Observation: observation}
+				event.Digest = rtMust(core.RelayEventDigest(&event))
+				digest = event.Digest
+				file := rtMust(os.OpenFile(journal, os.O_APPEND|os.O_WRONLY, 0o666))
+				if _, err := file.Write(append(rtMust(core.SerdeJSON(event)), '\n')); err != nil {
+					t.Fatal(err)
+				}
+				if err := file.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			opened := rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
+			defer opened.Shutdown()
+			var queue []string
+			for _, entry := range opened.snapshot.QueuedPrompts {
+				queue = append(queue, entry.CommandID)
+			}
+			if !slices.Equal(queue, test.queue) || opened.snapshot.Dispatches[modeID].State != test.modeState {
+				t.Fatalf("queue = %v, mode dispatch = %+v", queue, opened.snapshot.Dispatches[modeID])
+			}
+		})
 	}
 }

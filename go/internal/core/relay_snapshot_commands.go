@@ -453,6 +453,10 @@ func updateHandled(snapshot *RelaySnapshot, commandID string, edit func(*Handled
 }
 
 func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64, ordinal uint64) error {
+	return s.applyCommandStarted(commandID, startedAtMs, ordinal, currentQueueRules)
+}
+
+func (s *RelaySnapshot) applyCommandStarted(commandID string, startedAtMs int64, ordinal uint64, rules relayQueueRules) error {
 	snapshot := s
 
 	dispatch, ok := snapshot.Dispatches[commandID]
@@ -500,7 +504,7 @@ func (s *RelaySnapshot) ApplyCommandStarted(commandID string, startedAtMs int64,
 		}
 	}
 	// Configuration changes leave the queue without opening a turn.
-	if RelayCommandIsConfiguration(dispatch.Command) {
+	if RelayCommandIsConfiguration(dispatch.Command) && rules.isQueueEntry(dispatch.Command) {
 		index := queuedIndex(snapshot, commandID)
 		if index < 0 {
 			return fmt.Errorf("started configuration change %s was not queued", commandID)
@@ -584,6 +588,10 @@ func promptText(prompt []acpschema.ContentBlock) string {
 }
 
 func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayCommand, createdAtMs int64, insertAtFront bool, ordinal uint64, recordedAtMs int64, pins []FinishedKeyPin) error {
+	return s.applyCommandQueued(commandID, command, createdAtMs, insertAtFront, ordinal, recordedAtMs, pins, currentQueueRules)
+}
+
+func (s *RelaySnapshot) applyCommandQueued(commandID string, command RelayCommand, createdAtMs int64, insertAtFront bool, ordinal uint64, recordedAtMs int64, pins []FinishedKeyPin, rules relayQueueRules) error {
 	snapshot := s
 
 	if err := snapshot.ValidateNotificationCommand(command); err != nil {
@@ -855,7 +863,7 @@ func (s *RelaySnapshot) ApplyCommandQueued(commandID string, command RelayComman
 	}
 	// Prompts and configuration changes share one FIFO queue so they reach
 	// the agent in the order the user submitted them.
-	if RelayCommandIsQueueEntry(command) {
+	if rules.isQueueEntry(command) {
 		entry := QueuedRelayPrompt{
 			CommandID:   commandID,
 			CreatedAtMs: createdAtMs,
