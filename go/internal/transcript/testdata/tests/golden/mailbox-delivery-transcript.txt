@@ -1,6 +1,6 @@
 Session: session-mailbox
 2: Mailbox events:
-  - Comment on your PR #12 (Mailbox delivery) by alice: The first comment line.
+  - Comment by alice on your PR #12 (Mailbox delivery): The first comment line.
 4: Message from your parent agent
 
 Please check this detail.
@@ -16,10 +16,10 @@ The lock is fixed; please verify it.
 Please check the final result.
 20: Mailbox events:
   - New PR #4623 (Model Rust built-in macro values for CQ07)
-  - Comment on your PR #4623 (Model Rust built-in macro values for CQ07) by alice: Please check the ‹macro› case.
+  - Comment by alice on your PR #4623 (Model Rust built-in macro values for CQ07): Please check the ‹macro› case.
   - New issue #4624 (Per-unit resolution summary: shared tables, driver and Go producer (Milestone 1))
-  - Review on your PR #4623 (Model Rust built-in macro values for CQ07) by bob (changes requested): Could you revise the error path?
-  - Review comment on your PR #4623 (Model Rust built-in macro values for CQ07) by carol: This assertion needs a case.
+  - Review by bob (changes requested) on your PR #4623 (Model Rust built-in macro values for CQ07): Could you revise the error path?
+  - Review comment by carol on your PR #4623 (Model Rust built-in macro values for CQ07): This assertion needs a case.
   - Your PR was merged by dana: #4623 (Model Rust built-in macro values for CQ07)
   - Your PR was closed without merging: #4623 (Model Rust built-in macro values for CQ07)
   - Your PR was merged: #4624 (PR without a known merger)
@@ -45,7 +45,7 @@ The first review item.
 
 The second item arrives in the same acknowledgment.
 23: Mailbox events:
-  - Review comment on your PR #4623 (Model Rust built-in macro values for CQ07) by gina: A late review note arrives mid-turn.
+  - Review comment by gina on your PR #4623 (Model Rust built-in macro values for CQ07): A late review note arrives mid-turn.
 27: Not shown because you were away: Claude Code requests permission: touch afk-created.txt
 28: Mailbox events:
   - Told the agent you are back

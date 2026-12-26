@@ -1243,10 +1243,10 @@ Tab pane - Ctrl-V paste - Enter send | ctrl+b then q detach - : / ? palette
 === mailbox events collapsed (60x36) ===
 ╭ Conversation ────────────────────────────────────────────╮
 │ ▸ New PR #4623 (Model Rust built-in macro values for CQ…▐│
-│ ▸ Comment on your PR #4623 (Model Rust built-in macro v…▐│
+│ ▸ Comment by alice on your PR #4623 (Model Rust built-i…▐│
 │ ▸ New issue #4624 (Per-unit resolution summary: shared… ▐│
-│ ▸ Review on your PR #4623 (Model Rust built-in macro va…▐│
-│ ▸ Review comment on your PR #4623 (Model Rust built-in… ▐│
+│ ▸ Review by bob (changes requested) on your PR #4623 (M…▐│
+│ ▸ Review comment by carol on your PR #4623 (Model Rust… ▐│
 │ ▸ Your PR was merged by dana: #4623 (Model Rust built-i…▐│
 │ ▸ Your PR was closed without merging: #4623 (Model Rust…▐│
 │ ▸ Your PR was merged: #4624 (PR without a known merger) ▐│
@@ -1282,10 +1282,10 @@ Tab pane │ ctrl+b then q detach · : / ? palette
 ╭ Conversation ────────────────────────────╮
 │ ▾ New PR #4623 (Model Rust built-in     ▐│
 │   macro values for CQ07)                ▐│
-│ ▸ Comment on your PR #4623 (Model Rust… ▐│
+│ ▸ Comment by alice on your PR #4623 (Mo…▐│
 │ ▸ New issue #4624 (Per-unit resolution… ▐│
-│ ▸ Review on your PR #4623 (Model Rust b…▐│
-│ ▸ Review comment on your PR #4623 (Mode…▐│
+│ ▸ Review by bob (changes requested) on… ▐│
+│ ▸ Review comment by carol on your PR #4…▐│
 │ ▸ Your PR was merged by dana: #4623 (Mo…▐│
 │ ▸ Your PR was closed without merging…   ▐│
 │ ▸ Your PR was merged: #4624 (PR without…▐│
@@ -1307,10 +1307,10 @@ ctrl+b then q detach · : / ? palette
 === only the second repeated event expands after resize (44x36) ===
 ╭ Conversation ────────────────────────────╮
 │ ▸ New PR #4623 (Model Rust built-in mac…▐│
-│ ▸ Comment on your PR #4623 (Model Rust… ▐│
+│ ▸ Comment by alice on your PR #4623 (Mo…▐│
 │ ▸ New issue #4624 (Per-unit resolution… ▐│
-│ ▸ Review on your PR #4623 (Model Rust b…▐│
-│ ▸ Review comment on your PR #4623 (Mode…▐│
+│ ▸ Review by bob (changes requested) on… ▐│
+│ ▸ Review comment by carol on your PR #4…▐│
 │ ▸ Your PR was merged by dana: #4623 (Mo…▐│
 │ ▸ Your PR was closed without merging…   ▐│
 │ ▸ Your PR was merged: #4624 (PR without…▐│
@@ -1347,10 +1347,10 @@ copied report: "支持 Unicode and <script>literal text</script>.\n- A report bu
 === mailbox update retains the open event (44x36) ===
 ╭ Conversation ────────────────────────────╮
 │ ▸ New PR #4623 (Model Rust built-in mac…▐│
-│ ▸ Comment on your PR #4623 (Model Rust… ▐│
+│ ▸ Comment by alice on your PR #4623 (Mo…▐│
 │ ▸ New issue #4624 (Per-unit resolution… ▐│
-│ ▸ Review on your PR #4623 (Model Rust b…▐│
-│ ▸ Review comment on your PR #4623 (Mode…▐│
+│ ▸ Review by bob (changes requested) on… ▐│
+│ ▸ Review comment by carol on your PR #4…▐│
 │ ▸ Your PR was merged by dana: #4623 (Mo…▐│
 │ ▸ Your PR was closed without merging…   ▐│
 │ ▸ Your PR was merged: #4624 (PR without…▐│
@@ -1385,10 +1385,10 @@ ctrl+b then q detach · : / ? palette
 === both reports expand independently (44x48) ===
 ╭ Conversation ────────────────────────────╮
 │ ▸ New PR #4623 (Model Rust built-in mac…▐│
-│ ▸ Comment on your PR #4623 (Model Rust… ▐│
+│ ▸ Comment by alice on your PR #4623 (Mo…▐│
 │ ▸ New issue #4624 (Per-unit resolution… ▐│
-│ ▸ Review on your PR #4623 (Model Rust b…▐│
-│ ▸ Review comment on your PR #4623 (Mode…▐│
+│ ▸ Review by bob (changes requested) on… ▐│
+│ ▸ Review comment by carol on your PR #4…▐│
 │ ▸ Your PR was merged by dana: #4623 (Mo…▐│
 │ ▸ Your PR was closed without merging…   ▐│
 │ ▸ Your PR was merged: #4624 (PR without…▐│
@@ -1461,10 +1461,10 @@ ctrl+b then q detach · : / ? palette
 === one report collapsed from wrapped body with ASCII arrows (44x48) ===
 + Conversation ----------------------------+
 | ▸ New PR #4623 (Model Rust built-in mac.#|
-| ▸ Comment on your PR #4623 (Model Rust..#|
+| ▸ Comment by alice on your PR #4623 (Mo.#|
 | ▸ New issue #4624 (Per-unit resolution..#|
-| ▸ Review on your PR #4623 (Model Rust b.#|
-| ▸ Review comment on your PR #4623 (Mode.#|
+| ▸ Review by bob (changes requested) on..#|
+| ▸ Review comment by carol on your PR #4.#|
 | ▸ Your PR was merged by dana: #4623 (Mo.#|
 | ▸ Your PR was closed without merging..  #|
 | ▸ Your PR was merged: #4624 (PR without.#|
@@ -1545,17 +1545,17 @@ ctrl+b then q detach · : / ? palette
 │ │ Mailbox events:                                       ││
 │ │   - New PR #4623 (Model Rust built-in macro values for▐│
 │ │   CQ07)                                               ▐│
-│ │   - Comment on your PR #4623 (Model Rust built-in     ▐│
-│ │   macro values for CQ07) by alice: Please check the   ▐│
+│ │   - Comment by alice on your PR #4623 (Model Rust     ▐│
+│ │   built-in macro values for CQ07): Please check the   ▐│
 │ │   ‹macro› case.                                       ▐│
 │ │   - New issue #4624 (Per-unit resolution summary:     ▐│
 │ │   shared tables, driver and Go producer (Milestone 1))▐│
-│ │   - Review on your PR #4623 (Model Rust built-in macro▐│
-│ │   values for CQ07) by bob (changes requested): Could  ▐│
+│ │   - Review by bob (changes requested) on your PR #4623▐│
+│ │   (Model Rust built-in macro values for CQ07): Could  ▐│
 │ │   you revise the error path?                          ▐│
-│ │   - Review comment on your PR #4623 (Model Rust       ▐│
-│ │   built-in macro values for CQ07) by carol: This      ▐│
-│ │   assertion needs a case.                             ▐│
+│ │   - Review comment by carol on your PR #4623 (Model   ▐│
+│ │   Rust built-in macro values for CQ07): This assertion▐│
+│ │   needs a case.                                       ▐│
 │ │   - Your PR was merged by dana: #4623 (Model Rust     ▐│
 │ │   built-in macro values for CQ07)                     ▐│
 │ │   - Your PR was closed without merging: #4623 (Model  ▐│

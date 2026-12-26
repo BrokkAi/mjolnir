@@ -115,6 +115,13 @@ func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *
 		}
 	}
 	fromOutput := target != ""
+	if fromOutput && tool.CanonicalTitle() == "mj-util.gh_subscribe" && strings.HasPrefix(target, "#") {
+		if rawTarget, _ := mjolnirRawArgs(call.RawInput)["target"].(string); rawTarget != "" {
+			if repo, num, ok := safeGitHubInputRepo(rawTarget); ok && strings.HasPrefix(target, "#"+strconv.FormatUint(num, 10)+" ") {
+				target = repo + target
+			}
+		}
+	}
 	if !fromOutput {
 		target, source = mjolnirToolTarget(tool, mjolnirRawArgs(call.RawInput))
 	}
@@ -198,12 +205,39 @@ func ghJSONNumber(value any) uint64 {
 	return 0
 }
 
+func safeGitHubRepo(owner, repo string) string {
+	owner, repo = strings.TrimSpace(owner), strings.TrimSpace(repo)
+	if owner == "" || repo == "" || len(owner) > 39 || len(repo) > 100 {
+		return ""
+	}
+	ref, ok := core.ParseGithubSubscribeTarget(owner + "/" + repo + "#1")
+	if !ok || ref.Owner == nil || ref.Repo == nil {
+		return ""
+	}
+	return safeShortToken(*ref.Owner+"/"+*ref.Repo, 140)
+}
+
+func safeGitHubInputRepo(rawTarget string) (string, uint64, bool) {
+	ref, ok := core.ParseGithubSubscribeTarget(rawTarget)
+	if !ok || ref.Number == 0 || ref.Number > math.MaxInt64 || ref.Owner == nil || ref.Repo == nil {
+		return "", 0, false
+	}
+	repo := safeGitHubRepo(*ref.Owner, *ref.Repo)
+	return repo, ref.Number, repo != ""
+}
+
 func ghSubscribeOutputTarget(objects []map[string]any) string {
 	for _, obj := range objects {
 		n := ghJSONNumber(obj["number"])
 		title, _ := obj["title"].(string)
 		if title = safeLabel(title, 80); n > 0 && title != "" {
-			return core.FormatGithubItemTitle(nil, n, title, 80)
+			owner, _ := obj["owner"].(string)
+			repo, _ := obj["repo"].(string)
+			var repoPtr *string
+			if qualified := safeGitHubRepo(owner, repo); qualified != "" {
+				repoPtr = &qualified
+			}
+			return core.FormatGithubItemTitle(repoPtr, n, title, 80)
 		}
 	}
 	return ""

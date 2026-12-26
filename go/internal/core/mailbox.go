@@ -1189,7 +1189,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		author := escapeUntrusted(b.Author)
 		your := mailboxYour(b.Recipient)
 		header = fmt.Sprintf("Comment on %s%s %s \"%s\" by %s:", your, itemKind, reference, title, author)
-		transcriptLine = fmt.Sprintf("Comment on %s%s %s by %s: %s", your, itemKind, FormatGithubItemTitle(b.Repo, b.Number, title, 80), author, shortFirstLine(b.Body, 96))
+		transcriptLine = fmt.Sprintf("Comment by %s on %s%s %s: %s", author, your, itemKind, FormatGithubItemTitle(b.Repo, b.Number, title, 80), shortFirstLine(b.Body, 96))
 		body = some(b.Body)
 	case MailboxEventBodyGithubReview:
 		reference := itemReference(b.Repo, b.Number)
@@ -1201,7 +1201,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		}
 		your := mailboxYour(b.Recipient)
 		header = fmt.Sprintf("Review on %sPR %s \"%s\" by %s%s:", your, reference, title, author, state)
-		transcriptLine = fmt.Sprintf("Review on %sPR %s by %s%s: %s", your, FormatGithubItemTitle(b.Repo, b.Number, title, 80), author, state, shortFirstLine(b.Body, 96))
+		transcriptLine = fmt.Sprintf("Review by %s%s on %sPR %s: %s", author, state, your, FormatGithubItemTitle(b.Repo, b.Number, title, 80), shortFirstLine(b.Body, 96))
 		body = some(b.Body)
 	case MailboxEventBodyGithubReviewComment:
 		itemKind := itemKindPhrase(b.ItemKind)
@@ -1210,7 +1210,7 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		author := escapeUntrusted(b.Author)
 		your := mailboxYour(b.Recipient)
 		header = fmt.Sprintf("Review comment on %s%s %s \"%s\" by %s:", your, itemKind, reference, title, author)
-		transcriptLine = fmt.Sprintf("Review comment on %s%s %s by %s: %s", your, itemKind, FormatGithubItemTitle(b.Repo, b.Number, title, 80), author, shortFirstLine(b.Body, 96))
+		transcriptLine = fmt.Sprintf("Review comment by %s on %s%s %s: %s", author, your, itemKind, FormatGithubItemTitle(b.Repo, b.Number, title, 80), shortFirstLine(b.Body, 96))
 		body = some(b.Body)
 	case MailboxEventBodyGithubPullRequestLifecycle:
 		reference := itemReference(b.Repo, b.Number)

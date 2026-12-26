@@ -13,10 +13,10 @@
       "lines": [
         "Mailbox events:",
         "  - New PR #4623 (Model Rust built-in macro values for CQ07)",
-        "  - Comment on your PR #4623 (Model Rust built-in macro values for CQ07) by alice: Please check the ‹macro› case.",
+        "  - Comment by alice on your PR #4623 (Model Rust built-in macro values for CQ07): Please check the ‹macro› case.",
         "  - New issue #4624 (Per-unit resolution summary: shared tables, driver and Go producer (Milestone 1))",
-        "  - Review on your PR #4623 (Model Rust built-in macro values for CQ07) by bob (changes requested): Could you revise the error path?",
-        "  - Review comment on your PR #4623 (Model Rust built-in macro values for CQ07) by carol: This assertion needs a case.",
+        "  - Review by bob (changes requested) on your PR #4623 (Model Rust built-in macro values for CQ07): Could you revise the error path?",
+        "  - Review comment by carol on your PR #4623 (Model Rust built-in macro values for CQ07): This assertion needs a case.",
         "  - Your PR was merged by dana: #4623 (Model Rust built-in macro values for CQ07)",
         "  - Your PR was closed without merging: #4623 (Model Rust built-in macro values for CQ07)",
         "  - Your PR was merged: #4624 (PR without a known merger)",
@@ -45,7 +45,7 @@
         },
         {
           "summary": [
-            "Comment on your PR #4623 (Model Rust built-in macro values for CQ07) by alice: Please check the ‹macro› case."
+            "Comment by alice on your PR #4623 (Model Rust built-in macro values for CQ07): Please check the ‹macro› case."
           ],
           "body": []
         },
@@ -57,13 +57,13 @@
         },
         {
           "summary": [
-            "Review on your PR #4623 (Model Rust built-in macro values for CQ07) by bob (changes requested): Could you revise the error path?"
+            "Review by bob (changes requested) on your PR #4623 (Model Rust built-in macro values for CQ07): Could you revise the error path?"
           ],
           "body": []
         },
         {
           "summary": [
-            "Review comment on your PR #4623 (Model Rust built-in macro values for CQ07) by carol: This assertion needs a case."
+            "Review comment by carol on your PR #4623 (Model Rust built-in macro values for CQ07): This assertion needs a case."
           ],
           "body": []
         },

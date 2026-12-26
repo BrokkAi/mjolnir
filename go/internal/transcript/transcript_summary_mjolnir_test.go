@@ -339,6 +339,18 @@ func TestMjolnirSubscribeSummary(t *testing.T) {
 			t.Errorf("%s: %+v", output, p)
 		}
 	}
+	for _, tc := range []struct{ input, output, want string }{
+		{`{"target":"42"}`, `{"owner":"BrokkAi","repo":"mjolnir","number":42,"title":"Fix crash"}`, "mj_gh_subscribe BrokkAi/mjolnir#42 (Fix crash)"},
+		{`{"target":"BrokkAi/other#42"}`, result, "mj_gh_subscribe BrokkAi/other#42 (Fix crash)"},
+		{`{"target":"https://github.com/BrokkAi/other/pull/42"}`, result, "mj_gh_subscribe BrokkAi/other#42 (Fix crash)"},
+		{`{"target":"BrokkAi/other#99"}`, result, "mj_gh_subscribe #42 (Fix crash)"},
+		{`{"target":"42"}`, `{"owner":"bad owner","repo":"mjolnir","number":42,"title":"Fix crash"}`, "mj_gh_subscribe #42 (Fix crash)"},
+	} {
+		call := newTranscriptTestCall("id", "mj-util.gh_subscribe").rawInput(tc.input).rawOutput(tc.output).build()
+		if p := ToolCallPresentation(call); p.Summary != tc.want || p.SourceKind != core.ToolSummarySourceKindRawOutput {
+			t.Errorf("%s / %s: got %+v, want %q", tc.input, tc.output, p, tc.want)
+		}
+	}
 	for _, output := range []string{`{"query":"open"}`, `{"number":42,"title":""}`, `{"number":42,"title":"ghp_123456789012345678901234567890123456"}`, `{"number":0,"title":"Bad"}`, `{"number":1.5,"title":"Bad"}`, `{"number":1e30,"title":"Bad"}`} {
 		call := newTranscriptTestCall("id", "mj-util.gh_subscribe").rawInput(`{"target":"42"}`).rawOutput(output).build()
 		if p := ToolCallPresentation(call); p.Summary != "mj_gh_subscribe #42" {
