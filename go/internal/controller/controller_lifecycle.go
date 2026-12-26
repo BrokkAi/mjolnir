@@ -3561,10 +3561,6 @@ func (c *Controller) destroyAfterVerifiedSourceWith(ctx context.Context, session
 	})
 }
 
-// checkoutKeptFailure opens the failure of a deferred cleanup that kept the
-// checkout because no verified recovery copy covers it.
-const checkoutKeptFailure = "deferred target cleanup kept the checkout: "
-
 // deferredCleanupRecoveryCopy decides whether a deferred cleanup may retire the
 // session's checkout. It returns the prerequisite of the verified recovery copy
 // that covers the checkout, or in kept the reason the checkout must stay. The
@@ -3610,7 +3606,7 @@ func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 	if err != nil {
 		return false
 	}
-	if strings.Contains(failure, checkoutKeptFailure) {
+	if session.KeptCheckout() {
 		// The cleanup asks the same question again, so the answer here is
 		// the answer a retry would get.
 		_, kept, err := deferredCleanupRecoveryCopy(session, &c.Config)
@@ -3707,7 +3703,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 				return err
 			}
 			if kept != "" {
-				return errors.New(checkoutKeptFailure + kept)
+				return errors.New(core.CheckoutKeptFailure + kept)
 			}
 			return retireSessionEnvironmentWithClonePrerequisite(
 				ctx,

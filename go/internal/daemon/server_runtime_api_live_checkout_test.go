@@ -11,6 +11,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -105,5 +106,112 @@ func refusesEveryCheckoutRead(t *testing.T, backend ApiBackend, id, log string, 
 		if len(commands) != 0 {
 			t.Errorf("%s ran commands on the %s session's target:\n%s", request.name, state, commands)
 		}
+	}
+}
+
+// A stopped session whose deferred cleanup kept its checkout, because no
+// verified recovery copy covers it, has its only complete copy of the work in
+// that checkout. Patch and bundle exports, diffs, file reads and branch
+// pushes all refuse and name the kept checkout, rather than export a
+// checkpoint that does not hold the work or tell the person to resume, which
+// runs the same refused cleanup. None of them runs a command on the target.
+// A session whose deferred cleanup is ordinary still exports its checkpoint
+// without touching the target (#3121).
+func TestAStoppedSessionWhoseCleanupKeptItsCheckoutNamesItInEveryRefusal(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	log := filepath.Join(t.TempDir(), "commands")
+	t.Setenv("MJ_TEST_STOPPED_LOCATOR_LOG", log)
+	installWindowsOrderingSSH(t, t.TempDir(), `#!/bin/sh
+for last; do :; done
+printf '%s\n' "$last" >> "$MJ_TEST_STOPPED_LOCATOR_LOG"
+case "$last" in *MJOLNIR-SSH-SESSION-STARTED*) echo MJOLNIR-SSH-SESSION-STARTED ;; esac
+`)
+	workspace, err := store.CreateWorkspace("kept checkout")
+	liveMust(t, err)
+	id := strings.Repeat("e", 32)
+	checkout := "/home/dev/checkout"
+	session := store.CheckpointTestSession(id)
+	session.WorkspaceID = workspace.ID
+	session.State = core.SessionStateStopped
+	session.TargetTemplateID = "podman-host"
+	session.Target = core.TargetLocatorSshPodman{Host: "host.test", ContainerID: "mj-kept-container", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	session.NoGithubCredentials = true
+	session.ProjectDirectory = &checkout
+	session.Project = &core.ProjectBundleSnapshot{
+		Bundle:           store.LocalBundle(checkout),
+		Identities:       map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityLocal{Root: checkout}},
+		PlainDirectories: []string{},
+	}
+	session.SetLastFailure(core.SessionFailureDeferredCleanup, "deferred target cleanup failed: deferred target cleanup kept the checkout: no verified recovery copy exists")
+	liveMust(t, store.SaveSession(&session))
+	ctx := t.Context()
+	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedLocatorExports{stoppedExports{record: session}})
+	for _, request := range []struct {
+		name string
+		run  func() error
+	}{
+		{"patch export", func() error {
+			_, err := backend.exportPatch(ctx, id)
+			return err
+		}},
+		{"bundle export", func() error {
+			_, err := backend.bundle(ctx, id)
+			return err
+		}},
+		{"diff", func() error {
+			_, err := backend.diff(ctx, id, server.DiffOptions{})
+			return err
+		}},
+		{"file read", func() error {
+			fetched, err := backend.readFile(ctx, id, "README.md", checkpoint.FetchMode{})
+			if err == nil {
+				_ = fetched.Close()
+			}
+			return err
+		}},
+		{"branch push", func() error {
+			_, err := backend.pushBranch(ctx, id, "topic", stagingCounter{controlStager{staged: new(atomic.Int64)}})
+			return err
+		}},
+	} {
+		liveMust(t, os.WriteFile(log, nil, 0o600))
+		err := request.run()
+		commands, readErr := os.ReadFile(log)
+		liveMust(t, readErr)
+		reason, refused := exportErrorReason(t, err)
+		if !refused || !strings.Contains(reason, "checkout that cleanup kept") || !strings.Contains(reason, "mj-kept-container") || strings.Contains(reason, "resume it first") {
+			t.Errorf("%s of a session whose cleanup kept its checkout: got %v, want a refusal naming the kept checkout", request.name, err)
+		}
+		if len(commands) != 0 {
+			t.Errorf("%s ran commands on the kept target:\n%s", request.name, commands)
+		}
+	}
+
+	// Ordinary deferred cleanup: a verified recovery copy covers the
+	// checkout, so the exports read it and never address the target.
+	archive := controller.WriteNetworkCheckpointArchive(t.TempDir(), id, 1)
+	session.Checkpoint = &archive
+	session.LastError, session.LastFailure = nil, nil
+	liveMust(t, store.SaveSession(&session))
+	backend = NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedLocatorExports{stoppedExports{record: session}})
+	liveMust(t, os.WriteFile(log, nil, 0o600))
+	_, patchErr := backend.exportPatch(ctx, id)
+	_, bundleErr := backend.bundle(ctx, id)
+	commands, err := os.ReadFile(log)
+	liveMust(t, err)
+	for _, err := range []error{patchErr, bundleErr} {
+		if err != nil && strings.Contains(err.Error(), "kept") {
+			t.Errorf("an export of a session with a verified recovery copy named a kept checkout: %v", err)
+		}
+	}
+	// The fixture's checkpoint has no commits, so reaching this refusal
+	// shows the bundle was made from the checkpoint.
+	if bundleErr == nil || !strings.Contains(bundleErr.Error(), "no commits beyond the session base") {
+		t.Errorf("the bundle export of a session with a verified recovery copy did not read it: %v", bundleErr)
+	}
+	if len(commands) != 0 {
+		t.Errorf("an export of a session with a verified recovery copy ran commands on its target:\n%s", commands)
 	}
 }

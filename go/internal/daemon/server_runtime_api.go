@@ -3411,13 +3411,18 @@ func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string, co
 
 // Refuse a request that needs the session's checkout when the session has
 // none to read (core.SessionRecord.HasLiveCheckout), rather than run a command
-// on a target that no longer holds its work or cannot be addressed at all.
+// on a target that no longer holds its work or cannot be addressed at all. A
+// session whose cleanup kept its checkout is told where that checkout is,
+// since Resume would refuse too.
 func (a *ApiBackend) requireLiveTarget(sessionID string) error {
 	record, found := a.exports.SessionRecord(sessionID)
 	if !found {
 		return core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
 	if !record.HasLiveCheckout() {
+		if record.KeptCheckout() {
+			return record.KeptCheckoutRefusal()
+		}
 		if _, life, _, found := a.exports.ChildParkSnapshot(sessionID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
 			return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", sessionID, sessionID)
 		}
@@ -6642,6 +6647,9 @@ func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.
 		}
 		return server.ExportPatch{Bytes: bytes, Notice: nil}, nil
 	}
+	if record.KeptCheckout() {
+		return server.ExportPatch{}, record.KeptCheckoutRefusal()
+	}
 	checkpointed, _, err := a.exports.CheckpointForExport(ctx, record)
 	if err != nil {
 		return server.ExportPatch{}, server.ExportErrorFailed{Err: err}
@@ -6837,8 +6845,12 @@ func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.Bundl
 		return server.BundleExport{}, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
 	// A session with no checkout has only its stored checkpoint, which
-	// is rebuilt into a scratch checkout and bundled from there.
+	// is rebuilt into a scratch checkout and bundled from there, unless
+	// cleanup kept its checkout because the checkpoint does not cover it.
 	if !record.HasLiveCheckout() {
+		if record.KeptCheckout() {
+			return server.BundleExport{}, record.KeptCheckoutRefusal()
+		}
 		checkpointed, _, err := a.exports.CheckpointForExport(ctx, record)
 		if err != nil {
 			return server.BundleExport{}, server.ExportErrorFailed{Err: err}

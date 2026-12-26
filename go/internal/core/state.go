@@ -3438,10 +3438,41 @@ func (r *SessionRecord) HasPollableTarget() bool {
 // locator of a host that was removed or a target that is gone; neither
 // target holds a checkout this session may still read. Every reader of a
 // session's checkout asks here: patch and bundle exports of a session without
-// one read its checkpoint; diffs, file reads, branch pushes, git status and
-// the export layout are refused; the dashboard offers and probes accordingly.
+// one read its checkpoint, unless cleanup kept its checkout (KeptCheckout);
+// diffs, file reads, branch pushes, git status and the export layout are
+// refused; the dashboard offers and probes accordingly.
 func (r *SessionRecord) HasLiveCheckout() bool {
 	return r.Target != nil && r.State.IsActive()
+}
+
+// CheckoutKeptFailure is how the failure a deferred target cleanup records
+// (SessionFailureDeferredCleanup) names a checkout it kept because no
+// verified recovery copy covers it.
+const CheckoutKeptFailure = "deferred target cleanup kept the checkout: "
+
+// KeptCheckout reports whether the deferred cleanup of this stopped session's
+// target kept its checkout because no verified recovery copy covers it. That
+// checkout is then the only complete copy of the session's work, but it is
+// still no live checkout: the cleanup has stopped the target and closed it to
+// workers, and Resume runs the same cleanup first. Exports and checkout reads
+// therefore refuse with KeptCheckoutRefusal instead of reading a checkpoint
+// that lacks the work, and the cleanup is not retried until a verified
+// recovery copy covers the checkout.
+func (r *SessionRecord) KeptCheckout() bool {
+	fact := r.lastFailure()
+	return r.State == SessionStateStopped && r.Target != nil && fact != nil && fact.Kind == SessionFailureDeferredCleanup &&
+		strings.Contains(fact.Text, CheckoutKeptFailure)
+}
+
+// KeptCheckoutRefusal is the refusal of an export or checkout read of a
+// session whose cleanup kept its checkout (KeptCheckout). It names the
+// target and, for a container or instance, the resource that holds the
+// checkout, so the person can copy the work out before Destroy deletes it.
+func (r *SessionRecord) KeptCheckoutRefusal() Refusal {
+	if resource := RecoveryResource(r.Target); resource != "" {
+		return RefusalPreconditionf("The only complete copy of session %s's work is the checkout that cleanup kept in %s on its stopped target %s, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which deletes it.", r.ID, resource, r.TargetTemplateID)
+	}
+	return RefusalPreconditionf("The only complete copy of session %s's work is the checkout that cleanup kept on its stopped target %s, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which deletes it.", r.ID, r.TargetTemplateID)
 }
 
 // BorrowedRecoveryRefusal is why a sub-agent that works in another session's
