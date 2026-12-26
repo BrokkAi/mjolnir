@@ -54,7 +54,7 @@ func TestBuilderUsesStableIDsAfterLastUserAndUTF8Boundaries(t *testing.T) {
 func TestLiveAndSeededMessageIDsResolveToTheSameTranscriptItem(t *testing.T) {
 	live := DefaultContextHistory()
 	liveID := "msg_011CgihPmwyh6hJGX2Azu5L5"
-	live.Assistant(&liveID, 42, "Choose?")
+	live.Assistant(&liveID, 42, "Choose?", "")
 	if got, ok := TranscriptStableID(live.Messages[0].ID); !ok || got != "agent:msg_011CgihPmwyh6hJGX2Azu5L5" {
 		t.Fatalf("live = %q, %v", got, ok)
 	}
@@ -63,7 +63,7 @@ func TestLiveAndSeededMessageIDsResolveToTheSameTranscriptItem(t *testing.T) {
 		t.Fatalf("seeded = %q, %v", got, ok)
 	}
 	fallback := DefaultContextHistory()
-	fallback.Assistant(nil, 42, "Choose?")
+	fallback.Assistant(nil, 42, "Choose?", "")
 	if fallback.Messages[0].ID != "agent:42" {
 		t.Fatalf("fallback id = %q", fallback.Messages[0].ID)
 	}

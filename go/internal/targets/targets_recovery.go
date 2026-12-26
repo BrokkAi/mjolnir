@@ -76,8 +76,12 @@ func RecoverCheckoutPlan(
 		}
 	}
 	commands, err := CloneCommands(&missing, workspace, githubToken, func(args []string) core.CommandSpec {
-		return core.LocatorCommand(core.SshTrafficClassBulk, locator, core.InEnglishAt(locator, args)).
+		command := core.LocatorCommand(core.SshTrafficClassBulk, locator, core.InEnglishAt(locator, args)).
 			WithWritesPathAt(locator, workspace)
+		if locator.Kind == core.TargetsTargetLocatorLocalBare {
+			command = checkoutStepOnThisMachine(command)
+		}
+		return command
 	})
 	if err != nil {
 		return core.CommandPlan{}, err
