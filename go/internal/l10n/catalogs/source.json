@@ -2574,7 +2574,8 @@
         "internal/client/transcript.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/core/elicitation.go",
-        "internal/core/transcript.go"
+        "internal/core/transcript.go",
+        "internal/review/review.go"
       ]
     },
     "%s\nRunning · %s": {
@@ -4036,6 +4037,16 @@
     ", disabled": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "- Finding: %s": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
+    "- Finding: %s\n  Reason: %s": {
+      "in": [
+        "internal/review/review.go"
       ]
     },
     "--after-seq and --limit require --session": {
@@ -30172,6 +30183,11 @@
     "… [truncated]": {
       "in": [
         "internal/client/transcript.go"
+      ]
+    },
+    "…[overrides truncated]…": {
+      "in": [
+        "internal/review/review.go"
       ]
     },
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": {

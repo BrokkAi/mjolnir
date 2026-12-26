@@ -1114,6 +1114,8 @@
     },
     "+%d more": "+%d más",
     ", disabled": ", desactivado",
+    "- Finding: %s": "- Hallazgo: %s",
+    "- Finding: %s\n  Reason: %s": "- Hallazgo: %s\n  Motivo: %s",
     "--after-seq and --limit require --session": "--after-seq y --limit requieren --session",
     "--auto-replace requires --spot and --runtime podman": "--auto-replace requiere --spot y --runtime podman",
     "--bundle ID or --project-directory PATH": "--bundle ID o --project-directory PATH",
@@ -6399,6 +6401,7 @@
     "wrote %d bytes to %s": "se escribieron %d bytes en %s",
     "zone %s is outside the requested regions": "la zona %s está fuera de las regiones solicitadas",
     "… [truncated]": "… [truncado]",
+    "…[overrides truncated]…": "…[anulaciones truncadas]…",
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": "←/→ pestañas · ↑/↓ sesiones · Enter abrir · Esc cerrar"
   },
   "name": "Español"

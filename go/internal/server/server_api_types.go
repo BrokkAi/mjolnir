@@ -718,8 +718,10 @@ type LaunchTarget struct {
 	// RequiresProjectDirectory is whether this target needs an existing
 	// project directory on its machine instead of provisioning repositories
 	// into a workspace.
-	RequiresProjectDirectory bool               `json:"requires_project_directory"`
-	Availability             LaunchAvailability `json:"availability"`
+	RequiresProjectDirectory bool `json:"requires_project_directory"`
+	// OffersAttachedDirectories reports whether launch can attach host directories.
+	OffersAttachedDirectories bool               `json:"offers_attached_directories"`
+	Availability              LaunchAvailability `json:"availability"`
 	// UnavailableReason is the daemon's launch-availability reason.
 	UnavailableReason *string `json:"unavailable_reason,omitempty" serde:"default"`
 	// RuntimeMissing is whether the target's runtime (Docker, Podman) is not

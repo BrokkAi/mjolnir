@@ -322,6 +322,14 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 		// The startup queue owns this retry and reports it, so the lifecycle
 		// does not report each attempt as a failure of its own.
 		result, err = r.runLifecycle(ctx, childSessionID, lifecycleKindPark, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
+			// The stage-reporting executor is the one that gives up and
+			// retakes this lifecycle's handoff admission.
+			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			syncExclusion, err := takeFreeSyncSlot(ctx, &executor, state.sessionGate().ProjectMemorySyncSlot(sessionID))
+			if err != nil {
+				return nil, core.RetryScheduled(err)
+			}
+			defer syncExclusion.Release()
 			stopped, err := work(ctx, state, sessionID, control, admission)
 			return stopped, core.RetryScheduled(err)
 		})
@@ -340,6 +348,34 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 		panic("a park returns its worker's reservation outcome")
 	}
 	return parked.value, nil
+}
+
+// takeFreeSyncSlot takes the session's sync slot for a failed start, which
+// stops the child's worker: the sync that started when the child attached may
+// still be running, and the stop must not break it. The stop waits for that
+// sync to end rather than cancel it. The wait has no bound of its own, so it
+// runs without daemon handoff admission.
+func takeFreeSyncSlot(ctx context.Context, executor core.CommandExecutor, slot *core.ProjectMemorySyncSlot) (*core.ProjectMemorySyncGuard, error) {
+	for {
+		if guard, free := slot.TryExclusive(); free {
+			return guard, nil
+		}
+		if err := executor.BeginResumableWork(); err != nil {
+			return nil, err
+		}
+		// The wait is for a slot, so it does not count against a deadline.
+		slotWait := executor.PauseDeadline()
+		wait, finish := core.CommandExecutorCancellationContext(ctx, executor, "wait for live sync before stopping the failed sub-agent")
+		err := slot.WaitAvailable(wait)
+		finish(&err)
+		slotWait.End()
+		if readmit := executor.EndResumableWork("stop the failed sub-agent after live sync"); readmit != nil {
+			return nil, readmit
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
 }
 
 // prepareUnparkWorker stages the worker a wake needs, on the joinable

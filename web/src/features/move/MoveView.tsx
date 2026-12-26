@@ -6,7 +6,6 @@ import {
   isSummaryRow,
   normalizeMountAccess,
   serializeAdditionalMount,
-  type AdditionalMount,
   type ExistingCheckpointSummary,
   type MovePreparation,
   type MoveSelection,
@@ -22,7 +21,7 @@ import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } f
 import { ContainerUpgradeReview, upgradeContainerAction } from '../lifecycle/ContainerUpgradeReview';
 import { BlockerList, UntrackedLists, countUntracked, operationsLeftBehind } from '../lifecycle/UntrackedLists';
 import { visiblePath } from '../../visibleText';
-import { MountsEditor } from '../new-session/MountsEditor';
+import { activeMounts, DirectoriesLeftOut, type MountDraft, mountDrafts, MountDraftEditor, omittedSources } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
 import {
@@ -146,13 +145,17 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const catalogRevision = useMemo(() => JSON.stringify(eligibleProfiles
     .map(profile => [profile.id, profile.harness_kind, profile.capabilities_key])
     .sort((a, b) => a[0].localeCompare(b[0]))), [eligibleProfiles]);
-  const [mounts, setMounts] = useState<AdditionalMount[]>([]);
+  const [drafts, setDrafts] = useState<MountDraft[]>([]);
   const destinationTarget = useMemo(
     () => meta?.targets.find(target => target.id === targetId),
     [meta, targetId],
   );
   // Only a bare target requires a project directory. It cannot attach others, so edits wait for another target.
   const bareDestination = !!destinationTarget?.requires_project_directory;
+  // A Nitro sandbox attaches none either, but the session keeps its saved ones for a later Move, so they can only be removed.
+  const removeOnly = !!destinationTarget && !bareDestination && !destinationTarget.offers_attached_directories;
+  const mounts = useMemo(() => activeMounts(drafts, removeOnly), [drafts, removeOnly]);
+  const omitted = removeOnly ? omittedSources(mounts, drafts) : [];
   const hasMounts = !bareDestination && mounts.length > 0;
   const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision }, { hasMounts });
   const { profileOffered } = picker;
@@ -207,10 +210,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     setTargetId(compatible.includes(target) ? target : (compatible[0] ?? detail.target_id));
     const profile = retry?.destination_profile_id || detail.profile_id;
     picker.chooseProfile(profiles.some(item => item.id === profile) ? profile : (profiles[0]?.id ?? ''));
-    // A Move to a bare target records no directories, which is not a choice to remove the saved ones.
-    const retryTarget = meta.targets.find(item => item.id === retry?.destination_target_template_id);
-    const chosenMounts = retryTarget?.requires_project_directory ? undefined : retry?.destination_additional_mounts;
-    setMounts((chosenMounts ?? detail.additional_mounts ?? []).map(normalizeMountAccess));
+    setDrafts(mountDrafts((detail.additional_mounts ?? []).map(normalizeMountAccess)));
     setDelegationEdit(undefined);
     setQueueChoice(retry?.queue === 'start' ? 'start' : 'discard');
   }, [detail, meta, profiles, destinationKey]);
@@ -276,7 +276,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     invalidate();
   };
 
-  const mountsIncomplete = !retained && !bareDestination && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  const mountsIncomplete = !retained && !bareDestination && !removeOnly && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
 
   const invalidate = useCallback(() => {
     prepareController.current?.abort();
@@ -574,8 +574,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 {retained.selection.skip_keep_paths?.map(path => (
                   <p key={path}>{t('Skip')} {path}</p>
                 ))}
+                {removeOnly && <DirectoriesLeftOut sources={retained.destination_additional_mounts.map(mount => mount.source)} />}
                 {retained.destination_additional_mounts.map((mount, index) => (
-                  <p key={index}>{mount.source} → {mount.destination} ({normalizeMountAccess(mount).access})</p>
+                  <p key={index} className="whitespace-pre-wrap break-all">{visiblePath(mount.source)} → {visiblePath(mount.destination)} ({normalizeMountAccess(mount).access})</p>
                 ))}
               </div>
             ) : <>
@@ -686,17 +687,22 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </div>
               )}
 
-              {!bareDestination && (
+              {!bareDestination && (!removeOnly || mounts.length > 0 || omitted.length > 0) && (
                 <details className="border-t border-line pt-3" open>
                   <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
                   <div className="mt-2">
-                    <MountsEditor
-                      mounts={mounts}
-                      onChange={next => {
-                        setMounts(next);
-                        invalidate();
-                      }}
-                    />
+                    {removeOnly && <DirectoriesLeftOut sources={omitted} />}
+                    {(!removeOnly || mounts.length > 0) && (
+                      <MountDraftEditor
+                        drafts={drafts}
+                        removeOnly={removeOnly}
+                        mounts={mounts}
+                        onChange={next => {
+                          setDrafts(next);
+                          invalidate();
+                        }}
+                      />
+                    )}
                   </div>
                 </details>
               )}

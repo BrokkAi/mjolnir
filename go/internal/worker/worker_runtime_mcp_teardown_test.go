@@ -22,7 +22,7 @@ func startTeardownMCP(t *testing.T, root, socket string, relay *RelayCell) (func
 		g := utilMCPTestService(t, root, relay, newDispatchWakeChannel())
 		return g.Shutdown, g.stopped
 	}
-	endpoint, err := subagentsOpenEndpoint(root, relay, nil, false, nil)
+	endpoint, err := subagentsOpenEndpoint(root, relay, nil, nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func TestAbandonedACPSetupClosesMCPSockets(t *testing.T) {
 	setup, err := buildACPSetup(acpPreparationSetup{
 		root: root, relay: relay, config: launchConfig(root),
 		gitSetup:        &gitSetup{path: filepath.Join(root, "setup")},
-		sharedSubagents: newSharedSubagents(nil), subagentRole: &role,
+		sharedSubagents: newSharedSubagents(nil, nil), subagentRole: &role,
 		dispatchWake: newDispatchWakeChannel(),
 	})
 	if err != nil {
