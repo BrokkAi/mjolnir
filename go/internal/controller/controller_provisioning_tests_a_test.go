@@ -1166,7 +1166,7 @@ func TestALaunchFailureNamesWhereMjolnirFoundTheRejectedKey(t *testing.T) {
 		{"a Codex env_key", core.HarnessKindCodex, map[string]string{"config.toml": codexConfig}, map[string]string{"MY_KEY": "s3cret-process"}, nil, nil,
 			"Update MY_KEY in the environment Mjolnir started with and run `mj daemon restart`. Then retry the launch."},
 		{"a key saved in DSH", core.HarnessKindDsh, map[string]string{".credentials.yaml": dshStore}, map[string]string{"DEEPSEEK_API_KEY": "s3cret-process"}, map[string]string{"DEEPSEEK_API_KEY": "s3cret-profile"}, nil,
-			"Update DEEPSEEK_API_KEY in DSH's Models settings. Then retry the launch."},
+			"Update DEEPSEEK_API_KEY in DSH's Models settings for its home, HOME. Then retry the launch."},
 		{"DSH's exported key", core.HarnessKindDsh, map[string]string{".env": "DEEPSEEK_API_KEY=s3cret-dotenv\n"}, map[string]string{"DEEPSEEK_API_KEY": "s3cret-process"}, map[string]string{"DEEPSEEK_API_KEY": "s3cret-profile"}, nil,
 			"Update DEEPSEEK_API_KEY in the environment Mjolnir started with and run `mj daemon restart`. Then retry the launch."},
 		{"DSH's .env", core.HarnessKindDsh, map[string]string{".env": "DEEPSEEK_API_KEY=s3cret-dotenv\n"}, nil, map[string]string{"DEEPSEEK_API_KEY": "s3cret-profile"}, nil,

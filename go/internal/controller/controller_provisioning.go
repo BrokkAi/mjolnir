@@ -1603,7 +1603,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		case core.ValueOriginSecret:
 			return "secret " + name, "in Mjolnir's secrets file, " + core.SecretsPath()
 		case core.ValueOriginDshStore:
-			return name, "in DSH's Models settings"
+			return name, fmt.Sprintf("in DSH's Models settings for its home, %s", profile.Home)
 		case core.ValueOriginDshDotenv:
 			return name, fmt.Sprintf("in the .env file in DSH's home, %s", profile.Home)
 		case core.ValueOriginSignIn:
