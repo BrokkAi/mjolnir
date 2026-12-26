@@ -4928,26 +4928,27 @@ func restoreRemoteWorkspaceConfiguration(runner GitCommandRunner, repository str
 }
 
 // ensureBranchAvailableForCheckout refuses to move a checkout onto a branch
-// owned by another worktree.
+// owned by another worktree, through its HEAD or its unfinished rebase or
+// bisect. The checkout's own HEAD and operations do not count.
 //
 // `git checkout -B` permits this on some Git versions, leaving one branch
 // attached to two worktrees. The restore path must detect that before it
 // fetches or changes the destination checkout.
 func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string, branch string) error {
-	current, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "--short", "HEAD"}, nil)
+	ref := "refs/heads/" + branch
+	// The full name: `--short` writes heads/<branch> when a tag has its name.
+	current, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
 	if err != nil {
 		return err
 	}
-	if current.Status == 0 {
-		name, err := trimOutput(current.Stdout, "decode current restore branch")
-		if err != nil {
-			return err
-		}
-		if name == branch {
-			return nil
-		}
-	} else if current.Status != 1 {
+	if current.Status != 0 && current.Status != 1 {
 		return gitFailure("read current restore branch", &current)
+	}
+	// The worktree list names the branch once for this checkout when its
+	// HEAD does.
+	own := 0
+	if current.Status == 0 && strings.TrimSpace(string(current.Stdout)) == ref {
+		own = 1
 	}
 
 	// Git 2.31 has no `worktree list -z`. A branch line holds a ref name,
@@ -4982,10 +4983,13 @@ func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string
 		}
 		return !dir.Linked || filepath.Base(dir.Path) != filepath.Base(gitDir)
 	})
-	branchField := "branch refs/heads/" + branch
-	if heldElsewhere || slices.ContainsFunc(bytes.Split(worktrees.Stdout, []byte("\n")), func(field []byte) bool {
-		return string(field) == branchField
-	}) {
+	listed := 0
+	for _, field := range bytes.Split(worktrees.Stdout, []byte("\n")) {
+		if string(field) == "branch "+ref {
+			listed++
+		}
+	}
+	if heldElsewhere || listed > own {
 		return fmt.Errorf("restore committed branch: branch %s is checked out in another worktree",
 			gitRustDebugString(branch))
 	}
