@@ -247,6 +247,10 @@ func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, st
 // report the limit comes first, and one that only received a chunk drawing
 // nothing gives way to the next. A reply that began before the turn is not
 // read, since its text from before the prompt cannot be told apart.
+//
+// A reply written again after the turn ended hides when it last wrote in the
+// turn. Only the reply that began at P is still known to have drawn at or
+// after P, so it is read, after the others; an earlier one is not.
 func messages(snapshot *core.ManagedSessionSnapshot) []string {
 	turn, found := continuationEndedTurn(snapshot)
 	if !found {
@@ -275,9 +279,22 @@ func messages(snapshot *core.ManagedSessionSnapshot) []string {
 		floor = max(floor, item.Position)
 		replies = append(replies, reply{item.Position, item.Seq(), text})
 	}
-	replies = slices.DeleteFunc(replies, func(r reply) bool { return r.seq < floor })
+	late := func(r reply) bool { return r.seq >= turn.CompletedOrdinal }
+	replies = slices.DeleteFunc(replies, func(r reply) bool {
+		if late(r) {
+			return r.position != floor
+		}
+		return r.seq < floor
+	})
+	// A reply written after the turn ended is read last.
+	written := func(r reply) uint64 {
+		if late(r) {
+			return 0
+		}
+		return r.seq
+	}
 	slices.SortFunc(replies, func(a, b reply) int {
-		return cmp.Or(cmp.Compare(b.seq, a.seq), cmp.Compare(b.position, a.position))
+		return cmp.Or(cmp.Compare(written(b), written(a)), cmp.Compare(b.position, a.position))
 	})
 	if len(replies) == 0 {
 		replies = []reply{{}}
