@@ -28632,12 +28632,12 @@
     },
     "the daemon's capacity service is not running": {
       "in": [
-        "internal/daemon/server_runtime_run.go"
+        "internal/daemon/daemon_views.go"
       ]
     },
     "the daemon's quota service is not running": {
       "in": [
-        "internal/daemon/server_runtime_run.go"
+        "internal/daemon/daemon_views.go"
       ]
     },
     "the daemon's view of this session is %s": {
