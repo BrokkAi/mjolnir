@@ -159,14 +159,16 @@ func TestASessionIsDiskFullOnlyWhenOneOfItsOwnFilesystemsIs(t *testing.T) {
 	session := core.TargetLocatorSshBare{Host: host, Workspace: "/home/jonathan/Projects/app/.mj/clones/abc"}
 	elsewhere := core.TargetLocatorSshBare{Host: host, Workspace: "/srv/work/abc"}
 	RecordSamples(storageSample(host, 40<<30, 0), nowEpochSeconds())
-	_, problem, ok := WorkerRestartProblem(session, "abc", nil)
+	sessionPaths := core.SessionStoragePathsOf(session, "abc", nil)
+	_, problem, ok := WorkerRestartProblem(&sessionPaths)
 	if !ok {
 		t.Fatal("the session's full filesystem was not reported")
 	}
 	if !strings.HasPrefix(problem, "disk full: session-3260 has 0 B free on /home/jonathan/Projects") {
 		t.Fatal(problem)
 	}
-	if _, problem, ok := WorkerRestartProblem(elsewhere, "abc", nil); ok {
+	elsewherePaths := core.SessionStoragePathsOf(elsewhere, "abc", nil)
+	if _, problem, ok := WorkerRestartProblem(&elsewherePaths); ok {
 		t.Fatalf("a session elsewhere is reported full: %s", problem)
 	}
 }

@@ -519,33 +519,12 @@ func FullProblem(host string, paths []string) (string, bool) {
 // session's worker and harness write to is full: its worker root (journal,
 // staged worker), workspace, staged profile home or `/tmp`. Recovery waits
 // on exactly this, because a restart needs room on all of them.
-func WorkerRestartProblem(locator core.TargetLocator, sessionID string, workspace *string) (host string, problem string, ok bool) {
-	paths := core.SessionStoragePathsOf(locator, sessionID, workspace)
+func WorkerRestartProblem(paths *core.SessionStoragePaths) (host string, problem string, ok bool) {
 	problem, ok = FullProblem(paths.Host, paths.All())
 	if !ok {
 		return "", "", false
 	}
 	return paths.Host, problem, true
-}
-
-// SessionProblemIn is the sentence a session shows instead of "unreachable"
-// while one of its own filesystems is full. Use the same captured board as
-// the host rows.
-func SessionProblemIn(storage []core.TargetStorageView, session *core.SessionRecord) (string, bool) {
-	if session.Target == nil {
-		return "", false
-	}
-	var projectDirectory *string
-	if directory, ok := session.RecordCheckout().ProjectDirectory(); ok {
-		projectDirectory = &directory
-	}
-	paths := core.SessionStoragePathsOf(session.Target, session.ID, projectDirectory)
-	for i := range storage {
-		if storage[i].Host == paths.Host {
-			return storage[i].ProblemFor(paths.All())
-		}
-	}
-	return "", false
 }
 
 // TestStorageSample is one host with `/` holding the worker roots and

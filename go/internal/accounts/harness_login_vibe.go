@@ -29,7 +29,7 @@ type vibeSignInAttempt struct {
 func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, options LoginOptions) (err error) {
 	keyName, _ := profile.Kind.APIKeyVariable()
 	if options.CLI || options.Method != nil {
-		return l10n.NewError("Use `mj login --profile %[1]s` without --cli or --method to create a %[2]s key through Mistral sign-in.", id, keyName)
+		return l10n.NewError("Use `%[1]s` without --cli or --method to create a %[2]s key through Mistral sign-in.", core.MjCommand("login --profile "+id), keyName)
 	}
 	profileHome, err := core.ExpandLocal(profile.Home)
 	if err != nil {
@@ -104,11 +104,11 @@ func loginVibe(ctx context.Context, id string, profile *core.HarnessProfile, opt
 		case ctx.Err() != nil:
 			return l10n.NewError("Mistral sign-in cancelled.")
 		case errors.Is(wait.Err(), context.DeadlineExceeded):
-			return l10n.NewError("The Mistral sign-in link expired. Run `mj login --profile %s` for a new link.", id)
+			return l10n.NewError("The Mistral sign-in link expired. Run `%s` for a new link.", core.MjCommand("login --profile "+id))
 		case err != nil:
 			return l10n.NewError("Mistral did not complete sign-in (%s).", vibeSignInErrorDetail(err))
 		default:
-			return l10n.NewError("Mistral did not complete sign-in. Check the browser and run `mj login --profile %s` to try again.", id)
+			return l10n.NewError("Mistral did not complete sign-in. Check the browser and run `%s` to try again.", core.MjCommand("login --profile "+id))
 		}
 	}
 	if ctx.Err() != nil {

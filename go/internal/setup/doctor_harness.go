@@ -199,7 +199,7 @@ func setupTokenChecks(id string, profile *core.HarnessProfile, sites []core.Sess
 			checkID,
 			title,
 			l10n.F("The setup token stored at %s cannot be used: %s. Sessions of this profile start without it.", path, alternate(err)),
-			l10n.F("To store a new token, run `mj login --profile %s --setup-token`; if %s is a directory or a symbolic link, remove it first. If no session of this profile should use a stored token, remove it instead of storing a new one.", id, path),
+			l10n.F("To store a new token, run `%s`; if %s is a directory or a symbolic link, remove it first. If no session of this profile should use a stored token, remove it instead of storing a new one.", core.MjCommand("login --profile "+id+" --setup-token"), path),
 		)}
 	}
 	if !stored {
@@ -519,7 +519,7 @@ func LoginChecks(failures map[string]string) []DoctorCheck {
 			doctorCheckID("harness.login", id),
 			l10n.F("Harness profile %s login", id),
 			failures[id],
-			l10n.F("Run `mj login --profile %s`. Interrupted authentication-failed work continues when the new login reaches its worker.", id),
+			l10n.F("Run `%s`. Interrupted authentication-failed work continues when the new login reaches its worker.", core.MjCommand("login --profile "+id)),
 		))
 	}
 	return checks
@@ -850,7 +850,7 @@ func subagentPolicyCheck(config *core.Config) DoctorCheck {
 // it recommends a sign-in exactly when `mj login` would run one.
 func harnessLoginRemediation(id string, profile *core.HarnessProfile, loginSites []core.SessionSite) string {
 	if profile.Kind == core.HarnessKindVibe {
-		return l10n.F("Run `mj login --profile %s` to sign in to Mistral and save a key in the profile home.", id)
+		return l10n.F("Run `%s` to sign in to Mistral and save a key in the profile home.", core.MjCommand("login --profile "+id))
 	}
 	program, arguments, err := core.LoginCommand(profile, loginSites)
 	if err != nil {
@@ -860,13 +860,13 @@ func harnessLoginRemediation(id string, profile *core.HarnessProfile, loginSites
 		return l10n.F("%s Check %s.", core.ErrorChain(err)[0], profile.Home)
 	}
 	login := l10n.F(
-		"Run `mj login --profile %s`; it signs in through the harness's ACP flow or its CLI (`%s %s` against %s).",
-		id, program, strings.Join(arguments, " "), profile.Home,
+		"Run `%s`; it signs in through the harness's ACP flow or its CLI (`%s %s` against %s).",
+		core.MjCommand("login --profile "+id), program, strings.Join(arguments, " "), profile.Home,
 	)
 	if profile.Kind == core.HarnessKindOpenCode {
 		return l10n.F(
-			"%s Or export a provider key OpenCode reads, such as DEEPSEEK_API_KEY, and run `mj daemon restart`.",
-			login,
+			"%s Or export a provider key OpenCode reads, such as DEEPSEEK_API_KEY, and run `%s`.",
+			login, core.MjCommand("daemon restart"),
 		)
 	}
 	return login

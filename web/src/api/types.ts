@@ -1009,7 +1009,7 @@ export interface DecisionCard {
   headline: string; recommendation?: string; summary?: string; options: DecisionOption[];
   evidence?: DecisionEvidenceBlock[]; context_qa?: DecisionQA[];
   /** A review check-in cannot be dismissed. */
-  kind?: 'review_checkin'; review_root?: string; review_round?: number; review_id?: string;
+  kind?: 'review_checkin'; review_root?: string; review_root_name?: string; review_round?: number; review_id?: string;
   user_questions?: { question: string; asked_at_ms: number }[];
 }
 

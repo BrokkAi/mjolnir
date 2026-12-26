@@ -493,6 +493,9 @@ func ensureInspected(output *GitOutput) error {
 // checkout.
 
 type snapshotSubmoduleInspection struct {
+	// repository is the checkout inspected, from which unreadable names
+	// every folder Git cannot read in it and in its submodules.
+	repository            string
 	unreadable            *unreadableCheckoutError
 	dirty                 []string
 	unregistered          []string
@@ -509,18 +512,22 @@ type snapshotSubmoduleInspection struct {
 	submoduleUninspected bool
 }
 
-// Keep walking initialized modules so the structure audit recognizes their
-// Git directories even when a worktree scan has already blocked capture.
-func (i *snapshotSubmoduleInspection) recordUnreadable(err error) bool {
+// recordUnreadable keeps a refusal from Git, together with those already
+// recorded, so one blocker names each folder Git cannot read at any depth,
+// and returns any other error. Keep walking initialized modules so the
+// structure audit recognizes their Git directories even when a worktree scan
+// has already blocked capture.
+func (i *snapshotSubmoduleInspection) recordUnreadable(err error) error {
 	problem, ok := errors.AsType[*unreadableCheckoutError](err)
-	if ok && i.unreadable == nil {
-		i.unreadable = problem
+	if !ok {
+		return err
 	}
-	return ok
+	i.unreadable, err = unreadableTogether(i.repository, i.unreadable, problem)
+	return err
 }
 
 func inspectSnapshotSubmodules(runner GitCommandRunner, repository string, originOverride *string, managed bool) (snapshotSubmoduleInspection, error) {
-	var inspection snapshotSubmoduleInspection
+	inspection := snapshotSubmoduleInspection{repository: repository}
 	if err := inspectSnapshotCheckout(runner, repository, "", originOverride, managed, &inspection); err != nil {
 		return snapshotSubmoduleInspection{}, err
 	}
@@ -609,7 +616,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 		}
 		present, err := submoduleCheckedOut(checkout, path)
 		if err != nil {
-			if !inspection.recordUnreadable(err) {
+			if err := inspection.recordUnreadable(err); err != nil {
 				return err
 			}
 			inspection.submoduleUninspected = true
@@ -689,7 +696,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 		head := strings.TrimSpace(headText)
 		inspection.initialized = append(inspection.initialized, SnapshotSubmodule{Path: named, Commit: head})
 		files, err := untrackedPaths(runner, directory)
-		if err != nil && !inspection.recordUnreadable(err) {
+		if err := inspection.recordUnreadable(err); err != nil {
 			return err
 		}
 		for _, file := range files {
@@ -713,7 +720,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			dirty, err := statusDirty(runner, directory, []string{
 				"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none",
 			}, false, "inspect submodules")
-			if err != nil && !inspection.recordUnreadable(err) {
+			if err := inspection.recordUnreadable(err); err != nil {
 				return err
 			}
 			tips, err := snapshotGitlinkCommits(runner, checkout, path)
@@ -1024,7 +1031,9 @@ func (s *structuralInspection) admin(path string, root bool) error {
 		if !inside {
 			return err
 		}
-		s.unreadable = withUnreadableBelow(s.unreadable, problem)
+		if s.unreadable, err = unreadableTogether(s.repository, s.unreadable, problem); err != nil {
+			return err
+		}
 	}
 	for _, registration := range registrations {
 		// A registration that is a link is reported where it is, and read
