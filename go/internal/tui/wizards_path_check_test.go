@@ -103,8 +103,8 @@ func TestAWizardPathCheckEndsWhenItsDraftChanges(t *testing.T) {
 				t.Fatal("the wait is not shown")
 			}
 			edit(t, dashboard)
-			dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "", core.ManagedWorktreeOptions{}, false, errors.New("machine request cancelled"))
-			dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, false, nil)
+			dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "", core.ManagedWorktreeOptions{}, nil, errors.New("machine request cancelled"))
+			dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, nil, nil)
 			if action, ok := dashboard.TakePrerequisiteCheck(); ok {
 				t.Fatalf("the old answer went on to %s", wzDebug(action))
 			}

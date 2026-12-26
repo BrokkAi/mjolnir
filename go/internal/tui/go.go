@@ -369,14 +369,44 @@ func (d *DashboardState) goContext() []string {
 		}
 		// The recorded project, read when the session was registered, so it
 		// stays true after a later first commit.
-		if session.Project != nil && session.Project.PrimaryIsPlainDirectory() {
-			lines = append(lines, l10n.T("This conversation edits the folder directly: Mjolnir found no Git commit in it when it started."))
+		if reason, plain := session.Project.PrimaryPlainDirectory(); plain {
+			lines = append(lines, plainDirectoryHeader(reason))
 			if mode.Simple {
-				lines = append(lines, l10n.T("With Git installed, a first commit gives the next conversation its own checkout."))
+				lines = append(lines, plainDirectoryHint(reason))
 			}
 		}
 	} else if recipe := mode.Recipe; recipe != nil {
 		lines[0] = fmt.Sprintf("%s · %s · %s", lines[0], recipe.ProfileID, recipe.TargetID)
 	}
 	return lines
+}
+
+func plainDirectoryHeader(reason core.PlainDirectoryReason) string {
+	switch reason {
+	case core.PlainDirectoryNoRepository:
+		return l10n.T("This conversation edits the folder directly: Mjolnir found no Git repository for it when it started.")
+	case core.PlainDirectoryNoCommit:
+		return l10n.T("This conversation edits the folder directly: its checked-out Git branch had no commit when it started.")
+	case core.PlainDirectoryRepositoryUnusable:
+		return l10n.T("This conversation edits the folder directly: its .git file named a missing or damaged repository when it started.")
+	case core.PlainDirectoryGitUnavailable:
+		return l10n.T("This conversation edits the folder directly: Mjolnir could not run Git when it started.")
+	default:
+		return l10n.T("This conversation edits the folder directly: Mjolnir found no Git commit in it when it started.")
+	}
+}
+
+func plainDirectoryHint(reason core.PlainDirectoryReason) string {
+	switch reason {
+	case core.PlainDirectoryNoRepository:
+		return l10n.T("A first Git commit gives the next conversation its own checkout.")
+	case core.PlainDirectoryNoCommit:
+		return l10n.T("Making a commit, or checking out a branch that has one, gives the next conversation its own checkout.")
+	case core.PlainDirectoryRepositoryUnusable:
+		return l10n.T("Once that repository is restored or repaired, the next conversation gets its own checkout.")
+	case core.PlainDirectoryGitUnavailable:
+		return l10n.T("Once Mjolnir can run Git, a folder with a commit gives the next conversation its own checkout.")
+	default:
+		return l10n.T("With Git installed, a first commit gives the next conversation its own checkout.")
+	}
 }

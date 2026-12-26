@@ -2057,8 +2057,9 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	git(source, "switch", "-q", "main")
 	commitFile(t, source, "main.txt", []byte("main work\n"), "main work")
 	// Two adjacent entries for an ordinary root commit under the stashes, as
-	// a manual update-ref and a removed entry between them leave it.
-	git(source, "update-ref", "--create-reflog", "-m", "ordinary", "refs/stash", base)
+	// a manual update-ref and a removed entry between them leave it. The
+	// oldest has an empty message, so the reflog ends in a tab.
+	git(source, "update-ref", "--create-reflog", "refs/stash", base)
 	git(source, "update-ref", "-m", "side", "refs/stash", sideTip)
 	git(source, "update-ref", "-m", "ordinary again", "refs/stash", base)
 	git(source, "reflog", "delete", "--rewrite", "refs/stash@{1}")
@@ -2131,6 +2132,91 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	}
 	if gitLine(destination, "rev-parse", "refs/tags/side-tag") != gitLine(source, "rev-parse", "refs/tags/side-tag") {
 		t.Fatal("side-tag differs")
+	}
+}
+
+// An interrupted storeStash can leave refs/stash on a tree. Git then lists
+// none of the stashes under it, so capture fails, naming the ref and the
+// command that repairs it, rather than saving a stash stack without them.
+func TestManagedCloneSnapshotRefusesAStashRefOnATree(t *testing.T) {
+	t.Parallel()
+	const restore = "git reflog delete --updateref --rewrite refs/stash@{0}"
+	const remove = "git update-ref -d refs/stash"
+	for _, reflog := range []string{"none", "tree only", "over stashes"} {
+		directory := t.TempDir()
+		origin := filepath.Join(directory, "origin")
+		initializeRepository(t, origin)
+		commitFile(t, origin, "tracked.txt", []byte("base\n"), "base")
+		base := gitLine(origin, "rev-parse", "HEAD")
+		source := cloneRepository(t, directory, origin, "source")
+		tree := gitLine(source, "rev-parse", "HEAD^{tree}")
+		repair := remove
+		var previous string
+		switch reflog {
+		case "none":
+			git(source, "update-ref", "refs/stash", tree)
+		case "tree only":
+			git(source, "update-ref", "--create-reflog", "refs/stash", tree)
+		case "over stashes":
+			for _, content := range []string{"first stash\n", "second stash\n"} {
+				archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte(content))
+				git(source, "stash", "push", "-q", "-m", content)
+			}
+			previous = gitLine(source, "rev-parse", "refs/stash")
+			// storeStash's hop before it adds a repeated entry.
+			tree = gitLine(source, "rev-parse", "refs/stash^{tree}")
+			git(source, "update-ref", "refs/stash", tree)
+			repair = restore
+		}
+
+		_, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
+			ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(base),
+		})
+		if err == nil || !strings.Contains(err.Error(), "refs/stash names "+tree) || !strings.Contains(err.Error(), repair) {
+			t.Fatalf("reflog %s: capture error %v, want the repair %q", reflog, err, repair)
+		}
+		if previous != "" {
+			if got := gitLine(source, "rev-parse", "refs/stash@{1}"); got != previous {
+				t.Fatalf("refs/stash@{1} = %q, want %s", got, previous)
+			}
+		}
+	}
+}
+
+// A stash ref whose reflog has expired is still the stash `git stash apply`
+// uses, so a clone snapshot keeps it, as a workspace snapshot does.
+func TestManagedCloneSnapshotKeepsAStashRefWithoutReflogEntries(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	origin := filepath.Join(directory, "origin")
+	initializeRepository(t, origin)
+	commitFile(t, origin, "tracked.txt", []byte("base\n"), "base")
+	base := gitLine(origin, "rev-parse", "HEAD")
+	source := cloneRepository(t, directory, origin, "source")
+	archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte("stash retained by ref\n"))
+	git(source, "stash", "push", "-q", "-m", "retained stash")
+	stash := gitLine(source, "rev-parse", "refs/stash")
+	git(source, "reflog", "expire", "--expire=all", "refs/stash")
+	if got := gitLine(source, "stash", "list"); got != "" {
+		t.Fatalf("stash list %q", got)
+	}
+
+	snapshot, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
+		ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(base),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	destination := cloneRepository(t, directory, origin, "restored")
+	if err := RestoreGitSnapshot(SystemGit{}, destination, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if got := gitLine(destination, "rev-parse", "refs/stash"); got != stash {
+		t.Fatalf("restored stash %q, want %s", got, stash)
+	}
+	git(destination, "stash", "apply", "-q")
+	if got := archiveReadFile(t, filepath.Join(destination, "tracked.txt")); string(got) != checkedOut(t, destination, "tracked.txt", []byte("stash retained by ref\n")) {
+		t.Fatalf("tracked.txt = %q", got)
 	}
 }
 
