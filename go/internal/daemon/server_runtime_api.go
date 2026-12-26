@@ -183,9 +183,9 @@ type ExportRuntime interface {
 	// The in-memory record for a session, or `None` when the daemon holds
 	// none.
 	SessionRecord(sessionID string) (core.SessionRecord, bool)
-	// CandidatePlacement is the configuration that places launches and, when
-	// host names a session, that session's record, read together.
-	CandidatePlacement(host server.CandidateHost) (core.Config, core.SessionRecord, bool)
+	// CandidatePlacement is what a candidate check for host reads, in one
+	// snapshot.
+	CandidatePlacement(host server.CandidateHost) (CandidatePlacing, error)
 	// (Rust provides a default body.)
 	RuntimeProjection() (wiretypes.RuntimeProjection, bool, error)
 	// Whether a close the daemon admitted is still running for this session.
@@ -845,16 +845,39 @@ func (q *quotaWait) wait(ctx context.Context) error {
 // the profile catalogue's adopted copy of the configuration, which can lag
 // behind a runtime or profile just added or edited; the catalogue answers only
 // for capabilities.
-func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (core.Config, core.LaunchSite, error) {
-	config, record, found := a.exports.CandidatePlacement(host)
-	if host.SessionID == "" && host.TargetTemplateID == "" {
-		return config, core.ProfileOnlySite(core.ThisMachineOS()), nil
-	}
-	site, err := resolveCandidateSite(host, record, found, &config)
+//
+// The workspace a profile drawn for host opens is the session's, read from
+// the same snapshot, for a session host, and the one host describes for a
+// new session.
+func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (candidateCheck, error) {
+	placing, err := a.exports.CandidatePlacement(host)
 	if err != nil {
-		return core.Config{}, core.LaunchSite{}, err
+		return candidateCheck{}, err
 	}
-	return config, *site, nil
+	check := candidateCheck{config: placing.Config, bundle: placing.Bundle, attached: placing.Attached}
+	if host.SessionID == "" {
+		check.bundle, check.attached = host.Bundle(&check.config), host.HasAdditionalMounts
+	}
+	if host.SessionID == "" && host.TargetTemplateID == "" {
+		check.site = core.ProfileOnlySite(core.ThisMachineOS())
+		return check, nil
+	}
+	site, err := resolveCandidateSite(host, placing.Session, placing.Found, &check.config)
+	if err != nil {
+		return candidateCheck{}, err
+	}
+	check.site = *site
+	return check, nil
+}
+
+// candidateCheck is what filterEligibleProfiles checks profiles against: the
+// configuration that places the launch, where it runs, and the workspace it
+// opens (bundle nil for a folder), as core.WorkspaceLaunchRefusal reads it.
+type candidateCheck struct {
+	config   core.Config
+	site     core.LaunchSite
+	bundle   *core.ProjectBundle
+	attached bool
 }
 
 // resolveCandidateSite is where a profile chosen for host runs, read from
@@ -886,21 +909,44 @@ func resolveCandidateSite(host server.CandidateHost, record core.SessionRecord, 
 	return &site, nil
 }
 
-// CandidatePlacement reads the configuration and the session host names in
-// one owner snapshot. Resolving the site happens outside the lock, as a
-// target's secret references may need reading.
-func (r *RuntimeState) CandidatePlacement(host server.CandidateHost) (core.Config, core.SessionRecord, bool) {
-	type snapshot struct {
-		config core.Config
-		record core.SessionRecord
-		found  bool
-	}
-	held := withOwner(r, func(owner *runtimeStateOwner) snapshot {
+// CandidatePlacing is what a candidate check for a host reads: the
+// configuration that places launches and, when the host names a session,
+// that session's record (Found) and the workspace roots it opens
+// (core.SessionRecord.WorkspaceRoots).
+type CandidatePlacing struct {
+	Config   core.Config
+	Session  core.SessionRecord
+	Found    bool
+	Bundle   *core.ProjectBundle
+	Attached bool
+}
+
+// CandidatePlacement reads the configuration, the session host names and
+// its workspace in one owner snapshot. Resolving the site happens outside the
+// lock, as a target's secret references may need reading.
+func (r *RuntimeState) CandidatePlacement(host server.CandidateHost) (CandidatePlacing, error) {
+	return withOwner2(r, func(owner *runtimeStateOwner) (CandidatePlacing, error) {
 		ctl := owner.controller()
+		placing := CandidatePlacing{Config: ctl.Config}
 		record, found := ctl.State.Sessions.Get(host.SessionID)
-		return snapshot{ctl.Config, record, found}
+		if !found {
+			return placing, nil
+		}
+		checkout, err := ctl.State.Checkout(record.ID)
+		if err != nil {
+			return CandidatePlacing{}, err
+		}
+		placing.Session, placing.Found = record, true
+		bundle, attached := record.WorkspaceRoots(checkout, &placing.Config)
+		if bundle != nil {
+			// The record's project snapshot is shared; the check reads its
+			// own copy outside the lock.
+			copied := *bundle
+			bundle = &copied
+		}
+		placing.Bundle, placing.Attached = bundle, attached
+		return placing, nil
 	})
-	return held.config, held.record, held.found
 }
 
 // filterEligibleProfiles partitions ids into eligible profiles and those
@@ -920,10 +966,11 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 	V0 string
 	V1 string
 }, error) {
-	placing, site, siteErr := a.candidatePlacement(host)
+	check, siteErr := a.candidatePlacement(host)
 	if siteErr != nil {
 		return nil, nil, siteErr
 	}
+	placing, site := check.config, check.site
 	type profileKind = struct {
 		V0 string
 		V1 core.HarnessKind
@@ -937,7 +984,6 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		harness   core.HarnessKind
 		profile   core.HarnessProfile
 	}
-	bundle := host.Bundle(&placing)
 	var workspaceErr error
 	refusedCount := 0
 	eligible := make([]profileKind, 0, len(ids))
@@ -958,7 +1004,7 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		defer a.rejectedLogins.Unlock()
 		for _, id := range ids {
 			profileID, harness := id.V0, id.V1
-			if words, refused := core.WorkspaceLaunchRefusal(harness, bundle, host.HasAdditionalMounts); refused {
+			if words, refused := core.WorkspaceLaunchRefusal(harness, check.bundle, check.attached); refused {
 				workspaceErr = core.RefusalUnusableMsg(words)
 				refusedCount++
 				unavailable = append(unavailable, profileReason{profileID, words.English()})

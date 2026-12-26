@@ -62,9 +62,11 @@ func (b UploadBody) IntoParts() (io.Reader, func()) { return b.reader, b.abort }
 // profile is then checked by this machine's rules, and checked again where it
 // runs once its target is known.
 //
-// BundleID and HasAdditionalMounts describe a new session's workspace, so a
-// profile whose harness cannot open it is left out (core.WorkspaceLaunchRefusal).
-// They are empty for every other host.
+// A profile whose harness cannot open the host's workspace is left out
+// (core.WorkspaceLaunchRefusal). A session host's workspace is that
+// session's own roots (core.SessionRecord.WorkspaceRoots), which its
+// sub-agents, oracle and reviewers borrow. BundleID and HasAdditionalMounts
+// describe a new session's workspace; they are empty for every other host.
 type CandidateHost struct {
 	SessionID           string
 	TargetTemplateID    string

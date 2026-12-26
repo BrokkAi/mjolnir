@@ -576,3 +576,155 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 		})
 	}
 }
+
+// A sub-agent, oracle or reviewer borrows its parent's workspace, so a draw
+// for it leaves out Muse Code ACP when that workspace has more than one root,
+// read from the parent's own bundle snapshot and attached directories.
+func TestMuseWorkspaceSelectionForBorrowedChildren(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	root := core.CurrentDataLayout().Root()
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{
+		"muse":        core.NewHarnessProfile(core.HarnessKindMuse, filepath.Join(root, "muse")),
+		"muse-native": core.NewHarnessProfile(core.HarnessKindMuseNative, filepath.Join(root, "native", "muse")),
+	}
+	first, second := "example/first", "example/second"
+	config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "first", Repositories: []core.ProjectRepository{
+		{ID: "first", Github: &first, Destination: "first"},
+		{ID: "second", Github: &second, Destination: "second"},
+	}}
+	config.Bundles["single"] = core.ProjectBundle{PrimaryRepo: "first", Repositories: config.Bundles["project"].Repositories[:1]}
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "test"}}
+	config.Subagents.Straightforward = []core.SubagentChoice{{Model: "available-model"}}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("borrowed workspace")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := parityRuntimeState(t, loaded)
+	state.controllerLoader = controller.ControllerLoad
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	state.profileCatalog.Set(catalog)
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	backend = backend.WithProfileCatalog(catalog)
+	state.installReportBackend(&backend)
+
+	native := "muse-native"
+	parent := func(t *testing.T, bundle string, mounts []core.AdditionalMount) core.SessionRecord {
+		t.Helper()
+		created, err := state.startCreateSession(t.Context(), client.CreateSessionRequest{
+			WorkspaceID: workspace.ID, BundleID: bundle, TargetTemplateID: "podman", Title: bundle,
+			ProfileID: native, AdditionalMounts: mounts,
+			Subagents: &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return created.Session
+	}
+	policy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+	choices := []core.SubagentChoice{{Model: "available-model"}}
+	// Each draw must leave the ACP account out, whatever the ranking picks.
+	checkDraws := func(t *testing.T, host server.CandidateHost) {
+		t.Helper()
+		pool, err := backend.SubagentCandidates(t.Context(), host, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var offered []string
+		for _, candidate := range pool.Offered {
+			offered = append(offered, candidate.ProfileID)
+		}
+		if len(offered) != 1 || offered[0] != native {
+			t.Errorf("pool offered %v, unavailable %v", offered, pool.Unavailable)
+		}
+		reviewers, err := backend.ReviewerCandidates(t.Context(), host, nil)
+		if err != nil || len(reviewers.Offered) != 1 || reviewers.Offered[0].ProfileID != native {
+			t.Errorf("reviewer pool = %+v, %v", reviewers, err)
+		}
+		drawn := map[string]int{}
+		for range 8 {
+			spawn, err := server.ResolveSubagentPolicySelection(t.Context(), host, &backend, native, &policy, core.SubagentTaskTypeStraightforward)
+			if err != nil {
+				t.Fatal(err)
+			}
+			spawn.Reservation.Release()
+			oracle, err := server.ResolveOracleSelection(t.Context(), host, &backend, native, choices)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oracle.Reservation.Release()
+			drawn["spawn "+spawn.ProfileID]++
+			drawn["oracle "+oracle.ProfileID]++
+		}
+		if drawn["spawn "+native] != 8 || drawn["oracle "+native] != 8 {
+			t.Errorf("draws = %v", drawn)
+		}
+	}
+	extra := []core.AdditionalMount{{Source: root, Destination: "/extra", Access: core.MountAccessRo}}
+	t.Run("multi-repository bundle", func(t *testing.T) {
+		checkDraws(t, server.CandidateHost{SessionID: parent(t, "project", nil).ID})
+	})
+	t.Run("attached directory", func(t *testing.T) {
+		checkDraws(t, server.CandidateHost{SessionID: parent(t, "single", extra).ID})
+	})
+	t.Run("bundle edited after launch", func(t *testing.T) {
+		// The parent keeps the two repositories it launched with.
+		host := server.CandidateHost{SessionID: parent(t, "project", nil).ID}
+		withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			owner.controller().Config.Bundles["project"] = config.Bundles["single"]
+			return struct{}{}
+		})
+		defer withOwner(state, func(owner *runtimeStateOwner) struct{} {
+			owner.controller().Config.Bundles["project"] = config.Bundles["project"]
+			return struct{}{}
+		})
+		checkDraws(t, host)
+	})
+	t.Run("one root keeps the ACP account", func(t *testing.T) {
+		host := server.CandidateHost{SessionID: parent(t, "single", nil).ID}
+		pool, err := backend.SubagentCandidates(t.Context(), host, []core.HarnessKind{core.HarnessKindMuse})
+		if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != "muse" {
+			t.Fatalf("pool = %+v, %v", pool, err)
+		}
+	})
+	t.Run("only the ACP account offers the choice", func(t *testing.T) {
+		host := server.CandidateHost{SessionID: parent(t, "project", nil).ID}
+		acp := core.HarnessKindMuse
+		pinned := policy
+		pinned.Straightforward = &core.SubagentChoice{Model: "available-model", Harness: &acp}
+		spawn, err := server.ResolveSubagentPolicySelection(t.Context(), host, &backend, native, &pinned, core.SubagentTaskTypeStraightforward)
+		if err == nil {
+			spawn.Reservation.Release()
+			t.Fatalf("spawn drew %s; want a workspace refusal", spawn.ProfileID)
+		}
+		failure := server.ApiFailureFromError(t.Context(), err)
+		want := "reemplazo --subagent-straightforward de la sesión: El ACP de Muse Code admite una sola raíz de espacio de trabajo; usa un bundle de un solo repositorio sin directorios adjuntos"
+		if failure.Status != 409 || failure.Words.In(l10n.For("es")) != want {
+			t.Fatalf("spawn refusal = %+v (%q)", failure, failure.Words.In(l10n.For("es")))
+		}
+		oracle, err := server.ResolveOracleSelection(t.Context(), host, &backend, native, []core.SubagentChoice{*pinned.Straightforward})
+		if err == nil {
+			oracle.Reservation.Release()
+			t.Fatalf("oracle drew %s; want a workspace refusal", oracle.ProfileID)
+		}
+		failure = server.ApiFailureFromError(t.Context(), err)
+		if failure.Status != 400 || failure.Words.In(l10n.For("es")) != "El ACP de Muse Code admite una sola raíz de espacio de trabajo; usa un bundle de un solo repositorio sin directorios adjuntos" {
+			t.Fatalf("oracle refusal = %+v", failure)
+		}
+	})
+}

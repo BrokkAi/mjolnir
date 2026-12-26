@@ -240,20 +240,15 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 	if request.ExpectedHarness != nil && profile.Kind != *request.ExpectedHarness {
 		return core.SubagentRecord{}, fmt.Errorf("sub-agent profile %s harness changed from %s to %s", request.ProfileID, *request.ExpectedHarness, profile.Kind)
 	}
-	if placement == nil && profile.Kind == core.HarnessKindMuse {
-		multipleRoots := len(core.AppliedContainerSettingsOf(&parent).AdditionalMounts) != 0
-		if !multipleRoots {
-			checkout, err := c.State.Checkout(parent.ID)
-			if err != nil {
-				return core.SubagentRecord{}, err
-			}
-			_, hasProjectDirectory := checkout.ProjectDirectory()
-			if bundle := parent.ProjectBundle(&c.Config); !hasProjectDirectory && bundle != nil && len(bundle.Repositories) > 1 {
-				multipleRoots = true
-			}
+	if placement == nil {
+		// A borrowed child opens its parent's workspace roots.
+		checkout, err := c.State.Checkout(parent.ID)
+		if err != nil {
+			return core.SubagentRecord{}, err
 		}
-		if multipleRoots {
-			return core.SubagentRecord{}, fmt.Errorf("%s ACP supports one workspace root; this parent exposes multiple roots", profile.Kind.DisplayName())
+		bundle, attached := parent.WorkspaceRoots(checkout, &c.Config)
+		if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
+			return core.SubagentRecord{}, core.RefusalUnusableMsg(words)
 		}
 	}
 	childID, err := core.NewSessionID()

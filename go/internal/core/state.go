@@ -4500,6 +4500,19 @@ func (r *SessionRecord) ProjectBundle(config *Config) *ProjectBundle {
 	return nil
 }
 
+// WorkspaceRoots is the workspace the session's agent opens, in the terms
+// WorkspaceLaunchRefusal reads: its bundle, nil when checkout works in a
+// folder, and whether directories are attached. A session that borrows
+// another's environment opens its owner's roots, and so does a sub-agent,
+// oracle or reviewer that borrows this session's.
+func (r *SessionRecord) WorkspaceRoots(checkout Checkout, config *Config) (*ProjectBundle, bool) {
+	owner := r
+	if borrowed, ok := checkout.(CheckoutBorrowed); ok && borrowed.OwnerRecord != nil {
+		owner = borrowed.OwnerRecord
+	}
+	return sessionWorkspaceBundle(owner, checkout, config), len(AppliedContainerSettingsOf(owner).AdditionalMounts) != 0
+}
+
 // CompareByCreation orders two sessions the way the session list's sequence
 // view does: oldest first by creation time, with the id as a stable
 // tiebreak. A session whose timestamp does not parse sorts last.
