@@ -242,7 +242,31 @@ const (
 	ValueOriginDshDotenv
 	// ValueOriginSignIn is the key `mj login` stored for the profile.
 	ValueOriginSignIn
+	// ValueOriginSecret is a secret in Mjolnir's secrets file.
+	ValueOriginSecret
 )
+
+// ValueSource is where a value comes from and, for an entry that refers to
+// another value, the name it refers to.
+type ValueSource struct {
+	Origin ValueOrigin
+	// Name is the variable a `from_env` entry reads or the secret a
+	// `from_secret` entry names, and empty otherwise.
+	Name string
+}
+
+// entrySource is where the value of entry comes from: the variable or secret
+// it refers to, or for a literal, literal.
+func entrySource(entry EnvironmentValue, literal ValueOrigin) ValueSource {
+	switch entry := entry.(type) {
+	case EnvironmentValueFromEnv:
+		return ValueSource{Origin: ValueOriginProcess, Name: entry.Value}
+	case EnvironmentValueFromSecret:
+		return ValueSource{Origin: ValueOriginSecret, Name: entry.Value}
+	case EnvironmentValueLiteral:
+	}
+	return ValueSource{Origin: literal}
+}
 
 // suppliedValue is a value Mjolnir supplied for a name and where it found it.
 type suppliedValue struct {
@@ -424,7 +448,7 @@ type valueLayer struct {
 // layers is the sources of the values a process on target gets from this
 // table, lowest rank first: an entry outranks an inherited value and a
 // supplied one outranks both. It is the only owner of that order; Resolved
-// and origin both read it.
+// and source both read it.
 func (e Environment) layers(target SshHostOs) []valueLayer {
 	inherited := make(map[string]string, len(e.inherited))
 	for key, value := range e.inherited {
@@ -459,19 +483,24 @@ func (e Environment) Resolved(target SshHostOs) map[string]string {
 	return resolved
 }
 
-// origin is where the value a process on target reads as key comes from, or
+// source is where the value a process on target reads as key comes from, or
 // ValueOriginNone when this table gives it none.
-func (e Environment) origin(key string, target SshHostOs) ValueOrigin {
+func (e Environment) source(key string, target SshHostOs) ValueSource {
 	if _, _, refused := LookupEnvironmentKeyForTarget(e.refused, key, target); refused {
-		return ValueOriginNone
+		return ValueSource{}
 	}
 	layers := e.layers(target)
 	for i := len(layers) - 1; i >= 0; i-- {
-		if _, found := LookupEnvironmentForTarget(layers[i].values, key, target); found {
-			return layers[i].origin
+		name, _, found := LookupEnvironmentKeyForTarget(layers[i].values, key, target)
+		if !found {
+			continue
 		}
+		if layers[i].origin == ValueOriginEntry {
+			return entrySource(e.sources[name], ValueOriginEntry)
+		}
+		return ValueSource{Origin: layers[i].origin}
 	}
-	return ValueOriginNone
+	return ValueSource{}
 }
 
 // Get is the value a process on target reads as key.

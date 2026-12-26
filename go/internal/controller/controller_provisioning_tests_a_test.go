@@ -1133,8 +1133,24 @@ func TestALaunchFailureNamesTheLayerThatSuppliesTheRejectedKey(t *testing.T) {
 // `environment` spells, is changed where Mjolnir found it: the environment
 // Mjolnir started with, DSH's own credentials, or Vibe's sign-in. DSH's and
 // Vibe's keys outrank the profile's entry and Mjolnir's environment outranks
-// the target's, as in a launch.
+// the target's, as in a launch. An entry of the profile's or the target's
+// environment that refers to a variable or a secret is changed there.
+// Values written `env:NAME` and `secret:NAME` stand for such references.
 func TestALaunchFailureNamesWhereMjolnirFoundTheRejectedKey(t *testing.T) {
+	secrets := map[string]string{"PROXY_SECRET": "s3cret-secret", "TARGET_SECRET": "s3cret-secret"}
+	environment := func(values map[string]string) core.Environment {
+		sources := map[string]core.EnvironmentValue{}
+		for name, value := range values {
+			if variable, ok := strings.CutPrefix(value, "env:"); ok {
+				sources[name] = core.EnvironmentValueFromEnv{Value: variable}
+			} else if secret, ok := strings.CutPrefix(value, "secret:"); ok {
+				sources[name] = core.EnvironmentValueFromSecret{Value: secret}
+			} else {
+				sources[name] = core.EnvironmentValueLiteral{Value: value}
+			}
+		}
+		return core.EnvironmentFromSources(sources)
+	}
 	const codexConfig = "model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n"
 	const dshStore = "version: 1\nrefs:\n  DEEPSEEK_API_KEY: s3cret-dsh\n"
 	for _, tc := range []struct {
@@ -1159,6 +1175,16 @@ func TestALaunchFailureNamesWhereMjolnirFoundTheRejectedKey(t *testing.T) {
 			"Update MISTRAL_API_KEY by running `mj login --profile p`. Then retry the launch."},
 		{"a Vibe profile's entry", core.HarnessKindVibe, nil, map[string]string{"MISTRAL_API_KEY": "s3cret-process"}, map[string]string{"MISTRAL_API_KEY": "s3cret-profile"}, nil,
 			"Update MISTRAL_API_KEY in Settings > Agent Profiles > p > Environment variables. Then retry the launch."},
+		{"a profile entry read from Mjolnir's environment", core.HarnessKindMcode, nil, map[string]string{"PROXY_KEY": "s3cret-process"}, map[string]string{"MINIMAX_API_KEY": "env:PROXY_KEY"}, nil,
+			"Update PROXY_KEY in the environment Mjolnir started with and run `mj daemon restart`. Then retry the launch."},
+		{"a profile entry naming a secret", core.HarnessKindMcode, nil, nil, map[string]string{"MINIMAX_API_KEY": "secret:PROXY_SECRET"}, nil,
+			"Update secret PROXY_SECRET in Mjolnir's secrets file, SECRETS. Then retry the launch."},
+		{"a target entry read from Mjolnir's environment", core.HarnessKindMcode, nil, map[string]string{"TARGET_KEY": "s3cret-process"}, nil, map[string]string{"MINIMAX_API_KEY": "env:TARGET_KEY"},
+			"Update TARGET_KEY in the environment Mjolnir started with and run `mj daemon restart`. Then retry the launch."},
+		{"a target entry naming a secret", core.HarnessKindMcode, nil, nil, nil, map[string]string{"MINIMAX_API_KEY": "secret:TARGET_SECRET", "OTHER": "literal"},
+			"Update secret TARGET_SECRET in Mjolnir's secrets file, SECRETS. Then retry the launch."},
+		{"a Claude token read from Mjolnir's environment", core.HarnessKindClaude, nil, map[string]string{"PROXY_KEY": "s3cret-process"}, map[string]string{"ANTHROPIC_API_KEY": "env:PROXY_KEY"}, nil,
+			"If the launch uses ANTHROPIC_API_KEY, refresh PROXY_KEY in the environment Mjolnir started with and run `mj daemon restart`. For a stored login"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -1167,19 +1193,20 @@ func TestALaunchFailureNamesWhereMjolnirFoundTheRejectedKey(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			profile := core.WithSecretResolver(core.SecretResolverFixed(tc.process, nil), func() core.HarnessProfile {
+			resolver := core.SecretResolverFixed(tc.process, secrets)
+			got := core.WithSecretResolver(resolver, func() string {
 				profile := core.NewHarnessProfile(tc.kind, home)
-				profile.Environment = core.EnvironmentFromMap(tc.profile)
+				profile.Environment = environment(tc.profile)
 				profile.InheritProviderKey()
-				return profile
+				config := core.DefaultConfig()
+				config.Profiles = map[string]core.HarnessProfile{"p": profile}
+				config.Targets = map[string]core.TargetTemplate{"box": core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+					Image: "example.test/dev:1", Environment: environment(tc.target)}}}
+				session := &core.SessionRecord{LastProfile: "p", HarnessKind: profile.Kind, TargetTemplateID: "box"}
+				return launchFailureText(&config, session, "create ACP session: 401 authentication_error", "retry the launch")
 			})
-			config := core.DefaultConfig()
-			config.Profiles = map[string]core.HarnessProfile{"p": profile}
-			config.Targets = map[string]core.TargetTemplate{"box": core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
-				Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(tc.target)}}}
-			session := &core.SessionRecord{LastProfile: "p", HarnessKind: profile.Kind, TargetTemplateID: "box"}
-			got := launchFailureText(&config, session, "create ACP session: 401 authentication_error", "retry the launch")
-			if want := strings.ReplaceAll(tc.want, "HOME", home); !strings.Contains(got, want) || strings.Contains(got, "s3cret") {
+			want := strings.NewReplacer("HOME", home, "SECRETS", core.SecretsPath()).Replace(tc.want)
+			if !strings.Contains(got, want) || strings.Contains(got, "s3cret") {
 				t.Fatalf("got %s\nwant %s", got, want)
 			}
 		})

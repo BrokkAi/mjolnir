@@ -31,15 +31,16 @@ func (h HarnessProfile) EnvironmentAt(site LaunchSite) map[string]string {
 
 // OriginAt is where the value the harness at site reads as key comes from:
 // the profile's table, then the site's environment under it, as EnvironmentAt
-// layers them.
-func (h HarnessProfile) OriginAt(key string, site LaunchSite) ValueOrigin {
-	if origin := h.Environment.origin(key, site.OS); origin != ValueOriginNone {
-		return origin
+// layers them. A value from the site's environment is ValueOriginTarget;
+// TargetRuntimeSettings.EnvironmentOrigin says which of its entries gives it.
+func (h HarnessProfile) OriginAt(key string, site LaunchSite) ValueSource {
+	if source := h.Environment.source(key, site.OS); source.Origin != ValueOriginNone {
+		return source
 	}
 	if _, found := LookupEnvironmentForTarget(site.Environment, key, site.OS); found {
-		return ValueOriginTarget
+		return ValueSource{Origin: ValueOriginTarget}
 	}
-	return ValueOriginNone
+	return ValueSource{}
 }
 
 // valueAt is the value the harness at site reads as key.

@@ -175,7 +175,7 @@ func TestAProfilesKeyIsReadByTheNameRulesOfTheHostThatUsesIt(t *testing.T) {
 			map[SshHostOs]ValueOrigin{SshHostOsWindows: ValueOriginNone, SshHostOsPosix: ValueOriginEntry}},
 	} {
 		for host, want := range map[SshHostOs]map[string]string{SshHostOsWindows: test.windows, SshHostOsPosix: test.posix} {
-			if got := test.environment.origin("DeepSeek_Api_Key", host); got != test.entryOrigin[host] {
+			if got := test.environment.source("DeepSeek_Api_Key", host).Origin; got != test.entryOrigin[host] {
 				t.Errorf("%q: the %s entry's spelling comes from origin %d, want %d", host, test.name, got, test.entryOrigin[host])
 			}
 			if got := test.environment.Resolved(host); !maps.Equal(got, want) {
