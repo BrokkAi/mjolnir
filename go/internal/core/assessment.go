@@ -474,6 +474,9 @@ type ContextHistory struct {
 	// order. A reply that draws nothing so far takes no entry, as in the
 	// evidence the daemon rebuilds; its text waits here, trimmed as an
 	// entry's is, and its entry goes where the reply began once it draws.
+	// A reply leaves the list when its entry gives way to the budget, or,
+	// drawing nothing, when its stream ends without a name or the list holds
+	// more such text than the entries may (boundPendingReplies).
 	OpenReplies []OpenReply `json:"open_replies,omitempty"`
 	// PendingAssistantID and PendingAssistantText are a reply that drew
 	// nothing as builds before #3072 stored it, the only one, before any
@@ -524,6 +527,10 @@ type OpenReply struct {
 	// an entry.
 	Text  string         `json:"text,omitempty"`
 	State OpenReplyState `json:"state,omitempty"`
+	// Closed: a tool call, thought, plan or turn start came after the
+	// reply's last text, which ends its transcript stream. Text naming no
+	// reply no longer continues it; text naming it does, and reopens it.
+	Closed bool `json:"closed,omitempty"`
 }
 
 // OpenReplyState is where an open reply's text is.
@@ -534,10 +541,6 @@ const (
 	OpenReplyPending OpenReplyState = ""
 	// OpenReplyEntry: the reply has an entry in Messages.
 	OpenReplyEntry OpenReplyState = "entry"
-	// OpenReplyOmitted: the reply's entry gave way to the budget, or would
-	// sit before one that did. The daemon omits it too, so its further text
-	// is dropped rather than starting a new entry.
-	OpenReplyOmitted OpenReplyState = "omitted"
 )
 
 func DefaultContextHistory() ContextHistory {
@@ -702,7 +705,7 @@ func (h *ContextHistory) evictOldestAssistant(keepLast bool) bool {
 // removeEntry removes one stored entry. All removals go through here or
 // drainFront so SetAsideThrough and OpenReplies keep naming the same entries.
 func (h *ContextHistory) removeEntry(i int) {
-	h.omitOpenEntries(i, i+1)
+	h.dropOpenEntries(i, i+1)
 	h.Messages = append(h.Messages[:i], h.Messages[i+1:]...)
 	if h.SetAsideThrough != nil && i < *h.SetAsideThrough {
 		fence := *h.SetAsideThrough - 1
@@ -712,7 +715,7 @@ func (h *ContextHistory) removeEntry(i int) {
 }
 
 func (h *ContextHistory) drainFront(end int) {
-	h.omitOpenEntries(0, end)
+	h.dropOpenEntries(0, end)
 	h.Messages = append(h.Messages[:0], h.Messages[end:]...)
 	if h.SetAsideThrough != nil {
 		fence := max(*h.SetAsideThrough-end, 0)
@@ -721,31 +724,110 @@ func (h *ContextHistory) drainFront(end int) {
 	h.checkFence()
 }
 
-// omitOpenEntries marks the open replies whose entries are Messages[from:to],
-// about to be removed, as omitted, and with them every reply begun before
-// them that has no entry yet: the daemon's evidence, read newest first,
-// leaves out every reply older than one that did not fit.
-func (h *ContextHistory) omitOpenEntries(from, to int) {
+// dropOpenEntries forgets the open replies whose entries are
+// Messages[from:to], about to be removed, and with them every reply begun
+// before them that drew nothing so far: such a reply's entry would go before
+// the removed ones, where the daemon's evidence, read newest first, no
+// longer keeps a reply. Text that one of them writes later starts a new
+// entry at the end.
+func (h *ContextHistory) dropOpenEntries(from, to int) {
 	if len(h.OpenReplies) == 0 {
 		return
 	}
-	// The open replies' entries end Messages, in the replies' order.
+	// The open replies' entries end Messages.
 	position := len(h.Messages) - h.openEntriesAfter(-1)
 	last := -1
-	for j := range h.OpenReplies {
-		if h.OpenReplies[j].State != OpenReplyEntry {
+	dropped := make([]bool, len(h.OpenReplies))
+	for j, r := range h.OpenReplies {
+		if r.State != OpenReplyEntry {
 			continue
 		}
 		if position >= from && position < to {
-			h.OpenReplies[j].State = OpenReplyOmitted
-			last = j
+			dropped[j], last = true, j
 		}
 		position++
 	}
-	for j := range last {
-		if r := &h.OpenReplies[j]; r.State == OpenReplyPending {
-			r.State, r.Text = OpenReplyOmitted, ""
+	if last < 0 {
+		return
+	}
+	replies := []OpenReply{}
+	for j, r := range h.OpenReplies {
+		if !dropped[j] && !(j < last && r.State == OpenReplyPending) {
+			replies = append(replies, r)
 		}
+	}
+	h.setOpenReplies(replies)
+}
+
+// EndUnnamedReply forgets the text of reply id, which drew nothing and will
+// write no more: the relay ended its stream (MessageStream.finishMessage).
+// An entry the reply has stays where it is.
+func (h *ContextHistory) EndUnnamedReply(id string) {
+	h.adoptLegacyReplies()
+	if !slices.ContainsFunc(h.OpenReplies, func(r OpenReply) bool { return r.ID == id && r.State == OpenReplyPending }) {
+		return
+	}
+	h.setOpenReplies(slices.DeleteFunc(slices.Clone(h.OpenReplies), func(r OpenReply) bool {
+		return r.ID == id && r.State == OpenReplyPending
+	}))
+}
+
+// UnnamedChunkReply is the reply that text naming none continues: the newest
+// open reply to begin whose stream is not closed, as the transcript
+// continues its newest open stream, else a new one. It only reads the
+// history, which published copies may share.
+func (h *ContextHistory) UnnamedChunkReply(ordinal uint64) string {
+	view := *h
+	view.adoptLegacyReplies()
+	for j := len(view.OpenReplies) - 1; j >= 0; j-- {
+		if !view.OpenReplies[j].Closed {
+			return view.OpenReplies[j].ID
+		}
+	}
+	return fmt.Sprintf("agent:%d", ordinal)
+}
+
+// CloseStreams ends the transcript streams of the open replies: a tool call,
+// thought, plan or turn start came. Their entries and waiting text stay;
+// only text naming no reply starts a new one.
+func (h *ContextHistory) CloseStreams() {
+	h.adoptLegacyReplies()
+	replies := slices.Clone(h.OpenReplies)
+	for j := range replies {
+		replies[j].Closed = true
+	}
+	h.setOpenReplies(replies)
+}
+
+// HasOpenStreams reports whether CloseStreams would change anything.
+func (h *ContextHistory) HasOpenStreams() bool {
+	view := *h
+	view.adoptLegacyReplies()
+	return slices.ContainsFunc(view.OpenReplies, func(r OpenReply) bool { return !r.Closed })
+}
+
+// boundPendingReplies drops the oldest replies that drew nothing, other than
+// keep, while they hold more than the entries may: MaxMessages replies and
+// AssistantBytes of text. They take no place in the evidence, but they are
+// stored with it, and CheckpointDecode refuses an assessment state over
+// 256 KiB.
+func (h *ContextHistory) boundPendingReplies(keep string) {
+	for {
+		count, bytes, oldest := 0, 0, -1
+		for j, r := range h.OpenReplies {
+			if r.State != OpenReplyPending {
+				continue
+			}
+			count++
+			bytes += len(r.Text)
+			if oldest < 0 && r.ID != keep {
+				oldest = j
+			}
+		}
+		if count <= MaxMessages && bytes <= AssistantBytes || oldest < 0 {
+			return
+		}
+		h.OpenReplies = slices.Delete(h.OpenReplies, oldest, oldest+1)
 	}
 }
 
@@ -978,24 +1060,11 @@ func (h *ContextHistory) ReaderView() ContextHistory {
 // decides it (RelaySnapshot.ReplyEscapes).
 func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string, draws bool) {
 	h.adoptLegacyReplies()
-	// Text that names no reply continues the newest reply that drew nothing,
-	// else the open one, as the transcript continues its newest open stream.
-	pending := -1
-	for j, r := range h.OpenReplies {
-		if r.State == OpenReplyPending {
-			pending = j
-		}
-	}
-	var resolved string
-	switch {
-	case id != nil:
+	resolved := ""
+	if id != nil {
 		resolved = *id
-	case pending >= 0:
-		resolved = h.OpenReplies[pending].ID
-	case h.OpenAssistantID != nil:
-		resolved = *h.OpenAssistantID
-	default:
-		resolved = fmt.Sprintf("agent:%d", ordinal)
+	} else {
+		resolved = h.UnnamedChunkReply(ordinal)
 	}
 	j := slices.IndexFunc(h.OpenReplies, func(r OpenReply) bool { return r.ID == resolved })
 	if j < 0 {
@@ -1005,8 +1074,8 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string, draw
 		h.OpenReplies = slices.Clone(h.OpenReplies)
 	}
 	reply := &h.OpenReplies[j]
+	reply.Closed = false
 	switch reply.State {
-	case OpenReplyOmitted:
 	case OpenReplyEntry:
 		appendTrimmed(&h.Messages[len(h.Messages)-1-h.openEntriesAfter(j)].Text, text)
 	case OpenReplyPending:
@@ -1014,6 +1083,7 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string, draw
 		// entry, no budget and no place under MaxMessages.
 		appendTrimmed(&reply.Text, text)
 		if !draws {
+			h.boundPendingReplies(resolved)
 			return
 		}
 		at := len(h.Messages) - h.openEntriesAfter(j)

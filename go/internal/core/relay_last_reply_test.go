@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -289,10 +290,12 @@ func TestRelayLastReplyUnnamedEscapeEndsWithItsReply(t *testing.T) {
 	})
 }
 
-// A reply whose entry gave way to the budget stays out of the evidence when
-// it resumes in a later turn of the same exchange, as a goal's autonomous
-// turns are: the daemon's evidence, newest first, still leaves it out.
-func TestRelayOmittedReplyStaysOmittedAcrossATurnStart(t *testing.T) {
+// A reply whose entry gave way to the budget leaves no state behind, in a
+// long exchange whose autonomous turns a goal runs: when it resumes, in the
+// same turn or a later one, it starts a new entry at the end, as on builds
+// before #3072. The daemon's evidence still leaves it out (tracked as a known
+// divergence).
+func TestRelayEvictedReplyLeavesNoState(t *testing.T) {
 	snapshot := NewRelaySnapshot("s")
 	s := &snapshot
 	s.Execution = RelayExecutionStateRunning
@@ -308,24 +311,71 @@ func TestRelayOmittedReplyStaysOmittedAcrossATurnStart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	send("A", strings.Repeat("a", 3*1024), 1)
-	send("B", strings.Repeat("b", 6*1024), 2)
-	send("C", strings.Repeat("c", 6*1024), 3)
-	send("A", strings.Repeat("d", 3*1024), 4)
 	ids := func() []string {
 		var ids []string
 		for _, m := range s.AssessmentContext.Messages {
 			ids = append(ids, m.ID)
 		}
+		for _, r := range s.AssessmentContext.OpenReplies {
+			ids = append(ids, "open:"+r.ID)
+		}
 		return ids
 	}
-	if got := ids(); !slices.Equal(got, []string{"user:0", "B", "C"}) {
-		t.Fatalf("entries %q before the turn start", got)
+	send("P", "\x1b]0;p", 1)
+	send("A", strings.Repeat("a", 3*1024), 2)
+	send("B", strings.Repeat("b", 6*1024), 3)
+	send("C", strings.Repeat("c", 6*1024), 4)
+	send("A", strings.Repeat("d", 3*1024), 5)
+	// A gave way, and P, which began before it and drew nothing, with it:
+	// its entry would go before A's.
+	if got := ids(); !slices.Equal(got, []string{"user:0", "B", "C", "open:B", "open:C"}) {
+		t.Fatalf("entries %q after A gave way", got)
 	}
 	s.resetLastReplyItem()
-	send("A", "More.", 6)
-	if got := ids(); !slices.Equal(got, []string{"user:0", "B", "C"}) {
+	send("A", "More.", 7)
+	if got := ids(); !slices.Equal(got, []string{"user:0", "B", "C", "A", "open:B", "open:C", "open:A"}) {
 		t.Fatalf("entries %q after A resumed in the next turn", got)
+	}
+}
+
+// A reply without a provider id can never continue once its stream ends, so
+// it leaves no open escape and no waiting text behind, however many such
+// replies a long turn writes; a named reply's state stays, since it may
+// resume.
+func TestRelayEndedUnnamedRepliesLeaveNoState(t *testing.T) {
+	snapshot := NewRelaySnapshot("s")
+	s := &snapshot
+	s.Execution = RelayExecutionStateRunning
+	s.resetLastReplyItem()
+	history := DefaultContextHistory()
+	history.User("0", []acpschema.ContentBlock{credentialsTextBlock("Fix it.")})
+	s.AssessmentContext = &history
+	ordinal := uint64(0)
+	apply := func(update acpschema.SessionUpdate) {
+		t.Helper()
+		ordinal++
+		event := RelayObservationSessionUpdate{Update: update, RatingItem: s.MessageRatingItem(&update, ordinal)}
+		if _, err := s.ApplySessionUpdate(&event, ordinal, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chunk := func(id *acpschema.MessageId, text string) acpschema.SessionUpdate {
+		return acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: id, Content: credentialsTextBlock(text)}}
+	}
+	named := acpschema.MessageId("A")
+	apply(chunk(&named, "\x1b]0;a"))
+	for i := range 50 {
+		apply(chunk(nil, "\x1b]0;"+strings.Repeat("t", 5000)))
+		apply(acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindToolCall, ToolCall: &acpschema.ToolCall{ToolCallID: acpschema.ToolCallId(fmt.Sprint("tool-", i)), Title: "build"}})
+		if i%10 == 0 {
+			s.resetLastReplyItem()
+		}
+	}
+	if !maps.Equal(s.ReplyEscapes, map[string]string{"agent:A": "\x1b]"}) {
+		t.Fatalf("escapes %q", s.ReplyEscapes)
+	}
+	if got := s.AssessmentContext.OpenReplies; len(got) != 1 || got[0].ID != "A" {
+		t.Fatalf("open replies %+v", got)
 	}
 }
 

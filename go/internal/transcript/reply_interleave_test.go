@@ -30,9 +30,10 @@ type interleaveResult struct {
 // replayInterleaved sends one prompt and then steps through both sides as a
 // session runs them: the worker's relay snapshot, which keeps the live
 // assessment history, and the daemon's transcript projection, from which it
-// rebuilds the evidence. Each chunk is journaled with the rating item the
-// worker selects, and the snapshot is saved and restored between chunks.
-func replayInterleaved(t *testing.T, steps []interleaveStep) interleaveResult {
+// rebuilds the evidence. With rated set, each chunk is journaled with the
+// rating item the worker selects, as when the session has a classifier; and
+// the snapshot is saved and restored between chunks.
+func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interleaveResult {
 	t.Helper()
 	s := core.NewRelaySnapshot("isolated-interleaved-replies")
 	s.Execution = core.RelayExecutionStateRunning
@@ -59,7 +60,10 @@ func replayInterleaved(t *testing.T, steps []interleaveStep) interleaveResult {
 			update.AgentMessageChunk = projectionChunk(step.text, id)
 		}
 		ordinal := session.AppliedEventOrdinal + 1
-		observation := core.RelayObservationSessionUpdate{Update: update, RatingItem: s.MessageRatingItem(&update, ordinal)}
+		observation := core.RelayObservationSessionUpdate{Update: update}
+		if rated {
+			observation.RatingItem = s.MessageRatingItem(&update, ordinal)
+		}
 		if _, err := s.ApplySessionUpdate(&observation, ordinal, int64(ordinal)*100); err != nil {
 			t.Fatal(err)
 		}
@@ -116,12 +120,23 @@ func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
 		"resumed across a tool call":            {{id: "A", text: "Hello "}, {id: "B", text: "Other."}, {tool: true}, {id: "A", text: "world."}},
 		// Each reply stays under the trim length, which only the worker applies.
 		"budget":                              {{id: "A", text: big("a", 3*1024)}, {id: "B", text: big("b", 6*1024)}, {id: "C", text: big("c", 6*1024)}, {id: "A", text: big("d", 3*1024)}},
-		"resumed after its entry gave way":    {{id: "A", text: big("a", 3*1024)}, {id: "B", text: big("b", 6*1024)}, {id: "C", text: big("c", 6*1024)}, {id: "A", text: big("d", 3*1024)}, {id: "A", text: "More."}},
 		"visible reply ends inside an escape": {{id: "A", text: "Hi\x1b]0;t"}, {id: "B", text: "Other."}, {id: "A", text: "\x07"}},
+	}
+	// Without a classifier, text that names no reply continues the newest
+	// reply to begin, which the transcript continues as its newest stream,
+	// with that reply's open escape; after a tool call it begins a new one.
+	unrated := map[string][]interleaveStep{
+		"unrated: unnamed text after a blank reply and a drawn one": {{id: "A", text: "\x1b["}, {id: "B", text: "visible"}, {text: " tail"}},
+		"unrated: unnamed text ends a blank reply's escape":         {{id: "A", text: "hi"}, {id: "B", text: "\x1b["}, {text: "0m"}, {text: "Done."}},
+		"unrated: unnamed text after a resumed reply":               {{id: "A", text: "hi"}, {id: "B", text: "yo"}, {id: "A", text: " more"}, {text: " end"}},
+		"unrated: unnamed text after a tool call":                   {{id: "A", text: "hi\x1b]0;t"}, {tool: true}, {text: "Done."}, {text: " More."}},
+	}
+	for name, steps := range unrated {
+		cases[name] = steps
 	}
 	for name, steps := range cases {
 		t.Run(name, func(t *testing.T) {
-			r := replayInterleaved(t, steps)
+			r := replayInterleaved(t, !strings.HasPrefix(name, "unrated: "), steps)
 			open := "<nil>"
 			if r.open != nil {
 				open = *r.open
@@ -139,7 +154,7 @@ func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
 // escape sequence one reply leaves open stays open while another reply
 // writes, so its end is not taken as visible text.
 func TestLastReplyKeepsEachReplysOpenEscape(t *testing.T) {
-	r := replayInterleaved(t, []interleaveStep{
+	r := replayInterleaved(t, true, []interleaveStep{
 		{id: "A", text: "answer"}, {id: "B", text: "\x1b]0;ti"}, {id: "A", text: " continued"}, {id: "B", text: "tle\x07"},
 	})
 	t.Logf("last reply %q at %d; worker history %s", r.lastReply, r.lastOrdinal, interleaveSummary(r.live))

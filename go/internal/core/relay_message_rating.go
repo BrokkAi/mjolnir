@@ -201,9 +201,18 @@ func (s *RelaySnapshot) observeMessage(event *RelayObservationSessionUpdate, ord
 	}
 }
 
+// finishMessage ends the open message. A message without a provider id can
+// never continue (the next unnamed text is a new item), so its open escape
+// and the text it wrote while drawing nothing go with it. A named message
+// may resume, even in a later turn, as the transcript joins its fragments.
 func (s *RelaySnapshot) finishMessage() {
 	if s.MessageStream != nil {
 		s.queueMessage()
+		if stream := s.MessageStream; stream.Open != "" && !stream.Position.Named {
+			s.forgetReplyEscape(stream.Open)
+			id := stream.contextID()
+			editAssessmentContext(s, func(context *ContextHistory) { context.EndUnnamedReply(id) })
+		}
 		s.MessageStream.Open = ""
 	}
 }

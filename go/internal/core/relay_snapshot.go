@@ -1209,7 +1209,7 @@ func (s *RelaySnapshot) resetLastReplyItem() {
 	s.LastReplyItemID = ""
 	s.LastReplyItemOrdinal = 0
 	s.LastReplyItemKnown = true
-	s.closeUnnamedReplyEscape()
+	s.closeReplyStreams()
 }
 
 func (s *RelayOperationalState) SupportsNotificationStack() bool {
