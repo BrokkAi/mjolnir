@@ -1034,6 +1034,9 @@ func (s *ViewerSession) Equal(other *ViewerSession) bool {
 		s.ResumeSource == other.ResumeSource &&
 		reflect.DeepEqual(s.RelayState, other.RelayState) &&
 		reflect.DeepEqual(s.ResumeRefusals, other.ResumeRefusals) &&
+		// Preview is English: a reader of another language can see a
+		// change it does not show, such as one past where English clips.
+		slices.EqualFunc(s.PreviewEntries, other.PreviewEntries, (*client.BrowserTranscriptEntry).SameRendering) &&
 		reflect.DeepEqual(s.ExecutionEnforcement, other.ExecutionEnforcement)
 }
 

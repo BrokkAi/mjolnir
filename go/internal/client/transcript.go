@@ -1705,8 +1705,18 @@ func (p *BrowserTranscriptProjector) ProjectWithDisplay(session *core.Materializ
 	return transcript
 }
 
+// SameRendering is whether two entries render the same for every reader,
+// whatever cursor they carry. Either may be nil.
+func (e *BrowserTranscriptEntry) SameRendering(other *BrowserTranscriptEntry) bool {
+	if e == nil || other == nil {
+		return e == other
+	}
+	return sameRendering(e, other)
+}
+
 // sameRendering is whether two published entries render the same, whatever
-// cursor they carry.
+// cursor they carry: every field the wire sends, and every field WordedIn
+// words them from for a reader.
 func sameRendering(previous, next *BrowserTranscriptEntry) bool {
 	return optionalStringEqual(previous.StableID, next.StableID) &&
 		optionalStringEqual(previous.CommandID, next.CommandID) &&
@@ -1724,6 +1734,8 @@ func sameRendering(previous, next *BrowserTranscriptEntry) bool {
 		previous.ToolDetailTrimmed == next.ToolDetailTrimmed &&
 		previous.ToolTitle == next.ToolTitle &&
 		reflect.DeepEqual(previous.Words, next.Words) &&
+		previous.WholeLines == next.WholeLines &&
+		reflect.DeepEqual(previous.LabelWords, next.LabelWords) &&
 		reflect.DeepEqual(previous.ToolTitleWords, next.ToolTitleWords) &&
 		reflect.DeepEqual(previous.LastLineWords, next.LastLineWords) &&
 		browserToolPreviewEqual(previous.ToolPreview, next.ToolPreview) &&
