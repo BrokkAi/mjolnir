@@ -1114,6 +1114,8 @@
     },
     "+%d more": "+%d de plus",
     ", disabled": ", désactivé",
+    "- Finding: %s": "- Constat : %s",
+    "- Finding: %s\n  Reason: %s": "- Constat : %s\n  Raison : %s",
     "--after-seq and --limit require --session": "--after-seq et --limit exigent --session",
     "--auto-replace requires --spot and --runtime podman": "--auto-replace exige --spot et --runtime podman",
     "--bundle ID or --project-directory PATH": "--bundle ID ou --project-directory PATH",
@@ -6397,6 +6399,7 @@
     "wrote %d bytes to %s": "%d octets écrits dans %s",
     "zone %s is outside the requested regions": "la zone %s est en dehors des régions demandées",
     "… [truncated]": "… [tronqué]",
+    "…[overrides truncated]…": "…[dérogations tronquées]…",
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": "←/→ onglets · ↑/↓ sessions · Enter ouvrir · Esc fermer"
   },
   "name": "Français"

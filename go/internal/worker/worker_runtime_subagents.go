@@ -2162,6 +2162,7 @@ func (s *queueState) requestSlot(id string) core.RequestSlot {
 // SubagentEndpoint is the worker side of the sub-agent queue. Copies share
 // the queue, as Rust's Clone does.
 type SubagentEndpoint struct {
+	writers      *cellWriters
 	path         string
 	admission    *socketAdmission
 	relay        *RelayCell
@@ -2636,9 +2637,9 @@ func (e *SubagentEndpoint) spawnLocalFinish(reportable ReportableLocalFinish) {
 		return
 	}
 	endpoint := e.clone()
-	core.Spawn(func() struct{} {
+	if !e.writers.run(func(ctx context.Context) {
 		defer releaseRequestMutation(guard)
-		outcome := submitPeerMailboxToParent(context.Background(), local, &event, afterEventKeys)
+		outcome := submitPeerMailboxToParent(ctx, local, &event, afterEventKeys)
 		var finishOutcome core.PeerOutcome
 		switch outcome := outcome.(type) {
 		case peerSubmitAccepted:
@@ -2654,7 +2655,7 @@ func (e *SubagentEndpoint) spawnLocalFinish(reportable ReportableLocalFinish) {
 		// A refusal or an unreachable parent means the daemon still owes this
 		// report.
 		if len(effects) != 1 {
-			return struct{}{}
+			return
 		}
 		accepted := peerSubmitAccepted{ordinal: effects[0].RecordReceipt}
 		endpoint.confirmParentPredecessors(parentID, afterEventKeys)
@@ -2673,8 +2674,9 @@ func (e *SubagentEndpoint) spawnLocalFinish(reportable ReportableLocalFinish) {
 					"completed_ordinal", reportable.CompletedOrdinal, "error", err.Error())
 			}
 		}
-		return struct{}{}
-	})
+	}) {
+		releaseRequestMutation(guard)
+	}
 }
 
 // isPlainWorkerWithParent is whether this worker is a plain borrowed worker
@@ -3978,13 +3980,15 @@ func (r *socketReply) UnmarshalJSON(data []byte) error {
 }
 
 // subagentsOpenEndpoint opens this worker's in-process sub-agent endpoint,
-// without binding the socket a model's tools reach it through.
-func subagentsOpenEndpoint(root string, relay *RelayCell, subagentKind *core.SubagentKind, handbackTool bool, presence *DaemonPresence) (*SubagentEndpoint, error) {
+// without binding the socket a model's tools reach it through. writers owns
+// the goroutines that report a finished turn to the parent.
+func subagentsOpenEndpoint(root string, relay *RelayCell, writers *cellWriters, subagentKind *core.SubagentKind, handbackTool bool, presence *DaemonPresence) (*SubagentEndpoint, error) {
 	endpoint, err := SubagentEndpointOpen(root)
 	if err != nil {
 		return nil, err
 	}
 	endpoint.presence = presence
+	endpoint.writers = writers
 	// Preserve a closed gate if this worker restarts during Move recovery. A
 	// replacement worker explicitly reopens admission after it reconnects.
 	endpoint.relay = relay
@@ -3994,6 +3998,26 @@ func subagentsOpenEndpoint(root string, relay *RelayCell, subagentKind *core.Sub
 		return nil, err
 	}
 	return endpoint, nil
+}
+
+// finishMCPConnection covers authentication until the handler takes over
+// cancellation of the stream. A peer can stall before sending its proof.
+func finishMCPConnection(ctx context.Context, pending *core.LocalPendingConn) net.Conn {
+	stop := context.AfterFunc(ctx, func() { _ = pending.Close() })
+	stream, err := pending.Finish()
+	if !stop() {
+		if err == nil {
+			_ = stream.Close()
+		}
+		return nil
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			slog.Warn("MCP socket authentication failed", "error", err)
+		}
+		return nil
+	}
+	return stream
 }
 
 // subagentsServe binds the sub-agent socket in `root` and serves endpoint
@@ -4012,8 +4036,6 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 		var tasks sync.WaitGroup
 		defer tasks.Wait()
 		slots := make(chan struct{}, maxSocketTasks)
-		stop := context.AfterFunc(ctx, func() { listener.Close() }) //nolint:errcheck // listener: closing it cannot lose data
-		defer stop()
 		for {
 			select {
 			case slots <- struct{}{}:
@@ -4041,9 +4063,8 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 						slog.Error("sub-agent socket task panicked", "error", fmt.Sprint(recovered))
 					}
 				}()
-				stream, err := pending.Finish()
-				if err != nil {
-					slog.Warn("sub-agent socket authentication failed", "error", err.Error())
+				stream := finishMCPConnection(ctx, pending)
+				if stream == nil {
 					return
 				}
 				if err := subagentsServeOne(ctx, stream, service); err != nil {
@@ -4052,20 +4073,35 @@ func subagentsServe(runtime *core.Runtime, root string, endpoint *SubagentEndpoi
 			})
 		}
 	})
-	return &subagentSocketGuard{cancel: cancel, task: task, socket: socket}, nil
+	return &subagentSocketGuard{cancel: cancel, task: task, listener: listener, socket: socket}, nil
 }
 
 // subagentSocketGuard stops the socket's accept loop and removes the socket
 // when released (Rust's Drop).
 type subagentSocketGuard struct {
-	cancel context.CancelFunc
-	task   *core.JoinHandle[struct{}]
-	socket *core.SocketGuard
+	listener *core.LocalListener
+	cancel   context.CancelFunc
+	task     *core.JoinHandle[struct{}]
+	socket   *core.SocketGuard
 }
 
-// Release is Rust's Drop: it aborts the accept loop and removes the socket.
+// Release stops admission and joins the accept loop and its clients.
 func (g *subagentSocketGuard) Release() {
+	g.detach()
+	g.join()
+}
+
+func (g *subagentSocketGuard) join() {
+	if g != nil {
+		if _, err := g.task.Join(context.Background()); err != nil {
+			slog.Warn("sub-agent socket task failed during shutdown", "error", err)
+		}
+	}
+}
+
+func (g *subagentSocketGuard) detach() {
 	g.cancel()
+	_ = g.listener.Close()
 	if g.socket != nil {
 		g.socket.Drop()
 		g.socket = nil

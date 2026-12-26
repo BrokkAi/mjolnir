@@ -637,13 +637,14 @@ func ViewerSnapshotFromConfigRecords(
 	var viewerTargets []ViewerTarget
 	for id, target := range config.EnabledTargets() {
 		viewerTarget := ViewerTarget{
-			ID:                     id,
-			Kind:                   target.KindName(),
-			Yolo:                   target.ExecutionPolicyWith(config.Guardian.ContainerPermissions) == core.ExecutionPolicyUnconstrained,
-			SubagentsConfigured:    config.Subagents.IsConfigured(),
-			OracleConfigured:       config.Subagents.OracleConfigured(),
-			ResourceAllocationKind: core.ResourceAllocationKindFrom(target),
-			DefaultCandidate:       config.IsDefaultTarget(id),
+			ID:                        id,
+			Kind:                      target.KindName(),
+			OffersAttachedDirectories: core.OffersAttachedDirectories(target),
+			Yolo:                      target.ExecutionPolicyWith(config.Guardian.ContainerPermissions) == core.ExecutionPolicyUnconstrained,
+			SubagentsConfigured:       config.Subagents.IsConfigured(),
+			OracleConfigured:          config.Subagents.OracleConfigured(),
+			ResourceAllocationKind:    core.ResourceAllocationKindFrom(target),
+			DefaultCandidate:          config.IsDefaultTarget(id),
 		}
 		if machine, ok := config.TemplateMachineID(id); ok {
 			viewerTarget.Machine = string(machine)
@@ -1342,8 +1343,12 @@ type ViewerTarget struct {
 	OracleConfigured bool `json:"oracle_configured" serde:"default"`
 	// ResourceAllocationKind is the target sizing class, used for create
 	// validation and the size picker.
-	ResourceAllocationKind   core.ResourceAllocationKind `json:"resource_allocation_kind" serde:"default"`
-	RequiresProjectDirectory bool                        `json:"requires_project_directory"`
+	ResourceAllocationKind core.ResourceAllocationKind `json:"resource_allocation_kind" serde:"default"`
+	// OffersAttachedDirectories is whether launch forms offer attaching host
+	// directories here (core.OffersAttachedDirectories): false for Nitro and
+	// bare targets.
+	OffersAttachedDirectories bool `json:"offers_attached_directories"`
+	RequiresProjectDirectory  bool `json:"requires_project_directory"`
 	// RememberedContainerSize is the size last saved for this target's
 	// physical container host. DefaultResourceAllocation already takes it
 	// into account; a size the target configures outranks it.
