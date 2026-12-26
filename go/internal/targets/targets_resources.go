@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -63,16 +64,6 @@ awk '/^MemTotal:/ { printf "memory.total=%.0f\n", $2 * 1024 }' /proc/meminfo
 printf 'logical.cores=%s\n' "$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc)"
 df -B1 -P -- "$1" | awk 'NR == 2 { print "disk.total=" $2 }'
 `
-
-// ec2StoragePaths is where Mjolnir writes on an EC2 instance besides its
-// workspace.
-var ec2StoragePaths = [5]string{
-	core.RemoteWorkersDirectory,
-	core.RemoteProfilesDirectory,
-	core.RemoteCacheDirectory,
-	core.DefaultBuildCacheDirectory,
-	core.TemporaryDirectory,
-}
 
 // SSHHostCapacityCommand samples a host's CPU and memory. Its free space is
 // measured by SSHHostStorageCommand, a command of its own: `df` on a mount
@@ -145,7 +136,10 @@ printf '%s\n' "$cpu" | awk '
 printf 'logical.cores=%s\n' "$cores"
 `
 
-func AWSAllocatedCapacityCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
+// AWSAllocatedCapacityCommand samples an EC2 instance's memory, cores and
+// disk size, and measures the free space at its workspace and at each of
+// storagePaths (relative paths are under the SSH user's home).
+func AWSAllocatedCapacityCommand(locator *core.TargetsTargetLocator, sessionID string, storagePaths []string) (core.CommandSpec, error) {
 	if locator.Kind != core.TargetsTargetLocatorAwsEc2 {
 		return core.CommandSpec{}, errors.New("AWS allocated-capacity probes require an EC2 locator")
 	}
@@ -154,7 +148,9 @@ func AWSAllocatedCapacityCommand(locator *core.TargetsTargetLocator, sessionID s
 		awsAllocatedCapacityScript + "\n" + core.StorageProbeScript,
 		"sh", locator.Workspace,
 	}
-	args = append(args, ec2StoragePaths[:]...)
+	// The workspace is the script's first argument, which it measures too.
+	others := slices.DeleteFunc(slices.Clone(storagePaths), func(path string) bool { return path == locator.Workspace })
+	args = append(args, others...)
 	return core.CommandOnLocator(core.SshTrafficClassControl, locator, sessionID, args, "sample EC2 allocated capacity")
 }
 

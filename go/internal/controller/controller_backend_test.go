@@ -981,7 +981,7 @@ func TestDeploymentCapacityTargetsIgnoreBareSessionChurn(t *testing.T) {
 						}
 					} else {
 						found := false
-						for _, argument := range active[0].Probes[0].Args {
+						for _, argument := range active[0].StorageProbes[0].Args {
 							if strings.Contains(argument, path) {
 								found = true
 							}

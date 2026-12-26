@@ -51,16 +51,16 @@ func removableProfileRootForKind(locator *core.TargetsTargetLocator, sessionID s
 func sessionProfileRoot(locator *core.TargetsTargetLocator, sessionID string) string {
 	switch locator.Kind {
 	case core.TargetsTargetLocatorSshHostBare:
-		return core.Text(filepath.Join(core.DataLayoutAt(locator.DataRoot).ProfilesDir(), sessionID))
+		return core.Text(core.DataLayoutAt(locator.DataRoot).ProfileRoot(sessionID))
 	case core.TargetsTargetLocatorLocalBare:
 		return LocalNestedProfileRoot(sessionID)
 	case core.TargetsTargetLocatorSshBare:
 		if locator.SSH.Os.IsWindows() {
 			return `.local\share\hel\profiles\` + sessionID
 		}
-		return ".local/share/hel/profiles/" + sessionID
+		return core.RemoteProfilesDirectory + "/" + sessionID
 	case core.TargetsTargetLocatorAwsEc2:
-		return ".local/share/hel/profiles/" + sessionID
+		return core.RemoteProfilesDirectory + "/" + sessionID
 	default:
 		return "/var/lib/hel/profiles/" + sessionID
 	}

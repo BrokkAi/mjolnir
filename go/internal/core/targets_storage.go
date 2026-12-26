@@ -298,6 +298,10 @@ func (s *StateState) SessionStorage(session *SessionRecord) (SessionStoragePaths
 // SessionStoragePathsOf is SessionStoragePaths for a recorded target
 // (Rust: session_storage_paths). projectDirectory is the session's checkout
 // on a local bare target; empty means none.
+//
+// A bare session's staged profile home is its profile root, or lies in it or
+// in the worker root, whatever its harness (targets.TargetProfileHome), so
+// the paths name the root and need no harness.
 func SessionStoragePathsOf(locator TargetLocator, sessionID string, projectDirectory *string) SessionStoragePaths {
 	remoteProfile := RemoteProfilesDirectory + "/" + sessionID
 	paths := SessionStoragePaths{Host: LocalStorageHost, Others: []string{}}
@@ -307,9 +311,10 @@ func SessionStoragePathsOf(locator TargetLocator, sessionID string, projectDirec
 		if projectDirectory != nil {
 			paths.Others = append(paths.Others, *projectDirectory)
 		}
-		paths.Others = append(paths.Others, TemporaryDirectory)
+		paths.Others = append(paths.Others, CurrentDataLayout().ProfileRoot(sessionID), TemporaryDirectory)
 	case TargetLocatorLocalPodman:
 		paths.WorkerRoot = LocalHomePath(ContainerStoragePodman.Path())
+		paths.Others = podmanHostWorkspace(locator.WorkspaceStorage)
 	case TargetLocatorLocalDocker:
 		paths.WorkerRoot = ContainerStorageDocker.Path()
 	case TargetLocatorAppleContainer:
@@ -320,7 +325,7 @@ func SessionStoragePathsOf(locator TargetLocator, sessionID string, projectDirec
 			paths.Host = *locator.Address
 		}
 		paths.WorkerRoot = RemoteWorkersDirectory + "/" + sessionID
-		paths.Others = []string{".local/share/hel/workspaces/" + sessionID, remoteProfile, TemporaryDirectory}
+		paths.Others = []string{AWSWorkspace(sessionID), remoteProfile, TemporaryDirectory}
 	case TargetLocatorSshHostBare:
 		layout := DataLayoutAt(locator.DataRoot)
 		paths.Host = SSHHostName(locator.Host)
@@ -328,7 +333,7 @@ func SessionStoragePathsOf(locator TargetLocator, sessionID string, projectDirec
 		if projectDirectory != nil {
 			paths.Others = append(paths.Others, *projectDirectory)
 		}
-		paths.Others = append(paths.Others, filepath.Join(layout.ProfilesDir(), sessionID), TemporaryDirectory)
+		paths.Others = append(paths.Others, layout.ProfileRoot(sessionID), TemporaryDirectory)
 	case TargetLocatorSshBare:
 		paths.Host = SSHHostName(locator.Host)
 		worker := sessionID
@@ -340,6 +345,7 @@ func SessionStoragePathsOf(locator TargetLocator, sessionID string, projectDirec
 	case TargetLocatorSshPodman:
 		paths.Host = SSHHostName(locator.Host)
 		paths.WorkerRoot = ContainerStoragePodman.Path()
+		paths.Others = podmanHostWorkspace(locator.WorkspaceStorage)
 	case TargetLocatorSshDocker:
 		paths.Host = SSHHostName(locator.Host)
 		paths.WorkerRoot = ContainerStorageDocker.Path()
@@ -354,6 +360,15 @@ func SessionStoragePathsOf(locator TargetLocator, sessionID string, projectDirec
 		paths.WorkerRoot = ContainerStorageMicrovm.Path()
 	}
 	return paths
+}
+
+// podmanHostWorkspace is the directory on the Podman host that holds a
+// session's workspace outside the engine's storage, when it has one.
+func podmanHostWorkspace(storage PodmanWorkspaceLocator) []string {
+	if hostPath, ok := storage.(PodmanWorkspaceLocatorHostPath); ok {
+		return []string{hostPath.Path}
+	}
+	return []string{}
 }
 
 // LocalHomePath is a home-relative path made absolute against this machine's

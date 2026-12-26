@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -53,12 +54,13 @@ func summary(hosts []core.DeploymentCapacityTarget) string {
 	return strings.Join(lines, "\n\t")
 }
 
-// measures is whether the host's probes or local paths name path.
+// measures is whether the host's probes or local paths name path. An EC2
+// fleet measures storage in its capacity probes.
 func measures(host core.DeploymentCapacityTarget, path string) bool {
 	if slices.Contains(host.LocalStoragePaths, path) {
 		return true
 	}
-	for _, probe := range host.StorageProbes {
+	for _, probe := range slices.Concat(host.Probes, host.StorageProbes) {
 		for _, argument := range probe.Args {
 			if strings.Contains(argument, path) {
 				return true
@@ -79,6 +81,8 @@ func measuredAnywhere(hosts []core.DeploymentCapacityTarget, path string) bool {
 func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
 	isolateTestStore(t)
 	const project = "/mnt/projects/app"
+	address := "10.0.0.5"
+	hostPath := core.PodmanWorkspaceLocatorHostPath{Path: "/srv/pod-workspaces/live-workspace", Helper: []string{"workspace-helper"}, Resource: "live-workspace"}
 	cases := []struct {
 		name     string
 		config   core.Config
@@ -87,11 +91,38 @@ func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
 		wantPath []string
 	}{
 		{
-			name:     "local bare",
-			config:   capacityConfig(map[string]core.TargetTemplate{"here": core.TargetTemplateLocalBare{}}),
-			locator:  core.TargetLocatorLocalBare{WorkerRoot: "/srv/workers/live"},
+			name:    "local bare",
+			config:  capacityConfig(map[string]core.TargetTemplate{"here": core.TargetTemplateLocalBare{}}),
+			locator: core.TargetLocatorLocalBare{WorkerRoot: "/srv/workers/live"},
+			hostID:  core.LocalCapacityHostID,
+			// A harness with an XDG-nested home keeps it outside the worker
+			// root.
+			wantPath: []string{project, "/srv/workers/live", filepath.Join(core.CurrentDataLayout().ProfilesDir(), "live-session")},
+		},
+		{
+			name:     "local podman, host-path workspace",
+			config:   capacityConfig(map[string]core.TargetTemplate{"here": core.TargetTemplateLocalPodman{}}),
+			locator:  core.TargetLocatorLocalPodman{ContainerID: "live", WorkspaceStorage: hostPath},
 			hostID:   core.LocalCapacityHostID,
-			wantPath: []string{project, "/srv/workers/live"},
+			wantPath: []string{hostPath.Path},
+		},
+		{
+			name: "ssh podman, host-path workspace",
+			config: capacityConfig(map[string]core.TargetTemplate{
+				"here": core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "box.test"}},
+			}),
+			locator:  core.TargetLocatorSshPodman{Host: "box.test", ContainerID: "live", WorkspaceStorage: hostPath},
+			hostID:   "ssh:box.test",
+			wantPath: []string{hostPath.Path},
+		},
+		{
+			name: "aws ec2",
+			config: capacityConfig(map[string]core.TargetTemplate{
+				"here": ec2Template,
+			}),
+			locator:  core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &address},
+			hostID:   "aws:here",
+			wantPath: []string{core.RemoteWorkersDirectory + "/live-session", core.AWSWorkspace("live-session"), core.RemoteProfilesDirectory + "/live-session"},
 		},
 		{
 			name: "ssh bare",
@@ -106,7 +137,8 @@ func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			records := core.NewStateState()
-			session := liveSessionOn("live", "here", test.locator, project)
+			// An EC2 probe needs a session ID it can name on the instance.
+			session := liveSessionOn("live-session", "here", test.locator, project)
 			records.Sessions.Insert(session.ID, session)
 			records.EnvironmentOwners.Insert(session.ID, session.ID)
 
@@ -172,6 +204,7 @@ func TestCapacityPollerMeasuresASessionOnTheHostItRunsOnNotWhereItsTargetIsNow(t
 // now.
 func TestCapacityPollerMeasuresTheBuildCacheASessionRecorded(t *testing.T) {
 	configured := "/srv/mbx-new"
+	address := "10.0.0.5"
 	cases := []struct {
 		name     string
 		template core.TargetTemplate
@@ -186,12 +219,14 @@ func TestCapacityPollerMeasuresTheBuildCacheASessionRecorded(t *testing.T) {
 		{"ssh podman, none configured",
 			core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "box.test"}},
 			core.TargetLocatorSshPodman{Host: "box.test"}, core.SessionBuildCache{Host: "ssh:box.test", Directory: "/srv/mbx-old"}},
+		{"aws ec2, none configured", ec2Template, core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &address},
+			core.SessionBuildCache{Host: address, Directory: "/srv/mbx-old"}},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			config := capacityConfig(map[string]core.TargetTemplate{"pod": test.template})
 			records := core.NewStateState()
-			session := liveSessionOn("live", "pod", test.locator, "")
+			session := liveSessionOn("live-session", "pod", test.locator, "")
 			session.BuildCache = &test.cache
 			records.Sessions.Insert(session.ID, session)
 			records.EnvironmentOwners.Insert(session.ID, session.ID)
@@ -235,6 +270,66 @@ func TestCapacityPollerMeasuresASessionWhoseTargetWasRemoved(t *testing.T) {
 		})
 	}
 }
+
+// An AWS fleet probes the EC2 sessions it launched, chosen by their locator:
+// a live SSH session whose target ID now names the fleet is measured on its
+// own host and does not fail the fleet's probe.
+func TestAnAWSFleetProbesOnlyEC2Sessions(t *testing.T) {
+	config := capacityConfig(map[string]core.TargetTemplate{"reused": ec2Template})
+	previous := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "old.test"}})
+	records := core.NewStateState()
+	session := liveSessionOn("live", "reused", core.TargetLocatorSshBare{Host: "old.test", Workspace: "/srv/ws/live"}, "")
+	session.TargetRuntime = &previous
+	records.Sessions.Insert(session.ID, session)
+	records.EnvironmentOwners.Insert(session.ID, session.ID)
+
+	hosts := targets.DeploymentCapacityTargets(&config, &records, noLocalMbxPaths)
+	fleet := hostNamed(t, hosts, "aws:reused")
+	if fleet.ProbeError != nil {
+		t.Errorf("the SSH session fails the fleet's probe: %s", *fleet.ProbeError)
+	}
+	if len(fleet.Probes) != 0 {
+		t.Errorf("the fleet probes the SSH session: %d probes", len(fleet.Probes))
+	}
+	if !measures(hostNamed(t, hosts, "ssh:old.test"), "/srv/ws/live") {
+		t.Errorf("the SSH session is not measured on its own host:\n\t%s", summary(hosts))
+	}
+}
+
+// A live EC2 session whose target was removed, or whose target ID now names
+// another kind of runtime, still writes to its instance, so some capacity
+// entry must probe it through the connection it recorded.
+func TestCapacityPollerMeasuresAnEC2SessionWhoseTargetIsNoLongerItsFleet(t *testing.T) {
+	address := "10.0.0.5"
+	recorded := core.TargetRuntimeSettingsFromTemplate(ec2Template)
+	cases := []struct {
+		name   string
+		config core.Config
+	}{
+		{"removed", capacityConfig(map[string]core.TargetTemplate{"other": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test"}}})},
+		{"now ssh", capacityConfig(map[string]core.TargetTemplate{"fleet": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test"}}})},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			records := core.NewStateState()
+			session := liveSessionOn("live-session", "fleet", core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &address}, "")
+			session.TargetRuntime = &recorded
+			records.Sessions.Insert(session.ID, session)
+			records.EnvironmentOwners.Insert(session.ID, session.ID)
+			hosts := targets.DeploymentCapacityTargets(&test.config, &records, noLocalMbxPaths)
+			if !measuredAnywhere(hosts, core.AWSWorkspace("live-session")) {
+				t.Errorf("the EC2 session is measured by no capacity entry:\n\t%s", summary(hosts))
+			}
+			for _, host := range hosts {
+				if host.ProbeError != nil {
+					t.Errorf("%s: probe error %s", host.ID, *host.ProbeError)
+				}
+			}
+		})
+	}
+}
+
+var ec2Template = core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS}
 
 // A host no configured target reaches is probed through the first session
 // whose recorded connection resolves, not only the first session there: one
