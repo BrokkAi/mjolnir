@@ -17,6 +17,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 func TestAManagedWorktreeOnAnSSHHostWithHiddenNestedSubmoduleWorkIsNotClean(t *testing.T) {
@@ -365,4 +366,78 @@ func TestDeletingAnSSHWorktreeRespectsBranchesHeldByGitOperations(t *testing.T) 
 func TestTheBranchInUseCheckOnAnSSHHostAgreesWithGitOnWorktreeStates(t *testing.T) {
 	runSSHOnThisComputer(t)
 	checkTheBranchInUseCheckAgreesWithGitOnWorktreeStates(t, SSHWorktreeTarget())
+}
+
+// Git removes an operation's files when it ends, and a registration when its
+// worktree is removed, at any moment of a scan of an SSH host. What is there
+// and cannot be read still fails the scan.
+func TestTheWorktreeStateScanOnAnSSHHostSkipsWhatGitRemovesAndRefusesWhatItCannotRead(t *testing.T) {
+	realCat, err := exec.LookPath("cat")
+	requireNoError(t, err)
+	for _, test := range []struct {
+		name string
+		// vanish is removed just before cat reads it or a file below it.
+		vanish string
+		// unreadable gets mode 0.
+		unreadable string
+	}{
+		{name: "an operation file Git removes", vanish: "a-other/rebase-merge/head-name"},
+		{name: "a registration Git removes", vanish: "a-other"},
+		{name: "an operation file that cannot be read", unreadable: "a-other/rebase-merge/head-name"},
+		{name: "a registration that cannot be searched", unreadable: "a-other"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repository := CommittedRepository(t)
+			common := store.TestGit(repository, []string{"rev-parse", "--path-format=absolute", "--git-common-dir"})
+			for _, name := range []string{"a-other", "z-kept"} {
+				store.TestGit(repository, []string{"branch", name})
+				store.TestGit(repository, []string{"worktree", "add", "--detach", filepath.Join(t.TempDir(), name), "HEAD"})
+				headName := filepath.Join(common, "worktrees", name, "rebase-merge", "head-name")
+				requireNoError(t, os.MkdirAll(filepath.Dir(headName), 0o755))
+				requireNoError(t, os.WriteFile(headName, []byte("refs/heads/"+name+"\n"), 0o644))
+			}
+			var executor core.CommandExecutor = core.ProcessExecutor{}
+			if test.vanish != "" {
+				runSSHOnThisComputer(t)
+				vanish := filepath.Join(common, "worktrees", test.vanish)
+				programs := t.TempDir()
+				requireNoError(t, os.WriteFile(filepath.Join(programs, "cat"), []byte("#!/bin/sh\n"+
+					"for path; do :; done\n"+
+					"case $path in '"+vanish+"' | '"+vanish+"'/*) rm -rf -- '"+vanish+"' ;; esac\n"+
+					"exec '"+realCat+"' \"$@\"\n"), 0o755))
+				t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
+			} else {
+				if os.Geteuid() == 0 {
+					requireNoError(t, filepath.WalkDir(filepath.Dir(repository), func(path string, _ fs.DirEntry, err error) error {
+						if err != nil {
+							return err
+						}
+						return os.Lchown(path, 65534, 65534)
+					}))
+				}
+				unreadable := filepath.Join(common, "worktrees", test.unreadable)
+				requireNoError(t, os.Chmod(unreadable, 0))
+				t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
+				executor = unprivilegedExecutor{home: t.TempDir()}
+			}
+
+			dirs, err := targets.ReadWorktreeGitDirsOnManagedTarget(executor, SSHWorktreeTarget(), common, "scan the worktrees")
+			if test.unreadable != "" {
+				if err == nil {
+					t.Fatal("the scan read past a file it could not read")
+				}
+				return
+			}
+			requireNoError(t, err)
+			if _, err := os.Lstat(filepath.Join(common, "worktrees", test.vanish)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("%s was not removed during the scan: %v", test.vanish, err)
+			}
+			if held := core.WorktreeGitDirsHolding(dirs, "refs/heads/a-other"); len(held) != 0 {
+				t.Errorf("the removed state still holds its branch: %+v", held)
+			}
+			if held := core.WorktreeGitDirsHolding(dirs, "refs/heads/z-kept"); len(held) != 1 {
+				t.Errorf("the scan stopped at the removed state: %+v", dirs)
+			}
+		})
+	}
 }

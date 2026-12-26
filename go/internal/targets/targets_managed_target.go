@@ -234,20 +234,35 @@ func ReadWorktreeGitDirsOnManagedTarget(executor core.CommandExecutor, target co
 // file's path in the Git directory; it is printed when the file is there,
 // followed by the file's content for f:. Only a gitdir file names its
 // checkout, and the main worktree has none.
+//
+// Git removes these files when an operation ends, and a whole registration
+// when a worktree is removed, so each file is read first and called missing
+// only when absent finds nothing there.
 const worktreeGitDirsScript = `fail_when_hidden() {
 ` + failWhenHiddenScript + `}
+# Whether nothing is at $1. It exits when that cannot be known.
+absent() {
+	if [ -e "$1" ] || [ -L "$1" ]; then return 1; fi
+	if (fail_when_hidden "$1"); then return 0; fi
+	# fail_when_hidden also refuses a path that appears while it looks.
+	if [ -e "$1" ] || [ -L "$1" ]; then return 1; fi
+	exit 2
+}
 state() {
 	git_dir=$1
 	shift
 	for entry do
-		name=${entry#?:}
-		fail_when_hidden "$git_dir/$name"
-		[ -e "$git_dir/$name" ] || continue
-		printf '%s\0' "$entry"
+		path=$git_dir/${entry#?:}
 		case $entry in
+		m:*)
+			absent "$path" || printf '%s\0' "$entry"
+			;;
 		f:*)
-			cat -- "$git_dir/$name" || exit
-			printf '\0'
+			if content=$(cat -- "$path" && printf x); then
+				printf '%s\0%s\0' "$entry" "${content%x}"
+			elif ! absent "$path"; then
+				exit 1
+			fi
 			;;
 		esac
 	done
@@ -257,9 +272,9 @@ shift
 printf 'D\0\0'
 state "$common" "$@"
 registrations=$common/worktrees
-fail_when_hidden "$registrations"
-[ -d "$registrations" ] || exit 0
+if absent "$registrations" || [ ! -d "$registrations" ]; then exit 0; fi
 if [ ! -r "$registrations" ] || [ ! -x "$registrations" ]; then
+	if absent "$registrations"; then exit 0; fi
 	printf '%s: this directory cannot be listed\n' "$registrations" >&2
 	exit 2
 fi
@@ -267,8 +282,7 @@ for registration in "$registrations"/* "$registrations"/.*; do
 	case ${registration##*/} in
 	. | ..) continue ;;
 	esac
-	fail_when_hidden "$registration"
-	[ -d "$registration" ] || continue
+	if absent "$registration" || [ ! -d "$registration" ]; then continue; fi
 	printf 'D\0%s\0' "${registration##*/}"
 	state "$registration" "$@" f:gitdir
 done`
