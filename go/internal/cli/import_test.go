@@ -27,14 +27,14 @@ func TestExplicitImportReviewWithoutReviewersReportsSessionReviewOff(t *testing.
 	if want := (core.SessionReviewPush{Reviewers: nil}); !reflect.DeepEqual(review, want) {
 		t.Fatalf("review = %#v, want %#v", review, want)
 	}
-	if notice == nil || *notice != core.NoReviewersReviewOff {
-		t.Fatalf("notice = %v, want %q", notice, core.NoReviewersReviewOff)
+	if notice == nil || *notice != core.NoReviewersReviewOff().English() {
+		t.Fatalf("notice = %v, want %q", notice, core.NoReviewersReviewOff().English())
 	}
 	var output bytes.Buffer
 	if err := writeStartNotice(&output, *notice); err != nil {
 		t.Fatal(err)
 	}
-	if want := core.NoReviewersReviewOff + "\n"; output.String() != want {
+	if want := core.NoReviewersReviewOff().English() + "\n"; output.String() != want {
 		t.Fatalf("output = %q, want %q", output.String(), want)
 	}
 }
