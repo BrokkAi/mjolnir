@@ -312,6 +312,15 @@ func TestUnpushedCommitsAreTheCommitsOutsideOriginsBranches(t *testing.T) {
 		{name: "a remote named origin/fork", setup: forkUnderOrigin},
 		{name: "a namespace outside refs/remotes", setup: cacheNamespaceOnly},
 		{
+			// refs/remotes/origin/master is origin's master, as a session
+			// starts from it.
+			name: "a second ref of origin's branch that holds the commits",
+			setup: [][]string{
+				{"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/cache/*"},
+				{"update-ref", "refs/cache/master", "HEAD"},
+			},
+		},
+		{
 			name: "origin's refspec changed after the clone",
 			setup: append([][]string{
 				{"update-ref", "-d", "refs/remotes/origin/master"},

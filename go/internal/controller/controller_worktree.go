@@ -2145,10 +2145,12 @@ func unpushedCommitCount(executor core.CommandExecutor, checkoutPath string) (ui
 	// revisions go on standard input.
 	var revisions strings.Builder
 	revisions.WriteString("HEAD\n")
-	// By the commits listed, not their refs: a fetch can prune a ref
-	// meanwhile.
+	// Each branch by the ref a session starts from (refs), and by the
+	// commit listed, not the ref: a fetch can prune a ref meanwhile.
 	for _, reference := range origin.tracked {
-		revisions.WriteString("^" + reference.commit + "\n")
+		if origin.refs[reference.branch] == reference.ref {
+			revisions.WriteString("^" + reference.commit + "\n")
+		}
 	}
 	command := managedGitCommand(core.SshTrafficClassControl, core.ManagedWorktreeTargetLocal{}, checkoutPath,
 		[]string{"rev-list", "--count", "--stdin"}, "count commits outside origin")
