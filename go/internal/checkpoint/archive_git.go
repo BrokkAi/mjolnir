@@ -2366,7 +2366,8 @@ type worktreeRegistration struct {
 	// admin is the registration's folder.
 	admin string
 	// gitdir is its gitdir file without the final newline: where the
-	// worktree's .git is. missing is set when there is no gitdir file.
+	// worktree's .git is. missing is set when there is no gitdir file, or
+	// it is not a file.
 	gitdir  []byte
 	missing bool
 }
@@ -2400,7 +2401,17 @@ func readWorktreeRegistrations(gitDir string) (registrations []worktreeRegistrat
 		if _, err := os.Lstat(admin); errors.Is(err, fs.ErrPermission) {
 			return nil, map[string]error{folder: err}, nil
 		}
-		raw, err := os.ReadFile(filepath.Join(admin, "gitdir"))
+		gitdir := filepath.Join(admin, "gitdir")
+		info, err := os.Stat(gitdir)
+		var raw []byte
+		if err == nil {
+			if !info.Mode().IsRegular() {
+				// Git reads only a gitdir file and skips the registration.
+				registrations = append(registrations, worktreeRegistration{admin: admin, missing: true})
+				continue
+			}
+			raw, err = os.ReadFile(gitdir)
+		}
 		switch {
 		case err == nil:
 			registrations = append(registrations, worktreeRegistration{admin: admin, gitdir: bytes.TrimSuffix(raw, []byte("\n"))})

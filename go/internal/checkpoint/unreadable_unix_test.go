@@ -1269,6 +1269,9 @@ func TestALinkedWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T) {
 		link bool
 		// stray writes locked as a file instead of changing a registration.
 		stray bool
+		// folder replaces locked with a folder. Git skips the registration,
+		// which is unrepresented.
+		folder bool
 		// outside keeps the Git directory outside the checkout.
 		outside bool
 		// own captures the linked worktree wt instead of the checkout.
@@ -1285,6 +1288,7 @@ func TestALinkedWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T) {
 		{name: "unlistable worktrees folder", locked: "worktrees", hidden: ".git/worktrees", okHidden: true},
 		{name: "unsearchable worktrees folder", locked: "worktrees", mode: 0o600, hidden: ".git/worktrees", okHidden: true},
 		{name: "stray unreadable file", locked: "worktrees/.DS_Store", stray: true},
+		{name: "gitdir is a folder", locked: "worktrees/wt/gitdir", folder: true},
 		{name: "Git directory outside the checkout", locked: "worktrees/wt/gitdir", outside: true},
 		{name: "registration of the captured linked worktree", locked: "worktrees/wt/gitdir", own: true},
 	} {
@@ -1318,8 +1322,19 @@ func TestALinkedWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T) {
 			if info := snapMust(os.Stat(locked)); info.Mode().IsRegular() {
 				restore = 0o644
 			}
-			t.Cleanup(func() { snapMustDo(os.Chmod(locked, restore)) })
-			snapMustDo(os.Chmod(locked, tc.mode))
+			readable := func() { snapMustDo(os.Chmod(locked, restore)) }
+			if tc.folder {
+				content := snapMust(os.ReadFile(locked))
+				snapMustDo(os.Remove(locked))
+				snapMustDo(os.Mkdir(locked, 0o755))
+				readable = func() {
+					snapMustDo(os.RemoveAll(locked))
+					snapMustDo(os.WriteFile(locked, content, 0o644))
+				}
+			} else {
+				snapMustDo(os.Chmod(locked, tc.mode))
+			}
+			t.Cleanup(readable)
 			checkout, trees := r.checkout, []string{"ok", "wt"}
 			if tc.own {
 				checkout, trees = worktree, nil
@@ -1355,6 +1370,19 @@ func TestALinkedWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T) {
 						t.Errorf("%s error = %v, want the outside registration refused plainly", name, err)
 					}
 				}
+			case tc.folder:
+				blockers, worktrees := report(inv)
+				if want := []string{"unrepresented_git_state .git/worktrees/wt"}; inventoryErr != nil || !slices.Equal(blockers, want) || !slices.Equal(worktrees, []string{"ok"}) {
+					t.Errorf("inventory blockers %q, worktrees %q, error %v, want %q and ok", blockers, worktrees, inventoryErr, want)
+				}
+				if err := live(); err != nil {
+					t.Errorf("live capture: %v", err)
+				}
+				// Git takes wt for a repository of its own, which export
+				// refuses as it always has.
+				if err := export(); errors.As(err, new(*unreadableCheckoutError)) {
+					t.Errorf("export error = %v, want none unreadable", err)
+				}
 			case tc.hidden != "":
 				blockers, worktrees := report(inv)
 				if want := []string{"unreadable_checkout " + tc.hidden}; inventoryErr != nil || !slices.Equal(blockers, want) {
@@ -1380,7 +1408,7 @@ func TestALinkedWorktreeRegistrationThatCannotBeReadIsUnreadable(t *testing.T) {
 					}
 				}
 			}
-			snapMustDo(os.Chmod(locked, restore))
+			readable()
 			inv, err := inventory()
 			if err != nil {
 				t.Fatalf("once readable: inventory: %v", err)
