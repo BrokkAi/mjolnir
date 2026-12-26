@@ -19,7 +19,8 @@ import (
 // MarshalJSON and UnmarshalJSON.
 type ViewerMoveRecovery struct {
 	// FailureNotice is the public diagnostic owned by this Move, without the
-	// raw error chain.
+	// raw error chain: the session's launch error, in English. Each delivery
+	// words it with the launch error's words (server's shownIn).
 	FailureNotice     *string              `json:"failure_notice,omitempty"`
 	DestinationLocked bool                 `json:"destination_locked,omitempty"`
 	DelegationLocked  bool                 `json:"delegation_locked,omitempty"`

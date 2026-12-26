@@ -863,18 +863,35 @@ func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (candidateChe
 	if err != nil {
 		return candidateCheck{}, err
 	}
-	check.site = *site
+	check.site, check.placed = *site, true
 	return check, nil
 }
 
 // candidateCheck is what filterEligibleProfiles checks profiles against: the
-// configuration that places the launch, where it runs, and the workspace it
-// opens (bundle nil for a folder), as core.WorkspaceLaunchRefusal reads it.
+// configuration that places the launch, where it runs (placed when the host
+// names a session or a target, not only this machine's rules), and the
+// workspace it opens (bundle nil for a folder), as core.WorkspaceLaunchRefusal
+// reads it.
 type candidateCheck struct {
 	config   core.Config
 	site     core.LaunchSite
+	placed   bool
 	bundle   *core.ProjectBundle
 	attached bool
+}
+
+// launchRefusal is why a launch of harness for this check's host would refuse
+// it whatever the profile: the workspace it opens
+// (core.WorkspaceLaunchRefusal) or, once the host names where it runs, that
+// host's system (core.TargetLaunchRefusal).
+func (c candidateCheck) launchRefusal(harness core.HarnessKind) (l10n.Message, bool) {
+	if words, refused := core.WorkspaceLaunchRefusal(harness, c.bundle, c.attached); refused {
+		return words, true
+	}
+	if c.placed {
+		return core.TargetLaunchRefusal(harness, c.site.OS)
+	}
+	return l10n.Message{}, false
 }
 
 // resolveCandidateSite is where a profile chosen for host runs, read from
@@ -949,12 +966,15 @@ func (r *RuntimeState) CandidatePlacement(host server.CandidateHost) (CandidateP
 // filterEligibleProfiles partitions ids into eligible profiles and those
 // unavailable because the profile is no longer enabled or no longer has the
 // harness the catalogue gave it, its harness cannot open the workspace host
-// opens (core.WorkspaceLaunchRefusal), its login was refused, the provider
+// opens or launch on the system host runs on (candidateCheck.launchRefusal),
+// its login was refused, the provider
 // refuses the account until its owner verifies it, or a launch where host
 // places it would refuse the profile itself (core.HarnessProfile.RefusalAt): a
 // key or reference that runtime's system does not read, or a missing login
-// file. The file checks run on a blocking goroutine so they never hold up the
-// caller's context.
+// file. When every profile is refused for its harness with the same reason,
+// the answer is that refusal; refusals that differ stay each profile's own
+// reason, so none is hidden. The file checks run on a blocking goroutine so
+// they never hold up the caller's context.
 func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.CandidateHost, ids []struct {
 	V0 string
 	V1 core.HarnessKind
@@ -983,7 +1003,10 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		harness   core.HarnessKind
 		profile   core.HarnessProfile
 	}
-	var workspaceErr error
+	// launchErr is the refusal every profile refused so far shares, nil once
+	// two differ.
+	var launchErr error
+	var sharedEnglish string
 	refusedCount := 0
 	eligible := make([]profileKind, 0, len(ids))
 	var unavailable []profileReason
@@ -1015,10 +1038,15 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 				unavailable = append(unavailable, profileReason{profileID, fmt.Sprintf("its harness changed from %s to %s", harness, profile.Kind)})
 				continue
 			}
-			if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, check.bundle, check.attached); refused {
-				workspaceErr = core.RefusalUnusableMsg(words)
+			if words, refused := check.launchRefusal(profile.Kind); refused {
+				english := words.English()
+				if refusedCount == 0 {
+					launchErr, sharedEnglish = core.RefusalUnusableMsg(words), english
+				} else if english != sharedEnglish {
+					launchErr = nil
+				}
 				refusedCount++
-				unavailable = append(unavailable, profileReason{profileID, words.English()})
+				unavailable = append(unavailable, profileReason{profileID, english})
 				continue
 			}
 			if reason, found := rejected.Refusal(profileID); found {
@@ -1032,8 +1060,8 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 			toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
 		}
 	}()
-	if workspaceErr != nil && refusedCount == len(ids) {
-		return nil, nil, workspaceErr
+	if launchErr != nil && refusedCount == len(ids) {
+		return nil, nil, launchErr
 	}
 	type checkedProfile struct {
 		profileID string

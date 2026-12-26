@@ -1569,30 +1569,51 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		return detail
 	}
 	// The session's host decided which of the profile's variables counted, and
-	// its target's environment can supply or override them. When the target's
-	// environment cannot be read again, which layer the launch used is unknown
-	// and the advice names neither.
+	// its target's environment can supply what the profile does not. When the
+	// target's environment cannot be read again, only a value the profile
+	// gives has a known place.
 	site := core.ProfileOnlySite(session.HostOS(config))
 	siteKnown := false
-	if runtime, err := session.TargetRuntimeSettings(config); err == nil {
-		site = core.ProfileOnlySite(runtime.HostOS())
-		if launch, err := runtime.LaunchSite(); err == nil {
+	targetRuntime, err := session.TargetRuntimeSettings(config)
+	if err == nil {
+		site = core.ProfileOnlySite(targetRuntime.HostOS())
+		if launch, err := targetRuntime.LaunchSite(); err == nil {
 			site, siteKnown = launch, true
 		}
 	}
-	profileSettings := fmt.Sprintf("Settings > Agent Profiles > %s > Environment variables", profileID)
-	// Where to change envKey: the layer that supplies it. The profile's own
-	// entry wins when both do.
-	where := func(envKey string) string {
-		if !siteKnown {
-			return profileSettings + ", or in the target's environment in Settings > Runtimes"
+	profileSettings := fmt.Sprintf("in Settings > Agent Profiles > %s > Environment variables", profileID)
+	// What to change for envKey, and where: the variable or secret the
+	// launch's value comes from.
+	where := func(envKey string) (string, string) {
+		source := profile.OriginAt(envKey, site)
+		if source.Origin == core.ValueOriginTarget {
+			source = targetRuntime.EnvironmentOrigin(envKey)
 		}
-		if _, inProfile := core.LookupEnvironmentForTarget(profile.Environment.Resolved(site.OS), envKey, site.OS); !inProfile {
-			if _, inTarget := core.LookupEnvironmentForTarget(site.Environment, envKey, site.OS); inTarget {
-				return "the target's environment in Settings > Runtimes"
+		name := envKey
+		if source.Name != "" {
+			name = source.Name
+		}
+		switch source.Origin {
+		case core.ValueOriginEntry:
+			return name, profileSettings
+		case core.ValueOriginTarget:
+			return name, "in the target's environment in Settings > Runtimes"
+		case core.ValueOriginProcess:
+			return name, "in the environment Mjolnir started with and run `mj daemon restart`"
+		case core.ValueOriginSecret:
+			return "secret " + name, "in Mjolnir's secrets file, " + core.SecretsPath()
+		case core.ValueOriginDshStore:
+			return name, fmt.Sprintf("in DSH's Models settings for its home, %s", profile.Home)
+		case core.ValueOriginDshDotenv:
+			return name, fmt.Sprintf("in the .env file in DSH's home, %s", profile.Home)
+		case core.ValueOriginSignIn:
+			return name, fmt.Sprintf("by running `mj login --profile %s`", profileID)
+		case core.ValueOriginNone:
+			if !siteKnown {
+				return name, profileSettings + ", or in the target's environment in Settings > Runtimes"
 			}
 		}
-		return profileSettings
+		return name, "where it is set"
 	}
 	// Whose credentials a cloud provider uses: the profile's when it selects
 	// that provider itself; otherwise only where the session runs is known.
@@ -1601,7 +1622,10 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 	if !siteKnown {
 		used = "the session uses"
 	}
-	updateKey := func(envKey string) string { return fmt.Sprintf("Update %s in %s", envKey, where(envKey)) }
+	updateKey := func(envKey string) string {
+		name, place := where(envKey)
+		return fmt.Sprintf("Update %s %s", name, place)
+	}
 	var remedy string
 	switch scheme := profile.AuthSchemeAt(nil, site).(type) {
 	case core.AuthSchemeApiKey:
@@ -1645,7 +1669,11 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		case len(claudeTokens) > 0:
 			refresh := make([]string, 0, len(claudeTokens))
 			for _, name := range claudeTokens {
-				refresh = append(refresh, fmt.Sprintf("If the launch uses %s, refresh it in %s", name, where(name)))
+				source, place := where(name)
+				if source == name {
+					source = "it"
+				}
+				refresh = append(refresh, fmt.Sprintf("If the launch uses %s, refresh %s %s", name, source, place))
 			}
 			remedy = fmt.Sprintf("%s. %s. If the target selects a Claude cloud provider, refresh that provider's credentials",
 				strings.Join(refresh, ". "), storedLogin)
