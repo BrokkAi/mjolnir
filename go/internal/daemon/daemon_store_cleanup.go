@@ -14,26 +14,27 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
-// startupStepCleanupBatch is how many steps one write reads. Removing all of
-// them takes about 30 ms, measured on a store with 264,336 leftover steps.
+// startupStepCleanupBatch is how many sessions and steps together one write
+// may examine and remove. A full batch took about 45 ms through the writer,
+// with steps of the size a real store holds.
 const startupStepCleanupBatch = 500
 
 func storeCleanupRun(ctx context.Context, cancellation context.Context) {
 	if core.UpgradeWaitForStartupRecovery(cancellation) != nil {
 		return
 	}
-	var steps store.StartupStepCursor
+	afterSession := ""
 	for _, cleanup := range []struct {
 		// name is also the label of the handoff admission each batch holds.
 		name  string
 		batch func() (removed int, more bool, err error)
 	}{
 		{"startup steps of deleted sessions cleanup", func() (int, bool, error) {
-			next, removed, err := store.PruneOrphanedStartupSteps(steps, startupStepCleanupBatch)
-			if next != nil {
-				steps = *next
+			next, removed, more, err := store.PruneOrphanedStartupSteps(afterSession, startupStepCleanupBatch)
+			if err == nil {
+				afterSession = next
 			}
-			return removed, next != nil, err
+			return removed, more, err
 		}},
 		{"API activity history cleanup", func() (int, bool, error) {
 			_, removed, more, err := store.PruneAPIActivityEvents()
@@ -75,13 +76,13 @@ func cleanUpInBatches(ctx context.Context, cancellation context.Context, name st
 		if done.err != nil {
 			return done.err
 		}
+		total += done.removed
 		if !done.more {
 			if total > 0 {
 				slog.Info("store cleanup finished", "cleanup", name, "removed", total)
 			}
 			return nil
 		}
-		total += done.removed
 		if time.Since(reported) >= 5*time.Second {
 			slog.Debug("store cleanup in progress", "cleanup", name, "removed", total)
 			reported = time.Now()

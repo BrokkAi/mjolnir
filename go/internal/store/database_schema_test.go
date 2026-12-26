@@ -5780,8 +5780,8 @@ BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
 	}{
 		{pruneLegacyStartupStepsSQL, []string{"SCAN startup_steps USING INDEX startup_steps_session_sequence"}, nil},
 		{pruneSupersededStartupStepsSQL, []string{"SCAN old USING COVERING INDEX startup_steps_session_sequence", "SEARCH latest USING COVERING INDEX startup_steps_session_sequence"}, nil},
-		{startupStepPageEndSQL, []string{"SEARCH startup_steps USING COVERING INDEX startup_steps_session_sequence (session_id>?)"}, []any{"", 0, 1}},
-		{pruneOrphanedStartupStepsSQL, []string{"SEARCH step USING COVERING INDEX startup_steps_session_sequence (session_id>? AND session_id<?)"}, []any{"", 0, "", 0}},
+		{nextStartupStepSessionSQL, []string{"SEARCH step USING COVERING INDEX startup_steps_session_sequence (session_id>?)"}, []any{""}},
+		{pruneOrphanedStartupStepsSQL, []string{"SEARCH startup_steps USING COVERING INDEX startup_steps_session_sequence (session_id=?)"}, []any{"", 1}},
 	} {
 		rows, err := connection.Query("EXPLAIN QUERY PLAN "+tc.query, tc.arguments...)
 		schemaTestMust(t, err)
@@ -5795,6 +5795,9 @@ BEGIN SELECT RAISE(ABORT, 'injected migration failure'); END;`)
 		schemaTestMust(t, rows.Err())
 		schemaTestMust(t, rows.Close())
 		plan := strings.Join(details, "\n")
+		if strings.Contains(plan, "TEMP B-TREE") {
+			t.Fatalf("query sorts its rows: %s", plan)
+		}
 		for _, want := range tc.want {
 			if !strings.Contains(plan, want) {
 				t.Fatalf("query plan missing %q: %s", want, plan)

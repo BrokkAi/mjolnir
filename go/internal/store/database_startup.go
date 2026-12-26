@@ -860,58 +860,69 @@ func PruneSettledStartupDeliveries() (int, error) {
 	})
 }
 
-// StartupStepCursor is the last step PruneOrphanedStartupSteps looked at. The
-// zero value starts from the first step.
-type StartupStepCursor struct {
-	sessionID string
-	sequence  int64
-}
-
-const startupStepPageEndSQL = `SELECT session_id, sequence FROM (
-    SELECT session_id, sequence FROM startup_steps INDEXED BY startup_steps_session_sequence
-     WHERE (session_id, sequence) > (?1, ?2) ORDER BY session_id, sequence LIMIT ?3)
- ORDER BY session_id DESC, sequence DESC LIMIT 1`
+// nextStartupStepSessionSQL finds the next session that has steps, and whether
+// it still exists, with one index seek however many steps it has.
+const nextStartupStepSessionSQL = `SELECT step.session_id,
+       EXISTS (SELECT 1 FROM sessions WHERE sessions.session_id = step.session_id)
+  FROM startup_steps AS step INDEXED BY startup_steps_session_sequence
+ WHERE step.session_id > ?1 ORDER BY step.session_id LIMIT 1`
 
 const pruneOrphanedStartupStepsSQL = `DELETE FROM startup_steps WHERE sequence IN (
-    SELECT step.sequence FROM startup_steps AS step INDEXED BY startup_steps_session_sequence
-     WHERE (step.session_id, step.sequence) > (?1, ?2) AND (step.session_id, step.sequence) <= (?3, ?4)
-       AND step.phase IN ('done','failed')
-       AND NOT EXISTS (SELECT 1 FROM sessions WHERE session_id = step.session_id))`
+    SELECT sequence FROM startup_steps INDEXED BY startup_steps_session_sequence
+     WHERE session_id = ?1 AND phase IN ('done','failed','dismissed') LIMIT ?2)`
 
-// PruneOrphanedStartupSteps looks at the next limit steps after the cursor and
-// removes the settled ones whose session no longer exists. It returns where to
-// continue, nil once it has seen every step. The limit bounds the steps it
-// reads, not only those it removes, so a store that keeps many steps does not
-// make one write long.
+// PruneOrphanedStartupSteps removes settled steps whose session no longer
+// exists, from the first session after the given one. It returns the session
+// to continue after, and whether any may be left. Sessions examined and steps
+// removed both count against budget, which bounds the work of one write. The
+// steps of an existing session are never read.
 //
 // Deleting a session deletes its steps, but older builds left them, and every
 // start then read them again. A settled step only answers requests about its
 // session.
-func PruneOrphanedStartupSteps(after StartupStepCursor, limit int) (*StartupStepCursor, int, error) {
-	type page struct {
-		next    *StartupStepCursor
+func PruneOrphanedStartupSteps(after string, budget int) (next string, removed int, more bool, err error) {
+	type batch struct {
+		next    string
 		removed int
+		more    bool
 	}
-	result, err := submitDatabaseWrite("prune startup steps of deleted sessions", func(connection *Connection) (page, error) {
+	result, err := submitDatabaseWrite("prune startup steps of deleted sessions", func(connection *Connection) (batch, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
-			return page{}, err
+			return batch{}, err
 		}
 		defer tx.Rollback()
-		var end StartupStepCursor
-		found, err := valuesOptional(tx.QueryRow(startupStepPageEndSQL, after.sessionID, after.sequence, limit).
-			Scan(&end.sessionID, &end.sequence))
-		if err != nil || !found {
-			return page{}, err
+		done := batch{next: after, more: true}
+		for left := budget; left > 0; {
+			var sessionID string
+			var exists bool
+			found, err := valuesOptional(tx.QueryRow(nextStartupStepSessionSQL, done.next).Scan(&sessionID, &exists))
+			if err != nil {
+				return batch{}, err
+			}
+			if !found {
+				done.more = false
+				break
+			}
+			left--
+			if !exists {
+				steps, err := startupRowsAffected(tx.Exec(pruneOrphanedStartupStepsSQL, sessionID, left))
+				if err != nil {
+					return batch{}, err
+				}
+				done.removed += int(steps)
+				left -= int(steps)
+				if left == 0 {
+					// More of this session's steps can remain, so the next
+					// batch starts with it again.
+					break
+				}
+			}
+			done.next = sessionID
 		}
-		removed, err := startupRowsAffected(tx.Exec(pruneOrphanedStartupStepsSQL,
-			after.sessionID, after.sequence, end.sessionID, end.sequence))
-		if err != nil {
-			return page{}, err
-		}
-		return page{next: &end, removed: int(removed)}, tx.Commit()
+		return done, tx.Commit()
 	})
-	return result.next, result.removed, err
+	return result.next, result.removed, result.more, err
 }
 
 // FailUnavailableStartupGroups rejects pending API input of a session that
