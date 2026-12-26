@@ -2386,6 +2386,9 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	var takenAtStart *string
 	if operation != nil {
 		takenAtStart = &operation.noticeName
+	} else if launch := update.launch; launch != nil {
+		registeredName := launch.session.NoticeName()
+		takenAtStart = &registeredName
 	}
 	name := lifecycleNoticeName(&c.controller.State, sessionID, takenAtStart)
 	if failure := update.failure; failure != nil &&
@@ -2397,9 +2400,14 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		} else {
 			slog.Warn("could not reload lifecycle observation", "session_id", sessionID, "error", reloaded.err.Error())
 		}
-		if failure.kind == dashboardLifecycleAdmissionUnconfirmed {
+		switch {
+		case failure.kind == dashboardLifecycleAdmissionUnconfirmed:
 			c.dashboard.SetNotice(l10n.F("Could not confirm daemon acceptance for %s; check session status before retrying", name))
-		} else {
+		case update.launch != nil:
+			// The cause says what is known: the session is gone, or the
+			// daemon could not be reached or read.
+			c.dashboard.SetFailureNotice(l10n.F("Could not confirm how the launch of %s ended: %s", name, failure.message))
+		default:
 			c.dashboard.SetNotice(l10n.F("The daemon accepted the operation for %s; check session status for its result", name))
 		}
 		return

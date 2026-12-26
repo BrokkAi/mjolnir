@@ -2118,7 +2118,7 @@ func launchEnded(registered *registeredDashboardSession, success daemonfeed.Life
 		return update
 	}
 	slog.Warn("could not learn how a launch ended", "session_id", registered.session.ID, "error", err.Error())
-	update.failure = &dashboardLifecycleFailure{kind: dashboardLifecycleObservationUnavailable}
+	update.failure = &dashboardLifecycleFailure{kind: dashboardLifecycleObservationUnavailable, message: err.Error()}
 	return update
 }
 

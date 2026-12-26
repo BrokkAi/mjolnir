@@ -8,6 +8,7 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -513,5 +514,47 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 	}
 	if answer := terminalAnswer("wait-fails-finally"); answer.Code == nil || *answer.Code != core.CreateRecordKeptCode || !answer.Final || answer.Message != finalRefusal {
 		t.Fatalf("a finally refused create answers the dashboard %#v, want the kept record's code and the final refusal", answer)
+	}
+
+	// The record says how the session stands, not how its create ended: only
+	// a create that failed before it launched (the row that offers to retry
+	// or remove it) answers the dashboard with the kept record's code. A
+	// session that launched and then was lost or failed answers its failure
+	// without the code.
+	nativeID := "native"
+	for _, settled := range []struct {
+		id    string
+		state core.SessionState
+		kind  core.SessionFailureKind
+		ran   bool
+	}{
+		{id: "cleanup-fails", state: core.SessionStateStartupCleanup},
+		{id: "cleanup-fails-finally", state: core.SessionStateStartupCleanup, kind: core.SessionFailureFinalLaunch},
+		{id: "ran-then-lost", state: core.SessionStateLost, kind: core.SessionFailureHostRemoved, ran: true},
+		{id: "ran-then-failed", state: core.SessionStateError, ran: true},
+	} {
+		record := runtimeTestSession(settled.id, workspace.ID, settled.state)
+		record.SetLastFailure(settled.kind, settled.id+" failure")
+		if settled.ran {
+			record.NativeSessionID = &nativeID
+			record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), settled.id)}
+		}
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
+		answer := terminalAnswer(settled.id)
+		if !strings.Contains(answer.Message, settled.id+" failure") {
+			t.Fatalf("%s answers the dashboard %#v, want its failure", settled.id, answer)
+		}
+		if settled.ran {
+			if answer.Code != nil {
+				t.Fatalf("%s launched before it failed, yet answers the dashboard the code %q", settled.id, *answer.Code)
+			}
+			continue
+		}
+		final := settled.kind == core.SessionFailureFinalLaunch
+		if answer.Code == nil || *answer.Code != core.CreateRecordKeptCode || answer.Final != final {
+			t.Fatalf("%s answers the dashboard %#v, want the kept record's code with final %v", settled.id, answer, final)
+		}
 	}
 }

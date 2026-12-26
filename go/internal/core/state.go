@@ -4055,12 +4055,11 @@ const (
 	SessionFailureFinalLaunch SessionFailureKind = "final_launch"
 )
 
-// CreateRecordKeptCode is the code of a create wait's answer that reports a
-// failed create from its session record, read in the same snapshot: the failed
-// session is left, to retry or remove. An answer without it says nothing about
-// how the create ended. A record that no longer exists gets no code: a failed
-// create keeps its record, so the session was destroyed, perhaps after its
-// launch succeeded.
+// CreateRecordKeptCode is the code of a create wait's answer whose session
+// record, read in the same snapshot, is a create that failed before it
+// launched: the failed session is left, to retry or remove. An answer without
+// it says nothing about how the create ended: the session may be gone, or may
+// have launched and failed later.
 const CreateRecordKeptCode = "create_record_kept"
 
 // Public is whether the failure's text is a sentence the controller
@@ -5528,10 +5527,19 @@ func (s *StateState) WorkspaceOwner(sessionID string) (*SessionRecord, error) {
 // or its short id when it has no title or its record is gone (launch
 // findings B-3, R5-5 and R8-3).
 func (s *StateState) SessionNoticeName(sessionID string) string {
-	if session := s.Sessions.GetShared(sessionID); session != nil && !session.IsNamedByID() {
-		return session.ListedTitle()
+	if session := s.Sessions.GetShared(sessionID); session != nil {
+		return session.NoticeName()
 	}
 	return ShortID(sessionID)
+}
+
+// NoticeName is how a notice names the session: its title, or its short ID
+// while it is named by its ID.
+func (session *SessionRecord) NoticeName() string {
+	if session.IsNamedByID() {
+		return ShortID(session.ID)
+	}
+	return session.ListedTitle()
 }
 
 // ProjectIdentitySession uses the physical owner's project for display,

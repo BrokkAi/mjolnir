@@ -262,7 +262,8 @@ func TestALaunchFailedDialogAdvisesTheKeptSessionWhateverTheFeedShows(t *testing
 
 // A restore whose session no longer exists when the create wait reads the
 // store (the daemon answers without a create code) reports an unknown
-// outcome, and the archive can be restored again.
+// outcome with the daemon's reason, naming the session as registered, and the
+// archive can be restored again.
 func TestARestoreWhoseSessionIsGoneReportsAnUnknownOutcome(t *testing.T) {
 	restore := tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1"}
 	for _, order := range []struct {
@@ -289,11 +290,13 @@ func TestARestoreWhoseSessionIsGoneReportsAnUnknownOutcome(t *testing.T) {
 			}
 			// The claiming dialog's own failure notice has been read.
 			now = now.Add(chat.NoticeMinimumDisplay)
-			order.run(l, launchRegistration("restored", restore), client.DaemonRefusal{Message: "session restored no longer exists"})
+			registered := launchRegistration("restored", restore)
+			order.run(l, registered, client.DaemonRefusal{Message: "session restored no longer exists"})
 			if l.c.dashboard.ModalOpen() {
 				t.Fatalf("opened a dialog:\n%s", l.drawn())
 			}
-			requireNotice(t, l.c.dashboard, "The daemon accepted the operation for "+l.c.sessionNoticeName("restored")+"; check session status for its result")
+			name := tui.FitSessionName(registered.session.NoticeName(), tui.NoticeNameCells)
+			requireNotice(t, l.c.dashboard, "Could not confirm how the launch of "+name+" ended: session restored no longer exists")
 			l.settled("restored")
 			if !l.claimRestore(restore) {
 				t.Fatal("the restore kept its claim on the archive")
@@ -305,8 +308,9 @@ func TestARestoreWhoseSessionIsGoneReportsAnUnknownOutcome(t *testing.T) {
 // An end of the create wait that the daemon did not code from the session
 // record says nothing about the launch: a daemon the follow could not reach
 // again, an answer without a create code (a failed read of the store), or a
-// code for something else. The dashboard says to check the session's status
-// and opens no Launch failed dialog, whose advice would be a guess.
+// code for something else. The dashboard says it could not confirm how the
+// launch ended, with the reason, and opens no Launch failed dialog, whose
+// advice would be a guess.
 func TestAnUncodedLaunchEndIsReportedAsUnknown(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -325,7 +329,7 @@ func TestAnUncodedLaunchEndIsReportedAsUnknown(t *testing.T) {
 			if l.c.dashboard.ModalOpen() {
 				t.Fatalf("opened a dialog:\n%s", l.drawn())
 			}
-			requireNotice(t, l.c.dashboard, "The daemon accepted the operation for "+l.c.sessionNoticeName("unknown")+"; check session status for its result")
+			requireNotice(t, l.c.dashboard, "Could not confirm how the launch of "+l.c.sessionNoticeName("unknown")+" ended: "+test.err.Error())
 			l.settled("unknown")
 		})
 	}

@@ -1750,6 +1750,7 @@
     "Could not clear: %s": "Impossible d'effacer : %s",
     "Could not complete the web viewer request: %s": "Impossible de terminer la requête de la visionneuse web : %s",
     "Could not confirm daemon acceptance for %s; check session status before retrying": "Impossible de confirmer que le démon a accepté l'opération pour %s ; vérifiez l'état de la session avant de réessayer",
+    "Could not confirm how the launch of %s ended: %s": "Impossible de confirmer comment s'est terminé le lancement de %s : %s",
     "Could not confirm reviewer efforts for %s (discovery failed or timed out); using defaults.": "Impossible de confirmer les efforts des relecteurs pour %s (la découverte a échoué ou expiré) ; valeurs par défaut utilisées.",
     "Could not confirm saved draft for %s: %s": "Impossible de confirmer le brouillon enregistré pour %s : %s",
     "Could not confirm the reply: %s; checking its status.": "Impossible de confirmer la réponse : %s ; vérification de son état en cours.",

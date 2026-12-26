@@ -1823,7 +1823,7 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 			return createWaitFinished{}
 		case store.CreateEndFailed:
 			var code string
-			if !outcome.Removed {
+			if outcome.FailedLaunch {
 				code = core.CreateRecordKeptCode
 			}
 			if outcome.Final {
@@ -1892,8 +1892,9 @@ type createWaitFinished struct{}
 
 type createWaitFailed struct {
 	value error
-	// code is core.CreateRecordKeptCode when the session record shows the
-	// create failed; empty when the record is gone or could not be read.
+	// code is core.CreateRecordKeptCode when the session record is a create
+	// that failed before it launched; empty when the record is gone, shows a
+	// failure that came later, or could not be read.
 	// Only the terminal route answers it: the phone publishes a refusal's
 	// text, and a kept record's text is a raw error.
 	code string

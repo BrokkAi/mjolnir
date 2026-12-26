@@ -889,8 +889,9 @@ func (c *dashboardContext) takeLifecycleUpdate(update dashboardLifecycleUpdate) 
 	sessionID := update.sessionID
 	// Ended before the superseded check: a registration applied later must
 	// not show a launch that has finished either way. The archive claim
-	// goes here too, so the Launch failed dialog's Retry can claim it again
-	// even while the registration still waits for the feed or has expired.
+	// goes here too, so the archive can be restored again once the launch
+	// has ended, even while the registration still waits for the feed or
+	// has expired.
 	if launch := update.launch; launch != nil {
 		launch.ended = true
 		c.releaseLaunchArchiveRestore(launch)
