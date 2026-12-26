@@ -2782,7 +2782,13 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 	switch command := dispatch.Command.(type) {
 	case core.RelayCommandSetConfig:
 		if _, configured := outcome.(core.RelayCommandOutcomeConfigured); configured {
-			message := l10n.Msg("%s set to %s", command.Key, command.Value)
+			// The reply's catalogue is folded by now. The request's spelling
+			// can differ from the value the session uses, or name a selector
+			// the reply no longer offers.
+			message := l10n.Msg("The harness accepted the %s change but no longer offers this setting", command.Key)
+			if value, offered := r.snapshot.ConfigInUse(command.Key); offered {
+				message = l10n.Msg("%s set to %s", command.Key, value)
+			}
 			notice = &message
 		}
 	case core.RelayCommandRestoreExecutionMode:

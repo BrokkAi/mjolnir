@@ -32,12 +32,12 @@ func MaterializedSessionFromLiveBaseline(baseline *core.LiveSessionBaseline) (co
 	maps.Copy(values, optionValues)
 	effective := core.EffectiveSessionConfigFromOperational(state.Config, state.ConfigOptions)
 	applyCanonicalConfigSelectors(values, state.ConfigOptions, map[string]*string{"model": effective.Model, "effort": effective.Effort})
-	// CurrentModeUpdate changes the legacy mode without reissuing the option
-	// catalogue. Its accepted value is newer than that catalogue's mode value.
+	// The relay fold owns the mode. CurrentModeUpdate changes it without
+	// reissuing the option catalogue, so its value is newer than that
+	// catalogue's. The legacy mode list is no fallback: it can still say Plan
+	// after the fold dropped the mode (#3196).
 	if mode, ok := state.Config["mode"]; ok {
 		values["mode"] = mode
-	} else if state.Modes != nil {
-		values["mode"] = string(state.Modes.CurrentModeID)
 	}
 	delete(values, core.ProjectionKey)
 	delete(values, core.ModelIdentityProjectionKey)

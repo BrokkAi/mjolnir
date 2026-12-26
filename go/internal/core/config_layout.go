@@ -430,6 +430,24 @@ func (l DataLayout) WorkerRoot(sessionID string) string {
 // ProfilesDir holds per-session nested harness homes of local workers.
 func (l DataLayout) ProfilesDir() string { return l.entry(layoutProfiles) }
 
+// ProfileRoot is the session's directory in ProfilesDir: where a harness with
+// an XDG-nested home keeps that home.
+func (l DataLayout) ProfileRoot(sessionID string) string {
+	return filepath.Join(l.ProfilesDir(), sessionID)
+}
+
+// BareProfileRoot is the per-session directory that holds the staged harness
+// home of a bare worker that keeps this layout (on this machine, or on an SSH
+// host-bare host) and whose worker root is workerRoot: `profile` in the
+// worker root, or, for a harness with an XDG-nested home, the session's
+// ProfileRoot outside it.
+func (l DataLayout) BareProfileRoot(workerRoot, sessionID string, kind HarnessKind) string {
+	if kind.NestedHome() {
+		return l.ProfileRoot(sessionID)
+	}
+	return Text(Join(workerRoot, "profile"))
+}
+
 func (l DataLayout) ViewerDir() string            { return l.entry(layoutViewer) }
 func (l DataLayout) SSHDir() string               { return l.entry(layoutSSH) }
 func (l DataLayout) ControllerLock() string       { return l.entry(layoutControllerLock) }

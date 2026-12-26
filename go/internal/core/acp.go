@@ -958,6 +958,10 @@ type RuntimeEventElicitationRequested struct {
 	Request ElicitationRequest `json:"request"`
 	// Words is the request's texts in pieces, when Mjolnir asks it itself.
 	Words *ElicitationWords `json:"words,omitempty"`
+	// DelegatedToParent: the form went to the parent agent and its ACP
+	// request was answered cancel as it was shown, so the relay records it
+	// shown and closed in one step. Worker-local; never serialized.
+	DelegatedToParent bool `json:"-"`
 }
 
 type RuntimeEventGuardianReviewed struct {

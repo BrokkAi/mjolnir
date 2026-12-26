@@ -309,6 +309,20 @@ func (p PendingElicitations) register(turn *approvalTurn, question core.Elicitat
 	return &PendingAnswerReceiver{slot: answer}
 }
 
+// whileOpen calls publish, which must not block, unless the bridge is
+// closed, and says whether it did. The bridge closes under the same lock
+// before the worker retires it, so what publish sends precedes the
+// retirement or is never sent.
+func (p PendingElicitations) whileOpen(publish func()) bool {
+	p.bridge.owner.lockState()
+	defer p.bridge.owner.mu.Unlock()
+	if p.bridge.closed {
+		return false
+	}
+	publish()
+	return true
+}
+
 // refineQuestion asks the classifier whether question id repeats one already
 // declined while away. The responder owns this call: human answers and
 // cancellation end ctx, which drops its HTTP work; only the presence owner

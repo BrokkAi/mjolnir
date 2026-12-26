@@ -344,6 +344,13 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 		}
 		return core.CommandOutput{}, fmt.Errorf("the SSH host of this test does not answer %q", command.Purpose)
 	}}
+	// The replacement relaunches the current profile in the retained runtime,
+	// and the planner refuses it when that profile cannot log in there: its
+	// key is set in neither the retained runtime nor the host.
+	t.Setenv("RESIZE_KEY", "")
+	keylessHome := t.TempDir()
+	requireNoError(t, os.WriteFile(filepath.Join(keylessHome, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'RESIZE_KEY'\n"), 0o600))
+	config.Profiles["keyless"] = core.NewHarnessProfile(core.HarnessKindCodex, keylessHome)
 	for _, state := range []core.SessionState{core.SessionStateRunning, core.SessionStateParked} {
 		for _, profile := range []string{"source", "other"} {
 			session.State = state
@@ -371,6 +378,21 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 				t.Errorf("%s with profile %s: replaces its container %v, in place %v", state, profile, replaces, prepared.InPlace)
 			}
 		}
+	}
+	session.State, session.LastProfile = core.SessionStateRunning, "keyless"
+	requireNoError(t, store.SaveSession(&session))
+	controller := Controller{Config: config, State: core.NewStateState()}
+	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
+	controller.State.Sessions.Insert(session.ID, session)
+	keyless := "keyless"
+	_, err = controller.PrepareMoveSessionControlled(context.Background(), catalog, core.MoveSelection{
+		SessionID:          session.ID,
+		ProfileID:          &keyless,
+		ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
+		SkipKeepPaths:      []string{},
+	}, executor, nil)
+	if err == nil || !strings.Contains(err.Error(), "RESIZE_KEY") {
+		t.Errorf("a running session resized with a current profile that cannot log in at the retained runtime: %v", err)
 	}
 }
 
