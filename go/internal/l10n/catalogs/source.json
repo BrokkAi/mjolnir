@@ -26659,6 +26659,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "profile %s (%s) does not support Mjolnir sub-agent delegation": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "profile %s cannot launch on target %s: %s": {
       "in": [
         "internal/controller/controller_move_session_prepare.go",
@@ -26680,9 +26685,49 @@
         "internal/core/config_harness.go"
       ]
     },
+    "profile %s is failing at the provider until %s (%s)": {
+      "in": [
+        "internal/accounts/profile_health.go"
+      ]
+    },
+    "profile %s is not available for a new session": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "profile %s is not eligible for this Move": {
       "in": [
         "internal/daemon/daemon_dashboard_api.go"
+      ]
+    },
+    "profile %s is out of quota until %s (%s)": {
+      "in": [
+        "internal/accounts/profile_health.go"
+      ]
+    },
+    "profile %s is out of subscription quota for model %s": {
+      "in": [
+        "internal/accounts/profile_scheduler.go"
+      ]
+    },
+    "profile %s is out of subscription quota for model %s; enabling \"Load balancing may consume credits\" on the profile would let it use its paid credits": {
+      "in": [
+        "internal/accounts/profile_scheduler.go"
+      ]
+    },
+    "profile %s is rate-limited until %s (%s)": {
+      "in": [
+        "internal/accounts/profile_health.go"
+      ]
+    },
+    "profile %s is unavailable for reviewer use": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
+    "profile %s is unavailable for sub-agent use from this session": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "profile %s is unavailable: %s": {

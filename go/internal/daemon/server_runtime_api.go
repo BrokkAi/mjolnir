@@ -2375,7 +2375,7 @@ func (a *ApiBackend) describeChildProfileFailure(ctx context.Context, id string,
 	}
 	var text string
 	if mark != nil {
-		text = fmt.Sprintf("profile %s is %s", profile, mark.Describe())
+		text = mark.Describe(profile).English()
 	} else {
 		fault := "failed at the provider"
 		if kind, faulted := accounts.ProfileFaultOf(&diagnostic); faulted {
