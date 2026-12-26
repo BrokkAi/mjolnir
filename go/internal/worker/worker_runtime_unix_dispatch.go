@@ -2852,7 +2852,17 @@ func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay,
 	}
 	state := relay.OperationalState()
 	key := config.Harness.PlanSelectorKey()
-	return bootSessionConfig{AcceptedSessionConfig: core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions), restorePlan: config.Harness.IsPlanSelection(key, state.Config[key])}
+	selection := state.Config[key]
+	// collaboration_mode has no channel outside the catalogue, and a journal
+	// from a build whose fold mirrored only `mode` can hold a stale value. A
+	// seeded restore has no catalogue before its first open.
+	if key == "collaboration_mode" && len(state.ConfigOptions) > 0 {
+		selection = ""
+		if value := core.ConfigCurrentValue(state.ConfigOptions, key); value != nil {
+			selection = *value
+		}
+	}
+	return bootSessionConfig{AcceptedSessionConfig: core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions), restorePlan: config.Harness.IsPlanSelection(key, selection)}
 }
 
 // selectResumeSession is which native thread this worker should try to

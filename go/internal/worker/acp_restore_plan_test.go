@@ -317,3 +317,42 @@ func TestModeOutsideTheCatalogueSurvivesOptionUpdate(t *testing.T) {
 		t.Fatal("an option update dropped a mode the catalogue never carried")
 	}
 }
+
+// A journal from a build whose catalogue fold mirrored only `mode` can hold a
+// Codex SetConfig's collaboration_mode=plan after its catalogue moved on.
+func TestOldCodexJournalRestoresPlanFromItsCatalogue(t *testing.T) {
+	collaboration := func(value schema.SessionConfigValueId) schema.SessionConfigOption {
+		return schema.SessionConfigOption{
+			Kind: schema.SessionConfigOptionKindSelect, ID: "collaboration_mode", Name: "Collaboration",
+			Select: &schema.SessionConfigSelect{
+				CurrentValue: value,
+				Options:      []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}, {Value: "plan", Name: "Plan"}},
+			},
+		}
+	}
+	model := schema.SessionConfigOption{
+		Kind: schema.SessionConfigOptionKindSelect, ID: "model", Name: "Model",
+		Select: &schema.SessionConfigSelect{CurrentValue: "m", Options: []schema.SessionConfigSelectOption{{Value: "m", Name: "M"}}},
+	}
+	for _, tc := range []struct {
+		name    string
+		options []schema.SessionConfigOption
+		want    bool
+	}{
+		{"CatalogueDefault", []schema.SessionConfigOption{collaboration("default"), model}, false},
+		{"CatalogueWithoutSelector", []schema.SessionConfigOption{model}, false},
+		{"CataloguePlan", []schema.SessionConfigOption{collaboration("plan"), model}, true},
+		// A seeded restore has no catalogue before its first open.
+		{"Seed", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := sessionConfigOpenRelay(t, t.TempDir())
+			relay.snapshot.ConfigOptions = tc.options
+			relay.snapshot.Config["collaboration_mode"] = "plan"
+			config := core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}
+			if got := acceptedConfigForBoot(&config, relay, nil).restorePlan; got != tc.want {
+				t.Fatalf("restorePlan = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
