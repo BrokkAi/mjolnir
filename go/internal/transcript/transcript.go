@@ -1682,11 +1682,6 @@ invocations:
 					continue
 				}
 				words = append(words, argument.value)
-				if basename == "gh" && (firstVerb == "issue" || firstVerb == "pr") && ghItemVerb(argument.value) {
-					if n, ok := ghItemTargetFromArgs(argument.value, arguments[index+2:]); ok {
-						words = append(words, "#"+strconv.FormatUint(n, 10))
-					}
-				}
 			}
 		}
 		break invocations
