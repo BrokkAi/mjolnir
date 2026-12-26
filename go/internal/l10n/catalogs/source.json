@@ -25748,6 +25748,11 @@
         "internal/cli/main.go"
       ]
     },
+    "name a project directory: the archived session's own project is no longer on this machine": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "name a task id or use --all": {
       "in": [
         "internal/cli/api_commands.go"
@@ -26919,6 +26924,11 @@
     "project": {
       "in": [
         "internal/chat/chat_history.go"
+      ]
+    },
+    "project directory %s is not a Git checkout with a network remote on this machine; choose another project directory": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "project directory must be valid UTF-8": {

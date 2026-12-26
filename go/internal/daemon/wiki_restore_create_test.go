@@ -2,6 +2,8 @@ package daemon
 
 import (
 	"context"
+	"net/http"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -13,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/history"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -183,5 +186,45 @@ func TestRestoreRefusedByAWaitingHandoffRegistersNothingAndItsReplayRegistersOne
 	state.waitCreateOutcome(ctx, registered.Session.ID)
 	if session, ok := stored.Get(registered.Session.ID); !ok || stored.Len() != 1 || session.BundleID != first.BundleID {
 		t.Fatalf("got %d sessions, registered bundle %q, want one session in %q", stored.Len(), session.BundleID, first.BundleID)
+	}
+}
+
+// A restore whose project directory the caller can change is refused, so the
+// route answers 400 in the reader's language and the dashboard offers Retry
+// launch; a bundle that cannot be saved is a 500.
+func TestRestorePreparationRefusesADirectoryTheCallerCanChange(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	project, workspaceID, _ := restoreFixture(t, func(*core.Config, string) {})
+	missing := filepath.Join(project, "missing")
+	prepare := func(archived, requested *string) (*server.ApiFailure, error) {
+		t.Helper()
+		_, err := wikiRestoreCreateRequest(t.Context(), client.WikiRestoreRequest{
+			WorkspaceID: workspaceID, ProfileID: "codex", TargetTemplateID: "podman", ProjectDirectory: requested,
+		}, &history.ArchivedSession{Title: "Pomegranate work", ProjectDirectory: archived})
+		if err == nil {
+			t.Fatal("restore preparation was not refused")
+		}
+		return server.ApiFailureFromError(t.Context(), err), err
+	}
+	for _, refused := range []struct {
+		name                string
+		archived, requested *string
+	}{
+		{"no project directory", nil, nil},
+		{"missing project directory", &project, &missing},
+	} {
+		failure, err := prepare(refused.archived, refused.requested)
+		if failure.Status != http.StatusBadRequest || failure.Final || failure.Words.IsZero() {
+			t.Errorf("%s: %v answered %d (final %t, worded %t), want a 400 in the reader's language that can be retried",
+				refused.name, err, failure.Status, failure.Final, !failure.Words.IsZero())
+		}
+	}
+	if err := os.WriteFile(core.ConfigPath(), []byte("not toml ["), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if failure, err := prepare(&project, nil); failure.Status != http.StatusInternalServerError {
+		t.Errorf("unsaved bundle: %v answered %d, want 500", err, failure.Status)
 	}
 }
