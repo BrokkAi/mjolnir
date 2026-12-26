@@ -1959,11 +1959,13 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 		return attempts
 	})
 	for _, id := range slices.Sorted(maps.Keys(attempts)) {
-		failures := &attempts[id].failures
+		retry := attempts[id]
+		failures := &retry.failures
 		// Set when a failed attempt leaves the durable cleanup pending.
 		var retrying atomic.Bool
 		result, err := r.startAutomaticLifecycle(ctx, id, lifecycleKindCleanup,
 			func(ctx context.Context, state *RuntimeState, id string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+				defer state.cleanupAttemptEnded(retry)
 				outcome, err := state.runMoveControllerWork(ctx, id, control,
 					func(ctx context.Context, loaded controller.Controller, executor *daemonStageReportingExecutor[core.CancellableProcessExecutor], _ *sessionruntime.SessionManagerControl) (core.MoveOutcome, error) {
 						operation, err := store.LoadMoveOperation(id)
@@ -2035,7 +2037,7 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 				// The cleanup stays pending for the replacement daemon.
 				slog.Debug("EC2 Move destination cleanup left to the replacement daemon", "session_id", id, "error", errorChainText(err))
 			} else {
-				slog.Warn("EC2 Move destination cleanup could not start", "session_id", id, "error", errorChainText(err))
+				slog.Log(ctx, failures.Level(errorChainText(err)), "EC2 Move destination cleanup could not start", "session_id", id, "error", errorChainText(err))
 			}
 			continue
 		}

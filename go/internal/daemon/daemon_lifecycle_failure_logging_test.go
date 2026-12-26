@@ -1111,8 +1111,8 @@ func TestFailedMoveWithoutPublicSentenceLogsItsStoredError(t *testing.T) {
 
 // A failure before the cleanup saves its release leaves the durable cleanup
 // pending. The attempt writes no notice and logs one warning per cause, and
-// the next attempt waits for the retry delay although nothing advanced the
-// Move's own time.
+// the next attempt waits for the retry delay from the end of a slow attempt,
+// although nothing advanced the Move's own time.
 func TestMoveDestinationCleanupFailureBeforeReleaseRetriesPacedAndQuietly(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
@@ -1136,7 +1136,13 @@ func TestMoveDestinationCleanupFailureBeforeReleaseRetriesPacedAndQuietly(t *tes
 	// the valid config from disk; only the work's controller load fails.
 	var loads atomic.Int32
 	state.controllerLoader = func() (controller.Controller, error) {
-		loads.Add(1)
+		if loads.Add(1) == 1 {
+			// A slow attempt: by its end, its start is an hour old.
+			withOwner(state, func(owner *runtimeStateOwner) struct{} {
+				owner.moveCleanups[session.ID].tried = time.Now().Add(-time.Hour)
+				return struct{}{}
+			})
+		}
 		return controller.Controller{}, errors.New("fixture controller load failure")
 	}
 	state.resumeMoveDestinationCleanups(t.Context(), true)
@@ -1198,5 +1204,42 @@ func TestMoveDestinationCleanupMissingIntentIsNotRetried(t *testing.T) {
 	text := logs.String()
 	if !strings.Contains(text, `level=ERROR msg="lifecycle operation failed"`) || !strings.Contains(text, "Move cleanup intent missing") || strings.Contains(text, "cleanup remains pending") {
 		t.Fatalf("unexpected missing-intent diagnostics:\n%s", text)
+	}
+}
+
+// A startup cleanup that fails without saving is paced from the end of the
+// attempt, so a slow attempt is not retried at the next tick.
+func TestStartupCleanupRetryIsPacedFromTheEndOfTheAttempt(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := captureLifecycleLogs(t)
+	config := core.DefaultConfig()
+	resumeMust(t, config.Save())
+	session := runtimeTestSession("startup-cleanup-slow", core.DefaultWorkspaceID, core.SessionStateStartupCleanup)
+	session.UpdatedAt = "2000-01-01T00:00:00Z"
+	resumeMust(t, store.SaveSession(&session))
+	state := testRuntimeStateLoadingTheStore(t)
+	loaded, err := controller.ControllerLoad()
+	resumeMust(t, err)
+	// The work's controller load fails; the lifecycle's own reload succeeds.
+	state.controllerLoader = func() (controller.Controller, error) { return loaded, nil }
+	resumeMust(t, os.WriteFile(core.ConfigPath(), []byte("invalid = ["), 0o600))
+	hold, refusal := state.sessionGate().TryEnterForeground(session.ID, "test hold", core.LifecycleOriginPerson)
+	if refusal != nil {
+		t.Fatal(refusal)
+	}
+	state.resumeStartupCleanups(t.Context(), t.Context(), true)
+	// While the attempt waits, its start falls an hour behind.
+	withOwner(state, func(owner *runtimeStateOwner) struct{} {
+		owner.startupCleanups[session.ID].tried = time.Now().Add(-time.Hour)
+		return struct{}{}
+	})
+	hold.Release()
+	checkCleanupNotices(t, state, session.ID, 0)
+	state.resumeStartupCleanups(t.Context(), t.Context(), false)
+	checkCleanupNotices(t, state, session.ID, 0)
+	if attempts := strings.Count(logs.String(), `msg="lifecycle cleanup will retry"`); attempts != 1 {
+		t.Fatalf("attempts within the retry delay = %d, want 1:\n%s", attempts, logs.String())
 	}
 }
