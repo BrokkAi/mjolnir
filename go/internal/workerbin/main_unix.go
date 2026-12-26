@@ -83,7 +83,7 @@ func bootstrapLoginEnvironmentReexec(ctx context.Context, command workerCommand,
 		// environment is still the container's.
 		containerHome := ""
 		if launch.SeedImageEnvironment {
-			containerHome = os.Getenv("HOME")
+			containerHome = core.LocalDirectory(os.Getenv("HOME"))
 			harnessinstall.OverlayImageEnvironment(environment, envVars())
 			if run, ok := command.(workerCommandRun); ok && !launch.NoGithubCredentials {
 				if err := worker.SeedContainerGithubToken(run.root, envMap()); err != nil {
