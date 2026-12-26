@@ -1,0 +1,298 @@
+package daemon
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
+)
+
+// The capacity poller measures the directories its live sessions write to
+// (#2977).
+
+func noLocalMbxPaths() ([]string, error) { return nil, nil }
+
+func liveSessionOn(id, targetID string, locator core.TargetLocator, project string) core.SessionRecord {
+	session := runtimeTestSession(id, "workspace-"+id, core.SessionStateRunning)
+	session.TargetTemplateID, session.Target = targetID, locator
+	if project != "" {
+		session.ProjectDirectory = &project
+	}
+	return session
+}
+
+func hostNamed(t *testing.T, hosts []core.DeploymentCapacityTarget, id string) core.DeploymentCapacityTarget {
+	t.Helper()
+	for _, host := range hosts {
+		if host.ID == id {
+			return host
+		}
+	}
+	t.Fatalf("no capacity host %q in:\n\t%s", id, summary(hosts))
+	return core.DeploymentCapacityTarget{}
+}
+
+// summary lists what each host measures, without the probe scripts.
+func summary(hosts []core.DeploymentCapacityTarget) string {
+	var lines []string
+	for _, host := range hosts {
+		line := host.ID + " targets=" + strings.Join(host.TargetIDs, ",") + " local=" + strings.Join(host.LocalStoragePaths, " ")
+		for _, probe := range host.Probes {
+			for _, argument := range probe.Args {
+				if _, paths, found := strings.Cut(argument, "'mj-capacity'"); found {
+					line += " probe=" + strings.TrimSpace(paths)
+				}
+			}
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n\t")
+}
+
+// measures is whether the host's probes or local paths name path.
+func measures(host core.DeploymentCapacityTarget, path string) bool {
+	if slices.Contains(host.LocalStoragePaths, path) {
+		return true
+	}
+	for _, probe := range host.Probes {
+		for _, argument := range probe.Args {
+			if strings.Contains(argument, path) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func measuredAnywhere(hosts []core.DeploymentCapacityTarget, path string) bool {
+	return slices.ContainsFunc(hosts, func(host core.DeploymentCapacityTarget) bool { return measures(host, path) })
+}
+
+// The daemon feeds the poller from RuntimeState.activeControllerProjection.
+// A live session's paths reach the probes only when that projection keeps the
+// session's environment-owner binding, which core.StateState.SessionStorage
+// needs to read the checkout.
+func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
+	isolateTestStore(t)
+	const project = "/mnt/projects/app"
+	cases := []struct {
+		name     string
+		config   core.Config
+		locator  core.TargetLocator
+		hostID   string
+		wantPath []string
+	}{
+		{
+			name:     "local bare",
+			config:   capacityConfig(map[string]core.TargetTemplate{"here": core.TargetTemplateLocalBare{}}),
+			locator:  core.TargetLocatorLocalBare{WorkerRoot: "/srv/workers/live"},
+			hostID:   core.LocalCapacityHostID,
+			wantPath: []string{project, "/srv/workers/live"},
+		},
+		{
+			name: "ssh bare",
+			config: capacityConfig(map[string]core.TargetTemplate{
+				"here": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}},
+			}),
+			locator:  core.TargetLocatorSshBare{Host: "box.test", Workspace: "/srv/workspace/live"},
+			hostID:   "ssh:box.test",
+			wantPath: []string{"/srv/workspace/live"},
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			records := core.NewStateState()
+			session := liveSessionOn("live", "here", test.locator, project)
+			records.Sessions.Insert(session.ID, session)
+			records.EnvironmentOwners.Insert(session.ID, session.ID)
+
+			// Control: the same records, handed to the targets package with
+			// their bindings, name the session's paths.
+			hosts := targets.DeploymentCapacityTargets(&test.config, &records, noLocalMbxPaths)
+			for _, path := range test.wantPath {
+				if !measures(hostNamed(t, hosts, test.hostID), path) {
+					t.Fatalf("control: %s is not measured even with the binding:\n\t%s", path, summary(hosts))
+				}
+			}
+
+			state := testRuntimeStateWith(t, controller.Controller{Config: test.config, State: records})
+			projection := state.activeControllerProjection()
+			projected := projection.DeploymentCapacityTargets()
+			host := hostNamed(t, projected, test.hostID)
+			for _, path := range test.wantPath {
+				if !measures(host, path) {
+					t.Errorf("the daemon's capacity projection does not measure live session path %s:\n\t%s",
+						path, summary(projected))
+				}
+			}
+		})
+	}
+}
+
+// A target ID that the configuration now places on another host must not move
+// a live session's paths there: the session's locator says where it runs.
+func TestCapacityPollerMeasuresASessionOnTheHostItRunsOnNotWhereItsTargetIsNow(t *testing.T) {
+	config := capacityConfig(map[string]core.TargetTemplate{
+		"a":     core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "a.test"}},
+		"moved": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "b.test"}},
+		"here":  core.TargetTemplateLocalBare{},
+	})
+	cases := []struct {
+		name    string
+		locator core.TargetLocator
+		path    string
+		hostID  string
+	}{
+		{"ssh host a", core.TargetLocatorSshBare{Host: "a.test", Workspace: "/srv/ws/on-a"}, "/srv/ws/on-a", "ssh:a.test"},
+		{"local", core.TargetLocatorLocalBare{WorkerRoot: "/srv/workers/on-local"}, "/srv/workers/on-local", core.LocalCapacityHostID},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			records := core.NewStateState()
+			session := liveSessionOn("live", "moved", test.locator, "")
+			records.Sessions.Insert(session.ID, session)
+			records.EnvironmentOwners.Insert(session.ID, session.ID)
+			hosts := targets.DeploymentCapacityTargets(&config, &records, noLocalMbxPaths)
+			if !measures(hostNamed(t, hosts, test.hostID), test.path) {
+				t.Errorf("%s is not measured on %s", test.path, test.hostID)
+			}
+			if measures(hostNamed(t, hosts, "ssh:b.test"), test.path) {
+				t.Errorf("%s is measured on ssh:b.test, where the target is configured now", test.path)
+			}
+		})
+	}
+}
+
+// A session records the mbx build cache directory it was provisioned with.
+// The poller measures that directory, not only the one the configuration names
+// now.
+func TestCapacityPollerMeasuresTheBuildCacheASessionRecorded(t *testing.T) {
+	configured := "/srv/mbx-new"
+	cases := []struct {
+		name     string
+		template core.TargetTemplate
+		locator  core.TargetLocator
+		cache    core.SessionBuildCache
+	}{
+		{"local podman, none configured", core.TargetTemplateLocalPodman{}, core.TargetLocatorLocalPodman{},
+			core.SessionBuildCache{Host: "local", Directory: "/srv/mbx-old"}},
+		{"local podman, another configured",
+			core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{BuildCache: &core.TargetBuildCache{Directory: &configured}}},
+			core.TargetLocatorLocalPodman{}, core.SessionBuildCache{Host: "local", Directory: "/srv/mbx-old"}},
+		{"ssh podman, none configured",
+			core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "box.test"}},
+			core.TargetLocatorSshPodman{Host: "box.test"}, core.SessionBuildCache{Host: "ssh:box.test", Directory: "/srv/mbx-old"}},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			config := capacityConfig(map[string]core.TargetTemplate{"pod": test.template})
+			records := core.NewStateState()
+			session := liveSessionOn("live", "pod", test.locator, "")
+			session.BuildCache = &test.cache
+			records.Sessions.Insert(session.ID, session)
+			records.EnvironmentOwners.Insert(session.ID, session.ID)
+			hosts := targets.DeploymentCapacityTargets(&config, &records, noLocalMbxPaths)
+			if !measuredAnywhere(hosts, test.cache.Directory) {
+				t.Errorf("recorded build cache %s is not measured:\n\t%s", test.cache.Directory, summary(hosts))
+			}
+		})
+	}
+}
+
+// A live session whose target left the configuration still writes to its
+// host, so some capacity host must measure its directories.
+func TestCapacityPollerMeasuresASessionWhoseTargetWasRemoved(t *testing.T) {
+	config := capacityConfig(map[string]core.TargetTemplate{
+		"other": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test"}},
+	})
+	removed := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "gone.test"}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(removed)
+	cases := []struct {
+		name    string
+		locator core.TargetLocator
+		path    string
+	}{
+		{"ssh", core.TargetLocatorSshBare{Host: "gone.test", Workspace: "/srv/ws/gone"}, "/srv/ws/gone"},
+		{"local", core.TargetLocatorLocalBare{WorkerRoot: "/srv/workers/gone"}, "/srv/workers/gone"},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			records := core.NewStateState()
+			session := liveSessionOn("live", "removed-target", test.locator, "")
+			if test.name == "ssh" {
+				session.TargetRuntime = &runtime
+			}
+			records.Sessions.Insert(session.ID, session)
+			records.EnvironmentOwners.Insert(session.ID, session.ID)
+			hosts := targets.DeploymentCapacityTargets(&config, &records, noLocalMbxPaths)
+			if !measuredAnywhere(hosts, test.path) {
+				t.Errorf("%s is measured by no capacity host:\n\t%s", test.path, summary(hosts))
+			}
+		})
+	}
+}
+
+// A host no configured target reaches is probed through the first session
+// whose recorded connection resolves, not only the first session there: one
+// that recorded none must not leave the host unmeasured.
+func TestAHostNoTargetReachesIsProbedThroughAnySessionThatRecordedItsConnection(t *testing.T) {
+	config := capacityConfig(map[string]core.TargetTemplate{
+		"other": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test"}},
+	})
+	removed := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "gone.test"}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(removed)
+	records := core.NewStateState()
+	// "a" sorts first and recorded no connection, so its removed target
+	// leaves it none to resolve.
+	connectionless := liveSessionOn("a", "removed-target", core.TargetLocatorSshBare{Host: "gone.test", Workspace: "/srv/ws/a"}, "")
+	recorded := liveSessionOn("b", "removed-target", core.TargetLocatorSshBare{Host: "gone.test", Workspace: "/srv/ws/b"}, "")
+	recorded.TargetRuntime = &runtime
+	for _, session := range []core.SessionRecord{connectionless, recorded} {
+		records.Sessions.Insert(session.ID, session)
+		records.EnvironmentOwners.Insert(session.ID, session.ID)
+	}
+
+	host := hostNamed(t, targets.DeploymentCapacityTargets(&config, &records, noLocalMbxPaths), "ssh:gone.test")
+	if host.ProbeError != nil || len(host.Probes) != 1 || host.Probes[0].SSHDestination == nil || *host.Probes[0].SSHDestination != "gone.test" {
+		t.Fatalf("the removed target's host is not probed through b's connection: %s", summary([]core.DeploymentCapacityTarget{host}))
+	}
+	for _, path := range []string{"/srv/ws/a", "/srv/ws/b"} {
+		if !measures(host, path) {
+			t.Errorf("%s is not measured: %s", path, summary([]core.DeploymentCapacityTarget{host}))
+		}
+	}
+}
+
+// A host that only a live session reaches is probed through an entry of its
+// own, which is not a published capacity row: the rows follow the
+// configuration alone.
+func TestTheProbeOfAHostNoTargetReachesIsNotPublishedAsCapacity(t *testing.T) {
+	config := capacityConfig(map[string]core.TargetTemplate{
+		"other": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test"}},
+	})
+	removed := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "gone.test"}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(removed)
+	records := core.NewStateState()
+	session := liveSessionOn("live", "removed-target", core.TargetLocatorSshBare{Host: "gone.test", Workspace: "/srv/ws/gone"}, "")
+	session.TargetRuntime = &runtime
+	records.Sessions.Insert(session.ID, session)
+	records.EnvironmentOwners.Insert(session.ID, session.ID)
+
+	probed := targets.DeploymentCapacityTargets(&config, &records, noLocalMbxPaths)
+	extra := hostNamed(t, probed, "ssh:gone.test")
+	if len(extra.TargetIDs) != 0 || !measures(extra, "/srv/ws/gone") {
+		t.Fatalf("the entry for the removed target's host: %s", summary(probed))
+	}
+	configured := targets.CapacityHosts(&config, records.Sessions.Values())
+	rows := projectHostRows(&capacityProbeSet{targets: probed}, configured, capacityReadings{}, nil)
+	idle := core.NewStateState()
+	idleProbes := targets.DeploymentCapacityTargets(&config, &idle, noLocalMbxPaths)
+	want := projectHostRows(&capacityProbeSet{targets: idleProbes}, configured, capacityReadings{}, nil)
+	if len(rows) != 1 || rows[0].Reading.ID != "ssh:other.test" || !reflect.DeepEqual(rows, want) {
+		t.Fatalf("published rows = %+v, want %+v", rows, want)
+	}
+}
