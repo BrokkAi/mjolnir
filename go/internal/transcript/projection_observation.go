@@ -280,12 +280,6 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		keepHandoffState(current, &configuration)
 		mutation.Configuration = &configuration
 	case core.RelayObservationSessionModesConfigured:
-		// A mode option takes precedence over the legacy session mode list.
-		if _, ok := current.Configuration.Values["mode"]; !ok && observation.Modes != nil && observation.Modes.CurrentModeID != "" {
-			configuration := cloneSessionConfiguration(current.Configuration)
-			configuration.Values["mode"] = string(observation.Modes.CurrentModeID)
-			mutation.Configuration = &configuration
-		}
 	case core.RelayObservationSessionUpdate:
 		if work := observation.ParkWork; work != nil {
 			if err := projectParkWork(index, work, mutation); err != nil {

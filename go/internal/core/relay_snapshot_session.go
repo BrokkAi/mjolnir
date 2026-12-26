@@ -158,6 +158,13 @@ func (s *RelaySnapshot) ApplySessionOpened(nativeSessionID string, nativeContinu
 	replacedUnusedNativeSessionID *string, ordinal uint64) {
 	snapshot := s
 
+	// A fresh session owns its mode. The following observations record
+	// the mode reported by this bridge, if any.
+	if !resumed {
+		delete(snapshot.Config, "mode")
+		delete(snapshot.Config, "collaboration_mode")
+	}
+
 	// This bridge may have opened live forms before session/open completed.
 	// Bridge exit/restart retires old responders, not open.
 	snapshot.Continuation.Suppressed = true
