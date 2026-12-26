@@ -1557,6 +1557,8 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 	case ConfirmationLaunchFailed:
 		var resolve string
 		switch {
+		case c.Final && c.Kept:
+			resolve = l10n.T("The same settings cannot start this session. Dismiss, follow the guidance below, then select the failed session to remove it.")
 		case c.Final:
 			resolve = l10n.T("The same settings cannot start this session. Dismiss, then follow the guidance below.")
 		case c.Retry != nil:

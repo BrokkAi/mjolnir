@@ -344,9 +344,11 @@ func checkClonePublication(executor core.CommandExecutor, clone *core.ManagedWor
 }
 
 func checkWorkspacePublication(executor core.CommandExecutor, project *core.ProjectBundleSnapshot, groups map[string][]publicationEvidence) error {
-	// Repositories sharing an endpoint share its advertisement. Each
-	// still has to prove its own refs and commits against that endpoint.
-	advertisements := make(map[string]map[string]string)
+	// Repositories sharing an endpoint and a local checkout share its
+	// advertisement. Each still has to prove its own refs and commits
+	// against that endpoint.
+	type endpoint struct{ checkout, url string }
+	advertisements := make(map[endpoint]map[string]string)
 	for _, repo := range project.Bundle.Repositories {
 		accepted := project.NetworkSources[repo.ID]
 		evidence := groups[repo.ID]
@@ -362,23 +364,29 @@ func checkWorkspacePublication(executor core.CommandExecutor, project *core.Proj
 		if err := checkDestinations(evidence, url, true); err != nil {
 			return err
 		}
-		refs, ok := advertisements[url]
-		if !ok {
-			var err error
-			refs, err = workspacePublicationRefs(executor, url)
-			if err != nil {
-				return err
-			}
-			advertisements[url] = refs
-		}
 		var path string
 		if repo.Local != nil {
 			path = *repo.Local
 		}
+		source, err := core.ReadCheckoutSource(executor, path, url)
+		if err != nil {
+			return err
+		}
+		key := endpoint{source.Checkout, url}
+		// The ancestry walk needs only the repository's objects, which a
+		// bare repository that has no worktree configuration also holds.
 		if _, err := os.Stat(path); err != nil {
 			if home, ok := core.UserHome(); ok {
 				path = filepath.Join(home, filepath.FromSlash(buildcache.MirrorRepoRelativePath(url)))
 			}
+		}
+		refs, ok := advertisements[key]
+		if !ok {
+			refs, err = workspacePublicationRefs(executor, source, url)
+			if err != nil {
+				return err
+			}
+			advertisements[key] = refs
 		}
 		tags, err := verifyPublishedRefs(executor, evidence, refs, core.ManagedWorktreeTargetLocal{}, path)
 		if err != nil {
@@ -552,14 +560,20 @@ func publicationRefArgs(url string) []string {
 	return []string{"ls-remote", "--refs", "--", url, "refs/heads/*", "refs/tags/*", "refs/notes/*"}
 }
 
-func workspacePublicationRefs(executor core.CommandExecutor, url string) (map[string]string, error) {
+// workspacePublicationRefs reads the refs of url, a repository's accepted
+// source, as source reaches it: with the configuration of the repository's
+// local checkout (#3131). The identity check and the advertisement read the
+// same configuration and the same address, so an insteadOf rule cannot
+// validate one URL while the refs come from another.
+func workspacePublicationRefs(executor core.CommandExecutor, source core.CheckoutSource, url string) (map[string]string, error) {
 	// Ask Git how it will expand insteadOf before making network contact.
-	probe := core.NewCommandSpec("git", []string{"ls-remote", "--get-url", "--", url}).WithPurpose("verify workspace remote identity")
+	probe := core.NewCommandSpec("git", slices.Concat(source.Args, []string{"ls-remote", "--get-url", "--", source.Address})).WithPurpose("verify workspace remote identity")
+	probe.SensitiveOutput = true
 	output, err := executor.Execute(&probe)
-	if err != nil || output.Status != 0 || !sameWorkspaceURL(strings.TrimRight(string(output.Stdout), "\r\n"), url) {
+	if err != nil || output.Status != 0 || !sameWorkspaceURL(core.RedactOriginCredentials(strings.TrimRight(string(output.Stdout), "\r\n")), url) {
 		return nil, errors.New("workspace remote identity could not be verified")
 	}
-	cmd, err := core.UnattendedRemoteGit(url, publicationRefArgs(url), executor)
+	cmd, err := core.UnattendedRemoteGit(url, slices.Concat(source.Args, publicationRefArgs(source.Address)), executor)
 	if err != nil {
 		return nil, err
 	}

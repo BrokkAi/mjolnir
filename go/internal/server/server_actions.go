@@ -895,12 +895,25 @@ type ActionOutcome interface {
 // happens next.
 //
 // A `new` action carries the published session id, which is the only way its
-// caller learns what it just created. Notice is something the caller should
-// tell the person about what was created, such as review being turned off for
-// it.
+// caller learns what it just created. Notices are what the caller should tell
+// the person about what was created, such as review being turned off for it;
+// the route that answers words them for its reader (NoticeIn).
 type ActionOutcomeAccepted struct {
-	ID     *string
-	Notice *string
+	ID      *string
+	Notices []l10n.Message
+}
+
+// NoticeIn is the notices in l's language, one per line, or nil for none.
+func (o ActionOutcomeAccepted) NoticeIn(l l10n.Localizer) *string {
+	if len(o.Notices) == 0 {
+		return nil
+	}
+	lines := make([]string, 0, len(o.Notices))
+	for _, notice := range o.Notices {
+		lines = append(lines, notice.In(l))
+	}
+	joined := strings.Join(lines, "\n")
+	return &joined
 }
 
 // ActionOutcomeSessionBusy: this session already has an operation running.
@@ -1109,7 +1122,13 @@ type ViewerClientState struct {
 // ViewerPromptHistory is the answer of a prompt-history search. Rust:
 // deny_unknown_fields.
 type ViewerPromptHistory struct {
+	// Entries are the matching prompts as written, which picking one puts
+	// back in the composer.
 	Entries []string `json:"entries"`
+	// Drawn is each of Entries as a reader sees it, which the list shows:
+	// Drawn[i] is Entries[i] without escape sequences and other draw
+	// controls.
+	Drawn []string `json:"drawn"`
 	// Truncated is whether the search stopped before it ran out of history, so
 	// a phone can say the answer is partial rather than presenting it as
 	// complete.

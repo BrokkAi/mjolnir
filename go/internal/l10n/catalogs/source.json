@@ -6403,6 +6403,11 @@
         "internal/core/targets.go"
       ]
     },
+    "Cleanup after the failed launch did not finish. Mjolnir will retry it automatically.": {
+      "in": [
+        "internal/controller/controller_provisioning.go"
+      ]
+    },
     "Cleanup failures warn about remaining resources; the session is still removed.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -6549,6 +6554,31 @@
       "in": [
         "internal/client/settings_schema.go",
         "internal/core/profile_capabilities.go"
+      ]
+    },
+    "Code review is off for this session: Mjolnir could not run Git (it is not installed or not on the daemon's PATH), and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
+    "Code review is off for this session: Mjolnir found no Git repository for its folder, and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
+    "Code review is off for this session: its folder has no Git commits, and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
+    "Code review is off for this session: its folder's .git file names a Git repository that is missing or damaged, and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
+    "Code review is off for this session: its folder's checked-out Git branch has no commit yet, and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
       ]
     },
     "Code review reviewers were configured from your profiles: %s.": {
@@ -16130,6 +16160,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "Review is off for this session: no reviewers are configured. Choose reviewers in Settings › Code Review, or pass --reviewer.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
     "Review permission requests using the local classifier and utility/ACP review path.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -17151,6 +17186,26 @@
     "Session %s was lost, but its record could not be removed: %s": {
       "in": [
         "internal/daemon/daemon_resume.go"
+      ]
+    },
+    "Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "Session %s: %s": {
@@ -19850,6 +19905,11 @@
     "The running daemon is build %s; this client is build %s. %s": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "The same settings cannot start this session. Dismiss, follow the guidance below, then select the failed session to remove it.": {
+      "in": [
+        "internal/tui/dialogs_render.go"
       ]
     },
     "The same settings cannot start this session. Dismiss, then follow the guidance below.": {
@@ -26387,7 +26447,17 @@
         "internal/server/server_api_github.go"
       ]
     },
+    "ownership marker unreadable; cannot be adopted": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "ownership verified": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "ownership verified; workspace record unreadable; cannot be adopted": {
       "in": [
         "internal/cli/main.go"
       ]

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -478,4 +479,141 @@ func jsonEqual(a, b any) bool {
 // textPrompt is a prompt of one text block.
 func textPrompt(text string) []schema.ContentBlock {
 	return []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: text}}}
+}
+
+// capturedFrameInput is a bridge's stdout whose reader has already taken the
+// last frame the bridge wrote but has not yet returned it: the first Read
+// waits for deliver and then returns the frame, whatever closed meanwhile.
+// Later reads fail once the input is closed.
+type capturedFrameInput struct {
+	frame   []byte
+	deliver chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+	taken   bool
+}
+
+func (c *capturedFrameInput) Read(data []byte) (int, error) {
+	if !c.taken {
+		<-c.deliver
+		c.taken = true
+		return copy(data, c.frame), nil
+	}
+	<-c.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (c *capturedFrameInput) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return nil
+}
+
+// A notification the dead bridge sent before it ended is queued before the
+// driver returns, so before the worker reports the bridge retired and
+// restarts it (#3173). The driver returning first let the old bridge change
+// the session's mode after the restart.
+func TestDriverReturnsOnlyAfterTheDeadBridgesLastNotificationIsQueued(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame, err := json.Marshal(acpTestsUpdate("dead", map[string]any{
+			"sessionUpdate": "current_mode_update",
+			"currentModeId": "plan",
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := &capturedFrameInput{
+			frame:   append(frame, '\n'),
+			deliver: make(chan struct{}),
+			closed:  make(chan struct{}),
+		}
+		events := newRuntimeEventQueue(16)
+		spec := acpDriveSpec("dead-bridge", core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, "/workspace")
+		ctx, stop := context.WithCancel(t.Context())
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			_, _ = drive(ctx, NewByteStreams(responderOutput{}, input), spec, newCommandChannel(1), events,
+				NewShared[*OpenedSession](nil), false)
+			// What the worker queues once the driver returns: the retirement,
+			// then HarnessRestarting.
+			if err := RuntimeEventSenderFrom(events).Send(context.Background(),
+				core.RuntimeEventBridgeRetired{TerminalConnectionID: "retired"}); err != nil {
+				t.Error(err)
+			}
+		}()
+		synctest.Wait()
+		// The bridge is gone: the driver stops while its reader still holds
+		// the bridge's last frame.
+		stop()
+		synctest.Wait()
+		close(input.deliver)
+		<-returned
+		synctest.Wait()
+		retired, updated := false, false
+		for {
+			event, ok, _ := events.rx.TryRecv()
+			if !ok {
+				break
+			}
+			if _, ok := event.(core.RuntimeEventBridgeRetired); ok {
+				retired = true
+			}
+			if update, ok := event.(core.RuntimeEventSessionUpdate); ok {
+				updated = true
+				if retired {
+					t.Fatalf("the dead bridge's %s was queued after the bridge retired", string(update.Update))
+				}
+			}
+		}
+		if !retired || !updated {
+			t.Fatalf("retired %v, update queued %v: want both", retired, updated)
+		}
+	})
+}
+
+// Waiting for the reader never waits for the relay: a reader whose last
+// notification found the event queue full gives up when the bridge ends, and
+// the driver returns without anything draining the queue.
+func TestDriverReturnsWhileTheDeadBridgesReaderWaitsForAFullEventQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame, err := json.Marshal(acpTestsUpdate("dead", map[string]any{
+			"sessionUpdate": "current_mode_update",
+			"currentModeId": "plan",
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := &capturedFrameInput{
+			frame:   append(frame, '\n'),
+			deliver: make(chan struct{}),
+			closed:  make(chan struct{}),
+		}
+		events := newRuntimeEventQueue(1)
+		filler := core.RuntimeEventWarning{Message: "the relay is not reading"}
+		if err := RuntimeEventSenderFrom(events).TrySend(filler); err != nil {
+			t.Fatal(err)
+		}
+		spec := acpDriveSpec("dead-bridge", core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, "/workspace")
+		ctx, stop := context.WithCancel(t.Context())
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			_, _ = drive(ctx, NewByteStreams(responderOutput{}, input), spec, newCommandChannel(1), events,
+				NewShared[*OpenedSession](nil), false)
+		}()
+		synctest.Wait()
+		// The reader takes the bridge's last frame and waits for room.
+		close(input.deliver)
+		synctest.Wait()
+		stop()
+		synctest.Wait()
+		select {
+		case <-returned:
+		default:
+			t.Fatal("the driver waits for the relay to make room")
+		}
+		if queued := events.rx.Len(); queued != 1 {
+			t.Fatalf("%d events queued, want only the one already there", queued)
+		}
+	})
 }

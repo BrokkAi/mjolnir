@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -283,7 +284,7 @@ func TestAnAcceptedWebSuspendLetsAHandoffClose(t *testing.T) {
 	spawnPhoneAction(ctx, spawn)
 	outcome, err := answer.Recv(ctx)
 	parkedMust(t, err)
-	if outcome != server.AcceptedOutcome() {
+	if !reflect.DeepEqual(outcome, server.AcceptedOutcome()) {
 		t.Fatalf("Suspend reply = %+v", outcome)
 	}
 	waitHook(t, reached, "Suspend acceptance")

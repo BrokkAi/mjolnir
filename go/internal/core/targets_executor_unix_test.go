@@ -241,6 +241,62 @@ func TestKeepStdinOpenCancelWaitsForEOFCleanup(t *testing.T) {
 
 // targetsProcessGone reports whether no process has the id pid: signal zero
 // checks existence without sending a signal.
+// An input that waits for the command's reply ends when cancellation
+// starts, so the command gets EOF on stdin and can stop by itself within the
+// grace instead of being killed with its input still open.
+func TestCancellationEndsAnInputWaitingForAReply(t *testing.T) {
+	stopped := filepath.Join(t.TempDir(), "stopped")
+	cancelled := new(atomic.Bool)
+	input := &replyWaitingInput{}
+	input.changed.L = &input.mu
+	// The first reply cancels the command.
+	observe := func(chunk []byte) {
+		if chunk != nil {
+			cancelled.Store(true)
+		}
+		input.observe(chunk)
+	}
+	command := NewCommandSpec("sh", []string{"-c", `printf ready; cat >/dev/null; printf eof > "$1"`, "sh", stopped}).
+		WithKeepStdinOpen().WithStreamReply(observe)
+	started := time.Now()
+	_, err := NewCancellableProcessExecutor(cancelled).WithDeadline(20*time.Second).ExecuteWithStdin(&command, input)
+	if !errors.Is(err, ErrOperationCancelled) {
+		t.Fatalf("%v", err)
+	}
+	if elapsed := time.Since(started); elapsed >= targetsRemoteCancelGrace {
+		t.Fatalf("the command was stopped only after the grace (%s)", elapsed)
+	}
+	if contents, err := os.ReadFile(stopped); err != nil || string(contents) != "eof" {
+		t.Fatalf("the command never saw EOF on stdin: %q %v", contents, err)
+	}
+}
+
+// replyWaitingInput is input that waits for its command's reply stream to
+// end, as an input that answers the command's requests does.
+type replyWaitingInput struct {
+	mu      sync.Mutex
+	changed sync.Cond
+	ended   bool
+}
+
+func (i *replyWaitingInput) observe(chunk []byte) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if chunk == nil {
+		i.ended = true
+		i.changed.Broadcast()
+	}
+}
+
+func (i *replyWaitingInput) Read([]byte) (int, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for !i.ended {
+		i.changed.Wait()
+	}
+	return 0, io.EOF
+}
+
 func targetsProcessGone(t *testing.T, pid string) bool {
 	t.Helper()
 	id, err := strconv.Atoi(pid)

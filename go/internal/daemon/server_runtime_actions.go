@@ -183,7 +183,7 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		if action.ResourceAllocation != nil {
 			request.ResourceAllocation = *action.ResourceAllocation
 		}
-		registered, reviewNotice, capacityWarning, err := services.daemonRuntime.StartCreateSessionControlled(ctx, request, *control.lifecycle, publication, action.ExpectedHarness, action.DelegationFallback, action.ContainerSizeOverride)
+		registered, reviewNotice, createNotices, err := services.daemonRuntime.StartCreateSessionControlled(ctx, request, *control.lifecycle, publication, action.ExpectedHarness, action.DelegationFallback, action.ContainerSizeOverride)
 		if err != nil {
 			return err
 		}
@@ -195,11 +195,11 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		}
 		registeredSessionID := registered.Session.ID
 		if err := started.Send(phoneActionStarted{
-			actionID:        actionID,
-			sessionID:       registeredSessionID,
-			reviewNotice:    reviewNotice,
-			capacityWarning: capacityWarning,
-			published:       published,
+			actionID:      actionID,
+			sessionID:     registeredSessionID,
+			reviewNotice:  reviewNotice,
+			createNotices: createNotices,
+			published:     published,
 		}); err != nil {
 			return errors.New("phone server stopped before publishing session")
 		}
