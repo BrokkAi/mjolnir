@@ -46,8 +46,8 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		source   *core.SessionRecord
 		previous *core.MoveOperation
 		state    core.StateState
-		// attached is whether the source's environment has attached
-		// directories, for a request that does not say which it keeps.
+		// Workspace roots of the retained environment.
+		bundle   *core.ProjectBundle
 		attached bool
 	}
 	current, err := withOwner2(r, func(owner *runtimeStateOwner) (selectionContext, error) {
@@ -76,7 +76,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		if committed := owner.committed(); committed != nil {
 			result.previous = committed.Moves.GetShared(session.ID)
 		}
-		_, result.attached = session.WorkspaceRoots(checkout, &ctl.Config)
+		result.bundle, result.attached = candidateWorkspace(session, checkout, &ctl.Config)
 		return result, nil
 	})
 	if err != nil {
@@ -96,11 +96,14 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		destination = target
 		host.TargetTemplateID = id
 	}
+	bare := destination != nil && core.IsBareProjectTarget(destination)
+	if bare && request.MoveSessionID == nil {
+		host.BundleID, host.HasAdditionalMounts = "", false
+	}
 	// A Move is decided from the selection preparation seals, by the one
 	// function preparation uses: whether it keeps the session's environment
 	// and which attached directories it opens depend on its size and mounts
 	// as much as on its target.
-	inPlace := false
 	if request.MoveSessionID != nil {
 		selection := core.MoveSelection{
 			SessionID:               *request.MoveSessionID,
@@ -114,18 +117,29 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		if err != nil {
 			return "", core.RefusalPrecondition(err.Error())
 		}
-		inPlace = resolved.InPlace
+		if _, err := config.EnsureTargetEnabled(current.targetID); err != nil {
+			return "", err
+		}
+		inPlace := resolved.InPlace
 		if request.AdditionalMounts != nil {
 			mounts := resolved.Selection.AdditionalMounts
 			host.HasAdditionalMounts = mounts != nil && len(*mounts) > 0
+		} else {
+			// Older clients only say whether any directories remain attached.
+			inPlace = inPlace && request.HasAdditionalMounts == current.attached
 		}
-	}
-	// A bare target opens one folder: no bundle and no attached directories,
-	// as registration has it.
-	if destination != nil && core.IsBareProjectTarget(destination) {
-		host.BundleID, host.HasAdditionalMounts = "", false
-	}
-	if request.MoveSessionID != nil {
+		site, err := snapshot.MoveLaunchSite(resolved.LaunchSource, current.targetID, inPlace)
+		if err != nil {
+			return "", err
+		}
+		bundle := host.Bundle(&config)
+		if inPlace {
+			bundle, host.HasAdditionalMounts = current.bundle, current.attached
+		}
+		if bare {
+			bundle, host.HasAdditionalMounts = nil, false
+		}
+		host.Placed = &server.PlacedHost{Config: config, Site: site, Bundle: bundle, Attached: host.HasAdditionalMounts}
 		profiles := make(map[string]core.HarnessProfile)
 		for id, profile := range config.EnabledProfiles() {
 			if current.eligibility.Allows(profile.Kind) {
@@ -150,25 +164,10 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if reason, refused := current.eligibility.WorkspaceRefusal(profile.Kind, host.HasAdditionalMounts); refused {
 				return "", core.RefusalPreconditionMsg(reason)
 			}
-			if destination != nil {
-				if refusal, refused := core.TargetLaunchRefusal(profile.Kind, destination.HostOS()); refused {
-					return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, current.targetID, refusal)
-				}
+			if refusal, refused := core.TargetLaunchRefusal(profile.Kind, site.OS); refused {
+				return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, current.targetID, refusal)
 			}
 			return *request.ProfileID, nil
-		}
-		// A Move that keeps the session's environment launches where the
-		// session runs, at its recorded runtime, and opens its workspace, so
-		// the draw asks for the session itself. Its runtime must still be
-		// turned on, as preparation requires. Any other Move launches from
-		// the destination template with the workspace the request describes.
-		// A request that does not name the Move's directories says only
-		// whether it attaches some, which must be what the session has.
-		if inPlace && (request.AdditionalMounts != nil || host.HasAdditionalMounts == current.attached) {
-			if _, err := config.EnsureTargetEnabled(current.targetID); err != nil {
-				return "", err
-			}
-			host = server.CandidateHost{SessionID: *request.MoveSessionID}
 		}
 	}
 	apiBackend := r.quotaReportBackend()

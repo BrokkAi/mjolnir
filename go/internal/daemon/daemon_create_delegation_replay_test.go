@@ -1045,6 +1045,12 @@ func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
 	}
 }
 
+type moveDrawExports struct{ ExportRuntime }
+
+func (moveDrawExports) CandidatePlacement(server.CandidateHost) (CandidatePlacing, error) {
+	return CandidatePlacing{}, errors.New("Move draw read a second placement snapshot")
+}
+
 // A Move's draw checks profiles where the Move's launch runs. A Move that
 // keeps the session's environment (in place) launches at its recorded
 // runtime, so a key the session's container was given counts even after its
@@ -1080,6 +1086,8 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	config := core.DefaultConfig()
 	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-proxy": proxy}
 	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	config.Profiles["dsh"] = core.NewHarnessProfile(core.HarnessKindDsh, filepath.Join(root, "dsh"))
+	config.Targets["unix"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "unix"}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
 	// The session's container was created with the key; its template has
 	// since lost it.
 	recorded := core.TargetRuntimeSettingsFromTemplate(container(keyed))
@@ -1096,6 +1104,12 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	}
 	onWindows := runtimeTestSession("on-windows", workspace.ID, core.SessionStateRunning)
 	onWindows.TargetTemplateID = "win"
+	// The template now points at a different host, but this Move keeps the Windows runtime.
+	oldWindows := runtimeTestSession("old-windows", workspace.ID, core.SessionStateRunning)
+	oldWindows.TargetTemplateID = "unix"
+	oldWindows.Target = core.TargetLocatorSshBare{Host: "win", Workspace: "workspaces/" + oldWindows.ID}
+	windowsRuntime := core.TargetRuntimeSettingsFromTemplate(config.Targets["win"])
+	oldWindows.TargetRuntime = &windowsRuntime
 	boxed := func(id string, state core.SessionState) core.SessionRecord {
 		session := runtimeTestSession(id, workspace.ID, state)
 		session.TargetTemplateID = "box"
@@ -1123,7 +1137,7 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
-	for _, session := range []*core.SessionRecord{&onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
+	for _, session := range []*core.SessionRecord{&oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
 		if err := store.SaveSession(session); err != nil {
 			t.Fatal(err)
 		}
@@ -1140,9 +1154,16 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 		}
 	})
 	catalog.SyncNow(t.Context(), &config)
-	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
+	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, moveDrawExports{delegationExports{runtime}})
 	backend = backend.WithProfileCatalog(catalog)
 	runtime.installReportBackend(&backend)
+	t.Run("pinned recorded OS", func(t *testing.T) {
+		id := "dsh"
+		got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: config.Profiles[id].QuotaProvider(), ProfileID: &id, MoveSessionID: &oldWindows.ID})
+		if err == nil || !strings.Contains(err.Error(), "DSH sessions are not yet supported on Windows") {
+			t.Fatalf("pinned %q, %v; want Windows launch refusal", got, err)
+		}
+	})
 	win, box, keyedID, other := "win", "box", "keyed", "other"
 	bigger := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
 	swapped := []core.AdditionalMount{{Source: "/data/b", Destination: "/data/b", Access: core.MountAccessRo}}

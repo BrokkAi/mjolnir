@@ -465,6 +465,9 @@ func resolveMoveSizeForEnvironment(source *core.SessionRecord, selection *core.M
 // destination's settings applied, and whether the session's environment is
 // kept.
 type MoveEnvironment struct {
+	// LaunchSource is the record the Move launches from: the session, or
+	// the recovery record of a retry whose queue admission has not started.
+	LaunchSource *core.SessionRecord
 	// Selection is the request with the settings the destination cannot hold
 	// removed and the destination's size resolved, which is what preparation
 	// seals.
@@ -529,7 +532,11 @@ func (c *Controller) ResolveMoveEnvironment(source *core.SessionRecord, selectio
 	if err != nil {
 		return MoveEnvironment{}, err
 	}
-	return MoveEnvironment{Selection: selection, InPlace: inPlace, ResolvedByDefault: resolvedByDefault}, nil
+	sourceRecord := source
+	if previous != nil && !previous.QueueAdmissionStarted && !previous.IsResolved() && previous.RecoverySession != nil {
+		sourceRecord = previous.RecoverySession
+	}
+	return MoveEnvironment{LaunchSource: sourceRecord, Selection: selection, InPlace: inPlace, ResolvedByDefault: resolvedByDefault}, nil
 }
 
 // What a Move applies where its selection names no size, or where it clears
