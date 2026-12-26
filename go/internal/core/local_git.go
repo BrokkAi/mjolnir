@@ -1041,8 +1041,7 @@ const noNetworkRemote = "the project's Git repository has no remote; SSH and con
 
 // DiscoverProjectSource reads the fetch URL for a project discovered from a
 // checkout. Ordinary local-backed projects keep their independent branch and
-// push routing. stripped reports that HTTP credentials were removed from the
-// URL.
+// push routing. stripped reports that credentials were removed from the URL.
 func DiscoverProjectSource(path string, executor CommandExecutor) (source string, stripped bool, err error) {
 	url, originErr := remoteURL(path, "origin", false, executor)
 	if originErr != nil {

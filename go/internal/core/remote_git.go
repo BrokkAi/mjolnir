@@ -254,9 +254,10 @@ func ValidateNetworkURL(url string) error {
 	return err
 }
 
-// ProjectSource parses a project source and removes HTTP userinfo before it
-// can be saved. It returns the accepted spelling verbatim except for its
-// HTTP credentials; stripped reports that credentials were removed (Rust's
+// ProjectSource parses a project source and removes URL credentials (the
+// userinfo of an HTTP(S) URL, the password of any other) before it can be
+// saved. It returns the accepted spelling verbatim except for those
+// credentials; stripped reports that credentials were removed (Rust's
 // Cow::Owned).
 func ProjectSource(source string, shorthand Shorthand) (accepted string, stripped bool, err error) {
 	source = strings.TrimSpace(source)
@@ -309,12 +310,13 @@ func ProjectSourceName(source string) (string, bool) {
 	return name, true
 }
 
-const HTTPUserinfoRemoved = "Removed credentials from the HTTP Git URL. Configure Git credentials on the target."
+const GitURLCredentialsRemoved = "Removed credentials from the Git URL. Configure Git credentials on the target."
 
-// networkURL validates a network Git URL. With stripHTTPUserinfo it removes
-// the userinfo of an HTTP(S) URL, keeping the rest exactly as entered;
+// networkURL validates a network Git URL. With stripCredentials it removes
+// what RedactOriginCredentials removes, the userinfo of an HTTP(S) URL and
+// the password of any other URL, keeping the rest exactly as entered;
 // stripped reports that it did (Rust's Cow::Owned).
-func networkURL(url string, stripHTTPUserinfo bool) (accepted string, stripped bool, err error) {
+func networkURL(url string, stripCredentials bool) (accepted string, stripped bool, err error) {
 	value := strings.TrimSpace(url)
 	if value == "" {
 		return "", false, l10n.NewError("Git URL is empty")
@@ -354,7 +356,7 @@ func networkURL(url string, stripHTTPUserinfo bool) (accepted string, stripped b
 		if !parsed.hasHost {
 			return "", false, l10n.NewError("Git URL %s does not use a supported network transport", DisplayURL(value))
 		}
-		if stripHTTPUserinfo && (scheme == "http" || scheme == "https") {
+		if stripCredentials {
 			// Keep the path, query, fragment and escape spelling exactly as
 			// entered. The parsed URL establishes its transport and host.
 			_, endpoint, _ := strings.Cut(value, "://")
@@ -364,7 +366,14 @@ func networkURL(url string, stripHTTPUserinfo bool) (accepted string, stripped b
 				authority = authority[:end]
 			}
 			if at := strings.LastIndex(authority, "@"); at >= 0 {
-				return value[:start] + value[start+at+1:], true, nil
+				login, _, _ := strings.Cut(authority[:at], ":")
+				switch {
+				case scheme == "http" || scheme == "https" || (parsed.password != nil && login == ""):
+					return value[:start] + value[start+at+1:], true, nil
+				case parsed.password != nil:
+					// An SSH login is an account, not a secret.
+					return value[:start] + login + value[start+at:], true, nil
+				}
 			}
 		}
 		return value, false, nil

@@ -669,7 +669,7 @@ func interpretNetworkSource(source string, shorthand core.Shorthand) (interprete
 		return interpretedRepositorySource{}, fmt.Errorf("use a Git URL, GitHub owner/repository, or an existing local repository: %w", err)
 	}
 	if stripped {
-		slog.Warn("HTTP userinfo removed", "detail", core.HTTPUserinfoRemoved)
+		slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved)
 	}
 	identity := core.RepositoryIdentityFromRemoteWith(accepted, shorthand)
 	if identity == nil {

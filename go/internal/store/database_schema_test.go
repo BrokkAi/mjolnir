@@ -6059,8 +6059,8 @@ func TestProjectOriginCredentialsForwardMigration(t *testing.T) {
 	const push = "ssh://git:secret@example.com/org/repo.git"
 	const ssh = "ssh://git@example.com/org/repo.git"
 	const scp = "git@example.com:org/repo.git"
-	const format = `{"bundle":{"primary_repo":"repo","repositories":[{"id":"repo","destination":"repo","github":"org/repo"}]},"identities":{},"extra":{"keep":42},"network_sources":{"repo":{"fetch_url":%q,"push_urls":[%q,%q,%q]}}}`
-	raw := fmt.Sprintf(format, fetch, push, ssh, scp)
+	const format = `{"bundle":{"primary_repo":"repo","repositories":[{"id":"repo","destination":"repo","github":"org/repo"},{"id":"other","destination":"other","github":%q,"extra":true}]},"identities":{},"extra":{"keep":42},"network_sources":{"repo":{"fetch_url":%q,"push_urls":[%q,%q,%q]}}}`
+	raw := fmt.Sprintf(format, push, fetch, push, ssh, scp)
 	schemaTestExec(t, db, "INSERT INTO project_catalog(bundle_id,project_key,snapshot_json) VALUES('project','key',?)", raw)
 	schemaTestExec(t, db, "INSERT INTO project_aliases(bundle_id,canonical_id,snapshot_json) VALUES('alias','project',?)", raw)
 	schemaTestExec(t, db, "INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES('session','project','now')")
@@ -6071,7 +6071,7 @@ func TestProjectOriginCredentialsForwardMigration(t *testing.T) {
 	db = schemaTestWriter(t, path)
 	defer db.Close()
 	var want map[string]any
-	schemaTestMust(t, json.Unmarshal([]byte(fmt.Sprintf(format, core.RedactOriginCredentials(fetch), core.RedactOriginCredentials(push), ssh, scp)), &want))
+	schemaTestMust(t, json.Unmarshal([]byte(fmt.Sprintf(format, ssh, core.RedactOriginCredentials(fetch), core.RedactOriginCredentials(push), ssh, scp)), &want))
 	for _, query := range []string{"SELECT project_json FROM sessions", "SELECT snapshot_json FROM project_catalog", "SELECT snapshot_json FROM project_aliases"} {
 		var got map[string]any
 		schemaTestMust(t, json.Unmarshal([]byte(schemaTestText(t, db, query)), &got))

@@ -7955,42 +7955,98 @@ PRAGMA user_version=%[1]d;`, projectOriginCredentialsRevision)); err != nil {
 	return tx.Commit()
 }
 
+// redactProjectOrigins removes URL credentials from a stored project
+// snapshot: its accepted network sources, with the rule resolvers now apply,
+// and its repositories' configured sources, with the rule configuration
+// loading now applies, so both stay equal to what this build records. The
+// rest of the snapshot is kept as stored.
 func redactProjectOrigins(raw string) (string, error) {
 	var snapshot map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(raw), &snapshot); err != nil {
 		return "", err
 	}
-	data, ok := snapshot["network_sources"]
-	if !ok {
-		return raw, nil
-	}
-	var sources map[string]core.NetworkGitSource
-	if err := json.Unmarshal(data, &sources); err != nil {
-		return "", err
-	}
 	changed := false
-	redact := func(url string) string {
-		clean := core.RedactOriginCredentials(url)
-		if clean != url {
-			changed = true
+	if data, ok := snapshot["network_sources"]; ok {
+		var sources map[string]core.NetworkGitSource
+		if err := json.Unmarshal(data, &sources); err != nil {
+			return "", err
 		}
-		return clean
+		redacted := false
+		redact := func(url string) string {
+			clean := core.RedactOriginCredentials(url)
+			redacted = redacted || clean != url
+			return clean
+		}
+		for id, source := range sources {
+			source.FetchURL = redact(source.FetchURL)
+			for i, url := range source.PushURLs {
+				source.PushURLs[i] = redact(url)
+			}
+			sources[id] = source
+		}
+		if redacted {
+			encoded, err := databaseMarshalJSON(sources)
+			if err != nil {
+				return "", err
+			}
+			snapshot["network_sources"], changed = encoded, true
+		}
 	}
-	for id, source := range sources {
-		source.FetchURL = redact(source.FetchURL)
-		for i, url := range source.PushURLs {
-			source.PushURLs[i] = redact(url)
+	if data, ok := snapshot["bundle"]; ok {
+		encoded, redacted, err := redactBundleSources(data)
+		if err != nil {
+			return "", err
 		}
-		sources[id] = source
+		if redacted {
+			snapshot["bundle"], changed = encoded, true
+		}
 	}
 	if !changed {
 		return raw, nil
 	}
-	encoded, err := databaseMarshalJSON(sources)
-	if err != nil {
-		return "", err
-	}
-	snapshot["network_sources"] = encoded
-	encoded, err = databaseMarshalJSON(snapshot)
+	encoded, err := databaseMarshalJSON(snapshot)
 	return string(encoded), err
+}
+
+// redactBundleSources is a stored bundle with core.ProjectSource's
+// credential removal applied to each repository's `github` source.
+func redactBundleSources(data json.RawMessage) (json.RawMessage, bool, error) {
+	var bundle map[string]json.RawMessage
+	if err := json.Unmarshal(data, &bundle); err != nil {
+		return nil, false, err
+	}
+	stored, ok := bundle["repositories"]
+	if !ok {
+		return data, false, nil
+	}
+	var repositories []map[string]json.RawMessage
+	if err := json.Unmarshal(stored, &repositories); err != nil {
+		return nil, false, err
+	}
+	changed := false
+	for _, repository := range repositories {
+		var source *string
+		if err := json.Unmarshal(repository["github"], &source); err != nil || source == nil {
+			continue
+		}
+		clean, stripped, err := core.ProjectSource(*source, core.ShorthandAllowed)
+		if err != nil || !stripped {
+			continue
+		}
+		encoded, err := databaseMarshalJSON(clean)
+		if err != nil {
+			return nil, false, err
+		}
+		repository["github"], changed = encoded, true
+	}
+	if !changed {
+		return data, false, nil
+	}
+	encoded, err := databaseMarshalJSON(repositories)
+	if err != nil {
+		return nil, false, err
+	}
+	bundle["repositories"] = encoded
+	encoded, err = databaseMarshalJSON(bundle)
+	return encoded, true, err
 }

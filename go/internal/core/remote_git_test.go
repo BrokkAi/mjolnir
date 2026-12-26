@@ -243,7 +243,7 @@ func TestDisplayURLRemovesUserinfo(t *testing.T) {
 // login and every spelling they had nothing to remove from. Text the URL
 // parser rejects is left as it is; each such spelling that still carries
 // credentials is refused as a network source before anything records it.
-func TestRedactOriginCredentialsKeepsSSHLoginsAndRejectedSpellings(t *testing.T) {
+func TestOriginCredentialsAreRemovedButSSHLoginsAndRejectedSpellingsKept(t *testing.T) {
 	for _, test := range []struct{ origin, want string }{
 		{"https://user:token@Example.COM:443/r.git", "https://example.com/r.git"},
 		{"https://user@example.com/repo", "https://example.com/repo"},
@@ -266,6 +266,24 @@ func TestRedactOriginCredentialsKeepsSSHLoginsAndRejectedSpellings(t *testing.T)
 		}
 		if OriginContainsCredentials(got) {
 			t.Errorf("redacted %q still contains credentials", got)
+		}
+	}
+	// A configured source keeps its spelling; only the credentials go.
+	for _, test := range []struct {
+		source, want string
+		stripped     bool
+	}{
+		{"https://user:token@Example.COM/r.git?ref=1#top", "https://Example.COM/r.git?ref=1#top", true},
+		{"ssh://git:secret@example.com/r.git", "ssh://git@example.com/r.git", true},
+		{"ssh://:secret@example.com/r.git", "ssh://example.com/r.git", true},
+		{"ssh://git:@example.com/r.git", "ssh://git:@example.com/r.git", false},
+		{"ssh://git@example.com/r.git", "ssh://git@example.com/r.git", false},
+		{"git@example.com:org/r.git", "git@example.com:org/r.git", false},
+		{"org/repo", "org/repo", false},
+	} {
+		got, stripped, err := ProjectSource(test.source, ShorthandAllowed)
+		if err != nil || got != test.want || stripped != test.stripped {
+			t.Errorf("ProjectSource(%q) = %q, %v, %v; want %q, %v", test.source, got, stripped, err, test.want, test.stripped)
 		}
 	}
 	for _, origin := range []string{

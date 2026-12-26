@@ -507,6 +507,12 @@ func TestResumeOriginRepairOmitsCredentials(t *testing.T) {
 			if got.FetchURL != tc.want || !slices.Equal(got.PushURLs, []string{tc.want}) {
 				t.Errorf("network source = %+v, want fetch and push %q", got, tc.want)
 			}
+			// The configured source goes into the snapshot and the config.
+			for _, github := range []*string{project.Bundle.Repositories[0].Github, verified.Value.replacement.Github} {
+				if github != nil && *github != tc.want {
+					t.Errorf("recorded configured source = %q, want %q", *github, tc.want)
+				}
+			}
 			requireNoError(t, checkWorkspacePublication(executor, project, nil))
 		})
 	}

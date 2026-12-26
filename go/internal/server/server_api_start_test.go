@@ -894,8 +894,8 @@ func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredenti
 	if answered.Code != http.StatusCreated {
 		t.Fatalf("status = %d, want 201: %s", answered.Code, answered.Body.String())
 	}
-	if got := jsonBody(t, answered)["notice"]; got != core.HTTPUserinfoRemoved {
-		t.Fatalf("notice = %v, want %q", got, core.HTTPUserinfoRemoved)
+	if got := jsonBody(t, answered)["notice"]; got != core.GitURLCredentialsRemoved {
+		t.Fatalf("notice = %v, want %q", got, core.GitURLCredentialsRemoved)
 	}
 }
 
