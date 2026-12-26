@@ -169,6 +169,110 @@ elif [ -e "$1" ]; then
 	printf '%s\0' "$1"
 fi`
 
+// ReadWorktreeGitDirsOnManagedTarget is core.ReadLocalWorktreeGitDirs for the
+// repository on target whose common Git directory is common.
+func ReadWorktreeGitDirsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, common string, purpose string) ([]core.WorktreeGitDir, error) {
+	if isLocalManagedTarget(target) {
+		dirs, err := core.ReadLocalWorktreeGitDirs(common)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", purpose, err)
+		}
+		return dirs, nil
+	}
+	arguments := []string{"-c", worktreeGitDirsScript, "mj-worktree-git-dirs", common}
+	for _, name := range core.WorktreeStateMarkers {
+		arguments = append(arguments, "m:"+name)
+	}
+	for _, name := range core.WorktreeStateFiles {
+		arguments = append(arguments, "f:"+name)
+	}
+	output, err := ExecuteChecked(executor, ManagedTargetCommand(core.SshTrafficClassControl, target, "sh", arguments).
+		WithPurpose(purpose))
+	if err != nil {
+		return nil, err
+	}
+	malformed := fmt.Errorf("%s: a file in a worktree's Git directory holds a NUL byte", purpose)
+	fields := strings.Split(string(output.Stdout), "\x00")
+	if fields[len(fields)-1] != "" {
+		return nil, malformed
+	}
+	fields = fields[:len(fields)-1]
+	var dirs []core.WorktreeGitDir
+	for index := 0; index < len(fields); index++ {
+		field := fields[index]
+		if field == "D" && index+1 < len(fields) {
+			index++
+			dir := core.WorktreeGitDir{Path: common, Files: map[string][]byte{}}
+			if name := fields[index]; name != "" {
+				dir.Path, dir.Linked = core.Join(core.Join(common, "worktrees"), name), true
+			}
+			dirs = append(dirs, dir)
+			continue
+		}
+		if len(dirs) == 0 {
+			return nil, malformed
+		}
+		dir := &dirs[len(dirs)-1]
+		if name, ok := strings.CutPrefix(field, "m:"); ok {
+			dir.Files[name] = nil
+		} else if name, ok := strings.CutPrefix(field, "f:"); ok && index+1 < len(fields) {
+			index++
+			if name == "gitdir" {
+				dir.GitDirFile = []byte(fields[index])
+			} else {
+				dir.Files[name] = []byte(fields[index])
+			}
+		} else {
+			return nil, malformed
+		}
+	}
+	return dirs, nil
+}
+
+// Every field ends with a NUL. A Git directory starts with D and its name in
+// $1/worktrees, empty for $1 itself. Each name after $1 is m: or f: and a
+// file's path in the Git directory; it is printed when the file is there,
+// followed by the file's content for f:. Only a gitdir file names its
+// checkout, and the main worktree has none.
+const worktreeGitDirsScript = `fail_when_hidden() {
+` + failWhenHiddenScript + `}
+state() {
+	git_dir=$1
+	shift
+	for entry do
+		name=${entry#?:}
+		fail_when_hidden "$git_dir/$name"
+		[ -e "$git_dir/$name" ] || continue
+		printf '%s\0' "$entry"
+		case $entry in
+		f:*)
+			cat -- "$git_dir/$name" || exit
+			printf '\0'
+			;;
+		esac
+	done
+}
+common=$1
+shift
+printf 'D\0\0'
+state "$common" "$@"
+registrations=$common/worktrees
+fail_when_hidden "$registrations"
+[ -d "$registrations" ] || exit 0
+if [ ! -r "$registrations" ] || [ ! -x "$registrations" ]; then
+	printf '%s: this directory cannot be listed\n' "$registrations" >&2
+	exit 2
+fi
+for registration in "$registrations"/* "$registrations"/.*; do
+	case ${registration##*/} in
+	. | ..) continue ;;
+	esac
+	fail_when_hidden "$registration"
+	[ -d "$registration" ] || continue
+	printf 'D\0%s\0' "${registration##*/}"
+	state "$registration" "$@" f:gitdir
+done`
+
 // GitDirsOnManagedTarget is every Git directory at or below root, relative to
 // root, which can be absent. Git reads HEAD as a file, so a directory that holds
 // a directory of that name is not one. It follows no links, and fails when any

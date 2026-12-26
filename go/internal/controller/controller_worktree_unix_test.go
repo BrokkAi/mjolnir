@@ -356,3 +356,13 @@ func TestRawConversionPermissionFailureStaysInternal(t *testing.T) {
 		t.Fatalf("want a plain failure, got %v", err)
 	}
 }
+
+func TestDeletingAnSSHWorktreeRespectsBranchesHeldByGitOperations(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkDeletingAWorktreeRespectsBranchesHeldByGitOperations(t, SSHWorktreeTarget())
+}
+
+func TestTheBranchInUseCheckOnAnSSHHostAgreesWithGitOnWorktreeStates(t *testing.T) {
+	runSSHOnThisComputer(t)
+	checkTheBranchInUseCheckAgreesWithGitOnWorktreeStates(t, SSHWorktreeTarget())
+}

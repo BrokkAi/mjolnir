@@ -4318,8 +4318,10 @@ func retainedManagedWorktreeBranchAvailable(executor core.CommandExecutor, workt
 }
 
 // Whether a worktree that Git has registered is on the session branch,
-// including one whose directory is gone. Git refuses to delete such a branch.
+// including one whose directory is gone, or is rebasing or bisecting it. Git
+// refuses to delete such a branch.
 func managedWorktreeBranchIsCheckedOut(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
+	ref := "refs/heads/" + worktree.Branch
 	// Git 2.31 has no `worktree list -z`. A branch line holds a ref
 	// name, which cannot contain a newline.
 	worktrees, err := managedGitStdout(
@@ -4332,7 +4334,28 @@ func managedWorktreeBranchIsCheckedOut(executor core.CommandExecutor, worktree *
 	if err != nil {
 		return false, err
 	}
-	return slices.Contains(rustLines(worktrees), "branch refs/heads/"+worktree.Branch), nil
+	if slices.Contains(rustLines(worktrees), "branch "+ref) {
+		return true, nil
+	}
+	common, err := managedGitStdout(
+		executor,
+		worktree.Target,
+		worktree.SourceRepository,
+		[]string{"rev-parse", "--path-format=absolute", "--git-common-dir"},
+		"locate managed worktree git common directory",
+	)
+	if err != nil {
+		return false, err
+	}
+	if common, err = gitOutputPath(worktree.Target, common); err != nil {
+		return false, err
+	}
+	dirs, err := targets.ReadWorktreeGitDirsOnManagedTarget(executor, worktree.Target, common,
+		"read the rebases and bisects of managed worktrees")
+	if err != nil {
+		return false, err
+	}
+	return len(core.WorktreeGitDirsHolding(dirs, ref)) > 0, nil
 }
 
 // managedWorktreeRecoveryRefs is the prefix of the refs that keep commits of the

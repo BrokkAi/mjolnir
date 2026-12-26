@@ -1199,3 +1199,171 @@ func TestManagedWorktreeCommandsWaitForAnotherProcessToReleaseTheRefLock(t *test
 		})
 	}
 }
+
+func TestDeletingALocalWorktreeRespectsBranchesHeldByGitOperations(t *testing.T) {
+	checkDeletingAWorktreeRespectsBranchesHeldByGitOperations(t, core.ManagedWorktreeTargetLocal{})
+}
+
+func checkDeletingAWorktreeRespectsBranchesHeldByGitOperations(t *testing.T, target core.ManagedWorktreeTarget) {
+	for _, tc := range []struct {
+		name, backend string
+		detached      bool
+	}{
+		{"merge", "--merge", false}, {"apply", "--apply", false}, {"bisect", "", false},
+		{"detached rebase", "--merge", true}, {"detached bisect", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := CommittedRepository(t)
+			w := *ManagedWorktreeSession(repo, wtcSessionID).ManagedWorktree
+			w.Target = target
+			commit := func(dir, value string) {
+				requireNoError(t, os.WriteFile(filepath.Join(dir, "nested", "file.txt"), []byte(value+"\n"), 0644))
+				store.TestGit(dir, []string{"-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-am", value})
+			}
+			commit(w.WorktreeRoot, "middle")
+			commit(w.WorktreeRoot, "tip")
+			commit(repo, "upstream")
+			upstream := store.TestGit(repo, []string{"rev-parse", "HEAD"})
+			// Exercise DeleteIfMerged even with conflicting histories.
+			store.TestGit(repo, []string{"-c", "user.name=T", "-c", "user.email=t@example.invalid", "merge", "-s", "ours", "-m", "merged", w.Branch})
+			dir := w.WorktreeRoot
+			if tc.detached {
+				dir = filepath.Join(t.TempDir(), "other")
+				store.TestGit(repo, []string{"worktree", "add", "--detach", dir, w.Branch})
+			}
+			expectFailure := func(dir string, args ...string) {
+				t.Helper()
+				cmd := exec.Command("git", args...)
+				cmd.Dir = dir
+				out, err := core.RunWithInput(cmd, nil)
+				requireNoError(t, err)
+				if out.Status.Success() {
+					t.Fatalf("git %v succeeded", args)
+				}
+			}
+			if tc.backend == "" {
+				store.TestGit(dir, []string{"bisect", "start", "HEAD", "HEAD~2"})
+			} else {
+				expectFailure(dir, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "rebase", tc.backend, upstream)
+				if store.TestGit(dir, []string{"ls-files", "-u"}) == "" {
+					t.Fatal("expected a rebase conflict")
+				}
+			}
+			if !strings.Contains(store.TestGit(repo, []string{"worktree", "list", "--porcelain"}), "\ndetached") {
+				t.Fatal("expected a detached worktree")
+			}
+			if !tc.detached {
+				store.TestGit(repo, []string{"worktree", "lock", dir})
+			}
+			requireNoError(t, os.RemoveAll(w.WorktreeRoot))
+			executor := core.ProcessExecutor{}
+			if tc.detached {
+				_, err := removeManagedWorktreeCheckout(executor, &w)
+				requireNoError(t, err)
+				requireNoError(t, cleanupManagedWorktreeBranch(executor, &w, BranchDispositionDelete))
+				if branchExists(repo, w.Branch) {
+					t.Fatal("an unrelated detached operation kept the branch")
+				}
+				return
+			}
+			expectFailure(repo, "branch", "-D", w.Branch)
+			for _, disposition := range []BranchDisposition{BranchDispositionDelete, BranchDispositionDeleteIfMerged} {
+				_, err := removeManagedWorktreeCheckout(executor, &w)
+				requireNoError(t, err)
+				if err := cleanupManagedWorktreeBranch(executor, &w, disposition); err != nil {
+					t.Errorf("cleanup %v: %v", disposition, err)
+				}
+				if !branchExists(repo, w.Branch) {
+					t.Fatal("deleted a branch held by Git")
+				}
+			}
+			_, err := retainedManagedWorktreeBranchAvailable(executor, &w)
+			requireErrorContains(t, err, "is still checked out")
+		})
+	}
+}
+
+func TestTheLocalBranchInUseCheckAgreesWithGitOnWorktreeStates(t *testing.T) {
+	checkTheBranchInUseCheckAgreesWithGitOnWorktreeStates(t, core.ManagedWorktreeTargetLocal{})
+}
+
+// Git refuses to delete a branch that an unfinished rebase or bisect in any
+// worktree holds, which it reads from files in the worktree's Git directory.
+// These states are written by hand, and Git's own refusal is the expected
+// answer.
+func checkTheBranchInUseCheckAgreesWithGitOnWorktreeStates(t *testing.T, target core.ManagedWorktreeTarget) {
+	t.Helper()
+	const other = ".git/worktrees/other/"
+	held := "refs/heads/held\n"
+	// A bisect log is never read: it can be long and hold anything.
+	bisectLog := strings.Repeat("git bisect good \x00\xff\n", 8192)
+	type state struct {
+		name  string
+		files map[string]string
+		setup func(t *testing.T, repository string)
+		// gitAllows is set where the check keeps a branch that Git would
+		// delete: a head-name file ending in CRLF, which Git never writes.
+		gitAllows bool
+	}
+	states := []state{
+		{name: "merge rebase", files: map[string]string{other + "rebase-merge/head-name": held}},
+		{name: "apply rebase", files: map[string]string{other + "rebase-apply/head-name": held}},
+		{name: "am", files: map[string]string{other + "rebase-apply/head-name": held, other + "rebase-apply/applying": ""}},
+		{name: "bisect", files: map[string]string{other + "BISECT_START": "held\n", other + "BISECT_LOG": bisectLog}},
+		{name: "bisect start without log", files: map[string]string{other + "BISECT_START": "held\n"}},
+		{name: "rebase of detached HEAD", files: map[string]string{other + "rebase-merge/head-name": "detached HEAD\n"}},
+		{name: "update-refs", files: map[string]string{
+			other + "rebase-merge/head-name":   "refs/heads/main\n",
+			other + "rebase-merge/update-refs": "refs/heads/held\n" + strings.Repeat("0", 40) + "\n" + strings.Repeat("0", 40) + "\n",
+		}},
+		{name: "main worktree rebase", files: map[string]string{".git/rebase-merge/head-name": held}},
+		{name: "blank gitdir", files: map[string]string{other + "rebase-merge/head-name": held, other + "gitdir": " \n"}},
+		{name: "empty gitdir", files: map[string]string{other + "rebase-merge/head-name": held, other + "gitdir": ""}},
+		{name: "no gitdir", files: map[string]string{other + "rebase-merge/head-name": held}, setup: func(t *testing.T, repository string) {
+			requireNoError(t, os.Remove(filepath.Join(repository, other, "gitdir")))
+		}},
+		{name: "stray file among registrations", files: map[string]string{".git/worktrees/stray": "", other + "rebase-merge/head-name": held}},
+		{name: "CRLF head-name", files: map[string]string{other + "rebase-merge/head-name": "refs/heads/held\r\n"}, gitAllows: true},
+	}
+	if runtime.GOOS != "windows" {
+		states = append(states,
+			state{name: "registration named with a newline", files: map[string]string{other + "rebase-merge/head-name": held},
+				setup: func(t *testing.T, repository string) {
+					requireNoError(t, os.Rename(filepath.Join(repository, other), filepath.Join(repository, ".git/worktrees/o ther\nx")))
+				}},
+			state{name: "registrations folder is a link", files: map[string]string{other + "rebase-merge/head-name": held},
+				setup: func(t *testing.T, repository string) {
+					moved := filepath.Join(t.TempDir(), "worktrees")
+					requireNoError(t, os.Rename(filepath.Join(repository, ".git/worktrees"), moved))
+					requireNoError(t, os.Symlink(moved, filepath.Join(repository, ".git/worktrees")))
+				}})
+	}
+	for _, state := range states {
+		t.Run(state.name, func(t *testing.T) {
+			repository := CommittedRepository(t)
+			store.TestGit(repository, []string{"branch", "held"})
+			store.TestGit(repository, []string{"worktree", "add", "--detach", filepath.Join(t.TempDir(), "other"), "HEAD"})
+			for name, content := range state.files {
+				path := filepath.Join(repository, name)
+				requireNoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+				requireNoError(t, os.WriteFile(path, []byte(content), 0o644))
+			}
+			if state.setup != nil {
+				state.setup(t, repository)
+			}
+			worktree := core.ManagedWorktree{SourceRepository: repository, Branch: "held", Target: target}
+			inUse, err := managedWorktreeBranchIsCheckedOut(core.ProcessExecutor{}, &worktree)
+			requireNoError(t, err)
+			deletion := exec.Command("git", "-C", repository, "branch", "-D", "held")
+			output, err := core.RunWithInput(deletion, nil)
+			requireNoError(t, err)
+			refused := !output.Status.Success()
+			if refused != branchExists(repository, "held") {
+				t.Fatalf("git branch -D: %s", output.Stderr)
+			}
+			if inUse != (refused || state.gitAllows) {
+				t.Fatalf("the check says in use: %v; Git refused to delete the branch: %v", inUse, refused)
+			}
+		})
+	}
+}
