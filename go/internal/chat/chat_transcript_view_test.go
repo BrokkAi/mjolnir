@@ -334,8 +334,7 @@ func TestACleanStandaloneTerminalItemBetweenCompletedToolsKeepsOneRun(t *testing
 	text := transcriptText(chat, 80)
 
 	if !slices.Equal(text, []string{
-		"✓ Tool · done",
-		"│ read file-1.rs, read file-3.rs",
+		"✓ read file-1.rs", "✓ read file-3.rs",
 		"",
 		"❯ You",
 		"│ now ship it",
@@ -496,7 +495,7 @@ func TestBrowserUsesRichGroupOrderAndChangesItsTopologyKey(t *testing.T) {
 	if grouped.PresentationKey == initial.PresentationKey {
 		t.Fatal("the topology key changes")
 	}
-	if len(grouped.Entries) != 2 {
+	if len(grouped.Entries) != 3 {
 		t.Fatalf("entries %d", len(grouped.Entries))
 	}
 	if grouped.Entries[0].Role != "thought" {
@@ -509,10 +508,11 @@ func TestBrowserUsesRichGroupOrderAndChangesItsTopologyKey(t *testing.T) {
 	if grouped.Entries[1].ID != 1 {
 		t.Fatalf("id %d", grouped.Entries[1].ID)
 	}
-	if grouped.Entries[1].UpdatedSeq != 3 {
+	if grouped.Entries[1].UpdatedSeq != 1 {
 		t.Fatalf("updated seq %d", grouped.Entries[1].UpdatedSeq)
 	}
-	assertStrings(t, grouped.Entries[1].Lines, "git add, gh pr create")
+	assertStrings(t, grouped.Entries[1].Lines, "git add")
+	assertStrings(t, grouped.Entries[2].Lines, "gh pr create")
 }
 
 // transcriptPane is the transcript pane the last frame registered.
@@ -1885,16 +1885,6 @@ func TestAToolThatEndsAfterItsTurnWasInterruptedIsNotShownAsDone(t *testing.T) {
 		"last_changed_at_ms": 1790343735122,
 		"body": {"kind": "system", "text": "Interrupted"}
 	}`)
-	toolRows := func(chat *ChatState) []string {
-		var rows []string
-		for _, line := range transcriptText(chat, 80) {
-			if strings.Contains(line, "Tool") {
-				rows = append(rows, line)
-			}
-		}
-		return rows
-	}
-
 	// Ordinal 44: the turn has ended and the command is still running.
 	session := core.MaterializedSessionEmpty("session-d")
 	session.AppliedEventOrdinal = 44
@@ -1905,8 +1895,8 @@ func TestAToolThatEndsAfterItsTurnWasInterruptedIsNotShownAsDone(t *testing.T) {
 		interrupted,
 	}
 	chat := ChatStateFromMaterialized(&session, nil, nil)
-	rows := toolRows(chat)
-	if !shows(rows, "Tool · running") {
+	rows := transcriptText(chat, 80)
+	if !shows(rows, "● sleep") {
 		t.Fatalf("%#v", rows)
 	}
 
@@ -1914,12 +1904,12 @@ func TestAToolThatEndsAfterItsTurnWasInterruptedIsNotShownAsDone(t *testing.T) {
 	session.AppliedEventOrdinal = 45
 	session.Transcript[2] = sessionDSleep(t, "completed", 1_790_343_782_961)
 	chat.ApplyMaterialized(&session, nil, nil)
-	rows = toolRows(chat)
-	if !shows(rows, "Tool · ended after interrupt") {
+	rows = transcriptText(chat, 80)
+	if !shows(rows, "· ended after interrupt") {
 		t.Fatalf("%#v", rows)
 	}
 	// The command that finished before the interruption is still done.
-	if countContaining(rows, "Tool · done") != 1 {
+	if countContaining(rows, "✓ ls") != 1 {
 		t.Fatalf("%#v", rows)
 	}
 	// The web viewer's rows come from the same entries.

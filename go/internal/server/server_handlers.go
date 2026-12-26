@@ -664,6 +664,11 @@ func readNotificationMessage(ctx context.Context, sessionID string, read func(se
 		slog.Error("could not read the notification message", "error", err.Error(), "session_id", sessionID)
 		return nil, newApiErrorf(http.StatusInternalServerError, "could not read the notification message")
 	}
+	// The web viewer draws this text as it is.
+	if text != nil {
+		drawn := core.SanitizeTerminalText(*text)
+		text = &drawn
+	}
 	response := JSONResponse(http.StatusOK, struct {
 		SessionID string  `json:"session_id"`
 		Text      *string `json:"text"`

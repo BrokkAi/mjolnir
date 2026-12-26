@@ -12,8 +12,10 @@ type LocalTurnFacts struct {
 	Unfinished       bool
 	HandbackRequired bool
 	HasHandback      bool
-	ResumedMessage   bool
-	EmptyMailboxWake bool
+	// IncompleteMessage: the worker holds only part of the turn's last
+	// message (a resumed message id, or a message past the mailbox budget).
+	IncompleteMessage bool
+	EmptyMailboxWake  bool
 }
 
 // FinishSource is what a reported finish carries.
@@ -32,7 +34,7 @@ const (
 	LocalDeferReasonReview
 	LocalDeferReasonUnfinished
 	LocalDeferReasonHandbackRequired
-	LocalDeferReasonResumedMessage
+	LocalDeferReasonIncompleteMessage
 	LocalDeferReasonEmptyWake
 )
 
@@ -74,8 +76,8 @@ func LocalFinishDecision(facts *LocalTurnFacts) LocalFinish {
 		reason = LocalDeferReasonUnfinished
 	case facts.HandbackRequired && !facts.HasHandback:
 		reason = LocalDeferReasonHandbackRequired
-	case !facts.HasHandback && facts.ResumedMessage:
-		reason = LocalDeferReasonResumedMessage
+	case !facts.HasHandback && facts.IncompleteMessage:
+		reason = LocalDeferReasonIncompleteMessage
 	case !facts.HasHandback && facts.EmptyMailboxWake:
 		reason = LocalDeferReasonEmptyWake
 	default:

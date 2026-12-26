@@ -189,6 +189,14 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 			if err != nil {
 				return false, err
 			}
+			// The worker can stay busy for a whole turn, and every pass comes
+			// here. Cancelling the running sync each time would keep a long
+			// one from ever finishing, so let it end and try again.
+			syncExclusion, free := manager.SessionGate.ProjectMemorySyncSlot(sessionID).TryExclusive()
+			if !free {
+				return false, nil
+			}
+			defer syncExclusion.Release()
 			if err := executor.EndResumableWork("container worker swap"); err != nil {
 				return false, err
 			}

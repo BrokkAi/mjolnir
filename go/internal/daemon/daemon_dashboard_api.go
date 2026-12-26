@@ -95,8 +95,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		}
 		site := core.TemplateSite(destination)
 		return blocking(ctx, func() (bool, error) {
-			_, refused := profile.RefusalAt(id, site)
-			return !refused, nil
+			return profile.RefusalAt(id, site) == nil, nil
 		})
 	}
 	if request.MoveSessionID != nil {

@@ -187,6 +187,10 @@
       "one": "%d décision",
       "other": "%d décisions"
     },
+    "%d earlier tool call": {
+      "one": "%d appel d’outil précédent",
+      "other": "%d appels d’outil précédents"
+    },
     "%d file changed. Pick one above to read its diff.": {
       "one": "%d fichier modifié. Choisissez-en un ci-dessus pour lire ses différences.",
       "other": "%d fichiers modifiés. Choisissez-en un ci-dessus pour lire ses différences."
@@ -869,6 +873,7 @@
     "Hide %s": "Masquer %s",
     "Hide Others": "Masquer les autres",
     "Hide detail": "Masquer le détail",
+    "Hide earlier": "Masquer les précédents",
     "Hide form message": "Masquer le message du formulaire",
     "Hide idle sub-agents": "Masquer les sous-agents inactifs",
     "Hide sub-agents": "Masquer les sous-agents",
@@ -1763,6 +1768,7 @@
     "dry in %dd %dh": "à sec dans %dj %dh",
     "dry in %dh %dm": "à sec dans %dh %dmin",
     "dry now": "à sec maintenant",
+    "ended after interrupt": "terminé après interruption",
     "exit %d": "code de sortie %d",
     "exit status %d": "code de sortie %d",
     "failed": "a échoué",
@@ -1808,6 +1814,7 @@
     "upgrading…": "mise à niveau…",
     "usage-billed": "facturé à l'usage",
     "verdict": "verdict",
+    "waiting for approval": "en attente d’approbation",
     "working tree": "copie de travail",
     "· chat %s": "· discussion %s",
     "… %d earlier message omitted": {

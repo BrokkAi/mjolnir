@@ -1,19 +1,19 @@
 === tool status labels and emphasis (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ✓ Tool · done                                                               ▐│
-│ │ completed command                                                         ▐│
-│                                                                             ▐│
-│ ● Tool · running                                                            ▐│
-│ │ pending command                                                           ▐│
-│                                                                             ▐│
-│ ● Tool · running                                                            ▐│
-│ │ running command                                                           ▐│
-│                                                                             ▐│
-│ × Tool · failed                                                             ▐│
-│ │ failed command                                                            ▐│
+│ ✓ completed command                                                         ▐│
+│ ● pending command                                                           ▐│
+│ ● running command                                                           ▐│
+│ × failed command                                                            ▐│
 │                                                                             ▐│
 │ ? Tool · waiting for approval                                               ▐│
 │ │ approval command                                                          ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -31,14 +31,14 @@ approval command style: header=Some(Rgb(240, 205, 145)), body=None
 
 === every tool has a click target (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ● Tool · running                                                            ▐│
-│ │ running command                                                           ▐│
+│ ● running command                                                           ▐│
+│ ✓ completed command                                                         ▐│
+│ × failed command                                                            ▐│
 │                                                                             ▐│
-│ ✓ Tool · done                                                               ▐│
-│ │ completed command                                                         ▐│
 │                                                                             ▐│
-│ × Tool · failed                                                             ▐│
-│ │ failed command                                                            ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
@@ -58,14 +58,14 @@ tool click targets: {1, 2, 3}
 
 === completed command expanded (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ● Tool · running                                                            ▐│
-│ │ running command                                                           ▐│
-│                                                                             ▐│
-│ ✓ Tool · done                                                               ▐│
+│ ● running command                                                           ▐│
+│ ▾ ✓ completed command                                                       ▐│
 │ │ completed command                                                         ▐│
+│ × failed command                                                            ▐│
 │                                                                             ▐│
-│ × Tool · failed                                                             ▐│
-│ │ failed command                                                            ▐│
+│                                                                             ▐│
+│                                                                             ▐│
+│                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
@@ -85,15 +85,15 @@ expanded tools: {2}
 
 === running command expanded (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ● Tool · running                                                            ▐│
+│ ▾ ● running command                                                         ▐│
 │ │ running command                                                           ▐│
 │ │ running command --with every argument                                     ▐│
-│                                                                             ▐│
-│ ✓ Tool · done                                                               ▐│
+│ ▾ ✓ completed command                                                       ▐│
 │ │ completed command                                                         ▐│
+│ × failed command                                                            ▐│
 │                                                                             ▐│
-│ × Tool · failed                                                             ▐│
-│ │ failed command                                                            ▐│
+│                                                                             ▐│
+│                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
@@ -115,8 +115,8 @@ expanded tools: {1, 2}
 │ ○ Thinking                                              ▐│
 │ │ thinking about tools                                  ▐│
 │                                                         ▐│
-│ ✓ Tool · done                                           ▐│
-│ │ first-command, second-command                         ▐│
+│ ✓ first-command                                         ▐│
+│ ✓ second-command                                        ▐│
 │                                                         ▐│
 │                                                         ▐│
 │                                                         ▐│
@@ -139,8 +139,8 @@ expanded tools: {}
 
 === execute pending (100x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────────────────────────╮
-│ ● Tool · running                                                                                ▐│
-│ │ git add && cargo test | cat                                                                   ▐│
+│ ● git add && cargo test | cat                                                                   ▐│
+│                                                                                                 ▐│
 │                                                                                                 ▐│
 │                                                                                                 ▐│
 │                                                                                                 ▐│
@@ -165,8 +165,8 @@ Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach
 
 === execute running (100x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────────────────────────╮
-│ ● Tool · running                                                                                ▐│
-│ │ git add && cargo test | cat                                                                   ▐│
+│ ● git add && cargo test | cat                                                                   ▐│
+│                                                                                                 ▐│
 │                                                                                                 ▐│
 │                                                                                                 ▐│
 │                                                                                                 ▐│
@@ -191,8 +191,8 @@ Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach
 
 === execute completed (100x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────────────────────────╮
-│ ✓ Tool · done                                                                                   ▐│
-│ │ git add && cargo test | cat                                                                   ▐│
+│ ✓ git add && cargo test | cat                                                                   ▐│
+│                                                                                                 ▐│
 │                                                                                                 ▐│
 │                                                                                                 ▐│
 │                                                                                                 ▐│
@@ -243,7 +243,7 @@ Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach
 
 === expanded generic title keeps the command argument (100x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────────────────────────╮
-│ ✓ Tool · done                                                                                   ▐│
+│ ▾ ✓ git add && cargo test | cat                                                                 ▐│
 │ │ Bash                                                                                          ▐│
 │ │ Input arguments                                                                               ▐│
 │ │ command:                                                                                      ▐│
@@ -269,7 +269,7 @@ Tab pane · Cmd-V paste · Enter send · Ctrl-R history │ ctrl+b then q detach
 
 === expanded multiline command title appears once (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ✓ Tool · done                                                               ▐│
+│ ▾ ✓ mj ec2 create ; printf                                                  ▐│
 │ │ mj ec2 create --help                                                      ▐│
 │ │ printf '%s\n' '**done**'                                                  ▐│
 │                                                                             ▐│
@@ -295,7 +295,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === message input arrives while running (80x28) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ● Tool · running                                                            ▐│
+│ ▾ ● mj_send_message peer-session                                            ▐│
 │ │ mj_send_message                                                           ▐│
 │ │ Input arguments                                                           ▐│
 │ │ session_id:                                                               ▐│
@@ -325,7 +325,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === message input survives result update (80x28) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ✓ Tool · done                                                               ▐│
+│ ▾ ✓ mj_send_message peer-session                                            ▐│
 │ │ mj_send_message                                                           ▐│
 │ │ Input arguments                                                           ▐│
 │ │ session_id:                                                               ▐│
@@ -385,7 +385,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === restored message includes original arguments (80x28) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ✓ Tool · done · 2026-10-09 15:00                                            ▐│
+│ ▾ ✓ mj_send_message peer-session · 2026-10-09 15:00                         ▐│
 │ │ mj_send_message                                                           ▐│
 │ │ Input arguments                                                           ▐│
 │ │ session_id:                                                               ▐│
@@ -415,7 +415,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === empty input replaces earlier message arguments (80x28) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ✓ Tool · done · 2026-10-09 15:00                                            ▐│
+│ ▾ ✓ mj_send_message · 2026-10-09 15:00                                      ▐│
 │ │ mj_send_message                                                           ▐│
 │ │ Input arguments                                                           ▐│
 │ │ {}                                                                        ▐│
@@ -445,7 +445,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === streamed terminal output expanded while running (80x28) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ● Tool · running · 2026-10-09 15:00                                         ▐│
+│ ▾ ● git fetch && git worktree add · 2026-10-09 15:00                        ▐│
 │ │ git fetch origin master && git worktree add -b                            ▐│
 │ │ experiment-bbtree-performance .mj/lanes/experiment-bbtree-performance     ▐│
 │ │ origin/master                                                             ▐│
@@ -475,7 +475,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === failed terminal metadata expanded with exit code (80x28) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ × Tool · failed · 2026-10-09 15:00                                          ▐│
+│ ▾ × git fetch && git worktree add · 2026-10-09 15:00                        ▐│
 │ │ git fetch origin master && git worktree add -b                            ▐│
 │ │ experiment-bbtree-performance .mj/lanes/experiment-bbtree-performance     ▐│
 │ │ origin/master                                                             ▐│
@@ -535,7 +535,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === raw-output failure pending expanded (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ● Tool · running · 2026-10-09 15:00                                         ▐│
+│ ▾ ● contact_peer · 2026-10-09 15:00                                         ▐│
 │ │ contact_peer                                                              ▐│
 │ │ Input arguments                                                           ▐│
 │ │ peer:                                                                     ▐│
@@ -561,7 +561,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === raw-output failure running expanded (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ● Tool · running · 2026-10-09 15:00                                         ▐│
+│ ▾ ● contact_peer · 2026-10-09 15:00                                         ▐│
 │ │ contact_peer                                                              ▐│
 │ │ Input arguments                                                           ▐│
 │ │ peer:                                                                     ▐│
@@ -587,7 +587,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === raw-output failure failed expanded (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ × Tool · failed · 2026-10-09 15:00                                          ▐│
+│ ▾ × contact_peer · 2026-10-09 15:00                                         ▐│
 │ │ contact_peer                                                              ▐│
 │ │ Input arguments                                                           ▐│
 │ │ peer:                                                                     ▐│
@@ -613,7 +613,7 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 
 === raw-output failure replayed and reopened (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ × Tool · failed · 2026-10-09 15:00                                          ▐│
+│ ▾ × contact_peer · 2026-10-09 15:00                                         ▐│
 │ │ contact_peer                                                              ▐│
 │ │ Input arguments                                                           ▐│
 │ │ peer:                                                                     ▐│
@@ -748,8 +748,8 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 │ │ words to wrap across several  ▐│
 │ │ rows                          ▐│
 │                                 ▐│
-│ ✓ Tool · done                   ▐│
-│ │ older-command, older-companion▐│
+│ ✓ older-command                 ▐│
+│ ✓ older-companion               ▐│
 │                                 ▐│
 │ ● Agent                         ▐│
 │ │ older response                ▐│
@@ -759,8 +759,8 @@ Tab pane · Cmd-V paste · Enter send │ ctrl+b then q detach · : / ? palette
 │ │ words to wrap across several  ▐│
 │ │ rows                          ▐│
 │                                 ▐│
-│ ✓ Tool · done                   ▐│
-│ │ newer-command, newer-companion▐│
+│ ✓ newer-command                 ▐│
+│ ✓ newer-companion               ▐│
 │                                 ▐│
 │ ● Agent                         ▐│
 │ │ newer response                ▐│
@@ -798,12 +798,10 @@ ctrl+b then q detach · : / ? palette
 │ │ words to wrap across several  ▐│
 │ │ rows                          ▐│
 │                                 ▐│
-│ ✓ Tool · done                   ▐│
+│ ▾ ✓ older-command               ▐│
 │ │ older provider title          ▐│
 │ │ older tool details            ▐│
-│                                 ▐│
-│ ✓ Tool · done                   ▐│
-│ │ older-companion               ▐│
+│ ✓ older-companion               ▐│
 │                                 ▐│
 │ ● Agent                         ▐│
 │ │ older response                ▐│
@@ -813,11 +811,13 @@ ctrl+b then q detach · : / ? palette
 │ │ words to wrap across several  ▐│
 │ │ rows                          ▐│
 │                                 ▐│
-│ ✓ Tool · done                   ▐│
-│ │ newer-command, newer-companion▐│
+│ ✓ newer-command                 ▐│
+│ ✓ newer-companion               ▐│
 │                                 ▐│
 │ ● Agent                         ▐│
 │ │ newer response                ▐│
+│                                 ▐│
+│                                 ▐│
 │                                 ▐│
 │                                 ▐│
 │                                 ▐│
@@ -849,8 +849,8 @@ expanded tools: {2}
 │ │ words to wrap across several  ▐│
 │ │ rows                          ▐│
 │                                 ▐│
-│ ✓ Tool · done                   ▐│
-│ │ older-command, older-companion▐│
+│ ✓ older-command                 ▐│
+│ ✓ older-companion               ▐│
 │                                 ▐│
 │ ● Agent                         ▐│
 │ │ older response                ▐│
@@ -860,8 +860,8 @@ expanded tools: {2}
 │ │ words to wrap across several  ▐│
 │ │ rows                          ▐│
 │                                 ▐│
-│ ✓ Tool · done                   ▐│
-│ │ newer-command, newer-companion▐│
+│ ✓ newer-command                 ▐│
+│ ✓ newer-companion               ▐│
 │                                 ▐│
 │ ● Agent                         ▐│
 │ │ newer response                ▐│
@@ -900,8 +900,8 @@ expanded tools: {}
 │ │ words to wrap across several  ▐│
 │ │ rows                          ▐│
 │                                 ▐│
-│ ✓ Tool · done                   ▐│
-│ │ older-command, older-companion▐│
+│ ✓ older-command                 ▐│
+│ ✓ older-companion               ▐│
 │                                 ▐│
 │ ● Agent                         ▐│
 │ │ older response                ▐│
@@ -911,8 +911,8 @@ expanded tools: {}
 │ │ words to wrap across several  ▐│
 │ │ rows                          ▐│
 │                                 ▐│
-│ ✓ Tool · done                   ▐│
-│ │ newer-command, newer-companion▐│
+│ ✓ newer-command                 ▐│
+│ ✓ newer-companion               ▐│
 │                                 ▐│
 │ ● Agent                         ▐│
 │ │ newer response                ▐│
@@ -950,8 +950,8 @@ ctrl+b then q detach · : / ? palette
 │ │ words to wrap across several  ▐│
 │ │ rows                          ▐│
 │                                 ▐│
-│ ✓ Tool · done                   ▐│
-│ │ older-command, older-companion▐│
+│ ✓ older-command                 ▐│
+│ ✓ older-companion               ▐│
 │                                 ▐│
 │ ● Agent                         ▐│
 │ │ older response                ▐│
@@ -961,15 +961,15 @@ ctrl+b then q detach · : / ? palette
 │ │ words to wrap across several  ▐│
 │ │ rows                          ▐│
 │                                 ▐│
-│ ✓ Tool · done                   ▐│
+│ ▾ ✓ newer-command               ▐│
 │ │ newer provider title          ▐│
 │ │ newer tool details            ▐│
-│                                 ▐│
-│ ✓ Tool · done                   ▐│
-│ │ newer-companion               ▐│
+│ ✓ newer-companion               ▐│
 │                                 ▐│
 │ ● Agent                         ▐│
 │ │ newer response                ▐│
+│                                 ▐│
+│                                 ▐│
 │                                 ▐│
 │                                 ▐│
 │                                 ▐│
@@ -1001,8 +1001,8 @@ expanded tools: {6}
 │ │ words to wrap across several  ▐│
 │ │ rows                          ▐│
 │                                 ▐│
-│ ✓ Tool · done                   ▐│
-│ │ older-command, older-companion▐│
+│ ✓ older-command                 ▐│
+│ ✓ older-companion               ▐│
 │                                 ▐│
 │ ● Agent                         ▐│
 │ │ older response                ▐│
@@ -1012,8 +1012,8 @@ expanded tools: {6}
 │ │ words to wrap across several  ▐│
 │ │ rows                          ▐│
 │                                 ▐│
-│ ✓ Tool · done                   ▐│
-│ │ newer-command, newer-companion▐│
+│ ✓ newer-command                 ▐│
+│ ✓ newer-companion               ▐│
 │                                 ▐│
 │ ● Agent                         ▐│
 │ │ newer response                ▐│
@@ -1047,17 +1047,17 @@ expanded tools: {}
 
 === wrapped summary member expands from continuation row (30x24) ===
 ╭ Conversation ──────────────╮
-│ ✓ Tool · done             ▐│
-│ │ first command with a    ▐│
-│ │ long argument           ▐│
-│                           ▐│
-│ ✓ Tool · done             ▐│
+│ ✓ first command with a    ▐│
+│   long argument           ▐│
+│ ▾ ✓ second command with a ▐│
+│   long argument           ▐│
 │ │ second command with a   ▐│
 │ │ long argument           ▐│
+│ ✓ third command with a    ▐│
+│   long argument           ▐│
 │                           ▐│
-│ ✓ Tool · done             ▐│
-│ │ third command with a    ▐│
-│ │ long argument           ▐│
+│                           ▐│
+│                           ▐│
 │                           ▐│
 │                           ▐│
 │                           ▐│
@@ -1070,13 +1070,13 @@ expanded tools: {}
 │                            │
 ╰────────────────────────────╯
 q detach · : / ? palette
-second member hitboxes: 3
+second member hitboxes: 1
 expanded tools: {2}
 
 === tool call status update (80x24) ===
 ╭ Conversation ────────────────────────────────────────────────────────────────╮
-│ ✓ Tool · done                                                               ▐│
-│ │ read                                                                      ▐│
+│ ✓ read                                                                      ▐│
+│                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│
 │                                                                             ▐│

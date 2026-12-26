@@ -124,9 +124,19 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 			Body:                      core.TranscriptBodyAgent{Chunks: []json.RawMessage{chunk}},
 		}
 	}
-	history.Transcript = append(history.Transcript, agentItem(1, "exact"), agentItem(4, "bounded"))
+	// The store keeps the agent's exact text; the browser draws this response
+	// as it is, so the endpoint removes what would act on the display.
+	const raw = "abc\u202etxt.exe \x1b[31mred\x1b[0m\u0085 bell\x07"
+	history.Transcript = append(history.Transcript, agentItem(1, raw), agentItem(4, "bounded"))
 	if err := store.SaveMaterializedSession(&history); err != nil {
 		t.Fatal(err)
+	}
+	stored, err := store.LoadMaterializedSession("session-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := core.MaterializedChunksText(stored.Transcript[0].Body.(core.TranscriptBodyAgent).Chunks); got != raw {
+		t.Fatalf("stored message = %q, want %q", got, raw)
 	}
 	outcome := func(name string, start, completed uint64) *core.MaterializedTurnOutcome {
 		return &core.MaterializedTurnOutcome{
@@ -149,7 +159,9 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 	history.AppliedEventOrdinal = 9
 	history.AppliedEventDigest = fmt.Sprintf("%064x", 9)
 	history.LastTurnOutcome = outcome("without-text", 8, 9)
-	history.Transcript = append(history.Transcript, agentItem(7, "unlisted"))
+	// A message that draws nothing (it only resets the colour) is not the
+	// turn's reply, so "through=5" still reads "bounded".
+	history.Transcript = append(history.Transcript, agentItem(5, "\x1b[0m\u202c "), agentItem(7, "unlisted"))
 	if err := store.SaveMaterializedSession(&history); err != nil {
 		t.Fatal(err)
 	}
@@ -171,12 +183,12 @@ func TestNotificationMessageReadsOnlyCurrentOrRetainedEntries(t *testing.T) {
 		found    bool
 		expected *string
 	}{
-		{"message_id=agent%3A1", true, text("exact")},
+		{"message_id=agent%3A1", true, text("abctxt.exe red bell")},
 		{"through=5", true, text("bounded")},
 		{"through=9", true, nil},
 		{"through=11", true, nil},
 		{"message_id=agent%3A7", false, nil},
-		{"through=2", true, text("exact")},
+		{"through=2", true, text("abctxt.exe red bell")},
 		{"through=8", false, nil},
 	} {
 		response := request(app.handler, http.MethodGet, "/api/v1/sessions/session-1/notification-message?"+test.query, cookieHeader(cookie), "")
