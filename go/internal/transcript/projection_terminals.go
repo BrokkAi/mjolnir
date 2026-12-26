@@ -456,3 +456,18 @@ func materializedTerminalOutput(record *core.CanonicalTerminalOutput) core.Termi
 		Signal:     record.Signal,
 	}
 }
+
+func refreshTerminalToolPresentation(item *core.TranscriptItem) {
+	body, ok := item.Body.(core.TranscriptBodyTool)
+	if !ok || len(body.TerminalOutputs) == 0 || (body.Presentation != nil && body.Presentation.DetailTrimmed) {
+		return
+	}
+	call, err := body.Call.Decode()
+	if err != nil || !callUsesTerminalOutput(&call) {
+		return
+	}
+	p := ToolCallPresentationWithOutputs(&call, body.TerminalOutputs)
+	carryFrozenToolPresentation(&p, body.Presentation)
+	body.Presentation = &p
+	item.Body = body
+}

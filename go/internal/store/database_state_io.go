@@ -2942,27 +2942,23 @@ func ResolveSessionMessageName(idOrPrefix string) string {
 		return ""
 	}
 	if committed == nil {
-		record, err := ReadDurableSessionRecord(idOrPrefix)
-		if err != nil || record == nil {
+		connection, done, err := openReadSnapshot(DatabasePath())
+		if err != nil {
 			return ""
 		}
-		relation, err := LoadSubagent(record.ID)
-		if err != nil || (relation != nil && relation.Kind.IsHiddenFromAgents()) {
-			return ""
-		}
-		return sessionMessageNameIfVisible(record, nil)
+		defer done()
+		return newSnapshotSessionMessageNameResolver(connection)(idOrPrefix)
 	}
 	state := &committed.State
 	if record, ok := state.Sessions.Get(idOrPrefix); ok {
 		return sessionMessageNameIfVisible(&record, &state.Subagents)
 	}
-	if len(idOrPrefix) < core.ShortIDLen {
+	if len(idOrPrefix) < core.ShortIDLen || !core.IsASCIIHex(idOrPrefix) {
 		return ""
 	}
-	prefix := strings.ToLower(idOrPrefix)
 	var match *core.SessionRecord
 	for id, record := range state.Sessions.All() {
-		if !strings.HasPrefix(strings.ToLower(id), prefix) {
+		if !core.SessionIDMatches(id, idOrPrefix) {
 			continue
 		}
 		if metadata, ok := state.Subagents.Get(id); ok && metadata.Kind.IsHiddenFromAgents() {
@@ -2978,6 +2974,92 @@ func ResolveSessionMessageName(idOrPrefix string) string {
 		return ""
 	}
 	return sessionMessageNameIfVisible(match, nil)
+}
+
+// newSnapshotSessionMessageNameResolver resolves recipient names from one
+// consistent read of connection. It reads nothing until its first call, so a
+// transcript with no stale send_message row costs no query, and it memoizes
+// every answer. A failed read leaves every reference unresolved.
+func newSnapshotSessionMessageNameResolver(connection Queryer) func(string) string {
+	var names map[string]string // visible session id -> name, "" when unnamed
+	loaded := false
+	cache := map[string]string{}
+	load := func() {
+		loaded = true
+		hidden := map[string]bool{}
+		rows, err := connection.Query(`SELECT child_session_id, COALESCE(json_extract(record_json, '$.kind'), 'worker') FROM subagent_sessions`)
+		if err != nil {
+			return
+		}
+		for rows.Next() {
+			var id, kind string
+			if err := rows.Scan(&id, &kind); err != nil {
+				rows.Close()
+				return
+			}
+			if core.SubagentKind(kind).IsHiddenFromAgents() {
+				hidden[id] = true
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return
+		}
+		rows, err = connection.Query(`SELECT session_id, title, session_title_override, acp_session_title FROM sessions`)
+		if err != nil {
+			return
+		}
+		defer rows.Close()
+		visible := map[string]string{}
+		for rows.Next() {
+			var id, title string
+			var override, acp *string
+			if err := rows.Scan(&id, &title, &override, &acp); err != nil {
+				return
+			}
+			if hidden[id] {
+				continue
+			}
+			name := strings.TrimSpace(core.BoundedOneLine(core.ListedSessionTitle(id, title, override, acp), core.MessageNameChars))
+			if name == id {
+				name = ""
+			}
+			visible[id] = name
+		}
+		if rows.Err() == nil {
+			names = visible
+		}
+	}
+	return func(idOrPrefix string) string {
+		idOrPrefix = strings.TrimSpace(idOrPrefix)
+		if idOrPrefix == "" {
+			return ""
+		}
+		if cached, ok := cache[idOrPrefix]; ok {
+			return cached
+		}
+		if !loaded {
+			load()
+		}
+		resolved := ""
+		if name, ok := names[idOrPrefix]; ok {
+			resolved = name
+		} else if len(idOrPrefix) >= core.ShortIDLen && core.IsASCIIHex(idOrPrefix) {
+			matches := 0
+			for id, name := range names {
+				if core.SessionIDMatches(id, idOrPrefix) {
+					matches++
+					resolved = name
+				}
+			}
+			if matches != 1 {
+				resolved = ""
+			}
+		}
+		cache[idOrPrefix] = resolved
+		return resolved
+	}
 }
 
 func sessionMessageNameIfVisible(record *core.SessionRecord, subagents *core.SnapshotMap[string, core.SubagentMetadata]) string {

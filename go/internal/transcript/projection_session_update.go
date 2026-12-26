@@ -187,6 +187,7 @@ func projectToolCall(
 		if err := consumeFallbackTerminalTools(index, mutation, &item, false); err != nil {
 			return err
 		}
+		refreshTerminalToolPresentation(&item)
 		if err := finalizeFallbackTerminalTool(&item); err != nil {
 			return err
 		}
@@ -208,6 +209,7 @@ func projectToolCall(
 	if err := consumeFallbackTerminalTools(index, mutation, &item, true); err != nil {
 		return err
 	}
+	refreshTerminalToolPresentation(&item)
 	if err := finalizeFallbackTerminalTool(&item); err != nil {
 		return err
 	}
@@ -300,6 +302,7 @@ func projectToolCallUpdate(
 	if err := consumeFallbackTerminalTools(index, mutation, &item, false); err != nil {
 		return err
 	}
+	refreshTerminalToolPresentation(&item)
 	if err := finalizeFallbackTerminalTool(&item); err != nil {
 		return err
 	}

@@ -196,14 +196,14 @@ func (o *ToolOutcome) writeTo(value *jsonvalue.Object) {
 	}
 }
 
-func toolValue(call json.RawMessage, presentation *core.ToolCallPresentation, full bool) jsonvalue.Object {
+func toolValue(call json.RawMessage, presentation *core.ToolCallPresentation, full bool, terminals ...core.TerminalOutputRecord) jsonvalue.Object {
 	var name string
 	var decoded acp.ToolCall
 	if err := json.Unmarshal(call, &decoded); err != nil {
 		slog.Warn("could not decode tool for transcript summary", "error", err)
 		name = InvalidToolCallWords.English()
 	} else {
-		name = MaterializedToolCallPresentation(presentation, &decoded).Summary
+		name = MaterializedToolCallPresentationWithOutputs(presentation, &decoded, terminals).Summary
 	}
 	parsed, _ := jsonvalue.Parse(call)
 	member := func(key, fallback string) string {
@@ -226,6 +226,36 @@ func toolValue(call json.RawMessage, presentation *core.ToolCallPresentation, fu
 	return compact
 }
 
+func indexedTerminals(value jsonvalue.Object) []core.CanonicalTerminalOutput {
+	terminals := []core.CanonicalTerminalOutput{}
+	if records, ok := jsonMember(value, "terminals").(jsonvalue.Object); ok {
+		for _, member := range records {
+			record, ok := member.Value.(jsonvalue.Object)
+			if !ok {
+				slog.Warn("invalid indexed terminal summary")
+				continue
+			}
+			record = record.Clone()
+			record.Set("terminal_id", member.Key)
+			var output core.CanonicalTerminalOutput
+			if err := json.Unmarshal(mustMarshalJSONValue(record), &output); err != nil {
+				slog.Warn("invalid indexed terminal summary", "error", err)
+				continue
+			}
+			terminals = append(terminals, output)
+		}
+	}
+	return terminals
+}
+
+func summaryTerminalRecords(outputs []core.CanonicalTerminalOutput) []core.TerminalOutputRecord {
+	records := make([]core.TerminalOutputRecord, len(outputs))
+	for i := range outputs {
+		records[i] = materializedTerminalOutput(&outputs[i])
+	}
+	return records
+}
+
 // IndexedToolCall reconstructs indexed summary content without treating
 // serialized detail as a tool name. Legacy indexes contain only titles and
 // have no recoverable tool payload.
@@ -240,25 +270,7 @@ func IndexedToolCall(text, fallbackID string) (json.RawMessage, []core.Canonical
 				encoded := mustMarshalJSONValue(call)
 				var decoded schema.ToolCall
 				if json.Unmarshal(encoded, &decoded) == nil {
-					terminals := []core.CanonicalTerminalOutput{}
-					if records, ok := jsonMember(value, "terminals").(jsonvalue.Object); ok {
-						for _, member := range records {
-							record, ok := member.Value.(jsonvalue.Object)
-							if !ok {
-								slog.Warn("invalid indexed terminal summary")
-								continue
-							}
-							record = record.Clone()
-							record.Set("terminal_id", member.Key)
-							var output core.CanonicalTerminalOutput
-							if err := json.Unmarshal(mustMarshalJSONValue(record), &output); err != nil {
-								slog.Warn("invalid indexed terminal summary", "error", err)
-								continue
-							}
-							terminals = append(terminals, output)
-						}
-					}
-					return encoded, terminals
+					return encoded, indexedTerminals(value)
 				}
 			}
 			kind, ok := value.Get("kind")
@@ -376,9 +388,10 @@ func TranscriptSummaryFromSnapshotKeeping(snapshot *core.CanonicalSessionSnapsho
 		case core.CanonicalTranscriptBodyAgent:
 			role, text = SummaryRoleAssistant, core.MaterializedChunksText(body.Chunks)
 		case core.CanonicalTranscriptBodyTool:
-			tool = toolValue(body.Call, body.Presentation, item.Position >= cutoff)
+			terminals := outputs.ForTool(item.StableID)
+			tool = toolValue(body.Call, body.Presentation, item.Position >= cutoff, summaryTerminalRecords(terminals)...)
 			var attached []attachedTerminal
-			for _, terminal := range outputs.ForTool(item.StableID) {
+			for _, terminal := range terminals {
 				attached = append(attached, attachedTerminal{
 					id: terminal.TerminalID, output: terminal.Output, code: terminal.ExitCode,
 					signal: terminal.Signal, truncated: terminal.Truncated,
@@ -489,9 +502,10 @@ func TranscriptSummaryFromMaterializedKeeping(session *core.MaterializedSession,
 		case core.TranscriptBodyAgent:
 			role, text = SummaryRoleAssistant, core.MaterializedChunksText(body.Chunks)
 		case core.TranscriptBodyTool:
-			tool = toolValue(body.Call.Value(), body.Presentation, item.Position >= cutoff)
+			terminals := outputs.ForTool(item.StableID)
+			tool = toolValue(body.Call.Value(), body.Presentation, item.Position >= cutoff, terminals...)
 			var attached []attachedTerminal
-			for _, terminal := range outputs.ForTool(item.StableID) {
+			for _, terminal := range terminals {
 				attached = append(attached, attachedTerminal{
 					id: terminal.TerminalID, output: terminal.Output.Text(), code: terminal.ExitCode,
 					signal: terminal.Signal, truncated: terminal.Truncated,
@@ -753,6 +767,14 @@ func (s *TranscriptSummary) ObserveTerminal(terminal *core.TerminalOutputRecord)
 				id: terminal.TerminalID, output: terminal.Output.Text(), code: terminal.ExitCode,
 				signal: terminal.Signal, truncated: terminal.Truncated,
 			}})
+			if call, ok := entry.Tool.Get("call"); ok {
+				var decoded acp.ToolCall
+				if json.Unmarshal(mustMarshalJSONValue(call), &decoded) == nil && callUsesTerminalOutput(&decoded) {
+					records := summaryTerminalRecords(indexedTerminals(entry.Tool))
+					p := ToolCallPresentationWithOutputs(&decoded, records)
+					entry.Tool.Set("name", core.ToolTitle(p.Summary))
+				}
+			}
 			boundValue(entry.Tool, liveItemBytes)
 			entry.Text = toolLabel(entry.Tool)
 		}

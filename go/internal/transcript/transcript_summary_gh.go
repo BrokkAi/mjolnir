@@ -26,6 +26,18 @@ func ghItemVerb(verb string) bool {
 // and whether it takes a value. Ambiguous flags (-a, -c, -m, -r, --comment)
 // are dispatched by verb so unknown or mismatched forms fail closed.
 func ghItemOptionArity(verb, key string) (takesValue, known bool) {
+	if verb == "create" {
+		switch key {
+		case "--draft", "-d", "--web", "-w", "--fill", "-f", "--fill-first", "--fill-verbose",
+			"--no-maintainer-edit", "--editor", "-e", "--dry-run":
+			return false, true
+		case "--title", "-t", "-R", "--repo", "--hostname", "-b", "--body", "-F", "--body-file", "-a",
+			"--assignee", "-l", "--label", "-m", "--milestone", "-r", "--reviewer", "-B", "--base", "-H",
+			"--head", "-T", "--template", "-p", "--project", "--recover":
+			return true, true
+		}
+		return false, false
+	}
 	switch key {
 	case "-c":
 		switch verb {
@@ -86,35 +98,41 @@ func ghItemOptionArity(verb, key string) (takesValue, known bool) {
 	return false, false
 }
 
+func consumeGhOption(verb string, args []invocationArgument) (key, value string, valueLiteral, hasValue, ok bool, rest []invocationArgument) {
+	arg := args[0].value
+	rest = args[1:]
+	key, value, attached := strings.Cut(arg, "=")
+	if len(arg) > 2 && arg[1] != '-' && arg[2] != '=' {
+		key, value, attached = arg[:2], arg[2:], true
+	}
+	takesValue, known := ghItemOptionArity(verb, key)
+	if attached {
+		return key, value, true, true, known && takesValue, rest
+	}
+	if !known || !takesValue {
+		return key, "", false, false, known, rest
+	}
+	if len(rest) == 0 {
+		return
+	}
+	return key, rest[0].value, rest[0].literal, true, true, rest[1:]
+}
+
 // Never guess whether an unfamiliar option consumes the next number.
 func ghItemTargetFromArgs(verb string, args []invocationArgument) (uint64, bool) {
 	for len(args) > 0 && args[0].literal {
 		arg := args[0].value
-		args = args[1:]
 		if arg == "--" {
-			if len(args) == 0 || !args[0].literal {
+			if len(args) < 2 || !args[1].literal {
 				return 0, false
 			}
-			arg = args[0].value
+			arg = args[1].value
 		} else if strings.HasPrefix(arg, "-") {
-			key, _, attached := strings.Cut(arg, "=")
-			if !attached && len(arg) > 2 && arg[1] != '-' {
-				takesValue, known := ghItemOptionArity(verb, arg[:2])
-				if !known || !takesValue {
-					return 0, false
-				}
-				continue
-			}
-			takesValue, known := ghItemOptionArity(verb, key)
-			if !known || (attached && !takesValue) {
+			_, _, _, _, ok, rest := consumeGhOption(verb, args)
+			if !ok {
 				return 0, false
 			}
-			if takesValue && !attached {
-				if len(args) == 0 || !args[0].literal {
-					return 0, false
-				}
-				args = args[1:]
-			}
+			args = rest
 			continue
 		}
 		if ref, ok := core.ParseGithubSubscribeTarget(arg); ok && ref.Number > 0 && ref.Number <= math.MaxInt64 {
@@ -129,93 +147,77 @@ func ghItemTargetFromArgs(verb string, args []invocationArgument) (uint64, bool)
 // --jq/-q or --template/-t, whose transformed output may not represent the
 // item's own title or number.
 func ghViewOutputFormatted(args []invocationArgument) bool {
-	for len(args) > 0 && args[0].literal {
+	for len(args) > 0 {
+		if !args[0].literal {
+			return true
+		}
 		arg := args[0].value
-		args = args[1:]
 		if arg == "--" {
-			return false
+			break
 		}
 		if !strings.HasPrefix(arg, "-") {
+			args = args[1:]
 			continue
 		}
-		key, _, attached := strings.Cut(arg, "=")
-		if !attached && len(arg) > 2 && arg[1] != '-' {
-			key, attached = arg[:2], true
-		}
-		if key == "-q" || key == "--jq" || key == "-t" || key == "--template" {
+		key, _, _, _, ok, rest := consumeGhOption("view", args)
+		if !ok || key == "-q" || key == "--jq" || key == "-t" || key == "--template" {
 			return true
 		}
-		takesValue, known := ghItemOptionArity("view", key)
-		if !known || (attached && !takesValue) {
-			return true
-		}
-		if takesValue && !attached {
-			if len(args) == 0 || !args[0].literal {
-				return true
-			}
-			args = args[1:]
-		}
+		args = rest
 	}
 	return false
 }
 
 func ghCreateTitle(args []invocationArgument) string {
-	for len(args) > 0 && args[0].literal {
-		arg := args[0].value
-		args = args[1:]
-		key, value, attached := strings.Cut(arg, "=")
-		if len(arg) > 2 && arg[0] == '-' && strings.ContainsRune("RbtFalmrBHTp", rune(arg[1])) && arg[2] != '=' {
-			key, value, attached = arg[:2], arg[2:], true
-		}
-		switch key {
-		case "--draft", "-d", "--web", "-w", "--fill", "-f", "--fill-first", "--fill-verbose",
-			"--no-maintainer-edit", "--editor", "-e", "--dry-run":
-			continue
-		case "--title", "-t", "-R", "--repo", "--hostname", "-b", "--body", "-F", "--body-file", "-a",
-			"--assignee", "-l", "--label", "-m", "--milestone", "-r", "--reviewer", "-B", "--base", "-H",
-			"--head", "-T", "--template", "-p", "--project", "--recover":
-			if !attached {
-				if len(args) == 0 || !args[0].literal {
-					return ""
-				}
-				value = args[0].value
-				args = args[1:]
-			}
-			if key == "--title" || key == "-t" {
-				return value
-			}
-		default:
+	var title string
+	for len(args) > 0 {
+		if !args[0].literal || !strings.HasPrefix(args[0].value, "-") {
 			return ""
 		}
+		if args[0].value == "--" {
+			break
+		}
+		key, value, literal, _, ok, rest := consumeGhOption("create", args)
+		if !ok {
+			return ""
+		}
+		if key == "--title" || key == "-t" {
+			title = ""
+			if literal {
+				title = value
+			}
+		}
+		args = rest
 	}
-	return ""
+	return title
 }
 
 func ghSingleItemCommand(source toolSummarySource) (kind, verb string, argvNumber uint64, argvTitle string, ok bool) {
 	var args []invocationArgument
-	switch src := source.(type) {
+	switch src := displaySource(source).(type) {
 	case toolSummarySourceShell:
 		if !strings.Contains(src.script, "gh") {
 			return
 		}
-		file, err := parseShell(src.script)
+		script := src.script
+		if inner, wrapped := wrappedShellScript(boundSummarySource(script)); wrapped {
+			script = inner
+		}
+		file, err := parseShell(script)
 		if err != nil || len(file.Stmts) != 1 {
 			return
 		}
 		stmt := file.Stmts[0]
 		cmd, simple := stmt.Cmd.(*syntax.CallExpr)
-		if !simple || len(cmd.Assigns) != 0 || stmt.Negated || stmt.Background || len(stmt.Redirs) != 0 {
+		if !simple || len(cmd.Assigns) != 0 || stmt.Negated || stmt.Background || stmt.Coprocess || len(stmt.Redirs) != 0 {
 			return
 		}
 		for _, word := range cmd.Args {
-			value, literal := shellLiteralText(word, src.script)
+			value, literal := shellLiteralText(word, script)
 			literal = literal && !isDynamicWord(word)
 			args = append(args, invocationArgument{value: value, literal: literal})
 		}
 	case toolSummarySourceArgv:
-		if src.separateArgs {
-			return
-		}
 		for _, word := range src.words {
 			args = append(args, invocationArgument{value: word, literal: true})
 		}
@@ -264,7 +266,7 @@ func ghJSONNumber(value any) uint64 {
 	return 0
 }
 
-func ghOutputTexts(call *acp.ToolCall) []string {
+func ghOutputTexts(call *acp.ToolCall, terminalOutputs []core.TerminalOutputRecord) []string {
 	var texts []string
 	var raw any
 	if json.Unmarshal(call.RawOutput, &raw) == nil {
@@ -282,6 +284,11 @@ func ghOutputTexts(call *acp.ToolCall) []string {
 	}
 	for _, s := range callContentTexts(call.Content) {
 		texts = append(texts, boundSummarySource(s))
+	}
+	for _, record := range terminalOutputs {
+		if !record.Truncated && (record.ExitCode == nil || *record.ExitCode == 0) && record.Signal == nil {
+			texts = append(texts, boundSummarySource(record.Output.Text()))
+		}
 	}
 	return texts
 }
@@ -330,16 +337,16 @@ func ghCreatedNumber(text, kind string) uint64 {
 	return 0
 }
 
-func ghExecuteOutputPresentation(call *acp.ToolCall, source toolSummarySource, sourceKind core.ToolSummarySourceKind, kind acp.ToolKind, fallbackTitle string) (core.ToolCallPresentation, bool) {
+func ghExecuteOutputPresentation(call *acp.ToolCall, terminalOutputs []core.TerminalOutputRecord, source toolSummarySource, sourceKind core.ToolSummarySourceKind, kind acp.ToolKind, fallbackTitle string) (core.ToolCallPresentation, bool) {
 	var empty core.ToolCallPresentation
-	if kind != acp.ToolKindExecute || toolCallStatus(call) == acp.ToolCallStatusFailed || (call.RawOutput == nil && len(call.Content) == 0) {
+	if kind != acp.ToolKindExecute || ToolOutputIsError(call, terminalOutputs) || (call.RawOutput == nil && len(call.Content) == 0 && len(terminalOutputs) == 0) {
 		return empty, false
 	}
 	itemKind, verb, argvNumber, argvTitle, ok := ghSingleItemCommand(source)
 	if !ok {
 		return empty, false
 	}
-	for _, text := range ghOutputTexts(call) {
+	for _, text := range ghOutputTexts(call, terminalOutputs) {
 		var number uint64
 		var title string
 		if verb == "view" {

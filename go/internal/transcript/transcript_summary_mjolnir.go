@@ -82,6 +82,10 @@ func mjolnirRawArgs(raw json.RawMessage) map[string]any {
 }
 
 func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *core.ToolCallPresentation) core.ToolCallPresentation {
+	return mjToolPresentationWithResolver(call, tool, previous, nil)
+}
+
+func mjToolPresentationWithResolver(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *core.ToolCallPresentation, resolve func(string) string) core.ToolCallPresentation {
 	kind := toolCallKind(call)
 	verb := "mj_unknown"
 	if tool.Tool != "" && safeShortToken(tool.Tool, 64) == tool.Tool {
@@ -103,10 +107,10 @@ func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *
 	}
 	p := core.ToolCallPresentation{Summary: verb, Source: core.NewPackedText(verb), SourceKind: core.ToolSummarySourceKindTitle, ToolKind: kind, SummaryVersion: ToolSummaryVersion}
 	var source string
-	target := mjolnirOutputTarget(call, tool)
+	target := mjolnirOutputTarget(call, tool, resolve)
 	fromOutput := target != ""
 	if !fromOutput {
-		target, source = mjolnirToolTarget(tool, mjolnirRawArgs(call.RawInput))
+		target, source = mjolnirToolTarget(tool, mjolnirRawArgs(call.RawInput), resolve)
 	}
 	if target != "" {
 		if utf8.RuneCountInString(target) > commandPreviewLimit {
@@ -145,6 +149,13 @@ func callUsesOutput(call *acp.ToolCall) bool {
 	if protected {
 		return mjToolUsesOutput(tool)
 	}
+	return callUsesTerminalOutput(call)
+}
+
+func callUsesTerminalOutput(call *acp.ToolCall) bool {
+	if _, protected := ResolveMjolnirMCPCall(call); protected {
+		return false
+	}
 	if toolCallKind(call) != acp.ToolKindExecute {
 		return false
 	}
@@ -173,14 +184,14 @@ func toolContentTextsEqual(a, b []acp.ToolCallContent) bool {
 
 // mjolnirOutputTarget is the summary target a tool's result gives, empty
 // when it gives none and the call's input is read instead.
-func mjolnirOutputTarget(call *acp.ToolCall, tool core.MjolnirMCPTool) string {
+func mjolnirOutputTarget(call *acp.ToolCall, tool core.MjolnirMCPTool, resolve func(string) string) string {
 	if !mjToolUsesOutput(tool) || toolCallStatus(call) == acp.ToolCallStatusFailed {
 		return ""
 	}
 	objects := core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content))
 	switch tool.CanonicalTitle() {
 	case "mj-agents.send_message":
-		return sendMessageOutputTarget(objects, nil)
+		return sendMessageOutputTarget(objects, resolve)
 	case "mj-util.gh_subscribe":
 		return ghSubscribeOutputTarget(objects)
 	}
@@ -204,7 +215,7 @@ func ResolveSendMessagePresentation(body *core.TranscriptBody, resolve func(idOr
 		return
 	}
 	tool, ok := (*body).(core.TranscriptBodyTool)
-	if !ok || tool.Presentation == nil || tool.Presentation.DetailTrimmed {
+	if !ok || (tool.Presentation != nil && tool.Presentation.DetailTrimmed) {
 		return
 	}
 	call, err := tool.Call.Decode()
@@ -215,43 +226,12 @@ func ResolveSendMessagePresentation(body *core.TranscriptBody, resolve func(idOr
 	if !protected || mcpTool.CanonicalTitle() != "mj-agents.send_message" {
 		return
 	}
-	target, fromOutput := resolveSendMessageTarget(&call, resolve)
-	if _, secret := redactCommand(target); secret || target == "" {
-		return
+	rebuilt := mjToolPresentationWithResolver(&call, mcpTool, nil, resolve)
+	if tool.Presentation != nil {
+		rebuilt = mergeToolPresentation(tool.Presentation, rebuilt)
 	}
-	if utf8.RuneCountInString(target) > commandPreviewLimit {
-		target = string([]rune(target)[:commandPreviewLimit-1]) + "…"
-	}
-	p := *tool.Presentation
-	p.Summary = mcpTool.DisplayName() + " " + target
-	p.SummaryVersion = ToolSummaryVersion
-	if fromOutput {
-		p.SourceKind = core.ToolSummarySourceKindRawOutput
-	} else if p.SourceKind == core.ToolSummarySourceKindTitle {
-		p.SourceKind = core.ToolSummarySourceKindRawInput
-	}
-	if p.OutputLineCount == nil {
-		p.Source = core.NewPackedText(boundSummarySource(p.Summary))
-	}
-	tool.Presentation = &p
+	tool.Presentation = &rebuilt
 	*body = tool
-}
-
-func resolveSendMessageTarget(call *acp.ToolCall, resolve func(string) string) (string, bool) {
-	if toolCallStatus(call) != acp.ToolCallStatusFailed {
-		objects := core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content))
-		if target := sendMessageOutputTarget(objects, resolve); target != "" {
-			return target, true
-		}
-	}
-	args := mjolnirRawArgs(call.RawInput)
-	if id, _ := args["session_id"].(string); id != "" {
-		if name := safeLabel(resolve(id), 64); name != "" {
-			return name, false
-		}
-	}
-	ids, _ := args["session_ids"].([]any)
-	return recipientNames(ids, false, resolve), false
 }
 
 func recipientTitle(id string, entry map[string]any, limit int, resolve func(string) string) string {
@@ -387,7 +367,7 @@ func safeGitHubTarget(s string) string {
 	return safeShortToken(formatted, 160)
 }
 
-func mjolnirToolTarget(tool core.MjolnirMCPTool, args map[string]any) (target, source string) {
+func mjolnirToolTarget(tool core.MjolnirMCPTool, args map[string]any, resolve func(string) string) (target, source string) {
 	get := func(key string) string { s, _ := args[key].(string); return s }
 	path := func(key string) (string, string) {
 		s := get(key)
@@ -414,7 +394,16 @@ func mjolnirToolTarget(tool core.MjolnirMCPTool, args map[string]any) (target, s
 	case "mj-agents.spawn_worker", "mj-agents.spawn_orchestrator":
 		target = safeLabel(get("task_name"), 64)
 	case "mj-agents.send_message":
-		if target, _ = shortSessionID(get("session_id")); target == "" {
+		id := get("session_id")
+		target = recipientTitle(id, nil, 64, resolve)
+		if target == "" {
+			values, _ := args["session_ids"].([]any)
+			target = recipientNames(values, false, resolve)
+		}
+		if target == "" {
+			target, _ = shortSessionID(id)
+		}
+		if target == "" {
 			target = ids()
 		}
 	case "mj-agents.close", "mj-agents.list_agents":

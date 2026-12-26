@@ -216,7 +216,7 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 		slog.Warn("could not enrich a stored tool call", "error", err)
 		return nil
 	}
-	presentation := MaterializedToolCallPresentation(tool.Presentation, &call)
+	presentation := MaterializedToolCallPresentationWithOutputs(tool.Presentation, &call, tool.TerminalOutputs)
 	output := ToolOutput(&call, tool.TerminalOutputs)
 	outcome := toolOutcomeForRawOutput(call.RawOutput, tool.TerminalOutputs)
 	isError := toolCallStatus(&call) == acp.ToolCallStatusFailed || outcome.IsError()
@@ -605,6 +605,10 @@ func UpdateToolCall(call *acp.ToolCall, fields *acp.ToolCallUpdate) {
 // ToolCallPresentation computes the stable presentation metadata for one
 // complete ACP call.
 func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
+	return ToolCallPresentationWithOutputs(call, nil)
+}
+
+func ToolCallPresentationWithOutputs(call *acp.ToolCall, terminalOutputs []core.TerminalOutputRecord) core.ToolCallPresentation {
 	kind := toolCallKind(call)
 	if tool, protected := ResolveMjolnirMCPCall(call); protected {
 		return mjToolPresentation(call, tool, nil)
@@ -613,7 +617,7 @@ func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 		return filePresentation(call.Title, kind, call.RawInput, toolLocationPaths(call.Locations), ToolDiffPaths(call.Content), nil)
 	}
 	if source := commandSource(call.RawInput); source != nil {
-		if p, ok := ghExecuteOutputPresentation(call, source, core.ToolSummarySourceKindRawInput, kind, call.Title); ok {
+		if p, ok := ghExecuteOutputPresentation(call, terminalOutputs, source, core.ToolSummarySourceKindRawInput, kind, call.Title); ok {
 			return p
 		}
 		return presentationFromSource(source, core.ToolSummarySourceKindRawInput, kind, call.Title)
@@ -624,6 +628,16 @@ func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 	return presentationFromTitle(call.Title, kind)
 }
 
+// ToolCallInlineSource preserves resolved recipient names when settlement drops the source.
+func ToolCallInlineSource(call *acp.ToolCall, presentation *core.ToolCallPresentation) core.PackedText {
+	if presentation != nil && presentation.Summary != "" {
+		if tool, ok := ResolveMjolnirMCPCall(call); ok && tool.CanonicalTitle() == "mj-agents.send_message" {
+			return core.NewPackedText(presentation.Summary)
+		}
+	}
+	return ToolCallPresentation(call).Source
+}
+
 // MaterializedToolCallPresentation uses cached presentation data when it was
 // produced by current parser rules, otherwise rebuilds it from the complete
 // stored call. This lets parser fixes repair existing transcripts while
@@ -632,8 +646,12 @@ func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 // Retention keeps the title but drops a finished call's raw input and output,
 // so only title-derived summaries can be rebuilt after retention.
 func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *acp.ToolCall) core.ToolCallPresentation {
+	return MaterializedToolCallPresentationWithOutputs(stored, call, nil)
+}
+
+func MaterializedToolCallPresentationWithOutputs(stored *core.ToolCallPresentation, call *acp.ToolCall, terminalOutputs []core.TerminalOutputRecord) core.ToolCallPresentation {
 	if stored == nil {
-		return ToolCallPresentation(call)
+		return ToolCallPresentationWithOutputs(call, terminalOutputs)
 	}
 	keep := stored.SummaryVersion >= ToolSummaryVersion ||
 		(stored.DetailTrimmed && stored.SourceKind != core.ToolSummarySourceKindTitle)
@@ -642,15 +660,21 @@ func MaterializedToolCallPresentation(stored *core.ToolCallPresentation, call *a
 		keep = keep || call.RawInput == nil
 	case core.ToolSummarySourceKindRawOutput:
 		// A harness may deliver a tool's result as content only.
-		keep = keep || (call.RawOutput == nil && (len(call.Content) == 0 || !callUsesOutput(call)))
+		keep = keep || (call.RawOutput == nil && ((len(call.Content) == 0 && len(terminalOutputs) == 0) || !callUsesOutput(call)))
 	case core.ToolSummarySourceKindTitle:
+	}
+	if keep && !stored.DetailTrimmed && len(terminalOutputs) > 0 && callUsesTerminalOutput(call) {
+		keep = false
 	}
 	if keep {
 		return *stored
 	}
 	// A stale summary is rebuilt; what retention recorded about the call's
 	// output is kept.
-	rebuilt := ToolCallPresentation(call)
+	return mergeToolPresentation(stored, ToolCallPresentationWithOutputs(call, terminalOutputs))
+}
+
+func mergeToolPresentation(stored *core.ToolCallPresentation, rebuilt core.ToolCallPresentation) core.ToolCallPresentation {
 	if stored.DetailTrimmed || stored.OutputLineCount != nil {
 		rebuilt.Source = core.PackedText{}
 	}
@@ -699,7 +723,7 @@ func updateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 	}
 	if effectiveInput != nil {
 		if source := commandSource(effectiveInput); source != nil {
-			if p, ok := ghExecuteOutputPresentation(effectiveCall, source, core.ToolSummarySourceKindRawInput, nextKind, title); ok {
+			if p, ok := ghExecuteOutputPresentation(effectiveCall, nil, source, core.ToolSummarySourceKindRawInput, nextKind, title); ok {
 				return p
 			}
 			base := presentationFromSource(source, core.ToolSummarySourceKindRawInput, nextKind, title)
@@ -2684,7 +2708,7 @@ func transcriptItemText(item *core.TranscriptItem, outputs *core.TerminalOutputs
 		if err != nil {
 			return InvalidToolCallWords.In(l)
 		}
-		text := MaterializedToolCallPresentation(body.Presentation, &call).Summary
+		text := MaterializedToolCallPresentationWithOutputs(body.Presentation, &call, outputs.ForTool(item.StableID)).Summary
 		if strings.TrimSpace(text) == "" {
 			text = call.Title
 		}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/BrokkAi/acp-go/schema"
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -51,6 +52,14 @@ func TestGHOutputSummary(t *testing.T) {
 		{"gh pr view", `{"output":"{\"number\":8,\"title\":\"Fix\"}"}`, "gh pr view #8 (Fix)"},
 		{"gh issue create --title 'New issue'", url, "gh issue create #17 (New issue)"},
 		{"gh issue create -b 123 -tNew", url, "gh issue create #17 (New)"},
+		{"gh issue create --title Draft --title Final --body Details", url, "gh issue create #17 (Final)"},
+		{"gh issue create -t Old --title=New", url, "gh issue create #17 (New)"},
+		{"gh issue create --title Old -tNew", url, "gh issue create #17 (New)"},
+		{`gh issue create --title Old --title "$new"`, url, "gh issue create #17"},
+		{`gh issue create --title Old --title="$new"`, url, "gh issue create #17"},
+		{`gh issue create --body "$body" --title Real`, url, "gh issue create #17 (Real)"},
+		{"gh issue create --body '-t Fake' --title Real", url, "gh issue create #17 (Real)"},
+		{"gh issue create --title Draft -- -t Ignored", url, "gh issue create #17 (Draft)"},
 		{"gh issue create --title=New", url, "gh issue create #17 (New)"},
 		{"gh issue create -t \"$title\"", url, "gh issue create #17"},
 		{"gh pr create --draft -t New", `{"text":"created\nhttps://github.com/o/r/pull/5\n"}`, "gh pr create #5 (New)"},
@@ -78,6 +87,7 @@ func TestGHOutputSummary(t *testing.T) {
 	}
 	for _, cmd := range []string{
 		"gh issue view 42 --json milestone --jq .milestone",
+		`gh issue view 42 --jq="$expr"`,
 		"gh issue view 42 -q .milestone",
 		"gh issue view 42 --template '{{.title}}'",
 		"FOO=$(echo hi) gh issue view 42",
@@ -163,4 +173,109 @@ func TestGHOutputRetention(t *testing.T) {
 	if p := MaterializedToolCallPresentation(tool.Presentation, &stored); p.Summary != "gh issue view #42 (Fix crash)" || p.SourceKind != core.ToolSummarySourceKindRawOutput {
 		t.Fatal(p)
 	}
+}
+
+func TestGHWrappedOutputParity(t *testing.T) {
+	for _, command := range []any{
+		[]string{"gh", "issue", "view", "42"},
+		[]string{"/bin/bash", "-lc", "gh issue view 42"},
+		"bash -lc 'gh issue view 42'",
+	} {
+		update := acp.ToolCallUpdate{RawOutput: json.RawMessage(`{"title":"Fix"}`)}
+		checkResultParity(t, ghTestCall(command), update, "gh issue view #42 (Fix)", "gh issue view #42")
+	}
+	for _, script := range []string{"gh issue view 42 | cat", "gh issue view 42 > out", "X=1 gh issue view 42"} {
+		for _, command := range []any{[]string{"/bin/bash", "-lc", script}, "bash -lc '" + script + "'"} {
+			if callUsesOutput(ghTestCall(command)) {
+				t.Errorf("accepted %v", command)
+			}
+		}
+	}
+	if p := ToolCallPresentation(ghTestCall(`gh issue comment -b "$msg" 42`)); p.Summary != "gh issue comment #42" {
+		t.Fatal(p)
+	}
+}
+
+func TestGHTerminalProjection(t *testing.T) {
+	for _, tc := range []struct{ command, output, want string }{
+		{"gh issue view 42", `{"title":"Fix"}`, "gh issue view #42 (Fix)"},
+		{"gh issue create -t New", "https://github.com/o/r/issues/17", "gh issue create #17 (New)"},
+	} {
+		call := projectionToolCall(schema.ToolCall{
+			ToolCallID: "id", Title: "Bash", Kind: new(schema.ToolKindExecute),
+			RawInput: ghTestCall(tc.command).RawInput,
+			Content: []schema.ToolCallContent{{
+				Kind:     schema.ToolCallContentKindTerminal,
+				Terminal: &schema.Terminal{TerminalID: "term"},
+			}},
+		})
+		output := core.RelayObservationTerminalOutput{TerminalID: "term", Output: tc.output}
+		for _, events := range [][]core.RelayObservation{{call, output}, {output, call}} {
+			session := core.MaterializedSessionEmpty("s")
+			for _, event := range events {
+				projectionApplyObservation(t, &session, event)
+			}
+			check := func(want string) {
+				t.Helper()
+				body := session.Transcript[0].Body.(core.TranscriptBodyTool)
+				if body.Presentation == nil || body.Presentation.Summary != want {
+					t.Fatalf("%s: got %+v, want %s", tc.command, body.Presentation, want)
+				}
+			}
+			check(tc.want)
+			if tc.command != "gh issue view 42" {
+				continue
+			}
+			late := core.RelayObservationTerminalOutput{TerminalID: "term", Output: `{"title":"Changed"}`}
+			projectionApplyObservation(t, &session, late)
+			check("gh issue view #42 (Changed)")
+			late.ExitCode = new(uint32(1))
+			projectionApplyObservation(t, &session, late)
+			check("gh issue view #42")
+			late.ExitCode, late.Truncated = nil, true
+			projectionApplyObservation(t, &session, late)
+			check("gh issue view #42")
+			projectionApplyObservation(t, &session, output)
+			projectionApplyObservation(t, &session, projectionToolCallUpdate(schema.ToolCallUpdate{
+				ToolCallID: "id", Status: projectionStatus(schema.ToolCallStatusCompleted),
+			}))
+			body := session.Transcript[0].Body
+			enrichSettledToolAt(&body, 0, 0)
+			if !CompactToolCallForRetention(&body) || body.(core.TranscriptBodyTool).Presentation.Summary != tc.want {
+				t.Fatalf("compacted: %+v", body)
+			}
+		}
+	}
+}
+
+func TestGHReloadParkedTerminalAndObserveReplacement(t *testing.T) {
+	session := core.MaterializedSessionEmpty("s")
+	call := ghTestCall("gh issue view 42")
+	call.Content = []acp.ToolCallContent{{
+		Kind:     acp.ToolCallContentKindTerminal,
+		Terminal: &acp.Terminal{TerminalID: "term"},
+	}}
+	record := core.TerminalOutputRecord{TerminalID: "term", Output: core.NewPackedText(`{"title":"Fix"}`)}
+	session.Transcript = []*core.TranscriptItem{
+		{StableID: "terminal:term", Position: 1, Body: core.TranscriptBodyTerminalOutputOf(record)},
+		{StableID: "tool:id", Position: 2, Body: core.TranscriptBodyTool{
+			Call:         core.OpaqueToolCallFromValue(actionJSON(t, call)),
+			TerminalRefs: []string{"term"},
+			Presentation: &core.ToolCallPresentation{SummaryVersion: 18, Summary: "stale", SourceKind: core.ToolSummarySourceKindRawOutput},
+		}},
+	}
+	summary := TranscriptSummaryFromMaterialized(&session)
+	check := func(want string) {
+		t.Helper()
+		if name, _ := transcriptGetString(summary.Entries[0].Tool, "name"); name != want {
+			t.Fatalf("got %q, want %q", name, want)
+		}
+	}
+	check("gh issue view #42 (Fix)")
+	record.Output = core.NewPackedText(`{"title":"Changed"}`)
+	summary.ObserveTerminal(&record)
+	check("gh issue view #42 (Changed)")
+	record.ExitCode = new(uint32(1))
+	summary.ObserveTerminal(&record)
+	check("gh issue view #42")
 }

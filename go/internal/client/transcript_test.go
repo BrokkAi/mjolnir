@@ -1186,3 +1186,29 @@ func TestHistoryStripsDisplayControlsFromAgentText(t *testing.T) {
 		t.Fatalf("history with display controls: %#v", history)
 	}
 }
+
+func TestMaterializedResolvedRecipientAndParkedGHOutput(t *testing.T) {
+	message := transcriptItem(1, core.TranscriptBodyTool{
+		Call:         transcriptCall(t, `{"toolCallId":"a","title":"mj-agents.send_message","status":"completed","rawInput":{"session_id":"abc"}}`),
+		Presentation: &core.ToolCallPresentation{OutputLineCount: new(uint64(1))},
+	})
+	transcript.ResolveSendMessagePresentation(&message.Body, func(string) string { return "Reviewer" })
+	entry := MaterializedChatEntry(message, 1)
+	const want = "mj_send_message Reviewer"
+	if entry.ToolSummary == nil || *entry.ToolSummary != want || entry.ToolPresentation.Source.Text() != want {
+		t.Fatal(entry)
+	}
+	tool := transcriptItem(2, core.TranscriptBodyTool{
+		Call:         transcriptCall(t, `{"toolCallId":"b","title":"Bash","kind":"execute","rawInput":{"command":"gh issue view 42"}}`),
+		TerminalRefs: []string{"term"},
+		Presentation: &core.ToolCallPresentation{SummaryVersion: 18, Summary: "stale", SourceKind: core.ToolSummarySourceKindRawOutput},
+	})
+	parked := transcriptItem(1, core.TranscriptBodyTerminalOutputOf(core.TerminalOutputRecord{
+		TerminalID: "term", Output: core.NewPackedText(`{"title":"Fix"}`),
+	}))
+	outputs := core.TerminalOutputsOf([]core.TranscriptItem{*parked, *tool})
+	entry = MaterializedChatEntryWithOutputs(tool, outputs, 2, nil, l10n.For(l10n.English))
+	if entry.ToolSummary == nil || *entry.ToolSummary != "gh issue view #42 (Fix)" {
+		t.Fatal(entry)
+	}
+}

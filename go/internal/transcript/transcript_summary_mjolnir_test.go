@@ -386,3 +386,30 @@ func TestMjolnirResolvedRetention(t *testing.T) {
 		}
 	}
 }
+
+func TestResolvedSendMessageSettlement(t *testing.T) {
+	call := newTranscriptTestCall("id", "mj-agents.send_message").rawInput(`{"session_id":"a"}`).build()
+	body := core.TranscriptBody(core.TranscriptBodyTool{Call: core.OpaqueToolCallFromValue(actionJSON(t, call))})
+	resolve := func(string) string { return "Current" }
+	ResolveSendMessagePresentation(&body, resolve)
+	p := body.(core.TranscriptBodyTool).Presentation
+	const want = "mj_send_message Current"
+	if p == nil || p.Summary != want || p.Source.Text() != want {
+		t.Fatal(p)
+	}
+	p.OutputLineCount, p.ErrorSnippet = new(uint64(3)), new("error")
+	p.Summary = "stale"
+	ResolveSendMessagePresentation(&body, resolve)
+	got := body.(core.TranscriptBodyTool).Presentation
+	if got.Summary != want || !got.Source.IsEmpty() || got.OutputLineCount != p.OutputLineCount || got.ErrorSnippet != p.ErrorSnippet {
+		t.Fatal(got)
+	}
+	if ToolCallInlineSource(call, got).Text() != want || ToolCallInlineSource(ghTestCall("echo hello"), got).Text() != "echo hello" {
+		t.Fatal("incorrect inline source")
+	}
+	got.DetailTrimmed = true
+	ResolveSendMessagePresentation(&body, func(string) string { return "Changed" })
+	if body.(core.TranscriptBodyTool).Presentation != got || got.Summary != want {
+		t.Fatal("trimmed presentation changed")
+	}
+}

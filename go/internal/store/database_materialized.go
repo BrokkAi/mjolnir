@@ -639,7 +639,36 @@ func queryStoredTranscriptItems(connection Queryer, sessionID string, query stri
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	refreshStaleSendMessageItems(connection, items)
 	return items, nil
+}
+
+// needsSendMessagePresentationRefresh is whether body is an uncompacted tool
+// row whose summary predates the current summary version or was never stored,
+// so a send_message recipient may still be named by its raw id.
+func needsSendMessagePresentationRefresh(body core.TranscriptBody) bool {
+	tool, ok := body.(core.TranscriptBodyTool)
+	if !ok {
+		return false
+	}
+	return tool.Presentation == nil ||
+		(!tool.Presentation.DetailTrimmed && tool.Presentation.SummaryVersion < transcript.ToolSummaryVersion)
+}
+
+// refreshStaleSendMessageItems names send_message recipients in rows stored
+// before the summary carried names. The names come from the same snapshot the
+// rows were read from, and nothing is read unless a stale row is present.
+func refreshStaleSendMessageItems(connection Queryer, items []*core.TranscriptItem) {
+	var resolve func(string) string
+	for _, item := range items {
+		if item == nil || !needsSendMessagePresentationRefresh(item.Body) {
+			continue
+		}
+		if resolve == nil {
+			resolve = newSnapshotSessionMessageNameResolver(connection)
+		}
+		transcript.ResolveSendMessagePresentation(&item.Body, resolve)
+	}
 }
 
 // lastMaterializedAgentItemIn is the newest transcript item in the span that
@@ -1102,6 +1131,7 @@ func LoadMaterializedTranscriptItem(sessionID string, stableID string) (*core.Tr
 	if item.Body, err = decodeTranscriptBody(body, sessionID); err != nil {
 		return nil, err
 	}
+	refreshStaleSendMessageItems(connection, []*core.TranscriptItem{item})
 	return item, nil
 }
 
@@ -1801,6 +1831,21 @@ func prepareToolDetailBatch(path, sessionID string, expected *uint64, frontier u
 		return toolDetailBatch{}, err
 	}
 	// Release the snapshot before CPU work or waiting on the writer.
+	var resolveName func(string) string
+	resolveLazy := func(idOrPrefix string) string {
+		if resolveName == nil {
+			snapshot, done, err := openReadSnapshot(path)
+			if err != nil {
+				return ""
+			}
+			// Load the session-name index once and close the snapshot
+			// immediately so no read transaction stays open during CPU work.
+			defer done()
+			resolveName = newSnapshotSessionMessageNameResolver(snapshot)
+			return resolveName(idOrPrefix)
+		}
+		return resolveName(idOrPrefix)
+	}
 	for i := range b.entries {
 		e := &b.entries[i]
 		raw := e.body
@@ -1810,7 +1855,15 @@ func prepareToolDetailBatch(path, sessionID string, expected *uint64, frontier u
 			slog.Error("unreadable transcript body left inline", "session_id", sessionID, "stable_id", e.item.StableID, "error", err)
 			continue
 		}
-		if core.TranscriptBodyIsLegacyCompactedTool(body) || !transcript.CompactTranscriptBodyForRetention(&body) {
+		if core.TranscriptBodyIsLegacyCompactedTool(body) {
+			continue
+		}
+		// Name a send_message recipient before compaction freezes the row;
+		// the archived frame keeps the original detail in raw.
+		if needsSendMessagePresentationRefresh(body) {
+			transcript.ResolveSendMessagePresentation(&body, resolveLazy)
+		}
+		if !transcript.CompactTranscriptBodyForRetention(&body) {
 			continue
 		}
 		compact, err := databaseMarshalJSON(body)
