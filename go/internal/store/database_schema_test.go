@@ -6171,14 +6171,65 @@ func TestAdoptedWorkspaceGuessForwardMigration(t *testing.T) {
 // Revision 236 adds sessions.placement_loss and the trigger that clears it
 // when a worker returns. A session saved before it reads no loss, a later
 // failure that rewrites last_error keeps a recorded loss, and only a worker
-// state clears it (#3152).
+// state clears it. A session that had already failed because its target was
+// confirmed missing reads the loss from the fault that writer recorded; a
+// failure that only a lifecycle write, a failed start or a worker reported
+// does not (#3152).
 func TestPlacementLossForwardMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	kept := session("kept", "project")
 	kept.State = core.SessionStateRunning
 	schemaTestSaveSession(t, path, kept)
+	type fault struct {
+		reason  core.OutcomeReason
+		message string
+		command *string
+	}
+	command := "command-1"
+	failed := map[string]struct {
+		lastError string
+		faults    []fault
+		lost      bool
+	}{
+		"missing": {"managed container is missing", []fault{
+			{core.OutcomeReasonRuntimeUnavailable, "ACP runtime failed: exit 1", nil},
+			{core.OutcomeReasonRuntimeUnavailable, "managed container is missing", nil},
+		}, true},
+		"lifecycle": {"the suspension did not finish", []fault{
+			{core.OutcomeReasonRuntimeUnavailable, "managed container is missing", nil},
+			{core.OutcomeReasonLifecycleFailed, "the suspension did not finish", nil},
+		}, false},
+		"other-message": {"managed container is missing", []fault{
+			{core.OutcomeReasonRuntimeUnavailable, "ACP runtime failed: exit 1", nil},
+		}, false},
+		"command": {"managed container is missing", []fault{
+			{core.OutcomeReasonRuntimeUnavailable, "managed container is missing", &command},
+		}, false},
+		"startup": {"startup failed", []fault{
+			{core.OutcomeReasonStartupFailed, "startup failed", nil},
+		}, false},
+		// The daemon recorded a harness that never became usable, and the
+		// worker's own report of the same text was projected after it.
+		"harness": {"ACP runtime failed: exit 1", []fault{
+			{core.OutcomeReasonLifecycleFailed, "ACP runtime failed: exit 1", nil},
+			{core.OutcomeReasonRuntimeUnavailable, "ACP runtime failed: exit 1", nil},
+		}, false},
+	}
+	for id := range failed {
+		schemaTestSaveSession(t, path, session(id, "project"))
+	}
 	db := schemaTestOpen(t, path)
 	fresh := schemaTestObjects(t, db)
+	for id, failure := range failed {
+		schemaTestExec(t, db, "UPDATE sessions SET state='error', last_error=?2 WHERE session_id=?1", id, failure.lastError)
+		for _, recorded := range failure.faults {
+			body, err := core.MarshalApiEventData(core.ApiEventDataSessionFault{Reason: recorded.reason, Message: recorded.message, CommandID: recorded.command})
+			schemaTestMust(t, err)
+			schemaTestExec(t, db, "INSERT INTO api_events(session_id, recorded_at_ms, body) VALUES (?1, 1, ?2)", id, string(body))
+			// Later events of other kinds do not hide the last fault.
+			schemaTestExec(t, db, `INSERT INTO api_events(session_id, recorded_at_ms, body) VALUES (?1, 2, '{"type":"turn_started","data":{"turn_id":1}}')`, id)
+		}
+	}
 	schemaTestExec(t, db, "DROP TRIGGER clear_placement_loss")
 	schemaTestExec(t, db, "ALTER TABLE sessions DROP COLUMN placement_loss")
 	schemaTestMust(t, db.Close())
@@ -6200,6 +6251,31 @@ func TestPlacementLossForwardMigration(t *testing.T) {
 	}
 	if loaded := read(); loaded.PlacementLoss != "" || !loaded.HasLiveCheckout() {
 		t.Fatalf("the session saved before the upgrade reads %+v", loaded)
+	}
+	// api_events is large: the backfill must search one session's rows
+	// newest first through its index, never scan or sort the table.
+	var plan []string
+	rows, err := db.Query("EXPLAIN QUERY PLAN "+placementLossFaultsSQL, "missing")
+	schemaTestMust(t, err)
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		schemaTestMust(t, rows.Scan(&id, &parent, &unused, &detail))
+		plan = append(plan, detail)
+	}
+	schemaTestMust(t, rows.Close())
+	if joined := strings.Join(plan, "; "); !strings.Contains(joined, "USING INDEX api_events_session") || strings.Contains(joined, "TEMP B-TREE") || strings.Contains(joined, "SCAN api_events") {
+		t.Errorf("the placement loss backfill reads api_events with plan %q", joined)
+	}
+	for id, failure := range failed {
+		record, err := loadSessionWith(db, id, sessionsRootFor(path))
+		schemaTestMust(t, err)
+		if record == nil || record.Target == nil || record.State != core.SessionStateError {
+			t.Fatalf("%s: the failed session reads %+v", id, record)
+		}
+		if lost := record.PlacementLoss == core.SessionFailureTargetMissing; lost != failure.lost || record.HasLiveCheckout() == failure.lost {
+			t.Errorf("%s: placement loss %q, live checkout %v, want lost %v", id, record.PlacementLoss, record.HasLiveCheckout(), failure.lost)
+		}
 	}
 	state, changed, err := markSessionTargetMissingWith(db, "kept", "managed target is missing", "2026-12-26T00:00:01Z", nil, "", core.SessionFailureTargetMissing)
 	schemaTestMust(t, err)

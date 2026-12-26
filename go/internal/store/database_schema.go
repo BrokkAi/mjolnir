@@ -6824,6 +6824,8 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 
 	// Compatible: older session writers name columns, preserving nullable
 	// placement_loss. Their worker state updates also fire the clearing trigger.
+	// Sessions that already failed for a missing target get the loss from the
+	// fault recorded with that failure (backfillPlacementLoss).
 	if version < placementLossRevision {
 		if err := migratePlacementLoss(connection); err != nil {
 			return err
@@ -6972,6 +6974,9 @@ func migratePlacementLoss(connection *Connection) error {
 			return err
 		}
 	}
+	if err := backfillPlacementLoss(tx); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS clear_placement_loss
         AFTER UPDATE OF state ON sessions
         WHEN NEW.placement_loss IS NOT NULL AND NEW.state IN ('running', 'disconnected', 'checkpointing', 'parked')
@@ -6984,6 +6989,92 @@ func migratePlacementLoss(connection *Connection) error {
 		return err
 	}
 	return tx.Commit()
+}
+
+// backfillPlacementLoss records the loss for sessions that failed because
+// their target was confirmed missing before revision 236 recorded it. Only
+// markSessionMissingWith wrote that failure: a runtime_unavailable fault with
+// no command and the same text as last_error, in the transaction that set it.
+// A lifecycle write records its failure as lifecycle_failed and a failed
+// start as startup_failed, so any of those for the same text means the
+// failure came from elsewhere, even when a worker's runtime_unavailable fault
+// with that text was projected after it. The faults are read newest first
+// through api_events_session, only for failed sessions that keep a target,
+// and only back to the first fault about another text. The fault cannot tell
+// a removed host from a missing target; both mean the placement is gone, and
+// the removed-host watcher skips a session whose loss is recorded.
+func backfillPlacementLoss(tx *Transaction) error {
+	type candidate struct{ id, lastError string }
+	var candidates []candidate
+	rows, err := tx.Query(`SELECT s.session_id, s.last_error FROM sessions s
+        WHERE s.state = 'error' AND s.last_error IS NOT NULL AND s.placement_loss IS NULL
+          AND EXISTS (SELECT 1 FROM session_targets t WHERE t.session_id = s.session_id)`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.id, &c.lastError); err != nil {
+			rows.Close()
+			return err
+		}
+		candidates = append(candidates, c)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, c := range candidates {
+		lost, err := failedForMissingTarget(tx, c.id, c.lastError)
+		if err != nil {
+			return err
+		}
+		if lost {
+			if _, err := tx.Exec("UPDATE sessions SET placement_loss=?2 WHERE session_id=?1", c.id, string(core.SessionFailureTargetMissing)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// placementLossFaultsSQL reads one session's faults newest first. It must
+// search api_events_session backwards rather than scan api_events.
+const placementLossFaultsSQL = `SELECT body FROM api_events
+        WHERE session_id = ?1 AND json_extract(body, '$.type') = 'session_fault'
+        ORDER BY seq DESC`
+
+func failedForMissingTarget(tx *Transaction, sessionID, lastError string) (bool, error) {
+	rows, err := tx.Query(placementLossFaultsSQL, sessionID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	lost := false
+	for first := true; rows.Next(); first = false {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return false, err
+		}
+		event, err := core.UnmarshalApiEventData([]byte(body))
+		if err != nil {
+			return false, err
+		}
+		fault, ok := event.(core.ApiEventDataSessionFault)
+		if !ok {
+			return false, fmt.Errorf("session %s: api event %T is not a session fault", sessionID, event)
+		}
+		if fault.Message != lastError {
+			break
+		}
+		if fault.Reason != core.OutcomeReasonRuntimeUnavailable || (first && fault.CommandID != nil) {
+			return false, nil
+		}
+		lost = lost || first
+	}
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	return lost, nil
 }
 
 // migrateAdoptedWorkspaceGuess is revision 228: sessions keep the workspace
