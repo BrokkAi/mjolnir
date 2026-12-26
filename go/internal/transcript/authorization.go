@@ -9,7 +9,6 @@ import (
 	"errors"
 	"iter"
 	"slices"
-	"strings"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
@@ -105,7 +104,7 @@ func EvidenceFromItems(items iter.Seq2[*core.TranscriptItem, error]) (core.Conti
 		if failure != nil || stop {
 			break
 		}
-		if strings.TrimSpace(text) != "" {
+		if !core.VisibleTextBlank(text) {
 			if len(messages) >= core.MaxMessages {
 				assistantHistoryOmitted = assistantHistoryOmitted || len(messages) > window
 				messages = messages[:min(window, len(messages))]

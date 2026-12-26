@@ -106,6 +106,9 @@ func TestEvidenceExcludesGeneratedInputAndPriorContext(t *testing.T) {
 		{"user", "Old authorization"},
 		{"user", "New request"},
 		{"user", "Generated prompt"},
+		// A prompt is read as written, but one that draws nothing is no
+		// message from the user.
+		{"user", "\x1b[0m\u202c"},
 		{"assistant", "Finished"},
 	})
 	boundary := *s.Transcript[0]

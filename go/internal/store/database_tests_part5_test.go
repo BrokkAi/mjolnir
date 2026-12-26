@@ -178,6 +178,14 @@ func TestAbandonedPromptDeduplicationUsesTheLatestRowAndKeepsDeliveredDedupe(t *
 
 	dtOK(t, recordPromptTextTo(database, "session-2", "project-1", nil, " \n\t "))
 	dtEqual(t, len(dtMust(sessionPromptsFrom(context.Background(), database, "session-2"))), 0)
+
+	// Prompt history is searched by the words a reader sees, so it keeps the
+	// drawn prompt and skips one that draws nothing.
+	dtOK(t, recordUserPromptTo(database, "session-2", "cmd-3", "find the nee\x1b[31mdle\x1b[0m"))
+	dtOK(t, recordUserPromptTo(database, "session-2", "cmd-4", "\x1b[0m\u202c"))
+	dtOK(t, recordPromptTextTo(database, "session-2", "project-1", nil, "\x1b]0;title\x07"))
+	dtEqual(t, dtPromptTexts(dtMust(searchPromptsFrom(database, "session-2", "project-1", core.HistoryScopeSession, "needle"))), []string{"find the needle"})
+	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(context.Background(), database, "session-2"))), []string{"find the needle"})
 }
 
 func TestRebindingASessionMovesItsPromptHistoryToTheNewBundle(t *testing.T) {

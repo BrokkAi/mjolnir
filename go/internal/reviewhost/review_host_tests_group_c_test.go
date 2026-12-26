@@ -2161,4 +2161,10 @@ func TestSeedFromSessionDecisionOrdering(t *testing.T) {
 	if seed.Task != "choice two" {
 		t.Fatalf("fallback = %q", seed.Task)
 	}
+	// The task is the prompt as written, and a later prompt that draws
+	// nothing does not replace it.
+	seed = SeedFromSession(&core.MaterializedSession{Transcript: []*core.TranscriptItem{user("user:3", "fix \x1b[1mit\x1b[0m"), user("user:4", "\x1b[0m\u202c")}})
+	if seed.Task != "fix \x1b[1mit\x1b[0m" || len(seed.UserMessages) != 1 {
+		t.Fatalf("seed after a prompt that draws nothing = %+v", seed)
+	}
 }

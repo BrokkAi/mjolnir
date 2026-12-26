@@ -503,7 +503,7 @@ func SeedFromSession(session *core.MaterializedSession) core.TurnReviewSeed {
 			continue
 		}
 		text := strings.TrimSpace(core.MaterializedContentText(user.Content))
-		if text == "" {
+		if core.VisibleTextBlank(text) {
 			continue
 		}
 		stableID := item.StableID
