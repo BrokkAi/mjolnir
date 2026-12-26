@@ -367,14 +367,15 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	sourceRecord := resolved.LaunchSource
 	// Refuse here, before anything is confirmed or stopped, a profile the
 	// launch this Move makes would refuse. Three preparations launch nothing:
-	// a container replacement preview (its own command relaunches the current
-	// profile), a Move that changes nothing, and a retry that only finishes
-	// admitting queued work on a destination that already runs.
+	// a container replacement preview (the replacement planner checks the
+	// relaunch of the current profile), a Move that changes nothing, and a
+	// retry that only finishes admitting queued work on a destination that
+	// already runs.
 	launches := containerUpgrade == nil &&
 		!(!retry && moveChangesNothing(&c.State, source, &selection)) &&
 		!(previous != nil && previous.QueueAdmissionIncomplete())
 	if launches {
-		if err := c.moveLaunchRefusal(sourceRecord, profileID, profile, targetID, inPlace); err != nil {
+		if err := c.launchRefusal(sourceRecord, profileID, profile, targetID, inPlace); err != nil {
 			return none, err
 		}
 	}
@@ -845,9 +846,11 @@ func (c *Controller) MoveLaunchSite(source *core.SessionRecord, targetID string,
 	return runtime.LaunchSite()
 }
 
-// moveLaunchRefusal is why the Move's launch of profile would refuse it, as a
-// precondition refusal, or nil, asked at the site MoveLaunchSite names.
-func (c *Controller) moveLaunchRefusal(source *core.SessionRecord, profileID string, profile core.HarnessProfile, targetID string, inPlace bool) error {
+// launchRefusal is why launching profile for source would refuse it, as a
+// precondition refusal, or nil, asked at the site MoveLaunchSite names. Move
+// preparation asks it for the launch a Move makes; the container replacement
+// planner asks it for the relaunch in the retained runtime.
+func (c *Controller) launchRefusal(source *core.SessionRecord, profileID string, profile core.HarnessProfile, targetID string, inPlace bool) error {
 	site, err := c.MoveLaunchSite(source, targetID, inPlace)
 	if err != nil {
 		return err

@@ -1232,20 +1232,41 @@ esac
 			provider, inspectError, want string
 			// The error a draw that returns no account reports.
 			failure string
+			// The request names the session's current account, as a client
+			// that revalidates a draw sends it.
+			pinned bool
+			// The current account has no quota headroom.
+			exhausted bool
 		}{
-			{"lost key", &lost, "codex-proxy", "", "codex-proxy", ""},
-			{"another account", &alternate, "codex-proxy", "", "codex-proxy", ""},
-			{"another provider", &alternate, "dsh", "", "", ""},
-			{"query failure", &alternate, "codex-proxy", "connection refused", "", "connection refused"},
-			// The current account is checked where the replacement relaunches
-			// it, and the draw does not fall back to another account.
-			{"current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "MY_KEY"},
-			{"missing container", &alternate, "codex-proxy", "no such container", "second", ""},
+			{"lost key", &lost, "codex-proxy", "", "codex-proxy", "", false, false},
+			{"another account", &alternate, "codex-proxy", "", "codex-proxy", "", false, false},
+			{"another provider", &alternate, "dsh", "", "", "", false, false},
+			{"query failure", &alternate, "codex-proxy", "connection refused", "", "connection refused", false, false},
+			// The replacement planner checks the current account where the
+			// replacement relaunches it, for a draw and a pinned request alike,
+			// and the draw does not fall back to another account.
+			{"current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "MY_KEY", false, false},
+			{"pinned current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "MY_KEY", true, false},
+			// The relaunch keeps the current account whatever its quota, as a
+			// pinned or named Move does.
+			{"current account without quota headroom", &lost, "codex-proxy", "", "codex-proxy", "", false, true},
+			{"missing container", &alternate, "codex-proxy", "no such container", "second", "", false, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Setenv("TEST_SESSION", tc.session.ID)
 				t.Setenv("INSPECT_ERROR", tc.inspectError)
-				got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: config.Profiles[tc.provider].QuotaProvider(), MoveSessionID: &tc.session.ID, ResourceAllocation: bigger})
+				if tc.exhausted {
+					health := accounts.ProfileHealthShared()
+					health.Lock()
+					health.Health.Record(tc.session.LastProfile, "available-model", accounts.ProfileFaultQuotaExhausted, &core.TurnDiagnostic{Message: "quota exhausted"}, time.Now())
+					health.Unlock()
+					t.Cleanup(func() { health.Lock(); health.Health = accounts.ProfileHealth{}; health.Unlock() })
+				}
+				request := client.ProviderProfileSelectionRequest{Provider: config.Profiles[tc.provider].QuotaProvider(), MoveSessionID: &tc.session.ID, ResourceAllocation: bigger}
+				if tc.pinned {
+					request.ProfileID = &tc.session.LastProfile
+				}
+				got, err := runtime.SelectProviderProfile(t.Context(), request)
 				switch {
 				case tc.provider == "dsh":
 					refusal, _ := core.RefusalOf(err)
