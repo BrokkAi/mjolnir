@@ -2,6 +2,9 @@ package server
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -123,6 +126,55 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		}
 	}
 	wait.Wait()
+}
+
+// A failure the caller cannot correct answers 500, and when its error keeps
+// its sentence in pieces (l10n.NewError) that answer is worded for the request
+// as a refusal is (#2964). An error that only wraps such a sentence keeps its
+// whole English chain, which says what the inner sentence does not. The
+// daemon's log stays English whatever language the request asked for.
+func TestInternalFailuresAreWordedInTheLanguageOfEachRequest(t *testing.T) {
+	log := &lockedLog{}
+	if !globalLogInIsolatedChild(t, "server::tests", "TestInternalFailuresAreWordedInTheLanguageOfEachRequest", slog.NewTextHandler(log, &slog.HandlerOptions{Level: slog.LevelWarn})) {
+		return
+	}
+	worded := l10n.NewError("cannot read Move resource ownership: %s", errors.New("permission denied"))
+	wrapped := fmt.Errorf("target builder: %w", worded)
+	handler := NewRouter().
+		Route(http.MethodGet, "/worded", func(context.Context, *serverState, *http.Request) (*Response, error) { return nil, worded }).
+		Route(http.MethodGet, "/wrapped", func(context.Context, *serverState, *http.Request) (*Response, error) { return nil, wrapped }).
+		// A failure whose Message grew after it was made keeps what was added.
+		Route(http.MethodGet, "/extended", func(ctx context.Context, _ *serverState, _ *http.Request) (*Response, error) {
+			return nil, withCouldNotCheck(ApiFailureFromError(ctx, worded), [][2]string{{"claude-2", "quota"}}, nil)
+		}).
+		Layer(requestLanguage).
+		Serve(&serverState{})
+	const english = "cannot read Move resource ownership: permission denied"
+	for _, test := range []struct{ target, language, want string }{
+		{"/worded", "", english},
+		{"/worded", "fr", "impossible de lire les informations de propriété des ressources du déplacement : permission denied"},
+		{"/worded", "pt-BR", "não foi possível ler as informações de propriedade dos recursos da movimentação: permission denied"},
+		{"/wrapped", "", "target builder: " + english},
+		{"/wrapped", "fr", "target builder: " + english},
+		{"/extended", "fr", english + ". Could not check: claude-2 (quota)."},
+	} {
+		response := getWith(handler, test.target, map[string]string{"Accept-Language": test.language})
+		if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"error":"`+test.want+`"`) {
+			t.Errorf("%s in %q answered %d %s, want 500 with %s", test.target, test.language, response.Code, response.Body.String(), test.want)
+		}
+	}
+	// What a caller reads about a refusal whose Message grew keeps it too.
+	extended := withCouldNotCheck(ApiFailureFromError(context.Background(), core.RefusalPreconditionf("Settings")), [][2]string{{"claude-2", "quota"}}, nil)
+	if words, ok := CallerFailureWords(extended); !ok || words.In(l10n.For("fr")) != "Settings. Could not check: claude-2 (quota)." {
+		t.Errorf("an extended refusal reads %q (%v)", words.In(l10n.For("fr")), ok)
+	}
+	logged := log.String()
+	if got := strings.Count(logged, "HTTP API internal error"); got != 6 {
+		t.Fatalf("internal error log entries = %d, want 6: %s", got, logged)
+	}
+	if got := strings.Count(logged, `error="`+english+`"`) + strings.Count(logged, `error="target builder: `+english+`"`); got != 6 {
+		t.Fatalf("English log entries = %d, want 6: %s", got, logged)
+	}
 }
 
 // Session registration, resume, move and sub-agent placement ask shared
