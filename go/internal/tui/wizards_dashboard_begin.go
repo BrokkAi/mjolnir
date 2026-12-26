@@ -663,13 +663,9 @@ func wizardClonedChoice(choice *core.SubagentChoice) *core.SubagentChoice {
 }
 
 // moveStartSettings is the size and attached directories a Move of session
-// starts from. A sub-agent moves only in place, and preparation compares its
-// request with the environment it has (AppliedContainerSettingsOf), so it
-// starts from that, not from settings saved for its next container. Those
-// stay on its record, because an in-place Move does not change them.
+// starts from: what the Move inherits, which for a sub-agent that moves only
+// in place is the environment it has, not the settings saved for its next
+// container.
 func (d *DashboardState) moveStartSettings(session *core.SessionRecord) core.AppliedContainerSettings {
-	if d.state.Get().MoveKeepsTarget(session.ID) {
-		return core.AppliedContainerSettingsOf(session)
-	}
-	return core.AppliedContainerSettings{ResourceAllocation: session.ResourceAllocation, AdditionalMounts: session.AdditionalMounts}
+	return d.state.Get().MoveInheritedSettings(session)
 }

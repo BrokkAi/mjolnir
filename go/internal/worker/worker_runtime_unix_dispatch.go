@@ -1631,7 +1631,7 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 	if reload != nil {
 		if transition, applied, ok := reload.take(); ok {
 			var runtime *AppliedReloadRuntime
-			if err == nil {
+			if transition != nil && err == nil {
 				runtime, err = applyHarnessReloadTransition(ctx, relay, monitors, transition)
 			}
 			if err == nil {
@@ -1644,9 +1644,15 @@ func observeAndRecord(ctx context.Context, relay *RelayCell, inFlight map[string
 						*startup = newHarnessStartupOn(startup.clock)
 					}
 				}
-				applied <- reloadOutcome{runtime: runtime}
+				restorePlan := RelayReadValue(relay, func(guard *DurableRelay) bool {
+					return guard.savedPlan(reload.harness)
+				})
+				applied <- reloadOutcome{runtime: runtime, restorePlan: restorePlan}
 				deliverLocalFinish(subagents, recorded)
 				return recorded.stopped, nil
+			}
+			if transition == nil {
+				return false, err
 			}
 			resolution, resolveErr := reloadFailureResolution(relay, err.Error())
 			if resolveErr != nil {
@@ -2849,7 +2855,12 @@ func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay,
 		return bootSessionConfig{}
 	}
 	state := relay.OperationalState()
-	key := config.Harness.PlanSelectorKey()
+	return bootSessionConfig{AcceptedSessionConfig: core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions), restorePlan: relay.savedPlan(config.Harness)}
+}
+
+func (r *DurableRelay) savedPlan(harness core.HarnessKind) bool {
+	state := &r.snapshot
+	key := harness.PlanSelectorKey()
 	selection := state.Config[key]
 	// collaboration_mode has no channel outside the catalogue, and a journal
 	// from a build whose fold mirrored only `mode` can hold a stale value. A
@@ -2860,7 +2871,7 @@ func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay,
 			selection = *value
 		}
 	}
-	return bootSessionConfig{AcceptedSessionConfig: core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions), restorePlan: config.Harness.IsPlanSelection(key, selection)}
+	return harness.IsPlanSelection(key, selection)
 }
 
 // selectResumeSession is which native thread this worker should try to

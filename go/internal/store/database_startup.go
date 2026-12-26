@@ -548,15 +548,19 @@ func refuseFailedMoveStartupPromptsWith(conn Queryer, sessionID string) error {
 	if operation.Phase == core.MovePhaseCancelled {
 		words = l10n.Msg("Move was cancelled: %s", detail)
 	}
-	return refusePendingMoveStartupPromptsWith(conn, sessionID, operation.OperationID, words.English(), words)
+	_, err = refusePendingMoveStartupPromptsWith(conn, sessionID, operation.OperationID, words.English(), words)
+	return err
 }
 
-func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationID, reason string, words l10n.Message) error {
+// refusePendingMoveStartupPromptsWith returns the Move's pending prompts to
+// the draft and reports how many it returned.
+func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationID, reason string, words l10n.Message) (int, error) {
 	pending, err := valuesQueryMap(conn, "SELECT "+startupDeliveryColumns+" FROM startup_steps WHERE session_id=?1 AND group_id IS NULL AND phase='pending' ORDER BY sequence",
 		[]any{sessionID}, scanStartupDeliveryRows)
 	if err != nil {
-		return err
+		return 0, err
 	}
+	refused := 0
 	for _, delivery := range pending {
 		// A step that cannot be read names no Move; the drain settles it.
 		step, err := UnmarshalStartupStep([]byte(delivery.StepJSON))
@@ -567,26 +571,37 @@ func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationI
 		if !ok || prompt.MoveOperationID == nil || *prompt.MoveOperationID != moveOperationID {
 			continue
 		}
-		if _, err := refuseStartupPromptWith(conn, delivery.CommandID, reason, words); err != nil {
-			return err
+		refusal, err := refuseStartupPromptWith(conn, delivery.CommandID, reason, words)
+		if err != nil {
+			return 0, err
+		}
+		if refusal != nil {
+			refused++
 		}
 	}
-	return nil
+	return refused, nil
 }
 
-func RefusePendingMoveStartupPrompts(sessionID, moveOperationID, reason string, words l10n.Message) error {
-	_, err := submitDatabaseWrite("refuse pending Move startup prompts", func(connection *Connection) (struct{}, error) {
+// RefusePendingMoveStartupPrompts returns a failed or cancelled Move's
+// pending prompts to the draft in one transaction and reports how many it
+// returned: none when nothing was queued for the Move or a saved Move failure
+// already returned them.
+func RefusePendingMoveStartupPrompts(sessionID, moveOperationID, reason string, words l10n.Message) (int, error) {
+	return submitDatabaseWrite("refuse pending Move startup prompts", func(connection *Connection) (int, error) {
 		tx, err := connection.Begin()
 		if err != nil {
-			return struct{}{}, err
+			return 0, err
 		}
 		defer tx.Rollback()
-		if err := refusePendingMoveStartupPromptsWith(tx, sessionID, moveOperationID, reason, words); err != nil {
-			return struct{}{}, err
+		refused, err := refusePendingMoveStartupPromptsWith(tx, sessionID, moveOperationID, reason, words)
+		if err != nil {
+			return 0, err
 		}
-		return struct{}{}, tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+		return refused, nil
 	})
-	return err
 }
 
 // StartupPromptOutcomes reads the terminal outcomes of up to 128 caller-owned

@@ -1748,11 +1748,9 @@ func checkMoveRecoveryFailure(t *testing.T, state *RuntimeState) {
 	if len(notices) != 1 || !strings.HasPrefix(notices[0].Text, core.MoveFailurePrefix) {
 		t.Fatalf("want one durable Move failure, got %+v", notices)
 	}
-	for _, text := range noticeTexts(state) {
-		// Returning queued prompts to drafts has a separate notice.
-		if !strings.HasPrefix(text, "Move did not deliver queued input") {
-			t.Errorf("unexpected passing Move notice %q", text)
-		}
+	// Nothing was queued, so no notice says queued input went back to drafts.
+	if texts := noticeTexts(state); len(texts) != 0 {
+		t.Errorf("unexpected passing Move notices %q", texts)
 	}
 }
 

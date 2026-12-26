@@ -48,9 +48,9 @@ func TestProviderFailedChildReportNamesItsTurnProfileAndBackoff(t *testing.T) {
 		health.Unlock()
 		t.Fatal("missing backoff")
 	}
-	description := unhealthy.Describe()
+	description := unhealthy.Describe(profile).English()
 	health.Unlock()
-	expected := fmt.Sprintf("profile %s is %s.", profile, description)
+	expected := description + "."
 	if err := backend.reconcileParentReports(t.Context(), "parent-1"); err != nil {
 		t.Fatal(err)
 	}

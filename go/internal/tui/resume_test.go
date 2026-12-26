@@ -387,7 +387,7 @@ func TestMoveRecoveryResendsTheLockedSelection(t *testing.T) {
 	operation := resumeIncompleteMove()
 	operation.InPlace = true
 	operation.InPlaceState.FenceDispatch("store")
-	operation.CaptureContainerSettings(&session)
+	operation.CaptureContainerSettings(&session, dashboard.state.Get().MoveInheritedSettings(&session))
 	operation.Selection.Consent.DiscardUntracked = true
 	operation.Selection.Consent.AbortOperations = true
 	session.AdditionalMounts = nil

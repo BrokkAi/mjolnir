@@ -235,12 +235,25 @@ func ProvisionLocalBundlePlan(bundle *core.ProjectBundleSpec, workerRoot string,
 		return core.CommandPlan{}, err
 	}
 	commands, err := CloneCommands(bundle, workerRoot, githubToken, func(args []string) core.CommandSpec {
-		return core.NewCommandSpec(args[0], append([]string(nil), args[1:]...))
+		return checkoutStepOnThisMachine(core.NewCommandSpec(args[0], append([]string(nil), args[1:]...)))
 	})
 	if err != nil {
 		return core.CommandPlan{}, err
 	}
 	return core.CommandPlan{Description: "provision local bundle workspace", Commands: commands}, nil
+}
+
+// checkoutStepOnThisMachine is command, a step of CloneCommands that runs on
+// the controller's host, prepared for no one to answer it: Git and SSH must
+// not wait on a terminal the daemon inherited (#3167). The GitHub token
+// wrapper's shell passes the environment on to Git. Mjolnir names no SSH
+// command: Git reads a clone's configuration in the repository the clone
+// creates, and the cutoff fetch's in the one `git init` has just created, so
+// a core.sshCommand read while the plan is built could not see what Git uses
+// (#3139, #3168).
+func checkoutStepOnThisMachine(command core.CommandSpec) core.CommandSpec {
+	core.UnattendedGitEnvironment(&command)
+	return command
 }
 
 // ProvisionBareProjectPlan builds the no-op infrastructure plan for an

@@ -91,7 +91,7 @@ func refusesEveryCheckoutRead(t *testing.T, backend ApiBackend, id, log string, 
 			return err
 		}},
 		{"branch push", func() error {
-			_, err := backend.pushBranch(ctx, id, "topic", stagingCounter{controlStager{staged: new(atomic.Int64)}})
+			_, err := backend.pushBranch(ctx, id, "topic", &stagingCounter{controlStager: controlStager{staged: new(atomic.Int64)}})
 			return err
 		}},
 	} {

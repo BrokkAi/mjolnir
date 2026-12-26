@@ -152,10 +152,10 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 
 // submoduleCheckedOut reports whether the submodule at link in checkout was
 // ever checked out, which is whether Git finds link/.git. A folder that cannot
-// be searched, or a .git file, a .git folder or the Git directory a .git file
-// names that Git cannot read, hides the answer, and the submodule may hold
-// work, so that is an unreadable checkout rather than a submodule never
-// checked out.
+// be searched, or a .git file, a .git folder, the Git directory a .git file
+// names or the common folder its commondir names that Git cannot read, hides
+// the answer, and the submodule may hold work, so that is an unreadable
+// checkout rather than a submodule never checked out.
 func submoduleCheckedOut(checkout string, link string) (bool, error) {
 	gitFile := gitJoin(link, ".git")
 	metadata, err := gitWorktreeEntry(checkout, gitFile)
@@ -203,8 +203,16 @@ func submoduleCheckedOut(checkout string, link string) (bool, error) {
 // selects with the disk, the submodules whose .git file Git cannot open: Git
 // stops at one, even one it is told to ignore. Git does not look up a
 // gitlink marked skip-worktree or assume-unchanged, and looks up each stage
-// of a conflicted one. Any other refusal is left to the scan and to the
-// submodule checks.
+// of a conflicted one.
+//
+// Git also stops where it cannot read a submodule's commondir or find the
+// folder it names (#3057), and where it resolves a submodule's HEAD through
+// a packed-refs it cannot read (#3107), which depends on how Git follows HEAD
+// and the refs it names. Rather than predict that, Git is asked
+// (gitStopsAtGitlink): for a submodule whose Git directory refuses a read,
+// the submodule is refused when a comparison limited to its gitlink stops
+// and the same comparison of no entry does not. Any other refusal is left to
+// the scan and to the submodule checks.
 //
 // A status that compares submodules runs another in each one it looks up, at
 // every level, and stops with its own error at any whose .git it cannot
@@ -250,8 +258,14 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 		}
 		checkedOut, err := submoduleCheckedOut(checkout, link)
 		problem, unreadable := errors.AsType[*unreadableCheckoutError](err)
+		if unreadable && !nested && !problem.gitFile {
+			unreadable, err = gitStopsAtGitlink(runner, checkout, env, link)
+			if err != nil {
+				return err
+			}
+		}
 		switch {
-		case unreadable && (nested || problem.gitFile):
+		case unreadable:
 			folders = append(folders, problem.Folders...)
 			problems = append(problems, problem.Problems)
 		case nested && err != nil:
@@ -270,6 +284,26 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 		}
 	}
 	return nil
+}
+
+// gitStopsAtGitlink is whether Git stops comparing the index that env
+// selects with the disk at the gitlink link, as Git's scans of checkout do.
+// Git reads its configuration, options and index before it compares, and
+// skips an entry the pathspec does not name before looking it up, so a
+// failure the comparison of .git, which names no entry, shares is not the
+// gitlink's: the scan then runs and reports it.
+func gitStopsAtGitlink(runner GitCommandRunner, checkout string, env [][2]string, link string) (bool, error) {
+	compare := func(path string) (GitOutput, error) {
+		arguments := []string{"-c", "core.fsmonitor=false", "--literal-pathspecs", "diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--", path}
+		return runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env})
+	}
+	// Git stops with 128; another status, such as a signal's, is not a
+	// stop at the gitlink.
+	if output, err := compare(link); err != nil || output.Status != 128 {
+		return false, err
+	}
+	control, err := compare(".git")
+	return err == nil && control.Status == 0, err
 }
 
 // gitlinks are the gitlink paths in the checkout's index, sorted and
