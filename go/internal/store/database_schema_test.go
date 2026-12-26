@@ -2844,6 +2844,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < unplacedWorkersIndexRevision {
+		schemaTestExec(t, connection, "DROP INDEX IF EXISTS environment_workers_unplaced")
+	}
 	if version < mirrorManifestRevision {
 		schemaTestExecWhenColumn(t, connection, "session_mirrors", "manifest_sha256", "ALTER TABLE session_mirrors DROP COLUMN manifest_sha256")
 	}
