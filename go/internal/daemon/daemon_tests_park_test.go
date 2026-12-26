@@ -886,7 +886,7 @@ func TestUnparkStoppedByShutdownReportsNoFailedWake(t *testing.T) {
 	state, manager, _ := storeRuntimeWithManager(t, children...)
 	// Daemon exit closes the session gate for good, so the case that closes
 	// it has a runtime of its own.
-	gateState, _, _ := storeRuntimeWithManager(t, gateChild)
+	gateState, gateManager, _ := storeRuntimeWithManager(t, gateChild)
 	previous := slog.Default()
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	pending := fmt.Errorf("check whether the failed unpark worker exited: interrupted: %w", controller.ErrWakeBootPending)
@@ -909,9 +909,9 @@ func TestUnparkStoppedByShutdownReportsNoFailedWake(t *testing.T) {
 		{"handoff", handedOffChild, pending, false, true, false, false, 0},
 	} {
 		t.Run(spec.name, func(t *testing.T) {
-			state := state
+			state, manager := state, manager
 			if spec.closeGate {
-				state = gateState
+				state, manager = gateState, gateManager
 			}
 			logs := &lifecycleLogBuffer{}
 			slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
