@@ -926,6 +926,43 @@ func TestNativeAgentHistoryFullPagePreservesTheBrowserContractAndCursor(t *testi
 	}
 }
 
+// The transcript API is data: agents read an agent's reply and thoughts
+// there exactly as written, escape sequences, controls and bidirectional
+// marks included. The history routes are drawn by the web viewer, which
+// shows text as it is, so they serve what a terminal would draw.
+func TestTheTranscriptKeepsAgentTextAsWrittenWhileHistoryRoutesServeItDrawn(t *testing.T) {
+	// The escape sequence is split across the two chunks.
+	first, second := "safe\x1b]52;c;Y2xpcGJvYXJk\x07\x1b[3", "1mred\x1b[0m\u202e\rend"
+	written, drawn := first+second, "safered\nend"
+	agent := turnsAgentItem("agent:4", 4, 4, first, second)
+	thought := turnsAgentItem("thought:5", 5, 5, first, second)
+	thought.Body = core.TranscriptBodyThought{Chunks: thought.Body.(core.TranscriptBodyAgent).Chunks}
+	items := []*core.TranscriptItem{agent, thought}
+	backend := &FakeBackend{
+		transcript:    &core.TranscriptPage{NextAfterSeq: 5, Items: items, LatestSeq: 5, Execution: core.MaterializedExecutionStateIdle{}},
+		history:       &core.TranscriptHistoryPage{Items: items, Frontier: 5},
+		nativeHistory: items,
+	}
+	app, _ := apiApp(t, backend, nil)
+	for _, route := range []struct{ path, want string }{
+		{"/api/v1/sessions/session-1/transcript", written},
+		{"/api/v1/sessions/session-1/history", drawn},
+		{"/api/v1/sessions/session-1/native-agents/child/history", drawn},
+	} {
+		response := turnsGet(app, route.path)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200: %s", route.path, response.Code, response.Body.String())
+		}
+		body := mustParse(t, response.Body.String())
+		for i, role := range []string{"agent", "thought"} {
+			turnsRequireJSON(t, body, mustMarshal(t, role), "items", i, "role")
+			if got := turnsValueAt(body, "items", i, "text"); got != route.want {
+				t.Errorf("%s: %s text = %q, want %q", route.path, role, got, route.want)
+			}
+		}
+	}
+}
+
 func TestSuspendResolveBlockersEndpointReturnsRefreshedPreflight(t *testing.T) {
 	app, _ := apiApp(t, &FakeBackend{}, nil)
 	response := request(app, http.MethodPost, "/api/v1/sessions/session-1/suspend-resolve-blockers", apiBearer, "")

@@ -2574,8 +2574,11 @@ func ApplyRuntimeEventToEntries(entries *[]core.ChatEntry, seq uint64, recordedA
 	return runtime
 }
 
-// TranscriptItemText is one transcript item flattened to the text a reader
-// would see.
+// TranscriptItemText is one transcript item flattened to text, as data: the
+// text the agent, the user or a tool wrote stays exactly as written, escape
+// sequences and controls included. The transcript API serves it to agents,
+// so it is English. Code that draws an item, and the history index, read
+// TranscriptItemDrawnText instead.
 //
 // A caller that wants the structure reads the body itself; this is the plain
 // reading, built from the same flatteners every other surface uses so that a
@@ -2584,14 +2587,27 @@ func TranscriptItemText(item *core.TranscriptItem) string {
 	return TranscriptItemTextWithOutputs(item, core.TerminalOutputsOf([]core.TranscriptItem{*item}))
 }
 
-// TranscriptItemTextIn is TranscriptItemText as a person who reads l's language
-// is shown it: what Mjolnir wrote itself is worded in l. Agents read
-// TranscriptItemText, which is English.
-func TranscriptItemTextIn(item *core.TranscriptItem, l l10n.Localizer) string {
+// TranscriptItemTextWithOutputs is TranscriptItemText for a tool item whose
+// terminal outputs are recorded in other items.
+func TranscriptItemTextWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord]) string {
+	return transcriptItemText(item, outputs, l10n.For(l10n.English))
+}
+
+// TranscriptItemDrawnText is TranscriptItemText as a terminal or the web
+// viewer draws it: SanitizeTerminalText removes escape sequences and
+// controls. The history index stores it, so redaction and full-text search
+// see what a reader sees.
+func TranscriptItemDrawnText(item *core.TranscriptItem) string {
+	return core.SanitizeTerminalText(TranscriptItemText(item))
+}
+
+// TranscriptItemDrawnTextIn is TranscriptItemDrawnText as a person who reads
+// l's language is shown it: what Mjolnir wrote itself is worded in l.
+func TranscriptItemDrawnTextIn(item *core.TranscriptItem, l l10n.Localizer) string {
 	if words := core.TranscriptBodyWords(item.Body); words != nil {
 		return core.SanitizeTerminalText(words.In(l))
 	}
-	return transcriptItemText(item, core.TerminalOutputsOf([]core.TranscriptItem{*item}), l)
+	return core.SanitizeTerminalText(transcriptItemText(item, core.TerminalOutputsOf([]core.TranscriptItem{*item}), l))
 }
 
 // receivedMessageText is a received message under its sender's label, which is
@@ -2601,7 +2617,7 @@ func receivedMessageText(event *core.MailboxEvent, l l10n.Localizer) string {
 	if !ok {
 		panic("message entry metadata")
 	}
-	return event.MessageLabel().In(l) + "\n\n" + core.SanitizeTerminalText(text)
+	return event.MessageLabel().In(l) + "\n\n" + text
 }
 
 // planText is a plan, one step a line under its state, which is worded in l;
@@ -2622,32 +2638,33 @@ func planText(body core.TranscriptBodyPlan, l l10n.Localizer) string {
 		case core.PlanStatusCompleted:
 			status = l.Tc("plan step", "completed")
 		}
-		lines[i] = fmt.Sprintf("[%s] %s", status, core.SanitizeTerminalText(entry.Content))
+		lines[i] = fmt.Sprintf("[%s] %s", status, entry.Content)
 	}
 	return strings.Join(lines, "\n")
 }
 
-func TranscriptItemTextWithOutputs(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord]) string {
-	return transcriptItemText(item, outputs, l10n.For(l10n.English))
-}
-
+// transcriptItemText is the one flattening of an item, as data: it keeps
+// everything as written, and TranscriptItemDrawnText sanitizes the result.
+// Mjolnir's own words follow written text only after a line break, which
+// ends any escape sequence the text leaves open, so sanitizing the joined
+// text cannot swallow them.
 func transcriptItemText(item *core.TranscriptItem, outputs *core.TerminalOutputs[core.TerminalOutputRecord], l l10n.Localizer) string {
 	switch body := item.Body.(type) {
 	case core.TranscriptBodyUser:
-		return core.SanitizeTerminalText(core.MaterializedContentText(body.Content))
+		return core.MaterializedContentText(body.Content)
 	case core.TranscriptBodyMessage:
 		return receivedMessageText(body.Event, l)
 	case core.TranscriptBodyAgent:
-		return core.SanitizeTerminalText(core.MaterializedChunksText(body.Chunks))
+		return core.MaterializedChunksText(body.Chunks)
 	case core.TranscriptBodyThought:
-		return core.SanitizeTerminalText(core.MaterializedChunksText(body.Chunks))
+		return core.MaterializedChunksText(body.Chunks)
 	case core.TranscriptBodyTool:
 		call, err := body.Call.Decode()
 		if err != nil {
 			return InvalidToolCallWords.In(l)
 		}
 		text := MaterializedToolCallPresentation(body.Presentation, &call).Summary
-		if strings.TrimSpace(text) == "" {
+		if core.VisibleTextBlank(text) {
 			text = call.Title
 		}
 		for _, detail := range toolTerminalDetails(&call, outputs.ForTool(item.StableID)) {
@@ -2655,18 +2672,18 @@ func transcriptItemText(item *core.TranscriptItem, outputs *core.TerminalOutputs
 				text += "\n" + line
 			}
 		}
-		return core.SanitizeTerminalText(text)
+		return text
 	case core.TranscriptBodyTerminalOutput:
 		if outputs.ShownUnderTool(body.Record.TerminalID) {
 			return ""
 		}
-		return TerminalOutputDetail(&body.Record).In(l)
+		return TerminalOutputDetail(&body.Record).Message().In(l)
 	case core.TranscriptBodyPlan:
 		return planText(body, l)
 	case core.TranscriptBodyPlanProposal:
-		return core.SanitizeTerminalText(body.Plan)
+		return body.Plan
 	case core.TranscriptBodySystem:
-		return core.SanitizeTerminalText(body.Text)
+		return body.Text
 	}
 	panic(fmt.Sprintf("unknown transcript body %T", item.Body))
 }

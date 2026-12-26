@@ -525,7 +525,8 @@ type TranscriptItemView struct {
 	Seq  uint64 `json:"seq"`
 	Role string `json:"role"`
 	// Text is the item flattened to text, which is what a reading caller
-	// wants. Always English: agents read it.
+	// wants. Always English and exactly as written, escape sequences and
+	// controls included: agents read it.
 	Text            string `json:"text"`
 	CreatedAtMs     int64  `json:"created_at_ms"`
 	LastChangedAtMs int64  `json:"last_changed_at_ms"`

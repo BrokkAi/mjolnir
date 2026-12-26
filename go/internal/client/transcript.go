@@ -229,7 +229,7 @@ func HistoryEntries(page *core.TranscriptHistoryPage, l l10n.Localizer) []Histor
 			recordedAt := item.CreatedAtMs
 			entry.RecordedAtMs = &recordedAt
 		} else {
-			entry.Text = transcript.TranscriptItemTextIn(item, l)
+			entry.Text = transcript.TranscriptItemDrawnTextIn(item, l)
 			if _, ok := item.Body.(core.TranscriptBodyUser); ok {
 				// Mjolnir sends some prompts itself: the label says who sent
 				// this one, as the live conversation does.
