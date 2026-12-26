@@ -2355,27 +2355,27 @@ func TestDefaultScanScopeHidesOtherAndUnknownInstances(t *testing.T) {
 // Hard-won: 18de1bb4: destructive recovery acted on another or unstamped instance without opt-in
 func TestActingOnAnotherOrUnknownInstanceRequiresTheExplicitFlag(t *testing.T) {
 	mine := recoveryCandidate("mine", ctlStr("qa"))
-	requireNoError(t, requireInstanceAccess(&mine, "qa", false))
+	requireNoError(t, requireInstanceAccess(&mine, "qa", false, false))
 
 	theirs := recoveryCandidate("theirs", ctlStr("prod"))
-	other := requireInstanceAccess(&theirs, "qa", false)
+	other := requireInstanceAccess(&theirs, "qa", false, false)
 	if other == nil {
 		t.Fatal("another instance's worker is refused by default")
 	}
 	if !strings.Contains(other.Error(), `belongs to instance "prod"`) {
 		t.Fatalf("%v", other)
 	}
-	requireNoError(t, requireInstanceAccess(&theirs, "qa", true))
+	requireNoError(t, requireInstanceAccess(&theirs, "qa", true, false))
 
 	legacy := recoveryCandidate("legacy", nil)
-	unknown := requireInstanceAccess(&legacy, "qa", false)
+	unknown := requireInstanceAccess(&legacy, "qa", false, false)
 	if unknown == nil {
 		t.Fatal("a worker without a stamp is refused by default")
 	}
 	if !strings.Contains(unknown.Error(), "no instance stamp") {
 		t.Fatalf("%v", unknown)
 	}
-	requireNoError(t, requireInstanceAccess(&legacy, "qa", true))
+	requireNoError(t, requireInstanceAccess(&legacy, "qa", true, false))
 }
 
 // Hard-won: 4f38727b: removing a recovered worker left its Podman workspace volume behind
@@ -2631,18 +2631,22 @@ func TestAWorkerWhoseMarkerCouldNotBeReadIsListedButNotAdopted(t *testing.T) {
 		t.Fatalf("scan of this instance: %+v", hidden)
 	}
 
+	// No flag lets adoption go on without the marker, so none is suggested.
 	profile, bundle := "codex", "project"
-	for _, test := range []struct {
-		allInstances bool
-		says         string
-	}{
-		{false, "its ownership marker could not be read"},
-		{true, "cannot read the ownership marker"},
-	} {
-		err = controller.adoptOrphanWorker(context.Background(), sessionID, "local", &profile, &bundle, test.allInstances, executor)
-		if err == nil || !strings.Contains(err.Error(), test.says) || !strings.Contains(err.Error(), "running containers") || strings.Contains(err.Error(), "older build") {
-			t.Fatalf("adoption with all instances %v: %v", test.allInstances, err)
+	for _, allInstances := range []bool{false, true} {
+		err = controller.adoptOrphanWorker(context.Background(), sessionID, "local", &profile, &bundle, allInstances, executor)
+		if err == nil || !strings.Contains(err.Error(), "cannot read the ownership marker") || !strings.Contains(err.Error(), "running containers") ||
+			strings.Contains(err.Error(), "--all-instances") || strings.Contains(err.Error(), "older build") {
+			t.Fatalf("adoption with all instances %v: %v", allInstances, err)
 		}
+	}
+	// A destroy needs no marker, so it is told to widen the scope.
+	scan, err = controller.ScanOrphanWorkersOnTarget("local", executor, true)
+	requireNoError(t, err)
+	resource := resourceName(sessionID)
+	_, err = controller.chooseOrphan(&scan, sessionID, "local", &resource, false, true, executor)
+	if err == nil || !strings.Contains(err.Error(), "pass --all-instances") || !strings.Contains(err.Error(), "running containers") || strings.Contains(err.Error(), "older build") {
+		t.Fatalf("destroy without all instances: %v", err)
 	}
 	// Another session's command does not report this worker.
 	err = controller.adoptOrphanWorker(context.Background(), "fedcba9876543210fedcba9876543210", "local", &profile, &bundle, true, executor)

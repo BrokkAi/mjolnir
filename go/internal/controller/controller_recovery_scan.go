@@ -341,7 +341,7 @@ func (c *Controller) chooseOrphan(scan *OrphanScan, sessionID, targetID string, 
 		if candidate.SessionID != sessionID || (resource != nil && candidate.Resource() != *resource) {
 			continue
 		}
-		if err := requireInstanceAccess(&candidate, scan.InstanceID, allInstances); err != nil {
+		if err := requireInstanceAccess(&candidate, scan.InstanceID, allInstances, removes); err != nil {
 			refused = cmp.Or(refused, err)
 			continue
 		}
@@ -788,11 +788,8 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if err != nil {
 			return err
 		}
-		// The marker also holds the workspace and the GitHub credential
-		// policy, which no flag replaces.
 		if candidate.OwnershipUnread != nil {
-			return l10n.NewError("cannot read the ownership marker of %s (session %s): %s. Nothing was changed. Run the command again once the marker can be read.",
-				recoveryWorkerName(&candidate), sessionID, candidate.OwnershipUnread)
+			return unreadMarkerAdoption(&candidate)
 		}
 		var profileID string
 		switch {
@@ -1532,9 +1529,19 @@ func restrictToInstance(scan *OrphanScan) {
 	scan.HiddenOtherInstances = before - len(scan.Candidates)
 }
 
+// unreadMarkerAdoption is why a worker whose ownership marker could not be read
+// cannot be adopted. The marker also holds the workspace and the GitHub
+// credential policy, which no flag replaces, so no flag helps either.
+func unreadMarkerAdoption(candidate *core.RecoveryCandidate) error {
+	return l10n.NewError("cannot read the ownership marker of %s (session %s): %s. Nothing was changed. Run the command again once the marker can be read.",
+		recoveryWorkerName(candidate), candidate.SessionID, candidate.OwnershipUnread)
+}
+
 // Refuse to act on a worker that another instance created, or whose
 // instance is unknown, unless the caller widened the scope explicitly.
-func requireInstanceAccess(candidate *core.RecoveryCandidate, scanInstance string, allInstances bool) error {
+// removes says the caller removes the worker. Only that needs no marker, so
+// only that is told to widen the scope when the marker could not be read.
+func requireInstanceAccess(candidate *core.RecoveryCandidate, scanInstance string, allInstances, removes bool) error {
 	if allInstances {
 		return nil
 	}
@@ -1543,6 +1550,8 @@ func requireInstanceAccess(candidate *core.RecoveryCandidate, scanInstance strin
 		return nil
 	case candidate.InstanceID != nil:
 		return core.RefusalPreconditionf("worker %s belongs to instance %q, not this instance %q; pass --all-instances to act on it", candidate.SessionID, *candidate.InstanceID, scanInstance)
+	case candidate.OwnershipUnread != nil && !removes:
+		return unreadMarkerAdoption(candidate)
 	case candidate.OwnershipUnread != nil:
 		return core.RefusalPreconditionf("the instance that created worker %s is not known, because its ownership marker could not be read: %s; pass --all-instances to act on it", candidate.SessionID, candidate.OwnershipUnread)
 	default:
