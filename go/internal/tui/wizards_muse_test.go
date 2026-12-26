@@ -429,7 +429,7 @@ func TestMuseAutoReviewMountChanges(t *testing.T) {
 }
 
 func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
-	begin := func(t *testing.T, saved, fixed, native bool) (*DashboardState, uint64) {
+	begin := func(t *testing.T, saved, fixed, native bool, target string) (*DashboardState, uint64) {
 		t.Helper()
 		session := runningSession()
 		session.HarnessKind = core.HarnessKindMuse
@@ -438,6 +438,7 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 			session.AdditionalMounts = museMounts()
 		}
 		d := dashboardWithSession(session)
+		d.config.Mut().Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "nitro-host"}}
 		profiles := d.config.Mut().Profiles
 		profiles["muse-1"] = core.NewHarnessProfile(core.HarnessKindMuse, "/profiles/muse")
 		if native {
@@ -458,7 +459,7 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 			if w.step != WizardStepTarget {
 				t.Fatalf("step %v", w.step)
 			}
-			d.selectWizardTarget(w, "podman")
+			d.selectWizardTarget(w, target)
 		} else if w.step != WizardStepProfile {
 			t.Fatalf("step %v", w.step)
 		}
@@ -498,13 +499,14 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 		wzContains(t, view, "no matching account")
 		wzContains(t, view, "Retry")
 	}
-	prepare := func(t *testing.T, d *DashboardState, g uint64, id string) {
+	prepare := func(t *testing.T, d *DashboardState, g uint64, id string) DashboardActionMoveSession {
 		t.Helper()
 		a := d.ApplyProviderProfileSelection(g, id, nil)
 		move, ok := a.(DashboardActionMoveSession)
 		if !ok || move.PreparationRequestID == nil || *move.ProfileID != id || resumeWizard(d).step != WizardStepReview {
 			t.Fatalf("prepare %s: %#v", id, a)
 		}
+		return move
 	}
 	for _, fixed := range []bool{false, true} {
 		name := "Target"
@@ -512,7 +514,7 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 			name = "fixed Profile"
 		}
 		t.Run(name, func(t *testing.T) {
-			d, g := begin(t, true, fixed, false)
+			d, g := begin(t, true, fixed, false, "podman")
 			refuse(t, d, g)
 			resumeWizard(d).form.Focus(WizardControlReviewAttachments)
 			readyKey(d, key(tea.KeyDelete))
@@ -525,7 +527,7 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 			name = "reload"
 		}
 		t.Run(name, func(t *testing.T) {
-			d, g := begin(t, false, false, native)
+			d, g := begin(t, false, false, native, "podman")
 			prepare(t, d, g, "muse-1")
 			w := resumeWizard(d)
 			addMoveReviewDirectory(t, d)
@@ -553,4 +555,37 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 			}
 		})
 	}
+	// A Nitro sandbox cannot attach directories, but a Move there keeps the
+	// session's saved ones, so Review removes them and never adds one.
+	t.Run("Nitro keeps saved directories", func(t *testing.T) {
+		d, g := begin(t, true, false, false, "nitro")
+		refuse(t, d, g)
+		w := resumeWizard(d)
+		wzContains(t, museReviewText(d), "/opt/cache → /mnt/cache")
+		if !w.form.IsEnabled(WizardControlReviewAttachments) || w.form.IsEnabled(WizardControlAdd) {
+			t.Fatalf("Review must remove saved directories and add none: list %t, add %t", w.form.IsEnabled(WizardControlReviewAttachments), w.form.IsEnabled(WizardControlAdd))
+		}
+		w.form.Focus(WizardControlReviewAttachments)
+		readyKey(d, key(tea.KeyEnter))
+		if w.step != WizardStepReview {
+			t.Fatalf("Enter opened the directory editor: step %v", w.step)
+		}
+		readyKey(d, key(tea.KeyDelete))
+		museReviewText(d)
+		if focused, ok := w.form.Focused(); w.form.IsEnabled(WizardControlReviewAttachments) || !ok || !w.form.IsEnabled(focused) {
+			t.Fatalf("empty list still offered or focus %v left on a control that is gone", focused)
+		}
+		move := prepare(t, d, redraw(t, d, false), "muse-1")
+		if move.AdditionalMounts == nil || len(*move.AdditionalMounts) != 0 {
+			t.Fatalf("Move must name no directories, got %#v", move.AdditionalMounts)
+		}
+	})
+	t.Run("Nitro without saved directories", func(t *testing.T) {
+		d, g := begin(t, false, false, false, "nitro")
+		prepare(t, d, g, "muse-1")
+		museReviewText(d)
+		if w := resumeWizard(d); w.form.IsEnabled(WizardControlReviewAttachments) || w.form.IsEnabled(WizardControlAdd) {
+			t.Fatalf("Review offers directory edits: list %t, add %t", w.form.IsEnabled(WizardControlReviewAttachments), w.form.IsEnabled(WizardControlAdd))
+		}
+	})
 }

@@ -204,9 +204,9 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		}
 		if err != nil {
 			message := l10n.F("Could not select profile: %s", err)
-			// Attached directories can be removed only on Review.
-			target := d.config.Get().Targets[*stamp.Request.TargetTemplateID]
-			if wizard.step != WizardStepReview && (!stamp.Request.HasAdditionalMounts || !core.OffersAttachedDirectories(target)) {
+			// Attached directories can be removed only on Review, which lists
+			// every directory a Move sends (reviewAttachments).
+			if wizard.step != WizardStepReview && !stamp.Request.HasAdditionalMounts {
 				d.notices.Set(message)
 				return DashboardActionNone{}
 			}
@@ -548,6 +548,22 @@ func (d *DashboardState) launchMounts(wizard WizardDraft) (sent, leftOut []core.
 		return nil, mounts
 	}
 	return mounts, nil
+}
+
+// reviewAttachments says what Review offers for the draft's attached
+// directories: it lists the ones the launch sends, and the user can remove
+// them, and it adds or edits them only where the target offers attached
+// directories. A Resume or Move onto Nitro sends the session's saved
+// directories, which stay on its record for a later Move, so Review removes
+// them there but adds none.
+func (d *DashboardState) reviewAttachments(wizard WizardDraft) (listed, addable bool) {
+	target := d.config.Get().Targets[wizard.TargetID(d)]
+	if target == nil {
+		return false, false
+	}
+	sent, _ := d.launchMounts(wizard)
+	addable = core.OffersAttachedDirectories(target)
+	return addable || len(sent) > 0, addable
 }
 
 // museWorkspaceConflicts names why registration refuses the draft's profile,
