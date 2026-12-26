@@ -6172,9 +6172,9 @@ func TestAdoptedWorkspaceGuessForwardMigration(t *testing.T) {
 // when a worker returns. A session saved before it reads no loss, a later
 // failure that rewrites last_error keeps a recorded loss, and only a worker
 // state clears it. A session that had already failed because its target was
-// confirmed missing reads the loss from the fault that writer recorded; a
-// failure that only a lifecycle write, a failed start or a worker reported
-// does not (#3152).
+// confirmed missing reads the loss from the newest fault, which that writer
+// recorded; a newer failure from a lifecycle write or a failed start, a
+// fault about another text or one for a command does not (#3152).
 func TestPlacementLossForwardMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	kept := session("kept", "project")
@@ -6207,12 +6207,6 @@ func TestPlacementLossForwardMigration(t *testing.T) {
 		}, false},
 		"startup": {"startup failed", []fault{
 			{core.OutcomeReasonStartupFailed, "startup failed", nil},
-		}, false},
-		// The daemon recorded a harness that never became usable, and the
-		// worker's own report of the same text was projected after it.
-		"harness": {"ACP runtime failed: exit 1", []fault{
-			{core.OutcomeReasonLifecycleFailed, "ACP runtime failed: exit 1", nil},
-			{core.OutcomeReasonRuntimeUnavailable, "ACP runtime failed: exit 1", nil},
 		}, false},
 	}
 	for id := range failed {

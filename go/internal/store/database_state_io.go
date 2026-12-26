@@ -1499,7 +1499,10 @@ func replaceTargetsWithParent(tx *Transaction, session *core.SessionRecord, pare
 	if session.Target != nil {
 		return insertTarget(tx, session.ID, session.Target, session.MachineID)
 	}
-	return nil
+	// A recorded placement loss describes the target this save released. A
+	// replacement reserved later is not known to be lost.
+	_, err := tx.Exec("UPDATE sessions SET placement_loss = NULL WHERE session_id = ?1 AND placement_loss IS NOT NULL", session.ID)
+	return err
 }
 
 // sessionsRootFor is the managed archive directory for the store at dbPath:

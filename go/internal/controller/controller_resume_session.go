@@ -1082,6 +1082,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	record.ResourceAllocation = destinationResourceAllocation
 	record.AdditionalMounts = destinationMounts
 	record.Target = nil
+	// Releasing the target releases its recorded loss (the store clears it
+	// in the same save).
+	record.PlacementLoss = ""
 	record.NativeSessionID = nil
 	if native, ok := verifiedArchive.nativeSessionToLoad(nativeContinuity); ok {
 		record.NativeSessionID = &native

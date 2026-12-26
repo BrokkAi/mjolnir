@@ -332,6 +332,29 @@ func TestMissingTargetKeepsACheckpointedSessionRecoverableAndLosesOneWithoutChec
 		dtEqual(t, saved.PlacementLoss, want, next.AsStr())
 		dtEqual(t, saved.HasLiveCheckout(), want == "", next.AsStr())
 	}
+
+	// A full-restore Resume releases the lost target before it reserves a
+	// replacement, and a failed attempt can keep that replacement in Error.
+	// The loss described the released target, so the replacement is not
+	// known to be lost, even under the same locator.
+	dtOK(t, SaveSessionTo(database, &live))
+	dtEqual(t, dtMarked(markSessionTargetMissingTo(database, live.ID, "missing", live.UpdatedAt)), dtPtr(core.SessionStateError))
+	resumed := read()
+	replacement := resumed.Target
+	resumed.State = core.SessionStateProvisioning
+	dtOK(t, saveLifecycleSessionTo(database, &resumed))
+	dtEqual(t, read().PlacementLoss, core.SessionFailureTargetMissing)
+	resumed.Target = nil
+	dtOK(t, saveLifecycleSessionTo(database, &resumed))
+	dtEqual(t, read().PlacementLoss, core.SessionFailureKind(""))
+	resumed.Target = replacement
+	dtOK(t, saveLifecycleSessionTo(database, &resumed))
+	resumed.State = core.SessionStateError
+	resumed.LastError = dtPtr("resume failed and kept its new target")
+	dtOK(t, saveLifecycleSessionTo(database, &resumed))
+	failedResume := read()
+	dtEqual(t, failedResume.PlacementLoss, core.SessionFailureKind(""))
+	dtEqual(t, failedResume.Target != nil && failedResume.HasLiveCheckout(), true)
 }
 
 func TestALateMissingWorkspaceReportCannotInvalidateANewerSession(t *testing.T) {

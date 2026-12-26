@@ -3344,7 +3344,11 @@ type SessionRecord struct {
 	// FailureGeneration is the database-owned failure occurrence; omitted
 	// from portable session formats.
 	FailureGeneration uint64 `json:"-"`
-	// PlacementLoss records a missing target or removed host until a worker returns.
+	// PlacementLoss is why the session's target is known to be gone: its
+	// managed target was confirmed missing or its host was removed from
+	// configuration. Database-owned and omitted from portable formats. The
+	// store clears it when the session releases that target or a worker
+	// returns.
 	PlacementLoss SessionFailureKind `json:"-"`
 	// DecisionsEpoch fences snapshots from before a decision discard.
 	DecisionsEpoch uint64 `json:"-"`
