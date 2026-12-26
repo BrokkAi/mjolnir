@@ -1215,10 +1215,7 @@ func LifecycleFailureWords(prefix l10n.Message, refusal *core.Refusal, reason *s
 	case refusal != nil && reason != nil && *reason == sessiontypes.LifecycleFailureReasonRestartCheckpoint:
 		text = l10n.Msg("Environment kept; the worker refused the checkpoint: %s.", refusalWords(refusal))
 	case refusal != nil && refusal.IsFinal():
-		text = refusalWords(refusal)
-		if !strings.HasSuffix(strings.TrimSpace(refusal.Message()), ".") {
-			text = l10n.Msg("%s.", text)
-		}
+		text = refusal.Sentence()
 	case refusal != nil:
 		text = l10n.Msg("%s. Follow this guidance, then retry the action.", refusalWords(refusal))
 	case reason != nil:

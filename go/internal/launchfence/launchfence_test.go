@@ -115,3 +115,18 @@ func TestReadInstalledKeepsAStoppedContainerAnError(t *testing.T) {
 		t.Fatalf("absent worker: installed %v, error %v", installed, err)
 	}
 }
+
+// The layout probe exits 1 for absence, as an engine that cannot run it does,
+// so only the probe's printed answer may select the legacy layout.
+func TestReadLayoutKeepsAStoppedContainerAnError(t *testing.T) {
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: "c"}
+	stopped := core.CommandOutput{Status: 1, Stderr: []byte("Error response from daemon: container c is not running")}
+	executor := &windowsExecutor{outputs: []core.CommandOutput{stopped}}
+	if layout, err := ReadLayout(executor, locator, "/root/worker"); err == nil || !strings.Contains(err.Error(), "not running") {
+		t.Fatalf("stopped container: layout %+v, error %v", layout, err)
+	}
+	executor = &windowsExecutor{outputs: []core.CommandOutput{{Status: 1, Stdout: []byte("absent\n")}}}
+	if layout, err := ReadLayout(executor, locator, "/root/worker"); err != nil || layout != core.WorkerRootLayouts(false) {
+		t.Fatalf("absent launch state: layout %+v, error %v", layout, err)
+	}
+}

@@ -760,7 +760,8 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	}
 	relay := &lockedRelay{relay: opened}
 	target := LeasedRelayTarget(root)
-	relayClient, peer := relayAckRacePeer(t, relay, nil)
+	calls := &relayCallLog{}
+	relayClient, peer := relayRecordingPeer(t, relay, nil, calls)
 	connection, err := connectStandaloneInner(ctx, &target, relayClient, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -857,46 +858,79 @@ func TestActorDurableCommandAdmission(t *testing.T) {
 	if got := latest(); got != before {
 		t.Fatalf("worker ordinal changed from %d to %d", before, got)
 	}
-	// A queued but unfinished relay-local command must reach its owner to finish.
-	const pendingID = "12345678-1234-4234-8234-123456789abe"
-	relay.mu.Lock()
-	queuedOrdinal, err := relay.relay.RecordObservation(core.RelayObservationCommandQueued{CommandID: pendingID, Command: core.RelayCommandClearQueuedPrompts{}, CreatedAtMs: 1})
-	relay.mu.Unlock()
+	// A relay-local command is accepted and finished in the submit that
+	// reaches its owner, so the daemon learns it as terminal and answers a
+	// retry itself.
+	const clearID = "12345678-1234-4234-8234-123456789abe"
+	clearOrdinal, err := SubmitActorCommand(ctx, gate, &target, &connection, clearID, core.RelayCommandClearQueuedPrompts{}, smActorSync(gate, &target, &connection))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := connection.Sync(ctx); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := store.ActorSubmissionCheckForCommand(target.SessionID, nil, pendingID, core.RelayCommandClearQueuedPrompts{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := snapshot.Command.(store.CommandSubmissionStatePending); !ok {
-		t.Fatalf("unfinished command: %#v", snapshot.Command)
-	}
-	got, err := SubmitActorCommand(ctx, gate, &target, &connection, pendingID, core.RelayCommandClearQueuedPrompts{}, smActorSync(gate, &target, &connection))
-	if err != nil || got != queuedOrdinal {
-		t.Fatalf("unfinished retry: ordinal %d, want %d, error %v", got, queuedOrdinal, err)
-	}
-	if latest() <= queuedOrdinal {
-		t.Fatal("worker did not finish queued command")
+	if latest() <= clearOrdinal {
+		t.Fatal("worker accepted the clear without finishing it")
 	}
 	relay.mu.Lock()
 	remaining := len(relay.relay.OperationalState().QueuedPrompts)
 	relay.mu.Unlock()
 	if remaining != 0 {
-		t.Fatalf("relay-local retry did not clear queue: %d remain", remaining)
+		t.Fatalf("clear left %d queued prompts", remaining)
 	}
 	if _, err := connection.Sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err = store.ActorSubmissionCheckForCommand(target.SessionID, nil, pendingID, core.RelayCommandClearQueuedPrompts{})
+	snapshot, err := store.ActorSubmissionCheckForCommand(target.SessionID, nil, clearID, core.RelayCommandClearQueuedPrompts{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if accepted, ok := snapshot.Command.(store.CommandSubmissionStateAccepted); !ok || accepted.Value != queuedOrdinal {
-		t.Fatalf("completed command: %#v", snapshot.Command)
+	if accepted, ok := snapshot.Command.(store.CommandSubmissionStateAccepted); !ok || accepted.Value != clearOrdinal {
+		t.Fatalf("finished clear: %#v", snapshot.Command)
+	}
+	finished := latest()
+	calls.clear()
+	got, err := SubmitActorCommand(ctx, gate, &target, &connection, clearID, core.RelayCommandClearQueuedPrompts{}, smActorSync(gate, &target, &connection))
+	if err != nil || got != clearOrdinal {
+		t.Fatalf("clear retry: ordinal %d, want %d, error %v", got, clearOrdinal, err)
+	}
+	if calls.contains("submit") {
+		t.Fatal("finished clear retry reached the worker")
+	}
+	if got := latest(); got != finished {
+		t.Fatalf("clear retry moved the worker from %d to %d", finished, got)
+	}
+	// A worker that predates the one-commit finish can still run under this
+	// daemon with a relay-local command accepted but unfinished. The daemon
+	// keeps it pending so a retry reaches that worker, which finishes it.
+	const legacyPendingID = "12345678-1234-4234-8234-123456789abf"
+	relay.mu.Lock()
+	legacyOrdinal, err := relay.relay.RecordObservation(core.RelayObservationCommandQueued{CommandID: legacyPendingID, Command: core.RelayCommandClearQueuedPrompts{}, CreatedAtMs: 1})
+	relay.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := connection.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err = store.ActorSubmissionCheckForCommand(target.SessionID, nil, legacyPendingID, core.RelayCommandClearQueuedPrompts{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := snapshot.Command.(store.CommandSubmissionStatePending); !ok {
+		t.Fatalf("unfinished legacy command: %#v", snapshot.Command)
+	}
+	// The retry reaches the worker. A current worker answers it from its
+	// journal and appends nothing; the older worker's finish on this retry is
+	// not in this tree to run.
+	calls.clear()
+	unfinished := latest()
+	got, err = SubmitActorCommand(ctx, gate, &target, &connection, legacyPendingID, core.RelayCommandClearQueuedPrompts{}, smActorSync(gate, &target, &connection))
+	if err != nil || got != legacyOrdinal {
+		t.Fatalf("unfinished legacy retry: ordinal %d, want %d, error %v", got, legacyOrdinal, err)
+	}
+	if !calls.contains("submit") {
+		t.Fatalf("unfinished legacy retry did not reach the worker: %v", calls.snapshot())
+	}
+	if got := latest(); got != unfinished {
+		t.Fatalf("unfinished legacy retry moved the worker from %d to %d", unfinished, got)
 	}
 
 }

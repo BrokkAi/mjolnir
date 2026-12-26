@@ -2706,8 +2706,9 @@ func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]link
 // inside the clone.
 //
 // A folder that cannot be searched hides whether a registered worktree inside
-// the checkout is still there, and the worktree may hold work. The worktrees
-// found are then returned with an *unreadableCheckoutError naming the folder.
+// the checkout is still there, and a .git file that cannot be read hides
+// whether it is ours; the worktree may hold work. The worktrees found are then
+// returned with an *unreadableCheckoutError naming the folder.
 func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, scope worktreeScope) ([]linkedWorktreeDirectory, error) {
 	topLevel, err := core.Canonicalize(repository)
 	if err != nil {
@@ -2743,10 +2744,51 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 			// Registered, but the directory is gone: nothing to capture.
 			continue
 		}
+		if lookup, ok := refusedLookup(err); ok {
+			// The folder that refused the lookup is where the links before it
+			// lead. One outside the checkout is not the checkout's: the
+			// worktree is outside in effect and, like an external worktree
+			// whose .git cannot be read, is left out.
+			if folder, inside := gitStripPrefix(filepath.Dir(lookup.Path), topLevel); inside {
+				problems = append(problems, fmt.Sprintf("%s: %v", gitJoin(folder, filepath.Base(lookup.Path)), lookup.Err))
+				if folder == "" {
+					folder = "./"
+				}
+				hidden[folder] = true
+			}
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s: %w", path, err)
 		}
-		if info, err := os.Stat(filepath.Join(directory, ".git")); directory == topLevel || err != nil || !info.Mode().IsRegular() {
+		if directory == topLevel {
+			continue
+		}
+		gitFile := filepath.Join(directory, ".git")
+		info, err := os.Stat(gitFile)
+		if err == nil && info.Mode().IsRegular() {
+			// Git opens the .git file it finds, as here; one it cannot read
+			// hides whether the worktree is ours.
+			var file *os.File
+			if file, err = os.Open(gitFile); err == nil {
+				err = file.Close()
+			}
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			// Reached past a link Git does not follow, so hidingWorktreeFolder
+			// did not see it, or the .git file cannot be read. Only a worktree
+			// in the checkout is named.
+			if relative, inside := gitStripPrefix(directory, topLevel); inside {
+				cause := err
+				if lookup, ok := errors.AsType[*fs.PathError](err); ok {
+					cause = lookup.Err
+				}
+				hidden[relative] = true
+				problems = append(problems, fmt.Sprintf("%s: %v", gitJoin(relative, ".git"), cause))
+			}
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		// A directory Git no longer reads as a repository is not one of ours.
@@ -2855,6 +2897,14 @@ func hidingWorktreeFolder(repository string, topLevel string, path string) (stri
 		cause = lookup.Err
 	}
 	return hidingFolder(err), fmt.Sprintf("%s: %v", gitFile, cause), true
+}
+
+// refusedLookup is the lookup that err, from core.Canonicalize, reports was
+// refused, with the links before it resolved. Git does not follow a link in a
+// checkout, so a worktree registered below one is where the link leads.
+func refusedLookup(err error) (*fs.PathError, bool) {
+	lookup, ok := errors.AsType[*fs.PathError](err)
+	return lookup, ok && errors.Is(lookup.Err, fs.ErrPermission)
 }
 
 // linkedWorktreeDirectoriesForHistory returns the absolute directories of

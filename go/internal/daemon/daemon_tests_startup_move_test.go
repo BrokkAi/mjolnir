@@ -639,7 +639,7 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	unmerged, err := store.RefuseStartupPrompt("recover-invalid", "unsupported image")
+	unmerged, err := store.RefuseStartupPrompt("recover-invalid", "unsupported image", l10n.Msg("%s", "unsupported image"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1200,6 +1200,35 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 				got := noticeTextsIn(state, l)
 				if !slices.Contains(got, want) || strings.Contains(want, refusal.Message()) {
 					t.Errorf("%s notices = %q, want %q", lang, got, want)
+				}
+			}
+			// The terminal reads the refusal from the stored outcome, which
+			// keeps the English reason for API clients and its words for the
+			// terminal's language.
+			outcomes, err := store.StartupPromptOutcomes(id, []string{action.CommandID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(outcomes[action.CommandID])
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := wiretypes.UnmarshalStartupPromptOutcomeJSON(encoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused, ok := decoded.(wiretypes.StartupPromptOutcomeRefused)
+			if !ok || refused.Reason != reason {
+				t.Fatalf("outcome = %#v, want reason %q", decoded, reason)
+			}
+			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
+				l := l10n.For(lang)
+				want := refusal.Words().In(l)
+				if path == "Move" {
+					want = l.F("Move failed before destination delivery: %s", want)
+				}
+				if got := refused.ReasonIn(l); got != want || strings.Contains(got, refusal.Message()) {
+					t.Errorf("%s outcome reason = %q, want %q", lang, got, want)
 				}
 			}
 		})

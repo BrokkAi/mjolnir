@@ -809,7 +809,7 @@ func TestAProbeThatPrintsSomethingElseIsAnError(t *testing.T) {
 	garbage := func() *workerTestExecutor {
 		return &workerTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 			if command.Purpose == "inspect worker launch state" {
-				return core.CommandOutput{Status: 1}, nil
+				return core.CommandOutput{Status: 1, Stdout: []byte("absent\n")}, nil
 			}
 			return commandOutputOf(0, "{\"startup\":{\"step\":\"start\"}--- worker.log", ""), nil
 		}}

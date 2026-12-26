@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -149,7 +150,7 @@ kind = "bare"
 		waitUntil(t, time.Now().Add(localSessionWait), 50*time.Millisecond, func() bool {
 			listing := session.mj("sessions", "--all", "--json")
 			return listing.Status.Success() && !strings.Contains(string(listing.Stdout), session.ID) &&
-				!exists(session.workerRoot) && (session.pid == 0 || !processExists(session.pid))
+				!exists(session.workerRoot) && (session.pid == 0 || !client.ProcessIsAlive(session.pid))
 		}, "the destroy left the session, its worker root %s or its worker %d", session.workerRoot, session.pid)
 	})
 	if !created.Status.Success() {

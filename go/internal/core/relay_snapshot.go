@@ -258,7 +258,10 @@ func RelayCommandIsRelayLocal(command RelayCommand) bool {
 }
 
 // RelayCommandNeedsRetryFinish reports whether a non-terminal duplicate
-// submit must still reach the worker so it can resume relay-local completion.
+// submit must still reach the worker. A current worker accepts and finishes
+// a relay-local command in one commit and answers the duplicate from its
+// journal; an older worker still running under this daemon may have
+// accepted it without finishing it, and finishes it on the duplicate.
 func RelayCommandNeedsRetryFinish(command RelayCommand) bool {
 	if RelayCommandIsRelayLocal(command) {
 		return true
@@ -649,6 +652,24 @@ func steeringEventNeedsFinalization(current *SteeringOperation, queuedPrompts it
 
 // QueuedRelayPrompt is the payload-free queue identity exposed in
 // attach/status responses.
+// ClearedQueuedPrompts is what the Clear accepted as clearCommandID removes:
+// the removable prompts queued before it was accepted, so finishing it late
+// never removes a prompt queued after it.
+func (s *RelaySnapshot) ClearedQueuedPrompts(clearCommandID string) []string {
+	cleared := []string{}
+	accepted := s.HandledCommands[clearCommandID].AcceptedOrdinal
+	for _, queued := range s.QueuedPrompts {
+		if !s.RemovableQueuedPrompt(queued.CommandID) {
+			continue
+		}
+		if handled, ok := s.HandledCommands[queued.CommandID]; ok && handled.AcceptedOrdinal > accepted {
+			continue
+		}
+		cleared = append(cleared, queued.CommandID)
+	}
+	return cleared
+}
+
 type QueuedRelayPrompt struct {
 	CommandID   string `json:"command_id"`
 	CreatedAtMs int64  `json:"created_at_ms"`

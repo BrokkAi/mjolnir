@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -182,7 +183,7 @@ func TestStalledLiveSyncCaptureIsStoppedWhenTheConnectionEnds(t *testing.T) {
 	for i, pid := range pids {
 		// The killed fixture's sleep is reparented; a zombie left for a PID 1
 		// that does not reap counts as gone.
-		wait(fmt.Sprintf("pid %d to exit", pid), func() bool { return acpTestsProcessIsGone(pid) })
+		wait(fmt.Sprintf("pid %d to exit", pid), func() bool { return !client.ProcessIsAlive(uint32(pid)) })
 		pids[i] = 0
 	}
 	empty()

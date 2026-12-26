@@ -1886,7 +1886,7 @@ func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID s
 	switch decoded.(type) {
 	case nil, store.StartupStepPrompt:
 		refusal, err := blocking(ctx, func() (*store.StartupRefusal, error) {
-			return store.RefuseStartupPrompt(step.CommandID, reason)
+			return store.RefuseStartupPrompt(step.CommandID, reason, words)
 		})
 		if err != nil || refusal == nil {
 			return err == nil, err

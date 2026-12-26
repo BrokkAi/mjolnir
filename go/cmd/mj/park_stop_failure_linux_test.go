@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -41,7 +42,7 @@ func TestASessionRecoversWhenTheStopOfItsParkFails(t *testing.T) {
 		return exists(program + ".stop-failed")
 	}, "the session was not parked")
 	waitUntil(t, time.Now().Add(localSessionWait), 50*time.Millisecond, func() bool {
-		return !processExists(session.pid)
+		return !client.ProcessIsAlive(session.pid)
 	}, "the worker %d agreed to a park, was not stopped, and stayed", session.pid)
 	first := session.pid
 
@@ -59,7 +60,7 @@ func TestASessionRecoversWhenTheStopOfItsParkFails(t *testing.T) {
 		var record struct {
 			Pid uint32 `json:"pid"`
 		}
-		if err != nil || json.Unmarshal(body, &record) != nil || record.Pid == 0 || record.Pid == first || !processExists(record.Pid) {
+		if err != nil || json.Unmarshal(body, &record) != nil || record.Pid == 0 || record.Pid == first || !client.ProcessIsAlive(record.Pid) {
 			return false
 		}
 		settled = "running"

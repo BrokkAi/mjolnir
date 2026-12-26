@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -111,7 +112,7 @@ func TestNothingAnAntigravityQuotaCheckStartedOutlivesIt(t *testing.T) {
 				t.Fatal(err)
 			}
 			deadline := time.Now().Add(30 * time.Second)
-			for processRuns(started.guard) {
+			for client.ProcessIsAlive(uint32(started.guard)) {
 				if !time.Now().Before(deadline) {
 					t.Fatalf("the guard outlived the daemon: %+v", started)
 				}
@@ -278,7 +279,7 @@ func startedByAntigravityCheck(t *testing.T, root string) *antigravityCheckProce
 
 func (p *antigravityCheckProcesses) expectRunning(t *testing.T) {
 	t.Helper()
-	if err := syscall.Kill(-p.agy, 0); err != nil || !processRuns(p.guard) {
+	if err := syscall.Kill(-p.agy, 0); err != nil || !client.ProcessIsAlive(uint32(p.guard)) {
 		t.Fatalf("not everything runs: %+v: %v", p, err)
 	}
 }
@@ -291,18 +292,4 @@ func (p *antigravityCheckProcesses) expectGone(t *testing.T) {
 		t.Fatalf("a process of agy's group outlived the guard: %+v", p)
 	}
 	p.gone = true
-}
-
-// processRuns is whether pid exists and is not a zombie: whoever inherits an
-// orphan may be slow to reap it. It reads /proc where there is one, because ps
-// takes longer than a process that was just killed.
-func processRuns(pid int) bool {
-	if processIsGone(pid) {
-		return false
-	}
-	if stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); err == nil {
-		return !strings.HasPrefix(string(stat[strings.LastIndex(string(stat), ")")+1:]), " Z")
-	}
-	state, err := exec.Command("ps", "-o", "stat=", "-p", strconv.Itoa(pid)).Output()
-	return err == nil && !strings.HasPrefix(strings.TrimSpace(string(state)), "Z")
 }
