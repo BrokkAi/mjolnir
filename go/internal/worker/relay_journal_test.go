@@ -2013,7 +2013,7 @@ func TestSeedAssessmentContextFlushesBufferedTextBeforeCursorCheck(t *testing.T)
 	}
 	seedContext := core.DefaultContextHistory()
 	seedContext.User("seed-prompt-1", []acpschema.ContentBlock{journalTestTextBlock("hello")})
-	seedContext.Assistant(nil, staleCursor.Ordinal, "older reply")
+	seedContext.Assistant(nil, staleCursor.Ordinal, "older reply", true)
 	rejected := relay.Handle(relayRequest("seed-stale-cursor", core.RelayRequestSubmit{
 		CommandID: "seed-assessment-stale",
 		Command: core.RelayCommandSeedAssessmentContext{

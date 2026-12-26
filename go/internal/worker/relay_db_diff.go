@@ -94,6 +94,7 @@ var relayDBParts = []relayDBPart{
 		{"last_reply_item_known", func(s *core.RelaySnapshot) any { return s.LastReplyItemKnown }},
 		{"reply_escape_item", func(s *core.RelaySnapshot) any { return s.ReplyEscapeItem }},
 		{"reply_escape", func(s *core.RelaySnapshot) any { return s.ReplyEscape }},
+		{"reply_escapes", func(s *core.RelaySnapshot) any { return s.ReplyEscapes }},
 
 		{"message_stream", func(s *core.RelaySnapshot) any { return s.MessageStream }},
 		{"completed_reply_message", func(s *core.RelaySnapshot) any { return s.CompletedReplyMessage }},

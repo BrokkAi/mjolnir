@@ -825,7 +825,9 @@ func (r *DurableRelay) prepareHandbackCheck(report string) (*PreparedHandbackChe
 	context := core.DeepClone(*checks.Context)
 	context.CloseAssistant()
 	reportID := "handback-report"
-	context.Assistant(&reportID, r.snapshot.LatestOrdinal, report)
+	context.Assistant(&reportID, r.snapshot.LatestOrdinal, report, !core.VisibleTextBlank(report))
+	// The classifier proxy refuses the writer's own state.
+	context = context.WithoutWriterState()
 	facts := r.ActivityFacts()
 	evidence := r.turnContext.Evidence(*r.verdictHarness, core.TurnPhaseReplied, &facts, core.EpochMillis())
 	// The report goes whole into the authorization history above; the tail

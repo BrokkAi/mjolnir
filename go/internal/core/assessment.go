@@ -462,16 +462,24 @@ type ContextHistory struct {
 	Messages                []EvidenceMessage `json:"messages"`
 	AuthorizationComplete   bool              `json:"authorization_complete"`
 	AssistantHistoryOmitted bool              `json:"assistant_history_omitted"`
-	OpenAssistantID         *string           `json:"open_assistant_id"`
-	// PendingAssistantID names a reply that draws nothing so far
-	// (VisibleTextBlank). It takes an entry only once it draws something,
-	// as in the evidence the daemon rebuilds; until then it has no place in
-	// Messages and OpenAssistantID keeps naming the last reply with one.
-	// PendingAssistantText is its text, trimmed as an entry's is, so the
-	// entry becomes TrimMiddle of the whole reply however it was chunked.
-	// PendingAssistantEscape is the escape sequence the text leaves open
-	// (trailingOpenEscape), from which the next chunk's blankness is
-	// decided: the trimmed text cannot tell, its marker is visible.
+	// OpenAssistantID names the reply that last drew text in the open
+	// replies, the turn's completed reply. Its entry need not be the last
+	// one: a reply resumed after another keeps its place.
+	OpenAssistantID *string `json:"open_assistant_id"`
+	// OpenReplies is every reply written since the last user message, close
+	// or set-aside, in the order each began. The transcript joins every
+	// fragment of one id into one item where the reply began, so text of a
+	// reply listed here continues its entry wherever it is. The entries of
+	// the replies listed with one are the last entries of Messages, in this
+	// order. A reply that draws nothing so far takes no entry, as in the
+	// evidence the daemon rebuilds; its text waits here, trimmed as an
+	// entry's is, and its entry goes where the reply began once it draws.
+	OpenReplies []OpenReply `json:"open_replies,omitempty"`
+	// PendingAssistantID and PendingAssistantText are a reply that drew
+	// nothing as builds before #3072 stored it, the only one, before any
+	// other open reply. The next write adopts them into OpenReplies.
+	// PendingAssistantEscape is no longer read: the relay decides whether a
+	// chunk draws (ReplyEscapes).
 	PendingAssistantID     string `json:"pending_assistant_id,omitempty"`
 	PendingAssistantText   string `json:"pending_assistant_text,omitempty"`
 	PendingAssistantEscape string `json:"pending_assistant_escape,omitempty"`
@@ -508,6 +516,29 @@ func (h *ContextHistory) UnmarshalJSON(data []byte) error {
 	*h = ContextHistory(decoded)
 	return nil
 }
+
+// OpenReply is one reply of ContextHistory.OpenReplies.
+type OpenReply struct {
+	ID string `json:"id"`
+	// Text is what the reply wrote while it drew nothing; empty once it has
+	// an entry.
+	Text  string         `json:"text,omitempty"`
+	State OpenReplyState `json:"state,omitempty"`
+}
+
+// OpenReplyState is where an open reply's text is.
+type OpenReplyState string
+
+const (
+	// OpenReplyPending: the reply drew nothing so far; its text is in Text.
+	OpenReplyPending OpenReplyState = ""
+	// OpenReplyEntry: the reply has an entry in Messages.
+	OpenReplyEntry OpenReplyState = "entry"
+	// OpenReplyOmitted: the reply's entry gave way to the budget, or would
+	// sit before one that did. The daemon omits it too, so its further text
+	// is dropped rather than starting a new entry.
+	OpenReplyOmitted OpenReplyState = "omitted"
+)
 
 func DefaultContextHistory() ContextHistory {
 	return ContextHistory{Messages: []EvidenceMessage{}, AuthorizationComplete: true}
@@ -652,14 +683,12 @@ func (h *ContextHistory) assistantBytes() int {
 	return total
 }
 
-// evictOldestAssistant evicts the oldest assistant entry that is not the one
-// being written. Returns false when none remains.
-func (h *ContextHistory) evictOldestAssistant() bool {
-	protected := h.OpenAssistantID
-	index := slices.IndexFunc(h.Messages, func(m EvidenceMessage) bool {
-		return m.Role == "assistant" && (protected == nil || m.ID != *protected)
-	})
-	if index < 0 {
+// evictOldestAssistant evicts the oldest assistant entry, but not the last
+// entry when keepLast is set: the daemon's evidence keeps the newest replies
+// by where each began, the final one always. Returns false when none remains.
+func (h *ContextHistory) evictOldestAssistant(keepLast bool) bool {
+	index := slices.IndexFunc(h.Messages, func(m EvidenceMessage) bool { return m.Role == "assistant" })
+	if index < 0 || keepLast && index == len(h.Messages)-1 {
 		return false
 	}
 	if index+1 == len(h.Messages) {
@@ -671,8 +700,9 @@ func (h *ContextHistory) evictOldestAssistant() bool {
 }
 
 // removeEntry removes one stored entry. All removals go through here or
-// drainFront so SetAsideThrough keeps naming the same entries.
+// drainFront so SetAsideThrough and OpenReplies keep naming the same entries.
 func (h *ContextHistory) removeEntry(i int) {
+	h.omitOpenEntries(i, i+1)
 	h.Messages = append(h.Messages[:i], h.Messages[i+1:]...)
 	if h.SetAsideThrough != nil && i < *h.SetAsideThrough {
 		fence := *h.SetAsideThrough - 1
@@ -682,12 +712,53 @@ func (h *ContextHistory) removeEntry(i int) {
 }
 
 func (h *ContextHistory) drainFront(end int) {
+	h.omitOpenEntries(0, end)
 	h.Messages = append(h.Messages[:0], h.Messages[end:]...)
 	if h.SetAsideThrough != nil {
 		fence := max(*h.SetAsideThrough-end, 0)
 		h.SetAsideThrough = &fence
 	}
 	h.checkFence()
+}
+
+// omitOpenEntries marks the open replies whose entries are Messages[from:to],
+// about to be removed, as omitted, and with them every reply begun before
+// them that has no entry yet: the daemon's evidence, read newest first,
+// leaves out every reply older than one that did not fit.
+func (h *ContextHistory) omitOpenEntries(from, to int) {
+	if len(h.OpenReplies) == 0 {
+		return
+	}
+	// The open replies' entries end Messages, in the replies' order.
+	position := len(h.Messages) - h.openEntriesAfter(-1)
+	last := -1
+	for j := range h.OpenReplies {
+		if h.OpenReplies[j].State != OpenReplyEntry {
+			continue
+		}
+		if position >= from && position < to {
+			h.OpenReplies[j].State = OpenReplyOmitted
+			last = j
+		}
+		position++
+	}
+	for j := range last {
+		if r := &h.OpenReplies[j]; r.State == OpenReplyPending {
+			r.State, r.Text = OpenReplyOmitted, ""
+		}
+	}
+}
+
+// openEntriesAfter counts the open replies after OpenReplies[j] that have
+// an entry.
+func (h *ContextHistory) openEntriesAfter(j int) int {
+	count := 0
+	for _, r := range h.OpenReplies[j+1:] {
+		if r.State == OpenReplyEntry {
+			count++
+		}
+	}
+	return count
 }
 
 // checkFence is a debug assertion in Rust; it panics here.
@@ -769,7 +840,7 @@ func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock,
 	}
 	// Assistant entries make room; the wire cap counts both roles. Fewer than
 	// MaxMessages - 1 user entries remain, so this always succeeds.
-	for len(h.Messages) >= MaxMessages && h.evictOldestAssistant() {
+	for len(h.Messages) >= MaxMessages && h.evictOldestAssistant(false) {
 	}
 	h.Messages = append(h.Messages, EvidenceMessage{ID: "user:" + id, Role: "user", Text: trimmed})
 	return true
@@ -781,8 +852,10 @@ func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock,
 // elicitation arrives mid-turn and ends the current reply (throughOpen
 // true): the open message is set aside too, and the next chunk starts a new
 // entry. OpenAssistantID is unchanged, so the reply keeps one identity for
-// the question message.
+// the question message. Text continues only an entry outside the fence;
+// replies that drew nothing keep their place after it.
 func (h *ContextHistory) SetAsideReplies(throughOpen bool) {
+	h.adoptLegacyReplies()
 	n := len(h.Messages)
 	openAtEnd := n > 0 && h.Messages[n-1].Role == "assistant" &&
 		h.OpenAssistantID != nil && h.Messages[n-1].ID == *h.OpenAssistantID
@@ -791,21 +864,88 @@ func (h *ContextHistory) SetAsideReplies(throughOpen bool) {
 		fence = n - 1
 	}
 	h.SetAsideThrough = &fence
-	if throughOpen {
-		// The pending reply keeps its id, as the open one does.
-		h.PendingAssistantText, h.PendingAssistantEscape = "", ""
+	replies := []OpenReply{}
+	for _, r := range h.OpenReplies {
+		switch {
+		case r.State == OpenReplyPending && throughOpen:
+			// The pending reply keeps its id, as the open one does.
+			replies = append(replies, OpenReply{ID: r.ID})
+		case r.State == OpenReplyPending,
+			r.State == OpenReplyEntry && fence < n && r.ID == *h.OpenAssistantID:
+			replies = append(replies, r)
+		default:
+		}
 	}
+	h.setOpenReplies(replies)
 }
 
-// CloseAssistant ends the open reply: the next text starts a new entry, and
-// a pending reply that drew nothing goes with it.
+// CloseAssistant ends the open replies: the next text starts a new entry,
+// and a reply that drew nothing goes with them.
 func (h *ContextHistory) CloseAssistant() {
 	h.OpenAssistantID = nil
-	h.clearPendingAssistant()
+	h.OpenReplies = nil
+	h.clearLegacyPending()
 }
 
-func (h *ContextHistory) clearPendingAssistant() {
+// ForgetUndrawnReplies drops the replies that drew nothing so far, and those
+// whose entries gave way, when a turn starts: the relay forgets the escape
+// sequences their text left open (RelaySnapshot.ReplyEscapes), so their
+// text could no longer be judged. Replies with an entry still continue it.
+func (h *ContextHistory) ForgetUndrawnReplies() {
+	h.adoptLegacyReplies()
+	replies := []OpenReply{}
+	for _, r := range h.OpenReplies {
+		if r.State == OpenReplyEntry {
+			replies = append(replies, r)
+		}
+	}
+	h.setOpenReplies(replies)
+}
+
+// setOpenReplies stores a new list rather than editing the old one, which
+// published copies of the history may share; empty is nil.
+func (h *ContextHistory) setOpenReplies(replies []OpenReply) {
+	if len(replies) == 0 {
+		replies = nil
+	}
+	h.OpenReplies = replies
+}
+
+func (h *ContextHistory) clearLegacyPending() {
 	h.PendingAssistantID, h.PendingAssistantText, h.PendingAssistantEscape = "", "", ""
+}
+
+// adoptLegacyReplies reads the open reply a build before #3072 stored: the
+// open reply's entry, when it ends Messages outside the fence, and the one
+// reply that drew nothing, which began after it.
+func (h *ContextHistory) adoptLegacyReplies() {
+	if len(h.OpenReplies) > 0 {
+		return
+	}
+	fence := 0
+	if h.SetAsideThrough != nil {
+		fence = *h.SetAsideThrough
+	}
+	var replies []OpenReply
+	if n := len(h.Messages); h.OpenAssistantID != nil && n > fence &&
+		h.Messages[n-1].Role == "assistant" && h.Messages[n-1].ID == *h.OpenAssistantID {
+		replies = append(replies, OpenReply{ID: *h.OpenAssistantID, State: OpenReplyEntry})
+	}
+	if h.PendingAssistantID != "" {
+		replies = append(replies, OpenReply{ID: h.PendingAssistantID, Text: h.PendingAssistantText})
+	}
+	h.clearLegacyPending()
+	h.setOpenReplies(replies)
+}
+
+// WithoutWriterState is the history without the state only its writer reads:
+// the open replies (and their legacy form). The classifier proxy refuses
+// any other member.
+func (h *ContextHistory) WithoutWriterState() ContextHistory {
+	view := *h
+	view.OpenReplies = nil
+	view.clearLegacyPending()
+	return view
 }
 
 // ReaderView is the history as readers must see it. It is stored as written
@@ -838,10 +978,9 @@ func (h *ContextHistory) ReaderView() ContextHistory {
 			messages = append(messages, *m)
 		}
 	}
-	view := *h
+	view := h.WithoutWriterState()
 	view.Messages = messages
 	view.SetAsideThrough = nil
-	view.clearPendingAssistant()
 	if h.OpenAssistantID != nil {
 		open := *h.OpenAssistantID
 		view.OpenAssistantID = &open
@@ -849,55 +988,65 @@ func (h *ContextHistory) ReaderView() ContextHistory {
 	return view
 }
 
-func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) {
+// Assistant adds a text chunk of reply id (nil when the chunk names none).
+// draws is whether the chunk draws anything (VisibleTextBlank) once the
+// escape sequence its reply's text left open continues into it; the relay
+// decides it (RelaySnapshot.ReplyEscapes).
+func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string, draws bool) {
+	h.adoptLegacyReplies()
+	// Text that names no reply continues the newest reply that drew nothing,
+	// else the open one, as the transcript continues its newest open stream.
+	pending := -1
+	for j, r := range h.OpenReplies {
+		if r.State == OpenReplyPending {
+			pending = j
+		}
+	}
 	var resolved string
 	switch {
 	case id != nil:
 		resolved = *id
-	case h.PendingAssistantID != "":
-		resolved = h.PendingAssistantID
+	case pending >= 0:
+		resolved = h.OpenReplies[pending].ID
 	case h.OpenAssistantID != nil:
 		resolved = *h.OpenAssistantID
 	default:
 		resolved = fmt.Sprintf("agent:%d", ordinal)
 	}
-	// Text continues the open message only while that message is the last
-	// entry and outside the fence; after an answered elicitation it starts a
-	// new entry that shares the reply's id.
-	fence := 0
-	if h.SetAsideThrough != nil {
-		fence = *h.SetAsideThrough
-	}
-	lastIndex := len(h.Messages) - 1
-	if h.OpenAssistantID != nil && *h.OpenAssistantID == resolved &&
-		lastIndex >= 0 && lastIndex >= fence &&
-		h.Messages[lastIndex].Role == "assistant" && h.Messages[lastIndex].ID == resolved {
-		last := &h.Messages[lastIndex]
-		appendTrimmed(&last.Text, text)
-		h.clearPendingAssistant()
+	j := slices.IndexFunc(h.OpenReplies, func(r OpenReply) bool { return r.ID == resolved })
+	if j < 0 {
+		h.setOpenReplies(append(slices.Clone(h.OpenReplies), OpenReply{ID: resolved}))
+		j = len(h.OpenReplies) - 1
 	} else {
+		h.OpenReplies = slices.Clone(h.OpenReplies)
+	}
+	reply := &h.OpenReplies[j]
+	switch reply.State {
+	case OpenReplyOmitted:
+	case OpenReplyEntry:
+		appendTrimmed(&h.Messages[len(h.Messages)-1-h.openEntriesAfter(j)].Text, text)
+	case OpenReplyPending:
 		// A reply that draws nothing so far is no message yet: it takes no
 		// entry, no budget and no place under MaxMessages.
-		reply, escape := "", ""
-		if h.PendingAssistantID == resolved {
-			reply, escape = h.PendingAssistantText, h.PendingAssistantEscape
-		}
-		appendTrimmed(&reply, text)
-		if VisibleTextBlank(escape + text) {
-			h.PendingAssistantID, h.PendingAssistantText = resolved, reply
-			h.PendingAssistantEscape = trailingOpenEscape(escape + text)
+		appendTrimmed(&reply.Text, text)
+		if !draws {
 			return
 		}
-		h.clearPendingAssistant()
-		h.FinalReplyOmitted = false
-		h.Messages = append(h.Messages, EvidenceMessage{ID: resolved, Role: "assistant", Text: reply})
+		at := len(h.Messages) - h.openEntriesAfter(j)
+		if at == len(h.Messages) {
+			h.FinalReplyOmitted = false
+		}
+		h.Messages = slices.Insert(h.Messages, at, EvidenceMessage{ID: resolved, Role: "assistant", Text: reply.Text})
+		reply.Text, reply.State = "", OpenReplyEntry
 	}
-	h.OpenAssistantID = &resolved
-	// Oldest assistant entries give way to the byte budget and the wire cap;
-	// the entry being written is never evicted, and user entries are never
-	// evicted here. A history an earlier build stored over the cap stays over
-	// it until its next user message (#1845).
-	for (h.assistantBytes() > AssistantBytes || len(h.Messages) > MaxMessages) && h.evictOldestAssistant() {
+	if draws {
+		h.OpenAssistantID = &resolved
+	}
+	// Oldest assistant entries give way to the byte budget and the wire cap,
+	// as in the daemon's evidence: the last entry is never evicted, and user
+	// entries are never evicted here. A history an earlier build stored over
+	// the cap stays over it until its next user message (#1845).
+	for (h.assistantBytes() > AssistantBytes || len(h.Messages) > MaxMessages) && h.evictOldestAssistant(true) {
 	}
 }
 
@@ -956,6 +1105,9 @@ type Checkpoint struct {
 	LastReplyItemKnown   bool   `json:"last_reply_item_known,omitempty"`
 	ReplyEscapeItem      string `json:"reply_escape_item,omitempty"`
 	ReplyEscape          string `json:"reply_escape,omitempty"`
+	// ReplyEscapes is RelaySnapshot.ReplyEscapes; checkpoints from before
+	// #3072 carry the two fields above instead.
+	ReplyEscapes map[string]string `json:"reply_escapes,omitempty"`
 
 	PendingRatings   map[string]SharedSnapshot[TurnAssessment] `json:"pending_ratings,omitempty"`
 	PublishedRatings map[string]MessagePosition                `json:"published_ratings,omitempty"`

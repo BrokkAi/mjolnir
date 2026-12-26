@@ -7,6 +7,7 @@ package core
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -239,7 +240,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 		s.parkQuestionWorked(event.ParkWork)
 	}
 	oldID, oldOrdinal, oldKnown := s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown
-	oldEscapeItem, oldEscape := s.ReplyEscapeItem, s.ReplyEscape
+	oldEscapeItem, oldEscape, oldEscapes := s.ReplyEscapeItem, s.ReplyEscape, maps.Clone(s.ReplyEscapes)
 	if ClosesAssistantMessage(update) {
 		s.closeUnnamedReplyEscape()
 	}
@@ -274,7 +275,8 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 			if item == "" && chunk.MessageID != nil {
 				item = "agent:" + string(*chunk.MessageID)
 			}
-			if s.continueReplyText(item, chunk.Content.Text.Text) && s.Execution != RelayExecutionStateIdle {
+			draws := s.continueReplyText(item, chunk.Content.Text.Text)
+			if draws && s.Execution != RelayExecutionStateIdle {
 				if event.RatingItem != "" {
 					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.RatingItem, ordinal, true
 				} else if chunk.MessageID != nil {
@@ -298,7 +300,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 			}
 			text := chunk.Content.Text.Text
 			editAssessmentContext(snapshot, func(context *ContextHistory) {
-				context.Assistant(messageID, ordinal, text)
+				context.Assistant(messageID, ordinal, text, draws)
 			})
 		}
 	}
@@ -308,22 +310,40 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 		s.queueMessage()
 	}
 	return oldID != s.LastReplyItemID || oldOrdinal != s.LastReplyItemOrdinal || oldKnown != s.LastReplyItemKnown ||
-		oldEscapeItem != s.ReplyEscapeItem || oldEscape != s.ReplyEscape || event.RatingItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
+		oldEscapeItem != s.ReplyEscapeItem || oldEscape != s.ReplyEscape || !maps.Equal(oldEscapes, s.ReplyEscapes) || event.RatingItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
 }
 
 // continueReplyText adds a text chunk of reply item ("" when it has no name)
-// and reports whether the chunk draws anything (VisibleTextBlank). An escape
-// sequence the reply's text left open continues into the chunk, so a reply is
-// judged the same however it was split into chunks.
+// and reports whether the chunk draws anything (ReplyChunkDraws). This is
+// the one decision of whether a chunk draws: the assessment history takes
+// it from here.
 func (s *RelaySnapshot) continueReplyText(item, text string) bool {
-	if s.ReplyEscapeItem == item {
-		text = s.ReplyEscape + text
+	s.adoptLegacyReplyEscape()
+	draws, open := ReplyChunkDraws(s.ReplyEscapes[item], text)
+	if open == s.ReplyEscapes[item] {
+		return draws
 	}
-	s.ReplyEscapeItem, s.ReplyEscape = item, trailingOpenEscape(text)
-	if s.ReplyEscape == "" {
-		s.ReplyEscapeItem = ""
+	escapes := maps.Clone(s.ReplyEscapes)
+	if open == "" {
+		delete(escapes, item)
+	} else {
+		if escapes == nil {
+			escapes = map[string]string{}
+		}
+		escapes[item] = open
 	}
-	return !VisibleTextBlank(text)
+	s.setReplyEscapes(escapes)
+	return draws
+}
+
+// ReplyChunkDraws says whether a text chunk of a reply draws anything
+// (VisibleTextBlank) when the reply's text so far leaves escape sequence open
+// open ("" when none), and which sequence the reply leaves open after it.
+// The open sequence continues into the chunk, so a reply is judged the same
+// however it was split into chunks.
+func ReplyChunkDraws(open, text string) (bool, string) {
+	text = open + text
+	return !VisibleTextBlank(text), trailingOpenEscape(text)
 }
 
 // closeUnnamedReplyEscape ends a reply without a name: the transcript starts
@@ -331,9 +351,50 @@ func (s *RelaySnapshot) continueReplyText(item, text string) bool {
 // does not continue into it. A named reply keeps its escape, because the
 // transcript joins every fragment of one provider id.
 func (s *RelaySnapshot) closeUnnamedReplyEscape() {
-	if s.ReplyEscapeItem == "" {
-		s.ReplyEscape = ""
+	s.adoptLegacyReplyEscape()
+	if _, ok := s.ReplyEscapes[""]; ok {
+		escapes := maps.Clone(s.ReplyEscapes)
+		delete(escapes, "")
+		s.setReplyEscapes(escapes)
 	}
+}
+
+// forgetReplyEscapes ends every reply's open escape sequence when a turn
+// starts or the context is cleared, which bounds ReplyEscapes by one turn.
+// The assessment history forgets the text of replies that drew nothing with
+// them: it could no longer be judged.
+func (s *RelaySnapshot) forgetReplyEscapes() {
+	s.ReplyEscapeItem, s.ReplyEscape, s.ReplyEscapes = "", "", nil
+	if context := s.AssessmentContext; context != nil && (context.PendingAssistantID != "" ||
+		slices.ContainsFunc(context.OpenReplies, func(r OpenReply) bool { return r.State != OpenReplyEntry })) {
+		editAssessmentContext(s, (*ContextHistory).ForgetUndrawnReplies)
+	}
+}
+
+// adoptLegacyReplyEscape moves the single escape a build before #3072
+// stored into ReplyEscapes.
+func (s *RelaySnapshot) adoptLegacyReplyEscape() {
+	if s.ReplyEscapeItem == "" && s.ReplyEscape == "" {
+		return
+	}
+	escapes := maps.Clone(s.ReplyEscapes)
+	if escapes == nil {
+		escapes = map[string]string{}
+	}
+	if s.ReplyEscape != "" {
+		escapes[s.ReplyEscapeItem] = s.ReplyEscape
+	}
+	s.ReplyEscapeItem, s.ReplyEscape = "", ""
+	s.setReplyEscapes(escapes)
+}
+
+// setReplyEscapes stores a new map rather than editing the old one, which a
+// checkpoint being written may share; empty is nil.
+func (s *RelaySnapshot) setReplyEscapes(escapes map[string]string) {
+	if len(escapes) == 0 {
+		escapes = nil
+	}
+	s.ReplyEscapes = escapes
 }
 
 func (s *RelaySnapshot) ApplyElicitationRequested(request *ElicitationRequest) {

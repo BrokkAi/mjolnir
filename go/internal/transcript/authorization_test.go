@@ -134,7 +134,7 @@ func TestEvidenceSkipsPromptsThatDrawNothingBeforeTheBudget(t *testing.T) {
 			live.User(fmt.Sprint(i), []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: text}}})
 		} else {
 			id := fmt.Sprintf("%s:%d", role, i)
-			live.Assistant(&id, uint64(i), text)
+			live.Assistant(&id, uint64(i), text, !core.VisibleTextBlank(text))
 		}
 	}
 	if got := live.Evidence(); !reflect.DeepEqual(got, e) {
@@ -182,9 +182,12 @@ func TestEvidenceSkipsRepliesThatDrawNothing(t *testing.T) {
 			live.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: chunks[0]}}})
 		} else {
 			agent := core.TranscriptBodyAgent{}
+			open := ""
 			for _, chunk := range chunks {
 				agent.Chunks = append(agent.Chunks, transcriptTestJSON(map[string]any{"content": map[string]any{"type": "text", "text": chunk}}))
-				live.Assistant(&id, ordinal, chunk)
+				var draws bool
+				draws, open = core.ReplyChunkDraws(open, chunk)
+				live.Assistant(&id, ordinal, chunk, draws)
 				saved, err := json.Marshal(live)
 				if err != nil {
 					t.Fatal(err)
@@ -222,9 +225,11 @@ func TestEvidenceSkipsRepliesThatDrawNothing(t *testing.T) {
 	for _, chunks := range [][]string{{osc, "bbb\x1b\\Done."}, {osc, "bbb\x1b", "\\Done."}} {
 		live := core.DefaultContextHistory()
 		live.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Set the title."}}})
-		id := "assistant:1"
+		id, open := "assistant:1", ""
 		for _, chunk := range chunks {
-			live.Assistant(&id, 1, chunk)
+			var draws bool
+			draws, open = core.ReplyChunkDraws(open, chunk)
+			live.Assistant(&id, 1, chunk, draws)
 		}
 		got := live.Evidence()
 		if err := got.Validate(); err != nil || len(got.Messages) != 2 ||

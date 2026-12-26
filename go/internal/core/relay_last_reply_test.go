@@ -1,7 +1,9 @@
 package core
 
 import (
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"testing"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -260,4 +262,53 @@ func TestRelayLastReplyUnnamedEscapeEndsWithItsReply(t *testing.T) {
 			t.Fatalf("reply = %q at %d, want agent:A at 3", s.LastReplyItemID, s.LastReplyItemOrdinal)
 		}
 	})
+}
+
+// A relay snapshot and history stored by a build before #3072 hold one
+// reply's open escape and one reply that drew nothing. The next chunks read
+// them as that build would have, and resumed replies then join their
+// entries.
+func TestRelayAdoptsTheSingleReplyStateOfEarlierBuilds(t *testing.T) {
+	stored := NewRelaySnapshot("s")
+	stored.Execution = RelayExecutionStateRunning
+	stored.LastReplyItemID, stored.LastReplyItemOrdinal, stored.LastReplyItemKnown = "agent:A", 3, true
+	stored.ReplyEscapeItem, stored.ReplyEscape = "agent:B", "\x1b]"
+	history := DefaultContextHistory()
+	history.User("0", []acpschema.ContentBlock{credentialsTextBlock("Fix it.")})
+	open := "A"
+	history.Messages = append(history.Messages, EvidenceMessage{ID: "A", Role: "assistant", Text: "answer"})
+	history.OpenAssistantID = &open
+	history.PendingAssistantID, history.PendingAssistantText, history.PendingAssistantEscape = "B", "\x1b]0;ti", "\x1b]"
+	stored.AssessmentContext = &history
+	saved, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s RelaySnapshot
+	if err := json.Unmarshal(saved, &s); err != nil {
+		t.Fatal(err)
+	}
+	send := func(id, text string, ordinal uint64) {
+		t.Helper()
+		messageID := acpschema.MessageId(id)
+		event := RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: &messageID, Content: credentialsTextBlock(text)}}}
+		if _, err := s.ApplySessionUpdate(&event, ordinal, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send("B", "tle\x07", 5)
+	if s.LastReplyItemID != "agent:A" || s.LastReplyItemOrdinal != 3 || len(s.AssessmentContext.Messages) != 2 {
+		t.Fatalf("the end of B's title drew: reply %q at %d, history %q", s.LastReplyItemID, s.LastReplyItemOrdinal, s.AssessmentContext.Messages)
+	}
+	send("B", "Done.", 6)
+	send("A", " More.", 7)
+	want := []EvidenceMessage{
+		{ID: "user:0", Role: "user", Text: "Fix it."},
+		{ID: "A", Role: "assistant", Text: "answer More."},
+		{ID: "B", Role: "assistant", Text: "\x1b]0;title\x07Done."},
+	}
+	if got := s.AssessmentContext.Messages; !reflect.DeepEqual(got, want) || s.LastReplyItemID != "agent:A" ||
+		s.ReplyEscapeItem != "" || s.ReplyEscape != "" || s.AssessmentContext.PendingAssistantID != "" {
+		t.Fatalf("history %q, reply %q, legacy escape %q %q", got, s.LastReplyItemID, s.ReplyEscapeItem, s.ReplyEscape)
+	}
 }
