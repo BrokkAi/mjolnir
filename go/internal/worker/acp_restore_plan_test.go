@@ -28,6 +28,9 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 	}{
 		{"Codex", []core.RelayCommand{codexPlan}, "plan"},
 		{"SetConfig", []core.RelayCommand{plan}, "plan"},
+		// The bridge is sent the listed value a request matches without regard
+		// to case, and the archive must keep that value.
+		{"CodexOtherCase", []core.RelayCommand{core.RelayCommandSetConfig{Key: "collaboration_mode", Value: "PLAN"}}, "plan"},
 		{"PlanUnavailable", []core.RelayCommand{codexPlan}, "default"},
 		{"PlanRefused", []core.RelayCommand{plan}, "auto"},
 		{"PlanNotApplied", []core.RelayCommand{plan}, "auto"},
@@ -59,7 +62,7 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 				harness = core.HarnessKindGrok
 				source = strings.ReplaceAll(source, ",'modes':modes()", "")
 			}
-			if tc.commands[0] == codexPlan {
+			if command, ok := tc.commands[0].(core.RelayCommandSetConfig); ok && command.Key == codexPlan.Key {
 				harness = core.HarnessKindCodex
 				source = codexPlanSource(source)
 			}
