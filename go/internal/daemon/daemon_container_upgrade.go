@@ -405,14 +405,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 					}
 					if template, ok := current.Config.Targets[validated.Baseline.TargetTemplateID]; ok {
 						if host, hosted := core.MountHistoryHost(template); hosted {
-							if settings.MountHistory != nil {
-								if err := store.ReplaceMountHistory(host, *settings.MountHistory); err != nil {
-									return store.SessionRestartIntent{}, err
-								}
-							}
-							if err := store.RememberMountSources(host, settings.Mounts); err != nil {
-								return store.SessionRestartIntent{}, err
-							}
+							validated.MountHistoryHost = &host
 						}
 					}
 				}

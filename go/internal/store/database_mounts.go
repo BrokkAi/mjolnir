@@ -28,31 +28,6 @@ func RememberMountSources(host string, mounts []core.AdditionalMount) error {
 	return err
 }
 
-func ReplaceMountHistory(host string, sources []string) error {
-	sources = slices.Clone(sources)
-	_, err := submitDatabaseWrite("replace_mount_history", func(*Connection) (struct{}, error) {
-		return struct{}{}, replaceMountHistoryIn(DatabasePath(), host, sources)
-	})
-	return err
-}
-
-func replaceMountHistoryIn(path, host string, sources []string) error {
-	connection, err := open(path)
-	if err != nil {
-		return err
-	}
-	defer connection.Close()
-	tx, err := connection.BeginWith(TransactionImmediate)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err := writeMountHistory(tx, host, sources); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 func writeMountHistory(tx *Transaction, host string, sources []string) error {
 	if _, err := tx.Exec("DELETE FROM mount_history WHERE host = ?1", host); err != nil {
 		return err
@@ -111,6 +86,15 @@ func rememberSources(path, host string, newSources []string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := rememberSourcesIn(tx, host, newSources); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// rememberSourcesIn moves newSources to the front of the host's history
+// within tx, keeping the 20 most recent.
+func rememberSourcesIn(tx *Transaction, host string, newSources []string) error {
 	sources, err := valuesQueryMap(tx, "SELECT source FROM mount_history WHERE host = ?1 ORDER BY ordinal", []any{host},
 		func(rows *sql.Rows) (string, error) {
 			var blob any
@@ -136,8 +120,5 @@ func rememberSources(path, host string, newSources []string) error {
 		sources = slices.Insert(sources, 0, source)
 	}
 	sources = sources[:min(len(sources), 20)]
-	if err := writeMountHistory(tx, host, sources); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return writeMountHistory(tx, host, sources)
 }

@@ -150,8 +150,8 @@ func BeginSessionRestart(sessionID, operationID string, cancelled *atomic.Bool, 
 }
 
 // BeginContainerUpgrade records the upgrade's intent. With settings it also
-// writes them, refusing when the record no longer matches the baseline they
-// were validated against.
+// writes them and their directory suggestions, refusing when the record no
+// longer matches the baseline they were validated against.
 func BeginContainerUpgrade(sessionID, operationID string, cancelled *atomic.Bool, plan targets.RetainedContainer, settings *ValidatedContainerSettings) (SessionRestartIntent, error) {
 	return beginSessionRestartWith(sessionID, operationID, cancelled, &plan, settings)
 }
@@ -193,10 +193,7 @@ func beginSessionRestartWith(sessionID, operationID string, cancelled *atomic.Bo
 			return SessionRestartIntent{}, core.OperationCancelled("Restart was cancelled before its durable intent was recorded")
 		}
 		if settings != nil {
-			if err := requireContainerSettingsBaseline(record, settings.Baseline); err != nil {
-				return SessionRestartIntent{}, err
-			}
-			if err := writeContainerSettings(tx, sessionID, settings.Change.ResourceAllocation, settings.Change.Mounts, sessionRestartNow()); err != nil {
+			if err := writeValidatedContainerSettings(tx, record, settings, sessionRestartNow()); err != nil {
 				return SessionRestartIntent{}, err
 			}
 		}

@@ -1962,28 +1962,24 @@ func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, bas
 	if c.State.Sessions.GetShared(sessionID) == nil {
 		return fmt.Errorf("unknown session %s", sessionID)
 	}
-	var host string
-	var hasHost bool
+	settings := store.ValidatedContainerSettings{
+		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, MountHistory: mountHistory},
+		Baseline: baseline,
+	}
 	if template, ok := c.Config.Targets[baseline.TargetTemplateID]; ok {
-		host, hasHost = core.MountHistoryHost(template)
+		if host, hasHost := core.MountHistoryHost(template); hasHost {
+			settings.MountHistoryHost = &host
+		}
 	}
 	updatedAt := now()
-	if err := store.SetSessionContainerSettings(sessionID, baseline, resourceAllocation, additionalMounts, updatedAt); err != nil {
+	if err := store.SetSessionContainerSettings(sessionID, settings, updatedAt); err != nil {
 		return err
 	}
-	if hasHost {
-		// The dialog owns the suggestion list, so forgetting a directory
-		// there has to survive the mounts being remembered right after.
+	if host := settings.MountHistoryHost; host != nil {
 		if mountHistory != nil {
-			if err := store.ReplaceMountHistory(host, *mountHistory); err != nil {
-				return err
-			}
-			c.State.MountHistory.Insert(host, slices.Clone(*mountHistory))
+			c.State.MountHistory.Insert(*host, slices.Clone(*mountHistory))
 		}
-		if err := store.RememberMountSources(host, additionalMounts); err != nil {
-			return err
-		}
-		c.State.RememberMountSources(host, additionalMounts)
+		c.State.RememberMountSources(*host, additionalMounts)
 	}
 	updated := c.State.Sessions.GetMut(sessionID)
 	updated.ResourceAllocation = resourceAllocation

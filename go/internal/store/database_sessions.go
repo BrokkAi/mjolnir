@@ -3765,10 +3765,58 @@ func ContainerSettingsBaselineOf(record *core.SessionRecord) ContainerSettingsBa
 }
 
 // ValidatedContainerSettings is a settings change and the baseline it was
-// validated against.
+// validated against. MountHistoryHost names the host whose directory
+// suggestions the change updates, or is nil for a target without them; the
+// suggestions are written in the transaction that accepts the settings, so a
+// refused save leaves them as they were.
 type ValidatedContainerSettings struct {
-	Change   core.ContainerSettingsChange
-	Baseline ContainerSettingsBaseline
+	Change           core.ContainerSettingsChange
+	Baseline         ContainerSettingsBaseline
+	MountHistoryHost *string
+}
+
+// clone copies what the writer goroutine reads, so the caller's slices can
+// change once the write is submitted.
+func (s ValidatedContainerSettings) clone() ValidatedContainerSettings {
+	s.Change.Mounts = slices.Clone(s.Change.Mounts)
+	if s.Change.MountHistory != nil {
+		history := slices.Clone(*s.Change.MountHistory)
+		s.Change.MountHistory = &history
+	}
+	s.Baseline.Mounts = slices.Clone(s.Baseline.Mounts)
+	return s
+}
+
+// writeValidatedContainerSettings writes settings and their directory
+// suggestions within tx when record still matches the baseline they were
+// validated against. It is the one write of validated settings, for a save
+// and for an upgrade that applies them.
+func writeValidatedContainerSettings(tx *Transaction, record *core.SessionRecord, settings *ValidatedContainerSettings, updatedAt string) error {
+	if err := requireContainerSettingsBaseline(record, settings.Baseline); err != nil {
+		return err
+	}
+	if err := writeContainerSettings(tx, record.ID, settings.Change.ResourceAllocation, settings.Change.Mounts, updatedAt); err != nil {
+		return err
+	}
+	if settings.MountHistoryHost == nil {
+		return nil
+	}
+	host := *settings.MountHistoryHost
+	// The dialog owns the suggestion list, so forgetting a directory there
+	// has to survive the mounts being remembered right after.
+	if settings.Change.MountHistory != nil {
+		if err := writeMountHistory(tx, host, *settings.Change.MountHistory); err != nil {
+			return err
+		}
+	}
+	if len(settings.Change.Mounts) == 0 {
+		return nil
+	}
+	sources := make([]string, 0, len(settings.Change.Mounts))
+	for _, mount := range settings.Change.Mounts {
+		sources = append(sources, mount.Source)
+	}
+	return rememberSourcesIn(tx, host, sources)
 }
 
 // requireContainerSettingsBaseline refuses a write whose validation read a
@@ -3784,19 +3832,20 @@ func requireContainerSettingsBaseline(record *core.SessionRecord, baseline Conta
 }
 
 // SetSessionContainerSettings changes only the per-session container
-// provisioning inputs: the size overrides and the attached directories.
-// Everything else the session row owns is left to its own writer. A nil
-// allocation clears the size override. It refuses when the record no longer
-// matches baseline, the record the settings were validated against.
-func SetSessionContainerSettings(sessionID string, baseline ContainerSettingsBaseline, allocation core.SessionResourceAllocation, mounts []core.AdditionalMount, updatedAt string) error {
-	mountsCopy := append([]core.AdditionalMount(nil), mounts...)
+// provisioning inputs: the size overrides and the attached directories, and
+// the host's directory suggestions with them. Everything else the session
+// row owns is left to its own writer. A nil allocation clears the size
+// override. It refuses when the record no longer matches the baseline the
+// settings were validated against.
+func SetSessionContainerSettings(sessionID string, settings ValidatedContainerSettings, updatedAt string) error {
+	settings = settings.clone()
 	_, err := submitDatabaseWrite("set_session_container_settings", func(*Connection) (unitResult, error) {
-		return unitResult{}, setSessionContainerSettingsTo(DatabasePath(), sessionID, baseline, allocation, mountsCopy, updatedAt)
+		return unitResult{}, setSessionContainerSettingsTo(DatabasePath(), sessionID, &settings, updatedAt)
 	})
 	return err
 }
 
-func setSessionContainerSettingsTo(path string, sessionID string, baseline ContainerSettingsBaseline, allocation core.SessionResourceAllocation, mounts []core.AdditionalMount, updatedAt string) error {
+func setSessionContainerSettingsTo(path string, sessionID string, settings *ValidatedContainerSettings, updatedAt string) error {
 	if isRustBlank(updatedAt) {
 		return errors.New("session update timestamp is empty")
 	}
@@ -3824,10 +3873,7 @@ func setSessionContainerSettingsTo(path string, sessionID string, baseline Conta
 	if record == nil {
 		return fmt.Errorf("unknown session %s", sessionID)
 	}
-	if err := requireContainerSettingsBaseline(record, baseline); err != nil {
-		return err
-	}
-	if err := writeContainerSettings(tx, sessionID, allocation, mounts, updatedAt); err != nil {
+	if err := writeValidatedContainerSettings(tx, record, settings, updatedAt); err != nil {
 		return err
 	}
 	return tx.Commit()

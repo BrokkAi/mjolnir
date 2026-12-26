@@ -240,20 +240,39 @@ func TestOverlappingContainerSettingsSavesRefuseTheSaveThatValidatedAStaleRecord
 			t.Fatalf("%s: the stale save failed with %v; want a precondition refusal", tc.target, err)
 		}
 
-		// An upgrade that applies the settings now writes them with its
-		// intent, and refuses the same stale record without recording one.
-		_, err = store.BeginContainerUpgrade(session.ID, "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan(session.ID),
-			&store.ValidatedContainerSettings{
-				Change:   core.ContainerSettingsChange{ResourceAllocation: size, Mounts: saved},
-				Baseline: store.ContainerSettingsBaselineOf(&session),
-			})
+		// An upgrade that applies the settings now writes them, and the
+		// host's directory suggestions, with its intent. It refuses the same
+		// stale record without recording an intent or touching the
+		// suggestions.
+		host, _ := core.MountHistoryHost(config.Targets[tc.target])
+		suggestions := func() []string {
+			t.Helper()
+			state, err := store.LoadState()
+			requireNoError(t, err)
+			history, _ := state.MountHistory.Get(host)
+			return history
+		}
+		before := suggestions()
+		upgrade := func(baseline store.ContainerSettingsBaseline) error {
+			_, err := store.BeginContainerUpgrade(session.ID, "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan(session.ID),
+				&store.ValidatedContainerSettings{
+					Change:           core.ContainerSettingsChange{ResourceAllocation: size, Mounts: saved, MountHistory: &[]string{"/srv/edited"}},
+					Baseline:         baseline,
+					MountHistoryHost: &host,
+				})
+			return err
+		}
+		err = upgrade(store.ContainerSettingsBaselineOf(&session))
 		if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition {
 			t.Fatalf("%s: the stale upgrade failed with %v; want a precondition refusal", tc.target, err)
 		}
-		restarts, err := store.LoadSessionRestarts()
+		intent, err := store.LoadSessionRestart(session.ID)
 		requireNoError(t, err)
-		if len(restarts) != 0 {
-			t.Fatalf("%s: the refused upgrade recorded %+v", tc.target, restarts)
+		if intent != nil {
+			t.Fatalf("%s: the refused upgrade recorded %+v", tc.target, intent)
+		}
+		if after := suggestions(); !slices.Equal(after, before) {
+			t.Fatalf("%s: the refused upgrade changed the suggestions from %v to %v", tc.target, before, after)
 		}
 
 		// Saving again from the current record gives the directory the
@@ -265,5 +284,14 @@ func TestOverlappingContainerSettingsSavesRefuseTheSaveThatValidatedAStaleRecord
 		emptied := *stored
 		emptied.AdditionalMounts = []core.AdditionalMount{}
 		requireNoError(t, preflightController(config, emptied).UpdateSessionContainerSettings(session.ID, size, []core.AdditionalMount{}, nil, executor))
+
+		// From the current record the upgrade is accepted, and its
+		// suggestions are written with it.
+		state, err = store.LoadState()
+		requireNoError(t, err)
+		requireNoError(t, upgrade(store.ContainerSettingsBaselineOf(state.Sessions.Index(session.ID))))
+		if after := suggestions(); !slices.Equal(after, []string{source, "/srv/edited"}) {
+			t.Fatalf("%s: the accepted upgrade left the suggestions %v", tc.target, after)
+		}
 	}
 }
