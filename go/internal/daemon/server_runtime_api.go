@@ -982,7 +982,8 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		out := make([]checkedProfile, 0, len(toCheck))
 		for _, pending := range toCheck {
 			var missing *string
-			if reason, refused := pending.profile.RefusalAt(pending.profileID, site); refused {
+			if err := pending.profile.RefusalAt(pending.profileID, site); err != nil {
+				reason := err.Error()
 				missing = &reason
 			}
 			out = append(out, checkedProfile{pending.profileID, pending.harness, missing})

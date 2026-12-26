@@ -6307,6 +6307,11 @@
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
+    "Codex login file auth.json is missing; run `mj login --profile %s`": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": {
       "in": [
         "internal/client/settings_schema.go"
@@ -25789,6 +25794,7 @@
     },
     "profile %s cannot launch on target %s: %s": {
       "in": [
+        "internal/controller/controller_move_session_prepare.go",
         "internal/daemon/daemon_dashboard_api.go"
       ]
     },

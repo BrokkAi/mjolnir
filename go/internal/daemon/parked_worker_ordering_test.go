@@ -152,6 +152,7 @@ fi
 	for _, key := range []string{controller.InPlaceSourceProfile, controller.InPlaceDestinationProfile} {
 		home := path(key)
 		fencedMustNoError(t, "profile", os.MkdirAll(home, 0700))
+		fencedMustNoError(t, "profile login", os.WriteFile(filepath.Join(home, "auth.json"), []byte("{}"), 0600))
 		ctl.Config.Profiles[key] = core.NewHarnessProfile(core.HarnessKindCodex, home)
 	}
 	remote := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}

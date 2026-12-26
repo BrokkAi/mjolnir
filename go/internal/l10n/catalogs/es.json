@@ -1566,6 +1566,7 @@
     "Code Review": "Revisión de código",
     "Code review reviewers were configured from your profiles: %s.": "Los revisores de código se configuraron a partir de tus perfiles: %s.",
     "Code review reviewers were configured from your profiles: %s; %s.": "Los revisores de código se configuraron a partir de tus perfiles: %s; %s.",
+    "Codex login file auth.json is missing; run `mj login --profile %s`": "Falta el archivo de inicio de sesión de Codex auth.json; ejecute `mj login --profile %s`",
     "Codex only: the name of a profile file in the account directory, such as ds for ds.config.toml, layered over config.toml like codex -p ds.": "Solo Codex: el nombre de un archivo de perfil en el directorio de la cuenta, como ds para ds.config.toml, aplicado sobre config.toml como codex -p ds.",
     "Codex profile": "Perfil de Codex",
     "Codex profile %s has no file %s": "el perfil de Codex %s no tiene el archivo %s",
