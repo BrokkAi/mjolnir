@@ -445,23 +445,31 @@ func TestFencedDeadWorkerInPlaceMoveClose(t *testing.T) {
 // A parent's close must send an owner through Suspend acceptance. This
 // records the absence of an origin before the worker captures the clone.
 func TestParentCloseOfAnOwningChildCapturesACloneWithoutARemote(t *testing.T) {
-	captureOwningChild(t, nil)
+	captureOwningChild(t, nil, false)
 }
 
 func TestRetryHistoryOnlyWithFullSuspend(t *testing.T) {
 	captureOwningChild(t, func(ctx context.Context, state *RuntimeState, id string) error {
 		return state.SuspendSessionWithConsent(ctx, id, core.SuspendConsent{Interrupt: true, DiscardUntracked: true})
-	})
+	}, false)
 }
 
 func TestRetryHistoryOnlyWithOrchestratorClose(t *testing.T) {
 	captureOwningChild(t, func(ctx context.Context, state *RuntimeState, id string) error {
 		_, err := state.closeOrchestrator(ctx, id)
 		return err
-	})
+	}, false)
 }
 
-func captureOwningChild(t *testing.T, retryHistoryOnly func(context.Context, *RuntimeState, string) error) {
+// A retry refused for a blocker settles the accepted stop like any refused
+// capture, instead of leaving the session Closing with a stopped worker.
+func TestRetryHistoryOnlyRefusedForABlockerSettlesTheStop(t *testing.T) {
+	captureOwningChild(t, func(ctx context.Context, state *RuntimeState, id string) error {
+		return state.SuspendSessionWithConsent(ctx, id, core.SuspendConsent{Interrupt: true})
+	}, true)
+}
+
+func captureOwningChild(t *testing.T, retryHistoryOnly func(context.Context, *RuntimeState, string) error, untracked bool) {
 	t.Helper()
 	workerBinary := core.TestWorkerExecutable()
 	const child = "MJ_TEST_NO_REMOTE_OWNER"
@@ -501,6 +509,9 @@ func captureOwningChild(t *testing.T, retryHistoryOnly func(context.Context, *Ru
 	store.TestGit(localCheckout, []string{"-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "unpushed"})
 	head := store.TestGit(localCheckout, []string{"rev-parse", "HEAD"})
 	liveMust(t, os.WriteFile(file, []byte("edited\n"), 0o644))
+	if untracked {
+		liveMust(t, os.WriteFile(filepath.Join(localCheckout, "scratch"), []byte("untracked\n"), 0o644))
+	}
 	relation := runtimeTestSubagent(session.ID, parentID)
 	relation.Orchestrator = true
 	resumeRegisterSubagent(t, &session, relation, true)
@@ -621,6 +632,18 @@ func captureOwningChild(t *testing.T, retryHistoryOnly func(context.Context, *Ru
 			Action:      core.SubagentToolActionCloseAgent{ChildSessionID: session.ID},
 		}
 		_, err = api.executeSubagentToolDurableWithPeer(closeCtx, parentID, request, core.PeerEvidenceFromMailbox(false), nil)
+	}
+	if untracked {
+		if err == nil || !strings.Contains(errorChainText(err), "scratch") {
+			t.Fatalf("retry error = %v, want the untracked-file refusal", err)
+		}
+		stored, readErr := store.ReadDurableSessionRecord(session.ID)
+		liveMust(t, readErr)
+		if stored.State == core.SessionStateClosing {
+			t.Fatalf("the refused retry left the session Closing: %s", errorChainText(err))
+		}
+		t.Logf("state after the refused retry: %v (%s)", stored.State, errorChainText(err))
+		return
 	}
 	if err != nil {
 		t.Fatal(errorChainText(err))
