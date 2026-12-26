@@ -462,6 +462,7 @@ func acceptCheckedQuiesce(relay *DurableRelay, request core.RelayRequest, setQui
 // first launch that needs it, at startup or at an in-place reload, starts it,
 // and stop ends it for good.
 type sharedSubagents struct {
+	writers  *cellWriters
 	mu       sync.Mutex
 	endpoint *SubagentEndpoint
 	guard    *subagentSocketGuard
@@ -471,8 +472,8 @@ type sharedSubagents struct {
 	presence *DaemonPresence
 }
 
-func newSharedSubagents(presence *DaemonPresence) *sharedSubagents {
-	return &sharedSubagents{presence: presence}
+func newSharedSubagents(presence *DaemonPresence, writers *cellWriters) *sharedSubagents {
+	return &sharedSubagents{presence: presence, writers: writers}
 }
 
 // currentEndpoint is the served endpoint, nil before the socket starts.
@@ -497,7 +498,7 @@ func (s *sharedSubagents) ensureEndpoint(runtime *core.Runtime, root string, rel
 		}
 		endpoint := s.endpoint
 		if endpoint == nil {
-			opened, err := subagentsOpenEndpoint(root, relay, subagentKind, handbackTool, s.presence)
+			opened, err := subagentsOpenEndpoint(root, relay, s.writers, subagentKind, handbackTool, s.presence)
 			if err != nil {
 				return nil, err
 			}
@@ -2262,7 +2263,7 @@ func runDaemonBody(ctx context.Context, owner *WorkerRootOwner, config core.Work
 	runtime := defaultConnectionRuntime()
 	runtime.projectMemory = projectMemory
 	runtime.cpu = cpu
-	sharedSubagents := newSharedSubagents(presence)
+	sharedSubagents := newSharedSubagents(presence, writers)
 	runtime.sharedSubagents = sharedSubagents
 	runtime.preparation = preparationStatus
 	runtime.preparationCancel = preparationCancel
