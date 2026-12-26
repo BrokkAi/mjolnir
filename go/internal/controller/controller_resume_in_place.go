@@ -545,11 +545,13 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 	if !ok {
 		return inPlaceRestorePlan{}, fmt.Errorf("unknown target template %s", core.RustDebugString(targetTemplateID))
 	}
-	if err := c.validateMuseResumeDestination(previous, profile.Kind, targetTemplateID); err != nil {
+	checkout, err := c.State.Checkout(sessionID)
+	if err != nil {
 		return inPlaceRestorePlan{}, err
 	}
-	if profile.Kind == core.HarnessKindMuse && len(core.AppliedContainerSettingsOf(previous).AdditionalMounts) != 0 {
-		return inPlaceRestorePlan{}, fmt.Errorf("%s ACP supports one workspace root; attached directories are unsupported", profile.Kind.DisplayName())
+	bundle, attached := previous.WorkspaceRoots(checkout, &c.Config)
+	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
+		return inPlaceRestorePlan{}, core.RefusalUnusableMsg(words)
 	}
 	nativeContinuity, err := c.Config.NativeContinuity(
 		verifiedArchive.Manifest.Session.HarnessKind,
@@ -597,10 +599,6 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 	}
 	restoreRepositories := isLegacy && legacy.restoreRepositories
 	if !restoreRepositories {
-		checkout, err := c.State.Checkout(sessionID)
-		if err != nil {
-			return inPlaceRestorePlan{}, err
-		}
 		switch checkout := checkout.(type) {
 		case core.CheckoutManagedWorktree:
 			exists, err := managedWorktreeCheckoutExists(executor, checkout.Worktree)
