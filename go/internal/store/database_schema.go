@@ -6805,6 +6805,23 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible: `text` keeps the prompt as written, which recall puts back,
+	// so older readers read the same rows. A nullable `drawn_text` holds the
+	// prompt as drawn where that differs, and the search index now reads the
+	// VIRTUAL generated column `search_text`, COALESCE(drawn_text, text): a
+	// visible word with a colour code or a bidirectional mark inside it is
+	// found. An older build's insert lists its columns and leaves `drawn_text`
+	// NULL, so it is indexed as written, as before; its deletes and destroys
+	// fire the same triggers. Older builds read and write no other column and
+	// never name the index's column. `prompt_history` holds only top-level
+	// prompts, so reading it once to fill `drawn_text` and rebuilding the
+	// index, as revision 116 did, is short.
+	if version < promptHistoryDrawnRevision {
+		if err := migratePromptHistoryDrawn(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -8095,4 +8112,82 @@ func redactBundleSources(data json.RawMessage) (json.RawMessage, bool, error) {
 	bundle["repositories"] = encoded
 	encoded, err = databaseMarshalJSON(bundle)
 	return encoded, true, err
+}
+
+// migratePromptHistoryDrawn fills `drawn_text` for stored prompts and
+// rebuilds the prompt search index over `search_text`.
+func migratePromptHistoryDrawn(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if present, err := tableHasColumn(tx, "prompt_history", "drawn_text"); err != nil {
+		return err
+	} else if !present {
+		if _, err := tx.Exec("ALTER TABLE prompt_history ADD COLUMN drawn_text TEXT"); err != nil {
+			return err
+		}
+	}
+	// pragma_table_info leaves generated columns out.
+	var generated bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('prompt_history') WHERE name = 'search_text')`).Scan(&generated); err != nil {
+		return err
+	}
+	if !generated {
+		if _, err := tx.Exec(`ALTER TABLE prompt_history ADD COLUMN search_text TEXT
+    GENERATED ALWAYS AS (COALESCE(drawn_text, text)) VIRTUAL`); err != nil {
+			return err
+		}
+	}
+	type drawnPrompt struct {
+		id    int64
+		drawn sql.NullString
+	}
+	prompts, err := valuesQueryMap(tx, "SELECT history_id, text FROM prompt_history WHERE drawn_text IS NULL", nil,
+		func(rows *sql.Rows) (drawnPrompt, error) {
+			var prompt drawnPrompt
+			var text string
+			err := rows.Scan(&prompt.id, &text)
+			prompt.drawn = promptDrawnText(text)
+			return prompt, err
+		})
+	if err != nil {
+		return err
+	}
+	for _, prompt := range prompts {
+		if !prompt.drawn.Valid {
+			continue
+		}
+		if _, err := tx.Exec("UPDATE prompt_history SET drawn_text = ?2 WHERE history_id = ?1", prompt.id, prompt.drawn); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`DROP TRIGGER IF EXISTS prompt_history_text_insert;
+DROP TRIGGER IF EXISTS prompt_history_text_delete;
+DROP TRIGGER IF EXISTS prompt_history_text_update;
+DROP TABLE IF EXISTS prompt_history_text;
+CREATE VIRTUAL TABLE prompt_history_text USING fts5(
+    search_text, content='prompt_history', content_rowid='history_id',
+    tokenize='trigram');
+CREATE TRIGGER prompt_history_text_insert AFTER INSERT ON prompt_history BEGIN
+    INSERT INTO prompt_history_text(rowid, search_text)
+        VALUES (new.history_id, new.search_text);
+END;
+CREATE TRIGGER prompt_history_text_delete AFTER DELETE ON prompt_history BEGIN
+    INSERT INTO prompt_history_text(prompt_history_text, rowid, search_text)
+        VALUES ('delete', old.history_id, old.search_text);
+END;
+CREATE TRIGGER prompt_history_text_update AFTER UPDATE OF text, drawn_text ON prompt_history BEGIN
+    INSERT INTO prompt_history_text(prompt_history_text, rowid, search_text)
+        VALUES ('delete', old.history_id, old.search_text);
+    INSERT INTO prompt_history_text(rowid, search_text)
+        VALUES (new.history_id, new.search_text);
+END;
+INSERT INTO prompt_history_text(prompt_history_text) VALUES ('rebuild');
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, promptHistoryDrawnRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

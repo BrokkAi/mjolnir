@@ -57,6 +57,20 @@ afterEach(() => {
 });
 
 describe('Composer', () => {
+  it('lists prompt history as drawn and puts the picked prompt back as written', async () => {
+    const written = 'find the nee\x1b[31mdle\x1b[0m in \u202ecba\u202c';
+    installRoutes({
+      '/api/v1/sessions/s1/prompt-history': () =>
+        jsonResponse({ entries: [written], drawn: ['find the needle in cba'], truncated: false }),
+    });
+    render(<Composer session={session()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'History' }));
+    const entry = await screen.findByRole('button', { name: 'find the needle in cba' });
+    expect(entry.textContent).toBe('find the needle in cba');
+    fireEvent.click(entry);
+    expect(screen.getByLabelText('Message')).toHaveValue(written);
+  });
+
   it('offers desktop Send & Next only after an accepted send', async () => {
     let finish!: (response: Response) => void;
     installRoutes({ '/api/v1/actions': () => new Promise(resolve => { finish = resolve; }) });

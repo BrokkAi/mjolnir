@@ -4350,6 +4350,95 @@ func TestPromptHistoryKeepsTopLevelPromptsAndItsIndexFollowsPreviousWriters(t *t
 	}
 }
 
+func TestPromptSearchMatchesStoredPromptsAsDrawnAndKeepsThemAsWritten(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	connection := schemaTestWriter(t, path)
+	// Rewind to the revision before, whose index read the prompt as written.
+	schemaTestExec(t, connection, `DROP TRIGGER prompt_history_text_insert;
+                 DROP TRIGGER prompt_history_text_delete;
+                 DROP TRIGGER prompt_history_text_update;
+                 DROP TABLE prompt_history_text;
+                 ALTER TABLE prompt_history DROP COLUMN search_text;
+                 ALTER TABLE prompt_history DROP COLUMN drawn_text;
+                 CREATE VIRTUAL TABLE prompt_history_text USING fts5(
+                     text, content='prompt_history', content_rowid='history_id',
+                     tokenize='trigram');
+                 CREATE TRIGGER prompt_history_text_insert
+                     AFTER INSERT ON prompt_history BEGIN
+                         INSERT INTO prompt_history_text(rowid, text)
+                             VALUES (new.history_id, new.text);
+                     END;
+                 CREATE TRIGGER prompt_history_text_delete
+                     AFTER DELETE ON prompt_history BEGIN
+                         INSERT INTO prompt_history_text(prompt_history_text, rowid, text)
+                             VALUES ('delete', old.history_id, old.text);
+                     END;
+                 CREATE TRIGGER prompt_history_text_update
+                     AFTER UPDATE OF text ON prompt_history BEGIN
+                         INSERT INTO prompt_history_text(prompt_history_text, rowid, text)
+                             VALUES ('delete', old.history_id, old.text);
+                         INSERT INTO prompt_history_text(rowid, text)
+                             VALUES (new.history_id, new.text);
+                     END;`)
+	rewindSchemaMetadata(t, connection, promptHistoryDrawnRevision-1)
+	// What the older build stores, in plain SQL.
+	insert := func(ordinal int64, text string) {
+		t.Helper()
+		schemaTestExec(t, connection, `INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text)
+                     VALUES ('top', ?1, 'now', ?2)`, ordinal, text)
+	}
+	written := "find the nee\x1b[31mdle\x1b[0m in \u05e9\u200f.txt"
+	schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id, bundle_id, created_at)
+                     VALUES ('top', 'project', 'now');
+                 INSERT INTO sessions(session_id, title, harness_kind, last_profile,
+                                      target_template_id, state, updated_at)
+                     VALUES ('top', 'top', 'codex', 'codex', 'local', 'error', 'now');`)
+	insert(1, written)
+	insert(2, "plain haystack")
+	schemaTestMust(t, connection.Close())
+	forgetVerifiedSchema(path)
+
+	connection = schemaTestWriter(t, path)
+	state := schemaTestState(t, connection)
+	if state.revision != schemaVersion {
+		t.Fatalf("revision %d", state.revision)
+	}
+	if err := state.ensureSupportedBy(minimumCompatibleVersion); err != nil {
+		t.Fatalf("the store is readable at the compatibility floor: %v", err)
+	}
+	expectMatching := func(query string, expected ...string) {
+		t.Helper()
+		found := schemaTestTexts(t, connection, `SELECT p.text FROM prompt_history_text f
+                     JOIN prompt_history p ON p.history_id = f.rowid
+                     WHERE prompt_history_text MATCH ?1 ORDER BY f.rowid`, query)
+		if !slices.Equal(found, expected) {
+			t.Fatalf("%s matched %q, want %q", query, found, expected)
+		}
+	}
+	// Stored prompts keep their text and are found by the words they draw.
+	expectMatching(`"needle"`, written)
+	expectMatching("\"\u05e9.txt\"", written)
+	expectMatching(`"[31m"`)
+	expectMatching(`"haystack"`, "plain haystack")
+	if drawn := schemaTestTexts(t, connection, `SELECT COALESCE(drawn_text, 'NULL') FROM prompt_history ORDER BY history_id`); !slices.Equal(drawn, []string{"find the needle in \u05e9.txt", "NULL"}) {
+		t.Fatalf("drawn_text = %q", drawn)
+	}
+
+	// An older build's insert leaves drawn_text empty and is found as
+	// written; its delete removes the index entry of a prompt stored drawn.
+	insert(3, "older build's nee\x1b[1mdle")
+	expectMatching(`"older"`, "older build's nee\x1b[1mdle")
+	schemaTestExec(t, connection, `DELETE FROM prompt_history WHERE event_ordinal = 1`)
+	expectMatching(`"needle"`)
+	if _, err := connection.Exec(`INSERT INTO prompt_history_text(prompt_history_text, rank) VALUES ('integrity-check', 1)`); err != nil {
+		t.Fatalf("the index agrees with prompt_history: %v", err)
+	}
+	// Destroying the session removes the rest from the index.
+	schemaTestExec(t, connection, `DELETE FROM sessions WHERE session_id = 'top'`)
+	expectMatching(`"older"`)
+	expectMatching(`"haystack"`)
+}
+
 func TestStoppedTargetlessSessionsLoseTheirWorkerRestartIntentsAndOthersKeepThem(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")

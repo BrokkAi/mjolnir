@@ -557,7 +557,11 @@ func historySearchFooter(search *historySearch) string {
 	return historySearchPrompt(search.scope) + search.query.String() + "  " + status + hints
 }
 
+// highlightedInputLines draws the reverse search's match with query
+// highlighted. It draws the prompt as a reader sees it, which the store
+// matched the query against; accepting keeps the prompt as written.
 func highlightedInputLines(input string, query string) []Line {
+	input = core.SanitizeTerminalText(input)
 	ranges := caseInsensitiveMatchRanges(input, query)
 	var lines []Line
 	lineStart := 0
