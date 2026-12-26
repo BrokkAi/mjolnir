@@ -111,3 +111,37 @@ func TestWorkspacePublicationUsesTheCheckoutsTransportConfiguration(t *testing.T
 		t.Fatal("the publication check changed the checkout")
 	}
 }
+
+// A bare local repository has no worktree configuration for the network
+// probe, but its objects still show that a saved commit is an ancestor of
+// a published branch when no cache mirror exists.
+func TestWorkspacePublicationWalksABareLocalRepository(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root := t.TempDir()
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	remote := filepath.Join(root, "remote.git")
+	work := filepath.Join(root, "work")
+	store.TestGit(root, []string{"init", "-q", "--bare", remote})
+	store.TestGit(root, []string{"init", "-q", work})
+	commit := func() string {
+		store.TestGit(work, []string{"-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "commit"})
+		return strings.TrimSpace(store.TestGit(work, []string{"rev-parse", "HEAD"}))
+	}
+	saved := commit()
+	commit()
+	store.TestGit(work, []string{"push", "-q", remote, "HEAD:refs/heads/main"})
+	bare := filepath.Join(root, "bare.git")
+	store.TestGit(root, []string{"clone", "-q", "--bare", remote, bare})
+	ssh := filepath.Join(root, "fake-ssh")
+	requireNoError(t, os.WriteFile(ssh, []byte("#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n"), 0o755))
+	t.Setenv("GIT_SSH_COMMAND", ssh)
+	t.Setenv("GIT_SSH_VARIANT", "simple")
+	url := "fakehost:" + remote
+	project := core.ProjectBundleSnapshot{
+		Bundle:         core.ProjectBundle{Repositories: []core.ProjectRepository{{ID: "app", Local: &bare}}},
+		NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: url}},
+	}
+	evidence := map[string][]publicationEvidence{"app": {{origin: url, heads: []string{saved}}}}
+	requireNoError(t, checkWorkspacePublication(core.ProcessExecutor{}, &project, evidence))
+}

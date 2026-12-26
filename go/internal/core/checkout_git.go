@@ -45,7 +45,8 @@ func ReadCheckoutSource(executor CommandExecutor, path, fetchURL string) (Checko
 	if err != nil || root == "" {
 		return CheckoutSource{Address: fetchURL}, err
 	}
-	return checkoutSourceIn(executor, root, []string{"-C", root}, fetchURL)
+	source, _, err := checkoutSourceIn(executor, root, []string{"-C", root}, fetchURL)
+	return source, err
 }
 
 // ScratchCheckoutSource is CheckoutSource for a command that writes, such as
@@ -54,8 +55,14 @@ func ReadCheckoutSource(executor CommandExecutor, path, fetchURL string) (Checko
 // configuration starts by including the checkout's, so scratch's own
 // settings such as core.bare still win, and the command runs in the
 // checkout's root with scratch as its repository. Git evaluates includeIf
-// conditions such as gitdir: and onbranch: against scratch. With no
-// checkout, the command runs in scratch.
+// conditions such as gitdir: and onbranch: against scratch.
+//
+// The checkout's configuration applies only when one of its remotes, read
+// in scratch, resolves to fetchURL. Otherwise, as with no checkout, scratch
+// keeps its own configuration and the command runs in scratch alone, as it
+// did before #3131: a rule that only the checkout's configuration supplies
+// must not send the URL somewhere other than where Git would send it
+// without the checkout.
 func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL string) (CheckoutSource, error) {
 	root, common, err := findCheckout(executor, path)
 	if err != nil || root == "" {
@@ -95,7 +102,14 @@ func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL str
 	if err := os.WriteFile(config, append([]byte(include.String()), own...), 0o600); err != nil {
 		return CheckoutSource{}, err
 	}
-	return checkoutSourceIn(executor, root, []string{"-C", root, "--git-dir=" + scratch}, fetchURL)
+	source, matched, err := checkoutSourceIn(executor, root, []string{"-C", root, "--git-dir=" + scratch}, fetchURL)
+	if err != nil || matched {
+		return source, err
+	}
+	if err := os.WriteFile(config, own, 0o600); err != nil {
+		return CheckoutSource{}, err
+	}
+	return CheckoutSource{Args: []string{"-C", scratch}, Address: fetchURL}, nil
 }
 
 // findCheckout returns the worktree root and the common Git directory of
@@ -118,31 +132,60 @@ func findCheckout(executor CommandExecutor, path string) (root, common string, e
 	return lines[0], lines[1], nil
 }
 
-// checkoutSourceIn chooses the address in the configuration args select: the
-// first remote whose URL, rewritten and without credentials, is fetchURL.
-// `ls-remote --get-url` echoes a name that is not a remote, so only names
-// `git remote` lists are asked.
-func checkoutSourceIn(executor CommandExecutor, root string, args []string, fetchURL string) (CheckoutSource, error) {
+// checkoutSourceIn chooses the address in the configuration args select: a
+// remote whose URL, rewritten and without credentials, is fetchURL; false,
+// with fetchURL as the address, when no remote does. Among
+// several such remotes it prefers the one ResolveLocalRepository reads the
+// source from: the current branch's remote, then origin, then the others in
+// Git's order. `ls-remote --get-url` echoes a name that is not a remote, so
+// only names `git remote` lists are asked.
+func checkoutSourceIn(executor CommandExecutor, root string, args []string, fetchURL string) (CheckoutSource, bool, error) {
 	source := CheckoutSource{Checkout: root, Args: args, Address: fetchURL}
-	remotes, err := checkoutGitOutput(executor, slices.Concat(args, []string{"remote"}))
+	listed, err := checkoutGitOutput(executor, slices.Concat(args, []string{"remote"}))
 	if err != nil {
-		return CheckoutSource{}, err
+		return CheckoutSource{}, false, err
 	}
-	for _, remote := range strings.Split(remotes, "\n") {
-		remote = strings.TrimRight(remote, "\r")
-		if remote == "" {
-			continue
+	var remotes []string
+	for _, remote := range strings.Split(listed, "\n") {
+		if remote = strings.TrimRight(remote, "\r"); remote != "" {
+			remotes = append(remotes, remote)
 		}
+	}
+	if len(remotes) == 0 {
+		return source, false, nil
+	}
+	branch, err := checkoutGitOutput(executor, []string{"-C", root, "branch", "--show-current"})
+	if err != nil {
+		return CheckoutSource{}, false, err
+	}
+	preferred := []string{"origin"}
+	if branch != "" {
+		tracked, err := checkoutGitOutput(executor, slices.Concat(args, []string{"config", "--default=", "--get", "branch." + branch + ".remote"}))
+		if err != nil {
+			return CheckoutSource{}, false, err
+		}
+		preferred = []string{tracked, "origin"}
+	}
+	slices.SortStableFunc(remotes, func(a, b string) int {
+		rank := func(remote string) int {
+			if index := slices.Index(preferred, remote); index >= 0 {
+				return index
+			}
+			return len(preferred)
+		}
+		return rank(a) - rank(b)
+	})
+	for _, remote := range remotes {
 		url, err := checkoutGitOutput(executor, slices.Concat(args, []string{"ls-remote", "--get-url", "--", remote}))
 		if err != nil {
-			return CheckoutSource{}, err
+			return CheckoutSource{}, false, err
 		}
 		if RedactOriginCredentials(url) == fetchURL {
 			source.Address = remote
-			break
+			return source, true, nil
 		}
 	}
-	return source, nil
+	return source, false, nil
 }
 
 // checkoutGitOutput runs `git args` and returns its trimmed output, which

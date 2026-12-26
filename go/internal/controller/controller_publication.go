@@ -373,8 +373,9 @@ func checkWorkspacePublication(executor core.CommandExecutor, project *core.Proj
 			return err
 		}
 		key := endpoint{source.Checkout, url}
-		if source.Checkout == "" {
-			path = ""
+		// The ancestry walk needs only the repository's objects, which a
+		// bare repository that has no worktree configuration also holds.
+		if _, err := os.Stat(path); err != nil {
 			if home, ok := core.UserHome(); ok {
 				path = filepath.Join(home, filepath.FromSlash(buildcache.MirrorRepoRelativePath(url)))
 			}

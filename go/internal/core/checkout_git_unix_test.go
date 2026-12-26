@@ -117,6 +117,17 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 			}
 		})
 	}
+	// Among several remotes that resolve to the source, the one the source
+	// is read from wins: the current branch's remote, then origin.
+	git(main, "remote", "add", "alpha", "fakehost:remote.git")
+	for _, want := range []string{"origin", "alpha"} {
+		if want == "alpha" {
+			git(main, "config", "branch."+git(main, "branch", "--show-current")+".remote", "alpha")
+		}
+		if source, err := ReadCheckoutSource(executor, main, accepted); err != nil || source.Address != want {
+			t.Errorf("ReadCheckoutSource with remotes alpha and origin = %+v, %v; want %s", source, err, want)
+		}
+	}
 	bare := filepath.Join(root, "bare.git")
 	git(root, "clone", "-q", "--bare", filepath.Join(root, "remote.git"), bare)
 	plain := filepath.Join(root, "plain")
@@ -128,6 +139,80 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 			t.Errorf("ReadCheckoutSource(%q) = %+v, %v; want no checkout", path, source, err)
 		}
 	}
+}
+
+// A fetch reads the checkout's configuration only when one of the
+// checkout's remotes, read where the fetch runs, resolves to the accepted
+// URL (#3131). Otherwise the scratch repository keeps its own configuration
+// and Git sends the URL where it would without the checkout: a rule the
+// checkout's configuration supplies cannot redirect it, and a rule in the
+// user's configuration still applies.
+func TestScratchCheckoutSourceLeavesAnUnmatchedURLWhereGitWouldSendIt(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root := t.TempDir()
+	global := filepath.Join(root, "gitconfig")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		output, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+	executor := ProcessExecutor{}
+	scratchFor := func(t *testing.T, checkout, accepted string) CheckoutSource {
+		t.Helper()
+		scratch := filepath.Join(t.TempDir(), "scratch.git")
+		git(root, "init", "-q", "--bare", scratch)
+		own, err := os.ReadFile(filepath.Join(scratch, "config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		source, err := ScratchCheckoutSource(executor, checkout, scratch, accepted)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if source.Checkout != "" || !slices.Equal(source.Args, []string{"-C", scratch}) || source.Address != accepted {
+			t.Fatalf("ScratchCheckoutSource = %+v; want Git in scratch alone with %s", source, accepted)
+		}
+		if config, err := os.ReadFile(filepath.Join(scratch, "config")); err != nil || string(config) != string(own) {
+			t.Fatalf("scratch configuration = %q, %v; want its own %q", config, err, own)
+		}
+		return source
+	}
+
+	t.Run("a rule only the checkout supplies", func(t *testing.T) {
+		// The rule that resolves origin is conditional on the checkout's Git
+		// directory, so it is inactive in scratch, where another rule of the
+		// checkout would rewrite the accepted URL to a different host.
+		checkout := filepath.Join(root, "conditional")
+		git(root, "init", "-q", checkout)
+		git(checkout, "remote", "add", "origin", "https://example.invalid/app.git")
+		rewrite := filepath.Join(checkout, ".git", "rewrite.inc")
+		git(checkout, "config", "--file", rewrite, "url.fakehost:"+root+"/remote.git.insteadOf", "https://example.invalid/app.git")
+		git(checkout, "config", "includeIf.gitdir:"+filepath.Join(checkout, ".git")+".path", rewrite)
+		git(checkout, "config", "url.https://elsewhere.invalid/.insteadOf", "fakehost:")
+		accepted := git(checkout, "remote", "get-url", "origin")
+		if accepted != "fakehost:"+root+"/remote.git" {
+			t.Fatalf("accepted URL %s", accepted)
+		}
+		source := scratchFor(t, checkout, accepted)
+		if got := git(source.Args[1], "ls-remote", "--get-url", "--", source.Address); got != accepted {
+			t.Errorf("Git sends the accepted URL to %s", got)
+		}
+	})
+	t.Run("a rule in the user's configuration", func(t *testing.T) {
+		git(root, "config", "--file", global, "url.git@github.com:.insteadOf", "https://github.com/")
+		checkout := filepath.Join(root, "github")
+		git(root, "init", "-q", checkout)
+		git(checkout, "remote", "add", "origin", "git@github.com:o/r.git")
+		const accepted = "https://github.com/o/r.git"
+		source := scratchFor(t, checkout, accepted)
+		if got := git(source.Args[1], "ls-remote", "--get-url", "--", source.Address); got != "git@github.com:o/r.git" {
+			t.Errorf("Git sends the accepted URL to %s, want the user's rewrite", got)
+		}
+	})
 }
 
 // treeDigest lists every file under dir with its content.
