@@ -540,7 +540,8 @@ checkout's own setting applies there. Three checks run Git outside the checkout
 publication checks), so only your global and system Git configuration applies
 to them (#3131). The command runs as given, without the default's options, so a
 host key it has never seen is refused unless your own SSH settings accept it.
-The clone cache does not use it yet.
+The clone cache, and Git that Mjolnir runs on a project's SSH host, do not
+use it yet.
 
 No one is present to answer SSH for these commands, so Mjolnir runs them
 with `SSH_ASKPASS_REQUIRE=force` and `SSH_ASKPASS=false`, and on Linux and

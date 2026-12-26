@@ -1284,7 +1284,9 @@ func UnattendedGitEnvironment(command *CommandSpec) {
 // same executor and in the command's own repository and configuration,
 // whether core.sshCommand is set, unless the operator or the command itself
 // already names an SSH command. command names its repository and settings
-// only with -C and -c before its subcommand.
+// only with -C and -c before its subcommand. Git is not asked through an
+// executor that runs it on a remote host (RemoteHostGitExecutor); the
+// command gets the default.
 func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error {
 	UnattendedGitEnvironment(command)
 	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {
@@ -1293,14 +1295,26 @@ func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error 
 	if _, set := command.Env["GIT_SSH_COMMAND"]; set {
 		return nil
 	}
-	configured, err := gitSSHCommandConfigured(command, executor)
-	if err != nil {
-		return err
+	configured := false
+	if remote, ok := executor.(RemoteHostGitExecutor); !ok || !remote.RunsGitOnRemoteHost() {
+		var err error
+		if configured, err = gitSSHCommandConfigured(command, executor); err != nil {
+			return err
+		}
 	}
 	if value, ok := LocalGitSSHCommand(configured); ok {
 		command.Env["GIT_SSH_COMMAND"] = value
 	}
 	return nil
+}
+
+// RemoteHostGitExecutor is an executor that runs Git on a remote host. It
+// passes that Git command.Env but not command.EnvRemove, and the host has its
+// own environment and configuration, so a core.sshCommand read through it
+// would not answer for this machine. Following a remote host's
+// core.sshCommand is a separate decision for RemoteGitSSHCommand.
+type RemoteHostGitExecutor interface {
+	RunsGitOnRemoteHost() bool
 }
 
 // gitSSHCommandConfigured reports whether Git, run as command is, finds a
