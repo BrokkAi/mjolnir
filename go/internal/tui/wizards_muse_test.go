@@ -427,3 +427,130 @@ func TestMuseAutoReviewMountChanges(t *testing.T) {
 		draw(t, d, true)
 	})
 }
+
+func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
+	begin := func(t *testing.T, saved, fixed, native bool) (*DashboardState, uint64) {
+		t.Helper()
+		session := runningSession()
+		session.HarnessKind = core.HarnessKindMuse
+		session.LastProfile = "muse-1"
+		if saved {
+			session.AdditionalMounts = museMounts()
+		}
+		d := dashboardWithSession(session)
+		profiles := d.config.Mut().Profiles
+		profiles["muse-1"] = core.NewHarnessProfile(core.HarnessKindMuse, "/profiles/muse")
+		if native {
+			profiles["muse-native-1"] = core.NewHarnessProfile(core.HarnessKindMuseNative, "/profiles/muse-native")
+		}
+		if fixed {
+			state := *d.state.Get()
+			state.Subagents.Insert(session.ID, wzWorkerRelation(&session, "parent"))
+			d.SetState(state)
+		}
+		d.FocusSessions()
+		wzAction(t, d.beginMove(), DashboardActionNone{})
+		w := resumeWizard(d)
+		w.picker.profile = ProfileChoice{}
+		w.picker.focusedProvider = newWizardProviderForProfile(d, "muse-1")
+		if !fixed {
+			wzAction(t, readyKey(d, key(tea.KeyEnter)), DashboardActionNone{})
+			if w.step != WizardStepTarget {
+				t.Fatalf("step %v", w.step)
+			}
+			d.selectWizardTarget(w, "podman")
+		} else if w.step != WizardStepProfile {
+			t.Fatalf("step %v", w.step)
+		}
+		action := readyKey(d, key(tea.KeyEnter))
+		draw, ok := action.(DashboardActionSelectProviderProfile)
+		if !ok || draw.Request.HasAdditionalMounts != saved {
+			t.Fatalf("initial draw %#v step %v picker %+v", action, w.step, w.picker)
+		}
+		return d, draw.Generation
+	}
+	redraw := func(t *testing.T, d *DashboardState, mounted bool) uint64 {
+		t.Helper()
+		a, _ := d.TakePrerequisiteCheck()
+		draw, ok := a.(DashboardActionSelectProviderProfile)
+		w := resumeWizard(d)
+		if !ok || draw.Request.HasAdditionalMounts != mounted || w.step != WizardStepReview || w.submitEnabled(d) {
+			t.Fatalf("redraw %#v step %v", a, w.step)
+		}
+		if _, again := d.TakePrerequisiteCheck(); again {
+			t.Fatal("duplicate draw")
+		}
+		return draw.Generation
+	}
+	refuse := func(t *testing.T, d *DashboardState, g uint64) {
+		t.Helper()
+		wzAction(t, d.ApplyProviderProfileSelection(g, "", errors.New("no matching account")), DashboardActionNone{})
+		w := resumeWizard(d)
+		if w.step != WizardStepReview || w.preparing || !w.submitEnabled(d) {
+			t.Fatalf("expected Retry on Review, step %v", w.step)
+		}
+		for range 2 {
+			if a, again := d.TakePrerequisiteCheck(); again {
+				t.Fatalf("automatic retry %#v", a)
+			}
+		}
+		view := museReviewText(d)
+		wzContains(t, view, "no matching account")
+		wzContains(t, view, "Retry")
+	}
+	prepare := func(t *testing.T, d *DashboardState, g uint64, id string) {
+		t.Helper()
+		a := d.ApplyProviderProfileSelection(g, id, nil)
+		move, ok := a.(DashboardActionMoveSession)
+		if !ok || move.PreparationRequestID == nil || *move.ProfileID != id || resumeWizard(d).step != WizardStepReview {
+			t.Fatalf("prepare %s: %#v", id, a)
+		}
+	}
+	for _, fixed := range []bool{false, true} {
+		name := "Target"
+		if fixed {
+			name = "fixed Profile"
+		}
+		t.Run(name, func(t *testing.T) {
+			d, g := begin(t, true, fixed, false)
+			refuse(t, d, g)
+			resumeWizard(d).form.Focus(WizardControlReviewAttachments)
+			readyKey(d, key(tea.KeyDelete))
+			prepare(t, d, redraw(t, d, false), "muse-1")
+		})
+	}
+	for _, native := range []bool{false, true} {
+		name := "Retry"
+		if native {
+			name = "reload"
+		}
+		t.Run(name, func(t *testing.T) {
+			d, g := begin(t, false, false, native)
+			prepare(t, d, g, "muse-1")
+			w := resumeWizard(d)
+			addMoveReviewDirectory(t, d)
+			g = redraw(t, d, true)
+			if native {
+				cfg := *d.config.Get()
+				cfg.Targets = maps.Clone(cfg.Targets)
+				cfg.Targets["extra"] = bareSshTarget()
+				d.SetConfig(cfg)
+				fresh := redraw(t, d, true)
+				wzAction(t, d.ApplyProviderProfileSelection(g, "", errors.New("stale")), DashboardActionNone{})
+				prepare(t, d, fresh, "muse-native-1")
+			} else {
+				refuse(t, d, g)
+				w.form.Focus(WizardControlSubmit)
+				retry, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
+				if !ok || retry.Generation == g || !retry.Request.HasAdditionalMounts {
+					t.Fatalf("retry %#v", retry)
+				}
+				refuse(t, d, retry.Generation)
+				pressBack(t, d)
+				if w.step != WizardStepTarget || w.drawRefusal != nil {
+					t.Fatal("Back kept the refusal")
+				}
+			}
+		})
+	}
+}

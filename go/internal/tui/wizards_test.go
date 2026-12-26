@@ -9196,6 +9196,78 @@ func TestMoveProviderSelectionFailureCanRetry(t *testing.T) {
 	drawMoveProvider(t, dashboard)
 }
 
+func addMoveReviewDirectory(t *testing.T, d *DashboardState) {
+	t.Helper()
+	w := resumeWizard(d)
+	w.form.Focus(WizardControlAdd)
+	readyKey(d, key(tea.KeyEnter))
+	w.mounts.history = []string{"/opt/cache"}
+	w.form.Focus(WizardControlMountHistory)
+	if !isValidateMountSource(readyKey(d, key(tea.KeyEnter))) {
+		t.Fatal("expected mount validation")
+	}
+	d.ApplyMountSourceValidation("/opt/cache", nil, nil)
+}
+
+func TestMoveReviewProviderDisappearsDuringDraw(t *testing.T) {
+	for _, name := range []string{"reload", "covered"} {
+		t.Run(name, func(t *testing.T) {
+			session := runningSession()
+			session.HarnessKind = core.HarnessKindClaude
+			session.LastProfile = "claude-1"
+			d := dashboardWithSession(session)
+			d.FocusSessions()
+			wzAction(t, d.beginMove(), DashboardActionNone{})
+			w := resumeWizard(d)
+			w.picker.profile = ProfileChoice{}
+			w.picker.focusedProvider = core.QuotaProviderOpenAI{}
+			chooseMoveProvider(t, d)
+			draw := drawMoveProvider(t, d)
+			if _, ok := d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+				t.Fatal("expected preparation")
+			}
+			addMoveReviewDirectory(t, d)
+			action, _ := d.TakePrerequisiteCheck()
+			redraw, ok := action.(DashboardActionSelectProviderProfile)
+			if !ok || !redraw.Request.HasAdditionalMounts {
+				t.Fatalf("redraw %#v", action)
+			}
+			if name == "covered" {
+				d.ShowLaunchFailure("failed", nil)
+				// A reviewer can only move to its own harness. The state update
+				// removes OpenAI without changing the draw's config revision.
+				state := *d.state.Get()
+				relation := wzWorkerRelation(&session, "parent")
+				relation.Kind = core.SubagentKindReviewer
+				state.Subagents.Insert(session.ID, relation)
+				d.SetState(state)
+				if !w.drawCurrent(d, w.picker.profileSelectionRequest) || w.picker.providerOffered(d, redraw.Request.Provider) {
+					t.Fatal("expected current draw for missing provider")
+				}
+			} else {
+				cfg := *d.config.Get()
+				cfg.Profiles = maps.Clone(cfg.Profiles)
+				delete(cfg.Profiles, "codex-1")
+				delete(cfg.Profiles, "codex-2")
+				d.SetConfig(cfg)
+			}
+			wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, "codex-1", nil), DashboardActionNone{})
+			if name == "covered" {
+				d.HandleKey(key(tea.KeyEsc))
+			}
+			if resumeWizard(d) != w || w.step != WizardStepProfile || w.SelectionPending() || w.destinationProfile() != "codex-2" || w.ProfileAdvanceEnabled(d) || len(w.mounts.mounts) != 1 {
+				t.Fatalf("lost unavailable choice or draft: step %v picker %+v", w.step, w.picker)
+			}
+			for range 2 {
+				if a, again := d.TakePrerequisiteCheck(); again {
+					t.Fatalf("unexpected action %#v", a)
+				}
+				wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, "codex-2", nil), DashboardActionNone{})
+			}
+		})
+	}
+}
+
 // A Move to a provider draws the provider's account for the target the
 // session will run on, so the target's own refusals (a harness that cannot
 // launch there, a login that system cannot read) decide the draw. The draw
@@ -9204,6 +9276,7 @@ func TestMoveProviderSelectionFailureCanRetry(t *testing.T) {
 // once.
 func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	session := runningSession()
+	session.AdditionalMounts = []core.AdditionalMount{{Source: "/extra", Destination: "/extra", Access: core.MountAccessRo}}
 	d := dashboardWithSession(session)
 	d.config.Mut().Targets["builder"] = bareSshTarget()
 	d.FocusSessions()
@@ -9221,7 +9294,7 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	}
 	d.selectWizardTarget(w, "podman")
 	draw, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	if !ok || draw.Request.TargetTemplateID == nil || *draw.Request.TargetTemplateID != "podman" ||
+	if !ok || !draw.Request.HasAdditionalMounts || draw.Request.TargetTemplateID == nil || *draw.Request.TargetTemplateID != "podman" ||
 		draw.Request.MoveSessionID == nil || *draw.Request.MoveSessionID != session.ID ||
 		draw.Request.Provider != (core.QuotaProviderOpenAI{}) || draw.Request.ProfileID != nil {
 		t.Fatalf("draw %#v", draw)
@@ -9249,6 +9322,40 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	if !ok || *move.ProfileID != "codex-2" || *move.TargetTemplateID != "podman" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
 		t.Fatalf("preparation %#v", move)
 	}
+	// Removing the last directory redraws in place on Review.
+	w.form.Focus(WizardControlReviewAttachments)
+	readyKey(d, key(tea.KeyDelete))
+	if w.step != WizardStepReview || len(w.mounts.mounts) != 0 || w.picker.profile.ID != "codex-2" {
+		t.Fatalf("after removal: step %v, mounts %v, profile %q", w.step, w.mounts.mounts, w.picker.profile.ID)
+	}
+	action, _ := d.TakePrerequisiteCheck()
+	draw, ok = action.(DashboardActionSelectProviderProfile)
+	if w.step != WizardStepReview || !ok || draw.Request.HasAdditionalMounts {
+		t.Fatalf("redraw without the removed directory %#v", draw)
+	}
+	move, ok = d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	if !ok || move.AdditionalMounts == nil || len(*move.AdditionalMounts) != 0 {
+		t.Fatalf("redrawn preparation %#v", move)
+	}
+	// Adding it back also stays on Review. Delete while that draw is
+	// pending. The original account still answers the reverted draft.
+	addMoveReviewDirectory(t, d)
+	action, _ = d.TakePrerequisiteCheck()
+	pending, ok := action.(DashboardActionSelectProviderProfile)
+	if !ok || !pending.Request.HasAdditionalMounts || w.step != WizardStepReview {
+		t.Fatalf("after add: step %v action %#v", w.step, action)
+	}
+	w.form.Focus(WizardControlReviewAttachments)
+	readyKey(d, key(tea.KeyDelete))
+	action, _ = d.TakePrerequisiteCheck()
+	move, ok = action.(DashboardActionMoveSession)
+	if !ok || *move.ProfileID != "codex-2" || w.step != WizardStepReview || w.SelectionPending() {
+		t.Fatalf("after delete: step %v action %#v", w.step, action)
+	}
+	wzAction(t, d.ApplyProviderProfileSelection(pending.Generation, "codex-1", nil), DashboardActionNone{})
+	if w.destinationProfile() != "codex-2" {
+		t.Fatal("superseded draw replaced the kept account")
+	}
 	// Back on the same target keeps the account; another target draws again.
 	pressBack(t, d)
 	if w.step != WizardStepTarget {
@@ -9260,7 +9367,7 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	pressBack(t, d)
 	d.selectWizardTarget(w, "builder")
 	redraw, ok := readyKey(d, key(tea.KeyEnter)).(DashboardActionSelectProviderProfile)
-	if !ok || *redraw.Request.TargetTemplateID != "builder" || redraw.Request.ProfileID != nil {
+	if !ok || redraw.Request.HasAdditionalMounts || *redraw.Request.TargetTemplateID != "builder" || redraw.Request.ProfileID != nil {
 		t.Fatalf("redraw %#v", redraw)
 	}
 	// Going back to the profile step drops a draw still in flight.
@@ -9416,7 +9523,23 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 		t.Fatalf("an environment edit interrupted the review: step %v choice %+v", w.step, w.picker.profile)
 	}
 	pressBack(t, d)
-	drawMoveProvider(t, d)
+	draw = drawMoveProvider(t, d)
+	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "", errors.New("redraw refused")), DashboardActionNone{})
+	if w.step != WizardStepReview || w.destinationProfile() != "" || w.preparing || w.preparation != nil {
+		t.Fatalf("failed redraw retained old account: step %v choice %+v", w.step, w.picker.profile)
+	}
+	if action, ok := d.TakePrerequisiteCheck(); ok {
+		t.Fatalf("automatic retry %#v", action)
+	}
+	view := museReviewText(d)
+	wzContains(t, view, "redraw refused")
+	wzContains(t, view, "Retry")
+	w.form.Focus(WizardControlSubmit)
+	retry := drawMoveProvider(t, d)
+	move, ok = d.ApplyProviderProfileSelection(retry.Generation, "codex-1", nil).(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID == nil || *move.ProfileID != "codex-1" {
+		t.Fatalf("retry preparation %#v", move)
+	}
 
 	// A second target the session can use comes online while a draw for the
 	// only one is in flight. The profile step no longer knows the target, so

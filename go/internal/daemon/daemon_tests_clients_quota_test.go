@@ -7,6 +7,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
 	"net/netip"
 	"os"
 	"reflect"
@@ -18,7 +20,9 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -231,6 +235,41 @@ func TestAQuotaRefreshRequestWakesTheDaemonsPollerAndFailsWithoutOne(t *testing.
 	}
 	if intent, ok, _ := woken.TryRecv(); ok {
 		t.Fatalf("an extra intent arrived: %#v", intent)
+	}
+	api.Stop(t)
+}
+
+// The web viewer's Refresh of a profile's quota asks through the same
+// admission as the dashboard's (#3001): the poller attached to the daemon
+// gets the intent, and a quota service that cannot take it in is reported
+// to the page instead of answered as accepted.
+func TestARefreshQuotaActionGoesThroughTheDaemonsQuotaAdmission(t *testing.T) {
+	isolateTestStore(t)
+	ctx := t.Context()
+	config := core.DefaultConfig()
+	config.Profiles["p"] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	state := testRuntimeStateWith(t, controller.Controller{Config: config, State: core.NewStateState()})
+	api := startTestHTTPAPI(t, state)
+	refresh := func() error {
+		return api.HTTP.PostJSONNoContent(ctx, "/api/v1/actions", server.ControllerActionRefreshQuota{ProfileID: "p"})
+	}
+
+	woken := async.NewUnbounded[quotaRefreshIntent]()
+	state.attachQuotaRefresh(woken)
+	if err := refresh(); err != nil {
+		t.Fatalf("refresh quota action: %v", err)
+	}
+	if intent, ok, _ := woken.TryRecv(); !ok {
+		t.Error("the refresh action did not reach the poller the daemon admits quota requests to")
+	} else if _, force := intent.(quotaRefreshIntentForce); !force {
+		t.Errorf("intent = %#v, want Force", intent)
+	}
+
+	woken.Close()
+	err := refresh()
+	var failure *client.HttpApiError
+	if !errors.As(err, &failure) || failure.Status != http.StatusInternalServerError {
+		t.Fatalf("refresh with a stopped quota service = %v, want an HTTP 500", err)
 	}
 	api.Stop(t)
 }

@@ -1674,9 +1674,13 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 	}
 	counter := stepCounter(3, 3, targetStepHidden(dashboard, wizard), wizard)
 	reviewTitle := resumeWizardTitle(wizard, l10n.F("%s review", counter), l10n.F("%s confirm", counter))
+	var refusal *string
+	if wizard.drawRefused(dashboard) {
+		refusal = &wizard.drawRefusal.message
+	}
 	submitLabel := l10n.T("Resume")
 	switch {
-	case wizard.moving && wizard.preparationError != nil:
+	case refusal != nil || (wizard.moving && wizard.preparationError != nil):
 		submitLabel = l10n.T("Retry")
 	case wizard.moving:
 		submitLabel = l10n.T("Move")
@@ -1755,6 +1759,8 @@ func renderResumeWizardReview(frame *chat.Frame, area uv.Rectangle, dashboard *D
 			queuedEntries:   queuedEntries,
 			preparedEntries: preparedEntries,
 			conversion:      conversion,
+
+			remotePreflightError: refusal,
 		},
 		&wizard.form,
 		surfaces,

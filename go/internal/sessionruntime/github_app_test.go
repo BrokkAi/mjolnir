@@ -334,44 +334,280 @@ func TestRepositoryAppTokenScopesTheTargetRepository(t *testing.T) {
 	}
 }
 
+// The App not covering a repository means the App has no token for it: a
+// watch falls back to the controller's token, a session holds none (so a bare
+// session's gh and Git can use the target's own login), and admission lets
+// its bundle in (#2938). A token a person asks for (`mj github-token --repo`)
+// names the repository instead. A provider failure, a refused exchange of
+// repositories still in the installation, a stale installation and a second
+// installation stay errors everywhere, whatever other repository the App does
+// not cover. Admission never mints, and the outcome is the same whether an
+// owner's installation is configured, cached or looked up.
 // Hard-won: review round 2: transient App failures must leave cross-repo watches retryable.
 func TestRepositoryAppTokenDistinguishesProviderFailuresFromMissingCoverage(t *testing.T) {
-	for _, test := range []struct {
-		lookupStatus, mintStatus int
-		expectError              bool
-	}{
-		{http.StatusServiceUnavailable, http.StatusOK, true},
-		{http.StatusOK, http.StatusBadGateway, true},
-		{http.StatusNotFound, http.StatusOK, false},
-		{http.StatusOK, http.StatusUnprocessableEntity, false},
-	} {
-		mux := http.NewServeMux()
-		mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(test.lookupStatus)
-			_, _ = w.Write([]byte(`{"id":77331}`))
-		})
-		mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(test.mintStatus)
-		})
-		server := httptest.NewServer(mux)
-		base, err := url.Parse(server.URL + "/")
-		if err != nil {
-			t.Fatal(err)
-		}
-		app := githubAppTestConfig()
-		provider := seededProvider(t, app, base, fixedClock(1_800_000_000))
-
-		token, err := repositoryAppToken(context.Background(), provider, &app, "acme", "external")
-		server.Close()
-		if test.expectError {
-			if err == nil {
-				t.Fatalf("lookup=%d, mint=%d: no error", test.lookupStatus, test.mintStatus)
-			}
-		} else if err != nil || token != nil {
-			t.Fatalf("lookup=%d, mint=%d: got %v, %v; want None", test.lookupStatus, test.mintStatus, token, err)
-		}
+	type reply struct {
+		status int
+		id     uint64
 	}
+	const (
+		none  = "none"
+		token = "token"
+	)
+	notFound := reply{status: 404}
+	for _, test := range []struct {
+		name string
+		// repositories is the bundle; acme/external when empty.
+		repositories []string
+		// owners answers the organization and user installation lookups;
+		// any other owner is in installation 77331.
+		owners map[string]reply
+		// excluded answers GET /repos/{owner}/{repo}/installation; any
+		// other repository is in its owner's installation.
+		excluded map[string]reply
+		// pins is [github.app.installations].
+		pins map[string]uint64
+		// warm looks these owners up first, caching their installations.
+		warm []string
+		// permissions asks for session and token permissions, so the
+		// installation's details are read before the exchange.
+		permissions bool
+		// narrowGrant is an installation that grants only metadata, below
+		// the permissions asked for.
+		narrowGrant               bool
+		detailsStatus, mintStatus int
+		// Each outcome is none, token, or text of the error. The watch
+		// covers a bundle of one repository; admission accepts on "".
+		watch, session, cli, admission string
+	}{
+		{
+			name: "lookup unavailable", owners: map[string]reply{"acme": {status: 503}},
+			watch: "HTTP 503", session: "acme/external: GitHub App installation lookup failed with HTTP 503", cli: "HTTP 503", admission: "acme/external: GitHub App installation lookup failed",
+		},
+		{name: "exchange unavailable", mintStatus: 502, watch: "HTTP 502", session: "HTTP 502", cli: "HTTP 502"},
+		{name: "covered", watch: token, session: token, cli: token},
+		{
+			name: "owner without the App", owners: map[string]reply{"acme": notFound},
+			watch: none, session: none, cli: "acme/external: no GitHub App installation was found",
+		},
+		{
+			name: "repository excluded", excluded: map[string]reply{"acme/external": notFound}, mintStatus: 422,
+			watch: none, session: none, cli: "acme/external: no GitHub App installation was found",
+		},
+		{
+			name: "repository excluded, owner pinned", pins: map[string]uint64{"acme": 77331}, excluded: map[string]reply{"acme/external": notFound}, mintStatus: 422,
+			watch: none, session: none, cli: "acme/external: no GitHub App installation was found",
+		},
+		{
+			name: "repository excluded, owner cached", warm: []string{"acme"}, excluded: map[string]reply{"acme/external": notFound}, mintStatus: 422,
+			watch: none, session: none, cli: "acme/external: no GitHub App installation was found",
+		},
+		{
+			name: "installation removed", permissions: true, pins: map[string]uint64{"acme": 77331}, excluded: map[string]reply{"acme/external": notFound}, detailsStatus: 404,
+			watch: none, session: none, cli: "acme/external: no GitHub App installation was found",
+		},
+		{
+			name: "permission above the grant, repository excluded", permissions: true, narrowGrant: true, excluded: map[string]reply{"acme/external": notFound},
+			watch: none, session: none, cli: "acme/external: no GitHub App installation was found",
+		},
+		{
+			name: "permission above the grant, repository covered", permissions: true, narrowGrant: true,
+			watch: `grants none for permission "contents"`, session: `grants none for permission "contents"`, cli: `grants none for permission "contents"`,
+		},
+		{
+			name: "invalid exchange of a covered repository", mintStatus: 422,
+			watch: "exchange failed with HTTP 422", session: "exchange failed with HTTP 422", cli: "exchange failed with HTTP 422",
+		},
+		{
+			name: "stale pinned installation", pins: map[string]uint64{"acme": 99}, mintStatus: 422,
+			watch: "acme/external in GitHub App installation 77331, not installation 99", session: "installation 77331, not installation 99", cli: "installation 77331, not installation 99",
+		},
+		{
+			name: "stale pinned installation is gone", pins: map[string]uint64{"acme": 99}, mintStatus: 404,
+			watch: "exchange failed with HTTP 404: GitHub lists acme/external in GitHub App installation 77331", session: "installation 77331, not installation 99", cli: "installation 77331, not installation 99",
+		},
+		{
+			name: "stale pinned installation beside an excluded repository", repositories: []string{"acme/app", "acme/excluded"},
+			pins: map[string]uint64{"acme": 99}, excluded: map[string]reply{"acme/excluded": notFound}, mintStatus: 422,
+			session: "acme/app in GitHub App installation 77331, not installation 99", cli: "acme/app in GitHub App installation 77331, not installation 99",
+		},
+		{
+			name: "two owners pinned to one installation", repositories: []string{"acme/app", "widgets/lib"},
+			pins: map[string]uint64{"acme": 77331, "widgets": 77331}, owners: map[string]reply{"widgets": {status: 200, id: 22}}, mintStatus: 422,
+			session: "widgets/lib in GitHub App installation 22, not installation 77331", cli: "widgets/lib in GitHub App installation 22, not installation 77331",
+		},
+		{
+			name: "coverage check unavailable", pins: map[string]uint64{"acme": 77331}, excluded: map[string]reply{"acme/external": {status: 503}}, mintStatus: 422,
+			watch: "check whether the GitHub App still covers acme/external", session: "HTTP 503", cli: "HTTP 503",
+		},
+		{
+			name: "excluded repository beside a second installation", repositories: []string{"p/excluded", "q/app"},
+			owners: map[string]reply{"q": {status: 200, id: 22}}, excluded: map[string]reply{"p/excluded": notFound},
+			session: "more than one GitHub App installation", cli: "more than one GitHub App installation", admission: "more than one GitHub App installation",
+		},
+		{
+			name: "excluded repository beside a second installation, owners pinned", repositories: []string{"p/excluded", "q/app"},
+			pins: map[string]uint64{"p": 77331, "q": 22}, excluded: map[string]reply{"p/excluded": notFound},
+			session: "more than one GitHub App installation", cli: "more than one GitHub App installation", admission: "more than one GitHub App installation",
+		},
+		{
+			name: "excluded repository beside a second installation, owners cached", repositories: []string{"p/excluded", "q/app"},
+			warm: []string{"p", "q"}, owners: map[string]reply{"q": {status: 200, id: 22}}, excluded: map[string]reply{"p/excluded": notFound},
+			session: "more than one GitHub App installation", cli: "more than one GitHub App installation", admission: "more than one GitHub App installation",
+		},
+		{
+			name: "second installation beside an owner without the App", repositories: []string{"a/missing", "b/app", "c/lib"},
+			owners:  map[string]reply{"a": notFound, "b": {status: 200, id: 11}, "c": {status: 200, id: 22}},
+			session: "more than one GitHub App installation", cli: "more than one GitHub App installation", admission: "more than one GitHub App installation",
+		},
+		{
+			name: "provider failure beside an owner without the App", repositories: []string{"a/missing", "b/fail"},
+			owners:  map[string]reply{"a": notFound, "b": {status: 500}},
+			session: "b/fail: GitHub App installation lookup failed with HTTP 500", cli: "b/fail", admission: "b/fail",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repositories := test.repositories
+			if len(repositories) == 0 {
+				repositories = []string{"acme/external"}
+			}
+			var mints atomic.Int64
+			answer := func(w http.ResponseWriter, answer reply) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(answer.status)
+				_, _ = fmt.Fprintf(w, `{"id":%d}`, answer.id)
+			}
+			owner := func(name string) reply {
+				if found, ok := test.owners[name]; ok {
+					return found
+				}
+				return reply{status: 200, id: 77331}
+			}
+			mux := http.NewServeMux()
+			mux.HandleFunc("GET /orgs/{owner}/installation", func(w http.ResponseWriter, r *http.Request) {
+				answer(w, owner(r.PathValue("owner")))
+			})
+			mux.HandleFunc("GET /users/{owner}/installation", func(w http.ResponseWriter, r *http.Request) {
+				answer(w, owner(r.PathValue("owner")))
+			})
+			mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, r *http.Request) {
+				if found, ok := test.excluded[r.PathValue("owner")+"/"+r.PathValue("repo")]; ok {
+					answer(w, found)
+					return
+				}
+				answer(w, owner(r.PathValue("owner")))
+			})
+			mux.HandleFunc("GET /app/installations/{id}", func(w http.ResponseWriter, r *http.Request) {
+				if test.detailsStatus != 0 {
+					w.WriteHeader(test.detailsStatus)
+					return
+				}
+				granted := map[string]string{"contents": "write"}
+				if test.narrowGrant {
+					granted = map[string]string{"metadata": "read"}
+				}
+				githubAppWriteJSON(w, map[string]any{"id": 77331, "permissions": granted})
+			})
+			mux.HandleFunc("POST /app/installations/{id}/access_tokens", func(w http.ResponseWriter, r *http.Request) {
+				mints.Add(1)
+				if test.mintStatus != 0 {
+					w.WriteHeader(test.mintStatus)
+					return
+				}
+				githubAppWriteJSON(w, map[string]any{"token": "minted", "expires_at": time.Unix(1_800_000_000+3600, 0).UTC().Format(time.RFC3339)})
+			})
+			server := httptest.NewServer(mux)
+			defer server.Close()
+			base, err := url.Parse(server.URL + "/")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Each caller has a provider, and so a cache, of its own.
+			provider := func(offset uint64) (*core.GithubAppConfig, *GithubAppTokenProvider) {
+				app := githubAppTestConfig()
+				app.AppID += offset
+				for name, id := range test.pins {
+					app.Installations[name] = id
+				}
+				if test.permissions {
+					app.SessionPermissions = &core.GithubPermissionSet{"contents": core.GithubPermissionLevelRead}
+					app.TokenPermissions = app.SessionPermissions
+				}
+				provider := seededProvider(t, app, base, fixedClock(1_800_000_000))
+				for _, name := range test.warm {
+					if _, err := provider.installationForOwner(context.Background(), name); err != nil {
+						t.Fatal(err)
+					}
+				}
+				installSharedTestProvider(t, &app, provider)
+				return &app, provider
+			}
+			check := func(caller, want string, got *string, err error) {
+				t.Helper()
+				switch {
+				case want == none && (err != nil || got != nil):
+					t.Errorf("%s: got %v, %v; want None", caller, got, err)
+				case want == token && (err != nil || got == nil):
+					t.Errorf("%s: got %v, %v; want a token", caller, got, err)
+				case want != none && want != token && (err == nil || !strings.Contains(err.Error(), want)):
+					t.Errorf("%s: got %v, %v; want an error with %q", caller, got, err, want)
+				}
+			}
+			pairs := make([]core.GithubRepository, len(repositories))
+			for index, repository := range repositories {
+				owner, name, _ := strings.Cut(repository, "/")
+				pairs[index] = core.GithubRepository{Owner: owner, Repository: name}
+			}
+			if test.watch != "" {
+				app, watch := provider(1)
+				got, err := repositoryAppToken(context.Background(), watch, app, pairs[0].Owner, pairs[0].Repository)
+				check("watch", test.watch, got, err)
+			}
+			app, _ := provider(2)
+			config, state := bundleSessionConfig(app, repositories)
+			got, err := AppTokenForSession(context.Background(), &config, &state, "s")
+			check("session", test.session, got, err)
+			_, cli := provider(3)
+			minted, err := cli.TokenForRepositories(context.Background(), pairs)
+			var cliToken *string
+			if err == nil {
+				cliToken = &minted
+			}
+			check("mj github-token --repo", test.cli, cliToken, err)
+			app, _ = provider(4)
+			config, _ = bundleSessionConfig(app, repositories)
+			mints.Store(0)
+			refusal := ValidateBundleInstallations(context.Background(), &config, "b")
+			switch {
+			case test.admission == "" && refusal != nil:
+				t.Errorf("admission refused: %v", refusal)
+			case test.admission != "" && (refusal == nil || !strings.Contains(refusal.Error(), test.admission)):
+				t.Errorf("admission = %v, want %q", refusal, test.admission)
+			}
+			if got := mints.Load(); got != 0 {
+				t.Errorf("admission minted %d tokens", got)
+			}
+		})
+	}
+}
+
+// bundleSessionConfig is a configuration whose bundle b has these GitHub
+// repositories, each fetched over SSH, and a session s on it.
+func bundleSessionConfig(app *core.GithubAppConfig, repositories []string) (core.Config, core.StateState) {
+	config := core.DefaultConfig()
+	config.Github.App = app
+	bundle := core.ProjectBundle{}
+	for _, repository := range repositories {
+		source := "git@github.com:" + repository + ".git"
+		id := strings.ReplaceAll(repository, "/", "-")
+		if bundle.PrimaryRepo == "" {
+			bundle.PrimaryRepo = id
+		}
+		bundle.Repositories = append(bundle.Repositories, core.ProjectRepository{ID: id, Github: &source, Destination: id})
+	}
+	config.Bundles["b"] = bundle
+	state := core.NewStateState()
+	state.Sessions.Insert("s", core.SessionRecord{ID: "s", BundleID: "b", TargetTemplateID: "local"})
+	return config, state
 }
 
 func TestInstallationLookupAndTokenCacheRefreshBelowTenMinutes(t *testing.T) {
@@ -592,7 +828,7 @@ func TestConfiguredInstallationAvoidsNetworkDiscovery(t *testing.T) {
 	config.Installations["acme"] = 77331
 	provider := seededProvider(t, config, base, func() time.Time { return time.Unix(fake.now.Load(), 0) })
 
-	id, err := provider.InstallationForRepo(context.Background(), "ACME", "repo")
+	id, err := provider.repositoryInstallation(context.Background(), "ACME", "repo")
 	if err != nil {
 		t.Fatal(err)
 	}
