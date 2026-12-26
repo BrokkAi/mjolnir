@@ -124,7 +124,8 @@ func HistoryItem(item *core.TranscriptItem) (HistoryMessage, error) {
 	switch b := item.Body.(type) {
 	case core.TranscriptBodyUser:
 		m.Role = "user"
-		m.Text = transcript.UserText(core.MaterializedContentText(b.Content))
+		// The drawn prompt, like agent rows below.
+		m.Text = transcript.UserText(transcript.TranscriptItemText(item))
 	case core.TranscriptBodyMessage:
 		m.Role = "tool"
 		// A child's report reaches the parent agent as the child wrote it;

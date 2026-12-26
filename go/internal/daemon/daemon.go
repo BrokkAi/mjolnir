@@ -1116,24 +1116,44 @@ func lifecycleFailureInternal(detail string) lifecycleFailure {
 	return lifecycleFailure{detail: detail}
 }
 
-// Rebuild the error a waiter sees, with the refusal still attached.
+// Rebuild the error a waiter sees, with the refusal and reason still
+// attached.
 func (l *lifecycleFailure) intoError() error {
 	if l.replacementResumeHandedOff {
 		return controller.ErrReplacementResumeHandedOff
 	}
-	var rebuilt error
-	if l.refusal != nil {
-		rebuilt = &errorContext{message: l.detail, cause: *l.refusal}
-	} else {
-		rebuilt = errors.New(l.detail)
-	}
+	var rebuilt error = &rebuiltLifecycleFailure{detail: l.detail, refusal: l.refusal, reason: l.reason}
 	if l.localStore {
 		rebuilt = &store.LocalFailure{Cause: rebuilt}
 	}
-	if l.reason != nil {
-		return &errorContext{message: l.reason.String(), cause: rebuilt, value: *l.reason}
-	}
 	return rebuilt
+}
+
+// rebuiltLifecycleFailure reads as the detail alone. The detail already holds
+// the text of every layer of the original error, the refusal and the reason
+// included, so they are carried as values errors.As finds, not as causes whose
+// text would be repeated after it (#3023).
+type rebuiltLifecycleFailure struct {
+	detail  string
+	refusal *core.Refusal
+	reason  *sessiontypes.LifecycleFailureReason
+}
+
+func (e *rebuiltLifecycleFailure) Error() string { return e.detail }
+
+func (e *rebuiltLifecycleFailure) Is(target error) bool {
+	return e.refusal != nil && errors.Is(*e.refusal, target)
+}
+
+func (e *rebuiltLifecycleFailure) As(target any) bool {
+	if e.refusal != nil && errors.As(*e.refusal, target) {
+		return true
+	}
+	if reason, ok := target.(*sessiontypes.LifecycleFailureReason); ok && e.reason != nil {
+		*reason = *e.reason
+		return true
+	}
+	return false
 }
 
 func (l *lifecycleFailure) publicMessage(prefix string, reference string) string {
