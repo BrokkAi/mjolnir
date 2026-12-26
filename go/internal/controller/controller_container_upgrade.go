@@ -792,6 +792,16 @@ func (c *Controller) planContainerReplacement(sessionID string, operationID stri
 	if !(container.PullPolicy != core.ImagePullPolicyNever || plan.PreparedImage != nil) {
 		return targets.RetainedContainer{}, core.RefusalPreconditionf("target image is not cached and pull_policy is never; fetch the image before requesting an upgrade")
 	}
+	// The replacement relaunches the session's current profile in the
+	// retained runtime. Every route to a replacement plans here first, so this
+	// is the one check that the account can log in there.
+	profile, err := c.Config.NamedProfile(session.LastProfile)
+	if err != nil {
+		return targets.RetainedContainer{}, err
+	}
+	if err := c.launchRefusal(session, session.LastProfile, profile, session.TargetTemplateID, true); err != nil {
+		return targets.RetainedContainer{}, err
+	}
 	return plan, nil
 }
 

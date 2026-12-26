@@ -380,14 +380,20 @@ func projectJournal(t *testing.T, relay *DurableRelay) *core.MaterializedSession
 	return &m
 }
 
-// assertProjectedModes checks that the projection holds the mode keys the
-// relay snapshot resolved, and no others (#3128).
+// assertProjectedModes checks that the projection, and the projection a
+// daemon adopting the live worker builds, hold the mode keys the relay
+// snapshot resolved, and no others (#3128, #3196).
 func assertProjectedModes(t *testing.T, relay *DurableRelay, m *core.MaterializedSession) {
 	t.Helper()
-	for _, key := range []string{"mode", "collaboration_mode"} {
+	adopted, err := transcript.MaterializedSessionFromLiveBaseline(&core.LiveSessionBaseline{State: relay.OperationalState()})
+	runtimeRelayMust(t, err)
+	for _, key := range core.SessionModeKeys {
 		want, ok := relay.snapshot.Config[key]
 		if got, projected := m.Configuration.Values[key]; projected != ok || (ok && got != want) {
 			t.Errorf("projected %s = %v (%t), relay holds %q (%t)", key, got, projected, want, ok)
+		}
+		if got, projected := adopted.Configuration.Values[key]; projected != ok || (ok && got != want) {
+			t.Errorf("adopted %s = %v (%t), relay holds %q (%t)", key, got, projected, want, ok)
 		}
 	}
 }
@@ -446,15 +452,28 @@ func TestFreshOpenForgetsThePreviousCataloguePlan(t *testing.T) {
 		Select: &schema.SessionConfigSelect{CurrentValue: "m", Options: []schema.SessionConfigSelectOption{{Value: "m", Name: "M"}}},
 	}
 	for _, tc := range []struct {
-		name       string
-		savedValue bool
+		name        string
+		savedValue  bool
+		legacyModes bool
 	}{
-		{"SavedValueAndCatalogue", true},
+		{"SavedValueAndCatalogue", true, false},
 		// A journal from a build whose fold mirrored only `mode`.
-		{"CatalogueOnly", false},
+		{"CatalogueOnly", false, false},
+		// The previous session's legacy mode list still says Plan after the
+		// fresh open forgets the mode.
+		{"LegacyModes", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			relay := sessionConfigOpenRelay(t, t.TempDir())
+			if tc.legacyModes {
+				sessionConfigObserve(t, relay, core.RelayObservationSessionModesConfigured{Modes: &schema.SessionModeState{
+					CurrentModeID:  "plan",
+					AvailableModes: []schema.SessionMode{{ID: "default", Name: "Default"}, {ID: "plan", Name: "Plan"}},
+				}})
+				if relay.snapshot.Config["mode"] != "plan" {
+					t.Fatalf("legacy modes did not record Plan: %+v", relay.snapshot.Config)
+				}
+			}
 			relay.snapshot.ConfigOptions = []schema.SessionConfigOption{plan, model}
 			relay.snapshot.Config["model"] = "m"
 			if tc.savedValue {
@@ -472,6 +491,13 @@ func TestFreshOpenForgetsThePreviousCataloguePlan(t *testing.T) {
 			}
 			if boot.Model == nil || *boot.Model != "m" || core.FindSessionConfigOption(relay.snapshot.ConfigOptions, "model") == nil {
 				t.Fatalf("forgetting the mode dropped the model: %+v %+v", boot.AcceptedSessionConfig, relay.snapshot.ConfigOptions)
+			}
+			adopted, err := transcript.MaterializedSessionFromLiveBaseline(&core.LiveSessionBaseline{State: relay.OperationalState()})
+			runtimeRelayMust(t, err)
+			for _, key := range core.SessionModeKeys {
+				if value, ok := adopted.Configuration.Values[key]; ok {
+					t.Errorf("adoption after a fresh open without Plan restores %s = %v", key, value)
+				}
 			}
 		})
 	}
