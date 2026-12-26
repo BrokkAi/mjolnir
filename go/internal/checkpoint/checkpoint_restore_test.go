@@ -1888,3 +1888,59 @@ func TestWindowsAttachedMirrorArchiveRestoresWithoutChangingCheckout(t *testing.
 		t.Fatalf("checkout status changed from %q to %q", statusBefore, got)
 	}
 }
+
+func TestALinkedWorktreeRestoresDetachedWhenItsBranchIsBeingRebasedElsewhere(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name string
+		// atTarget puts the rebase in the registration of the worktree being
+		// restored, whose directory is then gone; Git's `worktree add -f`
+		// replaces that registration.
+		atTarget bool
+	}{
+		{name: "another worktree", atTarget: false},
+		{name: "the registration being replaced", atTarget: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			spec, _ := checkpointFixture(t, t.TempDir())
+			repo := filepath.Join(spec.WorkspaceRoot, "app")
+			branch := "mj/session"
+			lane := LinkedWorktreeSnapshot{Metadata: core.LinkedWorktreeMetadata{Path: ".mj/lanes/a", Branch: &branch}}
+			restored := filepath.Join(repo, lane.Metadata.Path)
+			holder := filepath.Join(t.TempDir(), "other")
+			if test.atTarget {
+				holder = restored
+			}
+			gitLine(repo, "worktree", "add", "-b", branch, holder)
+			checkpointWriteFile(t, filepath.Join(holder, "README.md"), []byte("session"))
+			gitLine(holder, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-am", "session")
+			head := gitLine(holder, "rev-parse", "HEAD")
+			lane.Metadata.HeadCommit = head
+			stopSessionRebaseOnConflict(t, holder)
+			headName := filepath.Join(gitLine(holder, "rev-parse", "--path-format=absolute", "--git-dir"), "rebase-merge/head-name")
+			if test.atTarget {
+				checkpointNoError(t, os.RemoveAll(holder))
+			}
+			if got, err := os.ReadFile(headName); err != nil || strings.TrimSpace(string(got)) != "refs/heads/"+branch {
+				t.Fatalf("rebase-merge/head-name = %q, %v", got, err)
+			}
+			notices := checkpointMust(restoreLinkedWorktrees(SystemGit{}, repo, []LinkedWorktreeSnapshot{lane}))(t)
+			if gitLine(restored, "rev-parse", "HEAD") != head {
+				t.Fatal("expected the saved commit")
+			}
+			if test.atTarget {
+				if len(notices) != 0 || gitLine(restored, "branch", "--show-current") != branch {
+					t.Fatalf("notices = %q, branch = %q", notices, gitLine(restored, "branch", "--show-current"))
+				}
+				return
+			}
+			if len(notices) != 1 || !strings.Contains(notices[0], "the branch is checked out in another worktree") || !strings.Contains(notices[0], "detached") {
+				t.Fatalf("notices = %q", notices)
+			}
+			if gitLine(restored, "branch", "--show-current") != "" {
+				t.Fatal("expected a detached HEAD")
+			}
+		})
+	}
+}

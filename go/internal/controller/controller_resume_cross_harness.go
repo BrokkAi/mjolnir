@@ -139,7 +139,7 @@ func (c *crossHarnessProvisionExecutor[E]) ExecuteWithStdinWithoutDeadline(comma
 // provisionWithCrossHarnessHandoff runs destination provisioning and the
 // cross-harness compaction as joined lanes and returns the handoff context.
 // ctx carries the caller's worker permit, which both lanes borrow.
-func provisionWithCrossHarnessHandoff(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor, githubToken *string, config *core.Config, snapshot *core.CanonicalSessionSnapshot, prior *mjimport.PriorCompaction, contextBytes int, moveManifest *core.ArchiveManifest) (string, error) {
+func provisionWithCrossHarnessHandoff(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor, githubToken core.GithubTokenSource, config *core.Config, snapshot *core.CanonicalSessionSnapshot, prior *mjimport.PriorCompaction, contextBytes int, moveManifest *core.ArchiveManifest) (string, error) {
 	_, handoff, err := executeJoinedCrossHarnessWork(
 		ctx,
 		"cross-harness provisioning",

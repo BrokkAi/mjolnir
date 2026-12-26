@@ -5,6 +5,8 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -191,7 +193,7 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 					t.Fatalf("%s: Recent messages %+v, want %q newest", stage, history, named)
 				}
 			}
-			watch.SendReplace(daemonfeed.NoticePublication{Notices: []wiretypes.RuntimeNotice{{ID: 1, SessionID: tc.noticeSession, Text: explanation}}})
+			watch.SendReplace(daemonfeed.NoticePublication{CreationNoticeIDs: []uint64{1}, Notices: []wiretypes.RuntimeNotice{{ID: 1, SessionID: tc.noticeSession, Text: explanation}}})
 			c.drainRuntimeNotices()
 			if got := drainsTestNotice(dashboard); got == nil || !strings.Contains(*got, explanation) {
 				t.Fatalf("drained notice %v does not contain explanation", drainsTestDescribe(got))
@@ -300,7 +302,7 @@ func TestRuntimeNoticesAboutSameNamedSessionsStaySeparateInRecentMessages(t *tes
 		dashboard.ShareNotices(notices)
 		watch := async.NewWatchCell(daemonfeed.NoticePublication{})
 		c := dashboardContext{dashboard: dashboard, runtimeNotices: daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch))}
-		watch.SendReplace(daemonfeed.NoticePublication{Notices: []wiretypes.RuntimeNotice{
+		watch.SendReplace(daemonfeed.NoticePublication{CreationNoticeIDs: []uint64{1, 2}, Notices: []wiretypes.RuntimeNotice{
 			{ID: 1, SessionID: "first-session", Text: direct},
 			{ID: 2, SessionID: "second-session", Text: direct},
 		}})
@@ -314,6 +316,106 @@ func TestRuntimeNoticesAboutSameNamedSessionsStaySeparateInRecentMessages(t *tes
 	}
 }
 
+// A launch shows the change the daemon reported for its session again when
+// it registers and when it is ready. Recent messages keeps one entry per
+// daemon notice: showing it again adds none, even when another notice came
+// between or the notice's wording changed since (the session got its title,
+// or another workspace is active), and puts it back once after it left the
+// log. Every other daemon notice is an entry of its own, whatever its text.
+func TestLaunchShowingItsChangeAgainAddsNoEntryAfterAnotherNotice(t *testing.T) {
+	const direct = "No Git commit yet: this conversation edits the folder directly."
+	state := core.NewStateState()
+	launching := lifecycleSession("first-session", "main", core.SessionStateRunning)
+	state.Sessions.Insert("first-session", launching)
+	other := lifecycleSession("second-session", "main", core.SessionStateRunning)
+	other.SessionTitleOverride = pointer("Write the docs")
+	state.Sessions.Insert("second-session", other)
+	config := core.DefaultConfig()
+	dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+	dashboard.SetWorkspaceNames(map[string]string{"main": "Main", "other": "Other"})
+	dashboard.SetActiveWorkspace(pointer("main"))
+	notices := chat.NewNotices()
+	dashboard.ShareNotices(notices)
+	watch := async.NewWatchCell(daemonfeed.NoticePublication{})
+	c := dashboardContext{
+		dashboard:      dashboard,
+		controller:     controller.Controller{Config: config, State: state},
+		runtimeNotices: daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch)),
+	}
+	untitled := "Session " + core.ShortID("first-session") + ": " + direct
+	first, second := "Session Fix the parser: "+direct, "Session Write the docs: "+direct
+	wantRecent := func(stage string, want ...string) {
+		t.Helper()
+		var got []string
+		for _, record := range notices.History() {
+			got = append(got, record.Text)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%s: Recent messages %q, want %q", stage, got, want)
+		}
+	}
+	published := []wiretypes.RuntimeNotice{
+		{ID: 1, SessionID: "first-session", Text: direct},
+		{ID: 2, SessionID: "second-session", Text: direct},
+	}
+	watch.SendReplace(daemonfeed.NoticePublication{Incarnation: "daemon", CreationNoticeIDs: []uint64{1, 2}, Notices: published})
+	c.drainRuntimeNotices()
+	wantRecent("drained", second, untitled)
+
+	// The session gets its title and the person turns to another workspace:
+	// the bar words the notice anew, the log keeps the entry it has.
+	launching.SessionTitleOverride = pointer("Fix the parser")
+	state.Sessions.Insert("first-session", launching)
+	dashboard.SetState(state)
+	c.controller.State = state
+	dashboard.SetActiveWorkspace(pointer("other"))
+	c.applyCreateSessionUpdate(dashboardCreateSessionUpdateRegistered{registered: &registeredDashboardSession{
+		retryLaunch: tui.DashboardActionCreateSession{},
+		session:     launching,
+		cancelled:   new(atomic.Bool),
+	}})
+	drainsTestEqualNotice(t, drainsTestNotice(dashboard), new("In workspace Main: "+direct))
+	wantRecent("registered", second, untitled)
+
+	dashboard.SetActiveWorkspace(pointer("main"))
+	c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{update: dashboardLifecycleUpdate{
+		sessionID: "first-session", success: daemonfeed.LifecycleSuccessCreated{},
+	}}})
+	drainsTestEqualNotice(t, drainsTestNotice(dashboard), new(direct))
+	wantRecent("ready", second, untitled)
+
+	// Two later notices with the same text are two events.
+	published = append(published,
+		wiretypes.RuntimeNotice{ID: 3, SessionID: "first-session", Text: direct},
+		wiretypes.RuntimeNotice{ID: 4, SessionID: "first-session", Text: direct})
+	watch.SendReplace(daemonfeed.NoticePublication{Incarnation: "daemon", CreationNoticeIDs: []uint64{1, 2}, Notices: published})
+	c.drainRuntimeNotices()
+	wantRecent("later notices", first, first, second, untitled)
+
+	// A replacement daemon numbers its notices from one again; its first is
+	// not the one the log holds as 1.
+	watch.SendReplace(daemonfeed.NoticePublication{Incarnation: "replacement", CreationNoticeIDs: []uint64{1}, Notices: []wiretypes.RuntimeNotice{
+		{ID: 1, SessionID: "first-session", Text: direct},
+	}})
+	c.drainRuntimeNotices()
+	c.showLaunchStatus("first-session", "Session first-session is ready")
+	wantRecent("a replacement daemon's notice", first, first, first, second, untitled)
+
+	// Recent messages keeps the newest chat.NoticeHistory entries. A launch
+	// slow enough for that many to come after its notice shows the notice
+	// again while the daemon still holds it, and the footer, which may cut it
+	// short, points to Recent messages: the log gets it back, once.
+	var fillers []string
+	for index := range chat.NoticeHistory {
+		filler := fmt.Sprintf("Unrelated notice %d", index)
+		c.dashboard.SetNotice(filler)
+		fillers = append([]string{filler}, fillers...)
+	}
+	c.showLaunchStatus("first-session", "Session first-session is ready")
+	c.showLaunchStatus("first-session", "Session first-session is ready")
+	wantRecent("shown again after it left the log", append([]string{first}, fillers[:chat.NoticeHistory-1]...)...)
+}
+
 // Every daemon numbers its notices from one. A dashboard that outlives a
 // daemon replacement reports the replacement's notices whatever their ids,
 // and takes none of them for a notice it already showed.
@@ -324,31 +426,31 @@ func TestDashboardReportsNoticesFromAReplacementDaemon(t *testing.T) {
 		{ID: 3, SessionID: "created", Text: "first daemon notice 3"},
 	}
 	worker := idleRemoteDashboardWorker()
-	notices := async.NewWatchCell(daemonfeed.NoticePublication{Incarnation: "first", Notices: old})
+	notices := async.NewWatchCell(daemonfeed.NoticePublication{Incarnation: "first", CreationNoticeIDs: []uint64{1}, Notices: old})
 	worker.Notices = notices
 	c := openDashboardOver(t, worker, async.NewWatchCell[DaemonPresence](nil))
-	if _, shown := c.reportedSessionNotice("created"); !shown {
+	if _, _, shown := c.reportedCreationNotice("created"); !shown {
 		t.Fatal("the notices present at attach do not count as reported")
 	}
 
 	replacement := []wiretypes.RuntimeNotice{{ID: 1, SessionID: "created", Text: "second daemon notice 1"}}
-	notices.SendReplace(daemonfeed.NoticePublication{Incarnation: "second", Notices: replacement})
-	if text, shown := c.reportedSessionNotice("created"); shown {
-		t.Fatalf("the replacement's undrained notice counts as reported: %q", text)
+	notices.SendReplace(daemonfeed.NoticePublication{Incarnation: "second", CreationNoticeIDs: []uint64{1}, Notices: replacement})
+	if _, notice, shown := c.reportedCreationNotice("created"); shown {
+		t.Fatalf("the replacement's undrained notice counts as reported: %q", notice.Text)
 	}
 	c.drainRuntimeNotices()
 	if got := drainsTestNotice(c.dashboard); got == nil || !strings.Contains(*got, "second daemon notice 1") {
 		t.Fatalf("notice %v, want the replacement daemon's first notice", drainsTestDescribe(got))
 	}
-	if text, shown := c.reportedSessionNotice("created"); !shown || !strings.Contains(text, "second daemon notice 1") {
-		t.Fatalf("reported session notice %q (%t), want the replacement daemon's", text, shown)
+	if incarnation, notice, shown := c.reportedCreationNotice("created"); !shown || incarnation != "second" || !strings.Contains(notice.Text, "second daemon notice 1") {
+		t.Fatalf("reported session notice %q from %q (%t), want the replacement daemon's", notice.Text, incarnation, shown)
 	}
 
 	c.dashboard.SetNotice("unrelated")
-	notices.SendReplace(daemonfeed.NoticePublication{Incarnation: "second", Notices: replacement})
+	notices.SendReplace(daemonfeed.NoticePublication{Incarnation: "second", CreationNoticeIDs: []uint64{1}, Notices: replacement})
 	c.drainRuntimeNotices()
 	drainsTestEqualNotice(t, drainsTestNotice(c.dashboard), new("unrelated"))
-	notices.SendReplace(daemonfeed.NoticePublication{Incarnation: "second", Notices: append(replacement,
+	notices.SendReplace(daemonfeed.NoticePublication{Incarnation: "second", CreationNoticeIDs: []uint64{1}, Notices: append(replacement,
 		wiretypes.RuntimeNotice{ID: 2, SessionID: "created", Text: "second daemon notice 2"})})
 	c.drainRuntimeNotices()
 	if got := drainsTestNotice(c.dashboard); got == nil || !strings.Contains(*got, "second daemon notice 2") {
@@ -687,5 +789,41 @@ func TestDashboardImportedSessionNotice(t *testing.T) {
 	repositories := strings.Index(got, "app, lib")
 	if caveat != 0 || session <= caveat || repositories <= session {
 		t.Fatalf("notice %q must lead with the caveat, then the session, then the repositories", got)
+	}
+}
+
+func TestLaunchReadyAfterWaitingNotice(t *testing.T) {
+	const direct = "No Git commit yet: this conversation edits the folder directly."
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"creation change", direct},
+		{"status alone", "Session Parser is ready"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := core.NewStateState()
+			session := lifecycleSession("created", "main", core.SessionStateRunning)
+			session.SessionTitleOverride = pointer("Parser")
+			state.Sessions.Insert("created", session)
+			config := core.DefaultConfig()
+			dashboard := tui.NewDashboardState(config, state, map[string]wiretypes.ProfileQuota{})
+			dashboard.SetActiveWorkspace(pointer("main"))
+			watch := async.NewWatchCell(daemonfeed.NoticePublication{})
+			c := dashboardContext{dashboard: dashboard, controller: controller.Controller{Config: config, State: state},
+				runtimeNotices: daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch))}
+			published := daemonfeed.NoticePublication{Incarnation: "daemon"}
+			if tc.want == direct {
+				published.CreationNoticeIDs = []uint64{1}
+				published.Notices = []wiretypes.RuntimeNotice{{ID: 1, SessionID: "created", Text: direct}}
+			}
+			published.Notices = append(published.Notices, wiretypes.RuntimeNotice{ID: 2, SessionID: "created", Text: "Waiting for a worker"})
+			watch.SendReplace(published)
+			c.drainRuntimeNotices()
+			c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{update: dashboardLifecycleUpdate{
+				sessionID: "created", success: daemonfeed.LifecycleSuccessCreated{},
+			}}})
+			drainsTestEqualNotice(t, drainsTestNotice(dashboard), &tc.want)
+		})
 	}
 }

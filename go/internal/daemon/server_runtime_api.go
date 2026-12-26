@@ -845,6 +845,9 @@ func (q *quotaWait) wait(ctx context.Context) error {
 // the same snapshot, for a session host, and the one host describes for a
 // new session.
 func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (candidateCheck, error) {
+	if p := host.Placed; p != nil {
+		return candidateCheck{config: p.Config, site: p.Site, placed: true, bundle: p.Bundle, attached: p.Attached}, nil
+	}
 	placing, err := a.exports.CandidatePlacement(host)
 	if err != nil {
 		return candidateCheck{}, err
@@ -949,16 +952,19 @@ func (r *RuntimeState) CandidatePlacement(host server.CandidateHost) (CandidateP
 			return CandidatePlacing{}, err
 		}
 		placing.Session, placing.Found = record, true
-		bundle, attached := record.WorkspaceRoots(checkout, &placing.Config)
-		if bundle != nil {
-			// The record's project snapshot is shared; the check reads its
-			// own copy outside the lock.
-			copied := *bundle
-			bundle = &copied
-		}
-		placing.Bundle, placing.Attached = bundle, attached
+		placing.Bundle, placing.Attached = candidateWorkspace(&record, checkout, &placing.Config)
 		return placing, nil
 	})
+}
+
+func candidateWorkspace(record *core.SessionRecord, checkout core.Checkout, config *core.Config) (*core.ProjectBundle, bool) {
+	bundle, attached := record.WorkspaceRoots(checkout, config)
+	if bundle != nil {
+		// Read our own copy of the shared project snapshot outside the owner lock.
+		copied := *bundle
+		bundle = &copied
+	}
+	return bundle, attached
 }
 
 // filterEligibleProfiles partitions ids into eligible profiles and those
@@ -4336,7 +4342,7 @@ func agentRepoURLs(record *core.SessionRecord, projection *wiretypes.RuntimeProj
 			continue
 		}
 		if expanded, err := core.ExpandGithubSource(source); err == nil {
-			urls = append(urls, core.DisplayRepositoryURL(expanded))
+			urls = append(urls, core.DisplayURL(expanded))
 		}
 	}
 	return urls

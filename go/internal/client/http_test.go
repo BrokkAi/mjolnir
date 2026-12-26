@@ -307,6 +307,63 @@ func TestAProviderSelectionRequiresItsProviderAsSerdeDoes(t *testing.T) {
 	}
 }
 
+// A Move's draw names its attached directories and size as the Move selection
+// preparation seals does, so the daemon decides from the same values. Omitted
+// keeps the session's own, and an empty list clears them.
+func TestAMoveDrawCarriesTheSelectionsContainerSettingsInItsEncoding(t *testing.T) {
+	id := "box"
+	size := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
+	moveSelection := core.MoveSelection{
+		SessionID:               id,
+		AdditionalMounts:        &[]core.AdditionalMount{},
+		ResourceAllocation:      size,
+		ClearResourceAllocation: false,
+	}
+	sealed, err := json.Marshal(moveSelection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sealedMembers map[string]json.RawMessage
+	if err := json.Unmarshal(sealed, &sealedMembers); err != nil {
+		t.Fatal(err)
+	}
+	request := ProviderProfileSelectionRequest{
+		Provider:           core.QuotaProviderOpenAI{},
+		MoveSessionID:      &id,
+		AdditionalMounts:   moveSelection.AdditionalMounts,
+		ResourceAllocation: moveSelection.ResourceAllocation,
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &members); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"additional_mounts", "resource_allocation"} {
+		if string(members[name]) != string(sealedMembers[name]) {
+			t.Errorf("%s = %s, the Move selection encodes %s", name, members[name], sealedMembers[name])
+		}
+	}
+	if _, present := members["clear_resource_allocation"]; present {
+		t.Errorf("an unset clear is written as %s", members["clear_resource_allocation"])
+	}
+	var roundTrip ProviderProfileSelectionRequest
+	if err := json.Unmarshal(encoded, &roundTrip); err != nil || !reflect.DeepEqual(roundTrip, request) {
+		t.Fatalf("round trip = %#v, %v; want %#v", roundTrip, err, request)
+	}
+	request = ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}, MoveSessionID: &id, ClearResourceAllocation: true}
+	encoded, err = json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrip = ProviderProfileSelectionRequest{}
+	if err := json.Unmarshal(encoded, &roundTrip); err != nil || !reflect.DeepEqual(roundTrip, request) {
+		t.Fatalf("clear round trip = %#v from %s, %v", roundTrip, encoded, err)
+	}
+}
+
 func TestRuntimeChangesReadsResetAndExposesShutdownWithoutReplay(t *testing.T) {
 	listener := httpTestListen(t)
 	client, reconnects := httpTestReconnectingClient(t, listener, nil)

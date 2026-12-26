@@ -267,7 +267,7 @@ func TestCacheTokenNeverEntersArgumentsOrDebugOutput(t *testing.T) {
 			filepath.Join(root, name, "sessions", "session-12345678", "abc123.git"),
 			nil,
 			nil,
-			&token,
+			core.FixedGithubToken(&token),
 			recording.executor(),
 		)
 

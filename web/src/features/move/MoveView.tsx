@@ -10,6 +10,7 @@ import {
   serializeAdditionalMount,
   type ExistingCheckpointSummary,
   type MovePreparation,
+  type MoveContainerSettings,
   type MoveSelection,
   type ResumeQueueDisposition,
   type RoutePreview,
@@ -177,14 +178,31 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     [kept, drafts, removeOnly],
   );
   const omitted = removeOnly ? omittedSources(mounts, drafts) : [];
-  const hasMounts = !bareDestination && mounts.length > 0;
-  const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision }, { hasMounts });
-  const { profileOffered } = picker;
-  const profileValid = retained ? !!profileId : picker.actionReady;
-  const autoProvider = retained ? undefined : picker.autoProvider;
   const [clearAllocation, setClearAllocation] = useState(false);
   // A size typed for this Move; without one the daemon keeps the session's size or resolves a default.
   const [sizeEdit, setSizeEdit] = useState<SizeEdit>();
+  const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
+
+  const typedSize = useMemo(
+    () => (sizeEdit?.targetId === targetId && destinationKind === 'container' && !clearAllocation
+      ? readSizeEdit(sizeEdit, destinationTarget, 'any')
+      : undefined),
+    [sizeEdit, targetId, destinationKind, clearAllocation, destinationTarget],
+  );
+  const containerSettings = useMemo<MoveContainerSettings>(() => ({
+    // A sub-agent keeps its environment's size, except on a bare target, which takes none and may hold a saved EC2 size.
+    clear_resource_allocation: kept ? bareDestination : destinationKind !== 'container' || clearAllocation,
+    // Null keeps the session's saved directories, so an emptied list is sent as one.
+    additional_mounts: bareDestination ? null : mounts.map(serializeAdditionalMount),
+    // Null would also mean the saved size, which can differ from the size of the environment a sub-agent keeps.
+    resource_allocation: kept && !bareDestination ? (kept.resource_allocation ?? null)
+      : typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
+  }), [kept, bareDestination, destinationKind, clearAllocation, mounts, typedSize]);
+  const hasMounts = !bareDestination && mounts.length > 0;
+  const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision, containerSettings }, { hasMounts });
+  const { profileOffered } = picker;
+  const profileValid = retained ? !!profileId : picker.actionReady;
+  const autoProvider = retained ? undefined : picker.autoProvider;
   const [delegationEdit, setDelegationEdit] = useState<Delegation>();
 
   const [preview, setPreview] = useState<{ preparation: MovePreparation; key: string; superseded?: boolean } | null>(null);
@@ -263,8 +281,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   currentChoice.current = choiceKey;
   const reviewStale = invalidated || (!!preview && preview.key !== choiceKey);
   const consent = reviewStale ? undefined : answer;
-  const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
-
   useEffect(() => {
     if (!targetId || !meta || allocationTarget.current === targetId) return;
     allocationTarget.current = targetId;
@@ -276,12 +292,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
 
   useEffect(() => () => prepareController.current?.abort(), []);
 
-  const typedSize = useMemo(
-    () => (sizeEdit?.targetId === targetId && destinationKind === 'container' && !clearAllocation
-      ? readSizeEdit(sizeEdit, destinationTarget, 'any')
-      : undefined),
-    [sizeEdit, targetId, destinationKind, clearAllocation, destinationTarget],
-  );
   const allocationError = retained || kept ? '' : (typedSize?.error ?? '');
   const ownSize = containerSizeOf(detail?.resource_allocation);
   // On its own target a session of unknown size may keep its container, so no default is shown for it.
@@ -326,6 +336,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         target_template_id: targetId,
         move_session_id: sessionId,
         has_additional_mounts: hasMounts,
+        ...containerSettings,
       }, controller.signal);
       if (selected !== profileId) throw new Error(t('The selected account is no longer available.'));
     } catch (error) {
@@ -334,7 +345,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       }
       throw error;
     }
-  }, [autoProvider, picker.rejectSelection, profileId, targetId, sessionId, hasMounts]);
+  }, [autoProvider, picker.rejectSelection, profileId, targetId, sessionId, hasMounts, containerSettings]);
 
   const buildSelection = useCallback(
     (skip: string[], consent?: SuspendConsent): MoveSelection => {
@@ -348,13 +359,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         profile_id: profileId || null,
         target_template_id: targetId || null,
         ...(subagents ? { subagents } : {}),
-        // A sub-agent keeps its environment's size, except on a bare target, which takes none and may hold a saved EC2 size.
-        clear_resource_allocation: kept ? bareDestination : destinationKind !== 'container' || clearAllocation,
-        // Null keeps the session's saved directories, so an emptied list is sent as one.
-        additional_mounts: bareDestination ? null : mounts.map(serializeAdditionalMount),
-        // Null would also mean the saved size, which can differ from the size of the environment a sub-agent keeps.
-        resource_allocation: kept && !bareDestination ? (kept.resource_allocation ?? null)
-          : typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
+        ...containerSettings,
         skip_keep_paths: skip,
         ...(consent ? { consent } : {}),
       };
@@ -363,14 +368,9 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       sessionId,
       profileId,
       targetId,
-      destinationKind,
-      bareDestination,
-      clearAllocation,
-      mounts,
-      typedSize,
+      containerSettings,
       subagents,
       retained,
-      kept,
     ],
   );
 

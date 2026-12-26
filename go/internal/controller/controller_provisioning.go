@@ -676,12 +676,12 @@ func (c *Controller) reserveProvisioningTarget(sessionID string, target core.Tar
 	return c.persistSessionState(sessionID)
 }
 
-func (c *Controller) provisionSessionWithFailureDisposition(ctx context.Context, sessionID string, executor core.CommandExecutor, githubToken *string, failureDisposition provisioningFailureDisposition, repositorySeed repositorySeed) error {
+func (c *Controller) provisionSessionWithFailureDisposition(ctx context.Context, sessionID string, executor core.CommandExecutor, githubToken core.GithubTokenSource, failureDisposition provisioningFailureDisposition, repositorySeed repositorySeed) error {
 	repositories, err := c.provisionSessionTargetWithFailureDisposition(
 		ctx,
 		sessionID,
 		executor,
-		fixedGithubToken(githubToken),
+		githubToken,
 		failureDisposition,
 		repositorySeed,
 		// Resume is the only production caller; it reopens a
@@ -709,11 +709,11 @@ type provisionedTarget struct {
 	bundle              *core.ProjectBundleSpec
 	buildCache          *core.SessionBuildCache
 	creationObservation *targets.CreationObservation
-	// githubToken is the token provisioning resolved for the bundle.
-	githubToken *string
+	// EC2 clones the bundle after discovering its locator.
+	githubToken core.GithubTokenSource
 }
 
-func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Context, sessionID string, executor core.CommandExecutor, githubToken githubTokenSource, failureDisposition provisioningFailureDisposition, repositorySeed repositorySeed, rememberLaunchChoices bool, interrupted func() bool) (repositorySetup, error) {
+func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Context, sessionID string, executor core.CommandExecutor, githubToken core.GithubTokenSource, failureDisposition provisioningFailureDisposition, repositorySeed repositorySeed, rememberLaunchChoices bool, interrupted func() bool) (repositorySetup, error) {
 	return store.Run(ctx, sessionID, "provision session target with failure disposition", executor, func(ctx context.Context) (repositorySetup, error) {
 		targetTiming := workerlaunch.NewLaunchPhaseTimer(sessionID, "plan checkout and provision target")
 		defer targetTiming.End()
@@ -837,7 +837,7 @@ func (c *Controller) provisionSessionTargetWithFailureDisposition(ctx context.Co
 // `provision_session_target_with_failure_disposition`: validates the target
 // and profile, records the runtime, runs the binary and harness preflights
 // and plans the managed checkout.
-func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.SessionRecord, executor core.CommandExecutor, githubToken githubTokenSource) (*preparedManagedCheckout, error) {
+func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.SessionRecord, executor core.CommandExecutor, githubToken core.GithubTokenSource) (*preparedManagedCheckout, error) {
 	selected, ok := c.Config.Targets[session.TargetTemplateID]
 	if !ok {
 		return nil, errors.New("target template disappeared before provisioning")
@@ -907,7 +907,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	// Bare checkouts use the target's Git login unless the user explicitly
 	// configured a session token. Never forward the daemon's own gh login.
 	if c.Config.Github.SessionTokenPath == nil {
-		githubToken = fixedGithubToken(nil)
+		githubToken = core.FixedGithubToken(nil)
 	}
 	managed, planned, err := c.planManagedRawWorktree(sessionID, executor, githubToken)
 	if err != nil {
@@ -957,7 +957,7 @@ func sameTargetRuntimeSettings(left, right *core.TargetRuntimeSettings) bool {
 // createProvisionedTarget is the `result` closure of
 // `provision_session_target_with_failure_disposition`: plans the creation,
 // reserves the target, prepares the caches and runs the creation plan.
-func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID string, session *core.SessionRecord, executor core.CommandExecutor, githubTokenSource githubTokenSource, repositorySeed repositorySeed, projectDirectory string, hasProjectDirectory bool) (provisionedTarget, error) {
+func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID string, session *core.SessionRecord, executor core.CommandExecutor, source core.GithubTokenSource, repositorySeed repositorySeed, projectDirectory string, hasProjectDirectory bool) (provisionedTarget, error) {
 	resolvedTemplate, err := SessionTarget(&c.Config, session.BundleID, session.TargetTemplateID, executor)
 	if err != nil {
 		return provisionedTarget{}, err
@@ -1027,20 +1027,24 @@ func (c *Controller) createProvisionedTarget(ctx context.Context, sessionID stri
 			return provisionedTarget{}, err
 		}
 	}
-	// Only a bundle's checkout and a container's environment take the
-	// token, so a directory project never looks one up (#3021).
-	var githubToken *string
-	if bundle != nil {
-		credentials := workerlaunch.NewLaunchPhaseTimer(sessionID, "resolve GitHub credentials")
-		githubToken, err = githubTokenSource()
-		credentials.End()
-		if err != nil {
-			return provisionedTarget{}, fmt.Errorf("resolve GitHub credentials for session: %w", err)
-		}
+	var githubToken core.GithubTokenSource
+	if bundle != nil && source != nil {
+		githubToken = core.GithubTokenSource(func() (*string, error) {
+			credentials := workerlaunch.NewLaunchPhaseTimer(sessionID, "resolve GitHub credentials")
+			defer credentials.End()
+			token, err := source()
+			if err != nil {
+				return nil, fmt.Errorf("resolve GitHub credentials for session: %w", err)
+			}
+			return token, nil
+		}).Once()
 	}
 	var containerGithubToken *string
-	if githubToken != nil && !session.NoGithubCredentials && configureGithubTokenEnvironment(&target) {
-		containerGithubToken = githubToken
+	if !session.NoGithubCredentials {
+		containerGithubToken, err = configureGithubTokenEnvironment(&target, githubToken)
+		if err != nil {
+			return provisionedTarget{}, err
+		}
 	}
 	if (containerGithubToken != nil || session.NoGithubCredentials) && bundle != nil {
 		useGithubHTTPSURLs(bundle)
@@ -1610,7 +1614,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		case core.ValueOriginTarget:
 			return name, "in the target's environment in Settings > Runtimes"
 		case core.ValueOriginProcess:
-			return name, "in the environment Mjolnir started with and run `mj daemon restart`"
+			return name, fmt.Sprintf("in the environment Mjolnir started with and run `%s`", core.MjCommand("daemon restart"))
 		case core.ValueOriginSecret:
 			return "secret " + name, "in Mjolnir's secrets file, " + core.SecretsPath()
 		case core.ValueOriginDshStore:
@@ -1618,7 +1622,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		case core.ValueOriginDshDotenv:
 			return name, fmt.Sprintf("in the .env file in DSH's home, %s", profile.Home)
 		case core.ValueOriginSignIn:
-			return name, fmt.Sprintf("by running `mj login --profile %s`", profileID)
+			return name, fmt.Sprintf("by running `%s`", core.MjCommand("login --profile "+profileID))
 		case core.ValueOriginNone:
 			if !siteKnown {
 				return name, profileSettings + ", or in the target's environment in Settings > Runtimes"
@@ -1672,9 +1676,9 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 				claudeTokens = auth.Tokens
 			}
 		}
-		storedLogin := fmt.Sprintf("For a stored login, run `mj login --profile %s`", profileID)
+		storedLogin := fmt.Sprintf("For a stored login, run `%s`", core.MjCommand("login --profile "+profileID))
 		if profile.Kind == core.HarnessKindClaude {
-			storedLogin += fmt.Sprintf(". For a stored setup token, run `mj login --profile %s --setup-token`", profileID)
+			storedLogin += fmt.Sprintf(". For a stored setup token, run `%s`", core.MjCommand("login --profile "+profileID+" --setup-token"))
 		}
 		switch {
 		case len(claudeTokens) > 0:
@@ -1695,7 +1699,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 		case profile.Kind == core.HarnessKindKimi:
 			remedy = fmt.Sprintf("%s. If the profile or target supplies KIMI_API_KEY, update it where it is set", storedLogin)
 		default:
-			remedy = fmt.Sprintf("Run `mj login --profile %s`", profileID)
+			remedy = fmt.Sprintf("Run `%s`", core.MjCommand("login --profile "+profileID))
 		}
 	}
 	return fmt.Sprintf("Authentication failed while starting profile %s. %s. Then %s.\n%s", profileID, remedy, retry, detail)

@@ -1664,3 +1664,70 @@ func TestRestoreCheckpointWithNoticesUsesPrimaryRepositoryRootForOriginDelta(t *
 		t.Fatalf("cross.txt = %q", got)
 	}
 }
+
+func stopSessionRebaseOnConflict(t *testing.T, repository string) {
+	t.Helper()
+	upstream := filepath.Join(t.TempDir(), "upstream")
+	gitLine(repository, "worktree", "add", "--detach", upstream, "HEAD~1")
+	checkpointWriteFile(t, filepath.Join(upstream, "README.md"), []byte("upstream"))
+	gitLine(upstream, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-am", "upstream")
+	out, err := runGit(SystemGit{}, repository, []string{"-c", "user.name=T", "-c", "user.email=t@example.invalid", "rebase", "--merge", gitLine(upstream, "rev-parse", "HEAD")}, nil)
+	checkpointNoError(t, err)
+	if out.Status == 0 || gitLine(repository, "ls-files", "-u") == "" || gitLine(repository, "branch", "--show-current") != "" {
+		t.Fatalf("expected a detached rebase conflict: %s", out.Stderr)
+	}
+}
+
+func TestAWorkspaceRestoreRefusesABranchBeingRebasedOnlyInAnotherWorktree(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name          string
+		inDestination bool
+	}{
+		{name: "another worktree", inDestination: false},
+		{name: "the destination itself", inDestination: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			temp := t.TempDir()
+			spec, archivePath := checkpointFixture(t, temp)
+			repo := filepath.Join(spec.WorkspaceRoot, "app")
+			gitLine(repo, "switch", "-c", "mj/session")
+			checkpointWriteFile(t, filepath.Join(repo, "README.md"), []byte("session"))
+			gitLine(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-am", "session")
+			checkpointMust(ExportCheckpoint(&spec))(t)
+			root := filepath.Join(temp, "restore")
+			destination := filepath.Join(root, "app")
+			gitLine(repo, "worktree", "add", "-b", "destination", destination, "HEAD~1")
+			rebasing := repo
+			if test.inDestination {
+				// The destination takes the branch over and stops rebasing it.
+				gitLine(repo, "switch", "--detach")
+				gitLine(destination, "switch", "mj/session")
+				rebasing = destination
+			}
+			stopSessionRebaseOnConflict(t, rebasing)
+			head, err := os.ReadFile(gitLine(rebasing, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge/head-name"))
+			checkpointNoError(t, err)
+			if strings.TrimSpace(string(head)) != "refs/heads/mj/session" {
+				t.Fatalf("rebase-merge/head-name = %q", head)
+			}
+			before := gitLine(destination, "rev-parse", "HEAD")
+			err = RestoreRepositories(archivePath, root, git231{})
+			if test.inDestination {
+				// The restore goes on to fail on the unresolved rebase index; only the
+				// refusal over the branch is wrong.
+				if err != nil && strings.Contains(err.Error(), "is checked out in another worktree") {
+					t.Fatalf("the destination's own rebase refused the restore: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "is checked out in another worktree") {
+				t.Errorf("error = %v", err)
+			}
+			if gitLine(destination, "branch", "--show-current") != "destination" || gitLine(destination, "rev-parse", "HEAD") != before || gitLine(destination, "status", "--porcelain") != "" {
+				t.Fatal("restore changed the destination")
+			}
+		})
+	}
+}

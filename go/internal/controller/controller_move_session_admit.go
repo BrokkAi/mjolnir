@@ -578,7 +578,7 @@ func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core
 	return c.validateMoveCheckpoint(&validation, preparation, githubToken, executor)
 }
 
-func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, preparation *core.MovePreparation, githubToken githubTokenSource, executor core.CommandExecutor) error {
+func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, preparation *core.MovePreparation, githubToken core.GithubTokenSource, executor core.CommandExecutor) error {
 	verifying := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageVerifying})
 	defer verifying.End()
 	config, err := core.ConfigLoad()

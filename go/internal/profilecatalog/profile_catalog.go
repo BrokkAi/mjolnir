@@ -1969,7 +1969,7 @@ func failedEntryError(message string, refusal *core.Refusal, retryAt *time.Time,
 		base = *refusal
 	}
 	remaining := max(int64(time.Until(*retryAt)/time.Second), 1)
-	words := l10n.Msg("%s (cached failure; fix the profile configuration, run `mj daemon restart`, or retry in %ds)", base, remaining)
+	words := l10n.Msg("%s (cached failure; fix the profile configuration, run `%s`, or retry in %ds)", base, core.MjCommand("daemon restart"), remaining)
 	if refusal == nil {
 		return l10n.NewError("%s", words)
 	}

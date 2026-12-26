@@ -225,7 +225,7 @@ func RestoreCheckoutFromSpecFile(path string) error {
 			missing = true
 		}
 	}
-	ready := filepath.Join(spec.StagingRoot, ".mj-checkouts-restored")
+	ready := filepath.Join(spec.StagingRoot, checkpoint.CheckoutRecoveryReadyMarker)
 	readyExists, err := pathTryExists(ready)
 	if err != nil {
 		return err
@@ -263,7 +263,7 @@ func RestoreCheckoutFromSpecFile(path string) error {
 			if err := os.MkdirAll(filepath.Dir(publication.DestinationCheckout), 0o777); err != nil {
 				return err
 			}
-			if err := checkpoint.PrepareCheckoutPublication(checkpoint.SystemGit{}, publication.StagedCheckout); err != nil {
+			if err := checkpoint.PrepareCheckoutPublication(checkpoint.SystemGit{}, spec.StagingRoot, publication.StagedCheckout); err != nil {
 				return err
 			}
 			renamed, err := renameDirectoryWithoutReplacement(publication.StagedCheckout, publication.DestinationCheckout)
@@ -274,7 +274,7 @@ func RestoreCheckoutFromSpecFile(path string) error {
 		}
 		// On every call, so a retry after an interruption between the rename
 		// and the repair still repairs.
-		if err := checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, publication.StagedCheckout, publication.DestinationCheckout); err != nil {
+		if err := checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, spec.StagingRoot, publication.StagedCheckout, publication.DestinationCheckout); err != nil {
 			return fmt.Errorf("repair published checkout: %w", err)
 		}
 	}

@@ -530,6 +530,28 @@ session's worker runs on its target, such as a branch push or a checkpoint
 export, uses the same default unless `GIT_SSH_COMMAND` is set in that
 worker's own environment.
 
+A `core.sshCommand` in Git's configuration, such as one a checkout sets to use
+its own key or a jump host, also replaces the default when `GIT_SSH_COMMAND` is
+not set, as it does for your own `git fetch`. Mjolnir uses it for the Git
+commands it runs on the controller to ask a remote about its branches. Default
+branch lookups and managed worktree checks run in the checkout, so the
+checkout's own setting applies there. Three checks run Git outside the checkout
+(the source check of `mj import`, checkpoint base checks and workspace
+publication checks), so only your global and system Git configuration applies
+to them (#3131). The command runs as given, without the default's options, so a
+host key it has never seen is refused unless your own SSH settings accept it.
+The clone cache, and Git that Mjolnir runs on a project's SSH host, do not
+use it yet.
+
+No one is present to answer SSH for these commands, so Mjolnir runs them
+with `SSH_ASKPASS_REQUIRE=force` and `SSH_ASKPASS=false`, and on Linux and
+macOS without a controlling terminal: a host key or passphrase question that OpenSSH would ask
+fails at once instead of waiting, whichever SSH command runs. If you set
+`SSH_ASKPASS_REQUIRE` yourself, Mjolnir leaves both variables as you set them.
+A command that is not OpenSSH, such as PuTTY's `plink`, or a wrapper that asks
+in its own way, is not covered by this; give it its own non-interactive
+options.
+
 A key that is already in `known_hosts` is checked, not trusted anew, unless an
 SSH option you set turns checking off. To avoid first-use trust:
 

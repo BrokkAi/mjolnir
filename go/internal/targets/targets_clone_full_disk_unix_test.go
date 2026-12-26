@@ -39,13 +39,13 @@ func TestCheckoutOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 		"clone with a token on an instance": {func(host *FullDiskHost, bundle *core.ProjectBundleSpec) (core.CommandPlan, error) {
 			locator := awsLocator()
 			locator.SSH, locator.Workspace = host.SSH, ".local/share/hel/workspaces/"+FullDiskSession
-			return ProvisionOnLocatorPlan(locator, FullDiskSession, bundle, stringPointer("token"))
+			return ProvisionOnLocatorPlan(locator, FullDiskSession, bundle, core.FixedGithubToken(stringPointer("token")))
 		}, "clone app", nil, ""},
 		"recovered checkout on the host": {func(host *FullDiskHost, bundle *core.ProjectBundleSpec) (core.CommandPlan, error) {
 			return RecoverCheckoutPlan(host.Bare(), FullDiskSession, bundle, host.Home+"/recovered", nil, nil)
 		}, "clone app", nil, ""},
 		"recovered checkout in a container": {func(host *FullDiskHost, bundle *core.ProjectBundleSpec) (core.CommandPlan, error) {
-			return RecoverCheckoutPlan(host.Container(), FullDiskSession, bundle, "/workspace/recovered", stringPointer("token"), nil)
+			return RecoverCheckoutPlan(host.Container(), FullDiskSession, bundle, "/workspace/recovered", core.FixedGithubToken(stringPointer("token")), nil)
 		}, "clone app", nil, "container"},
 		"history up to a commit":  {onHost, "fetch app history up to " + commit, &core.HistoryCutoff{Head: commit}, ""},
 		"checkout of that commit": {onHost, "check out app at " + commit, &core.HistoryCutoff{Head: commit}, ""},
