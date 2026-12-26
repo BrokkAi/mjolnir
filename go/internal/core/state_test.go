@@ -1141,6 +1141,7 @@ func TestGitRemoteKeepsTheIdentitiesStoredForEachRemoteSpelling(t *testing.T) {
 		// An owner/repo parse must not turn this route into the GitHub
 		// identity: identities are stored, and it was a network remote.
 		{"git@ssh.github.com:o/r.git", &expected{"git:ssh.github.com:o/r", "r", "ssh.github.com:o/r"}},
+		{"git@EXAMPLE.COM:o/r.git", &expected{"git:example.com:o/r", "r", "example.com:o/r"}},
 		{"https://GITHUB.com/O/R", &expected{"github:o/r", "R", "O/R"}},
 		{"./o/r", nil},
 		{"/o/r", nil},
@@ -1150,8 +1151,11 @@ func TestGitRemoteKeepsTheIdentitiesStoredForEachRemoteSpelling(t *testing.T) {
 		// Fixed: the host's letter case defeated the GitHub match, which
 		// stored `Network("github.com:O/R")` and no label.
 		{"git@GitHub.com:O/R.git", &expected{"github:o/r", "R", "O/R"}},
-		// Fixed: a query was taken for part of the repository name.
-		{"https://github.com/o/r?x=1", &expected{"git:https://github.com/o/r?x=1", "r?x=1", "https://github.com/o/r?x=1"}},
+		// Fixed: a query was taken for part of the repository name. The
+		// stored key keeps it as written; the labels do not show it, since a
+		// query can carry an access token (#2967).
+		{"https://github.com/o/r?x=1", &expected{"git:https://github.com/o/r?x=1", "r", "https://github.com/o/r"}},
+		{"https://ci:pw@git.example.com/acme/repo.git?access_token=secret#top", &expected{"git:https://git.example.com/acme/repo.git?access_token=secret#top", "repo", "https://git.example.com/acme/repo"}},
 		// Fixed: a name GitHub cannot have was a GitHub identity.
 		{"https://github.com/o/r$", &expected{"git:https://github.com/o/r$", "r$", "https://github.com/o/r$"}},
 	}

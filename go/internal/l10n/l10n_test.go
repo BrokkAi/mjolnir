@@ -351,6 +351,23 @@ func TestAMessageStoredAsJSONSaysTheSameThingWhenReadBack(t *testing.T) {
 	if got, want := nested.English(), "Answer was not sent: unknown session"; got != want {
 		t.Errorf("a nested message in English is %q, want %q", got, want)
 	}
+	// Shortening treats a quote and its translated last line as one text,
+	// even after storage. An unchanged quote still translates.
+	quoted := Msg("Answer was not sent: %s", CutQuote("gone", Msg("unknown session")))
+	data, err := json.Marshal(quoted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored Message
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if got := restored.WithQuotes(func(s string) string { return s }).In(french); got != "La réponse n'a pas été envoyée : gone\nsession inconnue" {
+		t.Errorf("unchanged: %q", got)
+	}
+	if got := restored.WithQuotes(func(s string) string { line, _, _ := strings.Cut(s, "\n"); return line }).In(french); got != "La réponse n'a pas été envoyée : gone" {
+		t.Errorf("shortened: %q", got)
+	}
 	// An older reader's field and a message with no format both read as empty.
 	var empty Message
 	if err := json.Unmarshal([]byte(`{}`), &empty); err != nil || !empty.IsZero() {

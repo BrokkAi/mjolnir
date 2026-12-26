@@ -247,7 +247,7 @@ func homeFrom(lookup func(name string) (string, bool)) (string, bool) {
 	}
 	for _, name := range names {
 		if home, ok := lookup(name); ok {
-			return home, true
+			return core.LocalDirectory(home), true
 		}
 	}
 	return "", false

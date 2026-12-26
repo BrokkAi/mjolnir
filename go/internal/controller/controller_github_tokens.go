@@ -7,8 +7,8 @@ package controller
 
 import (
 	"context"
-	"sync"
 
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
 
@@ -32,25 +32,26 @@ func (c *Controller) GithubTokenForRepository(ctx context.Context, owner string,
 	return optionalToken(sessionruntime.TokenForRepository(ctx, &c.Config, &c.State, owner, repo, sessionID))
 }
 
-// githubTokenSource gives a repository fetch the session's GitHub token
-// when the fetch uses one. The fetch decides (fetchUsesGithubToken), so a
-// preflight that fetches nothing over GitHub HTTPS never looks a token up
-// (#2923).
-type githubTokenSource func() (*string, error)
-
-func (source githubTokenSource) once() githubTokenSource { return sync.OnceValues(source) }
-
 // lazySessionGithubToken looks up the session's token at most once, on
 // first use. Parallel fetches of one operation share it.
-func (c *Controller) lazySessionGithubToken(ctx context.Context, sessionID string) githubTokenSource {
-	return githubTokenSource(func() (*string, error) {
+func (c *Controller) lazySessionGithubToken(ctx context.Context, sessionID string) core.GithubTokenSource {
+	return core.GithubTokenSource(func() (*string, error) {
 		return c.githubTokenForSessionOption(ctx, sessionID)
-	}).once()
+	}).Once()
 }
 
-// fixedGithubToken is a token the caller already resolved, or nil for none.
-func fixedGithubToken(token *string) githubTokenSource {
-	return func() (*string, error) { return token, nil }
+// Resume can replace the project and config before provisioning needs
+// credentials. Resolve against the selection made before those changes.
+func snapshotSessionGithubToken(ctx context.Context, config core.Config, state core.StateState, sessionID string) core.GithubTokenSource {
+	return core.GithubTokenSource(func() (*string, error) {
+		return sessionruntime.TokenForSession(ctx, &config, &state, sessionID)
+	}).Once()
+}
+
+func credentialStateForSession(record core.SessionRecord) core.StateState {
+	state := core.NewStateState()
+	state.Sessions.Insert(record.ID, record)
+	return state
 }
 
 // optionalToken is Rust's `Result<Option<String>>` for a token.

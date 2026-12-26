@@ -165,7 +165,7 @@ const bundleRepositoriesParallelGroup uint32 = 1
 
 // CloneCommands clones bundle's repositories below workspace, the only place
 // they write. wrap runs one of them on the target.
-func CloneCommands(bundle *core.ProjectBundleSpec, workspace string, githubToken *string, wrap func(args []string) core.CommandSpec) []core.CommandSpec {
+func CloneCommands(bundle *core.ProjectBundleSpec, workspace string, githubToken core.GithubTokenSource, wrap func(args []string) core.CommandSpec) ([]core.CommandSpec, error) {
 	cloning := core.ProvisionStage{Kind: core.ProvisionStageCloning}
 	commands := []core.CommandSpec{
 		wrap([]string{"mkdir", "-p", workspace}).WithPurpose("create bundle workspace").WithStage(cloning).WithTransportRetry(),
@@ -186,17 +186,27 @@ func CloneCommands(bundle *core.ProjectBundleSpec, workspace string, githubToken
 		if repository.Reference != nil && core.IsHostOnlyGitSource(url) {
 			checkoutSnapshot = repository.Reference
 		}
-		wrapFetch := func(args []string) core.CommandSpec {
+		wrapFetch := func(args []string) (core.CommandSpec, error) {
 			if githubToken != nil && core.IsGithubHTTPSURL(url) && fetchesRepository(args) {
-				wrapped, input := cloneWithGithubToken(args, *githubToken)
-				return wrap(wrapped).WithSensitiveStdin(input)
+				token, err := githubToken()
+				if err != nil {
+					return core.CommandSpec{}, err
+				}
+				if token != nil {
+					wrapped, input := cloneWithGithubToken(args, *token)
+					return wrap(wrapped).WithSensitiveStdin(input), nil
+				}
 			}
-			return wrap(args)
+			return wrap(args), nil
 		}
 		if repository.HistoryCutoff != nil {
 			var prior []core.CommandSpec
 			for _, step := range cutoffCheckoutCommands(destination, url, repository, repository.HistoryCutoff) {
-				command := wrapFetch(step.args).WithPurpose(step.purpose).WithStage(cloning)
+				command, err := wrapFetch(step.args)
+				if err != nil {
+					return nil, err
+				}
+				command = command.WithPurpose(step.purpose).WithStage(cloning)
 				reset := []core.CommandSpec{removePartial()}
 				for index := range prior {
 					reset = append(reset, prior[index].Clone())
@@ -256,14 +266,18 @@ func CloneCommands(bundle *core.ProjectBundleSpec, workspace string, githubToken
 			args = append(args, url)
 		}
 		args = append(args, destination)
+		command, err := wrapFetch(args)
+		if err != nil {
+			return nil, err
+		}
 		commands = append(commands,
-			wrapFetch(args).
+			command.
 				WithPurpose("clone "+repository.Destination).
 				WithStage(cloning).
 				WithParallelGroup(bundleRepositoriesParallelGroup).
 				WithTransportRetry(removePartial()))
 	}
-	return append(commands, restoreOrigins...)
+	return append(commands, restoreOrigins...), nil
 }
 
 // cutoffCheckout is one command of cutoffCheckoutCommands: its argv and its

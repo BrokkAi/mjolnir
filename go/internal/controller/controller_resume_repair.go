@@ -1804,7 +1804,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 				sessionID,
 				&bundle,
 				livePath(recovery.Restore.WorkspaceRoot),
-				githubToken,
+				core.FixedGithubToken(githubToken),
 				existingRepositories,
 			)
 			if err != nil {
