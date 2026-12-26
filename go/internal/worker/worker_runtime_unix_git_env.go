@@ -246,7 +246,8 @@ func AttachSessionGitEnvironment(root string, environment map[string]string, noG
 // behind after the daemon resolved another (#3156). Git applies
 // GIT_CONFIG_PARAMETERS after every configuration file and the session's own
 // entry, so the helpers appended here replace the session's. PATH stays as the
-// setup made it, so the push's hooks keep the session's launchers. setup is
+// setup made it, and core.BranchPushGithubCredentialEnv makes the session's
+// `gh` launcher, which the push's hooks reach, use credential too. setup is
 // the Git setup AttachSessionGitEnvironment returned. token is used only with
 // core.BranchPushGithubToken.
 func ApplyBranchPushGithubCredential(environment map[string]string, setup string, credential core.BranchPushGithubCredential, token string) error {
@@ -274,6 +275,7 @@ func ApplyBranchPushGithubCredential(environment map[string]string, setup string
 		parameters += core.PosixQuote(entry[0] + "=" + entry[1])
 	}
 	core.SetEnvironmentForTarget(environment, key, parameters, host)
+	core.SetEnvironmentForTarget(environment, core.BranchPushGithubCredentialEnv, string(credential), host)
 	return nil
 }
 
@@ -377,16 +379,24 @@ exec slopcop "$@"
 
 // githubCLITokenWrapper is the `gh` wrapper body of a session with GitHub
 // credentials, after the line that sets token_file: it exports the
-// session's latest token.
-const githubCLITokenWrapper = `if [ -f "$token_file" ]; then
-    IFS= read -r GH_TOKEN < "$token_file"
-    export GH_TOKEN
-    unset GITHUB_TOKEN
-else
-    unset GH_TOKEN GITHUB_TOKEN
-fi
-exec gh "$@"
-`
+// session's latest token. Inside a branch push it uses the push's credential
+// instead (core.BranchPushGithubCredentialEnv); with none, it runs as the
+// credential-free wrapper does.
+const githubCLITokenWrapper = `case "${` + core.BranchPushGithubCredentialEnv + `-}" in
+    none) ;;
+    token) unset GITHUB_TOKEN; exec gh "$@" ;;
+    target-login) unset GH_TOKEN GITHUB_TOKEN; exec gh "$@" ;;
+    *)
+        if [ -f "$token_file" ]; then
+            IFS= read -r GH_TOKEN < "$token_file"
+            export GH_TOKEN
+            unset GITHUB_TOKEN
+        else
+            unset GH_TOKEN GITHUB_TOKEN
+        fi
+        exec gh "$@" ;;
+esac
+` + githubCLICredentialFreeWrapper
 
 // githubCLICredentialFreeWrapper is the `gh` wrapper body of a session
 // without GitHub credentials.
@@ -473,16 +483,17 @@ func configureGitSetupWithInstaller(ctx context.Context, root, tokenPath string,
 	}
 	var body string
 	var settings ghLauncherSettings
+	config := filepath.Join(root, "gh-without-credentials")
+	if err := core.CreateOwnerOnlyDirectory(config); err != nil {
+		return err
+	}
+	// A login written here, such as by a hook during a branch push with no
+	// credential, must not outlive the launch.
+	if err := os.Remove(filepath.Join(config, "hosts.yml")); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove session-owned GitHub login: %w", err)
+	}
 	if noGithubCredentials {
 		core.RemoveGithubAuthenticationEnvironment(environment)
-		config := filepath.Join(root, "gh-without-credentials")
-		if err := core.CreateOwnerOnlyDirectory(config); err != nil {
-			return err
-		}
-		hosts := filepath.Join(config, "hosts.yml")
-		if err := os.Remove(hosts); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("remove session-owned GitHub login: %w", err)
-		}
 		body = githubCLICredentialFreeWrapper
 		settings = ghLauncherSettings{CredentialFree: true}
 	} else {
