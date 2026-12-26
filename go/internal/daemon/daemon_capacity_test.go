@@ -1174,7 +1174,7 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	if want := container(2, 16<<30); admission.allocation != want {
 		t.Fatalf("size on the new host = %#v, want %#v", admission.allocation, want)
 	}
-	if admitted, _ := probes.admitRound(newHost.ID); !admitted {
+	if admitted, _, _ := probes.admitRound(&newHost); !admitted {
 		t.Fatal("a launch on a failing host left its wait in place")
 	}
 	// The host keeps its name but is reached another way, or runs another

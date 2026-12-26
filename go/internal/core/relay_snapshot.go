@@ -2240,7 +2240,11 @@ type RelaySnapshot struct {
 	LastReplyItemKnown   bool   `json:"last_reply_item_known,omitempty"`
 	// ReplyEscape is the escape sequence the text of reply ReplyEscapeItem
 	// leaves open (trailingOpenEscape), from which its next chunk's
-	// blankness is decided. Both are empty when no sequence is open;
+	// blankness is decided when the assessment history does not list the
+	// reply (OpenReply.Escape): while there is no history, or after the
+	// history's open replies end (an interleaved reply that did not write
+	// last loses its escape there, #3148), and always for unrated text that
+	// names no reply (#3147). Both are empty when no sequence is open;
 	// ReplyEscapeItem is also empty for a reply without a name.
 	ReplyEscapeItem string `json:"reply_escape_item,omitempty"`
 	ReplyEscape     string `json:"reply_escape,omitempty"`

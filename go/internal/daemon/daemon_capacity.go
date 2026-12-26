@@ -414,6 +414,10 @@ type capacityFeed struct {
 }
 
 func (c *capacityFeed) sample(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+	// Admission reads only CPU and memory. The poller measures an SSH host's
+	// storage and decides when, so a launch does not wait on a mount that
+	// stopped answering.
+	target.StorageProbes = nil
 	if c.probes == nil {
 		return c.collect(ctx, target)
 	}

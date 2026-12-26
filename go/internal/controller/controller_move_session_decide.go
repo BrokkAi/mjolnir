@@ -141,11 +141,11 @@ func moveSubagentPolicy(source *core.SessionRecord, selection *core.MoveSelectio
 // profile, the same environment, and the same delegation policy. The worker
 // reads its delegation policy at launch, so a policy change alone still needs
 // the restart a Move performs.
-func moveChangesNothing(source *core.SessionRecord, selection *core.MoveSelection) bool {
+func moveChangesNothing(state *core.StateState, source *core.SessionRecord, selection *core.MoveSelection) bool {
 	if source.State != core.SessionStateRunning && source.State != core.SessionStateParked {
 		return false
 	}
-	if _, changed := moveEnvironmentChange(source, selection, false); changed {
+	if _, changed := moveEnvironmentChange(state, source, selection, false); changed {
 		return false
 	}
 	return moveKeepsProfileAndPolicy(source, selection)
@@ -275,7 +275,7 @@ func subagentMutationsPending(requests []core.SubagentToolRequest, durableEffect
 // continue an in-place Move that sealed it and still holds its restore
 // archive; if the environment no longer matches what that Move kept, the
 // Move is refused, never turned into a transfer of the checkout.
-func MoveInPlaceForRecord(source *core.SessionRecord, selection *core.MoveSelection, targetsArg map[string]core.TargetTemplate, previous *core.MoveOperation) (bool, error) {
+func MoveInPlaceForRecord(state *core.StateState, source *core.SessionRecord, selection *core.MoveSelection, targetsArg map[string]core.TargetTemplate, previous *core.MoveOperation) (bool, error) {
 	// A Move that began admitting queued work has already carried out its
 	// environment decision: the session now runs on the destination, and a
 	// retry only finishes that admission. Comparing the destination with
@@ -283,7 +283,7 @@ func MoveInPlaceForRecord(source *core.SessionRecord, selection *core.MoveSelect
 	if previous != nil && previous.QueueAdmissionIncomplete() {
 		return previous.InPlace, nil
 	}
-	obstacle, obstructed := moveEnvironmentObstacle(source, selection, targetsArg)
+	obstacle, obstructed := moveEnvironmentObstacle(state, source, selection, targetsArg)
 	switch source.State {
 	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateParked:
 		return !obstructed, nil
@@ -302,22 +302,23 @@ func MoveInPlaceForRecord(source *core.SessionRecord, selection *core.MoveSelect
 
 // Why the source's environment cannot be kept for this destination, if it
 // cannot. The decision and its logs read this one answer.
-func moveEnvironmentObstacle(source *core.SessionRecord, selection *core.MoveSelection, targetsArg map[string]core.TargetTemplate) (string, bool) {
+func moveEnvironmentObstacle(state *core.StateState, source *core.SessionRecord, selection *core.MoveSelection, targetsArg map[string]core.TargetTemplate) (string, bool) {
 	if source.Target == nil {
 		return "the session has no environment", true
 	}
-	return moveEnvironmentChangeFor(source, selection, targetsArg)
+	return moveEnvironmentChangeFor(state, source, selection, targetsArg)
 }
 
 // What about the requested destination differs from the source's environment,
 // if anything. The one place that pairs the comparison with the bare-target
 // sharing rule.
-func moveEnvironmentChangeFor(source *core.SessionRecord, selection *core.MoveSelection, targetsArg map[string]core.TargetTemplate) (string, bool) {
+func moveEnvironmentChangeFor(state *core.StateState, source *core.SessionRecord, selection *core.MoveSelection, targetsArg map[string]core.TargetTemplate) (string, bool) {
 	destinationID := ""
 	if selection.TargetTemplateID != nil {
 		destinationID = *selection.TargetTemplateID
 	}
 	return moveEnvironmentChange(
+		state,
 		source,
 		selection,
 		bareTargetsShareEnvironment(targetsArg, source.TargetTemplateID, destinationID),
@@ -381,14 +382,17 @@ func outcome(operationID string, selection *core.MoveSelection, status string, e
 	}
 }
 
-func moveRequestedAllocation(source *core.SessionRecord, selection *core.MoveSelection) core.SessionResourceAllocation {
+// MoveRequestedAllocation is the size a Move asks for: the one it names, none
+// when it clears the size, and otherwise the size it inherits
+// (StateState.MoveInheritedSettings).
+func MoveRequestedAllocation(state *core.StateState, source *core.SessionRecord, selection *core.MoveSelection) core.SessionResourceAllocation {
 	if selection.ClearResourceAllocation {
 		return nil
 	}
 	if selection.ResourceAllocation != nil {
 		return selection.ResourceAllocation
 	}
-	return source.ResourceAllocation
+	return state.MoveInheritedSettings(source).ResourceAllocation
 }
 
 // DefaultContainerAllocation is the size a session gets on a container
@@ -437,11 +441,14 @@ func resolveMoveSizeForEnvironment(source *core.SessionRecord, selection *core.M
 	// size the container already has is not a change. A profile-only Move of a
 	// container whose size is unknown resolves nothing here, and keeps its
 	// environment.
-	comparable := core.AppliedContainerSettingsOf(source).ResourceAllocation != nil
+	// A session that keeps its target inherits the size its environment has,
+	// so there is nothing to resolve, and sealing that size would save it
+	// over the one saved for a later container when the Move is accepted.
+	comparable := !state.MoveKeepsTarget(source.ID) && core.AppliedContainerSettingsOf(source).ResourceAllocation != nil
 	sizedByDestinationDefault := !sealed &&
 		(selection.ClearResourceAllocation || comparable) &&
 		resolveMoveDestinationSize(source, selection, state, target, bundle, limits)
-	inPlace, err := MoveInPlaceForRecord(source, selection, targetsArg, previous)
+	inPlace, err := MoveInPlaceForRecord(state, source, selection, targetsArg, previous)
 	if err != nil {
 		return false, false, err
 	}
@@ -453,7 +460,7 @@ func resolveMoveSizeForEnvironment(source *core.SessionRecord, selection *core.M
 		if resolveMoveDestinationSize(source, selection, state, target, bundle, limits) {
 			sizedByDestinationDefault = true
 		}
-		inPlace, err = MoveInPlaceForRecord(source, selection, targetsArg, previous)
+		inPlace, err = MoveInPlaceForRecord(state, source, selection, targetsArg, previous)
 		if err != nil {
 			return false, false, err
 		}
@@ -501,14 +508,15 @@ func (c *Controller) ResolveMoveEnvironment(source *core.SessionRecord, selectio
 	if previous != nil && core.MoveNeedsFreshCapture(previous, source) {
 		previous = nil
 	}
-	inheritedSize := source.ResourceAllocation
+	inherited := c.State.MoveInheritedSettings(source)
+	inheritedSize := inherited.ResourceAllocation
 	if selection.ClearResourceAllocation {
 		inheritedSize = nil
 	}
 	size, mounts, dropped := destinationSettings(
 		target,
 		inheritedSize,
-		source.AdditionalMounts,
+		inherited.AdditionalMounts,
 		selection.ResourceAllocation,
 		selection.AdditionalMounts,
 	)
@@ -565,7 +573,7 @@ func resolveMoveDestinationSize(source *core.SessionRecord, selection *core.Move
 	if defaultSize == nil {
 		return false
 	}
-	if inherited := moveRequestedAllocation(source, selection); inherited != nil {
+	if inherited := MoveRequestedAllocation(state, source, selection); inherited != nil {
 		if selection.ResourceAllocation == nil {
 			selection.ResourceAllocation = inherited
 		}
@@ -613,24 +621,24 @@ func reconcileRetryResourceSelection(sealed *core.MoveSelection, sealedByDefault
 	}
 }
 
-func moveRequestedMounts(source *core.SessionRecord, selection *core.MoveSelection) []core.AdditionalMount {
+func moveRequestedMounts(state *core.StateState, source *core.SessionRecord, selection *core.MoveSelection) []core.AdditionalMount {
 	if selection.AdditionalMounts != nil {
 		return *selection.AdditionalMounts
 	}
-	return source.AdditionalMounts
+	return state.MoveInheritedSettings(source).AdditionalMounts
 }
 
 // One decision shared by no-op detection and environment retention. A
 // different target template counts as a change unless `same_environment` says
 // the two name the same bare machine.
-func moveEnvironmentChange(source *core.SessionRecord, selection *core.MoveSelection, sameEnvironment bool) (string, bool) {
+func moveEnvironmentChange(state *core.StateState, source *core.SessionRecord, selection *core.MoveSelection, sameEnvironment bool) (string, bool) {
 	applied := core.AppliedContainerSettingsOf(source)
 	switch {
 	case (selection.TargetTemplateID == nil || source.TargetTemplateID != *selection.TargetTemplateID) && !sameEnvironment:
 		return "target changed", true
-	case !slices.Equal(applied.AdditionalMounts, moveRequestedMounts(source, selection)):
+	case !slices.Equal(applied.AdditionalMounts, moveRequestedMounts(state, source, selection)):
 		return "attached mounts changed", true
-	case !reflect.DeepEqual(applied.ResourceAllocation, moveRequestedAllocation(source, selection)):
+	case !reflect.DeepEqual(applied.ResourceAllocation, MoveRequestedAllocation(state, source, selection)):
 		return "resource allocation changed", true
 	}
 	return "", false

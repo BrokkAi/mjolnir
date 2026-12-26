@@ -41,9 +41,9 @@ func summary(hosts []core.DeploymentCapacityTarget) string {
 	var lines []string
 	for _, host := range hosts {
 		line := host.ID + " targets=" + strings.Join(host.TargetIDs, ",") + " local=" + strings.Join(host.LocalStoragePaths, " ")
-		for _, probe := range host.Probes {
+		for _, probe := range host.StorageProbes {
 			for _, argument := range probe.Args {
-				if _, paths, found := strings.Cut(argument, "'mj-capacity'"); found {
+				if _, paths, found := strings.Cut(argument, "'mj-storage'"); found {
 					line += " probe=" + strings.TrimSpace(paths)
 				}
 			}
@@ -58,7 +58,7 @@ func measures(host core.DeploymentCapacityTarget, path string) bool {
 	if slices.Contains(host.LocalStoragePaths, path) {
 		return true
 	}
-	for _, probe := range host.Probes {
+	for _, probe := range host.StorageProbes {
 		for _, argument := range probe.Args {
 			if strings.Contains(argument, path) {
 				return true
@@ -257,7 +257,7 @@ func TestAHostNoTargetReachesIsProbedThroughAnySessionThatRecordedItsConnection(
 	}
 
 	host := hostNamed(t, targets.DeploymentCapacityTargets(&config, &records, noLocalMbxPaths), "ssh:gone.test")
-	if host.ProbeError != nil || len(host.Probes) != 1 || host.Probes[0].SSHDestination == nil || *host.Probes[0].SSHDestination != "gone.test" {
+	if host.ProbeError != nil || len(host.Probes) != 0 || len(host.StorageProbes) != 1 || host.StorageProbes[0].SSHDestination == nil || *host.StorageProbes[0].SSHDestination != "gone.test" {
 		t.Fatalf("the removed target's host is not probed through b's connection: %s", summary([]core.DeploymentCapacityTarget{host}))
 	}
 	for _, path := range []string{"/srv/ws/a", "/srv/ws/b"} {
@@ -290,7 +290,7 @@ func TestAHostNoTargetReachesIsProbedThroughEveryConnectionItsSessionsRecorded(t
 
 	host := hostNamed(t, targets.DeploymentCapacityTargets(&config, &records, noLocalMbxPaths), "ssh:gone.test")
 	destinations := []string{}
-	for _, probe := range host.Probes {
+	for _, probe := range host.StorageProbes {
 		if probe.SSHDestination != nil {
 			destinations = append(destinations, *probe.SSHDestination)
 		}

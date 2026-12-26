@@ -991,20 +991,11 @@ func GithubTokenForSession(ctx context.Context, sessionID string, github core.Gi
 	if err != nil {
 		return nil, err
 	}
+	// The source was chosen from the caller's settings, the ones a sync
+	// target is admitted against; the stored ones may be a newer revision
+	// the daemon has not taken yet, and must not choose it again.
+	config.Github = github
 	return TokenForSession(ctx, &config, &state, sessionID)
-}
-
-// CurrentSessionGithubToken is the token the session should hold now, read
-// afresh: the one credential sync delivers to it, from the configured
-// `session_token_path`, the App, or the controller's own login. Nil when it
-// has none. A session that sync cannot reach, such as one in Error, gets it
-// this way before a branch push.
-func CurrentSessionGithubToken(ctx context.Context, sessionID string) (*string, error) {
-	config, err := core.ConfigLoad()
-	if err != nil {
-		return nil, err
-	}
-	return GithubTokenForSession(ctx, sessionID, config.Github)
 }
 
 func sessionTokenOverride(ctx context.Context, github *core.GithubConfig) (*string, error) {

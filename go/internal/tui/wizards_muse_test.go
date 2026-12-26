@@ -540,8 +540,9 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 		t.Run("sub-agent Review keeps saved directories on "+target, func(t *testing.T) {
 			d, g := begin(t, true, true, true, target)
 			move := prepare(t, d, g, "muse-native-1")
-			if move.AdditionalMounts == nil || !slices.Equal(*move.AdditionalMounts, museMounts()) {
-				t.Fatalf("Move must keep the saved directories, got %#v", move.AdditionalMounts)
+			// The daemon keeps the directories of a Move that names none.
+			if move.AdditionalMounts != nil {
+				t.Fatalf("a sub-agent's Move names directories: %#v", *move.AdditionalMounts)
 			}
 			w := resumeWizard(d)
 			view := museReviewText(d)

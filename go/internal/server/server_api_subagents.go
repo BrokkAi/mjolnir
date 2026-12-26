@@ -439,7 +439,7 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 	offered, unavailable := candidates.Offered, candidates.Unavailable
 	now := nowEpochSeconds()
 	matchedAny := false
-	var excluded []string
+	var excluded []l10n.Message
 	type eligibleProfile struct {
 		candidate accounts.SubagentCandidate
 		model     string
@@ -453,7 +453,7 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 		}
 		matchedAny = true
 		if subagents != nil && subagents.UsesMjolnir() && !candidate.Harness.SupportsDelegationTools() {
-			excluded = append(excluded, fmt.Sprintf(
+			excluded = append(excluded, l10n.Msg(
 				"profile %s (%s) does not support Mjolnir sub-agent delegation",
 				candidate.ProfileID, candidate.Harness.DisplayName()))
 			continue
@@ -496,24 +496,24 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 		return ProviderSessionSelection{}, poolRefusal{NewApiFailureMsg(http.StatusConflict, none)}
 	}
 	if len(eligible) == 0 {
-		words := l10n.Msg("every %s profile is ineligible: %s", poolName, strings.Join(excluded, "; "))
+		words := l10n.Msg("every %s profile is ineligible: %s", poolName, joinReasons(excluded))
 		if poolName == enabledPoolName {
-			words = l10n.Msg("every enabled profile is ineligible: %s", strings.Join(excluded, "; "))
+			words = l10n.Msg("every enabled profile is ineligible: %s", joinReasons(excluded))
 		}
 		return ProviderSessionSelection{}, poolRefusal{NewApiFailureMsg(http.StatusConflict, words)}
 	}
-	var unhealthy []string
+	var unhealthy []l10n.Message
 	eligible = slices.DeleteFunc(eligible, func(entry eligibleProfile) bool {
-		if note := unhealthyNote(&entry.candidate, entry.model); note != nil {
-			unhealthy = append(unhealthy, *note)
+		if note, marked := unhealthyNote(&entry.candidate, entry.model); marked {
+			unhealthy = append(unhealthy, note)
 			return true
 		}
 		return false
 	})
 	if len(eligible) == 0 {
-		words := l10n.Msg("every eligible %s profile is marked unhealthy: %s", poolName, strings.Join(unhealthy, "; "))
+		words := l10n.Msg("every eligible %s profile is marked unhealthy: %s", poolName, joinReasons(unhealthy))
 		if poolName == enabledPoolName {
-			words = l10n.Msg("every eligible enabled profile is marked unhealthy: %s", strings.Join(unhealthy, "; "))
+			words = l10n.Msg("every eligible enabled profile is marked unhealthy: %s", joinReasons(unhealthy))
 		}
 		return ProviderSessionSelection{}, poolRefusal{NewApiFailureMsg(http.StatusConflict, words)}
 	}
@@ -724,7 +724,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 	offered, unavailable := candidates.Offered, candidates.Unavailable
 	now := nowEpochSeconds()
 	matchedAny := false
-	var excluded []string
+	var excluded []l10n.Message
 	seenPairs := map[choiceKey]struct{}{}
 	var eligible []*choiceCandidate
 	for _, choice := range choices {
@@ -772,23 +772,23 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		return SubagentSelection{}, noProfileOffers(modelNames(), offered, unavailable, source).failure()
 	}
 	if len(eligible) == 0 {
-		words := l10n.Msg("every enabled profile that can run configured models (%s) is ineligible: %s.", modelNames(), strings.Join(excluded, "; "))
+		words := l10n.Msg("every enabled profile that can run configured models (%s) is ineligible: %s.", modelNames(), joinReasons(excluded))
 		if source.configured() {
-			words = l10n.Msg("every configured profile that can run configured models (%s) is ineligible: %s.", modelNames(), strings.Join(excluded, "; "))
+			words = l10n.Msg("every configured profile that can run configured models (%s) is ineligible: %s.", modelNames(), joinReasons(excluded))
 		}
 		return SubagentSelection{}, NewApiFailureMsg(http.StatusConflict, words)
 	}
-	var unhealthy []string
+	var unhealthy []l10n.Message
 	eligible = slices.DeleteFunc(eligible, func(entry *choiceCandidate) bool {
-		if note := unhealthyNote(&entry.candidate, entry.model.Value); note != nil {
-			unhealthy = append(unhealthy, *note)
+		if note, marked := unhealthyNote(&entry.candidate, entry.model.Value); marked {
+			unhealthy = append(unhealthy, note)
 			return true
 		}
 		return false
 	})
 	if len(eligible) == 0 {
 		return SubagentSelection{}, ApiFailureConflictf(
-			"every eligible profile is marked unhealthy: %s", strings.Join(unhealthy, "; "))
+			"every eligible profile is marked unhealthy: %s", joinReasons(unhealthy))
 	}
 	powerRanking, err := backend.PowerRanking(ctx)
 	if err != nil {
@@ -851,7 +851,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 	}
 	if len(unhealthy) > 0 && len(selectionErrors) == 0 {
 		return SubagentSelection{}, ApiFailureConflictf(
-			"every eligible profile is marked unhealthy: %s", strings.Join(unhealthy, "; "))
+			"every eligible profile is marked unhealthy: %s", joinReasons(unhealthy))
 	}
 	return SubagentSelection{}, ApiFailureBadRequestf(
 		"no eligible profile supports the configured model/effort pairs (%s)", joinReasons(selectionErrors))
@@ -1047,10 +1047,11 @@ type candidateRefusal struct {
 	unchecked []accounts.UnavailableProfile
 	status    int
 	code      *string
+	final     bool
 }
 
 func candidateRefusalFromFailure(f *ApiFailure) *candidateRefusal {
-	return &candidateRefusal{base: f.words(), status: f.Status, code: f.Code}
+	return &candidateRefusal{base: f.words(), status: f.Status, code: f.Code, final: f.Final}
 }
 
 func (r *candidateRefusal) Error() string { return r.failure().Error() }
@@ -1075,7 +1076,9 @@ func (r *candidateRefusal) failure() *ApiFailure {
 			words = l10n.Msg("%s. Could not check: %s.", words, list)
 		}
 	}
-	return NewApiFailureMsg(r.status, words).WithCode(r.code)
+	failure := NewApiFailureMsg(r.status, words).WithCode(r.code)
+	failure.Final = r.final
+	return failure
 }
 
 // ResolvePinnedReviewerModelProfileSelection: a pinned reviewer still runs
@@ -1167,16 +1170,16 @@ func resolveModelProfileSelectionFrom(
 			return candidate.ProfileID != requested
 		})
 		if len(offered) == 0 {
-			var message string
+			var message l10n.Message
 			switch source.kind {
 			case candidateSourceSession:
-				message = fmt.Sprintf("profile %s is not available for a new session", core.RustDebugString(requested))
+				message = l10n.Msg("profile %s is not available for a new session", core.RustDebugString(requested))
 			case candidateSourceSubagents:
-				message = fmt.Sprintf("profile %s is unavailable for sub-agent use from this session", core.RustDebugString(requested))
+				message = l10n.Msg("profile %s is unavailable for sub-agent use from this session", core.RustDebugString(requested))
 			default:
-				message = fmt.Sprintf("profile %s is unavailable for reviewer use", core.RustDebugString(requested))
+				message = l10n.Msg("profile %s is unavailable for reviewer use", core.RustDebugString(requested))
 			}
-			return SubagentSelection{}, ApiFailureBadRequest(message)
+			return SubagentSelection{}, NewApiFailureMsg(http.StatusBadRequest, message)
 		}
 	}
 	var harness *core.HarnessKind
@@ -1219,7 +1222,7 @@ func resolveModelProfileSelectionFrom(
 		}
 		return SubagentSelection{}, noProfileOffers(core.FormatHarnessModelLabel(model, harness), allOffered, unavailable, source)
 	}
-	var unhealthy []string
+	var unhealthy []l10n.Message
 	type drawContext struct {
 		store          *accounts.QuotaTelemetryStore
 		powerRanking   accounts.PowerRankingSnapshot
@@ -1234,7 +1237,7 @@ func resolveModelProfileSelectionFrom(
 		// from their own allowance (or credits they may spend). A named
 		// profile is not load balancing and keeps its pin.
 		now := nowEpochSeconds()
-		var excluded []string
+		var excluded []l10n.Message
 		matching = slices.DeleteFunc(matching, func(candidate *modelCandidate) bool {
 			reason, ineligible := accounts.Ineligibility(&candidate.candidate, identity, now)
 			if ineligible {
@@ -1243,15 +1246,15 @@ func resolveModelProfileSelectionFrom(
 			return ineligible
 		})
 		if len(matching) == 0 {
-			words := l10n.Msg("every enabled profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.", core.RustDebugString(model), strings.Join(excluded, "; "))
+			words := l10n.Msg("every enabled profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.", core.RustDebugString(model), joinReasons(excluded))
 			if source.configured() {
-				words = l10n.Msg("every configured profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.", core.RustDebugString(model), strings.Join(excluded, "; "))
+				words = l10n.Msg("every configured profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.", core.RustDebugString(model), joinReasons(excluded))
 			}
 			return SubagentSelection{}, NewApiFailureMsg(http.StatusConflict, words)
 		}
 		matching = slices.DeleteFunc(matching, func(candidate *modelCandidate) bool {
-			if note := unhealthyNote(&candidate.candidate, candidate.model.Value); note != nil {
-				unhealthy = append(unhealthy, *note)
+			if note, marked := unhealthyNote(&candidate.candidate, candidate.model.Value); marked {
+				unhealthy = append(unhealthy, note)
 				return true
 			}
 			return false
@@ -1467,24 +1470,22 @@ func childEffort(model string, offered []core.SessionConfigChoice, requested, pa
 }
 
 // unhealthyNote is "profile codex2 is rate-limited until 2026-10-25 14:05:00
-// UTC (...)" when the candidate's sessions just failed running model; nil
-// otherwise.
-func unhealthyNote(candidate *accounts.SubagentCandidate, model string) *string {
+// UTC (...)" when the candidate's sessions just failed running model.
+func unhealthyNote(candidate *accounts.SubagentCandidate, model string) (l10n.Message, bool) {
 	mark, ok := candidate.Unhealthy[model]
 	if !ok {
-		return nil
+		return l10n.Message{}, false
 	}
-	note := fmt.Sprintf("profile %s is %s", candidate.ProfileID, mark.Describe())
-	return &note
+	return mark.Describe(candidate.ProfileID), true
 }
 
 // allUnhealthy is the refusal when every profile that could run model is
 // marked. It is a conflict, not a bad request: the same spawn succeeds once a
 // mark ends.
-func allUnhealthy(model string, notes []string, source modelProfileCandidateSource) *ApiFailure {
-	words := l10n.Msg("every enabled profile that can run model %s failed at the provider just now: %s. Try again after that time.", core.RustDebugString(model), strings.Join(notes, "; "))
+func allUnhealthy(model string, notes []l10n.Message, source modelProfileCandidateSource) *ApiFailure {
+	words := l10n.Msg("every enabled profile that can run model %s failed at the provider just now: %s. Try again after that time.", core.RustDebugString(model), joinReasons(notes))
 	if source.configured() {
-		words = l10n.Msg("every configured profile that can run model %s failed at the provider just now: %s. Try again after that time.", core.RustDebugString(model), strings.Join(notes, "; "))
+		words = l10n.Msg("every configured profile that can run model %s failed at the provider just now: %s. Try again after that time.", core.RustDebugString(model), joinReasons(notes))
 	}
 	return NewApiFailureMsg(http.StatusConflict, words)
 }

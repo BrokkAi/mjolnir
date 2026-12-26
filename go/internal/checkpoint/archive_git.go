@@ -4,6 +4,7 @@ package checkpoint
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -105,10 +106,19 @@ type GitOutput struct {
 //
 // GIT_DIFF_OPTS is cleared because it overrides even an explicit number of
 // context lines, and `git apply` refuses a patch without context.
+//
+// The global pathspec settings are turned off because commands choose how
+// their pathspecs are read: Git refuses --literal-pathspecs beside an
+// inherited GIT_ICASE_PATHSPECS or GIT_GLOB_PATHSPECS, and an inherited
+// GIT_LITERAL_PATHSPECS makes `:/` match nothing.
 var RunnerGitEnv = [...][2]string{
 	{"GIT_TERMINAL_PROMPT", "0"},
 	{"GIT_NO_LAZY_FETCH", "1"},
 	{"GIT_DIFF_OPTS", ""},
+	{"GIT_LITERAL_PATHSPECS", "0"},
+	{"GIT_GLOB_PATHSPECS", "0"},
+	{"GIT_NOGLOB_PATHSPECS", "0"},
+	{"GIT_ICASE_PATHSPECS", "0"},
 }
 
 // SystemGit runs the host's `git` executable.
@@ -3295,39 +3305,216 @@ func gitFileRefusal(folder string, contents []byte) error {
 	}
 	err = gitFolderRefusal(gitDir)
 	if lookup, ok := errors.AsType[*fs.PathError](err); ok {
-		err = fmt.Errorf("gitdir %s: %w", named, lookup.Err)
+		err = lookup.Err
+	}
+	if err != nil {
+		err = fmt.Errorf("gitdir %s: %w", named, err)
 	}
 	return err
 }
 
 // gitFolderRefusal is the refused read, wrapping fs.ErrPermission, among
 // those Git makes of the folder at path as a submodule's repository. Git
-// takes the folder for a repository when it can open HEAD and search
-// objects and refs, as its is_git_directory does. It then reads packed-refs,
-// config and the index, and stops when it cannot read one that exists
-// (#3062). Any other failure, and a file that does not exist, is left to the
-// Git command that follows. Only regular files are opened, so a pipe cannot
-// block the check.
+// takes the folder for a repository when it can open HEAD in it and search
+// objects and refs in its common folder (gitCommonFolder), as its
+// is_git_directory does. It then reads packed-refs and config in the common
+// folder and the index in path, and stops when it cannot read one that
+// exists (#3062). Any other failure, and a file that does not exist, is left
+// to the Git command that follows. Only regular files are opened, so a pipe
+// cannot block the check.
 func gitFolderRefusal(path string) error {
 	// path can hold a link followed by "..", which the system resolves where
 	// the link leads, as it does for Git, so it is joined without cleaning.
-	if err := openRegularGitFile(gitJoin(path, "HEAD")); errors.Is(err, fs.ErrPermission) {
+	for _, file := range []string{"HEAD", "index"} {
+		if err := openRegularGitFile(gitJoin(path, file)); errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+	}
+	common, ok, err := gitCommonFolder(path)
+	if err != nil || !ok {
 		return err
 	}
 	for _, folder := range []string{"objects", "refs"} {
 		// Looking up "." in a folder needs only search permission, which
 		// is what Git asks for.
-		if _, err := os.Stat(gitJoin(gitJoin(path, folder), ".")); errors.Is(err, fs.ErrPermission) {
+		if _, err := os.Stat(gitJoin(gitJoin(common, folder), ".")); errors.Is(err, fs.ErrPermission) {
 			return err
 		}
 	}
-	for _, file := range []string{"packed-refs", "config", "index"} {
-		if err := openRegularGitFile(gitJoin(path, file)); errors.Is(err, fs.ErrPermission) {
+	for _, file := range []string{"packed-refs", "config"} {
+		if err := openRegularGitFile(gitJoin(common, file)); errors.Is(err, fs.ErrPermission) {
 			return err
 		}
 	}
 	return nil
 }
+
+// gitCommonFolder is the folder holding what the worktrees of the
+// repository at path share: path itself, or the folder its commondir file
+// names, as a linked worktree's Git directory has (#3057). Git takes a
+// relative name from path and resolves it with gitRealpath. A refused read
+// or lookup wraps fs.ErrPermission; any other failure, which Git also stops
+// at or after, is false, left to the Git command that follows.
+func gitCommonFolder(path string) (string, bool, error) {
+	file := gitJoin(path, "commondir")
+	if _, err := os.Lstat(file); err != nil {
+		// Git takes a commondir it cannot look up for one that is not there.
+		return path, true, nil
+	}
+	refused := func(what string, err error) error {
+		if lookup, ok := errors.AsType[*fs.PathError](err); ok {
+			err = lookup.Err
+		}
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	contents, ok, err := readCommondir(file)
+	if errors.Is(err, fs.ErrPermission) {
+		return "", false, refused("commondir", err)
+	}
+	if err != nil || !ok {
+		return "", false, nil
+	}
+	named, err := core.FromGitBytes(contents)
+	if err != nil {
+		return "", false, nil
+	}
+	common := named
+	if !gitPathIsAbsolute(named) {
+		common = gitJoin(path, named)
+	}
+	if common, err = gitRealpath(common); errors.Is(err, fs.ErrPermission) {
+		return "", false, refused("commondir "+named, err)
+	}
+	return common, err == nil, nil
+}
+
+// readCommondir is the name in the commondir file at path as Git's
+// get_common_dir_noenv reads it: the text before the first NUL, or, with
+// none, the whole file less the line ends at its end. Only a regular file is
+// opened, so a pipe cannot block the check. Git reads the whole file into
+// its own process; this reads at most gitFileMaxBytes, the most Git reads
+// of a .git file (openGitFile) and far more than a name Git can resolve
+// (PATH_MAX), so a large or sparse file cannot fill the daemon's memory.
+// False, for Git to report, when the file is empty, is not a regular file,
+// or holds more than that with no NUL.
+func readCommondir(path string) ([]byte, bool, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = file.Close() }() // read only; a close error loses nothing
+	contents, err := bufio.NewReader(io.LimitReader(file, gitFileMaxBytes+1)).ReadBytes(0)
+	switch {
+	case err == nil:
+		// The NUL ends the name. Git strips line ends only from the end of
+		// the file, which is after the NUL.
+		return contents[:len(contents)-1], true, nil
+	case !errors.Is(err, io.EOF):
+		return nil, false, err
+	case len(contents) == 0 || len(contents) > gitFileMaxBytes:
+		return nil, false, nil
+	}
+	return bytes.TrimRight(contents, "\r\n"), true, nil
+}
+
+// gitRealpath is path with every link in it resolved as Git's
+// strbuf_realpath (abspath.c) resolves it on every system: from the root,
+// it looks up one name at a time with lstat, puts what a link leads to in
+// front of the names still to resolve, and removes ".." from the path
+// resolved so far as text, so it never searches the folder that ".."
+// leaves. core.Canonicalize does not do this on Windows, where it lets
+// GetFullPathNameW remove ".." before it follows any link. A relative path
+// is taken from the working directory. A lookup that fails is the
+// *fs.PathError of that lookup; unlike Git's, it fails for a last name that
+// does not exist, which Git would not find a repository in either.
+func gitRealpath(path string) (string, error) {
+	if path == "" {
+		return "", &fs.PathError{Op: "realpath", Path: path, Err: fs.ErrNotExist}
+	}
+	if !gitPathIsAbsolute(path) {
+		directory, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = directory + string(filepath.Separator) + path
+	}
+	// The bound filepath.EvalSymlinks and core.Canonicalize put on a chain
+	// of links.
+	const maxLinks = 255
+	links := 0
+	root, names := gitPathParts(path)
+	resolved := root
+	for len(names) > 0 {
+		name := names[0]
+		names = names[1:]
+		switch name {
+		case ".":
+			continue
+		case "..":
+			if parent := strings.LastIndexFunc(resolved[len(root):], isPathSeparator); parent >= 0 {
+				resolved = resolved[:len(root)+parent]
+			} else {
+				resolved = root
+			}
+			continue
+		}
+		candidate := resolved + name
+		if resolved != "" && !os.IsPathSeparator(resolved[len(resolved)-1]) {
+			candidate = resolved + string(filepath.Separator) + name
+		}
+		info, err := os.Lstat(candidate)
+		if err != nil {
+			return "", err
+		}
+		if !core.ModeIsLink(info.Mode()) {
+			resolved = candidate
+			continue
+		}
+		target, err := os.Readlink(candidate)
+		symlink := info.Mode()&fs.ModeSymlink != 0
+		switch {
+		case err != nil && symlink:
+			return "", err
+		case err != nil:
+			// A Windows reparse point with no target to read is no link.
+			resolved = candidate
+			continue
+		}
+		if drive := filepath.VolumeName(target); !symlink && (len(drive) != 2 || drive[1] != ':') {
+			// A volume mounted on a Windows folder has no other name to
+			// put in its place (core.Canonicalize).
+			resolved = candidate
+			continue
+		}
+		if links++; links > maxLinks {
+			return "", &fs.PathError{Op: "realpath", Path: path, Err: errors.New("too many links")}
+		}
+		targetRoot, targetNames := gitPathParts(target)
+		if gitPathIsAbsolute(target) {
+			resolved = targetRoot
+		}
+		names = append(targetNames, names...)
+	}
+	return resolved, nil
+}
+
+// gitPathParts splits path into its root, as Git keeps it (a volume and one
+// separator, either of which can be missing), and the names after it. Both
+// separators count on Windows, as for Git.
+func gitPathParts(path string) (string, []string) {
+	root := filepath.VolumeName(path)
+	rest := path[len(root):]
+	if rest != "" && os.IsPathSeparator(rest[0]) {
+		root += rest[:1]
+	}
+	return root, strings.FieldsFunc(rest, isPathSeparator)
+}
+
+func isPathSeparator(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(byte(r)) }
 
 // openRegularGitFile opens and closes the file at path, without reading it,
 // when it is a regular file: the index and packed-refs can be large.

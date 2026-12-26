@@ -469,7 +469,7 @@ func TestReloadCommitSessionFaultReturnsTypedFailureAndWorkerStartupExit(t *test
 		if reload.Leases != nil {
 			defer reload.Leases.Release()
 		}
-		harnessReload, applied := newHarnessReload(reload.OnRestart)
+		harnessReload, applied := newHarnessReload(reload.OnRestart.harness, reload.OnRestart)
 		eventQueue := newRuntimeEventQueue(1)
 		shells := NewUserShellRegistry(root, map[string]string{}, RuntimeEventSenderFrom(eventQueue))
 		configuration := sessionConfigurationReady
