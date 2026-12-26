@@ -30,6 +30,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -402,10 +403,15 @@ func (p *QuotaReportPublication) EffectiveReport(profileID string) *wiretypes.Pr
 // VerificationRefusal is why no new work may use the profile while its
 // provider wants the account verified.
 func (p *QuotaReportPublication) VerificationRefusal(profileID string) (string, bool) {
+	words, ok := p.VerificationRefusalWords(profileID)
+	return words.English(), ok
+}
+
+func (p *QuotaReportPublication) VerificationRefusalWords(profileID string) (l10n.Message, bool) {
 	if p.Report == nil || p.Report.AccountVerificationURL == nil {
-		return "", false
+		return l10n.Message{}, false
 	}
-	return fmt.Sprintf("the provider requires account verification; run `mj quota --profile %s` for the link", profileID), true
+	return l10n.Msg("the provider requires account verification; run `mj quota --profile %s` for the link", profileID), true
 }
 
 type QuotaReportMap = map[string]QuotaReportPublication

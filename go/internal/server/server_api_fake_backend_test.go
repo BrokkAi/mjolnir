@@ -840,7 +840,7 @@ func (b *FakeBackend) SubagentCandidates(ctx context.Context, host CandidateHost
 			Quota:             accounts.CandidateQuota{Kind: accounts.CandidateQuotaUnknown},
 			MayConsumeCredits: false,
 		}},
-		Unavailable: [][2]string{},
+		Unavailable: []accounts.UnavailableProfile{},
 	}, nil
 }
 
