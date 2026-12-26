@@ -4283,6 +4283,12 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 	if err := unreadableGitFiles(runner, checkout, command.Env, action, false); err != nil {
 		return trackedScan{}, err
 	}
+	return scanTrackedFiles(runner, checkout, command, action)
+}
+
+// scanTrackedFiles is gitScanTracked once the submodules that would stop Git
+// have been refused.
+func scanTrackedFiles(runner GitCommandRunner, checkout string, command *GitCommand, action string) (trackedScan, error) {
 	output, err := gitScanWorktree(runner, checkout, command, action)
 	scan := trackedScan{GitOutput: output}
 	if err != nil || len(bytes.TrimSpace(output.Stderr)) == 0 {
@@ -4434,14 +4440,14 @@ var submoduleStatus = []string{
 // checkout and reports whether it found a change. A submodule below it that
 // Git cannot read is refused first (unreadableGitFiles). After a warning,
 // the walk for untracked files is checked when status lists them. Status
-// also leaves out a submodule it cannot look up, and gitScanTracked compares
-// only a submodule's commit, so each submodule present is then asked in
-// turn, as status asks it, untracked files included.
+// also leaves out a submodule it cannot look up, and the tracked scan
+// compares only a submodule's commit, so each submodule present is then
+// asked in turn, as status asks it, untracked files included.
 func statusDirty(runner GitCommandRunner, checkout string, arguments []string, untracked bool, action string) (bool, error) {
 	if err := unreadableGitFiles(runner, checkout, nil, action, true); err != nil {
 		return false, err
 	}
-	scan, err := gitScanTracked(runner, checkout, &GitCommand{Arguments: arguments}, action)
+	scan, err := scanTrackedFiles(runner, checkout, &GitCommand{Arguments: arguments}, action)
 	if err != nil {
 		return false, err
 	}
