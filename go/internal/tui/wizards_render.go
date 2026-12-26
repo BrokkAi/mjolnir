@@ -384,7 +384,8 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		}
 		conflicts := dashboard.museWorkspaceConflicts(wizard)
 		submitLabel := l10n.T("Create")
-		if wizard.remotePreflightError != nil && len(conflicts) == 0 {
+		reviewError := wizard.reviewError(dashboard)
+		if reviewError != nil && len(conflicts) == 0 {
 			submitLabel = l10n.T("Retry")
 		}
 		size := dashboard.wizardSize(wizard)
@@ -416,7 +417,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 				subagents:               wizard.subagents,
 				remoteRepositories:      wizard.remoteRepositories,
 				remotePreflightInFlight: wizard.remotePreflightInFlight,
-				remotePreflightError:    wizard.remotePreflightError,
+				remotePreflightError:    reviewError,
 				localChangesExcluded:    !rawProject,
 				reviewNotice:            reviewNotice,
 			},

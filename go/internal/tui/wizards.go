@@ -560,8 +560,7 @@ func (w *NewWizard) providerSelectionRequest(dashboard *DashboardState) *client.
 				mounts, _ := dashboard.launchMounts(w)
 				request.HasAdditionalMounts = len(mounts) > 0
 			}
-			if resolved.revision == dashboard.config.Revision() &&
-				providerSelectionRequestsEqual(request, &resolved.confirmed) {
+			if resolved.confirmed.answers(request, dashboard.config.Revision()) {
 				return nil
 			}
 			return request
@@ -637,11 +636,24 @@ func (w *NewWizard) selectedProfileLabel(dashboard *DashboardState) string {
 	return w.profile.ID
 }
 
-// newWizardResolvedProfile is the profile the daemon chose for a provider,
-// with that provider (Rust's `(String, QuotaProvider)`).
+// providerDraw is one provider question and the configuration revision it was asked under.
+type providerDraw struct {
+	request  client.ProviderProfileSelectionRequest
+	revision uint64
+}
+
+func (draw providerDraw) answers(request *client.ProviderProfileSelectionRequest, revision uint64) bool {
+	return request != nil && draw.revision == revision && providerSelectionRequestsEqual(&draw.request, request)
+}
+
+type providerRefusal struct {
+	providerDraw
+	message string
+}
+
 type newWizardResolvedProfile struct {
-	confirmed client.ProviderProfileSelectionRequest
-	revision  uint64
+	confirmed providerDraw
+	refused   *providerRefusal
 	id        string
 	provider  core.QuotaProvider
 }
@@ -726,8 +738,14 @@ func wizardResolvedProfilesEqual(left, right *newWizardResolvedProfile) bool {
 	if left == nil || right == nil {
 		return left == nil && right == nil
 	}
-	return left.id == right.id && left.provider == right.provider && left.revision == right.revision &&
-		providerSelectionRequestsEqual(&left.confirmed, &right.confirmed)
+	if left.id != right.id || left.provider != right.provider || !left.confirmed.answers(&right.confirmed.request, right.confirmed.revision) {
+		return false
+	}
+	a, b := left.refused, right.refused
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.message == b.message && a.answers(&b.request, b.revision)
 }
 
 // wizardOptionalEqual compares two Rust `Option<T>` values of a comparable T.
@@ -1132,7 +1150,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 }
 
 func profilePickersEqual(left, right profilePicker) bool {
-	return left.profile == right.profile && left.moveSessionID == right.moveSessionID && maps.Equal(left.expandedProviders, right.expandedProviders) && left.focusedProvider == right.focusedProvider && wizardProviderSelectionsEqual(left.profileSelectionRequest, right.profileSelectionRequest) && wizardOptionalEqual(left.resolvedProfile, right.resolvedProfile)
+	return left.profile == right.profile && left.moveSessionID == right.moveSessionID && maps.Equal(left.expandedProviders, right.expandedProviders) && left.focusedProvider == right.focusedProvider && wizardProviderSelectionsEqual(left.profileSelectionRequest, right.profileSelectionRequest) && wizardResolvedProfilesEqual(left.resolvedProfile, right.resolvedProfile)
 }
 
 func removeSelectedMount(mounts *MountWizard) {

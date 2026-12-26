@@ -228,7 +228,7 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 	if err != nil {
 		message := l10n.F("Could not select profile: %s", err)
 		if wizard.step == WizardStepReview {
-			wizard.remotePreflightError = &message
+			wizard.setProviderRefusal(&providerRefusal{providerDraw{asked, d.config.Revision()}, message})
 		} else {
 			d.notices.Set(message)
 		}
@@ -243,7 +243,7 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 	if provider != nil {
 		// The next request pins the returned account, even if it replaced the old pin.
 		asked.ProfileID = &profileID
-		wizard.resolvedProfile = &newWizardResolvedProfile{id: profileID, provider: provider, confirmed: asked, revision: d.config.Revision()}
+		wizard.resolvedProfile = &newWizardResolvedProfile{id: profileID, provider: provider, confirmed: providerDraw{asked, d.config.Revision()}}
 	}
 	wizard.subagents.refreshCreateFromState(profileID, provider, d.config.Get(), d.state.Get())
 	if wizard.step == WizardStepReview {
@@ -303,7 +303,7 @@ func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) Dashboa
 	targetTemplateID := wizard.target
 	target, present := config.Targets[targetTemplateID]
 	if wizard.providerSelectionRequest(d) != nil {
-		wizard.remotePreflightError = nil
+		wizard.setProviderRefusal(nil)
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
 	}
@@ -445,11 +445,24 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 	wizard := mode.NewWizard
 	// All paths to Review, including project creation and mount edits, must
 	// settle the provider before checking the workspace with that profile.
-	if wizard.step == WizardStepReview && wizard.providerSelectionRequest(d) != nil {
-		if wizard.SelectionPending() || wizard.remotePreflightError != nil {
-			return nil, false
+	if wizard.step == WizardStepReview {
+		request := wizard.providerSelectionRequest(d)
+		resolved := wizard.resolvedProfile
+		if resolved != nil && resolved.refused != nil && !resolved.refused.answers(request, d.config.Revision()) {
+			wizard.setProviderRefusal(nil)
 		}
-		return d.advanceNewWizard(wizard), true
+		if pending := wizard.profileSelectionRequest; pending != nil && (request == nil || !providerSelectionRequestsEqual(request, &pending.Request)) {
+			wizard.profileSelectionRequest = nil
+			if pending.Generation == d.profileSelection.generation {
+				d.notices.Clear(d.profileSelection.notice)
+			}
+		}
+		if request != nil {
+			if wizard.SelectionPending() || wizard.resolvedProfile.refused != nil {
+				return nil, false
+			}
+			return d.advanceNewWizard(wizard), true
+		}
 	}
 	if (wizard.step != WizardStepReview && wizard.step != WizardStepLaunching) ||
 		wizard.remotePreflightInFlight ||

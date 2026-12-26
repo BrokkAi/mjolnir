@@ -840,10 +840,27 @@ func (w *NewWizard) DeclareReviewExtras(dashboard *DashboardState, form *chat.Di
 	return w.reviewSubmitEnabled(dashboard, dashboard.museWorkspaceConflicts(w))
 }
 
+func (w *NewWizard) reviewError(d *DashboardState) *string {
+	request := w.providerSelectionRequest(d)
+	if request == nil {
+		return w.remotePreflightError
+	}
+	if refusal := w.resolvedProfile.refused; refusal != nil && refusal.answers(request, d.config.Revision()) {
+		return &refusal.message
+	}
+	return nil
+}
+
+func (w *NewWizard) setProviderRefusal(refusal *providerRefusal) {
+	resolved := *w.resolvedProfile
+	resolved.refused = refusal
+	w.resolvedProfile = &resolved
+}
+
 func (w *NewWizard) reviewSubmitEnabled(dashboard *DashboardState, conflicts []string) bool {
 	target := dashboard.config.Get().Targets[w.target]
 	_, checked := w.selectedWorktreeOptions()
-	ready := w.remotePreflightError != nil || (w.providerSelectionRequest(dashboard) == nil && (!core.IsBareProjectTarget(target) || checked))
+	ready := w.reviewError(dashboard) != nil || (w.providerSelectionRequest(dashboard) == nil && (!core.IsBareProjectTarget(target) || checked))
 	_, subagentError := w.subagents.error()
 	return ready && !w.remotePreflightInFlight && !subagentError && len(conflicts) == 0
 }
