@@ -1108,3 +1108,95 @@ func TestFailedMoveWithoutPublicSentenceLogsItsStoredError(t *testing.T) {
 		t.Fatalf("want the failed Move's ERROR line to carry its stored error:\n%s", logs.String())
 	}
 }
+
+// A failure before the cleanup saves its release leaves the durable cleanup
+// pending. The attempt writes no notice and logs one warning per cause, and
+// the next attempt waits for the retry delay although nothing advanced the
+// Move's own time.
+func TestMoveDestinationCleanupFailureBeforeReleaseRetriesPacedAndQuietly(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := captureLifecycleLogs(t)
+	config := core.DefaultConfig()
+	resumeMust(t, config.Save())
+	session := runtimeTestSession("move-cleanup-load", core.DefaultWorkspaceID, core.SessionStateStopped)
+	resumeMust(t, store.SaveSession(&session))
+	savePendingMoveCleanup(t, session)
+	operation, err := store.LoadMoveOperation(session.ID)
+	resumeMust(t, err)
+	// Old enough that only the retry's own clock can pace the next attempt.
+	operation.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-time.Hour))
+	resumeMust(t, store.SaveMoveOperation(operation))
+	state := testRuntimeStateLoadingTheStore(t)
+	committed, err := store.SubscribeCommittedState()
+	resumeMust(t, err)
+	state.committed = committed
+	// With a committed store subscription, the lifecycle's own reload reads
+	// the valid config from disk; only the work's controller load fails.
+	var loads atomic.Int32
+	state.controllerLoader = func() (controller.Controller, error) {
+		loads.Add(1)
+		return controller.Controller{}, errors.New("fixture controller load failure")
+	}
+	state.resumeMoveDestinationCleanups(t.Context(), true)
+	checkCleanupNotices(t, state, session.ID, 0)
+	state.resumeMoveDestinationCleanups(t.Context(), false)
+	checkCleanupNotices(t, state, session.ID, 0)
+	if got := loads.Load(); got != 1 {
+		t.Errorf("attempts within the retry delay = %d, want 1", got)
+	}
+	state.resumeMoveDestinationCleanups(t.Context(), true)
+	checkCleanupNotices(t, state, session.ID, 0)
+	if got := loads.Load(); got != 2 {
+		t.Errorf("attempts after an immediate retry = %d, want 2", got)
+	}
+	levels := map[string]int{}
+	for _, line := range strings.Split(logs.String(), "\n") {
+		if !strings.Contains(line, "session_id="+session.ID) {
+			continue
+		}
+		if strings.Contains(line, "level=ERROR") {
+			t.Errorf("retry logged at ERROR: %s", line)
+		}
+		if strings.Contains(line, `msg="EC2 Move destination cleanup remains pending; retry in 30s"`) {
+			level, _, _ := strings.Cut(strings.SplitN(line, "level=", 2)[1], " ")
+			levels[level]++
+		}
+	}
+	if levels["WARN"] != 1 || levels["DEBUG"] != 1 {
+		t.Errorf("pending retry lines by level = %v, want one WARN and one DEBUG:\n%s", levels, logs.String())
+	}
+	saved, err := store.LoadMoveOperation(session.ID)
+	resumeMust(t, err)
+	if _, ok := saved.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); !ok {
+		t.Fatalf("destination retry state = %#v", saved.PreparedDestination.State)
+	}
+}
+
+// A Move whose intent is gone leaves nothing to retry, so its failure is an
+// ordinary one: the conversation is told and no retry is logged.
+func TestMoveDestinationCleanupMissingIntentIsNotRetried(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := captureLifecycleLogs(t)
+	config := core.DefaultConfig()
+	resumeMust(t, config.Save())
+	session := runtimeTestSession("move-cleanup-missing", core.DefaultWorkspaceID, core.SessionStateStopped)
+	resumeMust(t, store.SaveSession(&session))
+	savePendingMoveCleanup(t, session)
+	state := testRuntimeStateLoadingTheStore(t)
+	committed, err := store.SubscribeCommittedState()
+	resumeMust(t, err)
+	// The daemon's view still holds the cleanup that the store no longer has.
+	stale := committed.Borrow()
+	resumeMust(t, store.DeleteMoveOperation(session.ID))
+	state.committed = async.NewWatchCell(stale)
+	state.resumeMoveDestinationCleanups(t.Context(), true)
+	checkCleanupNotices(t, state, session.ID, 1)
+	text := logs.String()
+	if !strings.Contains(text, `level=ERROR msg="lifecycle operation failed"`) || !strings.Contains(text, "Move cleanup intent missing") || strings.Contains(text, "cleanup remains pending") {
+		t.Fatalf("unexpected missing-intent diagnostics:\n%s", text)
+	}
+}

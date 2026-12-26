@@ -1885,12 +1885,12 @@ func (r *RuntimeState) startDeferredCleanup(ctx context.Context, sessionID strin
 	return callerResult, nil
 }
 
-const startupCleanupRetryDelay = 30 * time.Second
+const cleanupRetryDelay = 30 * time.Second
 
-// startupCleanupRetry paces and reports the cleanup attempts of one session.
-// An attempt can fail before anything is saved on the session, so the session's
-// own timestamp does not always show when it was last tried.
-type startupCleanupRetry struct {
+// cleanupRetry paces and reports the automatic cleanup attempts of one
+// session. An attempt can fail before anything is saved, so the durable
+// record's own timestamp does not always show when it was last tried.
+type cleanupRetry struct {
 	tried    time.Time
 	failures core.FailureLog
 }
@@ -1898,13 +1898,13 @@ type startupCleanupRetry struct {
 // Recovery is teardown only: never reconnect or reprovision a failed worker.
 func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, immediately bool) {
 	r.resumeMoveDestinationCleanups(ctx, immediately)
-	attempts := withOwner(r, func(owner *runtimeStateOwner) map[string]*startupCleanupRetry {
-		attempts := map[string]*startupCleanupRetry{}
-		pending := make(map[string]*startupCleanupRetry, len(owner.startupCleanups))
+	attempts := withOwner(r, func(owner *runtimeStateOwner) map[string]*cleanupRetry {
+		attempts := map[string]*cleanupRetry{}
+		pending := make(map[string]*cleanupRetry, len(owner.startupCleanups))
 		for id := range owner.indexes.startupCleanup.Keys() {
 			retry := owner.startupCleanups[id]
 			if retry == nil {
-				retry = &startupCleanupRetry{}
+				retry = &cleanupRetry{}
 			}
 			pending[id] = retry
 			session := owner.controller().State.Sessions.Index(id)
@@ -1912,11 +1912,11 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 				continue
 			}
 			if !immediately {
-				if time.Since(retry.tried) < startupCleanupRetryDelay {
+				if time.Since(retry.tried) < cleanupRetryDelay {
 					continue
 				}
 				// An unparseable time counts as old enough.
-				if updated, err := time.Parse(time.RFC3339Nano, session.UpdatedAt); err == nil && time.Since(updated) < startupCleanupRetryDelay {
+				if updated, err := time.Parse(time.RFC3339Nano, session.UpdatedAt); err == nil && time.Since(updated) < cleanupRetryDelay {
 					continue
 				}
 			}
