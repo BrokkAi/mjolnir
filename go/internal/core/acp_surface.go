@@ -289,6 +289,17 @@ func (k HarnessKind) PlanModeID() string {
 	return "plan"
 }
 
+func (k HarnessKind) PlanSelectorKey() string {
+	if k == HarnessKindCodex {
+		return "collaboration_mode"
+	}
+	return "mode"
+}
+
+func (k HarnessKind) IsPlanSelection(key, value string) bool {
+	return key == k.PlanSelectorKey() && value == k.PlanModeID()
+}
+
 func (s *AcpSessionSurface) SupportsPlanMode() bool {
 	_, failure := s.PlanControl(true)
 	return failure == nil
@@ -402,8 +413,8 @@ func (s *AcpSessionSurface) carriesExecutionModeOnPlanSelector() bool {
 }
 
 func (s *AcpSessionSurface) modeConfigKey() string {
-	if s.harnessKind != nil && *s.harnessKind == HarnessKindCodex {
-		return "collaboration_mode"
+	if s.harnessKind != nil {
+		return s.harnessKind.PlanSelectorKey()
 	}
 	return "mode"
 }

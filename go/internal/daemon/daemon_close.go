@@ -1876,10 +1876,10 @@ func (r *RuntimeState) startDeferredCleanup(ctx context.Context, sessionID strin
 	goLogged("deferred cleanup", func() {
 		defer result.Close()
 		defer channel.Close()
-		if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
-			slog.Warn("deferred target cleanup failed", "session_id", sessionID, "error", errorChainText(err))
-			state.pushNoticef(sessionID, "Container storage cleanup failed; the stopped session retains its target for retry.")
-		}
+		// A failure is the lifecycle's to report: it logs it and tells the
+		// conversation, unless it yielded to a handoff, whose replacement
+		// owns the retained target.
+		_, _ = runtimeStateWaitLifecycleResult(context.Background(), result)
 		state.removeCompletedLifecycle(channel)
 	})
 	return callerResult, nil

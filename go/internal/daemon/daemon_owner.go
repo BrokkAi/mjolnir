@@ -970,10 +970,7 @@ func (r *runtimeStateOwner) pollableWorkerInputs() *pollableWorkerInputs {
 	}
 	recorded := slices.Collect(records.Sessions.Keys())
 	for _, id := range recorded {
-		if ownerID, ok := state.EnvironmentOwnerID(id); ok {
-			records.EnvironmentOwners.CopyEntry(state.EnvironmentOwners, id, true)
-			records.Sessions.CopyEntry(state.Sessions, ownerID, true)
-		}
+		records.CopyEnvironmentOf(state, id)
 	}
 	inputs := &pollableWorkerInputs{ids: ids, config: r.controllerField.Config, records: records, moves: moves}
 	r.workerInputs = &workerInputsPublication{records: r.controllerField.State, moves: sourceMoves, inputs: inputs}

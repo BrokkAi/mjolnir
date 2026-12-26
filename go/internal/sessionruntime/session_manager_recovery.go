@@ -95,15 +95,7 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 
 		return nil, nil
 	}
-	id := ""
-	if sessionID != nil {
-		id = *sessionID
-	}
-	var workspace *string
-	if directory, ok := planWorkspace(plan); ok {
-		workspace = &directory
-	}
-	paths := core.SessionStoragePathsOf(plan.SourceTarget, id, workspace)
+	paths := plan.Storage
 	host := paths.Host
 
 	locator, root := &plan.LaunchLocator, plan.LaunchRoot
@@ -174,30 +166,15 @@ func reportDeadWorkerStartupFailure(record *workerstaging.WorkerExitRecord, host
 	return record.HarnessFailedToOpen()
 }
 
-func planWorkspace(plan *sessiontypes.WorkerRecoveryPlan) (string, bool) {
-	if plan.Workspace == nil {
-		return "", false
-	}
-	return plan.Workspace.Directory, true
-}
-
 // restartStorageProblem is the host and sentence while a filesystem a restart
 // of plan's worker writes to is full. Recovery and the actor's storage wait
 // both ask this.
-func restartStorageProblem(plan *sessiontypes.WorkerRecoveryPlan, sessionID string) (host string, problem string, ok bool) {
-	var workspace *string
-	if directory, found := planWorkspace(plan); found {
-		workspace = &directory
-	}
-	return targets.WorkerRestartProblem(plan.SourceTarget, sessionID, workspace)
+func restartStorageProblem(plan *sessiontypes.WorkerRecoveryPlan) (host string, problem string, ok bool) {
+	return targets.WorkerRestartProblem(&plan.Storage)
 }
 
-func storageForbidsRestart(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string) (WorkerRecoveryOutcome, bool) {
-	id := ""
-	if sessionID != nil {
-		id = *sessionID
-	}
-	host, problem, ok := restartStorageProblem(plan, id)
+func storageForbidsRestart(plan *sessiontypes.WorkerRecoveryPlan) (WorkerRecoveryOutcome, bool) {
+	host, problem, ok := restartStorageProblem(plan)
 	if !ok {
 		return WorkerRecoveryOutcome{}, false
 	}
@@ -283,7 +260,7 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 		}()
 		prepare := func(executor core.CommandExecutor, checkStorage bool) (WorkerRecoveryOutcome, bool, error) {
 			if checkStorage {
-				if full, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
+				if full, forbidden := storageForbidsRestart(&plan); forbidden {
 					return full, true, nil
 				}
 			}
@@ -528,7 +505,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	}
 	if err != nil {
 		if errors.Is(err, workerstaging.ErrWindowsWorkerNeedsPreparation) {
-			if _, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
+			if _, forbidden := storageForbidsRestart(&plan); forbidden {
 				return WorkerRecoveryOutcome{}, fmt.Errorf("worker liveness is unknown while storage is full: %v", err)
 			}
 		}
@@ -565,7 +542,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	case core.WorkerRestartMachineRecoveryAlive:
 		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
 	case core.WorkerRestartMachineRecoveryRestartUnresponsive:
-		if full, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
+		if full, forbidden := storageForbidsRestart(&plan); forbidden {
 			return full, nil
 		}
 		if missing, err := workspaceMissing(executor, &plan); err != nil {
@@ -589,7 +566,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		if err != nil && plan.WindowsProbeLocator == nil {
 			return WorkerRecoveryOutcome{}, err
 		}
-		if full, forbidden := storageForbidsRestart(&plan, sessionID); forbidden {
+		if full, forbidden := storageForbidsRestart(&plan); forbidden {
 			return full, nil
 		}
 		if err != nil {
@@ -735,7 +712,7 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 			if record.BootInputs == "" {
 				return nil, errors.New("pending recovery launch has no boot inputs")
 			}
-			if full, forbidden := storageForbidsRestart(plan, &sessionID); forbidden {
+			if full, forbidden := storageForbidsRestart(plan); forbidden {
 				return &full, nil
 			}
 			if missing, err := workspaceMissing(executor, plan); err != nil || missing != nil {

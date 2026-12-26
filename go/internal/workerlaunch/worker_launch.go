@@ -861,9 +861,14 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 		return fail(err)
 	}
 	workspace := workerstaging.WorkerWorkspaceForRecovery(&backend, launch.Cwd)
-	sourceTarget := state.Sessions.Index(sessionID).Target
+	record := state.Sessions.Index(sessionID)
+	sourceTarget := record.Target
 	if sourceTarget == nil {
 		return fail(errors.New("session target is missing"))
+	}
+	storage, err := state.SessionStorage(record)
+	if err != nil {
+		return fail(err)
 	}
 	target, err := targets.TargetRecoveryPlan(&backend, sessionID)
 	if err != nil {
@@ -891,6 +896,7 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 		SourceTarget:     sourceTarget,
 		Target:           target,
 		Workspace:        workspace,
+		Storage:          storage,
 		LivenessProbe:    livenessProbe,
 		ReadExitFromRoot: workerstaging.WindowsHost(&backend) == nil,
 		WindowsProbeLocator: func() *core.TargetsTargetLocator {

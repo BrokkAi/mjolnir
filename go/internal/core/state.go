@@ -2893,6 +2893,27 @@ func (c *SessionBuildCache) MountedTargetRoot() (string, bool) {
 	return *c.TargetRoot, true
 }
 
+// NitroBuildCacheHostPrefix begins the Host of a cache a Nitro session keeps
+// on its guest's root disk, which no host directory backs.
+const NitroBuildCacheHostPrefix = "nitro:"
+
+// HostPaths is where the cache lives on its container host: the directory,
+// and the target root when it has a mount of its own. Empty for a Nitro
+// guest's cache.
+func (c *SessionBuildCache) HostPaths() []string {
+	if strings.HasPrefix(c.Host, NitroBuildCacheHostPrefix) {
+		return nil
+	}
+	paths := []string{}
+	if c.Directory != "" {
+		paths = append(paths, c.Directory)
+	}
+	if root, ok := c.MountedTargetRoot(); ok {
+		paths = append(paths, root)
+	}
+	return paths
+}
+
 // ArchiveSpacePreview is how much disk Mjolnir's own copies of sessions use,
 // and how much an archive_after_days value would free. Settings shows this
 // on the SessionWiki page so the effect of a value is visible before it is
@@ -5423,6 +5444,17 @@ func (s *StateState) ValidateSessionConfiguration(session *SessionRecord, config
 	return nil
 }
 
+// CopyEnvironmentOf copies into s sessionID's environment binding from source
+// and the record of the session that owns the environment, so Checkout
+// resolves for sessionID in s. It copies nothing for a session source has no
+// binding for.
+func (s *StateState) CopyEnvironmentOf(source *StateState, sessionID string) {
+	if ownerID, ok := source.EnvironmentOwnerID(sessionID); ok {
+		s.EnvironmentOwners.CopyEntry(source.EnvironmentOwners, sessionID, true)
+		s.Sessions.CopyEntry(source.Sessions, ownerID, true)
+	}
+}
+
 // WorkspaceOwner is the record holding the physical checkout and workspace
 // history.
 func (s *StateState) WorkspaceOwner(sessionID string) (*SessionRecord, error) {
@@ -6031,6 +6063,12 @@ type RecoveryCandidate struct {
 	// IgnoredWorkspace is the workspace the worker's files record when it is
 	// not a safe one for this session. The scan turns it into a warning.
 	IgnoredWorkspace *string `json:"-"`
+	// WorkspaceUnread is why a bare SSH worker's peer.json, which records its
+	// workspace, is there but could not be read or used. Such a worker is
+	// listed with a warning and cannot be adopted, so that recovery never
+	// replaces the recorded workspace with a guess (#3117). It says nothing
+	// about the ownership marker.
+	WorkspaceUnread error `json:"-"`
 	// OwnershipUnread is why the scan could not read the worker's ownership
 	// marker, nil when it read one or the target answered that there is none.
 	// A worker whose marker is unread is listed without it, with a warning,
