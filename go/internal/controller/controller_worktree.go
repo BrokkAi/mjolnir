@@ -1112,16 +1112,37 @@ func sourceFetchLock(target core.ManagedWorktreeTarget, repository string) (*syn
 }
 
 // A Git command that contacts the remote, which must fail rather than wait
-// for credentials no one is present to give. Over SSH the far side has no
-// terminal, so Git cannot prompt there.
+// for credentials no one is present to give (unattendedOnManagedTarget).
 func managedNetworkGitCommand(executor core.CommandExecutor, class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) (core.CommandSpec, error) {
-	command := managedGitCommand(class, target, directory, args, purpose)
+	return unattendedOnManagedTarget(executor, target, managedGitCommand(class, target, directory, args, purpose))
+}
+
+// unattendedOnManagedTarget prepares command, Git that may reach a remote and
+// that targets.ManagedTargetCommand built for target, to run with no one
+// present: on this machine through core.UnattendedNetworkGit. Over SSH the
+// far side has no terminal, so Git cannot prompt there, and the command is
+// returned as built.
+func unattendedOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, command core.CommandSpec) (core.CommandSpec, error) {
 	if _, local := target.(core.ManagedWorktreeTargetLocal); local {
 		if err := core.UnattendedNetworkGit(&command, executor); err != nil {
 			return core.CommandSpec{}, err
 		}
 	}
 	return command, nil
+}
+
+// unattendedCloneOnManagedTarget is unattendedOnManagedTarget for a `git
+// clone`: on this machine SSH cannot ask a question
+// (core.UnattendedGitEnvironment), but the command gets no SSH command of
+// Mjolnir's. Git reads a clone's configuration in the repository the clone
+// creates, so a core.sshCommand that an includeIf.gitdir rule gives that
+// repository applies to the clone, and core.UnattendedNetworkGit's read before
+// the clone cannot see it.
+func unattendedCloneOnManagedTarget(target core.ManagedWorktreeTarget, command core.CommandSpec) core.CommandSpec {
+	if _, local := target.(core.ManagedWorktreeTargetLocal); local {
+		core.UnattendedGitEnvironment(&command)
+	}
+	return command
 }
 
 func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) core.CommandSpec {
@@ -3524,6 +3545,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				"git",
 				[]string{"clone", "--no-checkout", "--", origin, staging},
 			).WithPurpose("seed independent managed clone from origin")
+			clone = unattendedCloneOnManagedTarget(checkout.Target, clone)
 			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
@@ -4005,6 +4027,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 				"git",
 				[]string{"clone", "--no-checkout", "--", origin, staging},
 			).WithPurpose("clone origin for legacy worktree resume")
+			clone = unattendedCloneOnManagedTarget(checkout.Target, clone)
 			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err

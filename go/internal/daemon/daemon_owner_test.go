@@ -433,3 +433,42 @@ func viewWithConnection(connected bool) client.ManagedSessionView {
 }
 
 func historyID(index int) string { return fmt.Sprintf("history-%06d", index) }
+
+// A branch push reads its GitHub settings from the owner that decides whether
+// a sync pass's target is current (#2783): once those settings change, a
+// target built from the previous ones is refused at once, before the targets
+// are published again, so the push and a pass never deliver from two sources.
+func TestGithubConfigChangeInvalidatesPublishedCredentialTarget(t *testing.T) {
+	state := core.NewStateState()
+	session := ownerTestSession("active", "workspace", core.SessionStateRunning)
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture("/worker")}
+	state.Sessions.Insert(session.ID, session)
+	config := core.DefaultConfig()
+	config.Github.SessionTokenPath = new("old")
+	target := core.CredentialSyncTarget{SessionID: session.ID, ProfileID: session.LastProfile, Harness: session.HarnessKind, SyncGithubToken: true, Github: config.Github}
+	r := &RuntimeState{
+		ownerField:        async.NewMutex(newRuntimeStateOwner(controller.Controller{Config: config, State: state}, func(string, l10n.Message) {})),
+		credentialTargets: async.NewWatchCell([]core.CredentialSyncTarget{}),
+	}
+	installed := withOwner(r, func(owner *runtimeStateOwner) bool {
+		return owner.installCredentials(owner.pollableWorkerInputs(), closingSnapshot{}, []core.CredentialSyncTarget{target}, r.credentialTargets, nil)
+	})
+	if !installed {
+		t.Fatal("credential target was not published")
+	}
+	if current, err := r.credentialTargetIsCurrent(&target); err != nil || !current {
+		t.Fatalf("before settings change: current = %v, err = %v", current, err)
+	}
+	// A push and a sync pass must agree even before the next target publication.
+	updated := config.Github
+	updated.SessionTokenPath = new("new")
+	owner := r.owner()
+	owner.controllerField.Config.Github = updated
+	r.ownerField.Unlock()
+	if got, err := r.GithubConfig(); err != nil || !reflect.DeepEqual(got, updated) {
+		t.Fatalf("push settings = %+v, err = %v, want %+v", got, err, updated)
+	}
+	if current, err := r.credentialTargetIsCurrent(&target); err != nil || current {
+		t.Fatalf("after settings change: current = %v, err = %v", current, err)
+	}
+}

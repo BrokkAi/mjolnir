@@ -275,11 +275,11 @@ const (
 
 // Describe is "profile codex2 is out of subscription quota for model ..."
 // with what the user can do about it.
-func (i Ineligible) Describe(profileID, model string) string {
+func (i Ineligible) Describe(profileID, model string) l10n.Message {
 	if i == IneligibleOutOfQuota {
-		return fmt.Sprintf("profile %s is out of subscription quota for model %s", profileID, core.RustDebugString(model))
+		return l10n.Msg("profile %s is out of subscription quota for model %s", profileID, core.RustDebugString(model))
 	}
-	return fmt.Sprintf("profile %s is out of subscription quota for model %s; "+
+	return l10n.Msg("profile %s is out of subscription quota for model %s; "+
 		"enabling \"Load balancing may consume credits\" on the profile would let it "+
 		"use its paid credits", profileID, core.RustDebugString(model))
 }

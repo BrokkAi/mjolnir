@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -484,6 +485,26 @@ func TestACheckedArchiveRestoreStarts(t *testing.T) {
 	failed, _ := created.update.(dashboardCreateSessionUpdateFailed)
 	if restore, ok := failed.retryLaunch.(tui.DashboardActionRestoreArchivedSession); !ok || restore.WikiID != "wiki-1" {
 		t.Fatalf("update %#v, want the restore's failure", update)
+	}
+}
+
+// A create the daemon refused finally before registration offers no Retry
+// launch: the dialog's second button opens Settings. Any other refused create
+// keeps Retry launch with the same settings.
+func TestAFinallyRefusedCreateOffersNoRetryLaunch(t *testing.T) {
+	retry := tui.DashboardActionCreateSession{WorkspaceID: "w", ProfileID: "codex", BundleID: "project", TargetTemplateID: "legacy-ec2"}
+	for _, final := range []bool{true, false} {
+		c := dashboardContext{dashboard: actionsPopulatedDashboard()}
+		c.applyCreateSessionUpdate(dashboardCreateSessionUpdateFailed{message: "refused", retryLaunch: retry, final: final})
+		c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyRight})
+		action := c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if final {
+			if !reflect.DeepEqual(action, tui.DashboardActionNone{}) || !c.dashboard.ModalOpen() {
+				t.Fatalf("final: second button gave %#v (modal %t), want Settings", action, c.dashboard.ModalOpen())
+			}
+		} else if !reflect.DeepEqual(action, retry) {
+			t.Fatalf("not final: second button gave %#v, want Retry launch", action)
+		}
 	}
 }
 

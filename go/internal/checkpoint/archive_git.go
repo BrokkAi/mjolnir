@@ -105,10 +105,19 @@ type GitOutput struct {
 //
 // GIT_DIFF_OPTS is cleared because it overrides even an explicit number of
 // context lines, and `git apply` refuses a patch without context.
+//
+// The global pathspec settings are turned off because commands choose how
+// their pathspecs are read: Git refuses --literal-pathspecs beside an
+// inherited GIT_ICASE_PATHSPECS or GIT_GLOB_PATHSPECS, and an inherited
+// GIT_LITERAL_PATHSPECS makes `:/` match nothing.
 var RunnerGitEnv = [...][2]string{
 	{"GIT_TERMINAL_PROMPT", "0"},
 	{"GIT_NO_LAZY_FETCH", "1"},
 	{"GIT_DIFF_OPTS", ""},
+	{"GIT_LITERAL_PATHSPECS", "0"},
+	{"GIT_GLOB_PATHSPECS", "0"},
+	{"GIT_NOGLOB_PATHSPECS", "0"},
+	{"GIT_ICASE_PATHSPECS", "0"},
 }
 
 // SystemGit runs the host's `git` executable.

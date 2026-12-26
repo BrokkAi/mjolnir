@@ -404,7 +404,10 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 	operation.Phase = core.MovePhaseFailed
 	for range 2 {
 		dtOK(t, SaveMoveOperation(&operation))
-		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
+		// Saving the failure already returned the prompt; nothing is left.
+		if refused := dtMust(RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed"))); refused != 0 {
+			t.Fatalf("refused %d prompts the saved failure already returned", refused)
+		}
 		saved := dtMust(ListAllDetachedDrafts())
 		if len(saved) != 1 || saved[0].Text != "for the destination" {
 			t.Fatalf("detached drafts = %+v, want the Move's prompt once", saved)
