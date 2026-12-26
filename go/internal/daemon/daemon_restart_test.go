@@ -225,6 +225,10 @@ func TestRestartWithoutAWorkerIsRefusedWithWhatToDoInstead(t *testing.T) {
 		{"error-target", core.SessionStateError, kept, nil, []string{"session failed", "`mj resume --session error-target`"}},
 		{"error-nothing", core.SessionStateError, nil, nil, []string{"cannot be resumed", "`mj destroy --session error-nothing`"}},
 		{"failed-launch", core.SessionStateStartupCleanup, kept, nil, []string{"session failed", "`mj resume --session failed-launch`"}},
+		// Resume refuses StartupCleanup unless it is a failed first launch, so
+		// a recovery copy must not bring Resume advice before cleanup ends.
+		{"cleanup-copy", core.SessionStateStartupCleanup, kept, archive, []string{"still cleaning up", "Wait for the cleanup to finish"}},
+		{"cleanup-nothing", core.SessionStateStartupCleanup, kept, nil, []string{"still cleaning up", "Wait for the cleanup to finish"}},
 		{"destroying", core.SessionStateDestroying, kept, archive, []string{"cannot be resumed", "`mj destroy --session destroying`"}},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
@@ -261,6 +265,11 @@ func TestRestartWithoutAWorkerIsRefusedWithWhatToDoInstead(t *testing.T) {
 					if !strings.Contains(refusal.Message(), want) {
 						t.Fatalf("%s refusal = %q, want %q", operation, refusal.Message(), want)
 					}
+				}
+				// Cleanup can still leave a resumable session, so only its
+				// refusal invites a retry; every other answer is final.
+				if retryable := strings.HasPrefix(tc.id, "cleanup-"); refusal.IsFinal() == retryable {
+					t.Fatalf("%s refusal final = %v, want %v", operation, refusal.IsFinal(), !retryable)
 				}
 			}
 			if intent, err := store.LoadSessionRestart(tc.id); err != nil || intent != nil {

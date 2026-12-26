@@ -6060,3 +6060,32 @@ func TestEc2ReplacementFencedForwardMigration(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectOriginCredentialsForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	db := schemaTestWriter(t, path)
+	const fetch = "https://user:secret@Example.COM:443/org/./repo.git"
+	const push = "ssh://git:secret@example.com/~/../org/repo.git"
+	const ssh = "ssh://git@example.com/~/../org/repo.git"
+	const scp = "git@example.com:org/repo.git"
+	const format = `{"bundle":{"primary_repo":"repo","repositories":[{"id":"repo","destination":"repo","github":"org/repo"},{"id":"other","destination":"other","github":%q,"extra":true}]},"identities":{},"extra":{"keep":42},"network_sources":{"repo":{"fetch_url":%q,"push_urls":[%q,%q,%q]}}}`
+	raw := fmt.Sprintf(format, push, fetch, push, ssh, scp)
+	schemaTestExec(t, db, "INSERT INTO project_catalog(bundle_id,project_key,snapshot_json) VALUES('project','key',?)", raw)
+	schemaTestExec(t, db, "INSERT INTO project_aliases(bundle_id,canonical_id,snapshot_json) VALUES('alias','project',?)", raw)
+	schemaTestExec(t, db, "INSERT INTO session_contexts(session_id,bundle_id,created_at) VALUES('session','project','now')")
+	schemaTestExec(t, db, `INSERT INTO sessions(session_id,title,harness_kind,last_profile,target_template_id,state,updated_at,project_json)
+ VALUES('session','session','codex','codex','local','stopped','now',?)`, raw)
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, projectOriginCredentialsRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	var want map[string]any
+	schemaTestMust(t, json.Unmarshal([]byte(fmt.Sprintf(format, ssh, "https://Example.COM:443/org/./repo.git", ssh, ssh, scp)), &want))
+	for _, query := range []string{"SELECT project_json FROM sessions", "SELECT snapshot_json FROM project_catalog", "SELECT snapshot_json FROM project_aliases"} {
+		var got map[string]any
+		schemaTestMust(t, json.Unmarshal([]byte(schemaTestText(t, db, query)), &got))
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %v, want %v", query, got, want)
+		}
+	}
+}

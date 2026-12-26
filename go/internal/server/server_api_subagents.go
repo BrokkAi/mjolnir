@@ -312,14 +312,19 @@ func ResolveSubagentPolicySelection(ctx context.Context, host CandidateHost, bac
 	selected, err := resolveChoicesSelection(ctx, backend, choices,
 		modelProfileCandidateSource{host: host, kind: candidateSourceSubagents, parentProfile: parentProfile}, &category)
 	if err != nil {
+		// A failure that is not the caller's, such as a handoff, answers as
+		// it is. A refusal says which configuration it came from, keeping
+		// its words, so the request's language words it, and its code,
+		// which still names the reason.
 		failure := ApiFailureFromError(ctx, err)
-		var origin string
-		if policy.OverrideChoice(taskType) != nil {
-			origin = fmt.Sprintf("session --subagent-%s override", taskType.ID())
-		} else {
-			origin = fmt.Sprintf("[subagents.%s]", taskType.ID())
+		if failure.Status >= http.StatusInternalServerError {
+			return SubagentSelection{}, failure
 		}
-		return SubagentSelection{}, ApiFailureConflict(fmt.Sprintf("%s: %s", origin, failure.Message))
+		var origin any = fmt.Sprintf("[subagents.%s]", taskType.ID())
+		if policy.OverrideChoice(taskType) != nil {
+			origin = l10n.Msg("session --subagent-%s override", taskType.ID())
+		}
+		return SubagentSelection{}, ApiFailureConflictf("%s: %s", origin, failure.words()).WithCode(failure.Code)
 	}
 	return selected, nil
 }
@@ -616,9 +621,8 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 	if resolved.configured {
 		_, resolvable = resolved.provider.LaunchPreferenceKey()
 	}
-	// reason is the refusal in the words each reader's language gives it,
-	// when the refusal was made in pieces.
-	var reason any
+	// reason is the refusal for each reader's language to word.
+	var reason l10n.Message
 	if resolvable {
 		selected, err := draw(resolved.matching, resolved.provider.DisplayName())
 		if err == nil {
@@ -628,15 +632,12 @@ func ResolveCopiedSessionPlacement(ctx context.Context, backend SubagentBackend,
 		if !ok {
 			return ProviderSessionSelection{}, nil, err
 		}
-		reason = refusal.failure.Message
-		if !refusal.failure.Words.IsZero() {
-			reason = refusal.failure.Words
-		}
+		reason = refusal.failure.words()
 	}
 	selected, err := draw(resolved.all, enabledPoolName)
 	if err != nil {
 		if refusal, ok := err.(poolRefusal); ok {
-			return ProviderSessionSelection{}, nil, ApiFailureConflictf("No profile can start the session now (%s). Enable a profile, log in, or wait for quota.", refusal.failure.Message)
+			return ProviderSessionSelection{}, nil, ApiFailureConflictf("No profile can start the session now (%s). Enable a profile, log in, or wait for quota.", refusal.failure.words())
 		}
 		return ProviderSessionSelection{}, nil, err
 	}
