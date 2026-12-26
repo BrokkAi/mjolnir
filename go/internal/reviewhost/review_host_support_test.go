@@ -508,6 +508,9 @@ type fakeEnvironment struct {
 	liveHolds                  atomic.Int64
 	resolveHangs               atomic.Bool
 	savedReports               []store.AcceptedReport
+	// reviewerOutcomes is each finished review's per-role outcomes, by
+	// review id, as the store records them.
+	reviewerOutcomes map[string][]core.ReviewerOutcomeSlot
 
 	// loadMarkers are the sessions whose load a test waits for
 	// (waitUntilPersistenceCatchesUp), each with the channel closed when the
@@ -589,6 +592,12 @@ func (e *fakeEnvironment) storedState() core.TurnReviewState {
 
 // setState replaces the stored bookkeeping, as a test that starts from a
 // stored row does.
+func (e *fakeEnvironment) ReviewerOutcomes(_, reviewID string) ([]core.ReviewerOutcomeSlot, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.reviewerOutcomes[reviewID], nil
+}
+
 func (e *fakeEnvironment) setState(state core.TurnReviewState) {
 	e.mu.Lock()
 	defer e.mu.Unlock()

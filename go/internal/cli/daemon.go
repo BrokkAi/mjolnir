@@ -1474,9 +1474,11 @@ func daemonScopeLauncherAt(loginEnvironment map[string]string, found bool, uid u
 		return os.LookupEnv(name)
 	}
 	// A restored login environment can omit the runtime directory PAM
-	// assigns.
-	runtimeDir, present := variable("XDG_RUNTIME_DIR")
-	if !present {
+	// assigns. Every use below, including what systemd-run receives, takes
+	// this resolved value.
+	value, _ := variable("XDG_RUNTIME_DIR")
+	runtimeDir, usable := core.XDGDirectory(value)
+	if !usable {
 		runtimeDir = fmt.Sprintf("/run/user/%d", uid)
 	}
 	if !pathExists(filepath.Join(runtimeDir, "systemd", "private")) {

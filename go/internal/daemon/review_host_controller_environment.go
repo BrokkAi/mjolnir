@@ -182,6 +182,18 @@ func (c *ControllerEnvironment) ReviewerChildren() ([]reviewhost.ReviewerChildRe
 	return relations, nil
 }
 
+func (c *ControllerEnvironment) ReviewerOutcomes(sessionID, reviewID string) ([]core.ReviewerOutcomeSlot, error) {
+	finished, err := store.FinishedReviewOf(sessionID, &reviewID)
+	if err != nil || finished == nil {
+		return nil, err
+	}
+	roles := make([]core.ReviewerOutcomeSlot, len(finished.Roles))
+	for i, role := range finished.Roles {
+		roles[i] = core.ReviewerOutcomeSlot{Role: role.Role, CommandID: role.CommandID, Outcome: role.Verdict}
+	}
+	return roles, nil
+}
+
 // Rust: `ReviewEnvironment::reviewer_child_standing`.
 func (c *ControllerEnvironment) ReviewerChildStanding(child string) (reviewhost.ChildStanding, error) {
 	var ended *l10n.Message

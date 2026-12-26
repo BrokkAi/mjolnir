@@ -104,6 +104,12 @@ type ReviewEnvironment interface {
 	// the zero ChildStanding.
 	ReviewerChildStanding(child string) (ChildStanding, error)
 
+	// ReviewerOutcomes is the outcome each reviewer of the finished review
+	// reviewID settled with, in launch order, as its per-role output records
+	// them; none when the store has no record of it. Blocking: production
+	// reads the controller's database. Default: none.
+	ReviewerOutcomes(sessionID, reviewID string) ([]core.ReviewerOutcomeSlot, error)
+
 	// SessionExists reports whether the store still has this session's
 	// record. A destroyed session has none, and nothing about its reviews
 	// can be saved again. Blocking: production reads the controller's
@@ -163,6 +169,11 @@ func (ReviewEnvironmentDefaults) ReviewerChildren() ([]ReviewerChildRelation, er
 // ReviewerChildStanding is the default: nothing is known.
 func (ReviewEnvironmentDefaults) ReviewerChildStanding(string) (ChildStanding, error) {
 	return ChildStanding{}, nil
+}
+
+// ReviewerOutcomes is the default: no review was recorded.
+func (ReviewEnvironmentDefaults) ReviewerOutcomes(string, string) ([]core.ReviewerOutcomeSlot, error) {
+	return nil, nil
 }
 
 // SessionExists is the default: the session exists.
