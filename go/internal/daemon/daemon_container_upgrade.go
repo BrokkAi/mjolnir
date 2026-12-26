@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -435,9 +434,10 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		result := operation.result.Clone()
 		goLogged("container upgrade result", func() {
 			defer result.Close()
-			if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
-				slog.Warn("container upgrade retained its environment and recovery intent", "error", errorChainText(err))
-			}
+			// The outcome is the lifecycle's to report: it logs a failure,
+			// records it on the session and tells the conversation, and logs
+			// a cancellation or a yield to a daemon handoff on its own.
+			_, _ = runtimeStateWaitLifecycleResult(context.Background(), result)
 			r.removeCompletedLifecycle(result)
 		})
 	} else {

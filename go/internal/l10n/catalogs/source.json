@@ -6551,6 +6551,31 @@
         "internal/core/profile_capabilities.go"
       ]
     },
+    "Code review is off for this session: Mjolnir could not run Git (it is not installed or not on the daemon's PATH), and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
+    "Code review is off for this session: Mjolnir found no Git repository for its folder, and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
+    "Code review is off for this session: its folder has no Git commits, and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
+    "Code review is off for this session: its folder's .git file names a Git repository that is missing or damaged, and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
+    "Code review is off for this session: its folder's checked-out Git branch has no commit yet, and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
     "Code review reviewers were configured from your profiles: %s.": {
       "in": [
         "internal/profilecatalog/profile_catalog.go"
@@ -16128,6 +16153,11 @@
     "Review id, as a verdict message names it. Defaults to the newest finished review for the session": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Review is off for this session: no reviewers are configured. Choose reviewers in Settings › Code Review, or pass --reviewer.": {
+      "in": [
+        "internal/core/review_settings.go"
       ]
     },
     "Review permission requests using the local classifier and utility/ACP review path.": {
@@ -26392,7 +26422,17 @@
         "internal/server/server_api_github.go"
       ]
     },
+    "ownership marker unreadable; cannot be adopted": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "ownership verified": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "ownership verified; workspace record unreadable; cannot be adopted": {
       "in": [
         "internal/cli/main.go"
       ]

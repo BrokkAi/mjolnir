@@ -763,16 +763,10 @@ func (s *RelaySnapshot) applyCommandQueued(commandID string, command RelayComman
 			return errors.New("dismissed question no longer matches the open request")
 		}
 		clearNotifications(snapshot, ordinal)
-		if snapshot.AssessmentContext != nil {
-			context := *snapshot.AssessmentContext
-			context.SetAsideReplies(false)
-			snapshot.AssessmentContext = &context
-		}
+		editAssessmentContext(snapshot, func(context *ContextHistory) { context.SetAsideReplies(false) })
 	case RelayCommandClearNotifications:
-		if snapshot.OpenRequest() != nil && snapshot.AssessmentContext != nil {
-			context := *snapshot.AssessmentContext
-			context.SetAsideReplies(false)
-			snapshot.AssessmentContext = &context
+		if snapshot.OpenRequest() != nil {
+			editAssessmentContext(snapshot, func(context *ContextHistory) { context.SetAsideReplies(false) })
 		}
 		clearNotifications(snapshot, ordinal)
 	case RelayCommandNotificationsRead:

@@ -74,19 +74,21 @@ var ec2StoragePaths = [5]string{
 	core.TemporaryDirectory,
 }
 
-// SSHHostCapacityCommand samples a host's CPU and memory, and the free space
-// at each of storagePaths (relative paths are under the SSH user's home).
-// One SSH command per host and poll: storage rides on the capacity probe
-// rather than adding round trips.
-func SSHHostCapacityCommand(ssh *core.SshTarget, storagePaths []string) core.CommandSpec {
-	storage := core.StorageProbeScript
-	// The storage loop reads the paths from the arguments; the resource
-	// scripts read an optional /proc override from `$1`, so clear them first.
-	script := fmt.Sprintf("set -eu\n%s\nset --\ncase $(uname -s) in\nDarwin)\n%s\n;;\nLinux)\n%s\n;;\n*) echo 'unsupported host operating system for capacity sampling' >&2; exit 1;;\nesac",
-		storage, darwinHostResourceUsageScript, hostResourceUsageScript)
-	words := []string{"sh", "-c", script, "mj-capacity"}
-	words = append(words, storagePaths...)
-	return core.SSHCommand(core.SshTrafficClassControl, ssh, words).WithPurpose("sample deployment host capacity")
+// SSHHostCapacityCommand samples a host's CPU and memory. Its free space is
+// measured by SSHHostStorageCommand, a command of its own: `df` on a mount
+// that stops answering hangs until the probe's deadline, and that must not
+// cost the host its CPU and memory reading.
+func SSHHostCapacityCommand(ssh *core.SshTarget) core.CommandSpec {
+	script := fmt.Sprintf("set -eu\ncase $(uname -s) in\nDarwin)\n%s\n;;\nLinux)\n%s\n;;\n*) echo 'unsupported host operating system for capacity sampling' >&2; exit 1;;\nesac",
+		darwinHostResourceUsageScript, hostResourceUsageScript)
+	return core.SSHCommand(core.SshTrafficClassControl, ssh, []string{"sh", "-c", script, "mj-capacity"}).WithPurpose("sample deployment host capacity")
+}
+
+// SSHHostStorageCommand measures the free space at each of storagePaths on a
+// host (relative paths are under the SSH user's home).
+func SSHHostStorageCommand(ssh *core.SshTarget, storagePaths []string) core.CommandSpec {
+	words := append([]string{"sh", "-c", core.StorageProbeScript, "mj-storage"}, storagePaths...)
+	return core.SSHCommand(core.SshTrafficClassControl, ssh, words).WithPurpose("measure deployment host free space")
 }
 
 // SSHNitroHostCapacityCommand is SSHHostCapacityCommand for a host that runs
@@ -100,8 +102,8 @@ func SSHHostCapacityCommand(ssh *core.SshTarget, storagePaths []string) core.Com
 // that required the engine would refuse the very launch that installs it.
 // Only an absent engine is optional: an installed engine that cannot report
 // fails the sample, rather than passing physical memory off as the pool.
-func SSHNitroHostCapacityCommand(ssh *core.SshTarget, storagePaths []string) core.CommandSpec {
-	command := SSHHostCapacityCommand(ssh, storagePaths)
+func SSHNitroHostCapacityCommand(ssh *core.SshTarget) core.CommandSpec {
+	command := SSHHostCapacityCommand(ssh)
 	engine := core.EngineShellWords(core.MicrovmEngine)
 	if len(command.Args) == 0 {
 		panic("an SSH command ends with the remote command line")
@@ -191,7 +193,9 @@ func measureUnixStorage(paths []string, executor core.CommandExecutor) (*string,
 	return home, filesystems, nil
 }
 
-func ParseHostCapacity(output []byte, host string) (core.DeploymentCapacityUsage, error) {
+// ParseHostCapacity reads SSHHostCapacityCommand's output. It has no storage:
+// SSHHostStorageCommand measures that.
+func ParseHostCapacity(output []byte) (core.DeploymentCapacityUsage, error) {
 	values := parseKeyValues(output)
 	total, err := parseRequiredU64(values, "memory.max")
 	if err != nil {
@@ -233,7 +237,7 @@ func ParseHostCapacity(output []byte, host string) (core.DeploymentCapacityUsage
 		MemoryUsedBytes:  used,
 		MemoryTotalBytes: total,
 		LogicalCores:     cores,
-		Storage:          StorageSamples(output, host),
+		Storage:          []core.HostStorageSample{},
 	}, nil
 }
 

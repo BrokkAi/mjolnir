@@ -9,6 +9,7 @@ import (
 	"fmt"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // Repository endpoints sanitized for presentation in either control surface.
@@ -27,8 +28,8 @@ type NewSessionPreflight struct {
 	RemoteRepositories   []NewSessionRepository
 	LocalChangesExcluded bool
 	// Creating the session will turn its review off, so the person reads
-	// why before choosing Create.
-	ReviewNotice *string
+	// why before choosing Create. The request that asked words it.
+	ReviewNotice *l10n.Message
 }
 
 // Inspect the selected project without changing it. The caller owns the
@@ -58,7 +59,7 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 		}
 		// The rule registration applies. Neither wizard offers a
 		// per-session review choice, so `[review]` decides.
-		var reviewNotice *string
+		var reviewNotice *l10n.Message
 		if off, ok := core.AutomaticReviewOffFor(&c.Config.Review, nil, plainDirectory != ""); ok {
 			notice := off.Notice(plainDirectory)
 			reviewNotice = &notice
