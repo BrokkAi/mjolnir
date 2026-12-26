@@ -478,8 +478,12 @@ func TestCheckoutRecoveryProjectSubdirectoryWithLinkedWorktrees(t *testing.T) {
 			deep, err := filepath.EvalSymlinks(filepath.Join(root, nested[1]))
 			checkpointTestsMust(t, err)
 			listed := testSupportGit(repo, "worktree", "list", "--porcelain")
+			// Git for Windows lists forward slashes, so the path is compared
+			// cleaned, as checkpointTestsExpectNestedWorktreesSurvivePrune does.
 			if !slices.ContainsFunc(strings.Split(listed, "\n\n"), func(entry string) bool {
-				return strings.HasPrefix(entry, "worktree "+deep+"\n") && strings.Contains(entry, "\nlocked kept")
+				lines := strings.Split(strings.ReplaceAll(entry, "\r", ""), "\n")
+				path, ok := strings.CutPrefix(lines[0], "worktree ")
+				return ok && filepath.Clean(path) == filepath.Clean(deep) && slices.Contains(lines, "locked kept")
 			}) {
 				t.Fatalf("the locked nested worktree lost its lock:\n%s", listed)
 			}
