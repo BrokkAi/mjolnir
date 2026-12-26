@@ -36,6 +36,9 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 	rejected := func(context.Context, *serverState, *http.Request) (*Response, error) {
 		return nil, ActionOutcomeRefused{Refusal: core.RefusalPreconditionf("Settings").WithCode("test_refusal")}.rejection()
 	}
+	failed := func(context.Context, *serverState, *http.Request) (*Response, error) {
+		return nil, ActionOutcomeFailed{Reference: "4321-9"}.rejection()
+	}
 	phone := func(context.Context, *serverState, *http.Request) (*Response, error) {
 		return nil, apiErrorBadRequestf("Settings")
 	}
@@ -82,6 +85,7 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		Route(http.MethodGet, "/fail", fail).
 		Route(http.MethodGet, "/plain", plain).
 		Route(http.MethodGet, "/rejected", rejected).
+		Route(http.MethodGet, "/failed", failed).
 		Route(http.MethodGet, "/phone", phone).
 		Route(http.MethodGet, "/resume-refusal", resume).
 		Route(http.MethodGet, "/missing-resume-source", missingSource).
@@ -119,6 +123,7 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		// A refusal made from a sentence alone is English for everyone.
 		{call{"/plain", "fr"}, `"error":"Settings"`},
 		{call{"/rejected", "fr"}, `"error":"Paramètres","code":"test_refusal"`},
+		{call{"/failed", "fr"}, `"error":"le contrôleur n'a pas pu démarrer cette action : L'opération de cycle de vie n'a pas pu se terminer. Relancez l'action ; si l'environnement d'exécution est indisponible, reprenez d'abord la session pour le réparer. Référence 4321-9."`},
 		{call{"/phone", "es"}, `"error":"Configuración"`},
 		{call{"/phone", ""}, `"error":"Settings"`},
 		{call{"/subagent-config", ""}, `"error":"[subagents.straightforward]: Settings","code":"test_refusal"`},
