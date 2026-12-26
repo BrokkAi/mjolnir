@@ -19047,6 +19047,16 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "The attached checkout is missing and cannot be rebuilt from the recovery copy; the conversation and child sessions were kept. Restore the checkout": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "The attached directory is missing and the recovery copy did not capture it; the conversation and child sessions were kept. Restore the directory": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "The automatic switch to profile %s after the quota stop failed: %s.": {
       "in": [
         "internal/daemon/daemon_continuation_quota.go"
@@ -27539,6 +27549,11 @@
         "internal/daemon/daemon_dashboard_api.go"
       ]
     },
+    "session is no longer idle for the file write": {
+      "in": [
+        "internal/controller/controller_checkpoint_workspace_lease.go"
+      ]
+    },
     "session lifecycle operation task failed: %s": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
@@ -27547,6 +27562,16 @@
     "session must be live and idle for file injection": {
       "in": [
         "internal/server/server_api_files.go"
+      ]
+    },
+    "session must be live and idle with no queued or background work": {
+      "in": [
+        "internal/controller/controller_checkpoint_workspace_lease.go"
+      ]
+    },
+    "session must have a live running target for file injection": {
+      "in": [
+        "internal/daemon/daemon_views.go"
       ]
     },
     "session not found": {
@@ -27567,6 +27592,11 @@
     "session record not found": {
       "in": [
         "internal/server/server_api_dashboard.go"
+      ]
+    },
+    "session started work before the file barrier was ready": {
+      "in": [
+        "internal/controller/controller_checkpoint_workspace_lease.go"
       ]
     },
     "session state: %s": {
@@ -28440,6 +28470,16 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "the controller could not start this action": {
+      "in": [
+        "internal/server/server_actions.go"
+      ]
+    },
+    "the controller could not write that file": {
+      "in": [
+        "internal/server/server_api_files.go"
+      ]
+    },
     "the controller dropped this action": {
       "in": [
         "internal/server/server_api_sessions.go",
@@ -28541,6 +28581,16 @@
     "the daemon stopped during the patch export; reconnect and retry": {
       "in": [
         "internal/server/server_api_files.go"
+      ]
+    },
+    "the daemon's capacity service is not running": {
+      "in": [
+        "internal/daemon/server_runtime_run.go"
+      ]
+    },
+    "the daemon's quota service is not running": {
+      "in": [
+        "internal/daemon/server_runtime_run.go"
       ]
     },
     "the daemon's view of this session is %s": {
@@ -29070,6 +29120,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "this session cannot take a prompt right now": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
     "this session does not allow Mjolnir sub-agents": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -29079,6 +29134,66 @@
       "in": [
         "internal/server/server_handlers.go",
         "internal/server/server_validation.go"
+      ]
+    },
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `mj destroy --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; remove it with `mj destroy --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s` or remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s` or remove it with `mj destroy --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
       ]
     },
     "this session has no checkpoint to resume from, because it failed before it saved one.": {
@@ -29485,6 +29600,7 @@
       "in": [
         "internal/controller/controller_lifecycle.go",
         "internal/daemon/daemon_close.go",
+        "internal/daemon/daemon_views.go",
         "internal/server/server_api_wait.go",
         "internal/server/server_handlers.go",
         "internal/server/server_validation.go"

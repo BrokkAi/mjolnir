@@ -948,10 +948,10 @@ func TestSuspendResolveBlockersEndpointReturnsRefreshedPreflight(t *testing.T) {
 }
 
 // A browser reads why the controller refused a suspend preflight, a fix of
-// suspend blockers, a container upgrade preview or the project catalog in its
-// own language, and an operation the controller could not finish as just
-// that, without the details of why: a host path, Git's output or an SSH
-// diagnostic. That answer is not the handoff refusal, which a browser asks
+// suspend blockers, a container upgrade preview, the project catalog or a file
+// upload in its own language, and an operation the controller could not
+// finish as just that, without the details of why: a host path, Git's output
+// or an SSH diagnostic. That answer is not the handoff refusal, which a browser asks
 // again after. A terminal, which authenticates over loopback, reads the
 // failure itself.
 func TestAControllerAnswerWordsItsRefusalAndHidesWhyItCouldNotComplete(t *testing.T) {
@@ -968,6 +968,7 @@ func TestAControllerAnswerWordsItsRefusalAndHidesWhyItCouldNotComplete(t *testin
 		{http.MethodGet, "/api/v1/sessions/%s/container-upgrade", "le contrôleur n'a pas pu vérifier cette session", true},
 		{http.MethodGet, "/api/v1/projects", "contrôleur indisponible", false},
 		{http.MethodPost, "/api/v1/projects?retry=true", "contrôleur indisponible", false},
+		{http.MethodPut, "/api/v1/sessions/%s/files?path=a.txt", "le contrôleur n'a pas pu écrire ce fichier", true},
 	} {
 		for _, test := range []struct {
 			name     string
@@ -1038,7 +1039,7 @@ func TestAControllerAnswerWordsItsRefusalAndHidesWhyItCouldNotComplete(t *testin
 						t.Errorf("direct = %v, want %v", direct, test.loopback)
 					}
 					return test.failure, test.err
-				}}, nil, absentPreferencesPath(t), nil)
+				}}, func(snapshot *ViewerSnapshot) { firstSession(snapshot).IsIdle = true }, absentPreferencesPath(t), nil)
 				server.options.SetLoopbackToken("terminal-token")
 				authorization := apiBearer["Authorization"]
 				if test.loopback {

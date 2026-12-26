@@ -531,7 +531,7 @@ func materializedUserMessage(connection Queryer, sessionID string, oldestFirst b
 			continue
 		}
 		text := core.MaterializedContentText(user.Content)
-		if !isRustBlank(text) {
+		if !core.VisibleTextBlank(text) {
 			return position, text, true, nil
 		}
 	}

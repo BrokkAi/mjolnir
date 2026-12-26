@@ -8974,6 +8974,14 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
 		mounts := slices.Clone(session.AdditionalMounts)
 		resources := session.ResourceAllocation
+		// Container Settings saved for the next container differ from the
+		// container the session has. Preparation compares a sub-agent's
+		// request with the applied ones, so the Move starts from those.
+		runtime := core.TargetRuntimeSettingsFromTemplate(standardLocalTargetsConfig().Targets["podman"])
+		runtime.ContainerSettings = &core.ContainerSettings{AdditionalMounts: slices.Clone(mounts), ResourceAllocation: resources}
+		session.TargetRuntime = &runtime
+		session.AdditionalMounts = append(slices.Clone(mounts), core.AdditionalMount{Source: "/pending", Destination: "/pending", Access: core.MountAccessRw})
+		session.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 8, MemoryBytes: 16 << 30}
 		dashboard := dashboardWithSession(session)
 		dashboard.config.Set(standardLocalTargetsConfig())
 		configuration := dashboard.config.Mut()
@@ -9030,6 +9038,12 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		}
 		if wizard.step != WizardStepReview {
 			t.Fatalf("step %v", wizard.step)
+		}
+		view := museReviewText(dashboard)
+		wzContains(t, view, "/shared → /shared")
+		wzNotContains(t, view, "/pending")
+		if wizard.form.IsEnabled(WizardControlReviewAttachments) || wizard.form.IsEnabled(WizardControlAdd) {
+			t.Fatal("Review offers to change a sub-agent's directories")
 		}
 		if !wizard.targetStepSkipped {
 			t.Fatal("the target step is skipped")

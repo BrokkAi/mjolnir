@@ -36,6 +36,9 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 	rejected := func(context.Context, *serverState, *http.Request) (*Response, error) {
 		return nil, ActionOutcomeRefused{Refusal: core.RefusalPreconditionf("Settings").WithCode("test_refusal")}.rejection()
 	}
+	failed := func(context.Context, *serverState, *http.Request) (*Response, error) {
+		return nil, ActionOutcomeFailed{Reference: "4321-9"}.rejection()
+	}
 	phone := func(context.Context, *serverState, *http.Request) (*Response, error) {
 		return nil, apiErrorBadRequestf("Settings")
 	}
@@ -54,6 +57,20 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 			ID:               "session-1",
 			Lifecycle:        sessionruntime.ViewerLifecycleCategoryFailed,
 			Capabilities:     ViewerSessionCapabilities{Destroy: true},
+			LaunchError:      ptr(launchError.English()),
+			LaunchErrorWords: &launchError,
+		})
+	}
+	// A prompt to a failed session is refused with both ways out and its
+	// launch error, which is worded too when it was made in pieces.
+	failedPrompt := func(context.Context, *serverState, *http.Request) (*Response, error) {
+		launchError := l10n.Msg("Settings")
+		return nil, promptRefusal(&ViewerSession{
+			ID:               "session-1",
+			Lifecycle:        sessionruntime.ViewerLifecycleCategoryFailed,
+			HasCheckpoint:    true,
+			ResumeSource:     true,
+			Capabilities:     ViewerSessionCapabilities{Resume: true, Destroy: true},
 			LaunchError:      ptr(launchError.English()),
 			LaunchErrorWords: &launchError,
 		})
@@ -82,9 +99,11 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		Route(http.MethodGet, "/fail", fail).
 		Route(http.MethodGet, "/plain", plain).
 		Route(http.MethodGet, "/rejected", rejected).
+		Route(http.MethodGet, "/failed", failed).
 		Route(http.MethodGet, "/phone", phone).
 		Route(http.MethodGet, "/resume-refusal", resume).
 		Route(http.MethodGet, "/missing-resume-source", missingSource).
+		Route(http.MethodGet, "/prompt-refusal", failedPrompt).
 		Route(http.MethodGet, "/subagent-config", selection(mjolnirPolicy(), coded)).
 		Route(http.MethodGet, "/subagent-override", selection(overridden, coded)).
 		Route(http.MethodGet, "/subagent-handoff", selection(mjolnirPolicy(), ApiFailureHandoff())).
@@ -119,6 +138,7 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		// A refusal made from a sentence alone is English for everyone.
 		{call{"/plain", "fr"}, `"error":"Settings"`},
 		{call{"/rejected", "fr"}, `"error":"Paramètres","code":"test_refusal"`},
+		{call{"/failed", "fr"}, `"error":"le contrôleur n'a pas pu démarrer cette action : L'opération de cycle de vie n'a pas pu se terminer. Relancez l'action ; si l'environnement d'exécution est indisponible, reprenez d'abord la session pour le réparer. Référence 4321-9."`},
 		{call{"/phone", "es"}, `"error":"Configuración"`},
 		{call{"/phone", ""}, `"error":"Settings"`},
 		{call{"/subagent-config", ""}, `"error":"[subagents.straightforward]: Settings","code":"test_refusal"`},
@@ -129,6 +149,9 @@ func TestRefusalsAreWordedInTheLanguageOfEachRequest(t *testing.T) {
 		{call{"/missing-resume-source", ""}, "\"error\":\"this session has no checkpoint to resume from, because it failed before it saved one. Remove it with `mj destroy --session session-1`. It failed with: Settings\""},
 		{call{"/missing-resume-source", "fr"}, "\"error\":\"cette session n'a aucun point de contrôle à partir duquel reprendre, car elle a échoué avant d'en enregistrer un. Supprimez-la avec `mj destroy --session session-1`. Elle a échoué avec l'erreur : Paramètres\""},
 		{call{"/missing-resume-source", "es"}, "\"error\":\"esta sesión no tiene ningún punto de control desde el que reanudar, porque falló antes de guardar uno. Elimínala con `mj destroy --session session-1`. Falló con el error: Configuración\""},
+		{call{"/prompt-refusal", ""}, "\"error\":\"this session failed, so it cannot take a prompt; resume it with `mj resume --session session-1` or remove it with `mj destroy --session session-1`. It failed with: Settings\""},
+		{call{"/prompt-refusal", "fr"}, "\"error\":\"cette session a échoué, elle ne peut donc pas recevoir de prompt ; reprenez-la avec `mj resume --session session-1` ou supprimez-la avec `mj destroy --session session-1`. Elle a échoué avec l'erreur : Paramètres\""},
+		{call{"/prompt-refusal", "es"}, "\"error\":\"esta sesión falló, así que no puede recibir un prompt; reanúdala con `mj resume --session session-1` o elimínala con `mj destroy --session session-1`. Falló con el error: Configuración\""},
 	} {
 		if got := body(test.call); !strings.Contains(got, test.want) {
 			t.Errorf("%+v answered %s, want %s", test.call, got, test.want)

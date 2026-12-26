@@ -626,6 +626,71 @@ func TestWaitReportsATimeoutRatherThanGuessingAtARunningTurn(t *testing.T) {
 // Hard-won: c87e5e88: wait clients lost handoff behavior during live daemon replacement.
 func TestAWaitEndedByAnUpgradeHandoffTellsItsClientToAskTheNextDaemon(t *testing.T) {
 	for _, handoff := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			backend := &FakeBackend{
+				turnStates: []*TurnState{{
+					LastCommandResult: nil,
+					QueuedCommandIDs:  nil,
+					Execution:         core.MaterializedExecutionStateRunning{StartedAtMs: 10},
+					ActiveTurn: &core.MaterializedTurn{
+						CommandID:         "prompt-1",
+						AcceptedOrdinal:   ptr(uint64(5)),
+						TurnStartPosition: 6,
+						StartedAtMs:       10,
+						SteeredInto:       nil,
+					},
+					LastTurnOutcome: nil,
+				}},
+			}
+			app, _ := apiApp(t, backend, nil)
+			waiting := startViewerRequest(app, http.MethodPost, waitPath, promptHeaders(), `{"turn_id":5,"timeout_secs":3600}`)
+			// Settle until the wait is parked in its loop, past upgradeAdmission (#3034).
+			synctest.Wait()
+			if !noValue(waiting) {
+				t.Fatal("the turn is still running")
+			}
+			if handoff {
+				if !backend.gate().TryClose() {
+					t.Fatal("a waiting request does not hold the handoff")
+				}
+			}
+			backend.cancelShutdown()
+			var response *httptest.ResponseRecorder
+			select {
+			case response = <-waiting:
+			case <-time.After(5 * time.Second):
+				t.Fatal("shutdown ends the wait at once")
+			}
+			if response.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d, want 503: %s", response.Code, response.Body.String())
+			}
+			marked := response.Header().Values(UpgradeHeader)
+			body := jsonBody(t, response)
+			if handoff {
+				if len(marked) != 1 || marked[0] != "pending" {
+					t.Fatalf("%s = %v, want pending", UpgradeHeader, marked)
+				}
+				if body["code"] != DaemonHandoffCode {
+					t.Fatalf("code = %v, want %s", body["code"], DaemonHandoffCode)
+				}
+			} else {
+				if len(marked) != 0 {
+					t.Fatalf("an explicit stop is not a handoff: %v", marked)
+				}
+				if _, present := body["code"]; present {
+					t.Fatalf("an explicit stop carries a code: %v", body)
+				}
+			}
+		})
+	}
+}
+
+// A handoff tears the daemon down in no fixed order. When the session feed
+// closes before the shutdown signal reaches a wait, the wait still sends its
+// client to the next daemon; in a lab one of eight waiters failed this way.
+// Hard-won: 4ce83357: a handoff waiter failed when its feed closed before shutdown signal.
+func TestAWaitWhoseFeedClosesDuringAHandoffStillSendsItsClientOn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
 		backend := &FakeBackend{
 			turnStates: []*TurnState{{
 				LastCommandResult: nil,
@@ -641,93 +706,38 @@ func TestAWaitEndedByAnUpgradeHandoffTellsItsClientToAskTheNextDaemon(t *testing
 				LastTurnOutcome: nil,
 			}},
 		}
-		app, _ := apiApp(t, backend, nil)
+		app, server := apiApp(t, backend, nil)
 		waiting := startViewerRequest(app, http.MethodPost, waitPath, promptHeaders(), `{"turn_id":5,"timeout_secs":3600}`)
-		time.Sleep(100 * time.Millisecond)
+		// Settle until the wait is parked in its loop. A sleep on the real
+		// clock let the gate close before the request reached
+		// upgradeAdmission (the first request parses the language catalogs
+		// on the way, ~900ms under -race), so the admission layer refused it
+		// in plain text instead of the wait answering (#3034).
+		synctest.Wait()
 		if !noValue(waiting) {
 			t.Fatal("the turn is still running")
 		}
-		if handoff {
-			if !backend.gate().TryClose() {
-				t.Fatal("a waiting request does not hold the handoff")
-			}
+		if !backend.gate().TryClose() {
+			t.Fatal("the gate would not close")
 		}
-		backend.cancelShutdown()
+		// The feed closes first; the shutdown signal has not arrived.
+		server.snapshotTx.Close()
 		var response *httptest.ResponseRecorder
 		select {
 		case response = <-waiting:
 		case <-time.After(5 * time.Second):
-			t.Fatal("shutdown ends the wait at once")
+			t.Fatal("a closed feed ends the wait")
 		}
 		if response.Code != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503: %s", response.Code, response.Body.String())
 		}
-		marked := response.Header().Values(UpgradeHeader)
-		body := jsonBody(t, response)
-		if handoff {
-			if len(marked) != 1 || marked[0] != "pending" {
-				t.Fatalf("%s = %v, want pending", UpgradeHeader, marked)
-			}
-			if body["code"] != DaemonHandoffCode {
-				t.Fatalf("code = %v, want %s", body["code"], DaemonHandoffCode)
-			}
-		} else {
-			if len(marked) != 0 {
-				t.Fatalf("an explicit stop is not a handoff: %v", marked)
-			}
-			if _, present := body["code"]; present {
-				t.Fatalf("an explicit stop carries a code: %v", body)
-			}
+		if got := response.Header().Get(UpgradeHeader); got != "pending" {
+			t.Fatalf("%s = %q, want pending", UpgradeHeader, got)
 		}
-	}
-}
-
-// A handoff tears the daemon down in no fixed order. When the session feed
-// closes before the shutdown signal reaches a wait, the wait still sends its
-// client to the next daemon; in a lab one of eight waiters failed this way.
-// Hard-won: 4ce83357: a handoff waiter failed when its feed closed before shutdown signal.
-func TestAWaitWhoseFeedClosesDuringAHandoffStillSendsItsClientOn(t *testing.T) {
-	backend := &FakeBackend{
-		turnStates: []*TurnState{{
-			LastCommandResult: nil,
-			QueuedCommandIDs:  nil,
-			Execution:         core.MaterializedExecutionStateRunning{StartedAtMs: 10},
-			ActiveTurn: &core.MaterializedTurn{
-				CommandID:         "prompt-1",
-				AcceptedOrdinal:   ptr(uint64(5)),
-				TurnStartPosition: 6,
-				StartedAtMs:       10,
-				SteeredInto:       nil,
-			},
-			LastTurnOutcome: nil,
-		}},
-	}
-	app, server := apiApp(t, backend, nil)
-	waiting := startViewerRequest(app, http.MethodPost, waitPath, promptHeaders(), `{"turn_id":5,"timeout_secs":3600}`)
-	time.Sleep(100 * time.Millisecond)
-	if !noValue(waiting) {
-		t.Fatal("the turn is still running")
-	}
-	if !backend.gate().TryClose() {
-		t.Fatal("the gate would not close")
-	}
-	// The feed closes first; the shutdown signal has not arrived.
-	server.snapshotTx.Close()
-	var response *httptest.ResponseRecorder
-	select {
-	case response = <-waiting:
-	case <-time.After(5 * time.Second):
-		t.Fatal("a closed feed ends the wait")
-	}
-	if response.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d, want 503: %s", response.Code, response.Body.String())
-	}
-	if got := response.Header().Get(UpgradeHeader); got != "pending" {
-		t.Fatalf("%s = %q, want pending", UpgradeHeader, got)
-	}
-	if got := jsonBody(t, response)["code"]; got != DaemonHandoffCode {
-		t.Fatalf("code = %v, want %s", got, DaemonHandoffCode)
-	}
+		if got := jsonBody(t, response)["code"]; got != DaemonHandoffCode {
+			t.Fatalf("code = %v, want %s", got, DaemonHandoffCode)
+		}
+	})
 }
 
 // Hard-won: a1d7b484: a harness that answered nothing was reported as a finished turn.
