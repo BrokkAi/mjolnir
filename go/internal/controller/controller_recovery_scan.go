@@ -128,23 +128,29 @@ func (c *Controller) ScanOrphanWorkers(executor core.CommandExecutor, allInstanc
 		return scan
 	}
 	c.finishOrphanScan(&scan, allInstances)
-	// Only the listing warns: a command for one worker reports its own
-	// unread marker when it chooses it. A row of a session that Mjolnir still
-	// tracks can only be destroyed, which needs no marker.
-	for _, candidate := range scan.Candidates {
-		if candidate.Unread == nil || candidate.TrackedSession != nil {
-			continue
-		}
-		switch candidate.Unread.Record {
-		case core.RecoveryRecordOwnership:
-			scan.Warnings = append(scan.Warnings, l10n.Msg("target %s: the ownership marker of %s (session %s) could not be read, so it cannot be adopted: %s",
-				candidate.TargetTemplateID, recoveryWorkerName(&candidate), candidate.SessionID, candidate.Unread.Cause))
-		case core.RecoveryRecordWorkspace:
-			scan.Warnings = append(scan.Warnings, l10n.Msg("target %s: the workspace of %s (session %s) could not be read, so it cannot be adopted: %s",
-				candidate.TargetTemplateID, recoveryWorkerName(&candidate), candidate.SessionID, candidate.Unread.Cause))
-		}
+	// Only the listing warns about a listed worker: a command for one worker
+	// reports its own unread records when it chooses it.
+	for index := range scan.Candidates {
+		warnUnread(&scan, &scan.Candidates[index])
 	}
 	return scan
+}
+
+// warnUnread warns that the scan could not read a worker's records, which its
+// adoption needs. A row of a session that Mjolnir still tracks can only be
+// destroyed, which needs no marker, so it gets no warning.
+func warnUnread(scan *OrphanScan, candidate *core.RecoveryCandidate) {
+	if candidate.Unread == nil || candidate.TrackedSession != nil {
+		return
+	}
+	switch candidate.Unread.Record {
+	case core.RecoveryRecordOwnership:
+		scan.Warnings = append(scan.Warnings, l10n.Msg("target %s: the ownership marker of %s (session %s) could not be read, so it cannot be adopted: %s",
+			candidate.TargetTemplateID, recoveryWorkerName(candidate), candidate.SessionID, candidate.Unread.Cause))
+	case core.RecoveryRecordWorkspace:
+		scan.Warnings = append(scan.Warnings, l10n.Msg("target %s: the workspace of %s (session %s) could not be read, so it cannot be adopted: %s",
+			candidate.TargetTemplateID, recoveryWorkerName(candidate), candidate.SessionID, candidate.Unread.Cause))
+	}
 }
 
 // recoveryScanGroups is the configured targets in sorted order, with the ones
@@ -548,6 +554,10 @@ func recoveryEC2Rank(row core.RecoveryCandidate) int {
 // settleBareWorkspaces reports what the scan could not learn about the
 // workspaces of bare SSH workers. It runs last, so that no warning is about a
 // worker a session still names or another instance's hidden worker.
+//
+// A worker without a usable workspace is left out, so no command can choose
+// it and report its unread records itself: its warning says so here, beside
+// the prefix's, and an adoption that finds nothing names both (#3113).
 func (c *Controller) settleBareWorkspaces(scan *OrphanScan) {
 	type unplaced struct {
 		reason  error
@@ -566,6 +576,7 @@ func (c *Controller) settleBareWorkspaces(scan *OrphanScan) {
 			_, target.reason = configuredBareWorkspace(template, candidate.SessionID)
 			target.workers++
 			refused[candidate.TargetTemplateID] = target
+			warnUnread(scan, &candidate)
 			continue
 		}
 		kept = append(kept, candidate)

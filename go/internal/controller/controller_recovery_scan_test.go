@@ -1643,7 +1643,14 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 		instance     string
 		markedTarget string
 		recorded     string
-		tracked      bool
+		// records replaces the worker's records that bareMarker gives.
+		records string
+		// all scans every instance's workers.
+		all     bool
+		tracked bool
+		// leftover is a session Mjolnir still tracks whose record no longer
+		// names the worker, so the worker can only be destroyed.
+		leftover bool
 		// want is the workspace of the listed worker, "" when none is listed.
 		want     string
 		warnings []string
@@ -1663,6 +1670,15 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 		"a refused prefix and an older marker":  {prefix: "./", instance: mine, warnings: []string{`target box: workspace_prefix "./" must name`}},
 		"a refused prefix and a tracked worker": {prefix: "./", instance: mine, tracked: true},
 		"a refused prefix elsewhere":            {prefix: "./", instance: "another", hidden: 1},
+		// The worker is left out for its workspace, and the scan also says
+		// that its records could not be read, which adoption needs (#3113).
+		"a refused prefix and an unreadable marker": {prefix: "./", records: "{not json\n", all: true,
+			warnings: []string{"the ownership marker of the worker (session " + sessionID + ") could not be read", `target box: workspace_prefix "./" must name`}},
+		"a refused prefix and an unread marker hidden": {prefix: "./", records: "{not json\n", hidden: 1},
+		"a refused prefix and an unreadable peer.json": {prefix: "./", records: ownershipMarker(sessionID, "box", mine) + "\n\"unreadable\"\n",
+			warnings: []string{"the workspace of the worker (session " + sessionID + ") could not be read", `target box: workspace_prefix "./" must name`}},
+		"a refused prefix and an unread leftover": {prefix: "./", records: ownershipMarker(sessionID, "box", mine) + "\n\"unreadable\"\n", leftover: true,
+			warnings: []string{`target box: workspace_prefix "./" must name`}},
 		"another session's directory": {prefix: "/srv", instance: mine, recorded: "/old/ffffffffffffffffffffffffffffffff", want: "/srv/" + sessionID, guessed: true,
 			warnings: []string{`records the unsafe workspace "/old/ffffffffffffffffffffffffffffffff"`}},
 		"a parent component": {prefix: "/srv", instance: mine, recorded: "/old/../" + sessionID, want: "/srv/" + sessionID, guessed: true,
@@ -1681,13 +1697,22 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 			record.TargetRuntime = &settings
 			controller.State.Sessions.Insert(sessionID, record)
 		}
+		if test.leftover {
+			record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID, nil)
+			record.State = core.SessionStateError
+			controller.State.Sessions.Insert(sessionID, record)
+		}
 		markedTarget := "box"
 		if test.markedTarget != "" {
 			markedTarget = test.markedTarget
 		}
-		host := bareMarkerHost(map[string]string{sessionID: bareMarker(sessionID, markedTarget, test.instance, test.recorded)}, nil)
+		records := bareMarker(sessionID, markedTarget, test.instance, test.recorded)
+		if test.records != "" {
+			records = test.records
+		}
+		host := bareMarkerHost(map[string]string{sessionID: records}, nil)
 
-		scan := controller.ScanOrphanWorkers(host, false)
+		scan := controller.ScanOrphanWorkers(host, test.all)
 
 		got := ""
 		for _, candidate := range scan.Candidates {
@@ -1708,10 +1733,12 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 				t.Errorf("%s: warning %q does not say %q", name, scan.Warnings[index], want)
 			}
 		}
-		if len(test.warnings) != 0 && test.want == "" {
+		if len(test.warnings) != 0 && test.want == "" && !test.leftover {
 			err := controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, false, host)
-			if err == nil || !strings.Contains(err.Error(), test.warnings[0]) {
-				t.Errorf("%s: adoption does not say why it found nothing: %v", name, err)
+			for _, want := range test.warnings {
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("%s: adoption does not say %q: %v", name, want, err)
+				}
 			}
 		}
 	}
