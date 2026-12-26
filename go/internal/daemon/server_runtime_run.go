@@ -532,7 +532,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					case !known:
 						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusablef("no target named %s is configured", targetID)}
 					default:
-						outcome = server.ActionOutcomeFailed{Reference: "capacity-poller"}
+						outcome = server.ActionOutcomeUnavailable{Words: l10n.Msg("the daemon's capacity service is not running")}
 					}
 					if !request.Reply.Send(outcome) {
 						slog.Debug("phone capacity refresh reply dropped after client disconnect", "target_id", targetID)
@@ -549,7 +549,7 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusablef("no enabled profile named %s is configured", profileID)}
 					} else if _, err := daemonRuntime.requestQuotaRefresh(""); err != nil {
 						slog.Warn("phone quota refresh rejected", "profile_id", profileID, "error", err)
-						outcome = server.ActionOutcomeFailed{Reference: "quota-poller"}
+						outcome = server.ActionOutcomeUnavailable{Words: l10n.Msg("the daemon's quota service is not running")}
 					}
 					if !request.Reply.Send(outcome) {
 						slog.Debug("phone quota refresh reply dropped after client disconnect", "profile_id", profileID)

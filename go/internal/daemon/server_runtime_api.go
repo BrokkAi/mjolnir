@@ -4753,7 +4753,7 @@ func (c *countingReader) Read(buf []byte) (int, error) {
 func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID string, path string, body server.UploadBody, expectedLen *uint64, overwrite bool, cancelled *atomic.Bool) (uint64, error) {
 	sessionAdmission, err := exports.WorkspaceAdmission(ctx, sessionID, cancelled)
 	if err != nil {
-		return 0, server.ExportErrorRefused{Message: alternateText(err)}
+		return 0, err
 	}
 	defer sessionAdmission.Release()
 	record, found := exports.SessionRecord(sessionID)
@@ -4762,7 +4762,7 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 	}
 	handle, err := exports.WorkspaceSession(ctx, sessionID)
 	if err != nil {
-		return 0, server.ExportErrorRefused{Message: alternateText(err)}
+		return 0, err
 	}
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
@@ -4779,7 +4779,7 @@ func writeWorkspaceFile(ctx context.Context, exports ExportRuntime, sessionID st
 	}
 	lease, err := controller.IdleWorkspaceLeaseAcquire(ctx, &sessionAdmission, &handle, record.HarnessKind)
 	if err != nil {
-		return 0, server.ExportErrorRefused{Message: alternateText(err)}
+		return 0, err
 	}
 	if cancelled.Load() {
 		lease.Drop()
@@ -5711,7 +5711,7 @@ func controllerAnswer[T any](ctx context.Context, value T, err error, direct boo
 		return server.InnerResult[T, server.PreflightFailureController]{}, err
 	}
 	message := errorChainText(err)
-	if !errors.Is(err, core.ErrOperationCancelled) {
+	if isOperationalFailure(err) {
 		attrs := []any{"operation", operation, "error", message}
 		if sessionID != "" {
 			attrs = append([]any{"session_id", sessionID}, attrs...)
@@ -5719,6 +5719,13 @@ func controllerAnswer[T any](ctx context.Context, value T, err error, direct boo
 		slog.Warn("the controller could not complete a viewer request", attrs...)
 	}
 	return server.InnerErr[T](server.PreflightFailureController{Message: message}), nil
+}
+
+// isOperationalFailure is whether err is the controller failing, which is
+// worth a WARN: not a refusal the caller can act on, a daemon handoff or a
+// cancellation, which are expected.
+func isOperationalFailure(err error) bool {
+	return !isUpgradeHandoffRefusal(err) && !server.IsCallerFailure(err) && !errors.Is(err, core.ErrOperationCancelled)
 }
 
 // Rust: `SubagentBackend::purge_untracked`.
@@ -6627,7 +6634,12 @@ func (a *ApiBackend) ReadContextFile(ctx context.Context, sessionID string, path
 }
 
 // Rust: `SubagentBackend::write_file`.
-func (a *ApiBackend) WriteFile(ctx context.Context, sessionID string, path string, body server.UploadBody, expectedLen *uint64, overwrite bool) (uint64, error) {
+func (a *ApiBackend) WriteFile(ctx context.Context, sessionID string, path string, body server.UploadBody, expectedLen *uint64, overwrite bool, direct bool) (server.InnerResult[uint64, server.PreflightFailureController], error) {
+	written, err := a.writeFile(ctx, sessionID, path, body, expectedLen, overwrite)
+	return controllerAnswer(ctx, written, err, direct, "workspace file upload", sessionID)
+}
+
+func (a *ApiBackend) writeFile(ctx context.Context, sessionID string, path string, body server.UploadBody, expectedLen *uint64, overwrite bool) (uint64, error) {
 	status, err := a.StartStatus(ctx, sessionID)
 	if err != nil {
 		return 0, server.ExportErrorFailed{Err: err}
@@ -6647,13 +6659,22 @@ func (a *ApiBackend) WriteFile(ctx context.Context, sessionID string, path strin
 	}
 	task := core.Spawn(func() written {
 		bytes, err := writeWorkspaceFile(detached, a.exports, sessionID, path, body, expectedLen, overwrite, cancelled)
-		if err != nil {
-			slog.Warn("API file injection failed", "error", err)
-		}
 		return written{bytes, err}
 	})
 	joined, joinErr := task.Join(ctx)
 	if joinErr != nil {
+		if ctx.Err() != nil && errors.Is(joinErr, ctx.Err()) {
+			// The requester left, so the request's answer reports nothing; the
+			// task still holds the lease and ends on the cancellation. Whoever
+			// receives its result reports it, and here that is this waiter. A
+			// panic is already logged by the task.
+			core.Spawn(func() struct{} {
+				if late, err := task.Join(context.Background()); err == nil && late.err != nil && isOperationalFailure(late.err) {
+					slog.Warn("a workspace file upload failed after its request ended", "session_id", sessionID, "error", errorChainText(late.err))
+				}
+				return struct{}{}
+			})
+		}
 		return 0, server.ExportErrorFailed{Err: joinErr}
 	}
 	return joined.bytes, joined.err
