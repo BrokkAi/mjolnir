@@ -408,6 +408,10 @@ type CommandSpec struct {
 	// person's cancellation and the operation deadline do not stop it (see
 	// ShutdownOnly). Executor-local behavior, not part of serialized plans.
 	shutdownOnly bool
+	// withoutTerminal starts the command in a session of its own, which has
+	// no controlling terminal, instead of only a process group of its own
+	// (see WithoutControllingTerminal). Executor-local, not serialized.
+	withoutTerminal bool
 	// SSHDestination is the SSH destination this command opens a connection
 	// to, when it does. Tagged commands retry a server refusal before
 	// authentication rather than reporting it as a command failure.
@@ -869,6 +873,17 @@ func (c CommandSpec) PreserveChildrenOnCancel() CommandSpec {
 // It is for a command that only reads: one that changes a login must finish.
 func (c CommandSpec) UntilOwnerExits() CommandSpec {
 	c.untilOwnerExits = true
+	return c
+}
+
+// WithoutControllingTerminal starts the command with no controlling
+// terminal, so nothing it starts can open /dev/tty to ask a question. A
+// process group of its own is not enough when this process has a terminal:
+// a background group that reads the terminal is stopped, not refused, and
+// waits for an answer no one sees. The command still leads its own process
+// group, which cancellation signals. Nothing changes on Windows.
+func (c CommandSpec) WithoutControllingTerminal() CommandSpec {
+	c.withoutTerminal = true
 	return c
 }
 
@@ -2949,7 +2964,7 @@ func (c *CommandSpec) ChildEnvironment() []string {
 func cancellableCommand(command *CommandSpec, cancelled func() bool) *exec.Cmd {
 	process := configuredCommand(command)
 	ApplyLocalPodmanConnection(process, command, cancelled)
-	targetsSetProcessGroup(process)
+	targetsSetProcessGroup(process, command.withoutTerminal)
 	return process
 }
 

@@ -877,6 +877,9 @@ func TestAGithubSSHOriginWithoutAKeyIsFetchedOverHTTPS(t *testing.T) {
 		var fetches [][]string
 		executor := &ctlTestExecutor{}
 		executor.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if output, ok := gitSSHCommandUnset(command); ok {
+				return output, nil
+			}
 			if _, ok := command.SensitiveEnv("GH_TOKEN"); ok {
 				t.Fatal("host-only Git command received a token")
 			}

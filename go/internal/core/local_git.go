@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1247,33 +1248,113 @@ func gitCommand(path string, args []string) CommandSpec {
 const GitRefLockWaitConfig = "reftable.lockTimeout=10000"
 
 // UnattendedGitEnvironment is the environment for a local Git command that
-// may reach a remote with no one present to answer: fail instead of
-// prompting for credentials or host keys, and never fetch missing objects
-// behind the caller's back.
+// no one is present to answer: fail instead of prompting for credentials or
+// host keys, and never fetch missing objects behind the caller's back. A
+// command that may reach a remote also needs UnattendedNetworkGit, which
+// picks its SSH command.
+//
+// SSH asks about an unknown host key or a key's passphrase itself, which
+// GIT_TERMINAL_PROMPT does not reach, and so does any SSH a command starts,
+// such as the one a jump host needs, whatever SSH command Git chose. So the
+// refusal is in the environment rather than in a command's options: with
+// SSH_ASKPASS_REQUIRE=force, OpenSSH 8.4 and later ask a program that fails
+// in place of the terminal or a window, and the command runs with no
+// controlling terminal, where older OpenSSH asks that program or nothing.
+// An operator or a caller that set SSH_ASKPASS_REQUIRE chose how SSH asks,
+// and keeps it.
 func UnattendedGitEnvironment(command *CommandSpec) {
 	if command.Env == nil {
 		command.Env = map[string]string{}
 	}
 	command.Env["GIT_TERMINAL_PROMPT"] = "0"
 	command.Env["GIT_NO_LAZY_FETCH"] = "1"
-	if value, ok := LocalGitSSHCommand(); ok {
-		command.Env["GIT_SSH_COMMAND"] = value
+	_, operator := os.LookupEnv("SSH_ASKPASS_REQUIRE")
+	if _, caller := command.Env["SSH_ASKPASS_REQUIRE"]; !operator && !caller {
+		command.Env["SSH_ASKPASS_REQUIRE"] = "force"
+		// Found on PATH like any askpass program. Where it is missing, SSH
+		// fails to start it, which refuses the question all the same.
+		command.Env["SSH_ASKPASS"] = "false"
 	}
+	*command = command.WithoutControllingTerminal()
 }
 
-// NonInteractiveGitSSHCommand: SSH asks about an unknown host key itself,
-// which `GIT_TERMINAL_PROMPT` does not reach, so Git that no one is watching
-// gets a batch-mode command.
+// UnattendedNetworkGit prepares command, a Git command that may reach a
+// remote, to run through executor with no one present: UnattendedGitEnvironment,
+// and the SSH command LocalGitSSHCommand decides. It asks Git, through the
+// same executor and in the command's own repository and configuration,
+// whether core.sshCommand is set, unless the operator or the command itself
+// already names an SSH command. command names its repository and settings
+// only with -C and -c before its subcommand.
+func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error {
+	UnattendedGitEnvironment(command)
+	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {
+		return nil
+	}
+	if _, set := command.Env["GIT_SSH_COMMAND"]; set {
+		return nil
+	}
+	configured, err := gitSSHCommandConfigured(command, executor)
+	if err != nil {
+		return err
+	}
+	if value, ok := LocalGitSSHCommand(configured); ok {
+		command.Env["GIT_SSH_COMMAND"] = value
+	}
+	return nil
+}
+
+// gitSSHCommandConfigured reports whether Git, run as command is, finds a
+// core.sshCommand in any scope: -c, the repository, the user's or the
+// system's configuration. An empty value counts: Git runs it and fails.
+func gitSSHCommandConfigured(command *CommandSpec, executor CommandExecutor) (bool, error) {
+	var global []string
+	for index := 0; index < len(command.Args); index += 2 {
+		option := command.Args[index]
+		if option != "-C" && option != "-c" {
+			if strings.HasPrefix(option, "-") {
+				return false, fmt.Errorf("cannot read core.sshCommand for a Git command that starts with %s; name the repository with -C and settings with -c", debugString(option))
+			}
+			break
+		}
+		if index+1 == len(command.Args) {
+			return false, fmt.Errorf("Git option %s has no value", option)
+		}
+		global = append(global, option, command.Args[index+1])
+	}
+	read := NewCommandSpec(command.Program, append(global, "config", "--get", "core.sshCommand"))
+	read.Env = maps.Clone(command.Env)
+	read.EnvRemove = slices.Clone(command.EnvRemove)
+	read.ClearEnv = command.ClearEnv
+	read.Cwd = command.Cwd
+	read.SensitiveOutput = true
+	read = read.WithPurpose("read the SSH command Git uses")
+	output, err := executor.Execute(&read)
+	if err != nil {
+		return false, err
+	}
+	switch output.Status {
+	case 0:
+		return true, nil
+	case 1:
+		return false, nil
+	}
+	return false, fmt.Errorf("could not read core.sshCommand (Git exited with status %d): %s", output.Status, strings.TrimSpace(strings.ToValidUTF8(string(output.Stderr), "\uFFFD")))
+}
+
+// NonInteractiveGitSSHCommand is the SSH command for Git that no one is
+// watching when neither the operator nor Git's configuration names one: it
+// trusts a host key on first use and gives up on a host that does not answer.
 const NonInteractiveGitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15"
 
 // LocalGitSSHCommand is how Git that Mjolnir starts on this machine reaches
-// an SSH remote: the operator's `GIT_SSH_COMMAND` when it is set, otherwise
-// NonInteractiveGitSSHCommand. false means the operator's command applies
-// and the child inherits it byte for byte; true returns the default to set.
+// an SSH remote: the operator's `GIT_SSH_COMMAND` when it is set, then the
+// core.sshCommand Git finds when configured is true (#3103), otherwise
+// NonInteractiveGitSSHCommand. false means Git's own choice applies and the
+// child inherits it byte for byte; true returns the default to set.
 // RemoteGitSSHCommand is the same decision for Git Mjolnir runs on another
 // machine, and these two are the only places it is made (#1466).
-func LocalGitSSHCommand() (string, bool) {
-	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {
+func LocalGitSSHCommand(configured bool) (string, bool) {
+	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set || configured {
 		return "", false
 	}
 	return NonInteractiveGitSSHCommand, true

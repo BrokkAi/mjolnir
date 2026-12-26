@@ -62,15 +62,17 @@ func WritesPathOnManagedTarget(command core.CommandSpec, target core.ManagedWork
 // ManagedGithubCommand authenticates one HTTPS operation in the source
 // checkout. Local Git can receive a private environment variable directly.
 // SSH carries the token on stdin, outside the remote command line.
-func ManagedGithubCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, token string) core.CommandSpec {
+func ManagedGithubCommand(executor core.CommandExecutor, class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, token string) (core.CommandSpec, error) {
 	gitArgs := append([]string{"-C", directory, "-c", core.GitRefLockWaitConfig}, args...)
 	if ssh := ManagedTargetSSH(target); ssh != nil {
 		wrapped, input := cloneWithGithubToken(append([]string{"git"}, gitArgs...), token)
-		return sshCommandInEnglish(class, ssh, wrapped).WithSensitiveStdin(input)
+		return sshCommandInEnglish(class, ssh, wrapped).WithSensitiveStdin(input), nil
 	}
 	command := core.NewCommandSpec("git", append(core.GithubTokenCredentialConfig(), gitArgs...))
-	core.UnattendedGitEnvironment(&command)
-	return command.WithSensitiveEnv("GH_TOKEN", []byte(token))
+	if err := core.UnattendedNetworkGit(&command, executor); err != nil {
+		return core.CommandSpec{}, err
+	}
+	return command.WithSensitiveEnv("GH_TOKEN", []byte(token)), nil
 }
 
 func PathExistsOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, path string) (bool, error) {

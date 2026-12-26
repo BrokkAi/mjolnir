@@ -342,7 +342,7 @@ func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, ke
 	}
 	var sshCommand string
 	if location.host.IsLocal() {
-		sshCommand, _ = core.LocalGitSSHCommand()
+		sshCommand, _ = core.LocalGitSSHCommand(false)
 	} else {
 		var err error
 		if sshCommand, err = core.RemoteGitSSHCommand(); err != nil {

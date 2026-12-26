@@ -260,6 +260,9 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 		}
 		var commands []core.CommandSpec
 		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if output, ok := gitSSHCommandUnset(command); ok {
+				return output, nil
+			}
 			commands = append(commands, *command)
 			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 		}}

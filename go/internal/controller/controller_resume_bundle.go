@@ -100,7 +100,9 @@ func fetchSourceCommit(executor core.CommandExecutor, repository string, configu
 		commit,
 	)
 	command := core.NewCommandSpec("git", arguments).WithPurpose("check checkpoint base commit")
-	core.UnattendedGitEnvironment(&command)
+	if err := core.UnattendedNetworkGit(&command, executor); err != nil {
+		return core.CommandOutput{}, err
+	}
 	if token != nil {
 		command.Env["GH_TOKEN"] = *token
 	}

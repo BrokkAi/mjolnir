@@ -225,7 +225,7 @@ func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
 	ownSSHCommand := slices.ContainsFunc(command.Env, func(pair [2]string) bool {
 		return pair[0] == "GIT_SSH_COMMAND"
 	})
-	if ssh, ok := core.LocalGitSSHCommand(); ok && !ownSSHCommand {
+	if ssh, ok := core.LocalGitSSHCommand(false); ok && !ownSSHCommand {
 		process.Env = append(process.Env, "GIT_SSH_COMMAND="+ssh)
 	}
 	return process
