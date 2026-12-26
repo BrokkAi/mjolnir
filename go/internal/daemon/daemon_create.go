@@ -187,7 +187,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		placementNotices = append([]l10n.Message{plainDirectoryNotice(reason)}, placementNotices...)
 	}
 	if len(placementNotices) > 0 {
-		r.pushNoticeMsg(sessionID, joinNotices(placementNotices))
+		r.pushCreationNoticeMsg(sessionID, joinNotices(placementNotices))
 	}
 	return registered, nil
 }

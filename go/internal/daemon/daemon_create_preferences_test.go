@@ -528,18 +528,28 @@ func TestCopiedPlacementPrefersNativeWhenMjolnirUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	state.pushNotice(registered.Session.ID, "Waiting for a worker")
+	publication, err := state.runtimePublication()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var notices []string
-	state.notices.With(func(entries *[]surfaceNotice) {
-		for _, entry := range *entries {
-			if entry.notice.SessionID == registered.Session.ID {
-				notices = append(notices, entry.notice.Text)
+	var creationID uint64
+	for _, notice := range publication.Metadata.Notices {
+		if notice.SessionID == registered.Session.ID {
+			if len(notices) == 0 {
+				creationID = notice.ID
 			}
+			notices = append(notices, notice.Text)
 		}
-	})
+	}
+	if !reflect.DeepEqual(publication.Metadata.CreationNoticeIDs, []uint64{creationID}) {
+		t.Fatalf("creation notices %v, want only %d", publication.Metadata.CreationNoticeIDs, creationID)
+	}
 	if registered.Session.LastProfile != "z-opencode" || registered.Session.Subagents == nil || registered.Session.Subagents.Mode != core.SubagentPolicyNative {
 		t.Fatalf("profile=%s policy=%+v notices=%q", registered.Session.LastProfile, registered.Session.Subagents, notices)
 	}
-	if len(notices) != 1 || !strings.Contains(notices[0], "Mjolnir delegation is unavailable") || !strings.Contains(notices[0], "native") {
+	if len(notices) != 2 || notices[1] != "Waiting for a worker" || !strings.Contains(notices[0], "Mjolnir delegation is unavailable") || !strings.Contains(notices[0], "native") {
 		t.Fatalf("downgrade notice: %q", notices)
 	}
 }
