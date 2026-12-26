@@ -203,8 +203,16 @@ func submoduleCheckedOut(checkout string, link string) (bool, error) {
 // selects with the disk, the submodules whose .git file Git cannot open: Git
 // stops at one, even one it is told to ignore. Git does not look up a
 // gitlink marked skip-worktree or assume-unchanged, and looks up each stage
-// of a conflicted one. Any other refusal is left to the scan and to the
-// submodule checks.
+// of a conflicted one.
+//
+// Git also stops where it resolves a submodule's HEAD through a packed-refs
+// it cannot read (#3107), which depends on how Git follows HEAD and the refs
+// it names. Rather than predict that, Git is asked: for a submodule whose Git
+// directory refuses a read, the same comparison runs limited to its gitlink,
+// and the submodule is refused when Git stops there. The listing before it
+// read the same index and configuration, so a failure there is the
+// gitlink's. Any other refusal is left to the scan and to the submodule
+// checks.
 //
 // A status that compares submodules runs another in each one it looks up, at
 // every level, and stops with its own error at any whose .git it cannot
@@ -250,8 +258,14 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 		}
 		checkedOut, err := submoduleCheckedOut(checkout, link)
 		problem, unreadable := errors.AsType[*unreadableCheckoutError](err)
+		if unreadable && !nested && !problem.gitFile {
+			unreadable, err = gitStopsAtGitlink(runner, checkout, env, link)
+			if err != nil {
+				return err
+			}
+		}
 		switch {
-		case unreadable && (nested || problem.gitFile):
+		case unreadable:
 			folders = append(folders, problem.Folders...)
 			problems = append(problems, problem.Problems)
 		case nested && err != nil:
@@ -270,6 +284,14 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 		}
 	}
 	return nil
+}
+
+// gitStopsAtGitlink is whether Git stops comparing the index that env
+// selects with the disk at the gitlink link, as Git's scans of checkout do.
+func gitStopsAtGitlink(runner GitCommandRunner, checkout string, env [][2]string, link string) (bool, error) {
+	arguments := []string{"-c", "core.fsmonitor=false", "--literal-pathspecs", "diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--", link}
+	output, err := runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env})
+	return err == nil && output.Status != 0, err
 }
 
 // gitlinks are the gitlink paths in the checkout's index, sorted and

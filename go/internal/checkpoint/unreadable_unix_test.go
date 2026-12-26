@@ -1628,6 +1628,12 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		mode   os.FileMode
 		// dangling replaces sub/.git with a link to nothing.
 		dangling bool
+		// head packs the submodule's refs and leaves HEAD on the packed
+		// branch ("packed"), on a loose symbolic ref to it ("symref"), as
+		// a link to it ("link"), or detached ("detached"). Git then reads
+		// packed-refs to resolve HEAD, except when detached, and stops the
+		// checkout's own scans where it cannot (#3107).
+		head string
 	}{
 		{name: "unreadable .git file"},
 		{name: ".git linked to an unreadable file outside", link: true},
@@ -1641,6 +1647,10 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		{name: ".git folder whose config cannot be read", folder: true, locked: "config"},
 		{name: ".git folder whose index cannot be read", folder: true, locked: "index"},
 		{name: ".git folder whose packed-refs cannot be read", folder: true, locked: "packed-refs"},
+		{name: ".git folder whose packed-refs holding HEAD cannot be read", folder: true, locked: "packed-refs", head: "packed"},
+		{name: ".git folder whose packed-refs holding HEAD through a symbolic ref cannot be read", folder: true, locked: "packed-refs", head: "symref"},
+		{name: ".git folder whose packed-refs holding HEAD through a link cannot be read", folder: true, locked: "packed-refs", head: "link"},
+		{name: ".git folder whose packed-refs cannot be read with HEAD detached", folder: true, locked: "packed-refs", head: "detached"},
 		{name: "unlistable Git directory named by the .git file", gitdir: true},
 		{name: "unsearchable Git directory named by the .git file", gitdir: true, mode: 0o600},
 		{name: "Git directory named by the .git file below a folder that cannot be searched", gitdir: true, locked: ".."},
@@ -1651,6 +1661,10 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 		{name: "Git directory named by the .git file whose config cannot be read", gitdir: true, locked: "config"},
 		{name: "Git directory named by the .git file whose index cannot be read", gitdir: true, locked: "index"},
 		{name: "Git directory named by the .git file whose packed-refs cannot be read", gitdir: true, locked: "packed-refs"},
+		{name: "Git directory named by the .git file whose packed-refs holding HEAD cannot be read", gitdir: true, locked: "packed-refs", head: "packed"},
+		{name: "Git directory named by the .git file whose packed-refs holding HEAD through a symbolic ref cannot be read", gitdir: true, locked: "packed-refs", head: "symref"},
+		{name: "Git directory named by the .git file whose packed-refs holding HEAD through a link cannot be read", gitdir: true, locked: "packed-refs", head: "link"},
+		{name: "Git directory named by the .git file whose packed-refs cannot be read with HEAD detached", gitdir: true, locked: "packed-refs", head: "detached"},
 		{name: "Git directory named by a linked .git file, which cannot be searched", gitdir: true, link: true},
 		{name: "Git directory named by an absolute .git file, which cannot be searched", gitdir: true, locked: "."},
 		{name: "Git directory named through a link and then ..", gitdir: true, hop: true},
@@ -1662,10 +1676,9 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			snapMustDo(os.WriteFile(filepath.Join(sub, "file"), []byte("uncommitted\n"), 0o644))
 			gitFile := filepath.Join(sub, ".git")
 			locked := gitFile
+			gitDir := filepath.Join(r.checkout, ".git", "modules", "sub")
 			switch {
 			case tc.gitdir:
-				modules := filepath.Join(r.checkout, ".git", "modules")
-				gitDir := filepath.Join(modules, "sub")
 				switch {
 				case tc.hop:
 					// Read without the link, the path names .git/sub, which
@@ -1713,13 +1726,28 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 				}
 			case tc.folder:
 				snapMustDo(os.Remove(gitFile))
-				snapMustDo(os.Rename(filepath.Join(r.checkout, ".git", "modules", "sub"), gitFile))
+				snapMustDo(os.Rename(gitDir, gitFile))
 				snapGit(r.checkout, "config", "--file", filepath.Join(gitFile, "config"), "--unset", "core.worktree")
+				gitDir = gitFile
 				locked = filepath.Join(gitFile, tc.locked)
 			case tc.dangling:
 				snapMustDo(os.Remove(gitFile))
 				snapMustDo(os.Symlink("missing", gitFile))
 				locked = ""
+			}
+			if tc.head != "" {
+				branch := snapGit(sub, "symbolic-ref", "HEAD")
+				snapGit(sub, "pack-refs", "--all")
+				switch tc.head {
+				case "symref":
+					snapGit(sub, "symbolic-ref", "refs/heads/alias", branch)
+					snapGit(sub, "symbolic-ref", "HEAD", "refs/heads/alias")
+				case "link":
+					snapMustDo(os.Remove(filepath.Join(gitDir, "HEAD")))
+					snapMustDo(os.Symlink(branch, filepath.Join(gitDir, "HEAD")))
+				case "detached":
+					snapGit(sub, "checkout", "--detach")
+				}
 			}
 			restore := func() {}
 			if locked != "" {
@@ -1778,15 +1806,20 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			// Git cannot compare the index with the disk past a .git file it
 			// cannot open, so that is refused before Git compares; a scan
 			// that runs keeps Git's failure. Git compares past a readable
-			// .git file without reading the Git directory it names.
+			// .git file without reading the Git directory it names, and
+			// stops where it reads HEAD from a packed-refs it cannot read,
+			// which Git is asked about before the scan.
 			gitFileRefused := !tc.folder && !tc.gitdir && !tc.dangling && !tc.linkBelow
+			stopsScans := tc.head != "" && tc.head != "detached"
 			logged := &commandLog{}
 			_, err = gitScanTracked(logged, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--no-such-option"}}, "probe")
 			_, refused := errors.AsType[*unreadableCheckoutError](err)
 			switch {
 			case gitFileRefused && (!refused || logged.ran("diff-files")):
 				t.Errorf("tracked scan: error %v, commands %q, want sub refused before diff-files", err, logged.commands)
-			case !gitFileRefused && (refused || err == nil):
+			case stopsScans && !refused:
+				t.Errorf("tracked scan: error %v, want sub refused before the scan", err)
+			case !gitFileRefused && !stopsScans && (refused || err == nil):
 				t.Errorf("tracked scan: error %v, want Git's failure", err)
 			}
 			if !tc.dangling {
@@ -2000,14 +2033,19 @@ func TestTheInventoryNamesEveryUnreadableFolderBelowTheCheckout(t *testing.T) {
 		nested  bool
 		// locked are folders "secret" Git cannot search; gitFile is a
 		// submodule whose .git file Git cannot open, which the checkout's
-		// own scan names too.
+		// own scan names too. packed are submodules whose HEAD is on a
+		// branch in a packed-refs Git cannot read, which also stops the
+		// checkout's own scan (#3107).
 		locked  []string
 		gitFile string
+		packed  []string
 	}{
 		{name: "sibling submodules", modules: []string{"sub-a", "sub-b"}, locked: []string{"sub-a/secret", "sub-b/secret"}},
 		{name: "nested and sibling submodules", modules: []string{"a", "b"}, nested: true, locked: []string{"a/nested/secret", "b/secret"}},
 		{name: "checkout and submodules", modules: []string{"sub-a", "sub-b"}, locked: []string{"secret", "sub-a/secret", "sub-b/secret"}},
 		{name: "submodule git file and sibling submodule", modules: []string{"a", "b"}, locked: []string{"b/secret"}, gitFile: "a"},
+		{name: "sibling submodules whose HEAD is in a packed-refs Git cannot read", modules: []string{"sub-a", "sub-b"}, packed: []string{"sub-a", "sub-b"}},
+		{name: "submodule whose HEAD is in a packed-refs Git cannot read and sibling submodule", modules: []string{"a", "b"}, locked: []string{"b/secret"}, packed: []string{"a"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// repository commits a tracked folder "secret" when its path,
@@ -2049,6 +2087,14 @@ func TestTheInventoryNamesEveryUnreadableFolderBelowTheCheckout(t *testing.T) {
 				want = append(want, tc.gitFile)
 				slices.Sort(want)
 			}
+			for _, path := range tc.packed {
+				snapGit(filepath.Join(r.checkout, path), "pack-refs", "--all")
+				packedRefs := filepath.Join(r.checkout, ".git", "modules", path, "packed-refs")
+				t.Cleanup(func() { snapMustDo(os.Chmod(packedRefs, 0o644)) })
+				snapMustDo(os.Chmod(packedRefs, 0))
+				want = append(want, path)
+				slices.Sort(want)
+			}
 			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
 			if err != nil {
 				t.Fatalf("inventory: %v", err)
@@ -2073,6 +2119,75 @@ func TestTheInventoryNamesEveryUnreadableFolderBelowTheCheckout(t *testing.T) {
 			}
 			if len(blockers) != 1 || !slices.Equal(blockers[0], want) {
 				t.Errorf("inventory unreadable blockers %q, want one naming %q", blockers, want)
+			}
+		})
+	}
+}
+
+// Whether a gitlink's packed-refs that Git cannot read stops the checkout's
+// scans is Git's answer, not a guess (#3107): one the submodule checks never
+// name, as it is not registered, is refused only when Git stops at it, and a
+// checkout Git cannot read itself keeps Git's failure.
+func TestGitDecidesWhetherAGitlinksUnreadablePackedRefsStopsTheScans(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		// packed leaves the gitlink's HEAD on a packed branch.
+		packed bool
+		// corrupt replaces the checkout's index with one Git cannot read.
+		corrupt bool
+	}{
+		{name: "unregistered gitlink on a packed branch", packed: true},
+		{name: "unregistered gitlink on a loose branch"},
+		{name: "checkout index Git cannot read", packed: true, corrupt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSnapRepo(t)
+			snapGit(r.checkout, "clone", newSnapRepo(t).origin, "inner")
+			snapGit(r.checkout, "add", "inner")
+			snapGit(r.checkout, "commit", "-m", "inner")
+			if tc.packed {
+				snapGit(filepath.Join(r.checkout, "inner"), "pack-refs", "--all")
+			}
+			packedRefs := filepath.Join(r.checkout, "inner", ".git", "packed-refs")
+			t.Cleanup(func() { snapMustDo(os.Chmod(packedRefs, 0o644)) })
+			snapMustDo(os.Chmod(packedRefs, 0))
+			if tc.corrupt {
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, ".git", "index"), []byte("not an index"), 0o644))
+			}
+			_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
+			problem, refused := errors.AsType[*unreadableCheckoutError](err)
+			switch {
+			case tc.corrupt && (refused || err == nil):
+				t.Errorf("scan: error %v, want Git's failure", err)
+			case !tc.corrupt && tc.packed && (!refused || !slices.Equal(problem.Folders, []string{"inner"})):
+				t.Errorf("scan: error %v, want inner refused", err)
+			case !tc.packed && err != nil:
+				t.Errorf("scan: %v", err)
+			}
+			if tc.corrupt {
+				return
+			}
+			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+			if err != nil {
+				t.Fatalf("inventory: %v", err)
+			}
+			var unreadable []string
+			for _, blocker := range inv.Blockers {
+				if blocker.Kind.refusedKind() == "unreadable_checkout" {
+					for _, path := range blocker.Paths {
+						unreadable = append(unreadable, path.Value)
+					}
+				}
+			}
+			var want []string
+			if tc.packed {
+				want = []string{"inner"}
+			}
+			if !slices.Equal(unreadable, want) {
+				t.Errorf("inventory unreadable blockers %q, want %q", unreadable, want)
 			}
 		})
 	}
