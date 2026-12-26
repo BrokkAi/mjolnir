@@ -1471,13 +1471,18 @@ func (s SessionState) AdmitsRestart() bool {
 }
 
 // RestartRefusal is why a session whose state does not admit a Restart cannot
-// take one, and what to do instead. canResume is whether the session has
-// something to resume from: see SessionRecord.HasResumeSource, or a failed
-// first launch, which Resume runs again.
-func RestartRefusal(sessionID string, state SessionState, canResume bool) Refusal {
+// take one, and what to do instead. failedLaunch is whether the session is a
+// failed first launch, which Resume runs again; hasResumeSource is
+// SessionRecord.HasResumeSource. Resume takes a StartupCleanup session only as
+// a failed first launch, so a recovery copy counts there only once cleanup has
+// turned the session into an Error.
+func RestartRefusal(sessionID string, state SessionState, failedLaunch, hasResumeSource bool) Refusal {
+	canResume := failedLaunch || hasResumeSource
 	switch {
 	case state == SessionStateProvisioning:
 		return RefusalPreconditionf("This session is still starting, so it has no agent to restart yet. Wait for it to start, then retry.")
+	case state == SessionStateStartupCleanup && !failedLaunch:
+		return RefusalPreconditionf("This session failed to start, and Mjolnir is still cleaning up after it, so it has no agent to restart. Wait for the cleanup to finish, then try again.")
 	case canResume && (state == SessionStateError || state == SessionStateStartupCleanup):
 		return RefusalPreconditionf("This session failed, so it has no running agent to restart. Resume it with `mj resume --session %s`.", sessionID).Final()
 	case canResume && state == SessionStateStopped:

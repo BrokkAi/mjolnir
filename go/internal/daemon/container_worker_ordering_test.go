@@ -99,7 +99,7 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
 	engine, err := os.ReadFile("testdata/container-upgrade.sh")
 	must(err)
-	must(os.WriteFile(path("podman"), engine, 0700))
+	core.InstallScriptOnlyFake(dir, "podman", string(engine))
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateRunning, false, func(session *core.SessionRecord, config *core.Config) {
 		session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: plan.Name + "-workspace"}}
 		var container core.ContainerTemplate

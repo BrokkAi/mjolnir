@@ -59,10 +59,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	}
 	config := current.config
 	var destination core.TargetTemplate
-	host := server.CandidateHost{}
+	host := server.CandidateHost{HasAdditionalMounts: request.HasAdditionalMounts}
 	if request.MoveSessionID == nil {
 		host.BundleID = request.BundleID
-		host.HasAdditionalMounts = request.HasAdditionalMounts
 	}
 	if request.TargetTemplateID != nil {
 		id := *request.TargetTemplateID
@@ -120,6 +119,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if provider != request.Provider {
 				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
 			}
+			if reason, refused := current.eligibility.WorkspaceRefusal(profile.Kind, host.HasAdditionalMounts); refused {
+				return "", core.RefusalPreconditionMsg(reason)
+			}
 			if destination != nil {
 				if refusal, refused := core.TargetLaunchRefusal(profile.Kind, destination); refused {
 					return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, *request.TargetTemplateID, refusal)
@@ -136,17 +138,17 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if err != nil {
 				return "", err
 			}
-			if provider != request.Provider {
-				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
-			}
-			// The draw below chooses again for the target when it refuses this
-			// profile.
-			usable, err := profileUsableAtTarget(*request.ProfileID, profile)
-			if err != nil {
-				return "", err
-			}
-			if usable {
-				return *request.ProfileID, nil
+			// For a new session the previous account is a preference: the draw
+			// below chooses again within the provider when the account has left
+			// it or cannot launch this target or workspace.
+			if provider == request.Provider {
+				usable, err := profileUsableAtTarget(*request.ProfileID, profile)
+				if err != nil {
+					return "", err
+				}
+				if usable {
+					return *request.ProfileID, nil
+				}
 			}
 		}
 	}

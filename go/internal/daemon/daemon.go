@@ -258,6 +258,22 @@ type quotaBoard struct {
 		V1 uint64
 	}
 	refresh *async.Unbounded[quotaRefreshIntent]
+	// refreshReceipts holds each refresh of all quota the daemon took in
+	// under a request ID, with what it answered, and probesTaken each
+	// profile probe taken in under one. A client repeats a request under its
+	// ID when it cannot tell whether the request arrived, and several
+	// clients can interleave their requests, so every ID is kept for the
+	// daemon's life: a repeat is ignored, also after its cycle has ended
+	// (requestQuotaRefresh). Only a person's press carries an ID, so these
+	// grow by one entry per press and start empty with each daemon.
+	refreshReceipts map[string]client.QuotaRefreshReceipt
+	probesTaken     map[quotaProbeKey]struct{}
+}
+
+// quotaProbeKey is one profile's probe under one request ID.
+type quotaProbeKey struct {
+	profileID string
+	requestID string
 }
 
 //sumtype:decl
@@ -1002,6 +1018,9 @@ type lifecycleFailure struct {
 	cancellationOnly           bool
 	retryScheduled             bool
 	replacementResumeHandedOff bool
+	// wakeBootPending: a failed wake left its launched boot pending, for the
+	// session actor to settle.
+	wakeBootPending bool
 	// localStore: this daemon could not use its own store, which says nothing
 	// about the session.
 	localStore bool
@@ -1075,6 +1094,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		cancellationOnly:           lifecycleCancellationOnly(errorArg),
 		retryScheduled:             errors.Is(errorArg, core.ErrRetryScheduled),
 		replacementResumeHandedOff: errors.Is(errorArg, controller.ErrReplacementResumeHandedOff),
+		wakeBootPending:            errors.Is(errorArg, controller.ErrWakeBootPending),
 		localStore:                 store.IsLocalFailure(errorArg),
 	}
 	if refusal, ok := core.RefusalOf(errorArg); ok {

@@ -4,6 +4,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -31,10 +32,11 @@ func init() {
 
 // runWindowsLine runs a remote line as OpenSSH for Windows does, which puts
 // the whole line in quotes after `/c`.
-func runWindowsLine(line string) ([]byte, error) {
+// Each of environment overrides a variable.
+func runWindowsLine(line string, environment ...string) ([]byte, error) {
 	command := exec.Command("cmd.exe")
 	command.SysProcAttr = &syscall.SysProcAttr{CmdLine: `cmd.exe /d /c "` + line + `"`}
-	command.Env = append(os.Environ(), printArgumentsVariable+"=1", "TEMP=EXPANDED")
+	command.Env = append(append(os.Environ(), printArgumentsVariable+"=1", "TEMP=EXPANDED"), environment...)
 	return command.CombinedOutput()
 }
 
@@ -105,15 +107,31 @@ func TestWindowsWhereAndTarTakeAPercentDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	ssh := windowsHostTarget()
-	run := func(command CommandSpec) ([]byte, error) { return runWindowsLine(command.Args[len(command.Args)-1]) }
+	run := func(command CommandSpec, environment ...string) ([]byte, error) {
+		return runWindowsLine(command.Args[len(command.Args)-1], environment...)
+	}
 	where := func(name string) CommandSpec {
-		return SSHWindowsDirectCommandInHome(SshTrafficClassControl, &ssh, []string{"where.exe", "/Q", directory + ":" + name})
+		return SSHWindowsDirectCommandInHomeReportingEntry(SshTrafficClassControl, &ssh, []string{"where.exe", "/Q", directory + ":" + name})
 	}
-	if output, err := run(where("hel.exe")); err != nil {
-		t.Errorf("where.exe did not find hel.exe: %v: %s", err, output)
+	// Status 1 is "not found" only with the line printed after the `cd`; a
+	// failed `cd` exits 1 without it (#2947).
+	status := func(err error) int {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return exit.ExitCode()
+		}
+		return 0
 	}
-	if output, err := run(where("absent.exe")); err == nil {
-		t.Errorf("where.exe found a file that is not there: %s", output)
+	entered := WindowsHomeEntered + "\r\n"
+	if output, err := run(where("hel.exe")); err != nil || string(output) != entered {
+		t.Errorf("where.exe did not find hel.exe: %v: %q", err, output)
+	}
+	if output, err := run(where("absent.exe")); status(err) != 1 || string(output) != entered {
+		t.Errorf("where.exe found a file that is not there: %v: %q", err, output)
+	}
+	missing := "USERPROFILE=" + filepath.Join(directory, "missing")
+	if output, err := run(where("hel.exe"), missing); status(err) != 1 || strings.Contains(string(output), WindowsHomeEntered) {
+		t.Errorf("a failed cd: %v: %q", err, output)
 	}
 	tar := SSHWindowsSystemTarCommandInHome(SshTrafficClassBulk, &ssh, []string{"-cf", "-", "-C", directory, "note.txt"})
 	if output, err := run(tar); err != nil || !strings.Contains(string(output), "found it") {

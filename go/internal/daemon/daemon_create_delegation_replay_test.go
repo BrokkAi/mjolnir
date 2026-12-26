@@ -130,6 +130,13 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 	if _, err := runtime.SelectProviderProfile(t.Context(), request); err == nil {
 		t.Fatal("reviewer selection accepted a provider with no eligible harness")
 	}
+	// A new session's previous account is a preference: one from another
+	// provider is drawn again within the selected provider, where the
+	// two-repository project leaves only Muse Code native.
+	fresh := client.ProviderProfileSelectionRequest{Provider: museProvider, ProfileID: &wrong, BundleID: "project"}
+	if got, err := runtime.SelectProviderProfile(t.Context(), fresh); err != nil || got != "muse-native" {
+		t.Fatalf("new-session pin from another provider = %q, %v; want muse-native", got, err)
+	}
 }
 
 func TestProviderSelectionAllowsMjolnirGuardianOnRawHosts(t *testing.T) {
@@ -454,11 +461,18 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "test"}}
 	config.Subagents.Primary = []core.SubagentChoice{{Model: "available-model"}}
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "nitro"}, ContainerTemplate: core.ContainerTemplate{Image: "test"}}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
 	workspace, err := store.CreateWorkspace("auto primary harness")
 	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("selection-single", workspace.ID, core.SessionStateRunning)
+	session.BundleID = "single"
+	session.AdditionalMounts = []core.AdditionalMount{{Source: root, Destination: "/extra", Access: core.MountAccessRo}}
+	if err := store.SaveSession(&session); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := controller.ControllerLoad()
@@ -527,19 +541,38 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 			t.Fatalf("one root %+v = %+v, %v", host, pool, err)
 		}
 	}
-	checkRefusal := func(err error) {
+	checkRefusal := func(t *testing.T, err error, status int) {
 		t.Helper()
 		if err == nil {
 			t.Fatal("expected workspace refusal")
 		}
 		failure := server.ApiFailureFromError(t.Context(), err)
-		if failure.Status != 400 || failure.Words.In(l10n.For("es")) != "El ACP de Muse Code admite una sola raíz de espacio de trabajo; usa un bundle de un solo repositorio sin directorios adjuntos" {
+		if failure.Status != status || failure.Words.In(l10n.For("es")) != "El ACP de Muse Code admite una sola raíz de espacio de trabajo; usa un bundle de un solo repositorio sin directorios adjuntos" {
 			t.Fatalf("workspace refusal = %+v", failure)
 		}
 	}
 	_, err = state.startCreateSession(t.Context(), client.CreateSessionRequest{WorkspaceID: workspace.ID, BundleID: "project", TargetTemplateID: "podman", Provider: provider, ProfileID: acp})
-	checkRefusal(err)
+	checkRefusal(t, err, 400)
 	kind := core.HarnessKindMuse
 	_, err = server.ResolvePrimarySessionSelection(t.Context(), server.CandidateHost{BundleID: "project"}, &backend, nil, []core.SubagentChoice{{Model: "available-model", Harness: &kind}}, nil)
-	checkRefusal(err)
+	checkRefusal(t, err, 400)
+	for _, target := range []string{"podman", "nitro", "localhost"} {
+		t.Run("move-"+target, func(t *testing.T) {
+			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, HasAdditionalMounts: true}
+			if target != "localhost" {
+				if got, err := state.SelectProviderProfile(t.Context(), req); err != nil || got != "muse-native" {
+					t.Errorf("move draw = %q, %v", got, err)
+				}
+			}
+			req.ProfileID = &acp
+			got, err := state.SelectProviderProfile(t.Context(), req)
+			if target == "localhost" {
+				if err != nil || got != acp {
+					t.Fatalf("bare move = %q, %v", got, err)
+				}
+			} else {
+				checkRefusal(t, err, 409)
+			}
+		})
+	}
 }

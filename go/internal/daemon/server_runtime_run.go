@@ -160,7 +160,6 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	actionTx, actionRx := async.NewMpsc[server.ControllerRequest](32)
 	// Captured before `options` is moved into the server.
 	optionsSessionTTL := server.DefaultSessionTTL()
-	activitySnapshots := snapshotRx.Clone()
 	controlSnapshots := snapshotRx.Clone()
 	options, err = server.NewServerOptions(
 		bind,
@@ -541,16 +540,16 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 					runtime.Gosched()
 					continue
 				case server.ControllerActionRefreshQuota:
+					// The dashboard's Refresh of all quota is admitted at the
+					// same point (#3001). The action carries no request ID, so
+					// it is never taken for a repeat and gets no receipt.
 					profileID := action.ProfileID
-					_, known := controllerArg.Config.EnabledProfile(profileID)
-					if known {
-						services.refreshQuotas()
-					}
-					var outcome server.ActionOutcome
-					if known {
-						outcome = server.AcceptedOutcome()
-					} else {
+					var outcome server.ActionOutcome = server.AcceptedOutcome()
+					if _, known := controllerArg.Config.EnabledProfile(profileID); !known {
 						outcome = server.ActionOutcomeRefused{Refusal: core.RefusalUnusablef("no enabled profile named %s is configured", profileID)}
+					} else if _, err := daemonRuntime.requestQuotaRefresh(""); err != nil {
+						slog.Warn("phone quota refresh rejected", "profile_id", profileID, "error", err)
+						outcome = server.ActionOutcomeFailed{Reference: "quota-poller"}
 					}
 					if !request.Reply.Send(outcome) {
 						slog.Debug("phone quota refresh reply dropped after client disconnect", "profile_id", profileID)
@@ -771,22 +770,6 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 	task = core.Spawn(func() async.Result[struct{}] {
 		// The server task is dropped with this one.
 		defer serve.Drop()
-		// The recorder runs beside the server, never as an arm of this select:
-		// a recording failure must not end the control loop and take the API down
-		// with it (issue 1117).
-		recorderCtx, stopRecorder := context.WithCancel(ctx)
-		recorder := core.Spawn(func() error {
-			return recordActivityStream(recorderCtx, activitySnapshots, func(changed []struct {
-				V0 string
-				V1 core.ApiActivityState
-			}, recordedAtMs int64) error {
-				updates := make([]store.APIActivityUpdate, len(changed))
-				for i, entry := range changed {
-					updates[i] = store.APIActivityUpdate{SessionID: entry.V0, Activity: entry.V1}
-				}
-				return store.RecordAPIActivities(updates, recordedAtMs)
-			})
-		})
 		browserCtx, stopBrowser := context.WithCancel(ctx)
 		browserViews := forward(func() error {
 			return browserRuntime.followBrowserViews(browserCtx, browserRevisions)
@@ -811,10 +794,6 @@ func startAPI(ctx context.Context, listener net.Listener, loopbackToken string, 
 		terminationCancel()
 		stopBrowser()
 		browserRevisions.Close()
-		stopRecorder()
-		if _, err := recorder.Join(context.Background()); err != nil {
-			slog.Warn("native API activity recorder panicked", "error", err)
-		}
 		conversationProjectionShutdownCancel()
 		var listenerResult error
 		if !listenerStopped {

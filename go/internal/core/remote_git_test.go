@@ -239,6 +239,70 @@ func TestDisplayURLRemovesUserinfo(t *testing.T) {
 	}
 }
 
+// Git origins lose a password, and an HTTP(S) user name, but keep an SSH
+// login and every other byte as given: a rewritten path, host or port can
+// name another repository. A configured source and a resolved one are
+// stripped alike. Text the URL parser rejects is left as it is; each such
+// spelling that still carries credentials is refused as a network source
+// before anything records it.
+func TestOriginCredentialsAreRemovedAndEverythingElseKeptAsGiven(t *testing.T) {
+	for _, test := range []struct{ origin, want string }{
+		{"https://user:token@Example.COM:443/a/./%7Eb/r.git?x=1#y", "https://Example.COM:443/a/./%7Eb/r.git?x=1#y"},
+		{"https://user@example.com/repo", "https://example.com/repo"},
+		{"https://user:@example.com/repo", "https://example.com/repo"},
+		{"https://:pw@example.com/repo", "https://example.com/repo"},
+		{"https:///u:t@example.com/r.git", "https:///example.com/r.git"},
+		{"ssh://git:secret@host/srv/link/../repo.git", "ssh://git@host/srv/link/../repo.git"},
+		{"ssh://git:secret@host/~/../repo.git", "ssh://git@host/~/../repo.git"},
+		{"ssh://git:secret@host/a/%2e%2e/repo.git", "ssh://git@host/a/%2e%2e/repo.git"},
+		{`ssh://git:pa\ss@host/r.git`, "ssh://git@host/r.git"},
+		{"ssh://git:a:b@host/r.git", "ssh://git@host/r.git"},
+		{"ssh://git:p@ss@host/r.git", "ssh://git@host/r.git"},
+		{"ssh://git:pw@[::1]:22/r.git", "ssh://git@[::1]:22/r.git"},
+		{"ssh://:pw@host/r.git", "ssh://host/r.git"},
+		// An empty password is no password.
+		{"ssh://git:@host/r.git", "ssh://git:@host/r.git"},
+		{"ssh://git@host/r.git", "ssh://git@host/r.git"},
+		{"git@host:org/r.git", "git@host:org/r.git"},
+		{"file:///srv/repo.git", "file:///srv/repo.git"},
+		{"/srv/repo.git", "/srv/repo.git"},
+	} {
+		got := RedactOriginCredentials(test.origin)
+		if got != test.want {
+			t.Errorf("RedactOriginCredentials(%q) = %q, want %q", test.origin, got, test.want)
+		}
+		if contains := OriginContainsCredentials(test.origin); contains != (test.want != test.origin) {
+			t.Errorf("OriginContainsCredentials(%q) = %v", test.origin, contains)
+		}
+		if again := RedactOriginCredentials(got); again != got || OriginContainsCredentials(got) {
+			t.Errorf("redacted %q still contains credentials (%q)", got, again)
+		}
+		if ValidateNetworkURL(test.origin) != nil {
+			continue
+		}
+		source, stripped, err := ProjectSource(test.origin, ShorthandAllowed)
+		if err != nil || source != test.want || stripped != (test.want != test.origin) {
+			t.Errorf("ProjectSource(%q) = %q, %v, %v; want %q", test.origin, source, stripped, err, test.want)
+		}
+	}
+	if source, stripped, err := ProjectSource("org/repo", ShorthandAllowed); err != nil || source != "org/repo" || stripped {
+		t.Errorf("ProjectSource(org/repo) = %q, %v, %v", source, stripped, err)
+	}
+	for _, origin := range []string{
+		"file://user:pw@host/srv/repo.git",
+		"ssh://user:pw@/path",
+		"https://user:pw@/path",
+		"https://ci:secret@example.com:99999/r.git",
+	} {
+		if got := RedactOriginCredentials(origin); got != origin {
+			t.Errorf("RedactOriginCredentials(%q) = %q, want it unchanged", origin, got)
+		}
+		if ValidateNetworkURL(origin) == nil {
+			t.Errorf("accepted %q as a network source", origin)
+		}
+	}
+}
+
 // A repository link names the repository without credentials, which a
 // fetch URL may carry in its userinfo or its query (#2924).
 func TestDisplayRepositoryURLOmitsCredentials(t *testing.T) {

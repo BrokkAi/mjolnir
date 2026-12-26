@@ -146,14 +146,21 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const catalogRevision = useMemo(() => JSON.stringify(eligibleProfiles
     .map(profile => [profile.id, profile.harness_kind, profile.capabilities_key])
     .sort((a, b) => a[0].localeCompare(b[0]))), [eligibleProfiles]);
-  const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision });
+  const [mounts, setMounts] = useState<AdditionalMount[]>([]);
+  const destinationTarget = useMemo(
+    () => meta?.targets.find(target => target.id === targetId),
+    [meta, targetId],
+  );
+  // Only a bare target requires a project directory. It cannot attach others, so edits wait for another target.
+  const bareDestination = !!destinationTarget?.requires_project_directory;
+  const hasMounts = !bareDestination && mounts.length > 0;
+  const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision }, { hasMounts });
   const { profileOffered } = picker;
   const profileValid = retained ? !!profileId : picker.actionReady;
   const autoProvider = retained ? undefined : picker.autoProvider;
   const [clearAllocation, setClearAllocation] = useState(false);
   // A size typed for this Move; without one the daemon keeps the session's size or resolves a default.
   const [sizeEdit, setSizeEdit] = useState<SizeEdit>();
-  const [mounts, setMounts] = useState<AdditionalMount[]>([]);
   const [delegationEdit, setDelegationEdit] = useState<Delegation>();
 
   const [preview, setPreview] = useState<{ preparation: MovePreparation; key: string; superseded?: boolean } | null>(null);
@@ -208,10 +215,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
     setQueueChoice(retry?.queue === 'start' ? 'start' : 'discard');
   }, [detail, meta, profiles, destinationKey]);
 
-  const destinationTarget = useMemo(
-    () => meta?.targets.find(target => target.id === targetId),
-    [meta, targetId],
-  );
   // A retained profile ID can outlive its entry in the enabled list.
   const canDelegate = !!meta?.profiles.some(profile => profile.id === profileId && !profile.delegation_unavailable);
   const oracleConfigured = !detail?.borrowed_workspace && !!(retry?.selection.oracle_choice || detail?.oracle_choice ||
@@ -240,8 +243,6 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   const reviewStale = invalidated || (!!preview && preview.key !== choiceKey);
   const consent = reviewStale ? undefined : answer;
   const destinationKind = destinationTarget?.resource_allocation_kind ?? 'fixed';
-  // Only a bare target requires a project directory. It cannot attach others, so edits wait for another target.
-  const bareDestination = !!destinationTarget?.requires_project_directory;
 
   useEffect(() => {
     if (!targetId || !meta || allocationTarget.current === targetId) return;
@@ -303,6 +304,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         profile_id: profileId,
         target_template_id: targetId,
         move_session_id: sessionId,
+        has_additional_mounts: hasMounts,
       }, controller.signal);
       if (selected !== profileId) throw new Error(t('The selected account is no longer available.'));
     } catch (error) {
@@ -311,7 +313,7 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       }
       throw error;
     }
-  }, [autoProvider, picker.rejectSelection, profileId, targetId, sessionId]);
+  }, [autoProvider, picker.rejectSelection, profileId, targetId, sessionId, hasMounts]);
 
   const buildSelection = useCallback(
     (skip: string[], consent?: SuspendConsent): MoveSelection => {

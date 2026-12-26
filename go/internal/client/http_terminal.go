@@ -62,13 +62,19 @@ func (v *ContainerSettingsResponse) UnmarshalJSON(data []byte) error {
 // ProviderProfileSelectionRequest is the body of
 // `POST /api/v1/profiles/select`.
 // Rust: deny_unknown_fields.
+//
+// ProfileID binds a Move: the daemon refuses it when it no longer fits. For a
+// new session it is a preference: the daemon keeps it when it still belongs
+// to Provider and can launch the target and workspace, and otherwise draws
+// again within Provider.
 type ProviderProfileSelectionRequest struct {
 	Provider         core.QuotaProvider `json:"provider"`
 	ProfileID        *string            `json:"profile_id"`
 	TargetTemplateID *string            `json:"target_template_id"`
 	MoveSessionID    *string            `json:"move_session_id,omitempty"`
 	// BundleID and HasAdditionalMounts describe a new session's workspace, so
-	// the draw leaves out a harness that cannot open it. A Move ignores them.
+	// the draw leaves out a harness that cannot open it. A Move ignores BundleID
+	// and sets HasAdditionalMounts when it keeps attached directories.
 	BundleID            string `json:"bundle_id,omitempty"`
 	HasAdditionalMounts bool   `json:"has_additional_mounts,omitempty"`
 }

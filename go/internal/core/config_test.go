@@ -1577,7 +1577,7 @@ func TestSameRepositoryDefinitionIgnoresSizingButNotDestinationSpelling(t *testi
 	}
 }
 
-func TestBundleConfigRoundTripRemovesHTTPUserinfoAndKeepsSSHUser(t *testing.T) {
+func TestBundleConfigRoundTripRemovesURLCredentialsAndKeepsSSHUser(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
 	config := configTestSampleConfig()
 	configTestSetBundle(&config, func(bundle *ProjectBundle) {
@@ -1594,6 +1594,7 @@ func TestBundleConfigRoundTripRemovesHTTPUserinfoAndKeepsSSHUser(t *testing.T) {
 	// Loading keeps the old source usable, and an ordinary save must also
 	// remove the credentials from the actual file when preserving comments.
 	body := strings.ReplaceAll(configTestReadFile(t, path), "https://gitlab.example", "https://user:password@gitlab.example")
+	body = strings.ReplaceAll(body, "ssh://build@gitlab.example", "ssh://build:password@gitlab.example")
 	configTestWrite(t, path, "# keep this comment\n"+body)
 	loaded := configTestLoad(t, path)
 	if !reflect.DeepEqual(loaded.Bundles, config.Bundles) {

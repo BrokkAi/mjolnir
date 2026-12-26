@@ -40,7 +40,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 				d.mode = ModeResume{wizard}
 				return DashboardActionNone{}
 			}
-			if request := d.moveDraw(wizard); request != nil {
+			if request := d.moveDraw(wizard); request != nil && !wizard.drawRefused(d) {
 				return d.drawMoveProfile(wizard, *request)
 			}
 		}
@@ -71,7 +71,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 			d.mode = ModeResume{wizard}
 			return DashboardActionNone{}
 		}
-		if request := d.moveDraw(wizard); request != nil {
+		if request := d.moveDraw(wizard); request != nil && !wizard.drawRefused(d) {
 			return d.drawMoveProfile(wizard, *request)
 		}
 		wizard.mounts.historySelection = 0
@@ -132,19 +132,27 @@ func (d *DashboardState) moveDraw(wizard *ResumeWizard) *client.ProviderProfileS
 		}
 		targetID = fixed
 	}
+	_, mounts := core.RequestedContainerSettings(d.config.Get().Targets[targetID], nil, wizard.mounts.mounts)
+	hasMounts := mounts != nil && len(*mounts) > 0
 	picker := &wizard.picker
 	provider := picker.effectiveFocusedProvider(d)
-	// On the review the account belongs to its preparation, so a reload that
-	// changed nothing it needs does not take it away there.
+	// A reload alone preserves a reviewed account. A change to the
+	// workspace can make that account unusable even on the same target.
 	destinationStep := wizard.step == WizardStepProfile || wizard.step == WizardStepTarget
 	if provider == nil && picker.profile.ExpectedProvider != nil &&
-		(picker.profile.Target != targetID || (destinationStep && picker.profile.ConfigRevision != d.config.Revision())) {
+		(picker.profile.Target != targetID ||
+			(destinationStep && picker.profile.ConfigRevision != d.config.Revision()) ||
+			((destinationStep || wizard.step == WizardStepReview) && picker.profile.HasAdditionalMounts != hasMounts)) {
 		provider = picker.profile.ExpectedProvider
 	}
 	if provider == nil {
 		return nil
 	}
-	return &client.ProviderProfileSelectionRequest{Provider: provider, TargetTemplateID: &targetID, MoveSessionID: &wizard.sessionID}
+	return &client.ProviderProfileSelectionRequest{Provider: provider, TargetTemplateID: &targetID, MoveSessionID: &wizard.sessionID, HasAdditionalMounts: hasMounts}
+}
+
+func (w *ResumeWizard) drawRefused(d *DashboardState) bool {
+	return w.drawRefusal != nil && w.drawRefusal.answers(d.moveDraw(w), d.config.Revision())
 }
 
 // drawMoveProfile asks the daemon, in the background, for the account
@@ -156,6 +164,10 @@ func (d *DashboardState) drawMoveProfile(wizard *ResumeWizard, request client.Pr
 	d.mode = ModeResume{wizard}
 	if wizard.drawCurrent(d, wizard.picker.profileSelectionRequest) {
 		return DashboardActionNone{}
+	}
+	wizard.drawRefusal = nil
+	if wizard.step == WizardStepReview {
+		invalidateMovePreparation(wizard)
 	}
 	d.invalidateSessionPreflight()
 	generation := d.SessionPreflightGeneration()
@@ -202,7 +214,14 @@ func (d *DashboardState) ensureMoveAccount(wizard *ResumeWizard) bool {
 		}
 	}
 	wizard.picker.observeMoveAccount(d)
-	if d.moveDraw(wizard) == nil && wizard.picker.moveAccountEligible(d) {
+	request := d.moveDraw(wizard)
+	// An edited review waits in place. A submitted handoff must still
+	// reset the destination if the fixed target changed underneath it.
+	if wizard.step == WizardStepReview && !wizard.form.SubmissionPending() && (request != nil || wizard.SelectionPending()) {
+		d.mode = ModeResume{wizard}
+		return false
+	}
+	if request == nil && wizard.picker.moveAccountEligible(d) {
 		return true
 	}
 	invalidateMovePreparation(wizard)
@@ -280,6 +299,16 @@ func (d *DashboardState) takeStaleMovePreparation() (DashboardAction, bool) {
 		return nil, false
 	}
 	wizard := mode.ResumeWizard
+	if wizard.moving && wizard.step == WizardStepReview && !wizard.form.SubmissionPending() {
+		wizard.dropStaleDraw(d)
+		if wizard.drawRefused(d) || wizard.SelectionPending() {
+			return nil, false
+		}
+		wizard.drawRefusal = nil
+		if request := d.moveDraw(wizard); request != nil {
+			return d.drawMoveProfile(wizard, *request), true
+		}
+	}
 	if !wizard.moving ||
 		(wizard.step != WizardStepReview && wizard.step != WizardStepLaunching) ||
 		wizard.invalidDelegation(d) ||

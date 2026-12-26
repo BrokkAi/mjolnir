@@ -42,7 +42,7 @@ func (d *DashboardState) advanceNewWizard(wizard *NewWizard) DashboardAction {
 			d.mode = ModeNew{wizard}
 			return DashboardActionNone{}
 		}
-		d.invalidateSessionPreflight()
+		d.invalidateNewRemotePreflight(wizard)
 		generation := d.SessionPreflightGeneration()
 		wizard.profileSelectionRequest = &ProviderSelection{Generation: generation, Request: *request}
 		d.profileSelection = profileSelectionNotice{generation, d.notices.Set(l10n.T("Selecting profile…"))}
@@ -187,7 +187,14 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		picker.profileSelectionRequest = nil
 
 		// Only a draft that still asks the same question takes the answer.
-		if !wizard.drawCurrent(d, stamp) || !picker.providerOffered(d, stamp.Request.Provider) {
+		if !wizard.drawCurrent(d, stamp) {
+			return DashboardActionNone{}
+		}
+		if !picker.providerOffered(d, stamp.Request.Provider) {
+			// The provider may disappear while a dialog covers the wizard.
+			// Reconcile now so Review cannot keep asking for it.
+			wizard.drawRefusal = nil
+			d.reconcileResumeWizard()
 			return DashboardActionNone{}
 		}
 		profiles := d.resumeWizardProfiles(wizard)
@@ -196,13 +203,30 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 		}
 		if err != nil {
-			d.notices.Set(l10n.F("Could not select profile: %s", err))
+			message := l10n.F("Could not select profile: %s", err)
+			// Attached directories can be removed only on Review.
+			target := d.config.Get().Targets[*stamp.Request.TargetTemplateID]
+			if wizard.step != WizardStepReview && (!stamp.Request.HasAdditionalMounts || !core.OffersAttachedDirectories(target)) {
+				d.notices.Set(message)
+				return DashboardActionNone{}
+			}
+			wizard.drawRefusal = &providerRefusal{providerDraw{stamp.Request, stamp.ConfigRevision}, message}
+			if wizard.step != WizardStepReview {
+				// Review keeps confirmed accounts across config reloads. A failed
+				// destination redraw must leave only the provider selected.
+				picker.setProfileChoice(ProfileChoice{})
+				picker.focusedProvider = stamp.Request.Provider
+				return d.advanceResumeWizard(wizard)
+			}
 			return DashboardActionNone{}
 		}
 		picker.setProfileChoice(ProfileChoice{
 			ID: profileID, ExpectedProvider: stamp.Request.Provider,
-			Target: *stamp.Request.TargetTemplateID, ConfigRevision: stamp.ConfigRevision,
+			HasAdditionalMounts: stamp.Request.HasAdditionalMounts, Target: *stamp.Request.TargetTemplateID, ConfigRevision: stamp.ConfigRevision,
 		})
+		if wizard.step == WizardStepReview {
+			return d.requestMovePreparationForReview(wizard)
+		}
 		return d.advanceResumeWizard(wizard)
 	}
 	// The reply to the request in flight settles it, whatever the draft asks
@@ -226,7 +250,12 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 	}
 	if err != nil {
-		d.notices.Set(l10n.F("Could not select profile: %s", err))
+		message := l10n.F("Could not select profile: %s", err)
+		if wizard.step == WizardStepReview {
+			wizard.setProviderRefusal(&providerRefusal{providerDraw{asked, d.config.Revision()}, message})
+		} else {
+			d.notices.Set(message)
+		}
 		d.mode = wizard
 		return DashboardActionNone{}
 	}
@@ -236,9 +265,15 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 	}
 	wizard.setProfileChoice(profileChoiceProfile(profileID))
 	if provider != nil {
-		wizard.resolvedProfile = &newWizardResolvedProfile{id: profileID, provider: provider}
+		// The next request pins the returned account, even if it replaced the old pin.
+		asked.ProfileID = &profileID
+		wizard.resolvedProfile = &newWizardResolvedProfile{id: profileID, provider: provider, confirmed: providerDraw{asked, d.config.Revision()}}
 	}
 	wizard.subagents.refreshCreateFromState(profileID, provider, d.config.Get(), d.state.Get())
+	if wizard.step == WizardStepReview {
+		d.mode = wizard
+		return DashboardActionNone{}
+	}
 	return d.advanceNewWizardStep(wizard.NewWizard)
 }
 
@@ -291,6 +326,11 @@ func (d *DashboardState) preflightCreateSessionAction(wizard *NewWizard) Dashboa
 	config := d.config.Get()
 	targetTemplateID := wizard.target
 	target, present := config.Targets[targetTemplateID]
+	if wizard.providerSelectionRequest(d) != nil {
+		wizard.setProviderRefusal(nil)
+		d.mode = ModeNew{wizard}
+		return DashboardActionNone{}
+	}
 	if !present || len(d.museWorkspaceConflicts(wizard)) != 0 {
 		d.mode = ModeNew{wizard}
 		return DashboardActionNone{}
@@ -427,6 +467,27 @@ func (d *DashboardState) TakePrerequisiteCheck() (DashboardAction, bool) {
 		return nil, false
 	}
 	wizard := mode.NewWizard
+	// All paths to Review, including project creation and mount edits, must
+	// settle the provider before checking the workspace with that profile.
+	if wizard.step == WizardStepReview {
+		request := wizard.providerSelectionRequest(d)
+		resolved := wizard.resolvedProfile
+		if resolved != nil && resolved.refused != nil && !resolved.refused.answers(request, d.config.Revision()) {
+			wizard.setProviderRefusal(nil)
+		}
+		if pending := wizard.profileSelectionRequest; pending != nil && (request == nil || !providerSelectionRequestsEqual(request, &pending.Request)) {
+			wizard.profileSelectionRequest = nil
+			if pending.Generation == d.profileSelection.generation {
+				d.notices.Clear(d.profileSelection.notice)
+			}
+		}
+		if request != nil {
+			if wizard.SelectionPending() || wizard.resolvedProfile.refused != nil {
+				return nil, false
+			}
+			return d.advanceNewWizard(wizard), true
+		}
+	}
 	if (wizard.step != WizardStepReview && wizard.step != WizardStepLaunching) ||
 		wizard.remotePreflightInFlight ||
 		wizard.remoteRepositories != nil ||
@@ -498,7 +559,7 @@ func (d *DashboardState) launchMounts(wizard WizardDraft) (sent, leftOut []core.
 func (d *DashboardState) museWorkspaceConflicts(wizard *NewWizard) []string {
 	config := d.config.Get()
 	target, ok := config.Targets[wizard.target]
-	if !ok || core.IsBareProjectTarget(target) {
+	if !ok || core.IsBareProjectTarget(target) || wizard.providerSelectionRequest(d) != nil {
 		return nil
 	}
 	profileID, _ := wizard.selectedProfileID(d)

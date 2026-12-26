@@ -37,7 +37,7 @@ acme = 987654
 ```
 
 The installation map is optional. When an owner is missing, Mjolnir asks
-GitHub for the repository or account installation and caches the result. The
+GitHub for the account's installation and caches the result. The
 key path must be readable on the controller host. Restart the daemon after
 changing the App configuration.
 
@@ -90,8 +90,13 @@ database or session checkpoints.
 
 Each session can use repositories from one GitHub App installation. Session
 creation reports an error when its bundle needs more than one installation.
-Session tokens are limited to the repositories in that bundle; the controller
-keeps a separate cache entry for each installation and sorted repository set.
+Session tokens are limited to the repositories in that bundle, including ones
+cloned over SSH: `gh` uses the token for them, and a container fetches them over
+HTTPS. The controller keeps a separate cache entry for each installation and
+sorted repository set. When the App is not installed on one of a session's
+repositories, the session gets no App token. A session with GitHub credentials
+can then use a GitHub login the target itself holds for `gh` and Git; fetching a
+private repository still needs working access.
 Tokens refresh when fewer than 10 minutes of validity remain. Running local, remote,
 and container sessions receive the refreshed token through credential sync.
 

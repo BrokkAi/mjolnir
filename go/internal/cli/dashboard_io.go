@@ -382,10 +382,12 @@ type dashboardIoUpdateConfigRename struct {
 // (daemonAnswered).
 type dashboardIoUpdateQuotaRefreshRequested struct {
 	request *manualQuotaRequest
-	// acceptedBy is the daemon that accepted the request, "" unless it was
-	// accepted.
-	acceptedBy string
-	err        error
+	// requestID is what the daemon was asked under.
+	requestID string
+	// receipt is the daemon's receipt for an accepted request; nil when it
+	// sent none.
+	receipt *client.QuotaRefreshReceipt
+	err     error
 }
 
 type dashboardIoUpdateCapacityRefreshRequested struct{ err error }
@@ -1602,7 +1604,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.controller.State.MountHistory = history
 		c.dashboard.ApplyMountHistory(mountHistoryMap(history))
 		c.dashboard.ApplyProjectCatalogStatus(update.catalog.Status)
-		if summary := update.catalog.Status.FailureSummary(); summary != nil {
+		if summary := update.catalog.Status.FailureSummary(l10n.Current()); summary != nil {
 			c.dashboard.SetNotice(*summary)
 		} else {
 			c.dashboard.SetNotice(l10n.T("Recent projects refreshed."))
@@ -1653,7 +1655,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		case update.request != c.manualQuotaRefresh:
 			// A request ends only after its own answer, so a later request
 			// replaced this one. The answer to that one decides.
-			slog.Debug("ignored the answer to a replaced quota refresh request", "error", update.err)
+			slog.Debug("ignored the answer to a replaced quota refresh request", "request_id", update.requestID, "error", update.err)
 		case update.err != nil:
 			logRefreshFailure(update.err)
 			c.dashboard.SetNotice(l10n.F("Could not refresh quota: %s", update.err.Error()))
@@ -1668,9 +1670,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.manualQuotaRefresh.answered = true
 			c.advanceQuotaRefresh()
 		default:
-			c.manualQuotaRefresh.answered = true
-			c.manualQuotaRefresh.acceptedBy = update.acceptedBy
-			c.manualQuotaRefresh.accepted = true
+			c.manualQuotaRefresh.accept(update.receipt)
 			c.advanceQuotaRefresh()
 		}
 	case dashboardIoUpdateQuotaProbeRequested:

@@ -247,7 +247,7 @@ func installStandInContainer(t *testing.T) string {
 	return root
 }
 
-// copyTestBinary copies this test binary to path.
+// copyTestBinary copies this test binary to path (copyExecutable).
 func copyTestBinary(path string) error {
 	program, err := os.Executable()
 	if err != nil {
@@ -256,12 +256,12 @@ func copyTestBinary(path string) error {
 	return copyExecutable(program, path)
 }
 
-// copyExecutable copies the executable at program to a new file at path. It
-// writes with the fork lock held, so no child started meanwhile inherits the
-// write descriptor and keeps the copy busy (ETXTBSY) when it is run (see
+// copyExecutable copies the program at from to a new file at path. It writes
+// with the fork lock held, so no child started meanwhile inherits the write
+// descriptor and keeps the copy busy (ETXTBSY) when it is run (see
 // core.InstallFakeCommand).
-func copyExecutable(program, path string) error {
-	source, err := os.Open(program)
+func copyExecutable(from, path string) error {
+	source, err := os.Open(from)
 	if err != nil {
 		return err
 	}
