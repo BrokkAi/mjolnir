@@ -624,7 +624,10 @@ func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.committed = committed
-	state.resumeMoveDestinationCleanups(t.Context(), true)
+	for range 2 {
+		state.resumeMoveDestinationCleanups(t.Context(), true)
+		checkCleanupNotices(t, state, session.ID, 0)
+	}
 	pollDaemonTest(t, 30*time.Second, "Move cleanup retry warning", func() bool {
 		return strings.Contains(logs.String(), "EC2 Move destination cleanup remains pending; retry in 30s")
 	})
@@ -647,7 +650,6 @@ func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 	if _, ok := saved.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); !ok {
 		t.Fatalf("destination retry state = %#v", saved.PreparedDestination.State)
 	}
-	checkCleanupNotices(t, state, session.ID, 1)
 }
 
 func TestStartupCleanupReloadFailureRemainsPendingForRetry(t *testing.T) {
@@ -677,7 +679,10 @@ func TestStartupCleanupReloadFailureRemainsPendingForRetry(t *testing.T) {
 	if err := os.WriteFile(core.ConfigPath(), []byte("invalid = ["), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	state.resumeStartupCleanups(t.Context(), t.Context(), true)
+	for range 2 {
+		state.resumeStartupCleanups(t.Context(), t.Context(), true)
+		checkCleanupNotices(t, state, session.ID, 0)
+	}
 	pollDaemonTest(t, 30*time.Second, "startup cleanup retry warning", func() bool {
 		return strings.Contains(logs.String(), "failed startup cleanup remains pending; retry in 30s")
 	})

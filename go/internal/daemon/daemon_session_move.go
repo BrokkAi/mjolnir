@@ -2022,7 +2022,7 @@ func (r *RuntimeState) resumeMoveDestinationCleanups(ctx context.Context, immedi
 				case checkErr != nil:
 					slog.Warn("could not check whether the EC2 Move destination cleanup remains pending", "session_id", sessionID, "error", errorChainText(err), "check_error", errorChainText(checkErr))
 				case pending:
-					// The lifecycle told the conversation of the failure.
+					// The Move failure already announced automatic cleanup.
 					slog.Warn("EC2 Move destination cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
 				}
 			}

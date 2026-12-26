@@ -6403,6 +6403,11 @@
         "internal/core/targets.go"
       ]
     },
+    "Cleanup after the failed launch did not finish. Mjolnir will retry it automatically.": {
+      "in": [
+        "internal/controller/controller_provisioning.go"
+      ]
+    },
     "Cleanup failures warn about remaining resources; the session is still removed.": {
       "in": [
         "internal/tui/dialogs_render.go"
