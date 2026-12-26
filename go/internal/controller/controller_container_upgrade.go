@@ -659,7 +659,7 @@ func (c *Controller) PlanContainerSettingsReplacement(sessionID string, operatio
 		slices.ContainsFunc(settings.Mounts, func(mount core.AdditionalMount) bool { return mount.Access == core.MountAccessCow }) {
 		return targets.RetainedContainer{}, false, nil
 	}
-	if err := c.ValidateSessionContainerSettings(sessionID, settings.ResourceAllocation, settings.Mounts, executor); err != nil {
+	if _, err := c.ValidateSessionContainerSettings(sessionID, settings.ResourceAllocation, settings.Mounts, executor); err != nil {
 		return targets.RetainedContainer{}, false, err
 	}
 	plan, err := c.planContainerReplacement(sessionID, operationID, settings, executor)

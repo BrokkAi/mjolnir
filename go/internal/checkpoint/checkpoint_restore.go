@@ -474,6 +474,11 @@ func restoreArchivedAttachments(archive *VerifiedArchive, store *core.Attachment
 	return nil
 }
 
+// CheckoutRecoveryReadyMarker is the file the worker writes at the top of a
+// checkout recovery's staging root once the staged checkouts hold the
+// recovery copy. It holds the specification's CheckpointSha256.
+const CheckoutRecoveryReadyMarker = ".mj-checkouts-restored"
+
 // CheckoutRecoverySpec is retryable reconstruction in a private staging
 // checkout. Publishing must atomically refuse any directory that appeared at
 // the current checkout path.
