@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+	"unicode/utf8"
 
 	acp "github.com/BrokkAi/acp-go/schema/unstable"
 
@@ -307,28 +308,36 @@ func TestTerminalLineSanitizesControlsAndPreservesErrorDetails(t *testing.T) {
 	}
 }
 
-// A long reply that draws nothing is kept only by the escape it leaves open
-// (boundBlankPrefix). Whatever text follows, including a terminator split
-// across chunks, must draw something after it exactly when it would after
-// the whole reply.
+// A reply's chunks are read one at a time: whether a chunk draws something
+// is decided from the escape sequence the text before it leaves open
+// (trailingOpenEscape), never from that text, which is stored trimmed. At
+// every split point this must agree with reading the whole text, and the
+// open sequence it carries on must be the whole text's.
 func TestTrailingOpenEscapeReadsLikeTheWholeText(t *testing.T) {
-	heads := []string{"", " \r", "\x1b", "\x1b[", "\x1b[38;5", "\x1b[1\n", "\x1b]0;title", "\x1b]0;a\x1b",
+	heads := []string{"", " \r", "x", "\x1b", "\x1b[", "\x1b[38;5", "\x1b[1\n", "\x1b]0;title", "\x1b]0;a\x1b",
 		"\x1bP1$q", "\x1b_x", "\x1b(", "\x1b#", "\x1b (", "\x1b[0m", "\x1b]0;t\x07", "\x1b(B", "\u202c"}
 	nexts := []string{"", " ", "x", "m", "mx", "0;1mx", "\x07", "\x07x", "\x1b", "\x1b\\", "\\x", "Bx", "8x",
-		"\nx", "\r\nx", "\x18x", "\x1b[0mx", "\x1b]1;y"}
+		"\nx", "\r\nx", "\x18x", "\x1b[0mx", "\x1b]1;y", "\u2066"}
 	pad := strings.Repeat("\x1b[0m\u202c \x1b]0;title\x07", 3)
 	for _, head := range heads {
-		text := pad + head
-		if !VisibleTextBlank(text) {
-			t.Fatalf("%q draws something", text)
-		}
-		open := trailingOpenEscape(text)
-		if len(open) > 2 || !VisibleTextBlank(open) {
-			t.Fatalf("trailingOpenEscape(%q) = %q", text, open)
-		}
 		for _, next := range nexts {
-			if whole, kept := VisibleTextBlank(text+next), VisibleTextBlank(open+next); whole != kept {
-				t.Errorf("%q then %q: blank %t, after %q blank %t", head, next, whole, open, kept)
+			text := pad + head + next
+			whole, wholeOpen := VisibleTextBlank(text), trailingOpenEscape(text)
+			for split := range len(text) + 1 {
+				if split < len(text) && !utf8.RuneStart(text[split]) {
+					continue
+				}
+				before, after := text[:split], text[split:]
+				open := trailingOpenEscape(before)
+				if len(open) > 2 || !VisibleTextBlank(open) {
+					t.Fatalf("trailingOpenEscape(%q) = %q", before, open)
+				}
+				if blank := VisibleTextBlank(before) && VisibleTextBlank(open+after); blank != whole {
+					t.Errorf("%q split at %d: blank %t, whole blank %t", text, split, blank, whole)
+				}
+				if carried := trailingOpenEscape(open + after); carried != wholeOpen {
+					t.Errorf("%q split at %d: leaves %q open, whole leaves %q", text, split, carried, wholeOpen)
+				}
 			}
 		}
 	}

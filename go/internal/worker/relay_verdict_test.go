@@ -2128,6 +2128,36 @@ func TestGlideMessageSkipsRepliesThatDrawNothing(t *testing.T) {
 	}
 }
 
+// A reply that draws nothing after a question leaves the question the turn's
+// question message: the request and its notification name the reply the
+// evidence ends with.
+func TestBlankReplyAfterAQuestionLeavesItTheQuestionMessage(t *testing.T) {
+	r := ratingRelay(t, t.TempDir())
+	defer r.Shutdown()
+	r.setAcpReady(true)
+	journalTestSessionConfigured(t, r)
+	submitRelay(r, "ask-commit", prompt("Fix the build."))
+	journalTestClaim(t, r)
+	settledReplyWithID(t, r, settledID("question"), "Shall I commit?")
+	settledReplyWithID(t, r, settledID("reset"), "\x1b[0m")
+	rtMust(r.RecordCommandCompleted("ask-commit", core.RelayCommandOutcomePrompt{StopReason: "awaiting_input"}))
+	if message := r.snapshot.CompletedReplyMessage; message == nil || *message != "agent:question" {
+		t.Fatalf("completed reply message = %v", message)
+	}
+	request := r.snapshot.OpenRequest()
+	if request == nil || request.QuestionMessage == nil || *request.QuestionMessage != "agent:question" {
+		t.Fatalf("open request = %+v", request)
+	}
+	entries := r.snapshot.NotificationStack.Entries
+	if len(entries) == 0 || entries[len(entries)-1].Message != (core.EntryMessageFound{Value: "agent:question"}) {
+		t.Fatalf("notifications = %+v", entries)
+	}
+	messages := r.snapshot.AuthorizationContext().Messages
+	if last := messages[len(messages)-1]; last.Text != "Shall I commit?" {
+		t.Fatalf("evidence ends with %q", last.Text)
+	}
+}
+
 func TestGlideDisabledDoesNotBackfillMessagesOnReplay(t *testing.T) {
 	dir := t.TempDir()
 	r := settledClaudeRelay(t, dir)

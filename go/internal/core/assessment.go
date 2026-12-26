@@ -463,14 +463,19 @@ type ContextHistory struct {
 	AuthorizationComplete   bool              `json:"authorization_complete"`
 	AssistantHistoryOmitted bool              `json:"assistant_history_omitted"`
 	OpenAssistantID         *string           `json:"open_assistant_id"`
-	// OpenAssistantPrefix is the open reply's text while it draws nothing
-	// (VisibleTextBlank). A reply takes an entry only once it draws
-	// something, as in the evidence the daemon rebuilds; the entry then
-	// starts with this text, so it holds the reply as streamed. Past the
-	// size of an untrimmed message only the escape it leaves open is kept
-	// (boundBlankPrefix), never a trim marker.
-	OpenAssistantPrefix string `json:"open_assistant_prefix,omitempty"`
-	FinalReplyOmitted   bool   `json:"final_reply_omitted"`
+	// PendingAssistantID names a reply that draws nothing so far
+	// (VisibleTextBlank). It takes an entry only once it draws something,
+	// as in the evidence the daemon rebuilds; until then it has no place in
+	// Messages and OpenAssistantID keeps naming the last reply with one.
+	// PendingAssistantText is its text, trimmed as an entry's is, so the
+	// entry becomes TrimMiddle of the whole reply however it was chunked.
+	// PendingAssistantEscape is the escape sequence the text leaves open
+	// (trailingOpenEscape), from which the next chunk's blankness is
+	// decided: the trimmed text cannot tell, its marker is visible.
+	PendingAssistantID     string `json:"pending_assistant_id,omitempty"`
+	PendingAssistantText   string `json:"pending_assistant_text,omitempty"`
+	PendingAssistantEscape string `json:"pending_assistant_escape,omitempty"`
+	FinalReplyOmitted      bool   `json:"final_reply_omitted"`
 	// SetAsideThrough is how many leading stored entries the person set
 	// aside without a message of their own (a dismissed `?` or an answered
 	// elicitation): an exclusive end position in Messages. Every method that
@@ -768,26 +773,20 @@ func (h *ContextHistory) SetAsideReplies(throughOpen bool) {
 	}
 	h.SetAsideThrough = &fence
 	if throughOpen {
-		h.OpenAssistantPrefix = ""
+		// The pending reply keeps its id, as the open one does.
+		h.PendingAssistantText, h.PendingAssistantEscape = "", ""
 	}
-}
-
-// boundBlankPrefix keeps a reply that draws nothing whole while it fits an
-// untrimmed message, so its entry holds the reply as streamed. Past that it
-// keeps only the escape sequence the text leaves open: later chunks read the
-// same after it, and it adds no trim marker.
-func boundBlankPrefix(text string) string {
-	if len(text) <= MessageHeadBytes+MessageTailBytes {
-		return text
-	}
-	return trailingOpenEscape(text)
 }
 
 // CloseAssistant ends the open reply: the next text starts a new entry, and
-// text of the reply that drew nothing goes with it.
+// a pending reply that drew nothing goes with it.
 func (h *ContextHistory) CloseAssistant() {
 	h.OpenAssistantID = nil
-	h.OpenAssistantPrefix = ""
+	h.clearPendingAssistant()
+}
+
+func (h *ContextHistory) clearPendingAssistant() {
+	h.PendingAssistantID, h.PendingAssistantText, h.PendingAssistantEscape = "", "", ""
 }
 
 // ReaderView is the history as readers must see it. It is stored as written
@@ -823,6 +822,7 @@ func (h *ContextHistory) ReaderView() ContextHistory {
 	view := *h
 	view.Messages = messages
 	view.SetAsideThrough = nil
+	view.clearPendingAssistant()
 	if h.OpenAssistantID != nil {
 		open := *h.OpenAssistantID
 		view.OpenAssistantID = &open
@@ -835,6 +835,8 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) {
 	switch {
 	case id != nil:
 		resolved = *id
+	case h.PendingAssistantID != "":
+		resolved = h.PendingAssistantID
 	case h.OpenAssistantID != nil:
 		resolved = *h.OpenAssistantID
 	default:
@@ -853,20 +855,21 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text string) {
 		h.Messages[lastIndex].Role == "assistant" && h.Messages[lastIndex].ID == resolved {
 		last := &h.Messages[lastIndex]
 		appendTrimmed(&last.Text, text)
+		h.clearPendingAssistant()
 	} else {
 		// A reply that draws nothing so far is no message yet: it takes no
 		// entry, no budget and no place under MaxMessages.
-		// Decide before trimming: the trim marker is visible text.
-		reply := ""
-		if h.OpenAssistantID != nil && *h.OpenAssistantID == resolved {
-			reply = h.OpenAssistantPrefix
-		}
-		if combined := reply + text; VisibleTextBlank(combined) {
-			h.OpenAssistantID, h.OpenAssistantPrefix = &resolved, boundBlankPrefix(combined)
-			return
+		reply, escape := "", ""
+		if h.PendingAssistantID == resolved {
+			reply, escape = h.PendingAssistantText, h.PendingAssistantEscape
 		}
 		appendTrimmed(&reply, text)
-		h.OpenAssistantPrefix = ""
+		if VisibleTextBlank(escape + text) {
+			h.PendingAssistantID, h.PendingAssistantText = resolved, reply
+			h.PendingAssistantEscape = trailingOpenEscape(escape + text)
+			return
+		}
+		h.clearPendingAssistant()
 		h.FinalReplyOmitted = false
 		h.Messages = append(h.Messages, EvidenceMessage{ID: resolved, Role: "assistant", Text: reply})
 	}

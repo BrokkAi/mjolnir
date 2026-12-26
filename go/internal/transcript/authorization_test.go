@@ -217,7 +217,8 @@ func TestEvidenceSkipsRepliesThatDrawNothing(t *testing.T) {
 	}
 
 	// Text that ends a long invisible escape draws what follows it. Both
-	// sides keep that reply; the daemon keeps it whole, the worker trimmed.
+	// sides keep that reply; the daemon keeps it whole, the worker trimmed
+	// the same way however it was chunked.
 	for _, chunks := range [][]string{{osc, "bbb\x1b\\Done."}, {osc, "bbb\x1b", "\\Done."}} {
 		live := core.DefaultContextHistory()
 		live.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Set the title."}}})
@@ -227,7 +228,7 @@ func TestEvidenceSkipsRepliesThatDrawNothing(t *testing.T) {
 		}
 		got := live.Evidence()
 		if err := got.Validate(); err != nil || len(got.Messages) != 2 ||
-			core.SanitizeTerminalText(got.Messages[1].Text) != core.SanitizeTerminalText(strings.Join(chunks, "")) {
+			got.Messages[1].Text != core.TrimMiddle(strings.Join(chunks, "")) {
 			t.Fatalf("%q: worker history %q, %v", chunks, got.Messages, err)
 		}
 	}
