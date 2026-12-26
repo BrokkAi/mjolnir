@@ -423,7 +423,7 @@ func TestOldCheckpointWorkerUpgradeRefusalOffersWithoutCheckpoint(t *testing.T) 
 	if !ok {
 		t.Fatalf("old checkpoint worker refusal: %s", errorChainText(err))
 	}
-	if refusal.Message() != "Cannot save a checkpoint because the worker could not be upgraded for live sync. Retry suspend with --without-checkpoint." {
+	if refusal.Message() != "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure, or pass --without-checkpoint to skip the checkpoint." {
 		t.Fatalf("refusal = %q", refusal.Message())
 	}
 	liveMust(t, parent.channels.Shutdown.Shutdown(t.Context()))
@@ -454,7 +454,7 @@ func TestOldCheckpointWorkerUpgradeRefusalDuringMove(t *testing.T) {
 	if outcome.Outcome != "failed" || outcome.Error == nil {
 		t.Fatalf("move outcome = %+v", outcome)
 	}
-	const want = "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure and try the move again."
+	const want = "Cannot save a checkpoint because the worker could not be upgraded for live sync. Resolve the worker upgrade failure."
 	// No sentence in the chain may send a Move to Suspend.
 	if !strings.Contains(*outcome.Error, want) || strings.Contains(strings.ToLower(*outcome.Error), "suspen") || strings.Contains(*outcome.Error, "--without-checkpoint") {
 		t.Fatalf("move failure = %q", *outcome.Error)

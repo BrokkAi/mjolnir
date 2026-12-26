@@ -283,10 +283,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 			if event.RatingItem != "" {
 				// Keep the raw provider ID for question lookup. For an
 				// unnamed continuation use the original item's identity.
-				id := event.RatingItem
-				if s.MessageStream.Position.Named {
-					id = strings.TrimPrefix(id, "agent:")
-				}
+				id := s.MessageStream.contextID()
 				messageID = &id
 			} else if chunk.MessageID != nil {
 				id := string(*chunk.MessageID)
