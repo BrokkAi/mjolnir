@@ -3658,13 +3658,7 @@ func restoreGitSnapshotForSessionWithOptions(
 		if restoreContents {
 			for index := len(metadata.StashStack) - 1; index >= 0; index-- {
 				entry := metadata.StashStack[index]
-				if _, err := gitBytes(runner, repository, []string{"cat-file", "-e", entry.Commit}, nil,
-					"verify saved stash commit"); err != nil {
-					return nil, err
-				}
-				if _, err := gitBytes(runner, repository,
-					[]string{"update-ref", "--create-reflog", "-m", entry.Message, "refs/stash", entry.Commit}, nil,
-					"restore saved stash entry"); err != nil {
+				if err := storeStash(runner, repository, entry.Commit, entry.Message); err != nil {
 					return nil, err
 				}
 			}

@@ -2062,6 +2062,12 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	git(source, "stash", "push", "-q", "-m", "second")
 	stashLatest := gitLine(source, "rev-parse", "stash@{0}")
 	stashOlder := gitLine(source, "rev-parse", "stash@{1}")
+	// An entry with an empty message, and two adjacent entries that name the
+	// same commit, as `git stash drop` can leave them.
+	git(source, "update-ref", "refs/stash", stashOlder)
+	git(source, "update-ref", "--create-reflog", "-m", "third", "refs/stash", stashLatest)
+	git(source, "stash", "drop", "-q", "stash@{2}")
+	sourceStash := gitLine(source, "stash", "list", "--format=%H %gs")
 	archiveWriteFile(t, filepath.Join(source, "tracked.txt"), []byte("working change\n"))
 
 	snapshot, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
@@ -2074,11 +2080,8 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 	for _, entry := range snapshot.Metadata.StashStack {
 		stashCommits = append(stashCommits, entry.Commit)
 	}
-	if !slices.Equal(stashCommits, []string{stashLatest, stashOlder}) {
+	if !slices.Equal(stashCommits, []string{stashLatest, stashOlder, stashOlder}) {
 		t.Fatalf("stash stack %q", stashCommits)
-	}
-	if !strings.Contains(snapshot.Metadata.StashStack[0].Message, "second") {
-		t.Fatalf("newest stash message %q", snapshot.Metadata.StashStack[0].Message)
 	}
 	if snapshot.Metadata.SavedRefs["refs/heads/side"] != sideTip {
 		t.Fatalf("saved side %q", snapshot.Metadata.SavedRefs["refs/heads/side"])
@@ -2107,14 +2110,8 @@ func TestManagedCloneSnapshotRestoresSecondaryBranchAndFullStashStack(t *testing
 		t.Fatalf("side = %q", got)
 	}
 	archiveAssertNotExists(t, filepath.Join(destination, "side.bin"))
-	if got := gitLine(destination, "rev-parse", "stash@{0}"); got != stashLatest {
-		t.Fatalf("stash@{0} = %q", got)
-	}
-	if got := gitLine(destination, "rev-parse", "stash@{1}"); got != stashOlder {
-		t.Fatalf("stash@{1} = %q", got)
-	}
-	if stashList := gitLine(destination, "stash", "list"); !strings.Contains(stashList, "second") || !strings.Contains(stashList, "first") {
-		t.Fatalf("stash list %q", stashList)
+	if got := gitLine(destination, "stash", "list", "--format=%H %gs"); got != sourceStash {
+		t.Fatalf("stash list %q, want %q", got, sourceStash)
 	}
 	if got := archiveReadFile(t, filepath.Join(destination, "tracked.txt")); string(got) != "working change\n" {
 		t.Fatalf("tracked.txt = %q", got)
