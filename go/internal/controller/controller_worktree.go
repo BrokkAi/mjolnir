@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -846,14 +845,22 @@ type sourceOriginBranches struct {
 	// branch to two refs, a fetch updates both, so the first by name is
 	// kept.
 	refs map[string]string
-	// all is every ref that holds one of origin's branches, in Git's
-	// order by name.
-	all []string
-	// commits maps each ref in refs to the commit it held when listed.
-	commits map[string]string
+	// tracked is every ref that holds one of origin's branches, in Git's
+	// order by name, with the commit it held when listed.
+	tracked []sourceOriginRef
 	// head is the branch origin's cached HEAD shows (core.CachedRemoteHead)
-	// when refs holds it and its name is UTF-8 text, or empty.
+	// when tracked holds its target and its name is UTF-8 text, or empty.
 	head string
+}
+
+type sourceOriginRef struct {
+	ref, branch, commit string
+}
+
+// gitNamed reports whether the ref sits at Git's own name for its branch,
+// `refs/remotes/origin/<branch>`, where Git's refspec would write it.
+func (r sourceOriginRef) gitNamed() bool {
+	return r.ref == "refs/remotes/origin/"+r.branch
 }
 
 func readSourceOriginBranches(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string) (sourceOriginBranches, error) {
@@ -881,7 +888,7 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 	if listed.Status != 0 {
 		return sourceOriginBranches{}, fmt.Errorf("read cached origin branches failed with status %d: %s", listed.Status, strings.TrimSpace(lossyText(listed.Stderr)))
 	}
-	branches := sourceOriginBranches{refs: map[string]string{}, commits: map[string]string{}}
+	branches := sourceOriginBranches{refs: map[string]string{}}
 	// Patterns can overlap.
 	seen := map[string]bool{}
 	for _, line := range strings.Split(string(listed.Stdout), "\n") {
@@ -905,14 +912,15 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 			continue
 		}
 		if branch, ok := core.TrackedBranch(specs, "origin", name); ok {
-			branches.all = append(branches.all, name)
+			branches.tracked = append(branches.tracked, sourceOriginRef{ref: name, branch: branch, commit: commit})
 			if _, held := branches.refs[branch]; !held {
 				branches.refs[branch] = name
-				branches.commits[name] = commit
 			}
 		}
 	}
-	if _, held := branches.refs[branches.head]; !held {
+	if branches.head != "" && !slices.ContainsFunc(branches.tracked, func(r sourceOriginRef) bool {
+		return r.ref == "refs/remotes/origin/"+branches.head
+	}) {
 		branches.head = ""
 	}
 	return branches, nil
@@ -2163,8 +2171,10 @@ func unpushedCommitCount(executor core.CommandExecutor, checkoutPath string) (ui
 	// revisions go on standard input.
 	var revisions strings.Builder
 	revisions.WriteString("HEAD\n")
-	for _, reference := range origin.all {
-		revisions.WriteString("^" + reference + "\n")
+	// By the commits listed, not their refs: a fetch can prune a ref
+	// meanwhile.
+	for _, reference := range origin.tracked {
+		revisions.WriteString("^" + reference.commit + "\n")
 	}
 	command := managedGitCommand(core.SshTrafficClassControl, core.ManagedWorktreeTargetLocal{}, checkoutPath,
 		[]string{"rev-list", "--count", "--stdin"}, "count commits outside origin")
@@ -3426,9 +3436,13 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				if err := copyClonePushConfiguration(executor, checkout, staging); err != nil {
 					return nil, err
 				}
-				if err := copySourceOriginRefs(executor, checkout, staging); err != nil {
-					return nil, err
-				}
+			}
+			var start string
+			if _, freshHead := mode.(cloneSeedModeFreshHead); cloneSeedModeIsFreshBranch(mode) && !freshHead && checkout.BaseCommit != nil {
+				start = *checkout.BaseCommit
+			}
+			if err := seedCloneFromSource(executor, checkout, staging, hasOrigin, start); err != nil {
+				return nil, err
 			}
 			if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
 				return nil, err
@@ -3647,47 +3661,44 @@ func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.Ma
 	return nil
 }
 
-// copySourceOriginRefs gives the clone, whose origin has Git's refspec, the
-// source's cached origin branches under Git's names.
-func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
-	origin, err := readSourceOriginBranches(executor, checkout.Target, checkout.SourceRepository)
-	if err != nil {
-		return err
-	}
-	if len(origin.refs) == 0 {
-		return nil
-	}
-	// Dissociation copies objects reachable from the clone's own refs, not
-	// source-only remote refs whose objects live in an alternate store.
-	// Fetch their objects and refs together from the trusted local seed.
-	// Each branch is fetched by the commit the listing read, so a ref the
-	// source hides from upload-pack (`uploadpack.hideRefs`) or prunes
-	// meanwhile cannot fail the fetch; protocol version 2 accepts any
-	// object the source holds. Thousands of branches can exceed the
-	// command-line limit, so the refspecs go on standard input.
-	//
-	// Git's refspec cannot hold both `topic` and `topic/sub`, but another
-	// one, such as `+refs/heads/*:refs/cache/*-snapshot`, can keep a
-	// deleted branch's ref beside its successor's. Which is stale is
-	// unknown, so neither is copied; the clone's own fetch writes origin's
-	// current one. A session still starts from either, by its source ref.
-	colliding := map[string]bool{}
-	for branch := range origin.refs {
-		for i := 0; i < len(branch); i++ {
-			if branch[i] != '/' {
-				continue
-			}
-			if _, held := origin.refs[branch[:i]]; held {
-				colliding[branch[:i]] = true
-				colliding[branch] = true
-			}
+// seedCloneFromSource fetches from the source into the clone the commit the
+// session starts from, when given, and, when the source has an origin, the
+// source's cached origin branches that sit at Git's names, under those
+// names: the clone's origin has Git's refspec.
+//
+// Dissociation copies objects reachable from the clone's own refs, not
+// source-only remote refs or a launch commit whose objects live in an
+// alternate store, so their objects come with this fetch. Everything is
+// fetched by the commit the listing read, so a ref the source hides from
+// upload-pack (`uploadpack.hideRefs`) or prunes meanwhile cannot fail the
+// fetch; protocol version 2 accepts any object the source holds. The start
+// is fetched without a name, so it can come from any of the source's refs.
+//
+// A ref elsewhere, under a namespace origin's refspecs choose, is not
+// renamed to Git's name: such a namespace can hold names Git's cannot hold
+// together, such as `topic` beside `topic/sub`. The clone has those
+// branches after its first fetch from origin.
+func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, hasOrigin bool, start string) error {
+	var origin sourceOriginBranches
+	if hasOrigin {
+		var err error
+		if origin, err = readSourceOriginBranches(executor, checkout.Target, checkout.SourceRepository); err != nil {
+			return err
 		}
 	}
+	// Thousands of branches can exceed the command-line limit, so the
+	// refspecs go on standard input.
 	var refspecs strings.Builder
-	for _, branch := range slices.Sorted(maps.Keys(origin.refs)) {
-		if !colliding[branch] {
-			refspecs.WriteString("+" + origin.commits[origin.refs[branch]] + ":refs/remotes/origin/" + branch + "\n")
+	if start != "" {
+		refspecs.WriteString(start + "\n")
+	}
+	for _, reference := range origin.tracked {
+		if reference.gitNamed() {
+			refspecs.WriteString("+" + reference.commit + ":" + reference.ref + "\n")
 		}
+	}
+	if refspecs.Len() == 0 {
+		return nil
 	}
 	fetch := managedGitCommand(
 		core.SshTrafficClassBulk,
@@ -3713,7 +3724,7 @@ func copySourceOriginRefs(executor core.CommandExecutor, checkout *core.ManagedW
 	if _, err := targets.CheckOutput(&fetch, output); err != nil {
 		return err
 	}
-	if origin.head != "" && !colliding[origin.head] {
+	if origin.head != "" {
 		preserve := managedGitCommand(
 			core.SshTrafficClassControl,
 			checkout.Target,

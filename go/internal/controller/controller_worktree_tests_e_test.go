@@ -30,7 +30,7 @@ func worktreeOriginHeadSymbolicRef(t *testing.T, staging string) core.CommandOut
 	return output
 }
 
-func TestCopySourceOriginRefsPreservesOnlyValidOriginHead(t *testing.T) {
+func TestSeedCloneFromSourcePreservesOnlyValidOriginHead(t *testing.T) {
 	source := CommittedRepository(t)
 	store.TestGit(source, []string{"remote", "add", "origin", "https://example.test/project.git"})
 	base := store.TestGit(source, []string{"rev-parse", "HEAD"})
@@ -57,7 +57,7 @@ func TestCopySourceOriginRefsPreservesOnlyValidOriginHead(t *testing.T) {
 			Target:                 core.ManagedWorktreeTargetLocal{},
 			BaseCommit:             &base,
 		}
-		requireNoError(t, copySourceOriginRefs(core.ProcessExecutor{}, &checkout, staging))
+		requireNoError(t, seedCloneFromSource(core.ProcessExecutor{}, &checkout, staging, true, ""))
 		output := worktreeOriginHeadSymbolicRef(t, staging)
 		if target != nil && *target == "refs/remotes/origin/trunk" {
 			if output.Status != 0 {
@@ -90,7 +90,7 @@ func TestCopySourceOriginRefsPreservesOnlyValidOriginHead(t *testing.T) {
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &base,
 	}
-	requireNoError(t, copySourceOriginRefs(core.ProcessExecutor{}, &checkout, staging))
+	requireNoError(t, seedCloneFromSource(core.ProcessExecutor{}, &checkout, staging, true, ""))
 	if output := worktreeOriginHeadSymbolicRef(t, staging); output.Status != 1 {
 		t.Fatalf("status = %d, want 1", output.Status)
 	}
