@@ -1167,10 +1167,11 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
-	// Both accounts work in the retained runtime. The edited templates
-	// allow either no accounts or only the other one.
-	resize := func(id, target string) core.SessionRecord {
-		applied := core.TargetRuntimeSettingsFromTemplate(container(map[string]string{"MY_KEY": "key", "SECOND_KEY": "key"}))
+	// Both accounts work in the retained runtime of the first two sessions.
+	// The edited templates allow either no accounts or only the other one.
+	// The third session's retained runtime lacks the current account's key.
+	resize := func(id, target string, environment map[string]string) core.SessionRecord {
+		applied := core.TargetRuntimeSettingsFromTemplate(container(environment))
 		applied.ContainerSettings = &core.ContainerSettings{ResourceAllocation: size, AdditionalMounts: mounted}
 		session := parked(id, target, applied)
 		session.State, session.LastProfile = core.SessionStateRunning, "codex-proxy"
@@ -1181,8 +1182,9 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 		session.Target = core.TargetLocatorLocalPodman{ContainerID: name, WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: "workspace"}}
 		return session
 	}
-	lost, alternate := resize("lost-key", "box"), resize("alternate", "second")
-	for _, session := range []*core.SessionRecord{&lost, &alternate, &oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
+	both := map[string]string{"MY_KEY": "key", "SECOND_KEY": "key"}
+	lost, alternate, keyless := resize("lost-key", "box", both), resize("alternate", "second", both), resize("keyless-runtime", "second", map[string]string{"SECOND_KEY": "key"})
+	for _, session := range []*core.SessionRecord{&lost, &alternate, &keyless, &oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
 		if err := store.SaveSession(session); err != nil {
 			t.Fatal(err)
 		}
@@ -1228,12 +1230,17 @@ esac
 			name                         string
 			session                      *core.SessionRecord
 			provider, inspectError, want string
+			// The error a draw that returns no account reports.
+			failure string
 		}{
-			{"lost key", &lost, "codex-proxy", "", "codex-proxy"},
-			{"another account", &alternate, "codex-proxy", "", "codex-proxy"},
-			{"another provider", &alternate, "dsh", "", ""},
-			{"query failure", &alternate, "codex-proxy", "connection refused", ""},
-			{"missing container", &alternate, "codex-proxy", "no such container", "second"},
+			{"lost key", &lost, "codex-proxy", "", "codex-proxy", ""},
+			{"another account", &alternate, "codex-proxy", "", "codex-proxy", ""},
+			{"another provider", &alternate, "dsh", "", "", ""},
+			{"query failure", &alternate, "codex-proxy", "connection refused", "", "connection refused"},
+			// The current account is checked where the replacement relaunches
+			// it, and the draw does not fall back to another account.
+			{"current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "MY_KEY"},
+			{"missing container", &alternate, "codex-proxy", "no such container", "second", ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Setenv("TEST_SESSION", tc.session.ID)
@@ -1246,8 +1253,8 @@ esac
 						t.Fatalf("got %q, %v (code %q)", got, err, code)
 					}
 				case tc.want == "":
-					if err == nil || !strings.Contains(err.Error(), tc.inspectError) {
-						t.Fatalf("got %q, %v; want %s", got, err, tc.inspectError)
+					if err == nil || !strings.Contains(err.Error(), tc.failure) {
+						t.Fatalf("got %q, %v; want %s", got, err, tc.failure)
 					}
 				default:
 					if got != tc.want || err != nil {

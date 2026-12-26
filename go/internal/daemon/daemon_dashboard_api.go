@@ -131,19 +131,22 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			})
 		}
 		// A replacement relaunches the session's current profile, and
-		// preparation refuses any other, so Auto resolves to it.
+		// preparation refuses any other, so Auto draws from it alone.
 		if replacement != nil {
 			id := current.source.LastProfile
-			if profile, ok := config.Profiles[id]; request.ProfileID == nil && ok {
+			if request.ProfileID == nil {
+				profile, ok := config.Profiles[id]
+				if !ok {
+					return "", controller.ContainerSettingsWithProfileMoveRefusal()
+				}
 				provider, err := providerOf(profile)
 				if err != nil {
 					return "", err
 				}
-				if provider == request.Provider {
-					request.ProfileID = &id
+				if provider != request.Provider {
+					return "", controller.ContainerSettingsWithProfileMoveRefusal()
 				}
-			}
-			if request.ProfileID == nil || *request.ProfileID != id {
+			} else if *request.ProfileID != id {
 				return "", controller.ContainerSettingsWithProfileMoveRefusal()
 			}
 		}
@@ -162,6 +165,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		host.Placed = &server.PlacedHost{Config: config, Site: site, Bundle: bundle, Attached: host.HasAdditionalMounts}
 		profiles := make(map[string]core.HarnessProfile)
 		for id, profile := range config.EnabledProfiles() {
+			if replacement != nil && id != current.source.LastProfile {
+				continue
+			}
 			if current.eligibility.Allows(profile.Kind) {
 				profiles[id] = profile
 			}
