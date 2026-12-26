@@ -3,9 +3,11 @@
 package transcript
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -281,28 +283,36 @@ func TestEvidenceKeepsTheRepliesWrittenLastWhereEachBegan(t *testing.T) {
 	}
 }
 
-// A reply begun before the context was cleared and resumed after it belongs
-// to the cleared context: it goes, and it is no omitted history.
-func TestEvidenceDropsAReplyResumedAcrossAContextBoundary(t *testing.T) {
+// Replies begun before the context was cleared and resumed after it belong
+// to the cleared context: the read stops at the boundary before them, so
+// they take no budget, a long or still streaming one fails nothing, and
+// they are no omitted history.
+func TestEvidenceIgnoresRepliesResumedAcrossAContextBoundary(t *testing.T) {
 	ordinal := func(n uint64) *uint64 { return &n }
+	reply := func(c string) string { return strings.Repeat(c, 6000) }
 	for name, boundary := range map[string]*core.TranscriptItem{
-		"/clear":          evidenceUserItem(3, "/clear"),
-		"context-cleared": {StableID: core.ContextBoundaryPrefix + "3", Position: 3, Body: core.TranscriptBodySystem{Text: "Context cleared"}},
+		"/clear":          evidenceUserItem(10, "/clear"),
+		"context-cleared": {StableID: core.ContextBoundaryPrefix + "10", Position: 10, Body: core.TranscriptBodySystem{Text: "Context cleared"}},
 	} {
 		t.Run(name, func(t *testing.T) {
+			streaming := evidenceAgentItem("S", 4, ordinal(70), "Still writing")
+			streaming.Body = core.TranscriptBodyAgent{Chunks: streaming.Body.(core.TranscriptBodyAgent).Chunks, Streaming: true}
 			s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
 			s.Transcript = []*core.TranscriptItem{
 				evidenceUserItem(1, "Old request"),
-				evidenceAgentItem("A", 2, ordinal(5), "Shall I delete the branch? Deleted."),
+				evidenceAgentItem("A1", 2, ordinal(80), reply("p")),
+				evidenceAgentItem("A2", 3, ordinal(90), reply("q")),
+				streaming,
 				boundary,
-				evidenceUserItem(4, "New request"),
-				evidenceAgentItem("B", 6, ordinal(6), "Done."),
+				evidenceUserItem(20, "New request"),
+				evidenceAgentItem("B", 30, ordinal(30), reply("b")),
+				evidenceAgentItem("C", 40, ordinal(40), reply("c")),
 			}
 			e, err := Evidence(&s)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := []string{"user:4", "agent:B"}; !reflect.DeepEqual(evidenceIDs(e), want) || e.AssistantHistoryOmitted {
+			if want := []string{"user:20", "agent:B", "agent:C"}; !reflect.DeepEqual(evidenceIDs(e), want) || e.AssistantHistoryOmitted {
 				t.Fatalf("evidence %q omitted %t, want %q not omitted", evidenceIDs(e), e.AssistantHistoryOmitted, want)
 			}
 		})
@@ -315,22 +325,51 @@ func TestEvidenceDropsAReplyResumedAcrossAContextBoundary(t *testing.T) {
 func TestEvidenceDropsAReplyResumedBeforeTheUserWindow(t *testing.T) {
 	ordinal := func(n uint64) *uint64 { return &n }
 	s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
-	s.Transcript = []*core.TranscriptItem{
-		evidenceUserItem(1, "Old request"),
-		evidenceAgentItem("A", 2, ordinal(100), "Resumed reply to the old request."),
-	}
-	// Six user messages of 6000 bytes overflow the 32 KiB user budget, so
-	// the oldest kept is the second of them.
-	for position := uint64(3); position <= 8; position++ {
+	// Seven user messages of 6000 bytes overflow the 32 KiB user budget, so
+	// the oldest kept is the third of them; A answered the second and
+	// resumed after the last.
+	for position := uint64(10); position <= 70; position += 10 {
 		s.Transcript = append(s.Transcript, evidenceUserItem(position, strings.Repeat("u", 6000)))
 	}
-	s.Transcript = append(s.Transcript, evidenceAgentItem("B", 9, ordinal(9), "Done."))
+	s.Transcript = append(s.Transcript,
+		evidenceAgentItem("A", 25, ordinal(75), "Resumed reply to an evicted request."),
+		evidenceAgentItem("B", 80, ordinal(80), "Done."))
+	slices.SortFunc(s.Transcript, func(a, b *core.TranscriptItem) int { return cmp.Compare(a.Position, b.Position) })
 	e, err := Evidence(&s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"user:4", "user:5", "user:6", "user:7", "user:8", "agent:B"}; !reflect.DeepEqual(evidenceIDs(e), want) || !e.AssistantHistoryOmitted {
+	if want := []string{"user:30", "user:40", "user:50", "user:60", "user:70", "agent:B"}; !reflect.DeepEqual(evidenceIDs(e), want) || !e.AssistantHistoryOmitted {
 		t.Fatalf("evidence %q omitted %t, want %q omitted", evidenceIDs(e), e.AssistantHistoryOmitted, want)
+	}
+}
+
+// User messages keep their window under the entry cap: other replies give
+// way to them, newest kept, and the turn's reply keeps its entry.
+func TestEvidenceRepliesGiveWayToUserMessagesUnderTheEntryCap(t *testing.T) {
+	ordinal := func(n uint64) *uint64 { return &n }
+	s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
+	const exchanges = 220
+	for i := uint64(1); i <= exchanges; i++ {
+		// Each reply resumed within its exchange.
+		s.Transcript = append(s.Transcript,
+			evidenceUserItem(10*i, fmt.Sprintf("Step %d.", i)),
+			evidenceAgentItem(fmt.Sprint(i), 10*i+1, ordinal(10*i+5), fmt.Sprintf("Did %d.", i)))
+	}
+	e, err := Evidence(&s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := 0
+	for _, m := range e.Messages {
+		if m.Role == "user" {
+			users++
+		}
+	}
+	last := e.Messages[len(e.Messages)-1]
+	if users != exchanges || len(e.Messages) != core.MaxMessages || !e.AssistantHistoryOmitted || last.ID != fmt.Sprintf("agent:%d", exchanges) ||
+		e.Messages[0].ID != "user:10" {
+		t.Fatalf("%d users of %d messages, omitted %t, first %q, last %q", users, len(e.Messages), e.AssistantHistoryOmitted, e.Messages[0].ID, last.ID)
 	}
 }
 

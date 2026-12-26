@@ -4004,7 +4004,7 @@ func loadContinuationEvidenceFrom(path string, sessionID string, ordinal uint64,
          FROM materialized_transcript_items WHERE session_id = ?1
          AND (json_extract(body_json, '$.kind') IN ('user', 'agent')
               OR stable_id LIKE 'context-cleared:%')
-         ORDER BY update_ordinal DESC, position DESC, stable_id DESC`, sessionID)
+         ORDER BY position DESC, stable_id DESC`, sessionID)
 	if err != nil {
 		return core.ContinuationEvidence{}, err
 	}
