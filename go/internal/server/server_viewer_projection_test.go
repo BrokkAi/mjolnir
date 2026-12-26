@@ -121,6 +121,28 @@ func TestPublicSnapshotKeepsRunningSessionsButOmitsDisabledProfiles(t *testing.T
 	}
 }
 
+func TestTargetSnapshotOffersAttachedDirectoriesOnlyWhereTheTargetAttachesThem(t *testing.T) {
+	config, state := sampleConfigState()
+	config.Targets["bare"] = core.TargetTemplateLocalBare{}
+	config.Targets["nitro"] = core.TargetTemplateSshNitro{}
+	want := map[string]bool{"podman": true, "bare": false, "nitro": false}
+	for _, target := range ViewerSnapshotFromConfigState(&config, &state, 1).Targets {
+		if expected, ok := want[target.ID]; ok {
+			data, err := json.Marshal(target)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if target.OffersAttachedDirectories != expected || !strings.Contains(string(data), `"offers_attached_directories":`) {
+				t.Errorf("%s: want offers_attached_directories=%t, got %s", target.ID, expected, data)
+			}
+			delete(want, target.ID)
+		}
+	}
+	if len(want) > 0 {
+		t.Fatalf("missing targets: %v", want)
+	}
+}
+
 func TestTargetSnapshotUsesEachRawHostProjectHistoryAndLeavesManagedEmpty(t *testing.T) {
 	config, state := sampleConfigState()
 	config.Targets["raw-local"] = core.TargetTemplateLocalBare{}

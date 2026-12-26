@@ -864,6 +864,8 @@ export interface ViewerTarget {
   subagents_configured: boolean;
   oracle_configured: boolean;
   resource_allocation_kind: ResourceAllocationKind;
+  /** Whether launch forms offer attaching host directories on this target. */
+  offers_attached_directories: boolean;
   requires_project_directory: boolean;
   remembered_container_size?: HostContainerSize;
   container_host_limits?: HostContainerSize;

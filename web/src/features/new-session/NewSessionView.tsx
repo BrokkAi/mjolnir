@@ -42,7 +42,7 @@ import { useUiStore } from '../../stores/useUiStore';
 import { NoContainerEngine } from '../../components/NoContainerEngine';
 import { ProfilePicker, providerForProfile, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } from '../Delegation';
-import { MountsEditor } from './MountsEditor';
+import { DirectoriesLeftOut, MountsEditor } from './MountsEditor';
 import { NewRepositoryForm, type FailedCreation } from './NewRepositoryForm';
 import { PathInput } from './PathInput';
 import {
@@ -239,9 +239,11 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   );
   const requiresProjectDirectory =
     launchTarget?.requires_project_directory ?? viewerTarget?.requires_project_directory ?? false;
+  // Until the snapshot names the target, only a bare target hides the mounts.
+  const attachable = viewerTarget ? viewerTarget.offers_attached_directories : !requiresProjectDirectory;
   const completeMounts = useMemo(
-    () => mounts.filter(mount => mount.source.trim() && mount.destination.trim()),
-    [mounts],
+    () => attachable ? mounts.filter(mount => mount.source.trim() && mount.destination.trim()) : [],
+    [attachable, mounts],
   );
 
   const [createdBundles, setCreatedBundles] = useState<BundleChoice[]>([]);
@@ -313,7 +315,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const picker = useProfilePicker(options?.profiles ?? EMPTY_PROFILES, profileId, setProfileId, targetId,
     undefined, requiresProjectDirectory ? null : {
       bundleId,
-      hasMounts: mounts.length > 0,
+      hasMounts: attachable && mounts.length > 0,
       // The project's repositories as this form knows them: a reload that
       // changes them under the same ID draws again.
       repositories: JSON.stringify(selectedBundle?.repositories ?? []),
@@ -825,8 +827,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // The history limit leaves the workspace no remote branches or tags, so the
   // daemon takes only a full commit ID as Diff base then.
   const baseInvalid = sendsHistoryLimit && !startPointUnavailable && Boolean(base.trim()) && !isObjectId(base.trim());
-  // A bare target hides the mounts and sends none, so their rows cannot block it.
-  const mountsIncomplete = !requiresProjectDirectory && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  // Hidden mount rows stay in the draft and cannot block launch.
+  const mountsIncomplete = attachable && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
   // Registration refuses Muse Code over ACP a second workspace root: a
   // multi-repository project or an attached directory. A bare target opens
   // one directory and sends no mounts. Any mount row warns, so an unfinished
@@ -834,7 +836,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // at launch, so its harness is unknown here.
   const museProfile = !providerPending && launchProfile?.harness === 'muse';
   const museMultiRepository = museProfile && multiRepository;
-  const museMounts = museProfile && !requiresProjectDirectory && mounts.length > 0;
+  const museMounts = museProfile && attachable && mounts.length > 0;
 
   const canLaunch =
     !loading &&
@@ -1150,11 +1152,13 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
               </label>
             </div>
           )}
-          {!requiresProjectDirectory && (
+          {attachable ? (
             <div className="flex flex-col gap-2 border-t border-line pt-3">
               <h3 className="text-xs font-semibold uppercase tracking-wide text-muted">{t('Additional mounts')}</h3>
               <MountsEditor mounts={mounts} onChange={setMounts} />
             </div>
+          ) : (
+            <DirectoriesLeftOut sources={mounts.map(mount => mount.source)} />
           )}
         </Section>
       )}

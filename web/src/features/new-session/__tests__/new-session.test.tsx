@@ -34,6 +34,7 @@ function viewerTarget(id: string, overrides: Partial<ViewerTarget> = {}): Viewer
     subagents_configured: true,
     oracle_configured: true,
     resource_allocation_kind: 'container',
+    offers_attached_directories: true,
     requires_project_directory: false,
     remembered_container_size: { cpus: 2, memory_bytes: 8 * GIB },
     container_host_limits: { cpus: 8, memory_bytes: 32 * GIB },
@@ -551,7 +552,7 @@ describe('new session wizard', () => {
 
   describe('Muse Code', () => {
     // Registration refuses Muse Code over ACP a second workspace root.
-    const BARE = { kind: 'local-bare', requires_project_directory: true } as const;
+    const BARE = { kind: 'local-bare', offers_attached_directories: false, requires_project_directory: true } as const;
     const MULTI = {
       id: 'b2',
       primary_repository: 'app',
@@ -580,7 +581,7 @@ describe('new session wizard', () => {
           ...LAUNCH_OPTIONS,
           profiles: [{ id: 'p1', harness: 'claude' }, { id: 'm1', harness: 'muse' }, { id: 'n1', harness: 'muse-native' }],
           bundles: [...LAUNCH_OPTIONS.bundles, MULTI],
-          targets: [...LAUNCH_OPTIONS.targets, { id: 't2', ...BARE, availability: 'ready' }],
+          targets: [...LAUNCH_OPTIONS.targets, { id: 'nitro', kind: 'ssh-nitro', requires_project_directory: false, availability: 'ready' }, { id: 't2', ...BARE, availability: 'ready' }],
           default: { profile_id: 'm1', target_id: 't1' },
         }),
         '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic', m1: 'Muse', n1: 'Muse' } }),
@@ -649,7 +650,7 @@ describe('new session wizard', () => {
         meta: state.meta && {
           ...state.meta,
           profiles: [viewerProfile('p1'), viewerProfile('m1', { harness_kind: 'muse' }), viewerProfile('n1', { harness_kind: 'muse-native' })],
-          targets: [viewerTarget('t1'), viewerTarget('t2', BARE)],
+          targets: [viewerTarget('t1'), viewerTarget('t2', BARE), viewerTarget('nitro', { kind: 'ssh-nitro', offers_attached_directories: false })],
           bundles: [...(state.meta.bundles ?? []), { id: 'b2', primary_repository: 'app', repositories: [] }],
         },
       }));
@@ -686,6 +687,24 @@ describe('new session wizard', () => {
       fireEvent.click(launchButton());
       await waitFor(() => expect(bodies).toHaveLength(1));
       expect(bodies[0]).toMatchObject({ profile_id: 'p1', bundle_id: 'b2' });
+    });
+
+    it('leaves draft directories out of Nitro preflight and launch', async () => {
+      serve();
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      addMount();
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 'nitro' } });
+      expect(screen.queryByText('Add mount')).not.toBeInTheDocument();
+      expect(screen.queryByLabelText(/^Mount (source|destination|access)/)).not.toBeInTheDocument();
+      expect(screen.getByText(/cannot attach directories.*[/]host[/]data/)).toBeInTheDocument();
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(preflights.at(-1)).toMatchObject({ target_id: 'nitro' });
+      expect(preflights.at(-1)).not.toHaveProperty('additional_mounts');
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies).toHaveLength(1));
+      expect(bodies[0]).toMatchObject({ target_id: 'nitro' });
+      expect(bodies[0]).not.toHaveProperty('additional_mounts');
     });
 
     it('blocks additional mounts and keeps them while the account or target changes', async () => {
@@ -981,7 +1000,7 @@ describe('new session wizard', () => {
     useSessionStore.setState(state => ({
       meta: state.meta && {
         ...state.meta,
-        targets: [viewerTarget('t1', { kind: 'local-bare', requires_project_directory: true, recent_project_directories: [] })],
+        targets: [viewerTarget('t1', { kind: 'local-bare', offers_attached_directories: false, requires_project_directory: true, recent_project_directories: [] })],
       },
     }));
     const requests: Record<string, unknown>[] = [];
@@ -1069,7 +1088,7 @@ describe('new session wizard', () => {
   });
 
   describe('Git start point', () => {
-    const BARE = { kind: 'local-bare', requires_project_directory: true } as const;
+    const BARE = { kind: 'local-bare', offers_attached_directories: false, requires_project_directory: true } as const;
     // Full commit IDs: registration refuses a shorter At, and a shorter Diff
     // base with the history limit.
     const AT = '0123456789abcdef0123456789abcdef01234567';

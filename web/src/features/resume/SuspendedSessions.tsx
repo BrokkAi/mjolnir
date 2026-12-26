@@ -15,7 +15,7 @@ import {
 } from '../../api/types';
 import { selectDetailLoading, selectDetailError, selectSessionRowOr, useRetainedSessionDetail, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
-import { MountsEditor } from '../new-session/MountsEditor';
+import { DirectoriesLeftOut, MountsEditor } from '../new-session/MountsEditor';
 import { RawConversionPreview } from './RawConversionPreview';
 import { containerSizeOf, readSizeEdit, sizeFields } from '../containerSize';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
@@ -211,6 +211,9 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const profile = meta?.profiles.find(item => item.id === profileId);
   // Only a bare target requires a project directory. It cannot attach others.
   const bareTarget = !!target?.requires_project_directory;
+  const attachable = target ? target.offers_attached_directories : !bareTarget;
+  const canOverrideMounts = !bareTarget && (attachable || !!detail?.additional_mounts?.length);
+  const replacementMounts = canOverrideMounts && overrideMounts ? mounts : undefined;
   const targetBadge = availabilityOfTarget(target);
   const profileBadge = availabilityOfProfile(profile);
   const queuedCount = detail
@@ -255,7 +258,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
         target_id: targetId,
         queue,
         ...(typedSize?.size ? { resource_allocation: { kind: 'container' as const, ...typedSize.size } } : {}),
-        ...(overrideMounts && !bareTarget ? { additional_mounts: mounts.map(serializeAdditionalMount) } : {}),
+        ...(replacementMounts ? { additional_mounts: replacementMounts.map(serializeAdditionalMount) } : {}),
       });
       page.refresh();
       pushToast('success', tf('Resuming %s.', detail.title || detail.id));
@@ -274,9 +277,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     targetId,
     queue,
     typedSize,
-    overrideMounts,
-    bareTarget,
-    mounts,
+    replacementMounts,
     pushToast,
     navigate,
     page.refresh,
@@ -554,19 +555,26 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
                         {allocationError}
                       </p>
                     )}
-                    <label className="flex items-center gap-2 text-sm text-fg">
-                      <input
-                        type="checkbox"
-                        checked={overrideMounts}
-                        onChange={event => setOverrideMounts(event.target.checked)}
-                      />
-                      {t('Replace additional mounts')}
-                    </label>
-                    {overrideMounts && <MountsEditor mounts={mounts} onChange={setMounts} />}
+                    {canOverrideMounts && (
+                      <>
+                        <label className="flex items-center gap-2 text-sm text-fg">
+                          <input
+                            type="checkbox"
+                            checked={overrideMounts}
+                            onChange={event => setOverrideMounts(event.target.checked)}
+                          />
+                          {t('Replace additional mounts')}
+                        </label>
+                        {overrideMounts && <MountsEditor addable={attachable} mounts={mounts} onChange={setMounts} />}
+                      </>
+                    )}
                   </div>
                 </details>
               )}
 
+              {!bareTarget && !attachable && (
+                <DirectoriesLeftOut sources={(replacementMounts ?? detail.additional_mounts ?? []).map(mount => mount.source)} />
+              )}
               {bareTarget && !!detail.additional_mounts?.length && (
                 <p className="whitespace-pre-wrap break-words text-xs text-muted">
                   {tf(

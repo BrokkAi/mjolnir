@@ -22,7 +22,7 @@ import { DelegationCheckboxes, delegation, delegationPolicy, type Delegation } f
 import { ContainerUpgradeReview, upgradeContainerAction } from '../lifecycle/ContainerUpgradeReview';
 import { BlockerList, UntrackedLists, countUntracked, operationsLeftBehind } from '../lifecycle/UntrackedLists';
 import { visiblePath } from '../../visibleText';
-import { MountsEditor } from '../new-session/MountsEditor';
+import { DirectoriesLeftOut, MountsEditor } from '../new-session/MountsEditor';
 import { ProfilePicker, useProfilePicker } from '../profile-picker/ProfilePicker';
 import { RawConversionPreview, formatBytes } from '../resume/RawConversionPreview';
 import {
@@ -153,6 +153,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
   );
   // Only a bare target requires a project directory. It cannot attach others, so edits wait for another target.
   const bareDestination = !!destinationTarget?.requires_project_directory;
+  // A Nitro sandbox attaches none either, but the session keeps its saved ones for a later Move, so they can only be removed.
+  const removeOnly = !!destinationTarget && !bareDestination && !destinationTarget.offers_attached_directories;
   const hasMounts = !bareDestination && mounts.length > 0;
   const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision }, { hasMounts });
   const { profileOffered } = picker;
@@ -686,11 +688,13 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
                 </div>
               )}
 
-              {!bareDestination && (
+              {!bareDestination && (!removeOnly || mounts.length > 0) && (
                 <details className="border-t border-line pt-3" open>
                   <summary className="cursor-pointer text-xs font-semibold text-fg">{t('Attached directories')}</summary>
                   <div className="mt-2">
+                    {removeOnly && <DirectoriesLeftOut sources={mounts.map(mount => mount.source)} />}
                     <MountsEditor
+                      addable={!removeOnly}
                       mounts={mounts}
                       onChange={next => {
                         setMounts(next);

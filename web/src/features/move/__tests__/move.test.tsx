@@ -35,6 +35,7 @@ function viewerTarget(id: string, overrides: Partial<ViewerTarget> = {}): Viewer
     subagents_configured: true,
     oracle_configured: true,
     resource_allocation_kind: 'container',
+    offers_attached_directories: true,
     requires_project_directory: false,
     remembered_container_size: { cpus: 2, memory_bytes: 8 * GIB },
     default_resource_allocation: { kind: 'container', cpus: 2, memory_bytes: 8 * GIB },
@@ -729,6 +730,35 @@ describe('move session', () => {
     expect(screen.getByRole('heading', { name: 'Preparation' })).toBeInTheDocument();
   });
 
+  it('allows only removal on Nitro and redraws Auto for Muse ACP after the last removal', async () => {
+    useSessionStore.getState().applySnapshot(snapshot([SESSION], { meta: {
+      profiles: [{ ...viewerProfile('m1'), harness_kind: 'muse' }, { ...viewerProfile('n1'), harness_kind: 'muse-native' }],
+      targets: [viewerTarget('t2', { kind: 'ssh-nitro', offers_attached_directories: false })], bundles: [],
+    } }));
+    const requests: Record<string, unknown>[] = [];
+    mockFetch({
+      '/api/v1/profiles/providers': () => jsonResponse({ providers: { m1: 'Muse', n1: 'Muse' } }),
+      '/api/v1/profiles/select': (_url, init) => {
+        const request = JSON.parse(String(init?.body));
+        requests.push(request);
+        return jsonResponse(request.has_additional_mounts ? 'n1' : 'm1');
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Auto (Muse)' }));
+    await screen.findByRole('button', { name: 'Auto (Muse) → n1' });
+    expect(requests[0]).toMatchObject({ has_additional_mounts: true });
+    expect(screen.queryByText('Add mount')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/^Mount (source|destination|access)/)).not.toBeInTheDocument();
+    expect(screen.getByText(/cannot attach directories.*[/]host[/]x/)).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('Remove mount 1'));
+    expect(screen.queryByText(/cannot attach directories/)).not.toBeInTheDocument();
+    expect(screen.queryByText('Attached directories')).not.toBeInTheDocument();
+    await screen.findByRole('button', { name: 'Auto (Muse) → m1' });
+    expect(requests[1]).toMatchObject({ has_additional_mounts: false });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled());
+  });
+
   it('refreshes provider membership and invalidates Auto when a profile configuration changes', async () => {
     const targets = [viewerTarget('t1'), viewerTarget('t2')];
     const rowWithProfile = (capabilitiesKey: string) => snapshot([SESSION], { meta: {
@@ -1344,7 +1374,7 @@ describe('move session', () => {
     });
     useSessionStore.getState().applySnapshot(snapshot([row], { meta: {
       profiles: [viewerProfile('p1')],
-      targets: [viewerTarget('t1'), viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', requires_project_directory: true })],
+      targets: [viewerTarget('t1'), viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', offers_attached_directories: false, requires_project_directory: true })],
       bundles: [],
     } }));
     render(<MoveView workspaceId="w1" sessionId="s1" />);
@@ -1410,7 +1440,7 @@ describe('move session', () => {
     });
     useSessionStore.getState().applySnapshot(snapshot([row], { meta: {
       profiles: [viewerProfile('p1')],
-      targets: [viewerTarget('t1'), viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', requires_project_directory: true })],
+      targets: [viewerTarget('t1'), viewerTarget('t2'), viewerTarget('bare', { kind: 'local-bare', resource_allocation_kind: 'fixed', offers_attached_directories: false, requires_project_directory: true })],
       bundles: [],
     } }));
     const { container } = render(<MoveView workspaceId="w1" sessionId="s1" />);
