@@ -516,6 +516,22 @@ func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, nam
 		WithPurpose("read the Mjolnir worker's exit record")
 }
 
+// WorkerRecoveryRecordsCommand reads a POSIX worker root's ownership marker for
+// recovery. It prints `present` and a line break, then the marker, then the
+// peer metadata when there is any, or `absent` when the root provably has no
+// marker. Older workers wrote no peer metadata, so a missing or unreadable one
+// never fails the read. Any other outcome exits non-zero, and a command that
+// never ran prints neither answer (#3052).
+func WorkerRecoveryRecordsCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
+	marker := workerRoot + "/ownership.json"
+	script := "marker=" + core.PosixQuote(marker) + "; peer=" + core.PosixQuote(workerRoot+"/"+core.WorkerPeerFile) + "; " +
+		"if [ -e \"$marker\" ]; then printf 'present\\n'; cat -- \"$marker\" || exit 1; " +
+		"if [ -e \"$peer\" ]; then cat -- \"$peer\"; fi; exit 0; fi; " +
+		provePathAbsent(marker, "absent") + " exit 1"
+	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
+		WithPurpose("read worker ownership marker")
+}
+
 // RecordedExitReason is the reason a worker recorded for its exit, and when
 // (epoch seconds, nil when unknown), from what WorkerExitRecordReadOf read.
 // False when there is no readable record: a reserved record that says `null`
