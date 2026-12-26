@@ -5,12 +5,14 @@ package worker
 import (
 	"bufio"
 	"context"
+	"encoding/json"
+	"errors"
 	"log/slog"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -65,10 +67,9 @@ func TestAWorkerThatFailsPreparationJoinsItsClientsBeforeItClosesTheRelay(t *tes
 	type probe struct {
 		connected bool
 		response  string
-		readErr   error
+		err       error
 	}
 	probed := make(chan probe, 1)
-	release := make(chan struct{})
 	runDaemonTeardownTestHook = func(cell *RelayCell) {
 		stream, err := core.ConnectLocalStream(filepath.Join(root, "control.sock"))
 		if err != nil {
@@ -78,11 +79,21 @@ func TestAWorkerThatFailsPreparationJoinsItsClientsBeforeItClosesTheRelay(t *tes
 		}
 		// Hold the writer so that closing the cell cannot finish, then ask the
 		// still-connected client's handler for a relay read once the cell no
-		// longer accepts work.
+		// longer accepts work. The writer is let go before the reply is read,
+		// so a handler that never answers cannot hold up the worker's exit,
+		// and every way out of the probe reports to the test.
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		letGo := func() { releaseOnce.Do(func() { close(release) }) }
 		cell.WriteDetached(func(*DurableRelay) { <-release })
 		go func() {
+			result := probe{connected: true}
+			defer func() { probed <- result }()
 			defer stream.Close()
-			defer close(release)
+			defer letGo()
+			deadline := time.Now().Add(ioTimeout)
+			poll := time.NewTicker(time.Millisecond)
+			defer poll.Stop()
 			for {
 				cell.writer.queue.mu.Lock()
 				closed := cell.writer.queue.senderClosed
@@ -90,15 +101,31 @@ func TestAWorkerThatFailsPreparationJoinsItsClientsBeforeItClosesTheRelay(t *tes
 				if closed {
 					break
 				}
-				runtime.Gosched()
+				if time.Now().After(deadline) {
+					result.err = errors.New("the relay cell was never closed")
+					return
+				}
+				<-poll.C
 			}
-			runtimeRelaySend(t, stream, core.RelayRequestEnvelope{
+			frame, err := json.Marshal(core.RelayRequestEnvelope{
 				RequestID:       "status-after-close",
 				ProtocolVersion: core.RelayProtocolVersion,
 				Request:         core.RelayRequestStatus{},
 			})
-			line, err := bufio.NewReader(stream).ReadString('\n')
-			probed <- probe{connected: true, response: line, readErr: err}
+			if err != nil {
+				result.err = err
+				return
+			}
+			if err := stream.SetDeadline(deadline); err != nil {
+				result.err = err
+				return
+			}
+			if _, err := stream.Write(append(frame, '\n')); err != nil {
+				result.err = err
+				return
+			}
+			letGo()
+			result.response, result.err = bufio.NewReader(stream).ReadString('\n')
 		}()
 	}
 	t.Cleanup(func() { runDaemonTeardownTestHook = nil })
@@ -109,7 +136,7 @@ func TestAWorkerThatFailsPreparationJoinsItsClientsBeforeItClosesTheRelay(t *tes
 	}
 	got := <-probed
 	if got.connected {
-		t.Errorf("a client was still connected when the relay was closed; its request got %q, %v", got.response, got.readErr)
+		t.Errorf("a client was still connected when the relay was closed; its request got %q, %v", got.response, got.err)
 	}
 	for _, line := range logs.lines() {
 		if strings.Contains(line, "relay writer closed") {
