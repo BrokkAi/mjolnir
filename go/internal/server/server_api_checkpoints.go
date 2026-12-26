@@ -95,8 +95,7 @@ func ApiFailureFromPurgeUntracked(failure PurgeUntrackedFailure) *ApiFailure {
 		return ApiFailureConflict(failure.Message)
 	case PurgeUntrackedFailureUnavailable:
 		if failure.Handoff {
-			code := DaemonHandoffCode
-			return ApiFailureUnavailable(failure.Message).WithCode(&code)
+			return ApiFailureHandoff()
 		}
 		return ApiFailureUnavailable(failure.Message)
 	case PurgeUntrackedFailureInternal:
@@ -141,6 +140,11 @@ func purgeUntracked(ctx context.Context, state *serverState, r *http.Request) (*
 		return nil, ApiFailureFromError(ctx, err)
 	}
 	if report.Failed {
+		// An internal failure's detail (host paths, Git output) is for a
+		// terminal, which authenticates over loopback; the daemon logged it.
+		if _, internal := report.Err.(PurgeUntrackedFailureInternal); internal && !loopbackAuthenticated(state, r.Header) {
+			return nil, ApiFailureUnavailablef("the controller could not purge untracked payloads")
+		}
 		return nil, ApiFailureFromPurgeUntracked(report.Err)
 	}
 	return JSONResponse(http.StatusOK, report.Value), nil

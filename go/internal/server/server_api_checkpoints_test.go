@@ -152,6 +152,43 @@ func TestPurgeUntrackedValidatesTheSelectorAndReturnsTheDaemonReport(t *testing.
 	if got := errorOf(answer); got != "the controller is unavailable" {
 		t.Fatalf("error = %q", got)
 	}
+
+	// A purge the controller could not finish reaches a browser as just that,
+	// in its language, without a host path or Git's output, and a terminal,
+	// which authenticates over loopback, as the failure itself. A handoff
+	// keeps the marks a browser asks again after.
+	const diagnostic = "inventory repository /home/private/project: git status failed"
+	server.options.SetLoopbackToken("terminal-token")
+	handler := serve(server.options)
+	for _, test := range []struct {
+		name          string
+		authorization string
+		failure       PurgeUntrackedFailure
+		status        int
+		body          string
+		upgrade       string
+	}{
+		{"could not complete", apiBearer["Authorization"], PurgeUntrackedFailureInternal{Message: diagnostic},
+			http.StatusServiceUnavailable, `{"error":"le contrôleur n'a pas pu purger les données non suivies"}`, ""},
+		{"terminal", "Bearer terminal-token", PurgeUntrackedFailureInternal{Message: diagnostic},
+			http.StatusInternalServerError, `{"error":"` + diagnostic + `"}`, ""},
+		{"handoff", apiBearer["Authorization"], PurgeUntrackedFailureUnavailable{Message: "the Mjolnir daemon is being replaced by an upgrade; ask again", Handoff: true},
+			http.StatusServiceUnavailable, `{"error":"le démon Mjolnir est remplacé par une mise à niveau ; refaites la demande","code":"daemon_handoff"}`, "pending"},
+	} {
+		inFlight := spawnRequest(func() *httptest.ResponseRecorder {
+			return postJSON(handler, "/api/v1/checkpoints/purge-untracked",
+				map[string]string{"Authorization": test.authorization, "Accept-Language": "fr"}, `{"session_id": "session-1"}`)
+		})
+		nextPurgeCall(t, server).Reply.Send(InnerErr[PurgeUntrackedResponse](test.failure))
+		response := inFlight.Await(t)
+		if response.Code != test.status {
+			t.Fatalf("%s: status = %d, want %d: %s", test.name, response.Code, test.status, response.Body.String())
+		}
+		requireJSONEqual(t, response.Body.String(), test.body)
+		if got := response.Header().Get(UpgradeHeader); got != test.upgrade {
+			t.Errorf("%s: %s = %q, want %q", test.name, UpgradeHeader, got, test.upgrade)
+		}
+	}
 }
 
 // nextPurgeCall is `client_state.recv().await.expect("purge request")`.

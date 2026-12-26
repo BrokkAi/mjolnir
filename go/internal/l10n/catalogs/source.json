@@ -27929,6 +27929,7 @@
     },
     "the controller could not check this session": {
       "in": [
+        "internal/server/server_api_turns.go",
         "internal/server/server_handlers.go"
       ]
     },
@@ -27937,9 +27938,19 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "the controller could not fix this session's suspend blockers": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
     "the controller could not list that directory": {
       "in": [
         "internal/server/server_handlers.go"
+      ]
+    },
+    "the controller could not purge untracked payloads": {
+      "in": [
+        "internal/server/server_api_checkpoints.go"
       ]
     },
     "the controller could not reach stored viewer state": {

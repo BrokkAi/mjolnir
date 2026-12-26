@@ -1960,7 +1960,7 @@ type projectCatalogQuery struct {
 
 // readProjects is `GET /api/v1/projects`.
 func readProjects(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
-	return catalogResponse(ctx, state, false, false)
+	return catalogResponse(ctx, state, r, false, false)
 }
 
 // refreshProjects is `POST /api/v1/projects`. Extractors: Query<ProjectCatalogQuery>.
@@ -1969,20 +1969,19 @@ func refreshProjects(ctx context.Context, state *serverState, r *http.Request) (
 	if err != nil {
 		return nil, err
 	}
-	return catalogResponse(ctx, state, true, query.Retry)
+	return catalogResponse(ctx, state, r, true, query.Retry)
 }
 
-func catalogResponse(ctx context.Context, state *serverState, refresh, retry bool) (*Response, error) {
+func catalogResponse(ctx context.Context, state *serverState, r *http.Request, refresh, retry bool) (*Response, error) {
 	backend, err := viewerBackend(state)
 	if err != nil {
 		return nil, err
 	}
-	result, err := backend.ProjectCatalog(ctx, refresh, retry)
+	result, err := backend.ProjectCatalog(ctx, refresh, retry, loopbackAuthenticated(state, r.Header))
 	if err != nil {
 		return nil, err
 	}
 	if result.Failed {
-		slog.Warn("project catalog read failed", "error", result.Err)
 		return nil, apiErrorControllerUnavailable()
 	}
 	return JSONResponse(http.StatusOK, result.Value), nil
@@ -2035,17 +2034,17 @@ func gitIdentityReadFailure(err error) *apiError {
 	return newApiErrorf(http.StatusInternalServerError, "could not read the Git identity: %v", err)
 }
 
-func askResolveSuspendBlockers(ctx context.Context, state *serverState, sessionID string) (core.ResolveSuspendBlockersResponse, error) {
+func askResolveSuspendBlockers(ctx context.Context, state *serverState, sessionID string, direct bool) (core.ResolveSuspendBlockersResponse, error) {
 	backend, err := viewerBackend(state)
 	if err != nil {
 		return core.ResolveSuspendBlockersResponse{}, err
 	}
-	result, err := backend.ResolveSuspendBlockers(ctx, sessionID)
+	result, err := backend.ResolveSuspendBlockers(ctx, sessionID, direct)
 	if err != nil {
 		return core.ResolveSuspendBlockersResponse{}, err
 	}
 	if result.Failed {
-		return core.ResolveSuspendBlockersResponse{}, newApiError(http.StatusConflict, result.Err)
+		return core.ResolveSuspendBlockersResponse{}, newApiErrorf(http.StatusServiceUnavailable, "the controller could not fix this session's suspend blockers")
 	}
 	return result.Value, nil
 }
