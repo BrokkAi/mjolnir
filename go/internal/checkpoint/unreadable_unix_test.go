@@ -1552,9 +1552,23 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			if err != nil {
 				unreadable("export", err)
 			}
+			// Git cannot compare the index with the disk past a .git file it
+			// cannot open; any other failure of a scan stays Git's.
+			gitFileRefused := !tc.folder && !tc.dangling && !tc.linkBelow
+			bogus := &GitCommand{Arguments: []string{"diff-files", "--no-such-option"}}
+			_, err = gitScanTracked(fileGit{}, r.checkout, bogus, "probe")
+			if _, ok := errors.AsType[*unreadableCheckoutError](err); ok != gitFileRefused || err == nil {
+				t.Errorf("failed tracked scan: error %v, want unreadable %t", err, gitFileRefused)
+			}
+			_, err = gitScanWorktree(fileGit{}, r.checkout, bogus, "probe")
+			if _, ok := errors.AsType[*unreadableCheckoutError](err); ok || err == nil {
+				t.Errorf("failed scan: error %v, want Git's failure", err)
+			}
 			if !tc.dangling {
 				// The retained-files preview of a checkout that stays in
-				// place names the submodule it could not read.
+				// place names the submodule it could not read, and still
+				// lists the checkout's own untracked files.
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "parent-note.txt"), []byte("kept\n"), 0o644))
 				snapGit(r.checkout, "remote", "rename", "origin", "kept")
 				inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
 				inventories, err := SessionInventory(fileGit{}, inputs)
@@ -1567,6 +1581,9 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 				})
 				if !kept.InPlaceOnly || len(named) != 1 {
 					t.Errorf("retained preview notices %q, want sub named once", kept.Notices)
+				}
+				if !slices.ContainsFunc(kept.Untracked, func(path UntrackedPath) bool { return path.Path == "parent-note.txt" }) {
+					t.Errorf("retained preview untracked %v, want parent-note.txt", kept.Untracked)
 				}
 				snapGit(r.checkout, "remote", "rename", "kept", "origin")
 				restore()
@@ -1608,5 +1625,42 @@ func TestTheRetainedPreviewNamesEachUnreadableSubmoduleOnce(t *testing.T) {
 		if len(named) != 1 {
 			t.Errorf("notices %q, want %s named once", notices, path)
 		}
+	}
+}
+
+// Git's checks open HEAD in a .git folder, but a pipe there would block the
+// check until something writes to it, so only a regular file is opened.
+func TestASubmoduleGitFolderWhoseHEADIsAPipeIsCheckedPromptly(t *testing.T) {
+	for _, link := range []bool{false, true} {
+		t.Run(fmt.Sprintf("link=%t", link), func(t *testing.T) {
+			checkout := t.TempDir()
+			gitDir := filepath.Join(checkout, "sub", ".git")
+			for _, folder := range []string{"objects", "refs"} {
+				snapMustDo(os.MkdirAll(filepath.Join(gitDir, folder), 0o755))
+			}
+			head := filepath.Join(gitDir, "HEAD")
+			if link {
+				snapMustDo(unix.Mkfifo(filepath.Join(checkout, "pipe"), 0o644))
+				snapMustDo(os.Symlink(filepath.Join(checkout, "pipe"), head))
+			} else {
+				snapMustDo(unix.Mkfifo(head, 0o644))
+			}
+			done := make(chan error, 1)
+			go func() {
+				checkedOut, err := submoduleCheckedOut(checkout, "sub")
+				if err == nil && !checkedOut {
+					err = errors.New("not checked out")
+				}
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the check blocked on the pipe")
+			}
+		})
 	}
 }

@@ -186,17 +186,23 @@ func submoduleCheckedOut(checkout string, link string) (bool, error) {
 	return false, err
 }
 
-// unreadableSubmodules names the submodules of checkout that
-// submoduleCheckedOut finds unreadable, or is nil when it finds none or the
-// index cannot be listed.
-func unreadableSubmodules(runner GitCommandRunner, checkout string) *unreadableCheckoutError {
+// unreadableGitFiles names the submodules of checkout whose .git is a file,
+// or leads to one, that Git cannot open, or is nil when there are none or
+// the index cannot be listed. Git cannot scan the checkout past one. A .git
+// folder that cannot be read does not stop the scan; the submodule checks
+// report it.
+func unreadableGitFiles(runner GitCommandRunner, checkout string) *unreadableCheckoutError {
 	links, err := gitlinks(runner, checkout)
 	if err != nil {
 		return nil
 	}
 	var folders, problems []string
 	for _, link := range links {
-		_, err := submoduleCheckedOut(checkout, link)
+		info, err := openGitEntry(gitJoin(checkout, gitJoin(link, ".git")))
+		if !errors.Is(err, fs.ErrPermission) || info == nil || !info.Mode().IsRegular() {
+			continue
+		}
+		_, err = submoduleCheckedOut(checkout, link)
 		if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok {
 			folders = append(folders, problem.Folders...)
 			problems = append(problems, problem.Problems)

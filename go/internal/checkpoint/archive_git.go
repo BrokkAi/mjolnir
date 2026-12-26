@@ -2965,35 +2965,46 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 // reads Git makes before it takes the folder holding it for a checkout: it
 // opens a .git file, and in a .git folder opens HEAD and searches objects and
 // refs, as Git's is_git_directory does. Git cannot tell what a .git it cannot
-// read holds, so a refused read is returned, wrapping fs.ErrPermission. Any
-// other failure of those reads is left to the Git command that follows.
+// read holds, so a refused read is returned, wrapping fs.ErrPermission, with
+// the metadata of the .git. Any other failure of those reads is left to the
+// Git command that follows. Only a regular file is opened, so a pipe cannot
+// block the check.
 func openGitEntry(path string) (fs.FileInfo, error) {
 	info, err := os.Stat(path)
 	if err != nil {
 		return nil, err
 	}
-	var opened, searched []string
+	opened := path
+	var searched []string
 	switch {
 	case info.Mode().IsRegular():
-		opened = []string{path}
 	case info.IsDir():
-		opened = []string{filepath.Join(path, "HEAD")}
+		opened = filepath.Join(path, "HEAD")
+		head, err := os.Stat(opened)
+		if errors.Is(err, fs.ErrPermission) {
+			return info, err
+		}
+		if err != nil || !head.Mode().IsRegular() {
+			opened = ""
+		}
 		searched = []string{filepath.Join(path, "objects"), filepath.Join(path, "refs")}
+	default:
+		return info, nil
 	}
-	for _, name := range opened {
-		file, err := os.Open(name)
+	if opened != "" {
+		file, err := os.Open(opened)
 		if err == nil {
 			err = file.Close()
 		}
 		if errors.Is(err, fs.ErrPermission) {
-			return nil, err
+			return info, err
 		}
 	}
 	for _, folder := range searched {
 		// Looking up "." in a folder needs only search permission, which
 		// is what Git asks for.
 		if _, err := os.Stat(folder + string(filepath.Separator) + "."); errors.Is(err, fs.ErrPermission) {
-			return nil, err
+			return info, err
 		}
 	}
 	return info, nil
@@ -4167,18 +4178,13 @@ func (e *unreadableCheckoutError) Error() string {
 }
 
 // Git can skip files on success and only warn. Filters and configuration
-// write to stderr too, so callers check what a warning means. Git stops at a
-// submodule whose .git file it cannot read, even one it is told to ignore, so
-// a failed scan reports such a submodule as unreadable.
+// write to stderr too, so callers check what a warning means.
 func gitScanWorktree(runner GitCommandRunner, checkout string, command *GitCommand, action string) (GitOutput, error) {
 	scan := *command
 	scan.Arguments = append([]string{"-c", "core.fsmonitor=false"}, command.Arguments...)
 	output, err := runner.Run(checkout, &scan)
 	if err == nil && output.Status != 0 {
 		err = gitFailure(action, &output)
-		if unreadable := unreadableSubmodules(runner, checkout); unreadable != nil {
-			err = unreadable
-		}
 	}
 	return output, err
 }
@@ -4252,8 +4258,17 @@ type trackedChange struct {
 // index is also looked up here. One that still cannot be looked up names the
 // folder that hides it. Git skips a file marked skip-worktree or
 // assume-unchanged, so they are not looked up.
+//
+// Comparing the index with the disk, Git stops at a submodule whose .git
+// file it cannot open, even one it is told to ignore. A failed scan reports
+// such a submodule as unreadable instead.
 func gitScanTracked(runner GitCommandRunner, checkout string, command *GitCommand, action string) (trackedScan, error) {
 	output, err := gitScanWorktree(runner, checkout, command, action)
+	if err != nil && output.Status != 0 {
+		if unreadable := unreadableGitFiles(runner, checkout); unreadable != nil {
+			err = unreadable
+		}
+	}
 	scan := trackedScan{GitOutput: output}
 	if err != nil || len(bytes.TrimSpace(output.Stderr)) == 0 {
 		return scan, err
@@ -4262,6 +4277,11 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 	// record tagged C. The change check can run a filter, so only the output
 	// counts.
 	listing, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "--modified", "-z"}, Env: command.Env}, action)
+	if err != nil && listing.Status != 0 {
+		if unreadable := unreadableGitFiles(runner, checkout); unreadable != nil {
+			err = unreadable
+		}
+	}
 	if err != nil {
 		return trackedScan{}, err
 	}
