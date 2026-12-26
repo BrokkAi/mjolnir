@@ -518,16 +518,20 @@ func workerExitRecordCommand(locator *core.TargetsTargetLocator, workerRoot, nam
 
 // WorkerRecoveryRecordsCommand reads a POSIX worker root's ownership marker for
 // recovery. It prints `present` and a line break, then the marker, then the
-// peer metadata when there is any, or `absent` when the root provably has no
-// marker. Older workers wrote no peer metadata, so a missing one never fails
-// the read, but one that is there and cannot be read does (#3117). Any other
-// outcome exits non-zero, and a command that never ran prints neither answer
-// (#3052).
+// JSON string "present" and the peer metadata's bytes, or "absent" when the
+// root provably has no peer metadata; or it prints `absent` when the root
+// provably has no marker. Older workers wrote no peer metadata, so a missing
+// one never fails the read, but one that is there and cannot be read, or whose
+// absence cannot be proven, does (#3117). Any other outcome exits non-zero,
+// and a command that never ran prints neither answer (#3052).
+// core.WorkerRecoveryRecords gives the same records on Windows.
 func WorkerRecoveryRecordsCommand(locator *core.TargetsTargetLocator, workerRoot string) core.CommandSpec {
 	marker := workerRoot + "/ownership.json"
-	script := "marker=" + core.PosixQuote(marker) + "; peer=" + core.PosixQuote(workerRoot+"/"+core.WorkerPeerFile) + "; " +
-		"if [ -e \"$marker\" ]; then printf 'present\\n'; cat -- \"$marker\" || exit 1; " +
-		"if [ -e \"$peer\" ]; then cat -- \"$peer\" || exit 1; fi; exit 0; fi; " +
+	peer := workerRoot + "/" + core.WorkerPeerFile
+	script := "marker=" + core.PosixQuote(marker) + "; peer=" + core.PosixQuote(peer) + "; " +
+		"if [ -e \"$marker\" ]; then printf 'present\\n'; cat -- \"$marker\" || exit 1; printf '\\n'; " +
+		"if [ -e \"$peer\" ]; then printf '\"present\"\\n'; cat -- \"$peer\" || exit 1; exit 0; fi; " +
+		provePathAbsent(peer, `"absent"`) + " exit 1; fi; " +
 		provePathAbsent(marker, "absent") + " exit 1"
 	return core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", script}).
 		WithPurpose("read worker ownership marker")

@@ -47,30 +47,24 @@ func TestWindowsProbeListsRecoveryMarkersAndReadsOwnership(t *testing.T) {
 	if strings.TrimSpace(listed) != marker {
 		t.Fatalf("markers = %q, want %q", listed, marker)
 	}
+	// The helper reads the files as the POSIX probe does, saying whether
+	// peer.json is there, and leaves decoding them to the controller.
 	ownership, err := captureWindowsProbe(t, workerCommandWindowsProbe{root: root, mode: "ownership"})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || ownership != "{\"version\":1}\n\"absent\"\n" {
+		t.Fatalf("ownership = %q, err = %v", ownership, err)
 	}
-	if ownership != `{"version":1}` {
-		t.Fatalf("ownership = %q", ownership)
-	}
-	if err := os.WriteFile(filepath.Join(root, "peer.json"), []byte(`{"session_id":"a"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	both, err := captureWindowsProbe(t, workerCommandWindowsProbe{root: root, mode: "ownership"})
-	if err != nil || both != `{"version":1}{"session_id":"a"}` {
-		t.Fatalf("ownership and peer metadata = %q, err = %v", both, err)
-	}
-	// The helper reads the metadata as `cat` does on POSIX, and leaves
-	// decoding it to the controller. Metadata that is there but cannot be
-	// read fails the read rather than passing for missing (#3117).
 	peer := filepath.Join(root, "peer.json")
-	if err := os.WriteFile(peer, []byte(`{"session_id":`), 0o600); err != nil {
-		t.Fatal(err)
+	for _, contents := range []string{`{"session_id":"a"}`, `{"session_id":`, ""} {
+		if err := os.WriteFile(peer, []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		both, err := captureWindowsProbe(t, workerCommandWindowsProbe{root: root, mode: "ownership"})
+		if err != nil || both != "{\"version\":1}\n\"present\"\n"+contents {
+			t.Fatalf("ownership beside peer metadata %q = %q, err = %v", contents, both, err)
+		}
 	}
-	if torn, err := captureWindowsProbe(t, workerCommandWindowsProbe{root: root, mode: "ownership"}); err != nil || torn != `{"version":1}{"session_id":` {
-		t.Fatalf("ownership beside torn metadata = %q, err = %v", torn, err)
-	}
+	// Metadata that is there but cannot be read fails the read rather than
+	// passing for missing (#3117).
 	if err := os.Remove(peer); err != nil {
 		t.Fatal(err)
 	}

@@ -573,7 +573,7 @@ case "$*" in
 		t.Helper()
 		if marked {
 			if err := os.WriteFile(marker, fmt.Appendf(nil,
-				`{"version":3,"workspace_id":"default","session_id":%[1]q,"profile_id":"codex","bundle_id":"project","target_template_id":"old-name","instance_id":%[2]q}{"session_id":%[1]q,"orchestrator":false,"oracle":false}`,
+				`{"version":3,"workspace_id":"default","session_id":%[1]q,"profile_id":"codex","bundle_id":"project","target_template_id":"old-name","instance_id":%[2]q}`+"\n\"present\"\n"+`{"session_id":%[1]q,"orchestrator":false,"oracle":false}`,
 				sessionID, instance), 0o666); err != nil {
 				t.Fatal(err)
 			}

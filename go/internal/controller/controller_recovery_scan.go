@@ -2095,10 +2095,11 @@ func readRecoveryOwnership(template core.TargetTemplate, candidate *core.Recover
 // command reads both, since a scan does this for every worker. present is
 // false only when the target answered that the root has no marker. A read that
 // did not answer, or a marker that cannot be decoded or names another session,
-// is an error: neither says the worker has no marker (#3052). Older workers
-// wrote no peer metadata, but metadata that is there and cannot be decoded or
-// names another session is an error too, not a reason to guess the workspace
-// (#3117). backend only has to reach the host: a bare SSH worker's workspace
+// is an error: neither says the worker has no marker (#3052). After the
+// marker, the target answers whether the root has peer metadata. Older workers
+// wrote none, but metadata that is there and cannot be decoded, even an empty
+// file, or names another session is an error too, not a reason to guess the
+// workspace (#3117). backend only has to reach the host: a bare SSH worker's workspace
 // is not known yet.
 func readRecoveryMarker(backend *core.TargetsTargetLocator, root, sessionID string, executor core.CommandExecutor) (marker core.WorkerOwnership, workspace *string, present bool, err error) {
 	var data []byte
@@ -2136,12 +2137,22 @@ func readRecoveryMarker(backend *core.TargetsTargetLocator, root, sessionID stri
 	if marker.Version < 1 || marker.Version > core.WorkerOwnershipVersion || marker.SessionID != sessionID {
 		return core.WorkerOwnership{}, nil, false, l10n.NewError("the ownership marker names session %q at version %d", marker.SessionID, marker.Version)
 	}
-	var peer core.WorkerPeerInfo
-	err = records.Decode(&peer)
-	if errors.Is(err, io.EOF) {
+	var peerAnswer string
+	if err := records.Decode(&peerAnswer); err != nil || peerAnswer != "present" && peerAnswer != "absent" {
+		return core.WorkerOwnership{}, nil, false, l10n.NewError("unexpected ownership marker response %s", core.RustDebugString(core.LossyUTF8(data)))
+	}
+	if peerAnswer == "absent" {
+		if !errors.Is(records.Decode(new(json.RawMessage)), io.EOF) {
+			return core.WorkerOwnership{}, nil, false, l10n.NewError("unexpected ownership marker response %s", core.RustDebugString(core.LossyUTF8(data)))
+		}
 		return marker, nil, true, nil
 	}
-	if err != nil {
+	var peer core.WorkerPeerInfo
+	if err := records.Decode(&peer); err != nil {
+		if errors.Is(err, io.EOF) {
+			// The file is there and empty.
+			err = io.ErrUnexpectedEOF
+		}
 		return core.WorkerOwnership{}, nil, false, l10n.NewError("the worker's peer.json is not valid: %s", err)
 	}
 	if !errors.Is(records.Decode(new(json.RawMessage)), io.EOF) {
