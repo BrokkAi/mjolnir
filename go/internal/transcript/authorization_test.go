@@ -101,6 +101,27 @@ func TestEvidenceKeepsTheNewestUserWindowAndMarksOmittedAssistantContext(t *test
 	}
 }
 
+// A prompt is read as written, so one that only resets a colour is raw
+// bytes that draw nothing. It must not use the user budget and push the real
+// instruction out, and a long one must not pass as text because trimming adds
+// a visible marker.
+func TestEvidenceSkipsPromptsThatDrawNothingBeforeTheBudget(t *testing.T) {
+	invisible := strings.Repeat("\x1b[0m", 1000)
+	messages := [][2]string{{"user", "Implement the parser."}}
+	for range 9 {
+		messages = append(messages, [2]string{"user", invisible})
+	}
+	messages = append(messages, [2]string{"user", strings.Repeat("\x1b[0m\u202c", 1000)}, [2]string{"assistant", "Shall I commit?"})
+	s := authorizationSession(messages)
+	e, err := Evidence(&s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.Messages) != 2 || e.Messages[0].Text != "Implement the parser." || e.AssistantHistoryOmitted {
+		t.Fatalf("evidence %+v", e)
+	}
+}
+
 func TestEvidenceExcludesGeneratedInputAndPriorContext(t *testing.T) {
 	s := authorizationSession([][2]string{
 		{"user", "Old authorization"},

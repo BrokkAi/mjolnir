@@ -14,19 +14,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// promptHistoryText is a prompt as prompt history stores it: drawn, because
-// the history is searched by the words a reader sees and the viewer draws it
-// as it is. It reports false for a prompt that draws nothing, which is not
-// stored.
-func promptHistoryText(text string) (string, bool) {
-	drawn := core.SanitizeTerminalText(text)
-	return drawn, strings.TrimSpace(drawn) != ""
-}
-
 // RecordUserPrompt synchronously records a person's prompt under its session's
 // project. Retries with the same command ID do not create another entry.
 func RecordUserPrompt(sessionID, commandID, text string) error {
-	if _, ok := promptHistoryText(text); !ok {
+	if core.VisibleTextBlank(text) {
 		return nil
 	}
 	return submitPromptHistory(context.Background(), "record_user_prompt", queuedPromptHistory{
@@ -47,7 +38,7 @@ func recordUserPromptTo(path, sessionID, commandID, text string) error {
 }
 
 func recordUserPromptWithConn(conn *Connection, sessionID, commandID, text string) error {
-	if _, ok := promptHistoryText(text); !ok {
+	if core.VisibleTextBlank(text) {
 		return nil
 	}
 	tx, err := conn.BeginWith(TransactionImmediate)
@@ -70,7 +61,7 @@ func recordUserPromptWithConn(conn *Connection, sessionID, commandID, text strin
 }
 
 func RecordAbandonedPrompt(sessionID, bundleID, text string) error {
-	if _, ok := promptHistoryText(text); !ok {
+	if core.VisibleTextBlank(text) {
 		return nil
 	}
 	return submitPromptHistory(context.Background(), "record_abandoned_prompt", queuedPromptHistory{
@@ -95,7 +86,7 @@ func recordPromptTextTo(path, sessionID, bundleID string, commandID *string, tex
 }
 
 func recordPromptTextWithConn(conn *Connection, sessionID, bundleID string, commandID *string, text string) error {
-	if _, ok := promptHistoryText(text); !ok {
+	if core.VisibleTextBlank(text) {
 		return nil
 	}
 	tx, err := conn.BeginWith(TransactionImmediate)
@@ -109,11 +100,11 @@ func recordPromptTextWithConn(conn *Connection, sessionID, bundleID string, comm
 	return tx.Commit()
 }
 
+// recordPromptTextInTransaction stores the prompt as written, because recall
+// puts it back in the composer; a prompt that draws nothing is skipped before
+// this. Search and previews read the same text, so they do not match across
+// escape sequences or bidirectional marks (#3039).
 func recordPromptTextInTransaction(tx *Transaction, sessionID, bundleID string, commandID *string, text string) error {
-	text, ok := promptHistoryText(text)
-	if !ok {
-		return nil
-	}
 	submittedAt := core.FormatChronoRFC3339(time.Now())
 	canonicalBundle, err := sessionProjectID(tx, sessionID, bundleID)
 	if err != nil {
