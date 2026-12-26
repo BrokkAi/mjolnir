@@ -48,7 +48,7 @@ func TestWindowsMissingInstalledWorkerCannotSettleStartupFailure(t *testing.T) {
 			return core.CommandOutput{}, nil
 		case "check for an installed worker":
 			// where.exe finds no hel.exe in the root.
-			return core.CommandOutput{Status: 1}, nil
+			return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 		}
 		// What the host answers for a command whose program is missing.
 		return core.CommandOutput{Status: 1}, nil

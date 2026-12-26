@@ -32,7 +32,7 @@ type SetupOperations interface {
 	CheckAvailability(ctx context.Context) error
 	HostCapacity(ctx context.Context) ([]core.HostCapacityRow, error)
 	RefreshCapacity(ctx context.Context) error
-	RefreshQuota(ctx context.Context) error
+	RefreshQuota(ctx context.Context, requestID string) (*client.QuotaRefreshReceipt, error)
 	SetQuotaPreferred(ctx context.Context, request client.SetQuotaPreferredRequest) error
 	ProbeQuotaProfiles(ctx context.Context, request client.ProbeQuotaProfilesRequest) error
 	SubagentOptions(ctx context.Context, request client.SubagentOptionsRequest) (core.SubagentOptions, error)
@@ -286,22 +286,47 @@ func refreshCapacity(ctx context.Context, state *serverState, r *http.Request) (
 	})
 }
 
+// validateQuotaRequestID refuses an ID a client could not have made by the
+// rules of every other ID in the API. "" is no ID.
+func validateQuotaRequestID(id string) error {
+	if id == "" {
+		return nil
+	}
+	return validatePublicIDField("request_id", id)
+}
+
 func refreshQuota(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	backend, err := dashboardBackend(state)
 	if err != nil {
 		return nil, err
 	}
+	// An older client sends no query, so none means no request ID.
+	query, err := ExtractQuery[client.RefreshQuotaQuery](r, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateQuotaRequestID(query.RequestID); err != nil {
+		return nil, err
+	}
 	return runAdmittedMutation(ctx, state, "quota refresh", func(ctx context.Context) (*Response, error) {
-		if err := backend.RefreshQuota(ctx); err != nil {
+		receipt, err := backend.RefreshQuota(ctx, query.RequestID)
+		if err != nil {
 			return nil, err
 		}
-		return JSONResponse(http.StatusOK, nil), nil
+		response := JSONResponse(http.StatusOK, nil)
+		if receipt != nil {
+			receipt.WriteHeader(response.Header)
+		}
+		return response, nil
 	})
 }
 
 func probeQuotaProfiles(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	request, err := ExtractJSON[client.ProbeQuotaProfilesRequest](r, false)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateQuotaRequestID(request.RequestID); err != nil {
 		return nil, err
 	}
 	backend, err := dashboardBackend(state)

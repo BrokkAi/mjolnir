@@ -6752,6 +6752,27 @@ PRAGMA user_version=%[1]d;`, startupRefusalWordsRevision)); err != nil {
 		}
 	}
 
+	// Compatible: the index changes only an access path. Older builds do not
+	// name it, and SQLite maintains it on their writes.
+	if version < unplacedWorkersIndexRevision {
+		if err := func() error {
+			tx, err := connection.BeginWith(TransactionImmediate)
+			if err != nil {
+				return err
+			}
+			defer tx.Rollback()
+			if _, err := tx.Exec(fmt.Sprintf(`CREATE INDEX IF NOT EXISTS environment_workers_unplaced
+    ON environment_workers(kind, target_template_id) WHERE machine_id IS NULL;
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
+				return err
+			}
+			return tx.Commit()
+		}(); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
