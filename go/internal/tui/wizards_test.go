@@ -9356,13 +9356,39 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	if !ok || *move.ProfileID != "codex-2" || *move.TargetTemplateID != "podman" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
 		t.Fatalf("preparation %#v", move)
 	}
+	// The draw names the size and directories the Move is prepared with, and
+	// a change to either on Review draws again.
+	if draw.Request.AdditionalMounts == nil || !slices.Equal(*draw.Request.AdditionalMounts, *move.AdditionalMounts) ||
+		!reflect.DeepEqual(draw.Request.ResourceAllocation, move.ResourceAllocation) || draw.Request.ClearResourceAllocation != move.ClearResourceAllocation {
+		t.Fatalf("draw %#v is not for the Move %#v", draw.Request, move.MoveSelection)
+	}
+	size := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	w.resourceAllocation = size
+	action, _ := d.TakePrerequisiteCheck()
+	resized, ok := action.(DashboardActionSelectProviderProfile)
+	if !ok || resized.Request.ResourceAllocation != size || w.step != WizardStepReview {
+		t.Fatalf("a new size did not redraw: step %v action %#v", w.step, action)
+	}
+	move, ok = d.ApplyProviderProfileSelection(resized.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	if !ok || move.ResourceAllocation != size {
+		t.Fatalf("resized preparation %#v", move)
+	}
+	w.resourceAllocation = nil
+	action, _ = d.TakePrerequisiteCheck()
+	resized, ok = action.(DashboardActionSelectProviderProfile)
+	if !ok || resized.Request.ResourceAllocation != nil {
+		t.Fatalf("clearing the size did not redraw: %#v", action)
+	}
+	if _, ok := d.ApplyProviderProfileSelection(resized.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+		t.Fatal("the redraw for the unchanged size did not prepare")
+	}
 	// Removing the last directory redraws in place on Review.
 	w.form.Focus(WizardControlReviewAttachments)
 	readyKey(d, key(tea.KeyDelete))
 	if w.step != WizardStepReview || len(w.mounts.mounts) != 0 || w.picker.profile.ID != "codex-2" {
 		t.Fatalf("after removal: step %v, mounts %v, profile %q", w.step, w.mounts.mounts, w.picker.profile.ID)
 	}
-	action, _ := d.TakePrerequisiteCheck()
+	action, _ = d.TakePrerequisiteCheck()
 	draw, ok = action.(DashboardActionSelectProviderProfile)
 	if w.step != WizardStepReview || !ok || draw.Request.HasAdditionalMounts {
 		t.Fatalf("redraw without the removed directory %#v", draw)

@@ -856,6 +856,7 @@ func isNotFound(err error) bool {
 // Vibe always uses the managed pin on bare targets.
 func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[string]string) (bool, error) {
 	home, hasHome := core.LookupEnvironment(environment, "HOME")
+	home = core.LocalDirectory(home)
 	var command string
 	switch harness {
 	case core.HarnessKindKimi:
@@ -898,7 +899,7 @@ func targetNativeHarnessIsAvailable(harness core.HarnessKind, environment map[st
 	if harness == core.HarnessKindGrok {
 		var homes []string
 		if grokHome, _ := core.LookupEnvironment(environment, "GROK_HOME"); grokHome != "" {
-			homes = append(homes, grokHome)
+			homes = append(homes, core.LocalDirectory(grokHome))
 		}
 		if hasHome {
 			homes = append(homes, filepath.Join(home, ".grok"))

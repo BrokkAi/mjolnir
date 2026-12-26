@@ -115,13 +115,19 @@ func TestGoldenMailboxBrowserTranscript(t *testing.T) {
 	wordedNotice := core.ChatEntryPlain(5, core.ChatRoleSystem, words.English())
 	wordedNotice.Words = &words
 	// Since the list kept its words too, its labels and the line that says
-	// it was cut are worded as well.
+	// it was cut are worded as well, and so are the headings of the
+	// synthesis, which its reviewers' outcomes word.
+	first, second := l10n.Msg("Reviewer %d (session %s)", 1, "alpha"), l10n.Msg("Reviewer %d (session %s)", 2, "beta")
+	synthesis := review.SynthesisOf([]core.ReviewerOutcomeSlot{
+		{Role: "reviewer-1", Outcome: core.ReviewVerdictFindings{Label: &first, Synthesis: first.English() + "\n[P2] Keep the mailbox order\nacross a restart"}},
+		{Role: "reviewer-2", Outcome: core.ReviewFailureOf(l10n.Msg("%s: %s", second, l10n.Msg("%s", "harness exited")))},
+	})
 	listed := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
 		review.DeclinedNotice([]review.Declined{
 			{Finding: review.Bounded{Head: "[P2] Keep the existing mailbox ordering\nacross a live update"}, Reason: review.Bounded{Head: "The current order is intentional."}},
 			{Finding: review.Bounded{Head: "[P3] 支持 Unicode and <script>literal text</script>"}, Reason: review.Bounded{Head: "This is outside the requested scope."}},
 		}, 168),
-		"review-19", "Review findings.", "/workspace/mjolnir: abc123..def456 (tree 789abc)\n")
+		"review-19", synthesis.Within(16*1024, l10n.Msg("…[overridden findings truncated]…")), "/workspace/mjolnir: abc123..def456 (tree 789abc)\n")
 	listedNotice := core.ChatEntryPlain(6, core.ChatRoleSystem, listed.English())
 	listedNotice.Words = &listed
 	// A finding cut before it was stored ends in the line that says so, in

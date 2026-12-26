@@ -56,8 +56,9 @@ type QuotaPublication struct {
 type NoticePublication struct {
 	// Incarnation is the daemon that published Notices. Every daemon numbers
 	// its notices from one (wiretypes.RuntimeNoticeCursor).
-	Incarnation string
-	Notices     []wiretypes.RuntimeNotice
+	Incarnation       string
+	Notices           []wiretypes.RuntimeNotice
+	CreationNoticeIDs []uint64
 }
 
 // QuotaCycles is how many quota cycles one daemon has finished. Every daemon

@@ -319,8 +319,10 @@ func GitlinkPaths(listed []byte) ([]string, error) {
 // retained files cannot block a suspend on a stale submodule Git directory.
 func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, notices *[]string) ([]string, error) {
 	paths, err := untrackedPaths(runner, checkout)
-	// Submodules whose .git file Git cannot open, which the scan already
-	// named, are not looked up again. The scan names no other submodule.
+	// The scan names each folder it could not search and each submodule
+	// whose .git file Git cannot open. A submodule at or below one of them
+	// is not looked up again: the lookup would fail on the same folder and
+	// name it a second time.
 	var named []string
 	if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok {
 		*notices = append(*notices, problem.Error())
@@ -333,7 +335,7 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, noti
 		return nil, err
 	}
 	for _, link := range links {
-		if slices.Contains(named, link) {
+		if slices.ContainsFunc(named, func(folder string) bool { return checkpointPathStartsWith(link, folder) }) {
 			continue
 		}
 		checkedOut, err := submoduleCheckedOut(checkout, link)
