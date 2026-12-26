@@ -48,6 +48,61 @@ func startupTestRemaining(t *testing.T) []string {
 	return remaining
 }
 
+// Hard-won: #2996: steps that older builds left behind deleted sessions stayed for good, and every start read them.
+func TestStepsLeftByDeletedSessionsAreRemovedInBatches(t *testing.T) {
+	const child = "MJ_TEST_STARTUP_ORPHANS"
+	if _, ok := os.LookupEnv(child); !ok {
+		root := t.TempDir()
+		targets.NewIsolatedTest(targets.TestName(
+			"mj_store::database::startup::tests",
+			"TestStepsLeftByDeletedSessionsAreRemovedInBatches",
+		)).
+			Env(child, "1").
+			IsolatedStore(root).
+			Run(t)
+		return
+	}
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	live := session("live", "project")
+	dtOK(t, SaveSession(&live))
+	raw := dtRaw(t, DatabasePath())
+	dtMust(raw.Exec(`INSERT INTO startup_steps(session_id,group_id,command_id,step_json,phase)
+             VALUES ('gone-1','a','gone-done','{}','done'),
+                    ('gone-1','a','gone-failed','{}','failed'),
+                    ('gone-1','a','gone-dismissed','{}','dismissed'),
+                    ('gone-2',NULL,'gone-pending','{}','pending'),
+                    ('gone-2',NULL,'gone-receipt','{"Prompt":{"prompt":[]}}','done'),
+                    ('zz-gone','c','last-gone','{}','done')`))
+	// An existing session with far more steps than one batch may touch.
+	dtMust(raw.Exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<50)
+             INSERT INTO startup_steps(session_id,command_id,step_json,phase)
+             SELECT 'live','live-'||i,'{"Prompt":{"prompt":[]}}','done' FROM n`))
+	after := ""
+	for batch, want := range []struct {
+		next    string
+		removed int
+		more    bool
+	}{
+		{"", 2, true},       // the budget ends inside gone-1
+		{"gone-1", 1, true}, // the rest of gone-1, then gone-2 has no budget left
+		{"live", 1, true},   // gone-2 keeps its unfinished step, and one seek passes live
+		{"zz-gone", 1, false},
+	} {
+		next, removed, more, err := PruneOrphanedStartupSteps(after, 3)
+		dtOK(t, err)
+		if next != want.next || removed != want.removed || more != want.more {
+			t.Fatalf("batch %d = (%q, %d, %v), want %+v", batch, next, removed, more, want)
+		}
+		after = next
+	}
+	remaining := startupTestRemaining(t)
+	// An unfinished step is recovery's to settle, whatever its session.
+	if len(remaining) != 51 || remaining[0] != "gone-pending" || slices.Contains(remaining, "last-gone") {
+		t.Fatalf("remaining steps = %v", remaining)
+	}
+}
+
 func TestSettledStepsLeaveTheTableOnceNothingWillReadThem(t *testing.T) {
 	const child = "MJ_TEST_STARTUP_PRUNING"
 	if _, ok := os.LookupEnv(child); !ok {

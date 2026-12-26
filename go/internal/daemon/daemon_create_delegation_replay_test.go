@@ -130,6 +130,13 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 	if _, err := runtime.SelectProviderProfile(t.Context(), request); err == nil {
 		t.Fatal("reviewer selection accepted a provider with no eligible harness")
 	}
+	// A new session's previous account is a preference: one from another
+	// provider is drawn again within the selected provider, where the
+	// two-repository project leaves only Muse Code native.
+	fresh := client.ProviderProfileSelectionRequest{Provider: museProvider, ProfileID: &wrong, BundleID: "project"}
+	if got, err := runtime.SelectProviderProfile(t.Context(), fresh); err != nil || got != "muse-native" {
+		t.Fatalf("new-session pin from another provider = %q, %v; want muse-native", got, err)
+	}
 }
 
 func TestProviderSelectionAllowsMjolnirGuardianOnRawHosts(t *testing.T) {

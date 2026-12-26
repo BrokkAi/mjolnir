@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -181,17 +182,67 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 			profileDirectory := t.TempDir()
 			controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileDirectory)
 			loss := preflightClassifyLoss(t, controller, sessionID, &RefusingExecutor{Value: "unexpected source probe"})
-			_, err = store.WorkerTestScopeAsync(ctx, sessionID, func(ctx context.Context) preflightResumeOutcome {
-				materialized, err := controller.ResumeSessionWithConfirmedLoss(
-					ctx, sessionID, "codex", "podman", store.SessionResumeOptions{}, nil, loss,
-					&RefusingExecutor{Value: "unexpected source probe"}, func() {},
-					nil,
-					LifecycleWorker{},
-				)
-				return preflightResumeOutcome{materialized: materialized, err: err}
-			}).unpack()
-			if err == nil || !strings.Contains(alternateErrorText(err), "no captured Git") {
-				t.Fatalf("%v", err)
+			preflight := func() error {
+				_, err := controller.PreflightResumeRepositorySourcesWithToken(
+					sessionID, "podman", nil, &RefusingExecutor{Value: "unexpected source probe"})
+				return err
+			}
+			resume := func() error {
+				_, err := store.WorkerTestScopeAsync(ctx, sessionID, func(ctx context.Context) preflightResumeOutcome {
+					materialized, err := controller.ResumeSessionWithConfirmedLoss(
+						ctx, sessionID, "codex", "podman", store.SessionResumeOptions{}, nil, loss,
+						&RefusingExecutor{Value: "unexpected source probe"}, func() {},
+						nil,
+						LifecycleWorker{},
+					)
+					return preflightResumeOutcome{materialized: materialized, err: err}
+				}).unpack()
+				return err
+			}
+			// While the session also records an archive, that archive might
+			// restore it, so neither preflight nor Resume refuses for good:
+			// not when the archive fails to verify, nor when it verifies but
+			// the newer mirror outranks it.
+			snapshot, err := checkpoint.CollectGitMetadataSnapshot(checkpoint.SystemGit{}, checkout, &checkpoint.GitCollectionSpec{
+				ID:                  HostCheckoutRepository,
+				RelativeDestination: "source",
+				History:             checkpoint.GitHistoryModeNoBundle{},
+				OriginOverride:      nil,
+			})
+			requireNoError(t, err)
+			historyOnlyArchive := WriteCheckpointArchiveInput(t.TempDir(), sessionID, CheckpointArchiveInput(sessionID, 0, []checkpoint.RepositorySnapshot{snapshot}, nil))
+			historyOnlyArchive.CreatedAt = "2020-01-01T00:00:00Z"
+			unreadable := checkpointMetadata
+			unreadable.ArchivePath = filepath.Join(archiveDirectory, "unreadable.tar")
+			for _, archive := range []struct {
+				name     string
+				metadata core.CheckpointMetadata
+			}{{"unreadable archive", unreadable}, {"outranked history-only archive", historyOnlyArchive}} {
+				controller.State.Sessions.GetMut(sessionID).Checkpoint = &archive.metadata
+				requireNoError(t, store.SaveState(&controller.State))
+				selected, err := selectRestoreSource(controller.State.Sessions.GetShared(sessionID), &controller.Config, restoreScopeFullRestore, nil)
+				requireNoError(t, err)
+				if _, mirror := selected.Source.(restoreSourceMirror); !mirror {
+					t.Fatalf("%s: selected %T, want the mirror", archive.name, selected.Source)
+				}
+				for what, err := range map[string]error{"preflight": preflight(), "resume": resume()} {
+					if _, refused := core.RefusalOf(err); refused || err == nil {
+						t.Fatalf("%s, %s: want a plain error, got %T: %v", archive.name, what, err, err)
+					}
+				}
+			}
+			controller.State.Sessions.GetMut(sessionID).Checkpoint = nil
+			requireNoError(t, store.SaveState(&controller.State))
+			// Without it, both refuse for good, in the reader's language: a
+			// copy without Git cannot rebuild the lost checkout.
+			for what, err := range map[string]error{"preflight": preflight(), "resume": resume()} {
+				refusal, ok := core.RefusalOf(err)
+				if !ok || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || refusal.Message() != "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work." {
+					t.Fatalf("%s: want final precondition refusal, got %T: %v", what, err, err)
+				}
+				if french := refusal.MessageIn(l10n.For("fr")); !strings.HasPrefix(french, "La copie de travail de cette session est introuvable") {
+					t.Fatalf("%s: French words = %q", what, french)
+				}
 			}
 
 			// A marker alone does not invent an origin or probe the lost path.

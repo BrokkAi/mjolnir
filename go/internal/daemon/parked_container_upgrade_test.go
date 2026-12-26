@@ -520,7 +520,7 @@ func fakeUpgradeEngine(t *testing.T, sessionID, mode string) string {
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	podman, err := os.ReadFile("testdata/container-upgrade.sh")
 	resumeMust(t, err)
-	resumeMust(t, os.WriteFile(filepath.Join(dir, "podman"), podman, 0700))
+	core.InstallScriptOnlyFake(dir, "podman", string(podman))
 	if !slices.Contains([]string{"parked-running", "parked-broken", "parked-fenced", "parked-launching", "parked-settings-late"}, mode) {
 		resumeMust(t, os.WriteFile(filepath.Join(dir, "killed"), nil, 0600))
 	}

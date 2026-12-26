@@ -61,7 +61,7 @@ case "$2" in
 esac
 `, core.WorkerBuildID(), core.WorkerBuildID(), controller.LatchRelayProxyCommand(filepath.Join(os.Getenv("MJ_DATA_DIR"), "relay")), core.WorkerBuildID()))
 	must(os.Remove(path(root + "/hel")))
-	write(root+"/hel", string(read("stand-in")))
+	must(copyExecutable(path("stand-in"), path(root+"/hel")))
 	t.Setenv(core.LatchRelayMaxProtocol, fmt.Sprint(core.RelayProtocolVersion))
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateRunning, false, func(s *core.SessionRecord, config *core.Config) {
 		remote := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix.test"}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
