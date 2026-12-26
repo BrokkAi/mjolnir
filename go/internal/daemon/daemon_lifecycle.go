@@ -1329,6 +1329,12 @@ func (t *lifecycleTask) run() {
 	case lifecycleKindPark, lifecycleKindStartupCleanup:
 		// One that finished anyway left nothing for the replacement.
 		handedOff = result.Err != nil && stoppedForShutdown()
+	case lifecycleKindMove:
+		// A Move that failed once shutdown stopped it left its durable row
+		// unsettled, and the next daemon's recovery resumes it. One that a
+		// person or a failure cancelled first failed on its own, even when
+		// shutdown then stopped its cleanup.
+		handedOff = result.Err != nil && stopped && !cancelled && !cancelledForFailure
 	case lifecycleKindUnpark:
 		// Unpark's last gate check is EndResumableWork("session unpark
 		// launch"), before BeginUnpark and StartWorkerDurably, so a handoff
@@ -1451,7 +1457,11 @@ func (t *lifecycleTask) run() {
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
 	deferredCleanup = deferredCleanup && result.Err == nil
 	if handedOff {
-		slog.Info("lifecycle operation yielded to the replacement daemon", "session_id", sessionID, "kind", kind.logLabel())
+		attrs := []any{"session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference}
+		if outcomeFailed {
+			attrs = append(attrs, "error", outcomeFailure.detail)
+		}
+		slog.Info("lifecycle operation yielded to the replacement daemon", attrs...)
 	} else if outcomeFailed {
 		switch {
 		case !lifecycleWasAccepted && outcomeFailure.refusal != nil && kind == lifecycleKindSuspend:
@@ -1524,15 +1534,8 @@ func (t *lifecycleTask) run() {
 	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted && !unsavedWake {
 		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
-	} else if result.Err == nil && isMove && moved.value.Outcome == "failed" {
-		// The Move carries the sentence it published. A queued
-		// turn starting on the retained worker may have cleared
-		// the session's last_error since.
-		failureNotice = moved.value.PublicWords
-		if failureNotice == nil && moved.value.PublicError != nil {
-			verbatim := l10n.Msg("%s", *moved.value.PublicError)
-			failureNotice = &verbatim
-		}
+	} else if result.Err == nil && isMove {
+		failureNotice = publishedMoveFailure(moved.value)
 	}
 	// Serialize final Move refusal disposition against any late
 	// startup enqueue, including cancellation before source work.

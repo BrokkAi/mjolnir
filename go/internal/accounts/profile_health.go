@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -63,18 +64,6 @@ func ProfileFaultOf(diagnostic *core.TurnDiagnostic) (ProfileFault, bool) {
 	return 0, false
 }
 
-func (f ProfileFault) describe() string {
-	switch f {
-	case ProfileFaultRateLimited:
-		return "rate-limited"
-	case ProfileFaultQuotaExhausted:
-		return "out of quota"
-	case ProfileFaultProviderError:
-		return "failing at the provider"
-	}
-	panic(fmt.Sprintf("unclassified profile fault %d", f))
-}
-
 // TurnHealth is what a finished turn shows about its profile and model:
 // TurnHealthFailed or TurnHealthSucceeded.
 //
@@ -101,11 +90,20 @@ type Unhealthy struct {
 	Message string
 }
 
-// Describe is "rate-limited until 2026-11-18 14:05:00 UTC (exceeded retry
-// limit, ...)". The date is always shown: a weekly reset days away must not
-// read as a time later today.
-func (u *Unhealthy) Describe() string {
-	return fmt.Sprintf("%s until %s (%s)", u.Fault.describe(), u.Until.UTC().Format("2006-01-02 15:04:05 UTC"), u.Message)
+// Describe is "profile codex2 is rate-limited until 2026-11-18 14:05:00 UTC
+// (exceeded retry limit, ...)". The date is always shown: a weekly reset days
+// away must not read as a time later today.
+func (u *Unhealthy) Describe(profileID string) l10n.Message {
+	until := u.Until.UTC().Format("2006-01-02 15:04:05 UTC")
+	switch u.Fault {
+	case ProfileFaultRateLimited:
+		return l10n.Msg("profile %s is rate-limited until %s (%s)", profileID, until, u.Message)
+	case ProfileFaultQuotaExhausted:
+		return l10n.Msg("profile %s is out of quota until %s (%s)", profileID, until, u.Message)
+	case ProfileFaultProviderError:
+		return l10n.Msg("profile %s is failing at the provider until %s (%s)", profileID, until, u.Message)
+	}
+	panic(fmt.Sprintf("unclassified profile fault %d", u.Fault))
 }
 
 type healthMark struct {

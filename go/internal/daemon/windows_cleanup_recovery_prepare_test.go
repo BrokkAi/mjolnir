@@ -26,7 +26,7 @@ func TestRecoveryDestroyPreparesWindowsHelperForDiscoveredOrphanBeforeAdmission(
 	}
 	commands := filepath.Join(dir, "commands")
 	installed := filepath.Join(dir, "installed")
-	ownership := `{"version":3,"workspace_id":"default","session_id":"` + sessionID + `","profile_id":"codex","bundle_id":"project","target_template_id":"winbox"}`
+	ownership := `{"version":3,"workspace_id":"default","session_id":"` + sessionID + `","profile_id":"codex","bundle_id":"project","target_template_id":"winbox"}` + "\n\"absent\"\n"
 	t.Setenv("MJ_TEST_COMMANDS", commands)
 	t.Setenv("MJ_TEST_INSTALLED", installed)
 	t.Setenv("MJ_TEST_SESSION", sessionID)

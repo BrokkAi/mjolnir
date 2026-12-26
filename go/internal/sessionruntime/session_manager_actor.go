@@ -1285,7 +1285,7 @@ func (a *sessionActor) handleStorage() {
 	host := *a.storageWait
 	stillFull := false
 	if a.target.WorkerRecovery != nil {
-		_, _, stillFull = restartStorageProblem(a.target.WorkerRecovery, a.target.SessionID)
+		_, _, stillFull = restartStorageProblem(a.target.WorkerRecovery)
 	}
 	// The board lives as long as the process; a closed channel only means
 	// nothing will wake this wait again, which Go's watch never does.
@@ -1843,7 +1843,7 @@ func (a *sessionActor) storageProblem(integrity bool) (host string, problem stri
 	if integrity || a.failures < unreachableFailureThreshold || a.target.WorkerRecovery == nil {
 		return "", "", false
 	}
-	return restartStorageProblem(a.target.WorkerRecovery, a.target.SessionID)
+	return restartStorageProblem(a.target.WorkerRecovery)
 }
 
 // sessionStateDebug is `{:?}` of a SessionState: the variant's name.

@@ -495,11 +495,12 @@ func wireSnapshotWithScope(snapshot *ViewerSnapshot, scope browserFeedScope, cur
 // wireMetadata is the snapshot's metadata members as an ordered object.
 //
 // The notices and the questions in Priority are worded in language, the language
-// of the browser it is for.
+// of the browser it is for. The browser draws Priority's text as it is, so it is
+// drawn as the terminal draws it (PriorityItem.Drawn).
 func wireMetadata(snapshot *ViewerSnapshot, serverTimeMs int64, language l10n.Localizer) (jsonvalue.Object, error) {
 	return serdeObject(snapshotMetadata{
-		PriorityNotifications:   snapshot.PriorityNotifications.In(language),
-		PriorityActivity:        snapshot.PriorityActivity.In(language),
+		PriorityNotifications:   snapshot.PriorityNotifications.In(language).Drawn(),
+		PriorityActivity:        snapshot.PriorityActivity.In(language).Drawn(),
 		OperatorAway:            snapshot.OperatorAway,
 		OperatorAwayRevision:    snapshot.OperatorAwayRevision,
 		AutoAfkMinutes:          snapshot.AutoAfkMinutes,

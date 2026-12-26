@@ -911,10 +911,10 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	events, eventsRx := newRuntimeEventChannel(acpEventChannelCapacity)
 	userShells := NewUserShellRegistry(config.Cwd, maps.Clone(setup.sessionEnvironment), events)
 	bootConfig := config
-	acceptedConfig, err := RelayWriteResult(relay, func(guard *DurableRelay) (core.AcceptedSessionConfig, error) {
+	boot, err := RelayWriteResult(relay, func(guard *DurableRelay) (bootSessionConfig, error) {
 		// Any committed reload has rolled forward into config by now.
 		if err := guard.AdoptLaunch(&bootConfig); err != nil {
-			return core.AcceptedSessionConfig{}, err
+			return bootSessionConfig{}, err
 		}
 		return acceptedConfigForBoot(&bootConfig, guard, setup.resumeSession), nil
 	})
@@ -984,7 +984,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 	})
 	{
 		shared, unlock := accepted.Lock()
-		*shared = acceptedConfig
+		*shared = boot.AcceptedSessionConfig
 		unlock()
 	}
 	shellCleanup := userShells.completionTracker()
@@ -1056,6 +1056,7 @@ func buildACPSetup(setup acpPreparationSetup) (*preparedAcpSetup, error) {
 		ResumeSession:         setup.resumeSession,
 		NativeSessionHistory:  setup.nativeSessionHistory,
 		AcceptedConfig:        accepted,
+		RestorePlan:           boot.restorePlan,
 		InitialModel:          config.InitialModel,
 		Harness:               config.Harness,
 		ExecutionPolicy:       config.ExecutionPolicy,

@@ -324,7 +324,7 @@ function ChoiceControl({
         {field.options.map((option, index) => {
           const selected = multiple ? selectedList.includes(option.value) : selectedSingle === option.value;
           const { title, recommended } = splitRecommended(option.title);
-          return <ActionCardOption key={option.value} index={index} label={title || option.value} recommended={recommended} description={option.description} markdownDescription preview={option.preview} selected={selected} multiple={multiple} radioName={multiple ? undefined : id} autoFocus={autoFocus && (multiple ? (firstSelectedIndex >= 0 ? index === firstSelectedIndex : index === 0) : (selectedSingle ? selected : index === 0))} disabled={disabled} onSelect={() => toggle(option.value)} />;
+          return <ActionCardOption key={option.value} index={index} label={title} recommended={recommended} description={option.description} markdownDescription preview={option.preview} selected={selected} multiple={multiple} radioName={multiple ? undefined : id} autoFocus={autoFocus && (multiple ? (firstSelectedIndex >= 0 ? index === firstSelectedIndex : index === 0) : (selectedSingle ? selected : index === 0))} disabled={disabled} onSelect={() => toggle(option.value)} />;
         })}
         {showCustomChoice && <ActionCardOption index={field.options.length} label={customChoiceTitle || t('Other / Custom answer')} selected={selectedSingle === FREE_TEXT_CHOICE} radioName={id} autoFocus={autoFocus && selectedSingle === FREE_TEXT_CHOICE} disabled={disabled} onSelect={() => onChange(FREE_TEXT_CHOICE)} />}
 
