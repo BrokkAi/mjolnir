@@ -12271,7 +12271,7 @@
     },
     "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s": {
       "in": [
-        "internal/daemon/daemon_lifecycle.go"
+        "internal/store/database_startup.go"
       ]
     },
     "Move each value into %s as `%s = \"...\"` (mode 600) and refer to it as `%s = { from_secret = \"%s\" }`, or use `{ from_env = \"%s\" }` to read the daemon's environment.": {

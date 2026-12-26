@@ -374,6 +374,9 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 	}
 }
 
+// Saving a failed or cancelled Move returns its prompts once and tells the
+// conversation once: a prompt that joined the draft gets the Move's notice, and
+// one saved as a detached draft gets only the detached draft's notice.
 func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 	const child = "MJ_TEST_STARTUP_MOVE_REFUSAL"
 	if _, ok := os.LookupEnv(child); !ok {
@@ -389,31 +392,55 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 	}
 	writer := InstallIsolatedTestWriter()
 	defer writer.Shutdown()
-	record := session("moving", "project")
-	record.DraftInput = core.ChatDraftPrefix + "broken"
-	dtOK(t, SaveSession(&record))
-	operation := moveTestOperation(&record)
-	origin, other := operation.OperationID, "another-move"
-	for _, step := range []struct{ id, json string }{
-		{"unreadable", `{"Prompt":{"text":"cut off`},
-		{"moved", string(dtMust(json.Marshal(StartupStepPrompt{Text: "for the destination", MoveOperationID: &origin})))},
-		{"other", string(dtMust(json.Marshal(StartupStepPrompt{Text: "for another Move", MoveOperationID: &other})))},
+	for _, test := range []struct {
+		id, draft string
+		phase     core.MovePhase
+		// notice is the one sentence the conversation is told, in French.
+		notice string
+	}{
+		{"failed", core.ChatDraftPrefix + "broken", core.MovePhaseFailed,
+			l10n.For("fr").F("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", "decode composer draft envelope: jsonvalue: not a JSON value serde_json accepts")},
+		{"cancelled", "", core.MovePhaseCancelled,
+			l10n.For("fr").F("Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", l10n.For("fr").F("Move was cancelled: %s", l10n.For("fr").T("the destination was not ready")))},
 	} {
-		dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: record.ID, CommandID: step.id, StepJSON: step.json}}))
-	}
-	operation.Phase = core.MovePhaseFailed
-	for range 2 {
-		dtOK(t, SaveMoveOperation(&operation))
-		// Saving the failure already returned the prompt; nothing is left.
-		if refused := dtMust(RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed"))); refused != 0 {
-			t.Fatalf("refused %d prompts the saved failure already returned", refused)
+		record := session(test.id, "project")
+		record.DraftInput = test.draft
+		dtOK(t, SaveSession(&record))
+		operation := moveTestOperation(&record)
+		operation.OperationID = "move-" + test.id
+		origin, other := operation.OperationID, "another-move"
+		for _, step := range []struct{ id, json string }{
+			{test.id + "-unreadable", `{"Prompt":{"text":"cut off`},
+			{test.id + "-moved", string(dtMust(json.Marshal(StartupStepPrompt{Text: "for the destination", MoveOperationID: &origin})))},
+			{test.id + "-other", string(dtMust(json.Marshal(StartupStepPrompt{Text: "for another Move", MoveOperationID: &other})))},
+		} {
+			dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: record.ID, CommandID: step.id, StepJSON: step.json}}))
 		}
-		saved := dtMust(ListAllDetachedDrafts())
-		if len(saved) != 1 || saved[0].Text != "for the destination" {
-			t.Fatalf("detached drafts = %+v, want the Move's prompt once", saved)
+		operation.Phase = test.phase
+		for range 2 {
+			dtOK(t, SaveMoveOperation(&operation))
+			// Saving the failure already returned the prompt; nothing is left.
+			dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
+			var detached []string
+			for _, draft := range dtMust(ListAllDetachedDrafts()) {
+				if draft.SessionID != nil && *draft.SessionID == record.ID {
+					detached = append(detached, draft.Text)
+				}
+			}
+			saved := dtMust(LoadSessionRecord(record.ID))
+			if test.phase == core.MovePhaseFailed {
+				dtEqual(t, detached, []string{"for the destination"})
+			} else if len(detached) != 0 || !strings.Contains(saved.DraftInput, "for the destination") {
+				t.Fatalf("%s: detached drafts %q, draft %q, want the prompt in the draft", test.id, detached, saved.DraftInput)
+			}
+			var told []string
+			for _, notice := range dtMust(LoadSessionNotices(record.ID)) {
+				told = append(told, notice.Words.In(l10n.For("fr")))
+			}
+			dtEqual(t, told, []string{test.notice})
 		}
 	}
-	dtEqual(t, startupTestRemaining(t), []string{"unreadable", "other"})
+	dtEqual(t, startupTestRemaining(t), []string{"failed-unreadable", "failed-other", "cancelled-unreadable", "cancelled-other"})
 }
 
 func TestMalformedSettledStepsDoNotStopStartupPruning(t *testing.T) {
