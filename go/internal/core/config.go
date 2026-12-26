@@ -2820,8 +2820,7 @@ func (c Config) SessionSites(harness HarnessKind) []SessionSite {
 }
 
 // EnsureProfileReady refuses a profile that is ready at none of SessionSites,
-// with the first one's reason. A launch asks EnsureReadyAt about its own
-// site.
+// with the first one's reason. A launch asks RefusalAt about its own site.
 func (c Config) EnsureProfileReady(id string, profile HarnessProfile) error {
 	var refusal error
 	for _, site := range c.SessionSites(profile.Kind) {

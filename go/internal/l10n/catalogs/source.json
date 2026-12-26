@@ -948,6 +948,68 @@
         ]
       }
     },
+    "session state": {
+      "checkpointing": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "closing": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "destroyed-with-data-loss": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "destroying": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "disconnected": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "error": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "lost": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "parked": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "provisioning": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "running": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "startup-cleanup": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      },
+      "stopped": {
+        "in": [
+          "internal/core/state.go"
+        ]
+      }
+    },
     "settings conflict": {
       "Setup": {
         "in": [
@@ -2490,6 +2552,7 @@
         "internal/reviewhost/review_host_persist.go",
         "internal/reviewhost/review_host_reviewer_child.go",
         "internal/server/server_actions.go",
+        "internal/server/server_api_checkpoints.go",
         "internal/server/server_api_failure.go",
         "internal/server/server_viewer_types.go",
         "internal/sessionruntime/worker_client_exchange.go",
@@ -3848,6 +3911,11 @@
         "internal/chat/chat.go"
       ]
     },
+    "%s; stash entries still hold untracked files:%s": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
+      ]
+    },
     "%s; the session is not idle: %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -3861,6 +3929,11 @@
     "%s; viewer code %s; local only because Tailscale HTTPS is unavailable: %s": {
       "in": [
         "internal/client/daemon.go"
+      ]
+    },
+    "%s; warnings: %s": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
       ]
     },
     "'%s %s' exists": {
@@ -19607,6 +19680,11 @@
         "internal/tui/wizards_dashboard_resume.go"
       ]
     },
+    "The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.": {
+      "in": [
+        "internal/controller/controller_resume_session.go"
+      ]
+    },
     "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": {
       "in": [
         "internal/controller/controller.go",
@@ -22389,6 +22467,11 @@
         "internal/reviewhost/review_host_resolve.go"
       ]
     },
+    "archive is already origin-delta format": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
+      ]
+    },
     "archive yielded to daemon handoff": {
       "in": [
         "internal/daemon/daemon_lifecycle.go"
@@ -23377,6 +23460,11 @@
     "daemon handoff began; cut discarded; rerun recover adopt": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "daemon is shutting down": {
+      "in": [
+        "internal/daemon/daemon_purge.go"
       ]
     },
     "daemon is shutting down; deferred cleanup remains pending": {
@@ -24534,6 +24622,16 @@
     "left by tracked session in state %s; destroy only": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "lifecycle operation in progress": {
+      "in": [
+        "internal/daemon/daemon_purge.go"
+      ]
+    },
+    "lifecycle operation in progress for session %s": {
+      "in": [
+        "internal/daemon/daemon_purge.go"
       ]
     },
     "limit must be 1–50 and context_messages 0–5": {
@@ -26259,6 +26357,11 @@
         "internal/cli/dashboard_run.go"
       ]
     },
+    "purge untracked was cancelled": {
+      "in": [
+        "internal/daemon/daemon_purge.go"
+      ]
+    },
     "pushed %s to %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -26568,6 +26671,11 @@
     "recovery target locator does not match target template": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "referenced by durable recovery state": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
       ]
     },
     "refresh": {
@@ -27255,6 +27363,11 @@
         "internal/server/server_api_subagents.go"
       ]
     },
+    "session ID must be 8-128 ASCII letters, digits, '-' or '_'": {
+      "in": [
+        "internal/core/targets_ssh.go"
+      ]
+    },
     "session and item are required": {
       "in": [
         "internal/daemon/daemon_priority_actions.go"
@@ -27268,6 +27381,11 @@
     "session error: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "session has no checkpoint": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
       ]
     },
     "session has no live worker": {
@@ -27313,6 +27431,11 @@
     "session index daemon changed; reopen to sync again": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
+    "session is %s": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
       ]
     },
     "session is closing; retry Resume after close completes": {
@@ -28108,6 +28231,7 @@
     },
     "the Mjolnir daemon is being replaced by an upgrade; ask again": {
       "in": [
+        "internal/daemon/daemon_purge.go",
         "internal/server/server_api_failure.go",
         "internal/server/server_handlers.go"
       ]
@@ -29247,7 +29371,8 @@
     },
     "unknown session %s": {
       "in": [
-        "internal/cli/api_commands.go"
+        "internal/cli/api_commands.go",
+        "internal/daemon/daemon_purge.go"
       ]
     },
     "unknown subagents mode %s; use native, mjolnir or none. Configure [subagents.straightforward] and optionally [subagents.subtle] in config.toml or TUI Settings -> Sub-agents": {
@@ -29396,6 +29521,11 @@
     "untracked items staying in the raw checkout:": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "untracked payloads are already empty": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
       ]
     },
     "updating repository for %s": {

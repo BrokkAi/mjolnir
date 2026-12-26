@@ -101,20 +101,9 @@ func (c *Controller) prepareResumeRepositoryOrigin(ctx context.Context, sessionI
 		}
 	case app != nil:
 		if project != nil {
-			provider, err := sessionruntime.SharedGithubAppTokenProvider(app)
+			githubToken, err = sessionruntime.SessionAppToken(ctx, app, bundleID, project.GithubRepositories())
 			if err != nil {
 				return nil, err
-			}
-			scope, selection := provider.TokenForOwnerRepoPairs(ctx, bundleID, project.GithubRepositories())
-			if selection != nil {
-				return nil, selection.IntoError()
-			}
-			if scope != nil {
-				token, err := provider.TokenForInstallation(ctx, scope.InstallationID, scope.Repositories, app.SessionPermissions)
-				if err != nil {
-					return nil, err
-				}
-				githubToken = &token
 			}
 		}
 	default:

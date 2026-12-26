@@ -461,7 +461,7 @@ func TestFailedResumeProvisioningPreservesCheckpointAndProjectionLineage(t *test
 	profileHome := filepath.Join(dataDirectory, "profile")
 	requireNoError(t, os.MkdirAll(profileHome, 0o777))
 	config := core.DefaultConfig()
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
+	config.Profiles["codex"] = loggedInCodexProfile(t, profileHome)
 	hostClone := filepath.Join(dataDirectory, "host-clone-that-no-longer-exists")
 	config.Bundles["project"] = core.ProjectBundle{
 		PrimaryRepo: "project",
@@ -654,7 +654,7 @@ func TestFailedResumeRetiresACheckoutItRecreated(t *testing.T) {
 	profileHome := filepath.Join(dataDirectory, "profile")
 	requireNoError(t, os.MkdirAll(profileHome, 0o777))
 	config := ResumeCompatibilityConfig()
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
+	config.Profiles["codex"] = loggedInCodexProfile(t, profileHome)
 	controller := preflightController(config, session)
 	requireNoError(t, store.SaveState(&controller.State))
 	mirrorJSON := "{"

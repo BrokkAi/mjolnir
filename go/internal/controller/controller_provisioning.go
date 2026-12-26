@@ -862,8 +862,8 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	if err != nil {
 		return nil, err
 	}
-	if err := profile.EnsureReadyAt(session.LastProfile, site); err != nil {
-		return nil, err
+	if err := profile.RefusalAt(session.LastProfile, site); err != nil {
+		return nil, core.ProfileRefusal(session.LastProfile, err)
 	}
 	// The placement saved once the target exists records the machine
 	// this template runs on.

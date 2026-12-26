@@ -180,7 +180,7 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 			empty := core.MaterializedSessionEmpty(sessionID)
 			requireNoError(t, store.SaveMaterializedSession(&empty))
 			profileDirectory := t.TempDir()
-			controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileDirectory)
+			controller.Config.Profiles["codex"] = loggedInCodexProfile(t, profileDirectory)
 			loss := preflightClassifyLoss(t, controller, sessionID, &RefusingExecutor{Value: "unexpected source probe"})
 			preflight := func() error {
 				_, err := controller.PreflightResumeRepositorySourcesWithToken(

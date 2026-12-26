@@ -104,6 +104,21 @@ func TestGoldenMailboxBrowserTranscript(t *testing.T) {
 		browser.Entries[i] = &worded
 	}
 	assertRestGolden(t, "mailbox-browser-transcript", transcriptPretty(t, transcriptEncode(t, browser)))
+
+	// A notice recorded with its words is worded for each reader, and the
+	// list it cut says so in the reader's language, as does one recorded
+	// before notices kept their words.
+	words := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
+		"- Finding: [P2] Keep the existing mailbox ordering\n  Reason: The current order is intentional.\n…[overrides truncated]…",
+		"review-18", "Review findings.", "/workspace/mjolnir: abc123..def456 (tree 789abc)\n")
+	wordedNotice := core.ChatEntryPlain(5, core.ChatRoleSystem, words.English())
+	wordedNotice.Words = &words
+	french := BrowserTranscript([]core.ChatEntry{noticeEntry, wordedNotice}, 5, 0, nil)
+	for i, entry := range french.Entries {
+		worded := entry.WordedIn(l10n.For("fr"))
+		french.Entries[i] = &worded
+	}
+	assertRestGolden(t, "review-override-browser-transcript-fr", transcriptPretty(t, transcriptEncode(t, french)))
 }
 
 // Turns the harness starts on its own, from relay events through the

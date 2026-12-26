@@ -29,6 +29,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // SshTrafficClass: separate TCP connections keep file transfers from
@@ -991,7 +993,7 @@ func ValidateSessionID(value string) error {
 		valid = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
 	}
 	if !valid {
-		return fmt.Errorf("session ID must be 8-128 ASCII letters, digits, '-' or '_'")
+		return l10n.NewError("session ID must be 8-128 ASCII letters, digits, '-' or '_'")
 	}
 	return nil
 }

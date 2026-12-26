@@ -475,7 +475,7 @@ func wakingControllerWithRelay(t *testing.T, root string, startupDelayMs uint64,
 	}
 	home := filepath.Join(root, "profile")
 	requireNoError(t, os.MkdirAll(home, 0o777))
-	controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	controller.Config.Profiles["codex"] = loggedInCodexProfile(t, home)
 	return controller
 }
 

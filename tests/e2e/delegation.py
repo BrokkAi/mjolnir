@@ -588,10 +588,6 @@ def main():
 
         # Keep the default fixture explicitly OpenAI-backed for its subagents.
         (lab.profile / "config.toml").write_text('model_provider = "openai"\n')
-        (lab.profile / "auth.json").write_text(json.dumps({
-            "auth_mode": "chatgpt",
-            "tokens": {"access_token": "fixture-token"},
-        }))
         config_path = lab.config / "config.toml"
         if args.kimi_self_turn_only:
             # A host-local worker resolves the managed harness pin before
