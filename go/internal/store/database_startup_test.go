@@ -443,6 +443,32 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 			}
 			dtEqual(t, told, []string{test.notice})
 		}
+		if test.phase != core.MovePhaseCancelled {
+			continue
+		}
+		owed := dtMust(LoadSessionNotices(record.ID))
+		returnLate := func(id string) {
+			t.Helper()
+			step := string(dtMust(json.Marshal(StartupStepPrompt{Text: id, MoveOperationID: &origin})))
+			dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: record.ID, CommandID: id, StepJSON: step}}))
+		}
+		// A prompt queued late for the same Move is returned by the lifecycle
+		// while the first line is still owed; the conversation is told once.
+		returnLate("late")
+		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
+		if saved := dtMust(LoadSessionRecord(record.ID)); !strings.Contains(saved.DraftInput, "late") {
+			t.Fatalf("draft %q, want the late prompt in it", saved.DraftInput)
+		}
+		dtEqual(t, dtMust(LoadSessionNotices(record.ID)), owed)
+		// Once that line is recorded, a retry of the same Move that fails again
+		// is told again, under a new identity.
+		dtOK(t, DeleteSessionNotice(owed[0].CommandID))
+		returnLate("retry")
+		dtOK(t, SaveMoveOperation(&operation))
+		retold := dtMust(LoadSessionNotices(record.ID))
+		if len(retold) != 1 || retold[0].CommandID == owed[0].CommandID || retold[0].Words.In(l10n.For("fr")) != test.notice {
+			t.Fatalf("notices after the retry = %+v, want one new %q", retold, test.notice)
+		}
 	}
 	dtEqual(t, startupTestRemaining(t), []string{"failed-unreadable", "failed-other", "cancelled-unreadable", "cancelled-other"})
 }
