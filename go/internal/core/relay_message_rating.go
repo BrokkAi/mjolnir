@@ -209,6 +209,9 @@ func (s *RelaySnapshot) finishMessage() {
 	if s.MessageStream != nil {
 		s.queueMessage()
 		if stream := s.MessageStream; stream.Open != "" && !stream.Position.Named {
+			if s.ReplyEscapeItem == stream.Open {
+				s.ReplyEscapeItem, s.ReplyEscape = "", ""
+			}
 			id := stream.contextID()
 			editAssessmentContext(s, func(context *ContextHistory) { context.EndUnnamedReply(id) })
 		}

@@ -918,9 +918,9 @@ func (h *ContextHistory) SetAsideReplies(throughOpen bool) {
 		h.SetAsideThrough = &fence
 		replies := []OpenReply{}
 		for _, r := range h.OpenReplies {
-			if r.State == OpenReplyPending || r.Escape != "" {
-				// The reply keeps its id, as the open one does, and the
-				// escape it left open, which its next text continues.
+			if r.State == OpenReplyPending {
+				// The pending reply keeps its id, as the open one does, and
+				// the escape it left open, which its next text continues.
 				replies = append(replies, OpenReply{ID: r.ID, Escape: r.Escape})
 			}
 		}
@@ -1031,11 +1031,12 @@ func (h *ContextHistory) ReaderView() ContextHistory {
 
 // Assistant adds a text chunk of reply id (nil when the chunk names none)
 // and reports whether it draws anything (VisibleTextBlank) once the escape
-// sequence the reply's text left open continues into it (replyChunkDraws).
-// This is the one decision of whether a chunk draws. carried is the escape
-// the relay kept for this reply while it had no history, or as a build
-// before #3072 stored it; the reply's own escape comes first.
-func (h *ContextHistory) Assistant(id *string, ordinal uint64, text, carried string) bool {
+// sequence the reply's text left open continues into it (replyChunkDraws),
+// and the escape the reply leaves open after it. carried is the escape the
+// relay kept for the last reply to write (RelaySnapshot.ReplyEscape) when
+// that is this reply; the reply's own escape, while it is listed, comes
+// first.
+func (h *ContextHistory) Assistant(id *string, ordinal uint64, text, carried string) (bool, string) {
 	h.adoptLegacyReplies()
 	// Text that names no reply continues the newest reply that drew nothing,
 	// else the open one, else begins a new one.
@@ -1083,8 +1084,9 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text, carried str
 		}
 		appendTrimmed(&reply.Text, text)
 		if !draws {
+			open := reply.Escape
 			h.boundPendingReplies(resolved)
-			return false
+			return false, open
 		}
 		at := len(h.Messages) - h.openEntriesAfter(j)
 		if at == len(h.Messages) {
@@ -1100,9 +1102,10 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text, carried str
 	// as in the daemon's evidence: the last entry is never evicted, and user
 	// entries are never evicted here. A history an earlier build stored over
 	// the cap stays over it until its next user message (#1845).
+	open = reply.Escape
 	for (h.assistantBytes() > AssistantBytes || len(h.Messages) > MaxMessages) && h.evictOldestAssistant(true) {
 	}
-	return draws
+	return draws, open
 }
 
 // ShrinkUntil evicts the oldest assistant entries, never the final reply,

@@ -170,6 +170,22 @@ func TestRelayLastReplyIgnoresRepliesThatDrawNothingAtEverySplit(t *testing.T) {
 			if _, err := s.ApplySessionUpdate(&event, ordinal, 0); err != nil {
 				t.Fatal(err)
 			}
+			if s.AssessmentContext == nil {
+				return
+			}
+			// The relay's escape is that of the reply the chunk went to, as
+			// the history lists it.
+			written := r.rating
+			switch {
+			case r.id != nil:
+				written = string(*r.id)
+			case written == "":
+				written = *s.AssessmentContext.OpenAssistantID
+			}
+			j := slices.IndexFunc(s.AssessmentContext.OpenReplies, func(o OpenReply) bool { return o.ID == written })
+			if j < 0 || s.AssessmentContext.OpenReplies[j].Escape != s.ReplyEscape {
+				t.Fatalf("relay escape %q, history's open replies %+v", s.ReplyEscape, s.AssessmentContext.OpenReplies)
+			}
 		}
 		send(p.a, "answer", 3)
 		runes := []rune(text)
@@ -302,6 +318,34 @@ func TestRelayLastReplyUnnamedEscapeEndsWithItsReply(t *testing.T) {
 	// The transcript joins a named reply's fragments across turns too, so
 	// the end of its title in the next turn draws nothing there either, and
 	// the reply's text still waits for what it draws.
+	// A completed turn ends the history's open replies; the relay keeps the
+	// last reply's escape, so the end of its title in an autonomous turn
+	// draws nothing either.
+	t.Run("named across a completed turn", func(t *testing.T) {
+		snapshot := NewRelaySnapshot("s")
+		s := &snapshot
+		s.Execution = RelayExecutionStateRunning
+		s.resetLastReplyItem()
+		history := DefaultContextHistory()
+		history.User("0", []acpschema.ContentBlock{credentialsTextBlock("Fix it.")})
+		s.AssessmentContext = &history
+		apply(t, s, text(&idA, "answer"), 3)
+		apply(t, s, text(&idB, "\x1b]0;ti"), 4)
+		s.applyPromptCompletionAssessment("prompt", "end_turn", nil, 5, 0)
+		if len(s.AssessmentContext.OpenReplies) != 0 {
+			t.Fatalf("open replies after the turn: %+v", s.AssessmentContext.OpenReplies)
+		}
+		s.Execution = RelayExecutionStateIdle
+		s.ApplyHarnessTurnStarted(0, 6)
+		apply(t, s, text(&idB, "tle\x07"), 7)
+		if s.LastReplyItemID != "" || !s.LastReplyItemKnown || len(s.AssessmentContext.Messages) != 2 {
+			t.Fatalf("the end of B's title drew: reply %q (known %v), history %q", s.LastReplyItemID, s.LastReplyItemKnown, s.AssessmentContext.Messages)
+		}
+		apply(t, s, text(&idB, "Done."), 8)
+		if got := s.AssessmentContext.Messages; s.LastReplyItemID != "agent:B" || len(got) != 3 || got[2].Text != "\x1b]tle\x07Done." {
+			t.Fatalf("reply %q, history %q", s.LastReplyItemID, got)
+		}
+	})
 	t.Run("named across a turn start", func(t *testing.T) {
 		snapshot := NewRelaySnapshot("s")
 		s := &snapshot
@@ -448,6 +492,31 @@ func TestRelayNamedRepliesOpenEscapesStayWithinTheCheckpointBudget(t *testing.T)
 	}
 	if _, err := CheckpointDecode(json.RawMessage(encoded)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Each answered form sets aside the replies before it, and the next reply
+// starts a new entry. The history keeps only replies that drew nothing so far,
+// however many forms the person answers without a prompt; the relay keeps the
+// last reply's open escape.
+func TestRelayAnsweredFormsLeaveNoOpenRepliesBehind(t *testing.T) {
+	snapshot := NewRelaySnapshot("s")
+	s := &snapshot
+	s.Execution = RelayExecutionStateRunning
+	s.resetLastReplyItem()
+	history := DefaultContextHistory()
+	history.User("0", []acpschema.ContentBlock{credentialsTextBlock("Fix it.")})
+	s.AssessmentContext = &history
+	for i := range 1000 {
+		id := acpschema.MessageId(fmt.Sprint("msg_", i))
+		event := RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: &id, Content: credentialsTextBlock(fmt.Sprintf("Step %d.\x1b]0;t", i))}}}
+		if _, err := s.ApplySessionUpdate(&event, uint64(i+1), 0); err != nil {
+			t.Fatal(err)
+		}
+		editAssessmentContext(s, func(context *ContextHistory) { context.SetAsideReplies(true) })
+	}
+	if got := s.AssessmentContext.OpenReplies; len(got) != 0 || s.ReplyEscapeItem != "agent:msg_999" || s.ReplyEscape != "\x1b]" {
+		t.Fatalf("open replies %+v, relay escape %q %q", got, s.ReplyEscapeItem, s.ReplyEscape)
 	}
 }
 

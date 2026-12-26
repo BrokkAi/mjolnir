@@ -285,20 +285,26 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 				messageID = &id
 			}
 			text := chunk.Content.Text.Text
-			// The history keeps each reply's open escape and decides whether
-			// the chunk draws. Without one, the relay keeps the last reply's.
+			// The history keeps each listed reply's open escape and decides
+			// whether the chunk draws. The relay keeps the last reply's,
+			// which outlives the history's open replies, as the transcript
+			// joins a named reply's fragments across turns.
+			carried := ""
+			if s.ReplyEscapeItem == item {
+				carried = s.ReplyEscape
+			}
 			var draws bool
+			var open string
 			if s.AssessmentContext == nil {
-				draws = s.continueReplyText(item, text)
+				draws, open = replyChunkDraws(carried, text)
 			} else {
-				carried := ""
-				if s.ReplyEscapeItem == item {
-					carried = s.ReplyEscape
-				}
-				s.ReplyEscapeItem, s.ReplyEscape = "", ""
 				editAssessmentContext(snapshot, func(context *ContextHistory) {
-					draws = context.Assistant(messageID, ordinal, text, carried)
+					draws, open = context.Assistant(messageID, ordinal, text, carried)
 				})
+			}
+			s.ReplyEscapeItem, s.ReplyEscape = item, open
+			if open == "" {
+				s.ReplyEscapeItem = ""
 			}
 			if draws && s.Execution != RelayExecutionStateIdle {
 				if event.RatingItem != "" {
@@ -321,23 +327,6 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 	}
 	return oldID != s.LastReplyItemID || oldOrdinal != s.LastReplyItemOrdinal || oldKnown != s.LastReplyItemKnown ||
 		oldEscapeItem != s.ReplyEscapeItem || oldEscape != s.ReplyEscape || event.RatingItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
-}
-
-// continueReplyText adds a text chunk of reply item ("" when it has no name)
-// while the relay has no history, and reports whether the chunk draws
-// anything (replyChunkDraws). The relay keeps only the last reply's open
-// escape (ReplyEscapeItem, ReplyEscape); the history, once seeded, adopts it.
-func (s *RelaySnapshot) continueReplyText(item, text string) bool {
-	open := ""
-	if s.ReplyEscapeItem == item {
-		open = s.ReplyEscape
-	}
-	draws, open := replyChunkDraws(open, text)
-	s.ReplyEscapeItem, s.ReplyEscape = item, open
-	if open == "" {
-		s.ReplyEscapeItem = ""
-	}
-	return draws
 }
 
 // replyChunkDraws says whether a text chunk of a reply draws anything
