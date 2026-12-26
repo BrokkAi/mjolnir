@@ -1580,6 +1580,9 @@ type ToolUpdateState struct {
 	Name          *string
 	LocationPaths []string
 	OutputCommand any
+	TrackedOutput bool
+	OutputTarget  string
+	ContentTarget string
 }
 
 func (ToolUpdateState) Equal(ToolUpdateState) bool { return true }

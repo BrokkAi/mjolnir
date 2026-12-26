@@ -18,13 +18,13 @@ func ghItemVerb(verb string) bool {
 }
 
 // ghItemOptionArity reports whether a gh issue/pr subcommand option is known
-// and whether it takes a value. Ambiguous flags (-a, -c, -m, -r, --comment)
-// are dispatched by verb so unknown or mismatched forms fail closed.
+// and whether it takes a value. Ambiguous flags (-a, -c, -e, -l, -m, -r, -s,
+// --comment) are dispatched by verb so unknown or mismatched forms fail closed.
 func ghItemOptionArity(verb, key string) (takesValue, known bool) {
 	switch key {
 	case "-c":
 		switch verb {
-		case "view", "review":
+		case "view", "review", "develop":
 			return false, true
 		case "close", "reopen":
 			return true, true
@@ -42,7 +42,7 @@ func ghItemOptionArity(verb, key string) (takesValue, known bool) {
 		switch verb {
 		case "review", "merge":
 			return false, true
-		case "close", "edit":
+		case "close", "lock":
 			return true, true
 		}
 		return false, false
@@ -54,28 +54,35 @@ func ghItemOptionArity(verb, key string) (takesValue, known bool) {
 			return true, true
 		}
 		return false, false
-	case "-a":
+	case "-e":
 		switch verb {
-		case "review":
+		case "comment":
 			return false, true
-		case "edit":
+		case "diff":
 			return true, true
 		}
 		return false, false
+	case "-a":
+		return false, verb == "review"
 	case "-s":
 		return false, verb == "merge"
-	case "-w", "--web", "--comments", "-d", "--draft", "--delete-branch", "--squash", "--rebase",
-		"--merge", "--auto", "--disable-auto", "--admin", "--approve", "--request-changes",
-		"--edit-last", "--create-if-none", "--remove-milestone", "--remove-body", "--recurse-submodules",
-		"-f", "--force", "--detach", "--watch", "--fail-fast", "--required", "--name-only", "--patch",
-		"--undo", "--yes", "--confirm", "-e", "--editor":
+	case "-l":
+		return false, verb == "develop"
+	case "-w", "--web", "--comments", "--checkout", "--list", "-d", "--draft", "--delete-branch",
+		"--squash", "--rebase", "--merge", "--auto", "--disable-auto", "--admin", "--approve",
+		"--request-changes", "--edit-last", "--delete-last", "--create-if-none", "--remove-milestone",
+		"--remove-parent", "--remove-type", "--remove-body", "--recurse-submodules", "-f", "--force",
+		"--detach", "--watch", "--fail-fast", "--required", "--name-only", "--patch",
+		"--allow-escape-sequences", "--undo", "--yes", "--confirm", "--editor", "--help":
 		return false, true
 	case "-R", "--repo", "--hostname", "--json", "-q", "--jq", "-t", "--template", "-b", "--body", "-F",
-		"--body-file", "--title", "--add-label", "--remove-label", "--add-assignee", "--remove-assignee",
-		"--add-reviewer", "--remove-reviewer", "--add-project", "--remove-project", "--milestone",
-		"--reason", "--subject", "--author-email", "--match-head-commit", "-B", "--base", "--branch",
-		"--checkout-repo", "--name", "--issue-repo", "--color", "-i", "--interval", "--repo-name",
-		"--destination-repo":
+		"--body-file", "--attach", "--title", "--add-label", "--remove-label", "--add-assignee",
+		"--remove-assignee", "--add-reviewer", "--remove-reviewer", "--add-project", "--remove-project",
+		"--add-blocked-by", "--remove-blocked-by", "--add-blocking", "--remove-blocking",
+		"--add-sub-issue", "--remove-sub-issue", "--parent", "--type", "--milestone", "--reason",
+		"--duplicate-of", "--subject", "-A", "--author-email", "--match-head-commit", "-B", "--base",
+		"--branch", "--branch-repo", "-n", "--name", "--worktree", "--exclude", "--color", "-i",
+		"--interval":
 		return true, true
 	}
 	return false, false
@@ -84,13 +91,17 @@ func ghItemOptionArity(verb, key string) (takesValue, known bool) {
 func consumeGhOption(verb string, args []invocationArgument) (ok bool, rest []invocationArgument) {
 	arg := args[0].value
 	rest = args[1:]
-	key, _, attached := strings.Cut(arg, "=")
-	if len(arg) > 2 && arg[1] != '-' && arg[2] != '=' {
-		key, attached = arg[:2], true
+	key, _, eq := strings.Cut(arg, "=")
+	shortAttached := len(arg) > 2 && arg[1] != '-' && arg[2] != '='
+	if shortAttached {
+		key = arg[:2]
 	}
 	takesValue, known := ghItemOptionArity(verb, key)
-	if attached {
+	if shortAttached {
 		return known && takesValue, rest
+	}
+	if eq {
+		return known, rest
 	}
 	if !known || !takesValue {
 		return known, rest

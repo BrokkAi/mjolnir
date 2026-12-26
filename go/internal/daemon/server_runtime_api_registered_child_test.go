@@ -54,7 +54,8 @@ func TestSendToRegisteredChildBeforeAttachmentQueuesMailboxWithoutATurn(t *testi
 	if err != nil || found {
 		t.Fatalf("prompt acceptance = %v, %v", found, err)
 	}
-	response := server.SessionMessageResponse{SessionID: "child-1", Via: "mailbox", ManagedChild: true}
+	title := "Child Worker"
+	response := server.SessionMessageResponse{SessionID: "child-1", SessionTitle: &title, Via: "mailbox", ManagedChild: true}
 	result := func() map[string]any {
 		t.Helper()
 		value, err := subagentMessageResult(t.Context(), response, request.RequestID)
@@ -94,7 +95,7 @@ func TestSendToRegisteredChildBeforeAttachmentQueuesMailboxWithoutATurn(t *testi
 		t.Fatal(err)
 	}
 	accepted := result()
-	if accepted["status"] != "accepted" || accepted["event_key"] != queued["event_key"] || accepted["session_title"] != "child-1" {
+	if accepted["status"] != "accepted" || accepted["event_key"] != queued["event_key"] || accepted["session_title"] != title {
 		t.Fatalf("accepted = %v", accepted)
 	}
 	conn, err := store.OpenConnection(store.DatabasePath())

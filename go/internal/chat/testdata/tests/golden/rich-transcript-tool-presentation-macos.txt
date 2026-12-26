@@ -1247,13 +1247,13 @@ Tab pane - Cmd-V paste - Enter send | ctrl+b then q detach - : / ? palette
 │ ▸ New issue #4624 (Per-unit resolution summary: shared… ▐│
 │ ▸ Review on your PR #4623 (Model Rust built-in macro va…▐│
 │ ▸ Review comment on your PR #4623 (Model Rust built-in… ▐│
-│ ▸ Your PR #4623 (Model Rust built-in macro values for C…▐│
-│ ▸ Your PR #4623 (Model Rust built-in macro values for C…▐│
-│ ▸ Your PR #4624 (PR without a known merger) was merged. ▐│
-│ ▸ Your PR #4623 (Model Rust built-in macro values for C…▐│
+│ ▸ Your PR was merged by dana: #4623 (Model Rust built-i…▐│
+│ ▸ Your PR was closed without merging: #4623 (Model Rust…▐│
+│ ▸ Your PR was merged: #4624 (PR without a known merger) ▐│
+│ ▸ Your PR was reopened: #4623 (Model Rust built-in macr…▐│
 │ ▸ External event: A plain event from the CLI.           ▐│
 │ ▸ Child task Check parser finished: failed              ▐│
-│ ▸ PR #4623 (Model Rust built-in macro values for CQ07…  ▐│
+│ ▸ PR was merged by dana: #4623 (Model Rust built-in mac…▐│
 │ ▸ Child task Check parser finished: failed              ▐│
 │                                                         ▐│
 │                                                         ▐│
@@ -1286,13 +1286,13 @@ Tab pane │ ctrl+b then q detach · : / ? palette
 │ ▸ New issue #4624 (Per-unit resolution… ▐│
 │ ▸ Review on your PR #4623 (Model Rust b…▐│
 │ ▸ Review comment on your PR #4623 (Mode…▐│
-│ ▸ Your PR #4623 (Model Rust built-in ma…▐│
-│ ▸ Your PR #4623 (Model Rust built-in ma…▐│
-│ ▸ Your PR #4624 (PR without a known mer…▐│
-│ ▸ Your PR #4623 (Model Rust built-in ma…▐│
+│ ▸ Your PR was merged by dana: #4623 (Mo…▐│
+│ ▸ Your PR was closed without merging…   ▐│
+│ ▸ Your PR was merged: #4624 (PR without…▐│
+│ ▸ Your PR was reopened: #4623 (Model Ru…▐│
 │ ▸ External event: A plain event from th…▐│
 │ ▸ Child task Check parser finished: fai…▐│
-│ ▸ PR #4623 (Model Rust built-in macro v…▐│
+│ ▸ PR was merged by dana: #4623 (Model R…▐│
 │ ▸ Child task Check parser finished: fai…▐│
 │                                         ▐│
 │                                         ▐│
@@ -1311,13 +1311,13 @@ ctrl+b then q detach · : / ? palette
 │ ▸ New issue #4624 (Per-unit resolution… ▐│
 │ ▸ Review on your PR #4623 (Model Rust b…▐│
 │ ▸ Review comment on your PR #4623 (Mode…▐│
-│ ▸ Your PR #4623 (Model Rust built-in ma…▐│
-│ ▸ Your PR #4623 (Model Rust built-in ma…▐│
-│ ▸ Your PR #4624 (PR without a known mer…▐│
-│ ▸ Your PR #4623 (Model Rust built-in ma…▐│
+│ ▸ Your PR was merged by dana: #4623 (Mo…▐│
+│ ▸ Your PR was closed without merging…   ▐│
+│ ▸ Your PR was merged: #4624 (PR without…▐│
+│ ▸ Your PR was reopened: #4623 (Model Ru…▐│
 │ ▸ External event: A plain event from th…▐│
 │ ▸ Child task Check parser finished: fai…▐│
-│ ▸ PR #4623 (Model Rust built-in macro v…▐│
+│ ▸ PR was merged by dana: #4623 (Model R…▐│
 │ ▾ Child task Check parser finished:     ▐│
 │   failed                                ▐│
 │ │ 支 持  Unicode and <script>literal      ▐│
@@ -1351,13 +1351,13 @@ copied report: "支持 Unicode and <script>literal text</script>.\n- A report bu
 │ ▸ New issue #4624 (Per-unit resolution… ▐│
 │ ▸ Review on your PR #4623 (Model Rust b…▐│
 │ ▸ Review comment on your PR #4623 (Mode…▐│
-│ ▸ Your PR #4623 (Model Rust built-in ma…▐│
-│ ▸ Your PR #4623 (Model Rust built-in ma…▐│
-│ ▸ Your PR #4624 (PR without a known mer…▐│
-│ ▸ Your PR #4623 (Model Rust built-in ma…▐│
+│ ▸ Your PR was merged by dana: #4623 (Mo…▐│
+│ ▸ Your PR was closed without merging…   ▐│
+│ ▸ Your PR was merged: #4624 (PR without…▐│
+│ ▸ Your PR was reopened: #4623 (Model Ru…▐│
 │ ▸ External event: A plain event from th…▐│
 │ ▸ Child task Check parser finished: fai…▐│
-│ ▸ PR #4623 (Model Rust built-in macro v…▐│
+│ ▸ PR was merged by dana: #4623 (Model R…▐│
 │ ▾ Child task Check parser finished:     ▐│
 │   failed                                ▐│
 │ │ 支 持  Unicode and <script>literal      ▐│
@@ -1389,10 +1389,10 @@ ctrl+b then q detach · : / ? palette
 │ ▸ New issue #4624 (Per-unit resolution… ▐│
 │ ▸ Review on your PR #4623 (Model Rust b…▐│
 │ ▸ Review comment on your PR #4623 (Mode…▐│
-│ ▸ Your PR #4623 (Model Rust built-in ma…▐│
-│ ▸ Your PR #4623 (Model Rust built-in ma…▐│
-│ ▸ Your PR #4624 (PR without a known mer…▐│
-│ ▸ Your PR #4623 (Model Rust built-in ma…▐│
+│ ▸ Your PR was merged by dana: #4623 (Mo…▐│
+│ ▸ Your PR was closed without merging…   ▐│
+│ ▸ Your PR was merged: #4624 (PR without…▐│
+│ ▸ Your PR was reopened: #4623 (Model Ru…▐│
 │ ▸ External event: A plain event from th…▐│
 │ ▾ Child task Check parser finished:     ▐│
 │   failed                                ▐│
@@ -1405,7 +1405,7 @@ ctrl+b then q detach · : / ? palette
 │ │ State: failed                         ▐│
 │ │ Failure: verification timed out       ▐│
 │ │ Report directory: /reports/child-1    ▐│
-│ ▸ PR #4623 (Model Rust built-in macro v…▐│
+│ ▸ PR was merged by dana: #4623 (Model R…▐│
 │ ▾ Child task Check parser finished:     ▐│
 │   failed                                ▐│
 │ │ 支 持  Unicode and <script>literal      ▐│
@@ -1444,7 +1444,7 @@ ctrl+b then q detach · : / ? palette
 │ │ State: failed                         ▐│
 │ │ Failure: verification timed out       ▐│
 │ │ Report directory: /reports/child-1    ▐│
-│ ▸ PR #4623 (Model Rust built-in macro v…▐│
+│ ▸ PR was merged by dana: #4623 (Model R…▐│
 │ ▾ Child task Check parser finished:     ▐│
 │   failed                                ▐│
 │ │ 支 持  Unicode and <script>literal      ▐│
@@ -1465,10 +1465,10 @@ ctrl+b then q detach · : / ? palette
 | ▸ New issue #4624 (Per-unit resolution..#|
 | ▸ Review on your PR #4623 (Model Rust b.#|
 | ▸ Review comment on your PR #4623 (Mode.#|
-| ▸ Your PR #4623 (Model Rust built-in ma.#|
-| ▸ Your PR #4623 (Model Rust built-in ma.#|
-| ▸ Your PR #4624 (PR without a known mer.#|
-| ▸ Your PR #4623 (Model Rust built-in ma.#|
+| ▸ Your PR was merged by dana: #4623 (Mo.#|
+| ▸ Your PR was closed without merging..  #|
+| ▸ Your PR was merged: #4624 (PR without.#|
+| ▸ Your PR was reopened: #4623 (Model Ru.#|
 | ▸ External event: A plain event from th.#|
 | v Child task Check parser finished:     #|
 |   failed                                #|
@@ -1481,7 +1481,7 @@ ctrl+b then q detach · : / ? palette
 | | State: failed                         #|
 | | Failure: verification timed out       #|
 | | Report directory: /reports/child-1    #|
-| ▸ PR #4623 (Model Rust built-in macro v.#|
+| ▸ PR was merged by dana: #4623 (Model R.#|
 | ▸ Child task Check parser finished: fai.#|
 | ▸ Your PR #4625 was merged.             #|
 |                                         #|
@@ -1528,7 +1528,7 @@ ctrl+b then q detach · : / ? palette
 ╭ Conversation ────────────────────────────╮
 │ ▸ External event: A plain event from th…││
 │ ▸ Child task Check parser finished: fai…││
-│ ▸ PR #4623 (Model Rust built-in macro v…││
+│ ▸ PR was merged by dana: #4623 (Model R…││
 │ ▸ Child task Check parser finished: fai…││
 │ ▸ Your PR #4625 was merged.             ▐│
 │                                         ▐│
@@ -1556,14 +1556,14 @@ ctrl+b then q detach · : / ? palette
 │ │   - Review comment on your PR #4623 (Model Rust       ▐│
 │ │   built-in macro values for CQ07) by carol: This      ▐│
 │ │   assertion needs a case.                             ▐│
-│ │   - Your PR #4623 (Model Rust built-in macro values   ▐│
-│ │   for CQ07) was merged by dana.                       ▐│
-│ │   - Your PR #4623 (Model Rust built-in macro values   ▐│
-│ │   for CQ07) was closed without merging.               ▐│
-│ │   - Your PR #4624 (PR without a known merger) was     ▐│
-│ │   merged.                                             ▐│
-│ │   - Your PR #4623 (Model Rust built-in macro values   ▐│
-│ │   for CQ07) was reopened.                             ▐│
+│ │   - Your PR was merged by dana: #4623 (Model Rust     ▐│
+│ │   built-in macro values for CQ07)                     ▐│
+│ │   - Your PR was closed without merging: #4623 (Model  ▐│
+│ │   Rust built-in macro values for CQ07)                ▐│
+│ │   - Your PR was merged: #4624 (PR without a known     ▐│
+│ │   merger)                                             ▐│
+│ │   - Your PR was reopened: #4623 (Model Rust built-in  ▐│
+│ │   macro values for CQ07)                              ▐│
 │ │   - External event: A plain event from the CLI.       ▐│
 │ │   - Child task Check parser finished: failed          ▐│
 │ │     Child's report:                                   ▐│
@@ -1575,8 +1575,8 @@ ctrl+b then q detach · : / ? palette
 │ │     State: failed                                     ▐│
 │ │     Failure: verification timed out                   ▐│
 │ │     Report directory: /reports/child-1                ▐│
-│ │   - PR #4623 (Model Rust built-in macro values for    ▐│
-│ │   CQ07) was merged by dana.                           ▐│
+│ │   - PR was merged by dana: #4623 (Model Rust built-in ▐│
+│ │   macro values for CQ07)                              ▐│
 │ │   - Child task Check parser finished: failed          ▐│
 │ │     支 持  Unicode and <script>literal text</script>.   ▐│
 │ │     - A report bullet stays in this event.            ▐│

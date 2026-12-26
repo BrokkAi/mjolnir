@@ -1228,13 +1228,13 @@ func DescribeMailboxEvent(event *MailboxEvent) MailboxEventDescription {
 		switch b.Change {
 		case MailboxPullRequestChangeMerged:
 			header = fmt.Sprintf("%s %s \"%s\" was merged%s.", owner, reference, title, byClause)
-			transcriptLine = fmt.Sprintf("%s %s was merged%s.", owner, refTitle, byClause)
+			transcriptLine = fmt.Sprintf("%s was merged%s: %s", owner, byClause, refTitle)
 		case MailboxPullRequestChangeClosedWithoutMerging:
 			header = fmt.Sprintf("%s %s \"%s\" was closed without merging.", owner, reference, title)
-			transcriptLine = fmt.Sprintf("%s %s was closed without merging.", owner, refTitle)
+			transcriptLine = fmt.Sprintf("%s was closed without merging: %s", owner, refTitle)
 		case MailboxPullRequestChangeReopened:
 			header = fmt.Sprintf("%s %s \"%s\" was reopened.", owner, reference, title)
-			transcriptLine = fmt.Sprintf("%s %s was reopened.", owner, refTitle)
+			transcriptLine = fmt.Sprintf("%s was reopened: %s", owner, refTitle)
 		}
 	case MailboxEventBodyGithubQueryMatch:
 		phrase := itemKindPhrase(b.ItemKind)

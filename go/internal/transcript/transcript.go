@@ -607,7 +607,7 @@ func UpdateToolCall(call *acp.ToolCall, fields *acp.ToolCallUpdate) {
 func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 	kind := toolCallKind(call)
 	if tool, protected := ResolveMjolnirMCPCall(call); protected {
-		return mjToolPresentation(call, tool, nil)
+		return mjToolPresentation(call, tool, nil, core.ToolUpdateState{})
 	}
 	if kind != acp.ToolKindExecute {
 		return filePresentation(call.Title, kind, call.RawInput, toolLocationPaths(call.Locations), ToolDiffPaths(call.Content), nil)
@@ -689,7 +689,7 @@ func updateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 		effectiveCall.Status = &status
 	}
 	if tool, protected := ResolveMjolnirMCPCall(effectiveCall); protected {
-		return mjToolPresentation(effectiveCall, tool, previous)
+		return mjToolPresentation(effectiveCall, tool, previous, state)
 	}
 	if nextKind != acp.ToolKindExecute {
 		return filePresentation(title, nextKind, effectiveInput, state.LocationPaths, diffs, previous)
@@ -2394,11 +2394,17 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 			name := *call.Name
 			callName = &name
 		}
-		entry.ToolUpdateState = core.ToolUpdateState{
+		state := core.ToolUpdateState{
 			Name:          callName,
 			LocationPaths: toolLocationPaths(call.Locations),
 			OutputCommand: commandSource(call.RawOutput),
+			TrackedOutput: true,
 		}
+		if tool, protected := ResolveMjolnirMCPCall(call); protected && mjToolUsesOutput(tool) {
+			state.OutputTarget = mjolnirOutputTargetFor(call.RawOutput, nil, tool)
+			state.ContentTarget = mjolnirOutputTargetFor(nil, call.Content, tool)
+		}
+		entry.ToolUpdateState = state
 		*entries = append(*entries, entry)
 	case update.ToolCallUpdate != nil:
 		fields := update.ToolCallUpdate
@@ -2474,11 +2480,27 @@ func ApplySessionUpdateToEntries(entries *[]core.ChatEntry, seq uint64, recorded
 			name := *fields.Name
 			entry.ToolUpdateState.Name = &name
 		}
-		if !presentationChanged && (fields.RawOutput != nil || fields.Content != nil || statusFailedChanged) {
-			// Only a tool whose summary reads its result rebuilds on one.
+		if rawOutput != nil || fields.Content != nil || statusFailedChanged {
 			identity := &acp.ToolCall{Name: entry.ToolUpdateState.Name, Title: entry.Text, RawInput: entry.ToolInput}
-			if callUsesMjolnirOutput(identity) {
-				presentationChanged = true
+			if tool, protected := ResolveMjolnirMCPCall(identity); protected && mjToolUsesOutput(tool) {
+				entry.ToolUpdateState.TrackedOutput = true
+				if rawOutput != nil {
+					next := mjolnirOutputTargetFor(rawOutput, nil, tool)
+					if next != entry.ToolUpdateState.OutputTarget {
+						entry.ToolUpdateState.OutputTarget = next
+						presentationChanged = true
+					}
+				}
+				if fields.Content != nil {
+					next := mjolnirOutputTargetFor(nil, fields.Content, tool)
+					if next != entry.ToolUpdateState.ContentTarget {
+						entry.ToolUpdateState.ContentTarget = next
+						presentationChanged = true
+					}
+				}
+				if statusFailedChanged {
+					presentationChanged = true
+				}
 			}
 		}
 		if presentationChanged {

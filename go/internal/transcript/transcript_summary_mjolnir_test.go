@@ -278,15 +278,21 @@ func TestMjolnirSendMessageLiveParity(t *testing.T) {
 		call := newTranscriptTestCall("id", "mj_agents: send_message").kind(acp.ToolKindFetch).status(acp.ToolCallStatusPending).build()
 		var entries []core.ChatEntry
 		ApplySessionUpdateToEntries(&entries, 1, nil, acp.SessionUpdate{ToolCall: call})
+		otherChannelNoise := acp.ToolCallUpdate{Content: sendMessageContent("delivered")}
+		if name == "content" {
+			otherChannelNoise = acp.ToolCallUpdate{RawOutput: json.RawMessage(`{"status":"accepted"}`)}
+		}
 		steps := []struct {
 			update acp.ToolCallUpdate
 			want   string
 		}{
 			{acp.ToolCallUpdate{RawInput: json.RawMessage(`{"session_id":"0e37f2940123"}`)}, "mj_send_message 0e37f294"},
 			{result, "mj_send_message Fix auth bug"},
+			{otherChannelNoise, "mj_send_message Fix auth bug"},
 			{acp.ToolCallUpdate{Status: &completed}, "mj_send_message Fix auth bug"},
 			{acp.ToolCallUpdate{Title: new("mj-agents.send_message")}, "mj_send_message Fix auth bug"},
 			{acp.ToolCallUpdate{Status: new(acp.ToolCallStatusFailed)}, "mj_send_message 0e37f294"},
+			{acp.ToolCallUpdate{Status: &completed}, "mj_send_message Fix auth bug"},
 		}
 		for i, step := range steps {
 			u := step.update
@@ -297,6 +303,29 @@ func TestMjolnirSendMessageLiveParity(t *testing.T) {
 			if p.ToolKind != acp.ToolKindFetch || entries[0].ToolPresentation.ToolKind != acp.ToolKindFetch || p.Summary != step.want || !transcriptPresentationEqual(*entries[0].ToolPresentation, p) {
 				t.Fatalf("%s step %d: live %+v vs stored %+v, want %q", name, i, entries[0].ToolPresentation, p, step.want)
 			}
+		}
+	}
+	// Replacing rawOutput with {} falls back to an earlier titled content block,
+	// and replacing content with plain text falls back to the input ID.
+	call := newTranscriptTestCall("id2", "mj-agents.send_message").kind(acp.ToolKindFetch).rawInput(`{"session_id":"0e37f2940123"}`).build()
+	var entries []core.ChatEntry
+	ApplySessionUpdateToEntries(&entries, 1, nil, acp.SessionUpdate{ToolCall: call})
+	for i, step := range []struct {
+		update acp.ToolCallUpdate
+		want   string
+	}{
+		{acp.ToolCallUpdate{RawOutput: json.RawMessage(`{"session_title":"FromRaw"}`)}, "mj_send_message FromRaw"},
+		{acp.ToolCallUpdate{Content: sendMessageContent(`{"session_title":"FromContent"}`)}, "mj_send_message FromRaw"},
+		{acp.ToolCallUpdate{RawOutput: json.RawMessage(`{}`)}, "mj_send_message FromContent"},
+		{acp.ToolCallUpdate{Content: sendMessageContent("plain")}, "mj_send_message 0e37f294"},
+	} {
+		u := step.update
+		u.ToolCallID = call.ToolCallID
+		UpdateToolCall(call, &u)
+		ApplySessionUpdateToEntries(&entries, uint64(i+2), nil, acp.SessionUpdate{ToolCallUpdate: &u})
+		p := ToolCallPresentation(call)
+		if p.Summary != step.want || !transcriptPresentationEqual(*entries[0].ToolPresentation, p) {
+			t.Fatalf("fallback step %d: live %+v vs stored %+v, want %q", i, entries[0].ToolPresentation, p, step.want)
 		}
 	}
 }

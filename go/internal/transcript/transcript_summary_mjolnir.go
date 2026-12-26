@@ -81,15 +81,15 @@ func mjolnirRawArgs(raw json.RawMessage) map[string]any {
 	return args
 }
 
-func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *core.ToolCallPresentation) core.ToolCallPresentation {
+func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *core.ToolCallPresentation, state core.ToolUpdateState) core.ToolCallPresentation {
 	kind := toolCallKind(call)
 	verb := "mj_unknown"
 	if tool.Tool != "" && safeShortToken(tool.Tool, 64) == tool.Tool {
 		verb = tool.DisplayName()
 	}
-	// A summary read from the result outlives updates that carry none, such
-	// as a status or title change.
-	if mjToolUsesOutput(tool) && toolCallStatus(call) != acp.ToolCallStatusFailed &&
+	// A summary read from the result outlives partial updates that carry no
+	// output when the caller does not track per-channel output state.
+	if mjToolUsesOutput(tool) && !state.TrackedOutput && toolCallStatus(call) != acp.ToolCallStatusFailed &&
 		call.RawOutput == nil && len(call.Content) == 0 && previous != nil &&
 		previous.SourceKind == core.ToolSummarySourceKindRawOutput && strings.HasPrefix(previous.Summary, verb+" ") {
 		kept := *previous
@@ -103,7 +103,17 @@ func mjToolPresentation(call *acp.ToolCall, tool core.MjolnirMCPTool, previous *
 	}
 	p := core.ToolCallPresentation{Summary: verb, Source: core.NewPackedText(verb), SourceKind: core.ToolSummarySourceKindTitle, ToolKind: kind, SummaryVersion: ToolSummaryVersion}
 	var source string
-	target := mjolnirOutputTarget(call, tool)
+	var target string
+	if mjToolUsesOutput(tool) && toolCallStatus(call) != acp.ToolCallStatusFailed {
+		if state.TrackedOutput {
+			target = state.OutputTarget
+			if target == "" {
+				target = state.ContentTarget
+			}
+		} else {
+			target = mjolnirOutputTargetFor(call.RawOutput, call.Content, tool)
+		}
+	}
 	fromOutput := target != ""
 	if !fromOutput {
 		target, source = mjolnirToolTarget(tool, mjolnirRawArgs(call.RawInput))
@@ -164,13 +174,13 @@ func toolContentTextsEqual(a, b []acp.ToolCallContent) bool {
 	return slices.Equal(callContentTexts(a), callContentTexts(b))
 }
 
-// mjolnirOutputTarget is the summary target a tool's result gives, empty
-// when it gives none and the call's input is read instead.
-func mjolnirOutputTarget(call *acp.ToolCall, tool core.MjolnirMCPTool) string {
-	if !mjToolUsesOutput(tool) || toolCallStatus(call) == acp.ToolCallStatusFailed {
+// mjolnirOutputTargetFor is the summary target a tool's rawOutput or content
+// gives, empty when it gives none and the call's input is read instead.
+func mjolnirOutputTargetFor(rawOutput json.RawMessage, content []acp.ToolCallContent, tool core.MjolnirMCPTool) string {
+	if !mjToolUsesOutput(tool) {
 		return ""
 	}
-	objects := core.UnwrapMCPResultObjects(call.RawOutput, callContentTexts(call.Content))
+	objects := core.UnwrapMCPResultObjects(rawOutput, callContentTexts(content))
 	switch tool.CanonicalTitle() {
 	case "mj-agents.send_message":
 		return sendMessageOutputTarget(objects)
