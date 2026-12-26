@@ -167,10 +167,7 @@ func (d *DashboardState) drawMoveProfile(wizard *ResumeWizard, request client.Pr
 	}
 	wizard.drawRefusal = nil
 	if wizard.step == WizardStepReview {
-		// Keep only the provider while the workspace needs a new account.
 		invalidateMovePreparation(wizard)
-		wizard.picker.profile = ProfileChoice{}
-		wizard.picker.focusedProvider = request.Provider
 	}
 	d.invalidateSessionPreflight()
 	generation := d.SessionPreflightGeneration()
@@ -307,6 +304,7 @@ func (d *DashboardState) takeStaleMovePreparation() (DashboardAction, bool) {
 		if wizard.drawRefused(d) || wizard.SelectionPending() {
 			return nil, false
 		}
+		wizard.drawRefusal = nil
 		if request := d.moveDraw(wizard); request != nil {
 			return d.drawMoveProfile(wizard, *request), true
 		}

@@ -187,7 +187,14 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		picker.profileSelectionRequest = nil
 
 		// Only a draft that still asks the same question takes the answer.
-		if !wizard.drawCurrent(d, stamp) || !picker.providerOffered(d, stamp.Request.Provider) {
+		if !wizard.drawCurrent(d, stamp) {
+			return DashboardActionNone{}
+		}
+		if !picker.providerOffered(d, stamp.Request.Provider) {
+			// The provider may disappear while a dialog covers the wizard.
+			// Reconcile now so Review cannot keep asking for it.
+			wizard.drawRefusal = nil
+			d.reconcileResumeWizard()
 			return DashboardActionNone{}
 		}
 		profiles := d.resumeWizardProfiles(wizard)
@@ -205,6 +212,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			}
 			wizard.drawRefusal = &providerRefusal{providerDraw{stamp.Request, stamp.ConfigRevision}, message}
 			if wizard.step != WizardStepReview {
+				// Review keeps confirmed accounts across config reloads. A failed
+				// destination redraw must leave only the provider selected.
+				picker.setProfileChoice(ProfileChoice{})
+				picker.focusedProvider = stamp.Request.Provider
 				return d.advanceResumeWizard(wizard)
 			}
 			return DashboardActionNone{}

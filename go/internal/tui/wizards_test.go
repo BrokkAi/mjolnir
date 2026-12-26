@@ -9209,6 +9209,65 @@ func addMoveReviewDirectory(t *testing.T, d *DashboardState) {
 	d.ApplyMountSourceValidation("/opt/cache", nil, nil)
 }
 
+func TestMoveReviewProviderDisappearsDuringDraw(t *testing.T) {
+	for _, name := range []string{"reload", "covered"} {
+		t.Run(name, func(t *testing.T) {
+			session := runningSession()
+			session.HarnessKind = core.HarnessKindClaude
+			session.LastProfile = "claude-1"
+			d := dashboardWithSession(session)
+			d.FocusSessions()
+			wzAction(t, d.beginMove(), DashboardActionNone{})
+			w := resumeWizard(d)
+			w.picker.profile = ProfileChoice{}
+			w.picker.focusedProvider = core.QuotaProviderOpenAI{}
+			chooseMoveProvider(t, d)
+			draw := drawMoveProvider(t, d)
+			if _, ok := d.ApplyProviderProfileSelection(draw.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+				t.Fatal("expected preparation")
+			}
+			addMoveReviewDirectory(t, d)
+			action, _ := d.TakePrerequisiteCheck()
+			redraw, ok := action.(DashboardActionSelectProviderProfile)
+			if !ok || !redraw.Request.HasAdditionalMounts {
+				t.Fatalf("redraw %#v", action)
+			}
+			if name == "covered" {
+				d.ShowLaunchFailure("failed", nil)
+				// A reviewer can only move to its own harness. The state update
+				// removes OpenAI without changing the draw's config revision.
+				state := *d.state.Get()
+				relation := wzWorkerRelation(&session, "parent")
+				relation.Kind = core.SubagentKindReviewer
+				state.Subagents.Insert(session.ID, relation)
+				d.SetState(state)
+				if !w.drawCurrent(d, w.picker.profileSelectionRequest) || w.picker.providerOffered(d, redraw.Request.Provider) {
+					t.Fatal("expected current draw for missing provider")
+				}
+			} else {
+				cfg := *d.config.Get()
+				cfg.Profiles = maps.Clone(cfg.Profiles)
+				delete(cfg.Profiles, "codex-1")
+				delete(cfg.Profiles, "codex-2")
+				d.SetConfig(cfg)
+			}
+			wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, "codex-1", nil), DashboardActionNone{})
+			if name == "covered" {
+				d.HandleKey(key(tea.KeyEsc))
+			}
+			if resumeWizard(d) != w || w.step != WizardStepProfile || w.SelectionPending() || w.destinationProfile() != "codex-2" || w.ProfileAdvanceEnabled(d) || len(w.mounts.mounts) != 1 {
+				t.Fatalf("lost unavailable choice or draft: step %v picker %+v", w.step, w.picker)
+			}
+			for range 2 {
+				if a, again := d.TakePrerequisiteCheck(); again {
+					t.Fatalf("unexpected action %#v", a)
+				}
+				wzAction(t, d.ApplyProviderProfileSelection(redraw.Generation, "codex-2", nil), DashboardActionNone{})
+			}
+		})
+	}
+}
+
 // A Move to a provider draws the provider's account for the target the
 // session will run on, so the target's own refusals (a harness that cannot
 // launch there, a login that system cannot read) decide the draw. The draw
@@ -9279,7 +9338,7 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 		t.Fatalf("redrawn preparation %#v", move)
 	}
 	// Adding it back also stays on Review. Delete while that draw is
-	// pending, then deliver the superseded reply first.
+	// pending. The original account still answers the reverted draft.
 	addMoveReviewDirectory(t, d)
 	action, _ = d.TakePrerequisiteCheck()
 	pending, ok := action.(DashboardActionSelectProviderProfile)
@@ -9289,13 +9348,13 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	w.form.Focus(WizardControlReviewAttachments)
 	readyKey(d, key(tea.KeyDelete))
 	action, _ = d.TakePrerequisiteCheck()
-	fresh, ok := action.(DashboardActionSelectProviderProfile)
-	if !ok || fresh.Request.HasAdditionalMounts || w.step != WizardStepReview {
+	move, ok = action.(DashboardActionMoveSession)
+	if !ok || *move.ProfileID != "codex-2" || w.step != WizardStepReview || w.SelectionPending() {
 		t.Fatalf("after delete: step %v action %#v", w.step, action)
 	}
 	wzAction(t, d.ApplyProviderProfileSelection(pending.Generation, "codex-1", nil), DashboardActionNone{})
-	if _, ok := d.ApplyProviderProfileSelection(fresh.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
-		t.Fatal("expected a preparation for the latest draft")
+	if w.destinationProfile() != "codex-2" {
+		t.Fatal("superseded draw replaced the kept account")
 	}
 	// Back on the same target keeps the account; another target draws again.
 	pressBack(t, d)
@@ -9464,7 +9523,23 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 		t.Fatalf("an environment edit interrupted the review: step %v choice %+v", w.step, w.picker.profile)
 	}
 	pressBack(t, d)
-	drawMoveProvider(t, d)
+	draw = drawMoveProvider(t, d)
+	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "", errors.New("redraw refused")), DashboardActionNone{})
+	if w.step != WizardStepReview || w.destinationProfile() != "" || w.preparing || w.preparation != nil {
+		t.Fatalf("failed redraw retained old account: step %v choice %+v", w.step, w.picker.profile)
+	}
+	if action, ok := d.TakePrerequisiteCheck(); ok {
+		t.Fatalf("automatic retry %#v", action)
+	}
+	view := museReviewText(d)
+	wzContains(t, view, "redraw refused")
+	wzContains(t, view, "Retry")
+	w.form.Focus(WizardControlSubmit)
+	retry := drawMoveProvider(t, d)
+	move, ok = d.ApplyProviderProfileSelection(retry.Generation, "codex-1", nil).(DashboardActionMoveSession)
+	if !ok || move.PreparationRequestID == nil || *move.ProfileID != "codex-1" {
+		t.Fatalf("retry preparation %#v", move)
+	}
 
 	// A second target the session can use comes online while a draw for the
 	// only one is in flight. The profile step no longer knows the target, so
