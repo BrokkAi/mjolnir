@@ -2340,3 +2340,135 @@ func TestTheRetainedPreviewListsRepositoriesInPlaceOfFilesGitCannotCompare(t *te
 		})
 	}
 }
+
+// When every tracked entry in a folder that cannot be searched is marked
+// skip-worktree or assume-unchanged, Git looks none of them up and compares
+// the checkout without a warning, yet a repository can stand in place of any
+// of them. The retained-files preview and the inventory name each such
+// folder, as Git names a folder it cannot search, together with the folders
+// and submodules Git or the submodule checks could not read. A hidden entry
+// that is gone, or that lies behind a file or a symbolic link, names nothing.
+func TestAFolderOfHiddenIndexEntriesThatCannotBeSearchedIsUnreadable(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, mode := range []os.FileMode{0o600, 0} {
+		for _, other := range []string{"alone", "with folder", "with git file", "with git folder"} {
+			t.Run(fmt.Sprintf("%04o %s", mode, other), func(t *testing.T) {
+				r := newSnapRepo(t)
+				hidden := map[string]string{
+					"skip/file":              "skip-worktree",
+					"assume/repository":      "assume-unchanged",
+					"outer/inner/repository": "skip-worktree",
+					"deep/inner/file":        "assume-unchanged",
+					"gone/file":              "skip-worktree",
+					"filed/file":             "assume-unchanged",
+					"linked/file":            "skip-worktree",
+				}
+				for path, flag := range hidden {
+					snapMustDo(os.MkdirAll(filepath.Dir(filepath.Join(r.checkout, path)), 0o755))
+					snapMustDo(os.WriteFile(filepath.Join(r.checkout, path), nil, 0o644))
+					snapGit(r.checkout, "add", path)
+					snapGit(r.checkout, "update-index", "--"+flag, path)
+				}
+				locks := map[string]os.FileMode{"skip": mode, "assume": mode, "outer": mode, "deep/inner": mode}
+				switch other {
+				case "with folder":
+					snapMustDo(os.Mkdir(filepath.Join(r.checkout, "plain"), 0o755))
+					snapMustDo(os.WriteFile(filepath.Join(r.checkout, "plain", "file"), nil, 0o644))
+					snapGit(r.checkout, "add", "plain")
+					locks["plain"] = mode
+				case "with git file":
+					snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, "sub")
+					locks["sub/.git"] = 0
+				case "with git folder":
+					origin := newSnapRepo(t).origin
+					snapGit(r.checkout, "clone", "-q", origin, "sub")
+					snapGit(r.checkout, "submodule", "add", origin, "sub")
+					locks["sub/.git"] = 0
+				}
+				snapGit(r.checkout, "commit", "-m", "hidden entries")
+				for _, path := range []string{"assume/repository", "outer/inner/repository"} {
+					snapMustDo(os.Remove(filepath.Join(r.checkout, path)))
+					snapGit(r.checkout, "init", "-q", filepath.Join(r.checkout, path))
+				}
+				snapMustDo(os.Remove(filepath.Join(r.checkout, "gone", "file")))
+				snapMustDo(os.RemoveAll(filepath.Join(r.checkout, "filed")))
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "filed"), nil, 0o644))
+				outside := t.TempDir()
+				snapMustDo(os.WriteFile(filepath.Join(outside, "file"), nil, 0o644))
+				snapMustDo(os.RemoveAll(filepath.Join(r.checkout, "linked")))
+				snapMustDo(os.Symlink(outside, filepath.Join(r.checkout, "linked")))
+				locks[outside] = mode
+				var want []string
+				for path, locked := range locks {
+					if !filepath.IsAbs(path) {
+						want = append(want, strings.TrimSuffix(path, "/.git"))
+						path = filepath.Join(r.checkout, path)
+					}
+					original := snapMust(os.Lstat(path)).Mode().Perm()
+					t.Cleanup(func() { snapMustDo(os.Chmod(path, original)) })
+					snapMustDo(os.Chmod(path, locked))
+				}
+				slices.Sort(want)
+
+				inventory := snapMust(WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged()))
+				var refused []string
+				for _, blocker := range inventory.Blockers {
+					if problem, ok := blocker.Kind.(SnapshotRefusedUnreadableCheckout); ok {
+						refused = append(refused, problem.Folders...)
+						lines := strings.Split(problem.Problems, "\n")
+						if len(slices.Compact(slices.Sorted(slices.Values(lines)))) != len(lines) {
+							t.Errorf("inventory problems %q repeat a line", problem.Problems)
+						}
+					}
+				}
+				if !slices.Equal(refused, want) {
+					t.Errorf("inventory refuses folders %q, want %q", refused, want)
+				}
+				_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil), filepath.Join(r.temp, "raw.pack"), anyConsent(), nil)
+				if problem, ok := refusedAs[SnapshotRefusedUnreadableCheckout](err); !ok || !slices.Equal(problem.Folders, want) {
+					t.Errorf("raw capture error %v, want folders %q unreadable", err, want)
+				}
+
+				snapGit(r.checkout, "remote", "rename", "origin", "kept")
+				preview := func() ([]string, []string) {
+					inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
+					kept := snapMust(SessionInventory(fileGit{}, inputs))["root"]
+					if !kept.InPlaceOnly {
+						t.Fatalf("checkout not kept in place: %+v", kept)
+					}
+					var paths []string
+					for _, path := range kept.Untracked {
+						paths = append(paths, path.Path)
+					}
+					return paths, kept.Notices
+				}
+				_, notices := preview()
+				for _, folder := range append(slices.Clone(want), "gone", "filed", "linked") {
+					named := slices.DeleteFunc(slices.Clone(notices), func(notice string) bool {
+						return !strings.Contains(notice, fmt.Sprintf("%q", folder))
+					})
+					wanted := 0
+					if slices.Contains(want, folder) {
+						wanted = 1
+					}
+					if len(named) != wanted {
+						t.Errorf("preview notices %q name %q %d times, want %d", notices, folder, len(named), wanted)
+					}
+				}
+				for path := range locks {
+					if !filepath.IsAbs(path) {
+						path = filepath.Join(r.checkout, path)
+					}
+					snapMustDo(os.Chmod(path, 0o755))
+				}
+				paths, notices := preview()
+				unreadable := slices.ContainsFunc(notices, func(notice string) bool { return strings.HasPrefix(notice, "Git could not read") })
+				if !slices.Contains(paths, "assume/repository/") || !slices.Contains(paths, "outer/inner/repository/") || unreadable {
+					t.Errorf("readable preview %q (notices %q), want both repositories and nothing unreadable", paths, notices)
+				}
+			})
+		}
+	}
+}

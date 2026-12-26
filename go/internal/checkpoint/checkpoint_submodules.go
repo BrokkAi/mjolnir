@@ -243,7 +243,6 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 		return err
 	}
 	var folders, problems, present []string
-	gitFile := true
 	for _, raw := range links {
 		link, err := core.FromGitBytes(raw)
 		if err != nil {
@@ -255,7 +254,6 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 		case unreadable && (nested || problem.gitFile):
 			folders = append(folders, problem.Folders...)
 			problems = append(problems, problem.Problems)
-			gitFile = gitFile && problem.gitFile
 		case nested && err != nil:
 			return err
 		case nested && checkedOut:
@@ -264,7 +262,7 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 	}
 	if len(folders) != 0 {
 		slices.Sort(folders)
-		return &unreadableCheckoutError{Checkout: checkout, Folders: slices.Compact(folders), Problems: strings.Join(problems, "\n"), gitFile: gitFile}
+		return &unreadableCheckoutError{Checkout: checkout, Folders: slices.Compact(folders), Problems: strings.Join(problems, "\n")}
 	}
 	for _, link := range present {
 		if err := unreadableGitFilesVisited(runner, gitJoin(checkout, link), nil, action, visited); err != nil {
@@ -322,13 +320,11 @@ func GitlinkPaths(listed []byte) ([]string, error) {
 func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, notices *[]string) ([]string, error) {
 	paths, err := untrackedPaths(runner, checkout)
 	// Submodules whose .git file Git cannot open, which the scan already
-	// named, are not looked up again.
+	// named, are not looked up again. The scan names no other submodule.
 	var named []string
 	if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok {
 		*notices = append(*notices, problem.Error())
-		if problem.gitFile {
-			named = problem.Folders
-		}
+		named = problem.Folders
 	} else if err != nil {
 		return nil, err
 	}
@@ -1026,7 +1022,7 @@ func (s *structuralInspection) admin(path string, root bool) error {
 		if !inside {
 			return err
 		}
-		s.unreadable = withHiddenWorktrees(s.unreadable, problem)
+		s.unreadable = withUnreadableBelow(s.unreadable, problem)
 	}
 	for _, registration := range registrations {
 		// A registration that is a link is reported where it is, and read
