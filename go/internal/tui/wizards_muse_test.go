@@ -3,6 +3,7 @@ package tui
 import (
 	"errors"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -437,6 +438,9 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 		if saved {
 			session.AdditionalMounts = museMounts()
 		}
+		if fixed {
+			session.TargetTemplateID = target
+		}
 		d := dashboardWithSession(session)
 		d.config.Mut().Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "nitro-host"}}
 		profiles := d.config.Mut().Profiles
@@ -508,17 +512,50 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 		}
 		return move
 	}
-	for _, fixed := range []bool{false, true} {
-		name := "Target"
-		if fixed {
-			name = "fixed Profile"
-		}
-		t.Run(name, func(t *testing.T) {
-			d, g := begin(t, true, fixed, false, "podman")
-			refuse(t, d, g)
-			resumeWizard(d).form.Focus(WizardControlReviewAttachments)
+	t.Run("Target", func(t *testing.T) {
+		d, g := begin(t, true, false, false, "podman")
+		refuse(t, d, g)
+		resumeWizard(d).form.Focus(WizardControlReviewAttachments)
+		readyKey(d, key(tea.KeyDelete))
+		prepare(t, d, redraw(t, d, false), "muse-1")
+	})
+	// A sub-agent moves only in place on its parent's target, and preparation
+	// refuses any change to the directories of the environment it keeps. Its
+	// failed draw stays on Profile and says why, and Review shows the saved
+	// directories without offering to change them.
+	for _, target := range []string{"podman", "nitro"} {
+		t.Run("sub-agent draw refused on "+target, func(t *testing.T) {
+			d, g := begin(t, true, true, false, target)
+			wzAction(t, d.ApplyProviderProfileSelection(g, "", errors.New("no matching account")), DashboardActionNone{})
+			if w := resumeWizard(d); w.step != WizardStepProfile || w.drawRefusal != nil {
+				t.Fatalf("a failed draw must stay on Profile: step %v refusal %v", w.step, w.drawRefusal)
+			}
+			if notice, ok := d.notices.Current(); !ok || !strings.Contains(notice, "Could not select profile: no matching account") {
+				t.Fatalf("notice %q %t", notice, ok)
+			}
+			if a, again := d.TakePrerequisiteCheck(); again {
+				t.Fatalf("automatic retry %#v", a)
+			}
+		})
+		t.Run("sub-agent Review keeps saved directories on "+target, func(t *testing.T) {
+			d, g := begin(t, true, true, true, target)
+			move := prepare(t, d, g, "muse-native-1")
+			if move.AdditionalMounts == nil || !slices.Equal(*move.AdditionalMounts, museMounts()) {
+				t.Fatalf("Move must keep the saved directories, got %#v", move.AdditionalMounts)
+			}
+			w := resumeWizard(d)
+			view := museReviewText(d)
+			wzContains(t, view, "/opt/cache → /mnt/cache")
+			wzNotContains(t, view, "Add directory")
+			if w.form.IsEnabled(WizardControlReviewAttachments) || w.form.IsEnabled(WizardControlAdd) {
+				t.Fatalf("Review offers directory edits: list %t, add %t", w.form.IsEnabled(WizardControlReviewAttachments), w.form.IsEnabled(WizardControlAdd))
+			}
+			w.form.Focus(WizardControlReviewAttachments)
+			readyKey(d, key(tea.KeyEnter))
 			readyKey(d, key(tea.KeyDelete))
-			prepare(t, d, redraw(t, d, false), "muse-1")
+			if w.step != WizardStepReview || !slices.Equal(w.mounts.mounts, museMounts()) {
+				t.Fatalf("Review changed the directories: step %v mounts %#v", w.step, w.mounts.mounts)
+			}
 		})
 	}
 	for _, native := range []bool{false, true} {
