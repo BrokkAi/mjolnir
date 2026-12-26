@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/signal"
 	"path"
 	"path/filepath"
@@ -65,10 +66,22 @@ func (r gitCacheRequest) operation() (gitCacheOperation, error) {
 	return nil, errors.New("the clone-cache request names no operation")
 }
 
+// errTokenRequired stops a helper's preparation at its first network command
+// when the request left the token pending.
+var errTokenRequired = errors.New("clone cache needs GitHub credentials")
+
+// tokenRequiredReply is the helper's whole output when it stops at
+// errTokenRequired.
+const tokenRequiredReply = `{"token_required":true}` + "\n"
+
 // RunGitCacheHelper is `mj-worker worker git-cache`: it runs the one request
 // on input. A preparation is cancelled when input closes, which is how it
 // learns that its controller gave up or the connection dropped.
 func RunGitCacheHelper(input io.Reader) error {
+	return runGitCacheHelper(input, os.Stdout)
+}
+
+func runGitCacheHelper(input io.Reader, output io.Writer) error {
 	reader := bufio.NewReader(input)
 	line, err := reader.ReadBytes('\n')
 	if err != nil {
@@ -77,6 +90,13 @@ func RunGitCacheHelper(input io.Reader) error {
 	var request gitCacheRequest
 	if err := json.Unmarshal(line, &request); err != nil {
 		return fmt.Errorf("decode the clone-cache request: %w", err)
+	}
+	if p := request.Prepare; p != nil {
+		if p.TokenPending {
+			p.tokenSource = func() (*string, error) { return nil, errTokenRequired }
+		} else {
+			p.tokenSource = core.FixedGithubToken(p.Token)
+		}
 	}
 	operation, err := request.operation()
 	if err != nil {
@@ -89,7 +109,11 @@ func RunGitCacheHelper(input io.Reader) error {
 		ctx, cancel = core.ContextUntilInputCloses(ctx, reader)
 		defer cancel()
 	}
-	return operation.run(core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx))
+	err = operation.run(core.NewCancellableProcessExecutor(&atomic.Bool{}).WithCancellation(ctx))
+	if errors.Is(err, errTokenRequired) {
+		_, err = io.WriteString(output, tokenRequiredReply)
+	}
+	return err
 }
 
 // cacheLocation is where a host's clone cache is worked on.
@@ -180,13 +204,33 @@ func (l cacheLocation) run(operation gitCacheOperation, purpose string, executor
 		}
 		return nil
 	}
-	encoded, err := json.Marshal(gitCacheRequestFor(operation))
+	request := gitCacheRequestFor(operation)
+	if p := request.Prepare; p != nil {
+		p.TokenPending = p.tokenSource != nil
+	}
+	err := l.runRemote(request, purpose, executor)
+	if !errors.Is(err, errTokenRequired) {
+		return err
+	}
+	// The helper released its locks before asking. Retry from current cache
+	// state with a resolved token (possibly nil), never another pending lookup.
+	p := request.Prepare
+	p.Token, err = p.tokenSource()
+	if err != nil {
+		return err
+	}
+	p.TokenPending = false
+	return l.runRemote(request, purpose, executor)
+}
+
+func (l cacheLocation) runRemote(request gitCacheRequest, purpose string, executor core.CommandExecutor) error {
+	encoded, err := json.Marshal(request)
 	if err != nil {
 		return fmt.Errorf("encode the clone-cache request: %w", err)
 	}
 	remote := []string{l.worker, "worker", "git-cache"}
 	var command core.CommandSpec
-	if prepare, prepares := operation.(gitCachePrepare); prepares {
+	if prepare := request.Prepare; prepare != nil {
 		// Git on the host reaches SSH remotes with this computer's agent, and
 		// the helper cancels a preparation when its input closes.
 		command = l.host.commandWithAgentForwarding(remote, purpose).WithKeepStdinOpen().WithWritesPath(prepare.CacheRoot)
@@ -198,6 +242,13 @@ func (l cacheLocation) run(operation gitCacheOperation, purpose string, executor
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return err
+	}
+	if output.Status == 0 && request.Prepare != nil && request.Prepare.TokenPending && len(output.Stdout) != 0 {
+		// Never mistake an unreadable request for a published snapshot.
+		if string(output.Stdout) != tokenRequiredReply {
+			return errors.New("unexpected clone-cache helper reply")
+		}
+		return errTokenRequired
 	}
 	_, err = checked(output, &command)
 	return err

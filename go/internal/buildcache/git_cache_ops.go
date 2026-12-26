@@ -43,11 +43,18 @@ const gitCacheGcInterval = 24 * time.Hour
 
 // gitCachePrepare populates one session snapshot from a shared mirror.
 type gitCachePrepare struct {
-	CacheRoot string  `json:"cache_root"`
-	Key       string  `json:"key"`
-	Source    string  `json:"source"`
-	Snapshot  string  `json:"snapshot"`
-	Token     *string `json:"token,omitempty"`
+	CacheRoot string `json:"cache_root"`
+	Key       string `json:"key"`
+	Source    string `json:"source"`
+	Snapshot  string `json:"snapshot"`
+	// tokenSource gives the network Git commands the GitHub token; nothing
+	// else consults it, so a warm cache never looks the token up. It does not
+	// cross to an SSH host: the request says TokenPending instead, and the
+	// helper asks for the token (errTokenRequired) before its first network
+	// command. The controller then sends Token, nil for no token.
+	tokenSource  core.GithubTokenSource
+	TokenPending bool    `json:"token_pending,omitempty"`
+	Token        *string `json:"token,omitempty"`
 	// SSHCommand is how Git reaches an SSH remote, as the controller decided
 	// it. Empty leaves the host's GIT_SSH_COMMAND as it is: on this computer
 	// that is the operator's own command, inherited exactly.
@@ -69,7 +76,7 @@ func (p gitCachePrepare) run(executor core.CommandExecutor) (err error) {
 		}
 	}
 	git := cacheGit{executor: executor, purpose: fmt.Sprintf("prepare cached Git objects for %s", core.DisplayURL(p.Source)),
-		token: p.Token, sshCommand: p.SSHCommand}
+		token: p.tokenSource.Once(), sshCommand: p.SSHCommand}
 	root := p.CacheRoot
 	sessionRoot := filepath.Dir(p.Snapshot)
 	for _, directory := range []string{
@@ -387,7 +394,7 @@ func cutoffUploadPack() string {
 type cacheGit struct {
 	executor   core.CommandExecutor
 	purpose    string
-	token      *string
+	token      core.GithubTokenSource
 	sshCommand string
 }
 
@@ -399,15 +406,15 @@ func (g cacheGit) command(arguments []string) core.CommandSpec {
 	if g.sshCommand != "" {
 		command.Env["GIT_SSH_COMMAND"] = g.sshCommand
 	}
-	if g.token != nil {
-		command = command.WithSensitiveEnv("GH_TOKEN", []byte(*g.token))
-	}
 	return command
 }
 
 // run is Git's standard output.
 func (g cacheGit) run(arguments ...string) ([]byte, error) {
-	command := g.command(arguments)
+	return g.execute(g.command(arguments), arguments)
+}
+
+func (g cacheGit) execute(command core.CommandSpec, arguments []string) ([]byte, error) {
 	output, err := g.executor.Execute(&command)
 	if err != nil {
 		return nil, err
@@ -426,10 +433,18 @@ func (g cacheGit) run(arguments ...string) ([]byte, error) {
 // remote runs Git against the source, answering GitHub's credential requests
 // with the token.
 func (g cacheGit) remote(arguments ...string) ([]byte, error) {
-	if g.token != nil {
-		arguments = append(core.GithubTokenCredentialConfig(), arguments...)
+	if g.token == nil {
+		return g.run(arguments...)
 	}
-	return g.run(arguments...)
+	token, err := g.token()
+	if err != nil {
+		return nil, err
+	}
+	if token == nil {
+		return g.run(arguments...)
+	}
+	command := g.command(append(core.GithubTokenCredentialConfig(), arguments...)).WithSensitiveEnv("GH_TOKEN", []byte(*token))
+	return g.execute(command, arguments)
 }
 
 // has reports whether repository holds commit.
