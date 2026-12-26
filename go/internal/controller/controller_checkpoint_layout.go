@@ -210,12 +210,12 @@ func (c *Controller) sessionLayout(sessionID string) (SessionExportLayout, error
 		return SessionExportLayout{}, fmt.Errorf("unknown session %s", sessionID)
 	}
 	session := *stored
+	if !session.HasLiveCheckout() {
+		return SessionExportLayout{}, errors.New("session has no live target")
+	}
 	checkout, err := c.State.Checkout(sessionID)
 	if err != nil {
 		return SessionExportLayout{}, err
-	}
-	if session.Target == nil {
-		return SessionExportLayout{}, errors.New("session has no live target")
 	}
 	backend, err := targets.BackendLocator(session.Target, &session, &c.Config)
 	if err != nil {

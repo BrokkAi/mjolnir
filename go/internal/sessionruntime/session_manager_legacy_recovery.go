@@ -85,10 +85,5 @@ func legacyDeadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, id st
 	if probe.Alive() || probe.Exit == nil {
 		return nil, nil
 	}
-	var workspace *string
-	if directory, found := planWorkspace(plan); found {
-		workspace = &directory
-	}
-	paths := core.SessionStoragePathsOf(plan.SourceTarget, id, workspace)
-	return reportDeadWorkerStartupFailure(probe.Exit, paths.Host, paths), nil
+	return reportDeadWorkerStartupFailure(probe.Exit, plan.Storage.Host, plan.Storage), nil
 }

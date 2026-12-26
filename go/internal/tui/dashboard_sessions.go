@@ -1433,7 +1433,7 @@ func (d *DashboardState) GitProbeCandidates(now time.Time, limit int) []string {
 	due := []probe{}
 	operations := d.sessionOperations.Get()
 	for _, session := range d.orderedSessions() {
-		if !session.State.IsActive() || session.Target == nil {
+		if !session.HasLiveCheckout() {
 			continue
 		}
 		if operations.ContainsKey(session.ID) {
