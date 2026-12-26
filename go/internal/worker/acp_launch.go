@@ -215,7 +215,7 @@ type LaunchSpec struct {
 	// connection.
 	OperatorAway        *OperatorAway
 	ClearContextRequest *ContextReset
-	// RestorePlan applies only to a fresh native session on the first open.
+	// RestorePlan applies only to a fresh native session on the next open.
 	RestorePlan bool
 	// ContextRestore holds the settings to restore when a failed clear
 	// reloads the old conversation.

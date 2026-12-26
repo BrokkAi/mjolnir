@@ -1272,7 +1272,7 @@ func (f *antigravityReloadFixture) open(t *testing.T) {
 func (f *antigravityReloadFixture) reload(t *testing.T, harness core.HarnessKind, home string) {
 	t.Helper()
 	endpoint := antigravityDispatchCredentialEndpoint(harness, home)
-	reload, applied := newHarnessReload(&HarnessReloadTransition{
+	reload, applied := newHarnessReload(harness, &HarnessReloadTransition{
 		commit:                       nil,
 		harness:                      harness,
 		claudeLoginPath:              nil,
