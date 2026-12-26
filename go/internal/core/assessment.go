@@ -503,10 +503,20 @@ type ContextHistory struct {
 }
 
 // MarshalJSON writes a nil Messages as an empty list, as serde writes a Vec.
+// An open reply with an entry is written without its ID, which its entry
+// holds, so each ID counts once against the checkpoint budget.
 func (h ContextHistory) MarshalJSON() ([]byte, error) {
 	type plain ContextHistory
 	if h.Messages == nil {
 		h.Messages = []EvidenceMessage{}
+	}
+	if len(h.OpenReplies) > 0 {
+		h.OpenReplies = slices.Clone(h.OpenReplies)
+		for j := range h.OpenReplies {
+			if h.OpenReplies[j].State == OpenReplyEntry {
+				h.OpenReplies[j].ID = ""
+			}
+		}
 	}
 	return agentMarshalJSON(plain(h))
 }
@@ -521,13 +531,43 @@ func (h *ContextHistory) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		return err
 	}
+	// The open replies' entries end Messages, in the replies' order; each
+	// takes its ID from its entry.
+	entries := 0
+	for _, r := range decoded.OpenReplies {
+		switch r.State {
+		case OpenReplyEntry:
+			entries++
+		case OpenReplyPending:
+		default:
+			return fmt.Errorf("unknown open reply state %q", r.State)
+		}
+	}
+	if entries > len(decoded.Messages) {
+		return errors.New("open replies name more entries than the history holds")
+	}
+	position := len(decoded.Messages) - entries
+	for j := range decoded.OpenReplies {
+		r := &decoded.OpenReplies[j]
+		if r.State != OpenReplyEntry {
+			continue
+		}
+		entry := decoded.Messages[position]
+		position++
+		if entry.Role != "assistant" || r.ID != "" && r.ID != entry.ID {
+			return errors.New("an open reply does not match its entry")
+		}
+		r.ID = entry.ID
+	}
 	*h = ContextHistory(decoded)
 	return nil
 }
 
 // OpenReply is one reply of ContextHistory.OpenReplies.
 type OpenReply struct {
-	ID string `json:"id"`
+	// ID names the reply. A reply with an entry is stored without it: its
+	// entry in Messages holds it (ContextHistory.MarshalJSON).
+	ID string `json:"id,omitempty"`
 	// Text is what the reply wrote while it drew nothing; empty once it has
 	// an entry.
 	Text  string         `json:"text,omitempty"`

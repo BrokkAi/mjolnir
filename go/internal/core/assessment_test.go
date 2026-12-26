@@ -739,3 +739,106 @@ func TestDismissalPartitionsResumedGoalReply(t *testing.T) {
 		t.Fatalf("stored %q visible %q", h.Messages, got)
 	}
 }
+
+// Each reply's ID counts once against the checkpoint budget: a reply with an
+// entry is stored without the ID its entry holds, and the history keeps its
+// replies' ids, whether they drew or not, across a round trip.
+func TestCheckpointStoresEachOpenReplyIDOnce(t *testing.T) {
+	text := func(s string) []schema.ContentBlock {
+		return []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: s}}}
+	}
+	for _, tc := range []struct {
+		name     string
+		idBytes  int
+		users    int
+		assessed bool
+	}{
+		{"turn in progress", 600, 1, false},
+		// User text whole up to its budget, kept in the assessment's copy too.
+		{"pending assessment", 250, UserBytes / (MessageHeadBytes + MessageTailBytes), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := DefaultContextHistory()
+			for i := range tc.users {
+				h.User(fmt.Sprint(i), text(strings.Repeat("x", MessageHeadBytes+MessageTailBytes)))
+			}
+			for i := range MaxMessages - tc.users {
+				id := fmt.Sprintf("%0*d", tc.idBytes, i)
+				h.Assistant(&id, uint64(i+1), fmt.Sprintf("Step %d.", i), "")
+			}
+			if len(h.Messages) != MaxMessages || len(h.OpenReplies) != MaxMessages-tc.users {
+				t.Fatalf("%d entries, %d open replies", len(h.Messages), len(h.OpenReplies))
+			}
+			state := Checkpoint{Version: 1, Context: &h}
+			if tc.assessed {
+				a := TurnAssessmentPending("turn", 1, 1, CompletionEvidence{})
+				view := h.ReaderView()
+				a.Evidence = &TurnEvidence{Authorization: &view}
+				state.Assessment = &a
+			}
+			encoded, err := json.Marshal(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded, err := CheckpointDecode(json.RawMessage(encoded))
+			if err != nil {
+				t.Fatalf("checkpoint of %d bytes: %v", len(encoded), err)
+			}
+			if !reflect.DeepEqual(decoded.Context.OpenReplies, h.OpenReplies) {
+				t.Fatalf("open replies came back as %+v", decoded.Context.OpenReplies)
+			}
+		})
+	}
+}
+
+func TestContextHistoryRoundTripRestoresEntryReplyIDs(t *testing.T) {
+	h := DefaultContextHistory()
+	h.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Fix it."}}})
+	a, p, b := "A", "P", "B"
+	h.Assistant(&a, 1, "First.", "")
+	h.Assistant(&p, 2, "\x1b[", "")
+	h.Assistant(&b, 3, "Second.", "")
+	before := slices.Clone(h.OpenReplies)
+	encoded, err := json.Marshal(h)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(h.OpenReplies, before) {
+		t.Fatalf("marshaling changed the open replies to %+v", h.OpenReplies)
+	}
+	var stored struct {
+		OpenReplies []map[string]any `json:"open_replies"`
+	}
+	if err := json.Unmarshal(encoded, &stored); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range stored.OpenReplies {
+		if _, named := r["id"]; named != (r["state"] == nil) {
+			t.Fatalf("stored open reply %v", r)
+		}
+	}
+	var decoded ContextHistory
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded, h) {
+		t.Fatalf("round trip gave %+v, want %+v", decoded, h)
+	}
+}
+
+func TestContextHistoryRefusesOpenRepliesThatDoNotMatchTheirEntries(t *testing.T) {
+	for name, fields := range map[string]string{
+		"more entries than messages": `"messages":[],"open_replies":[{"state":"entry"}]`,
+		"entry is a user message":    `"messages":[{"id":"user:0","role":"user","text":"Fix it."}],"open_replies":[{"state":"entry"}]`,
+		"entry has another id":       `"messages":[{"id":"user:0","role":"user","text":"Fix it."},{"id":"A","role":"assistant","text":"Done."}],"open_replies":[{"id":"B","state":"entry"}]`,
+		"unknown state":              `"messages":[],"open_replies":[{"id":"A","state":"gone"}]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var h ContextHistory
+			data := `{"authorization_complete":true,"assistant_history_omitted":false,` + fields + `}`
+			if err := json.Unmarshal([]byte(data), &h); err == nil {
+				t.Fatalf("accepted %s as %+v", data, h)
+			}
+		})
+	}
+}
