@@ -5397,6 +5397,14 @@ func serveClientWithSharedCredentials(ctx context.Context, stream net.Conn, rela
 					response = unavailableRequest(envelope, "session is closed; review capture is unavailable")
 				} else {
 					response = reviewCaptureResponse(ctx, envelope, requestReviewer)
+					// An ended connection stopped the capture, so what it
+					// answered says nothing about the request: a delta read
+					// before Git was stopped would read as empty, and a
+					// refusal would read as permanent. Send no reply.
+					if err := ctx.Err(); err != nil {
+						releaseMutation()
+						return err
+					}
 				}
 				releaseMutation()
 				if err := writeLoggedResponse(writer, &response, sessionID, operation); err != nil {

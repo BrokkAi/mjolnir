@@ -19047,6 +19047,16 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "The attached checkout is missing and cannot be rebuilt from the recovery copy; the conversation and child sessions were kept. Restore the checkout": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "The attached directory is missing and the recovery copy did not capture it; the conversation and child sessions were kept. Restore the directory": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "The automatic switch to profile %s after the quota stop failed: %s.": {
       "in": [
         "internal/daemon/daemon_continuation_quota.go"
@@ -29110,6 +29120,11 @@
         "internal/server/server_handlers.go"
       ]
     },
+    "this session cannot take a prompt right now": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
     "this session does not allow Mjolnir sub-agents": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -29119,6 +29134,66 @@
       "in": [
         "internal/server/server_handlers.go",
         "internal/server/server_validation.go"
+      ]
+    },
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed before it saved a checkpoint, so it cannot take a prompt or be resumed; remove it with `mj destroy --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; remove it with `mj destroy --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s` or remove it with `mj destroy --session %s`.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s` or remove it with `mj destroy --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s`.": {
+      "in": [
+        "internal/server/server_api_turns.go"
+      ]
+    },
+    "this session failed, so it cannot take a prompt; resume it with `mj resume --session %s`. It failed with: %s": {
+      "in": [
+        "internal/server/server_api_turns.go"
       ]
     },
     "this session has no checkpoint to resume from, because it failed before it saved one.": {
