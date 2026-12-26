@@ -21974,6 +21974,11 @@
         "internal/controller/controller.go"
       ]
     },
+    "a borrowed container must be upgraded through its owning session": {
+      "in": [
+        "internal/targets/targets_container_upgrade.go"
+      ]
+    },
     "a branch export needs a branch name": {
       "in": [
         "internal/server/server_api_files.go"
@@ -27407,6 +27412,11 @@
         "internal/client/daemon.go"
       ]
     },
+    "storage-preserving container upgrades support owned Podman, Docker and Nitro sandbox containers; this target is unsupported": {
+      "in": [
+        "internal/targets/targets_container_upgrade.go"
+      ]
+    },
     "storage-preserving upgrades do not support this container's device, privilege, port, or namespace overrides; the existing container is unchanged": {
       "in": [
         "internal/targets/targets_container_upgrade.go"
@@ -28424,6 +28434,11 @@
     "this chat has no project to search": {
       "in": [
         "internal/chat/chat_history.go"
+      ]
+    },
+    "this container has a multiline or oversized environment entry that the engine env-file format cannot preserve; the existing container is unchanged": {
+      "in": [
+        "internal/targets/targets_container_upgrade.go"
       ]
     },
     "this container lacks the tar support needed to preserve worker state; the source is unchanged": {

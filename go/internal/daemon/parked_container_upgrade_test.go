@@ -36,9 +36,10 @@ import (
 // a stalled engine, a fence of the host, or the wake's launch. The
 // parked-settings modes confirm new container settings instead of a new image.
 // A preview the person has to act on (an image that pull_policy "never" keeps
-// out, or a container that is gone) is a refusal their language words.
+// out, a container that is gone, or one borrowed from another session) is a
+// refusal their language words.
 func TestParkedContainerUpgrade(t *testing.T) {
-	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached",
+	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
 		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving",
 		"parked-settings-missing", "parked-settings-removed"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
@@ -81,6 +82,13 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			podman := template.(core.TargetTemplateLocalPodman)
 			podman.ContainerTemplate.PullPolicy = core.ImagePullPolicyNever
 			template = podman
+		}
+		if mode == "parked-borrowed" {
+			owner := "owner-session"
+			podman := locator.(core.TargetLocatorLocalPodman)
+			podman.BorrowedFrom = &owner
+			podman.ContainerID = targets.ContainerUpgradeTestPlan(owner).Name
+			locator = podman
 		}
 		session.Target = locator
 		session.NoProjectMemory = true
@@ -177,6 +185,12 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	if mode == "parked-uncached" {
 		_, err := preview()
 		requireFrenchRefusal(t, err, "l'image cible n'est pas en cache et pull_policy vaut never ; récupérez l'image avant de demander une mise à niveau")
+		noUpgrade()
+		return
+	}
+	if mode == "parked-borrowed" {
+		_, err := preview()
+		requireFrenchRefusal(t, err, "un conteneur emprunté doit être mis à niveau depuis la session qui le possède")
 		noUpgrade()
 		return
 	}
