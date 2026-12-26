@@ -288,18 +288,22 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 			// The history keeps each listed reply's open escape and decides
 			// whether the chunk draws. The relay keeps the last reply's,
 			// which outlives the history's open replies, as the transcript
-			// joins a named reply's fragments across turns.
+			// joins a named reply's fragments across turns. Unrated text
+			// that names no reply is a reply of its own to the relay, whose
+			// escape a tool call or turn start ends, while the history
+			// continues the reply that wrote last; until both name it the
+			// same way (#3147), the relay decides for itself.
 			carried := ""
 			if s.ReplyEscapeItem == item {
 				carried = s.ReplyEscape
 			}
-			var draws bool
-			var open string
-			if s.AssessmentContext == nil {
-				draws, open = replyChunkDraws(carried, text)
-			} else {
+			draws, open := replyChunkDraws(carried, text)
+			if s.AssessmentContext != nil {
 				editAssessmentContext(snapshot, func(context *ContextHistory) {
-					draws, open = context.Assistant(messageID, ordinal, text, carried)
+					historyDraws, historyOpen := context.Assistant(messageID, ordinal, text, carried)
+					if item != "" {
+						draws, open = historyDraws, historyOpen
+					}
 				})
 			}
 			s.ReplyEscapeItem, s.ReplyEscape = item, open

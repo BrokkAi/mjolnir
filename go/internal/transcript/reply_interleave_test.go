@@ -111,22 +111,20 @@ func interleaveSummary(e core.ContinuationEvidence) string {
 // transcript, which joins every fragment of one provider id into one item at
 // the place where the reply began, however replies interleave.
 func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
-	big := func(c string, n int) string { return strings.Repeat(c, n) }
 	cases := map[string][]interleaveStep{
 		"escape split by another reply":         {{id: "A", text: "\x1b["}, {id: "B", text: "visible"}, {id: "A", text: "0m"}},
 		"resumed visible reply":                 {{id: "A", text: "Hello "}, {id: "B", text: "Other."}, {id: "A", text: "world."}},
 		"blank start drawn after another reply": {{id: "A", text: "\x1b[1m"}, {id: "B", text: "Other."}, {id: "A", text: "Done."}},
 		"two blank starts":                      {{id: "A", text: "\x1b]0;a"}, {id: "B", text: "\x1b]0;b"}, {id: "C", text: "Third."}, {id: "B", text: "\x07Second."}, {id: "A", text: "\x07First."}},
 		"resumed across a tool call":            {{id: "A", text: "Hello "}, {id: "B", text: "Other."}, {tool: true}, {id: "A", text: "world."}},
-		// Each reply stays under the trim length, which only the worker applies.
-		"budget":                              {{id: "A", text: big("a", 3*1024)}, {id: "B", text: big("b", 6*1024)}, {id: "C", text: big("c", 6*1024)}, {id: "A", text: big("d", 3*1024)}},
-		"visible reply ends inside an escape": {{id: "A", text: "Hi\x1b]0;t"}, {id: "B", text: "Other."}, {id: "A", text: "\x07"}},
+		"visible reply ends inside an escape":   {{id: "A", text: "Hi\x1b]0;t"}, {id: "B", text: "Other."}, {id: "A", text: "\x07"}},
 	}
 	// Without a classifier, text that names no reply continues the newest
 	// reply that drew nothing, with that reply's open escape. (Where the
 	// transcript's newest stream is another reply, the two still differ.)
 	unrated := map[string][]interleaveStep{
-		"unrated: unnamed text ends a blank reply's escape": {{id: "A", text: "hi"}, {id: "B", text: "\x1b["}, {text: "0m"}, {text: "Done."}},
+		"unrated: unnamed text after a blank reply and a drawn one": {{id: "A", text: "\x1b["}, {id: "B", text: "visible"}, {text: " tail"}},
+		"unrated: unnamed text ends a blank reply's escape":         {{id: "A", text: "hi"}, {id: "B", text: "\x1b["}, {text: "0m"}, {text: "Done."}},
 	}
 	for name, steps := range unrated {
 		cases[name] = steps
@@ -144,6 +142,26 @@ func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
 				t.Errorf("worker history differs from the daemon's evidence")
 			}
 		})
+	}
+}
+
+// Over the budget, the worker keeps the turn's reply, the one the relay
+// names, wherever it began; the daemon's evidence keeps the newest replies by
+// where each began and drops it (#3149).
+func TestLiveHistoryKeepsTheTurnsReplyOverTheBudget(t *testing.T) {
+	big := func(c string, n int) string { return strings.Repeat(c, n) }
+	r := replayInterleaved(t, true, []interleaveStep{
+		{id: "A", text: big("a", 3*1024)}, {id: "B", text: big("b", 6*1024)}, {id: "C", text: big("c", 6*1024)}, {id: "A", text: big("d", 3*1024) + " Shall I commit?"},
+	})
+	t.Logf("worker history:   %s locator=%q", interleaveSummary(r.live), r.locator)
+	t.Logf("daemon evidence:  %s", interleaveSummary(r.rebuilt))
+	var ids []string
+	for _, m := range r.live.Messages {
+		ids = append(ids, m.ID)
+	}
+	if want := []string{"user:0", "agent:A", "agent:C"}; !reflect.DeepEqual(ids, want) || !r.live.AssistantHistoryOmitted ||
+		r.lastReply != "agent:A" || len(r.locator) == 0 || r.locator[0] != "A" {
+		t.Fatalf("worker history %q (omitted %v), last reply %q, locator %q", ids, r.live.AssistantHistoryOmitted, r.lastReply, r.locator)
 	}
 }
 

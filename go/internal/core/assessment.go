@@ -466,6 +466,9 @@ type ContextHistory struct {
 	// replies, the turn's completed reply. Its entry need not be the last
 	// one: a reply resumed after another keeps its place.
 	OpenAssistantID *string `json:"open_assistant_id"`
+	// LastReplyID is the reply that wrote the last text since the open
+	// replies began, drawing or not: text that names no reply continues it.
+	LastReplyID string `json:"last_reply_id,omitempty"`
 	// OpenReplies is every reply written since the last user message, close
 	// or set-aside, in the order each began. The transcript joins every
 	// fragment of one id into one item where the reply began, so text of a
@@ -691,11 +694,20 @@ func (h *ContextHistory) assistantBytes() int {
 	return total
 }
 
-// evictOldestAssistant evicts the oldest assistant entry, but not the last
-// entry when keepLast is set: the daemon's evidence keeps the newest replies
-// by where each began, the final one always. Returns false when none remains.
+// evictOldestAssistant evicts the oldest assistant entry, but never the
+// turn's reply (TurnReplyIndex), and not the last entry when keepLast is
+// set. Returns false when none remains. The daemon's evidence keeps the
+// newest replies by where each began, so a reply that resumed after others
+// keeps a place here that it lacks there (#3149).
 func (h *ContextHistory) evictOldestAssistant(keepLast bool) bool {
-	index := slices.IndexFunc(h.Messages, func(m EvidenceMessage) bool { return m.Role == "assistant" })
+	protected := TurnReplyIndex(h.Messages, h.OpenAssistantID)
+	index := -1
+	for i, m := range h.Messages {
+		if m.Role == "assistant" && i != protected {
+			index = i
+			break
+		}
+	}
 	if index < 0 || keepLast && index == len(h.Messages)-1 {
 		return false
 	}
@@ -705,6 +717,27 @@ func (h *ContextHistory) evictOldestAssistant(keepLast bool) bool {
 	h.removeEntry(index)
 	h.AssistantHistoryOmitted = true
 	return true
+}
+
+// TurnReplyIndex is the index in messages of the turn's reply: the last
+// assistant entry of the reply that last drew text (open), else the last
+// assistant entry; -1 when there is none. A reply that resumed after
+// another keeps the place where it began, so it need not be the last.
+func TurnReplyIndex(messages []EvidenceMessage, open *string) int {
+	last := -1
+	for i := len(messages) - 1; i >= 0; i-- {
+		m := &messages[i]
+		if m.Role != "assistant" {
+			continue
+		}
+		if open != nil && m.ID == *open {
+			return i
+		}
+		if last < 0 {
+			last = i
+		}
+	}
+	return last
 }
 
 // removeEntry removes one stored entry. All removals go through here or
@@ -973,6 +1006,7 @@ func (h *ContextHistory) CompleteTurn() {
 // and a reply that drew nothing goes with them.
 func (h *ContextHistory) CloseAssistant() {
 	h.OpenAssistantID = nil
+	h.LastReplyID = ""
 	h.OpenReplies = nil
 	h.clearLegacyPending()
 }
@@ -1014,11 +1048,13 @@ func (h *ContextHistory) adoptLegacyReplies() {
 }
 
 // WithoutWriterState is the history without the state only its writer reads:
-// the open replies (and their legacy form). The classifier proxy refuses
+// the open replies, the reply that wrote last (and their legacy form). The
+// classifier proxy refuses
 // any other member.
 func (h *ContextHistory) WithoutWriterState() ContextHistory {
 	view := *h
 	view.OpenReplies = nil
+	view.LastReplyID = ""
 	view.clearLegacyPending()
 	return view
 }
@@ -1072,8 +1108,9 @@ func (h *ContextHistory) ReaderView() ContextHistory {
 // first.
 func (h *ContextHistory) Assistant(id *string, ordinal uint64, text, carried string) (bool, string) {
 	h.adoptLegacyReplies()
-	// Text that names no reply continues the newest reply that drew nothing,
-	// else the open one, else begins a new one.
+	// Text that names no reply continues the reply that wrote last; a
+	// history stored before #3072 names only the one that drew nothing, else
+	// the open one. Else it begins a new reply.
 	pending := -1
 	for j, r := range h.OpenReplies {
 		if r.State == OpenReplyPending {
@@ -1084,6 +1121,8 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text, carried str
 	switch {
 	case id != nil:
 		resolved = *id
+	case h.LastReplyID != "":
+		resolved = h.LastReplyID
 	case pending >= 0:
 		resolved = h.OpenReplies[pending].ID
 	case h.OpenAssistantID != nil:
@@ -1091,6 +1130,7 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text, carried str
 	default:
 		resolved = fmt.Sprintf("agent:%d", ordinal)
 	}
+	h.LastReplyID = resolved
 	j := slices.IndexFunc(h.OpenReplies, func(r OpenReply) bool { return r.ID == resolved })
 	if j < 0 {
 		h.setOpenReplies(append(slices.Clone(h.OpenReplies), OpenReply{ID: resolved}))

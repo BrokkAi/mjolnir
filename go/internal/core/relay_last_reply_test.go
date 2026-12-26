@@ -371,8 +371,8 @@ func TestRelayLastReplyUnnamedEscapeEndsWithItsReply(t *testing.T) {
 // A reply whose entry gave way to the budget leaves no state behind, in a
 // long exchange whose autonomous turns a goal runs: when it resumes, in the
 // same turn or a later one, it starts a new entry at the end, as on builds
-// before #3072. The daemon's evidence still leaves it out (tracked as a known
-// divergence).
+// before #3072. The turn's reply A, which resumed after the others, keeps its
+// entry; the daemon's evidence keeps B instead (#3149).
 func TestRelayEvictedReplyLeavesNoState(t *testing.T) {
 	snapshot := NewRelaySnapshot("s")
 	s := &snapshot
@@ -404,15 +404,15 @@ func TestRelayEvictedReplyLeavesNoState(t *testing.T) {
 	send("B", strings.Repeat("b", 6*1024), 3)
 	send("C", strings.Repeat("c", 6*1024), 4)
 	send("A", strings.Repeat("d", 3*1024), 5)
-	// A gave way, and P, which began before it and drew nothing, with it:
-	// its entry would go before A's.
-	if got := ids(); !slices.Equal(got, []string{"user:0", "B", "C", "open:B", "open:C"}) {
-		t.Fatalf("entries %q after A gave way", got)
+	// B gave way, and P, which began before it and drew nothing, with it:
+	// its entry would go before B's.
+	if got := ids(); !slices.Equal(got, []string{"user:0", "A", "C", "open:A", "open:C"}) {
+		t.Fatalf("entries %q after B gave way", got)
 	}
 	s.resetLastReplyItem()
-	send("A", "More.", 7)
-	if got := ids(); !slices.Equal(got, []string{"user:0", "B", "C", "A", "open:B", "open:C", "open:A"}) {
-		t.Fatalf("entries %q after A resumed in the next turn", got)
+	send("B", "More.", 7)
+	if got := ids(); !slices.Equal(got, []string{"user:0", "A", "C", "B", "open:A", "open:C", "open:B"}) {
+		t.Fatalf("entries %q after B resumed in the next turn", got)
 	}
 }
 
@@ -569,9 +569,39 @@ func TestRelayDismissalSetsAsideACompletedGoalTurn(t *testing.T) {
 	}
 }
 
+// Unrated text that names no reply is a reply of its own to the relay: an
+// escape such text leaves open while the turn is idle ends at the next turn
+// start, so the first unnamed text of the new turn draws, as on builds before
+// #3072, although the history continues the reply that wrote last (#3147).
+func TestRelayUnratedUnnamedEscapeEndsAtATurnStart(t *testing.T) {
+	snapshot := NewRelaySnapshot("s")
+	s := &snapshot
+	s.Execution = RelayExecutionStateRunning
+	s.resetLastReplyItem()
+	history := DefaultContextHistory()
+	history.User("0", []acpschema.ContentBlock{credentialsTextBlock("Fix it.")})
+	s.AssessmentContext = &history
+	send := func(id *acpschema.MessageId, text string, ordinal uint64) {
+		t.Helper()
+		event := RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: id, Content: credentialsTextBlock(text)}}}
+		if _, err := s.ApplySessionUpdate(&event, ordinal, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idA := acpschema.MessageId("A")
+	send(&idA, "answer", 1)
+	s.Execution = RelayExecutionStateIdle
+	send(nil, "\x1b]0;title", 2)
+	s.ApplyHarnessTurnStarted(0, 3)
+	send(nil, "Done.", 4)
+	if s.LastReplyItemKnown || s.ReplyEscape != "" {
+		t.Fatalf("unnamed text after the turn start drew nothing: reply %q (known %v), escape %q", s.LastReplyItemID, s.LastReplyItemKnown, s.ReplyEscape)
+	}
+}
+
 // A provider may name a reply agent:foo, the form the relay gives its items.
 // The reply keeps its own open escape, rated or not, through text that names
-// no reply and text that names it.
+// it and, rated, text that names no reply.
 func TestRelayReplyNamedLikeAnItemKeepsItsEscape(t *testing.T) {
 	for _, rated := range []bool{false, true} {
 		snapshot := NewRelaySnapshot("s")
@@ -593,7 +623,12 @@ func TestRelayReplyNamedLikeAnItemKeepsItsEscape(t *testing.T) {
 			}
 		}
 		send(&foo, "Hi.\x1b]0;ti", 1)
-		send(nil, "tle", 2)
+		// A rated chunk naming no reply continues the open stream.
+		continued := &foo
+		if rated {
+			continued = nil
+		}
+		send(continued, "tle", 2)
 		send(&foo, "\x07", 3)
 		if s.LastReplyItemID != "agent:agent:foo" || s.LastReplyItemOrdinal != 1 {
 			t.Fatalf("rated %v: the end of the title drew: reply %q at %d", rated, s.LastReplyItemID, s.LastReplyItemOrdinal)
