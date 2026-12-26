@@ -710,7 +710,6 @@ func TestMarkRemovedHostSessionMissingIfCurrent(t *testing.T) {
 	} {
 		lead := CheckpointTestSession(id)
 		lead.State = core.SessionStateParked
-		lead.Target = core.TargetLocatorSshBare{Host: "removed.test", Workspace: "/workspace/" + id}
 		lead.Checkpoint = nil
 		if id == "lead-checkpoint" {
 			lead.Checkpoint = session(id, "project").Checkpoint
@@ -731,10 +730,6 @@ func TestMarkRemovedHostSessionMissingIfCurrent(t *testing.T) {
 		dtEqual(t, marked, dtPtr(want), id)
 		dtEqual(t, saved.LastError, dtPtr("removed"), id)
 		dtEqual(t, saved.DismissedFailure, (*core.FailureIdentity)(nil), id)
-		// A failed record keeps the removed host's locator, so it records why:
-		// its placement is gone, and it has no live checkout to read (#3152).
-		dtEqual(t, saved.PlacementLoss, core.SessionFailureHostRemoved, id)
-		dtEqual(t, saved.HasLiveCheckout(), false, id)
 	}
 
 	// Hard-won: #2418: a failed start on a removed host was cleaned up forever.

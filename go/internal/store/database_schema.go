@@ -6826,9 +6826,10 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 	// placement_loss. Their worker state updates also fire the clearing trigger.
 	// An older daemon does not clear it when a save releases the target
 	// (replaceTargetsWithParent), so at worst the loss stays until the next
-	// Resume reaches a worker. Sessions that already failed for a missing
-	// target get the loss from the fault recorded with that failure
-	// (backfillPlacementLoss).
+	// Resume reaches a worker. Sessions that failed for a missing target
+	// before this revision stay NULL until Resume or a new observation
+	// (#3213): their fault history cannot tell a lost target from a worker's
+	// harness fault without reading their whole event history.
 	if version < placementLossRevision {
 		if err := migratePlacementLoss(connection); err != nil {
 			return err
@@ -6962,6 +6963,8 @@ func goneSessionRowsV189SQL(gone string) string {
  DELETE FROM decision_cards WHERE session_id = ` + gone + `.session_id;`
 }
 
+// migratePlacementLoss is revision 236: sessions record a confirmed missing
+// target, and a worker state clears it.
 func migratePlacementLoss(connection *Connection) error {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
@@ -6977,9 +6980,6 @@ func migratePlacementLoss(connection *Connection) error {
 			return err
 		}
 	}
-	if err := backfillPlacementLoss(tx); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS clear_placement_loss
         AFTER UPDATE OF state ON sessions
         WHEN NEW.placement_loss IS NOT NULL AND NEW.state IN ('running', 'disconnected', 'checkpointing', 'parked')
@@ -6992,76 +6992,6 @@ func migratePlacementLoss(connection *Connection) error {
 		return err
 	}
 	return tx.Commit()
-}
-
-// backfillPlacementLoss records the loss for sessions that failed because
-// their target was confirmed missing before revision 236 recorded it. Only
-// markSessionMissingWith wrote that failure as a runtime_unavailable fault
-// with no command and the same text as last_error, in the transaction that
-// set it, so a failed session that keeps a target is marked when its newest
-// fault is that one. A worker can report the same text as a harness failure
-// the daemon recorded, and the projected report can land after the daemon's
-// lifecycle_failed fault; such a session is marked too, which refuses its
-// checkout reads until Resume reaches a worker. The fault cannot tell a
-// removed host from a missing target; both mean the placement is gone, and
-// the removed-host watcher skips a session whose loss is recorded.
-func backfillPlacementLoss(tx *Transaction) error {
-	type candidate struct{ id, lastError string }
-	var candidates []candidate
-	rows, err := tx.Query(`SELECT s.session_id, s.last_error FROM sessions s
-        WHERE s.state = 'error' AND s.last_error IS NOT NULL AND s.placement_loss IS NULL
-          AND EXISTS (SELECT 1 FROM session_targets t WHERE t.session_id = s.session_id)`)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var c candidate
-		if err := rows.Scan(&c.id, &c.lastError); err != nil {
-			rows.Close()
-			return err
-		}
-		candidates = append(candidates, c)
-	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	for _, c := range candidates {
-		lost, err := failedForMissingTarget(tx, c.id, c.lastError)
-		if err != nil {
-			return err
-		}
-		if lost {
-			if _, err := tx.Exec("UPDATE sessions SET placement_loss=?2 WHERE session_id=?1", c.id, string(core.SessionFailureTargetMissing)); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// placementLossFaultsSQL reads one session's newest fault through
-// api_events_session, searching backwards from the session's newest event. A
-// failed session has no worker adding events after its failure, so that
-// fault is at the tail.
-const placementLossFaultsSQL = `SELECT body FROM api_events
-        WHERE session_id = ?1 AND json_extract(body, '$.type') = 'session_fault'
-        ORDER BY seq DESC LIMIT 1`
-
-func failedForMissingTarget(tx *Transaction, sessionID, lastError string) (bool, error) {
-	var body string
-	found, err := valuesOptional(tx.QueryRow(placementLossFaultsSQL, sessionID).Scan(&body))
-	if err != nil || !found {
-		return false, err
-	}
-	event, err := core.UnmarshalApiEventData([]byte(body))
-	if err != nil {
-		return false, err
-	}
-	fault, ok := event.(core.ApiEventDataSessionFault)
-	if !ok {
-		return false, fmt.Errorf("session %s: api event %T is not a session fault", sessionID, event)
-	}
-	return fault.Reason == core.OutcomeReasonRuntimeUnavailable && fault.CommandID == nil && fault.Message == lastError, nil
 }
 
 // migrateAdoptedWorkspaceGuess is revision 228: sessions keep the workspace

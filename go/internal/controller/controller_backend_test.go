@@ -1080,8 +1080,8 @@ func TestTargetReturnsDockerPreflightWarning(t *testing.T) {
 
 // A session that left its target can keep the locator: a stopped one while
 // cleanup is deferred, a lost one naming a removed host whose name may now
-// belong to another machine, and a failed one with a recovery copy whose host
-// was removed or whose target was confirmed missing. Git status, the working
+// belong to another machine, and a failed one with a recovery copy whose
+// target was confirmed missing. Git status, the working
 // context and the export layout ask core.SessionRecord.HasLiveCheckout like
 // every other checkout reader, so none of them runs a command on that target
 // (#3120, #3152).
@@ -1092,7 +1092,7 @@ func TestASessionWithoutALiveCheckoutReadsNothingFromItsTarget(t *testing.T) {
 	}
 	for _, left := range []left{
 		{core.SessionStateStopped, ""}, {core.SessionStateLost, ""}, {core.SessionStateDestroyedWithDataLoss, ""},
-		{core.SessionStateError, core.SessionFailureHostRemoved}, {core.SessionStateError, core.SessionFailureTargetMissing},
+		{core.SessionStateError, core.SessionFailureTargetMissing},
 	} {
 		state := left.state
 		session := RawSessionOn("localhost", "/home/dev/project")

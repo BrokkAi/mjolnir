@@ -2052,11 +2052,11 @@ func TestRemovedHostObservationPreservesCheckpointAsError(t *testing.T) {
 		if !joinNext() {
 			t.Fatal("the removed-host task ended without a result")
 		}
-		got := withOwner(state, func(owner *runtimeStateOwner) core.SessionRecord {
-			return *owner.controller().State.Sessions.Index(session.ID)
+		got := withOwner(state, func(owner *runtimeStateOwner) core.SessionState {
+			return owner.controller().State.Sessions.Index(session.ID).State
 		})
-		if got.State != core.SessionStateError || got.PlacementLoss != core.SessionFailureHostRemoved || got.HasLiveCheckout() {
-			t.Fatalf("removed host left controller record %+v", got)
+		if got != core.SessionStateError {
+			t.Fatalf("state = %v, want Error", got)
 		}
 		disposable := session
 		disposable.ID = "removed-disposable"
