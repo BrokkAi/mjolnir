@@ -155,7 +155,8 @@ func TranscriptDisclosures(role core.ChatRole, lines []string, words *l10n.Messa
 		inFinding := false
 		truncated := false
 		for _, line := range english[1:] {
-			// The marker review.BoundTail leaves where it cut the list.
+			// The line review.DeclinedNotice, and review.BoundTail before
+			// it, ends a cut list with.
 			if line == "…[overrides truncated]…" {
 				truncated = true
 				break
