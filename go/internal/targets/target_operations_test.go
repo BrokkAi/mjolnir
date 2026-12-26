@@ -58,7 +58,7 @@ func TestOperationsPOSIXDirectoryAndNotice(t *testing.T) {
 	if err := os.WriteFile(file, []byte("notice"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := ops.RemoveWorkerRootFile(executor, root, name, "remove a parked sub-agent's daemon-return notice"); err != nil {
+	if err := ops.RemoveWorkerRootFile(executor, root, name); err != nil {
 		t.Fatal(err)
 	}
 	expected = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{"sh", "-c", "rm -f -- " + core.PosixQuote(root+"/"+name)}).WithPurpose("remove a parked sub-agent's daemon-return notice")
@@ -68,11 +68,11 @@ func TestOperationsPOSIXDirectoryAndNotice(t *testing.T) {
 	if _, err := os.Stat(file); !os.IsNotExist(err) {
 		t.Fatalf("notice remains: %v", err)
 	}
-	if err := ops.RemoveWorkerRootFile(executor, root, name, "remove a parked sub-agent's daemon-return notice"); err != nil {
+	if err := ops.RemoveWorkerRootFile(executor, root, name); err != nil {
 		t.Fatalf("missing notice: %v", err)
 	}
 	for _, invalid := range []string{"", ".", "..", "a/b", `a\b`, "notice.", "notice ", "notice:stream"} {
-		if err := ops.RemoveWorkerRootFile(executor, root, invalid, "remove a parked sub-agent's daemon-return notice"); err == nil {
+		if err := ops.RemoveWorkerRootFile(executor, root, invalid); err == nil {
 			t.Fatalf("accepted %q", invalid)
 		}
 	}
@@ -117,7 +117,7 @@ func TestOperationsWindowsNoticeUsesPinnedStore(t *testing.T) {
 	fixture := &windowsCleanupFixture{}
 	ops := OperationsFor(locator, fixture)
 	root := `C:\worker root`
-	if err := ops.RemoveWorkerRootFile(&testExecutor{}, root, core.DaemonReturnNoticeFile, "remove a parked sub-agent's daemon-return notice"); err != nil {
+	if err := ops.RemoveWorkerRootFile(&testExecutor{}, root, core.DaemonReturnNoticeFile); err != nil {
 		t.Fatal(err)
 	}
 	want := []string{"remove-worker-root-file", "--root", root, "--name", core.DaemonReturnNoticeFile}

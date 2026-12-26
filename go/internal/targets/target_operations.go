@@ -120,9 +120,8 @@ func (o Operations) EnsurePrivateDirectory(executor core.CommandExecutor, sessio
 	return absolute, nil
 }
 
-// RemoveWorkerRootFile removes a single file from a worker root; a missing
-// file is already removed. purpose names the file's role for the command.
-func (o Operations) RemoveWorkerRootFile(executor core.CommandExecutor, workerRoot, name, purpose string) error {
+// RemoveWorkerRootFile removes a single file after the worker has stopped.
+func (o Operations) RemoveWorkerRootFile(executor core.CommandExecutor, workerRoot, name string) error {
 	if err := core.ValidateWorkerRootFileName(name); err != nil {
 		return err
 	}
@@ -141,7 +140,7 @@ func (o Operations) RemoveWorkerRootFile(executor core.CommandExecutor, workerRo
 	}
 	path := fmt.Sprintf("%s/%s", strings.TrimRight(workerRoot, "/"), name)
 	script := fmt.Sprintf("rm -f -- %s", core.PosixQuote(path))
-	command := core.LocatorCommand(core.SshTrafficClassControl, o.locator, []string{"sh", "-c", script}).WithPurpose(purpose)
+	command := core.LocatorCommand(core.SshTrafficClassControl, o.locator, []string{"sh", "-c", script}).WithPurpose("remove a parked sub-agent's daemon-return notice")
 	output, err := executor.ExecuteCleanup(&command)
 	if err != nil {
 		return err

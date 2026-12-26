@@ -4950,16 +4950,18 @@ func deliverSessionGithubToken(ctx context.Context, sessions *client.SessionCont
 	if err != nil {
 		return server.ExportErrorFailed{Err: err}
 	}
-	locator := layout.Backend
-	purpose := "write the session GitHub token"
 	if token == nil {
-		purpose = "remove the session GitHub token"
+		// The worker that runs the push removes the copy, so the removal
+		// works wherever the push can run: it stages the current build when
+		// the root's own cannot serve it.
+		_, err := workerCommandStaging(ctx, *layout, sessionID, []string{
+			"remove-worker-root-file", "--root", root, "--name", "github-token",
+		}, "session GitHub token removal", nil, stager)
+		return err
 	}
-	_, err = exportBlocking(ctx, purpose, func() (struct{}, error) {
+	locator := layout.Backend
+	_, err = exportBlocking(ctx, "write the session GitHub token", func() (struct{}, error) {
 		executor := core.CancellableProcessExecutorWithTimeout(exportTimeout).WithCancellation(ctx)
-		if token == nil {
-			return struct{}{}, targets.OperationsFor(&locator, stager).RemoveWorkerRootFile(executor, root, "github-token", purpose)
-		}
 		return struct{}{}, workerstaging.WriteSessionGithubToken(*token, executor, &locator, root)
 	})
 	return err

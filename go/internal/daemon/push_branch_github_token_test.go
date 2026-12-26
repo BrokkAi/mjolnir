@@ -75,10 +75,19 @@ func configureTestGithubApp(t *testing.T) *githubAppTransport {
 }
 
 // stagingCounter stands in for staging the current build's worker on a fake
-// SSH host: it only counts.
-type stagingCounter struct{ controlStager }
+// SSH host: it only counts. The host has no pinned Windows store helper, so a
+// step that needs one fails.
+type stagingCounter struct {
+	controlStager
+	storeCalls atomic.Int64
+}
 
-func (s stagingCounter) StageControlWorker(core.CommandExecutor, *core.TargetsTargetLocator, string, string) error {
+func (s *stagingCounter) RunWindowsStoreOperation(core.CommandExecutor, *core.TargetsTargetLocator, []string) (core.CommandOutput, error) {
+	s.storeCalls.Add(1)
+	return core.CommandOutput{}, targets.ErrWindowsHelperUnavailable
+}
+
+func (s *stagingCounter) StageControlWorker(core.CommandExecutor, *core.TargetsTargetLocator, string, string) error {
 	s.staged.Add(1)
 	return nil
 }
@@ -108,6 +117,8 @@ printf '%s\n' "$last" >> "$MJ_TEST_PUSH_BRANCH_LOG"
 case "$last" in *MJOLNIR-SSH-SESSION-STARTED*) echo MJOLNIR-SSH-SESSION-STARTED ;; esac
 case "$last" in
   *mj-session-github-token*|*write-private-file*) cat >> "$MJ_TEST_PUSH_BRANCH_STDIN" ;;
+  *hel-control*remove-worker-root-file*) exit 0 ;;
+  *remove-worker-root-file*) echo "error: unrecognized subcommand 'remove-worker-root-file'" >&2; exit 2 ;;
   *hel-control*push-branch*) echo '{"remote":"origin","branch":"topic"}' ;;
   *push-branch*--session-git-environment*)
     echo "error: unexpected argument '--session-git-environment' found" >&2
@@ -126,10 +137,12 @@ esac
 		root, checkout string
 		credentialFree bool
 		writesToken    bool
+		removesToken   bool
 	}{
-		{"Windows", strings.Repeat("a", 32), core.SshHostOsWindows, `.local\share\hel\workspaces\`, `C:\Users\dev\checkout`, false, true},
-		{"POSIX", strings.Repeat("b", 32), core.SshHostOsPosix, ".local/share/hel/workspaces/", "/home/dev/checkout", false, true},
-		{"POSIX without GitHub credentials", strings.Repeat("c", 32), core.SshHostOsPosix, ".local/share/hel/workspaces/", "/home/dev/checkout", true, false},
+		{"Windows", strings.Repeat("a", 32), core.SshHostOsWindows, `.local\share\hel\workspaces\`, `C:\Users\dev\checkout`, false, true, false},
+		{"Windows outside the App", strings.Repeat("d", 32), core.SshHostOsWindows, `.local\share\hel\workspaces\`, `C:\Users\dev\checkout`, false, false, true},
+		{"POSIX", strings.Repeat("b", 32), core.SshHostOsPosix, ".local/share/hel/workspaces/", "/home/dev/checkout", false, true, false},
+		{"POSIX without GitHub credentials", strings.Repeat("c", 32), core.SshHostOsPosix, ".local/share/hel/workspaces/", "/home/dev/checkout", true, false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "host.test", Os: test.os}, WorkspacePrefix: strings.TrimRight(test.root, `\/`)}
@@ -150,13 +163,17 @@ esac
 				},
 				PlainDirectories: []string{},
 			}
+			if test.removesToken {
+				const remote = "https://github.com/uncovered/widgets.git"
+				session.Project.NetworkSources["project"] = core.NetworkGitSource{FetchURL: remote, PushURLs: []string{remote}}
+			}
 			liveMust(t, store.SaveSession(&session))
 			liveMust(t, os.WriteFile(log, nil, 0o600))
 			liveMust(t, os.WriteFile(stdin, nil, 0o600))
 			github.minted = 0
 
 			backend := ApiBackend{sessions: client.NewSessionControl(noActorBackend{}), exports: stoppedExports{record: session}, rejectedLogins: &sessionruntime.DeliveryRegistry{}}
-			stager := stagingCounter{controlStager{staged: new(atomic.Int64)}}
+			stager := &stagingCounter{controlStager: controlStager{staged: new(atomic.Int64)}}
 			pushed, err := backend.pushBranch(t.Context(), test.id, "topic", stager)
 			commands, readErr := os.ReadFile(log)
 			liveMust(t, readErr)
@@ -175,7 +192,19 @@ esac
 			if asked := strings.Contains(string(commands), "--session-git-environment"); asked != windows {
 				t.Errorf("asked for the session's Git setup = %v, want %v; target commands:\n%s", asked, windows, commands)
 			}
-			if staged, want := stager.staged.Load(), map[bool]int64{true: 1}[windows]; staged != want {
+			if calls := stager.storeCalls.Load(); calls != 0 {
+				t.Errorf("unexpected Windows store operations: %d", calls)
+			}
+			want := map[bool]int64{true: 1}[windows]
+			if test.removesToken {
+				want++
+				beforePush, _, _ := strings.Cut(strings.ReplaceAll(string(commands), `"`, ""), "push-branch")
+				removal := `hel-control.exe worker remove-worker-root-file --root .local\share\hel\workers\` + test.id + " --name github-token"
+				if !strings.Contains(beforePush, removal) {
+					t.Errorf("missing staged removal %q before push; target commands:\n%s", removal, commands)
+				}
+			}
+			if staged := stager.staged.Load(); staged != want {
 				t.Errorf("staged the current worker %d times, want %d; target commands:\n%s", staged, want, commands)
 			}
 			if strings.Contains(string(commands), "renewed-app-token") {
@@ -316,12 +345,28 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			}
 			liveMust(t, store.SaveSession(&session))
 
-			for _, mode := range []string{"retained", "live"} {
+			modes := []string{"retained", "live"}
+			if test.token == "no token" {
+				modes = append(modes, "staged")
+			}
+			for _, mode := range modes {
 				t.Run(mode, func(t *testing.T) {
 					used := filepath.Join(directory, "used-token-"+mode)
-					core.InstallScriptOnlyFake(root, "hel",
-						"#!/bin/sh\nif test -e "+core.PosixQuote(tokenPath)+"; then cat "+core.PosixQuote(tokenPath)+"; else printf 'no token'; fi > "+core.PosixQuote(used)+"\n"+test.push+"\n")
-
+					const remove = `remove-worker-root-file) rm -f "$4/$6" ;;`
+					removal := remove
+					if mode == "staged" {
+						removal = `remove-worker-root-file) echo 'error: unrecognized subcommand' >&2; exit 2 ;;`
+					}
+					core.InstallScriptOnlyFake(root, "hel", `#!/bin/sh
+case "$2" in
+  `+removal+`
+  push-branch)
+    token=`+core.PosixQuote(tokenPath)+`
+    if test -e "$token"; then cat "$token"; else printf 'no token'; fi > `+core.PosixQuote(used)+"\n"+test.push+`
+    ;;
+  *) exit 1 ;;
+esac
+`)
 					github.minted = 0
 					liveMust(t, os.WriteFile(tokenPath, []byte(expired), 0o600))
 					var actors client.SessionControlBackend = noActorBackend{}
@@ -329,7 +374,16 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 						actors = pushActorBackend{path: tokenPath}
 					}
 					backend := ApiBackend{sessions: client.NewSessionControl(actors), exports: stoppedExports{record: session}, rejectedLogins: &sessionruntime.DeliveryRegistry{}}
-					_, err := backend.PushBranch(t.Context(), id, "topic", true)
+					var err error
+					if mode == "staged" {
+						stager := controlStager{script: "#!/bin/sh\ncase \"$2\" in " + remove + " *) exit 1 ;; esac\n", staged: new(atomic.Int64)}
+						_, err = backend.pushBranch(t.Context(), id, "topic", stager)
+						if got := stager.staged.Load(); got != 1 {
+							t.Errorf("staged %d times, want 1", got)
+						}
+					} else {
+						_, err = backend.PushBranch(t.Context(), id, "topic", true)
+					}
 					switch {
 					case test.refusal != "":
 						if reason, refused := exportErrorReason(t, err); !refused || reason != test.refusal {

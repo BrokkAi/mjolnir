@@ -85,7 +85,7 @@ case "$last" in *push-branch*) echo '{"remote":"origin","branch":"topic"}' ;; es
 			return err
 		}},
 		{"branch push", func() error {
-			_, err := backend.pushBranch(ctx, id, "topic", stagingCounter{controlStager{staged: new(atomic.Int64)}})
+			_, err := backend.pushBranch(ctx, id, "topic", &stagingCounter{controlStager: controlStager{staged: new(atomic.Int64)}})
 			return err
 		}},
 	} {
