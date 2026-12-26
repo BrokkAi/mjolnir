@@ -261,25 +261,59 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 	}
 }
 
-func TestRemovedCodexPlanOptionDoesNotSurviveBoot(t *testing.T) {
+func TestRemovedPlanOptionDoesNotSurviveBoot(t *testing.T) {
+	planOption := func(key string) schema.SessionConfigOption {
+		return schema.SessionConfigOption{
+			Kind: schema.SessionConfigOptionKindSelect, ID: schema.SessionConfigId(key), Name: "Mode",
+			Select: &schema.SessionConfigSelect{
+				CurrentValue: "plan",
+				Options:      []schema.SessionConfigSelectOption{{Value: "build", Name: "Build"}, {Value: "plan", Name: "Plan"}},
+			},
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		harness core.HarnessKind
+		key     string
+		modes   *schema.SessionModeState
+	}{
+		{"Codex", core.HarnessKindCodex, "collaboration_mode", nil},
+		{"OpenCode", core.HarnessKindOpenCode, "mode", nil},
+		// Legacy modes reported before the drop are not a fallback.
+		{"OpenCodeWithLegacyModes", core.HarnessKindOpenCode, "mode", &schema.SessionModeState{CurrentModeID: "plan"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := sessionConfigOpenRelay(t, t.TempDir())
+			config := core.WorkerLaunchConfig{Harness: tc.harness}
+			if tc.modes != nil {
+				sessionConfigObserve(t, relay, core.RelayObservationSessionModesConfigured{Modes: tc.modes})
+			}
+			sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{planOption(tc.key)}})
+			if !acceptedConfigForBoot(&config, relay, nil).restorePlan {
+				t.Fatal("catalogue did not record Plan")
+			}
+			journalTestSessionUpdate(t, relay, schema.SessionUpdate{
+				Kind:               schema.SessionUpdateKindConfigOptionUpdate,
+				ConfigOptionUpdate: &schema.ConfigOptionUpdate{ConfigOptions: []schema.SessionConfigOption{}},
+			})
+			if _, ok := relay.snapshot.Config[tc.key]; ok || acceptedConfigForBoot(&config, relay, nil).restorePlan {
+				t.Fatalf("removed %s still restores Plan", tc.key)
+			}
+		})
+	}
+}
+
+// A mode no catalogue carried, such as Grok's unadvertised Plan, survives an
+// option update.
+func TestModeOutsideTheCatalogueSurvivesOptionUpdate(t *testing.T) {
 	relay := sessionConfigOpenRelay(t, t.TempDir())
-	config := core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}
-	option := schema.SessionConfigOption{
-		Kind: schema.SessionConfigOptionKindSelect, ID: "collaboration_mode", Name: "Collaboration",
-		Select: &schema.SessionConfigSelect{
-			CurrentValue: "plan",
-			Options:      []schema.SessionConfigSelectOption{{Value: "plan", Name: "Plan"}},
-		},
-	}
-	sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{option}})
-	if !acceptedConfigForBoot(&config, relay, nil).restorePlan {
-		t.Fatal("catalogue did not record Plan")
-	}
+	config := core.WorkerLaunchConfig{Harness: core.HarnessKindGrok}
+	sessionConfigObserve(t, relay, core.RelayObservationConfigurationUpdated{Key: "mode", Value: "plan"})
 	journalTestSessionUpdate(t, relay, schema.SessionUpdate{
 		Kind:               schema.SessionUpdateKindConfigOptionUpdate,
 		ConfigOptionUpdate: &schema.ConfigOptionUpdate{ConfigOptions: []schema.SessionConfigOption{}},
 	})
-	if _, ok := relay.snapshot.Config["collaboration_mode"]; ok || acceptedConfigForBoot(&config, relay, nil).restorePlan {
-		t.Fatal("removed collaboration_mode still restores Plan")
+	if !acceptedConfigForBoot(&config, relay, nil).restorePlan {
+		t.Fatal("an option update dropped a mode the catalogue never carried")
 	}
 }
