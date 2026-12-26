@@ -2733,18 +2733,9 @@ func movedGitDirectory(staged string, destination string) (string, bool, error) 
 	if err != nil {
 		return "", false, err
 	}
-	// Git reads the rest of the line after this prefix.
-	pointer, ok := bytes.CutPrefix(raw, []byte("gitdir: "))
-	if !ok {
-		return "", false, nil
-	}
-	path, err := core.FromGitBytes(bytes.TrimRight(pointer, "\r\n"))
-	if err != nil {
+	path, ok, err := gitFilePointer(raw)
+	if err != nil || !ok || path == "" || gitPathIsAbsolute(path) {
 		return "", false, err
-	}
-	// A rooted path without a drive is not relative on Windows either.
-	if path == "" || filepath.IsAbs(path) || strings.HasPrefix(path, "/") || strings.HasPrefix(path, "\\") {
-		return "", false, nil
 	}
 	// Git wrote the path from staged with symbolic links resolved. staged
 	// is gone; its parent, the staging directory, stays until recovery
@@ -2881,7 +2872,7 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 			continue
 		}
 		// A .git file that Git cannot read hides whether the worktree is ours.
-		info, err := openGitFile(filepath.Join(directory, ".git"))
+		info, _, err := openGitFile(filepath.Join(directory, ".git"))
 		if errors.Is(err, fs.ErrPermission) {
 			// Reached past a link Git does not follow, so hidingWorktreeFolder
 			// did not see it, or the .git file cannot be read. Only a worktree
@@ -2975,34 +2966,83 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 	return found, nil
 }
 
-// openGitFile looks up the .git at path, following a link, and opens it when
-// it is a regular file, as Git does before it reads the folder the file
-// names. It returns the metadata of the .git, with the error when the open
-// fails. A .git folder is not opened.
-func openGitFile(path string) (fs.FileInfo, error) {
+// gitFileMaxBytes is the largest .git file Git reads: read_gitfile_gently in
+// Git's setup.c refuses a larger one before it opens it (max_file_size).
+const gitFileMaxBytes = 1 << 20
+
+// openGitFile looks up the .git at path, following a link, and reads it when
+// it is a regular file Git would read, as Git does before it reads the
+// folder the file names. It returns the metadata of the .git and what the
+// file holds, with the error when the read fails. A .git folder is not read,
+// nor a file larger than Git reads, which is left to Git.
+func openGitFile(path string) (fs.FileInfo, []byte, error) {
 	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > gitFileMaxBytes {
+		return info, nil, err
+	}
+	file, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return info, nil, err
 	}
-	if info.Mode().IsRegular() {
-		file, err := os.Open(path)
-		if err == nil {
-			err = file.Close()
-		}
-		if err != nil {
-			return info, err
-		}
+	contents, err := io.ReadAll(io.LimitReader(file, gitFileMaxBytes+1))
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
 	}
-	return info, nil
+	if err != nil || len(contents) > gitFileMaxBytes {
+		// The file grew past Git's limit after the lookup.
+		return info, nil, err
+	}
+	return info, contents, nil
+}
+
+// gitFilePointer is the path that the contents of a .git file name: all that
+// follows "gitdir: ", less the line ends at the end, as Git reads it. False
+// when the contents do not start so.
+func gitFilePointer(contents []byte) (string, bool, error) {
+	pointer, ok := bytes.CutPrefix(contents, []byte("gitdir: "))
+	if !ok {
+		return "", false, nil
+	}
+	path, err := core.FromGitBytes(bytes.TrimRight(pointer, "\r\n"))
+	return path, err == nil, err
+}
+
+// gitPathIsAbsolute is whether Git takes path, read from a file, as it is
+// rather than from the folder holding the file. On Windows that includes a
+// path rooted without a drive and one with a drive but not rooted.
+func gitPathIsAbsolute(path string) bool {
+	return filepath.IsAbs(path) || filepath.VolumeName(path) != "" || path != "" && os.IsPathSeparator(path[0])
+}
+
+// gitFileRefusal is gitFolderRefusal for the Git directory that contents,
+// read from the .git file in folder, name: a relative path is joined to
+// folder, where the system resolves "..", as for Git, through any link.
+// Contents Git cannot parse are left to the Git command that follows.
+func gitFileRefusal(folder string, contents []byte) error {
+	named, ok, err := gitFilePointer(contents)
+	if err != nil || !ok || named == "" {
+		return nil
+	}
+	gitDir := named
+	if !gitPathIsAbsolute(named) {
+		gitDir = gitJoin(folder, named)
+	}
+	err = gitFolderRefusal(gitDir)
+	if lookup, ok := errors.AsType[*fs.PathError](err); ok {
+		err = fmt.Errorf("gitdir %s: %w", named, lookup.Err)
+	}
+	return err
 }
 
 // gitFolderRefusal is the refused read, wrapping fs.ErrPermission, among
-// those Git makes before it takes the .git folder at path for a repository:
-// it opens HEAD and searches objects and refs, as Git's is_git_directory
-// does. Any other failure is left to the Git command that follows. Only a
-// regular HEAD is opened, so a pipe cannot block the check.
+// those Git makes before it takes the folder at path for a repository: it
+// opens HEAD and searches objects and refs, as Git's is_git_directory does.
+// Any other failure is left to the Git command that follows. Only a regular
+// HEAD is opened, so a pipe cannot block the check.
 func gitFolderRefusal(path string) error {
-	head := filepath.Join(path, "HEAD")
+	// path can hold a link followed by "..", which the system resolves where
+	// the link leads, as it does for Git, so it is joined without cleaning.
+	head := gitJoin(path, "HEAD")
 	info, err := os.Stat(head)
 	if err == nil && info.Mode().IsRegular() {
 		var file *os.File
@@ -3016,7 +3056,7 @@ func gitFolderRefusal(path string) error {
 	for _, folder := range []string{"objects", "refs"} {
 		// Looking up "." in a folder needs only search permission, which
 		// is what Git asks for.
-		if _, err := os.Stat(filepath.Join(path, folder) + string(filepath.Separator) + "."); errors.Is(err, fs.ErrPermission) {
+		if _, err := os.Stat(gitJoin(gitJoin(path, folder), ".")); errors.Is(err, fs.ErrPermission) {
 			return err
 		}
 	}
