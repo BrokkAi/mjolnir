@@ -764,7 +764,7 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	options.ProjectDirectory = &workspace
 	registration, err := controller.RegisterSessionReportingReview("codex", "project", "local", "plain", options)
 	requireNoError(t, err)
-	if registration.ReviewNotice == nil || *registration.ReviewNotice != core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository) {
+	if registration.ReviewNotice == nil || registration.ReviewNotice.English() != core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English() {
 		t.Fatalf("review notice = %v", registration.ReviewNotice)
 	}
 	id := registration.ID
@@ -799,7 +799,7 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	options.Review = core.SessionReviewPush{Reviewers: nil}
 	noReviewers, err := controller.RegisterSessionReportingReview("codex", "project", "local", "plain", options)
 	requireNoError(t, err)
-	if noReviewers.ReviewNotice == nil || *noReviewers.ReviewNotice != core.NoReviewersReviewOff {
+	if noReviewers.ReviewNotice == nil || noReviewers.ReviewNotice.English() != core.NoReviewersReviewOff().English() {
 		t.Fatalf("review notice = %v", noReviewers.ReviewNotice)
 	}
 	if got := controller.State.Sessions.Index(noReviewers.ID).Review; got == nil || !reflect.DeepEqual(*got, core.SessionReview(core.SessionReviewPush{Reviewers: nil})) {
@@ -822,7 +822,7 @@ func TestRegistrationRecordsAPlainLocalDirectoryAsItsProject(t *testing.T) {
 	options.Review = review
 	emptyList, err := controller.RegisterSessionReportingReview("codex", "project", "local", "plain", options)
 	requireNoError(t, err)
-	if emptyList.ReviewNotice == nil || *emptyList.ReviewNotice != core.NoReviewersReviewOff {
+	if emptyList.ReviewNotice == nil || emptyList.ReviewNotice.English() != core.NoReviewersReviewOff().English() {
 		t.Fatalf("review notice = %v", emptyList.ReviewNotice)
 	}
 	want, err := core.UnmarshalSessionReviewJSON([]byte(`{"mode":"turn","reviewers":[]}`))

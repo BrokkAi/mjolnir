@@ -3600,7 +3600,7 @@ func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 		dashboard := openReview(t, "bare")
 		check, _ := dashboard.TakePrerequisiteCheck()
 		wzAction(t, check, DashboardActionValidateProjectDirectory{TargetTemplateID: "bare", Directory: "/work/fresh"})
-		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
+		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 		reviewed(t, dashboard, true)
 		newWizard(dashboard).form.Focus(WizardControlSubmit)
 		create, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionCreateSession)
@@ -3650,7 +3650,7 @@ func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 		wizard.mounts.mounts = []core.AdditionalMount{cacheMount()}
 		typeSource(dashboard, "/work/fresh")
 		activateProjectControl(dashboard, WizardControlNext)
-		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
+		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 		if step := newWizard(dashboard).step; step != WizardStepReview {
 			t.Fatalf("step %v, want Review", step)
 		}
@@ -6944,7 +6944,7 @@ func newSessionSkipsTheTargetStepWhenOnlyOneTargetIsOffered(t *testing.T) {
 	// A folder without Git commits while review is on: the review page says
 	// the session will be created with review off.
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/project", "/work/project",
-		core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
+		core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 	if step := newWizard(dashboard).step; step != WizardStepReview {
 		t.Fatalf("step %v, want Review", step)
 	}
@@ -8290,7 +8290,7 @@ func TestCreatingARepositoryDropsAnEarlierFolderCheck(t *testing.T) {
 	check := DashboardActionValidateProjectDirectory{TargetTemplateID: target, Directory: directory}
 	wzAction(t, activateProjectControl(dashboard, WizardControlNext), check)
 	pending := dashboard.PathInputContext()
-	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
+	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 	newWizard(dashboard).step = WizardStepProjectDirectory
 	wzAction(t, activateProjectControl(dashboard, WizardControlNext), check)
 	pending = dashboard.PathInputContext()
@@ -8300,7 +8300,7 @@ func TestCreatingARepositoryDropsAnEarlierFolderCheck(t *testing.T) {
 		RequestID: awaitedProject(dashboard),
 		Request:   core.CreateProjectRequest{Repository: "fresh", TargetID: target, Directory: directory},
 	})
-	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
+	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 	if step := newWizard(dashboard).step; step != WizardStepProjectDirectory {
 		t.Fatalf("the earlier check moved the draft to step %v", step)
 	}

@@ -1028,7 +1028,7 @@ func (c *ChatState) submitLocalCommand(command localCommand, args string, prompt
 			return ChatActionNone{}
 		case "status":
 			if c.reviewUnavailable != nil {
-				c.SetNotice(*c.reviewUnavailable)
+				c.SetNotice(c.reviewUnavailable.In(l10n.Current()))
 			} else {
 				c.SetNotice(ReviewStatusLine(&review, c.hasTurnReview()))
 			}

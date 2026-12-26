@@ -808,7 +808,7 @@ type ChatState struct {
 	sessionReview core.SessionReview
 	// reviewUnavailable is why review cannot run for this session, which
 	// `/review status` says instead of describing `[review]`.
-	reviewUnavailable *string
+	reviewUnavailable *l10n.Message
 	// elicitationIsReviewers is whether the dialog on screen belongs to the
 	// reviewer rather than the primary, so its answer is routed to the
 	// harness that asked.
