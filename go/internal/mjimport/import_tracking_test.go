@@ -43,7 +43,13 @@ func (e importTransport) ExecuteWithStdin(cmd *core.CommandSpec, input io.Reader
 	cmd.Env["GIT_CONFIG_VALUE_0"] = "https://github.com/example/app.git"
 	out, err := e.ProcessExecutor.ExecuteWithStdin(cmd, input)
 	if err == nil && out.Status == 0 && e.inspectFetch != nil && slices.Contains(cmd.Args, "fetch") {
-		err = e.inspectFetch(cmd.Args[slices.Index(cmd.Args, "-C")+1])
+		repository := cmd.Args[slices.Index(cmd.Args, "-C")+1]
+		for _, arg := range cmd.Args {
+			if dir, ok := strings.CutPrefix(arg, "--git-dir="); ok {
+				repository = dir
+			}
+		}
+		err = e.inspectFetch(repository)
 	}
 	return out, err
 }

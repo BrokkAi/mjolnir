@@ -26,8 +26,8 @@ func ReadProcStat(pid uint32) (ProcStat, bool, error) {
 // ParseProcStat reads one /proc/<pid>/stat text. The command name may hold
 // spaces and parentheses, so fields are counted from the last `)`. The tail
 // starts at field 3 (state): ppid is field 4, pgrp 5, num_threads 20 and
-// starttime 22. A process caught mid-exit reads as an empty stat or as state
-// `X` with placeholder (-1) fields; either way it is gone, and the second
+// starttime 22. A process caught mid-exit reads as an empty stat, as state
+// `X`, or with the placeholder pgrp -1; each way it is gone, and the second
 // result is false.
 func ParseProcStat(pid uint32, text string) (ProcStat, bool, error) {
 	if text == "" {
@@ -60,7 +60,11 @@ func ParseProcStat(pid uint32, text string) (ProcStat, bool, error) {
 		return ProcStat{}, false, invalid()
 	}
 	state := fields[0][0]
-	if state == 'X' {
+	// The kernel reads the state first and prints ppid 0, pgrp -1 and
+	// session -1 when the process's signal handlers are already released,
+	// which happens only as it is reaped (fs/proc/array.c, do_task_stat). A
+	// read that races the reap shows `Z` with those placeholders.
+	if state == 'X' || (len(fields) > 2 && fields[2] == "-1") {
 		return ProcStat{}, false, nil
 	}
 	ppid, err := number(1, 32)

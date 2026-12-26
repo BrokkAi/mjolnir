@@ -1,6 +1,7 @@
 package core
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"unicode"
@@ -294,3 +295,72 @@ func isToolNameChar(c rune) bool {
 
 func (t MjolnirMCPTool) DisplayName() string    { return "mj_" + t.Tool } //l10n:ignore MCP tool identifier prefix, identical in every language
 func (t MjolnirMCPTool) CanonicalTitle() string { return t.Server + "." + t.Tool }
+
+// MCPResultMaxBytes bounds every JSON payload or text block
+// UnwrapMCPResultObjects parses, matching the transcript summary source cap.
+const MCPResultMaxBytes = 64 * 1024
+
+// UnwrapMCPResultText is UnwrapMCPResultObjects over one result text.
+func UnwrapMCPResultText(text string) []map[string]any {
+	return UnwrapMCPResultObjects(nil, []string{text})
+}
+
+// UnwrapMCPResultObjects lists the JSON objects an MCP tool result can carry,
+// in priority order. Every parsed value (raw, then each of texts) is examined
+// as itself and as its `result` child (the Codex ACP rawOutput envelope).
+// Each of those containers yields, in order: itself when an object, its
+// `structuredContent` object, and the first content text item parsed as JSON
+// when that is an object. The content items are the container itself when it
+// is an array, else its `content` array. A payload or text over
+// MCPResultMaxBytes, or one that is not JSON, contributes nothing.
+func UnwrapMCPResultObjects(raw json.RawMessage, texts []string) []map[string]any {
+	var objects []map[string]any
+	objects = appendMCPResultRoot(objects, raw)
+	for _, text := range texts {
+		objects = appendMCPResultRoot(objects, []byte(strings.TrimSpace(text)))
+	}
+	return objects
+}
+
+func appendMCPResultRoot(objects []map[string]any, data []byte) []map[string]any {
+	if len(data) == 0 || len(data) > MCPResultMaxBytes {
+		return objects
+	}
+	var root any
+	if json.Unmarshal(data, &root) != nil {
+		return objects
+	}
+	containers := []any{root}
+	if object, ok := root.(map[string]any); ok && object["result"] != nil {
+		containers = append(containers, object["result"])
+	}
+	for _, container := range containers {
+		var items []any
+		if object, ok := container.(map[string]any); ok {
+			objects = append(objects, object)
+			if structured, ok := object["structuredContent"].(map[string]any); ok {
+				objects = append(objects, structured)
+			}
+			items, _ = object["content"].([]any)
+		} else {
+			items, _ = container.([]any)
+		}
+		for _, item := range items {
+			entry, _ := item.(map[string]any)
+			text, ok := entry["text"].(string)
+			if !ok {
+				continue
+			}
+			if len(text) <= MCPResultMaxBytes {
+				var parsed any
+				if json.Unmarshal([]byte(strings.TrimSpace(text)), &parsed) == nil {
+					if object, ok := parsed.(map[string]any); ok {
+						objects = append(objects, object)
+					}
+				}
+			}
+			break
+		}
+	}
+	return objects
+}

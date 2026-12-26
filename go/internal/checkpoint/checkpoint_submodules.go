@@ -129,7 +129,7 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 			continue
 		}
 		// A submodule that was never checked out has no work to lose.
-		checkedOut, err := submoduleCheckedOut(checkout, gitlink)
+		checkedOut, err := submoduleCheckedOut(runner, checkout, gitlink)
 		if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
 			return err
 		}
@@ -161,10 +161,12 @@ func inspectCheckout(runner GitCommandRunner, checkout string, prefix string, in
 // submoduleCheckedOut reports whether the submodule at link in checkout was
 // ever checked out, which is whether Git finds link/.git. A folder that cannot
 // be searched, or a .git file, a .git folder, the Git directory a .git file
-// names or the common folder its commondir names that Git cannot read, hides
-// the answer, and the submodule may hold work, so that is an unreadable
-// checkout rather than a submodule never checked out.
-func submoduleCheckedOut(checkout string, link string) (bool, error) {
+// names, the common folder its commondir names or a config.worktree Git
+// reads in it (#3175) that Git cannot read, hides the answer, and the
+// submodule may hold work, so that is an unreadable checkout rather than a
+// submodule never checked out. runner asks Git how it reads the submodule's
+// config.
+func submoduleCheckedOut(runner GitCommandRunner, checkout string, link string) (bool, error) {
 	gitFile := gitJoin(link, ".git")
 	metadata, err := gitWorktreeEntry(checkout, gitFile)
 	folder := link
@@ -184,9 +186,9 @@ func submoduleCheckedOut(checkout string, link string) (bool, error) {
 			refusedFile = errors.Is(err, fs.ErrPermission)
 		case err != nil:
 		case info.IsDir():
-			err = gitFolderRefusal(gitJoin(checkout, gitFile))
+			err = gitFolderRefusal(runner, checkout, gitJoin(checkout, gitFile))
 		case info.Mode().IsRegular():
-			err = gitFileRefusal(gitJoin(checkout, link), contents)
+			err = gitFileRefusal(runner, checkout, gitJoin(checkout, link), contents)
 		}
 	}
 	switch {
@@ -264,7 +266,7 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 		if err != nil {
 			return err
 		}
-		checkedOut, err := submoduleCheckedOut(checkout, link)
+		checkedOut, err := submoduleCheckedOut(runner, checkout, link)
 		problem, unreadable := errors.AsType[*unreadableCheckoutError](err)
 		if unreadable && !nested && !problem.gitFile {
 			unreadable, err = gitStopsAtGitlink(runner, checkout, env, link)
@@ -385,7 +387,7 @@ func untrackedPathsWithSubmodules(runner GitCommandRunner, checkout string, noti
 		if slices.ContainsFunc(named, func(folder string) bool { return checkpointPathStartsWith(link, folder) }) {
 			continue
 		}
-		checkedOut, err := submoduleCheckedOut(checkout, link)
+		checkedOut, err := submoduleCheckedOut(runner, checkout, link)
 		if problem, ok := errors.AsType[*unreadableCheckoutError](err); ok {
 			*notices = append(*notices, problem.Error())
 			continue
@@ -657,7 +659,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 		if !isRegistered(path) {
 			continue
 		}
-		present, err := submoduleCheckedOut(checkout, path)
+		present, err := submoduleCheckedOut(runner, checkout, path)
 		if err != nil {
 			if err := inspection.recordUnreadable(err); err != nil {
 				return err

@@ -48,17 +48,9 @@ type gitCachePrepare struct {
 	Source    string `json:"source"`
 	Snapshot  string `json:"snapshot"`
 	// tokenSource gives the network Git commands the GitHub token; nothing
-	// else consults it, so a warm cache never looks the token up. It does not
-	// cross to an SSH host: the request says TokenPending instead, and the
-	// helper asks for the token (ErrGitCacheTokenRequired) before its first network
-	// command. The controller then sends Token, nil for no token, and the
-	// mirror generation the first request observed as ObservedGeneration, so
-	// a refresh that another preparation published in between still
-	// satisfies this one.
-	tokenSource        core.GithubTokenSource
-	TokenPending       bool    `json:"token_pending,omitempty"`
-	Token              *string `json:"token,omitempty"`
-	ObservedGeneration *string `json:"observed_generation,omitempty"`
+	// else consults it, so a warm cache never looks the token up. On an SSH
+	// host it is the helper's request to the controller (git_cache_remote.go).
+	tokenSource core.GithubTokenSource
 	// SSHCommand is how Git reaches an SSH remote, as the controller decided
 	// it. Empty leaves the host's GIT_SSH_COMMAND as it is: on this computer
 	// that is the operator's own command, inherited exactly.
@@ -109,7 +101,7 @@ func (p gitCachePrepare) run(executor core.CommandExecutor) (err error) {
 	// too. GitHub URLs with different transports still share one mirror. The
 	// locked read is authoritative; this optimistic read may race eviction or
 	// publication.
-	observed := p.observedGeneration()
+	observed := readCacheText(filepath.Join(entry, "generation"))
 
 	// Staging directories and the partial snapshot go when this call ends, on
 	// every path. Locks are released first (defers run last in, first out).
@@ -207,15 +199,6 @@ func (p gitCachePrepare) run(executor core.CommandExecutor) (err error) {
 		return err
 	}
 	return allowSearch(sessionRoot)
-}
-
-// observedGeneration is the mirror generation this preparation started from:
-// the one its first request read, or the current one.
-func (p gitCachePrepare) observedGeneration() string {
-	if p.ObservedGeneration != nil {
-		return *p.ObservedGeneration
-	}
-	return readCacheText(filepath.Join(p.CacheRoot, "mirrors", p.Key, "generation"))
 }
 
 // refreshMirror makes sure the shared mirror holds what this preparation
