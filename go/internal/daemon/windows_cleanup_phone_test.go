@@ -45,9 +45,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallScriptOnlyFake(bin, "ssh", script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
@@ -156,9 +154,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallScriptOnlyFake(bin, "ssh", script)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
@@ -258,11 +254,7 @@ func TestWorkspaceCloseRefusesWindowsMemberWithoutHostContact(t *testing.T) {
 	}
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "ssh-called")
-	script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsCleanupPreparationProbe(t, bin, marker)
 	workspace, err := store.CreateWorkspace("Windows workspace member")
 	if err != nil {
 		t.Fatal(err)
@@ -294,11 +286,7 @@ func TestPhoneSuspendWindowsPreparationFailure(t *testing.T) {
 	}
 	bin := t.TempDir()
 	marker := filepath.Join(bin, "ssh-called")
-	script := "#!/bin/sh\nprintf called > " + core.PosixQuote(marker) + "\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	installWindowsCleanupPreparationProbe(t, bin, marker)
 	workspace, err := store.CreateWorkspace("Phone Windows suspend")
 	if err != nil {
 		t.Fatal(err)
@@ -363,9 +351,7 @@ case "$*" in
  *) trap ': > "$MJ_TEST_CLOSE_EXITED"' 0; printf '%s' "$$" > "$MJ_TEST_FAKE_SSH_PID"; : > "$MJ_TEST_CLOSE_PROBE"; while [ ! -e "$MJ_TEST_CLOSE_RELEASE" ]; do sleep 1; done; exit 255;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallScriptOnlyFake(dir, "ssh", script)
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	source := filepath.Join(dir, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
