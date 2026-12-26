@@ -4,8 +4,10 @@ package workerreview
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1929,5 +1931,44 @@ func TestAMissingRepositoryIsAnErrorAndAPlainDirectoryIsNot(t *testing.T) {
 		if found || (err != nil) != wantError {
 			t.Errorf("%q: root = %q, %v, %v", stderr, root, found, err)
 		}
+	}
+}
+
+// warningCount counts the records at WARN or above.
+type warningCount struct {
+	mu    sync.Mutex
+	count int
+}
+
+func (w *warningCount) Enabled(context.Context, slog.Level) bool { return true }
+func (w *warningCount) Handle(_ context.Context, record slog.Record) error {
+	if record.Level >= slog.LevelWarn {
+		w.mu.Lock()
+		w.count++
+		w.mu.Unlock()
+	}
+	return nil
+}
+func (w *warningCount) WithAttrs([]slog.Attr) slog.Handler { return w }
+func (w *warningCount) WithGroup(string) slog.Handler      { return w }
+
+// A worker that stops cancels the review capture it was running. Discovery
+// then ends without a warning, as AGENTS.md asks of an expected
+// cancellation, and probes no further root.
+func TestACancelledRepositoryDiscoveryEndsWithoutAWarning(t *testing.T) {
+	warnings := &warningCount{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(warnings))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	discovered := DiscoverRepositories(checkpoint.SystemGit{Context: ctx}, []string{t.TempDir(), t.TempDir()})
+	if len(discovered) != 0 {
+		t.Fatalf("a cancelled discovery found %v", discovered)
+	}
+	warnings.mu.Lock()
+	defer warnings.mu.Unlock()
+	if warnings.count != 0 {
+		t.Fatalf("a cancelled discovery logged %d warnings", warnings.count)
 	}
 }
