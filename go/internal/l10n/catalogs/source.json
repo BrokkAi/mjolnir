@@ -17110,7 +17110,8 @@
     },
     "Session %s: %s": {
       "in": [
-        "internal/cli/pollers.go"
+        "internal/cli/pollers.go",
+        "internal/tui/dashboard_standby.go"
       ]
     },
     "Session %s: transcript projection failed: %s": {

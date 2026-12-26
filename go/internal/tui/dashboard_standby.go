@@ -237,6 +237,18 @@ func (d *DashboardState) NoticeNamingWorkspace(sessionID string, text string) st
 	return l10n.F("In workspace %s: %s", name, text)
 }
 
+// SetSessionNotice shows a daemon notice about sessionID, or about no
+// session when it is empty. The bar names only another workspace
+// (NoticeNamingWorkspace), so the notice itself fits one row (#3083); Recent
+// messages also names the session, which several launching at once need.
+func (d *DashboardState) SetSessionNotice(sessionID string, text string) chat.NoticeID {
+	logged := text
+	if sessionID != "" {
+		logged = l10n.F("Session %s: %s", d.SessionNoticeTitle(sessionID), text)
+	}
+	return d.notices.SetWithLog(d.NoticeNamingWorkspace(sessionID, text), d.NoticeNamingWorkspace(sessionID, logged))
+}
+
 // TransitionFailureKind is the durable transition that failed before it
 // could return to an ordinary state, nil when none.
 func (d *DashboardState) TransitionFailureKind(sessionID string) *core.SessionTransitionKind {
