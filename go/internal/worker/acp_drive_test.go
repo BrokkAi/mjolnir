@@ -10,7 +10,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -616,4 +619,125 @@ func TestDriverReturnsWhileTheDeadBridgesReaderWaitsForAFullEventQueue(t *testin
 			t.Fatalf("%d events queued, want only the one already there", queued)
 		}
 	})
+}
+
+// delegatingChildDriver is a managed sub-agent's bridge driver with only what
+// its form elicitations need.
+func delegatingChildDriver(t *testing.T, bridgeCtx context.Context, events *RuntimeEventSender) *bridgeDriver {
+	t.Helper()
+	spec := acpDriveSpec("child", core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, t.TempDir())
+	spec.ManagedSubagent = true
+	pending := spec.OperatorAway.pendingForBridgeWithSource(spec.Verdict, spec.TurnContext)
+	return &bridgeDriver{
+		spec: &spec, events: events, bridgeCtx: bridgeCtx, taskCtx: context.WithoutCancel(bridgeCtx),
+		pending: &pending, bridgeElicitationID: "bridge", nativeAgents: NewShared(NativeAgentRouter{}),
+	}
+}
+
+var delegatedQuestionParams = json.RawMessage(`{"sessionId":"child-session","mode":"form","message":"Which file?",` +
+	`"requestedSchema":{"type":"object","properties":{"file":{"type":"string","title":"File"}}}}`)
+
+// drainRuntimeEvents takes every queued event, applying each.
+func drainRuntimeEvents(rx *runtimeEventReceiver) []core.RuntimeEvent {
+	var events []core.RuntimeEvent
+	for {
+		event, ok := rx.tryRecv()
+		if !ok {
+			return events
+		}
+		rx.applied()
+		events = append(events, event)
+	}
+}
+
+// A sub-agent question delegated to the parent is recorded as a question
+// shown and closed, or not at all (#3198). The question found room for its
+// first event only; the bridge then ended while it waited for room for the
+// second, and the relay kept a question card nothing would resolve.
+func TestDelegatedQuestionIsRecordedWholeOrNotAtAll(t *testing.T) {
+	var queued []core.RuntimeEvent
+	synctest.Test(t, func(t *testing.T) {
+		events, rx := newRuntimeEventChannel(2)
+		bridgeCtx, endBridge := context.WithCancel(t.Context())
+		d := delegatingChildDriver(t, bridgeCtx, events)
+		answer, err := d.extRequest(bridgeCtx, "elicitation/create", delegatedQuestionParams)
+		if err != nil || !reflect.DeepEqual(answer, jsonvalue.Object{{Key: "action", Value: "cancel"}}) {
+			t.Fatalf("delegated question answered %v, %v; want cancel", answer, err)
+		}
+		queued = drainRuntimeEvents(rx)
+		// One slot left, and the bridge ends while the next question waits for
+		// the relay to make more room.
+		if err := events.TrySend(core.RuntimeWarningOf(l10n.Msg("filler"))); err != nil {
+			t.Fatal(err)
+		}
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			_, _ = d.extRequest(bridgeCtx, "elicitation/create", delegatedQuestionParams)
+		}()
+		synctest.Wait()
+		endBridge()
+		<-returned
+		queued = append(queued, drainRuntimeEvents(rx)...)
+	})
+	durable, err := openRelay(t, t.TempDir(), "delegated-question", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	for _, event := range queued {
+		if _, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := RelayReadValue(relay, func(guard *DurableRelay) []string {
+		return slices.Collect(maps.Keys(guard.snapshot.PendingElicitations))
+	})
+	if len(open) != 0 {
+		t.Fatalf("questions %v were shown and never resolved", open)
+	}
+	// The live bridge's question reached the journal, shown and then closed.
+	var journal []core.RelayEvent
+	relay.Write(func(guard *DurableRelay) {
+		journal, err = guard.EventsAfter(0, core.RelayEventGenesisDigest)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown, closed bool
+	for _, event := range journal {
+		if requested, ok := event.Observation.(core.RelayObservationElicitationRequested); ok && requested.Request.ID == "elicitation-bridge-1" {
+			shown = true
+		}
+		if resolved, ok := event.Observation.(core.RelayObservationElicitationResolved); ok && resolved.ElicitationID == "elicitation-bridge-1" {
+			closed = shown && resolved.Action == "cancel"
+		}
+	}
+	if !shown || !closed {
+		t.Fatalf("the live question was journaled shown %v, then closed with cancel %v; want both", shown, closed)
+	}
+}
+
+// A request handler the dead bridge started can run after the worker retired
+// the bridge (#3198); the delegated question it records then would be the
+// next bridge's.
+func TestDelegatedQuestionFromARetiredBridgeIsNotRecorded(t *testing.T) {
+	events, rx := newRuntimeEventChannel(16)
+	bridgeCtx, endBridge := context.WithCancel(t.Context())
+	d := delegatingChildDriver(t, bridgeCtx, events.forBridge())
+	// What driveWithTerminals does on its way out, then what the worker
+	// queues once it returned.
+	endBridge()
+	d.pending.close()
+	retired := core.RuntimeEventBridgeRetired{TerminalConnectionID: "retired"}
+	if err := events.Send(t.Context(), retired); err != nil {
+		t.Fatal(err)
+	}
+	_, answerErr := d.extRequest(bridgeCtx, "elicitation/create", delegatedQuestionParams)
+	if queued := drainRuntimeEvents(rx); !reflect.DeepEqual(queued, []core.RuntimeEvent{retired}) {
+		t.Fatalf("queued %#v; want only BridgeRetired", queued)
+	}
+	if answerErr == nil {
+		t.Fatal("a retired bridge's question was answered")
+	}
 }

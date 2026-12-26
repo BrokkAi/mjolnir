@@ -3,6 +3,8 @@
 package targets
 
 import (
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -159,7 +161,7 @@ func TestASessionIsDiskFullOnlyWhenOneOfItsOwnFilesystemsIs(t *testing.T) {
 	session := core.TargetLocatorSshBare{Host: host, Workspace: "/home/jonathan/Projects/app/.mj/clones/abc"}
 	elsewhere := core.TargetLocatorSshBare{Host: host, Workspace: "/srv/work/abc"}
 	RecordSamples(storageSample(host, 40<<30, 0), nowEpochSeconds())
-	sessionPaths := core.SessionStoragePathsOf(session, "abc", nil)
+	sessionPaths := core.SessionStoragePathsOf(session, "abc", "", nil)
 	_, problem, ok := WorkerRestartProblem(&sessionPaths)
 	if !ok {
 		t.Fatal("the session's full filesystem was not reported")
@@ -167,8 +169,76 @@ func TestASessionIsDiskFullOnlyWhenOneOfItsOwnFilesystemsIs(t *testing.T) {
 	if !strings.HasPrefix(problem, "disk full: session-3260 has 0 B free on /home/jonathan/Projects") {
 		t.Fatal(problem)
 	}
-	elsewherePaths := core.SessionStoragePathsOf(elsewhere, "abc", nil)
+	elsewherePaths := core.SessionStoragePathsOf(elsewhere, "abc", "", nil)
 	if _, problem, ok := WorkerRestartProblem(&elsewherePaths); ok {
 		t.Fatalf("a session elsewhere is reported full: %s", problem)
+	}
+}
+
+// A bare session's storage paths name the directory its harness keeps its
+// staged home in, which TargetProfileHome decides from the harness: a harness
+// with an XDG-nested home (Muse, OpenCode) keeps it in the data layout's
+// profiles directory, any other in the worker root. So a full filesystem that
+// holds only the profiles directory stops a nested harness's session and no
+// other.
+func TestABareSessionWritesToTheProfileDirectoryItsHarnessUses(t *testing.T) {
+	const id = "session-profile"
+	host := "profiles-3155"
+	dataRoot := "/srv/hel"
+	layout := core.DataLayoutAt(dataRoot)
+	ssh := &core.SshTarget{Destination: "jonathan@" + host}
+	cases := []struct {
+		name  string
+		state core.TargetLocator
+		wire  core.TargetsTargetLocator
+	}{
+		{"local bare", core.TargetLocatorLocalBare{WorkerRoot: "/srv/workers/" + id},
+			core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: "/srv/workers/" + id}},
+		{"ssh host bare", core.TargetLocatorSshHostBare{Host: "jonathan@" + host, DataRoot: dataRoot},
+			core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshHostBare, SSH: ssh, DataRoot: dataRoot}},
+		{"ssh bare", core.TargetLocatorSshBare{Host: "jonathan@" + host, Workspace: "/srv/ws/" + id},
+			core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: ssh, Workspace: "/srv/ws/" + id}},
+		{"aws ec2", core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0"},
+			core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorAwsEc2, SSH: ssh, Workspace: core.AWSWorkspace(id)}},
+	}
+	kinds := []core.HarnessKind{core.HarnessKindCodex, core.HarnessKindClaude, core.HarnessKindMuse, core.HarnessKindOpenCode}
+	for _, test := range cases {
+		for _, kind := range kinds {
+			paths := core.SessionStoragePathsOf(test.state, id, kind, nil)
+			home := TargetProfileHomeForKind(&test.wire, id, kind)
+			// A local path keeps this controller's spelling; a remote host's
+			// is POSIX on every controller.
+			spelled := func(path string) string { return path }
+			if test.name == "local bare" {
+				spelled = filepath.ToSlash
+			} else {
+				for _, path := range append(paths.All(), home) {
+					if strings.Contains(path, `\`) {
+						t.Errorf("%s, %s: the remote path %s is not POSIX", test.name, kind, path)
+					}
+				}
+			}
+			within := func(base string) bool {
+				home, base := spelled(home), spelled(base)
+				return home == base || strings.HasPrefix(home, strings.TrimRight(base, "/")+"/")
+			}
+			if !slices.ContainsFunc(paths.All(), within) {
+				t.Errorf("%s, %s: the profile home %s lies under none of %v", test.name, kind, home, paths.All())
+			}
+		}
+	}
+
+	// The profiles directory on a full filesystem of its own.
+	full := core.HostStorageSample{Host: host, Filesystems: []core.FilesystemSpace{
+		{Mount: "/srv/hel/profiles", AvailableBytes: 0, TotalBytes: 10 << 30, Paths: []string{core.Text(layout.ProfilesDir())}},
+		{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 500 << 30, Paths: []string{core.Text(layout.WorkersDir()), "/tmp"}},
+	}}
+	RecordSamples([]core.HostStorageSample{full}, nowEpochSeconds())
+	for _, kind := range kinds {
+		paths := core.SessionStoragePathsOf(core.TargetLocatorSshHostBare{Host: "jonathan@" + host, DataRoot: dataRoot}, id, kind, nil)
+		_, _, stopped := WorkerRestartProblem(&paths)
+		if stopped != kind.NestedHome() {
+			t.Errorf("%s: a full profiles filesystem stops the session: %v, want %v", kind, stopped, kind.NestedHome())
+		}
 	}
 }
