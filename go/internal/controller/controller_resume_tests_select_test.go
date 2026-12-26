@@ -853,20 +853,13 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 			if tc.manifest != "" {
 				publishTestGeneration(t, id, 1, "one", tc.manifest)
 			}
-			// Resume preflight and Resume give the same answer.
-			check := func(what string, err error) {
-				t.Helper()
-				refusal, ok := core.RefusalOf(err)
-				if tc.final {
-					if !ok || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || refusal.Message() != "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work." {
-						t.Fatalf("%s: want final precondition refusal, got %T: %v", what, err, err)
-					}
-				} else if ok || err == nil || !strings.Contains(err.Error(), "no recovery copy verifies") {
-					t.Fatalf("%s: want plain verification error, got %T: %v", what, err, err)
-				}
+			// A missing bare checkout is inconclusive until Resume can ask the worker.
+			result, err := controller.PreflightResumeRepositorySources(context.Background(), id, nil, session.TargetTemplateID, resumeMissingCheckoutExecutor())
+			requireNoError(t, err)
+			ready, ok := result.(core.ResumeRepositorySourcePreflightReady)
+			if !ok || ready.Value.CheckpointSha256 != "" || len(ready.Value.Repositories) != 0 {
+				t.Fatalf("expected advisory preflight receipt, got %#v", result)
 			}
-			_, err := controller.PreflightResumeRepositorySources(context.Background(), id, nil, session.TargetTemplateID, resumeMissingCheckoutExecutor())
-			check("preflight", err)
 			var accepted atomic.Bool
 			err = store.WorkerTestScopeAsync(context.Background(), id, func(ctx context.Context) error {
 				_, err := controller.ResumeSessionControlledWithRepositoryPreflightAndAdmission(
@@ -879,7 +872,14 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 			if !accepted.Load() {
 				t.Fatalf("Resume was not accepted: %v", err)
 			}
-			check("resume", err)
+			refusal, ok := core.RefusalOf(err)
+			if tc.final {
+				if !ok || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || refusal.Message() != "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work." {
+					t.Fatalf("Resume: want final precondition refusal, got %T: %v", err, err)
+				}
+			} else if ok || err == nil || !strings.Contains(err.Error(), "no recovery copy verifies") {
+				t.Fatalf("Resume: want plain verification error, got %T: %v", err, err)
+			}
 		})
 	}
 }

@@ -317,11 +317,12 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if previous.State == core.SessionStateRunning && !retainedContainerMissing {
 			return none, fmt.Errorf("session %s is not stopped, lost, or retryable", sessionID)
 		}
-		placement := placementOf(condition)
-		if err := resumeRepairRefusal(&previous, profileID, targetID, func() resumePlacement { return placement }); err != nil {
-			return none, err
-		}
-		if placement.repairsInPlace() {
+		_, absent := condition.(resumeEnvironmentAbsent)
+		_, unknown := condition.(resumeEnvironmentUnknown)
+		if !absent && !unknown {
+			if err := resumeRepairRefusal(&previous, profileID, targetID); err != nil {
+				return none, err
+			}
 			if (additionalMounts != nil && !slices.EqualFunc(*additionalMounts, previous.AdditionalMounts, func(left, right core.AdditionalMount) bool {
 				return reflect.DeepEqual(left, right)
 			})) || (resourceAllocation != nil && !reflect.DeepEqual(resourceAllocation, previous.ResourceAllocation)) {

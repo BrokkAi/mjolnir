@@ -120,13 +120,8 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 		t.Fatal("absent environment: no probe ran")
 	}
 	for purpose, count := range absent.purposes {
-		// The checkout and the native home are two directories.
-		limit := 1
-		if purpose == "probe retained environment directory" {
-			limit = 2
-		}
-		if strings.HasPrefix(purpose, "probe ") && count > limit {
-			t.Fatalf("%q ran %d times in one preflight: %v", purpose, count, absent.purposes)
+		if strings.HasPrefix(purpose, "probe ") && count > 1 {
+			t.Errorf("%q ran %d times in one preflight: %v", purpose, count, absent.purposes)
 		}
 	}
 
@@ -140,7 +135,6 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 	c := controller.Controller{Config: config, State: state}
 	want := "Resume repairs the existing environment. Resume with profile " + session.LastProfile + " on target podman, then use Move to change them."
 	host := []string{"check for Mjolnir session container", "inspect Mjolnir session container"}
-	inside := append([]string{"probe running Mjolnir session container", "probe retained environment directory", "probe Mjolnir worker root"}, host...)
 	for _, tc := range []struct {
 		name      string
 		container scriptedContainer
@@ -149,8 +143,8 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 		allowed   []string
 	}{
 		{"stopped", scriptedContainer{"exited", id}, false, true, host},
-		{"running, checkout present", scriptedContainer{"running", id}, false, true, inside},
-		{"running, checkout missing", scriptedContainer{"running", id}, true, true, inside},
+		{"running, checkout present", scriptedContainer{"running", id}, false, true, host},
+		{"running, checkout missing", scriptedContainer{"running", id}, true, true, host},
 		{"foreign, stopped", scriptedContainer{"exited", "another-session"}, false, false, host},
 		{"foreign, running", scriptedContainer{"running", "another-session"}, false, false, host},
 	} {
@@ -210,5 +204,12 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 				t.Errorf("old worker, %s target %s ran %v beyond %v", surface, change.target, extra, bare)
 			}
 		}
+	}
+
+	missing := &repairProbeExecutor{oldWorker: true, absent: true}
+	resultTUI, err := c.PreflightResumeRepositorySources(context.Background(), id, nil, "local-bare", missing)
+	ready, ok := resultTUI.(core.ResumeRepositorySourcePreflightReady)
+	if err != nil || !ok || ready.Value.CheckpointSha256 != "" || len(ready.Value.Repositories) != 0 {
+		t.Errorf("missing bare checkout with old worker: %#v, %v", resultTUI, err)
 	}
 }

@@ -575,10 +575,10 @@ func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core
 	if preparation == nil {
 		preparation = operation.AcceptedPreparation
 	}
-	return c.validateMoveCheckpoint(ctx, &validation, preparation, githubToken, executor)
+	return c.validateMoveCheckpoint(&validation, preparation, githubToken, executor)
 }
 
-func (c *Controller) validateMoveCheckpoint(ctx context.Context, operation *core.MoveOperation, preparation *core.MovePreparation, githubToken core.GithubTokenSource, executor core.CommandExecutor) error {
+func (c *Controller) validateMoveCheckpoint(operation *core.MoveOperation, preparation *core.MovePreparation, githubToken core.GithubTokenSource, executor core.CommandExecutor) error {
 	verifying := core.NewProvisionStageGuard(executor, core.ProvisionStage{Kind: core.ProvisionStageVerifying})
 	defer verifying.End()
 	config, err := core.ConfigLoad()
@@ -683,7 +683,16 @@ func (c *Controller) validateMoveCheckpoint(ctx context.Context, operation *core
 	}
 	if !operation.InPlace && !skipDaemonCheckpointPreflight && session.Checkpoint != nil {
 		targetID := *operation.Selection.TargetTemplateID
-		preflight, err := c.preflightRepositorySources(id, targetID, true, githubToken, c.lifecyclePlacementProbe(ctx, session, targetID, executor), executor)
+		_, missing := c.resumeRetainedEnvironment(context.Background(), session, targetID, nil, executor).(resumeEnvironmentCheckoutMissing)
+		// Move checks the checkout after selecting a recovery copy. Only
+		// confirmed absence requires verifying repository sources.
+		observeCheckout := func() resumeObservation {
+			if available, err := resumeCheckoutAvailable(context.Background(), c, id, executor); err == nil && !available {
+				return observationAbsent
+			}
+			return observationUnknown
+		}
+		preflight, err := c.preflightRepositorySources(id, targetID, githubToken, missing, observeCheckout, executor)
 		if err != nil {
 			return err
 		}

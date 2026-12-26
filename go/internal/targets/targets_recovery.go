@@ -349,6 +349,17 @@ func ParkedContainerOf(locator *core.TargetsTargetLocator, sessionID string) (*P
 	return &ParkedContainer{endpoint: endpoint, plan: containerRecoveryPlan(locator, owner)}, nil
 }
 
+// StateWithoutExec checks ownership and engine state without entering a
+// running container. Resume preflight needs only evidence of retention.
+func (p ParkedContainer) StateWithoutExec(executor core.CommandExecutor) (ContainerState, error) {
+	if p.plan != nil {
+		plan := *p.plan
+		plan.Probe = nil
+		p.plan = &plan
+	}
+	return p.State(executor)
+}
+
 // State inspects the container without starting it. It serializes behind any
 // in-flight recovery of the same container so callers do not observe the
 // transient states of stale-container reconciliation. A container whose stop

@@ -149,8 +149,8 @@ func TestResumeStartsRetainedAppleContainersBeforeProbingTheirWorker(t *testing.
 					}
 					return engine.Execute(cmd)
 				}}
-				got := observeResumePlacement(ctx, controller, id, missing)
-				if got != resumePlacementRepairMissingCheckout {
+				got := controller.observeResume(ctx, &session, "apple", missing, true)
+				if got != observationMissingCheckout {
 					t.Fatalf("running container with missing checkout: %v", got)
 				}
 				if engine.ran("liveness") {
