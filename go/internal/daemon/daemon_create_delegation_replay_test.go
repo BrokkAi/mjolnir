@@ -56,6 +56,8 @@ func TestProviderSelectionForReviewerMoveKeepsHarness(t *testing.T) {
 		{ID: "second", Github: &second, Destination: "second"},
 	}}
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
+	// The sessions' own target: a Move that omits its target keeps it.
+	config.Targets["local"] = core.TargetTemplateLocalBare{}
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -1040,5 +1042,127 @@ func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
 	}
 	if oracles["codex"] != 8 {
 		t.Errorf("oracle draws for a Windows parent = %v", oracles)
+	}
+}
+
+// A Move's draw checks profiles where the Move's launch runs. A Move that
+// keeps the session's environment (in place) launches at its recorded
+// runtime, so a key the session's container was given counts even after its
+// template lost it; any other Move launches from the destination template. A
+// Move that omits its target keeps the session's own, as preparation has it,
+// rather than being checked by this machine's rules, which would refuse both
+// profiles here.
+func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
+	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
+		return
+	}
+	for _, name := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "MY_KEY"} {
+		t.Setenv(name, "")
+	}
+	root := core.CurrentDataLayout().Root()
+	windowsOnly := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-windows"))
+	windowsOnly.Environment = core.EnvironmentFromMap(map[string]string{"OpenAI_Api_Key": "key"})
+	proxy := core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(root, "codex-proxy"))
+	for _, home := range []string{windowsOnly.Home, proxy.Home} {
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	container := func(environment map[string]string) core.TargetTemplateLocalPodman {
+		return core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(environment)}}
+	}
+	keyed := map[string]string{"MY_KEY": "key"}
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-proxy": proxy}
+	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
+	// The session's container was created with the key; its template has
+	// since lost it.
+	recorded := core.TargetRuntimeSettingsFromTemplate(container(keyed))
+	config.Targets["box"] = container(nil)
+	config.Targets["keyed"] = container(keyed)
+	config.Targets["other"] = container(nil)
+	config.Targets["off"] = container(keyed)
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := store.CreateWorkspace("move draw site")
+	if err != nil {
+		t.Fatal(err)
+	}
+	onWindows := runtimeTestSession("on-windows", workspace.ID, core.SessionStateRunning)
+	onWindows.TargetTemplateID = "win"
+	boxed := func(id string, state core.SessionState) core.SessionRecord {
+		session := runtimeTestSession(id, workspace.ID, state)
+		session.TargetTemplateID = "box"
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("b", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+		session.TargetRuntime = &recorded
+		return session
+	}
+	running, stopped := boxed("boxed", core.SessionStateRunning), boxed("boxed-stopped", core.SessionStateStopped)
+	// A session whose runtime was turned off is refused as preparation
+	// refuses it, even in place.
+	turnedOff := boxed("turned-off", core.SessionStateRunning)
+	turnedOff.TargetTemplateID = "off"
+	config.DisabledTargets = map[string]struct{}{"off": {}}
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	for _, session := range []*core.SessionRecord{&onWindows, &running, &stopped, &turnedOff} {
+		if err := store.SaveSession(session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := parityRuntimeState(t, loaded)
+	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
+		return func(context.Context) (core.ProfileConfig, error) {
+			model := "available-model"
+			return core.ProfileConfig{Model: &model, Models: []core.SessionConfigChoice{{Value: model, Name: model}}, Efforts: []core.SessionConfigChoice{}, ObservedAt: time.Now().Unix()}, nil
+		}
+	})
+	catalog.SyncNow(t.Context(), &config)
+	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
+	backend = backend.WithProfileCatalog(catalog)
+	runtime.installReportBackend(&backend)
+	win, box, keyedID, other := "win", "box", "keyed", "other"
+	for _, tc := range []struct {
+		name    string
+		session *core.SessionRecord
+		target  *string
+		mounts  bool
+		want    string
+	}{
+		{name: "omitted target on Windows", session: &onWindows, want: "codex-windows"},
+		{name: "named target on Windows", session: &onWindows, target: &win, want: "codex-windows"},
+		{name: "omitted target in place", session: &running, want: "codex-proxy"},
+		{name: "named target in place", session: &running, target: &box, want: "codex-proxy"},
+		{name: "attaching directories", session: &running, target: &box, mounts: true},
+		{name: "stopped session", session: &stopped, target: &box},
+		{name: "another target without the key", session: &running, target: &other},
+		{name: "another target with the key", session: &running, target: &keyedID, want: "codex-proxy"},
+		{name: "turned-off runtime", session: &turnedOff},
+	} {
+		profile := tc.want
+		if profile == "" {
+			profile = "codex-proxy"
+		}
+		got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{
+			Provider: config.Profiles[profile].QuotaProvider(), TargetTemplateID: tc.target, MoveSessionID: &tc.session.ID, HasAdditionalMounts: tc.mounts,
+		})
+		if tc.want == "" {
+			if err == nil {
+				t.Errorf("%s: drew %q; want no profile", tc.name, got)
+			}
+			continue
+		}
+		if err != nil || got != tc.want {
+			t.Errorf("%s: drew %q, %v; want %s", tc.name, got, err, tc.want)
+		}
 	}
 }

@@ -35,10 +35,21 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	type selectionContext struct {
 		config      core.Config
 		eligibility core.MoveProfileRestrictions
+		// targetID is the target the selection is for: the request's, or a
+		// Move's source target when the request omits it, as preparation
+		// resolves it.
+		targetID string
+		// inPlace is whether a Move to targetID that changes only the
+		// profile keeps the session's environment (MoveInPlaceForRecord),
+		// and attached whether that environment has attached directories.
+		inPlace, attached bool
 	}
 	current, err := withOwner2(r, func(owner *runtimeStateOwner) (selectionContext, error) {
 		ctl := owner.controller()
 		result := selectionContext{config: ctl.Config}
+		if request.TargetTemplateID != nil {
+			result.targetID = *request.TargetTemplateID
+		}
 		if request.MoveSessionID == nil {
 			return result, nil
 		}
@@ -52,6 +63,19 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		}
 		meta := ctl.State.Subagents.GetShared(session.ID)
 		result.eligibility = core.MoveProfileEligibility(session, checkout, &ctl.Config, meta != nil && meta.Kind == core.SubagentKindReviewer)
+		if request.TargetTemplateID == nil {
+			result.targetID = session.TargetTemplateID
+		}
+		var previous *core.MoveOperation
+		if committed := owner.committed(); committed != nil {
+			previous = committed.Moves.GetShared(session.ID)
+		}
+		selection := core.MoveSelection{SessionID: session.ID, TargetTemplateID: &result.targetID}
+		result.inPlace, err = controller.MoveInPlaceForRecord(session, &selection, ctl.Config.Targets, previous)
+		if err != nil {
+			return result, core.RefusalPrecondition(err.Error())
+		}
+		_, result.attached = session.WorkspaceRoots(checkout, &ctl.Config)
 		return result, nil
 	})
 	if err != nil {
@@ -63,8 +87,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	if request.MoveSessionID == nil {
 		host.BundleID = request.BundleID
 	}
-	if request.TargetTemplateID != nil {
-		id := *request.TargetTemplateID
+	if id := current.targetID; id != "" {
 		target, configured := config.Targets[id]
 		if !configured {
 			return "", fmt.Errorf("target %s is no longer configured", id)
@@ -104,10 +127,21 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			}
 			if destination != nil {
 				if refusal, refused := core.TargetLaunchRefusal(profile.Kind, destination.HostOS()); refused {
-					return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, *request.TargetTemplateID, refusal)
+					return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, current.targetID, refusal)
 				}
 			}
 			return *request.ProfileID, nil
+		}
+		// A Move that keeps the session's environment launches where the
+		// session runs, at its recorded runtime, and opens its workspace, so
+		// the draw asks for the session itself. Its runtime must still be
+		// turned on, as preparation requires. Any other Move launches from
+		// the destination template with the workspace the request describes.
+		if current.inPlace && host.HasAdditionalMounts == current.attached {
+			if _, err := config.EnsureTargetEnabled(current.targetID); err != nil {
+				return "", err
+			}
+			host = server.CandidateHost{SessionID: *request.MoveSessionID}
 		}
 	}
 	apiBackend := r.quotaReportBackend()
