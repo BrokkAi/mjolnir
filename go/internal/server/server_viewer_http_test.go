@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -214,8 +215,9 @@ func requireDrawn(t *testing.T, what string, value any, answers ...string) (met 
 // The browser draws agent text as it receives it, and a browser ignores ESC
 // but shows an escape sequence's payload, and reorders text around a
 // bidirectional control. The viewer's projections therefore draw the text of
-// questions, notification forms, Priority items and Decision Cards the way the
-// terminal does, while IDs and option values stay as written because they are
+// questions, notification forms, Priority items, turn reviews and Decision
+// Cards the way the terminal does, and escape a launch error's controls in
+// place, while IDs and option values stay as written because they are
 // answers, and the daemon's own copies stay raw.
 func TestTheBrowserDrawsAgentTextWithoutEscapeSequences(t *testing.T) {
 	const rawValue = "matrix\u202e"
@@ -243,10 +245,25 @@ func TestTheBrowserDrawsAgentTextWithoutEscapeSequences(t *testing.T) {
 		t.Fatal(err)
 	}
 	form := hostileText("Approve?")
+	// A launch error is a report whose exact characters matter, so the
+	// browser gets its controls escaped (core.VisibleReport), line breaks kept.
+	launchError := hostileText("Could not start") + "\nsecond line"
+	rawLaunchError := launchError
+	drawnError := core.VisibleReport(launchError)
+	if strings.ContainsAny(drawnError, "\x1b\u202e") || !strings.Contains(drawnError, "\n") {
+		t.Fatalf("VisibleReport(%q) = %q", launchError, drawnError)
+	}
 	items := []core.PriorityItem{
 		{SessionID: holder, Kind: core.PriorityKindForm, Form: &core.PriorityFormRef{Holder: holder, RequestID: "listed", RaisedAtMs: 12, Message: form}},
 		{SessionID: holder, Kind: core.PriorityKindResponse, Headline: hostileText("Chose"), Response: &core.ActivityResponseContent{Choice: hostileText("Yes"), Note: hostileText("Fine")}},
+		{ID: "launch:launch-1", Kind: core.PriorityKindLaunch, Launch: &core.PriorityLaunchRef{LaunchID: "launch-1", WorkspaceID: "workspace-1", Error: launchError}},
 	}
+	launchFailures := []ViewerLaunchFailure{{ID: "launch-1", WorkspaceID: "workspace-1", Error: &launchError}}
+	review := ViewerTurnReviewFromRuntime(&wiretypes.RuntimeReviewView{
+		SessionID: holder, Status: hostileText("Reviewing"),
+		Roles:   []core.RoleStatus{{Role: "reviewer", Label: hostileText("Reviewer"), State: core.RoleStateFindings}},
+		Verdict: &wiretypes.VerdictView{Kind: wiretypes.VerdictKindFindings, Text: hostileText("Findings")},
+	})
 	card := core.DecisionCard{
 		DecisionID: "dec_a", SessionID: holder, Headline: hostileText("Pick"), Summary: hostileText("Why"),
 		ReviewRoot: "/work/review" + hostileText("dir"),
@@ -259,8 +276,12 @@ func TestTheBrowserDrawsAgentTextWithoutEscapeSequences(t *testing.T) {
 			Badge: core.NotificationKindNeedsInput, Holder: &holder,
 			Form: &wiretypes.CardForm{Source: wiretypes.CardFormSourceElicitation, RaisedAtMs: 42, RequestID: "carded", Message: form},
 		}
+		row.TurnReview = &review
+		row.LaunchError = &launchError
+		row.MoveRecovery = &sessiontypes.ViewerMoveRecovery{FailureNotice: &launchError, OperationID: "move-1"}
 		snapshot.PriorityNotifications = &core.PriorityNotifications{Items: items}
 		snapshot.PriorityActivity = &core.PriorityActivity{Items: items}
+		snapshot.LaunchFailures = launchFailures
 	}, nil)
 	cookie := loginCookie(t, app.handler)
 	for _, path := range []string{
@@ -274,7 +295,18 @@ func TestTheBrowserDrawsAgentTextWithoutEscapeSequences(t *testing.T) {
 			continue
 		}
 		body := response.Body.String()
-		met := requireDrawn(t, path, jsonValue(t, body), "elicitation-1", rawValue, untitledValue, controls)
+		met := requireDrawn(t, path, jsonValue(t, body), "elicitation-1", rawValue, untitledValue, controls, drawnError)
+		if want := 0; strings.HasSuffix(path, "/snapshot") || strings.HasSuffix(path, "/row") {
+			// The snapshot has the error in both Priority lists and in
+			// launch_failures; the row has it as launch_error and as the
+			// Move's failure notice.
+			if want = 2; strings.HasSuffix(path, "/snapshot") {
+				want = 3
+			}
+			if got := len(slices.DeleteFunc(slices.Clone(met), func(value string) bool { return value != drawnError })); got < want {
+				t.Errorf("%s: the launch error is drawn as %q %d times, want at least %d", path, drawnError, got, want)
+			}
+		}
 		if !strings.HasSuffix(path, "/row") {
 			continue
 		}
@@ -305,7 +337,9 @@ func TestTheBrowserDrawsAgentTextWithoutEscapeSequences(t *testing.T) {
 		t.Errorf("review_root_name = %q, want the escaped %q", sent["review_root_name"], name)
 	}
 	// The daemon's copies, which the guardian, the terminal and `mj api` read, stay raw.
-	if got, _ := snapshot.DecisionCards.Get("dec_a"); got.Headline != card.Headline || elicitation.Message != text || items[0].Form.Message != form || items[1].Response.Note != hostileText("Fine") {
+	if got, _ := snapshot.DecisionCards.Get("dec_a"); got.Headline != card.Headline || elicitation.Message != text || items[0].Form.Message != form || items[1].Response.Note != hostileText("Fine") ||
+		items[2].Launch.Error != rawLaunchError || launchError != rawLaunchError || *launchFailures[0].Error != rawLaunchError ||
+		review.Status != hostileText("Reviewing") || review.Roles[0].Label != hostileText("Reviewer") || review.Verdict.Text != hostileText("Findings") {
 		t.Error("drawing for the browser changed the shared copies")
 	}
 }
