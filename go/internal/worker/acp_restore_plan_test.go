@@ -356,3 +356,49 @@ func TestOldCodexJournalRestoresPlanFromItsCatalogue(t *testing.T) {
 		})
 	}
 }
+
+// A fresh open that did not carry Plan forgets the previous catalogue's Plan
+// too, so a stop before the new catalogue arrives cannot restore it.
+func TestFreshOpenForgetsThePreviousCataloguePlan(t *testing.T) {
+	plan := schema.SessionConfigOption{
+		Kind: schema.SessionConfigOptionKindSelect, ID: "collaboration_mode", Name: "Collaboration",
+		Select: &schema.SessionConfigSelect{
+			CurrentValue: "plan",
+			Options:      []schema.SessionConfigSelectOption{{Value: "default", Name: "Default"}, {Value: "plan", Name: "Plan"}},
+		},
+	}
+	model := schema.SessionConfigOption{
+		Kind: schema.SessionConfigOptionKindSelect, ID: "model", Name: "Model",
+		Select: &schema.SessionConfigSelect{CurrentValue: "m", Options: []schema.SessionConfigSelectOption{{Value: "m", Name: "M"}}},
+	}
+	for _, tc := range []struct {
+		name       string
+		savedValue bool
+	}{
+		{"SavedValueAndCatalogue", true},
+		// A journal from a build whose fold mirrored only `mode`.
+		{"CatalogueOnly", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay := sessionConfigOpenRelay(t, t.TempDir())
+			relay.snapshot.ConfigOptions = []schema.SessionConfigOption{plan, model}
+			relay.snapshot.Config["model"] = "m"
+			if tc.savedValue {
+				relay.snapshot.Config["collaboration_mode"] = "plan"
+			}
+			config := core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}
+			if !acceptedConfigForBoot(&config, relay, nil).restorePlan {
+				t.Fatal("fixture does not restore Plan")
+			}
+			runtimeRelayMust(t, recordRuntimeEventLocked(relay, map[string]core.RelayCommand{},
+				core.RuntimeEventSessionStarted{NativeSessionID: "fresh"}, &core.WorkFacts{}))
+			boot := acceptedConfigForBoot(&config, relay, nil)
+			if boot.restorePlan {
+				t.Fatal("a stop after a fresh open without Plan restores the previous catalogue's Plan")
+			}
+			if boot.Model == nil || *boot.Model != "m" || core.FindSessionConfigOption(relay.snapshot.ConfigOptions, "model") == nil {
+				t.Fatalf("forgetting the mode dropped the model: %+v %+v", boot.AcceptedSessionConfig, relay.snapshot.ConfigOptions)
+			}
+		})
+	}
+}
