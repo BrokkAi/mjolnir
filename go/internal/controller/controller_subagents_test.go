@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -425,7 +426,7 @@ func TestReviewerRegistrationPreloadsInitialInputAndPreservesLegacyGroups(t *tes
 	}
 	installIsolatedWriter(t)
 	config := core.DefaultConfig()
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, root)
+	config.Profiles["codex"] = loggedInCodexProfile(t, root)
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	parent := store.CheckpointTestSession("11111111111111111111111111111111")
 	parent.State = core.SessionStateRunning
@@ -524,7 +525,7 @@ func TestRegisterSubagentEnforcesOrchestratorAndDepthTwoRules(t *testing.T) {
 	workdir := t.TempDir()
 	config := core.DefaultConfig()
 	config.Subagents.MaxConcurrent = 4
-	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, workdir)
+	config.Profiles["codex"] = loggedInCodexProfile(t, workdir)
 	config.Targets["localhost"] = core.TargetTemplateLocalPodman{}
 	makePrimary := func(id string, orchestrators bool) {
 		session := store.CheckpointTestSession(id)
@@ -741,5 +742,90 @@ func TestOrchestratorRegistrationRejectsCurrentWindowsTemplate(t *testing.T) {
 	ids, err := store.ListSubagentIDs(parent.ID)
 	if err != nil || len(ids) != 0 {
 		t.Fatalf("registered children = %v, %v", ids, err)
+	}
+}
+
+// A borrowed child opens its parent's workspace roots, read from the parent's
+// own project snapshot and attached directories and, for a child that
+// borrows in turn, from the environment's owner.
+func TestBorrowedMuseRegistrationRefusesAParentWithMoreThanOneRoot(t *testing.T) {
+	if !subagentsInChild(t, "MJ_TEST_BORROWED_MUSE_WORKSPACE_ROOTS", nil) {
+		return
+	}
+	installIsolatedWriter(t)
+	workdir := t.TempDir()
+	config := core.DefaultConfig()
+	config.Subagents.MaxConcurrent = 8
+	config.Profiles["codex"] = loggedInCodexProfile(t, workdir)
+	config.Profiles["muse"] = core.NewHarnessProfile(core.HarnessKindMuse, workdir)
+	config.Targets["localhost"] = core.TargetTemplateLocalPodman{}
+	first, second := "example/first", "example/second"
+	twoRepositories := core.ProjectBundle{PrimaryRepo: "first", Repositories: []core.ProjectRepository{
+		{ID: "first", Github: &first, Destination: "first"},
+		{ID: "second", Github: &second, Destination: "second"},
+	}}
+	oneRepository := core.ProjectBundle{PrimaryRepo: "first", Repositories: twoRepositories.Repositories[:1]}
+	// The configured bundle was edited to one repository after the parents
+	// launched with two.
+	config.Bundles["project"] = oneRepository
+	makePrimary := func(id string, project *core.ProjectBundle, mounts []core.AdditionalMount) {
+		session := store.CheckpointTestSession(id)
+		session.State = core.SessionStateRunning
+		session.TargetTemplateID = "localhost"
+		session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+		session.BundleID = "project"
+		identities := map[string]core.RepositoryIdentity{}
+		for _, repository := range project.Repositories {
+			identities[repository.ID] = core.RepositoryIdentityGithub{Owner: "example", Repository: repository.ID}
+		}
+		session.Project = &core.ProjectBundleSnapshot{Bundle: *project, Identities: identities, NetworkSources: map[string]core.NetworkGitSource{}}
+		session.AdditionalMounts = mounts
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: "container-" + id}
+		requireNoError(t, store.SaveSession(&session))
+	}
+	attached := []core.AdditionalMount{{Source: workdir, Destination: "/extra", Access: core.MountAccessRo}}
+	makePrimary("two-repositories", &twoRepositories, nil)
+	makePrimary("attached", &oneRepository, attached)
+	makePrimary("one-root", &oneRepository, nil)
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	controller := &Controller{Config: config, State: state}
+	register := func(parent, profile string) (core.SubagentRecord, error) {
+		return controller.RegisterSubagent(sessiontypes.RegisterSubagentRequest{
+			Kind:             core.SubagentKindWorker,
+			ParentSessionID:  parent,
+			TaskName:         profile,
+			ProfileID:        profile,
+			WorkingDirectory: workdir,
+			InitialPrompt:    "do work",
+			RequestKey:       "req-" + parent + "-" + profile,
+			Category:         "straightforward",
+		})
+	}
+	const spanish = "El ACP de Muse Code admite una sola raíz de espacio de trabajo; usa un bundle de un solo repositorio sin directorios adjuntos"
+	for _, parent := range []string{"two-repositories", "attached"} {
+		_, err := register(parent, "muse")
+		requireUnusableRefusal(t, err, "Muse Code ACP supports one workspace root")
+		if refusal, _ := core.RefusalOf(err); refusal.Words().In(l10n.For("es")) != spanish {
+			t.Fatalf("%s: refusal words = %q", parent, refusal.Words().In(l10n.For("es")))
+		}
+	}
+	if _, err := register("one-root", "muse"); err != nil {
+		t.Fatalf("a single-root parent refused Muse Code ACP: %v", err)
+	}
+
+	// A child that borrows an environment opens its owner's roots as they
+	// now are, not the copy its own record took at registration.
+	child, err := register("one-root", "codex")
+	requireNoError(t, err)
+	owner, _ := controller.State.Sessions.Get("one-root")
+	owner.Project = &core.ProjectBundleSnapshot{Bundle: twoRepositories}
+	owner.AdditionalMounts = attached
+	controller.State.Sessions.Insert(owner.ID, owner)
+	record, _ := controller.State.Sessions.Get(child.ChildSessionID)
+	checkout, err := controller.State.Checkout(child.ChildSessionID)
+	requireNoError(t, err)
+	if bundle, attached := record.WorkspaceRoots(checkout, &controller.Config); bundle == nil || len(bundle.Repositories) != 2 || !attached {
+		t.Fatalf("borrowed child roots = %+v, attached %v", bundle, attached)
 	}
 }

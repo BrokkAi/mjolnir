@@ -218,8 +218,8 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 	// The launch's own site: the target's environment is part of what the
 	// harness reads, so it can supply what the profile needs.
 	site := core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment}
-	if err := profile.EnsureReadyAt(session.LastProfile, site); err != nil {
-		return fail(err)
+	if err := profile.RefusalAt(session.LastProfile, site); err != nil {
+		return fail(core.ProfileRefusal(session.LastProfile, err))
 	}
 	awsSource, err := targets.Source(&profile, backend, targetEnvironment)
 	if err != nil {

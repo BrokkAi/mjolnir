@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"unicode"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func stateStr(text string) *string { return &text }
@@ -2816,5 +2818,32 @@ func TestManagedCloneSupportRefusesOnlyWindowsOverSSH(t *testing.T) {
 		SSH:  &SshTarget{Destination: "win.test", Os: SshHostOsWindows},
 	}) {
 		t.Fatal("a Windows SSH execution target must refuse managed clones")
+	}
+}
+
+// Every state is worded in every catalog: a state Words does not name, or a
+// catalog without its entry, would leave the wire spelling in a translated
+// sentence.
+func TestEverySessionStateIsWordedInEveryLanguage(t *testing.T) {
+	for _, state := range []SessionState{
+		SessionStateProvisioning, SessionStateStartupCleanup, SessionStateRunning,
+		SessionStateDisconnected, SessionStateCheckpointing, SessionStateClosing,
+		SessionStateDestroying, SessionStateStopped, SessionStateParked,
+		SessionStateLost, SessionStateError, SessionStateDestroyedWithDataLoss,
+	} {
+		if _, stored := SessionStateFromStored(state.AsStr()); !stored {
+			t.Fatalf("%s is not a stored spelling", state.AsStr())
+		}
+		if got := state.Words().English(); got != state.AsStr() {
+			t.Errorf("%s: English = %q", state.AsStr(), got)
+		}
+		for _, language := range l10n.Languages() {
+			if language == l10n.English {
+				continue
+			}
+			if got := state.Words().In(l10n.For(language)); got == state.AsStr() || got == "" {
+				t.Errorf("%s in %s = %q", state.AsStr(), language, got)
+			}
+		}
 	}
 }

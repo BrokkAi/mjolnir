@@ -30,10 +30,29 @@ func saveTopLevel(t *testing.T, id string, state core.SessionState) core.Session
 	return record
 }
 
+func seedCodexLogin(t *testing.T, home string) {
+	t.Helper()
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "auth.json"), []byte(`{"OPENAI_API_KEY":"test-key"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func loggedInCodexProfile(t *testing.T, home string) core.HarnessProfile {
+	t.Helper()
+	seedCodexLogin(t, home)
+	return core.NewHarnessProfile(core.HarnessKindCodex, home)
+}
+
 // configureTopLevel writes the configuration saveTopLevel's sessions name.
 func configureTopLevel(t *testing.T, harness core.HarnessKind) {
 	t.Helper()
 	repo, home := t.TempDir(), t.TempDir()
+	if harness == core.HarnessKindCodex {
+		seedCodexLogin(t, home)
+	}
 	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		config.Profiles["codex"] = core.NewHarnessProfile(harness, home)
 		config.Bundles["project"] = core.ProjectBundle{PrimaryRepo: "app", Repositories: []core.ProjectRepository{{ID: "app", Local: &repo, Destination: "app"}}}

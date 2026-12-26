@@ -319,6 +319,26 @@ func (c *Controller) preflightRepositorySources(sessionID string, targetID strin
 	return c.preflightRepositorySourcesWithSource(sessionID, targetID, describeConversion, githubToken, executor, &selection)
 }
 
+// noRecoveryCopyRefusal: recorded data shows that the session has no
+// recovery copy and that none failed to verify, so a retry cannot help.
+func noRecoveryCopyRefusal() core.Refusal {
+	return core.RefusalPreconditionf("This session has no checkpoint to restore on the selected target.").Final()
+}
+
+// lostRawLegacyRepository is the repository of a legacy archive that can
+// rebuild a raw checkout lost with its host: only a history-only capture can,
+// starting from the origin. Preflight and Resume both decide here.
+func lostRawLegacyRepository(manifest *core.ArchiveManifest) (*core.RepositoryManifest, error) {
+	if len(manifest.Repositories) != 1 {
+		return nil, errors.New("a raw checkout can only transition with a single-repository archive")
+	}
+	repository := &manifest.Repositories[0]
+	if !repository.Metadata.ReviewRefsMetadataOnly || repository.Metadata.OriginDelta != nil {
+		return nil, core.RefusalPreconditionf("This older checkpoint cannot restore a lost checkout.").Final()
+	}
+	return repository, nil
+}
+
 func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targetID string, describeConversion bool, githubToken githubTokenSource, executor core.CommandExecutor, selected *restoreSelection) (core.ResumeRepositorySourcePreflight, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
@@ -349,7 +369,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		return nil, err
 	}
 	if _, none := source.(restoreSourceNone); none {
-		return nil, core.RefusalPreconditionf("This session has no checkpoint to restore on the selected target.").Final()
+		return nil, noRecoveryCopyRefusal()
 	}
 	checkout, err := c.State.Checkout(sessionID)
 	if err != nil {
@@ -609,13 +629,9 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			if selection.Archive == nil {
 				return nil, errors.New("selected archive was not verified")
 			}
-			manifest := &selection.Archive.Manifest
-			if len(manifest.Repositories) != 1 {
-				return nil, errors.New("a raw checkout can only transition with a single-repository archive")
-			}
-			repository := &manifest.Repositories[0]
-			if !repository.Metadata.ReviewRefsMetadataOnly || repository.Metadata.OriginDelta != nil {
-				return nil, core.RefusalPreconditionf("This older checkpoint cannot restore a lost checkout.").Final()
+			repository, err := lostRawLegacyRepository(&selection.Archive.Manifest)
+			if err != nil {
+				return nil, err
 			}
 			conversion, err := planRawToWorkspaceFromMetadata(session, &repository.Metadata, &c.Config, executor)
 			if err != nil {

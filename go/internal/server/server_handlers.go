@@ -1445,20 +1445,21 @@ func discoverProjects(ctx context.Context, state *serverState, r *http.Request) 
 		return nil, JSONDataRejection(err)
 	}
 	if err := mjimport.ValidateRequest(request); err != nil {
-		return nil, apiErrorBadRequest(mjimport.ErrorMessage(err))
+		return nil, err
 	}
 	backend, err := viewerBackend(state)
 	if err != nil {
 		return nil, err
 	}
-	result, err := preflightUntilShutdown(ctx, state, func(ctx context.Context) (InnerResult[core.ProjectDiscovery, string], error) {
-		return backend.DiscoverProjects(ctx, request)
+	direct := loopbackAuthenticated(state, r.Header)
+	result, err := preflightUntilShutdown(ctx, state, func(ctx context.Context) (InnerResult[core.ProjectDiscovery, PreflightFailureController], error) {
+		return backend.DiscoverProjects(ctx, request, direct)
 	})
 	if err != nil {
 		return nil, err
 	}
 	if result.Failed {
-		return nil, newApiError(http.StatusServiceUnavailable, result.Err)
+		return nil, newApiErrorf(http.StatusServiceUnavailable, "the controller could not look for projects")
 	}
 	return JSONResponse(http.StatusOK, result.Value), nil
 }

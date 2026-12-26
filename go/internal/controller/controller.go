@@ -1426,7 +1426,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		}
 		// Refuse before the session exists, rather than fail at launch.
 		if plainDirectory {
-			if err := plainDirectoryCheckoutRefusal(options.CreateManagedWorktree, branch, launchBase); err != nil {
+			if err := plainDirectoryCheckoutRefusal(options.CreateManagedWorktree, branch, launchBase, false); err != nil {
 				return SessionRegistration{}, err
 			}
 		}
