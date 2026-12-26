@@ -242,7 +242,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	}
 	var condition resumeEnvironment
 	if !transferringWorkspace {
-		condition = c.resumeRetainedEnvironment(ctx, &previous, targetID, loss, false, executor)
+		condition = c.resumeRetainedEnvironment(ctx, &previous, targetID, loss, executor)
 	}
 	var pinnedGeneration *int64
 	if moveOperation != nil && moveOperation.SourceSnapshot == nil && moveOperation.Checkpoint == nil {
@@ -317,10 +317,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		if previous.State == core.SessionStateRunning && !retainedContainerMissing {
 			return none, fmt.Errorf("session %s is not stopped, lost, or retryable", sessionID)
 		}
-		if err := resumeRepairRefusal(&previous, profileID, targetID, func() resumeEnvironment { return condition }); err != nil {
+		placement := placementOf(condition)
+		if err := resumeRepairRefusal(&previous, profileID, targetID, func() resumePlacement { return placement }); err != nil {
 			return none, err
 		}
-		if resumeRepairsInPlace(condition) {
+		if placement.repairsInPlace() {
 			if (additionalMounts != nil && !slices.EqualFunc(*additionalMounts, previous.AdditionalMounts, func(left, right core.AdditionalMount) bool {
 				return reflect.DeepEqual(left, right)
 			})) || (resourceAllocation != nil && !reflect.DeepEqual(resourceAllocation, previous.ResourceAllocation)) {
@@ -338,8 +339,6 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				worker = retainedWorkerLive{}
 			}
 			return c.repairExistingEnvironment(ctx, sessionID, worker, discardQueue, executor, options.RebindWorkspaceID, prep)
-		case resumeEnvironmentRetainedContainerUnobserved:
-			return none, errors.New("Resume received a preflight-only container observation")
 		case resumeEnvironmentParentDataMissing:
 			if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 				return none, err

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -15,11 +16,23 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
+// scriptedContainer is the container a preflight finds under a session's name.
+type scriptedContainer struct {
+	// status is the engine's state: "running" or "exited".
+	status string
+	// owner is the session its ownership label names.
+	owner string
+}
+
+// repairProbeExecutor answers a preflight's commands from a script and counts
+// them by purpose. A nil container is a bare target.
 type repairProbeExecutor struct {
 	core.ProcessExecutor
-	sessionID string
-	calls     int
+	container *scriptedContainer
 	absent    bool
+	// oldWorker: the installed worker has no liveness command (status 78).
+	oldWorker bool
+	calls     int
 	purposes  map[string]int
 }
 
@@ -32,10 +45,10 @@ func (e *repairProbeExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput
 	var answer string
 	switch cmd.Purpose {
 	case "inspect Mjolnir session container":
-		answer = fmt.Sprintf(`[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"State":{"Status":"exited","Running":false}}]`, e.sessionID)
+		answer = fmt.Sprintf(`[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":%q}},"State":{"Status":%q}}]`, e.container.owner, e.container.status)
 	case "probe Mjolnir worker daemon liveness":
-		if e.sessionID != "" {
-			return core.CommandOutput{Status: 125}, nil
+		if e.oldWorker {
+			return core.CommandOutput{Status: 78}, nil
 		}
 		answer = "alive"
 		if e.absent {
@@ -55,6 +68,17 @@ func (e *repairProbeExecutor) Execute(cmd *core.CommandSpec) (core.CommandOutput
 	return core.CommandOutput{Stdout: []byte(answer)}, nil
 }
 
+// unexpected lists the commands that ran although the scenario allows only the allowed purposes.
+func (e *repairProbeExecutor) unexpected(allowed ...string) []string {
+	var found []string
+	for purpose := range e.purposes {
+		if !slices.Contains(allowed, purpose) {
+			found = append(found, purpose)
+		}
+	}
+	return found
+}
+
 func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 	const child = "MJ_TEST_REPAIR_WEB_PREFLIGHT"
 	if _, isChild := os.LookupEnv(child); !isChild {
@@ -67,6 +91,7 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 	checkout, _, _ := controller.CheckoutWithNetworkRemote(t)
 	config, state, id := phoneRawMirrorSession(t, checkout, controller.FixtureFetchURL, true)
 	session := *state.Sessions.GetShared(id)
+	config.Profiles[session.LastProfile] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
 	session.State = core.SessionStateError
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), id)}
 	state.Sessions.Insert(id, session)
@@ -95,34 +120,94 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 		t.Fatal("absent environment: no probe ran")
 	}
 	for purpose, count := range absent.purposes {
-		if strings.HasPrefix(purpose, "probe ") && count > 1 {
+		// The checkout and the native home are two directories.
+		limit := 1
+		if purpose == "probe retained environment directory" {
+			limit = 2
+		}
+		if strings.HasPrefix(purpose, "probe ") && count > limit {
 			t.Fatalf("%q ran %d times in one preflight: %v", purpose, count, absent.purposes)
 		}
 	}
 
-	// A stopped container must stay stopped while the picker is open.
+	// A preflight changes nothing and runs nothing inside a container that is
+	// stopped or not this session's. It never asks the worker's liveness: an
+	// old worker answers 78, and staging a control worker is a change.
 	session.Target = core.TargetLocatorLocalPodman{ContainerID: id, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	session.TargetTemplateID = "podman"
 	session.ProjectDirectory = nil
 	state.Sessions.Insert(id, session)
 	c := controller.Controller{Config: config, State: state}
 	want := "Resume repairs the existing environment. Resume with profile " + session.LastProfile + " on target podman, then use Move to change them."
+	host := []string{"check for Mjolnir session container", "inspect Mjolnir session container"}
+	inside := append([]string{"probe running Mjolnir session container", "probe retained environment directory", "probe Mjolnir worker root"}, host...)
 	for _, tc := range []struct {
+		name      string
+		container scriptedContainer
+		absent    bool
+		refused   bool
+		allowed   []string
+	}{
+		{"stopped", scriptedContainer{"exited", id}, false, true, host},
+		{"running, checkout present", scriptedContainer{"running", id}, false, true, inside},
+		{"running, checkout missing", scriptedContainer{"running", id}, true, true, inside},
+		{"foreign, stopped", scriptedContainer{"exited", "another-session"}, false, false, host},
+		{"foreign, running", scriptedContainer{"running", "another-session"}, false, false, host},
+	} {
+		for _, change := range []struct {
+			profile *string
+			target  string
+		}{{&other, "podman"}, {nil, "local-bare"}} {
+			tui := &repairProbeExecutor{container: &tc.container, absent: tc.absent}
+			web := &repairProbeExecutor{container: &tc.container, absent: tc.absent}
+			_, err := c.PreflightResumeRepositorySources(context.Background(), id, change.profile, change.target, tui)
+			result := runResumePreflightWithExecutor(config, state, id, change.profile, change.target, web)
+			if tc.refused {
+				if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || refusal.Message() != want {
+					t.Errorf("%s, TUI target %s: %v", tc.name, change.target, err)
+				}
+				if refusal, ok := result.Value.(server.PreflightResumeUnavailable); !ok || refusal.Words.In(l10n.For("en")) != want {
+					t.Errorf("%s, web target %s: %#v", tc.name, change.target, result)
+				}
+			} else {
+				if err != nil {
+					t.Errorf("%s, TUI target %s refused: %v", tc.name, change.target, err)
+				}
+				if _, ok := result.Value.(server.PreflightResumeReady); !ok {
+					t.Errorf("%s, web target %s refused: %#v", tc.name, change.target, result)
+				}
+			}
+			for surface, probe := range map[string]*repairProbeExecutor{"TUI": tui, "web": web} {
+				if extra := probe.unexpected(tc.allowed...); len(extra) != 0 {
+					t.Errorf("%s, %s target %s ran %v beyond %v", tc.name, surface, change.target, extra, tc.allowed)
+				}
+			}
+		}
+	}
+
+	// A bare target's old worker answers liveness 78 and still holds the
+	// environment, so the changed placement is refused without asking.
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), id)}
+	session.TargetTemplateID = "local-bare"
+	state.Sessions.Insert(id, session)
+	c = controller.Controller{Config: config, State: state}
+	bare := []string{"probe retained target before Restart", "probe retained environment directory", "probe Mjolnir worker root"}
+	for _, change := range []struct {
 		profile *string
 		target  string
-	}{{&other, "podman"}, {nil, "local-bare"}} {
-		tui, web := &repairProbeExecutor{sessionID: id}, &repairProbeExecutor{sessionID: id}
-		_, err := c.PreflightResumeRepositorySources(context.Background(), id, tc.profile, tc.target, tui)
-		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || refusal.Message() != want {
-			t.Errorf("TUI target %s: %v", tc.target, err)
+	}{{&other, "local-bare"}, {nil, "podman"}} {
+		tui, web := &repairProbeExecutor{oldWorker: true}, &repairProbeExecutor{oldWorker: true}
+		_, err := c.PreflightResumeRepositorySources(context.Background(), id, change.profile, change.target, tui)
+		result := runResumePreflightWithExecutor(config, state, id, change.profile, change.target, web)
+		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.HasPrefix(refusal.Message(), "Resume repairs the existing environment.") {
+			t.Errorf("old worker, TUI target %s: %v", change.target, err)
 		}
-		result := runResumePreflightWithExecutor(config, state, id, tc.profile, tc.target, web)
-		if refusal, ok := result.Value.(server.PreflightResumeUnavailable); !ok || refusal.Words.In(l10n.For("en")) != want {
-			t.Errorf("web target %s: %#v", tc.target, result)
+		if _, ok := result.Value.(server.PreflightResumeUnavailable); !ok {
+			t.Errorf("old worker, web target %s: %#v", change.target, result)
 		}
 		for surface, probe := range map[string]*repairProbeExecutor{"TUI": tui, "web": web} {
-			if probe.calls != 2 || probe.purposes["probe Mjolnir worker daemon liveness"] != 1 || probe.purposes["check for Mjolnir session container"] != 1 {
-				t.Errorf("%s target %s: expected only existence and liveness checks, got %v", surface, tc.target, probe.purposes)
+			if extra := probe.unexpected(bare...); len(extra) != 0 {
+				t.Errorf("old worker, %s target %s ran %v beyond %v", surface, change.target, extra, bare)
 			}
 		}
 	}

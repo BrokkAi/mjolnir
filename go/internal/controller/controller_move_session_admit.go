@@ -683,7 +683,7 @@ func (c *Controller) validateMoveCheckpoint(ctx context.Context, operation *core
 	}
 	if !operation.InPlace && !skipDaemonCheckpointPreflight && session.Checkpoint != nil {
 		targetID := *operation.Selection.TargetTemplateID
-		preflight, err := c.preflightRepositorySources(id, targetID, true, githubToken, c.resumeEnvironmentProbe(ctx, session, targetID, false, executor), executor)
+		preflight, err := c.preflightRepositorySources(id, targetID, true, githubToken, c.lifecyclePlacementProbe(ctx, session, targetID, executor), executor)
 		if err != nil {
 			return err
 		}
