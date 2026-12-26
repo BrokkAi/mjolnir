@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/acp-go/schema"
@@ -476,5 +477,95 @@ func TestContextHistoryUserReportsAttachmentOnlyExchanges(t *testing.T) {
 	}
 	if len(context.Messages) != 0 {
 		t.Fatalf("attachment-only prompt should not append blank message: %+v", context.Messages)
+	}
+}
+
+// A reply takes an entry only once it draws something, and the entry is the
+// whole reply trimmed, wherever the provider split it and whether or not the
+// history was saved between the chunks. A reply that never draws anything
+// leaves no entry and does not become the open reply.
+func TestAssistantEntryIsTheWholeReplyAtEverySplit(t *testing.T) {
+	osc := "\x1b]0;" + strings.Repeat("a", 7000)
+	csi := "\x1b[" + strings.Repeat("0", 7000)
+	invisible := strings.Repeat("\x1b[0m\u202c", 1000)
+	replies := []string{
+		osc + "\x07Done.", osc + "\x1b\\Done.", osc + "\x07", osc + "\x1b\\", osc,
+		csi + "mDone.", csi + "m", invisible + "\x1b(B", invisible + "\x1b(BDone.",
+		strings.Repeat(" \n", 3500) + "Done.", strings.Repeat(" \n", 3500),
+		"Done." + osc, "\x1b[0mDone.", "  \n", "\u202c\u2066", "",
+	}
+	prompt := []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Set the title."}}}
+	for _, reply := range replies {
+		blank, whole := VisibleTextBlank(reply), TrimMiddle(reply)
+		for split := range len(reply) + 1 {
+			if split < len(reply) && !utf8.RuneStart(reply[split]) || !assessmentTestSplitPoint(len(reply), split) {
+				continue
+			}
+			history := DefaultContextHistory()
+			history.User("0", prompt)
+			id := "reply"
+			for _, chunk := range []string{reply[:split], reply[split:]} {
+				history.Assistant(&id, 1, chunk)
+				if split%91 == 0 {
+					saved, err := json.Marshal(history)
+					if err != nil {
+						t.Fatal(err)
+					}
+					history = ContextHistory{}
+					if err := json.Unmarshal(saved, &history); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			replies := history.Messages[1:]
+			if blank {
+				if len(replies) != 0 || history.OpenAssistantID != nil {
+					t.Fatalf("%.40q split at %d: entries %.40q, open %v", reply, split, replies, history.OpenAssistantID)
+				}
+				continue
+			}
+			if len(replies) != 1 || replies[0].Text != whole || history.OpenAssistantID == nil || *history.OpenAssistantID != id {
+				t.Fatalf("%.40q split at %d: entries %.60q, want %.60q", reply, split, replies, whole)
+			}
+		}
+	}
+}
+
+// assessmentTestSplitPoint is every split near either end and around the
+// trim limits, and one in 7 elsewhere, so the splits of a 7 KB reply stay
+// quick under the race detector.
+func assessmentTestSplitPoint(length, split int) bool {
+	for _, edge := range []int{0, length, MessageHeadBytes, MessageTailBytes, MessageHeadBytes + MessageTailBytes, length - MessageTailBytes} {
+		if split >= edge-16 && split <= edge+16 {
+			return true
+		}
+	}
+	return split%7 == 0
+}
+
+// A reply that draws nothing is not the open reply: the one before it stays
+// open, so the turn's question message is the reply the evidence ends with.
+// Text that follows, named or not, still belongs to the reply that drew
+// nothing.
+func TestBlankReplyLeavesTheReplyBeforeItOpen(t *testing.T) {
+	prompt := []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Fix it."}}}
+	named := "blank"
+	for _, continued := range []*string{nil, &named} {
+		history := DefaultContextHistory()
+		history.User("0", prompt)
+		question, blank := "question", "blank"
+		history.Assistant(&question, 1, "Shall I commit?")
+		history.Assistant(&blank, 2, "\x1b[0m")
+		if open := history.OpenAssistantID; open == nil || *open != question {
+			t.Fatalf("open reply %v, want %q", open, question)
+		}
+		if evidence := history.Evidence(); evidence.Messages[len(evidence.Messages)-1].ID != question {
+			t.Fatalf("evidence %q", evidence.Messages)
+		}
+		history.Assistant(continued, 3, "Committed.")
+		last := history.Messages[len(history.Messages)-1]
+		if open := history.OpenAssistantID; open == nil || *open != blank || last.ID != blank || last.Text != "\x1b[0mCommitted." {
+			t.Fatalf("continued by %v: open %v, last %q", continued, open, last)
+		}
 	}
 }

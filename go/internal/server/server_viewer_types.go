@@ -1565,8 +1565,9 @@ func clonePointer[T any](value *T) *T {
 }
 
 // shownIn is the session as a reader of l's language reads it: its pending
-// questions, its card's question, its review, its launch error when it was
-// made in pieces and, unless summary, its preview are worded in l. A summary
+// questions, its card's question, its review, its launch error and the failed
+// Move's notice that repeats it when that error was made in pieces and, unless
+// summary, its preview are worded in l. A summary
 // row does not carry the preview, so it is not worded for one, and a row
 // that does not hold the entries Preview was made from has only Preview.
 // Every delivery of a row and every search over rows reads this one answer,
@@ -1588,6 +1589,15 @@ func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
 	if s.LaunchError != nil && s.LaunchErrorWords != nil {
 		worded := s.LaunchErrorWords.In(l)
 		shown.LaunchError = &worded
+	}
+	// The notice is the launch error the Move owns (WithPublicFailure), so
+	// the error's words word it. The recovery is copied: s is shared by
+	// every reader.
+	if recovery := s.MoveRecovery; recovery != nil && recovery.FailureNotice != nil {
+		copied := *recovery
+		worded := s.LaunchErrorWords.WordedAs(*recovery.FailureNotice, l)
+		copied.FailureNotice = &worded
+		shown.MoveRecovery = &copied
 	}
 	return shown
 }

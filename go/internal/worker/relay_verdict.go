@@ -823,7 +823,7 @@ func (r *DurableRelay) prepareHandbackCheck(report string) (*PreparedHandbackChe
 		return nil, nil
 	}
 	context := core.DeepClone(*checks.Context)
-	context.OpenAssistantID = nil
+	context.CloseAssistant()
 	reportID := "handback-report"
 	context.Assistant(&reportID, r.snapshot.LatestOrdinal, report)
 	facts := r.ActivityFacts()
