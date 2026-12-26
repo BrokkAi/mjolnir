@@ -147,6 +147,15 @@
         "    across a liv",
         "    …[constat tronqué]…",
         "  Raison : The order is intentional.",
+        "- Constat : [P3] As before:",
+        "    …[finding truncated]…",
+        "    still applies",
+        "  Raison : Already declined.",
+        "- Constat : [P3] As before:",
+        "    …[finding truncated]…",
+        "    still applies",
+        "    …[constat tronqué]…",
+        "  Raison : Already declined.",
         "Synthèse ayant fait l'objet de la dérogation (relecture review-20) :",
         "Review findings.",
         "Dépôts :",
@@ -155,7 +164,9 @@
       "disclosures": [
         {
           "summary": [
-            "- [P2] Keep the queue order across a liv …[constat tronqué]…"
+            "- [P2] Keep the queue order across a liv …[constat tronqué]…",
+            "- [P3] As before: …[finding truncated]… still applies",
+            "- [P3] As before: …[finding truncated]… still applies …[constat tronqué]…"
           ],
           "body": [
             "Dérogation à la relecture avant push demandée par l'agent. L'agent a refusé de corriger ces constats :",
@@ -163,6 +174,15 @@
             "    across a liv",
             "    …[constat tronqué]…",
             "  Raison : The order is intentional.",
+            "- Constat : [P3] As before:",
+            "    …[finding truncated]…",
+            "    still applies",
+            "  Raison : Already declined.",
+            "- Constat : [P3] As before:",
+            "    …[finding truncated]…",
+            "    still applies",
+            "    …[constat tronqué]…",
+            "  Raison : Already declined.",
             "Synthèse ayant fait l'objet de la dérogation (relecture review-20) :",
             "Review findings.",
             "Dépôts :",

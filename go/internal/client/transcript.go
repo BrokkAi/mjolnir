@@ -89,23 +89,10 @@ type TranscriptDisclosure struct {
 	// Truncated says the notice left out part of what Summary lists. In
 	// ends Summary with a marker in the reader's language. Never sent.
 	Truncated bool `json:"-"`
-	// CutLines are the lines of Summary whose finding was cut before it was
-	// stored. In ends each with a marker in the reader's language. Never sent.
-	CutLines []int `json:"-"`
 }
 
 // In is the disclosure as a reader of l's language is shown it.
 func (d TranscriptDisclosure) In(l l10n.Localizer) TranscriptDisclosure {
-	if len(d.CutLines) > 0 {
-		d.Summary = slices.Clone(d.Summary)
-		for _, line := range d.CutLines {
-			if !strings.HasSuffix(d.Summary[line], " ") {
-				d.Summary[line] += " "
-			}
-			d.Summary[line] += l.T("…[finding truncated]…")
-		}
-		d.CutLines = nil
-	}
 	if d.Truncated {
 		d.Summary = append(slices.Clone(d.Summary), l.T("… [truncated]"))
 		d.Truncated = false
@@ -127,7 +114,7 @@ func (d TranscriptDisclosure) MarshalJSON() ([]byte, error) {
 }
 
 func transcriptDisclosureEqual(a, b TranscriptDisclosure) bool {
-	return slices.Equal(a.Summary, b.Summary) && slices.Equal(a.Body, b.Body) && a.Truncated == b.Truncated && slices.Equal(a.CutLines, b.CutLines)
+	return slices.Equal(a.Summary, b.Summary) && slices.Equal(a.Body, b.Body) && a.Truncated == b.Truncated
 }
 
 // reviewOverrideNoticeHeader opens the system notice a review override
@@ -165,22 +152,22 @@ func TranscriptDisclosures(role core.ChatRole, lines []string, words *l10n.Messa
 		return events
 	case reviewOverrideNoticeHeader:
 		var findings []string
-		var cutLines []int
 		inFinding := false
 		truncated := false
-		for _, line := range english[1:] {
+		// The English says where each finding starts and ends; what the
+		// reader is shown supplies the lines that continue one, so a line
+		// Mjolnir wrote there (a cut finding's last) is in their language.
+		shown := lines
+		if len(shown) != len(english) {
+			shown = english
+		}
+		for i := 1; i < len(english); i++ {
+			line := english[i]
 			// The line review.DeclinedNotice, and review.BoundTail before
 			// it, ends a cut list with.
 			if line == "…[overrides truncated]…" {
 				truncated = true
 				break
-			}
-			// The line that ends a finding review.BoundTailOf cut.
-			if inFinding && line == "    …[finding truncated]…" {
-				if cut := len(findings) - 1; len(cutLines) == 0 || cutLines[len(cutLines)-1] != cut {
-					cutLines = append(cutLines, cut)
-				}
-				continue
 			}
 			if strings.HasPrefix(line, "Overridden synthesis (review ") {
 				break
@@ -191,7 +178,7 @@ func TranscriptDisclosures(role core.ChatRole, lines []string, words *l10n.Messa
 			} else if strings.HasPrefix(line, "  Reason: ") {
 				inFinding = false
 			} else if inFinding && len(findings) > 0 {
-				findings[len(findings)-1] += " " + line
+				findings[len(findings)-1] += " " + shown[i]
 			}
 		}
 		if len(findings) == 0 {
@@ -201,7 +188,7 @@ func TranscriptDisclosures(role core.ChatRole, lines []string, words *l10n.Messa
 		for i, finding := range findings {
 			summary[i] = "- " + strings.Join(strings.Fields(finding), " ")
 		}
-		return []TranscriptDisclosure{{Summary: summary, Body: slices.Clone(lines), Truncated: truncated, CutLines: cutLines}}
+		return []TranscriptDisclosure{{Summary: summary, Body: slices.Clone(lines), Truncated: truncated}}
 	}
 	return nil
 }

@@ -126,19 +126,36 @@ func TestGoldenMailboxBrowserTranscript(t *testing.T) {
 	listedNotice.Words = &listed
 	// A finding cut before it was stored ends in the line that says so, in
 	// the reader's language when collapsed as when expanded; the English
-	// summary is what it always was.
+	// summary is what it always was. A finding that quotes that line keeps
+	// the quote as written, in place, whether or not it was cut itself.
 	longFinding := "[P2] Keep the queue order\nacross a live update, which the protocol needs"
+	quoted := "[P3] As before:\n…[finding truncated]…\nstill applies"
+	quotedCut := quoted + ", and much more besides that the bound leaves out"
 	cut := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
-		review.DeclinedNotice([]review.Declined{{
-			Finding: review.BoundTailOf(longFinding, 64, "…[finding truncated]…"),
-			Reason:  review.Bounded{Head: "The order is intentional."},
-		}}, 24*1024),
+		review.DeclinedNotice([]review.Declined{
+			{Finding: review.BoundTailOf(longFinding, 64, "…[finding truncated]…"), Reason: review.Bounded{Head: "The order is intentional."}},
+			{Finding: review.BoundTailOf(quoted, 2*1024, "…[finding truncated]…"), Reason: review.Bounded{Head: "Already declined."}},
+			{Finding: review.BoundTailOf(quotedCut, len(quoted)+len("\n…[finding truncated]…"), "…[finding truncated]…"), Reason: review.Bounded{Head: "Already declined."}},
+		}, 24*1024),
 		"review-20", "Review findings.", "/workspace/mjolnir: abc123..def456 (tree 789abc)\n")
 	cutNotice := core.ChatEntryPlain(7, core.ChatRoleSystem, cut.English())
 	cutNotice.Words = &cut
-	english := TranscriptDisclosures(core.ChatRoleSystem, rustLines(cut.English()), &cut)[0].In(l10n.For(l10n.English))
-	if want := []string{"- " + strings.Join(strings.Fields(review.BoundTail(longFinding, 64, "finding")), " ")}; !slices.Equal(english.Summary, want) {
-		t.Fatalf("the English summary is %q, want %q", english.Summary, want)
+	summary := func(language l10n.Language) []string {
+		l := l10n.For(language)
+		return TranscriptDisclosures(core.ChatRoleSystem, rustLines(core.SanitizeTerminalText(cut.In(l))), &cut)[0].In(l).Summary
+	}
+	oldSummary := func(finding string, limit int) string {
+		return "- " + strings.Join(strings.Fields(review.BoundTail(finding, limit, "finding")), " ")
+	}
+	if got, want := summary(l10n.English), []string{oldSummary(longFinding, 64), oldSummary(quoted, 2*1024), oldSummary(quotedCut, len(quoted)+len("\n…[finding truncated]…"))}; !slices.Equal(got, want) {
+		t.Fatalf("the English summary is %q, want %q", got, want)
+	}
+	if got, want := summary("fr"), []string{
+		"- [P2] Keep the queue order across a liv …[constat tronqué]…",
+		"- [P3] As before: …[finding truncated]… still applies",
+		"- [P3] As before: …[finding truncated]… still applies …[constat tronqué]…",
+	}; !slices.Equal(got, want) {
+		t.Fatalf("the French summary is %q, want %q", got, want)
 	}
 	french := BrowserTranscript([]core.ChatEntry{noticeEntry, wordedNotice, listedNotice, cutNotice}, 7, 0, nil)
 	for i, entry := range french.Entries {

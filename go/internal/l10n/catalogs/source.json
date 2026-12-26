@@ -30233,7 +30233,6 @@
     },
     "…[finding truncated]…": {
       "in": [
-        "internal/client/transcript.go",
         "internal/reviewhost/review_host_override_push.go"
       ]
     },
