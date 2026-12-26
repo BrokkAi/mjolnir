@@ -214,10 +214,22 @@ func refuseUpgradeAfterTeardownBegan(sessionID string, intent *store.SessionRest
 	return core.RefusalPreconditionf("Cleanup of this session has begun, so its container upgrade cannot be retried. Finish removing the session with `mj destroy --session %s`.", sessionID).Final()
 }
 
-// containerUpgradeWorkStarted, when a test sets it, runs at the start of an
-// admitted upgrade's work, before it accepts. It gets the acceptance sender,
+// upgradeSelectionIdentity excludes the settings dialog's suggested mount
+// history, which a retry rebuilt from the recorded intent cannot carry.
+// Keep the caller's settings intact for planning and saving the history.
+func upgradeSelectionIdentity(selection core.ContainerUpgradePreview) core.ContainerUpgradePreview {
+	if selection.Settings != nil {
+		settings := *selection.Settings
+		settings.MountHistory = nil
+		selection.Settings = &settings
+	}
+	return selection
+}
+
+// containerUpgradeBeforeAcceptance runs before validating an existing intent
+// or after recording a new one. It gets the acceptance sender,
 // so a test can count the requests that wait on the acceptance.
-var containerUpgradeWorkStarted func(sessionID string, accepted *async.WatchSender[*async.Result[struct{}]])
+var containerUpgradeBeforeAcceptance func(sessionID string, accepted *async.WatchSender[*async.Result[struct{}]])
 
 // Acceptance returns only after the selection is durable. The lifecycle
 // continues independently of the caller and of daemon handoff while idle.
@@ -226,7 +238,8 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 		return errors.New("container upgrade requires acknowledgment that writable-layer state may be lost")
 	}
 	sessionID := request.Selection.SessionID
-	encodedSelection, err := core.SerdeJSON(request.Selection)
+	identity := upgradeSelectionIdentity(request.Selection)
+	encodedSelection, err := core.SerdeJSON(identity)
 	if err != nil {
 		return err
 	}
@@ -250,18 +263,12 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 	}
 	var existing *store.SessionRestartIntent
 	if loaded.found {
-		selection := request.Selection
-		if selection.Settings != nil {
-			unconfirmed := *selection.Settings
-			unconfirmed.MountHistory = nil
-			selection.Settings = &unconfirmed
-		}
 		owned := loaded.intent.ContainerUpgrade != nil
 		var retained core.ContainerUpgradePreview
 		if owned {
 			retained = retainedUpgradePreview(loaded.intent.ContainerUpgrade, loaded.session)
 		}
-		if !owned || !containerUpgradePreviewsEqual(&retained, &selection) {
+		if !owned || !containerUpgradePreviewsEqual(&retained, &identity) {
 			return errors.New("another Restart or upgrade already owns this environment")
 		}
 		// A retry is told success without admission only when a join would
@@ -334,8 +341,8 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			// before acceptance publishes its failure through the lifecycle's
 			// result watch.
 			defer accepted.Close()
-			if containerUpgradeWorkStarted != nil {
-				containerUpgradeWorkStarted(sessionID, accepted)
+			if existing != nil && containerUpgradeBeforeAcceptance != nil {
+				containerUpgradeBeforeAcceptance(sessionID, accepted)
 			}
 			cancelled := control.Cancelled
 			// A new upgrade must not record an intent it cannot carry out. One
@@ -423,6 +430,9 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			}
 			if err := state.bindRestartIntent(sessionID, intent.OperationID); err != nil {
 				return nil, err
+			}
+			if existing == nil && containerUpgradeBeforeAcceptance != nil {
+				containerUpgradeBeforeAcceptance(sessionID, accepted)
 			}
 			accepted.SendReplace(&async.Result[struct{}]{})
 			return state.restartAdmitted(ctx, &sessionAdmission, sessionID, control, intent)
