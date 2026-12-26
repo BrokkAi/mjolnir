@@ -3758,7 +3758,8 @@ func ReconcileGithubToken(ctx context.Context, relay *RelayClient, target *core.
 // reconcileGithubTokenObserved makes the session hold canonical: it installs
 // a token the session does not already hold, and removes the session's copy
 // when canonical is nil. observed is the session's prefetched token state,
-// nil to read it here.
+// nil to read it here. A worker that cannot report its state is skipped as
+// one that predates GitHub token sync.
 func reconcileGithubTokenObserved(ctx context.Context, relay *RelayClient, sessionID string, canonical *string, observed *async.Result[core.RelayResponsePayload]) (*core.CredentialSyncAction, error) {
 	var session core.GithubTokenSnapshot
 	var err error
@@ -3779,22 +3780,20 @@ func reconcileGithubTokenObserved(ctx context.Context, relay *RelayClient, sessi
 		}
 		return nil, err
 	}
-	switch {
-	case canonical != nil:
-		want := core.GithubTokenSnapshotOf(*canonical)
-		if session == want {
-			return nil, nil
-		}
-		installed, err := relay.InstallGithubToken(ctx, *canonical)
-		if err != nil {
-			return nil, err
-		}
-		if installed != want {
-			return nil, fmt.Errorf("session %s GitHub token fingerprint does not match the controller after install", sessionID)
-		}
-		action := core.CredentialSyncActionGithubTokenPushed
-		return &action, nil
-	case session.Present:
+	// Nothing to do when the session already holds what it should.
+	if (canonical == nil && !session.Present) || (canonical != nil && session == core.GithubTokenSnapshotOf(*canonical)) {
+		return nil, nil
+	}
+	return applyGithubToken(ctx, relay, sessionID, canonical)
+}
+
+// applyGithubToken installs canonical on the session, or removes the
+// session's copy when it is nil, and checks the state the worker reports
+// afterwards. Both are idempotent. A branch push calls it without reading the
+// session's state first, so a refusal is the push's error and an unreadable
+// copy is replaced.
+func applyGithubToken(ctx context.Context, relay *RelayClient, sessionID string, canonical *string) (*core.CredentialSyncAction, error) {
+	if canonical == nil {
 		removed, err := relay.RemoveGithubToken(ctx)
 		if err != nil {
 			return nil, err
@@ -3805,7 +3804,15 @@ func reconcileGithubTokenObserved(ctx context.Context, relay *RelayClient, sessi
 		action := core.CredentialSyncActionGithubTokenRemoved
 		return &action, nil
 	}
-	return nil, nil
+	installed, err := relay.InstallGithubToken(ctx, *canonical)
+	if err != nil {
+		return nil, err
+	}
+	if installed != core.GithubTokenSnapshotOf(*canonical) {
+		return nil, fmt.Errorf("session %s GitHub token fingerprint does not match the controller after install", sessionID)
+	}
+	action := core.CredentialSyncActionGithubTokenPushed
+	return &action, nil
 }
 
 // syncsSlopcopLogin is whether a session gets a copy of the host's slopcop

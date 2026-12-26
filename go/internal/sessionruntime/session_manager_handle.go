@@ -515,7 +515,8 @@ func (h *ManagedSessionHandle) ClaimSubagentRequests(ctx context.Context, reques
 }
 
 // SyncGithubToken makes the worker hold token, or no token when it is nil,
-// on its actor-owned relay connection, by credential sync's own rule. This
+// on its actor-owned relay connection, with credential sync's own install and
+// removal; a worker that refuses either reports it to the caller. This
 // keeps export from opening a second connection while a turn is active. The
 // caller holds the session's delivery turn (DeliveryRegistry.DeliverGithubToken).
 func (h *ManagedSessionHandle) SyncGithubToken(ctx context.Context, token *string) error {
@@ -655,7 +656,7 @@ type syncGithubTokenJob struct {
 }
 
 func (j *syncGithubTokenJob) Run(ctx context.Context, relay *RelayClient) {
-	_, err := reconcileGithubTokenObserved(ctx, relay, j.sessionID, j.token, nil)
+	_, err := applyGithubToken(ctx, relay, j.sessionID, j.token)
 	if err != nil {
 		err = errors.New(err.Error())
 	}

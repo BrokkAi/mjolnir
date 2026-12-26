@@ -4933,8 +4933,9 @@ func shouldStageControlWorker(executor core.CommandExecutor, locator *core.Targe
 // caller holds the session's delivery turn.
 //
 // A session in `Error` keeps its target and worker root; an export such as a
-// branch push must still be able to authenticate there, and must not
-// authenticate with a token the session should no longer hold.
+// branch push must still be able to authenticate there. A failure is the
+// caller's to report: a branch push still runs and lets Git decide, so after
+// a failed removal Git may still find the previous token (#3156).
 func deliverSessionGithubToken(ctx context.Context, sessions *client.SessionControl, sessionID string, layout *controller.SessionExportLayout, token *string, stager targets.ControlWorkerStager) error {
 	handle, err := sessions.FindSession(ctx, sessionID)
 	if err != nil {

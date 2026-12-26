@@ -991,6 +991,10 @@ func GithubTokenForSession(ctx context.Context, sessionID string, github core.Gi
 	if err != nil {
 		return nil, err
 	}
+	// The source was chosen from the caller's settings, the ones a sync
+	// target is admitted against; the stored ones may be a newer revision
+	// the daemon has not taken yet, and must not choose it again.
+	config.Github = github
 	return TokenForSession(ctx, &config, &state, sessionID)
 }
 
