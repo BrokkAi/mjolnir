@@ -295,10 +295,28 @@ func TestAQueuedContainerUpgradeYieldsHandoffAndCancelsWithoutInterruptingWork(t
 			engine.admitted.Store(true)
 			return nil
 		}
+		slot := channels.Control.SessionGate.ProjectMemorySyncSlot(core.LatchRelaySession)
+		var running *core.ProjectMemorySyncGuard
+		var turn context.Context
+		for started := false; !started; {
+			requireNoError(t, slot.WaitAvailable(ctx))
+			running, turn, started = slot.StartTurn()
+		}
+		// A cancelled sync ends, so an upgrade that preempts it goes on.
+		context.AfterFunc(turn, running.Release)
+		waits := 0
 		engine.stageStarted = func(stage core.ProvisionStage) {
 			if stage.Kind == core.ProvisionStageWaitingForContainerUpgrade {
 				if engine.admitted.Load() {
 					t.Error("waiting for idle held daemon handoff admission")
+				}
+				// The first pass meets the running sync, a later one the busy worker.
+				if waits++; waits == 1 {
+					if turn.Err() != nil {
+						t.Error("the queued upgrade cancelled the running sync")
+					}
+					running.Release()
+					return
 				}
 				engine.cancel.Store(true)
 			}

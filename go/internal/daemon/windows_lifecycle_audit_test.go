@@ -124,7 +124,7 @@ case "$last" in
   *'"hostname"'*) printf 'win.test\n'; exit 0;;
   *'"git" "--version"'*) printf 'git version 2.47.0.windows.1\n'; exit 0;;
   *--hel-run*) printf 'hel-run-start\n\nhel-run-exit: 0\n' >&2; exit 0;;
-  *where.exe*) exit 1;;
+  *where.exe*) printf 'home-entered\r\n'; exit 1;;
   *'"read-launch"'*)
     if [ -f "$MJ_TEST_WINDOWS_AUDIT_STATE/published" ]; then
       launch_state=pending

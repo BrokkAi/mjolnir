@@ -189,6 +189,14 @@ func (c *Controller) upgradeContainerWorkerAttempt(ctx context.Context, admissio
 			if err != nil {
 				return false, err
 			}
+			// The worker can stay busy for a whole turn, and every pass comes
+			// here. Cancelling the running sync each time would keep a long
+			// one from ever finishing, so let it end and try again.
+			syncExclusion, free := manager.SessionGate.ProjectMemorySyncSlot(sessionID).TryExclusive()
+			if !free {
+				return false, nil
+			}
+			defer syncExclusion.Release()
 			if err := executor.EndResumableWork("container worker swap"); err != nil {
 				return false, err
 			}
@@ -727,10 +735,10 @@ func replaceableContainerTemplate(template core.TargetTemplate) (core.ContainerT
 func (c *Controller) planContainerReplacement(sessionID string, operationID string, settings *core.ContainerSettingsChange, executor core.CommandExecutor) (targets.RetainedContainer, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
-		return targets.RetainedContainer{}, errors.New("session is missing")
+		return targets.RetainedContainer{}, core.RefusalPreconditionf("session is missing")
 	}
 	if session.Target == nil {
-		return targets.RetainedContainer{}, errors.New("session has no retained container")
+		return targets.RetainedContainer{}, core.RefusalPreconditionf("session has no retained container")
 	}
 	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
@@ -742,7 +750,7 @@ func (c *Controller) planContainerReplacement(sessionID string, operationID stri
 	}
 	container, ok := replaceableContainerTemplate(resolved)
 	if !ok {
-		return targets.RetainedContainer{}, errors.New("this target does not support storage-preserving container upgrades")
+		return targets.RetainedContainer{}, core.RefusalPreconditionf("this target does not support storage-preserving container upgrades")
 	}
 	workspace := core.ContainerWorkspaceRoot(session.ContainerWorkspace)
 	root, err := core.WorkerRoot(&backend, sessionID)
@@ -768,6 +776,11 @@ func (c *Controller) planContainerReplacement(sessionID string, operationID stri
 		session.State == core.SessionStateParked,
 		executor,
 	)
+	if errors.Is(err, targets.ErrRetainedContainerMissing) {
+		// The person learns why the container cannot be upgraded; callers
+		// still find the sentinel with errors.Is.
+		return targets.RetainedContainer{}, core.RefusalPreconditionf("the existing container is missing; Restart and upgrade cannot reconstruct its filesystem").Wrap(err)
+	}
 	if err != nil {
 		return targets.RetainedContainer{}, err
 	}
@@ -777,7 +790,7 @@ func (c *Controller) planContainerReplacement(sessionID string, operationID stri
 		}
 	}
 	if !(container.PullPolicy != core.ImagePullPolicyNever || plan.PreparedImage != nil) {
-		return targets.RetainedContainer{}, errors.New("target image is not cached and pull_policy is never; fetch the image before requesting an upgrade")
+		return targets.RetainedContainer{}, core.RefusalPreconditionf("target image is not cached and pull_policy is never; fetch the image before requesting an upgrade")
 	}
 	return plan, nil
 }

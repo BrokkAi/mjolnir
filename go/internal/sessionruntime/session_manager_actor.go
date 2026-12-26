@@ -41,6 +41,9 @@ type pendingFinalSync struct {
 type syncTask struct {
 	task   *core.JoinHandle[struct{}]
 	cancel context.CancelFunc
+	// memoryPreempted: the project-memory sync ended because something else
+	// took the slot, so it is still owed.
+	memoryPreempted atomic.Bool
 }
 
 // lastSyncError tracks the actor's most recent live-sync failure.
@@ -134,6 +137,7 @@ func scheduleMemorySync(target *sessiontypes.RelaySessionTarget, connection *Sta
 			return relay.Detach(ctx)
 		}()
 		if ctx.Err() != nil {
+			task.memoryPreempted.Store(true)
 			slog.Debug("project-memory turn sync preempted", "session_id", sessionID)
 		} else if err != nil {
 			slog.Warn("project-memory turn sync failed", "session_id", sessionID, "project", memory.CanonicalRoot, "error", err.Error())
@@ -1163,6 +1167,11 @@ func (a *sessionActor) catchUpForLiveSync(request ProjectionRequest) error {
 	}
 	ordinal := request.Ordinal
 	if a.lifecycle.IsLeased() {
+		if !request.Final {
+			// A lifecycle operation took the connection. The sync gives way and
+			// runs again once the connection is back.
+			return errSyncCancelled
+		}
 		return errors.New("session connection is leased during live sync")
 	}
 	if a.connection == nil {
@@ -1362,6 +1371,9 @@ func (a *sessionActor) reportLiveSyncOutcome(sessionID string, err error, covers
 
 func (a *sessionActor) handleMemoryDone(taskErr error) {
 	a.memory.task = nil
+	if a.memory.memoryPreempted.Swap(false) {
+		a.memoryPending = true
+	}
 	if result := a.liveResult; result != nil {
 		a.liveResult = nil
 		answer := async.Result[*FinalSyncReceipt]{Err: errors.New("live sync task ended without a result")}
@@ -1403,6 +1415,11 @@ func (a *sessionActor) handleMemoryDone(taskErr error) {
 				a.liveFailures++
 			}
 			a.liveRetryAt = time.Now().Add(reconnectDelay(a.reconnectDelayBase(), a.liveFailures))
+		} else if reply == nil && a.livePending == nil {
+			// The preempted sync is still owed. It waits for the slot and the
+			// connection, and beginPass discards it once the gate has closed.
+			trigger := "preempted"
+			a.livePending = &trigger
 		}
 		if reply == nil {
 			// Nobody waits for the receipt: its exclusion ends here.

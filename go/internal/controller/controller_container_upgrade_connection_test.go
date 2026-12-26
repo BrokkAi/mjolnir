@@ -186,8 +186,12 @@ func checkUpgradeConnection(t *testing.T, tc upgradeConnectionCase) {
 		control = &manager.Control
 		before = handle.CurrentView().ConnectionGeneration
 	}
-	upgraded, err := controller.upgradeContainerWorkerAttempt(ctx, &admission, record, record.Target, &backend, workerRoot, &target.Spec, &plan, true, engine, control, commit,
-		LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, ImageWorker: true}, Request: errors.New("the test already prepared a worker")})
+	var upgraded bool
+	// An attempt gives way to a sync that is running.
+	for !upgraded && err == nil && ctx.Err() == nil {
+		upgraded, err = controller.upgradeContainerWorkerAttempt(ctx, &admission, record, record.Target, &backend, workerRoot, &target.Spec, &plan, true, engine, control, commit,
+			LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, ImageWorker: true}, Request: errors.New("the test already prepared a worker")})
+	}
 	switch {
 	case tc.harnessFails:
 		if err == nil || !strings.Contains(err.Error(), "broken harness") {

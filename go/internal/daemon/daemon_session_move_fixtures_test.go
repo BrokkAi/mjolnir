@@ -108,6 +108,7 @@ func seedLiveSession(t *testing.T, directory string, relayRoot string) {
 	seed.Shutdown()
 	profileHome := filepath.Join(directory, "profile")
 	movesMust(t, os.MkdirAll(profileHome, 0o777))
+	movesMust(t, os.WriteFile(filepath.Join(profileHome, "auth.json"), []byte("{}"), 0o600))
 	_, _, err = core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profileHome)
 		return struct{}{}, nil

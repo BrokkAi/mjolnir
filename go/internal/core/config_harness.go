@@ -3740,14 +3740,15 @@ func (h HarnessProfile) ExcludeHarnessEnvironmentForTarget(environment map[strin
 	return names
 }
 
-// MissingNativeLoginReason reports whether this profile's native login file
-// is missing on disk when it is required to launch a session.
+// missingNativeLogin is why a launch at site would lack this profile's native
+// login: the login file is missing on disk and no key the site reads stands in
+// for it. Nil when nothing is missing.
 //
 // Codex AuthSchemeNativeLogin profiles require `auth.json` at launch unless
 // an accepted API-key/token environment variable is supplied.
-func (h HarnessProfile) MissingNativeLoginReason(id string, site LaunchSite) (string, bool) {
+func (h HarnessProfile) missingNativeLogin(id string, site LaunchSite) error {
 	if h.Kind != HarnessKindCodex {
-		return "", false
+		return nil
 	}
 	suppliesKey := false
 	for _, name := range [3]string{"CODEX_ACCESS_TOKEN", "CODEX_API_KEY", "OPENAI_API_KEY"} {
@@ -3760,7 +3761,7 @@ func (h HarnessProfile) MissingNativeLoginReason(id string, site LaunchSite) (st
 	filePresent := err == nil && info.Mode().IsRegular()
 	custody := CopiedLoginCustody(h.Kind, LoginSchemeOf(h.AuthSchemeAt(nil, site)))
 	if !NativeLoginMissing(custody, filePresent, suppliesKey) {
-		return "", false
+		return nil
 	}
-	return fmt.Sprintf("Codex login file auth.json is missing; run `mj login --profile %s`", id), true
+	return l10n.NewError("Codex login file auth.json is missing; run `mj login --profile %s`", id)
 }

@@ -903,8 +903,8 @@ func TestGoldenRichTranscriptToolPresentation(t *testing.T) {
 			secondTargets = append(secondTargets, target)
 		}
 	}
-	secondTarget := secondTargets[1]
-	chat.HandleMouse(leftClick(secondTarget.Rect.Min.X, secondTarget.Rect.Min.Y))
+	secondTarget := secondTargets[0]
+	chat.HandleMouse(leftClick(secondTarget.Rect.Min.X, secondTarget.Rect.Min.Y+1))
 	appendTranscriptGoldenState(&output, "wrapped summary member expands from continuation row", 30, 24,
 		BufferLines(goldenChatBuffer(chat, 30, 24)),
 		[]string{

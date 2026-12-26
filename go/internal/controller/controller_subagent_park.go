@@ -1110,13 +1110,13 @@ func containerKeptRefusal(record *core.SessionRecord, borrowed bool) error {
 		case borrowed:
 			return core.BorrowedRecoveryRefusal()
 		case record.State == core.SessionStateLost && record.HasRecoveryCopy():
-			return core.RestartRefusal(record.ID, record.State, true)
+			return core.RestartRefusal(record.ID, record.State, false, true)
 		default:
 			return core.RefusalPreconditionf("This session cannot be resumed. Mjolnir kept its container. Start a new session to continue the work.").Final()
 		}
 	case core.SessionStateDestroying:
 		// The person asked to remove the session; `mj destroy` finishes that.
-		return core.RestartRefusal(record.ID, record.State, false)
+		return core.RestartRefusal(record.ID, record.State, false, false)
 	case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing,
 		core.SessionStateParked, core.SessionStateStartupCleanup:
 		// Startup recovery never runs the fallback in these states: it

@@ -185,7 +185,7 @@ describe('new session wizard', () => {
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p2' });
     releaseOld(jsonResponse('p1'));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Auto (Anthropic) → p2' })).toBeInTheDocument());
-    expect(calls[1]).toEqual({ provider: 'Anthropic', profile_id: null, target_template_id: 't2' });
+    expect(calls[1]).toEqual({ provider: 'Anthropic', profile_id: null, target_template_id: 't2', bundle_id: 'b1', has_additional_mounts: false });
     await waitFor(() => expect(preflights).toContainEqual(expect.objectContaining({ profile_id: 'p2', target_id: 't2' })));
     fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
     expect(screen.getByRole('button', { name: 'p1 (claude)' })).toHaveAttribute('aria-pressed', 'true');
@@ -565,7 +565,13 @@ describe('new session wizard', () => {
     let preflights: { bundle_id: string; additional_mounts?: unknown[] }[];
     // With `repairs`, the multi-repository bundle's checkouts need Git
     // tracking repairs, and the preflight then lists no repositories.
-    const serve = (repairs = false) => {
+    // `catalog` answers the project catalog; `pick` answers an automatic
+    // provider draw.
+    const serve = (
+      repairs = false,
+      catalog: () => ProjectCatalogView = () => PROJECT_CATALOG,
+      pick: (request: Record<string, unknown>) => string = request => (request.has_additional_mounts ? 'n1' : 'm1'),
+    ) => {
       bodies = [];
       selects = [];
       preflights = [];
@@ -579,10 +585,11 @@ describe('new session wizard', () => {
         }),
         '/api/v1/profiles/providers': () => jsonResponse({ providers: { p1: 'Anthropic', m1: 'Muse', n1: 'Muse' } }),
         '/api/v1/profiles/select': (_url, init) => {
-          selects.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
-          return jsonResponse('m1');
+          const request = JSON.parse(String(init?.body)) as Record<string, unknown>;
+          selects.push(request);
+          return jsonResponse(pick(request));
         },
-        '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+        '/api/v1/projects': () => jsonResponse(catalog()),
         '/api/v1/paths/complete': () => jsonResponse({ candidates: [], truncated: false }),
         '/api/v1/preflight/new': (_url, init) => {
           const request = JSON.parse(String(init?.body)) as { project_directory?: string; bundle_id: string };
@@ -745,21 +752,71 @@ describe('new session wizard', () => {
       expect(launchButton()).toBeDisabled();
     });
 
-    it('blocks a provider choice once it resolves to Muse Code over ACP', async () => {
+    it('redraws Auto when a catalog reload changes the selected project under the same ID', async () => {
+      let current: ProjectCatalogView = { ...PROJECT_CATALOG, status: { state: 'failed', errors: ['catalog unavailable'] } };
+      // The daemon sees the second repository once the project has it.
+      serve(false, () => current, () => (selects.length > 1 ? 'n1' : 'm1'));
+      render(<NewSessionView workspaceId="w1" />);
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      fireEvent.click(screen.getByRole('button', { name: 'Auto (Muse)' }));
+      await screen.findByRole('button', { name: 'Auto (Muse) → m1' });
+      expect(selects).toHaveLength(1);
+
+      // The same project reloads unchanged: the account stays without a draw.
+      current = { ...PROJECT_CATALOG, status: { state: 'failed', errors: ['catalog still unavailable'] } };
+      fireEvent.click(screen.getByRole('button', { name: 'Retry project catalog' }));
+      await screen.findByText('catalog still unavailable');
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      expect(selects).toHaveLength(1);
+
+      // It reloads with a second repository under the same ID.
+      current = {
+        projects: [{
+          bundle_id: 'b1',
+          name: 'App',
+          project: {
+            ...PROJECT_BUNDLE,
+            bundle: {
+              primary_repo: 'app',
+              repositories: [...PROJECT_BUNDLE.bundle.repositories, { id: 'lib', github: 'owner/lib', destination: 'lib' }],
+            },
+          },
+        }],
+        locations: [],
+        status: { state: 'ready' },
+      };
+      fireEvent.click(screen.getByRole('button', { name: 'Retry project catalog' }));
+      await screen.findByRole('button', { name: 'Auto (Muse) → n1' });
+      expect(selects).toHaveLength(2);
+      expect(selects[1]).toMatchObject({ profile_id: 'm1', bundle_id: 'b1', has_additional_mounts: false });
+      expect(multiRepositoryAlert()).not.toBeInTheDocument();
+    });
+
+    it('redraws Auto as soon as a mount row is added and omits workspace fields on bare targets', async () => {
       serve();
       render(<NewSessionView workspaceId="w1" />);
       await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
-      fireEvent.click(screen.getByRole('button', { name: 'Expand Anthropic accounts' }));
-      fireEvent.click(screen.getByRole('button', { name: 'p1 (claude)' }));
-      addMount();
-      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
-
       fireEvent.click(screen.getByRole('button', { name: 'Auto (Muse)' }));
-      await waitFor(() => expect(selects).toHaveLength(1));
       await screen.findByRole('button', { name: 'Auto (Muse) → m1' });
-      await waitFor(() => expect(mountsAlert()).toBeInTheDocument(), { timeout: 3000 });
+      expect(selects[0]).toMatchObject({ bundle_id: 'b1', has_additional_mounts: false });
+      // An empty row already counts, as the Muse Code warning counts it, so
+      // the native account replaces the ACP one without a conflict alert.
+      fireEvent.click(screen.getByRole('button', { name: 'Add mount' }));
       expect(launchButton()).toBeDisabled();
-      expect(bodies).toHaveLength(0);
+      await screen.findByRole('button', { name: 'Auto (Muse) → n1' });
+      expect(selects[1]).toMatchObject({ profile_id: 'm1', bundle_id: 'b1', has_additional_mounts: true });
+      expect(mountsAlert()).not.toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/host/data' } });
+      fireEvent.change(screen.getByLabelText('Mount destination 1'), { target: { value: '/workspace/data' } });
+      expect(selects).toHaveLength(2);
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't2' } });
+      await screen.findByRole('button', { name: 'Auto (Muse) → m1' });
+      expect(selects[2]).not.toHaveProperty('bundle_id');
+      expect(selects[2]).not.toHaveProperty('has_additional_mounts');
+      fireEvent.change(screen.getByLabelText('Target'), { target: { value: 't1' } });
+      await waitFor(() => expect(launchButton()).toBeEnabled(), { timeout: 3000 });
+      fireEvent.click(launchButton());
+      await waitFor(() => expect(bodies[0]).toMatchObject({ profile_id: 'n1', bundle_id: 'b1' }));
     });
   });
 
