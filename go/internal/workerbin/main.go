@@ -969,9 +969,9 @@ func workerMain(argv []string) int {
 	// `record_worker_exit`, then `drop(runtime)`, then the owner's drop). A
 	// controller that sees the worker gone reads the record, and a successor
 	// may take the root once the lock is free, so no work of this worker may
-	// still run by then. Errors from the worker run itself are recorded by
-	// RunDaemonOwned before it disconnects its clients; this covers the rest,
-	// serialized through the same exit gate.
+	// still run by then. Errors from the worker run itself are recorded
+	// before its clients are disconnected; this covers the rest, serialized
+	// through the same exit gate.
 	if owner != nil {
 		recordWorkerExit(owner, err)
 	}
