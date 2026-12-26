@@ -2773,6 +2773,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "%s Follow this guidance, then retry the action.": {
+      "in": [
+        "internal/server/server_actions.go"
+      ]
+    },
     "%s GB": {
       "in": [
         "internal/client/settings_view.go"
@@ -3758,11 +3763,6 @@
     "%s. Could not check: %s.": {
       "in": [
         "internal/server/server_api_subagents.go"
-      ]
-    },
-    "%s. Follow this guidance, then retry the action.": {
-      "in": [
-        "internal/server/server_actions.go"
       ]
     },
     "%s. Or use HTTPS: on %s, run `gh auth login` then `gh auth setup-git` (it records gh's absolute path, which non-interactive SSH needs when gh is not on PATH), then run `%s` and `%s`. Rerun `mj doctor` afterwards.": {
@@ -9145,7 +9145,7 @@
         "internal/sessiontypes/lib.go"
       ]
     },
-    "Environment kept; the worker refused the checkpoint: %s.": {
+    "Environment kept; the worker refused the checkpoint: %s": {
       "in": [
         "internal/server/server_actions.go"
       ]
