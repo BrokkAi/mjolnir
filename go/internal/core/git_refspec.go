@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -40,6 +41,88 @@ func FetchRefspecSources(specs []string, destination string) []string {
 		}
 	}
 	return slices.Sorted(maps.Keys(sources))
+}
+
+// TrackedBranch is the branch of remote that destination, a full ref name,
+// holds: remote's fetch refspecs (specs maps each remote to its
+// `remote.<name>.fetch` values) write it from one source only,
+// `refs/heads/<branch>`, and no other remote's refspecs write it. Git's
+// fetch can write a ref that several mappings name from any of them, so such
+// a ref holds no branch for certain. Git reads tracking refs through the
+// refspecs too, and refuses to track a ref that several remotes map.
+func TrackedBranch(specs map[string][]string, remote string, destination string) (string, bool) {
+	for name, others := range specs {
+		if name != remote && len(FetchRefspecSources(others, destination)) > 0 {
+			return "", false
+		}
+	}
+	sources := FetchRefspecSources(specs[remote], destination)
+	if len(sources) != 1 {
+		return "", false
+	}
+	branch, ok := strings.CutPrefix(sources[0], "refs/heads/")
+	return branch, ok && branch != ""
+}
+
+// CachedRemoteHead is the branch that target, the ref remote's cached HEAD
+// (`refs/remotes/<remote>/HEAD`) names, shows. Git writes the symref once:
+// git clone as the ref its fetch refspecs then wrote from the default
+// branch, git remote set-head as refs/remotes/<remote>/<branch>. Neither the
+// path nor today's refspecs alone show which branch the writer meant once
+// the refspecs change or another remote's refspecs can write the same ref,
+// as Git's `branch --track` reports for remotes origin and origin/fork. So
+// the path and TrackedBranch must give the same branch.
+func CachedRemoteHead(specs map[string][]string, remote string, target string) (string, bool) {
+	cached, found := strings.CutPrefix(target, "refs/remotes/"+remote+"/")
+	if !found {
+		return "", false
+	}
+	if branch, ok := TrackedBranch(specs, remote, target); !ok || branch != cached {
+		return "", false
+	}
+	return cached, true
+}
+
+// FetchRefspecsArgs are the Git arguments that print every remote's
+// `remote.<name>.fetch` values in Git's order, for ParseFetchRefspecs.
+func FetchRefspecsArgs() []string {
+	return []string{"config", "--null", "--get-regexp", `^remote\..*\.fetch$`}
+}
+
+// ParseFetchRefspecs reads the output of Git run with FetchRefspecsArgs into
+// each remote's fetch refspecs. A remote name can hold dots, so the name is
+// what lies between `remote.` and `.fetch`.
+func ParseFetchRefspecs(output *CommandOutput) (map[string][]string, error) {
+	specs := map[string][]string{}
+	switch output.Status {
+	case 0:
+	case 1:
+		return specs, nil
+	default:
+		detail := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
+		if detail == "" {
+			return nil, fmt.Errorf("read Git fetch refspecs failed with status %d", output.Status)
+		}
+		return nil, fmt.Errorf("read Git fetch refspecs failed: %s", detail)
+	}
+	text, err := decodeUTF8(output.Stdout, "decode Git fetch refspecs")
+	if err != nil {
+		return nil, err
+	}
+	// Each entry is `key\nvalue\0`; a key set without a value has no
+	// newline and no refspec.
+	for _, entry := range strings.Split(strings.TrimSuffix(text, "\x00"), "\x00") {
+		key, value, ok := strings.Cut(entry, "\n")
+		if !ok {
+			continue
+		}
+		remote, prefixed := strings.CutPrefix(key, "remote.")
+		remote, suffixed := strings.CutSuffix(remote, ".fetch")
+		if prefixed && suffixed {
+			specs[remote] = append(specs[remote], value)
+		}
+	}
+	return specs, nil
 }
 
 func refspecSuffix(pattern string, reference string) (string, bool) {

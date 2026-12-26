@@ -32,6 +32,7 @@ func worktreeOriginHeadSymbolicRef(t *testing.T, staging string) core.CommandOut
 
 func TestCopySourceOriginRefsPreservesOnlyValidOriginHead(t *testing.T) {
 	source := CommittedRepository(t)
+	store.TestGit(source, []string{"remote", "add", "origin", "https://example.test/project.git"})
 	base := store.TestGit(source, []string{"rev-parse", "HEAD"})
 	store.TestGit(source, []string{"update-ref", "refs/remotes/origin/trunk", base})
 	for _, target := range []*string{
