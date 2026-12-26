@@ -1779,6 +1779,9 @@ type NoticeRecord struct {
 	// Failure is whether it was a failure, which the log draws in the warning
 	// color.
 	Failure bool
+	// sessionID is the session the notice is about, "" for none: the same
+	// text about two sessions is two entries.
+	sessionID string
 }
 
 // NoticeSlot is the shared state behind Notices.
@@ -1809,13 +1812,15 @@ func (s *NoticeSlot) nextID() NoticeID {
 	return s.lastID
 }
 
-// record adds text to the log, unless it repeats the newest entry. An open
-// log shows it.
-func (s *NoticeSlot) record(text string, at time.Time, failure bool) {
-	if len(s.history) > 0 && s.history[len(s.history)-1].Text == text {
-		return
+// record adds text about sessionID ("" for none) to the log, unless it
+// repeats the newest entry. An open log shows it.
+func (s *NoticeSlot) record(text, sessionID string, at time.Time, failure bool) {
+	if len(s.history) > 0 {
+		if newest := s.history[len(s.history)-1]; newest.Text == text && newest.sessionID == sessionID {
+			return
+		}
 	}
-	s.history = append(s.history, NoticeRecord{Text: text, At: at, Failure: failure})
+	s.history = append(s.history, NoticeRecord{Text: text, At: at, Failure: failure, sessionID: sessionID})
 	if excess := len(s.history) - NoticeHistory; excess > 0 {
 		s.history = slices.Delete(s.history, 0, excess)
 	}
@@ -1892,18 +1897,19 @@ func (n Notices) Now() time.Time {
 // It returns the new notice's id, or zero when a fresh failure keeps the bar.
 // The notice then goes to the log only.
 func (n Notices) Set(notice string) NoticeID {
-	return n.SetWithLog(notice, notice)
+	return n.SetWithLog(notice, notice, "")
 }
 
-// SetWithLog is Set for a notice the log words in full as logged, while the
-// one-row bar shows notice: what the bar leaves out so its message fits, such
-// as the session a daemon notice is about, Recent messages still says.
-func (n Notices) SetWithLog(notice, logged string) NoticeID {
+// SetWithLog is Set for a notice about sessionID ("" for none) that the log
+// words in full as logged, while the one-row bar shows notice: what the bar
+// leaves out so its message fits, such as the session a daemon notice is
+// about, Recent messages still says.
+func (n Notices) SetWithLog(notice, logged, sessionID string) NoticeID {
 	text, loggedText := core.SanitizeTerminalLine(notice), core.SanitizeTerminalLine(logged)
 	slot, unlock := n.lock()
 	defer unlock()
 	now := n.Now()
-	slot.record(loggedText, now, false)
+	slot.record(loggedText, sessionID, now, false)
 	if slot.notice != nil && slot.notice.protected && now.Sub(slot.notice.setAt) < NoticeMinimumDisplay {
 		return 0
 	}
@@ -1930,7 +1936,7 @@ func (n Notices) SetFailure(notice string) {
 	}
 	now := n.Now()
 	// The log keeps the plain text; only the bar carries the count.
-	slot.record(text, now, true)
+	slot.record(text, "", now, true)
 	shown := text
 	if stacked := slot.stackedFailures; stacked > 1 {
 		shown = l10n.F("%d failures · latest: %s", stacked, text)
@@ -1962,7 +1968,7 @@ func (n Notices) Replace(id NoticeID, replacement string) bool {
 	}
 	if text := core.SanitizeTerminalLine(replacement); text != slot.notice.text {
 		now := n.Now()
-		slot.record(text, now, false)
+		slot.record(text, "", now, false)
 		slot.write(&Notice{id: id, text: text, setAt: now, protected: false})
 	}
 	return true

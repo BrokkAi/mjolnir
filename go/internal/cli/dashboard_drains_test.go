@@ -278,6 +278,42 @@ func TestRuntimeNoticeNamesItsSessionInRecentMessages(t *testing.T) {
 	}
 }
 
+// Two sessions launched with the same prompt share a title, and so the name
+// Recent messages gives them. The same daemon notice about each is still two
+// entries there, while the launch showing one session's change again adds none.
+func TestRuntimeNoticesAboutSameNamedSessionsStaySeparateInRecentMessages(t *testing.T) {
+	const direct = "No Git commit yet: this conversation edits the folder directly."
+	long := "Fix the parser so nested generics in trait bounds stop crashing"
+	for _, titles := range [][2]string{
+		{"Fix the parser", "Fix the parser"},
+		{long, long + " again"},
+	} {
+		state := core.NewStateState()
+		for index, id := range []string{"first-session", "second-session"} {
+			record := lifecycleSession(id, "main", core.SessionStateRunning)
+			record.SessionTitleOverride = pointer(titles[index])
+			state.Sessions.Insert(id, record)
+		}
+		dashboard := tui.NewDashboardState(core.DefaultConfig(), state, map[string]wiretypes.ProfileQuota{})
+		dashboard.SetActiveWorkspace(pointer("main"))
+		notices := chat.NewNotices()
+		dashboard.ShareNotices(notices)
+		watch := async.NewWatchCell(daemonfeed.NoticePublication{})
+		c := dashboardContext{dashboard: dashboard, runtimeNotices: daemonfeed.NewFeed(daemonfeed.NewWatchSource(watch))}
+		watch.SendReplace(daemonfeed.NoticePublication{Notices: []wiretypes.RuntimeNotice{
+			{ID: 1, SessionID: "first-session", Text: direct},
+			{ID: 2, SessionID: "second-session", Text: direct},
+		}})
+		c.drainRuntimeNotices()
+		c.showLaunchStatus("second-session", "Session second-session is ready")
+		named := "Session " + tui.FitSessionName(titles[0], tui.NoticeNameCells) + ": " + direct
+		history := notices.History()
+		if len(history) != 2 || history[0].Text != named || history[1].Text != named {
+			t.Fatalf("titles %q: Recent messages %+v, want %q once per session", titles, history, named)
+		}
+	}
+}
+
 // Every daemon numbers its notices from one. A dashboard that outlives a
 // daemon replacement reports the replacement's notices whatever their ids,
 // and takes none of them for a notice it already showed.
