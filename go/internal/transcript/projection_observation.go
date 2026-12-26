@@ -1216,7 +1216,6 @@ func projectTerminalOutput(
 			body.TerminalRefs = append(body.TerminalRefs, terminalID)
 		}
 		item.Body = body
-		refreshTerminalToolPresentation(&item)
 		if err := finalizeFallbackTerminalTool(&item); err != nil {
 			return err
 		}
@@ -1235,7 +1234,6 @@ func projectTerminalOutput(
 		replaceOrPushTerminalRecord(&body.TerminalOutputs, record)
 		body.TerminalRefs = append(body.TerminalRefs, terminalID)
 		item.Body = body
-		refreshTerminalToolPresentation(&item)
 		item.LastChangedAtMs = max(item.LastChangedAtMs, event.RecordedAtMs)
 		upsert(mutation, item)
 		attached = true

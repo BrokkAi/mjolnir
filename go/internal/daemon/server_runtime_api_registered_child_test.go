@@ -94,7 +94,7 @@ func TestSendToRegisteredChildBeforeAttachmentQueuesMailboxWithoutATurn(t *testi
 		t.Fatal(err)
 	}
 	accepted := result()
-	if accepted["status"] != "accepted" || accepted["event_key"] != queued["event_key"] {
+	if accepted["status"] != "accepted" || accepted["event_key"] != queued["event_key"] || accepted["session_title"] != "child-1" {
 		t.Fatalf("accepted = %v", accepted)
 	}
 	conn, err := store.OpenConnection(store.DatabasePath())
@@ -118,14 +118,23 @@ func TestSendToRegisteredChildBeforeAttachmentQueuesMailboxWithoutATurn(t *testi
 	if err := json.Unmarshal(wire, &object); err != nil {
 		t.Fatal(err)
 	}
-	object["event_key"] = "unexpected"
-	wire, err = json.Marshal(object)
-	if err != nil {
-		t.Fatal(err)
+	if _, present := object["session_title"]; present {
+		t.Fatalf("HTTP wire response unexpectedly included session_title: %v", object)
 	}
-	var decoded server.SessionMessageResponse
-	if err := json.Unmarshal(wire, &decoded); err == nil {
-		t.Fatal("unexpected event_key decoded")
+	for _, field := range []string{"event_key", "session_title"} {
+		bad := map[string]any{}
+		for k, v := range object {
+			bad[k] = v
+		}
+		bad[field] = "unexpected"
+		encoded, err := json.Marshal(bad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded server.SessionMessageResponse
+		if err := json.Unmarshal(encoded, &decoded); err == nil {
+			t.Fatalf("unexpected %s decoded", field)
+		}
 	}
 	if err := manager.Shutdown.Shutdown(t.Context()); err != nil {
 		t.Fatal(err)

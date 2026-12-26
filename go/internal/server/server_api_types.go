@@ -45,9 +45,8 @@ type MailboxEventResponse struct {
 // for a message from the user, as the user's prompt (`via: "turn"`). Rust:
 // deny_unknown_fields.
 type SessionMessageResponse struct {
-	SessionID    string  `json:"session_id"`
-	SessionTitle *string `json:"session_title,omitempty" serde:"default"`
-	Via          string  `json:"via"`
+	SessionID string `json:"session_id"`
+	Via       string `json:"via"`
 	// MailboxDelivery is worker-reported delivery timing for mailbox
 	// messages. Omitted when the live worker has not published this
 	// capability.
@@ -56,6 +55,10 @@ type SessionMessageResponse struct {
 	// recipient turn.
 	Note   *string `json:"note,omitempty" serde:"default"`
 	TurnID *uint64 `json:"turn_id,omitempty" serde:"default"`
+	// SessionTitle is the recipient's display name for internal MCP results;
+	// omitted from the strict HTTP wire response so older CLI decoders stay
+	// compatible (serde skip).
+	SessionTitle *string `json:"-"`
 	// ManagedChild is an internal routing detail used to preserve the
 	// shipped child-tool result shape. It is not part of the HTTP response
 	// contract (serde skip).

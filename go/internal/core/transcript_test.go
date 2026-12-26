@@ -372,3 +372,29 @@ func TestASystemLineKeepsItsWordsThroughStoredJSON(t *testing.T) {
 		t.Errorf("a row without words reads as %+v", old.Body)
 	}
 }
+
+func TestLegacyCompactedToolDoesNotFlagContentDerivedOutputSummaries(t *testing.T) {
+	call := OpaqueToolCallFromValue(json.RawMessage(`{"toolCallId":"t1","title":"mj-agents.send_message","status":"completed","rawInput":{"session_id":"a"},"content":[{"type":"content","content":{"type":"text","text":"{\"session_title\":\"Worker\"}"}}]}`))
+	current := TranscriptBodyTool{
+		Call: call,
+		Presentation: &ToolCallPresentation{
+			Summary:        "mj_send_message Worker",
+			SourceKind:     ToolSummarySourceKindRawOutput,
+			SummaryVersion: legacyRawOutputSummaryVersion + 1,
+		},
+	}
+	if TranscriptBodyIsLegacyCompactedTool(current) || TranscriptBodyHasTrimmedDetail(current) {
+		t.Fatalf("v19 content-derived output summary falsely flagged as trimmed")
+	}
+	legacy := TranscriptBodyTool{
+		Call: call,
+		Presentation: &ToolCallPresentation{
+			Summary:        "bash",
+			SourceKind:     ToolSummarySourceKindRawOutput,
+			SummaryVersion: legacyRawOutputSummaryVersion,
+		},
+	}
+	if !TranscriptBodyIsLegacyCompactedTool(legacy) || !TranscriptBodyHasTrimmedDetail(legacy) {
+		t.Fatalf("v18 raw-output summary missing rawOutput must still be recognized as legacy compacted")
+	}
+}

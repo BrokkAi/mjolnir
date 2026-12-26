@@ -641,6 +641,12 @@ func TranscriptBodyDetailTrimmed(body TranscriptBody) bool {
 	}
 }
 
+// legacyRawOutputSummaryVersion is the last ToolSummaryVersion where
+// ToolSummarySourceKindRawOutput strictly required a rawOutput JSON field.
+// Version 19+ also derive output summaries from MCP tool content blocks when
+// harnesses omit rawOutput.
+const legacyRawOutputSummaryVersion uint8 = 18
+
 // TranscriptBodyIsLegacyCompactedTool is Rust's
 // TranscriptBody::is_legacy_compacted_tool: it recognizes rows compacted
 // before retention recorded an explicit marker.
@@ -664,7 +670,7 @@ func TranscriptBodyIsLegacyCompactedTool(body TranscriptBody) bool {
 				return true
 			}
 		case ToolSummarySourceKindRawOutput:
-			if !metadata.hasRawOutput {
+			if presentation.SummaryVersion <= legacyRawOutputSummaryVersion && !metadata.hasRawOutput {
 				return true
 			}
 		case ToolSummarySourceKindTitle:

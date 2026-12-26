@@ -1170,7 +1170,16 @@ func (targetResolutionScopeOwnChildren) isTargetResolutionScope() {}
 // sessionIDMatches is whether id is the requested id or a hexadecimal session
 // id that starts with the requested hexadecimal prefix, ignoring case.
 func sessionIDMatches(id string, requested string) bool {
-	return core.SessionIDMatches(id, requested)
+	isHexText := func(text string) bool {
+		for index := 0; index < len(text); index++ {
+			if !isASCIIHexDigit(text[index]) {
+				return false
+			}
+		}
+		return true
+	}
+	return id == requested ||
+		(isHexText(requested) && isHexText(id) && len(id) >= len(requested) && strings.EqualFold(id[:len(requested)], requested))
 }
 
 // Resolve a target within the caller's visibility and authorization scope.
@@ -1199,6 +1208,14 @@ func resolveSessionTarget(state *core.StateState, scope targetResolutionScope, r
 		return "", core.RefusalUnusablef("session id must be a full id or a prefix of at least %d hexadecimal characters", minSessionIDPrefixLength)
 	}
 
+	isHex := func(text string) bool {
+		for index := 0; index < len(text); index++ {
+			if !isASCIIHexDigit(text[index]) {
+				return false
+			}
+		}
+		return true
+	}
 	type permitted struct {
 		id     string
 		record *core.SessionRecord
@@ -1209,7 +1226,7 @@ func resolveSessionTarget(state *core.StateState, scope targetResolutionScope, r
 	)
 	var permittedMatches []permitted
 	var refusedMatches []string
-	if core.IsASCIIHex(requestedID) {
+	if isHex(requestedID) {
 		for id, record := range state.Sessions.All() {
 			if !sessionIDMatches(id, requestedID) {
 				continue
@@ -1258,6 +1275,11 @@ func resolveSessionTarget(state *core.StateState, scope targetResolutionScope, r
 	}
 	return "", core.RefusalUnusablef("session id prefix %s is ambiguous; matching sessions: %s",
 		core.RustDebugString(requestedID), strings.Join(candidates, ", "))
+}
+
+// isASCIIHexDigit is `u8::is_ascii_hexdigit`.
+func isASCIIHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
 }
 
 func queuedSessionMessageResponse(sessionID string) server.SessionMessageResponse {

@@ -5894,27 +5894,6 @@ func ProvisionalSessionTitle(prompt string) (string, bool) {
 // and so the shortest prefix a person can be expected to paste back.
 const ShortIDLen = 8
 
-// IsASCIIHex is whether text is non-empty and holds only hexadecimal digits.
-func IsASCIIHex(text string) bool {
-	if text == "" {
-		return false
-	}
-	for index := 0; index < len(text); index++ {
-		b := text[index]
-		if (b < '0' || b > '9') && (b < 'a' || b > 'f') && (b < 'A' || b > 'F') {
-			return false
-		}
-	}
-	return true
-}
-
-// SessionIDMatches is whether id is the requested id or a hexadecimal session
-// id that starts with the requested hexadecimal prefix, ignoring case.
-func SessionIDMatches(id string, requested string) bool {
-	return id == requested ||
-		(IsASCIIHex(requested) && IsASCIIHex(id) && len(id) >= len(requested) && strings.EqualFold(id[:len(requested)], requested))
-}
-
 // ShortID is the leading ShortIDLen bytes of id, or id when it is shorter
 // (or the cut would split a UTF-8 character, as str::get refuses).
 func ShortID(id string) string {
