@@ -58,15 +58,6 @@ func pathHasRoot(path string) bool {
 	})
 }
 
-// alternateInner is `.map_err(|error| format!("{error:#}"))` on a backend's
-// inner result: the value, or the whole error chain as the inner failure.
-func alternateInner[T any](value T, err error) server.InnerResult[T, string] {
-	if err != nil {
-		return server.InnerErr[T, string](alternateText(err))
-	}
-	return server.InnerOk[T, string](value)
-}
-
 // profileKindPair is one `(String, HarnessKind)` of the profile selection code.
 type profileKindPair = struct {
 	V0 string

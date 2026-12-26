@@ -222,16 +222,17 @@ func TestRecoverAdoptRecordsTheWorkspaceStorageItsContainerHas(t *testing.T) {
 		target core.TargetTemplate
 		mounts string
 		want   core.PodmanWorkspaceLocator
-		// refusal is what adopt says when it saves nothing.
-		refusal string
+		// refusal is what adopt says when it saves nothing, and french is
+		// what it says to a French client.
+		refusal, french string
 	}{
 		"a volume through a target without one":   {target: layer, mounts: volumeMount, want: core.PodmanWorkspaceLocatorVolume{Name: resource}},
 		"a volume through a target with a helper": {target: helper, mounts: volumeMount, want: core.PodmanWorkspaceLocatorVolume{Name: resource}},
 		"no storage through a volume target":      {target: volume, mounts: "[]", want: core.PodmanWorkspaceLocatorContainerLayer{}},
 		"a user's own directory":                  {target: volume, mounts: mount("bind", "", "/home/me/project"), want: core.PodmanWorkspaceLocatorContainerLayer{}},
 		"a helper's directory":                    {target: helper, mounts: directoryMount, want: core.PodmanWorkspaceLocatorHostPath{Path: "/srv/work/" + resource, Helper: []string{"ws", "--now"}, Resource: resource}},
-		"a helper's directory without its helper": {target: volume, mounts: directoryMount, refusal: `keeps its workspace in /srv/work/` + resource},
-		"an inspection that says nothing":         {target: volume, mounts: "", refusal: "could not read where worker"},
+		"a helper's directory without its helper": {target: volume, mounts: directoryMount, refusal: `keeps its workspace in /srv/work/` + resource, french: "garde son espace de travail dans /srv/work/" + resource},
+		"an inspection that says nothing":         {target: volume, mounts: "", refusal: "could not read where worker", french: "impossible de lire où le worker"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -256,6 +257,10 @@ func TestRecoverAdoptRecordsTheWorkspaceStorageItsContainerHas(t *testing.T) {
 			if test.refusal != "" {
 				if ok || stdout != "" || !strings.Contains(stderr, test.refusal) || record != nil {
 					t.Fatalf("adopt printed %q, %q and saved %+v", stdout, stderr, record)
+				}
+				speakFrench(t, root)
+				if _, stderr, ok := recover("adopt", "--session", sessionID, "--target", "box-a"); ok || !strings.Contains(stderr, test.french) {
+					t.Fatalf("adopt in French printed %q", stderr)
 				}
 				return
 			}
@@ -583,6 +588,21 @@ case "$*" in
 		listContainers(t, storage.path(), instance, container)
 	}
 	return recover, mark, storage.path()
+}
+
+// speakFrench has recoverFixture's mj speak French: the configured language
+// replaces the C locale that the fixture runs mj in.
+func speakFrench(t *testing.T, root string) {
+	t.Helper()
+	path := filepath.Join(root, "config/config.toml")
+	config, err := core.ConfigLoadFrom(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	config.Language = "fr"
+	if err := config.SaveTo(path); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // listContainers has recoverFixture's Podman list these containers of its

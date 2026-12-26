@@ -477,14 +477,14 @@ func validateRetainedEnvironment(assignment string) error {
 		return err
 	}
 	if strings.ContainsAny(value, "\n\r") || len(assignment) >= 64*1024-1 {
-		return errors.New("this container has a multiline or oversized environment entry that the engine env-file format cannot preserve; the existing container is unchanged")
+		return core.RefusalPreconditionf("this container has a multiline or oversized environment entry that the engine env-file format cannot preserve; the existing container is unchanged")
 	}
 	return nil
 }
 
 func hostAndName(locator *core.TargetsTargetLocator) (core.ImageHost, string, error) {
 	if core.IsBorrowed(locator) {
-		return core.ImageHost{}, "", errors.New("a borrowed container must be upgraded through its owning session")
+		return core.ImageHost{}, "", core.RefusalPreconditionf("a borrowed container must be upgraded through its owning session")
 	}
 	sshHost := func(kind core.ImageHostKind) core.ImageHost {
 		ssh := locator.SSH.Clone()
@@ -502,7 +502,7 @@ func hostAndName(locator *core.TargetsTargetLocator) (core.ImageHost, string, er
 	case core.TargetsTargetLocatorSshNitro:
 		return sshHost(core.ImageHostSshNitro), locator.ContainerID, nil
 	default:
-		return core.ImageHost{}, "", errors.New("storage-preserving container upgrades support owned Podman, Docker and Nitro sandbox containers; this target is unsupported")
+		return core.ImageHost{}, "", core.RefusalPreconditionf("storage-preserving container upgrades support owned Podman, Docker and Nitro sandbox containers; this target is unsupported")
 	}
 }
 
