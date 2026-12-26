@@ -522,10 +522,13 @@ func recoveryEC2Rank(row core.RecoveryCandidate) int {
 		return 0
 	case row.Ownership != nil:
 		return 1
-	case row.Locator.(core.TargetLocatorAwsEc2).Address != nil:
+	case row.OwnershipUnread == nil && row.Locator.(core.TargetLocatorAwsEc2).Address != nil:
+		// The login answered that the worker has no marker.
 		return 2
-	default:
+	case row.Locator.(core.TargetLocatorAwsEc2).Address != nil:
 		return 3
+	default:
+		return 4
 	}
 }
 

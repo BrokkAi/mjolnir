@@ -2122,7 +2122,10 @@ aws_secret_access_key = fixture
 		duplicateInstance bool
 		marker, address   string
 		unmarked          bool
-		others            []string
+		// absent is that a login that reaches the worker answers that it has
+		// no marker.
+		absent bool
+		others []string
 		// refusal is what a command for target "a" without a resource says about
 		// the worker it can see; empty when it acts on that one.
 		refusal string
@@ -2142,6 +2145,8 @@ aws_secret_access_key = fixture
 		{name: "renamed target", targets: []core.TargetTemplateAwsEc2{template, admin, large, alias}, rows: []string{"a"}, describes: 3, reads: 3, marker: "old", others: []string{"b", "c", "d"}},
 		{name: "named scan", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"a"}, describes: 1, reads: 1, failLogin: "ubuntu@", namedScan: true, unmarked: true, refusal: "(target unknown)"},
 		{name: "duplicate session tag in one target", targets: []core.TargetTemplateAwsEc2{template}, rows: []string{"a", "a"}, describes: 1, reads: 2, duplicateInstance: true, marker: "a", refusal: "more than one worker"},
+		{name: "one login answers absent, the first fails", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"b"}, describes: 2, reads: 2, failLogin: "ubuntu@", absent: true, unmarked: true, refusal: "(target unknown)"},
+		{name: "one login answers absent, the second fails", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"a"}, describes: 2, reads: 2, failLogin: "admin@", absent: true, unmarked: true, refusal: "(target unknown)"},
 		{name: "duplicate session tag across targets", targets: []core.TargetTemplateAwsEc2{template, admin}, rows: []string{"b", "b"}, describes: 2, reads: 4, duplicateInstance: true, failLogin: "ubuntu@", refusal: "more than one worker"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -2200,6 +2205,9 @@ aws_secret_access_key = fixture
 				marker = "b"
 			}
 			hosts := &recoveryHosts{markers: map[string]string{sessionID: bareMarker(sessionID, marker, identity.String(), "-")}, failLogin: test.failLogin}
+			if test.absent {
+				hosts.markers[sessionID] = ""
+			}
 			var scan OrphanScan
 			if test.namedScan {
 				var err error
@@ -2233,7 +2241,7 @@ aws_secret_access_key = fixture
 				if len(named.Candidates) != 1 || named.Candidates[0].Ownership == nil {
 					t.Errorf("named rescan lost worker: %+v", named)
 				}
-			} else if test.unmarked && !test.namedScan {
+			} else if test.unmarked && !test.namedScan && !test.absent {
 				// Every login that lists the worker failed to read its marker,
 				// which only the full listing reports. A login whose target
 				// gives no address does not try.
@@ -2253,7 +2261,7 @@ aws_secret_access_key = fixture
 				// No login of target a read the marker: adoption says so, and
 				// does not offer --resource or another target, which cannot
 				// help it.
-				if test.unmarked {
+				if test.unmarked && !test.absent {
 					profile, bundle := "codex", "project"
 					err := controller.adoptOrphanWorker(context.Background(), sessionID, "a", &profile, &bundle, false, hosts.executor(t))
 					if err == nil || !strings.Contains(err.Error(), "cannot read the ownership marker") || strings.Contains(err.Error(), "--resource") {
