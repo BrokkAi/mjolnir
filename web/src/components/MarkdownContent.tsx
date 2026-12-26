@@ -1,6 +1,6 @@
 import { Check, Copy } from 'lucide-react';
 import { memo, useCallback, useState, type ReactNode } from 'react';
-import ReactMarkdown, { type Components } from 'react-markdown';
+import ReactMarkdown, { type Components, type Options } from 'react-markdown';
 import rehypeSanitize, { defaultSchema } from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
 import { t } from '../l10n';
@@ -18,6 +18,28 @@ const SANITIZE_SCHEMA = {
     href: ['http', 'https', 'mailto'],
   },
 };
+
+// The daemon sends agent text with its escape sequences and bidirectional
+// controls removed, but Markdown decodes numeric character references, so
+// `&#x202e;` becomes a real U+202E after that. This rule mirrors drawControl
+// in go/internal/core/visible_text.go (a Unicode Cc control or a Bidi_Control
+// rune; Go's terminal Markdown renderer sanitizes its decoded runs again for
+// the same reason, chat_rendering.go) and drops those runes from the text
+// nodes. A reference cannot form an escape sequence: micromark decodes ESC and
+// the C1 controls to U+FFFD. Line feed and tab stay.
+const DRAW_CONTROL = /[^\P{Cc}\n\t]|\p{Bidi_Control}/gu;
+
+interface TextTree { value?: string; children?: TextTree[] }
+
+function rehypeDropDrawControls() {
+  const drop = (node: TextTree) => {
+    if (typeof node.value === 'string') node.value = node.value.replace(DRAW_CONTROL, '');
+    node.children?.forEach(drop);
+  };
+  return drop;
+}
+
+const REHYPE_PLUGINS: Options['rehypePlugins'] = [[rehypeSanitize, SANITIZE_SCHEMA], rehypeDropDrawControls];
 
 function CodeBlock({ language, code }: { language?: string; code: string }) {
   const [copied, setCopied] = useState(false);
@@ -158,7 +180,7 @@ export const InlineMarkdown = memo(function InlineMarkdown({ text }: { text: str
   return (
     <ReactMarkdown
       remarkPlugins={[remarkGfm]}
-      rehypePlugins={[[rehypeSanitize, SANITIZE_SCHEMA]]}
+      rehypePlugins={REHYPE_PLUGINS}
       components={COMPONENTS}
       allowedElements={['strong', 'em', 'del', 'code', 'br']}
       unwrapDisallowed
@@ -179,7 +201,7 @@ export const MarkdownContent = memo(function MarkdownContent({
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={[[rehypeSanitize, SANITIZE_SCHEMA]]}
+        rehypePlugins={REHYPE_PLUGINS}
         components={COMPONENTS}
       >
         {text}

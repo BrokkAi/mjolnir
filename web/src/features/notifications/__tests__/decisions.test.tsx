@@ -187,3 +187,23 @@ it('leaves a decision answerable after Ask and after a failed answer', async () 
   expect(dispatch).toHaveBeenCalledTimes(3);
   expect(screen.getByLabelText('Quick Reply')).toBeDisabled();
 });
+
+// The daemon sends text with its escape sequences and bidirectional controls
+// removed, but Markdown decodes numeric character references into new ones.
+// The viewer also draws the review root as the daemon's escaped name.
+it('draws no bidirectional or carriage-return control, written as a character reference, from Markdown', () => {
+  const hostile: DecisionCard = {
+    ...card, kind: 'review_checkin', review_round: 2,
+    review_root: '/work/rev\u202eiew', review_root_name: '"rev\\u202eiew"',
+    headline: 'Pick&#x202e;ed &#8238;one', summary: 'Why&#x202E;now&#13;&#x0c;done', recommendation: '`a`&#x202d;b',
+    options: [{ id: 'a', label: 'Left&#x2066;', consequence: 'Slow&#x200f;' }],
+    evidence: [{ type: 'table', headers: ['H&#x61c;'], rows: [['C&#x202e;']], note: 'N&#x200e;' }],
+    context_qa: [{ id: 'q', question: 'Why&#x202e;?', answer: 'A', citation: 'S' }],
+  };
+  render(<DecisionCardItem card={hostile} row={row} now={10} />);
+  const text = document.body.textContent ?? '';
+  expect(text).not.toMatch(/[\p{Bidi_Control}\r\f]/u);
+  expect(text).toContain('Picked one');
+  expect(text).toContain('Why' + 'now');
+  expect(text).toContain('"rev\\u202eiew"');
+});
