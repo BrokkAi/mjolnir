@@ -3806,6 +3806,7 @@
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/review_host_controller_environment.go",
         "internal/review/driver.go",
+        "internal/server/server_api_failure.go",
         "internal/server/server_api_subagents.go",
         "internal/setup/doctor.go",
         "internal/setup/doctor_internal_inference.go",
@@ -25176,6 +25177,11 @@
         "internal/worker/acp_drive.go"
       ]
     },
+    "model %s": {
+      "in": [
+        "internal/daemon/review_host_selection.go"
+      ]
+    },
     "model %s does not offer %s as effort; choices: %s": {
       "in": [
         "internal/server/server_api_subagents.go"
@@ -27140,6 +27146,11 @@
     "review: %s": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "reviewer model %s": {
+      "in": [
+        "internal/daemon/review_host_selection.go"
       ]
     },
     "reviewer model discovery timed out for model %s": {
