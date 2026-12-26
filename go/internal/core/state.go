@@ -6077,17 +6077,11 @@ type RecoveryCandidate struct {
 	// IgnoredWorkspace is the workspace the worker's files record when it is
 	// not a safe one for this session. The scan turns it into a warning.
 	IgnoredWorkspace *string `json:"-"`
-	// WorkspaceUnread is why a bare SSH worker's peer.json, which records its
-	// workspace, is there but could not be read or used. Such a worker is
-	// listed with a warning and cannot be adopted, so that recovery never
-	// replaces the recorded workspace with a guess (#3117). It says nothing
-	// about the ownership marker.
-	WorkspaceUnread error `json:"-"`
-	// OwnershipUnread is why the scan could not read the worker's ownership
-	// marker, nil when it read one or the target answered that there is none.
-	// A worker whose marker is unread is listed without it, with a warning,
-	// and cannot be adopted: the marker holds settings no flag replaces.
-	OwnershipUnread error `json:"-"`
+	// Unread is the record of the worker that the scan could not read, nil
+	// when it read every record adoption needs. Such a worker is listed with
+	// a warning and cannot be adopted (#3052, #3117, #3116). Ownership is nil
+	// when the record is the ownership marker, and set when it is peer.json.
+	Unread *RecoveryUnread `json:"unread,omitempty"`
 	// GuessedWorkspace is Locator's workspace when a bare SSH worker recorded
 	// no usable one and it was derived from its target's current
 	// workspace_prefix, else empty. That setting can differ from the one the
@@ -6100,6 +6094,31 @@ type RecoveryCandidate struct {
 	// only the first.
 	OtherTargets []string `json:"other_targets,omitempty"`
 }
+
+// RecoveryUnread is a worker record that a recovery scan could not read.
+type RecoveryUnread struct {
+	Record RecoveryRecord `json:"record"`
+	// Reason is Cause in the language of the reader of the daemon's answer,
+	// which OrphanScan.In words. Empty before that.
+	Reason string `json:"reason"`
+	// Cause is why the record could not be read or used.
+	Cause error `json:"-"`
+}
+
+// RecoveryRecord names a worker record that recovery reads.
+type RecoveryRecord string
+
+const (
+	// RecoveryRecordOwnership is the worker's ownership marker,
+	// ownership.json. It holds settings no flag replaces. The target
+	// answered neither that the worker has one nor that it has none.
+	RecoveryRecordOwnership RecoveryRecord = "ownership"
+	// RecoveryRecordWorkspace is a bare SSH worker's peer.json, which records
+	// its workspace. It is there but could not be read or used, so recovery
+	// does not replace the recorded workspace with a guess. The ownership
+	// marker was read.
+	RecoveryRecordWorkspace RecoveryRecord = "workspace"
+)
 
 // Resource is the name of the container, or the ID of the EC2 instance, that
 // the worker runs in. It tells a session's workers on one target apart. A bare
