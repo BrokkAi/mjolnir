@@ -71,6 +71,17 @@ func TestAnExportPreconditionFailureCarriesTheRefusalExitCode(t *testing.T) {
 		t.Fatalf("missing remote = %v", pushError(checkpoint.PushBranchErrorNoRemote{}))
 	}
 
+	// A remote branch with commits the session lacks is a refusal the
+	// caller reads without Git's output, which goes to standard error for
+	// the daemon's log.
+	const gitOutput = "push the session branch: ! [rejected] HEAD -> work (fetch first) error: failed to push some refs to '/home/private/origin.git'"
+	var behind exportRefused
+	if !errors.As(pushError(checkpoint.PushBranchErrorNonFastForward{Remote: "origin", Branch: "work", Err: errors.New(gitOutput)}), &behind) ||
+		behind.message != `branch "work" on remote "origin" already has commits that are not in this session; choose a different branch name or reconcile the remote branch` ||
+		behind.diagnostic != gitOutput {
+		t.Fatalf("a push behind the remote branch = %#v", behind)
+	}
+
 	// A push that actually ran and failed is not a refusal; it stays an
 	// ordinary error so the daemon reports it as a failure.
 	failed := pushError(checkpoint.PushBranchErrorFailed{Err: errors.New("git exploded")})

@@ -1655,11 +1655,7 @@ func BuildLegacySubagentPrompt(ctx context.Context, backend SubagentBackend, par
 		}
 		content, err := backend.ReadContextFile(ctx, parentSessionID, sourceRange.File)
 		if err != nil {
-			var exportErr ExportError
-			if errors.As(err, &exportErr) {
-				return "", ApiFailureFromExportError(ctx, exportErr)
-			}
-			return "", ApiFailureFromError(ctx, err)
+			return "", exportFailure(ctx, err)
 		}
 		if !utf8.Valid(content) {
 			return "", ApiFailureBadRequest(fmt.Sprintf("source file %s is not UTF-8 text", sourceRange.File)) //l10n:ignore reply to a legacy worker's spawn request

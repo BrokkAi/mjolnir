@@ -6251,12 +6251,14 @@ func (b *PushedBranch) UnmarshalJSON(data []byte) error {
 }
 
 // PushBranchError is why a session branch could not be pushed: a
-// PushBranchErrorNoRemote, PushBranchErrorInvalidBranch or
+// PushBranchErrorNoRemote, PushBranchErrorInvalidBranch,
+// PushBranchErrorNotInRepository, PushBranchErrorNonFastForward or
 // PushBranchErrorFailed.
 //
-// A missing remote is separated from a failed push because it is the one
-// outcome the caller can fix without looking at Git's output: nothing was
-// attempted, and configuring a remote makes the same call work.
+// A missing remote and a remote branch that moved on are separated from a
+// failed push because the caller can act on them without reading Git's
+// output: configuring a remote, or choosing another branch name or
+// reconciling the remote branch, makes the same call work.
 //
 //sumtype:decl
 type PushBranchError interface {
@@ -6275,6 +6277,15 @@ type PushBranchErrorInvalidBranch string
 // repository, so it has no branch to push.
 type PushBranchErrorNotInRepository struct{}
 
+// PushBranchErrorNonFastForward: the remote refused the push because its
+// branch has commits the session's HEAD does not contain. Err is Git's
+// failure, for a log; Error names only the branch and the remote.
+type PushBranchErrorNonFastForward struct {
+	Remote string
+	Branch string
+	Err    error
+}
+
 // PushBranchErrorFailed is any other failure (Rust: From<anyhow::Error>).
 type PushBranchErrorFailed struct {
 	Err error
@@ -6283,6 +6294,7 @@ type PushBranchErrorFailed struct {
 func (PushBranchErrorNoRemote) isPushBranchError()        {}
 func (PushBranchErrorInvalidBranch) isPushBranchError()   {}
 func (PushBranchErrorNotInRepository) isPushBranchError() {}
+func (PushBranchErrorNonFastForward) isPushBranchError()  {}
 func (PushBranchErrorFailed) isPushBranchError()          {}
 
 func (PushBranchErrorNoRemote) Error() string        { return "no push remote configured" }
@@ -6290,8 +6302,13 @@ func (PushBranchErrorNotInRepository) Error() string { return notInGitRepository
 func (e PushBranchErrorInvalidBranch) Error() string {
 	return gitRustDebugString(string(e)) + " is not a valid branch name"
 }
-func (e PushBranchErrorFailed) Error() string { return e.Err.Error() }
-func (e PushBranchErrorFailed) Unwrap() error { return e.Err }
+func (e PushBranchErrorNonFastForward) Error() string {
+	return fmt.Sprintf("branch %s on remote %s already has commits that are not in this session; choose a different branch name or reconcile the remote branch",
+		gitRustDebugString(e.Branch), gitRustDebugString(e.Remote))
+}
+func (e PushBranchErrorNonFastForward) Unwrap() error { return e.Err }
+func (e PushBranchErrorFailed) Error() string         { return e.Err.Error() }
+func (e PushBranchErrorFailed) Unwrap() error         { return e.Err }
 
 // PushBranch pushes the session's current HEAD to `branch` on the
 // repository's push remote.
@@ -6323,15 +6340,51 @@ func PushBranch(runner GitCommandRunner, repository string, branch string) (Push
 	if failure != nil {
 		return PushedBranch{}, failure
 	}
-	refspec := "HEAD:refs/heads/" + branch
-	pushed, err := runGit(runner, repository, []string{"push", remote, refspec}, nil)
+	destination := "refs/heads/" + branch
+	// --porcelain reports each ref's outcome on standard output in a fixed
+	// form, which is how a rejected ref is told from any other failure.
+	pushed, err := runner.Run(repository, &GitCommand{
+		Arguments: []string{"push", "--porcelain", remote, "HEAD:" + destination},
+		Env:       [][2]string{{"LC_ALL", "C"}},
+	})
 	if err != nil {
 		return PushedBranch{}, PushBranchErrorFailed{Err: err}
 	}
 	if pushed.Status != 0 {
-		return PushedBranch{}, PushBranchErrorFailed{Err: gitFailure("push the session branch", &pushed)}
+		failure := gitFailure("push the session branch", &pushed)
+		// --porcelain moves each ref's outcome from standard error to here.
+		if report := strings.TrimSpace(gitFromUTF8Lossy(pushed.Stdout)); report != "" {
+			failure = fmt.Errorf("%w\n%s", failure, report)
+		}
+		if pushRejectedAsBehind(pushed.Stdout, destination) {
+			return PushedBranch{}, PushBranchErrorNonFastForward{Remote: remote, Branch: branch, Err: failure}
+		}
+		return PushedBranch{}, PushBranchErrorFailed{Err: failure}
 	}
 	return PushedBranch{Remote: remote, Branch: branch}, nil
+}
+
+// pushRejectedAsBehind is whether `git push --porcelain` reports that it
+// rejected destination because the remote has commits the push does not
+// contain: `!<TAB><source>:<destination><TAB>[rejected] (non-fast-forward)`,
+// or `(fetch first)` when those commits are not in the local repository
+// either. A `[remote rejected]` line, such as a declining hook, is not this.
+func pushRejectedAsBehind(stdout []byte, destination string) bool {
+	for _, line := range strings.Split(string(stdout), "\n") {
+		fields := strings.Split(strings.TrimRight(line, "\r"), "\t")
+		if len(fields) < 3 || fields[0] != "!" {
+			continue
+		}
+		_, to, found := strings.Cut(fields[1], ":")
+		if !found || to != destination {
+			continue
+		}
+		switch fields[2] {
+		case "[rejected] (non-fast-forward)", "[rejected] (fetch first)":
+			return true
+		}
+	}
+	return false
 }
 
 // pushRemote is the remote a push goes to: the configured default, else

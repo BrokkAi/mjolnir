@@ -407,7 +407,7 @@ func TestAStoppedSessionsPatchExportReadsItsCheckpointEvenWithALocator(t *testin
 	record.State = core.SessionStateStopped
 	record.Target = core.TargetLocatorLocalBare{WorkerRoot: "/nonexistent/worker-root"}
 	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedExports{record: record})
-	_, err := backend.ExportPatch(t.Context(), "stopped-1")
+	_, err := backend.exportPatch(t.Context(), "stopped-1")
 	reason, refused := exportErrorReason(t, err)
 	if !refused {
 		t.Fatalf("expected a refusal naming the missing checkpoint, got %#v", err)
@@ -418,7 +418,7 @@ func TestAStoppedSessionsPatchExportReadsItsCheckpointEvenWithALocator(t *testin
 	if strings.Contains(reason, "bundle") {
 		t.Errorf("%s", reason)
 	}
-	_, err = backend.ExportPatch(t.Context(), "unknown")
+	_, err = backend.exportPatch(t.Context(), "unknown")
 	reason, refused = exportErrorReason(t, err)
 	if !refused {
 		t.Fatalf("expected a refusal, got %#v", err)
@@ -501,7 +501,7 @@ func TestAStoppedSessionsBundleExportReadsItsStoredCheckpoint(t *testing.T) {
 		EventFrontier: 0,
 	}
 	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedExports{record: record})
-	_, err := backend.Bundle(t.Context(), "stopped-1")
+	_, err := backend.bundle(t.Context(), "stopped-1")
 	reason, refused := exportErrorReason(t, err)
 	if !refused {
 		t.Fatalf("expected the stored checkpoint to be read, got %#v", err)
