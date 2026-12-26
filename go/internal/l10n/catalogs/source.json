@@ -27631,11 +27631,6 @@
         "internal/cli/daemon.go"
       ]
     },
-    "restore failed: %v": {
-      "in": [
-        "internal/server/server_api_sessions.go"
-      ]
-    },
     "restored %s into %s": {
       "in": [
         "internal/cli/api_commands.go"

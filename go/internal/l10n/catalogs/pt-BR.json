@@ -5894,7 +5894,6 @@
     "restarting the Mjolnir daemon": "reinício do daemon do Mjolnir",
     "restore": "restaurar",
     "restore account login environment for the daemon: %w": "restaurar o ambiente de login da conta para o daemon: %w",
-    "restore failed: %v": "a restauração falhou: %v",
     "restored %s into %s": "%s restaurado em %s",
     "restoring archived session": "restauração da sessão arquivada",
     "restrict daemon log permissions %s: %w": "restringir as permissões do log do daemon %s: %w",
