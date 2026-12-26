@@ -561,7 +561,7 @@ func TestMoveMuseAutoReviewMountChanges(t *testing.T) {
 		d, g := begin(t, true, false, false, "nitro")
 		refuse(t, d, g)
 		w := resumeWizard(d)
-		wzContains(t, museReviewText(d), "/opt/cache → /mnt/cache")
+		wzContains(t, museReviewText(d), "The session starts without these:")
 		if !w.form.IsEnabled(WizardControlReviewAttachments) || w.form.IsEnabled(WizardControlAdd) {
 			t.Fatalf("Review must remove saved directories and add none: list %t, add %t", w.form.IsEnabled(WizardControlReviewAttachments), w.form.IsEnabled(WizardControlAdd))
 		}

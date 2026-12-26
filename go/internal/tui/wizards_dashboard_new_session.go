@@ -592,8 +592,11 @@ func (d *DashboardState) museWorkspaceConflicts(wizard *NewWizard) []string {
 	return conflicts
 }
 
-// leftOutMountsWarnings names the directories the launch leaves out, one
-// sentence for each thing that happens to them; none when it sends them all.
+// leftOutMountsWarnings names the directories the session starts without, one
+// sentence for each thing that happens to them; none when it gets them all.
+//
+// A Resume or Move onto Nitro sends the directories it keeps, so they stay on
+// the session's record for a later Move, but the sandbox starts without them.
 //
 // A bare target also leaves out what an existing session has saved, whatever
 // the draft now lists. A Move removes those from the session. Resume keeps
@@ -607,9 +610,12 @@ func (d *DashboardState) leftOutMountsWarnings(wizard WizardDraft) []string {
 		}
 		return paths
 	}
-	_, leftOut := d.launchMounts(wizard)
+	sent, leftOut := d.launchMounts(wizard)
 	without := sources(leftOut)
 	target := d.config.Get().Targets[wizard.TargetID(d)]
+	if target != nil && !core.OffersAttachedDirectories(target) {
+		without = append(without, sources(sent)...)
+	}
 	if resume, ok := wizard.(*ResumeWizard); ok && !resume.StartsNewSession() && target != nil && core.IsBareProjectTarget(target) {
 		if record := d.SessionRecord(resume.sessionID); record != nil {
 			saved := sources(record.AdditionalMounts)
