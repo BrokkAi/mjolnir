@@ -221,6 +221,10 @@ func bareMoveFixture(t *testing.T, dir string, executor core.CommandExecutor) (*
 	session.LastProfile = "codex"
 	session.TargetTemplateID = "podman"
 	session.AdditionalMounts = []core.AdditionalMount{{Source: dir, Destination: "/attached", Access: core.MountAccessRo}}
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("b", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	runtimeSettings := core.TargetRuntimeSettingsFromTemplate(config.Targets["podman"])
+	runtimeSettings.ContainerSettings = &core.ContainerSettings{AdditionalMounts: session.AdditionalMounts}
+	session.TargetRuntime = &runtimeSettings
 	requireNoError(t, store.SaveSession(&session))
 	controller := Controller{Config: config, State: core.NewStateState()}
 	controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
@@ -303,6 +307,20 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 			t.Errorf("without directories on %s: %v", tc.target, err)
 		}
 	}
+	t.Run("reconfigured-podman", func(t *testing.T) {
+		controller.Config.Targets["podman"] = controller.Config.Targets["nitro"]
+		selection := core.MoveSelection{SessionID: session.ID, TargetTemplateID: &session.TargetTemplateID, ProfileID: &profile}
+		resolved, err := controller.ResolveMoveEnvironment(&session, selection, nil, nil)
+		requireNoError(t, err)
+		if !resolved.InPlace {
+			t.Fatal("profile-only Move should keep the live Podman container")
+		}
+		_, err = controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, remote, nil)
+		reason, _ := core.WorkspaceLaunchRefusal(core.HarnessKindMuse, nil, true)
+		if err == nil || err.Error() != reason.English() {
+			t.Errorf("live directories: %v", err)
+		}
+	})
 }
 
 // A Move that only resizes a running session's container offers to replace the

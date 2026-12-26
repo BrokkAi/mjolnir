@@ -546,6 +546,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	config.Subagents.Primary = []core.SubagentChoice{{Model: "available-model"}}
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "nitro"}, ContainerTemplate: core.ContainerTemplate{Image: "test"}}
+	config.Targets["reconfigured"] = config.Targets["nitro"]
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -559,6 +560,17 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	session.BundleID = "single"
 	session.AdditionalMounts = []core.AdditionalMount{{Source: root, Destination: "/extra", Access: core.MountAccessRo}}
 	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	// The template changed to Nitro while this Podman container was running.
+	live := session
+	live.ID = "selection-live"
+	live.TargetTemplateID = "reconfigured"
+	live.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("b", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	recorded := core.TargetRuntimeSettingsFromTemplate(config.Targets["podman"])
+	recorded.ContainerSettings = &core.ContainerSettings{AdditionalMounts: live.AdditionalMounts, ResourceAllocation: live.ResourceAllocation}
+	live.TargetRuntime = &recorded
+	if err := store.SaveSession(&live); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := controller.ControllerLoad()
@@ -651,10 +663,15 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 		{name: "nitro", target: "nitro"},
 		{name: "localhost", target: "localhost"},
 		{name: "resize retaining directories", target: "podman", size: core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}},
+		{name: "reconfigured-podman", target: live.TargetTemplateID},
 	} {
 		t.Run("move-"+tc.name, func(t *testing.T) {
+			id := session.ID
+			if tc.target == live.TargetTemplateID {
+				id = live.ID
+			}
 			target := tc.target
-			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, ResourceAllocation: tc.size}
+			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &id, TargetTemplateID: &target, ResourceAllocation: tc.size}
 			if target != "localhost" {
 				if got, err := state.SelectProviderProfile(t.Context(), req); err != nil || (got != "muse-native" && !(target == "nitro" && got == acp)) {
 					t.Errorf("move draw = %q, %v", got, err)
@@ -662,7 +679,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 			}
 			req.ProfileID = &acp
 			got, err := state.SelectProviderProfile(t.Context(), req)
-			if target != "podman" {
+			if target == "localhost" || target == "nitro" {
 				if err != nil || got != acp {
 					t.Fatalf("single root move = %q, %v", got, err)
 				}
