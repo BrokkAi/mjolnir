@@ -227,7 +227,7 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 	if checkout != "" {
 		args = append([]string{"-C", checkout}, args...)
 	}
-	command, err := UnattendedRemoteGit(fetchURL, args, executor)
+	command, err := UnattendedRemoteGit(fetchURL, args, executor, "")
 	if err != nil {
 		return "", fmt.Errorf("could not resolve the default branch from %s: %s", DisplayURL(fetchURL), sanitizeDiagnostic(err.Error(), fetchURL))
 	}
@@ -256,15 +256,15 @@ func probeDefaultBranch(checkout string, repository string, fetchURL string, exe
 }
 
 // UnattendedRemoteGit is a Git command that reaches url, to run through
-// executor with no one present (UnattendedNetworkGit), with GitHub token/CLI
-// authentication scoped to it. url is the URL Git reaches, even when args
-// name a remote; use DisplayURL for diagnostics.
-func UnattendedRemoteGit(url string, args []string, executor CommandExecutor) (CommandSpec, error) {
+// executor with no one present (UnattendedNetworkGitFrom, with configFrom),
+// with GitHub token/CLI authentication scoped to it. url is the URL Git
+// reaches, even when args name a remote; use DisplayURL for diagnostics.
+func UnattendedRemoteGit(url string, args []string, executor CommandExecutor, configFrom string) (CommandSpec, error) {
 	command := NewCommandSpec("git", args)
 	if parsed, ok := parseRustURL(url); ok && parsed.scheme == "https" && parsed.hasHost && parsed.host == "github.com" {
 		command.Args = append([]string{"-c", githubCredentialHelper}, command.Args...)
 	}
-	if err := UnattendedNetworkGit(&command, executor); err != nil {
+	if err := UnattendedNetworkGitFrom(&command, executor, configFrom); err != nil {
 		return CommandSpec{}, err
 	}
 	return command, nil

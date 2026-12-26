@@ -84,7 +84,8 @@ func TestCheckoutDefaultBranchAsksTheRemoteAsAFetchInTheCheckoutDoes(t *testing.
 // gets an environment in which an SSH question fails instead of waiting. An
 // operator's GIT_SSH_COMMAND still replaces the configured command, as it
 // does for Git, and with nothing configured Mjolnir's batch-mode default
-// still applies.
+// still applies. The question is asked of the configuration the Git that
+// reaches the remote reads, which GIT_CONFIG does not change.
 func TestCheckoutDefaultBranchUsesTheConfiguredSSHCommandUnattended(t *testing.T) {
 	root := t.TempDir()
 	bare := filepath.Join(root, "app.git")
@@ -166,6 +167,19 @@ func TestCheckoutDefaultBranchUsesTheConfiguredSSHCommandUnattended(t *testing.T
 		t.Setenv("GIT_SSH_COMMAND", filepath.Join(operatorSSH, "ssh")+" -i operator-key")
 		got := requireReachedWith(t, operatorLog)
 		if want := unattended + "-i operator-key -o SendEnv=GIT_PROTOCOL "; !strings.HasPrefix(got, want) {
+			t.Fatalf("SSH ran as %q, want %q...", got, want)
+		}
+	})
+	t.Run("GIT_CONFIG naming another file does not hide it", func(t *testing.T) {
+		// `git config` reads only the file GIT_CONFIG names; the Git that
+		// reaches the remote does not read it at all.
+		other := filepath.Join(root, "git-config-file")
+		if err := os.WriteFile(other, []byte("[user]\n\tname = Someone Else\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GIT_CONFIG", other)
+		got := requireReachedWith(t, checkoutLog)
+		if want := unattended + "-i checkout-key "; !strings.HasPrefix(got, want) {
 			t.Fatalf("SSH ran as %q, want %q...", got, want)
 		}
 	})

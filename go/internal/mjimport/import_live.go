@@ -59,7 +59,7 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 	if err := initImportScratch(path, scratch); err != nil {
 		return "", err
 	}
-	list, err := core.UnattendedRemoteGit(url, []string{"-C", scratch, "ls-remote", "--", url, "refs/heads/*", "refs/tags/*"}, network)
+	list, err := core.UnattendedRemoteGit(url, []string{"-C", scratch, "ls-remote", "--", url, "refs/heads/*", "refs/tags/*"}, network, path)
 	var out core.CommandOutput
 	if err == nil {
 		out, err = network.ExecuteWithStdin(&list, bytes.NewReader(nil))
@@ -126,7 +126,7 @@ func liveImportBase(path, url, local string, network core.CommandExecutor) (stri
 			slog.Warn("advertised commits still missing after fetch, falling back to the checkout's refs", "repository", path, "source", core.DisplayURL(url))
 			return "", errImportSourceUnavailable
 		}
-		fetch, err := core.UnattendedRemoteGit(url, []string{"-C", scratch, "fetch", "--filter=tree:0", "--no-tags", "--no-write-fetch-head", "--refmap=", "--no-recurse-submodules", "--stdin", "--", url}, network)
+		fetch, err := core.UnattendedRemoteGit(url, []string{"-C", scratch, "fetch", "--filter=tree:0", "--no-tags", "--no-write-fetch-head", "--refmap=", "--no-recurse-submodules", "--stdin", "--", url}, network, path)
 		var result core.CommandOutput
 		if err == nil {
 			result, err = network.ExecuteWithStdin(&fetch, &missing)

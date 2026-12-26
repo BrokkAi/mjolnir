@@ -100,13 +100,28 @@ func fetchSourceCommit(executor core.CommandExecutor, repository string, configu
 		commit,
 	)
 	command := core.NewCommandSpec("git", arguments).WithPurpose("check checkpoint base commit")
-	if err := core.UnattendedNetworkGit(&command, executor); err != nil {
+	// The source is the configured checkout's remote, reached from a scratch
+	// repository: the checkout's SSH settings apply, as to a fetch there.
+	if err := core.UnattendedNetworkGitFrom(&command, executor, existingDirectory(configured.Local)); err != nil {
 		return core.CommandOutput{}, err
 	}
 	if token != nil {
 		command.Env["GH_TOKEN"] = *token
 	}
 	return executor.Execute(&command)
+}
+
+// existingDirectory is path when it names a directory, otherwise empty: a
+// checkout that was moved or deleted no longer decides how Git reaches its
+// remote, and the user's own configuration still does.
+func existingDirectory(path *string) string {
+	if path == nil {
+		return ""
+	}
+	if info, err := os.Stat(*path); err != nil || !info.IsDir() {
+		return ""
+	}
+	return *path
 }
 
 func sourceDoesNotHaveCommit(stderr string) bool {
