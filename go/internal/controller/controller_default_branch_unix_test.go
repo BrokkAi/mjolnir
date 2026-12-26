@@ -87,6 +87,14 @@ func TestCheckoutDefaultBranchAsksTheRemoteAsAFetchInTheCheckoutDoes(t *testing.
 // still applies. The question is asked of the configuration the Git that
 // reaches the remote reads, which GIT_CONFIG does not change.
 func TestCheckoutDefaultBranchUsesTheConfiguredSSHCommandUnattended(t *testing.T) {
+	// t.Setenv restores each variable afterwards; the test, its fixture
+	// fetch included, runs with it unset.
+	for _, name := range []string{"GIT_SSH_COMMAND", "SSH_ASKPASS_REQUIRE"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
 	root := t.TempDir()
 	bare := filepath.Join(root, "app.git")
 	store.TestGit(root, []string{"init", "-q", "--bare", "-b", "release", bare})
@@ -118,13 +126,6 @@ func TestCheckoutDefaultBranchUsesTheConfiguredSSHCommandUnattended(t *testing.T
 	store.TestGit(checkout, []string{"config", "core.sshCommand", filepath.Join(checkoutSSH, "ssh") + " -i checkout-key"})
 	store.TestGit(checkout, []string{"fetch", "-q", "origin"})
 	store.TestGit(checkout, []string{"branch", "-q", "--set-upstream-to", "origin/master"})
-	// t.Setenv restores each variable afterwards; the test runs with it unset.
-	for _, name := range []string{"GIT_SSH_COMMAND", "SSH_ASKPASS_REQUIRE"} {
-		t.Setenv(name, "")
-		if err := os.Unsetenv(name); err != nil {
-			t.Fatal(err)
-		}
-	}
 	for _, log := range []string{checkoutLog, globalLog, operatorLog, defaultLog} {
 		_ = os.Remove(log)
 	}
