@@ -5061,15 +5061,20 @@ func gitScanWorktree(runner GitCommandRunner, checkout string, command *GitComma
 	return output, err
 }
 
+// scanWarning is Git's warning, each line once: a status that compares
+// submodules relays the warnings of the status it runs in each one, which
+// can repeat its own.
 func scanWarning(stderr []byte) string {
 	// Bound only the displayed diagnostic. Every nonblank line counts.
 	const displayLines = 5
 	var problems []string
+	seen := map[string]bool{}
 	omitted := 0
 	for line := range bytes.SplitSeq(stderr, []byte("\n")) {
-		if len(bytes.TrimSpace(line)) == 0 {
+		if len(bytes.TrimSpace(line)) == 0 || seen[string(line)] {
 			continue
 		}
+		seen[string(line)] = true
 		if len(problems) < displayLines {
 			problems = append(problems, string(line))
 		} else {
@@ -5136,7 +5141,7 @@ type trackedChange struct {
 // refused as unreadable before Git runs (unreadableGitFiles). A failure of
 // Git itself is always returned as Git's.
 func gitScanTracked(runner GitCommandRunner, checkout string, command *GitCommand, action string) (trackedScan, error) {
-	if err := unreadableGitFiles(runner, checkout, command.Env, action, false); err != nil {
+	if _, err := unreadableGitFiles(runner, checkout, command.Env, action, false); err != nil {
 		return trackedScan{}, err
 	}
 	return scanTrackedFiles(runner, checkout, command, action)
@@ -5161,33 +5166,24 @@ func scanTrackedFiles(runner GitCommandRunner, checkout string, command *GitComm
 	if err != nil {
 		return trackedScan{}, err
 	}
-	folders := map[string]bool{}
-	for _, found := range entries {
-		path, err := core.FromGitBytes(found.raw)
-		if err != nil {
-			return trackedScan{}, err
-		}
-		if found.hidden && !found.modified {
-			continue
-		}
+	entries = slices.DeleteFunc(entries, func(found *indexEntry) bool { return found.hidden && !found.modified })
+	denied, err := lookUpIndexEntries(checkout, entries, func(found *indexEntry, path string, metadata fs.FileInfo) {
 		if found.gitlink {
 			scan.gitlinks = append(scan.gitlinks, path)
 		}
-		metadata, err := gitWorktreeEntry(checkout, path)
 		switch {
-		case errors.Is(err, fs.ErrPermission):
-			folders[hidingFolder(err)] = true
-		case err != nil:
-			return trackedScan{}, err
 		case metadata == nil:
 			scan.changed = append(scan.changed, trackedChange{path: found.raw, gone: true, submodule: found.gitlink})
 		case found.modified:
 			scan.changed = append(scan.changed, trackedChange{path: found.raw, submodule: found.gitlink && metadata.IsDir()})
 		}
+	})
+	if err != nil {
+		return trackedScan{}, err
 	}
 	warning := scanWarning(output.Stderr)
-	if len(folders) > 0 {
-		return trackedScan{}, &unreadableCheckoutError{Checkout: checkout, Folders: slices.Sorted(maps.Keys(folders)), Problems: warning}
+	if len(denied) > 0 {
+		return trackedScan{}, &unreadableCheckoutError{Checkout: checkout, Folders: slices.Sorted(maps.Keys(denied)), Problems: warning}
 	}
 	slog.Debug("Git scan warning with readable tracked paths", "checkout", checkout, "action", action, "warning", warning)
 	return scan, nil
@@ -5226,6 +5222,52 @@ func scannedIndexEntries(listed []byte, action string) ([]*indexEntry, error) {
 		found.gitlink = found.gitlink || string(mode) == "160000"
 	})
 	return order, err
+}
+
+// lookUpIndexEntries looks up the path of each entry in checkout as Git
+// does (gitWorktreeEntry), and passes what is there, or nil for nothing, to
+// found when it is not nil. A path behind a folder that refuses the lookup
+// is not passed. denied names each such folder, from checkout, with the
+// first path it hid and why, which Git's scans do not say when they skip
+// every path behind one. Any other failure is returned at once.
+func lookUpIndexEntries(checkout string, entries []*indexEntry, found func(entry *indexEntry, path string, metadata fs.FileInfo)) (denied map[string]string, err error) {
+	denied = map[string]string{}
+	for _, entry := range entries {
+		path, err := core.FromGitBytes(entry.raw)
+		if err != nil {
+			return nil, err
+		}
+		metadata, err := gitWorktreeEntry(checkout, path)
+		switch {
+		case errors.Is(err, fs.ErrPermission):
+			if folder := hidingFolder(err); denied[folder] == "" {
+				cause := err
+				if lookup, ok := errors.AsType[*fs.PathError](err); ok {
+					cause = lookup.Err
+				}
+				denied[folder] = fmt.Sprintf("%s: %v", path, cause)
+			}
+		case err != nil:
+			return nil, err
+		case found != nil:
+			found(entry, path, metadata)
+		}
+	}
+	return denied, nil
+}
+
+// deniedRefusal is the refusal of checkout that names each folder in
+// denied (lookUpIndexEntries) with its line, or nil when there is none.
+func deniedRefusal(checkout string, denied map[string]string) *unreadableCheckoutError {
+	if len(denied) == 0 {
+		return nil
+	}
+	folders := slices.Sorted(maps.Keys(denied))
+	problems := make([]string, 0, len(folders))
+	for _, folder := range folders {
+		problems = append(problems, denied[folder])
+	}
+	return &unreadableCheckoutError{Checkout: checkout, Folders: folders, Problems: strings.Join(problems, "\n")}
 }
 
 // indexRecords calls visit with the tag, mode and path of each record of
@@ -5301,14 +5343,23 @@ var submoduleStatus = []string{
 // asked in turn, as status asks it, untracked files included. After a
 // warning every one is asked, even once a change is found, so a refusal
 // names each folder Git cannot read in any of them, and a change does not
-// hide a folder Git cannot read.
+// hide a folder Git cannot read: both are returned.
+//
+// Where Git refuses the metadata of a submodule below checkout, or
+// checkout's own tracked scan, it cannot compare that tree, so no status
+// runs in it: the tracked paths of every checkout the metadata check reached
+// are looked up instead (unreadableTrackedFolders). That refusal names every
+// folder there that hides a tracked path Git looks up, and nothing below a
+// submodule whose .git Git cannot read; no change in that tree is reported.
 func statusDirty(runner GitCommandRunner, checkout string, arguments []string, untracked bool, action string) (bool, error) {
-	if err := unreadableGitFiles(runner, checkout, nil, action, true); err != nil {
-		return false, err
+	walked, err := unreadableGitFiles(runner, checkout, nil, action, true)
+	if err != nil {
+		return false, unreadableTrackedFolders(runner, checkout, walked, err, action)
 	}
 	scan, err := scanTrackedFiles(runner, checkout, &GitCommand{Arguments: arguments}, action)
 	if err != nil {
-		return false, err
+		// The scan looked up every tracked path of checkout itself.
+		return false, unreadableTrackedFolders(runner, checkout, walked[1:], err, action)
 	}
 	dirty := len(bytes.TrimSpace(scan.Stdout)) != 0 || len(scan.changed) != 0
 	if len(bytes.TrimSpace(scan.Stderr)) == 0 {
@@ -5334,9 +5385,41 @@ func statusDirty(runner GitCommandRunner, checkout string, arguments []string, u
 		}
 	}
 	if unreadable != nil {
-		return false, unreadable
+		return dirty, unreadable
 	}
 	return dirty, nil
+}
+
+// unreadableTrackedFolders is err, and when err is a refusal from Git, that
+// refusal together with the folders that hide a tracked path in each of
+// checkouts, all in root (unreadableTogether). Nothing here compares the
+// index with the disk: each path the index lists is looked up, as Git's
+// scans look it up after a warning, except one marked skip-worktree or
+// assume-unchanged, which they do not look up.
+func unreadableTrackedFolders(runner GitCommandRunner, root string, checkouts []string, err error, action string) error {
+	unreadable, ok := errors.AsType[*unreadableCheckoutError](err)
+	if !ok {
+		return err
+	}
+	for _, checkout := range checkouts {
+		listing, err := gitScanWorktree(runner, checkout, &GitCommand{Arguments: []string{"ls-files", "-v", "--stage", "-z"}}, action)
+		if err != nil {
+			return err
+		}
+		entries, err := scannedIndexEntries(listing.Stdout, action)
+		if err != nil {
+			return err
+		}
+		entries = slices.DeleteFunc(entries, func(entry *indexEntry) bool { return entry.hidden })
+		denied, err := lookUpIndexEntries(checkout, entries, nil)
+		if err != nil {
+			return err
+		}
+		if unreadable, err = unreadableTogether(root, unreadable, deniedRefusal(checkout, denied)); err != nil {
+			return err
+		}
+	}
+	return unreadable
 }
 
 // unsearchableFolders names, for each path that cannot be looked up, the
@@ -5506,11 +5589,11 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 	}
 	// The stages of a path are adjacent. Keep only candidates, once we
 	// know none of their stages is a gitlink.
-	var candidates [][]byte
+	var candidates []*indexEntry
 	var entry indexEntry
 	keep := func() {
 		if entry.raw != nil && !entry.gitlink && (scanErr != nil || entry.hidden || changed[string(entry.raw)]) {
-			candidates = append(candidates, entry.raw)
+			candidates = append(candidates, &indexEntry{raw: entry.raw})
 		}
 	}
 	err = indexRecords(listing.Stdout, action, func(tag, mode, raw []byte) {
@@ -5526,52 +5609,28 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 	}
 	keep()
 	var found []string
-	denied := map[string]string{}
-	for _, raw := range candidates {
-		path, err := core.FromGitBytes(raw)
-		if err != nil {
-			return nil, err
-		}
-		metadata, err := gitWorktreeEntry(checkout, path)
-		switch {
-		case errors.Is(err, fs.ErrPermission):
-			if folder := hidingFolder(err); denied[folder] == "" {
-				cause := err
-				if lookup, ok := errors.AsType[*fs.PathError](err); ok {
-					cause = lookup.Err
-				}
-				denied[folder] = fmt.Sprintf("%s: %v", path, cause)
-			}
-			continue
-		case err != nil:
-			return nil, fmt.Errorf("look for a repository in place of a tracked file: %w", err)
-		}
+	denied, err := lookUpIndexEntries(checkout, candidates, func(_ *indexEntry, path string, metadata fs.FileInfo) {
 		if repositoryInPlaceOfFile(checkout, path, metadata) {
 			found = append(found, path+"/")
 		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("look for a repository in place of a tracked file: %w", err)
 	}
 	refusal, _ := errors.AsType[*unreadableCheckoutError](scanErr)
-	var problems []string
 	if refusal != nil {
 		for _, folder := range refusal.Folders {
 			delete(denied, folder)
-		}
-		if refusal.Problems != "" {
-			problems = append(problems, refusal.Problems)
 		}
 	}
 	if len(denied) == 0 {
 		return found, scanErr
 	}
-	folders := slices.Sorted(maps.Keys(denied))
-	for _, folder := range folders {
-		problems = append(problems, denied[folder])
+	unreadable, err := unreadableTogether(checkout, refusal, deniedRefusal(checkout, denied))
+	if err != nil {
+		return nil, err
 	}
-	if refusal != nil {
-		folders = append(folders, refusal.Folders...)
-		slices.Sort(folders)
-	}
-	return found, &unreadableCheckoutError{Checkout: checkout, Folders: folders, Problems: strings.Join(problems, "\n")}
+	return found, unreadable
 }
 
 // repositoryInPlaceOfFile is whether a repository stands at the tracked
