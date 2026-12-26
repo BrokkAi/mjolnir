@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -676,7 +675,7 @@ func submitPromptHistory(ctx context.Context, label string, item queuedPromptHis
 
 // EnqueueUserPrompt accepts history without waiting for the database writer.
 func EnqueueUserPrompt(sessionID, commandID, text string) {
-	if strings.TrimSpace(text) == "" {
+	if core.VisibleTextBlank(text) {
 		return
 	}
 	err := submitPromptHistory(context.Background(), "record_user_prompt", queuedPromptHistory{

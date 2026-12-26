@@ -178,6 +178,15 @@ func TestAbandonedPromptDeduplicationUsesTheLatestRowAndKeepsDeliveredDedupe(t *
 
 	dtOK(t, recordPromptTextTo(database, "session-2", "project-1", nil, " \n\t "))
 	dtEqual(t, len(dtMust(sessionPromptsFrom(context.Background(), database, "session-2"))), 0)
+
+	// Recall puts a prompt back in the composer, so history keeps it as
+	// written, controls included, and skips one that draws nothing.
+	written := "rename \x1b[31mred\x1b[0m\rto \u05e9\u200f.txt"
+	dtOK(t, recordUserPromptTo(database, "session-2", "cmd-3", written))
+	dtOK(t, recordUserPromptTo(database, "session-2", "cmd-4", "\x1b[0m\u202c"))
+	dtOK(t, recordPromptTextTo(database, "session-2", "project-1", nil, "\x1b]0;title\x07"))
+	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(context.Background(), database, "session-2"))), []string{written})
+	dtEqual(t, dtPromptTexts(dtMust(searchPromptsFrom(database, "session-2", "project-1", core.HistoryScopeSession, "rename"))), []string{written})
 }
 
 func TestRebindingASessionMovesItsPromptHistoryToTheNewBundle(t *testing.T) {

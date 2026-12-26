@@ -818,7 +818,7 @@ func TranscriptBodyWords(body TranscriptBody) *l10n.Message {
 			return body.Words
 		}
 	case TranscriptBodyUser:
-		if body.Words != nil && SanitizeTerminalText(body.Words.English()) == MaterializedContentText(body.Content) {
+		if body.Words != nil && body.Words.English() == MaterializedContentText(body.Content) {
 			return body.Words
 		}
 	default:
@@ -1809,8 +1809,8 @@ func SanitizeTerminalText(text string) string {
 
 // VisibleTextBlank says whether text draws nothing but white space: it is
 // empty once SanitizeTerminalText removes escape sequences and controls. It
-// decides which agent message is "the last one with text", so a message that
-// only resets a colour never stands in for the reply before it.
+// decides which agent message or prompt is "the last one with text", so a
+// message that only resets a colour never stands in for the one before it.
 func VisibleTextBlank(text string) bool {
 	return strings.TrimSpace(SanitizeTerminalText(text)) == ""
 }
@@ -1887,6 +1887,11 @@ func consumeStringBody(chars []rune, i int) (int, bool) {
 	return i, false
 }
 
+// MaterializedContentText is the text of stored prompt content blocks exactly
+// as the user wrote it, without Mjolnir's hidden context. It is data: agents,
+// reviewers, the classifiers and prompt history read it, so it keeps escape
+// sequences and controls. Code that draws it, and the history index, apply
+// SanitizeTerminalText to the joined text, as for MaterializedChunksText.
 func MaterializedContentText(content []json.RawMessage) string {
 	texts := make([]string, 0, len(content))
 	for _, value := range content {
@@ -1970,17 +1975,17 @@ func materializedValueText(value json.RawMessage) string {
 	var block acp.ContentBlock
 	if err := json.Unmarshal(value, &block); err == nil {
 		if text, ok := ContentBlockText(&block); ok {
-			return SanitizeTerminalText(text)
+			return text
 		}
 	}
 	if text, ok := transcriptParse(value).(string); ok {
-		return SanitizeTerminalText(text)
+		return text
 	}
 	encoded, err := transcriptNormalizeValue(value)
 	if err != nil {
-		return SanitizeTerminalText("[content]")
+		return "[content]"
 	}
-	return SanitizeTerminalText(string(encoded))
+	return string(encoded)
 }
 
 // ToolStatusOf maps an ACP tool call status. (Rust tool_status; renamed

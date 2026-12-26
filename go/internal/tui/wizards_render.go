@@ -1248,8 +1248,8 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		entryWidth := max(body.Dx()-4, 0)
 		for index, entry := range view.queuedEntries {
 			text := l10n.T("[empty command]")
-			if strings.TrimSpace(entry.Text) != "" {
-				text = strings.ReplaceAll(entry.Text, "\n", " ")
+			if visible := core.SanitizeTerminalText(entry.Text); strings.TrimSpace(visible) != "" {
+				text = strings.ReplaceAll(visible, "\n", " ")
 			}
 			attachmentNote := ""
 			if count := len(entry.Attachments); count > 0 {
@@ -1270,7 +1270,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			case core.QueuedCommandKindSetConfig:
 				config, text = true, core.ConfigCommandText(command.Key, command.Value)
 			default:
-				text = core.MaterializedContentText(wizardsContentRaw(entry.Content))
+				text = core.SanitizeTerminalText(core.MaterializedContentText(wizardsContentRaw(entry.Content)))
 			}
 			flattened := strings.ReplaceAll(text, "\n", " ")
 			switch {
