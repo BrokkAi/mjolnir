@@ -7893,7 +7893,16 @@ for line in sys.stdin:
 		case <-poll.C:
 		}
 	}
-	mustWrite(t, source, "new")
+	replacement := filepath.Join(dir, "replacement")
+	mustWrite(t, replacement, "new")
+	var mu sync.Mutex
+	var sourceRead bool
+	readSource := func() (core.GithubConfig, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		sourceRead = true
+		return github, nil
+	}
 	var previous string
 	deliver := func(_ context.Context, token *string) error {
 		data, err := os.ReadFile(installed)
@@ -7907,7 +7916,7 @@ for line in sys.stdin:
 	var pushErr error
 	go func() {
 		defer close(pushed)
-		pushErr = registry.DeliverGithubToken(ctx, SessionID, github, deliver)
+		pushErr = registry.DeliverGithubToken(ctx, SessionID, readSource, deliver)
 	}()
 	// Release the pass only once the push has queued or bypassed its turn.
 waiting:
@@ -7925,6 +7934,13 @@ waiting:
 		case <-poll.C:
 		}
 	}
+	// Change only the settings while the push waits. The original file still contains old.
+	mu.Lock()
+	if sourceRead {
+		t.Error("push read the settings before the sync pass released its turn")
+	}
+	github.SessionTokenPath = &replacement
+	mu.Unlock()
 	mustWrite(t, filepath.Join(dir, "release"), "")
 	outcomes := <-pass
 	<-pushed

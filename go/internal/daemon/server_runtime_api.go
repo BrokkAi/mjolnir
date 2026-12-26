@@ -153,6 +153,10 @@ type ExportRuntime interface {
 	SetReviewBaseline(ctx context.Context, sessionID string, commit string, path *string) (any, error)
 	// (Rust provides a default body.)
 	SubagentConfig() core.SubagentConfig
+	// GithubConfig is the daemon's current `[github]` settings: the source of
+	// each session's GitHub token. A sync target built from other settings is
+	// no longer current (pollableWorkerInputs.sessionConfigIsCurrent).
+	GithubConfig() (core.GithubConfig, error)
 	// (Rust provides a default body.)
 	QuotaTelemetry() accounts.QuotaTelemetrySnapshot
 	// (Rust provides a default body.)
@@ -478,6 +482,22 @@ func (r *RuntimeState) SetReviewBaseline(ctx context.Context, sessionID string, 
 }
 
 // Rust: `ExportRuntime::subagent_config`.
+func (r *RuntimeState) GithubConfig() (core.GithubConfig, error) {
+	type answer struct {
+		github core.GithubConfig
+		err    error
+	}
+	read := withOwner(r, func(owner *runtimeStateOwner) answer {
+		// As credentialTargetIsCurrent: a store that could not be loaded
+		// answers nothing.
+		if err := owner.ensureAvailable(); err != nil {
+			return answer{err: err}
+		}
+		return answer{github: owner.controller().Config.Github}
+	})
+	return read.github, read.err
+}
+
 func (r *RuntimeState) SubagentConfig() core.SubagentConfig {
 	return withOwner(r, func(owner *runtimeStateOwner) core.SubagentConfig {
 		config := owner.controller().Config.Subagents
@@ -6746,13 +6766,10 @@ func (a *ApiBackend) writeFile(ctx context.Context, sessionID string, path strin
 // that sync last wrote: a session with no live actor never receives another,
 // and a live one may push before the next sync pass. The token is resolved
 // afresh and delivered in the session's delivery turn, the one a sync pass
-// takes, so a pass that read the previous token cannot overwrite it.
+// takes, so a pass that read the previous token cannot overwrite it. Its
+// source is the daemon's current GitHub settings, read in that turn.
 func (a *ApiBackend) refreshSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, stager targets.ControlWorkerStager) error {
-	config, err := core.ConfigLoad()
-	if err != nil {
-		return err
-	}
-	return a.rejectedLogins.DeliverGithubToken(ctx, sessionID, config.Github, func(ctx context.Context, token *string) error {
+	return a.rejectedLogins.DeliverGithubToken(ctx, sessionID, a.exports.GithubConfig, func(ctx context.Context, token *string) error {
 		return deliverSessionGithubToken(ctx, &a.sessions, sessionID, layout, token, stager)
 	})
 }

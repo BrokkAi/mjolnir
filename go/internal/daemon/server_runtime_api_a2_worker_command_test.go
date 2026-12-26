@@ -386,6 +386,11 @@ type stoppedExports struct {
 	record core.SessionRecord
 }
 
+func (stoppedExports) GithubConfig() (core.GithubConfig, error) {
+	config, err := core.ConfigLoad()
+	return config.Github, err
+}
+
 func (s stoppedExports) SessionRecord(sessionID string) (core.SessionRecord, bool) {
 	if sessionID == s.record.ID {
 		return s.record, true

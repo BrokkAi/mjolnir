@@ -36,21 +36,28 @@ type DeliveryRegistry struct {
 }
 
 // DeliverGithubToken gives a session the GitHub token it should hold now,
-// resolved from github inside the session's delivery turn and handed to
-// deliver, which installs it, or removes the session's copy when it is nil.
-// A failed lookup delivers nothing, as in a sync pass.
+// resolved inside the session's delivery turn and handed to deliver, which
+// installs it, or removes the session's copy when it is nil. readSource gives
+// the GitHub settings that say where the token comes from; it is read inside
+// the turn too, from the owner that also decides whether a sync pass's target
+// is still current, so a push that waited does not use settings replaced
+// meanwhile. A failed read or lookup delivers nothing, as in a sync pass.
 //
 // A sync pass resolves and delivers inside the same turn, so whichever of the
 // two runs second resolves afresh and delivers last: a pass that read the
 // previous token cannot overwrite this one. A delivery through the session's
 // actor is queued there before the turn ends, and the actor runs its jobs in
 // order, so that order holds even when a waiter gives up.
-func (r *DeliveryRegistry) DeliverGithubToken(ctx context.Context, sessionID string, github core.GithubConfig, deliver func(ctx context.Context, token *string) error) error {
+func (r *DeliveryRegistry) DeliverGithubToken(ctx context.Context, sessionID string, readSource func() (core.GithubConfig, error), deliver func(ctx context.Context, token *string) error) error {
 	turn, err := r.deliveries.Enter(ctx, sessionID)
 	if err != nil {
 		return err
 	}
 	defer turn.Release()
+	github, err := readSource()
+	if err != nil {
+		return err
+	}
 	token, err := GithubTokenForSession(ctx, sessionID, github)
 	if err != nil {
 		return err
