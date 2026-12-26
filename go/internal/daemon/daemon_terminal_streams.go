@@ -269,7 +269,7 @@ func (s *loginStream) Close() {
 }
 
 func (r *RuntimeState) streamAdoption(ctx context.Context, request client.RecoveryAdoptionRequest, localizer l10n.Localizer, output async.MpscSender[*ndjsonLineLine], cancellation *adoptionCancellation) {
-	progress, waiting := async.NewWatch[*[]string](nil)
+	progress, waiting := async.NewWatch[*[]l10n.Message](nil)
 	defer waiting.Close()
 	installed, installation := async.NewOneshot[controller.AdoptionPublication]()
 	defer installation.Drop()
@@ -338,7 +338,7 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 	}()
 	installing := true
 	waitingOpen := true
-	var previousBlockers *[]string
+	var previousBlockers *[]l10n.Message
 	for finished := false; !finished; {
 		// Finished work comes first, as Rust's select is biased.
 		select {
@@ -400,7 +400,11 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 			default:
 				destroyCommand = &prepared.command
 			}
-			line := ndjsonLine(client.AdoptionEventWaiting{Blockers: *blockers, DestroyCommand: destroyCommand}, nil)
+			texts := make([]string, len(*blockers))
+			for i, message := range *blockers {
+				texts[i] = message.In(localizer)
+			}
+			line := ndjsonLine(client.AdoptionEventWaiting{Blockers: texts, DestroyCommand: destroyCommand}, nil)
 			sendCtx, stopSending := contextEndedBy(ctx, cancellation.token)
 			if output.Send(sendCtx, line) != nil {
 				line.acknowledged.Drop()
@@ -449,12 +453,11 @@ func (r *RuntimeState) streamAdoption(ctx context.Context, request client.Recove
 	sendAdoptionResult(ctx, output, cancellation.token, event, adopted.Admission, nil)
 }
 
-// blockersEqual is `Option<Vec<String>>` equality.
-func blockersEqual(a, b *[]string) bool {
+func blockersEqual(a, b *[]l10n.Message) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return slices.Equal(*a, *b)
+	return slices.EqualFunc(*a, *b, func(x, y l10n.Message) bool { return x.English() == y.English() })
 }
 
 // contextEndedBy is a context that ends with parent or with other.

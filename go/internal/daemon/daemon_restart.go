@@ -154,13 +154,21 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 			slog.Info("retired a Restart cancelled before daemon replacement", "session_id", sessionID)
 			continue
 		}
-		currentState := withOwner(r, func(owner *runtimeStateOwner) *core.SessionState {
-			if record := owner.controller().State.Sessions.GetShared(sessionID); record != nil {
-				state := record.State
-				return &state
+		type current struct {
+			state           *core.SessionState
+			containerTarget bool
+		}
+		observed := withOwner(r, func(owner *runtimeStateOwner) current {
+			controller := owner.controller()
+			record := controller.State.Sessions.GetShared(sessionID)
+			if record == nil {
+				return current{}
 			}
-			return nil
+			state := record.State
+			template, ok := controller.Config.Targets[record.TargetTemplateID]
+			return current{state: &state, containerTarget: ok && core.IsContainerTarget(template)}
 		})
+		currentState := observed.state
 		if intent.Automatic && intent.Phase == store.SessionRestartPhaseStopping &&
 			currentState != nil && (*currentState == core.SessionStateRunning || *currentState == core.SessionStateDisconnected) {
 			if err := store.FinishSessionRestart(sessionID, intent.OperationID); err != nil {
@@ -169,7 +177,7 @@ func (r *RuntimeState) recoverRestarts(ctx context.Context, intents []store.Sess
 			slog.Info("cancelled an unstarted legacy automatic container recreation", "session_id", sessionID)
 			continue
 		}
-		superseded := restartIntentWasSuperseded(currentState, intent.Phase)
+		superseded := restartIntentWasSuperseded(currentState, intent.Phase, observed.containerTarget)
 		if superseded && intent.ContainerUpgrade == nil {
 			if err := store.CancelSessionRestart(sessionID); err != nil {
 				return nil, err
@@ -870,12 +878,32 @@ func restartCheckpointMatches(record *core.SessionRecord, intent *store.SessionR
 	}
 }
 
-func restartIntentWasSuperseded(state *core.SessionState, phase store.SessionRestartPhase) bool {
+// restartIntentWasSuperseded reports whether a later lifecycle, or the state
+// the session is in now, owns what a recovered Restart intent was for, so
+// startup discards the intent without running it.
+//
+// Only older daemons wrote the Fallback phase, which suspends the session and
+// resumes it elsewhere. Startup cleanup owns a StartupCleanup session's target
+// whatever its kind, and a suspend would race it. A container session that
+// still has its relay actor (Running, Disconnected, Checkpointing) keeps its
+// container, because Restart never replaces one, and the actor's own recovery
+// reconnects it; refusing would only overwrite its last_error with advice the
+// actor makes moot.
+func restartIntentWasSuperseded(state *core.SessionState, phase store.SessionRestartPhase, containerTarget bool) bool {
 	if state == nil || *state == core.SessionStateParked {
 		return true
 	}
 	if *state == core.SessionStateDestroying && phase != store.SessionRestartPhaseRecreatingContainer {
 		return true
+	}
+	if phase == store.SessionRestartPhaseFallback {
+		switch *state {
+		case core.SessionStateStartupCleanup:
+			return true
+		case core.SessionStateRunning, core.SessionStateDisconnected, core.SessionStateCheckpointing:
+			return containerTarget
+		default:
+		}
 	}
 	return *state == core.SessionStateStopped &&
 		phase != store.SessionRestartPhaseFallback && phase != store.SessionRestartPhaseRecreatingContainer

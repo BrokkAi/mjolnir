@@ -213,7 +213,7 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 	appleContainer := doctorAppleContainerCheck(config, runtimes, &applePlatform, executor, options.Smoke)
 	offered, stored := configStatus{Err: config.Err}, configStatus{Err: config.Err}
 	if config.Err == nil {
-		targetsStored := storedTargets(runtimes.Value)
+		targetsStored := targets.StoredTargets(runtimes.Value)
 		stored.Value = &targetsStored
 		engines := make([]*DoctorCheck, 0, len(podman)+len(docker)+1)
 		for index := range podman {
@@ -1326,22 +1326,6 @@ func workerChangedSinceDaemonStart(path string, startedAt string) (bool, error) 
 		return false, err
 	}
 	return info.ModTime().After(started), nil
-}
-
-// The targets the free-space check covers: every enabled target, less a
-// standard local one whose engine is not installed here
-// (targets.RuntimeMissingOnHost, the answer the daemon's availability reads).
-// Where an engine keeps its data depends on whether it is installed, not on
-// whether it works: a full disk can be why Docker or Podman does not start
-// (#2934), so a failing engine's storage is still measured. A missing one's
-// is not, because the probe would measure the nearest existing ancestor
-// (`/var/lib` for `/var/lib/docker`) instead.
-func storedTargets(config *core.Config) core.Config {
-	path, pathOK := os.LookupEnv("PATH")
-	local := config.WithLocalTargets()
-	return local.OfferedTargets(func(id string) bool {
-		return targets.RuntimeMissingOnHost(local.Targets[id], path, pathOK)
-	})
 }
 
 // The targets the profile, build-cache and worker-binary checks cover

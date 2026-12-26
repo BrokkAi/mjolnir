@@ -43,6 +43,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -862,44 +863,52 @@ func (r *DurableRelay) quiescentForAdoption() bool {
 	return len(r.adoptionBlockers()) == 0
 }
 
-func (r *DurableRelay) adoptionBlockers() []string {
-	var blockers []string
+func englishBlockers(words []l10n.Message) []string {
+	texts := make([]string, len(words))
+	for i, word := range words {
+		texts[i] = word.English()
+	}
+	return texts
+}
+
+func (r *DurableRelay) adoptionBlockers() []l10n.Message {
+	var blockers []l10n.Message
 	if r.turnInProgress() || r.hasHeldHarnessTurn() {
 		if len(r.snapshot.AssessmentQuestions) == 0 {
-			blockers = append(blockers, "the worker's current turn to finish")
+			blockers = append(blockers, l10n.Msg("the worker's current turn to finish"))
 		} else {
-			blockers = append(blockers, "the worker's current turn, blocked on a pending question or approval, to finish")
+			blockers = append(blockers, l10n.Msg("the worker's current turn, blocked on a pending question or approval, to finish"))
 		}
 	}
 	if r.turnCancellationPending() {
-		blockers = append(blockers, "the pending turn cancellation to finish")
+		blockers = append(blockers, l10n.Msg("the pending turn cancellation to finish"))
 	}
 	if r.snapshot.ClearContextInProgress() {
-		blockers = append(blockers, "the worker's context reset (/clear) to finish")
+		blockers = append(blockers, l10n.Msg("the worker's context reset (/clear) to finish"))
 	}
 	if r.hasPendingGoalResume() {
-		blockers = append(blockers, "the accepted native goal resume to finish")
+		blockers = append(blockers, l10n.Msg("the accepted native goal resume to finish"))
 	}
 	if r.configurationDispatchInProgress() {
-		blockers = append(blockers, "the in-flight configuration change to finish")
+		blockers = append(blockers, l10n.Msg("the in-flight configuration change to finish"))
 	}
 	for _, tool := range r.foregroundTools.Snapshot() {
 		name := tool.ToolCallID
 		if tool.Title != nil {
 			name = *tool.Title
 		}
-		blockers = append(blockers, fmt.Sprintf("foreground tool %s to finish", name))
+		blockers = append(blockers, l10n.Msg("foreground tool %s to finish", name))
 	}
 	for _, id := range slices.Sorted(maps.Keys(r.snapshot.ActiveUserShells)) {
 		shell := r.snapshot.ActiveUserShells[id]
 		if shell.StartedAtMs != nil {
-			blockers = append(blockers, fmt.Sprintf("running shell %s to finish", core.RustDebugString(shell.Command)))
+			blockers = append(blockers, l10n.Msg("running shell %s to finish", core.RustDebugString(shell.Command)))
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(r.activeAgentTerminals)) {
-		blockers = append(blockers, fmt.Sprintf("live harness terminal %s to exit", core.RustDebugString(r.activeAgentTerminals[id].Command)))
+		blockers = append(blockers, l10n.Msg("live harness terminal %s to exit", core.RustDebugString(r.activeAgentTerminals[id].Command)))
 	}
-	slices.Sort(blockers)
+	slices.SortFunc(blockers, func(a, b l10n.Message) int { return strings.Compare(a.English(), b.English()) })
 	return blockers
 }
 
