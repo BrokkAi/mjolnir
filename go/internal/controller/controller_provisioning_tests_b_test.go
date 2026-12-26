@@ -256,6 +256,76 @@ func TestAFailedLaunchIsRecordedBeforeItsTargetIsRemoved(t *testing.T) {
 	}
 }
 
+// A launch that failed with a final refusal keeps that kind while its
+// teardown fails and after the teardown finishes, so Retry launch, which
+// would be refused the same way, is never offered for it (#3038).
+func TestFinalLaunchRefusalKeepsItsKindThroughStartupCleanup(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_TEST_FINAL_LAUNCH_CLEANUP_CHILD", func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root)
+	}) {
+		return
+	}
+
+	installIsolatedWriter(t)
+	config := sshDockerRegistrationConfig(t)
+	config.Targets["remote"] = provBGuardianSSHBare()
+	requireNoError(t, config.Save())
+	controller := &Controller{Config: config, State: core.NewStateState()}
+	registration, err := controller.registerSessionWithExecutor(
+		"codex",
+		"project",
+		"remote",
+		"final launch refusal",
+		provBLaunchOptions(),
+		rawRegistrationExecutor{},
+	)
+	requireNoError(t, err)
+	sessionID := registration.ID
+	requireNoError(t, applyNewSessionProvisioningResult(
+		&controller.State,
+		sessionID,
+		async.Result[core.TargetLocator]{
+			Value: core.TargetLocatorSshBare{
+				Host:      "builder",
+				Workspace: ".local/share/hel/workspaces/" + sessionID,
+				WorkerID:  nil,
+			},
+		},
+	))
+	requireNoError(t, controller.persistSessionState(sessionID))
+
+	requireNoRetry := func(want core.SessionState) {
+		t.Helper()
+		record, err := store.ReadDurableSessionRecord(sessionID)
+		requireNoError(t, err)
+		if record == nil || record.State != want || record.FailureKind() != core.SessionFailureFinalLaunch {
+			t.Fatalf("failed launch record = %+v, want state %v with the final launch kind", record, want)
+		}
+		retry, err := store.ReadFailedLaunchRecord(sessionID)
+		requireNoError(t, err)
+		if retry != nil {
+			t.Fatalf("Retry launch is offered in state %v after a final launch refusal", want)
+		}
+	}
+
+	ctx := context.Background()
+	refused := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		return core.CommandOutput{}, errors.New("target stop failed")
+	}}
+	err = store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
+		return controller.failCreate(ctx, sessionID, core.RefusalUnusablef("start a new session instead").Final(), refused, func() bool { return false })
+	})
+	if err == nil || !strings.Contains(err.Error(), "startup cleanup remains pending") {
+		t.Fatalf("failed create = %v, want the teardown failure", err)
+	}
+	requireNoRetry(core.SessionStateStartupCleanup)
+
+	requireNoError(t, store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
+		return controller.CleanupFailedStartupControlled(ctx, sessionID, &durableStateAtCleanup{sessionID: sessionID})
+	}))
+	requireNoRetry(core.SessionStateError)
+}
+
 func TestLaunchFailureIsPersistedSeparatelyFromSessionState(t *testing.T) {
 	directory := t.TempDir()
 	sessionID := "0123456789abcdef0123456789abcdef"

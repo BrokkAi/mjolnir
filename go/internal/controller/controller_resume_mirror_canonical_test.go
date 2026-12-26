@@ -477,12 +477,12 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		setConfig := func(key, value string) core.RelayCommandSetConfig {
 			return core.RelayCommandSetConfig{Key: key, Value: value}
 		}
-		queuedConfig := func(id string, command core.RelayCommandSetConfig) core.CanonicalQueuedPrompt {
+		queuedConfig := func(id string, command core.RelayCommand) core.CanonicalQueuedPrompt {
 			content, err := transcript.QueuedCommandContent(id, command)
 			requireNoError(t, err)
 			return core.CanonicalQueuedPrompt{
 				CommandID: id, QueuedAtMs: 100, Content: content,
-				Kind: core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindSetConfig, Key: command.Key, Value: command.Value},
+				Kind: core.QueueKind(command),
 			}
 		}
 		queuedPrompt := core.CanonicalQueuedPrompt{
@@ -526,6 +526,20 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			}
 		}
 
+		{
+			id := "mode-settled-after-cut"
+			newSession(id)
+			mode := core.RelayCommandSetSessionMode{ModeID: "plan"}
+			off := core.RelayCommandRestoreExecutionMode{}
+			project(id, core.RelayObservationCommandQueued{CommandID: "mode-command", Command: mode, CreatedAtMs: 100})
+			project(id, core.RelayObservationCommandQueued{CommandID: "restore-command", Command: off, CreatedAtMs: 100})
+			cut := project(id, core.RelayObservationCommandStarted{CommandID: "mode-command", StartedAtMs: 101})
+			project(id, core.RelayObservationCommandCompleted{CommandID: "mode-command", Outcome: core.RelayCommandOutcomeSessionModeSet{}})
+			result := restore(id, cut, []core.CanonicalQueuedPrompt{queuedConfig("mode-command", mode), queuedConfig("restore-command", off)})
+			if q := result.Canonical.QueuedPrompts; len(q) != 1 || q[0].CommandID != "restore-command" || q[0].Kind != core.QueueKind(off) {
+				t.Fatalf("mode queue = %+v", q)
+			}
+		}
 		// #2936: model=opus has started at the cut, then completes; the
 		// queued prompt runs; the user sets model=sonnet, which completes;
 		// the host is lost.

@@ -43,7 +43,7 @@ func (r *RuntimeState) hasPendingStartupWork(ctx context.Context, sessionID stri
 	active := func() bool {
 		queues := r.startupPrompts.Lock()
 		defer r.startupPrompts.Unlock()
-		queue, ok := (*queues)[sessionID]
+		queue, ok := queues.running[sessionID]
 		return ok && queue.cancelCtx.Err() == nil
 	}()
 	if active {
@@ -68,9 +68,9 @@ func (r *RuntimeState) queueAPIFollowup(ctx context.Context, sessionID string, g
 			V1 store.StartupStep
 		}{entry.CommandID, entry.Step})
 	}
-	// The daemon's startup owner cancels and joins every drain during
-	// handoff. Waiting for readiness is resumable and holds no admission.
-	return r.queueStartupStepsWithIDs(ctx, sessionID, steps, &groupID, context.Background())
+	// Daemon exit stops and joins every drain. Waiting for readiness is
+	// resumable and holds no admission.
+	return r.queueStartupStepsWithIDs(ctx, sessionID, steps, &groupID)
 }
 
 func (r *RuntimeState) cancelAPIFollowup(ctx context.Context, sessionID string) error {
@@ -79,14 +79,14 @@ func (r *RuntimeState) cancelAPIFollowup(ctx context.Context, sessionID string) 
 	task := func() *core.JoinHandle[struct{}] {
 		queues := r.startupPrompts.Lock()
 		defer r.startupPrompts.Unlock()
-		queue, ok := (*queues)[sessionID]
+		queue, ok := queues.running[sessionID]
 		if !ok {
 			return nil
 		}
 		queue.cancel()
 		task := queue.task
 		queue.task = nil
-		(*queues)[sessionID] = queue
+		queues.running[sessionID] = queue
 		return task
 	}()
 	if task != nil {
@@ -112,14 +112,14 @@ func (r *RuntimeState) cancelAPIFollowup(ctx context.Context, sessionID string) 
 		return err
 	}
 	queues := r.startupPrompts.Lock()
-	delete(*queues, sessionID)
+	delete(queues.running, sessionID)
 	r.startupPrompts.Unlock()
 	delivery, err := blocking(ctx, func() (*store.StartupDelivery, error) { return store.NextStartupDelivery(sessionID) })
 	if err != nil {
 		return err
 	}
 	if delivery != nil {
-		r.startPersistedStartupDelivery(*delivery, context.Background())
+		r.startPersistedStartupDelivery(*delivery)
 	}
 	return nil
 }
@@ -155,7 +155,7 @@ func (r *RuntimeState) queueStartupSessionMessage(ctx context.Context, sessionID
 	return r.queueStartupStepsWithIDs(ctx, sessionID, []struct {
 		V0 string
 		V1 store.StartupStep
-	}{{commandID, step}}, nil, context.Background())
+	}{{commandID, step}}, nil)
 }
 
 // configureStartup applies one startup configuration step. delivering says an

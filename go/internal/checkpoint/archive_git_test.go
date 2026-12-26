@@ -3,9 +3,12 @@
 package checkpoint
 
 import (
+	"context"
+	"errors"
 	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReviewedTreeRefPointsToTheReviewedCommit(t *testing.T) {
@@ -57,4 +60,53 @@ func buildUntrackedTar(
 	return inlinePayloads{}.write(func(output io.Writer) error {
 		return writeUntrackedTar(repository, nulPaths, linkedWorktrees, progress, output)
 	})
+}
+
+// SessionStartScope resolves the worktree's Git directories under the Git
+// runner's context: when the context ends, it returns without waiting for a
+// path lookup that the file system does not answer (#3027).
+func TestSessionStartScopeCancelsDuringStalledReviewRead(t *testing.T) {
+	root := t.TempDir()
+	initializeRepository(t, root)
+
+	entered, stall, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sessionStartScopeSameDirectory = func(string, string) (bool, error) {
+		defer close(finished)
+		close(entered)
+		<-stall
+		return false, errors.New("late read failure")
+	}
+	// The abandoned read ends before the test does.
+	t.Cleanup(func() {
+		close(stall)
+		select {
+		case <-entered:
+			<-finished
+		default:
+		}
+		sessionStartScopeSameDirectory = sameDirectory
+	})
+	result := make(chan error, 1)
+	go func() {
+		_, err := SessionStartScope(SystemGit{Context: ctx}, root)
+		result <- err
+	}()
+	select {
+	case <-entered:
+	case err := <-result:
+		t.Fatalf("returned before the read: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("read never started")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context cancellation", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancellation waited for the stalled read")
+	}
 }

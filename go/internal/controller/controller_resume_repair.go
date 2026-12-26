@@ -1581,8 +1581,11 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			if primary == nil {
 				return core.MaterializedSession{}, errors.New("current primary repository is missing")
 			}
-			stagedCheckout = core.Join(stage, primary.Destination)
-			workspace = stage
+			// Checkouts are staged in a directory of their own, so no bundle
+			// destination can reach the worker's own files at the top of the stage,
+			// such as its ready marker (#2795).
+			workspace = core.Join(stage, "workspace")
+			stagedCheckout = core.Join(workspace, primary.Destination)
 		}
 		profile, err := c.Config.NamedProfile(record.LastProfile)
 		if err != nil {
@@ -1604,7 +1607,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 					return core.MaterializedSession{}, errors.New("prefix not found")
 				}
 				additional = append(additional, checkpoint.CheckoutRecoveryPublication{
-					StagedCheckout:      targetPath(core.Join(stage, relative)),
+					StagedCheckout:      targetPath(core.Join(workspace, relative)),
 					DestinationCheckout: targetPath(path),
 				})
 			}

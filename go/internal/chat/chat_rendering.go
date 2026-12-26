@@ -167,6 +167,63 @@ func (w *markdownWriter) pushSpan(span Span) {
 	*spans = append(*spans, span)
 }
 
+// startLink makes the spans pushed until the link ends link to destination,
+// in the form linkDestination gives it once for all of them.
+func (w *markdownWriter) startLink(destination string) {
+	url := linkDestination(destination)
+	w.link = &url
+}
+
+// linkDestination is the one form of a link's destination that Open link,
+// Copy link and their notices use. It first removes what the WHATWG URL
+// parser removes before parsing: C0 controls and spaces at either end, and
+// every tab, line feed and carriage return. It then percent-encodes the
+// UTF-8 bytes of each rune a reader cannot see or a notice would change: an
+// invalid byte, every rune strconv.IsPrint rejects (C0 and C1 controls, DEL,
+// bidirectional controls, zero-width characters, spaces other than U+0020,
+// line and paragraph separators), the default-ignorable runes it accepts
+// (U+034F, variation selectors, Hangul fillers), and the space, '"', '<' and
+// '>'. A browser percent-encodes each of these itself in every component of
+// an http(s) URL (userinfo, path, query and fragment; a host is decoded
+// before IDNA), so the request does not change. Every other rune stays as
+// written: '%' (so "%20" is not encoded twice), URL delimiters, the brackets
+// of an IPv6 literal, '\', '|', '`', and the printable non-ASCII text of an
+// IRI or a file name. core.SanitizeTerminalLine leaves the result unchanged,
+// so a notice shows exactly what opens or is copied.
+func linkDestination(destination string) string {
+	destination = urlTabOrNewline.Replace(strings.TrimFunc(destination, func(r rune) bool { return r <= ' ' }))
+	const hex = "0123456789ABCDEF"
+	var encoded strings.Builder
+	written := 0
+	for i := 0; i < len(destination); {
+		r, size := utf8.DecodeRuneInString(destination[i:])
+		next := i + size
+		valid := r != utf8.RuneError || size > 1
+		if valid && strconv.IsPrint(r) && !strings.ContainsRune(" \"<>", r) &&
+			!unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) && !unicode.Is(unicode.Variation_Selector, r) {
+			i = next
+			continue
+		}
+		encoded.WriteString(destination[written:i])
+		for j := i; j < next; j++ {
+			b := destination[j]
+			encoded.WriteByte('%')
+			encoded.WriteByte(hex[b>>4])
+			encoded.WriteByte(hex[b&0xF])
+		}
+		i, written = next, next
+	}
+	if written == 0 {
+		return destination
+	}
+	encoded.WriteString(destination[written:])
+	return encoded.String()
+}
+
+// urlTabOrNewline removes the ASCII tab or newline the WHATWG URL parser
+// removes from its input.
+var urlTabOrNewline = strings.NewReplacer("\t", "", "\n", "", "\r", "")
+
 func (w *markdownWriter) pushText(text string, style Style) {
 	if w.table != nil {
 		// A table cell is one row of source text.
@@ -193,8 +250,7 @@ func (w *markdownWriter) pushLinkified(text string, style Style) {
 	}
 	for _, part := range linkifySpans(text) {
 		if part.link {
-			url := part.text
-			w.link = &url
+			w.startLink(part.text)
 			w.pushText(part.text, style.Add(ModifierUnderlined))
 			w.link = nil
 		} else {
@@ -207,8 +263,15 @@ func (w *markdownWriter) flushText() {
 	if w.pendingText == "" {
 		return
 	}
-	text := w.pendingText
+	// Character references resolve after the caller sanitized the source,
+	// so the run is sanitized again as a whole: "&#x202e;" must not reorder
+	// the line, "&#x1b;[31m" is one escape sequence even where the parser
+	// split it at the bracket, and "&#13;&#10;" is one line break.
+	text := sanitizeTerminalText(w.pendingText)
 	w.pendingText = ""
+	if text == "" {
+		return
+	}
 	w.pushLinkified(text, w.style)
 }
 
@@ -505,8 +568,10 @@ func markdownLines(source string, bodyStyle, accentStyle Style, width int) []log
 			case markdownTagCodeBlock:
 				writer.finishBlock()
 				language := l10n.T("code")
-				if event.fenced && event.text != "" {
-					language = l10n.F("code · %s", event.text)
+				// The info string resolves references too, and the header
+				// is one line.
+				if info := core.SanitizeTerminalLine(event.text); event.fenced && info != "" {
+					language = l10n.F("code · %s", info)
 				}
 				writer.lines = append(writer.lines, logicalLine{
 					line: LineFrom(StyledSpan(language, Style{}.Foreground(ThemePalette().Muted).Add(ModifierBold))),
@@ -531,8 +596,7 @@ func markdownLines(source string, bodyStyle, accentStyle Style, width int) []log
 			case markdownTagStrikethrough:
 				push(writer.style.Add(ModifierCrossedOut))
 			case markdownTagLink:
-				url := event.text
-				writer.link = &url
+				writer.startLink(event.text)
 				push(writer.style.Foreground(ThemePalette().Text).Add(ModifierUnderlined))
 			case markdownTagTable:
 				writer.table = &tableState{alignments: event.alignments}

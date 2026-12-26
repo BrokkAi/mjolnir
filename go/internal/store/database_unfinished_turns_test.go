@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"reflect"
 	"slices"
 	"testing"
@@ -94,9 +93,8 @@ func TestUnfinishedTurnsMigrationBackfillsAndFollowsOlderWriters(t *testing.T) {
 	dtOK(t, SaveSessionTo(path, &record))
 	connection := schemaTestWriter(t, path)
 	fresh := schemaTestTexts(t, connection, "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name")
-	floor := *schemaTestState(t, connection).minimumCompatible
-	schemaTestExec(t, connection, dropUnfinishedTurnsSQL+fmt.Sprintf(
-		"DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", unfinishedTurnsRevision-1))
+	schemaTestExec(t, connection, dropUnfinishedTurnsSQL)
+	rewindSchemaMetadata(t, connection, unfinishedTurnsRevision-1)
 
 	// The statements of the builds before this revision.
 	start := func(command string) {
@@ -123,10 +121,7 @@ func TestUnfinishedTurnsMigrationBackfillsAndFollowsOlderWriters(t *testing.T) {
 	report("session_quiet_turn_usage", "quiet")
 
 	schemaTestMust(t, migrateSchema(connection, nil))
-	state := schemaTestState(t, connection)
-	if state.revision != schemaVersion || *state.minimumCompatible != floor || floor >= unfinishedTurnsRevision {
-		t.Fatalf("revision %d with floor %d, want %d and %d", state.revision, *state.minimumCompatible, schemaVersion, floor)
-	}
+	schemaTestExpectState(t, schemaTestState(t, connection), schemaVersion, minimumCompatibleVersion)
 	if upgraded := schemaTestTexts(t, connection, "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name"); !reflect.DeepEqual(upgraded, fresh) {
 		t.Fatalf("the upgraded schema is %q, want %q", upgraded, fresh)
 	}

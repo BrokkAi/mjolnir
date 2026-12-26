@@ -508,7 +508,11 @@ func (c *Controller) failStartup(ctx context.Context, sessionID string, errorArg
 		prefix = "sub-agent startup failed: "
 	}
 	cause := prefix + noteNewSessionLaunchFailure(sessionID, errorArg)
-	applyFailedStartup(&c.State, sessionID, cause)
+	var kind core.SessionFailureKind
+	if refusal, refused := core.RefusalOf(errorArg); refused && refusal.IsFinal() {
+		kind = core.SessionFailureFinalLaunch
+	}
+	applyFailedStartup(&c.State, sessionID, kind, cause)
 	if err := c.persistSessionTransitionOrRestore(sessionID, &previous, "record failed startup before teardown"); err != nil {
 		return err
 	}
@@ -618,15 +622,17 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 			cause = *previous.LastError
 		}
 		cause, _, _ = strings.Cut(cause, "; startup cleanup failed:")
+		// The text still records the failed startup, so it keeps its kind.
+		kind := previous.FailureKind()
 		if outcome == nil {
 			record.State = core.SessionStateError
-			record.SetLastFailure("", cause)
+			record.SetLastFailure(kind, cause)
 			if ownsEnvironment {
 				record.Target = nil
 			}
 		} else {
 			failed := fmt.Sprintf("%s; startup cleanup failed: %s", cause, alternateErrorText(outcome))
-			record.SetLastFailure("", failed)
+			record.SetLastFailure(kind, failed)
 		}
 		elapsed := time.Since(started).Milliseconds()
 		switch {
@@ -1697,11 +1703,11 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 
 // Mark a startup failed while its record still names its target, so the record
 // is true while teardown removes that target.
-func applyFailedStartup(state *core.StateState, sessionID string, cause string) {
+func applyFailedStartup(state *core.StateState, sessionID string, kind core.SessionFailureKind, cause string) {
 	record := state.Sessions.GetMut(sessionID)
 	record.State = core.SessionStateStartupCleanup
 	record.UpdatedAt = now()
-	record.SetLastFailure("", cause)
+	record.SetLastFailure(kind, cause)
 }
 
 func installAttachedResources(state *core.StateState, sessionID string, backend *core.TargetsTargetLocator, workerRoot string, executor core.CommandExecutor) error {

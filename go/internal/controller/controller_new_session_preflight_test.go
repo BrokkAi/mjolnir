@@ -280,11 +280,13 @@ func TestPreflightNormalizesLocalSSHAndHTTPSGithubURLsToOneForm(t *testing.T) {
 	controller := ConfigOnlyController(config)
 	result, err := controller.PreflightNewSession("bundle", "podman", nil, executor)
 	requireNoError(t, err)
-	// ls-remote preserves transports and omits embedded credentials.
+	// ls-remote names a local checkout's remote, so neither its URL nor the
+	// credentials in it are on the command line, and asks a configured
+	// source by its URL.
 	wantOperational := []string{
-		"git@github.com:BrokkAi/mjolnir.git",
+		"origin",
 		"https://github.com/jbellis/sessionwiki",
-		"https://github.com/owner/private.git",
+		"origin",
 	}
 	if !slices.Equal(executor.lsRemoteURLs, wantOperational) {
 		t.Fatalf("ls-remote URLs = %q, want %q", executor.lsRemoteURLs, wantOperational)

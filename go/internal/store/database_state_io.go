@@ -936,7 +936,7 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 			}
 		} else {
 			for i := range materialized.QueuedPrompts {
-				if _, isConfig := materialized.QueuedPrompts[i].Kind.(core.QueuedCommandKindSetConfig); isConfig {
+				if !core.CanonicalQueueKind(materialized.QueuedPrompts[i].Kind).IsPrompt() {
 					if _, err := tx.Exec("DELETE FROM api_config_results WHERE session_id = ?1 AND command_id = ?2", sessionID, materialized.QueuedPrompts[i].CommandID); err != nil {
 						return err
 					}
@@ -1073,7 +1073,7 @@ func replaceRestoredMaterializedQueue(tx *Transaction, sessionID string, nextQue
 				updated[i].AcceptedOrdinal = &copied
 			}
 		}
-		if _, isConfig := updated[i].Kind.(core.QueuedCommandKindSetConfig); isConfig {
+		if !core.CanonicalQueueKind(updated[i].Kind).IsPrompt() {
 			if _, err := tx.Exec("DELETE FROM api_config_results WHERE session_id = ?1 AND command_id = ?2", sessionID, updated[i].CommandID); err != nil {
 				return err
 			}

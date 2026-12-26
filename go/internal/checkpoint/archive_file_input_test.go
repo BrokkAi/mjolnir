@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -170,5 +171,33 @@ func TestFileInjectionRefusesSymlinksIncludingLinksInsideTheWorkspace(t *testing
 	}
 	if len(entries) != 0 {
 		t.Fatalf("outside holds %d entries", len(entries))
+	}
+}
+
+func TestWriteSessionFileRefusalDoesNotNameTheWorkspaceOrTheOSError(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "blocker"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = WriteSessionFileFromReader(root, "blocker/child/file.txt", bytes.NewReader([]byte("data")), nil, false)
+	if err == nil {
+		t.Fatal("the write must be refused")
+	}
+	var refused SessionExportErrorRefused
+	if !errors.As(err, &refused) {
+		t.Fatalf("expected a refusal, got %#v", err)
+	}
+	text := refused.Error()
+	if refused.Err == nil {
+		t.Error("missing private diagnostic")
+	}
+	for _, leak := range []string{root, canonical, "not a directory"} {
+		if strings.Contains(text, leak) {
+			t.Errorf("the refusal contains %q: %s", leak, text)
+		}
 	}
 }

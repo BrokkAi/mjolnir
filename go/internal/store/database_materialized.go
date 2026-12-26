@@ -891,12 +891,10 @@ func legacyCommandEvidence(connection Queryer, sessionID, commandID string, comm
 	}
 	normalized := core.NormalizeRelayCommand(command)
 	if hasConfigResult {
-		switch normalized.(type) {
-		case core.RelayCommandSetConfig, core.RelayCommandRestoreExecutionMode:
+		if core.RelayCommandIsConfiguration(normalized) {
 			return CommandSubmissionStateDeliveredWithoutOrdinal{}, nil
-		default:
-			return CommandSubmissionStateConflict{}, nil
 		}
+		return CommandSubmissionStateConflict{}, nil
 	}
 	_, isPrompt := core.RelayCommandPromptBlocks(normalized)
 	if hasLegacyTurn && !isPrompt {
@@ -907,9 +905,8 @@ func legacyCommandEvidence(connection Queryer, sessionID, commandID string, comm
 		if err != nil {
 			return nil, err
 		}
-		if config, ok := kind.(core.QueuedCommandKindSetConfig); ok {
-			incoming, ok := command.(core.RelayCommandSetConfig)
-			if !ok || incoming.Key != config.Key || incoming.Value != config.Value {
+		if !kind.IsPrompt() {
+			if core.QueueKind(command) != core.CanonicalQueueKind(kind) {
 				return CommandSubmissionStateConflict{}, nil
 			}
 			return nil, nil

@@ -2175,6 +2175,106 @@ func TestRestoreEdgeAdjacentStashEntriesPreserveEveryOIDAndMessage(t *testing.T)
 	}
 }
 
+// stoppedGit is the system Git without an identity and with signed commits
+// configured, as a user's repository can be. The command that stop matches
+// fails without running, as it does when the process is killed or the ref is
+// locked.
+type stoppedGit struct {
+	global string
+	stop   func(arguments []string) bool
+}
+
+func (g stoppedGit) Run(path string, command *GitCommand) (GitOutput, error) {
+	if g.stop != nil && g.stop(command.Arguments) {
+		return GitOutput{Status: 1, Stderr: []byte("fatal: stopped by the test\n")}, nil
+	}
+	configured := *command
+	configured.Arguments = append([]string{"-c", "commit.gpgsign=true", "-c", "gpg.program=false"}, command.Arguments...)
+	configured.Env = append([][2]string{
+		{"GIT_CONFIG_GLOBAL", g.global},
+		{"GIT_CONFIG_NOSYSTEM", "1"},
+		{"GIT_AUTHOR_NAME", ""},
+		{"GIT_AUTHOR_EMAIL", ""},
+		{"GIT_COMMITTER_NAME", ""},
+		{"GIT_COMMITTER_EMAIL", ""},
+	}, command.Env...)
+	return SystemGit{}.Run(path, &configured)
+}
+
+// A repeated stash entry first moves refs/stash away from the commit. A
+// restore that stops after that move must leave every earlier entry listed
+// and refs/stash on a commit (#3082).
+func TestRepeatedStashEntryStoppedMidwayKeepsEveryEntryListed(t *testing.T) {
+	t.Parallel()
+	formats := []string{"sha1"}
+	if gitClonesEmptySHA256() {
+		formats = append(formats, "sha256")
+	}
+	stops := map[string]func([]string) bool{
+		"finished":                 nil,
+		"stopped at the re-add":    func(arguments []string) bool { return slices.Contains(arguments, "--create-reflog") },
+		"stopped at reflog delete": func(arguments []string) bool { return slices.Contains(arguments, "reflog") },
+	}
+	for _, format := range formats {
+		for _, tip := range []string{"stash", "root commit"} {
+			for _, stop := range slices.Sorted(maps.Keys(stops)) {
+				t.Run(format+"/"+tip+"/"+stop, func(t *testing.T) {
+					t.Parallel()
+					root := newSnapRepoWithFormat(t, format)
+					checkout := root.checkout
+					// `git stash store` cannot store a SHA-256 stash (#3049).
+					store := func(message, commit string) {
+						snapGit(checkout, "update-ref", "--create-reflog", "-m", message, "refs/stash", commit)
+					}
+					for _, content := range []string{"stash A\n", "stash B\n"} {
+						snapMustDo(os.WriteFile(filepath.Join(checkout, "file"), []byte(content), 0o644))
+						store(content, snapGit(checkout, "stash", "create"))
+					}
+					if tip == "root commit" {
+						store("root", snapGit(checkout, "rev-parse", "HEAD"))
+					}
+					snapGit(checkout, "reset", "--hard", "HEAD")
+					repeated := snapGit(checkout, "rev-parse", "refs/stash")
+					before := snapMust(readStash(fileGit{}, checkout))
+					global := filepath.Join(t.TempDir(), "gitconfig")
+					snapMustDo(os.WriteFile(global, nil, 0o644))
+
+					err := storeStash(stoppedGit{global: global, stop: stops[stop]}, checkout, repeated, "")
+					if stops[stop] == nil {
+						if err != nil {
+							t.Fatal(err)
+						}
+						want := append([]SnapshotStashEntry{{Commit: repeated}}, before...)
+						if got := snapMust(readStash(fileGit{}, checkout)); !reflect.DeepEqual(got, want) {
+							t.Fatalf("stash %+v, want %+v", got, want)
+						}
+						return
+					}
+					if err == nil {
+						t.Fatal("a stopped store succeeded")
+					}
+					tip := snapGit(checkout, "rev-parse", "refs/stash")
+					if !snapMust(namesCommit(fileGit{}, checkout, tip)) {
+						t.Fatalf("refs/stash names %s, which is not a commit", tip)
+					}
+					listed := strings.Fields(snapGit(checkout, "stash", "list", "--format=%H"))
+					if len(listed) < len(before) {
+						t.Fatalf("stash list %q hides entries of %+v", listed, before)
+					}
+					for index, entry := range before {
+						if got := listed[len(listed)-len(before)+index]; got != entry.Commit {
+							t.Fatalf("stash list %q, want it to end with %+v", listed, before)
+						}
+					}
+					if _, err := readStash(fileGit{}, checkout); err != nil {
+						t.Fatalf("stash after a stopped store cannot be read: %v", err)
+					}
+				})
+			}
+		}
+	}
+}
+
 // Hard-won: 1548f4aa4: Unicode whitespace was stripped from symbolic HEAD ref names.
 func TestReviewEighthSymbolicHeadPreservesUnicodeWhitespace(t *testing.T) {
 	t.Parallel()

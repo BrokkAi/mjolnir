@@ -476,7 +476,8 @@ func TestRefusedStartupPromptWordsForwardMigration(t *testing.T) {
 	}
 	dtMust(previous.Exec("INSERT INTO startup_steps(session_id,command_id,step_json,phase,error) VALUES('old','old-refused',?1,'failed',?2)",
 		promptJSON("before the upgrade", nil), oldReason))
-	dtMust(previous.Exec(fmt.Sprintf("ALTER TABLE startup_steps DROP COLUMN error_words; DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", startupRefusalWordsRevision-1)))
+	dtMust(previous.Exec("ALTER TABLE startup_steps DROP COLUMN error_words"))
+	rewindSchemaMetadata(t, previous, startupRefusalWordsRevision-1)
 	dtOK(t, previous.Close())
 
 	writer := InstallIsolatedTestWriter()

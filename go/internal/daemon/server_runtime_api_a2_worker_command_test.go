@@ -26,7 +26,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -74,9 +73,9 @@ func (s controlStager) StageControlWorker(_ core.CommandExecutor, _ *core.Target
 
 func exportErrorReason(t *testing.T, err error) (string, bool) {
 	t.Helper()
-	var refused server.ExportErrorRefused
+	var refused core.Refusal
 	if errors.As(err, &refused) {
-		return refused.Message, true
+		return refused.Message(), true
 	}
 	return "", false
 }
@@ -266,7 +265,7 @@ func TestReadLinesArgumentsCarryFetchRootsAndRange(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{
-		"read-lines", "--path", "/home/dev/project/docs/big.txt", "--encoded",
+		"read-lines", "--path", "/home/dev/project/docs/big.txt", "--encoded", "--requested-path=docs/big.txt",
 		"--root", "/home/dev/project", "--root", "/home/dev/project/.mj/agents", "--temp",
 		"--start-line", "10", "--end-line", "20", "--byte-offset", "5",
 	}

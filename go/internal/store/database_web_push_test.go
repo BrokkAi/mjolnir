@@ -912,7 +912,7 @@ func TestPushesAndAlertsAreWordedForEachReader(t *testing.T) {
 	old := pushTestSubscription()
 	old.Endpoint += "/old"
 	schemaTestExec(t, previous, "ALTER TABLE push_devices DROP COLUMN language; ALTER TABLE alert_events DROP COLUMN words")
-	schemaTestExec(t, previous, fmt.Sprintf("DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", notificationWordsRevision-1))
+	rewindSchemaMetadata(t, previous, notificationWordsRevision-1)
 	encoded, err := databaseMarshalJSON(old)
 	schemaTestMust(t, err)
 	schemaTestExec(t, previous, "INSERT INTO push_devices(endpoint,subscription,enrollment) VALUES(?1,?2,'old')", old.Endpoint, string(encoded))

@@ -79,7 +79,7 @@ func TestUnreadableStartupStepsEndInEveryPhase(t *testing.T) {
 	}
 	restart := func() {
 		t.Helper()
-		if err := state.restoreStartupDeliveries(t.Context(), startupCancellation(t)); err != nil {
+		if err := state.restoreStartupDeliveries(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		startupPollUntil(t, 10*time.Second, 5*time.Millisecond, "every unreadable step should end", func() bool {
@@ -327,7 +327,7 @@ func TestOnlyFailedDeliveriesUseUpAStartupStep(t *testing.T) {
 		if err := state.queueStartupStepsWithIDs(t.Context(), "session-1", []struct {
 			V0 string
 			V1 store.StartupStep
-		}{{name, store.StartupStepApiPrompt{Text: name}}}, &name, startupCancellation(t)); err != nil {
+		}{{name, store.StartupStepApiPrompt{Text: name}}}, &name); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -375,7 +375,7 @@ func TestOnlyFailedDeliveriesUseUpAStartupStep(t *testing.T) {
 		if err := state.queueStartupStepsWithIDs(t.Context(), "session-1", []struct {
 			V0 string
 			V1 store.StartupStep
-		}{{commandID, store.StartupStepPrompt{Text: sent, InheritedDraft: &draft}}}, nil, startupCancellation(t)); err != nil {
+		}{{commandID, store.StartupStepPrompt{Text: sent, InheritedDraft: &draft}}}, nil); err != nil {
 			t.Fatal(err)
 		}
 		startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, commandID).Reply, 9)
@@ -470,7 +470,7 @@ func TestAcceptingAStartupStepSavesItsEffectsWithIt(t *testing.T) {
 		if err := state.queueStartupStepsWithIDs(t.Context(), sessionID, []struct {
 			V0 string
 			V1 store.StartupStep
-		}{{commandID, step}}, group, startupCancellation(t)); err != nil {
+		}{{commandID, step}}, group); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -539,7 +539,7 @@ func TestAcceptingAStartupStepSavesItsEffectsWithIt(t *testing.T) {
 	startupTestSeedDraft(t, "session-1", sent)
 	outlastAttempts("prompt")
 	startupTestCancelAndJoin(t, state)
-	if err := state.restoreStartupDeliveries(t.Context(), startupCancellation(t)); err != nil {
+	if err := state.restoreStartupDeliveries(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	outlastAttempts("prompt")
@@ -638,7 +638,7 @@ func TestTheStartupQueueReportsAStoreOutageOnce(t *testing.T) {
 			outages, deliveries, from := notices(outageNotice), notices(deliveryNotice), len(logs.String())
 			delivery := enqueue(t, tc.commandID)
 			repair := tc.block(t)
-			state.startPersistedStartupDelivery(delivery, startupCancellation(t))
+			state.startPersistedStartupDelivery(delivery)
 			if tc.sent {
 				startupTestAccept(startupTestRecvSubmit(t, manager, 10*time.Second, tc.commandID).Reply, 7)
 			}
@@ -666,7 +666,7 @@ func TestTheStartupQueueReportsAStoreOutageOnce(t *testing.T) {
 		outages, deliveries, from := notices(outageNotice), notices(deliveryNotice), len(logs.String())
 		delivery := enqueue(t, commandID)
 		repair := refuseWrite(t, "delivering")
-		state.startPersistedStartupDelivery(delivery, startupCancellation(t))
+		state.startPersistedStartupDelivery(delivery)
 		outlast(t, commandID, from)
 		repair()
 		submit := startupTestRecvSubmit(t, manager, 10*time.Second, commandID)
@@ -730,7 +730,7 @@ func TestOnlyASentStartupStepIsReportedAsPossiblyAccepted(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			state.startPersistedStartupDelivery(delivery, startupCancellation(t))
+			state.startPersistedStartupDelivery(delivery)
 			waitForStartupPause(t, state)
 			startupTestCancelAndJoin(t, state)
 			var saved []string

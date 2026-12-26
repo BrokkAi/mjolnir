@@ -1930,7 +1930,7 @@ func (c *Controller) ValidateSessionContainerSettings(sessionID string, resource
 			return err
 		}
 	}
-	return core.ValidateAdditionalMounts(additionalMounts)
+	return core.ValidateRequestedAdditionalMounts(template, session.AdditionalMounts, additionalMounts)
 }
 
 // Record the per-session container size overrides and attached

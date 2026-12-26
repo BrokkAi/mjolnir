@@ -116,7 +116,7 @@ type TerminalOperations interface {
 	TerminalRefreshImportedSession(ctx context.Context)
 	TerminalInterruptAll(ctx context.Context, sessionID string) (client.InterruptAllResult, error)
 	TerminalSubmitSessionCommand(ctx context.Context, sessionID string, request client.SessionCommandRequest) (uint64, error)
-	TerminalQueueStartupPrompt(ctx context.Context, sessionID string, request client.StartupPromptRequest, cancellation context.Context) error
+	TerminalQueueStartupPrompt(ctx context.Context, sessionID string, request client.StartupPromptRequest) error
 	TerminalWithdrawStartupPrompt(ctx context.Context, sessionID, commandID string) (bool, error)
 	TerminalStartupPromptOutcomes(ctx context.Context, sessionID string, request client.StartupPromptOutcomesRequest) (map[string]wiretypes.StartupPromptOutcome, error)
 	TerminalSyncSession(ctx context.Context, sessionID string) error
@@ -175,9 +175,8 @@ func queueStartupPrompt(ctx context.Context, state *serverState, r *http.Request
 	if err != nil {
 		return nil, err
 	}
-	cancellation := state.shutdown
 	return dashboardMutation(ctx, state, "startup prompt", func(ctx context.Context, backend DashboardBackend) (*Response, error) {
-		if err := backend.TerminalQueueStartupPrompt(ctx, sessionID, request, cancellation); err != nil {
+		if err := backend.TerminalQueueStartupPrompt(ctx, sessionID, request); err != nil {
 			var conflict wiretypes.StartupPromptIdentityConflict
 			if errors.As(err, &conflict) {
 				code := client.StartupPromptIdentityConflictCode

@@ -470,8 +470,8 @@ func TestRawToWorkspaceUsesTheConfiguredGithubSource(t *testing.T) {
 	conversion, err := planRawToWorkspace(&session, core.ProcessExecutor{})
 	requireNoError(t, err)
 
-	if conversion.source.FetchURL != "https://github.com/acme/bifrost.git" {
-		t.Fatalf("fetch url = %q", conversion.source.FetchURL)
+	if conversion.source.Network.FetchURL != "https://github.com/acme/bifrost.git" {
+		t.Fatalf("fetch url = %q", conversion.source.Network.FetchURL)
 	}
 	if conversion.repositoryID != "bifrost-source" {
 		t.Fatalf("repository id = %q, want bifrost-source", conversion.repositoryID)
@@ -751,7 +751,7 @@ func TestAFailedConversionReturnsTheSessionToItsCheckout(t *testing.T) {
 			NetworkSources:   map[string]core.NetworkGitSource{},
 			PlainDirectories: nil,
 		},
-		source: fixtureNetworkSource(),
+		source: core.ResolvedGitSource{Network: fixtureNetworkSource()},
 		retire: retire,
 	}))
 

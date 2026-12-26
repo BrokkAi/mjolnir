@@ -1432,7 +1432,7 @@ func TestLaunchSnapshotAndRawConversionOmitRemoteCredentials(t *testing.T) {
 	session.Project = &project
 	conversion, err := planRawHistoryOnlyMirror(&session, &core.Config{}, core.ProcessExecutor{})
 	requireNoError(t, err)
-	source := conversion.source
+	source := conversion.source.Network
 	if source.FetchURL != "https://example.test/repo.git" || !slices.Equal(source.PushURLs, []string{source.FetchURL}) {
 		t.Fatalf("unexpected redacted source %+v", source)
 	}
@@ -1456,7 +1456,7 @@ func TestRawConversionRedactsTheConfiguredSourceItSelects(t *testing.T) {
 	conversion, err := planRawToWorkspaceFromMetadata(&session, &metadata, &core.Config{}, core.ProcessExecutor{})
 	requireNoError(t, err)
 	want := "ssh://git@github.com/owner/repo.git"
-	if source := conversion.source; source.FetchURL != want || !slices.Equal(source.PushURLs, []string{want}) {
+	if source := conversion.source.Network; source.FetchURL != want || !slices.Equal(source.PushURLs, []string{want}) {
 		t.Fatalf("unexpected planned source %+v", source)
 	}
 }
@@ -1469,7 +1469,7 @@ func TestLiveRawConversionRedactsTheSourceItSelects(t *testing.T) {
 	requireSource := func(t *testing.T, session *core.SessionRecord, conversion *rawToWorkspaceConversion, fetch string, push string) {
 		t.Helper()
 		requireNoError(t, applyRawToWorkspace(session, conversion))
-		for _, source := range []core.NetworkGitSource{conversion.source, session.Project.NetworkSources["project"]} {
+		for _, source := range []core.NetworkGitSource{conversion.source.Network, session.Project.NetworkSources["project"]} {
 			if source.FetchURL != fetch || !slices.Equal(source.PushURLs, []string{push}) {
 				t.Fatalf("source %+v, want fetch %s and push %s", source, fetch, push)
 			}

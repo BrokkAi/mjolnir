@@ -120,6 +120,36 @@ func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {
 	return json.Unmarshal(data, (*wire)(s))
 }
 
+// ResolvedGitSource is the network source a repository resolves to and, for
+// a checkout on this machine, where it was read. Only Network is stored or
+// sent: a checkout's configuration applies only where the checkout is.
+type ResolvedGitSource struct {
+	Network NetworkGitSource
+	// Checkout and Remote name the checkout and the remote whose fetch URL
+	// Network holds. Both are empty when no checkout configures the source,
+	// as for a GitHub repository.
+	Checkout string
+	Remote   string
+}
+
+// DefaultBranch asks the server for the branch its symbolic `HEAD` names.
+//
+// A remote read from a checkout is asked by name inside that checkout, as a
+// fetch there asks it: with the checkout's configuration, such as an
+// `http.extraHeader` holding its credentials, and with its URL rewritten
+// once. Network's fetch URL has already been rewritten, and asking it again
+// would rewrite it again. A source without a checkout is asked by URL.
+//
+// This is the only network operation in this module. The supplied executor
+// owns its timeout, cancellation, and subprocess supervision; this function
+// only makes the command noninteractive and parses its bounded result.
+func (s *ResolvedGitSource) DefaultBranch(executor CommandExecutor) (string, error) {
+	if s.Checkout == "" || s.Remote == "" {
+		return probeDefaultBranch("", s.Network.FetchURL, s.Network.FetchURL, executor)
+	}
+	return probeDefaultBranch(s.Checkout, s.Remote, s.Network.FetchURL, executor)
+}
+
 func resolvedNetworkSource(fetch string, pushes []string) NetworkGitSource {
 	clean := make([]string, len(pushes))
 	for i, push := range pushes {
@@ -133,11 +163,11 @@ func resolvedNetworkSource(fetch string, pushes []string) NetworkGitSource {
 //
 // GitHub's `owner/repository` shorthand is expanded to the HTTPS clone URL.
 // The default branch is intentionally not inferred here; callers that need
-// it must make the separate DefaultBranch request.
+// it must make the separate ResolvedGitSource.DefaultBranch request.
 func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
 	source, err := resolveRepository(repository, executor)
 	if err == nil || repository.Local == nil || repository.Github != nil {
-		return source, err
+		return source.Network, err
 	}
 	// A checkout the person must fix, including tracking this caller cannot
 	// offer to repair, is refused so the reason travels to whoever asked for
@@ -156,38 +186,28 @@ func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 
 // resolveRepository is ResolveRepository with a local checkout's failures as
 // localCheckoutSource classifies them.
-func resolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
+func resolveRepository(repository *ProjectRepository, executor CommandExecutor) (ResolvedGitSource, error) {
 	if repository.GitRef != nil {
-		return NetworkGitSource{}, fmt.Errorf("repository %s sets obsolete `git_ref`; remove it so Hel can resolve the remote default branch", debugString(repository.ID))
+		return ResolvedGitSource{}, fmt.Errorf("repository %s sets obsolete `git_ref`; remove it so Hel can resolve the remote default branch", debugString(repository.ID))
 	}
 	switch {
 	case repository.Github != nil && repository.Local == nil:
 		fetchURL, err := ExpandGithubSource(*repository.Github)
 		if err != nil {
-			return NetworkGitSource{}, err
+			return ResolvedGitSource{}, err
 		}
-		return resolvedNetworkSource(fetchURL, []string{fetchURL}), nil
+		return ResolvedGitSource{Network: resolvedNetworkSource(fetchURL, []string{fetchURL})}, nil
 	case repository.Github == nil && repository.Local != nil:
 		return localCheckoutSource(repository, executor)
 	case repository.Github == nil && repository.Local == nil:
-		return NetworkGitSource{}, fmt.Errorf("repository %s has no configured Git source", debugString(repository.ID))
+		return ResolvedGitSource{}, fmt.Errorf("repository %s has no configured Git source", debugString(repository.ID))
 	}
-	return NetworkGitSource{}, fmt.Errorf("repository %s must configure exactly one of `github` or `local`", debugString(repository.ID))
+	return ResolvedGitSource{}, fmt.Errorf("repository %s must configure exactly one of `github` or `local`", debugString(repository.ID))
 }
 
 // githubCredentialHelper answers Git's credential request for github.com
 // from GH_TOKEN or GITHUB_TOKEN, then the GitHub CLI.
 const githubCredentialHelper = `credential.https://github.com.helper=!f() { if [ "$1" = get ] && [ -n "${GH_TOKEN:-${GITHUB_TOKEN:-}}" ]; then printf '%s\n' username=x-access-token "password=${GH_TOKEN:-$GITHUB_TOKEN}"; else gh auth git-credential "$@"; fi; }; f`
-
-// DefaultBranch asks the configured server for the branch its symbolic
-// `HEAD` names.
-//
-// This is the only network operation in this module. The supplied executor
-// owns its timeout, cancellation, and subprocess supervision; this function
-// only makes the command noninteractive and parses its bounded result.
-func DefaultBranch(source *NetworkGitSource, executor CommandExecutor) (string, error) {
-	return probeDefaultBranch("", source.FetchURL, source.FetchURL, executor)
-}
 
 // probeDefaultBranch asks repository, a URL, or the name of a remote of
 // checkout when checkout is not empty, for the branch its HEAD names.

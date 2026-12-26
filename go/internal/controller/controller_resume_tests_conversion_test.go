@@ -81,7 +81,7 @@ func TestAConversionArchiveCarriesTheCheckoutsRemoteAndTheConversation(t *testin
 	requireNoError(t, err)
 	repositoryID := "bifrost-source"
 	destination := "accepted/layout"
-	captured, err := captureLegacyRawCheckoutSnapshot(checkout, repositoryID, &source, destination, checkpoint.SystemGit{})
+	captured, err := captureLegacyRawCheckoutSnapshot(checkout, repositoryID, &source.Network, destination, checkpoint.SystemGit{})
 	requireNoError(t, err)
 	t.Cleanup(func() { requireNoError(t, captured.cleanup()) })
 

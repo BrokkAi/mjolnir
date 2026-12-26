@@ -50,8 +50,8 @@ func QueuedCommandContent(commandID string, command core.RelayCommand) ([]json.R
 	if core.CarriesMailboxWake(commandID) {
 		return []json.RawMessage{}, nil
 	}
-	if config, ok := command.(core.RelayCommandSetConfig); ok {
-		block, err := projectionJSON(textBlock(core.ConfigCommandText(config.Key, config.Value)))
+	if config := core.QueueKind(command); !config.IsPrompt() {
+		block, err := projectionJSON(textBlock(config.ConfigText()))
 		if err != nil {
 			return nil, err
 		}
@@ -127,6 +127,11 @@ func queuedBlockText(value any) (string, bool) {
 	text, ok := member.(string)
 	return text, ok
 }
+
+// queuedConfigurationRemoved is the api_config_results rejection of a queued
+// configuration change removed before it applied. It is English, like the
+// worker's own rejection reasons (#2903).
+const queuedConfigurationRemoved = "the queued configuration change was removed"
 
 // queuedIsPrompt reports whether a queue entry is a prompt; an absent kind
 // is one.
@@ -636,6 +641,19 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 	return nil
 }
 
+// queueCommand puts a queued command where the worker's fold
+// (core.RelaySnapshot.applyCommandQueued) puts it: at the head of the queue
+// when it was submitted to the front, otherwise at the tail.
+func queueCommand(current []core.MaterializedQueuedPrompt, entry core.MaterializedQueuedPrompt, front bool) []core.MaterializedQueuedPrompt {
+	queue := slices.DeleteFunc(slices.Clone(current), func(queued core.MaterializedQueuedPrompt) bool {
+		return queued.CommandID == entry.CommandID
+	})
+	if front {
+		return slices.Insert(queue, 0, entry)
+	}
+	return append(queue, entry)
+}
+
 func projectCommandQueued(
 	current *core.MaterializedSession,
 	index *ProjectionIndex,
@@ -719,18 +737,14 @@ func projectCommandQueued(
 				mutation.SessionTitle = &titled
 			}
 		}
-		queue := slices.DeleteFunc(slices.Clone(current.QueuedPrompts), func(queued core.MaterializedQueuedPrompt) bool {
-			return queued.CommandID == commandID
-		})
 		accepted := event.Ordinal
-		queue = append(queue, core.MaterializedQueuedPrompt{
+		setQueue(mutation, queueCommand(current.QueuedPrompts, core.MaterializedQueuedPrompt{
 			CommandID:       commandID,
 			Kind:            core.QueuedCommandKindPrompt{},
 			Content:         queuedContentValues(content),
 			QueuedAtMs:      observation.CreatedAtMs,
 			AcceptedOrdinal: &accepted,
-		})
-		setQueue(mutation, queue)
+		}, observation.InsertAtFront))
 		// The person sent this message now, not when its turn starts.
 		queuedItem := core.TranscriptItem{StableID: "user:" + commandID, Body: core.TranscriptBodyUser{Content: content}}
 		if queuedItem.HasUserText() {
@@ -738,26 +752,22 @@ func projectCommandQueued(
 		}
 		return nil
 	}
-	switch command := observation.Command.(type) {
-	// A configuration change waits in the same queue as prompts and is
-	// displayed as the composer text that produced it.
-	case core.RelayCommandSetConfig:
-		content, err := QueuedCommandContent(commandID, command)
+	if kind := core.QueueKind(observation.Command); !kind.IsPrompt() {
+		content, err := QueuedCommandContent(commandID, observation.Command)
 		if err != nil {
 			return err
 		}
-		queue := slices.DeleteFunc(slices.Clone(current.QueuedPrompts), func(queued core.MaterializedQueuedPrompt) bool {
-			return queued.CommandID == commandID
-		})
 		accepted := event.Ordinal
-		queue = append(queue, core.MaterializedQueuedPrompt{
+		setQueue(mutation, queueCommand(current.QueuedPrompts, core.MaterializedQueuedPrompt{
 			CommandID:       commandID,
-			Kind:            core.QueuedCommandKindSetConfig{Key: command.Key, Value: command.Value},
+			Kind:            kind.Materialized(),
 			Content:         queuedContentValues(content),
 			QueuedAtMs:      observation.CreatedAtMs,
 			AcceptedOrdinal: &accepted,
-		})
-		setQueue(mutation, queue)
+		}, observation.InsertAtFront))
+		return nil
+	}
+	switch command := observation.Command.(type) {
 	case core.RelayCommandRunUserShell:
 		upsert(mutation, core.TranscriptItem{
 			StableID:        userShellItemID(commandID),
@@ -967,19 +977,26 @@ func projectCommandCompleted(
 		for _, id := range outcome.RemovedCommandIds {
 			mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: id, TerminalOrdinal: event.Ordinal})
 		}
-		queue = slices.DeleteFunc(queue, func(queued core.MaterializedQueuedPrompt) bool {
+		removed := func(queued core.MaterializedQueuedPrompt) bool {
 			return slices.Contains(outcome.RemovedCommandIds, queued.CommandID)
-		})
+		}
+		// A removed configuration change never applies; its waiter is told so.
+		for i := range queue {
+			if removed(queue[i]) && !queuedIsPrompt(&queue[i]) {
+				reason := queuedConfigurationRemoved
+				mutation.ConfigResults = append(mutation.ConfigResults, core.MaterializedConfigResult{ConfigID: queue[i].CommandID, Value: &reason})
+			}
+		}
+		queue = slices.DeleteFunc(queue, removed)
 	case core.RelayCommandOutcomeSteered:
 		mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: outcome.QueuedCommandID, TerminalOrdinal: event.Ordinal})
 		if err := projectSteeredPrompt(current, index, event, &queue, outcome.QueuedCommandID, mutation); err != nil {
 			return err
 		}
-	case core.RelayCommandOutcomeConfigured:
+	case core.RelayCommandOutcomeConfigured, core.RelayCommandOutcomeSessionModeSet:
 		mutation.ConfigResults = append(mutation.ConfigResults, core.MaterializedConfigResult{ConfigID: commandID})
 	case core.RelayCommandOutcomeCancelled:
 	case core.RelayCommandOutcomeGoalControlled,
-		core.RelayCommandOutcomeSessionModeSet,
 		core.RelayCommandOutcomeCheckpointCompleted,
 		core.RelayCommandOutcomeCheckpointReleased,
 		core.RelayCommandOutcomeRecoveryFloorAdvanced,
@@ -1050,7 +1067,8 @@ func projectCommandFailure(
 	if command == core.RelayCommandKindClearContext {
 		setExecution(mutation, core.MaterializedExecutionStateIdle{})
 	}
-	if command == core.RelayCommandKindSetConfig || command == core.RelayCommandKindRestoreExecutionMode {
+	if command == core.RelayCommandKindSetConfig || command == core.RelayCommandKindSetSessionMode ||
+		command == core.RelayCommandKindRestoreExecutionMode {
 		text := message
 		mutation.ConfigResults = append(mutation.ConfigResults, core.MaterializedConfigResult{ConfigID: commandID, Value: &text})
 	}

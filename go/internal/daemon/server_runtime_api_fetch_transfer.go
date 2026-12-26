@@ -27,10 +27,13 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
-// exportErrorOf is the `ExportError` an error already is, or `Failed` for one
-// that is not (Rust's `?` through `From<anyhow::Error>`).
+// exportErrorOf is err when it is a refusal or already an ExportErrorFailed,
+// and ExportErrorFailed otherwise (Rust's `?` through `From<anyhow::Error>`).
 func exportErrorOf(err error) error {
-	var exportError server.ExportError
+	if _, ok := core.RefusalOf(err); ok {
+		return err
+	}
+	var exportError server.ExportErrorFailed
 	if errors.As(err, &exportError) {
 		return err
 	}

@@ -701,7 +701,7 @@ func (r *RuntimeState) startRegisteredSubagent(ctx context.Context, relation *co
 		return err
 	}
 	if delivery != nil {
-		r.startPersistedStartupDelivery(*delivery, context.Background())
+		r.startPersistedStartupDelivery(*delivery)
 	}
 	if !needsProvisioning {
 		if launch := relation.ReviewerLaunch; launch != nil {

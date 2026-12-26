@@ -195,12 +195,6 @@ func (r *resumePhaseTimer) Drop() {
 	r.logCompleted()
 }
 
-// Muse has one workspace root, and its native restore relocates its
-// metadata.
-func (c *Controller) validateMuseResumeDestination(source *core.SessionRecord, destinationHarness core.HarnessKind, targetID string) error {
-	return c.validateMuseResumeDestinationOf(source, destinationHarness)
-}
-
 // Prove that each configured repository source still supplies the commit
 // boundary its checkpoint bundle expects, before provisioning anything,
 // and describe a local checkout's conversion so a person can confirm it.
@@ -289,18 +283,11 @@ func (c *Controller) preflightRepositorySources(sessionID string, targetID strin
 		return nil, errors.New("session missing")
 	}
 	checkoutMissing := false
-	if (session.State == core.SessionStateError || session.State == core.SessionStateRunning) && session.Target != nil {
-		needsDaemonDecision := false
-		if checkout, err := c.State.Checkout(sessionID); err == nil {
-			if plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID); err == nil {
-				needsDaemonDecision = plan == client.ResumePlanNeedsDaemonDecision
-			}
-		}
-		if !needsDaemonDecision {
-			// The Rust preflight is synchronous; cancellation arrives through
-			// the executor, so this classification has no context of its own.
-			_, checkoutMissing = classifyResumeEnvironment(context.Background(), c, sessionID, executor).(resumeEnvironmentCheckoutMissing)
-		}
+	if (session.State == core.SessionStateError || session.State == core.SessionStateRunning) && session.Target != nil &&
+		!c.resumeLeavesHostToDaemon(session, targetID) {
+		// The Rust preflight is synchronous; cancellation arrives through
+		// the executor, so this classification has no context of its own.
+		_, checkoutMissing = classifyResumeEnvironment(context.Background(), c, sessionID, executor).(resumeEnvironmentCheckoutMissing)
 	}
 	scope := restoreScopeFullRestore
 	if checkoutMissing {
@@ -317,6 +304,20 @@ func (c *Controller) preflightRepositorySources(sessionID string, targetID strin
 		}
 	}
 	return c.preflightRepositorySourcesWithSource(sessionID, targetID, describeConversion, githubToken, executor, &selection)
+}
+
+// resumeLeavesHostToDaemon reports whether Resume onto targetID converts a
+// remote raw checkout only on the daemon's classification of its host. The
+// existing environment is then not probed: a confirmed loss restores the
+// recovery copy, and any other answer is remoteRawRecoveryRefusal. Resume and
+// its preflight both decide here, so they answer alike for a session in Error.
+func (c *Controller) resumeLeavesHostToDaemon(session *core.SessionRecord, targetID string) bool {
+	checkout, err := c.State.Checkout(session.ID)
+	if err != nil {
+		return false
+	}
+	plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &c.Config, targetID)
+	return err == nil && plan == client.ResumePlanNeedsDaemonDecision
 }
 
 // noRecoveryCopyRefusal: recorded data shows that the session has no
@@ -500,8 +501,8 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 						Checkout:             conversion.checkout,
 						Destination:          core.Join(workspace, conversion.destination),
 						Branch:               &branch,
-						FetchURL:             conversion.source.FetchURL,
-						PushURLs:             conversion.source.PushURLs,
+						FetchURL:             conversion.source.Network.FetchURL,
+						PushURLs:             conversion.source.Network.PushURLs,
 						DefaultBranch:        "unknown",
 						UnpushedCommits:      0,
 						StagedFiles:          0,
@@ -585,8 +586,8 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 					Checkout:        conversion.checkout,
 					Destination:     core.Join(workspace, conversion.destination),
 					Branch:          metadata.Branch,
-					FetchURL:        conversion.source.FetchURL,
-					PushURLs:        conversion.source.PushURLs,
+					FetchURL:        conversion.source.Network.FetchURL,
+					PushURLs:        conversion.source.Network.PushURLs,
 					DefaultBranch:   "unknown",
 					UnpushedCommits: 0,
 					StagedFiles:     0,
@@ -647,8 +648,8 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 					Checkout:             conversion.checkout,
 					Destination:          core.Join(workspace, conversion.destination),
 					Branch:               &branch,
-					FetchURL:             conversion.source.FetchURL,
-					PushURLs:             conversion.source.PushURLs,
+					FetchURL:             conversion.source.Network.FetchURL,
+					PushURLs:             conversion.source.Network.PushURLs,
 					DefaultBranch:        defaultBranch,
 					UnpushedCommits:      0,
 					StagedFiles:          0,

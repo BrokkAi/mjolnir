@@ -1240,37 +1240,55 @@ const (
 	// that omits it, and one written as Prompt differ under reflect.DeepEqual
 	// and under `Kind != Prompt` checks. The wire text "prompt" is written
 	// and read by MarshalJSON and UnmarshalJSON, not taken from this tag.
-	CanonicalQueuedCommandKindPrompt    CanonicalQueuedCommandKindTag = ""
-	CanonicalQueuedCommandKindSetConfig CanonicalQueuedCommandKindTag = "set_config"
+	CanonicalQueuedCommandKindPrompt               CanonicalQueuedCommandKindTag = ""
+	CanonicalQueuedCommandKindSetSessionMode       CanonicalQueuedCommandKindTag = "set_session_mode"
+	CanonicalQueuedCommandKindRestoreExecutionMode CanonicalQueuedCommandKindTag = "restore_execution_mode"
+	CanonicalQueuedCommandKindSetConfig            CanonicalQueuedCommandKindTag = "set_config"
 )
 
 // CanonicalQueuedCommandKind is what a queued entry does when its turn
 // comes. Archives written before configuration changes could be queued
 // carry no kind, so it defaults to a prompt (the zero value).
 //
-// One struct with its tag: Key and Value are set only for set_config.
-// Serialized externally tagged: "prompt" or {"set_config":{"key":..,"value":..}}.
+// One struct with its tag: ModeID is set only for set_session_mode, Key and
+// Value only for set_config. Serialized externally tagged: "prompt",
+// "restore_execution_mode", {"set_session_mode":{"mode_id":..}} or
+// {"set_config":{"key":..,"value":..}}.
 type CanonicalQueuedCommandKind struct {
-	Kind  CanonicalQueuedCommandKindTag
-	Key   string
-	Value string
+	Kind   CanonicalQueuedCommandKindTag
+	ModeID string
+	Key    string
+	Value  string
 }
 
 func (k CanonicalQueuedCommandKind) MarshalJSON() ([]byte, error) {
-	if k.Kind == CanonicalQueuedCommandKindSetConfig {
+	switch k.Kind {
+	case CanonicalQueuedCommandKindPrompt:
+		return transcriptMarshal("prompt")
+	case CanonicalQueuedCommandKindRestoreExecutionMode:
+		return transcriptMarshal("restore_execution_mode")
+	case CanonicalQueuedCommandKindSetSessionMode:
+		return transcriptMarshalMembers([]transcriptMember{{"set_session_mode", struct {
+			ModeID string `json:"mode_id"`
+		}{k.ModeID}}})
+	case CanonicalQueuedCommandKindSetConfig:
 		return transcriptMarshalMembers([]transcriptMember{{"set_config", struct {
 			Key   string `json:"key"`
 			Value string `json:"value"`
 		}{k.Key, k.Value}}})
 	}
-	return transcriptMarshal("prompt")
+	return nil, fmt.Errorf("unknown queue kind %q", k.Kind)
 }
 
 func (k *CanonicalQueuedCommandKind) UnmarshalJSON(data []byte) error {
 	var unit string
 	if json.Unmarshal(data, &unit) == nil {
+		if unit == "restore_execution_mode" {
+			*k = CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindRestoreExecutionMode}
+			return nil
+		}
 		if unit != "prompt" {
-			return transcriptUnknownVariant(unit, "prompt", "set_config")
+			return transcriptUnknownVariant(unit, "prompt", "set_config", "set_session_mode", "restore_execution_mode")
 		}
 		*k = CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindPrompt}
 		return nil
@@ -1282,10 +1300,20 @@ func (k *CanonicalQueuedCommandKind) UnmarshalJSON(data []byte) error {
 	if len(members) != 1 {
 		return errors.New("invalid type: map, expected map with a single key")
 	}
+	if raw, ok := members["set_session_mode"]; ok {
+		var v struct {
+			ModeID string `json:"mode_id"`
+		}
+		if err := transcriptStrictDecode(raw, &v, false); err != nil {
+			return err
+		}
+		*k = CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindSetSessionMode, ModeID: v.ModeID}
+		return nil
+	}
 	raw, ok := members["set_config"]
 	if !ok {
 		for tag := range members {
-			return transcriptUnknownVariant(tag, "prompt", "set_config")
+			return transcriptUnknownVariant(tag, "prompt", "set_config", "set_session_mode", "restore_execution_mode")
 		}
 	}
 	var v struct {
@@ -1299,8 +1327,71 @@ func (k *CanonicalQueuedCommandKind) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (k CanonicalQueuedCommandKind) isPrompt() bool {
-	return k.Kind != CanonicalQueuedCommandKindSetConfig
+func (k CanonicalQueuedCommandKind) IsPrompt() bool {
+	return k.Kind == CanonicalQueuedCommandKindPrompt
+}
+
+// RelayCommandIsConfiguration is whether command changes the session's
+// configuration between turns. These wait in the durable queue with
+// prompts, leave it when they start, and settle without opening a turn.
+func RelayCommandIsConfiguration(command RelayCommand) bool {
+	return !QueueKind(command).IsPrompt()
+}
+
+// QueueKind maps configuration commands to their typed payload. Other
+// queue entries carry prompt blocks, including generated prompts.
+func QueueKind(command RelayCommand) CanonicalQueuedCommandKind {
+	switch c := command.(type) {
+	case RelayCommandSetConfig:
+		return CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindSetConfig, Key: c.Key, Value: c.Value}
+	case RelayCommandSetSessionMode:
+		return CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindSetSessionMode, ModeID: c.ModeID}
+	case RelayCommandRestoreExecutionMode:
+		return CanonicalQueuedCommandKind{Kind: CanonicalQueuedCommandKindRestoreExecutionMode}
+	default:
+		return CanonicalQueuedCommandKind{}
+	}
+}
+
+// ConfigText is the composer command that a queued configuration change
+// is shown as, so recalling it into the composer asks for the same change.
+// Only the plan toggle queues a session mode (PlanControl), with "plan" or
+// "default".
+func (k CanonicalQueuedCommandKind) ConfigText() string {
+	switch k.Kind {
+	case CanonicalQueuedCommandKindPrompt:
+		return ""
+	case CanonicalQueuedCommandKindSetConfig:
+		return ConfigCommandText(k.Key, k.Value)
+	case CanonicalQueuedCommandKindSetSessionMode:
+		if k.ModeID == "plan" {
+			return "/plan on"
+		}
+		return "/plan off"
+	case CanonicalQueuedCommandKindRestoreExecutionMode:
+		return "/plan off"
+	}
+	return ""
+}
+
+func (p CanonicalQueuedPrompt) RelayCommand() (RelayCommand, error) {
+	switch p.Kind.Kind {
+	case CanonicalQueuedCommandKindSetConfig:
+		return RelayCommandSetConfig{Key: p.Kind.Key, Value: p.Kind.Value}, nil
+	case CanonicalQueuedCommandKindSetSessionMode:
+		return RelayCommandSetSessionMode{ModeID: p.Kind.ModeID}, nil
+	case CanonicalQueuedCommandKindRestoreExecutionMode:
+		return RelayCommandRestoreExecutionMode{}, nil
+	case CanonicalQueuedCommandKindPrompt:
+		blocks := make([]acpschema.ContentBlock, len(p.Content))
+		for i, raw := range p.Content {
+			if err := json.Unmarshal(raw, &blocks[i]); err != nil {
+				return nil, fmt.Errorf("decode ACP content for restored queued command %s: %w", p.CommandID, err)
+			}
+		}
+		return RelayCommandPrompt{Prompt: blocks}, nil
+	}
+	return nil, fmt.Errorf("unknown queue kind %q", p.Kind.Kind)
 }
 
 type CanonicalQueuedPrompt struct {
@@ -1315,7 +1406,7 @@ type CanonicalQueuedPrompt struct {
 // MarshalJSON omits Kind for a prompt.
 func (p CanonicalQueuedPrompt) MarshalJSON() ([]byte, error) {
 	members := []transcriptMember{{"command_id", p.CommandID}}
-	if !p.Kind.isPrompt() {
+	if !p.Kind.IsPrompt() {
 		members = append(members, transcriptMember{"kind", p.Kind})
 	}
 	members = append(members,
@@ -1752,7 +1843,7 @@ func ValidateNativeUseEvidence(evidence *NativeSessionUseEvidence, eventFrontier
 func validateCanonicalSession(snapshot *CanonicalSessionSnapshot) error {
 	if steering := snapshot.UncertainSteering; steering != nil {
 		if !slices.ContainsFunc(snapshot.QueuedPrompts, func(p CanonicalQueuedPrompt) bool {
-			return p.CommandID == steering.QueuedPromptID && p.Kind.isPrompt()
+			return p.CommandID == steering.QueuedPromptID && p.Kind.IsPrompt()
 		}) {
 			return errors.New("uncertain steering prompt is not in the archived queue")
 		}
@@ -1905,8 +1996,9 @@ func validateCanonicalSession(snapshot *CanonicalSessionSnapshot) error {
 		if len(prompt.Content) == 0 {
 			return fmt.Errorf("canonical queued prompt '%s' has no content", prompt.CommandID)
 		}
-		if prompt.Kind.Kind == CanonicalQueuedCommandKindSetConfig &&
-			(strings.TrimSpace(prompt.Kind.Key) == "" || strings.TrimSpace(prompt.Kind.Value) == "") {
+		if (prompt.Kind.Kind == CanonicalQueuedCommandKindSetSessionMode && strings.TrimSpace(prompt.Kind.ModeID) == "") ||
+			(prompt.Kind.Kind == CanonicalQueuedCommandKindSetConfig &&
+				(strings.TrimSpace(prompt.Kind.Key) == "" || strings.TrimSpace(prompt.Kind.Value) == "")) {
 			return fmt.Errorf("canonical queued configuration change '%s' is incomplete", prompt.CommandID)
 		}
 		for index, content := range prompt.Content {
@@ -1926,7 +2018,7 @@ func validateCanonicalSession(snapshot *CanonicalSessionSnapshot) error {
 		commandIDs = append(commandIDs, slices.Sorted(maps.Keys(mailbox.QuotaInput.FrozenPromptContexts))...)
 		for _, commandID := range commandIDs {
 			queued := slices.ContainsFunc(snapshot.QueuedPrompts, func(prompt CanonicalQueuedPrompt) bool {
-				return prompt.CommandID == commandID && prompt.Kind.isPrompt()
+				return prompt.CommandID == commandID && prompt.Kind.IsPrompt()
 			})
 			if !queued {
 				return fmt.Errorf("canonical mailbox context belongs to '%s', which is not a queued prompt", commandID)

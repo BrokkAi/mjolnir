@@ -718,3 +718,14 @@ func TestQueueEntryKindsRoundTripAndDefaultToPrompt(t *testing.T) {
 	dtEqual(t, last.CommandID, "legacy-1")
 	dtEqual(t, last.Kind, core.QueuedCommandKind(core.QueuedCommandKindPrompt{}))
 }
+
+// The store writes back a saved directory the launch checks refuse: whether a
+// target accepts it is the controller's decision, not the store's (#3081).
+func TestContainerSettingsStoreLegacyDirectory(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	record := session("session-1", "project-1")
+	record.AdditionalMounts = []core.AdditionalMount{{Source: "/host/a,b", Destination: "/mnt/a", Access: core.MountAccessRo}}
+	dtOK(t, SaveSessionTo(database, &record))
+	dtOK(t, setSessionContainerSettingsTo(database, record.ID, dtContainerAllocation(6, 12<<30), record.AdditionalMounts, "2026-08-13T00:00:00Z"))
+	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).AdditionalMounts, record.AdditionalMounts)
+}

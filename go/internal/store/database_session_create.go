@@ -214,9 +214,11 @@ func deleteWorkerRestartIntentWith(tx Queryer, sessionID string) error {
 }
 
 // FailedFirstLaunch is the only classification of a failed create that
-// Resume may launch again.
+// Resume may launch again. A launch that failed with a final refusal is not
+// one: the same request would be refused again.
 func FailedFirstLaunch(session *core.SessionRecord, isSubagent bool, movement *core.MoveOperation) bool {
 	return !isSubagent &&
+		session.FailureKind() != core.SessionFailureFinalLaunch &&
 		!core.IsViewID(session.ID) &&
 		!session.Archived &&
 		session.Checkpoint == nil &&

@@ -3,8 +3,10 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -1339,5 +1341,137 @@ func TestActivityMarkdownSelectionAndChainedMarker(t *testing.T) {
 	copied := chat.JoinSelectableTexts(40, agent.parts...)
 	if got := copied.SelectionText(&chat.SelectionRange{End: chat.ContentPos{Row: agent.rows - 1, Col: 39}}); len(agent.logical) != 1 || agent.logical[0] != "abctxt.exe red bell" || got != agent.logical[0] {
 		t.Fatalf("card text %q, copied %q", agent.logical, got)
+	}
+}
+
+// An agent writes every text on a Decision Card, so an escape sequence, a
+// control or a bidirectional mark in any of them must not reach a drawn cell
+// or the text a reader copies, wherever the card is drawn: the Priority band,
+// the Notifications deck and the session's own decision pane. The daemon's
+// card stays as received, option IDs included.
+func TestDecisionCardDrawsWithoutTerminalControls(t *testing.T) {
+	const payload = "\x1b]0;OSCTITLE/x\x07\x1b]8;;https://evil.example/\x1b\\\x1b[31mCSIRED\x1bP1$qmDCSDATA\x1b\\\x1b_APCDATA\x1b\\\u202e"
+	leaks := []string{"\x1b", "\u202e", "OSCTITLE", "evil.example", "[31m", "$qm", "DCSDATA", "APCDATA"}
+	card := decisionFixtureCard("dec_esc", "d1")
+	card.Kind = core.DecisionCardKindReviewCheckin
+	card.ReviewRound = 3
+	card.ReviewRoot = "/repo/review  copy"
+	card.Headline = "Head" + payload + "line"
+	card.Summary = "Code span `code" + payload + "span` and an autolink <https://example.com/x\u202ey>."
+	card.Recommendation = "Pick [label" + payload + "](https://example.com/z)."
+	card.UserQuestions = []core.DecisionUserQuestion{{Question: "Asked" + payload}}
+	card.Options = []core.DecisionOption{
+		{ID: "opt\u202e1", Label: "Label" + payload, Consequence: "Consequence `" + payload + "`", Recommended: true},
+		{ID: "opt2", Label: "Second"},
+	}
+	card.Evidence = []core.DecisionEvidenceBlock{
+		core.DecisionEvidenceTable{
+			Title:   "Table" + payload,
+			Headers: []string{"Head" + payload, "B"},
+			Rows:    [][]string{{"cell" + payload, "x"}},
+			Note:    "Note" + payload,
+		},
+		core.DecisionEvidenceMarkdown{Title: "Md" + payload, Text: "```\nfenced" + payload + "\n```\n"},
+	}
+	card.ContextQA = []core.DecisionQA{{ID: "qa\u202e", Question: "Q" + payload, Answer: "A `" + payload + "`", Citation: "C" + payload}}
+	raw := core.DecisionCard{}
+	data, err := json.Marshal(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+
+	d := decisionFixtureDashboard()
+	setDecisionCardsForTest(d, []core.DecisionCard{card})
+	if !reflect.DeepEqual(card, raw) {
+		t.Fatalf("publishing changed the daemon's card:\n%#v\n%#v", card, raw)
+	}
+	published := d.decisionCard("dec_esc")
+	if published == nil || published.Options[0].ID != "opt\u202e1" || published.ContextQA[0].ID != "qa\u202e" || published.ReviewRoot != card.ReviewRoot {
+		t.Fatalf("published card changed an ID: %#v", published)
+	}
+	revision := d.decisionCards.Revision()
+	d.SetDecisionCards([]core.DecisionCard{raw})
+	if d.decisionCards.Revision() != revision {
+		t.Fatal("the same cards published again changed the revision")
+	}
+
+	var failures []string
+	headers := 0
+	check := func(where, text string) {
+		// The review root is a path: its name keeps its own spaces.
+		if strings.Contains(text, "Review check-in (round 3)") {
+			headers++
+			if !strings.Contains(text, "  review  copy · ") {
+				failures = append(failures, fmt.Sprintf("%s: header %q does not name \"review  copy\"", where, text))
+			}
+		}
+		for _, leak := range leaks {
+			if strings.Contains(text, leak) {
+				failures = append(failures, fmt.Sprintf("%s: %q holds %q", where, text, leak))
+			}
+		}
+	}
+	entry := d.decisionEntry(published)
+	d.notifications.decisions.expanded["dec_esc"] = map[string]bool{decisionQAKey(published.ContextQA, 0): true}
+	inputs := newStreamContext(d, 100, false).decisionInputs(&entry)
+	for index, row := range buildDecisionBody(&inputs.cardContent) {
+		check(fmt.Sprintf("body row %d line", index), row.line.String())
+		if row.selectable != nil {
+			check(fmt.Sprintf("body row %d logical", index), row.text)
+			everything := &chat.SelectionRange{End: chat.ContentPos{Row: len(row.selectable.Rows()) - 1, Col: 100}}
+			check(fmt.Sprintf("body row %d copied", index), row.selectable.SelectionText(everything))
+		}
+	}
+
+	serveAttention(d, []string{"d1"}, core.SessionAttentionNeedsInput)
+	d.ShowPriority()
+	d.SetPriorityTab(PriorityTabNotifications)
+	d.focus = FocusNotifications
+	terminal := newRatatuiTestTerminal(160, 120)
+	for index, line := range terminal.drawCombined(d, nil) {
+		check(fmt.Sprintf("Notifications cell row %d", index), line)
+	}
+	check("Priority band preview", func() string { title, _, _ := d.newestDecisionPreview(); return title }())
+
+	session := runningSession()
+	session.ID = "d1"
+	inline := dashboardWithSession(session)
+	inline.SetDecisionCards([]core.DecisionCard{card})
+	active, _ := formChatRequests(session.ID)
+	for index, line := range newRatatuiTestTerminal(160, 120).drawCombined(inline, map[string]*chat.ActiveChat{session.ID: active}) {
+		check(fmt.Sprintf("session pane cell row %d", index), line)
+	}
+	if headers < 2 {
+		t.Fatalf("the check-in header was drawn %d times, want it in both panes", headers)
+	}
+	if len(failures) > 0 {
+		t.Fatalf("%d leaks:\n%s", len(failures), strings.Join(failures, "\n"))
+	}
+
+	// A root's name is escaped, not stripped, so a name made of controls
+	// is still its own name and never its parent's.
+	for root, want := range map[string]string{
+		"/repo/subdir/\u202e": `  "\u202e" · `,
+		"/repo/root\x1b[31m":  `  "root\x1b[31m" · `,
+		"/repo/review  copy/": "  review  copy · ",
+	} {
+		checkin := card
+		checkin.ReviewRoot = root
+		setDecisionCardsForTest(d, []core.DecisionCard{checkin})
+		header := ""
+		for _, line := range terminal.drawCombined(d, nil) {
+			if strings.Contains(line, "Review check-in (round 3)") {
+				header = line
+			}
+		}
+		if !strings.Contains(header, want) || strings.ContainsAny(header, "\x1b\u202e") {
+			t.Errorf("root %q: header %q, want %q", root, header, want)
+		}
+		if got := d.decisionCard("dec_esc").ReviewRoot; got != root {
+			t.Errorf("published root %q, want %q", got, root)
+		}
 	}
 }

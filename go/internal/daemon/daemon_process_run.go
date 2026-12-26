@@ -589,6 +589,44 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		// `/proc`.
 		Placement: placement(),
 	}
+	// The HTTP API endpoint is prepared beside the daemon's own, before the
+	// session manager starts, so a bad address or a port in use fails while
+	// nothing that needs an epilogue runs. The API server closes the listener
+	// when it stops; until it takes it over, this deferred close owns it.
+	placementArg := metadata.Placement
+	apiOverride, apiOverrideSet := core.EnvOverride("DAEMON_API_LISTEN")
+	var apiOverridePtr *string
+	if apiOverrideSet {
+		apiOverridePtr = &apiOverride
+	}
+	apiListen, err := parseAPIListenAddress(apiOverridePtr, &placementArg)
+	if err != nil {
+		return err
+	}
+	apiListener, err := net.Listen("tcp", apiListen)
+	if err != nil {
+		return fmt.Errorf("bind the Mjolnir HTTP API endpoint %s: %w", apiListen, err)
+	}
+	defer apiListener.Close()
+	apiAddress, err := listenerAddress(apiListener)
+	if err != nil {
+		return err
+	}
+	var apiTokenOverride *string
+	if override, set := core.EnvOverride("DAEMON_API_TOKEN"); set {
+		apiTokenOverride = &override
+	}
+	apiTokenValue, err := apiToken(apiTokenOverride)
+	if err != nil {
+		return err
+	}
+	apiEndpoint := client.APIEndpointMetadata{
+		Address:         apiAddress,
+		Token:           apiTokenValue,
+		Pid:             metadata.Pid,
+		InstanceID:      metadata.InstanceID,
+		ProtocolVersion: metadata.ProtocolVersion,
+	}
 	workspaces, err := blockingTask(ctx, "daemon workspace load task panicked", store.ListWorkspacesListing)
 	if err != nil {
 		return err
@@ -640,8 +678,47 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		workerUpgrades.Observer(),
 		workspaces,
 	)
+	// Set as startup starts them; startupFailed awaits the ones that started.
+	var (
+		guardianClassifier    *githubrelevance.GuardianClassifier
+		appleContainerStartup *core.JoinHandle[struct{}]
+		delegationServices    services
+		delegationTask        *core.JoinHandle[async.Result[struct{}]]
+	)
+	// startupFailed is the epilogue of every exit from here until the daemon
+	// serves; the serving epilogue below owns every exit after that. It
+	// awaits what startup started before the outer runner shuts the store
+	// writer down.
+	startupFailed := func(cause error) error {
+		epilogue.start(nil)
+		cancelToken(cancellation)
+		// Before the lifecycles are interrupted: see stopStartupQueues.
+		state.stopStartupQueues()
+		workerUpgrades.Drop()
+		if guardianClassifier != nil {
+			guardianClassifier.Drop()
+		}
+		outcome := async.Result[struct{}]{Err: cause}
+		if appleContainerStartup != nil {
+			epilogue.begin("join Apple container startup after bootstrap failure").record(&outcome, joinTask(appleContainerStartup))
+		}
+		background := context.Background()
+		epilogue.begin("shut down bootstrap worker upgrade coordinator").record(&outcome, errorResult(workerUpgrades.Shutdown(background)))
+		if delegationTask != nil {
+			epilogue.begin("join bootstrap delegation coordinator").record(&outcome, serviceResult(nil, false, delegationTask, "delegation coordinator task panicked"))
+		}
+		if guardianClassifier != nil {
+			epilogue.begin("shut down bootstrap Wolf Guardian classifier").record(&outcome, errorResult(guardianClassifier.Shutdown(background)))
+		}
+		epilogue.begin("shut down code review host after bootstrap failure").record(&outcome, errorResult(state.ReviewHost().Shutdown(background)))
+		epilogue.begin("cancel bootstrap lifecycle operations").record(&outcome, errorResult(state.cancelAndWaitLifecycles(background)))
+		epilogue.begin("drain bootstrap startup deliveries").record(&outcome, errorResult(state.cancelAndJoinStartupPrompts(background)))
+		epilogue.begin("join bootstrap startup create recovery").record(&outcome, errorResult(state.joinStartupCreateRecovery(background)))
+		epilogue.begin("shut down bootstrap session manager").record(&outcome, errorResult(managerShutdown.Shutdown(background)))
+		return outcome.Err
+	}
 	if err := state.initActivity(metadata.InstanceID, activity); err != nil {
-		return err
+		return startupFailed(err)
 	}
 	go state.Wiki().RunWarm(cancellation)
 	state.launchID = launchID
@@ -687,7 +764,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		}
 		return runtime.failUnreadySession(ctx, id, failure)
 	})
-	guardianClassifier := githubrelevance.NewGuardianClassifier(
+	guardianClassifier = githubrelevance.NewGuardianClassifier(
 		core.CurrentDataLayout().Root(),
 		loaded.Config.Guardian.UseGPU,
 		loaded.Config.Guardian.GpuDevice,
@@ -719,7 +796,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			break
 		}
 	}
-	appleContainerStartup := spawnAppleContainerStartup(state, cancellation, appleContainerSettled, appleTargetConfigured)
+	appleContainerStartup = spawnAppleContainerStartup(state, cancellation, appleContainerSettled, appleTargetConfigured)
 	// Bootstrap already owns live managers. Capture its error so those owners
 	// are shut down before the process-level writer can be closed.
 	bootstrapping := time.Now()
@@ -800,7 +877,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		slog.Info("daemon startup: recovery of moves, restarts and cleanups queued",
 			"moves", moves, "restarts", restarts, "creates", creates,
 			"retained_cleanups", counts.retained, "startup_cleanups", counts.startup)
-		if err := state.restoreStartupDeliveries(ctx, cancellation); err != nil {
+		if err := state.restoreStartupDeliveries(ctx); err != nil {
 			return startupOwnership{}, err
 		}
 		if err := restorePendingSessionNotices(ctx, state); err != nil {
@@ -810,23 +887,19 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	}()
 	logStartupPhase("recover moves and startup deliveries", bootstrapping)
 	if bootstrapErr != nil {
-		epilogue.start(nil)
-		cancelToken(cancellation)
-		workerUpgrades.Drop()
-		guardianClassifier.Drop()
-		outcome := async.Result[struct{}]{Err: bootstrapErr}
-		if appleContainerStartup != nil {
-			epilogue.begin("join Apple container startup after bootstrap failure").record(&outcome, joinTask(appleContainerStartup))
-		}
-		background := context.Background()
-		epilogue.begin("shut down bootstrap worker upgrade coordinator").record(&outcome, errorResult(workerUpgrades.Shutdown(background)))
-		epilogue.begin("shut down code review host after bootstrap failure").record(&outcome, errorResult(state.ReviewHost().Shutdown(background)))
-		epilogue.begin("cancel bootstrap lifecycle operations").record(&outcome, errorResult(state.cancelAndWaitLifecycles(background)))
-		epilogue.begin("drain bootstrap startup deliveries").record(&outcome, errorResult(state.cancelAndJoinStartupPrompts(background)))
-		epilogue.begin("join bootstrap startup create recovery").record(&outcome, errorResult(state.joinStartupCreateRecovery(background)))
-		epilogue.begin("shut down bootstrap session manager").record(&outcome, errorResult(managerShutdown.Shutdown(background)))
-		return outcome.Err
+		return startupFailed(bootstrapErr)
 	}
+	// The delegation coordinator and the HTTP API start inside the fallible
+	// startup: a failure here still runs startupFailed.
+	delegationServices, delegationTask = delegationSpawn(state, managerControl, *delegationUpdates, cancellation)
+	historyBackend = delegationServices.Backend
+	close(historyReady)
+	apiOptions, apiTask, err := startAPI(ctx, apiListener, apiEndpoint.Token, cancellation, managerControl, state, delegationServices)
+	if err != nil {
+		return startupFailed(err)
+	}
+	// From here on every exit flows through the serving epilogue, which
+	// joins everything started below.
 	moveSessions, moveOwned, moveCloses := ownership.moveSessions, ownership.lifecycleOwned, ownership.moveCloses
 	// Checkpoint files that a cancelled or interrupted checkpoint left in a
 	// local worker root. Deleting them can take minutes after a long leak, so
@@ -953,46 +1026,6 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 		storeCleanupRun(ctx, cancellation)
 		return struct{}{}
 	})
-	delegationServices, delegationTask := delegationSpawn(state, managerControl, *delegationUpdates, cancellation)
-	historyBackend = delegationServices.Backend
-	close(historyReady)
-	placementArg := metadata.Placement
-	apiOverride, apiOverrideSet := core.EnvOverride("DAEMON_API_LISTEN")
-	var apiOverridePtr *string
-	if apiOverrideSet {
-		apiOverridePtr = &apiOverride
-	}
-	apiListen, err := parseAPIListenAddress(apiOverridePtr, &placementArg)
-	if err != nil {
-		return err
-	}
-	apiListener, err := net.Listen("tcp", apiListen)
-	if err != nil {
-		return fmt.Errorf("bind the Mjolnir HTTP API endpoint %s: %w", apiListen, err)
-	}
-	apiAddress, err := listenerAddress(apiListener)
-	if err != nil {
-		return err
-	}
-	var apiTokenOverride *string
-	if override, set := core.EnvOverride("DAEMON_API_TOKEN"); set {
-		apiTokenOverride = &override
-	}
-	apiTokenValue, err := apiToken(apiTokenOverride)
-	if err != nil {
-		return err
-	}
-	apiEndpoint := client.APIEndpointMetadata{
-		Address:         apiAddress,
-		Token:           apiTokenValue,
-		Pid:             metadata.Pid,
-		InstanceID:      metadata.InstanceID,
-		ProtocolVersion: metadata.ProtocolVersion,
-	}
-	apiOptions, apiTask, err := startAPI(ctx, apiListener, apiEndpoint.Token, cancellation, managerControl, state, delegationServices)
-	if err != nil {
-		return err
-	}
 	var apiOutcome async.Result[struct{}]
 	apiCollected := false
 	// Reviewer prewarm holds no admission: it is cancelled with the daemon
@@ -1612,7 +1645,10 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	// Signal the independent supervisors before the first join. Closing the
 	// recovery gate also stops automatic relay polls. Keep the manager alive
 	// for admitted commands and final syncs until their owners have joined.
+	// Startup queues stop before the lifecycles whose wakes they wait on are
+	// interrupted (see stopStartupQueues).
 	cancelToken(cancellation)
+	state.stopStartupQueues()
 	workerUpgrades.Drop()
 	guardianClassifier.Drop()
 	background := context.Background()

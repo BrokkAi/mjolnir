@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
@@ -190,6 +191,25 @@ func TestLaunchFollowsTheRecordedPlainFolderClassification(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(directory, ".mj", "clones")); err == nil {
 				t.Fatalf("%s: a managed clone was created in the folder", tc.name)
+			}
+		}
+		if tc.failure != "" {
+			// The failure ends the launch. Retry launch runs the same
+			// request again, so it is offered only when that can help.
+			launchErr := err
+			requireNoError(t, store.WorkerTestScope(context.Background(), registration.ID, func(ctx context.Context) error {
+				_ = controller.failCreate(ctx, registration.ID, launchErr, core.ProcessExecutor{}, func() bool { return false })
+				return nil
+			}))
+			failed, err := store.ReadDurableSessionRecord(registration.ID)
+			requireNoError(t, err)
+			if failed == nil || failed.State != core.SessionStateError {
+				t.Fatalf("%s: failed launch record = %+v, want state Error", tc.name, failed)
+			}
+			retry, err := store.ReadFailedLaunchRecord(registration.ID)
+			requireNoError(t, err)
+			if (retry != nil) == tc.final {
+				t.Fatalf("%s: Retry launch offered = %v after a final refusal = %v", tc.name, retry != nil, tc.final)
 			}
 		}
 	}

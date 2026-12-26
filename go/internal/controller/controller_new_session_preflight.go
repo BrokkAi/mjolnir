@@ -101,16 +101,16 @@ func (c *Controller) PreflightNewSession(bundleID string, targetID string, proje
 		if executor.CancellationRequested() {
 			return NewSessionPreflight{}, core.OperationCancelled("repository preflight cancelled")
 		}
-		source := sources[i]
-		defaultBranch, err := core.DefaultBranch(&source, executor)
+		source := &sources[i]
+		defaultBranch, err := source.DefaultBranch(executor)
 		if err != nil {
 			return NewSessionPreflight{}, fmt.Errorf("repository %s: %w", core.RustDebugString(repository.ID), err)
 		}
 		remoteRepositories = append(remoteRepositories, NewSessionRepository{
 			ID:            repository.ID,
-			FetchURL:      core.DisplayNetworkURL(source.FetchURL),
+			FetchURL:      core.DisplayNetworkURL(source.Network.FetchURL),
 			DefaultBranch: defaultBranch,
-			PushURLs:      core.DisplayNetworkURLs(source.PushURLs),
+			PushURLs:      core.DisplayNetworkURLs(source.Network.PushURLs),
 		})
 	}
 	return NewSessionPreflight{

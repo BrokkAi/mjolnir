@@ -3394,8 +3394,11 @@ const (
 	// Older clients expect unit results for target tests and reject the new
 	// dropped_settings field in Move preparations.
 	targetTestResultProtocol = recoveryDestroyProtocol + 1
-	ProtocolVersion          = targetTestResultProtocol
-	MaxFrameBytes            = 8 * 1024 * 1024
+	// moveRefusalProtocol: a failed Move may carry its refusal, which older
+	// strict MoveOperation readers reject.
+	moveRefusalProtocol = targetTestResultProtocol + 1
+	ProtocolVersion     = moveRefusalProtocol
+	MaxFrameBytes       = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//
