@@ -2073,21 +2073,7 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 	for _, entry := range checkpoint.RunnerGitEnv {
 		environment = append(environment, entry)
 	}
-	// Git on this computer inherits an operator's command exactly; Git on
-	// a target receives it as text.
-	runsHere := local
-	if session, ok := e.location.(executorGitLocationSession); ok {
-		runsHere = session.backend.Kind == core.TargetsTargetLocatorLocalBare
-	}
-	if runsHere {
-		if sshCommand, ok := core.LocalGitSSHCommand(false); ok {
-			environment = append(environment, [2]string{"GIT_SSH_COMMAND", sshCommand})
-		}
-	} else {
-		sshCommand, err := core.RemoteGitSSHCommand()
-		if err != nil {
-			return checkpoint.GitOutput{}, err
-		}
+	if sshCommand, ok := core.LocalGitSSHCommand(false); ok {
 		environment = append(environment, [2]string{"GIT_SSH_COMMAND", sshCommand})
 	}
 	args := append([]string{"git", "-C", repository}, command.Arguments...)
@@ -2111,44 +2097,26 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 			spec = spec.WithSensitiveStdin(slices.Clone(command.Stdin))
 		}
 	case executorGitLocationSession:
-		if location.backend.Kind == core.TargetsTargetLocatorLocalBare {
-			built, err := core.CommandOnLocator(
-				core.SshTrafficClassControl,
-				location.backend,
-				location.id,
-				args,
-				"inspect source checkout base",
-			)
-			if err != nil {
-				return checkpoint.GitOutput{}, err
-			}
-			if built.Env == nil {
-				built.Env = map[string]string{}
-			}
-			for _, entry := range environment {
-				built.Env[entry[0]] = entry[1]
-			}
-			spec = built
-		} else {
-			// Environment belongs to Git on the target, not to the local
-			// SSH/container transport process.
-			remote := []string{"env"}
-			for _, entry := range environment {
-				remote = append(remote, entry[0]+"="+entry[1])
-			}
-			remote = append(remote, args...)
-			built, err := core.CommandOnLocator(
-				core.SshTrafficClassControl,
-				location.backend,
-				location.id,
-				remote,
-				"inspect source checkout base",
-			)
-			if err != nil {
-				return checkpoint.GitOutput{}, err
-			}
-			spec = built
+		if location.backend.Kind != core.TargetsTargetLocatorLocalBare {
+			return checkpoint.GitOutput{}, errors.New("source checkout inspection requires a local bare session")
 		}
+		built, err := core.CommandOnLocator(
+			core.SshTrafficClassControl,
+			location.backend,
+			location.id,
+			args,
+			"inspect source checkout base",
+		)
+		if err != nil {
+			return checkpoint.GitOutput{}, err
+		}
+		if built.Env == nil {
+			built.Env = map[string]string{}
+		}
+		for _, entry := range environment {
+			built.Env[entry[0]] = entry[1]
+		}
+		spec = built
 	}
 	output, err := e.executor.Execute(&spec)
 	if err != nil {

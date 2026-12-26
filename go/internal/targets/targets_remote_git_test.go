@@ -10,7 +10,7 @@ import (
 
 func TestWindowsGitPassesArgumentsAndEnvironmentToTargetRunner(t *testing.T) {
 	called := false
-	executor := RemoteGitExecutor{SSH: core.SshTarget{Os: core.SshHostOsWindows}, WindowsGit: func(_ core.CommandExecutor, _ *core.SshTarget, command *core.CommandSpec) (core.CommandOutput, error) {
+	executor := RemoteGitExecutor{SSH: core.SshTarget{Os: core.SshHostOsWindows}, WindowsGit: func(_ core.CommandExecutor, _ *core.SshTarget, command *core.CommandSpec, _ string) (core.CommandOutput, error) {
 		called = true
 		if command.Args[0] != `--format=%H` || command.Env["GIT_CONFIG_NOSYSTEM"] != "1" {
 			t.Fatalf("%+v", command)
@@ -25,11 +25,9 @@ func TestWindowsGitPassesArgumentsAndEnvironmentToTargetRunner(t *testing.T) {
 	}
 }
 
-// Git on a project's remote host gets its own environment and only the
-// variables a command sets, so a core.sshCommand read there would not answer
-// for the network command that follows (#3103). The default-branch lookup on
-// such a host is not preceded by one and reaches the remote with Mjolnir's
-// batch-mode SSH command, on a POSIX host and on a Windows one.
+// The default-branch lookup on a project's remote host first asks that host
+// whether Git there has an SSH command, and gets Mjolnir's batch-mode command
+// when it has none, on a POSIX host and on a Windows one (#3140).
 func TestRemoteHostDefaultBranchLookupKeepsTheDefaultSSHCommand(t *testing.T) {
 	t.Setenv("GIT_SSH_COMMAND", "")
 	if err := os.Unsetenv("GIT_SSH_COMMAND"); err != nil {
@@ -48,12 +46,15 @@ func TestRemoteHostDefaultBranchLookupKeepsTheDefaultSSHCommand(t *testing.T) {
 					line += " GIT_SSH_COMMAND=" + value
 				}
 				commands = append(commands, line)
+				if len(commands) == 1 {
+					return core.CommandOutput{Status: 1}, nil
+				}
 				return advertised, nil
 			}
 			executor := &RemoteGitExecutor{
 				Executor: &testExecutor{execute: record},
 				SSH:      core.SshTarget{Destination: "project-host", Os: test.host},
-				WindowsGit: func(_ core.CommandExecutor, _ *core.SshTarget, command *core.CommandSpec) (core.CommandOutput, error) {
+				WindowsGit: func(_ core.CommandExecutor, _ *core.SshTarget, command *core.CommandSpec, _ string) (core.CommandOutput, error) {
 					return record(command)
 				},
 			}
@@ -62,8 +63,8 @@ func TestRemoteHostDefaultBranchLookupKeepsTheDefaultSSHCommand(t *testing.T) {
 			if err != nil || branch != "release" {
 				t.Fatalf("branch = %q, %v", branch, err)
 			}
-			if len(commands) != 1 || !strings.Contains(commands[0], "ls-remote") || !strings.Contains(commands[0], "BatchMode=yes") {
-				t.Fatalf("commands = %q, want one ls-remote with the batch-mode SSH command", commands)
+			if len(commands) != 2 || !strings.Contains(commands[0], "core.sshCommand") || !strings.Contains(commands[1], "ls-remote") || !strings.Contains(commands[1], "BatchMode=yes") {
+				t.Fatalf("commands = %q, want config read then ls-remote with the batch-mode SSH command", commands)
 			}
 		})
 	}

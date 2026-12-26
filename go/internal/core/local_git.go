@@ -1280,41 +1280,47 @@ func UnattendedGitEnvironment(command *CommandSpec) {
 
 // UnattendedNetworkGit prepares command, a Git command that may reach a
 // remote, to run through executor with no one present: UnattendedGitEnvironment,
-// and the SSH command LocalGitSSHCommand decides. It asks Git, through the
-// same executor and in the command's own repository and configuration,
-// whether core.sshCommand is set, unless the operator or the command itself
-// already names an SSH command. command names its repository and settings
-// only with -C, --git-dir= and -c before its subcommand (CheckoutSource). Git
-// is not asked through an executor that runs it on a remote host
-// (RemoteHostGitExecutor); the command gets the default.
+// then the SSH command, decided where Git runs. A GIT_SSH_COMMAND that the
+// command itself sets wins; then one set in the environment Git inherits on
+// its machine; then a core.sshCommand Git finds there; otherwise
+// NonInteractiveGitSSHCommand. On this machine that environment is this
+// process's. Through a RemoteHostGitExecutor both are the host's, and the
+// controller's own GIT_SSH_COMMAND never travels there (#3140). command
+// names its repository and settings only with -C, --git-dir= and -c before
+// its subcommand (CheckoutSource).
 func UnattendedNetworkGit(command *CommandSpec, executor CommandExecutor) error {
 	UnattendedGitEnvironment(command)
-	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {
-		return nil
-	}
 	if _, set := command.Env["GIT_SSH_COMMAND"]; set {
 		return nil
 	}
-	configured := false
-	if remote, ok := executor.(RemoteHostGitExecutor); !ok || !remote.RunsGitOnRemoteHost() {
-		var err error
-		if configured, err = gitSSHCommandConfigured(command, executor); err != nil {
-			return err
+	var execute func(*CommandSpec) (CommandOutput, error)
+	if remote, ok := executor.(RemoteHostGitExecutor); ok {
+		execute = remote.ExecuteSSHCommandRead
+	} else {
+		if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set {
+			return nil
 		}
+		execute = executor.Execute
 	}
-	if value, ok := LocalGitSSHCommand(configured); ok {
-		command.Env["GIT_SSH_COMMAND"] = value
+	configured, err := gitSSHCommandConfigured(command, execute)
+	if err != nil {
+		return err
+	}
+	if !configured {
+		command.Env["GIT_SSH_COMMAND"] = NonInteractiveGitSSHCommand
 	}
 	return nil
 }
 
-// RemoteHostGitExecutor is an executor that runs Git on a remote host. It
-// passes that Git command.Env but not command.EnvRemove, and the host has its
-// own environment and configuration, so a core.sshCommand read through it
-// would not answer for this machine. Following a remote host's
-// core.sshCommand is a separate decision for RemoteGitSSHCommand.
+// RemoteHostGitExecutor is an executor that runs Git on another machine,
+// whose environment and configuration, not this process's, decide Git's SSH
+// command there. ExecuteSSHCommandRead runs read, gitSSHCommandConfigured's
+// `git config --get core.sshCommand`, on that machine with read's EnvRemove
+// applied, and answers status 0 without running it when GIT_SSH_COMMAND is
+// set in the environment Git inherits there: either way Git has its own
+// command. It is one round trip.
 type RemoteHostGitExecutor interface {
-	RunsGitOnRemoteHost() bool
+	ExecuteSSHCommandRead(*CommandSpec) (CommandOutput, error)
 }
 
 // gitSSHCommandConfigured reports whether Git, run as command is, finds a
@@ -1322,7 +1328,7 @@ type RemoteHostGitExecutor interface {
 // system's configuration. An empty value counts: Git runs it and fails.
 // GIT_CONFIG is left out: `git config` reads only the file it names, which
 // the Git that reaches the remote never reads.
-func gitSSHCommandConfigured(command *CommandSpec, executor CommandExecutor) (bool, error) {
+func gitSSHCommandConfigured(command *CommandSpec, execute func(*CommandSpec) (CommandOutput, error)) (bool, error) {
 	var global []string
 	for index := 0; index < len(command.Args); {
 		option := command.Args[index]
@@ -1351,7 +1357,7 @@ func gitSSHCommandConfigured(command *CommandSpec, executor CommandExecutor) (bo
 	read.Cwd = command.Cwd
 	read.SensitiveOutput = true
 	read = read.WithPurpose("read the SSH command Git uses")
-	output, err := executor.Execute(&read)
+	output, err := execute(&read)
 	if err != nil {
 		return false, err
 	}
@@ -1374,34 +1380,11 @@ const NonInteractiveGitSSHCommand = "ssh -o BatchMode=yes -o StrictHostKeyChecki
 // core.sshCommand Git finds when configured is true (#3103), otherwise
 // NonInteractiveGitSSHCommand. false means Git's own choice applies and the
 // child inherits it byte for byte; true returns the default to set.
-// RemoteGitSSHCommand is the same decision for Git Mjolnir runs on another
-// machine, and these two are the only places it is made (#1466).
 func LocalGitSSHCommand(configured bool) (string, bool) {
 	if _, set := os.LookupEnv("GIT_SSH_COMMAND"); set || configured {
 		return "", false
 	}
 	return NonInteractiveGitSSHCommand, true
-}
-
-// RemoteGitSSHCommand is LocalGitSSHCommand's decision as text, for Git that
-// runs on another machine, such as a clone-cache host or a session's target,
-// where the command must travel in an argument. An operator command that is
-// not UTF-8 cannot travel as text and is refused rather than altered; Git on
-// this computer uses LocalGitSSHCommand and inherits it instead.
-func RemoteGitSSHCommand() (string, error) {
-	command, set := os.LookupEnv("GIT_SSH_COMMAND")
-	switch {
-	case !set:
-		return NonInteractiveGitSSHCommand, nil
-	// Git on this computer fails trying to run an empty command. Sent
-	// elsewhere, an empty value would read as "use that machine's own", so
-	// it is refused here to fail the same way.
-	case command == "":
-		return "", errors.New("GIT_SSH_COMMAND is set but empty, and Git cannot run an empty command; unset it or set it to an SSH command")
-	case !utf8.ValidString(command):
-		return "", errors.New("GIT_SSH_COMMAND is not valid UTF-8, so Mjolnir cannot send it to the machine that runs this Git command; set it to a UTF-8 command")
-	}
-	return command, nil
 }
 
 func gitOutput(path string, args []string, executor CommandExecutor, purpose string) (CommandOutput, error) {
