@@ -2261,20 +2261,26 @@ func (c *dashboardContext) loadResumePreview() {
 }
 
 // reportedSessionNotice is the newest runtime notice about sessionID the
-// dashboard has already shown.
-func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, bool) {
+// dashboard has already shown, with the daemon incarnation that published it.
+func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, wiretypes.RuntimeNotice, bool) {
 	if c.runtimeNotices == nil {
-		return "", false
+		return "", wiretypes.RuntimeNotice{}, false
 	}
 	published := c.runtimeNotices.Latest()
 	notices := published.Notices
 	for index := len(notices) - 1; index >= 0; index-- {
 		notice := notices[index]
 		if notice.SessionID == sessionID && c.reportedNotices.Reported(published.Incarnation, notice) {
-			return notice.Text, true
+			return published.Incarnation, notice, true
 		}
 	}
-	return "", false
+	return "", wiretypes.RuntimeNotice{}, false
+}
+
+// showRuntimeNotice shows a notice that incarnation published, under the
+// key that keeps it one entry in Recent messages however often it is shown.
+func (c *dashboardContext) showRuntimeNotice(incarnation string, notice wiretypes.RuntimeNotice) {
+	c.dashboard.SetSessionNotice(notice.SessionID, notice.Text, chat.NoticeKey{Incarnation: incarnation, ID: notice.ID})
 }
 
 // showLaunchStatus is what the footer says as a launch registers or
@@ -2282,12 +2288,11 @@ func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, bool
 // profile fallback, a folder edited directly), else status. The change
 // replaces the status instead of leading it, because the one-row footer
 // cuts an overflowing notice short to point to Recent messages, and that
-// would cut the change. The session row still shows the launch's progress.
-// drainRuntimeNotices put the change in Recent messages when it arrived, so
-// showing it again adds an entry only if it has since dropped out of the log.
+// would cut the change. The session row still shows the launch's progress,
+// and Recent messages names the session the change is about.
 func (c *dashboardContext) showLaunchStatus(sessionID, status string) {
-	if changed, ok := c.reportedSessionNotice(sessionID); ok {
-		c.dashboard.ShowSessionNoticeAgain(sessionID, changed)
+	if incarnation, changed, ok := c.reportedSessionNotice(sessionID); ok {
+		c.showRuntimeNotice(incarnation, changed)
 		return
 	}
 	c.dashboard.SetNotice(status)

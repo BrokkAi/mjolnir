@@ -238,33 +238,17 @@ func (d *DashboardState) NoticeNamingWorkspace(sessionID string, text string) st
 }
 
 // SetSessionNotice shows a daemon notice about sessionID, or about no
-// session when it is empty. The bar names only another workspace
-// (NoticeNamingWorkspace), so the notice itself fits one row (#3083); Recent
-// messages also names the session, which several launching at once need.
-// The log keeps the notice about each session even when two have the same
-// name, and drops only a repeat about the same session.
-func (d *DashboardState) SetSessionNotice(sessionID string, text string) chat.NoticeID {
-	bar, logged := d.sessionNoticeWording(sessionID, text)
-	return d.notices.SetWithLog(bar, logged, sessionID)
-}
-
-// ShowSessionNoticeAgain puts a daemon notice about sessionID that
-// SetSessionNotice already showed back on the bar, worded the same way. Recent
-// messages gets no second entry, only the notice back once it has dropped
-// out of the log.
-func (d *DashboardState) ShowSessionNoticeAgain(sessionID string, text string) chat.NoticeID {
-	bar, logged := d.sessionNoticeWording(sessionID, text)
-	return d.notices.ShowAgain(bar, logged, sessionID)
-}
-
-// sessionNoticeWording is a daemon notice about sessionID as the bar shows it
-// and as Recent messages logs it.
-func (d *DashboardState) sessionNoticeWording(sessionID string, text string) (bar, logged string) {
-	logged = text
+// session when it is empty, that reports the daemon event key names. The bar
+// names only another workspace (NoticeNamingWorkspace), so the notice itself
+// fits one row (#3083); Recent messages also names the session, which several
+// launching at once need. The log keeps one entry per event, so a launch
+// showing the change it reported again adds none.
+func (d *DashboardState) SetSessionNotice(sessionID string, text string, key chat.NoticeKey) chat.NoticeID {
+	logged := text
 	if sessionID != "" {
 		logged = l10n.F("Session %s: %s", d.SessionNoticeTitle(sessionID), text)
 	}
-	return d.NoticeNamingWorkspace(sessionID, text), d.NoticeNamingWorkspace(sessionID, logged)
+	return d.notices.SetWithLog(d.NoticeNamingWorkspace(sessionID, text), d.NoticeNamingWorkspace(sessionID, logged), key)
 }
 
 // TransitionFailureKind is the durable transition that failed before it
