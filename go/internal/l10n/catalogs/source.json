@@ -3939,11 +3939,6 @@
         "internal/client/daemon.go"
       ]
     },
-    "%s; warnings: %s": {
-      "in": [
-        "internal/controller/controller_checkpoint_purge.go"
-      ]
-    },
     "'%s %s' exists": {
       "in": [
         "internal/cli/clapparse.go"
@@ -14605,6 +14600,12 @@
       "in": [
         "internal/cli/api_commands.go"
       ]
+    },
+    "Purge reported %d warning. See daemon logs for details.": {
+      "in": [
+        "internal/server/server_api_checkpoints.go"
+      ],
+      "other": "Purge reported %d warnings. See daemon logs for details."
     },
     "Pursuing goal": {
       "in": [
@@ -26486,6 +26487,11 @@
         "internal/daemon/daemon_purge.go"
       ]
     },
+    "purged archive committed, but old archive %s could not be deleted (%s); space will not be reclaimed until it is removed": {
+      "in": [
+        "internal/controller/controller_checkpoint_purge.go"
+      ]
+    },
     "pushed %s to %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -26953,6 +26959,31 @@
     "repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session": {
       "in": [
         "internal/core/remote_git.go"
+      ]
+    },
+    "repository %s: could not inspect stash commit %s (%s) in the archived bundle; it may still contain untracked files": {
+      "in": [
+        "internal/checkpoint/archive_purge.go"
+      ]
+    },
+    "repository %s: could not inspect stash entries (bundle payload missing); stash entries may still contain untracked files": {
+      "in": [
+        "internal/checkpoint/archive_purge.go"
+      ]
+    },
+    "repository %s: could not inspect stash entries for untracked files (%s); stash entries may still contain untracked files": {
+      "in": [
+        "internal/checkpoint/archive_purge.go"
+      ]
+    },
+    "repository %s: could not read bundle prefix to inspect stash entries (%s); stash entries may still contain untracked files": {
+      "in": [
+        "internal/checkpoint/archive_purge.go"
+      ]
+    },
+    "repository %s: could not read bundle to inspect stash entries (%s); stash entries may still contain untracked files": {
+      "in": [
+        "internal/checkpoint/archive_purge.go"
       ]
     },
     "repository configuration changed; check the repository again before repairing tracking": {

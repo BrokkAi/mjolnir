@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -162,7 +163,10 @@ func TestPurgeUntrackedSkipsABusyLifecycleAndRewritesAStoppedLegacyArchive(t *te
 	installIsolatedWriter(t)
 	busy, purge, unknown := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccc"
 	a := daemonPurgeSave(t, busy)
-	b := daemonPurgeSave(t, purge)
+	b := daemonPurgeSave(t, purge, func(repo *checkpoint.RepositorySnapshot) {
+		repo.Metadata.StashStack = []core.SavedStashEntry{{Commit: strings.Repeat("c", 40)}}
+		repo.CommittedBundle = []byte("# v2 git bundle\ntruncated")
+	})
 	aBytes, err := os.ReadFile(a.ArchivePath)
 	requireNoError(t, err)
 	bBytes, err := os.ReadFile(b.ArchivePath)
@@ -258,5 +262,17 @@ func TestPurgeUntrackedSkipsABusyLifecycleAndRewritesAStoppedLegacyArchive(t *te
 	}
 	if _, err := os.Stat(a.ArchivePath); !os.IsNotExist(err) {
 		t.Fatalf("old archive: %v", err)
+	}
+
+	clean, err := state.purgeUntracked(ctx, server.PurgeUntrackedRequest{SessionID: &purge}, new(atomic.Bool))
+	requireNoError(t, err)
+	row := clean.Sessions[0]
+	if row.Status != server.PurgeUntrackedStatusSkipped || row.Reason == nil || *row.Reason != "untracked payloads are already empty" {
+		t.Fatalf("clean: %+v", row)
+	}
+	for _, r := range []server.PurgeUntrackedSession{dry.Sessions[1], live.Sessions[1], row} {
+		if len(r.WarningWords) != 1 || len(r.Warnings) != 1 || r.Warnings[0] != r.WarningWords[0].English() || !strings.HasPrefix(r.WarningWords[0].In(l10n.For("fr")), "dépôt project : impossible de vérifier") {
+			t.Fatalf("warnings: %+v", r)
+		}
 	}
 }

@@ -33,6 +33,7 @@ import (
 	"sync"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // maxInspectedCommitBytes: commits larger than this are not stash metadata.
@@ -100,7 +101,7 @@ type ArchiveUntrackedPurgeReport struct {
 	// Warnings are non-fatal warnings (for example when stash bundle
 	// inspection could not determine whether stash entries still hold
 	// untracked files).
-	Warnings      []string
+	Warnings      []l10n.Message
 	SchemaVersion uint32
 }
 
@@ -146,7 +147,7 @@ type StagedUntrackedPurge struct {
 	ArchiveSha256       string
 	BytesReclaimed      uint64
 	StashUntrackedNotes []StashUntrackedNote
-	Warnings            []string
+	Warnings            []l10n.Message
 	schemaVersion       uint32
 }
 
@@ -292,7 +293,7 @@ func PrepareUntrackedPurge(sourceArchive, destinationArchive string, dryRun bool
 		return PreparedUntrackedPurgeFinished{Report: ArchiveUntrackedPurgeReport{
 			Kind:                ArchiveUntrackedPurgeKindAlreadyNewFormat{},
 			StashUntrackedNotes: []StashUntrackedNote{},
-			Warnings:            []string{},
+			Warnings:            []l10n.Message{},
 			SchemaVersion:       schemaVersion,
 		}}, nil
 	}
@@ -713,9 +714,9 @@ func replacementCompressedOverhead(planned []plannedReplacement) (uint64, error)
 	return overhead, nil
 }
 
-func stashUntrackedNotes(sourceArchive string, manifest *core.ArchiveManifest, cancelled ArchivePurgeCancel) ([]StashUntrackedNote, []string, error) {
+func stashUntrackedNotes(sourceArchive string, manifest *core.ArchiveManifest, cancelled ArchivePurgeCancel) ([]StashUntrackedNote, []l10n.Message, error) {
 	notes := []StashUntrackedNote{}
-	warnings := []string{}
+	warnings := []l10n.Message{}
 	for index := range manifest.Repositories {
 		repository := &manifest.Repositories[index]
 		if err := stopIfCancelled(cancelled); err != nil {
@@ -733,9 +734,9 @@ func stashUntrackedNotes(sourceArchive string, manifest *core.ArchiveManifest, c
 			}
 			slog.Warn("could not inspect stash entries for untracked files; the purge continues",
 				"repository_id", repository.Metadata.ID, "error", err.Error())
-			warnings = append(warnings, fmt.Sprintf(
+			warnings = append(warnings, l10n.Msg(
 				"repository %s: could not inspect stash entries for untracked files (%s); stash entries may still contain untracked files",
-				repository.Metadata.ID, err))
+				repository.Metadata.ID, err.Error()))
 			continue
 		}
 		notes = append(notes, repositoryNotes...)
@@ -744,7 +745,7 @@ func stashUntrackedNotes(sourceArchive string, manifest *core.ArchiveManifest, c
 	return notes, warnings, nil
 }
 
-func notesForRepository(sourceArchive string, manifest *core.ArchiveManifest, repository *core.RepositoryManifest, cancelled ArchivePurgeCancel) ([]StashUntrackedNote, []string, error) {
+func notesForRepository(sourceArchive string, manifest *core.ArchiveManifest, repository *core.RepositoryManifest, cancelled ArchivePurgeCancel) ([]StashUntrackedNote, []l10n.Message, error) {
 	if err := stopIfCancelled(cancelled); err != nil {
 		return nil, nil, err
 	}
@@ -758,7 +759,7 @@ func notesForRepository(sourceArchive string, manifest *core.ArchiveManifest, re
 	if descriptor == nil {
 		slog.Warn("stash inspection skipped a repository with no bundle payload",
 			"repository_id", repository.Metadata.ID)
-		return nil, []string{fmt.Sprintf(
+		return nil, []l10n.Message{l10n.Msg(
 			"repository %s: could not inspect stash entries (bundle payload missing); stash entries may still contain untracked files",
 			repository.Metadata.ID)}, nil
 	}
@@ -775,9 +776,9 @@ func notesForRepository(sourceArchive string, manifest *core.ArchiveManifest, re
 		}
 		slog.Warn("could not read the bundle while inspecting stash entries; the purge continues",
 			"repository_id", repository.Metadata.ID, "error", err.Error())
-		return nil, []string{fmt.Sprintf(
+		return nil, []l10n.Message{l10n.Msg(
 			"repository %s: could not read bundle to inspect stash entries (%s); stash entries may still contain untracked files",
-			repository.Metadata.ID, err)}, nil
+			repository.Metadata.ID, err.Error())}, nil
 	}
 	defer func() {
 		spool.Close() //nolint:errcheck // scratch file removed right after; its contents are not kept
@@ -788,9 +789,9 @@ func notesForRepository(sourceArchive string, manifest *core.ArchiveManifest, re
 	if err != nil {
 		slog.Warn("could not read the bundle while inspecting stash entries; the purge continues",
 			"repository_id", repository.Metadata.ID, "error", err.Error())
-		return nil, []string{fmt.Sprintf(
+		return nil, []l10n.Message{l10n.Msg(
 			"repository %s: could not read bundle prefix to inspect stash entries (%s); stash entries may still contain untracked files",
-			repository.Metadata.ID, err)}, nil
+			repository.Metadata.ID, err.Error())}, nil
 	}
 	if !isGit {
 		return nil, nil, nil
@@ -799,9 +800,9 @@ func notesForRepository(sourceArchive string, manifest *core.ArchiveManifest, re
 	if err != nil {
 		slog.Warn("could not inspect stash entries for untracked files; the purge continues",
 			"repository_id", repository.Metadata.ID, "error", err.Error())
-		return nil, []string{fmt.Sprintf(
+		return nil, []l10n.Message{l10n.Msg(
 			"repository %s: could not inspect stash entries for untracked files (%s); stash entries may still contain untracked files",
-			repository.Metadata.ID, err)}, nil
+			repository.Metadata.ID, err.Error())}, nil
 	}
 	return notes, warnings, nil
 }
@@ -937,11 +938,11 @@ func copyBundleEntry(archive *archiveZip, path string, expectedSize uint64, expe
 }
 
 // inspectBundleStashes is the test entry of inspectBundleStashesReader.
-func inspectBundleStashes(data []byte, repository *core.RepositoryManifest) ([]StashUntrackedNote, []string, error) {
+func inspectBundleStashes(data []byte, repository *core.RepositoryManifest) ([]StashUntrackedNote, []l10n.Message, error) {
 	return inspectBundleStashesReader(bufio.NewReader(bytes.NewReader(data)), repository)
 }
 
-func inspectBundleStashesReader(reader *bufio.Reader, repository *core.RepositoryManifest) ([]StashUntrackedNote, []string, error) {
+func inspectBundleStashesReader(reader *bufio.Reader, repository *core.RepositoryManifest) ([]StashUntrackedNote, []l10n.Message, error) {
 	// Clone bundles are thin: `git bundle unbundle` refuses to run until the
 	// prerequisite commits exist, and purge does not have that checkout.
 	// Stash parents are stored on the commit object, so read the pack
@@ -953,13 +954,13 @@ func inspectBundleStashesReader(reader *bufio.Reader, repository *core.Repositor
 		return nil, nil, fmt.Errorf("read stash commits from the bundle pack: %w", err)
 	}
 	notes := []StashUntrackedNote{}
-	warnings := []string{}
+	warnings := []l10n.Message{}
 	for _, entry := range repository.Metadata.StashStack {
 		parentCount, ok := parents[strings.ToLower(entry.Commit)]
 		if !ok {
 			slog.Warn("stash commit is not in the archived bundle",
 				"repository_id", repository.Metadata.ID, "commit", entry.Commit)
-			warnings = append(warnings, fmt.Sprintf(
+			warnings = append(warnings, l10n.Msg(
 				"repository %s: could not inspect stash commit %s (%s) in the archived bundle; it may still contain untracked files",
 				repository.Metadata.ID, entry.Commit, entry.Message))
 			continue
