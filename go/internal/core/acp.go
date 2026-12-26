@@ -876,6 +876,8 @@ type RuntimeEventSessionStarted struct {
 	// replaced because the harness had no record of it and this session
 	// never used it.
 	ReplacedUnusedNativeSessionID *string `json:"replaced_unused_native_session_id,omitempty"`
+	// PlanCarried tells the worker that a fresh open retained the saved Plan.
+	PlanCarried bool `json:"-"`
 	// WorkLeftOpen is what the harness's own journal showed unfinished just
 	// before this harness process started, so an earlier process owned it. It
 	// is the worker's own value and never serialized.

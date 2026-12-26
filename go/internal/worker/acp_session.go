@@ -960,6 +960,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 	}
 	// Preserve Plan on the policy selector while still enforcing independent
 	// settings such as Muse's approval mode and auto-review.
+	planCarried := false
 	sync := PolicySyncAlways
 	if !resumed && reset == nil && spec.RestorePlan {
 		facts := core.AcpSessionFactsFromOperational(harness, nil, configOptions, modes)
@@ -977,10 +978,25 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			case core.PlanControlRestoreExecutionMode:
 				err = errors.New("the harness offered no control that enters Plan")
 			}
-			if err != nil {
-				return nil, fmt.Errorf("restore Plan mode: %w", err)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
 			}
-			sync = PolicySyncIfDrifted
+			if err == nil {
+				planCarried = true
+				sync = PolicySyncIfDrifted
+			} else {
+				reason, refused := modeRefusal(err)
+				var mismatch *unconfirmedSelection
+				if errors.As(err, &mismatch) {
+					reason, refused = mismatch.Error(), true
+				}
+				if !refused || connection.Err() != nil {
+					return nil, fmt.Errorf("restore Plan mode: %w", err)
+				}
+				if err := emit(core.RuntimeWarningOf(l10n.Msg("Could not restore Plan mode: %s. Continuing without Plan mode.", reason))); err != nil {
+					return nil, err
+				}
+			}
 		}
 	} else if current := currentSessionMode(configOptions, modes); (resumed || reset != nil) && current != nil && *current == harness.PlanModeID() {
 		sync = PolicySyncIfDrifted
@@ -1071,6 +1087,7 @@ func serveSession(ctx context.Context, connection *acp.Connection, spec *LaunchS
 			ExecutionMode:                 executionMode,
 			NativeContinuityLost:          nativeContinuityLost,
 			ReplacedUnusedNativeSessionID: replacedUnusedNativeSessionID,
+			PlanCarried:                   planCarried,
 			WorkLeftOpen:                  sessionOpen.kimiLeftOpen,
 		}); err != nil {
 			return nil, err
@@ -1643,8 +1660,9 @@ func applySessionMode(ctx context.Context, connection *acp.Connection, sessionID
 	if !advertised && !core.GrokPermitsUnadvertisedPlanMode(harness, modeID) {
 		return fmt.Errorf("%s is not an available session mode", sessionConfigDebugString(modeID))
 	}
-	if err := acpCall(ctx, connection, "session/set_mode", schema.SetSessionModeRequest{SessionID: sessionID, ModeID: schema.SessionModeId(modeID)}, nil); err != nil {
-		return fmt.Errorf("set session mode to %s: %w", modeID, err)
+	// Keep transport errors distinct from RPC refusals during restore.
+	if err := connection.Call(ctx, schema.SessionSetModeMethodName, schema.SetSessionModeRequest{SessionID: sessionID, ModeID: schema.SessionModeId(modeID)}, nil); err != nil {
+		return fmt.Errorf("set session mode to %s: %w", modeID, sessionConfigCallError(err))
 	}
 	if modes != nil {
 		modes.CurrentModeID = schema.SessionModeId(modeID)
@@ -1657,7 +1675,7 @@ func (s *servedSession) setSessionMode(request CommandRequestSetSessionMode) err
 	if !policyPermits(s.spec.Harness, s.enforcement, s.configOptions, nil, modeID) {
 		return s.reject(core.OutcomeReasonCommandFailed, request.RequestID, policyOwnedMode)
 	}
-	if err := applySessionMode(s.ctx, s.connection, s.sessionID, s.spec.Harness, s.modes, modeID); err != nil {
+	if err := applySessionMode(context.WithoutCancel(s.ctx), s.connection, s.sessionID, s.spec.Harness, s.modes, modeID); err != nil {
 		return s.reject(core.OutcomeReasonCommandFailed, request.RequestID, err.Error())
 	}
 	return s.emit(core.RuntimeEventSessionModeApplied{

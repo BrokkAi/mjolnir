@@ -248,22 +248,14 @@ func (r *DurableRelay) parkQuestionBlocker(commandID string, inquiry *core.ParkI
 	if *r.parkToolBlocker != "" {
 		return *r.parkToolBlocker
 	}
-	// Claude Code asks a person before every MCP tool call that is not marked
-	// read-only while it plans, whatever its allowed tools say. What the other
-	// agents do in their plan modes is not known.
-	if r.verdictHarness.IsPlanSelection("mode", r.sessionMode()) {
+	// In Plan, a tool call to answer the park question may need approval.
+	key := r.verdictHarness.PlanSelectorKey()
+	mode, ok := r.snapshot.Config[key]
+	if !ok && key == "mode" && r.snapshot.Modes != nil {
+		mode = string(r.snapshot.Modes.CurrentModeID)
+	}
+	if r.verdictHarness.IsPlanSelection(key, mode) {
 		return "the agent is in plan mode, in which a person may have to approve its answer"
-	}
-	return ""
-}
-
-// sessionMode is the agent's current session mode, or "".
-func (r *DurableRelay) sessionMode() string {
-	if mode, ok := r.snapshot.Config["mode"]; ok {
-		return mode
-	}
-	if r.snapshot.Modes != nil {
-		return string(r.snapshot.Modes.CurrentModeID)
 	}
 	return ""
 }

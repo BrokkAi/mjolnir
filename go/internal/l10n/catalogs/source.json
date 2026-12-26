@@ -7592,6 +7592,11 @@
         "internal/worker/acp_session.go"
       ]
     },
+    "Could not restore Plan mode: %s. Continuing without Plan mode.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Could not restore model %s after clear (%s). You can change the model while this worker is running.": {
       "in": [
         "internal/worker/acp_session.go"

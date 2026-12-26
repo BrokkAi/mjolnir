@@ -17,6 +17,7 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 	plan := core.RelayCommandSetConfig{Key: "mode", Value: "plan"}
 	codexPlan := core.RelayCommandSetConfig{Key: "collaboration_mode", Value: "plan"}
 	leave := core.RelayCommandRestoreExecutionMode{}
+	legacy := core.RelayCommandSetSessionMode{ModeID: "plan"}
 	for _, tc := range []struct {
 		name     string
 		commands []core.RelayCommand
@@ -25,8 +26,13 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 		{"Codex", []core.RelayCommand{codexPlan}, "plan"},
 		{"SetConfig", []core.RelayCommand{plan}, "plan"},
 		{"PlanUnavailable", []core.RelayCommand{codexPlan}, "default"},
-		{"PlanRefused", []core.RelayCommand{plan}, ""},
-		{"SetSessionModeJournal", []core.RelayCommand{core.RelayCommandSetSessionMode{ModeID: "plan"}}, "plan"},
+		{"PlanRefused", []core.RelayCommand{plan}, "auto"},
+		{"PlanNotApplied", []core.RelayCommand{plan}, "auto"},
+		{"TransportLost", []core.RelayCommand{plan}, "plan"},
+		{"InterruptedOpen", []core.RelayCommand{plan}, "plan"},
+		{"GrokTransportLost", []core.RelayCommand{legacy}, "plan"},
+		{"GrokJournal", []core.RelayCommand{legacy}, "plan"},
+		{"SetSessionModeJournal", []core.RelayCommand{legacy}, "plan"},
 		{"RestoreExecutionMode", []core.RelayCommand{plan, leave}, "auto"},
 		{"ReenterPlan", []core.RelayCommand{plan, leave, plan}, "plan"},
 	} {
@@ -37,10 +43,14 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
         mode = params['modeId']
     elif method == 'session/prompt':
         with open(%q,'a') as f: print(mode,file=f)`, log)).Replace(sessionConfigClaudeModeSource)
-			if tc.name == "SetSessionModeJournal" {
+			if tc.commands[0] == legacy {
 				source = strings.ReplaceAll(source, "'configOptions':options()", "'configOptions':options()[1:]")
 			}
 			harness := core.HarnessKindClaude
+			if strings.HasPrefix(tc.name, "Grok") {
+				harness = core.HarnessKindGrok
+				source = strings.ReplaceAll(source, ",'modes':modes()", "")
+			}
 			if tc.commands[0] == codexPlan {
 				harness = core.HarnessKindCodex
 				// Codex exposes an independent agent permission mode alongside Plan.
@@ -115,7 +125,7 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 					runtimeRelayMust(t, transcript.ApplyCommittedProjectionEvent(&m, &event, p.Mutation))
 				}
 			}
-			if tc.name == "SetSessionModeJournal" {
+			if tc.commands[0] == legacy {
 				// Legacy modes are recorded in the relay, not the archive (#3128).
 				relay.Shutdown()
 				relay = sessionConfigOpenRelay(t, journal)
@@ -137,29 +147,33 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 				relay = sessionConfigOpenRelay(t, journal)
 			}
 			config := core.WorkerLaunchConfig{Harness: spec.Harness}
-			freshOpen := func(bridge string, wantWarning bool) {
+			start := func(bridge string) {
 				t.Helper()
 				boot := acceptedConfigForBoot(&config, relay, nil)
 				spec.AcceptedConfig = NewShared(boot.AcceptedSessionConfig)
 				spec.RestorePlan = boot.restorePlan
 				spec.Args = []string{sessionConfigScript(t, root, "restored.py", bridge)}
 				runtime = acpFeaturesStart(spec)
-				warned := false
+			}
+			next := func() core.RuntimeEvent {
+				t.Helper()
+				event := sessionConfigNext(t, runtime.events)
+				runtimeRelayMust(t, recordRuntimeEventLocked(relay, inFlight, event, &core.WorkFacts{}))
+				return event
+			}
+			freshOpen := func(bridge, wantWarning string) {
+				t.Helper()
+				start(bridge)
+				warning := ""
 				for {
-					event := sessionConfigNext(t, runtime.events)
-					runtimeRelayMust(t, recordRuntimeEventLocked(relay, inFlight, event, &core.WorkFacts{}))
-					switch e := event.(type) {
+					switch e := next().(type) {
 					case core.RuntimeEventWarning:
-						if e.Words != nil && strings.HasPrefix(e.Words.English(), "Could not restore Plan mode because this session does not offer it.") {
-							warned = true
+						if e.Words != nil && strings.HasPrefix(e.Words.English(), "Could not restore Plan mode") {
+							warning = e.Words.English()
 						}
 					case core.RuntimeEventSessionConfigured:
-						if tc.name == "PlanRefused" {
-							runtime.stop(t)
-							t.Fatal("refusal released the queued prompt")
-						}
-						if warned != wantWarning {
-							t.Errorf("Plan warning before dispatch = %t, want %t", warned, wantWarning)
+						if (warning == "") != (wantWarning == "") || !strings.Contains(warning, wantWarning) {
+							t.Errorf("Plan warning before dispatch = %q, want %q", warning, wantWarning)
 						}
 						dispatch()
 					case core.RuntimeEventPromptFinished:
@@ -174,39 +188,98 @@ func TestFreshNativeRestorePlanBeforeQueuedPrompt(t *testing.T) {
 						}
 						return
 					case core.RuntimeEventStopped:
-						err := <-runtime.done
-						if tc.name != "PlanRefused" || err == nil || !strings.Contains(err.Error(), "restore Plan mode") {
-							t.Fatalf("unexpected bridge stop: %v", err)
-						}
-						if got, err := os.ReadFile(log); !os.IsNotExist(err) {
-							t.Fatalf("prompt log after refusal = %q, %v", got, err)
-						}
-						return
+						t.Fatalf("unexpected bridge stop: %v", <-runtime.done)
 					case core.RuntimeEventCommandRejected:
 						t.Fatalf("%+v", e)
 					default:
 					}
 				}
 			}
-			switch tc.name {
-			case "PlanUnavailable":
-				// Permission mode remains available, but Codex no longer exposes collaboration_mode.
-				unavailable := strings.ReplaceAll(source, "'configOptions':options()", "'configOptions':[o for o in options() if o['id'] != 'collaboration_mode']")
-				freshOpen(strings.ReplaceAll(unavailable, "'plan',", ""), true)
-				project()
-				if _, ok := m.Configuration.Values["collaboration_mode"]; ok {
-					t.Error("projection retained unavailable Plan selector")
-				}
+			reopen := func() {
 				relay.Shutdown()
 				relay = sessionConfigOpenRelay(t, journal)
+			}
+			switch tc.name {
+			case "TransportLost", "GrokTransportLost", "InterruptedOpen":
+				// Record only the failed restore or the open, leaving the prompt queued.
+				broken := source
+				if tc.name == "GrokTransportLost" {
+					broken = strings.Replace(source, "mode = params['modeId']", "sys.exit(1)", 1)
+				} else if tc.name == "TransportLost" {
+					broken = strings.Replace(source, "elif key == 'mode':", "elif key == 'mode' and value == 'plan': sys.exit(1)\n        elif key == 'mode':", 1)
+				}
+				start(broken)
+			cut:
+				for {
+					switch next().(type) {
+					case core.RuntimeEventSessionStarted:
+						runtime.stop(t)
+						if tc.name != "InterruptedOpen" {
+							t.Fatal("opened after transport failure")
+						}
+						break cut
+					case core.RuntimeEventStopped:
+						if err := <-runtime.done; tc.name == "InterruptedOpen" || err == nil {
+							t.Fatalf("unexpected stop: %v", err)
+						}
+						break cut
+					default:
+					}
+				}
+				reopen()
+				if !acceptedConfigForBoot(&config, relay, nil).restorePlan {
+					t.Error("interrupted restore forgot Plan")
+				}
+			case "PlanUnavailable", "PlanRefused", "PlanNotApplied", "GrokJournal":
+				bridge, warning := source, ""
+				switch tc.name {
+				case "PlanUnavailable":
+					// Permission mode remains available, but Codex no longer exposes collaboration_mode.
+					bridge = strings.ReplaceAll(source, "'configOptions':options()", "'configOptions':[o for o in options() if o['id'] != 'collaboration_mode']")
+					bridge = strings.ReplaceAll(bridge, "'plan',", "")
+					warning = "this session does not offer it"
+				case "PlanRefused":
+					bridge = strings.NewReplacer("value == 'auto' and REFUSE_AUTO", "value == 'plan'", "Cannot set permission mode to auto: this bridge refuses it", "Plan requires another model").Replace(source)
+					warning = "Plan requires another model"
+				case "PlanNotApplied":
+					bridge = strings.Replace(source, "mode = value", "mode = 'default' if value == 'plan' else value", 1)
+					warning = "acknowledged"
+				}
+				freshOpen(bridge, warning)
+				if tc.name == "PlanUnavailable" {
+					project()
+					if _, ok := m.Configuration.Values["collaboration_mode"]; ok {
+						t.Error("projection retained unavailable Plan selector")
+					}
+				}
+				reopen()
 				submit("next-turn", core.RelayCommandPrompt{Prompt: []schema.ContentBlock{acpFeaturesText("next")}})
 				runtimeRelayMust(t, os.Truncate(log, 0))
-				freshOpen(source, false)
-			case "PlanRefused":
-				freshOpen(strings.Replace(source, "value == 'auto' and REFUSE_AUTO", "value == 'plan'", 1), false)
-			default:
-				freshOpen(source, false)
 			}
+			freshOpen(source, "")
 		})
+	}
+}
+
+func TestRemovedCodexPlanOptionDoesNotSurviveBoot(t *testing.T) {
+	relay := sessionConfigOpenRelay(t, t.TempDir())
+	config := core.WorkerLaunchConfig{Harness: core.HarnessKindCodex}
+	option := schema.SessionConfigOption{
+		Kind: schema.SessionConfigOptionKindSelect, ID: "collaboration_mode", Name: "Collaboration",
+		Select: &schema.SessionConfigSelect{
+			CurrentValue: "plan",
+			Options:      []schema.SessionConfigSelectOption{{Value: "plan", Name: "Plan"}},
+		},
+	}
+	sessionConfigObserve(t, relay, core.RelayObservationSessionConfigured{ConfigOptions: []schema.SessionConfigOption{option}})
+	if !acceptedConfigForBoot(&config, relay, nil).restorePlan {
+		t.Fatal("catalogue did not record Plan")
+	}
+	journalTestSessionUpdate(t, relay, schema.SessionUpdate{
+		Kind:               schema.SessionUpdateKindConfigOptionUpdate,
+		ConfigOptionUpdate: &schema.ConfigOptionUpdate{ConfigOptions: []schema.SessionConfigOption{}},
+	})
+	if _, ok := relay.snapshot.Config["collaboration_mode"]; ok || acceptedConfigForBoot(&config, relay, nil).restorePlan {
+		t.Fatal("removed collaboration_mode still restores Plan")
 	}
 }

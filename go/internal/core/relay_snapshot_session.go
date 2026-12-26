@@ -40,10 +40,15 @@ func (o *RelayObservationSessionUpdate) quietText() bool {
 // ordered relay facts. Keep one effective value so a later recovery cut need
 // not guess precedence.
 func recordCatalogueMode(snapshot *RelaySnapshot) {
-	for _, key := range []string{"mode", "collaboration_mode"} {
-		if mode := ConfigCurrentValue(snapshot.ConfigOptions, key); mode != nil {
-			snapshot.Config[key] = *mode
-		}
+	if mode := ConfigCurrentValue(snapshot.ConfigOptions, "mode"); mode != nil {
+		snapshot.Config["mode"] = *mode
+	}
+	// Unlike mode, collaboration_mode has no channel outside the catalogue.
+	const key = "collaboration_mode"
+	if option := FindSessionConfigOption(snapshot.ConfigOptions, key); option == nil {
+		delete(snapshot.Config, key)
+	} else if option.Select != nil {
+		snapshot.Config[key] = string(option.Select.CurrentValue)
 	}
 }
 
@@ -157,13 +162,6 @@ func (s *RelaySnapshot) ApplyAgentInitialized(capabilities acpschema.AgentCapabi
 func (s *RelaySnapshot) ApplySessionOpened(nativeSessionID string, nativeContinuityLost, resumed bool,
 	replacedUnusedNativeSessionID *string, ordinal uint64) {
 	snapshot := s
-
-	// A fresh session owns its mode. The following observations record
-	// the mode reported by this bridge, if any.
-	if !resumed {
-		delete(snapshot.Config, "mode")
-		delete(snapshot.Config, "collaboration_mode")
-	}
 
 	// This bridge may have opened live forms before session/open completed.
 	// Bridge exit/restart retires old responders, not open.

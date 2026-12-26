@@ -269,6 +269,11 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 	return r.commitSnapshot(next)
 }
 
+func forgetSessionModes(config map[string]string) {
+	delete(config, "mode")
+	delete(config, "collaboration_mode")
+}
+
 // AdoptLaunch makes launch the launch the accepted model and effort belong
 // to, retiring whatever it makes stale from the journal and from the
 // runtime's shared view in one step. Another harness cannot restore this
@@ -312,8 +317,7 @@ func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
 	next := r.snapshot.Clone()
 	retireSelectorValues(next.Config, next.ConfigOptions, model, effort)
 	if previous != nil && previous.Harness != launch.Harness {
-		delete(next.Config, "mode")
-		delete(next.Config, "collaboration_mode")
+		forgetSessionModes(next.Config)
 	}
 	next.AcceptedLaunch = &adopted
 	if err := r.commitSnapshot(next); err != nil {

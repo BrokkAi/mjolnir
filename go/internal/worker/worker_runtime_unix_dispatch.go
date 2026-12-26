@@ -2166,6 +2166,16 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		if err := relay.BeginPendingParkedMove(); err != nil {
 			return err
 		}
+		// A carried Plan must survive a stop before the catalogue arrives.
+		_, mode := relay.snapshot.Config["mode"]
+		_, collaboration := relay.snapshot.Config["collaboration_mode"]
+		if !event.Resumed && !event.PlanCarried && (mode || collaboration) {
+			next := relay.snapshot.Clone()
+			forgetSessionModes(next.Config)
+			if err := relay.commitSnapshot(next); err != nil {
+				return err
+			}
+		}
 		if err := observe(core.RelayObservationSessionOpened{
 			NativeSessionID:               event.NativeSessionID,
 			Resumed:                       event.Resumed,
