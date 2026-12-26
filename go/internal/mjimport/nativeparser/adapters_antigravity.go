@@ -259,7 +259,7 @@ func (a *Antigravity) Root() (string, bool) {
 	if a.home != nil {
 		home = *a.home
 	} else {
-		user, ok := homeDir()
+		user, ok := core.UserHome()
 		if !ok {
 			return "", false
 		}

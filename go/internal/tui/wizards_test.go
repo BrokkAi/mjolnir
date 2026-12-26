@@ -8975,8 +8975,7 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		mounts := slices.Clone(session.AdditionalMounts)
 		resources := session.ResourceAllocation
 		// Container Settings saved for the next container differ from the
-		// container the session has. Preparation compares a sub-agent's
-		// request with the applied ones, so the Move starts from those.
+		// container the session has. Review shows the applied ones.
 		runtime := core.TargetRuntimeSettingsFromTemplate(standardLocalTargetsConfig().Targets["podman"])
 		runtime.ContainerSettings = &core.ContainerSettings{AdditionalMounts: slices.Clone(mounts), ResourceAllocation: resources}
 		session.TargetRuntime = &runtime
@@ -9022,14 +9021,11 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		if move.ExpectedProvider != nil {
 			t.Fatal("named accounts must not carry an automatic provider expectation")
 		}
-		if !wzEqual(*move.AdditionalMounts, mounts) {
-			t.Fatalf("mounts %#v", *move.AdditionalMounts)
-		}
-		if !wzEqual(move.ResourceAllocation, resources) {
-			t.Fatalf("allocation %s", wzDebugAllocation(move.ResourceAllocation))
-		}
-		if move.ClearResourceAllocation {
-			t.Fatal("a sub-agent Move must keep its resources")
+		// The daemon keeps the environment of a Move that names none, and
+		// accepting a Move saves what it names over the saved settings.
+		if move.AdditionalMounts != nil || move.ResourceAllocation != nil || move.ClearResourceAllocation {
+			t.Fatalf("a sub-agent Move names settings: mounts %v, allocation %s, clear %v",
+				move.AdditionalMounts, wzDebugAllocation(move.ResourceAllocation), move.ClearResourceAllocation)
 		}
 		dashboard.takeSubagentDiscovery()
 		wizard := resumeWizard(dashboard)
@@ -9270,10 +9266,14 @@ func TestMoveReviewProviderDisappearsDuringDraw(t *testing.T) {
 				d.ShowLaunchFailure("failed", nil)
 				// A reviewer can only move to its own harness. The state update
 				// removes OpenAI without changing the draw's config revision.
+				// This one owns its environment, so the Move still names the
+				// directories it drew for.
 				state := *d.state.Get()
 				relation := wzWorkerRelation(&session, "parent")
 				relation.Kind = core.SubagentKindReviewer
+				relation.Orchestrator = true
 				state.Subagents.Insert(session.ID, relation)
+				state.EnvironmentOwners.Insert(session.ID, session.ID)
 				d.SetState(state)
 				if !w.drawCurrent(d, w.picker.profileSelectionRequest) || w.picker.providerOffered(d, redraw.Request.Provider) {
 					t.Fatal("expected current draw for missing provider")
@@ -9356,13 +9356,39 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	if !ok || *move.ProfileID != "codex-2" || *move.TargetTemplateID != "podman" || move.ExpectedProvider != (core.QuotaProviderOpenAI{}) {
 		t.Fatalf("preparation %#v", move)
 	}
+	// The draw names the size and directories the Move is prepared with, and
+	// a change to either on Review draws again.
+	if draw.Request.AdditionalMounts == nil || !slices.Equal(*draw.Request.AdditionalMounts, *move.AdditionalMounts) ||
+		!reflect.DeepEqual(draw.Request.ResourceAllocation, move.ResourceAllocation) || draw.Request.ClearResourceAllocation != move.ClearResourceAllocation {
+		t.Fatalf("draw %#v is not for the Move %#v", draw.Request, move.MoveSelection)
+	}
+	size := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	w.resourceAllocation = size
+	action, _ := d.TakePrerequisiteCheck()
+	resized, ok := action.(DashboardActionSelectProviderProfile)
+	if !ok || resized.Request.ResourceAllocation != size || w.step != WizardStepReview {
+		t.Fatalf("a new size did not redraw: step %v action %#v", w.step, action)
+	}
+	move, ok = d.ApplyProviderProfileSelection(resized.Generation, "codex-2", nil).(DashboardActionMoveSession)
+	if !ok || move.ResourceAllocation != size {
+		t.Fatalf("resized preparation %#v", move)
+	}
+	w.resourceAllocation = nil
+	action, _ = d.TakePrerequisiteCheck()
+	resized, ok = action.(DashboardActionSelectProviderProfile)
+	if !ok || resized.Request.ResourceAllocation != nil {
+		t.Fatalf("clearing the size did not redraw: %#v", action)
+	}
+	if _, ok := d.ApplyProviderProfileSelection(resized.Generation, "codex-2", nil).(DashboardActionMoveSession); !ok {
+		t.Fatal("the redraw for the unchanged size did not prepare")
+	}
 	// Removing the last directory redraws in place on Review.
 	w.form.Focus(WizardControlReviewAttachments)
 	readyKey(d, key(tea.KeyDelete))
 	if w.step != WizardStepReview || len(w.mounts.mounts) != 0 || w.picker.profile.ID != "codex-2" {
 		t.Fatalf("after removal: step %v, mounts %v, profile %q", w.step, w.mounts.mounts, w.picker.profile.ID)
 	}
-	action, _ := d.TakePrerequisiteCheck()
+	action, _ = d.TakePrerequisiteCheck()
 	draw, ok = action.(DashboardActionSelectProviderProfile)
 	if w.step != WizardStepReview || !ok || draw.Request.HasAdditionalMounts {
 		t.Fatalf("redraw without the removed directory %#v", draw)

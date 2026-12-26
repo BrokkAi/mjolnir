@@ -128,6 +128,11 @@ func queuedBlockText(value any) (string, bool) {
 	return text, ok
 }
 
+// queuedConfigurationRemoved is the api_config_results rejection of a queued
+// configuration change removed before it applied. It is English, like the
+// worker's own rejection reasons (#2903).
+const queuedConfigurationRemoved = "the queued configuration change was removed"
+
 // queuedIsPrompt reports whether a queue entry is a prompt; an absent kind
 // is one.
 func queuedIsPrompt(prompt *core.MaterializedQueuedPrompt) bool {
@@ -972,19 +977,26 @@ func projectCommandCompleted(
 		for _, id := range outcome.RemovedCommandIds {
 			mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: id, TerminalOrdinal: event.Ordinal})
 		}
-		queue = slices.DeleteFunc(queue, func(queued core.MaterializedQueuedPrompt) bool {
+		removed := func(queued core.MaterializedQueuedPrompt) bool {
 			return slices.Contains(outcome.RemovedCommandIds, queued.CommandID)
-		})
+		}
+		// A removed configuration change never applies; its waiter is told so.
+		for i := range queue {
+			if removed(queue[i]) && !queuedIsPrompt(&queue[i]) {
+				reason := queuedConfigurationRemoved
+				mutation.ConfigResults = append(mutation.ConfigResults, core.MaterializedConfigResult{ConfigID: queue[i].CommandID, Value: &reason})
+			}
+		}
+		queue = slices.DeleteFunc(queue, removed)
 	case core.RelayCommandOutcomeSteered:
 		mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: outcome.QueuedCommandID, TerminalOrdinal: event.Ordinal})
 		if err := projectSteeredPrompt(current, index, event, &queue, outcome.QueuedCommandID, mutation); err != nil {
 			return err
 		}
-	case core.RelayCommandOutcomeConfigured:
+	case core.RelayCommandOutcomeConfigured, core.RelayCommandOutcomeSessionModeSet:
 		mutation.ConfigResults = append(mutation.ConfigResults, core.MaterializedConfigResult{ConfigID: commandID})
 	case core.RelayCommandOutcomeCancelled:
 	case core.RelayCommandOutcomeGoalControlled,
-		core.RelayCommandOutcomeSessionModeSet,
 		core.RelayCommandOutcomeCheckpointCompleted,
 		core.RelayCommandOutcomeCheckpointReleased,
 		core.RelayCommandOutcomeRecoveryFloorAdvanced,
@@ -1055,7 +1067,8 @@ func projectCommandFailure(
 	if command == core.RelayCommandKindClearContext {
 		setExecution(mutation, core.MaterializedExecutionStateIdle{})
 	}
-	if command == core.RelayCommandKindSetConfig || command == core.RelayCommandKindRestoreExecutionMode {
+	if command == core.RelayCommandKindSetConfig || command == core.RelayCommandKindSetSessionMode ||
+		command == core.RelayCommandKindRestoreExecutionMode {
 		text := message
 		mutation.ConfigResults = append(mutation.ConfigResults, core.MaterializedConfigResult{ConfigID: commandID, Value: &text})
 	}

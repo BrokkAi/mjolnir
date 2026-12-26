@@ -277,3 +277,74 @@ func TestInterruptedCloneRenameLeavesOriginalAlone(t *testing.T) {
 	_, err = os.Stat(clone)
 	resumeMust(t, err)
 }
+
+func checkCleanupNotices(t *testing.T, state *RuntimeState, id string, want int) {
+	t.Helper()
+	// The waiter removes the lifecycle after publishing any passing notice.
+	pollDaemonTest(t, 30*time.Second, "cleanup waiter completion", func() bool {
+		return withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[id] == nil })
+	})
+	notices, err := store.LoadSessionNotices(id)
+	resumeMust(t, err)
+	if len(notices) != want || (want == 1 && !strings.Contains(notices[0].Text, "cleanup failed")) {
+		t.Errorf("conversation notices = %+v, want %d cleanup failures", notices, want)
+	}
+	if got := noticeTexts(state); len(got) != 0 {
+		t.Errorf("unexpected passing notices: %v", got)
+	}
+}
+
+func TestDeferredCleanupFailureReportedOnce(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	session := runtimeTestSession("deferred-cleanup", core.DefaultWorkspaceID, core.SessionStateStopped)
+	resumeMust(t, store.SaveSession(&session))
+	loaded, err := controller.ControllerLoad()
+	resumeMust(t, err)
+	state := testRuntimeStateLoadingTheStore(t)
+	resumeMust(t, loaded.Config.Save())
+	// Fail the cleanup's controller load while allowing the final reload.
+	state.controllerLoader = func() (controller.Controller, error) { return loaded, nil }
+	resumeMust(t, os.WriteFile(core.ConfigPath(), []byte("invalid = ["), 0600))
+	result, err := state.startDeferredCleanup(t.Context(), session.ID)
+	resumeMust(t, err)
+	if _, err := waitLifecycleOutcome(t.Context(), result); err == nil {
+		t.Fatal("cleanup succeeded with invalid config")
+	}
+	checkCleanupNotices(t, state, session.ID, 1)
+}
+
+func TestDeferredCleanupHandoffReloadFailureIsSilent(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	session := runtimeTestSession("cleanup-handoff", core.DefaultWorkspaceID, core.SessionStateStopped)
+	resumeMust(t, store.SaveSession(&session))
+	state := testRuntimeStateLoadingTheStore(t)
+	state.controllerLoader = func() (controller.Controller, error) {
+		return controller.Controller{}, errors.New("reload failed during handoff")
+	}
+	// Hold cleanup at its live sync checkpoint until shutdown interrupts it.
+	guard, turn, ok := state.sessionManager.SessionGate.ProjectMemorySyncSlot(session.ID).StartTurn()
+	if !ok {
+		t.Fatal("live sync slot busy")
+	}
+	result, err := state.startDeferredCleanup(t.Context(), session.ID)
+	resumeMust(t, err)
+	select {
+	case <-turn.Done():
+	case <-time.After(30 * time.Second):
+		guard.Release()
+		t.Fatal("cleanup never reached its checkpoint")
+	}
+	interrupted := withOwner(state, func(owner *runtimeStateOwner) bool { return owner.lifecycle[session.ID].interruptForShutdown() })
+	guard.Release()
+	if !interrupted {
+		t.Fatal("cleanup did not yield to shutdown")
+	}
+	if _, err := waitLifecycleOutcome(t.Context(), result); err == nil || !strings.Contains(err.Error(), "reload failed during handoff") {
+		t.Fatalf("expected controller reload failure, got %v", err)
+	}
+	checkCleanupNotices(t, state, session.ID, 0)
+}

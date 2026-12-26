@@ -82,6 +82,10 @@ advice that fits its own interface. The sentence names no interface. For
 example, `subagent_choice_unavailable` means that a new session asked for a
 global task-type sub-agent model or effort that no enabled profile offers.
 
+A refusal that the same request cannot get past also carries `"final": true`,
+so a client should not offer to send that request again. The sentence says
+what to do instead, such as choosing another runtime.
+
 | Status | Meaning |
 | --- | --- |
 | `400` | The request was malformed: an empty prompt, a timeout outside 1–3600 seconds, a file path that is absolute or contains `..`. |

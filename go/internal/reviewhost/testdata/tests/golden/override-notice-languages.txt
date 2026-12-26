@@ -7,7 +7,14 @@ Before-push review override requested by the agent. The agent declined to fix th
 - Finding: [P3] 支持 Unicode é
   Reason: Outside the requested scope.
 Overridden synthesis (review review-1):
-fix the regression
+Independent reviewer reports may overlap. Check each finding against the source.
+
+Reviewer 1 (session alpha)
+[P2] fix the regression
+in the retry
+
+Reviewer 2 (session beta)
+Review failed: harness exited
 Repositories:
 /workspace/app: aaaaaaa123..bbbbbbb456 (tree newtree)
 
@@ -20,7 +27,14 @@ Dérogation à la relecture avant push demandée par l'agent. L'agent a refusé 
 - Constat : [P3] 支持 Unicode é
   Raison : Outside the requested scope.
 Synthèse ayant fait l'objet de la dérogation (relecture review-1) :
-fix the regression
+Les rapports des relecteurs indépendants peuvent se recouper. Vérifiez chaque constat dans le code source.
+
+Relecteur 1 (session alpha)
+[P2] fix the regression
+in the retry
+
+Relecteur 2 (session beta)
+Échec de la relecture : harness exited
 Dépôts :
 /workspace/app : aaaaaaa123..bbbbbbb456 (arbre newtree)
 
@@ -33,7 +47,14 @@ Anulación de la revisión previa al push solicitada por el agente. El agente se
 - Hallazgo: [P3] 支持 Unicode é
   Motivo: Outside the requested scope.
 Síntesis anulada (revisión review-1):
-fix the regression
+Los informes de los revisores independientes pueden coincidir. Comprueba cada hallazgo en el código fuente.
+
+Revisor 1 (sesión alpha)
+[P2] fix the regression
+in the retry
+
+Revisor 2 (sesión beta)
+Revisión fallida: harness exited
 Repositorios:
 /workspace/app: aaaaaaa123..bbbbbbb456 (árbol newtree)
 
@@ -46,6 +67,13 @@ Exceção à revisão antes do push solicitada pelo agente. O agente se recusou 
 - Achado: [P3] 支持 Unicode é
   Motivo: Outside the requested scope.
 Síntese sob exceção (revisão review-1):
-fix the regression
+Os relatórios dos revisores independentes podem se sobrepor. Confira cada achado no código-fonte.
+
+Revisor 1 (sessão alpha)
+[P2] fix the regression
+in the retry
+
+Revisor 2 (sessão beta)
+Falha na revisão: harness exited
 Repositórios:
 /workspace/app: aaaaaaa123..bbbbbbb456 (árvore newtree)

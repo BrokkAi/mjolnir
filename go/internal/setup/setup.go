@@ -103,7 +103,7 @@ func DiscoverProfiles(executor core.CommandExecutor) []DiscoveredHome {
 		if !kind.DiscoveredBySetup() {
 			continue
 		}
-		if value, ok := os.LookupEnv(kind.HomeEnv()); ok {
+		if value, ok := kind.HostHomeEnvironment(); ok {
 			path := kind.HomeFromEnvironment(value)
 			overrides = append(overrides, HarnessHomeOverride{Kind: kind, Path: path})
 			byKind[kind] = path

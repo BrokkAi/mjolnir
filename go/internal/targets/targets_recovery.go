@@ -17,7 +17,7 @@ import (
 
 // ProvisionOnLocatorPlan is the clone/bootstrap commands for AWS once the
 // exact instance ID and address are known.
-func ProvisionOnLocatorPlan(locator *core.TargetsTargetLocator, sessionID string, bundle *core.ProjectBundleSpec, githubToken *string) (core.CommandPlan, error) {
+func ProvisionOnLocatorPlan(locator *core.TargetsTargetLocator, sessionID string, bundle *core.ProjectBundleSpec, githubToken core.GithubTokenSource) (core.CommandPlan, error) {
 	if err := bundle.Validate(); err != nil {
 		return core.CommandPlan{}, err
 	}
@@ -37,9 +37,13 @@ func ProvisionOnLocatorPlan(locator *core.TargetsTargetLocator, sessionID string
 			WithStage(core.ProvisionStage{Kind: core.ProvisionStageCloning}),
 	}
 	commands = append(commands, InstallGitPlan(ExecutionBoundarySsh{SSH: ssh}).Commands...)
-	commands = append(commands, CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
+	clones, err := CloneCommands(bundle, workspace, githubToken, func(args []string) core.CommandSpec {
 		return core.SSHCommandOwned(core.SshTrafficClassBulk, ssh, core.InEnglish(args)).WithWritesPath(workspace)
-	})...)
+	})
+	if err != nil {
+		return core.CommandPlan{}, err
+	}
+	commands = append(commands, clones...)
 	return core.CommandPlan{
 		Description: "initialize EC2 session " + sessionID,
 		Commands:    commands,
@@ -53,7 +57,7 @@ func RecoverCheckoutPlan(
 	sessionID string,
 	bundle *core.ProjectBundleSpec,
 	workspace string,
-	githubToken *string,
+	githubToken core.GithubTokenSource,
 	existingRepositories map[string]struct{},
 ) (core.CommandPlan, error) {
 	if err := bundle.Validate(); err != nil {
@@ -71,13 +75,14 @@ func RecoverCheckoutPlan(
 			missing.Repositories = append(missing.Repositories, repository)
 		}
 	}
-	return core.CommandPlan{
-		Description: "reconstruct missing checkout in staging",
-		Commands: CloneCommands(&missing, workspace, githubToken, func(args []string) core.CommandSpec {
-			return core.LocatorCommand(core.SshTrafficClassBulk, locator, core.InEnglishAt(locator, args)).
-				WithWritesPathAt(locator, workspace)
-		}),
-	}, nil
+	commands, err := CloneCommands(&missing, workspace, githubToken, func(args []string) core.CommandSpec {
+		return core.LocatorCommand(core.SshTrafficClassBulk, locator, core.InEnglishAt(locator, args)).
+			WithWritesPathAt(locator, workspace)
+	})
+	if err != nil {
+		return core.CommandPlan{}, err
+	}
+	return core.CommandPlan{Description: "reconstruct missing checkout in staging", Commands: commands}, nil
 }
 
 func ReconnectPlan(locator *core.TargetsTargetLocator, sessionID string) (core.CommandPlan, error) {

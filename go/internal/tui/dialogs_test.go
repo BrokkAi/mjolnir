@@ -2447,6 +2447,34 @@ func TestLaunchFailureSurvivesNoticesAndRetriesOriginalSettingsOnce(t *testing.T
 	}
 }
 
+// A launch refused finally before its session was registered has neither a
+// retry nor a failed session to select: the dialog offers Dismiss and
+// Settings and says to follow the refusal's guidance.
+func TestFinalLaunchFailureOffersNoRetryAndNoFailedSessionToSelect(t *testing.T) {
+	dashboard := dashboardWithSession(stoppedSession())
+	dashboard.ShowFinalLaunchFailure("Per-session EC2 targets were removed.")
+	terminal := newDialogsTerminal(90, 25)
+	terminal.draw(dashboard)
+	text := terminal.text()
+	for _, wanted := range []string{"Launch failed", "Per-session EC2 targets were removed.", "follow the guidance below", "Settings"} {
+		if !strings.Contains(text, wanted) {
+			t.Fatalf("missing %q:\n%s", wanted, text)
+		}
+	}
+	for _, unwanted := range []string{"Retry launch", "select the failed session"} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("offers %q:\n%s", unwanted, text)
+		}
+	}
+	dashboard.HandleKey(key(tea.KeyRight))
+	if action := dashboard.HandleKey(key(tea.KeyEnter)); !reflect.DeepEqual(action, DashboardActionNone{}) {
+		t.Fatalf("Settings: %#v", action)
+	}
+	if _, ok := dashboard.mode.(ModeSetup); !ok {
+		t.Fatalf("mode %T, want Settings", dashboard.mode)
+	}
+}
+
 func TestSuspendSafeFixEntersPendingStateAndRefreshRequiresConfirmation(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	requestID := uint64(77)

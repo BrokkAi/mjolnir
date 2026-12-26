@@ -1310,9 +1310,9 @@ type startupRetry struct {
 type startupAcceptance struct{ ordinal *uint64 }
 
 // attempted counts err when it is a failure to reach the session or its
-// worker.
+// worker. A waiting handoff is not one: runStartupQueue waits for it to end.
 func (r *startupRetry) attempted(err error) {
-	if store.IsLocalFailure(err) {
+	if store.IsLocalFailure(err) || isUpgradeHandoffRefusal(err) {
 		return
 	}
 	r.attempts++
@@ -1358,6 +1358,18 @@ func (r *RuntimeState) runStartupQueue(ctx context.Context, sessionID string, ca
 		}
 		if err == nil {
 			continue
+		}
+		// A waiting handoff refused the step's session, while this daemon
+		// still serves: nothing failed. The step is tried again when the drain
+		// lapses because the handoff gave up. A handoff that closes the gate
+		// stops this daemon, and the next one delivers the step.
+		if isUpgradeHandoffRefusal(err) {
+			slog.Debug("startup delivery waits for a daemon upgrade handoff", "session_id", sessionID, "command_id", delivery.commandID)
+			if core.UpgradeGate().WaitAfterDraining(cancel) {
+				continue
+			}
+			r.retireStartupDrain(sessionID, identity)
+			return
 		}
 		failing.failures++
 		failing.lastError = errorChainText(err)
@@ -1507,13 +1519,7 @@ func (r *RuntimeState) startupConfigurationContext(sessionID string, key string,
 		}
 		var host *string
 		if record.Target != nil {
-			var projectDirectory *string
-			if checkout, err := ctrl.State.Checkout(sessionID); err == nil {
-				if directory, ok := checkout.ProjectDirectory(); ok {
-					projectDirectory = &directory
-				}
-			}
-			storage := core.SessionStoragePathsOf(record.Target, sessionID, projectDirectory)
+			storage := core.SessionStoragePathsOf(record.Target, sessionID, nil)
 			host = &storage.Host
 		}
 		text := l10n.Msg("target %s", record.TargetTemplateID)

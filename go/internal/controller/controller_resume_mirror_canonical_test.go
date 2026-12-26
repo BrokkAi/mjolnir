@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -564,7 +565,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			if got := queueIDs(result.Canonical.QueuedPrompts); !slices.Equal(got, want) {
 				t.Fatalf("%s: queue = %v, want %v", id, got, want)
 			}
-			seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
+			seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyRestore)
 			requireNoError(t, err)
 			if seed.AcceptedConfig["model"] != "sonnet" {
 				t.Fatalf("%s: seeded config = %v, want model=sonnet", id, seed.AcceptedConfig)
@@ -603,7 +604,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			if got := queueIDs(result.Canonical.QueuedPrompts); !slices.Equal(got, want) {
 				t.Fatalf("%s: queue = %v, want %v", id, got, want)
 			}
-			seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
+			seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyRestore)
 			requireNoError(t, err)
 			if seed.AcceptedConfig["model"] != wantModel {
 				t.Fatalf("%s: seeded config = %v, want model=%q", id, seed.AcceptedConfig, wantModel)
@@ -613,7 +614,9 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		}
 
 		// effort=high, queued at the cut, is removed from the queue after it
-		// while model=opus is still in flight when the host is lost.
+		// while model=opus is still in flight when the host is lost. Restore
+		// does not send effort again and keeps the removal's rejection, so
+		// its waiter returns.
 		{
 			id := "config-removed-after-cut"
 			newSession(id)
@@ -634,7 +637,15 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				t.Fatalf("%s: queue = %v, want %v", id, got, want)
 			}
 			requireConfigResult(id, "opus", false, false)
-			requireConfigResult(id, "effort", false, false)
+			rejection, done, err := store.LoadConfigResult(id, "effort")
+			requireNoError(t, err)
+			if want := "the queued configuration change was removed"; !done || rejection == nil || *rejection != want {
+				got := "none"
+				if rejection != nil {
+					got = strconv.Quote(*rejection)
+				}
+				t.Fatalf("%s: result of effort: done=%v rejection=%s, want the rejection %q", id, done, got, want)
+			}
 		}
 
 		// model=opus is still in flight at the cut. A restore that opens a
@@ -675,7 +686,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			if got, want := queueIDs(second.Canonical.QueuedPrompts), []string{"prompt"}; !slices.Equal(got, want) {
 				t.Fatalf("%s: second restore queue = %v, want %v", id, got, want)
 			}
-			seed, err := checkpoint.RelaySeedForRestore(&second.Canonical, true, checkpoint.QueueRestorePolicyRestore)
+			seed, err := checkpoint.RelaySeedForRestore(&second.Canonical, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyRestore)
 			requireNoError(t, err)
 			if seed.AcceptedConfig["model"] != "sonnet" {
 				t.Fatalf("%s: seeded config = %v, want model=sonnet", id, seed.AcceptedConfig)
@@ -755,7 +766,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		result, err := prepareMirrorCanonicalWithFields(id, fields, false)
 		requireNoError(t, err)
 		requireNoError(t, result.Canonical.Validate())
-		seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
+		seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyRestore)
 		requireNoError(t, err)
 		requireNoError(t, seed.Validate())
 
@@ -944,7 +955,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 			result, err := prepareMirrorCanonicalWithFields(id, fields, false)
 			requireNoError(t, err)
 			requireNoError(t, result.Canonical.Validate())
-			seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
+			seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyRestore)
 			requireNoError(t, err)
 			requireNoError(t, seed.Validate())
 			if result.Canonical.EventFrontier != syntheticOrdinal {
@@ -1111,7 +1122,7 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		result, err := prepareMirrorCanonicalWithFields(id, fields, false)
 		requireNoError(t, err)
 		requireNoError(t, result.Canonical.Validate())
-		seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, true, checkpoint.QueueRestorePolicyRestore)
+		seed, err := checkpoint.RelaySeedForRestore(&result.Canonical, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyRestore)
 		requireNoError(t, err)
 		requireNoError(t, seed.Validate())
 		wantReplayedID := core.MirrorReplayCommandID("queued-at-s")
@@ -2343,7 +2354,7 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 				if got := restoreQueuePolicyBody(nil, false, true, true); got != checkpoint.QueueRestorePolicyDefer {
 					t.Fatalf("fresh-native policy = %v, want Defer", got)
 				}
-				deferredSeed, err := checkpoint.RelaySeedForRestore(canonical, false, checkpoint.QueueRestorePolicyDefer)
+				deferredSeed, err := checkpoint.RelaySeedForRestore(canonical, core.HarnessKindCodex, false, checkpoint.QueueRestorePolicyDefer)
 				requireNoError(t, err)
 				requireNoError(t, deferredSeed.Validate())
 				if deferredSeed.PendingPromptContext == nil || !strings.Contains(*deferredSeed.PendingPromptContext, hostReplacementRecoveryContext) {
@@ -2351,7 +2362,7 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 				}
 			}
 			if tc.name == "wake" {
-				seed, err := checkpoint.RelaySeedForRestore(canonical, true, checkpoint.QueueRestorePolicyRestore)
+				seed, err := checkpoint.RelaySeedForRestore(canonical, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyRestore)
 				requireNoError(t, err)
 				requireNoError(t, seed.Validate())
 				root := t.TempDir()

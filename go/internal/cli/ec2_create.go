@@ -350,7 +350,7 @@ func ec2CreateContext(ctx context.Context, args ec2CommandCreate, root string) e
 		}
 	}
 	ec2ReportAttempts(attempts)
-	return l10n.Errorf("no requested EC2 placement succeeded; all refused attempts were cleaned up (history: %s)", mjCommand("ec2 list"))
+	return l10n.Errorf("no requested EC2 placement succeeded; all refused attempts were cleaned up (history: %s)", core.MjCommand("ec2 list"))
 }
 
 func ec2AttemptText(attempt *ec2Attempt) string {
@@ -494,7 +494,7 @@ func ec2CreateAttempt(ctx context.Context, args *ec2CommandCreate, placement ec2
 
 // ec2CleanupCommand is the command that destroys the operation's resources.
 func ec2CleanupCommand(record *ec2Record) string {
-	command := mjCommand(fmt.Sprintf("ec2 destroy %s --region %s", record.Operation, record.Region))
+	command := core.MjCommand(fmt.Sprintf("ec2 destroy %s --region %s", record.Operation, record.Region))
 	if record.AwsProfile != nil {
 		command += " --aws-profile " + core.PosixQuote(*record.AwsProfile)
 	}

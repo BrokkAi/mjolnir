@@ -639,7 +639,7 @@ func renderManagedKey(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangle,
 	envKey, _ := entry.kind.APIKeyVariable()
 	message := l10n.F("Enter %s. Mjolnir saves it in secrets.toml beside your configuration, so it does not need to be exported.", envKey)
 	if entry.kind == core.HarnessKindVibe {
-		message = l10n.F("Enter %s to save it in secrets.toml. For an existing Vibe profile, you can run `mj login --profile <id>` to sign in to Mistral instead.", envKey)
+		message = l10n.F("Enter %s to save it in secrets.toml. For an existing Vibe profile, you can run `%s` to sign in to Mistral instead.", envKey, core.MjCommand("login --profile <id>"))
 	}
 	paragraph := func(text string, style chat.Style) (chat.Paragraph, int) {
 		wrapped := chat.NewParagraph(chat.RawText(text)).WithWrap(chat.Wrap{Trim: false}).WithStyle(style)

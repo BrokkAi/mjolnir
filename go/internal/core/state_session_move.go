@@ -1432,18 +1432,20 @@ func (o *MoveOperation) QueueCommandIDsFromPrompts(queuedPrompts []CanonicalQueu
 }
 
 // CaptureContainerSettings captures the two independently owned facts at
-// acceptance of each attempt.
-func (o *MoveOperation) CaptureContainerSettings(source *SessionRecord) {
+// acceptance of each attempt: what the source runs with, and what the Move
+// inherits where its selection names nothing (inherited, from
+// StateState.MoveInheritedSettings).
+func (o *MoveOperation) CaptureContainerSettings(source *SessionRecord, inherited AppliedContainerSettings) {
 	applied := AppliedContainerSettingsOf(source)
 	o.SourceResourceAllocation = applied.ResourceAllocation
 	o.SourceAdditionalMounts = append([]AdditionalMount{}, applied.AdditionalMounts...)
 	if o.Selection.ResourceAllocation == nil && !o.Selection.ClearResourceAllocation {
-		o.InheritedResourceAllocation = source.ResourceAllocation
+		o.InheritedResourceAllocation = inherited.ResourceAllocation
 	} else {
 		o.InheritedResourceAllocation = nil
 	}
 	if o.Selection.AdditionalMounts == nil {
-		o.InheritedAdditionalMounts = slices.Clone(source.AdditionalMounts)
+		o.InheritedAdditionalMounts = slices.Clone(inherited.AdditionalMounts)
 	} else {
 		o.InheritedAdditionalMounts = nil
 	}

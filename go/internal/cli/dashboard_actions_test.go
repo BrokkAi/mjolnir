@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -200,6 +201,10 @@ func TestMoveProviderValidationPinsThePreparedAccount(t *testing.T) {
 		if !request.HasAdditionalMounts || request.Provider != (core.QuotaProviderOpenAI{}) || request.ProfileID == nil || *request.ProfileID != "codex-2" || request.MoveSessionID == nil || *request.MoveSessionID != "session-1" || request.TargetTemplateID == nil || *request.TargetTemplateID != "local" {
 			t.Errorf("unexpected selection request: %+v", request)
 		}
+		// The draw names the settings the Move is prepared with.
+		if request.AdditionalMounts == nil || len(*request.AdditionalMounts) != 1 || request.ResourceAllocation != (core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}) {
+			t.Errorf("selection request settings: mounts %v, size %v", request.AdditionalMounts, request.ResourceAllocation)
+		}
 		calls.Add(1)
 		if err := json.NewEncoder(w).Encode(reply.Load().(string)); err != nil {
 			t.Error(err)
@@ -213,6 +218,7 @@ func TestMoveProviderValidationPinsThePreparedAccount(t *testing.T) {
 	profile, target := "codex-2", "local"
 	selection := core.MoveSelection{SessionID: "session-1", ProfileID: &profile, TargetTemplateID: &target}
 	selection.AdditionalMounts = &[]core.AdditionalMount{{Source: "/extra", Destination: "/extra", Access: core.MountAccessRo}}
+	selection.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
 	if err := validateMoveProvider(t.Context(), api, nil, &selection); err != nil || calls.Load() != 0 {
 		t.Fatalf("named account should not query the provider: %v, calls %d", err, calls.Load())
 	}
@@ -479,6 +485,26 @@ func TestACheckedArchiveRestoreStarts(t *testing.T) {
 	failed, _ := created.update.(dashboardCreateSessionUpdateFailed)
 	if restore, ok := failed.retryLaunch.(tui.DashboardActionRestoreArchivedSession); !ok || restore.WikiID != "wiki-1" {
 		t.Fatalf("update %#v, want the restore's failure", update)
+	}
+}
+
+// A create the daemon refused finally before registration offers no Retry
+// launch: the dialog's second button opens Settings. Any other refused create
+// keeps Retry launch with the same settings.
+func TestAFinallyRefusedCreateOffersNoRetryLaunch(t *testing.T) {
+	retry := tui.DashboardActionCreateSession{WorkspaceID: "w", ProfileID: "codex", BundleID: "project", TargetTemplateID: "legacy-ec2"}
+	for _, final := range []bool{true, false} {
+		c := dashboardContext{dashboard: actionsPopulatedDashboard()}
+		c.applyCreateSessionUpdate(dashboardCreateSessionUpdateFailed{message: "refused", retryLaunch: retry, final: final})
+		c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyRight})
+		action := c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+		if final {
+			if !reflect.DeepEqual(action, tui.DashboardActionNone{}) || !c.dashboard.ModalOpen() {
+				t.Fatalf("final: second button gave %#v (modal %t), want Settings", action, c.dashboard.ModalOpen())
+			}
+		} else if !reflect.DeepEqual(action, retry) {
+			t.Fatalf("not final: second button gave %#v, want Retry launch", action)
+		}
 	}
 }
 

@@ -5,7 +5,6 @@ package tui
 
 import (
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -445,7 +444,11 @@ func (c *streamContext) drawDecisionHeader(entry *NotificationEntry, frame *chat
 	if card.IsReviewCheckin() {
 		badge = " " + l10n.F("Review check-in (round %d)", card.ReviewRound) + " "
 		if card.ReviewRoot != "" {
-			where = filepath.Base(card.ReviewRoot) + " · " + workspace
+			name, ok := core.ProjectFileName(card.ReviewRoot)
+			if !ok {
+				name = card.ReviewRoot
+			}
+			where = core.VisiblePath(name) + " · " + workspace
 		}
 	}
 	leftWidth := max(row.Dx()-statusWidth, 0)

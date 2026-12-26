@@ -590,8 +590,10 @@ func selectConfirmed(
 	if effective != nil {
 		reported = sessionConfigDebugString(*effective)
 	}
-	return "", fmt.Errorf("the harness acknowledged %s %s but reports %s", label, desired, reported)
+	return "", &unconfirmedSelection{fmt.Errorf("the harness acknowledged %s %s but reports %s", label, desired, reported)}
 }
+
+type unconfirmedSelection struct{ error }
 
 // modeRefusal is the harness's own words when it answered a mode request
 // with an error; ok is false when the failure was not an answer from the

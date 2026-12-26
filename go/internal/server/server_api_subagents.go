@@ -406,11 +406,12 @@ func ResolveProviderSessionSelection(ctx context.Context, backend SubagentBacken
 // a session placement reads it as a pool with no offered profile.
 type NoAvailableProfilesError struct {
 	// Unavailable is each profile and why it is unavailable.
-	Unavailable [][2]string
-	Message     string
+	Unavailable []accounts.UnavailableProfile
+	Message     l10n.Message
 }
 
-func (e *NoAvailableProfilesError) Error() string { return e.Message }
+func (e *NoAvailableProfilesError) Error() string       { return e.Message.English() }
+func (e *NoAvailableProfilesError) Words() l10n.Message { return e.Message }
 
 // enabledPoolName is drawSessionProfilePool's name for every enabled profile.
 const enabledPoolName = "enabled"
@@ -438,7 +439,7 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 	offered, unavailable := candidates.Offered, candidates.Unavailable
 	now := nowEpochSeconds()
 	matchedAny := false
-	var excluded []string
+	var excluded []l10n.Message
 	type eligibleProfile struct {
 		candidate accounts.SubagentCandidate
 		model     string
@@ -452,7 +453,7 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 		}
 		matchedAny = true
 		if subagents != nil && subagents.UsesMjolnir() && !candidate.Harness.SupportsDelegationTools() {
-			excluded = append(excluded, fmt.Sprintf(
+			excluded = append(excluded, l10n.Msg(
 				"profile %s (%s) does not support Mjolnir sub-agent delegation",
 				candidate.ProfileID, candidate.Harness.DisplayName()))
 			continue
@@ -479,41 +480,40 @@ func drawSessionProfilePool(ctx context.Context, backend SubagentBackend, candid
 		})
 	}
 	if !matchedAny {
-		var reasons []string
+		var reasons l10n.Message
 		for _, entry := range unavailable {
-			if _, ok := matching[entry[0]]; ok {
-				reasons = append(reasons, fmt.Sprintf("%s: %s", entry[0], entry[1]))
+			if _, ok := matching[entry.ProfileID]; ok {
+				reasons = appendReason(reasons, l10n.Msg("%s: %s", entry.ProfileID, entry.Reason))
 			}
 		}
-		detail := ""
-		if len(reasons) > 0 {
-			detail = fmt.Sprintf(" (%s)", strings.Join(reasons, "; "))
-		}
-		none := fmt.Sprintf("no profile in provider %s is currently available", poolName)
+		none := l10n.Msg("no profile in provider %s is currently available", poolName)
 		if poolName == enabledPoolName {
-			none = "no enabled profile is currently available"
+			none = l10n.Msg("no enabled profile is currently available")
 		}
-		return ProviderSessionSelection{}, poolRefusal{ApiFailureConflict(none + detail)}
+		if !reasons.IsZero() {
+			none = l10n.Msg("%s (%s)", none, reasons)
+		}
+		return ProviderSessionSelection{}, poolRefusal{NewApiFailureMsg(http.StatusConflict, none)}
 	}
 	if len(eligible) == 0 {
-		words := l10n.Msg("every %s profile is ineligible: %s", poolName, strings.Join(excluded, "; "))
+		words := l10n.Msg("every %s profile is ineligible: %s", poolName, joinReasons(excluded))
 		if poolName == enabledPoolName {
-			words = l10n.Msg("every enabled profile is ineligible: %s", strings.Join(excluded, "; "))
+			words = l10n.Msg("every enabled profile is ineligible: %s", joinReasons(excluded))
 		}
 		return ProviderSessionSelection{}, poolRefusal{NewApiFailureMsg(http.StatusConflict, words)}
 	}
-	var unhealthy []string
+	var unhealthy []l10n.Message
 	eligible = slices.DeleteFunc(eligible, func(entry eligibleProfile) bool {
-		if note := unhealthyNote(&entry.candidate, entry.model); note != nil {
-			unhealthy = append(unhealthy, *note)
+		if note, marked := unhealthyNote(&entry.candidate, entry.model); marked {
+			unhealthy = append(unhealthy, note)
 			return true
 		}
 		return false
 	})
 	if len(eligible) == 0 {
-		words := l10n.Msg("every eligible %s profile is marked unhealthy: %s", poolName, strings.Join(unhealthy, "; "))
+		words := l10n.Msg("every eligible %s profile is marked unhealthy: %s", poolName, joinReasons(unhealthy))
 		if poolName == enabledPoolName {
-			words = l10n.Msg("every eligible enabled profile is marked unhealthy: %s", strings.Join(unhealthy, "; "))
+			words = l10n.Msg("every eligible enabled profile is marked unhealthy: %s", joinReasons(unhealthy))
 		}
 		return ProviderSessionSelection{}, poolRefusal{NewApiFailureMsg(http.StatusConflict, words)}
 	}
@@ -724,7 +724,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 	offered, unavailable := candidates.Offered, candidates.Unavailable
 	now := nowEpochSeconds()
 	matchedAny := false
-	var excluded []string
+	var excluded []l10n.Message
 	seenPairs := map[choiceKey]struct{}{}
 	var eligible []*choiceCandidate
 	for _, choice := range choices {
@@ -769,26 +769,26 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		return strings.Join(names, ", ")
 	}
 	if !matchedAny {
-		return SubagentSelection{}, ApiFailureBadRequest(noProfileOffers(modelNames(), offered, unavailable, source.profileDescription()))
+		return SubagentSelection{}, noProfileOffers(modelNames(), offered, unavailable, source).failure()
 	}
 	if len(eligible) == 0 {
-		words := l10n.Msg("every enabled profile that can run configured models (%s) is ineligible: %s.", modelNames(), strings.Join(excluded, "; "))
+		words := l10n.Msg("every enabled profile that can run configured models (%s) is ineligible: %s.", modelNames(), joinReasons(excluded))
 		if source.configured() {
-			words = l10n.Msg("every configured profile that can run configured models (%s) is ineligible: %s.", modelNames(), strings.Join(excluded, "; "))
+			words = l10n.Msg("every configured profile that can run configured models (%s) is ineligible: %s.", modelNames(), joinReasons(excluded))
 		}
 		return SubagentSelection{}, NewApiFailureMsg(http.StatusConflict, words)
 	}
-	var unhealthy []string
+	var unhealthy []l10n.Message
 	eligible = slices.DeleteFunc(eligible, func(entry *choiceCandidate) bool {
-		if note := unhealthyNote(&entry.candidate, entry.model.Value); note != nil {
-			unhealthy = append(unhealthy, *note)
+		if note, marked := unhealthyNote(&entry.candidate, entry.model.Value); marked {
+			unhealthy = append(unhealthy, note)
 			return true
 		}
 		return false
 	})
 	if len(eligible) == 0 {
 		return SubagentSelection{}, ApiFailureConflictf(
-			"every eligible profile is marked unhealthy: %s", strings.Join(unhealthy, "; "))
+			"every eligible profile is marked unhealthy: %s", joinReasons(unhealthy))
 	}
 	powerRanking, err := backend.PowerRanking(ctx)
 	if err != nil {
@@ -808,7 +808,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 			return true
 		})
 	}
-	var selectionErrors []string
+	var selectionErrors []l10n.Message
 	for len(eligible) > 0 || len(fallback) > 0 {
 		if len(eligible) == 0 {
 			eligible, fallback = fallback, nil
@@ -832,7 +832,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 		efforts, err := modelEfforts(ctx, backend, &entry.candidate, entry.model.Value)
 		if err != nil {
 			reservation.Release()
-			selectionErrors = append(selectionErrors, fmt.Sprintf("%s: %v", entry.candidate.ProfileID, err))
+			selectionErrors = append(selectionErrors, effortDiscoveryFailure(entry.candidate.ProfileID, err))
 			continue
 		}
 		var effort *string
@@ -840,7 +840,7 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 			requested := *entry.choiceEffort
 			if !slices.ContainsFunc(efforts, func(choice core.SessionConfigChoice) bool { return choice.Value == requested }) {
 				reservation.Release()
-				selectionErrors = append(selectionErrors, fmt.Sprintf("%s offers efforts: %s", entry.candidate.ProfileID, effortNames(efforts)))
+				selectionErrors = append(selectionErrors, offeredEfforts(entry.candidate.ProfileID, efforts))
 				continue
 			}
 			effort = &requested
@@ -851,10 +851,10 @@ func resolveChoicesSelection(ctx context.Context, backend SubagentBackend, choic
 	}
 	if len(unhealthy) > 0 && len(selectionErrors) == 0 {
 		return SubagentSelection{}, ApiFailureConflictf(
-			"every eligible profile is marked unhealthy: %s", strings.Join(unhealthy, "; "))
+			"every eligible profile is marked unhealthy: %s", joinReasons(unhealthy))
 	}
 	return SubagentSelection{}, ApiFailureBadRequestf(
-		"no eligible profile supports the configured model/effort pairs (%s)", strings.Join(selectionErrors, "; "))
+		"no eligible profile supports the configured model/effort pairs (%s)", joinReasons(selectionErrors))
 }
 
 func equalOptionalString(left, right *string) bool {
@@ -903,11 +903,19 @@ type modelProfileCandidateSource struct {
 // for a session, not every enabled profile.
 func (s modelProfileCandidateSource) configured() bool { return s.kind == candidateSourceSession }
 
-func (s modelProfileCandidateSource) profileDescription() string {
-	if s.configured() {
-		return "configured"
+func joinReasons(reasons []l10n.Message) l10n.Message {
+	var list l10n.Message
+	for _, item := range reasons {
+		list = appendReason(list, item)
 	}
-	return "enabled"
+	return list
+}
+
+func appendReason(list, item l10n.Message) l10n.Message {
+	if list.IsZero() {
+		return item
+	}
+	return l10n.Msg("%s; %s", list, item)
 }
 
 // anchorAndPlacement is the ranking anchor and the placement a draw from this
@@ -982,20 +990,18 @@ func resolveReviewerSelectionWithin(ctx context.Context, host CandidateHost, bac
 	// A profile that offers the model but cannot serve this slot does not
 	// end the search: later-discovered profiles may.
 	var tried []string
-	var lastError *ApiFailure
-	// The profile IDs `lastError` already lists under "Could not check:".
-	var lastErrorListed []string
+	var lastError *candidateRefusal
 	// Profiles whose capability check failed, kept across iterations so a
 	// later refusal for one profile never hides the others.
-	var unavailableProfiles [][2]string
+	var unavailableProfiles []accounts.UnavailableProfile
 	for {
 		candidates, err := backend.ReviewerCandidatesForModel(ctx, host, model, slices.Clone(tried), &choice)
 		if err != nil {
 			failure := lastError
 			if failure == nil {
-				failure = ApiFailureFromError(ctx, err)
+				failure = candidateRefusalFromFailure(ApiFailureFromError(ctx, err))
 			}
-			return SubagentSelection{}, withCouldNotCheck(failure, unavailableProfiles, lastErrorListed)
+			return SubagentSelection{}, failure.withUnchecked(unavailableProfiles).failure()
 		}
 		before := len(tried)
 		consider := func(id string) {
@@ -1007,20 +1013,15 @@ func resolveReviewerSelectionWithin(ctx context.Context, host CandidateHost, bac
 			consider(candidates.Offered[index].ProfileID)
 		}
 		for _, entry := range candidates.Unavailable {
-			consider(entry[0])
+			consider(entry.ProfileID)
 		}
-		for _, entry := range candidates.Unavailable {
-			id, reason := entry[0], entry[1]
-			if !slices.ContainsFunc(unavailableProfiles, func(known [2]string) bool { return known[0] == id }) {
-				unavailableProfiles = append(unavailableProfiles, [2]string{id, reason})
-			}
-		}
+		unavailableProfiles = append(unavailableProfiles, candidates.Unavailable...)
 		if len(tried) == before {
 			failure := lastError
 			if failure == nil {
-				failure = ApiFailureUnavailablef("no reviewer profile offers model %s", core.RustDebugString(model))
+				failure = candidateRefusalFromFailure(ApiFailureUnavailablef("no reviewer profile offers model %s", core.RustDebugString(model)))
 			}
-			return SubagentSelection{}, withCouldNotCheck(failure, unavailableProfiles, lastErrorListed)
+			return SubagentSelection{}, failure.withUnchecked(unavailableProfiles).failure()
 		}
 		// Profiles that could only be reported as unavailable add no
 		// selection result; keep the earlier refusal, which has the reason a
@@ -1028,59 +1029,55 @@ func resolveReviewerSelectionWithin(ctx context.Context, host CandidateHost, bac
 		if len(candidates.Offered) == 0 && lastError != nil {
 			continue
 		}
-		checkedIDs := make([]string, len(candidates.Unavailable))
-		for index, entry := range candidates.Unavailable {
-			checkedIDs[index] = entry[0]
-		}
 		selected, err := resolveModelProfileSelectionFrom(ctx, backend, candidates, nil, model, requirement, nil,
 			modelProfileCandidateSource{host: host, kind: candidateSourceReviewers}, &category, &choice)
 		if err == nil {
 			return selected, nil
 		}
-		failure := ApiFailureFromError(ctx, err)
-		if strings.Contains(failure.Message, "Could not check:") {
-			lastErrorListed = checkedIDs
-		} else {
-			lastErrorListed = nil
+		if !errors.As(err, &lastError) {
+			lastError = candidateRefusalFromFailure(ApiFailureFromError(ctx, err))
 		}
-		lastError = failure
 	}
 }
 
-// withCouldNotCheck adds the profiles whose capabilities could not be checked
-// to a refusal, except the alreadyListed ones its message names. A refusal
-// made in pieces gets the list in pieces too, so its reader's language words
-// both; one made from an English sentence stays English.
-func withCouldNotCheck(failure *ApiFailure, unavailable [][2]string, alreadyListed []string) *ApiFailure {
-	var missingParts []string
-	for _, entry := range unavailable {
-		if !slices.Contains(alreadyListed, entry[0]) {
-			missingParts = append(missingParts, fmt.Sprintf("%s (%s)", entry[0], entry[1]))
+// candidateRefusal keeps the sentence separate from profiles that later
+// reviewer draws may add before returning the failure.
+type candidateRefusal struct {
+	base      l10n.Message
+	unchecked []accounts.UnavailableProfile
+	status    int
+	code      *string
+	final     bool
+}
+
+func candidateRefusalFromFailure(f *ApiFailure) *candidateRefusal {
+	return &candidateRefusal{base: f.words(), status: f.Status, code: f.Code, final: f.Final}
+}
+
+func (r *candidateRefusal) Error() string { return r.failure().Error() }
+func (r *candidateRefusal) Unwrap() error { return r.failure() }
+
+func (r *candidateRefusal) withUnchecked(profiles []accounts.UnavailableProfile) *candidateRefusal {
+	for _, entry := range profiles {
+		if !slices.ContainsFunc(r.unchecked, func(p accounts.UnavailableProfile) bool { return p.ProfileID == entry.ProfileID }) {
+			r.unchecked = append(r.unchecked, entry)
 		}
 	}
-	missing := strings.Join(missingParts, "; ")
-	if missing == "" {
-		return failure
-	}
-	inPieces := !failure.Words.IsZero() && failure.Words.English() == failure.Message
-	switch {
-	case strings.Contains(failure.Message, "Could not check:"):
-		if listed, ok := strings.CutSuffix(failure.Message, "."); ok {
-			failure.Message = fmt.Sprintf("%s; %s.", listed, missing)
+	return r
+}
+
+func (r *candidateRefusal) failure() *ApiFailure {
+	words := r.base
+	if len(r.unchecked) != 0 {
+		list := accounts.UnavailableReasons(r.unchecked)
+		if strings.HasSuffix(words.English(), ".") {
+			words = l10n.Msg("%s Could not check: %s.", words, list)
 		} else {
-			failure.Message += fmt.Sprintf("; %s", missing)
+			words = l10n.Msg("%s. Could not check: %s.", words, list)
 		}
-	case inPieces && strings.HasSuffix(failure.Message, "."):
-		failure.Words = l10n.Msg("%s Could not check: %s.", failure.Words, missing)
-		failure.Message = failure.Words.English()
-	case inPieces:
-		failure.Words = l10n.Msg("%s. Could not check: %s.", failure.Words, missing)
-		failure.Message = failure.Words.English()
-	case strings.HasSuffix(failure.Message, "."):
-		failure.Message += fmt.Sprintf(" Could not check: %s.", missing)
-	default:
-		failure.Message += fmt.Sprintf(". Could not check: %s.", missing)
 	}
+	failure := NewApiFailureMsg(r.status, words).WithCode(r.code)
+	failure.Final = r.final
 	return failure
 }
 
@@ -1164,25 +1161,25 @@ func resolveModelProfileSelectionFrom(
 	if profileID != nil {
 		requested := *profileID
 		for _, entry := range unavailable {
-			if entry[0] == requested {
+			if entry.ProfileID == requested {
 				return SubagentSelection{}, ApiFailureConflictf(
-					"profile %s is unavailable: %s", core.RustDebugString(requested), entry[1])
+					"profile %s is unavailable: %s", core.RustDebugString(requested), entry.Reason)
 			}
 		}
 		offered = slices.DeleteFunc(offered, func(candidate accounts.SubagentCandidate) bool {
 			return candidate.ProfileID != requested
 		})
 		if len(offered) == 0 {
-			var message string
+			var message l10n.Message
 			switch source.kind {
 			case candidateSourceSession:
-				message = fmt.Sprintf("profile %s is not available for a new session", core.RustDebugString(requested))
+				message = l10n.Msg("profile %s is not available for a new session", core.RustDebugString(requested))
 			case candidateSourceSubagents:
-				message = fmt.Sprintf("profile %s is unavailable for sub-agent use from this session", core.RustDebugString(requested))
+				message = l10n.Msg("profile %s is unavailable for sub-agent use from this session", core.RustDebugString(requested))
 			default:
-				message = fmt.Sprintf("profile %s is unavailable for reviewer use", core.RustDebugString(requested))
+				message = l10n.Msg("profile %s is unavailable for reviewer use", core.RustDebugString(requested))
 			}
-			return SubagentSelection{}, ApiFailureBadRequest(message)
+			return SubagentSelection{}, NewApiFailureMsg(http.StatusBadRequest, message)
 		}
 	}
 	var harness *core.HarnessKind
@@ -1223,9 +1220,9 @@ func resolveModelProfileSelectionFrom(
 				return SubagentSelection{}, ApiFailureFromError(ctx, err)
 			}
 		}
-		return SubagentSelection{}, ApiFailureBadRequest(noProfileOffers(core.FormatHarnessModelLabel(model, harness), allOffered, unavailable, source.profileDescription()))
+		return SubagentSelection{}, noProfileOffers(core.FormatHarnessModelLabel(model, harness), allOffered, unavailable, source)
 	}
-	var unhealthy []string
+	var unhealthy []l10n.Message
 	type drawContext struct {
 		store          *accounts.QuotaTelemetryStore
 		powerRanking   accounts.PowerRankingSnapshot
@@ -1240,7 +1237,7 @@ func resolveModelProfileSelectionFrom(
 		// from their own allowance (or credits they may spend). A named
 		// profile is not load balancing and keeps its pin.
 		now := nowEpochSeconds()
-		var excluded []string
+		var excluded []l10n.Message
 		matching = slices.DeleteFunc(matching, func(candidate *modelCandidate) bool {
 			reason, ineligible := accounts.Ineligibility(&candidate.candidate, identity, now)
 			if ineligible {
@@ -1249,15 +1246,15 @@ func resolveModelProfileSelectionFrom(
 			return ineligible
 		})
 		if len(matching) == 0 {
-			words := l10n.Msg("every enabled profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.", core.RustDebugString(model), strings.Join(excluded, "; "))
+			words := l10n.Msg("every enabled profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.", core.RustDebugString(model), joinReasons(excluded))
 			if source.configured() {
-				words = l10n.Msg("every configured profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.", core.RustDebugString(model), strings.Join(excluded, "; "))
+				words = l10n.Msg("every configured profile that can run model %s is out of subscription quota: %s. Try again after the quota resets.", core.RustDebugString(model), joinReasons(excluded))
 			}
 			return SubagentSelection{}, NewApiFailureMsg(http.StatusConflict, words)
 		}
 		matching = slices.DeleteFunc(matching, func(candidate *modelCandidate) bool {
-			if note := unhealthyNote(&candidate.candidate, candidate.model.Value); note != nil {
-				unhealthy = append(unhealthy, *note)
+			if note, marked := unhealthyNote(&candidate.candidate, candidate.model.Value); marked {
+				unhealthy = append(unhealthy, note)
 				return true
 			}
 			return false
@@ -1276,7 +1273,7 @@ func resolveModelProfileSelectionFrom(
 		draw = &drawContext{store: backend.QuotaTelemetryStore(), powerRanking: powerRanking, anchor: anchor, placement: placement, reviewerChoice: reviewerChoice}
 	}
 	offeredAnyEffort := false
-	var selectionErrors []string
+	var selectionErrors []l10n.Message
 	for len(matching) > 0 {
 		var reservation ReservationSlot
 		if draw != nil {
@@ -1310,28 +1307,29 @@ func resolveModelProfileSelectionFrom(
 	if len(unhealthy) > 0 {
 		return SubagentSelection{}, allUnhealthy(model, unhealthy, source)
 	}
-	var required string
+	var required l10n.Message
 	switch requirement.kind {
 	case effortRequirementExact:
-		required = fmt.Sprintf("effort %s", core.RustDebugString(requirement.exact))
+		required = l10n.Msg("effort %s", core.RustDebugString(requirement.exact))
 	case effortRequirementDefault:
-		required = "harness default effort"
+		required = l10n.Msg("harness default effort")
 	default:
-		required = "an available effort"
+		required = l10n.Msg("an available effort")
 	}
-	var unavailableEffort string
-	if requirement.kind == effortRequirementExact && !offeredAnyEffort {
-		unavailableEffort = fmt.Sprintf("model %s offers no effort choices; requested effort %s is unavailable. ",
-			core.RustDebugString(model), core.RustDebugString(requirement.exact))
-	} else {
-		unavailableEffort = fmt.Sprintf("no %s profile offers model %s with %s. ",
-			source.profileDescription(), core.RustDebugString(model), required)
+	var words l10n.Message
+	switch {
+	case requirement.kind == effortRequirementExact && !offeredAnyEffort:
+		words = l10n.Msg("model %s offers no effort choices; requested effort %s is unavailable.", core.RustDebugString(model), core.RustDebugString(requirement.exact))
+	case source.configured():
+		words = l10n.Msg("no configured profile offers model %s with %s.", core.RustDebugString(model), required)
+	default:
+		words = l10n.Msg("no enabled profile offers model %s with %s.", core.RustDebugString(model), required)
 	}
-	reasons := slices.Clone(selectionErrors)
+	reasons := joinReasons(selectionErrors)
 	for _, entry := range unavailable {
-		reasons = append(reasons, fmt.Sprintf("%s: %s", entry[0], entry[1]))
+		reasons = appendReason(reasons, l10n.Msg("%s: %s", entry.ProfileID, entry.Reason))
 	}
-	return SubagentSelection{}, ApiFailureBadRequest(unavailableEffort + strings.Join(reasons, "; "))
+	return SubagentSelection{}, ApiFailureBadRequestf("%s %s", words, reasons)
 }
 
 // chooseEffort is the effort a drawn candidate runs with. skip is set when
@@ -1345,7 +1343,7 @@ func chooseEffort(
 	inheritedEffort *string,
 	reviewerSource bool,
 	offeredAnyEffort *bool,
-	selectionErrors *[]string,
+	selectionErrors *[]l10n.Message,
 ) (effort *string, skip bool, err error) {
 	// A reviewer's effort is configured, not chosen: start with it as
 	// configured and let the harness report a value it rejects, rather than
@@ -1360,15 +1358,14 @@ func chooseEffort(
 		known := backend.CachedModelEfforts(candidate.candidate.ProfileID, candidate.model.Value)
 		if known != nil && !slices.ContainsFunc(*known, func(choice core.SessionConfigChoice) bool { return choice.Value == requested }) {
 			*offeredAnyEffort = true
-			*selectionErrors = append(*selectionErrors, fmt.Sprintf("%s offers efforts: %s",
-				candidate.candidate.ProfileID, effortNames(*known)))
+			*selectionErrors = append(*selectionErrors, offeredEfforts(candidate.candidate.ProfileID, *known))
 			return nil, true, nil
 		}
 		return &requested, false, nil
 	}
 	efforts, err := modelEfforts(ctx, backend, &candidate.candidate, candidate.model.Value)
 	if err != nil {
-		*selectionErrors = append(*selectionErrors, fmt.Sprintf("%s: %v", candidate.candidate.ProfileID, err))
+		*selectionErrors = append(*selectionErrors, effortDiscoveryFailure(candidate.candidate.ProfileID, err))
 		return nil, true, nil
 	}
 	*offeredAnyEffort = *offeredAnyEffort || len(efforts) > 0
@@ -1378,7 +1375,7 @@ func chooseEffort(
 		if slices.ContainsFunc(efforts, func(choice core.SessionConfigChoice) bool { return choice.Value == requested }) {
 			return &requested, false, nil
 		}
-		*selectionErrors = append(*selectionErrors, fmt.Sprintf("%s offers efforts: %s", candidate.candidate.ProfileID, effortNames(efforts)))
+		*selectionErrors = append(*selectionErrors, offeredEfforts(candidate.candidate.ProfileID, efforts))
 		return nil, true, nil
 	case effortRequirementDefault:
 		return nil, false, nil
@@ -1417,15 +1414,26 @@ func selection(harness core.HarnessKind, profileID, model string, effort *string
 	}
 }
 
-func effortNames(efforts []core.SessionConfigChoice) string {
+func effortDiscoveryFailure(profileID string, err error) l10n.Message {
+	// ApiFailure.Error puts the status before the message; its words hold
+	// only the message, so the status stays as written beside them.
+	detail := l10n.Msg("%s", err.Error())
+	var failure *ApiFailure
+	if errors.As(err, &failure) && failure.Error() == err.Error() && !failure.Words.IsZero() && failure.Words.English() == failure.Message {
+		detail = l10n.Msg("%s: %s", statusCodeDisplay(failure.Status), failure.Words)
+	}
+	return l10n.Msg("%s: %s", profileID, detail)
+}
+
+func offeredEfforts(profileID string, efforts []core.SessionConfigChoice) l10n.Message {
 	if len(efforts) == 0 {
-		return "none"
+		return l10n.Msg("%s offers efforts: none", profileID)
 	}
 	values := make([]string, len(efforts))
 	for index, choice := range efforts {
 		values[index] = choice.Value
 	}
-	return strings.Join(values, ", ")
+	return l10n.Msg("%s offers efforts: %s", profileID, strings.Join(values, ", "))
 }
 
 // childEffort is the effort a child starts with, from the efforts its model
@@ -1462,24 +1470,22 @@ func childEffort(model string, offered []core.SessionConfigChoice, requested, pa
 }
 
 // unhealthyNote is "profile codex2 is rate-limited until 2026-10-25 14:05:00
-// UTC (...)" when the candidate's sessions just failed running model; nil
-// otherwise.
-func unhealthyNote(candidate *accounts.SubagentCandidate, model string) *string {
+// UTC (...)" when the candidate's sessions just failed running model.
+func unhealthyNote(candidate *accounts.SubagentCandidate, model string) (l10n.Message, bool) {
 	mark, ok := candidate.Unhealthy[model]
 	if !ok {
-		return nil
+		return l10n.Message{}, false
 	}
-	note := fmt.Sprintf("profile %s is %s", candidate.ProfileID, mark.Describe())
-	return &note
+	return mark.Describe(candidate.ProfileID), true
 }
 
 // allUnhealthy is the refusal when every profile that could run model is
 // marked. It is a conflict, not a bad request: the same spawn succeeds once a
 // mark ends.
-func allUnhealthy(model string, notes []string, source modelProfileCandidateSource) *ApiFailure {
-	words := l10n.Msg("every enabled profile that can run model %s failed at the provider just now: %s. Try again after that time.", core.RustDebugString(model), strings.Join(notes, "; "))
+func allUnhealthy(model string, notes []l10n.Message, source modelProfileCandidateSource) *ApiFailure {
+	words := l10n.Msg("every enabled profile that can run model %s failed at the provider just now: %s. Try again after that time.", core.RustDebugString(model), joinReasons(notes))
 	if source.configured() {
-		words = l10n.Msg("every configured profile that can run model %s failed at the provider just now: %s. Try again after that time.", core.RustDebugString(model), strings.Join(notes, "; "))
+		words = l10n.Msg("every configured profile that can run model %s failed at the provider just now: %s. Try again after that time.", core.RustDebugString(model), joinReasons(notes))
 	}
 	return NewApiFailureMsg(http.StatusConflict, words)
 }
@@ -1490,8 +1496,11 @@ func nowEpochSeconds() int64 {
 
 // noProfileOffers is a refusal that lists the models each candidate offers and
 // profiles that could not be checked.
-func noProfileOffers(model string, offered []accounts.SubagentCandidate, unavailable [][2]string, profileDescription string) string {
-	message := fmt.Sprintf("no %s profile offers model %s.", profileDescription, core.RustDebugString(model))
+func noProfileOffers(model string, offered []accounts.SubagentCandidate, unavailable []accounts.UnavailableProfile, source modelProfileCandidateSource) *candidateRefusal {
+	message := l10n.Msg("no enabled profile offers model %s.", core.RustDebugString(model))
+	if source.configured() {
+		message = l10n.Msg("no configured profile offers model %s.", core.RustDebugString(model))
+	}
 	if len(offered) > 0 {
 		offers := make([]string, len(offered))
 		for index := range offered {
@@ -1502,16 +1511,9 @@ func noProfileOffers(model string, offered []accounts.SubagentCandidate, unavail
 			}
 			offers[index] = fmt.Sprintf("%s (%s)", candidate.ProfileID, strings.Join(models, ", "))
 		}
-		message += fmt.Sprintf(" Offered: %s.", strings.Join(offers, "; "))
+		message = l10n.Msg("%s Offered: %s.", message, strings.Join(offers, "; "))
 	}
-	if len(unavailable) > 0 {
-		skipped := make([]string, len(unavailable))
-		for index, entry := range unavailable {
-			skipped[index] = fmt.Sprintf("%s (%s)", entry[0], entry[1])
-		}
-		message += fmt.Sprintf(" Could not check: %s.", strings.Join(skipped, "; "))
-	}
-	return message
+	return &candidateRefusal{base: message, status: http.StatusBadRequest, unchecked: slices.Clone(unavailable)}
 }
 
 // snapshotCatchUp is how long a just-created session is waited for in the

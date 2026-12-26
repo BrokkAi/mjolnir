@@ -864,9 +864,10 @@ describe('move session', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled());
   });
 
-  // A sub-agent in another session's environment moves only in place, and
-  // preparation compares its request with the environment it runs in, not with
-  // the settings saved for a later container.
+  // A sub-agent in another session's environment moves only in place. The form
+  // shows the environment it runs in, not the settings saved for a later
+  // container, and names neither, so the daemon keeps the one and leaves the
+  // other saved.
   it.each([
     ['container', 't1', false],
     // Nitro is sized like a container but attaches no directories.
@@ -919,15 +920,15 @@ describe('move session', () => {
       profile_id: 'p1',
       target_template_id: targetId,
       clear_resource_allocation: false,
-      additional_mounts: SESSION.additional_mounts,
-      resource_allocation: applied,
+      additional_mounts: null,
+      resource_allocation: null,
       skip_keep_paths: [],
     });
   });
 
-  // A bare target drops only a saved container size by itself; a saved EC2
-  // size has to be cleared by the request.
-  it('clears the saved size of a sub-agent on a bare target', async () => {
+  // A bare environment has no size, and the saved EC2 size is for a later
+  // container, so the request leaves it alone.
+  it('keeps the saved size of a sub-agent on a bare target', async () => {
     const row = liveRow('s1', {
       ...SESSION,
       target_id: 'bare',
@@ -958,7 +959,7 @@ describe('move session', () => {
     await waitFor(() => expect(selections).toHaveLength(1));
     expect(selections[0]).toMatchObject({
       target_template_id: 'bare',
-      clear_resource_allocation: true,
+      clear_resource_allocation: false,
       resource_allocation: null,
       additional_mounts: null,
     });
@@ -1015,8 +1016,21 @@ describe('move session', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Auto (Anthropic)' }));
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
     expect(requests[0]).toMatchObject({ move_session_id: 's1', provider: 'Anthropic', has_additional_mounts: true });
+    fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/host/typed' } });
+    await waitFor(() => expect(requests[1]).toMatchObject({
+      profile_id: null, additional_mounts: [{ source: '/host/typed', destination: '/work/x', read_only: true }],
+    }));
     fireEvent.click(screen.getByRole('button', { name: 'Remove mount 1' }));
-    await waitFor(() => expect(requests[1]).toMatchObject({ profile_id: null, has_additional_mounts: false }));
+    await waitFor(() => expect(requests[2]).toMatchObject({ profile_id: null, additional_mounts: [] }));
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
+    await waitFor(() => expect(requests[3]).toMatchObject({
+      profile_id: null, resource_allocation: { kind: 'container', cpus: 3, memory_bytes: 8 * GIB },
+      clear_resource_allocation: false,
+    }));
+    fireEvent.click(screen.getByLabelText("Use the destination's default resource sizing"));
+    await waitFor(() => expect(requests[4]).toMatchObject({
+      profile_id: null, resource_allocation: null, clear_resource_allocation: true,
+    }));
     await waitFor(() => expect(screen.getByRole('button', { name: 'Prepare move' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await screen.findByRole('heading', { name: 'Preparation' });
@@ -1116,6 +1130,8 @@ describe('move session', () => {
     await screen.findByRole('button', { name: 'Auto (Anthropic) → p1' });
     fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
     await screen.findByRole('heading', { name: 'Preparation' });
+    const { additional_mounts, resource_allocation, clear_resource_allocation } = prepared[0];
+    expect(pinned[0]).toMatchObject({ additional_mounts, resource_allocation, clear_resource_allocation });
     expect(pinned).toHaveLength(1);
     expect(pinned[0]).toMatchObject({ provider: 'Anthropic', profile_id: 'p1', target_template_id: 't2', move_session_id: 's1', has_additional_mounts: true });
     const acknowledgement = screen.getByRole('checkbox', { name: /active turn is interrupted and the session is checkpointed/i });

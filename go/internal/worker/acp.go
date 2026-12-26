@@ -1163,9 +1163,9 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 			}
 			restarting := core.RuntimeEventHarnessRestarting{Message: message.English(), Words: &message}
 			var notification error
-			if transition := pendingReloadTransition; transition != nil {
+			if transition := pendingReloadTransition; transition != nil || spec.TerminalOwner != nil {
 				pendingReloadTransition = nil
-				reload, applied := newHarnessReload(transition)
+				reload, applied := newHarnessReload(spec.Harness, transition)
 				restarting.Reload = reload
 				// The replacement can run native hooks as soon as it
 				// starts. Wait for the coordinator to retire the old state
@@ -1176,6 +1176,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 				var outcome reloadOutcome
 				outcome, notification = awaitHarnessReloadApplied(reporting, events, restarting, applied)
 				if notification == nil {
+					spec.RestorePlan = spec.ResumeSession != nil && outcome.restorePlan
 					switch {
 					case outcome.failure != nil:
 						if resolved := takePendingReloadAck(&pendingReloadAck); resolved != nil {
@@ -1224,6 +1225,7 @@ func runInner(ctx context.Context, spec LaunchSpec, requests *async.MpscReceiver
 		unlock()
 		if openedSession != nil {
 			spec.ContextRestore = nil
+			spec.RestorePlan = false
 			if !openedSession.resumed {
 				// session/new establishes the proof for this new identity,
 				// including when it just replaced another unused thread.

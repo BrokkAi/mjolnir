@@ -30,8 +30,8 @@ func (c *Controller) sessionCheckout(sessionID string) (backend core.TargetsTarg
 	if session == nil {
 		return backend, "", false, errors.New("session is missing")
 	}
-	if session.Target == nil {
-		return backend, "", false, errors.New("target is still starting")
+	if !session.HasLiveCheckout() {
+		return backend, "", false, errors.New("session has no live target")
 	}
 	backend, err = targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
@@ -521,18 +521,17 @@ func backendTarget(template core.TargetTemplate, allocation core.SessionResource
 	panic(fmt.Sprintf("unknown target template %T", template))
 }
 
-func configureGithubTokenEnvironment(target *core.TargetsTargetTemplate) bool {
-	switch target.Kind {
-	case core.TargetsTargetTemplateLocalBare, core.TargetsTargetTemplateSshBare:
-		return false
-	case core.TargetsTargetTemplateLocalPodman, core.TargetsTargetTemplateLocalDocker,
-		core.TargetsTargetTemplateAppleContainer, core.TargetsTargetTemplateSshPodman,
-		core.TargetsTargetTemplateSshDocker, core.TargetsTargetTemplateSshAppleContainer,
-		core.TargetsTargetTemplateSshNitro:
+func configureGithubTokenEnvironment(target *core.TargetsTargetTemplate, source core.GithubTokenSource) (*string, error) {
+	if _, ok := target.ContainerEngine(); !ok || source == nil {
+		return nil, nil
+	}
+	token, err := source()
+	if err != nil || token == nil {
+		return nil, err
 	}
 	container := target.Container
 	container.ExtraRunArgs = append(container.ExtraRunArgs, "--env", "GH_TOKEN")
-	return true
+	return token, nil
 }
 
 func useGithubHTTPSURLs(bundle *core.ProjectBundleSpec) {

@@ -39,6 +39,7 @@ func managedWorktreeExportCapture(t *testing.T, clearRecordedBase bool) (checkpo
 	store.TestGit(worktreeRoot, []string{"commit", "-m", "session work"})
 	worktreeHead := store.TestGit(worktreeRoot, []string{"rev-parse", "HEAD"})
 
+	session.State = core.SessionStateRunning
 	session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/home/dev/.local/share/hel/workers/session"}
 	state := core.NewStateState()
 	state.Sessions.Insert(sessionID, session)
@@ -71,7 +72,7 @@ func plainProjectDirectoryIsCapturedWithoutGit(t *testing.T, name string, direct
 	project := acceptPlainDirectory(t, name, directory)
 	plain := store.CheckpointTestSession("3123456789abcdef0123456789abcdef")
 	sessionID := plain.ID
-	plain.State = core.SessionStateStopped
+	plain.State = core.SessionStateRunning
 	plain.TargetTemplateID = "local-bare"
 	plain.Target = core.TargetLocatorLocalBare{WorkerRoot: "/home/dev/.local/share/hel/workers/session"}
 	plain.ProjectDirectory = &directory

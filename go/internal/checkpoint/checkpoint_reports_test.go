@@ -712,7 +712,7 @@ func TestMissingParentRestorePreservesCurrentComponentsAndRetriesPartialFailure(
 	currentProjection.EventFrontier = 27
 	currentProjection.EventFrontierDigest = strings.Repeat("b", 64)
 	currentProjection.QueuedPrompts = []core.CanonicalQueuedPrompt{}
-	currentSeed := checkpointMust(RelaySeedForRestore(&currentProjection, true, QueueRestorePolicyRestore))(t)
+	currentSeed := checkpointMust(RelaySeedForRestore(&currentProjection, core.HarnessKindCodex, true, QueueRestorePolicyRestore))(t)
 	checkpointNoError(t, os.Symlink(current, seed))
 	if _, err := RestoreMissingParentCheckpoint(&restore, noNativeCheckpointState{}, &currentSeed); err == nil {
 		t.Fatal("the seed was written through a symlink")
@@ -725,7 +725,7 @@ func TestMissingParentRestorePreservesCurrentComponentsAndRetriesPartialFailure(
 	}
 	checkpointNoError(t, os.Remove(seed))
 	// Hard-won: 98a60381e: a leftover seed must not replay completed work after journal loss.
-	leftover := checkpointMust(RelaySeedForRestore(&spec.CanonicalSession, true, QueueRestorePolicyRestore))(t)
+	leftover := checkpointMust(RelaySeedForRestore(&spec.CanonicalSession, core.HarnessKindCodex, true, QueueRestorePolicyRestore))(t)
 	checkpointWriteFile(t, seed, checkpointMust(json.Marshal(leftover))(t))
 	retry := checkpointMust(RestoreMissingParentCheckpoint(&restore, noNativeCheckpointState{}, &currentSeed))(t)
 	if retry.NativeRestored || !retry.RelayRestored {

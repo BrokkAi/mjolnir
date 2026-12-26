@@ -247,7 +247,7 @@ func homeFrom(lookup func(name string) (string, bool)) (string, bool) {
 	}
 	for _, name := range names {
 		if home, ok := lookup(name); ok {
-			return home, true
+			return core.LocalDirectory(home), true
 		}
 	}
 	return "", false
@@ -869,20 +869,18 @@ type AppliedReloadRuntime struct {
 	managedSubagent   bool
 }
 
-// reloadOutcome is the coordinator's answer to a HarnessReload (Rust
-// `Result<Option<AppliedReloadRuntime>, ReloadResolution>`): failure when it
-// could not apply it, otherwise runtime, nil for a reload that carried no
-// commit action.
+// The coordinator answers every relay-backed restart in event order.
+// Only a reload can also carry a new runtime or a failure resolution.
 type reloadOutcome struct {
-	runtime *AppliedReloadRuntime
-	failure *ReloadResolution
+	restorePlan bool
+	runtime     *AppliedReloadRuntime
+	failure     *ReloadResolution
 }
 
-// HarnessReload carries an in-place reload's HarnessReloadTransition on its
-// HarnessRestarting event. Runtime events are values that can be copied, but
-// only the coordinator consumes the transition, and acknowledges it in the
-// event order (Rust: an Arc<Mutex<Option<..>>> taken once).
+// HarnessReload synchronizes a bridge restart with the coordinator.
+// The transition is optional. Copies of the event share one acknowledgement.
 type HarnessReload struct {
+	harness    core.HarnessKind
 	mu         sync.Mutex
 	transition *HarnessReloadTransition
 	applied    chan<- reloadOutcome
@@ -890,16 +888,16 @@ type HarnessReload struct {
 
 // newHarnessReload wraps transition with the channel its acknowledgement
 // arrives on.
-func newHarnessReload(transition *HarnessReloadTransition) (*HarnessReload, <-chan reloadOutcome) {
+func newHarnessReload(harness core.HarnessKind, transition *HarnessReloadTransition) (*HarnessReload, <-chan reloadOutcome) {
 	applied := make(chan reloadOutcome, 1)
-	return &HarnessReload{transition: transition, applied: applied}, applied
+	return &HarnessReload{harness: harness, transition: transition, applied: applied}, applied
 }
 
 // take hands out the transition and its acknowledgement once.
 func (r *HarnessReload) take() (*HarnessReloadTransition, chan<- reloadOutcome, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.transition == nil {
+	if r.applied == nil {
 		return nil, nil, false
 	}
 	transition, applied := r.transition, r.applied
@@ -908,7 +906,7 @@ func (r *HarnessReload) take() (*HarnessReloadTransition, chan<- reloadOutcome, 
 }
 
 // awaitHarnessReloadApplied sends restarting and waits for the coordinator's
-// typed outcome of its reload. Once the reload is handed to the coordinator,
+// restart decision. Once the reload is handed to the coordinator,
 // retirement is owned by that decision, so the wait does not end with
 // shutdown; reporting is the runtime's uncancelled reporting context. A
 // coordinator that stops without answering drops the reload, as Rust drops
@@ -928,7 +926,7 @@ func awaitHarnessReloadApplied(reporting context.Context, events *RuntimeEventSe
 			return outcome, nil
 		default:
 		}
-		return reloadOutcome{}, errors.New("coordinator stopped while applying harness reload: channel closed")
+		return reloadOutcome{}, errors.New("coordinator stopped during harness restart: channel closed")
 	}
 }
 

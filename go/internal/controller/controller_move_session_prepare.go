@@ -277,44 +277,17 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if _, err := client.ResumeCompatibilityWithCheckout(source, checkout, &c.Config, targetID); err != nil {
 		return none, err
 	}
-	inheritedSize := source.ResourceAllocation
-	if selection.ClearResourceAllocation {
-		inheritedSize = nil
-	}
-	size, mounts, dropped := destinationSettings(
-		target,
-		inheritedSize,
-		source.AdditionalMounts,
-		selection.ResourceAllocation,
-		selection.AdditionalMounts,
-	)
-	if dropped.any() {
-		if size == nil {
-			selection.ClearResourceAllocation = true
-		}
-		selection.AdditionalMounts = &mounts
-	}
-	// The environment decision and the destination size are one decision,
-	// so one function makes both and the sealed selection is what it
-	// decided from.
-	inPlace, resolvedByDefault, err := resolveMoveSizeForEnvironment(
-		source,
-		&selection,
-		&c.State,
-		c.Config.Targets,
-		target,
-		previous,
-		c.Config.BundleContainerSize(source.BundleID),
-		limits,
-	)
+	resolved, err := c.ResolveMoveEnvironment(source, selection, previous, limits)
 	if err != nil {
 		return none, err
 	}
+	selection = resolved.Selection
+	inPlace, resolvedByDefault := resolved.InPlace, resolved.ResolvedByDefault
 	if c.State.MoveKeepsTarget(source.ID) && !(inPlace && targetID == source.TargetTemplateID) {
 		detail := "environment unavailable"
 		if targetID != source.TargetTemplateID {
 			detail = "target changed"
-		} else if found, ok := moveEnvironmentObstacle(source, &selection, c.Config.Targets); ok {
+		} else if found, ok := moveEnvironmentObstacle(&c.State, source, &selection, c.Config.Targets); ok {
 			detail = found
 		}
 		return none, core.RefusalPreconditionf("sub-agent sessions can only move in place on their current target: %s", detail)
@@ -324,7 +297,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	// destination record -- so it is never put back to the unresolved
 	// request.
 	sizedByDestinationDefault := moveSizeIsDestinationDefault(resolvedByDefault, previous)
-	requested := moveRequestedAllocation(source, &selection)
+	requested := MoveRequestedAllocation(&c.State, source, &selection)
 	if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(target), requested); err != nil {
 		return none, err
 	}
@@ -344,18 +317,18 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		"source_state", string(source.State),
 		"retained_checkpoint", retry,
 	}
-	if obstacle, ok := moveEnvironmentObstacle(source, &selection, c.Config.Targets); ok {
+	if obstacle, ok := moveEnvironmentObstacle(&c.State, source, &selection, c.Config.Targets); ok {
 		decision = append(decision, "obstacle", obstacle)
 	}
 	slog.Info("move environment decision at preparation", decision...)
-	requestedMounts := moveRequestedMounts(source, &selection)
+	requestedMounts := resolved.Mounts
 	if _, hasHost := core.MountHistoryHost(target); len(requestedMounts) != 0 && !hasHost {
 		return none, errors.New("attached resources are unsupported for this target; select compatible resources explicitly")
 	}
 	if reason, refused := eligibility.WorkspaceRefusal(profile.Kind, len(requestedMounts) != 0); refused {
 		return none, core.RefusalUnusableMsg(reason)
 	}
-	if err := core.ValidateRequestedAdditionalMounts(target, source.AdditionalMounts, requestedMounts); err != nil {
+	if err := core.ValidateRequestedAdditionalMounts(target, c.State.MoveInheritedSettings(source).AdditionalMounts, requestedMounts); err != nil {
 		return none, err
 	}
 	var containerUpgrade *core.ContainerUpgradePreview
@@ -363,7 +336,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	// the profile that this Move may be leaving.
 	if !retry && targetID == source.TargetTemplateID && !inPlace && source.State != core.SessionStateParked {
 		settings := core.ContainerSettingsChange{
-			ResourceAllocation: moveRequestedAllocation(source, &selection),
+			ResourceAllocation: MoveRequestedAllocation(&c.State, source, &selection),
 			Mounts:             slices.Clone(requestedMounts),
 			MountHistory:       nil,
 		}
@@ -408,17 +381,14 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if info, statErr := os.Stat(profile.Home); statErr != nil || !info.IsDir() {
 		return none, errors.New("destination profile home is unavailable; configure the profile before moving")
 	}
-	sourceRecord := source
-	if previous != nil && !previous.QueueAdmissionStarted && !previous.IsResolved() && previous.RecoverySession != nil {
-		sourceRecord = previous.RecoverySession
-	}
+	sourceRecord := resolved.LaunchSource
 	// Refuse here, before anything is confirmed or stopped, a profile the
 	// launch this Move makes would refuse. Three preparations launch nothing:
 	// a container replacement preview (its own command relaunches the current
 	// profile), a Move that changes nothing, and a retry that only finishes
 	// admitting queued work on a destination that already runs.
 	launches := containerUpgrade == nil &&
-		!(!retry && moveChangesNothing(source, &selection)) &&
+		!(!retry && moveChangesNothing(&c.State, source, &selection)) &&
 		!(previous != nil && previous.QueueAdmissionIncomplete())
 	if launches {
 		if err := c.moveLaunchRefusal(sourceRecord, profileID, profile, targetID, inPlace); err != nil {
@@ -546,7 +516,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		Fingerprint:               fingerprint,
 		OperationID:               operationID,
 	}
-	if notice, ok := moveDroppedSettings(core.IsBareProjectTarget(target), source).movePreviewNotice(); ok {
+	if notice, ok := moveDroppedSettings(core.IsBareProjectTarget(target), c.State.MoveInheritedSettings(source)).movePreviewNotice(); ok {
 		preparation.DroppedSettings = notice.English()
 		preparation.DroppedSettingsMessage = &notice
 	}
@@ -704,8 +674,8 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		queue, lockedQueue := core.RetryQueue(request.Queue, retry)
 		updatesRetryPolicy := retry != nil &&
 			!prepareOptionalPolicyEqual(retry.Selection.Subagents, checked.Selection.Subagents)
-		dropped := moveDestinationNotice(core.IsBareProjectTarget(c.Config.Targets[*checked.Selection.TargetTemplateID]), &source)
-		if retry == nil && moveChangesNothing(&source, &checked.Selection) {
+		dropped := c.moveDestinationNotice(core.IsBareProjectTarget(c.Config.Targets[*checked.Selection.TargetTemplateID]), &source)
+		if retry == nil && moveChangesNothing(&c.State, &source, &checked.Selection) {
 			if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
 				return store.AcceptUnchangedMove(prepared.OperationID, &checked.Selection, dropped)
 			}); err != nil {
@@ -792,7 +762,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				return none, err
 			}
 		}
-		operation.CaptureContainerSettings(&source)
+		operation.CaptureContainerSettings(&source, c.State.MoveInheritedSettings(&source))
 		core.MoveMachineStep(&operation, core.MoveMachineEventAccepted(&checked, request.AcknowledgeInterruption))
 		if err := c.acceptMoveWithExpectedProvider(&prepared.Selection, request.ExpectedProvider, func() error {
 			if retry != nil {
@@ -812,7 +782,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 		if operation.InPlace {
 			reason = "environment unchanged"
 		}
-		if change, ok := moveEnvironmentChangeFor(&source, &checked.Selection, c.Config.Targets); ok {
+		if change, ok := moveEnvironmentChangeFor(&c.State, &source, &checked.Selection, c.Config.Targets); ok {
 			reason = change
 		}
 		slog.Info("move environment decision",
@@ -836,34 +806,33 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 	})
 }
 
-// moveLaunchRefusal is why the Move's launch of profile would refuse it, as a
-// precondition refusal, or nil. It asks at the runtime that launch uses: an
+// MoveLaunchSite is where a Move of source to targetID launches: an
 // in-place Move keeps the session's recorded runtime, under the destination
 // template that settling records (workerlaunch reads it the same way); any
 // other Move records a new runtime from the destination template, as
-// provisioning does.
-func (c *Controller) moveLaunchRefusal(source *core.SessionRecord, profileID string, profile core.HarnessProfile, targetID string, inPlace bool) error {
-	template := c.Config.Targets[targetID]
-	// Move refuses Windows sources and destinations first
-	// (EnsureSupportedOnWindowsTarget), so this refuses nothing yet; it keeps
-	// Move asking what every other launch asks once Windows can move.
-	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, template.HostOS()); refused {
-		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, refusal)
-	}
-	var runtime *core.TargetRuntimeSettings
+// provisioning does. Preparation and the draw of a Move's account both ask
+// it, so they check the same site.
+func (c *Controller) MoveLaunchSite(source *core.SessionRecord, targetID string, inPlace bool) (core.LaunchSite, error) {
 	if inPlace {
-		recorded, err := core.TargetRuntimeSettingsFor(source.ID, targetID, source.MachineID, source.Target, source.TargetRuntime, &c.Config)
+		runtime, err := core.TargetRuntimeSettingsFor(source.ID, targetID, source.MachineID, source.Target, source.TargetRuntime, &c.Config)
 		if err != nil {
-			return err
+			return core.LaunchSite{}, err
 		}
-		runtime = recorded
-	} else {
-		created := core.TargetRuntimeSettingsFromTemplateWithGuardian(template, c.Config.Guardian)
-		runtime = &created
+		return runtime.LaunchSite()
 	}
-	site, err := runtime.LaunchSite()
+	runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(c.Config.Targets[targetID], c.Config.Guardian)
+	return runtime.LaunchSite()
+}
+
+// moveLaunchRefusal is why the Move's launch of profile would refuse it, as a
+// precondition refusal, or nil, asked at the site MoveLaunchSite names.
+func (c *Controller) moveLaunchRefusal(source *core.SessionRecord, profileID string, profile core.HarnessProfile, targetID string, inPlace bool) error {
+	site, err := c.MoveLaunchSite(source, targetID, inPlace)
 	if err != nil {
 		return err
+	}
+	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, site.OS); refused {
+		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, refusal)
 	}
 	if err := profile.RefusalAt(profileID, site); err != nil {
 		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, err)

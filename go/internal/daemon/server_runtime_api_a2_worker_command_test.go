@@ -27,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
 // apiTestsModule is `module_path!()` of server_runtime/api/tests.rs.
@@ -359,7 +360,7 @@ func TestARenewedExportTokenLandsInARetainedRootWithoutALiveActor(t *testing.T) 
 	}
 	layout := localBareLayout(root)
 	sessions := client.NewSessionControl(noActorBackend{})
-	if err := installRenewedSessionGithubToken(t.Context(), &sessions, workerCommandTestSession, &layout, "github_app_token"); err != nil {
+	if err := deliverSessionGithubToken(t.Context(), &sessions, workerCommandTestSession, &layout, new("github_app_token"), workerstaging.ControlWorker{}); err != nil {
 		t.Fatal(err)
 	}
 	token, err := os.ReadFile(filepath.Join(root, "github-token"))
@@ -383,6 +384,11 @@ func TestARenewedExportTokenLandsInARetainedRootWithoutALiveActor(t *testing.T) 
 type stoppedExports struct {
 	ExportRuntime
 	record core.SessionRecord
+}
+
+func (stoppedExports) GithubConfig() (core.GithubConfig, error) {
+	config, err := core.ConfigLoad()
+	return config.Github, err
 }
 
 func (s stoppedExports) SessionRecord(sessionID string) (core.SessionRecord, bool) {

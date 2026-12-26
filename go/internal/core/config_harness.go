@@ -735,14 +735,34 @@ func derefString(value *string) (string, bool) {
 	return *value, true
 }
 
-// absoluteEnvironmentPath is an XDG base directory variable's value, when it
-// names an absolute path. XDG requires a relative value to be ignored.
-func absoluteEnvironmentPath(name string) (string, bool) {
-	value, ok := os.LookupEnv(name)
-	if !ok || !filepath.IsAbs(value) {
+// AbsoluteEnvironmentPath is XDGDirectory of this process's value of the
+// variable name.
+func AbsoluteEnvironmentPath(name string) (string, bool) {
+	return XDGDirectory(os.Getenv(name))
+}
+
+// XDGDirectory is an XDG base directory variable's value, when it names an
+// absolute path, with a `..` after a link resolved as the system resolves it
+// (ResolveParentSteps). False for a relative or empty value, which XDG
+// requires to be ignored, as if the variable were unset.
+func XDGDirectory(value string) (string, bool) {
+	if !filepath.IsAbs(value) {
 		return "", false
 	}
-	return value, true
+	return ResolveParentSteps(value), true
+}
+
+// HostHomeEnvironment is this process's value of k.HomeEnv(), with a `..`
+// after a link resolved as the system resolves it (ResolveParentSteps);
+// pass it to HomeFromEnvironment, which removes `..` as text. False when the
+// variable is unset. A target's environment map is read as it is: its links
+// are on the target.
+func (k HarnessKind) HostHomeEnvironment() (string, bool) {
+	value, ok := os.LookupEnv(k.HomeEnv())
+	if !ok {
+		return "", false
+	}
+	return ResolveParentSteps(value), true
 }
 
 // HarnessAuthenticationMarker is the file inside a harness home that proves
@@ -890,14 +910,19 @@ func (k HarnessKind) CanonicalHomeIn(userHome, xdgConfigHome *string) (string, b
 // CanonicalHome is the canonical user home for this harness on the current
 // host.
 func (k HarnessKind) CanonicalHome() (string, bool) {
-	var userHome, xdgConfigHome *string
+	return k.CanonicalHomeIn(hostHomeInputs())
+}
+
+// hostHomeInputs are the user's home and $XDG_CONFIG_HOME on this host, as
+// CanonicalHomeIn and CanonicalSkillSourcesIn take them.
+func hostHomeInputs() (userHome, xdgConfigHome *string) {
 	if home, ok := UserHome(); ok {
 		userHome = &home
 	}
-	if config, ok := absoluteEnvironmentPath("XDG_CONFIG_HOME"); ok {
+	if config, ok := AbsoluteEnvironmentPath("XDG_CONFIG_HOME"); ok {
 		xdgConfigHome = &config
 	}
-	return k.CanonicalHomeIn(userHome, xdgConfigHome)
+	return userHome, xdgConfigHome
 }
 
 // IsOwnNestedHome reports whether home is the person's own home for a harness
@@ -926,7 +951,7 @@ func (k HarnessKind) NestedDataDir(home string) (string, bool) {
 	if !k.IsOwnNestedHome(home) {
 		return staged, true
 	}
-	if data, ok := absoluteEnvironmentPath("XDG_DATA_HOME"); ok {
+	if data, ok := AbsoluteEnvironmentPath("XDG_DATA_HOME"); ok {
 		return filepath.Join(data, k.ProductLeaf()), true
 	}
 	if user, ok := UserHome(); ok {
@@ -3198,8 +3223,8 @@ func (h *HarnessProfile) resolveDshKey() {
 	// Whether the profile's own entry is a key depends on the session's host.
 	if accountSignedIn {
 		problems = append(problems, l10n.NewError(
-			"DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `mj daemon restart`",
-			home, envKey))
+			"DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `%s`",
+			home, envKey, MjCommand("daemon restart")))
 	}
 	if len(problems) > 0 {
 		h.Environment.explainUnsupplied(envKey, joinedReasons(problems))
@@ -3285,16 +3310,16 @@ func (h HarnessProfile) ready(id string, site LaunchSite) error {
 			}
 		}
 		if h.Kind == HarnessKindVibe {
-			return l10n.NewError("Vibe needs %[1]s. Run `mj login --profile %[2]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]", envKey, id)
+			return l10n.NewError("Vibe needs %[1]s. Run `%[3]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]", envKey, id, MjCommand("login --profile "+id))
 		}
 		if h.Kind == HarnessKindDsh {
 			return l10n.NewError(
-				"DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `mj daemon restart`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]",
-				envKey, filepath.Join(h.Home, dshCredentialsFile), filepath.Join(h.Home, dshDotenvFile), id)
+				"DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `%[5]s`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]",
+				envKey, filepath.Join(h.Home, dshCredentialsFile), filepath.Join(h.Home, dshDotenvFile), id, MjCommand("daemon restart"))
 		}
 		return l10n.NewError(
-			"%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `mj daemon restart`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]",
-			source, envKey, id)
+			"%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `%[4]s`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]",
+			source, envKey, id, MjCommand("daemon restart"))
 	}
 	if h.GuardianReviewModel != nil && (provider == nil || provider.Custom() == nil) {
 		return l10n.NewError(
@@ -3764,5 +3789,5 @@ func (h HarnessProfile) missingNativeLogin(id string, site LaunchSite) error {
 	if !NativeLoginMissing(custody, filePresent, suppliesKey) {
 		return nil
 	}
-	return l10n.NewError("Codex login file auth.json is missing; run `mj login --profile %s`", id)
+	return l10n.NewError("Codex login file auth.json is missing; run `%s`", MjCommand("login --profile "+id))
 }

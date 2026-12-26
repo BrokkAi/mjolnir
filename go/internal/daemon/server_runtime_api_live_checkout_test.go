@@ -1,0 +1,109 @@
+//go:build !windows
+
+package daemon
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// stoppedLocatorExports is stoppedExports with the sub-agent life a refusal
+// reads to choose its guidance.
+type stoppedLocatorExports struct{ stoppedExports }
+
+func (s stoppedLocatorExports) ChildParkSnapshot(id string) (core.SessionRecord, core.ChildLife, bool, bool) {
+	record, found := s.SessionRecord(id)
+	return record, core.ChildLifeOf(record.State, false, false), false, found
+}
+
+// A stopped session keeps its locator while cleanup of its target is
+// deferred, and a lost one keeps the locator of a removed host or a missing
+// target. Patch and bundle exports of either read its checkpoint, so a diff,
+// a file read, a context-file read and a branch push are refused the same
+// way, and none of them runs a command on the target it left (#3104, #3120).
+func TestASessionKeepingTheLocatorOfATargetItLeftRefusesEveryCheckoutRead(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	log := filepath.Join(t.TempDir(), "commands")
+	t.Setenv("MJ_TEST_STOPPED_LOCATOR_LOG", log)
+	installWindowsOrderingSSH(t, t.TempDir(), `#!/bin/sh
+for last; do :; done
+printf '%s\n' "$last" >> "$MJ_TEST_STOPPED_LOCATOR_LOG"
+case "$last" in *MJOLNIR-SSH-SESSION-STARTED*) echo MJOLNIR-SSH-SESSION-STARTED ;; esac
+case "$last" in *push-branch*) echo '{"remote":"origin","branch":"topic"}' ;; esac
+`)
+	workspace, err := store.CreateWorkspace("stopped locator")
+	liveMust(t, err)
+	id := strings.Repeat("d", 32)
+	checkout := "/home/dev/checkout"
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces"}
+	settings := core.TargetRuntimeSettingsFromTemplate(template)
+	session := store.CheckpointTestSession(id)
+	session.WorkspaceID = workspace.ID
+	session.TargetTemplateID = "host"
+	session.TargetRuntime = &settings
+	session.Target = core.TargetLocatorSshBare{Host: "host.test", Workspace: ".local/share/hel/workspaces/" + id}
+	session.NoGithubCredentials = true
+	session.ProjectDirectory = &checkout
+	session.Project = &core.ProjectBundleSnapshot{
+		Bundle:           store.LocalBundle(checkout),
+		Identities:       map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityLocal{Root: checkout}},
+		PlainDirectories: []string{},
+	}
+	for _, state := range []core.SessionState{core.SessionStateStopped, core.SessionStateLost} {
+		session.State = state
+		liveMust(t, store.SaveSession(&session))
+		backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedLocatorExports{stoppedExports{record: session}})
+		refusesEveryCheckoutRead(t, backend, id, log, state)
+	}
+}
+
+func refusesEveryCheckoutRead(t *testing.T, backend ApiBackend, id, log string, state core.SessionState) {
+	t.Helper()
+	ctx := t.Context()
+	for _, request := range []struct {
+		name string
+		run  func() error
+	}{
+		{"diff", func() error {
+			_, err := backend.diff(ctx, id, server.DiffOptions{})
+			return err
+		}},
+		{"file read", func() error {
+			fetched, err := backend.readFile(ctx, id, "README.md", checkpoint.FetchMode{})
+			if err == nil {
+				_ = fetched.Close()
+			}
+			return err
+		}},
+		{"context file read", func() error {
+			_, err := backend.ReadContextFile(ctx, id, "AGENTS.md")
+			return err
+		}},
+		{"branch push", func() error {
+			_, err := backend.pushBranch(ctx, id, "topic", &stagingCounter{controlStager: controlStager{staged: new(atomic.Int64)}})
+			return err
+		}},
+	} {
+		liveMust(t, os.WriteFile(log, nil, 0o600))
+		err := request.run()
+		commands, readErr := os.ReadFile(log)
+		liveMust(t, readErr)
+		if err == nil || !strings.Contains(err.Error(), "has no live target") {
+			t.Errorf("%s of a %s session that keeps its locator: got %v, want the no-live-target refusal", request.name, state, err)
+		}
+		if len(commands) != 0 {
+			t.Errorf("%s ran commands on the %s session's target:\n%s", request.name, state, commands)
+		}
+	}
+}

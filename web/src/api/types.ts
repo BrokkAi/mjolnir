@@ -848,7 +848,10 @@ export interface ViewerQuota {
 
 export type QuotaProvider = 'Anthropic' | 'OpenAI' | 'Google' | 'XAI' | 'Moonshot' | 'DeepSeek' | 'Zai' | 'Meta' | { Other: string };
 
-export interface ProviderProfileSelectionRequest {
+export type MoveContainerSettings = Pick<MoveSelection,
+  'additional_mounts' | 'resource_allocation' | 'clear_resource_allocation'>;
+
+export interface ProviderProfileSelectionRequest extends MoveContainerSettings {
   bundle_id?: string;
   has_additional_mounts?: boolean;
   move_session_id?: string;
@@ -1006,7 +1009,7 @@ export interface DecisionCard {
   headline: string; recommendation?: string; summary?: string; options: DecisionOption[];
   evidence?: DecisionEvidenceBlock[]; context_qa?: DecisionQA[];
   /** A review check-in cannot be dismissed. */
-  kind?: 'review_checkin'; review_root?: string; review_round?: number; review_id?: string;
+  kind?: 'review_checkin'; review_root?: string; review_root_name?: string; review_round?: number; review_id?: string;
   user_questions?: { question: string; asked_at_ms: number }[];
 }
 

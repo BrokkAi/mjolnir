@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -244,6 +245,29 @@ func logicalLineLines(parsed []logicalLine) []Line {
 	return lines
 }
 
+// linkDestination may encode only what a browser encodes itself in every
+// http(s) URL component, so the request does not change: controls, DEL,
+// non-ASCII, and of printable ASCII only space, '"', '<' and '>'. Whatever
+// it returns, a notice draws unchanged.
+func TestLinkDestinationEncodesOnlyWhatBrowsersEncodeAndNoticesKeep(t *testing.T) {
+	var encodedASCII strings.Builder
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if !utf8.ValidRune(r) {
+			continue
+		}
+		destination := linkDestination("a" + string(r) + "b")
+		if notice := core.SanitizeTerminalLine(destination); notice != destination {
+			t.Errorf("%U: the notice shows %q for %q", r, notice, destination)
+		}
+		if ' ' <= r && r <= '~' && destination != "a"+string(r)+"b" {
+			encodedASCII.WriteRune(r)
+		}
+	}
+	if got := encodedASCII.String(); got != ` "<>` {
+		t.Errorf("printable ASCII encoded: %q", got)
+	}
+}
+
 func TestGoldenTranscriptMarkdownRender(t *testing.T) {
 	var output strings.Builder
 
@@ -272,7 +296,8 @@ func TestGoldenTranscriptMarkdownRender(t *testing.T) {
 
 	// A character reference resolves after the source was sanitized, so the
 	// drawn text must not get back a control the sanitizer would have
-	// removed. A link destination is not drawn and keeps what it names.
+	// removed. A link destination is not drawn; linkDestination encodes what
+	// a reader could not see in it.
 	parsed = markdownLines(
 		"rlo abc&#x202e;txt &#8238;&rlm;&lrm;&#x61c;&#x2066; esc &#x1b;[31mred&#x1b;[0m c1 &#x9b; del &#127; nul &#0;\n"+
 			"cr a&#13;b crlf c&#13;&#10;d tab[&#9;] zwj &#x1F468;&zwj;&#x1F469; [link](https://example.com/&#x202e;gpj.exe)\n"+
@@ -288,6 +313,42 @@ func TestGoldenTranscriptMarkdownRender(t *testing.T) {
 	}
 	appendRenderedMarkdown(&output, "character references never draw a control",
 		drawMarkdownLines(logicalLineLines(parsed), 60), referenceDetails)
+
+	// Open link, Copy link and their notices all use the recorded
+	// destination: what a browser removes is removed, what a reader cannot
+	// see, or a URL cannot hold as written, is percent-encoded, and the rest
+	// stays as written. A notice sanitizes
+	// its line, so a destination it would change is named.
+	parsed = markdownLines(
+		"[esc](https://example.com/&#x1b;[31m)\n\n"+
+			"[after escape](https://example.com/%A&#x1b;x)\n\n"+
+			"[breaks](&#32;&#x1b;https://exa&#10;mple.com/a&#13;b&#9;c&#x1f;&#32;)\n\n"+
+			"[controls](https://example.com/a&#x7f;b&#x85;c&#0;d)\n\n"+
+			"[bidi](https://example.com/a&#x202e;b&#x200e;c&#x2066;d)\n\n"+
+			"[quoted](<https://example.com/a \"b\" \\<c\\>`d`>)\n\n"+
+			"[invisible](https://example.com/?q=a&#x2028;b&#xa0;c&#x200b;d&#x34f;e&#xfe0f;f)\n\n"+
+			"[kept](https://[::1]:8080/a%20b/café|x\\\\y?a=1&b=2&q=a`b#sec)\n\n"+
+			"autolink <https://example.com/auto\u00a0b\u202ec>\n\n"+
+			"bare https://example.com/plain\u200bb\n\n"+
+			"[mail](mailto:a@example.com?subject=hi&#x20;there)\n\n"+
+			"[notes](<my notes.md>)",
+		Style{}, Style{}, 60,
+	)
+	var destinationDetails []string
+	for row, logical := range parsed {
+		for i, link := range logical.links {
+			if i > 0 && logical.links[i-1].url == link.url {
+				continue
+			}
+			detail := fmt.Sprintf("row %d link destination: %s", row, core.RustDebugString(link.url))
+			if notice := core.SanitizeTerminalLine(link.url); notice != link.url {
+				detail += " · notice shows " + core.RustDebugString(notice)
+			}
+			destinationDetails = append(destinationDetails, detail)
+		}
+	}
+	appendRenderedMarkdown(&output, "link destinations open and copy as their notices show them",
+		drawMarkdownLines(logicalLineLines(parsed), 60), destinationDetails)
 
 	prefix := "bifrost2 · 2 repositories "
 	path := "/workspace/project/run-1000/session-9275cf63/scratchpad/replay-with-a-long-stable-name"

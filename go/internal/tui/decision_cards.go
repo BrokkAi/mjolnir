@@ -102,7 +102,12 @@ func (s *decisionPaneState) ensure() {
 // Its fields are immutable once published: SetDecisionCards replaces the whole
 // value, so byID and sessions always match list.
 type publishedDecisions struct {
-	// list has the cards in the order the daemon publishes them.
+	// received is the cards as the daemon published them, to tell whether a
+	// publication changed anything.
+	received []core.DecisionCard
+	// list has the cards in the order the daemon publishes them, as a
+	// terminal draws them (core.DecisionCard.Drawn). Every surface reads
+	// this copy, so none draws or copies an agent's escape sequences.
 	list []core.DecisionCard
 	// byID points into list.
 	byID map[string]*core.DecisionCard
@@ -112,11 +117,13 @@ type publishedDecisions struct {
 
 func newPublishedDecisions(cards []core.DecisionCard) publishedDecisions {
 	published := publishedDecisions{
-		list:     slices.Clone(cards),
+		received: slices.Clone(cards),
+		list:     make([]core.DecisionCard, len(cards)),
 		byID:     make(map[string]*core.DecisionCard, len(cards)),
 		sessions: make(map[string]struct{}, len(cards)),
 	}
 	for index := range published.list {
+		published.list[index] = cards[index].Drawn()
 		card := &published.list[index]
 		published.byID[card.DecisionID] = card
 		published.sessions[card.SessionID] = struct{}{}
@@ -126,7 +133,7 @@ func newPublishedDecisions(cards []core.DecisionCard) publishedDecisions {
 
 // SetDecisionCards updates the daemon's open cards.
 func (d *DashboardState) SetDecisionCards(cards []core.DecisionCard) {
-	if decisionCardsEqual(d.decisionCards.Get().list, cards) {
+	if decisionCardsEqual(d.decisionCards.Get().received, cards) {
 		return
 	}
 	state := &d.notifications.decisions

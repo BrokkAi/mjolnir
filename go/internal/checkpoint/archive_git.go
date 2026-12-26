@@ -4,6 +4,7 @@ package checkpoint
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -105,10 +106,19 @@ type GitOutput struct {
 //
 // GIT_DIFF_OPTS is cleared because it overrides even an explicit number of
 // context lines, and `git apply` refuses a patch without context.
+//
+// The global pathspec settings are turned off because commands choose how
+// their pathspecs are read: Git refuses --literal-pathspecs beside an
+// inherited GIT_ICASE_PATHSPECS or GIT_GLOB_PATHSPECS, and an inherited
+// GIT_LITERAL_PATHSPECS makes `:/` match nothing.
 var RunnerGitEnv = [...][2]string{
 	{"GIT_TERMINAL_PROMPT", "0"},
 	{"GIT_NO_LAZY_FETCH", "1"},
 	{"GIT_DIFF_OPTS", ""},
+	{"GIT_LITERAL_PATHSPECS", "0"},
+	{"GIT_GLOB_PATHSPECS", "0"},
+	{"GIT_NOGLOB_PATHSPECS", "0"},
+	{"GIT_ICASE_PATHSPECS", "0"},
 }
 
 // SystemGit runs the host's `git` executable.
@@ -225,7 +235,7 @@ func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
 	ownSSHCommand := slices.ContainsFunc(command.Env, func(pair [2]string) bool {
 		return pair[0] == "GIT_SSH_COMMAND"
 	})
-	if ssh, ok := core.LocalGitSSHCommand(); ok && !ownSSHCommand {
+	if ssh, ok := core.LocalGitSSHCommand(false); ok && !ownSSHCommand {
 		process.Env = append(process.Env, "GIT_SSH_COMMAND="+ssh)
 	}
 	return process
@@ -699,6 +709,37 @@ func ReadGitRepositoryAbsence(runner GitCommandRunner, directory string, status 
 	return core.ReadGitRepositoryAbsence(status, stderr), nil
 }
 
+// LocalFileRead runs read, a read of this computer's file system made for
+// the Git work of runner. When runner's commands end with a context, the read
+// runs off the runtime (core.FileReadOffRuntime), so a caller whose context
+// ends is not held by a file system that stopped answering: ending the
+// context stops runner's Git, but not a stat or a symbolic link lookup. read
+// is then left to finish alone, so it must touch nothing but the paths it
+// reads. Its own error is returned with its value, so a read left behind
+// fails quietly.
+func LocalFileRead[T any](runner GitCommandRunner, name string, read func() (T, error)) (T, error) {
+	local, ok := runner.(localGitRunner)
+	if !ok {
+		return read()
+	}
+	ctx, here := local.runsHere()
+	if !here || ctx.Done() == nil {
+		return read()
+	}
+	type outcome struct {
+		value T
+		err   error
+	}
+	result, err := core.FileReadOffRuntime(ctx, name, func() (outcome, error) {
+		value, err := read()
+		return outcome{value, err}, nil
+	})
+	if err != nil {
+		return result.value, err
+	}
+	return result.value, result.err
+}
+
 // repositoryGit runs a Git command that needs a repository in directory. It
 // fails with notInGitRepositoryError when Git says directory is in none.
 func repositoryGit(runner GitCommandRunner, directory string, arguments []string, action string) ([]byte, error) {
@@ -952,6 +993,9 @@ func HasOriginRefs(runner GitCommandRunner, repository string) (bool, error) {
 // as `refs/mj/worktrees/<name>/review-baseline`.
 const worktreeReviewScopes = "refs/mj/worktrees/"
 
+// Tests replace sessionStartScopeSameDirectory to stall the read.
+var sessionStartScopeSameDirectory = sameDirectory
+
 // SessionStartScope is the name that scopes the session-start refs of the
 // worktree `repository` is. It is a name only: the ref it spells is no
 // longer written, and this reads and writes nothing in the repository.
@@ -965,7 +1009,9 @@ func SessionStartScope(runner GitCommandRunner, repository string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	same, err := sameDirectory(gitDir, commonDir)
+	same, err := LocalFileRead(runner, "Git directories", func() (bool, error) {
+		return sessionStartScopeSameDirectory(gitDir, commonDir)
+	})
 	if err != nil {
 		return "", err
 	}
@@ -2599,31 +2645,220 @@ func publicationRecordPath(runner GitCommandRunner, checkout string) (string, bo
 	}
 }
 
-// PrepareCheckoutPublication runs before staged is renamed into place.
-// Git records absolute paths, so a renamed checkout that is a linked
-// worktree, or that holds linked worktrees at any depth, must be repaired
-// at its new path. Those nested worktrees are found now, while they are
-// inside staged, and recorded in staged's own Git directory: the rename
-// carries the record with it, so only the directory that was renamed can
-// hold it.
-func PrepareCheckoutPublication(runner GitCommandRunner, staged string) error {
-	record, ok, err := publicationRecordPath(runner, staged)
-	if err != nil || !ok {
+const projectPublicationRecordName = "mj-project-publication-worktrees"
+
+// A project directory moves without the staging clone's Git directory.
+// Its record stays there until the survivor has repaired the nested links.
+func projectPublicationRecord(runner GitCommandRunner, stage, staged string) (top, record string, err error) {
+	stage, staged = filepath.Clean(stage), filepath.Clean(staged)
+	if stage == staged || !archivePathStartsWith(staged, stage) {
+		return "", "", nil
+	}
+	for top = filepath.Dir(staged); top != stage && top != filepath.Dir(top); top = filepath.Dir(top) {
+		path, found, err := publicationRecordPath(runner, top)
+		if err != nil {
+			return "", "", err
+		}
+		if found {
+			return top, filepath.Join(filepath.Dir(path), projectPublicationRecordName), nil
+		}
+	}
+	return "", "", nil
+}
+
+func finishProjectPublication(runner GitCommandRunner, stage, staged, destination string) error {
+	// A lost rename race leaves staged in place and destination is not ours.
+	if _, err := os.Lstat(staged); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	worktrees, err := discoverLinkedWorktrees(runner, staged)
+	_, record, err := projectPublicationRecord(runner, stage, staged)
+	if err != nil || record == "" {
+		return err
+	}
+	links, recorded, err := readProjectPublicationRecord(record)
+	if err != nil || !recorded {
+		return err
+	}
+	// `git worktree repair` would also rewrite, or fail on, every other
+	// registration of the survivor, so only the recorded links are moved.
+	_, survivor, err := gitDirectories(runner, destination)
 	if err != nil {
 		return err
 	}
-	if info, err := os.Lstat(filepath.Join(staged, ".git")); err != nil {
+	// A registration that cannot be read cannot be matched; it is another
+	// worktree's problem, not this recovery's.
+	registrations, _, err := readWorktreeRegistrations(survivor)
+	if err != nil {
 		return err
-	} else if len(worktrees) == 0 && !info.Mode().IsRegular() {
-		return nil
 	}
-	// Each relative path is ended by a NUL, which no path contains.
+	relativeLinks, err := runGit(runner, destination, []string{"config", "--type=bool", "--get", "worktree.useRelativePaths"}, nil)
+	if err != nil {
+		return err
+	}
+	relative := relativeLinks.Status == 0 && strings.TrimSpace(string(relativeLinks.Stdout)) == "true"
+	var missing []string
+	for _, link := range links {
+		directory := gitJoin(destination, link.relative)
+		attached, err := link.attach(runner, directory, registrations, relative)
+		if err != nil {
+			return err
+		}
+		if !attached {
+			missing = append(missing, directory)
+		}
+	}
+	if len(missing) > 0 {
+		slog.Warn("nested worktrees were not reattached; files were kept but Git links may break when staging is removed", "paths", missing)
+	}
+	return os.Remove(record)
+}
+
+// projectPublicationLink is a linked worktree nested in a published project
+// directory: its path below the project and the bytes of the `.git` file
+// that the staging clone wrote for it.
+type projectPublicationLink struct {
+	relative string
+	gitFile  []byte
+}
+
+// attach points directory's `.git` file at the survivor's one registration
+// of directory and reports whether directory now uses it. The recovered
+// files come from the checkpoint, while HEAD, index, reflog and lock stay
+// those of the survivor's registration, as the surviving root keeps its own
+// for the project directory: replacing them would lose whatever was
+// committed or staged there after the checkpoint (#3129 tracks telling the
+// user). Only a `.git` file that still holds the bytes staging wrote is
+// rewritten, so nothing is resolved from where the file has moved to, and a
+// link someone else changed is left alone.
+func (l projectPublicationLink) attach(runner GitCommandRunner, directory string, registrations []worktreeRegistration, relative bool) (bool, error) {
+	canonical, err := core.Canonicalize(directory)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	admin := ""
+	for _, registration := range registrations {
+		if registration.missing {
+			continue
+		}
+		named, err := core.FromGitBytes(bytes.TrimSuffix(registration.gitdir, []byte("\r")))
+		if err != nil || named == "" {
+			continue
+		}
+		base, err := core.Canonicalize(registration.admin)
+		if err != nil {
+			continue
+		}
+		if !gitPathIsAbsolute(named) {
+			named = filepath.Join(base, named)
+		}
+		if filepath.Base(named) != ".git" {
+			continue
+		}
+		if worktree, err := core.Canonicalize(filepath.Dir(named)); err != nil || worktree != canonical {
+			continue
+		}
+		if admin != "" {
+			// Two registrations claim the directory; neither is chosen.
+			return false, nil
+		}
+		admin = base
+	}
+	if admin == "" {
+		return false, nil
+	}
+	if gitDir, _, err := gitDirectories(runner, directory); err == nil {
+		if same, err := sameDirectory(gitDir, admin); err != nil {
+			return false, err
+		} else if same {
+			// An earlier attempt, or someone else, already linked it.
+			return true, nil
+		}
+	}
+	dotGit := filepath.Join(directory, ".git")
+	if info, err := os.Lstat(dotGit); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	} else if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	current, err := os.ReadFile(dotGit)
+	if err != nil {
+		return false, err
+	}
+	if len(l.gitFile) == 0 || !bytes.Equal(current, l.gitFile) {
+		return false, nil
+	}
+	target := admin
+	if relative {
+		// Git, too, writes an absolute path when there is no relative one,
+		// as between Windows volumes.
+		if path, err := filepath.Rel(canonical, admin); err == nil {
+			target = path
+		}
+	}
+	if err := core.AtomicWrite(dotGit, []byte("gitdir: "+filepath.ToSlash(target)+"\n")); err != nil {
+		return false, err
+	}
+	gitDir, _, err := gitDirectories(runner, directory)
+	if err != nil {
+		return false, fmt.Errorf("relink nested worktree %s: %w", directory, err)
+	}
+	if same, err := sameDirectory(gitDir, admin); err != nil {
+		return false, err
+	} else if !same {
+		return false, fmt.Errorf("relinked nested worktree %s, but Git reads %s instead of %s", directory, gitDir, admin)
+	}
+	return true, nil
+}
+
+// PrepareCheckoutPublication runs before staged is renamed into place.
+// For a whole checkout the record moves with its Git directory. For a
+// project subdirectory the enclosing clone keeps the record in staging.
+func PrepareCheckoutPublication(runner GitCommandRunner, stage, staged string) error {
+	record, whole, err := publicationRecordPath(runner, staged)
+	if err != nil {
+		return err
+	}
+	top := staged
+	if !whole {
+		top, record, err = projectPublicationRecord(runner, stage, staged)
+		if err != nil || record == "" {
+			return err
+		}
+	}
+	worktrees, err := discoverLinkedWorktrees(runner, top)
+	if err != nil {
+		return err
+	}
+	// Each field is ended by a NUL, which no path contains: the relative
+	// paths, and for a project directory each followed by its `.git` file.
 	var body []byte
 	for _, worktree := range worktrees {
-		body = append(append(body, worktree.relative...), 0)
+		relative, inside := gitStripPrefix(gitJoin(top, worktree.relative), staged)
+		if !inside || relative == "" {
+			continue
+		}
+		body = append(append(body, relative...), 0)
+		if !whole {
+			gitFile, err := stagedGitFile(gitJoin(staged, relative))
+			if err != nil {
+				return err
+			}
+			body = append(append(body, gitFile...), 0)
+		}
+	}
+	if len(body) == 0 {
+		if !whole {
+			return nil
+		}
+		if info, err := os.Lstat(filepath.Join(staged, ".git")); err != nil {
+			return err
+		} else if !info.Mode().IsRegular() {
+			return nil
+		}
 	}
 	return core.AtomicWrite(record, body)
 }
@@ -2635,8 +2870,9 @@ func PrepareCheckoutPublication(runner GitCommandRunner, staged string) error {
 // rewrites each nested worktree's own `.git` file, which still names the
 // old clone. Without a record it repairs destination only when it is a
 // linked worktree, so a publication by an older worker that stopped before
-// its repair is still completed, and leaves any other destination alone.
-func FinishCheckoutPublication(runner GitCommandRunner, staged string, destination string) error {
+// its repair is still completed. A project subdirectory is repaired only
+// with the enclosing clone's record and evidence that the rename succeeded.
+func FinishCheckoutPublication(runner GitCommandRunner, stage, staged, destination string) error {
 	repairFrom := destination
 	record, ok, err := publicationRecordPath(runner, destination)
 	if err != nil {
@@ -2656,27 +2892,11 @@ func FinishCheckoutPublication(runner GitCommandRunner, staged string, destinati
 		record, ok, repairFrom = filepath.Join(gitDir, publicationRecordName), true, gitDir
 	}
 	if !ok {
-		return nil
+		return finishProjectPublication(runner, stage, staged, destination)
 	}
-	var nested []string
-	recorded := false
-	switch info, err := os.Lstat(record); {
-	case errors.Is(err, fs.ErrNotExist):
-	case err != nil:
+	nested, recorded, err := readPublicationRecord(record)
+	if err != nil {
 		return err
-	case info.Mode().IsRegular():
-		body, err := os.ReadFile(record)
-		if err != nil {
-			return err
-		}
-		for _, relative := range bytes.Split(body, []byte{0}) {
-			if len(relative) > 0 {
-				nested = append(nested, string(relative))
-			}
-		}
-		recorded = true
-	default:
-		return fmt.Errorf("publication record %s is not a regular file", record)
 	}
 	var paths []string
 	if info, err := os.Lstat(filepath.Join(destination, ".git")); err != nil {
@@ -2685,9 +2905,6 @@ func FinishCheckoutPublication(runner GitCommandRunner, staged string, destinati
 		paths = append(paths, destination)
 	}
 	for _, relative := range nested {
-		if err := validateWorktreeRelativePath(relative); err != nil {
-			return err
-		}
 		paths = append(paths, gitJoin(destination, relative))
 	}
 	if len(paths) > 0 {
@@ -2700,6 +2917,78 @@ func FinishCheckoutPublication(runner GitCommandRunner, staged string, destinati
 		return os.Remove(record)
 	}
 	return nil
+}
+
+// stagedGitFile is the `.git` file of a staged nested worktree, or nothing
+// when it is not a regular file, which no relink rewrites.
+func stagedGitFile(directory string) ([]byte, error) {
+	dotGit := filepath.Join(directory, ".git")
+	info, err := os.Lstat(dotGit)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, err
+	}
+	contents, err := os.ReadFile(dotGit)
+	if bytes.IndexByte(contents, 0) >= 0 {
+		return nil, err
+	}
+	return contents, err
+}
+
+// readPublicationRecordFields is a publication record's NUL-ended fields,
+// and false when there is no record.
+func readPublicationRecordFields(record string) ([][]byte, bool, error) {
+	info, err := os.Lstat(record)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("publication record %s is not a regular file", record)
+	}
+	body, err := os.ReadFile(record)
+	if err != nil {
+		return nil, false, err
+	}
+	fields := bytes.Split(body, []byte{0})
+	if last := len(fields) - 1; len(fields[last]) != 0 {
+		return nil, false, fmt.Errorf("publication record %s is incomplete", record)
+	}
+	return fields[:len(fields)-1], true, nil
+}
+
+func readPublicationRecord(record string) ([]string, bool, error) {
+	fields, recorded, err := readPublicationRecordFields(record)
+	if err != nil || !recorded {
+		return nil, recorded, err
+	}
+	var nested []string
+	for _, relative := range fields {
+		if err := validateWorktreeRelativePath(string(relative)); err != nil {
+			return nil, false, err
+		}
+		nested = append(nested, string(relative))
+	}
+	return nested, true, nil
+}
+
+func readProjectPublicationRecord(record string) ([]projectPublicationLink, bool, error) {
+	fields, recorded, err := readPublicationRecordFields(record)
+	if err != nil || !recorded {
+		return nil, recorded, err
+	}
+	if len(fields)%2 != 0 {
+		return nil, false, fmt.Errorf("publication record %s is incomplete", record)
+	}
+	var links []projectPublicationLink
+	for index := 0; index < len(fields); index += 2 {
+		if err := validateWorktreeRelativePath(string(fields[index])); err != nil {
+			return nil, false, err
+		}
+		links = append(links, projectPublicationLink{relative: string(fields[index]), gitFile: fields[index+1]})
+	}
+	return links, true, nil
 }
 
 // movedGitDirectory is the Git directory that destination's relative `.git`
@@ -3016,39 +3305,216 @@ func gitFileRefusal(folder string, contents []byte) error {
 	}
 	err = gitFolderRefusal(gitDir)
 	if lookup, ok := errors.AsType[*fs.PathError](err); ok {
-		err = fmt.Errorf("gitdir %s: %w", named, lookup.Err)
+		err = lookup.Err
+	}
+	if err != nil {
+		err = fmt.Errorf("gitdir %s: %w", named, err)
 	}
 	return err
 }
 
 // gitFolderRefusal is the refused read, wrapping fs.ErrPermission, among
 // those Git makes of the folder at path as a submodule's repository. Git
-// takes the folder for a repository when it can open HEAD and search
-// objects and refs, as its is_git_directory does. It then reads packed-refs,
-// config and the index, and stops when it cannot read one that exists
-// (#3062). Any other failure, and a file that does not exist, is left to the
-// Git command that follows. Only regular files are opened, so a pipe cannot
-// block the check.
+// takes the folder for a repository when it can open HEAD in it and search
+// objects and refs in its common folder (gitCommonFolder), as its
+// is_git_directory does. It then reads packed-refs and config in the common
+// folder and the index in path, and stops when it cannot read one that
+// exists (#3062). Any other failure, and a file that does not exist, is left
+// to the Git command that follows. Only regular files are opened, so a pipe
+// cannot block the check.
 func gitFolderRefusal(path string) error {
 	// path can hold a link followed by "..", which the system resolves where
 	// the link leads, as it does for Git, so it is joined without cleaning.
-	if err := openRegularGitFile(gitJoin(path, "HEAD")); errors.Is(err, fs.ErrPermission) {
+	for _, file := range []string{"HEAD", "index"} {
+		if err := openRegularGitFile(gitJoin(path, file)); errors.Is(err, fs.ErrPermission) {
+			return err
+		}
+	}
+	common, ok, err := gitCommonFolder(path)
+	if err != nil || !ok {
 		return err
 	}
 	for _, folder := range []string{"objects", "refs"} {
 		// Looking up "." in a folder needs only search permission, which
 		// is what Git asks for.
-		if _, err := os.Stat(gitJoin(gitJoin(path, folder), ".")); errors.Is(err, fs.ErrPermission) {
+		if _, err := os.Stat(gitJoin(gitJoin(common, folder), ".")); errors.Is(err, fs.ErrPermission) {
 			return err
 		}
 	}
-	for _, file := range []string{"packed-refs", "config", "index"} {
-		if err := openRegularGitFile(gitJoin(path, file)); errors.Is(err, fs.ErrPermission) {
+	for _, file := range []string{"packed-refs", "config"} {
+		if err := openRegularGitFile(gitJoin(common, file)); errors.Is(err, fs.ErrPermission) {
 			return err
 		}
 	}
 	return nil
 }
+
+// gitCommonFolder is the folder holding what the worktrees of the
+// repository at path share: path itself, or the folder its commondir file
+// names, as a linked worktree's Git directory has (#3057). Git takes a
+// relative name from path and resolves it with gitRealpath. A refused read
+// or lookup wraps fs.ErrPermission; any other failure, which Git also stops
+// at or after, is false, left to the Git command that follows.
+func gitCommonFolder(path string) (string, bool, error) {
+	file := gitJoin(path, "commondir")
+	if _, err := os.Lstat(file); err != nil {
+		// Git takes a commondir it cannot look up for one that is not there.
+		return path, true, nil
+	}
+	refused := func(what string, err error) error {
+		if lookup, ok := errors.AsType[*fs.PathError](err); ok {
+			err = lookup.Err
+		}
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	contents, ok, err := readCommondir(file)
+	if errors.Is(err, fs.ErrPermission) {
+		return "", false, refused("commondir", err)
+	}
+	if err != nil || !ok {
+		return "", false, nil
+	}
+	named, err := core.FromGitBytes(contents)
+	if err != nil {
+		return "", false, nil
+	}
+	common := named
+	if !gitPathIsAbsolute(named) {
+		common = gitJoin(path, named)
+	}
+	if common, err = gitRealpath(common); errors.Is(err, fs.ErrPermission) {
+		return "", false, refused("commondir "+named, err)
+	}
+	return common, err == nil, nil
+}
+
+// readCommondir is the name in the commondir file at path as Git's
+// get_common_dir_noenv reads it: the text before the first NUL, or, with
+// none, the whole file less the line ends at its end. Only a regular file is
+// opened, so a pipe cannot block the check. Git reads the whole file into
+// its own process; this reads at most gitFileMaxBytes, the most Git reads
+// of a .git file (openGitFile) and far more than a name Git can resolve
+// (PATH_MAX), so a large or sparse file cannot fill the daemon's memory.
+// False, for Git to report, when the file is empty, is not a regular file,
+// or holds more than that with no NUL.
+func readCommondir(path string) ([]byte, bool, error) {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false, err
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = file.Close() }() // read only; a close error loses nothing
+	contents, err := bufio.NewReader(io.LimitReader(file, gitFileMaxBytes+1)).ReadBytes(0)
+	switch {
+	case err == nil:
+		// The NUL ends the name. Git strips line ends only from the end of
+		// the file, which is after the NUL.
+		return contents[:len(contents)-1], true, nil
+	case !errors.Is(err, io.EOF):
+		return nil, false, err
+	case len(contents) == 0 || len(contents) > gitFileMaxBytes:
+		return nil, false, nil
+	}
+	return bytes.TrimRight(contents, "\r\n"), true, nil
+}
+
+// gitRealpath is path with every link in it resolved as Git's
+// strbuf_realpath (abspath.c) resolves it on every system: from the root,
+// it looks up one name at a time with lstat, puts what a link leads to in
+// front of the names still to resolve, and removes ".." from the path
+// resolved so far as text, so it never searches the folder that ".."
+// leaves. core.Canonicalize does not do this on Windows, where it lets
+// GetFullPathNameW remove ".." before it follows any link. A relative path
+// is taken from the working directory. A lookup that fails is the
+// *fs.PathError of that lookup; unlike Git's, it fails for a last name that
+// does not exist, which Git would not find a repository in either.
+func gitRealpath(path string) (string, error) {
+	if path == "" {
+		return "", &fs.PathError{Op: "realpath", Path: path, Err: fs.ErrNotExist}
+	}
+	if !gitPathIsAbsolute(path) {
+		directory, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = directory + string(filepath.Separator) + path
+	}
+	// The bound filepath.EvalSymlinks and core.Canonicalize put on a chain
+	// of links.
+	const maxLinks = 255
+	links := 0
+	root, names := gitPathParts(path)
+	resolved := root
+	for len(names) > 0 {
+		name := names[0]
+		names = names[1:]
+		switch name {
+		case ".":
+			continue
+		case "..":
+			if parent := strings.LastIndexFunc(resolved[len(root):], isPathSeparator); parent >= 0 {
+				resolved = resolved[:len(root)+parent]
+			} else {
+				resolved = root
+			}
+			continue
+		}
+		candidate := resolved + name
+		if resolved != "" && !os.IsPathSeparator(resolved[len(resolved)-1]) {
+			candidate = resolved + string(filepath.Separator) + name
+		}
+		info, err := os.Lstat(candidate)
+		if err != nil {
+			return "", err
+		}
+		if !core.ModeIsLink(info.Mode()) {
+			resolved = candidate
+			continue
+		}
+		target, err := os.Readlink(candidate)
+		symlink := info.Mode()&fs.ModeSymlink != 0
+		switch {
+		case err != nil && symlink:
+			return "", err
+		case err != nil:
+			// A Windows reparse point with no target to read is no link.
+			resolved = candidate
+			continue
+		}
+		if drive := filepath.VolumeName(target); !symlink && (len(drive) != 2 || drive[1] != ':') {
+			// A volume mounted on a Windows folder has no other name to
+			// put in its place (core.Canonicalize).
+			resolved = candidate
+			continue
+		}
+		if links++; links > maxLinks {
+			return "", &fs.PathError{Op: "realpath", Path: path, Err: errors.New("too many links")}
+		}
+		targetRoot, targetNames := gitPathParts(target)
+		if gitPathIsAbsolute(target) {
+			resolved = targetRoot
+		}
+		names = append(targetNames, names...)
+	}
+	return resolved, nil
+}
+
+// gitPathParts splits path into its root, as Git keeps it (a volume and one
+// separator, either of which can be missing), and the names after it. Both
+// separators count on Windows, as for Git.
+func gitPathParts(path string) (string, []string) {
+	root := filepath.VolumeName(path)
+	rest := path[len(root):]
+	if rest != "" && os.IsPathSeparator(rest[0]) {
+		root += rest[:1]
+	}
+	return root, strings.FieldsFunc(rest, isPathSeparator)
+}
+
+func isPathSeparator(r rune) bool { return r < utf8.RuneSelf && os.IsPathSeparator(byte(r)) }
 
 // openRegularGitFile opens and closes the file at path, without reading it,
 // when it is a regular file: the index and packed-refs can be large.
@@ -3878,7 +4344,19 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		default:
 			return nil, gitFailure("read the linked worktree's branch", &current)
 		}
-		heldElsewhere := slices.ContainsFunc(listed, func(entry listedWorktree) bool {
+		// `worktree add -f` replaces the registration of a missing worktree at
+		// target, with any rebase or bisect it was in.
+		_, common, err := gitDirectories(runner, repository)
+		if err != nil {
+			return nil, err
+		}
+		operations, err := worktreeOperationsHolding(common, branch)
+		if err != nil {
+			return nil, err
+		}
+		heldElsewhere := slices.ContainsFunc(operations, func(dir core.WorktreeGitDir) bool {
+			return !dir.Linked || gitComparePaths(registeredCheckout(&dir), target) != 0
+		}) || slices.ContainsFunc(listed, func(entry listedWorktree) bool {
 			return gitComparePaths(entry.path, target) != 0 && entry.branch != nil && *entry.branch == branch
 		})
 		switch {
@@ -4190,14 +4668,62 @@ func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string
 	if worktrees.Status != 0 {
 		return gitFailure("list restore worktrees", &worktrees)
 	}
-	branchField := "branch refs/heads/" + branch
-	for _, field := range bytes.Split(worktrees.Stdout, []byte("\n")) {
-		if string(field) == branchField {
-			return fmt.Errorf("restore committed branch: branch %s is checked out in another worktree",
-				gitRustDebugString(branch))
+	// This checkout may itself be rebasing or bisecting the branch.
+	gitDir, common, err := gitDirectories(runner, repository)
+	if err != nil {
+		return err
+	}
+	operations, err := worktreeOperationsHolding(common, branch)
+	if err != nil {
+		return err
+	}
+	// Git can remove a holder's registration at any moment, so its own Git
+	// directory is told apart by name rather than by resolving the holder:
+	// the main worktree's is the common one, and a linked worktree's is the
+	// registration of that name in common/worktrees.
+	inMain, err := sameDirectory(gitDir, common)
+	if err != nil {
+		return err
+	}
+	heldElsewhere := slices.ContainsFunc(operations, func(dir core.WorktreeGitDir) bool {
+		if inMain {
+			return dir.Linked
 		}
+		return !dir.Linked || filepath.Base(dir.Path) != filepath.Base(gitDir)
+	})
+	branchField := "branch refs/heads/" + branch
+	if heldElsewhere || slices.ContainsFunc(bytes.Split(worktrees.Stdout, []byte("\n")), func(field []byte) bool {
+		return string(field) == branchField
+	}) {
+		return fmt.Errorf("restore committed branch: branch %s is checked out in another worktree",
+			gitRustDebugString(branch))
 	}
 	return nil
+}
+
+// worktreeOperationsHolding is the Git directories of the worktrees of the
+// repository whose common Git directory is common and whose unfinished rebase
+// or bisect holds branch while their HEAD is detached.
+func worktreeOperationsHolding(common string, branch string) ([]core.WorktreeGitDir, error) {
+	dirs, err := core.ReadLocalWorktreeGitDirs(common)
+	if err != nil {
+		return nil, err
+	}
+	return core.WorktreeGitDirsHolding(dirs, "refs/heads/"+branch), nil
+}
+
+// registeredCheckout is the checkout a linked worktree's gitdir file names:
+// the parent of its .git, relative to the Git directory when Git wrote a
+// relative path.
+func registeredCheckout(dir *core.WorktreeGitDir) string {
+	dotGit := strings.TrimRight(string(dir.GitDirFile), " \t\r\n")
+	if dotGit == "" {
+		return ""
+	}
+	if !filepath.IsAbs(dotGit) {
+		dotGit = filepath.Join(dir.Path, dotGit)
+	}
+	return filepath.Dir(dotGit)
 }
 
 // checkoutAdvice names the missing commit and how to make it reachable
@@ -4219,7 +4745,7 @@ type unreadableCheckoutError struct {
 	Folders  []string
 	Checkout string
 	Problems string
-	// gitFile is whether every folder is a submodule whose .git file Git
+	// gitFile is whether the one folder is a submodule whose .git file Git
 	// cannot open, which also stops Git's scans of the checkout.
 	gitFile bool
 }
@@ -4654,8 +5180,9 @@ func untrackedPaths(runner GitCommandRunner, checkout string) ([]string, error) 
 //
 // Check the paths Git reports and the ones it skips because they are
 // marked skip-worktree or assume-unchanged. If Git cannot compare the
-// index with the disk, check every indexed file and return the refusal
-// alongside the repositories we could find.
+// index with the disk, check every indexed file. The repositories found
+// are returned with Git's refusal and the folders that refused a lookup,
+// which Git's scans do not name when they skip every path behind one.
 func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]string, error) {
 	action := "list the tracked files that are gone"
 	scan, scanErr := gitScanTracked(runner, checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--diff-filter=DTU"}}, action)
@@ -4702,6 +5229,7 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 	}
 	keep()
 	var found []string
+	denied := map[string]string{}
 	for _, raw := range candidates {
 		path, err := core.FromGitBytes(raw)
 		if err != nil {
@@ -4710,6 +5238,13 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 		metadata, err := gitWorktreeEntry(checkout, path)
 		switch {
 		case errors.Is(err, fs.ErrPermission):
+			if folder := hidingFolder(err); denied[folder] == "" {
+				cause := err
+				if lookup, ok := errors.AsType[*fs.PathError](err); ok {
+					cause = lookup.Err
+				}
+				denied[folder] = fmt.Sprintf("%s: %v", path, cause)
+			}
 			continue
 		case err != nil:
 			return nil, fmt.Errorf("look for a repository in place of a tracked file: %w", err)
@@ -4718,7 +5253,28 @@ func repositoriesInPlaceOfFiles(runner GitCommandRunner, checkout string) ([]str
 			found = append(found, path+"/")
 		}
 	}
-	return found, scanErr
+	refusal, _ := errors.AsType[*unreadableCheckoutError](scanErr)
+	var problems []string
+	if refusal != nil {
+		for _, folder := range refusal.Folders {
+			delete(denied, folder)
+		}
+		if refusal.Problems != "" {
+			problems = append(problems, refusal.Problems)
+		}
+	}
+	if len(denied) == 0 {
+		return found, scanErr
+	}
+	folders := slices.Sorted(maps.Keys(denied))
+	for _, folder := range folders {
+		problems = append(problems, denied[folder])
+	}
+	if refusal != nil {
+		folders = append(folders, refusal.Folders...)
+		slices.Sort(folders)
+	}
+	return found, &unreadableCheckoutError{Checkout: checkout, Folders: folders, Problems: strings.Join(problems, "\n")}
 }
 
 // repositoryInPlaceOfFile is whether a repository stands at the tracked
