@@ -104,17 +104,23 @@ func TestBrowserToolDisplayControlsProjection(t *testing.T) {
 // A session's preview is made from its conversation's projection, which keeps
 // a long line unclipped for each reader to clip. The preview clips it before
 // trimming it, so a line that starts or ends with spaces at the cut still
-// shows that it is clipped.
+// shows that it is clipped. A message's lines are never clipped, there as in
+// the conversation.
 func TestASessionPreviewClipsALongLineBeforeTrimmingIt(t *testing.T) {
 	agent := core.ChatEntryPlain(1, core.ChatRoleAgent, "first\n    "+strings.Repeat("y", 5_000)+"\n"+strings.Repeat("z", client.BrowserLineBytes)+"     tail")
 	entry := client.BrowserEntry(&agent)
-	preview := conversationPreviewOf(conversationProjectionKey{ordinal: 1}, &client.WebBrowserTranscript{Entries: []*client.BrowserTranscriptEntry{&entry}})
-	if len(preview.lines) != 3 || preview.lines[0] != "Agent: first" {
+	message := strings.Repeat(" ", client.BrowserLineBytes) + "the message"
+	whole := client.BrowserTranscriptEntry{Role: "message", Label: "Message from Peer", Lines: []string{message}, WholeLines: true}
+	preview := conversationPreviewOf(conversationProjectionKey{ordinal: 1}, &client.WebBrowserTranscript{Entries: []*client.BrowserTranscriptEntry{&entry, &whole}})
+	if len(preview.lines) != 4 || preview.lines[0] != "Agent: first" {
 		t.Fatalf("preview %q", preview.lines)
 	}
-	for _, line := range preview.lines[1:] {
+	for _, line := range preview.lines[1:3] {
 		if !strings.HasSuffix(line, "… [truncated]") || len(line) > client.BrowserLineBytes {
 			t.Errorf("preview line of %d bytes ends %q", len(line), line[len(line)-20:])
 		}
+	}
+	if preview.lines[3] != "Message from Peer: the message" {
+		t.Errorf("message preview %q", preview.lines[3])
 	}
 }

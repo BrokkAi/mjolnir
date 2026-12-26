@@ -37,9 +37,14 @@ newest:
 		entry := transcriptArg.Entries[entryIndex]
 		for index := len(entry.Lines) - 1; index >= 0; index-- {
 			// The projection leaves clipping a long line to whoever shows
-			// it; the preview is English, like its labels, and is clipped
-			// before trimming can hide that the line is too long.
-			line := strings.TrimSpace(client.TruncateBrowserLine(l10n.For(l10n.English), entry.Lines[index]))
+			// it, except a message's, which is never clipped. The preview is
+			// English, like its labels, and is clipped before trimming can
+			// hide that the line is too long.
+			line := entry.Lines[index]
+			if !entry.WholeLines {
+				line = client.TruncateBrowserLine(l10n.For(l10n.English), line)
+			}
+			line = strings.TrimSpace(line)
 			if line == "" {
 				continue
 			}
