@@ -888,7 +888,7 @@ func (c *dashboardContext) drainLifecycleUpdates() {
 func (c *dashboardContext) takeLifecycleUpdate(update dashboardLifecycleUpdate) (lifecycleReload, bool) {
 	sessionID := update.sessionID
 	// Ended before the superseded check: a registration applied later must
-	// not follow a launch that has finished either way. The archive claim
+	// not show a launch that has finished either way. The archive claim
 	// goes here too, so the Launch failed dialog's Retry can claim it again
 	// even while the registration still waits for the feed or has expired.
 	if launch := update.launch; launch != nil {
@@ -906,8 +906,10 @@ func (c *dashboardContext) takeLifecycleUpdate(update dashboardLifecycleUpdate) 
 	// operation. If a newer daemon operation is already present in the
 	// coherent runtime snapshot, retain its overlay; the next snapshot
 	// that removes that operation will settle it. This prevents an old
-	// local callback from hiding an authoritative newer operation.
-	if _, remote := c.remoteLifecycleOperations[sessionID]; !remote && !c.dashboard.MoveOperationActive(sessionID) {
+	// local callback from hiding an authoritative newer operation. A
+	// launch has no local operation: the feed's create lifecycle owns its
+	// overlay.
+	if _, remote := c.remoteLifecycleOperations[sessionID]; update.launch == nil && !remote && !c.dashboard.MoveOperationActive(sessionID) {
 		c.dashboard.FinishSessionOperation(sessionID)
 	}
 	return lifecycleReload{update: update, operation: completion.operation}, true

@@ -17,6 +17,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
 // launchLoop is a dashboard loop driven one message at a time: the
@@ -49,6 +50,15 @@ func (l *launchLoop) feed(sessionID string, state core.SessionState) {
 	l.c.controller.State.Sessions.Insert(sessionID, lifecycleSession(sessionID, core.DefaultWorkspaceID, state))
 }
 
+// lifecycles is the feed's set of daemon lifecycle operations.
+func (l *launchLoop) lifecycles(views ...wiretypes.RuntimeLifecycleView) {
+	l.c.applyRuntimeLifecycles(views)
+}
+
+func lifecycleView(sessionID string, kind wiretypes.RuntimeLifecycleKind, operationID string) wiretypes.RuntimeLifecycleView {
+	return wiretypes.RuntimeLifecycleView{OperationID: operationID, SessionID: sessionID, Kind: kind, Cancellable: true}
+}
+
 func (l *launchLoop) deliver(update dashboardIoUpdate) {
 	l.t.Helper()
 	if err := l.updates.Send(update); err != nil {
@@ -75,7 +85,8 @@ func (l *launchLoop) answer(registered *registeredDashboardSession, err error) d
 }
 
 // settled fails when the launch left anything to end: a local operation,
-// an operation overlay or a registration still waiting for the feed.
+// an operation overlay or a registration still waiting for the feed. A
+// launch never has a local operation.
 func (l *launchLoop) settled(sessionID string) {
 	l.t.Helper()
 	if len(l.c.lifecycleOperations) != 0 {
@@ -116,8 +127,9 @@ var launchRetry = tui.DashboardActionCreateSession{WorkspaceID: core.DefaultWork
 // failed session before the registration is applied, the create wait's
 // answer taken before the registration (with the feed showing the failure
 // or still the launch), or the usual order. A final refusal says to remove
-// the failed session instead of retrying it. No order leaves a local
-// operation, an overlay or a registration waiting for the feed.
+// the failed session instead of retrying it. The feed's create lifecycle
+// draws the launch's progress, and no order leaves a local operation, an
+// overlay or a registration waiting for the feed.
 func TestARegisteredLaunchFailureOpensLaunchFailedInEveryOrder(t *testing.T) {
 	const guidance = "Start a new session in the folder instead."
 	orders := []struct {
@@ -143,14 +155,16 @@ func TestARegisteredLaunchFailureOpensLaunchFailedInEveryOrder(t *testing.T) {
 		}},
 		{"usual order", func(l *launchLoop, registered *registeredDashboardSession, err error) {
 			l.feed("failed", core.SessionStateProvisioning)
+			l.lifecycles(lifecycleView("failed", wiretypes.RuntimeLifecycleKindCreate, "create-1"))
 			l.register(registered)
 			if kind, ok := l.c.dashboard.SessionOperationKind("failed"); !ok || kind != tui.SessionOperationKindLaunching {
 				l.t.Fatalf("while launching: overlay %v (%t), want Launching", kind, ok)
 			}
-			if _, local := l.c.lifecycleOperations["failed"]; !local {
-				l.t.Fatal("while launching: no local operation follows the launch")
+			if len(l.c.lifecycleOperations) != 0 {
+				l.t.Fatalf("while launching: local operations %v", l.c.lifecycleOperations)
 			}
 			l.feed("failed", core.SessionStateError)
+			l.lifecycles()
 			l.deliver(l.answer(registered, err))
 		}},
 	}
@@ -159,7 +173,7 @@ func TestARegisteredLaunchFailureOpensLaunchFailedInEveryOrder(t *testing.T) {
 			name := order.name + map[bool]string{false: ", ordinary failure", true: ", final refusal"}[final]
 			t.Run(name, func(t *testing.T) {
 				l := newLaunchLoop(t)
-				order.run(l, launchRegistration("failed", launchRetry), client.DaemonRefusal{Message: guidance, Final: final})
+				order.run(l, launchRegistration("failed", launchRetry), client.DaemonRefusal{Message: guidance, Code: core.CreateRecordKeptCode, Final: final})
 				drawn := l.drawn()
 				for _, wanted := range []string{"Launch failed", guidance, "select the failed session to"} {
 					if !strings.Contains(drawn, wanted) {
@@ -255,10 +269,9 @@ func TestAFailedRestoreWithoutItsRecordOffersToRestoreAgain(t *testing.T) {
 }
 
 // The Launch failed dialog offers to launch again only when the daemon's
-// answer says the failed launch left no session, whether or not the feed
-// shows that session yet. Any other answer means a failed session is left to
-// retry or remove, so the dialog never offers a second launch beside it. A
-// final refusal never offers a retry.
+// answer says the failed launch left no session, and says to retry or remove
+// the failed session when the answer says it was kept, whether or not the
+// feed shows that session yet. A final refusal never offers a retry.
 func TestLaunchFailedAdviceFollowsTheDaemonNotTheFeed(t *testing.T) {
 	for _, shown := range []bool{false, true} {
 		for _, removed := range []bool{false, true} {
@@ -270,7 +283,7 @@ func TestLaunchFailedAdviceFollowsTheDaemonNotTheFeed(t *testing.T) {
 						l.feed("failed", core.SessionStateError)
 					}
 					registered := launchRegistration("failed", launchRetry)
-					refusal := client.DaemonRefusal{Message: "provisioning failed", Final: final}
+					refusal := client.DaemonRefusal{Message: "provisioning failed", Code: core.CreateRecordKeptCode, Final: final}
 					if removed {
 						refusal.Code = core.CreateRecordRemovedCode
 					}
@@ -293,25 +306,78 @@ func TestLaunchFailedAdviceFollowsTheDaemonNotTheFeed(t *testing.T) {
 	}
 }
 
+// An end of the create wait that the daemon did not code from the session
+// record says nothing about the launch: a daemon the follow could not reach
+// again, an answer without a create code (a failed read of the store), or a
+// code for something else. The dashboard says to check the session's status
+// and opens no Launch failed dialog, whose advice would be a guess.
+func TestAnUncodedLaunchEndIsReportedAsUnknown(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		err  error
+	}{
+		{"daemon not reached again", errors.New("connect to the daemon: connection refused")},
+		{"answer without a create code", client.DaemonRefusal{Message: "database is locked"}},
+		{"answer with another code", client.DaemonRefusal{Message: "refused", Code: core.InterruptSuspendRefusalCode, Final: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			l := newLaunchLoop(t)
+			l.feed("unknown", core.SessionStateProvisioning)
+			registered := launchRegistration("unknown", launchRetry)
+			l.register(registered)
+			l.deliver(l.answer(registered, test.err))
+			if l.c.dashboard.ModalOpen() {
+				t.Fatalf("opened a dialog:\n%s", l.drawn())
+			}
+			requireNotice(t, l.c.dashboard, "The daemon accepted the operation for "+l.c.sessionNoticeName("unknown")+"; check session status for its result")
+			l.settled("unknown")
+		})
+	}
+}
+
+// A registration applied after the feed shows the session running claims
+// nothing on its row: when another client starts an operation there while
+// the create wait has not answered, the dashboard shows that operation, and
+// the launch's late answer leaves it.
+func TestALateRegistrationLeavesAnotherClientsOperationVisible(t *testing.T) {
+	l := newLaunchLoop(t)
+	l.feed("running", core.SessionStateRunning)
+	registered := launchRegistration("running", launchRetry)
+	l.register(registered)
+	l.lifecycles(lifecycleView("running", wiretypes.RuntimeLifecycleKindSuspend, "suspend-1"))
+	if kind, ok := l.c.dashboard.SessionOperationKind("running"); !ok || kind != tui.SessionOperationKindSuspending {
+		t.Fatalf("overlay %v (%t), want the other client's Suspending", kind, ok)
+	}
+	l.deliver(l.answer(registered, nil))
+	if kind, ok := l.c.dashboard.SessionOperationKind("running"); !ok || kind != tui.SessionOperationKindSuspending {
+		t.Fatalf("after the launch's answer: overlay %v (%t), want Suspending", kind, ok)
+	}
+	l.lifecycles()
+	if kind, ok := l.c.dashboard.SessionOperationKind("running"); ok {
+		t.Fatalf("after the suspend ended: overlay %v", kind)
+	}
+}
+
 // A registration applied after a person started another operation on the
-// row leaves that operation and its footer status in place; the launch's
-// answer is then the older one and changes nothing.
+// row leaves that operation in place; the launch's answer is then the older
+// one and changes nothing.
 func TestARegistrationDoesNotReplaceANewerOperation(t *testing.T) {
 	l := newLaunchLoop(t)
 	l.feed("busy", core.SessionStateProvisioning)
 	registered := launchRegistration("busy", launchRetry)
 	destroy := l.c.beginLifecycleOperation("busy", tui.SessionOperationKindDestroying)
-	l.c.dashboard.SetNotice("Destroying busy…")
 	l.register(registered)
-	requireNotice(t, l.c.dashboard, "Destroying busy…")
 	if operation := l.c.lifecycleOperations["busy"]; operation == nil || operation.cancelled != destroy.cancelled {
 		t.Fatalf("local operation %+v, want the destroy's", operation)
 	}
-	if _, current := l.c.takeLifecycleUpdate(launchEnded(registered, nil, errors.New("cancelled"))); current {
+	if _, current := l.c.takeLifecycleUpdate(launchEnded(registered, nil, client.DaemonRefusal{Message: "cancelled", Code: core.CreateRecordKeptCode})); current {
 		t.Fatal("the launch's answer was taken as current")
 	}
 	if operation := l.c.lifecycleOperations["busy"]; operation == nil || operation.cancelled != destroy.cancelled {
 		t.Fatalf("after the launch's answer: local operation %+v, want the destroy's", operation)
+	}
+	if kind, ok := l.c.dashboard.SessionOperationKind("busy"); !ok || kind != tui.SessionOperationKindDestroying {
+		t.Fatalf("after the launch's answer: overlay %v (%t), want Destroying", kind, ok)
 	}
 }
 
@@ -344,7 +410,7 @@ func TestALaunchReleasesItsArchiveClaimOnlyOnce(t *testing.T) {
 		}},
 		{"the answer, then a delayed registration", func(l *launchLoop, first *registeredDashboardSession, claimAgain func()) {
 			l.register(first)
-			l.answer(first, errors.New("provisioning failed"))
+			l.answer(first, client.DaemonRefusal{Message: "provisioning failed", Code: core.CreateRecordRemovedCode})
 			claimAgain()
 			l.c.drainDashboardIo()
 			if len(l.c.pendingRuntimeUpdates) != 0 {

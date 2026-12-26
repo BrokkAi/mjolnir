@@ -520,10 +520,9 @@ func TestAFinallyRefusedRegisteredLaunchAdvisesNoRetry(t *testing.T) {
 		state.Sessions.Insert("failed", lifecycleSession("failed", core.DefaultWorkspaceID, core.SessionStateError))
 		c := dashboardContext{dashboard: actionsPopulatedDashboard(), controller: controller.Controller{State: state}}
 		// What the client reads from the create wait's answer.
-		failure := dashboardLifecycleFailureFrom(client.DaemonRefusal{Message: guidance, Final: final})
+		failure := dashboardLifecycleFailureFrom(client.DaemonRefusal{Message: guidance, Code: core.CreateRecordKeptCode, Final: final})
 		c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{
-			update:    dashboardLifecycleUpdate{sessionID: "failed", failure: &failure, launch: &registeredDashboardSession{}},
-			operation: &activeLifecycleOperation{kind: tui.SessionOperationKindLaunching, cancelled: new(atomic.Bool)},
+			update: dashboardLifecycleUpdate{sessionID: "failed", failure: &failure, launch: &registeredDashboardSession{}},
 		}})
 		terminal := newDashboardTerminal(120, 40)
 		terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, c.dashboard, nil, nil, false) })

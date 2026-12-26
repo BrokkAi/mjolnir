@@ -1822,21 +1822,16 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 		case store.CreateEndFinished:
 			return createWaitFinished{}
 		case store.CreateEndFailed:
-			// A removed record is coded, so a client offers to launch again
-			// only when no failed session is left to retry or remove.
+			code := core.CreateRecordKeptCode
 			if outcome.Removed {
-				refusal := core.RefusalPrecondition(outcome.Message).WithCode(core.CreateRecordRemovedCode)
-				if outcome.Final {
-					refusal = refusal.Final()
-				}
-				return createWaitFailed{value: refusal}
+				code = core.CreateRecordRemovedCode
 			}
 			if outcome.Final {
 				// The stored text is the refusal's, so a client offers no
 				// retry and says to follow it.
-				return createWaitFailed{value: core.RefusalPrecondition(outcome.Message).Final()}
+				return createWaitFailed{value: core.RefusalPrecondition(outcome.Message).Final(), code: code}
 			}
-			return createWaitFailed{value: errors.New(outcome.Message)}
+			return createWaitFailed{value: errors.New(outcome.Message), code: code}
 		case store.CreateEndUnfinished:
 		}
 		waitStarted := time.Now()
@@ -1897,6 +1892,12 @@ type createWaitFinished struct{}
 
 type createWaitFailed struct {
 	value error
+	// code is how the create failed (core.CreateRecordKeptCode or
+	// core.CreateRecordRemovedCode) when the record says so; empty for a
+	// failure to read the outcome. Only the terminal route answers it: the
+	// phone publishes a refusal's text, and a kept record's text is a raw
+	// error.
+	code string
 }
 
 func (createWaitFinished) isCreateWait() {}

@@ -426,10 +426,21 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 	if !isRemoved {
 		t.Fatalf("a missing session's wait = %#v", removed)
 	}
-	// Only a create that left no record says so, and it stays open to a
-	// retry.
-	if answer := server.ApiFailureFromError(ctx, removed.value); answer.Code == nil || *answer.Code != core.CreateRecordRemovedCode || answer.Final {
+	// The dashboard's route says the failed create left no record, open to
+	// a retry; the error the phone reads carries no create code.
+	terminalAnswer := func(id string) *server.ApiFailure {
+		t.Helper()
+		err := state.TerminalWaitCreateSession(ctx, id)
+		if err == nil {
+			t.Fatalf("the dashboard's wait for %s answered success", id)
+		}
+		return server.ApiFailureFromError(ctx, err)
+	}
+	if answer := terminalAnswer("no-such-session"); answer.Code == nil || *answer.Code != core.CreateRecordRemovedCode || answer.Final {
 		t.Fatalf("a missing session's wait answers %#v, want the removed record's code", answer)
+	}
+	if answer := server.ApiFailureFromError(ctx, removed.value); answer.Code != nil {
+		t.Fatalf("a missing session's wait gives the phone the code %q", *answer.Code)
 	}
 	waiting := func(id string) *core.JoinHandle[createWait] {
 		return core.Spawn(func() createWait { return state.waitCreateOutcome(ctx, id) })
@@ -482,7 +493,10 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 	}
 	// What the HTTP route answers is what the dashboard reads.
 	if answer := server.ApiFailureFromError(ctx, failed.value); client.IsFinalRefusal(failed.value) || answer.Final || answer.Code != nil {
-		t.Fatalf("a failure that is not final, with its record kept, answers %#v (HTTP %#v)", failed.value, answer)
+		t.Fatalf("a failure that is not final answers the phone %#v (HTTP %#v)", failed.value, answer)
+	}
+	if answer := terminalAnswer("wait-fails"); answer.Code == nil || *answer.Code != core.CreateRecordKeptCode || answer.Final || !strings.Contains(answer.Message, "clone refused") {
+		t.Fatalf("a failed create with its record kept answers the dashboard %#v, want the kept record's code", answer)
 	}
 	finalWait, err := failsFinally.Join(ctx)
 	if err != nil {
@@ -495,5 +509,8 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 	answer := server.ApiFailureFromError(ctx, finallyFailed.value)
 	if !client.IsFinalRefusal(finallyFailed.value) || !answer.Final || answer.Message != finalRefusal || answer.Code != nil {
 		t.Fatalf("a finally refused create answers %#v (HTTP %#v), want the final refusal %q", finallyFailed.value, answer, finalRefusal)
+	}
+	if answer := terminalAnswer("wait-fails-finally"); answer.Code == nil || *answer.Code != core.CreateRecordKeptCode || !answer.Final || answer.Message != finalRefusal {
+		t.Fatalf("a finally refused create answers the dashboard %#v, want the kept record's code and the final refusal", answer)
 	}
 }

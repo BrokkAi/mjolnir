@@ -949,7 +949,7 @@ type registeredDashboardSession struct {
 	cancelled               *atomic.Bool
 	// ended is set when the dashboard loop takes the create wait's answer.
 	// Only the loop reads or writes it. A registration applied after the
-	// answer has nothing left to follow, so it records no local operation.
+	// answer neither waits for the feed nor shows "Launching …".
 	ended bool
 	// archiveClaimReleased is set when this launch released its archive
 	// restore's claim, at its registration or its answer, whichever the loop
@@ -2342,27 +2342,14 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 		}
 		c.resolveProjectSources()
 		// The create wait's answer was applied first and has shown how the
-		// launch ended; following it now would leave an operation nothing
-		// ends.
+		// launch ended; "Launching …" would replace it.
 		if registered.ended {
 			return
 		}
-		// A person can start another operation on the row before this is
-		// applied; that operation supersedes the launch's answer and keeps
-		// its own overlay and footer status.
-		if _, busy := c.lifecycleOperations[sessionID]; busy {
-			return
-		}
+		// The daemon owns the launch from here: the feed's create lifecycle
+		// draws its progress and offers its cancellation, as for a launch
+		// another client started. The dashboard only waits for its answer.
 		noticeName := c.sessionNoticeName(sessionID)
-		// A record the feed already shows failed gets no Launching overlay.
-		if record := c.controller.State.Sessions.GetShared(sessionID); record != nil && record.State == core.SessionStateProvisioning {
-			c.dashboard.BeginSessionOperation(sessionID, tui.SessionOperationKindLaunching, nil)
-		}
-		c.lifecycleOperations[sessionID] = &activeLifecycleOperation{
-			cancelled:  registered.cancelled,
-			kind:       tui.SessionOperationKindLaunching,
-			noticeName: noticeName,
-		}
 		action := registered.retryLaunch
 		if create, ok := action.(tui.DashboardActionCreateSession); ok {
 			// Placement already ran, so drop the pre-registration "Choosing a
@@ -2451,10 +2438,9 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 			showSuspensionFailure(c.dashboard, sessionID, message, failure.code, operation)
 		case update.launch != nil:
 			// The daemon's answer says whether the failed launch left its
-			// session; the feed may not show that session yet. Any other
-			// answer leaves it, so the dialog never offers a second launch
-			// beside a failed session.
-			kept := failure.code != core.CreateRecordRemovedCode
+			// session (launchEnded admits no other answer as a failure); the
+			// feed may not show that session yet.
+			kept := failure.code == core.CreateRecordKeptCode
 			switch {
 			case failure.final && kept:
 				c.dashboard.ShowFinalSessionLaunchFailure(message)

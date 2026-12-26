@@ -4055,10 +4055,15 @@ const (
 	SessionFailureFinalLaunch SessionFailureKind = "final_launch"
 )
 
-// CreateRecordRemovedCode is the refusal code of a create wait whose session
-// record no longer exists: the failed launch left no session behind, so a
-// client may offer to launch it again. A failure without it left its record.
-const CreateRecordRemovedCode = "create_record_removed"
+// The codes of a create wait's answer that report how the create failed, read
+// from the session record in the same snapshot. CreateRecordKeptCode: the
+// failed session is left, to retry or remove. CreateRecordRemovedCode: the
+// failed launch left no session, so it may be launched again. An answer with
+// neither code says nothing about how the create ended.
+const (
+	CreateRecordKeptCode    = "create_record_kept"
+	CreateRecordRemovedCode = "create_record_removed"
+)
 
 // Public is whether the failure's text is a sentence the controller
 // composed for the person, safe to publish whatever state the session is in.
