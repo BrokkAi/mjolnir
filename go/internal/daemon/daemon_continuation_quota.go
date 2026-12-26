@@ -243,10 +243,10 @@ func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, st
 // began, so a reply that began earlier can draw after a later one, and an
 // item's Seq advances with every chunk, drawing or not (#3149). The worker
 // records which reply last drew while the turn ran, and that reply is read
-// when it began in the turn. When the worker does not know (an older worker,
-// an unnamed reply) or names a reply that began before the turn, the newest
-// reply to begin in the turn is read. When it knows no reply drew, no reply
-// is read.
+// when it began in the turn and was not written after it ended. Otherwise,
+// or when the worker does not know (an older worker, an unnamed reply), the
+// newest reply to begin in the turn is read. When it knows no reply drew, no
+// reply is read.
 func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
 	turn, found := continuationEndedTurn(snapshot)
 	if !found {
@@ -274,7 +274,8 @@ func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
 			if core.VisibleTextBlank(text) {
 				continue
 			}
-			if item.StableID == named {
+			// Its text after the turn ended cannot be told apart.
+			if item.StableID == named && item.Seq() < turn.CompletedOrdinal {
 				drewLast = text
 			}
 			if newestText == "" || item.Position > newest {

@@ -157,6 +157,10 @@ func TestQuotaResetIsReadFromTheReplyThatDrewLast(t *testing.T) {
 			{"a", "Usage limit reached. Resets in 10s", 3, false}, {"b", "Usage limit reached. Resets in 40s", 4, false},
 			{"a", "\nLater output.", 10, true},
 		}},
+		{name: "the reply that drew last is written after the turn ends", chunks: []orderChunk{
+			{"a", "Working.", 3, false}, {"b", "Usage limit reached.", 4, false},
+			{"a", "\nStill checking.", 6, false}, {"a", "\nResets in 10s", 10, true},
+		}, diagnostic: "Resets in 40s"},
 		{name: "the reply that began last draws nothing", chunks: []orderChunk{
 			{"a", "Usage limit reached. Resets in 40s", 3, false}, {"b", "\n\x1b[0m", 5, false},
 		}},
