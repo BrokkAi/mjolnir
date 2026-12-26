@@ -548,17 +548,6 @@ func wikiRestoreCreateRequest(ctx context.Context, request client.WikiRestoreReq
 	created, err := blocking(ctx, func() (controller.QuickBundleCreation, error) {
 		return controller.CreateBundleFromSources([]string{*project})
 	})
-	// A directory the caller can change is refused; a failure to save the
-	// bundle, or a handoff, keeps its own answer.
-	var invalid controller.QuickBundleFailureInvalidSource
-	if errors.As(err, &invalid) {
-		if refusal, ok := core.RefusalOf(invalid.Value); ok {
-			return client.CreateSessionRequest{}, refusal
-		}
-		return client.CreateSessionRequest{}, core.RefusalUnusablef(
-			"project directory %s is not a Git checkout with a network remote on this machine; choose another project directory",
-			core.RustDebugString(*project)).Wrap(invalid.Value)
-	}
 	if err != nil {
 		return client.CreateSessionRequest{}, fmt.Errorf("find or create a bundle for the restored session's project: %w", err)
 	}

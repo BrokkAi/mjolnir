@@ -3325,6 +3325,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "%s is not a Git repository; choose another directory": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "%s is not a GitHub account or organization name. Write the repository as name or owner/name.": {
       "in": [
         "internal/core/project_picker.go"
@@ -10021,6 +10026,11 @@
     "Git source %s is reachable only from %s, and Move clones from the source. Keep the existing environment on %s for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.": {
       "in": [
         "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Git source has no repository identity": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "Git tracking needs repair": {
@@ -25241,6 +25251,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    "local repository path %s does not exist": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "lock daemon exit waiter: %w": {
       "in": [
         "internal/cli/daemon.go"
@@ -26926,11 +26941,6 @@
         "internal/chat/chat_history.go"
       ]
     },
-    "project directory %s is not a Git checkout with a network remote on this machine; choose another project directory": {
-      "in": [
-        "internal/daemon/daemon_state.go"
-      ]
-    },
     "project directory must be valid UTF-8": {
       "in": [
         "internal/cli/api_commands.go"
@@ -27548,6 +27558,7 @@
     },
     "repository source cannot be empty": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_handlers.go"
       ]
     },
@@ -30622,6 +30633,7 @@
     },
     "use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_handlers.go"
       ]
     },

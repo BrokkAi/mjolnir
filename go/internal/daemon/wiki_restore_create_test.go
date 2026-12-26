@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -191,13 +192,15 @@ func TestRestoreRefusedByAWaitingHandoffRegistersNothingAndItsReplayRegistersOne
 
 // A restore whose project directory the caller can change is refused, so the
 // route answers 400 in the reader's language and the dashboard offers Retry
-// launch; a bundle that cannot be saved is a 500.
+// launch. A directory that cannot be inspected, or a bundle that cannot be
+// saved, is a 500 that keeps its cause.
 func TestRestorePreparationRefusesADirectoryTheCallerCanChange(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
 	project, workspaceID, _ := restoreFixture(t, func(*core.Config, string) {})
 	missing := filepath.Join(project, "missing")
+	plain := t.TempDir()
 	prepare := func(archived, requested *string) (*server.ApiFailure, error) {
 		t.Helper()
 		_, err := wikiRestoreCreateRequest(t.Context(), client.WikiRestoreRequest{
@@ -214,12 +217,17 @@ func TestRestorePreparationRefusesADirectoryTheCallerCanChange(t *testing.T) {
 	}{
 		{"no project directory", nil, nil},
 		{"missing project directory", &project, &missing},
+		{"plain directory", &project, &plain},
 	} {
 		failure, err := prepare(refused.archived, refused.requested)
 		if failure.Status != http.StatusBadRequest || failure.Final || failure.Words.IsZero() {
 			t.Errorf("%s: %v answered %d (final %t, worded %t), want a 400 in the reader's language that can be retried",
 				refused.name, err, failure.Status, failure.Final, !failure.Words.IsZero())
 		}
+	}
+	t.Setenv("PATH", t.TempDir())
+	if failure, err := prepare(&project, nil); failure.Status != http.StatusInternalServerError || !strings.Contains(failure.Message, "git") {
+		t.Errorf("checkout without Git: %v answered %d, want a 500 naming its cause", err, failure.Status)
 	}
 	if err := os.WriteFile(core.ConfigPath(), []byte("not toml ["), 0o600); err != nil {
 		t.Fatal(err)
