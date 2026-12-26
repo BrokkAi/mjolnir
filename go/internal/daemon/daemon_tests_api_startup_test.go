@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -632,14 +633,34 @@ esac
 		_, err := state.failSubagentStart(t.Context(), childID, group, startupRefusalFrom(errors.New(cause)))
 		done <- err
 	}()
-	// The stop waits for the sync to end on its own; it neither cancels it
-	// nor gives up.
-	select {
-	case err := <-done:
-		t.Fatalf("startup rejection finished during a live sync: %v", err)
-	case <-turn.Done():
-		t.Fatal("startup rejection cancelled the live sync")
-	case <-time.After(500 * time.Millisecond):
+	// The stop waits for the sync to end on its own: it neither cancels it
+	// nor gives up, and while it waits its lifecycle holds no daemon handoff
+	// admission, so an upgrade does not wait for the sync.
+	waiting := func() bool {
+		running := withOwner(state, func(owner *runtimeStateOwner) bool {
+			active, ok := owner.lifecycle[childID]
+			return ok && active.kind == lifecycleKindPark && active.isRunning()
+		})
+		return running && !slices.ContainsFunc(core.UpgradeActiveLabels(), func(label string) bool {
+			return strings.HasPrefix(label, "session lifecycle")
+		})
+	}
+	wait := t.Context()
+	if deadline, ok := t.Deadline(); ok {
+		var cancelWait context.CancelFunc
+		wait, cancelWait = context.WithDeadline(wait, deadline.Add(-5*time.Second))
+		defer cancelWait()
+	}
+	for !waiting() {
+		select {
+		case err := <-done:
+			t.Fatalf("startup rejection finished during a live sync: %v", err)
+		case <-turn.Done():
+			t.Fatal("startup rejection cancelled the live sync")
+		case <-wait.Done():
+			t.Fatalf("the stop held daemon handoff admission while it waited for the live sync: %v", core.UpgradeActiveLabels())
+		case <-time.After(time.Millisecond):
+		}
 	}
 	controls, readErr := os.ReadFile(filepath.Join(root, "control.log"))
 	guard.Release()

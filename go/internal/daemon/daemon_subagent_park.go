@@ -322,7 +322,10 @@ func (r *RuntimeState) stopIdleSubagent(ctx context.Context, childSessionID stri
 		// The startup queue owns this retry and reports it, so the lifecycle
 		// does not report each attempt as a failure of its own.
 		result, err = r.runLifecycle(ctx, childSessionID, lifecycleKindPark, func(ctx context.Context, state *RuntimeState, sessionID string, control LifecycleControl, admission core.SessionAdmission) (daemonLifecycleResult, error) {
-			syncExclusion, err := takeFreeSyncSlot(ctx, control.executor(), state.sessionGate().ProjectMemorySyncSlot(sessionID))
+			// The stage-reporting executor is the one that gives up and
+			// retakes this lifecycle's handoff admission.
+			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			syncExclusion, err := takeFreeSyncSlot(ctx, &executor, state.sessionGate().ProjectMemorySyncSlot(sessionID))
 			if err != nil {
 				return nil, core.RetryScheduled(err)
 			}
