@@ -403,12 +403,8 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 		if err != nil {
 			return nil, fmt.Errorf("check recorded target loss: %w", err)
 		}
-		switch classification.(type) {
-		case TargetLossClassificationLost:
-		case TargetLossClassificationReachable:
-			return nil, core.RefusalPreconditionf("The recorded SSH host %s is reachable. Resume this session there.", remoteRawHost(session)).Final()
-		default:
-			return nil, remoteRawRecoveryRefusal(session)
+		if _, lost := classification.(TargetLossClassificationLost); !lost {
+			return nil, remoteRawRecoveryRefusal(session, classification)
 		}
 	}
 	if mirrorSource, isMirror := source.(restoreSourceMirror); isMirror {

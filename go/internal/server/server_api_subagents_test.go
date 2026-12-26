@@ -345,8 +345,8 @@ func (b *fakeSelectionBackend) Transcript(ctx context.Context, sessionID string,
 	return nil, nil
 }
 
-func (b *fakeSelectionBackend) Diff(ctx context.Context, sessionID string, options DiffOptions) (string, error) {
-	return "", ExportErrorRefused{Message: "not used in this test"}
+func (b *fakeSelectionBackend) Diff(ctx context.Context, sessionID string, options DiffOptions, direct bool) (InnerResult[string, PreflightFailureController], error) {
+	return InnerResult[string, PreflightFailureController]{}, ExportErrorRefused{Message: "not used in this test"}
 }
 
 func (b *fakeSelectionBackend) ReadContextFile(ctx context.Context, sessionID, path string) ([]byte, error) {
@@ -356,20 +356,20 @@ func (b *fakeSelectionBackend) ReadContextFile(ctx context.Context, sessionID, p
 	return []byte("unselected\nselected\nevidence\nunselected\n"), nil
 }
 
-func (b *fakeSelectionBackend) ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
-	return checkpoint.FetchedPath{}, ExportErrorRefused{Message: "not used in this test"}
+func (b *fakeSelectionBackend) ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode, direct bool) (InnerResult[checkpoint.FetchedPath, PreflightFailureController], error) {
+	return InnerResult[checkpoint.FetchedPath, PreflightFailureController]{}, ExportErrorRefused{Message: "not used in this test"}
 }
 
-func (b *fakeSelectionBackend) PushBranch(ctx context.Context, sessionID, branch string) (PushedBranch, error) {
-	return PushedBranch{}, ExportErrorRefused{Message: "not used in this test"}
+func (b *fakeSelectionBackend) PushBranch(ctx context.Context, sessionID, branch string, direct bool) (InnerResult[PushedBranch, PreflightFailureController], error) {
+	return InnerResult[PushedBranch, PreflightFailureController]{}, ExportErrorRefused{Message: "not used in this test"}
 }
 
-func (b *fakeSelectionBackend) ExportPatch(ctx context.Context, sessionID string) (ExportPatch, error) {
-	return ExportPatch{}, ExportErrorRefused{Message: "not used in this test"}
+func (b *fakeSelectionBackend) ExportPatch(ctx context.Context, sessionID string, direct bool) (InnerResult[ExportPatch, PreflightFailureController], error) {
+	return InnerResult[ExportPatch, PreflightFailureController]{}, ExportErrorRefused{Message: "not used in this test"}
 }
 
-func (b *fakeSelectionBackend) Bundle(ctx context.Context, sessionID string) (BundleExport, error) {
-	return BundleExport{}, ExportErrorRefused{Message: "not used in this test"}
+func (b *fakeSelectionBackend) Bundle(ctx context.Context, sessionID string, direct bool) (InnerResult[BundleExport, PreflightFailureController], error) {
+	return InnerResult[BundleExport, PreflightFailureController]{}, ExportErrorRefused{Message: "not used in this test"}
 }
 
 // pct is `Some(remaining)`.

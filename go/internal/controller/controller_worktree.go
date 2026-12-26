@@ -1353,7 +1353,13 @@ type rawToWorkspaceConversion struct {
 	retire *core.ManagedWorktree
 }
 
-func remoteRawRecoveryRefusal(session *core.SessionRecord) core.Refusal {
+// remoteRawRecoveryRefusal answers a Resume onto another target of a remote
+// raw checkout whose host loss is not confirmed. Resume and its preflight both
+// answer with it, so a reachable host gets the same words from each.
+func remoteRawRecoveryRefusal(session *core.SessionRecord, classification TargetLossClassification) core.Refusal {
+	if _, reachable := classification.(TargetLossClassificationReachable); reachable {
+		return core.RefusalPreconditionf("The recorded SSH host %s is reachable. Resume this session there.", remoteRawHost(session)).Final()
+	}
 	return core.RefusalPreconditionf("Loss of SSH host %s is unconfirmed. Restore access and resume this session there.", remoteRawHost(session)).Final()
 }
 

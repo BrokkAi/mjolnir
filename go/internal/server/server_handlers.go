@@ -223,7 +223,11 @@ func compareChildKey(a, b childCursor) int {
 	return strings.Compare(a.ID, b.ID)
 }
 
-func viewerSuspendedMatchesSearch(row *ViewerSession, needle string) bool {
+// viewerSuspendedMatchesSearch is whether the session, as a reader of
+// language reads it in its row and its detail (shownIn), holds needle.
+func viewerSuspendedMatchesSearch(session *ViewerSession, needle string, language l10n.Localizer) bool {
+	shown := session.shownIn(language, false)
+	row := &shown
 	matches := func(value string) bool { return strings.Contains(strings.ToLower(value), needle) }
 	for _, value := range []string{row.Title, row.ID, row.ProjectLabel, row.DisplayLocation, row.TargetID, string(row.Lifecycle), row.State, row.Activity} {
 		if matches(value) {
@@ -335,6 +339,7 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 		return nil, newApiError(http.StatusInternalServerError, "could not read viewer sessions") //l10n:ignore internal API query or server failure
 	}
 	snapshot := views.Current
+	language := requestLocalizer(ctx)
 	rows := []*ViewerSession{}
 	var feedScope browserFeedScope
 	includeExcludedChildren := false
@@ -353,12 +358,12 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 				include = viewerStoppedRoot(row)
 			}
 			if include {
-				if search == "" || viewerSuspendedMatchesSearch(row, search) {
+				if search == "" || viewerSuspendedMatchesSearch(row, search, language) {
 					rows = append(rows, row)
 				}
 				continue
 			}
-			if includeExcludedChildren && row.SubagentParentID != nil && !feedScope.includes(row.ID) && viewerSuspendedMatchesSearch(row, search) {
+			if includeExcludedChildren && row.SubagentParentID != nil && !feedScope.includes(row.ID) && viewerSuspendedMatchesSearch(row, search, language) {
 				rows = append(rows, row)
 			}
 		}
@@ -378,7 +383,7 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 	} else {
 		parent, ok := snapshot.Sessions.Get(parentID)
 		if !ok {
-			return nil, apiErrorNotFound(requestLocalizer(ctx).T("Session not found"))
+			return nil, apiErrorNotFound(language.T("Session not found"))
 		}
 		reviewerSet := make(map[string]struct{}, len(parent.ReviewerSessionIDs))
 		for _, id := range parent.ReviewerSessionIDs {
@@ -449,7 +454,7 @@ func viewerSessions(ctx context.Context, state *serverState, r *http.Request) (*
 	projected := make([]any, 0, len(emit))
 	interned := map[string]any{}
 	for _, row := range emit {
-		wire, err := WireRowOf(row, requestLocalizer(ctx))
+		wire, err := WireRowOf(row, language)
 		if err != nil {
 			return nil, err
 		}

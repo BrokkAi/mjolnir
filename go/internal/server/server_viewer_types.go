@@ -917,7 +917,7 @@ type ViewerSession struct {
 	LaunchErrorKind core.SessionFailureKind `json:"launch_error_kind,omitempty" serde:"default"`
 	// LaunchErrorWords is LaunchError in pieces, when the controller made it
 	// in pieces: each delivery words it in the language of the client it
-	// goes to (LaunchErrorIn). Not on the wire.
+	// goes to (shownIn). Not on the wire.
 	LaunchErrorWords *l10n.Message `json:"-"`
 	// StorageProblem is "disk full: precision-3260 has 0 B free on / ..."
 	// while the disk this session's target writes to is full. The daemon's
@@ -925,7 +925,7 @@ type ViewerSession struct {
 	StorageProblem *string `json:"storage_problem,omitempty" serde:"default"`
 	// Preview is the newest lines of the session's conversation, in
 	// English. Each delivery words them in the language of the client it
-	// goes to, from PreviewEntries (client.PreviewLines), which are not on
+	// goes to, from PreviewEntries (shownIn), which are not on
 	// the wire.
 	Preview          []string                         `json:"preview,omitempty" serde:"default"`
 	PreviewEntries   []*client.BrowserTranscriptEntry `json:"-"`
@@ -1564,19 +1564,30 @@ func clonePointer[T any](value *T) *T {
 	return &copied
 }
 
-// LaunchErrorIn is LaunchError in l's language, when it was made in pieces.
-func (s *ViewerSession) LaunchErrorIn(l l10n.Localizer) (string, bool) {
-	if s.LaunchError == nil || s.LaunchErrorWords == nil {
-		return "", false
+// shownIn is the session as a reader of l's language reads it: its pending
+// questions, its card's question, its review, its launch error when it was
+// made in pieces and, unless summary, its preview are worded in l. A summary
+// row does not carry the preview, so it is not worded for one, and a row
+// that does not hold the entries Preview was made from has only Preview.
+// Every delivery of a row and every search over rows reads this one answer,
+// so a reader finds a session by the words they see.
+func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
+	shown := *s
+	shown.PendingElicitations = core.ElicitationsIn(s.PendingElicitations, l)
+	if !summary && s.PreviewEntries != nil {
+		shown.Preview = client.PreviewLines(s.PreviewEntries, l)
 	}
-	return s.LaunchErrorWords.In(l), true
-}
-
-// PreviewIn is Preview as a reader of l's language reads it. A row that does
-// not hold the entries Preview was made from has only Preview.
-func (s *ViewerSession) PreviewIn(l l10n.Localizer) []string {
-	if s.PreviewEntries == nil {
-		return s.Preview
+	if card := s.NotificationCard; card != nil {
+		worded := card.In(l)
+		shown.NotificationCard = &worded
 	}
-	return client.PreviewLines(s.PreviewEntries, l)
+	if s.TurnReview != nil {
+		worded := s.TurnReview.In(l)
+		shown.TurnReview = &worded
+	}
+	if s.LaunchError != nil && s.LaunchErrorWords != nil {
+		worded := s.LaunchErrorWords.In(l)
+		shown.LaunchError = &worded
+	}
+	return shown
 }

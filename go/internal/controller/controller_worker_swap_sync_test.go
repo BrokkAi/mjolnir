@@ -25,12 +25,27 @@ type syncSwapExecutor struct {
 	unheld   bool
 	// cancelAfterSync cancels the operation once the wait for the sync is over.
 	cancelAfterSync bool
-	cancelled       atomic.Bool
+	// cancelAtSwap cancels the operation when a suspend upgrade takes its
+	// worker swap, after the sync wait and the interrupt and before the idle
+	// reservation.
+	cancelAtSwap bool
+	syncHeld     atomic.Bool
+	cancelled    atomic.Bool
+}
+
+func (e *syncSwapExecutor) BeginResumableWork() error {
+	if e.cancelAtSwap && e.syncHeld.Load() {
+		e.cancelled.Store(true)
+	}
+	return e.suspendHandoffExecutor.BeginResumableWork()
 }
 
 func (e *syncSwapExecutor) EndResumableWork(label string) error {
-	if e.cancelAfterSync && label == syncHeldAdmissionLabel {
-		e.cancelled.Store(true)
+	if label == syncHeldAdmissionLabel {
+		e.syncHeld.Store(true)
+		if e.cancelAfterSync {
+			e.cancelled.Store(true)
+		}
 	}
 	return e.suspendHandoffExecutor.EndResumableWork(label)
 }
@@ -182,4 +197,40 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 		// The slot is free again for the sync that the restart cancelled.
 		requireNoError(t, slot.WaitAvailable(ctx))
 	})
+	// A cancel that arrives after the interrupt and before the swap is
+	// accepted stops it before acceptance, with nothing changed or held.
+	for _, interrupt := range []bool{false, true} {
+		t.Run(fmt.Sprintf("suspend upgrade cancelled after the interrupt, interrupt=%v", interrupt), func(t *testing.T) {
+			executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, "")}, syncs: slot, cancelAtSwap: true}
+			requireNoError(t, executor.EndResumableWork("lifecycle"))
+			defer func() { requireNoError(t, executor.BeginResumableWork()) }()
+			admission := store.SessionAdmission(id)
+			defer admission.Release()
+			_, err := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
+				return struct{}{}, controller.upgradeSessionWorkerForSuspend(ctx, &admission, id, executor, &channels.Control, interrupt, func() { t.Error("accepted a cancelled worker upgrade") })(ctx)
+			})
+			pending, loadErr := store.LoadWorkerRestart(id)
+			requireNoError(t, loadErr)
+			if pending != nil {
+				// Retired here so that one failure does not refuse the next case.
+				owner, err := store.WorkerPermitAcquire(ctx, id, &admission)
+				requireNoError(t, err)
+				requireNoError(t, store.FinishWorkerRestart(owner.Scope(ctx), id, pending.OperationID))
+				owner.Release()
+			}
+			if !executor.cancelled.Load() || !errors.Is(err, core.ErrOperationCancelled) || executor.stops != 0 || pending != nil {
+				t.Fatalf("cancelled=%v: a cancelled worker upgrade returned %v, stopped the worker %d times and left a restart intent = %v", executor.cancelled.Load(), err, executor.stops, pending != nil)
+			}
+			requireNoError(t, slot.WaitAvailable(ctx))
+			// The idle reservation was given back: the worker can be reserved again.
+			handle, err := channels.Control.WaitForSession(ctx, id, upgradeLeaseTimeout)
+			requireNoError(t, err)
+			lease, acquired, err := idleWorkspaceLeaseAcquireForReplacement(ctx, &admission, handle, controller.State.Sessions.GetShared(id).HarnessKind, core.WorkerReplacementOther)
+			requireNoError(t, err)
+			if !acquired {
+				t.Fatal("the worker could not be reserved after the cancelled upgrade")
+			}
+			requireNoError(t, lease.Release(ctx))
+		})
+	}
 }

@@ -378,9 +378,9 @@ type FakeBackend struct {
 	// wakeInput answers EnsureSessionAwakeForInput; nil parks nothing.
 	wakeInput func(ctx context.Context, sessionID string) (func(), error)
 	// controllerAnswer answers ProjectCatalog, ContainerUpgradePreview,
-	// ResolveSuspendBlockers, SuspendPreflight and WriteFile with failure or
-	// err, or with each one's value when both are nil; nil answers as each
-	// does without it.
+	// ResolveSuspendBlockers, SuspendPreflight, WriteFile, Diff, ReadFile,
+	// PushBranch, ExportPatch and Bundle with failure or err, or with each
+	// one's value when both are nil; nil answers as each does without it.
 	controllerAnswer func(direct bool) (failure *PreflightFailureController, err error)
 	// projectCatalog, when set and controllerAnswer is nil, is the view
 	// ProjectCatalog answers with every time, sharing its slices as the
@@ -596,6 +596,15 @@ func fakeControllerAnswer[T any](answer func(direct bool) (*PreflightFailureCont
 		return InnerResult[T, PreflightFailureController]{}, err
 	case failure != nil:
 		return InnerErr[T](*failure), nil
+	}
+	return InnerOk[T, PreflightFailureController](value), nil
+}
+
+// fakeExportAnswer is an export's value or error as a request answers it
+// that reads every failure itself.
+func fakeExportAnswer[T any](value T, err error) (InnerResult[T, PreflightFailureController], error) {
+	if err != nil {
+		return InnerResult[T, PreflightFailureController]{}, err
 	}
 	return InnerOk[T, PreflightFailureController](value), nil
 }
@@ -965,7 +974,14 @@ func (b *FakeBackend) Transcript(ctx context.Context, sessionID string, afterSeq
 	return &page, nil
 }
 
-func (b *FakeBackend) Diff(ctx context.Context, sessionID string, options DiffOptions) (string, error) {
+func (b *FakeBackend) Diff(ctx context.Context, sessionID string, options DiffOptions, direct bool) (InnerResult[string, PreflightFailureController], error) {
+	if b.controllerAnswer != nil {
+		return fakeControllerAnswer(b.controllerAnswer, direct, "")
+	}
+	return fakeExportAnswer(b.answerDiff(options))
+}
+
+func (b *FakeBackend) answerDiff(options DiffOptions) (string, error) {
 	b.diffOptions.Add(options)
 	if b.diffFails {
 		return "", ExportErrorFailed{Err: errors.New("git exploded")}
@@ -976,7 +992,14 @@ func (b *FakeBackend) Diff(ctx context.Context, sessionID string, options DiffOp
 	return *b.diff, nil
 }
 
-func (b *FakeBackend) ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
+func (b *FakeBackend) ReadFile(ctx context.Context, sessionID, path string, mode checkpoint.FetchMode, direct bool) (InnerResult[checkpoint.FetchedPath, PreflightFailureController], error) {
+	if b.controllerAnswer != nil {
+		return fakeControllerAnswer(b.controllerAnswer, direct, checkpoint.FetchedPath{})
+	}
+	return fakeExportAnswer(b.answerReadFile(ctx, path, mode))
+}
+
+func (b *FakeBackend) answerReadFile(ctx context.Context, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
 	b.filePaths.Add(fakeFilePath{Path: path, Mode: mode})
 	if b.filePending {
 		<-ctx.Done()
@@ -1011,11 +1034,7 @@ func (b *FakeBackend) WriteFile(ctx context.Context, sessionID, path string, bod
 	if b.controllerAnswer != nil {
 		return fakeControllerAnswer(b.controllerAnswer, direct, uint64(0))
 	}
-	written, err := b.writeFile(path, body, expectedLen, overwrite)
-	if err != nil {
-		return InnerResult[uint64, PreflightFailureController]{}, err
-	}
-	return InnerOk[uint64, PreflightFailureController](written), nil
+	return fakeExportAnswer(b.writeFile(path, body, expectedLen, overwrite))
 }
 
 func (b *FakeBackend) writeFile(path string, body UploadBody, expectedLen *uint64, overwrite bool) (uint64, error) {
@@ -1066,7 +1085,14 @@ func (b *FakeBackend) writeFile(path string, body UploadBody, expectedLen *uint6
 	return uint64(len(content)), nil
 }
 
-func (b *FakeBackend) PushBranch(ctx context.Context, sessionID, branch string) (PushedBranch, error) {
+func (b *FakeBackend) PushBranch(ctx context.Context, sessionID, branch string, direct bool) (InnerResult[PushedBranch, PreflightFailureController], error) {
+	if b.controllerAnswer != nil {
+		return fakeControllerAnswer(b.controllerAnswer, direct, PushedBranch{})
+	}
+	return fakeExportAnswer(b.answerPushBranch(branch))
+}
+
+func (b *FakeBackend) answerPushBranch(branch string) (PushedBranch, error) {
 	if b.targetAccessMissing {
 		return PushedBranch{}, missingTargetAccessError()
 	}
@@ -1120,7 +1146,14 @@ func asciiLower(text string) string {
 	}, text)
 }
 
-func (b *FakeBackend) ExportPatch(ctx context.Context, sessionID string) (ExportPatch, error) {
+func (b *FakeBackend) ExportPatch(ctx context.Context, sessionID string, direct bool) (InnerResult[ExportPatch, PreflightFailureController], error) {
+	if b.controllerAnswer != nil {
+		return fakeControllerAnswer(b.controllerAnswer, direct, ExportPatch{})
+	}
+	return fakeExportAnswer(b.answerExportPatch(ctx, sessionID))
+}
+
+func (b *FakeBackend) answerExportPatch(ctx context.Context, sessionID string) (ExportPatch, error) {
 	b.patchRequests.Add(sessionID)
 	if b.patchPending != nil {
 		<-ctx.Done()
@@ -1133,7 +1166,14 @@ func (b *FakeBackend) ExportPatch(ctx context.Context, sessionID string) (Export
 	return *b.patch, nil
 }
 
-func (b *FakeBackend) Bundle(ctx context.Context, sessionID string) (BundleExport, error) {
+func (b *FakeBackend) Bundle(ctx context.Context, sessionID string, direct bool) (InnerResult[BundleExport, PreflightFailureController], error) {
+	if b.controllerAnswer != nil {
+		return fakeControllerAnswer(b.controllerAnswer, direct, BundleExport{})
+	}
+	return fakeExportAnswer(b.answerBundle(ctx, sessionID))
+}
+
+func (b *FakeBackend) answerBundle(ctx context.Context, sessionID string) (BundleExport, error) {
 	b.bundleRequests.Add(sessionID)
 	if b.bundlePending != nil {
 		<-ctx.Done()

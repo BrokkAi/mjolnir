@@ -217,7 +217,7 @@ func (a *ApiBackend) executeFetch(ctx context.Context, parentSessionID string, a
 			return decodeSavedFetch(output)
 		}
 	}
-	fetched, err := a.ReadFile(ctx, targetID, path, mode)
+	fetched, err := a.readFile(ctx, targetID, path, mode)
 	if err != nil {
 		return nil, exportFailure(err)
 	}
