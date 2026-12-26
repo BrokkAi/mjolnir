@@ -260,6 +260,33 @@ describe('elicitation companion roles', () => {
     });
   });
 
+  it('never draws an option value as its label, and still answers with the raw value', async () => {
+    // The daemon labels an untitled option with its value drawn; a title left
+    // empty (both were controls only) or only the marker must not bring the
+    // raw value back as the label.
+    const dirty = '\u001b]0;VALUE-PAYLOAD\u0007pick\u202e';
+    const fetchMock = renderOne([
+      {
+        id: 'q',
+        title: 'Question',
+        kind: 'single_select',
+        required: false,
+        options: [
+          { value: dirty, title: '' },
+          { value: `${dirty}2`, title: '(Recommended)' },
+        ],
+      },
+    ]);
+
+    expect(document.body.textContent).not.toContain('VALUE-PAYLOAD');
+    expect(screen.getByRole('radio', { name: /\(Recommended\)/ })).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('radio')[0]);
+    fireEvent.click(screen.getByRole('button', { name: /Confirm selection/ }));
+
+    await waitFor(() => expect(actionCalls(fetchMock.calls)).toHaveLength(1));
+    expect(actionCalls(fetchMock.calls)[0]).toMatchObject({ response: { action: 'accept', content: { q: dirty } } });
+  });
+
   it('reveals a Detail companion only for its option and sends it with that option', async () => {
     const fetchMock = renderOne([
       {
