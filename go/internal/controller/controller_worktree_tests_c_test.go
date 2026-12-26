@@ -1301,9 +1301,23 @@ func checkTheBranchInUseCheckAgreesWithGitOnWorktreeStates(t *testing.T, target 
 		name  string
 		files map[string]string
 		setup func(t *testing.T, repository string)
+		// branch makes the branch to check, held when nil.
+		branch func(t *testing.T, repository string) string
 		// gitAllows is set where the check keeps a branch that Git would
-		// delete: a head-name file ending in CRLF, which Git never writes.
+		// delete: a head-name file ending in CRLF, which Git never writes, or a
+		// commit prefix shorter than the one Git makes.
 		gitAllows bool
+	}
+	// A bisect started on a detached HEAD holds the commit, which Git shortens
+	// to a name of its own choosing.
+	bisectFromCommit := func(name func(repository, commit string) string) func(t *testing.T, repository string) string {
+		return func(t *testing.T, repository string) string {
+			commit := store.TestGit(repository, []string{"rev-parse", "HEAD"})
+			requireNoError(t, os.WriteFile(filepath.Join(repository, other, "BISECT_START"), []byte(commit+"\n"), 0o644))
+			branch := name(repository, commit)
+			store.TestGit(repository, []string{"branch", branch})
+			return branch
+		}
 	}
 	states := []state{
 		{name: "merge rebase", files: map[string]string{other + "rebase-merge/head-name": held}},
@@ -1324,6 +1338,17 @@ func checkTheBranchInUseCheckAgreesWithGitOnWorktreeStates(t *testing.T, target 
 		}},
 		{name: "stray file among registrations", files: map[string]string{".git/worktrees/stray": "", other + "rebase-merge/head-name": held}},
 		{name: "CRLF head-name", files: map[string]string{other + "rebase-merge/head-name": "refs/heads/held\r\n"}, gitAllows: true},
+		{name: "bisect of a commit whose short name is a branch", files: map[string]string{other + "BISECT_LOG": bisectLog},
+			branch: bisectFromCommit(func(repository, _ string) string {
+				return store.TestGit(repository, []string{"rev-parse", "--short", "HEAD"})
+			})},
+		{name: "bisect of a commit with a 4-digit prefix as a branch", files: map[string]string{other + "BISECT_LOG": bisectLog},
+			branch: bisectFromCommit(func(_, commit string) string { return commit[:4] }), gitAllows: true},
+		{name: "registrations folder is a file", files: map[string]string{other + "rebase-merge/head-name": held},
+			setup: func(t *testing.T, repository string) {
+				requireNoError(t, os.RemoveAll(filepath.Join(repository, ".git/worktrees")))
+				requireNoError(t, os.WriteFile(filepath.Join(repository, ".git/worktrees"), nil, 0o644))
+			}},
 	}
 	if runtime.GOOS != "windows" {
 		states = append(states,
@@ -1351,14 +1376,18 @@ func checkTheBranchInUseCheckAgreesWithGitOnWorktreeStates(t *testing.T, target 
 			if state.setup != nil {
 				state.setup(t, repository)
 			}
-			worktree := core.ManagedWorktree{SourceRepository: repository, Branch: "held", Target: target}
+			branch := "held"
+			if state.branch != nil {
+				branch = state.branch(t, repository)
+			}
+			worktree := core.ManagedWorktree{SourceRepository: repository, Branch: branch, Target: target}
 			inUse, err := managedWorktreeBranchIsCheckedOut(core.ProcessExecutor{}, &worktree)
 			requireNoError(t, err)
-			deletion := exec.Command("git", "-C", repository, "branch", "-D", "held")
+			deletion := exec.Command("git", "-C", repository, "branch", "-D", branch)
 			output, err := core.RunWithInput(deletion, nil)
 			requireNoError(t, err)
 			refused := !output.Status.Success()
-			if refused != branchExists(repository, "held") {
+			if refused != branchExists(repository, branch) {
 				t.Fatalf("git branch -D: %s", output.Stderr)
 			}
 			if inUse != (refused || state.gitAllows) {

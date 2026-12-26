@@ -235,17 +235,16 @@ func ReadWorktreeGitDirsOnManagedTarget(executor core.CommandExecutor, target co
 // followed by the file's content for f:. Only a gitdir file names its
 // checkout, and the main worktree has none.
 //
-// Git removes these files when an operation ends, and a whole registration
-// when a worktree is removed, so each file is read first and called missing
-// only when absent finds nothing there.
-const worktreeGitDirsScript = `fail_when_hidden() {
-` + failWhenHiddenScript + `}
-# Whether nothing is at $1. It exits when that cannot be known.
-absent() {
-	if [ -e "$1" ] || [ -L "$1" ]; then return 1; fi
-	if (fail_when_hidden "$1"); then return 0; fi
-	# fail_when_hidden also refuses a path that appears while it looks.
-	if [ -e "$1" ] || [ -L "$1" ]; then return 1; fi
+// Git removes and creates these files as operations start and end, and a
+// whole registration with its worktree, so nothing is looked at before it is
+// read: each read decides from its own error whether the path is missing.
+const worktreeGitDirsScript = `# $1 is what a failed LC_ALL=C ls or cat printed. Only a missing path is
+# not an error.
+missing() {
+	case $1 in
+	*': No such file or directory' | *': Not a directory') return 0 ;;
+	esac
+	printf '%s\n' "$1" >&2
 	exit 2
 }
 state() {
@@ -255,13 +254,17 @@ state() {
 		path=$git_dir/${entry#?:}
 		case $entry in
 		m:*)
-			absent "$path" || printf '%s\0' "$entry"
+			if problem=$(LC_ALL=C ls -dL -- "$path" 2>&1); then
+				printf '%s\0' "$entry"
+			else
+				missing "$problem"
+			fi
 			;;
 		f:*)
-			if content=$(cat -- "$path" && printf x); then
+			if content=$(LC_ALL=C cat -- "$path" 2>&1 && printf x); then
 				printf '%s\0%s\0' "$entry" "${content%x}"
-			elif ! absent "$path"; then
-				exit 1
+			else
+				missing "$content"
 			fi
 			;;
 		esac
@@ -272,20 +275,20 @@ shift
 printf 'D\0\0'
 state "$common" "$@"
 registrations=$common/worktrees
-if absent "$registrations" || [ ! -d "$registrations" ]; then exit 0; fi
-if [ ! -r "$registrations" ] || [ ! -x "$registrations" ]; then
-	if absent "$registrations"; then exit 0; fi
-	printf '%s: this directory cannot be listed\n' "$registrations" >&2
-	exit 2
-fi
-for registration in "$registrations"/* "$registrations"/.*; do
-	case ${registration##*/} in
-	. | ..) continue ;;
-	esac
-	if absent "$registration" || [ ! -d "$registration" ]; then continue; fi
-	printf 'D\0%s\0' "${registration##*/}"
-	state "$registration" "$@" f:gitdir
-done`
+# A pattern matches nothing in a folder that cannot be read, so the folder is
+# listed once first. A pattern that matches nothing stays as it is and names
+# a registration with no gitdir file, which is not a worktree.
+if problem=$(LC_ALL=C ls -A -- "$registrations/" 2>&1 >/dev/null); then
+	for registration in "$registrations"/* "$registrations"/.*; do
+		case ${registration##*/} in
+		. | ..) continue ;;
+		esac
+		printf 'D\0%s\0' "${registration##*/}"
+		state "$registration" "$@" f:gitdir
+	done
+else
+	missing "$problem"
+fi`
 
 // GitDirsOnManagedTarget is every Git directory at or below root, relative to
 // root, which can be absent. Git reads HEAD as a file, so a directory that holds

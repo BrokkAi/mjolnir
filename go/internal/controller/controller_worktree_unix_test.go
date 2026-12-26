@@ -368,23 +368,33 @@ func TestTheBranchInUseCheckOnAnSSHHostAgreesWithGitOnWorktreeStates(t *testing.
 	checkTheBranchInUseCheckAgreesWithGitOnWorktreeStates(t, SSHWorktreeTarget())
 }
 
-// Git removes an operation's files when it ends, and a registration when its
-// worktree is removed, at any moment of a scan of an SSH host. What is there
-// and cannot be read still fails the scan.
+// Git removes and creates an operation's files as it ends and starts, and
+// removes a registration with its worktree, at any moment of a scan of an SSH
+// host. What is there and cannot be read still fails the scan.
 func TestTheWorktreeStateScanOnAnSSHHostSkipsWhatGitRemovesAndRefusesWhatItCannotRead(t *testing.T) {
 	realCat, err := exec.LookPath("cat")
 	requireNoError(t, err)
+	const remove = `rm -rf -- "$target"; exec "$real" "$@"`
 	for _, test := range []struct {
 		name string
-		// vanish is removed just before cat reads it or a file below it.
-		vanish string
-		// unreadable gets mode 0.
+		// When cat reads target, a path in the worktrees folder, or a file
+		// below it, it runs action instead, with $real the real cat.
+		target, action string
+		// unreadable, a path in the worktrees folder, gets mode.
 		unreadable string
+		mode       os.FileMode
+		// released is whether a-other's state is gone after the scan.
+		released, fails bool
 	}{
-		{name: "an operation file Git removes", vanish: "a-other/rebase-merge/head-name"},
-		{name: "a registration Git removes", vanish: "a-other"},
-		{name: "an operation file that cannot be read", unreadable: "a-other/rebase-merge/head-name"},
-		{name: "a registration that cannot be searched", unreadable: "a-other"},
+		{name: "an operation file Git removes", target: "a-other/rebase-merge/head-name", action: remove, released: true},
+		{name: "a registration Git removes", target: "a-other", action: remove, released: true},
+		{name: "an operation file Git creates", target: "a-other/rebase-apply/head-name",
+			action: `"$real" "$@" && exit; status=$?; mkdir -p -- "${target%/*}"; echo refs/heads/a-other >"$target"; exit "$status"`},
+		{name: "an operation file that fails as it is read", target: "a-other/rebase-merge/head-name",
+			action: `printf 'cat: %s: Input/output error\n' "$target" >&2; rm -f -- "$target"; exit 1`, fails: true},
+		{name: "an operation file that cannot be read", unreadable: "a-other/rebase-merge/head-name", fails: true},
+		{name: "a registration that cannot be searched", unreadable: "a-other", fails: true},
+		{name: "a registrations folder that cannot be listed", unreadable: ".", mode: 0o300, fails: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			repository := CommittedRepository(t)
@@ -397,14 +407,14 @@ func TestTheWorktreeStateScanOnAnSSHHostSkipsWhatGitRemovesAndRefusesWhatItCanno
 				requireNoError(t, os.WriteFile(headName, []byte("refs/heads/"+name+"\n"), 0o644))
 			}
 			var executor core.CommandExecutor = core.ProcessExecutor{}
-			if test.vanish != "" {
+			if test.target != "" {
 				runSSHOnThisComputer(t)
-				vanish := filepath.Join(common, "worktrees", test.vanish)
 				programs := t.TempDir()
 				requireNoError(t, os.WriteFile(filepath.Join(programs, "cat"), []byte("#!/bin/sh\n"+
+					"real='"+realCat+"' target='"+filepath.Join(common, "worktrees", test.target)+"'\n"+
 					"for path; do :; done\n"+
-					"case $path in '"+vanish+"' | '"+vanish+"'/*) rm -rf -- '"+vanish+"' ;; esac\n"+
-					"exec '"+realCat+"' \"$@\"\n"), 0o755))
+					"case $path in \"$target\" | \"$target\"/*) ;; *) exec \"$real\" \"$@\" ;; esac\n"+
+					test.action+"\n"), 0o755))
 				t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
 			} else {
 				if os.Geteuid() == 0 {
@@ -416,27 +426,24 @@ func TestTheWorktreeStateScanOnAnSSHHostSkipsWhatGitRemovesAndRefusesWhatItCanno
 					}))
 				}
 				unreadable := filepath.Join(common, "worktrees", test.unreadable)
-				requireNoError(t, os.Chmod(unreadable, 0))
+				requireNoError(t, os.Chmod(unreadable, test.mode))
 				t.Cleanup(func() { _ = os.Chmod(unreadable, 0o755) })
 				executor = unprivilegedExecutor{home: t.TempDir()}
 			}
 
 			dirs, err := targets.ReadWorktreeGitDirsOnManagedTarget(executor, SSHWorktreeTarget(), common, "scan the worktrees")
-			if test.unreadable != "" {
+			if test.fails {
 				if err == nil {
 					t.Fatal("the scan read past a file it could not read")
 				}
 				return
 			}
 			requireNoError(t, err)
-			if _, err := os.Lstat(filepath.Join(common, "worktrees", test.vanish)); !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("%s was not removed during the scan: %v", test.vanish, err)
-			}
-			if held := core.WorktreeGitDirsHolding(dirs, "refs/heads/a-other"); len(held) != 0 {
-				t.Errorf("the removed state still holds its branch: %+v", held)
+			if held := core.WorktreeGitDirsHolding(dirs, "refs/heads/a-other"); (len(held) == 0) != test.released {
+				t.Errorf("a-other holds its branch: %+v", held)
 			}
 			if held := core.WorktreeGitDirsHolding(dirs, "refs/heads/z-kept"); len(held) != 1 {
-				t.Errorf("the scan stopped at the removed state: %+v", dirs)
+				t.Errorf("the scan stopped early: %+v", dirs)
 			}
 		})
 	}

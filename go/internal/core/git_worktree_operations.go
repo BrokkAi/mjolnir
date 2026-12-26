@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 )
@@ -56,59 +55,69 @@ func WorktreeGitDirsHolding(dirs []WorktreeGitDir, ref string) []WorktreeGitDir 
 		if dir.Linked && len(dir.GitDirFile) == 0 {
 			continue
 		}
-		if slices.Contains(dir.heldBranches(), ref) {
+		if dir.holds(ref) {
 			holding = append(holding, dir)
 		}
 	}
 	return holding
 }
 
-// heldBranches reads the state as wt_status_check_rebase,
-// wt_status_check_bisect and sequencer_get_update_refs_state in Git do.
-func (d *WorktreeGitDir) heldBranches() []string {
-	var held []string
-	add := func(name string) {
-		if ref, ok := gitOperationBranch(string(d.Files[name])); ok {
-			held = append(held, ref)
-		}
+// holds reads the state as wt_status_check_rebase, wt_status_check_bisect and
+// sequencer_get_update_refs_state in Git do.
+func (d *WorktreeGitDir) holds(ref string) bool {
+	held := func(name string) bool {
+		return gitOperationHolds(string(d.Files[name]), ref)
 	}
 	// `git am` also keeps its state in rebase-apply, and is on no branch.
-	if _, am := d.Files["rebase-apply/applying"]; !am {
-		add("rebase-apply/head-name")
+	if _, am := d.Files["rebase-apply/applying"]; !am && held("rebase-apply/head-name") {
+		return true
 	}
-	add("rebase-merge/head-name")
-	if _, bisecting := d.Files["BISECT_LOG"]; bisecting {
-		add("BISECT_START")
+	if held("rebase-merge/head-name") {
+		return true
+	}
+	if _, bisecting := d.Files["BISECT_LOG"]; bisecting && held("BISECT_START") {
+		return true
 	}
 	// `git rebase --update-refs` moves these branches when it finishes. Each
 	// takes three lines: its ref and its old and new commits.
 	lines := strings.Split(string(d.Files["rebase-merge/update-refs"]), "\n")
 	for index := 0; index+2 < len(lines); index += 3 {
-		held = append(held, strings.TrimSuffix(lines[index], "\r"))
+		if strings.TrimSuffix(lines[index], "\r") == ref {
+			return true
+		}
 	}
-	return held
+	return false
 }
 
-// gitOperationBranch is the branch a head-name or BISECT_START file names, as
-// get_branch in Git reads it. A rebase of a detached HEAD writes
-// `detached HEAD`, and a bisect started on one writes the commit. Git takes any
-// other text as a branch name, even one that starts with refs/ but not
-// refs/heads/.
-func gitOperationBranch(content string) (string, bool) {
+// gitOperationHolds is whether a head-name or BISECT_START file holds ref, as
+// get_branch in Git reads the file. A rebase of a detached HEAD writes
+// `detached HEAD`. Git takes any other text as a branch name, even one that
+// starts with refs/ but not refs/heads/.
+//
+// A bisect started on a detached HEAD writes the commit, which Git shortens
+// as `git rev-parse --short` does and then treats as a branch name. How long
+// that name is depends on the repository and its configuration, so every hex
+// prefix Git can produce, from 4 digits up, counts.
+func gitOperationHolds(content string, ref string) bool {
 	name := strings.TrimRight(content, "\r\n")
+	branch, ok := strings.CutPrefix(ref, "refs/heads/")
 	switch {
-	case name == "" || name == "detached HEAD" || IsObjectID(name):
-		return "", false
+	case !ok || name == "" || name == "detached HEAD":
+		return false
+	case IsObjectID(name):
+		return branch == name || len(branch) >= 4 && strings.HasPrefix(strings.ToLower(name), branch) &&
+			strings.Trim(branch, "0123456789abcdef") == ""
 	case strings.HasPrefix(name, "refs/heads/"):
-		return name, true
+		return name == ref
 	}
-	return "refs/heads/" + name, true
+	return name == branch
 }
 
 // ReadLocalWorktreeGitDirs reads the Git directory of each worktree of the
 // repository on this computer whose common Git directory is common: common
-// itself, then each directory in common/worktrees, following links as Git
-// does. A missing file is left out. It fails when something cannot be read
+// itself, then each entry of common/worktrees, following links as Git does.
+// A missing file is left out, as is everything below an entry that is not a
+// directory. It fails when something cannot be read
 // for any other reason.
 func ReadLocalWorktreeGitDirs(common string) ([]WorktreeGitDir, error) {
 	main, err := readLocalWorktreeGitDir(common, false)
@@ -117,21 +126,18 @@ func ReadLocalWorktreeGitDirs(common string) ([]WorktreeGitDir, error) {
 	}
 	dirs := []WorktreeGitDir{main}
 	registrations := filepath.Join(common, "worktrees")
-	if found, err := localDirectory(registrations); err != nil || !found {
-		return dirs, err
-	}
+	// Read, not looked at first: `git worktree prune` removes the folder with
+	// its last registration, and a registration can go at any moment. A file
+	// below one that is gone, or below a file, is missing.
 	entries, err := os.ReadDir(registrations)
+	if localMissing(err) {
+		return dirs, nil
+	}
 	if err != nil {
 		return nil, fmt.Errorf("list %s: %w", registrations, err)
 	}
 	for _, entry := range entries {
-		path := filepath.Join(registrations, entry.Name())
-		if found, err := localDirectory(path); err != nil {
-			return nil, err
-		} else if !found {
-			continue
-		}
-		dir, err := readLocalWorktreeGitDir(path, true)
+		dir, err := readLocalWorktreeGitDir(filepath.Join(registrations, entry.Name()), true)
 		if err != nil {
 			return nil, err
 		}
@@ -174,18 +180,6 @@ func readLocalWorktreeGitDir(path string, linked bool) (WorktreeGitDir, error) {
 		dir.GitDirFile = content
 	}
 	return dir, nil
-}
-
-// localDirectory is whether a directory is at path, following links.
-func localDirectory(path string) (bool, error) {
-	info, err := os.Stat(path)
-	switch {
-	case err == nil:
-		return info.IsDir(), nil
-	case localMissing(err):
-		return false, nil
-	}
-	return false, fmt.Errorf("check %s: %w", path, err)
 }
 
 // localMissing is whether nothing is at a path, including below a file.

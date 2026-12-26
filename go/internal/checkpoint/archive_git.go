@@ -4247,14 +4247,20 @@ func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string
 	if err != nil {
 		return err
 	}
-	var heldElsewhere bool
-	for _, dir := range operations {
-		same, err := sameDirectory(dir.Path, gitDir)
-		if err != nil {
-			return err
-		}
-		heldElsewhere = heldElsewhere || !same
+	// Git can remove a holder's registration at any moment, so its own Git
+	// directory is told apart by name rather than by resolving the holder:
+	// the main worktree's is the common one, and a linked worktree's is the
+	// registration of that name in common/worktrees.
+	inMain, err := sameDirectory(gitDir, common)
+	if err != nil {
+		return err
 	}
+	heldElsewhere := slices.ContainsFunc(operations, func(dir core.WorktreeGitDir) bool {
+		if inMain {
+			return dir.Linked
+		}
+		return !dir.Linked || filepath.Base(dir.Path) != filepath.Base(gitDir)
+	})
 	branchField := "branch refs/heads/" + branch
 	if heldElsewhere || slices.ContainsFunc(bytes.Split(worktrees.Stdout, []byte("\n")), func(field []byte) bool {
 		return string(field) == branchField
