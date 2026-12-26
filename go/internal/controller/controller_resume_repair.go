@@ -1363,6 +1363,27 @@ func missingCheckoutRestoreError(selection *restoreSelection) error {
 			return fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 		}
 	}
+	return checkoutUnrestorableRefusal()
+}
+
+// lostCheckoutWithoutGitError is why a checkout lost with its host cannot be
+// rebuilt when the mirror selected from session holds no Git and no
+// history-only marker. A session has two recovery copies, its archive and its
+// mirror, so with no archive recorded the mirror is the only one and the
+// files are gone: a final refusal. An archive that failed to verify, or that
+// the mirror outranked, might still restore the session, so the answer then
+// stays plain.
+func lostCheckoutWithoutGitError(session *core.SessionRecord) error {
+	if session.Checkpoint != nil {
+		return errors.New("The selected recovery copy contains no captured Git, and the original raw checkout was lost with its host; its checkout cannot be restored from this copy.")
+	}
+	return checkoutUnrestorableRefusal()
+}
+
+// checkoutUnrestorableRefusal: recorded data shows that no recovery copy
+// holds the files of a checkout that is gone, whether it went missing from a
+// kept environment or was lost with its host.
+func checkoutUnrestorableRefusal() core.Refusal {
 	return core.RefusalPreconditionf("This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work.").Final()
 }
 
