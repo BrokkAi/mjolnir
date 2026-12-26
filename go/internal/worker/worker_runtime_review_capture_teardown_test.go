@@ -11,8 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
@@ -41,8 +43,10 @@ func tapLoggedErrors(t *testing.T) chan string {
 
 // blockedGit puts a `git` first on PATH whose first run signals that it
 // started and then waits to be released; later runs go straight to the real
-// Git. started returns once the first run is waiting. release lets it go, and
-// does not wait for a reader: the run may be gone.
+// Git. started returns once the first run is waiting, and fails the test if
+// it does not start within ioTimeout. release lets it go, and does not wait
+// for a reader: the run may be gone. The test's cleanup releases it too, so a
+// failed test leaves no shim waiting.
 func blockedGit(t *testing.T, directory string) (started func(), release func()) {
 	t.Helper()
 	realGit, err := exec.LookPath("git")
@@ -63,21 +67,46 @@ func blockedGit(t *testing.T, directory string) (started func(), release func())
 	core.InstallScriptOnlyFake(shims, "git", script)
 	t.Setenv("PATH", shims+string(os.PathListSeparator)+os.Getenv("PATH"))
 	started = func() {
+		t.Helper()
 		// Opening for read returns once the shim has opened for write.
-		reader, err := os.Open(startedFIFO)
-		if err != nil {
-			t.Fatal(err)
+		opened := make(chan error, 1)
+		go func() {
+			reader, err := os.Open(startedFIFO)
+			if err == nil {
+				_ = reader.Close()
+			}
+			opened <- err
+		}()
+		select {
+		case err := <-opened:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(ioTimeout):
+			// Open the other end so the waiting open returns.
+			if writer, err := os.OpenFile(startedFIFO, os.O_RDWR, 0); err == nil {
+				if err := <-opened; err != nil {
+					t.Error(err)
+				}
+				_ = writer.Close()
+			}
+			t.Fatal("the capture never ran Git")
 		}
-		_ = reader.Close()
 	}
+	var releaseOnce sync.Once
 	release = func() {
-		writer, err := os.OpenFile(proceedFIFO, os.O_RDWR, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, _ = writer.WriteString("go\n")
-		_ = writer.Close()
+		releaseOnce.Do(func() {
+			// Read-write, so opening never waits for the shim.
+			writer, err := os.OpenFile(proceedFIFO, os.O_RDWR, 0)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			_, _ = writer.WriteString("go\n")
+			_ = writer.Close()
+		})
 	}
+	t.Cleanup(release)
 	return started, release
 }
 
@@ -108,7 +137,7 @@ func TestReviewCaptureEndsWithItsCallerBeforeTheRelayCellCloses(t *testing.T) {
 	}()
 	started() // the capture holds its admission and waits for Git
 	cancel()
-	if err := <-handled; err == nil {
+	if err := acpTestsReceive(t, handled, ioTimeout, "a cancelled capture did not return"); err == nil {
 		t.Fatal("a cancelled capture answered")
 	}
 	held := RelayReadValue(capture.PrimaryRelay, func(guard *DurableRelay) int { return len(guard.reviewerAdmissions) })
@@ -169,11 +198,11 @@ func TestReviewCaptureOfAnEndedConnectionSendsNoReply(t *testing.T) {
 	started()
 	cancel()
 	// The connection is over once its serving returns, whatever it wrote.
-	if err := <-served; err == nil {
+	if err := acpTestsReceive(t, served, ioTimeout, "the ended connection did not stop serving"); err == nil {
 		t.Fatal("the ended connection reported no end")
 	}
 	_ = serverEnd.Close()
-	if line := <-frames; line != "" {
+	if line := acpTestsReceive(t, frames, ioTimeout, "the client never saw the connection end"); line != "" {
 		t.Fatalf("the ended connection answered %q", line)
 	}
 }
