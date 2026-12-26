@@ -340,7 +340,7 @@ func TestUnreachableEc2ResumeUsesAwsFinalStateAndPreservesUnknown(t *testing.T) 
 	}
 	ctx := context.Background()
 	for _, state := range []string{"terminated", "aged-out"} {
-		result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, awsFake(t, &state), lookup)
+		result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, false, awsFake(t, &state), lookup)
 		if unknown, ok := result.(resumeEnvironmentUnknown); ok {
 			t.Fatalf("%s: %v", state, unknown.value)
 		}
@@ -349,13 +349,13 @@ func TestUnreachableEc2ResumeUsesAwsFinalStateAndPreservesUnknown(t *testing.T) 
 		}
 	}
 	shuttingDown := "shutting-down"
-	result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, awsFake(t, &shuttingDown), lookup)
+	result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, false, awsFake(t, &shuttingDown), lookup)
 	if unknown, ok := result.(resumeEnvironmentUnknown); !ok || !strings.Contains(unknown.value.Error(), "still shutting down; retry shortly") {
 		t.Fatalf("%#v", result)
 	}
 	running, stopped, wrongAccount := "running", "stopped", "wrong-account"
 	for _, state := range []*string{nil, &running, &stopped, &wrongAccount} {
-		result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, awsFake(t, state), lookup)
+		result := classifyResumeEnvironmentWithEC2Lookup(ctx, controller, session.ID, false, awsFake(t, state), lookup)
 		if _, unknown := result.(resumeEnvironmentUnknown); !unknown {
 			t.Fatalf("%v: %#v", state, result)
 		}

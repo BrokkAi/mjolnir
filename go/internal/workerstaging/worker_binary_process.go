@@ -162,6 +162,15 @@ func stageControlWorker(caller core.CommandExecutor, locator *core.TargetsTarget
 	return nil
 }
 
+// ObserveWorkerLiveness uses only installed controls, leaving staging to lifecycle operations.
+func ObserveWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {
+	if WindowsHost(locator) != nil {
+		return ProbeWorkerLiveness(executor, locator, sessionID, workerRoot)
+	}
+	command := WorkerLivenessCommand(locator, workerRoot).UnstagedCommand()
+	return executor.Execute(&command)
+}
+
 // ProbeWorkerLiveness asks the installed control on Windows. POSIX may stage
 // a control worker if the root cannot serve the command.
 func ProbeWorkerLiveness(executor core.CommandExecutor, locator *core.TargetsTargetLocator, sessionID, workerRoot string) (core.CommandOutput, error) {

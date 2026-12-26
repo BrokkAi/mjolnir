@@ -195,11 +195,9 @@ func (r *resumePhaseTimer) Drop() {
 	r.logCompleted()
 }
 
-// resumeRetainedEnvironment classifies the environment that Resume would repair
-// in place, or returns nil when Resume does not probe it: the session is not in
-// Error or Running with a target, or the daemon classifies its host. A confirmed
-// target loss is Absent without a probe. Resume and its preflights share it.
-func (c *Controller) resumeRetainedEnvironment(ctx context.Context, session *core.SessionRecord, targetID string, loss *ConfirmedTargetLoss, executor core.CommandExecutor) resumeEnvironment {
+// resumeRetainedEnvironment returns nil when no local classification applies.
+// Preflight observes, while Resume and Move may recover the target.
+func (c *Controller) resumeRetainedEnvironment(ctx context.Context, session *core.SessionRecord, targetID string, loss *ConfirmedTargetLoss, observe bool, executor core.CommandExecutor) resumeEnvironment {
 	if (session.State != core.SessionStateError && session.State != core.SessionStateRunning) || session.Target == nil {
 		return nil
 	}
@@ -208,6 +206,9 @@ func (c *Controller) resumeRetainedEnvironment(ctx context.Context, session *cor
 	}
 	if c.resumeLeavesHostToDaemon(session, targetID) {
 		return nil
+	}
+	if observe {
+		return observeResumeEnvironment(ctx, c, session.ID, executor)
 	}
 	return classifyResumeEnvironment(ctx, c, session.ID, executor)
 }
@@ -218,7 +219,7 @@ func resumeRepairsInPlace(environment resumeEnvironment) bool {
 	switch environment.(type) {
 	case nil, resumeEnvironmentAbsent, resumeEnvironmentUnknown:
 		return false
-	case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing, resumeEnvironmentParentDataMissing, resumeEnvironmentRetainedContainerMissing, resumeEnvironmentCheckoutMissing:
+	case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing, resumeEnvironmentParentDataMissing, resumeEnvironmentRetainedContainerMissing, resumeEnvironmentRetainedContainerUnobserved, resumeEnvironmentCheckoutMissing:
 		return true
 	}
 	panic("unknown resume environment")
@@ -235,11 +236,10 @@ func resumeRepairRefusal(session *core.SessionRecord, profileID, targetID string
 	return core.RefusalPreconditionf("Resume repairs the existing environment. Resume with profile %s on target %s, then use Move to change them.", session.LastProfile, session.TargetTemplateID).Final()
 }
 
-// resumeEnvironmentProbe classifies the retained environment at most once, and
-// only if a caller asks, so one preflight never probes twice.
-func (c *Controller) resumeEnvironmentProbe(ctx context.Context, session *core.SessionRecord, targetID string, executor core.CommandExecutor) func() resumeEnvironment {
+// resumeEnvironmentProbe shares one lazy observation for preflight or one lifecycle probe for Move.
+func (c *Controller) resumeEnvironmentProbe(ctx context.Context, session *core.SessionRecord, targetID string, observe bool, executor core.CommandExecutor) func() resumeEnvironment {
 	return sync.OnceValue(func() resumeEnvironment {
-		return c.resumeRetainedEnvironment(ctx, session, targetID, nil, executor)
+		return c.resumeRetainedEnvironment(ctx, session, targetID, nil, observe, executor)
 	})
 }
 
@@ -254,27 +254,27 @@ func requestedResumeProfile(session *core.SessionRecord, profileID *string) stri
 
 // PreflightResumeRepair answers whether Resume would refuse this profile and
 // target because it repairs the existing environment. It probes the
-// environment only when the placement changes.
+// environment read-only when the placement changes.
 func (c *Controller) PreflightResumeRepair(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) error {
 	_, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
 	return err
 }
 
-// preflightResumeRepair applies the placement rule and returns its probe, so
+// preflightResumeRepair applies the placement rule and returns its read-only probe, so
 // the repository checks that follow reuse its answer instead of probing again.
 func (c *Controller) preflightResumeRepair(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) (func() resumeEnvironment, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return nil, errors.New("session missing")
 	}
-	environment := c.resumeEnvironmentProbe(ctx, session, targetID, executor)
+	environment := c.resumeEnvironmentProbe(ctx, session, targetID, true, executor)
 	if err := resumeRepairRefusal(session, requestedResumeProfile(session, profileID), targetID, environment); err != nil {
 		return nil, err
 	}
 	return environment, nil
 }
 
-// Prove that each configured repository source still supplies the commit
+// Observe placement and prove that each configured repository source still supplies the commit
 // boundary its checkpoint bundle expects, before provisioning anything,
 // and describe a local checkout's conversion so a person can confirm it.
 func (c *Controller) PreflightResumeRepositorySources(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
@@ -305,7 +305,7 @@ func (c *Controller) PreflightResumeRepositorySources(ctx context.Context, sessi
 
 // Preflight when the caller already resolved the session's token and must
 // keep the remaining repository checks synchronous. It applies the same
-// placement rule as Resume and shares one environment probe with the checks.
+// placement rule as Resume and shares one read-only probe with the checks.
 func (c *Controller) PreflightResumeRepositorySourcesWithToken(ctx context.Context, sessionID string, profileID *string, targetID string, githubToken *string, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
 	environment, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
 	if err != nil {

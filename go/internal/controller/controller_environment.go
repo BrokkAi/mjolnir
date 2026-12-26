@@ -1279,6 +1279,9 @@ type resumeEnvironmentWorkerMissing struct{}
 
 type resumeEnvironmentParentDataMissing struct{}
 
+// Preflight confirmed the container exists but could not inspect its contents.
+type resumeEnvironmentRetainedContainerUnobserved struct{}
+
 type resumeEnvironmentRetainedContainerMissing struct{}
 
 type resumeEnvironmentCheckoutMissing struct{}
@@ -1289,13 +1292,14 @@ type resumeEnvironmentUnknown struct {
 	value error
 }
 
-func (resumeEnvironmentLiveWorker) isResumeEnvironment()               {}
-func (resumeEnvironmentWorkerMissing) isResumeEnvironment()            {}
-func (resumeEnvironmentParentDataMissing) isResumeEnvironment()        {}
-func (resumeEnvironmentRetainedContainerMissing) isResumeEnvironment() {}
-func (resumeEnvironmentCheckoutMissing) isResumeEnvironment()          {}
-func (resumeEnvironmentAbsent) isResumeEnvironment()                   {}
-func (resumeEnvironmentUnknown) isResumeEnvironment()                  {}
+func (resumeEnvironmentLiveWorker) isResumeEnvironment()                  {}
+func (resumeEnvironmentWorkerMissing) isResumeEnvironment()               {}
+func (resumeEnvironmentParentDataMissing) isResumeEnvironment()           {}
+func (resumeEnvironmentRetainedContainerUnobserved) isResumeEnvironment() {}
+func (resumeEnvironmentRetainedContainerMissing) isResumeEnvironment()    {}
+func (resumeEnvironmentCheckoutMissing) isResumeEnvironment()             {}
+func (resumeEnvironmentAbsent) isResumeEnvironment()                      {}
+func (resumeEnvironmentUnknown) isResumeEnvironment()                     {}
 
 // Evidence about one recorded placement, bound to its configured EC2 identity.
 //
@@ -1793,24 +1797,30 @@ func ec2InstanceGone(ctx context.Context, instance *core.Ec2InstanceRef, executo
 	return state == "terminated", nil
 }
 
-func classifyResumeEnvironment(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor) resumeEnvironment {
-	return classifyResumeEnvironmentWithEC2Lookup(ctx, controller, sessionID, executor, core.LookupEc2HostForLocator)
+// observeResumeEnvironment never starts containers or stages control workers.
+func observeResumeEnvironment(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor) resumeEnvironment {
+	return classifyResumeEnvironmentWithEC2Lookup(ctx, controller, sessionID, true, executor, core.LookupEc2HostForLocator)
 }
 
-func classifyResumeEnvironmentWithEC2Lookup(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor, lookup func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool)) resumeEnvironment {
-	environment, err := probeResumeEnvironment(ctx, controller, sessionID, executor, lookup)
+// classifyResumeEnvironment allows lifecycle operations to recover stopped targets.
+func classifyResumeEnvironment(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor) resumeEnvironment {
+	return classifyResumeEnvironmentWithEC2Lookup(ctx, controller, sessionID, false, executor, core.LookupEc2HostForLocator)
+}
+
+func classifyResumeEnvironmentWithEC2Lookup(ctx context.Context, controller *Controller, sessionID string, observe bool, executor core.CommandExecutor, lookup func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool)) resumeEnvironment {
+	environment, err := probeResumeEnvironment(ctx, controller, sessionID, observe, executor, lookup)
 	if err != nil {
 		return resumeEnvironmentUnknown{value: err}
 	}
 	return environment
 }
 
-func probeResumeEnvironment(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor, lookup func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool)) (resumeEnvironment, error) {
+func probeResumeEnvironment(ctx context.Context, controller *Controller, sessionID string, observe bool, executor core.CommandExecutor, lookup func(*core.TargetsTargetLocator) (core.Ec2InstanceRef, bool)) (resumeEnvironment, error) {
 	backend, root, err := controller.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return nil, err
 	}
-	availability, err := TargetAvailability(controller, sessionID, executor)
+	availability, err := targetAvailabilityWithStart(controller, sessionID, executor, !observe)
 	if err != nil {
 		return nil, err
 	}
@@ -1837,7 +1847,20 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 		return nil, errors.New("the target engine is unreachable")
 	case targets.TargetAvailabilityReachable:
 	}
-	output, err := workerstaging.ProbeWorkerLiveness(executor, &backend, sessionID, root)
+	if !observe {
+		return probeReachableResumeEnvironment(controller, sessionID, executor, backend, root, workerstaging.ProbeWorkerLiveness)
+	}
+	environment, err := probeReachableResumeEnvironment(controller, sessionID, executor, backend, root, workerstaging.ObserveWorkerLiveness)
+	// A stopped container cannot serve exec probes, but still requires in-place repair.
+	if _, container := backend.ContainerEngine(); container && err != nil {
+		return resumeEnvironmentRetainedContainerUnobserved{}, nil
+	}
+	return environment, err
+}
+
+// probeReachableResumeEnvironment checks the worker and checkout with the caller's liveness probe.
+func probeReachableResumeEnvironment(controller *Controller, sessionID string, executor core.CommandExecutor, backend core.TargetsTargetLocator, root string, probe func(core.CommandExecutor, *core.TargetsTargetLocator, string, string) (core.CommandOutput, error)) (resumeEnvironment, error) {
+	output, err := probe(executor, &backend, sessionID, root)
 	if err != nil {
 		return nil, err
 	}

@@ -142,6 +142,18 @@ func TestResumeStartsRetainedAppleContainersBeforeProbingTheirWorker(t *testing.
 			engine := newAppleEngine(containerID, remote, running, failStart)
 			ctx := context.Background()
 
+			if running {
+				missing := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+					if cmd.Purpose == "probe retained environment directory" {
+						return core.CommandOutput{Stdout: []byte("absent")}, nil
+					}
+					return engine.Execute(cmd)
+				}}
+				got := observeResumeEnvironment(ctx, controller, id, missing)
+				if _, ok := got.(resumeEnvironmentCheckoutMissing); !ok {
+					t.Fatalf("running container with missing checkout: %#v", got)
+				}
+			}
 			checkout, err := resumeCheckoutAvailable(ctx, controller, id, engine)
 			if running {
 				requireNoError(t, err)
