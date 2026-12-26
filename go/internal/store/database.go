@@ -131,21 +131,6 @@ func TestSession(id, bundle string) core.SessionRecord {
 	}
 }
 
-// IsBusyError reports whether a failure is SQLite reporting another writer,
-// which a later trigger simply retries.
-func IsBusyError(err error) bool {
-	var failure *sqlite.Error
-	if !errors.As(err, &failure) {
-		return false
-	}
-	// rusqlite's DatabaseBusy and DatabaseLocked cover the extended codes.
-	switch failure.Code() & 0xff {
-	case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
-		return true
-	}
-	return false
-}
-
 // IsLocalFailure reports whether err comes from a failed access to this
 // process's own store. That says nothing about a session or its worker, nor
 // whether a command was sent to one: a submission's delivery stays uncertain
