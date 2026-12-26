@@ -1001,6 +1001,20 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	// with the current build before asking the actor for its final sync.
 	requiredProtocol := c.finalCheckpointWorkerProtocol(sessionID, repositories, historyOnly, operationInProgress)
 	if *heldRelay != nil && controllerRelayLeaseConnectionMut(heldRelay).ProtocolVersion() < requiredProtocol {
+		// Once the actor has its connection back it could start a live sync
+		// that the replacement would break. Hold syncs off until the final
+		// sync request takes the hold over, as a missing checkout already
+		// does.
+		if selection.Exclusion == nil {
+			err := suspendResumableWork(executor, "wait for live sync before replacing the suspend worker", func() error {
+				var err error
+				selection.Exclusion, err = holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+				return err
+			})
+			if err != nil {
+				return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
+			}
+		}
 		if relay := takeHeldRelay(heldRelay); relay != nil {
 			controllerRelayLeaseRelease(relay)
 		}

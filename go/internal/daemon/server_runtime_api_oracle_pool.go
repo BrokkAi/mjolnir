@@ -9,6 +9,7 @@ import (
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -160,7 +161,7 @@ func (a *ApiBackend) dispatchPoolMember(ctx context.Context, owner, profile stri
 	}
 	selection, err := server.ResolveOracleSelection(ctx, server.CandidateHost{SessionID: owner}, a.asSubagentBackend(), profile, []core.SubagentChoice{member.Choice})
 	if err != nil {
-		return false, errors.New(apiFailureText(err))
+		return false, server.RefusalFromFailure(err, l10n.Message{})
 	}
 	reservation := selection.Reservation
 	defer reservation.Release()

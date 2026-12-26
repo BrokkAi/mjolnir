@@ -14,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 )
@@ -87,7 +88,7 @@ func resolveReviewers(ctx context.Context, host server.CandidateHost, backend se
 			selected, selectErr = server.ResolveReviewerChoiceProfileSelection(ctx, host, backend, choice, "reviewer")
 		}
 		if selectErr != nil {
-			return nil, fmt.Errorf("reviewer model %s: %s", core.RustDebugString(choice.Model), apiFailureMessage(selectErr))
+			return nil, server.RefusalFromFailure(selectErr, l10n.Msg("reviewer model %s", core.RustDebugString(choice.Model)))
 		}
 		model := selected.Model
 		requested := choice.Clone()
@@ -108,21 +109,12 @@ func resolveReviewers(ctx context.Context, host server.CandidateHost, backend se
 	return selections, nil
 }
 
-// apiFailureMessage is Rust's `ApiError::message`.
-func apiFailureMessage(err error) string {
-	var failure *server.ApiFailure
-	if errors.As(err, &failure) {
-		return failure.Message
-	}
-	return err.Error()
-}
-
 // Resolves one model choice, such as the brief writer's, to a profile the
 // way every reviewer is resolved.
 func resolveChoice(ctx context.Context, host server.CandidateHost, backend server.SubagentBackend, choice core.SubagentChoice) (core.ResolvedReviewSettings, error) {
 	selected, err := server.ResolveReviewerChoiceProfileSelection(ctx, host, backend, choice, "brief_writer")
 	if err != nil {
-		return core.ResolvedReviewSettings{}, fmt.Errorf("model %s: %s", core.RustDebugString(choice.Model), apiFailureMessage(err))
+		return core.ResolvedReviewSettings{}, server.RefusalFromFailure(err, l10n.Msg("model %s", core.RustDebugString(choice.Model)))
 	}
 	model := selected.Model
 	requested := choice.Clone()

@@ -19,6 +19,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/review"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -113,7 +114,17 @@ func TestGoldenMailboxBrowserTranscript(t *testing.T) {
 		"review-18", "Review findings.", "/workspace/mjolnir: abc123..def456 (tree 789abc)\n")
 	wordedNotice := core.ChatEntryPlain(5, core.ChatRoleSystem, words.English())
 	wordedNotice.Words = &words
-	french := BrowserTranscript([]core.ChatEntry{noticeEntry, wordedNotice}, 5, 0, nil)
+	// Since the list kept its words too, its labels and the line that says
+	// it was cut are worded as well.
+	listed := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
+		review.DeclinedNotice([]core.ReviewOverride{
+			{Finding: "[P2] Keep the existing mailbox ordering\nacross a live update", Reason: "The current order is intentional."},
+			{Finding: "[P3] 支持 Unicode and <script>literal text</script>", Reason: "This is outside the requested scope."},
+		}, 168),
+		"review-19", "Review findings.", "/workspace/mjolnir: abc123..def456 (tree 789abc)\n")
+	listedNotice := core.ChatEntryPlain(6, core.ChatRoleSystem, listed.English())
+	listedNotice.Words = &listed
+	french := BrowserTranscript([]core.ChatEntry{noticeEntry, wordedNotice, listedNotice}, 6, 0, nil)
 	for i, entry := range french.Entries {
 		worded := entry.WordedIn(l10n.For("fr"))
 		french.Entries[i] = &worded

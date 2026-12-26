@@ -104,6 +104,11 @@ func TestHistoryIndexesTheDrawnTextSoRedactionAndSearchSeeWhatAReaderSees(t *tes
 	p.Transcript = append(p.Transcript, &core.TranscriptItem{
 		StableID: "user:prompt-4", Position: 4, Body: core.TranscriptBodyUser{Content: []json.RawMessage{pasted}},
 	})
+	// So do the agent's thoughts.
+	p.AppliedEventOrdinal = 5
+	p.Transcript = append(p.Transcript, &core.TranscriptItem{
+		StableID: "thought:5", Position: 5, Body: core.TranscriptBodyThought{Chunks: []json.RawMessage{chunk(first), chunk(second)}},
+	})
 	usageMust(t, SaveMaterializedSessionTo(path, &p))
 	stored, err := LoadMaterializedSessionFrom(path, rec.ID)
 	usageMust(t, err)
@@ -125,11 +130,11 @@ func TestHistoryIndexesTheDrawnTextSoRedactionAndSearchSeeWhatAReaderSees(t *tes
 		texts = append(texts, text)
 	}
 	usageMust(t, rows.Err())
-	if len(texts) != 3 || !strings.Contains(texts[0], "\n  > token [redacted:github] needle\n") || texts[1] != "token [redacted:github] needle" || texts[2] != texts[1] {
+	if len(texts) != 4 || !strings.Contains(texts[0], "\n  > token [redacted:github] needle\n") || texts[1] != "token [redacted:github] needle" || texts[2] != texts[1] || texts[3] != texts[1] {
 		t.Fatalf("indexed messages %q", texts)
 	}
 	var count int
-	for query, want := range map[string]int{"needle": 3, "hiddentitle": 0, "31m": 0} {
+	for query, want := range map[string]int{"needle": 4, "hiddentitle": 0, "31m": 0} {
 		usageMust(t, db.QueryRow("SELECT count(*) FROM history_messages_fts WHERE history_messages_fts MATCH ?", query).Scan(&count))
 		if count != want {
 			t.Fatalf("search for %q found %d messages, want %d", query, count, want)

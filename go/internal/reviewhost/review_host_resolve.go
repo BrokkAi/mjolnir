@@ -82,7 +82,7 @@ func (s *HostState) Fail(key ReviewKey, message l10n.Message) {
 	if !found {
 		return
 	}
-	Answer(slot.StartReply, StartRefusal(message.English()))
+	Answer(slot.StartReply, core.RefusalPreconditionMsg(message))
 	slot.StartReply = nil
 	slot.Open.Active = nil
 	requests := slot.Driver.RequestFailed(message)

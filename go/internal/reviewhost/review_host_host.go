@@ -219,7 +219,7 @@ func (h TurnReviewHost) Observe(sessionID string, view *client.ManagedSessionVie
 
 // ask sends a request that carries a reply to the host and waits for the
 // reply. A host that stopped, before or while the caller waited, is a
-// StartRefusal; a caller that gave up is told so.
+// core.Refusal; a caller that gave up is told so.
 func (h TurnReviewHost) ask(ctx context.Context, request func(reply *async.OneshotSender[async.Result[any]]) HostEvent) (any, error) {
 	reply, answer := async.NewOneshot[async.Result[any]]()
 	if err := sendHostEvent(h.Events, request(reply)); err != nil {
@@ -235,14 +235,14 @@ func (h TurnReviewHost) ask(ctx context.Context, request func(reply *async.Onesh
 	return result.Value, result.Err
 }
 
-// BeginPush starts a push review. The error is a StartRefusal.
+// BeginPush starts a push review. The host reports refusals as core.Refusal.
 func (h TurnReviewHost) BeginPush(ctx context.Context, sessionID string, scope ReviewScope) (any, error) {
 	return h.BeginPushWithBase(ctx, sessionID, scope, true)
 }
 
 // BeginPushWithBase starts a push review, naming whether it is reviewed
 // against the default branch when the session has no stacked base of its own.
-// The error is a StartRefusal.
+// The host reports refusals as core.Refusal.
 func (h TurnReviewHost) BeginPushWithBase(ctx context.Context, sessionID string, scope ReviewScope, defaultBase bool) (any, error) {
 	return h.ask(ctx, func(reply *async.OneshotSender[async.Result[any]]) HostEvent {
 		return HostEventStartPush{SessionID: sessionID, Scope: scope, DefaultBase: defaultBase, Reply: reply}
@@ -250,14 +250,14 @@ func (h TurnReviewHost) BeginPushWithBase(ctx context.Context, sessionID string,
 }
 
 // OverridePush declines findings of a push review. The error is a
-// StartRefusal.
+// core.Refusal.
 func (h TurnReviewHost) OverridePush(ctx context.Context, sessionID string, path *string, overrides []core.ReviewOverride) (any, error) {
 	return h.ask(ctx, func(reply *async.OneshotSender[async.Result[any]]) HostEvent {
 		return HostEventOverridePush{SessionID: sessionID, Path: path, Overrides: overrides, Reply: reply}
 	})
 }
 
-// SetPushBase moves a push review base. The error is a StartRefusal.
+// SetPushBase moves a push review base. The host reports refusals as core.Refusal.
 func (h TurnReviewHost) SetPushBase(ctx context.Context, sessionID string, commit string, path *string) (any, error) {
 	return h.ask(ctx, func(reply *async.OneshotSender[async.Result[any]]) HostEvent {
 		return HostEventSetPushBase{SessionID: sessionID, Commit: commit, Path: path, Reply: reply}

@@ -2403,6 +2403,52 @@ func TestClosingAnAdoptedPodmanWorkerRemovesItsWorkspaceVolume(t *testing.T) {
 	}
 }
 
+func TestAdoptionReadsTheContainerWorkspaceOnlyFromAnAnswer(t *testing.T) {
+	// An engine or SSH that cannot run the probe also exits non-zero; that is
+	// not a container without `/workspace/<session id>` (#3025).
+	const session = "0123456789abcdef0123456789abcdef"
+	container, err := core.ResourceName(session)
+	requireNoError(t, err)
+	workspace, err := core.NewContainerWorkspace(session)
+	requireNoError(t, err)
+	ssh := core.SshTarget{Destination: "box.test"}
+	backends := map[string]core.TargetsTargetLocator{
+		"docker":     {Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: container},
+		"SSH podman": {Kind: core.TargetsTargetLocatorSshPodman, SSH: &ssh, ContainerID: container},
+	}
+	for name, test := range map[string]struct {
+		output core.CommandOutput
+		want   *string
+		fails  bool
+	}{
+		"present":             {output: core.CommandOutput{Stdout: []byte("present\n")}, want: &workspace},
+		"absent":              {output: core.CommandOutput{Stdout: []byte("absent\n")}},
+		"engine refuses exec": {output: core.CommandOutput{Status: 1, Stderr: []byte("Error response from daemon: permission denied\n")}, fails: true},
+		"SSH transport fails": {output: core.CommandOutput{Status: 255, Stderr: []byte("ssh: connect to host box.test port 22: Connection refused\n")}, fails: true},
+		"no answer":           {output: core.CommandOutput{}, fails: true},
+	} {
+		for kind, backend := range backends {
+			executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				if line := command.Program + " " + strings.Join(command.Args, " "); !strings.Contains(line, " exec ") || !strings.Contains(line, workspace) {
+					t.Fatalf("%s/%s: command %s %q does not probe %s in the container", name, kind, command.Program, command.Args, workspace)
+				}
+				return test.output, nil
+			}}
+			got, err := adoptedContainerWorkspace(&backend, session, executor)
+			if test.fails {
+				if err == nil {
+					t.Errorf("%s/%s: workspace %v, want an error", name, kind, got)
+				}
+				continue
+			}
+			requireNoError(t, err)
+			if (got == nil) != (test.want == nil) || got != nil && *got != *test.want {
+				t.Errorf("%s/%s: workspace %v, want %v", name, kind, got, test.want)
+			}
+		}
+	}
+}
+
 func TestRecoveryDockerScanAcceptsJSONLinesAndBuildsADockerLocator(t *testing.T) {
 	template := core.TargetTemplateLocalDocker{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
 	session := "0123456789abcdef0123456789abcdef"
