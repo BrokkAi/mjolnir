@@ -522,7 +522,7 @@ func TestAFinallyRefusedRegisteredLaunchAdvisesNoRetry(t *testing.T) {
 		// What the client reads from the create wait's answer.
 		failure := dashboardLifecycleFailureFrom(client.DaemonRefusal{Message: guidance, Final: final})
 		c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{
-			update:    dashboardLifecycleUpdate{sessionID: "failed", failure: &failure},
+			update:    dashboardLifecycleUpdate{sessionID: "failed", failure: &failure, launch: &registeredDashboardSession{}},
 			operation: &activeLifecycleOperation{kind: tui.SessionOperationKindLaunching, cancelled: new(atomic.Bool)},
 		}})
 		terminal := newDashboardTerminal(120, 40)

@@ -876,24 +876,41 @@ func (c *dashboardContext) drainLifecycleUpdates() {
 			break
 		}
 		c.controllerChanged = true
-		sessionID := update.sessionID
-		completion := takeLifecycleCompletion(c.lifecycleOperations, &update)
-		if completion.superseded {
-			if update.failure != nil {
-				slog.Warn("superseded lifecycle operation failed", "session_id", sessionID, "error", update.failure.Error())
-			}
-			continue
+		if reload, current := c.takeLifecycleUpdate(update); current {
+			spawnLifecycleReload(reload, c.dashboardIoTx)
 		}
-		// Local operation identity cannot retire a different daemon
-		// operation. If a newer daemon operation is already present in the
-		// coherent runtime snapshot, retain its overlay; the next snapshot
-		// that removes that operation will settle it. This prevents an old
-		// local callback from hiding an authoritative newer operation.
-		if _, remote := c.remoteLifecycleOperations[sessionID]; !remote && !c.dashboard.MoveOperationActive(sessionID) {
-			c.dashboard.FinishSessionOperation(sessionID)
-		}
-		spawnLifecycleReload(lifecycleReload{update: update, operation: completion.operation}, c.dashboardIoTx)
 	}
+}
+
+// takeLifecycleUpdate settles the local side of a finished lifecycle
+// operation and returns the reload that reports it, or false when a newer
+// local operation for the session replaced it.
+func (c *dashboardContext) takeLifecycleUpdate(update dashboardLifecycleUpdate) (lifecycleReload, bool) {
+	sessionID := update.sessionID
+	// Ended before the superseded check: a registration applied later must
+	// not follow a launch that has finished either way. The archive claim
+	// goes here too, so the Launch failed dialog's Retry can claim it again
+	// even while the registration still waits for the feed or has expired.
+	if launch := update.launch; launch != nil {
+		launch.ended = true
+		c.dashboard.FinishArchiveRestore(launch.retryLaunch)
+	}
+	completion := takeLifecycleCompletion(c.lifecycleOperations, &update)
+	if completion.superseded {
+		if update.failure != nil {
+			slog.Warn("superseded lifecycle operation failed", "session_id", sessionID, "error", update.failure.Error())
+		}
+		return lifecycleReload{}, false
+	}
+	// Local operation identity cannot retire a different daemon
+	// operation. If a newer daemon operation is already present in the
+	// coherent runtime snapshot, retain its overlay; the next snapshot
+	// that removes that operation will settle it. This prevents an old
+	// local callback from hiding an authoritative newer operation.
+	if _, remote := c.remoteLifecycleOperations[sessionID]; !remote && !c.dashboard.MoveOperationActive(sessionID) {
+		c.dashboard.FinishSessionOperation(sessionID)
+	}
+	return lifecycleReload{update: update, operation: completion.operation}, true
 }
 
 func (c *dashboardContext) drainDashboardIo() bool {

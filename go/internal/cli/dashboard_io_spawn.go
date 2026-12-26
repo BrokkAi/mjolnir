@@ -2074,12 +2074,11 @@ func spawnDashboardCreateSession(
 		if registered == nil {
 			return struct{}{}
 		}
-		sessionID := registered.session.ID
 		report[dashboardIoUpdate]("creating session", updates, dashboardIoUpdateCreateSession{
 			update: dashboardCreateSessionUpdateRegistered{registered: registered},
 		})
 		guard.Release()
-		followDaemonCreation("creating session", sessionID, lifecycleUpdates, cancelled)
+		followDaemonCreation("creating session", registered, lifecycleUpdates)
 		return struct{}{}
 	})
 }
@@ -2092,21 +2091,26 @@ func spawnDashboardCreateSession(
 // calling this, so quitting never waits for a launch or its rollback.
 func followDaemonCreation(
 	operation string,
-	sessionID string,
+	registered *registeredDashboardSession,
 	lifecycleUpdates *async.Unbounded[dashboardLifecycleUpdate],
-	cancelled *atomic.Bool,
 ) {
 	success, err := blockOnResult(func(ctx context.Context) (daemonfeed.LifecycleSuccess, error) {
-		return awaitDaemonCreation(ctx, sessionID, cancelled)
+		return awaitDaemonCreation(ctx, registered.session.ID, registered.cancelled)
 	})
-	update := dashboardLifecycleUpdate{sessionID: sessionID, operation: cancelled}
+	report(operation, lifecycleUpdates, launchEnded(registered, success, err))
+}
+
+// launchEnded is the lifecycle update that ends the launch registered with
+// the create wait's answer: success, or err when the wait failed.
+func launchEnded(registered *registeredDashboardSession, success daemonfeed.LifecycleSuccess, err error) dashboardLifecycleUpdate {
+	update := dashboardLifecycleUpdate{sessionID: registered.session.ID, operation: registered.cancelled, launch: registered}
 	if err != nil {
 		failure := dashboardLifecycleFailureFrom(err)
 		update.failure = &failure
 	} else {
 		update.success = success
 	}
-	report(operation, lifecycleUpdates, update)
+	return update
 }
 
 // awaitDaemonCreation waits for the daemon to finish creating a session,
@@ -2459,17 +2463,17 @@ func spawnDashboardRestoreSession(
 			}})
 			return struct{}{}
 		}
-		sessionID := registered.Session.ID
+		restored := &registeredDashboardSession{
+			retryLaunch:             retryLaunch,
+			session:                 registered.Session,
+			rememberedContainerSize: registered.RememberedContainerSize,
+			cancelled:               cancelled,
+		}
 		report[dashboardIoUpdate]("restoring archived session", updates, dashboardIoUpdateCreateSession{
-			update: dashboardCreateSessionUpdateRegistered{registered: &registeredDashboardSession{
-				retryLaunch:             retryLaunch,
-				session:                 registered.Session,
-				rememberedContainerSize: registered.RememberedContainerSize,
-				cancelled:               cancelled,
-			}},
+			update: dashboardCreateSessionUpdateRegistered{registered: restored},
 		})
 		guard.Release()
-		followDaemonCreation("restoring archived session", sessionID, lifecycleUpdates, cancelled)
+		followDaemonCreation("restoring archived session", restored, lifecycleUpdates)
 		return struct{}{}
 	})
 }

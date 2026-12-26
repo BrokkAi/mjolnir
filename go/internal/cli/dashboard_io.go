@@ -903,8 +903,6 @@ type activeLifecycleOperation struct {
 	retirement *chatRetirement
 	cancelled  *atomic.Bool
 	kind       tui.SessionOperationKind
-	// retryLaunch is nil when the operation has no launch to retry.
-	retryLaunch tui.DashboardAction
 	// suspendConsent is the consent a suspend operation was submitted with;
 	// nil for every other operation.
 	suspendConsent *core.SuspendConsent
@@ -941,11 +939,18 @@ type recoveredWorkspaceDraft struct {
 	text      string
 }
 
+// registeredDashboardSession is a launch the daemon registered. Its
+// registration and the create wait's answer both carry it, on separate
+// channels, and either can be applied first.
 type registeredDashboardSession struct {
 	retryLaunch             tui.DashboardAction
 	session                 core.SessionRecord
 	rememberedContainerSize *wiretypes.DaemonPair[string, core.HostContainerSize]
 	cancelled               *atomic.Bool
+	// ended is set when the dashboard loop takes the create wait's answer.
+	// Only the loop reads or writes it. A registration applied after the
+	// answer has nothing left to follow, so it records no local operation.
+	ended bool
 }
 
 //sumtype:decl
@@ -1116,8 +1121,10 @@ func awaitingRuntime(update dashboardIoUpdate, config *core.Config, state *core.
 		bundle, ok := config.Bundles[update.applied.session.BundleID]
 		return !ok || !projectBundleEqual(bundle, update.applied.bundle)
 	case dashboardIoUpdateCreateSession:
+		// An ended launch has nothing left to show in the session list, and
+		// a session whose launch failed may never reach the feed.
 		registered, ok := update.update.(dashboardCreateSessionUpdateRegistered)
-		return ok && !state.Sessions.ContainsKey(registered.registered.session.ID)
+		return ok && !registered.registered.ended && !state.Sessions.ContainsKey(registered.registered.session.ID)
 	default:
 		return false
 	}
@@ -2318,12 +2325,28 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 			c.controller.State.RememberContainerSize(remembered.First, remembered.Second)
 		}
 		c.resolveProjectSources()
-		record := c.controller.State.Sessions.GetShared(sessionID)
-		stillLaunching := record != nil && record.State == core.SessionStateProvisioning
-		if stillLaunching {
-			c.dashboard.BeginSessionOperation(sessionID, tui.SessionOperationKindLaunching, nil)
+		// The create wait's answer was applied first and has shown how the
+		// launch ended; following it now would leave an operation nothing
+		// ends.
+		if registered.ended {
+			return
+		}
+		// A person can start another operation on the row before this is
+		// applied; that operation supersedes the launch's answer and keeps
+		// its own overlay and footer status.
+		if _, busy := c.lifecycleOperations[sessionID]; busy {
+			return
 		}
 		noticeName := c.sessionNoticeName(sessionID)
+		// A record the feed already shows failed gets no Launching overlay.
+		if record := c.controller.State.Sessions.GetShared(sessionID); record != nil && record.State == core.SessionStateProvisioning {
+			c.dashboard.BeginSessionOperation(sessionID, tui.SessionOperationKindLaunching, nil)
+		}
+		c.lifecycleOperations[sessionID] = &activeLifecycleOperation{
+			cancelled:  registered.cancelled,
+			kind:       tui.SessionOperationKindLaunching,
+			noticeName: noticeName,
+		}
 		action := registered.retryLaunch
 		if create, ok := action.(tui.DashboardActionCreateSession); ok {
 			// Placement already ran, so drop the pre-registration "Choosing a
@@ -2333,14 +2356,6 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 		}
 		c.showLaunchStatus(sessionID,
 			tui.DashboardActionAnnotateLaunchNotice(action, l10n.F("Launching %s…", noticeName)))
-		if stillLaunching {
-			c.lifecycleOperations[sessionID] = &activeLifecycleOperation{
-				cancelled:   registered.cancelled,
-				kind:        tui.SessionOperationKindLaunching,
-				retryLaunch: registered.retryLaunch,
-				noticeName:  noticeName,
-			}
-		}
 	case dashboardCreateSessionUpdateFailed:
 		c.dashboard.FinishArchiveRestore(update.retryLaunch)
 		if update.final {
@@ -2418,7 +2433,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		switch {
 		case operation != nil && operation.kind == tui.SessionOperationKindSuspending:
 			showSuspensionFailure(c.dashboard, sessionID, message, failure.code, operation)
-		case operation != nil && operation.kind == tui.SessionOperationKindLaunching:
+		case update.launch != nil:
 			kept := c.controller.State.Sessions.ContainsKey(sessionID)
 			switch {
 			case failure.final && kept:
@@ -2428,7 +2443,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 			case kept:
 				c.dashboard.ShowLaunchFailure(message, nil)
 			default:
-				c.dashboard.ShowLaunchFailure(message, operation.retryLaunch)
+				c.dashboard.ShowLaunchFailure(message, update.launch.retryLaunch)
 			}
 		default:
 			label := l10n.T("Operation")
