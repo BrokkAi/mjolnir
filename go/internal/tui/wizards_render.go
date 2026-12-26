@@ -745,8 +745,7 @@ func repositorySource(repository *core.ProjectRepository) string {
 		return repository.ID
 	}
 	path := *repository.Local
-	// Drawn on the render loop: the home as set needs no file system lookup.
-	if home, ok := core.UserHomeAsSet(); ok {
+	if home, ok := core.UserHome(); ok {
 		if rest, ok := wizardsStripPathPrefix(path, home); ok {
 			if rest == "" {
 				return "~"

@@ -143,8 +143,6 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 		t.Setenv("HOME", tc.override)
 		home, _ := UserHome()
 		check("HOME", home, tc.want)
-		asSet, _ := UserHomeAsSet()
-		check("HOME as set, for display", asSet, tc.override)
 		skills := CanonicalSkillSources(HarnessKindClaude)
 		check("HOME shared skills", *skills.SharedDir, filepath.Join(tc.want, ".agents", "skills"))
 		check("HOME Claude home", *skills.HarnessHome, filepath.Join(tc.want, ".claude"))
@@ -170,6 +168,32 @@ func TestDirectoryOverridesStepOutOfALinkAsTheSystemDoes(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(b, hook+".reached")); err != nil {
 		t.Errorf("test hook marker not in the directory MJ_TEST_HOOK_DIR names: %v", err)
 	}
+
+	// The resolved home is remembered until HOME changes, so a link
+	// retargeted while mj runs does not move it, and a path without `~`
+	// expands without asking for the home.
+	t.Setenv("HOME", link+"/..")
+	if home, _ := UserHome(); home != b {
+		t.Fatalf("UserHome = %q, want %q", home, b)
+	}
+	must(t, os.MkdirAll(at("C", "sub"), 0o755))
+	must(t, os.Remove(link))
+	must(t, os.Symlink(at("C", "sub"), link))
+	if home, _ := UserHome(); home != b {
+		t.Errorf("UserHome after the link moved = %q, want the remembered %q", home, b)
+	}
+	t.Setenv("HOME", link+"/../")
+	if home, _ := UserHome(); home != at("C") {
+		t.Errorf("UserHome after HOME changed = %q, want %q", home, at("C"))
+	}
+	must(t, os.Remove(link))
+	must(t, os.Symlink(at("B", "sub"), link))
+	t.Setenv("HOME", "")
+	must(t, os.Unsetenv("HOME"))
+	if got, err := ExpandLocal(at("A", "x")); err != nil || got != at("A", "x") {
+		t.Errorf("ExpandLocal of a path without ~ = %q, %v", got, err)
+	}
+	t.Setenv("HOME", root)
 
 	// AWS credentials staged at a path relative to `$HOME` are found there.
 	profile := filepath.Join(b, "profile")

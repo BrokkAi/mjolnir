@@ -747,6 +747,19 @@ func AbsoluteEnvironmentPath(name string) (string, bool) {
 	return ResolveParentSteps(value), true
 }
 
+// HostHomeEnvironment is this process's value of k.HomeEnv(), with a `..`
+// after a link resolved as the system resolves it (ResolveParentSteps);
+// pass it to HomeFromEnvironment, which removes `..` as text. False when the
+// variable is unset. A target's environment map is read as it is: its links
+// are on the target.
+func (k HarnessKind) HostHomeEnvironment() (string, bool) {
+	value, ok := os.LookupEnv(k.HomeEnv())
+	if !ok {
+		return "", false
+	}
+	return ResolveParentSteps(value), true
+}
+
 // HarnessAuthenticationMarker is the file inside a harness home that proves
 // the harness is logged in.
 //

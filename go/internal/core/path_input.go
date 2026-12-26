@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -26,20 +27,38 @@ import (
 //
 // A `..` after a link in the home is resolved as the system resolves it
 // (ResolveParentSteps), so the paths callers join under it name what the
-// system reaches.
+// system reaches. That reads the file system, so the answer for an absolute
+// home is remembered until the home as set changes: process start asks once
+// (cli's run), and a screen that draws a path under the home never waits on
+// the file system. A link retargeted while mj runs keeps its old target
+// until restart, so paths built before and after agree. A relative home
+// depends on the working directory and is resolved on every call.
 func UserHome() (string, bool) {
-	home, ok := UserHomeAsSet()
+	home, ok := userHomeAsSet()
 	if !ok {
 		return "", false
 	}
-	return ResolveParentSteps(home), true
+	if !filepath.IsAbs(home) {
+		return ResolveParentSteps(home), true
+	}
+	resolvedHome.Lock()
+	defer resolvedHome.Unlock()
+	if !resolvedHome.known || resolvedHome.asSet != home {
+		resolvedHome.asSet, resolvedHome.resolved, resolvedHome.known = home, ResolveParentSteps(home), true
+	}
+	return resolvedHome.resolved, true
 }
 
-// UserHomeAsSet is UserHome as the environment or the account database
-// spells it, without resolving a `..` after a link, so it never reads the
-// file system for that. It is only for display, such as abbreviating a path
-// to `~` while a screen is drawn; build paths under UserHome.
-func UserHomeAsSet() (string, bool) {
+// resolvedHome is UserHome's last answer for an absolute home.
+var resolvedHome struct {
+	sync.Mutex
+	known           bool
+	asSet, resolved string
+}
+
+// userHomeAsSet is UserHome as the environment or the account database
+// spells it.
+func userHomeAsSet() (string, bool) {
 	if runtime.GOOS == "windows" {
 		if profile := os.Getenv("USERPROFILE"); profile != "" && filepath.IsAbs(profile) {
 			return profile, true
@@ -102,7 +121,12 @@ func ExpandHome(path string, home *string) (string, error) {
 	return Join(*home, rest), nil
 }
 
+// ExpandLocal is ExpandHome with this user's home. It asks for the home only
+// when path starts with `~`.
 func ExpandLocal(path string) (string, error) {
+	if needs, err := NeedsHome(path); err != nil || !needs {
+		return ExpandHome(path, nil)
+	}
 	home, ok := UserHome()
 	if !ok {
 		return ExpandHome(path, nil)
