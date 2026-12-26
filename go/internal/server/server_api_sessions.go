@@ -1149,7 +1149,15 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 		})
 		if err != nil {
 			slog.Warn("wiki restore failed", "wiki_id", wikiID, "error", err.Error())
-			return nil, ApiFailureUnavailablef("restore failed: %v", err)
+			// The restore was admitted, so its failure stays a 503 without the
+			// cause's code: a handoff code here would make the client send the
+			// whole restore again. Finality still crosses, because a restore
+			// refused finally cannot succeed when Retry launch repeats it.
+			failure := ApiFailureUnavailablef("restore failed: %v", err)
+			if cause, ok := requestFailure(err); ok {
+				failure.Final = cause.Final
+			}
+			return nil, failure
 		}
 		if restored == nil {
 			return nil, ApiFailureNotFoundf("no indexed session %s", wikiID)
