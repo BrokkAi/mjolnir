@@ -30,6 +30,7 @@ func init() {
 type funcExecutor struct {
 	core.CommandExecutorDefaults
 	execute            func(command *core.CommandSpec) (core.CommandOutput, error)
+	executeWithStdin   func(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error)
 	notice             func(notice string)
 	cancelled          func() bool
 	cleanupWithTimeout func(command *core.CommandSpec, timeout time.Duration) (core.CommandOutput, error)
@@ -52,6 +53,13 @@ func (e *funcExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, time
 
 func (e *funcExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
 	return e.Execute(command)
+}
+
+func (e *funcExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	if e.executeWithStdin == nil {
+		return e.CommandExecutorDefaults.ExecuteWithStdin(command, input)
+	}
+	return e.executeWithStdin(command, input)
 }
 
 func (e *funcExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
