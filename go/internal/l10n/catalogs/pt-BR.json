@@ -1114,6 +1114,8 @@
     },
     "+%d more": "+%d a mais",
     ", disabled": ", desativado",
+    "- Finding: %s": "- Achado: %s",
+    "- Finding: %s\n  Reason: %s": "- Achado: %s\n  Motivo: %s",
     "--after-seq and --limit require --session": "--after-seq e --limit exigem --session",
     "--auto-replace requires --spot and --runtime podman": "--auto-replace exige --spot e --runtime podman",
     "--bundle ID or --project-directory PATH": "--bundle ID ou --project-directory PATH",
@@ -6397,6 +6399,7 @@
     "wrote %d bytes to %s": "%d bytes gravados em %s",
     "zone %s is outside the requested regions": "a zona %s está fora das regiões solicitadas",
     "… [truncated]": "… [truncado]",
+    "…[overrides truncated]…": "…[exceções truncadas]…",
     "←/→ tabs · ↑/↓ sessions · Enter opens · Esc closes": "←/→ abas · ↑/↓ sessões · Enter abrir · Esc fechar"
   },
   "name": "Português (Brasil)"
