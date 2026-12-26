@@ -2067,6 +2067,7 @@ func spawnDashboardCreateSession(
 			report[dashboardIoUpdate]("creating session", updates, dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateFailed{
 				message:     err.Error(),
 				retryLaunch: retryLaunch,
+				final:       client.IsFinalRefusal(err),
 			}})
 			return struct{}{}
 		}
@@ -2454,6 +2455,7 @@ func spawnDashboardRestoreSession(
 			report[dashboardIoUpdate]("restoring archived session", updates, dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateFailed{
 				message:     err.Error(),
 				retryLaunch: retryLaunch,
+				final:       client.IsFinalRefusal(err),
 			}})
 			return struct{}{}
 		}

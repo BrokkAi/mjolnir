@@ -31,6 +31,9 @@ type ApiFailure struct {
 	Words l10n.Message
 	// Code names a refusal's reason for a client that chooses its own remedy.
 	Code *string
+	// Final is a final refusal's mark (core.Refusal.IsFinal): the same
+	// request cannot succeed, so a client offers no retry of it.
+	Final bool
 }
 
 // ApiFailureInternal is `ApiFailure::internal`: a 500 that is logged as it is
@@ -176,6 +179,7 @@ func statusCodeDisplay(status int) string {
 func apiFailureFromApiError(err *apiError) *ApiFailure {
 	failure := NewApiFailure(err.status, err.message).WithCode(err.code)
 	failure.Words = err.words
+	failure.Final = err.final
 	return failure
 }
 
@@ -205,8 +209,8 @@ func requestFailure(err error) (*ApiFailure, bool) {
 // own, for daemon code that calls a server helper and answers in its own
 // words: requestFailure read backwards. The refusal keeps the failure's English
 // sentence without its status, so agents read what they read before, and its
-// words and code, so a person's language words it and a client chooses its
-// remedy. A 400 or 404 is an unusable request, any other failure a
+// words, code and finality, so a person's language words it and a client
+// chooses its remedy. A 400 or 404 is an unusable request, any other failure a
 // precondition. A 500 was never written for a caller and stays a plain error.
 //
 // subject, when not zero, names what was being chosen ("reviewer model %s")
@@ -252,6 +256,9 @@ func RefusalFromFailure(err error, subject l10n.Message) error {
 	}
 	if failure.Code != nil {
 		refusal = refusal.WithCode(*failure.Code)
+	}
+	if failure.Final {
+		refusal = refusal.Final()
 	}
 	return refusal
 }
@@ -317,11 +324,11 @@ func ApiFailureFromError(ctx context.Context, err error) *ApiFailure {
 	return failure
 }
 
-// IntoResponse is `{"error": message[, "code": code]}` with the status. A
-// handoff failure also carries the marks the admission layer puts on a
-// refused request: `retry-after: 1` and the upgrade header.
+// IntoResponse is `{"error": message[, "code": code][, "final": true]}` with
+// the status. A handoff failure also carries the marks the admission layer
+// puts on a refused request: `retry-after: 1` and the upgrade header.
 func (f *ApiFailure) IntoResponse() *Response {
-	response := JSONResponse(f.Status, errorBody{Error: f.Message, Code: f.Code})
+	response := JSONResponse(f.Status, errorBody{Error: f.Message, Code: f.Code, Final: f.Final})
 	if f.Code != nil && *f.Code == DaemonHandoffCode {
 		response.Header.Set("Retry-After", "1")
 		response.Header.Set(UpgradeHeader, "pending")
