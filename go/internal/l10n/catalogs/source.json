@@ -19852,6 +19852,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "The same settings cannot start this session. Dismiss, follow the guidance below, then select the failed session to remove it.": {
+      "in": [
+        "internal/tui/dialogs_render.go"
+      ]
+    },
     "The same settings cannot start this session. Dismiss, then follow the guidance below.": {
       "in": [
         "internal/tui/dialogs_render.go"
