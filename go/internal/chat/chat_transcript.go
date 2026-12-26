@@ -361,8 +361,9 @@ type TranscriptRenderCache struct {
 	expandedToolCalls   map[uint64]struct{}
 	expandedDisclosures map[TranscriptDisclosureId]struct{}
 	// entries and collapse have one element per entry of that revision.
-	entries  []*CachedEntry
-	collapse []client.EntryCollapse
+	entries       []*CachedEntry
+	collapse      []client.EntryCollapse
+	streakWindows map[int]streakWindow
 	// rowsVersion changes whenever cached rows are drawn or dropped.
 	rowsVersion uint64
 	// hydratedToolDetails: the active conversation owns these bodies and
@@ -943,103 +944,171 @@ func prepareRenderCache(entries *client.EntryList, cache *TranscriptRenderCache,
 	cache.expandedToolCalls = maps.Clone(expandedToolCalls)
 	cache.expandedDisclosures = maps.Clone(expandedDisclosures)
 	cache.entries = make([]*CachedEntry, entries.Len())
+	cache.streakWindows = nil
 	cache.rowsVersion++
 }
 
-// visibleTools returns the source indices and the optional fold label.
-// Read-only snapshots unfold every call because they have no click targets.
-// Interactive lists keep any explicitly opened call visible as newer calls roll
-// in, without breaking chronological order.
-func (cache *TranscriptRenderCache) visibleTools(group client.StreakGroupInfo, entries *client.EntryList) ([]int, string) {
-	if cache.unfoldToolGroups {
-		return group.Tools, ""
-	}
-	cutoff := len(group.Tools) - client.DefaultVisibleToolGroupSize
-	if cutoff <= 0 {
-		return group.Tools, ""
-	}
-	if _, open := cache.expandedToolGroups[group.Key]; open {
-		return group.Tools, ThemeGlyphs().Dropdown + " " + l10n.T("Hide earlier")
-	}
-	visibleStart := cutoff
-	for i := 0; i < cutoff; i++ {
-		if _, open := cache.expandedToolCalls[entries.At(group.Tools[i]).StartSeq]; open {
-			visibleStart = i
-			break
-		}
-	}
-	if visibleStart == 0 {
-		return group.Tools, ""
-	}
-	return group.Tools[visibleStart:], ThemeGlyphs().DisclosureClosed + " " + l10n.Count(visibleStart, "%d earlier tool call", "%d earlier tool calls", visibleStart)
+// streakWindow describes the visible tool slice of a collapsed streak.
+// Numeric fields stay symbol- and locale-independent so estimates and renders
+// can share the memoized window safely.
+type streakWindow struct {
+	thought      int // -1 if absent
+	key          uint64
+	firstVisible int // -1 if no visible tools
+	lastVisible  int // -1 if no visible tools
+	hiddenCount  int
+	expanded     bool
 }
 
-// collapsedStreakLines draws the newest thought and a rolling list of calls.
-func collapsedStreakLines(entries *client.EntryList, group client.StreakGroupInfo, cache *TranscriptRenderCache) *CachedEntry {
+func (w streakWindow) hasToggle() bool {
+	return w.expanded || w.hiddenCount > 0
+}
+
+func (w streakWindow) toggleLabel() string {
+	if w.expanded {
+		return ThemeGlyphs().Dropdown + " " + l10n.T("Hide earlier")
+	}
+	if w.hiddenCount > 0 {
+		return ThemeGlyphs().DisclosureClosed + " " + l10n.Count(w.hiddenCount, "%d earlier tool call", "%d earlier tool calls", w.hiddenCount)
+	}
+	return ""
+}
+
+// streakWindow computes and memoizes the visible tool window for the streak
+// headed at head. Read-only snapshots unfold every call because they have no
+// click targets. Interactive lists keep any explicitly opened call visible as
+// newer calls roll in, without breaking chronological order.
+func (cache *TranscriptRenderCache) streakWindow(entries *client.EntryList, head int) streakWindow {
+	if w, ok := cache.streakWindows[head]; ok {
+		return w
+	}
+	group := entries.CollapsedStreak(head, cache.collapse[head].End)
+	w := streakWindow{
+		thought:      group.Thought,
+		key:          group.Key,
+		firstVisible: -1,
+		lastVisible:  -1,
+	}
+	if len(group.Tools) > 0 {
+		visibleStart := 0
+		cutoff := len(group.Tools) - client.DefaultVisibleToolGroupSize
+		if !cache.unfoldToolGroups && cutoff > 0 {
+			if _, open := cache.expandedToolGroups[group.Key]; open {
+				w.expanded = true
+			} else {
+				visibleStart = cutoff
+				for i := 0; i < cutoff; i++ {
+					if _, open := cache.expandedToolCalls[entries.At(group.Tools[i]).StartSeq]; open {
+						visibleStart = i
+						break
+					}
+				}
+				w.hiddenCount = visibleStart
+			}
+		}
+		w.firstVisible = group.Tools[visibleStart]
+		w.lastVisible = group.Tools[len(group.Tools)-1]
+	}
+	if cache.streakWindows == nil {
+		cache.streakWindows = map[int]streakWindow{}
+	}
+	cache.streakWindows[head] = w
+	return w
+}
+
+// renderToolListItem appends one tool call's compact row or in-place expanded
+// body to c, recording its click range and copy/link tracks.
+func renderToolListItem(c *CachedEntry, e *core.ChatEntry, cache *TranscriptRenderCache) {
+	width := cache.width
+	track := &c.groupTrack
+	start := len(c.lines)
+	glyph, label, style := toolRowPresentation(e)
+	title := transcript.ToolDisplayTitle(e.Text)
+	if e.ToolSummary != nil {
+		title = *e.ToolSummary
+	}
+	parts := strings.Split(sanitizeTerminalText(title), "\n")
+	if e.EndedAfterInterrupt {
+		parts[len(parts)-1] += ThemeGlyphs().FooterSeparator + label
+	}
+	_, open := cache.expandedToolCalls[e.StartSeq]
+	if open {
+		glyph = ThemeGlyphs().Dropdown + " " + glyph
+		style = style.Add(ModifierBold)
+		if when, ok := FormatEventRange(e.RecordedAtMs, e.ToolEndedAtMs); ok {
+			parts[0] += ThemeGlyphs().FooterSeparator + when
+		}
+	}
+	appendText := func(text string, style Style) {
+		lines, _, copies := wrapStyledLineForCopy(StyledLine(text, style), width, 2)
+		c.lines = append(c.lines, lines...)
+		track.Copies = append(track.Copies, copies...)
+	}
+	for idx, part := range parts {
+		if idx == 0 {
+			appendText(glyph+" "+part, style)
+		} else {
+			appendText("  "+part, style)
+		}
+	}
+	if open {
+		detail := cache.detailEntry(e, client.EntryCollapse{Kind: client.EntryCollapseExpanded})
+		c.lines = append(c.lines, entryBodyRowsInner(detail, width, cache.mode, true, track, len(c.lines))...)
+		if notice := cache.toolNotice(e); notice != "" {
+			appendText("  "+core.SanitizeTerminalLine(notice), Muted())
+		}
+	} else {
+		for _, stat := range e.ToolDiffstats {
+			appendText("  "+sanitizeTerminalText(stat), Muted())
+		}
+	}
+	c.tools = append(c.tools, toolRowRange{start: start, end: len(c.lines), startSeq: e.StartSeq})
+}
+
+// collapsedStreakHeadLines draws the streak head: the newest thought (if any),
+// the optional fold toggle, and the head's own tool call when it is visible.
+func collapsedStreakHeadLines(entries *client.EntryList, index int, cache *TranscriptRenderCache) *CachedEntry {
 	c := &CachedEntry{}
 	width := cache.width
 	track := &c.groupTrack
-	if group.Thought >= 0 {
-		thought := entries.At(group.Thought)
+	w := cache.streakWindow(entries, index)
+	if w.thought >= 0 {
+		thought := entries.At(w.thought)
 		c.lines = renderEntryTracking(&thought, width, cache.mode, ToolViewSummary{}, track)
 	}
-	tools, label := cache.visibleTools(group, entries)
-	if len(tools) == 0 {
+	if w.firstVisible < 0 {
 		return c
 	}
-	if label != "" {
-		c.tools = append(c.tools, toolRowRange{start: len(c.lines), end: len(c.lines) + 1, startSeq: group.Key, toggle: true})
+	if label := w.toggleLabel(); label != "" {
+		c.tools = append(c.tools, toolRowRange{start: len(c.lines), end: len(c.lines) + 1, startSeq: w.key, toggle: true})
 		c.lines = append(c.lines, TruncateLineToWidth(StyledLine(label, Muted()), width))
 		track.Copies = append(track.Copies, rowCopy{})
 	}
-	for _, i := range tools {
-		entry := entries.At(i)
-		e := &entry
-		start := len(c.lines)
-		glyph, label, style := toolRowPresentation(e)
-		title := transcript.ToolDisplayTitle(e.Text)
-		if e.ToolSummary != nil {
-			title = *e.ToolSummary
+	if w.firstVisible == index {
+		entry := entries.At(index)
+		renderToolListItem(c, &entry, cache)
+		if w.lastVisible == index {
+			c.lines = append(c.lines, emptyRow())
+			track.Copies = append(track.Copies, rowCopy{})
 		}
-		parts := strings.Split(sanitizeTerminalText(title), "\n")
-		if e.EndedAfterInterrupt {
-			parts[len(parts)-1] += ThemeGlyphs().FooterSeparator + label
-		}
-		_, open := cache.expandedToolCalls[e.StartSeq]
-		if open {
-			glyph = ThemeGlyphs().Dropdown + " " + glyph
-			style = style.Add(ModifierBold)
-			if when, ok := FormatEventRange(e.RecordedAtMs, e.ToolEndedAtMs); ok {
-				parts[0] += ThemeGlyphs().FooterSeparator + when
-			}
-		}
-		appendText := func(text string, style Style) {
-			lines, _, copies := wrapStyledLineForCopy(StyledLine(text, style), width, 2)
-			c.lines = append(c.lines, lines...)
-			track.Copies = append(track.Copies, copies...)
-		}
-		for idx, part := range parts {
-			if idx == 0 {
-				appendText(glyph+" "+part, style)
-			} else {
-				appendText("  "+part, style)
-			}
-		}
-		if open {
-			detail := cache.detailEntry(e, client.EntryCollapse{Kind: client.EntryCollapseExpanded})
-			c.lines = append(c.lines, entryBodyRowsInner(detail, width, cache.mode, true, track, len(c.lines))...)
-			if notice := cache.toolNotice(e); notice != "" {
-				appendText("  "+core.SanitizeTerminalLine(notice), Muted())
-			}
-		} else {
-			for _, stat := range e.ToolDiffstats {
-				appendText("  "+sanitizeTerminalText(stat), Muted())
-			}
-		}
-		c.tools = append(c.tools, toolRowRange{start: start, end: len(c.lines), startSeq: e.StartSeq})
 	}
-	c.lines = append(c.lines, emptyRow())
-	track.Copies = append(track.Copies, rowCopy{})
+	return c
+}
+
+// collapsedStreakMemberLines draws one non-head tool call in a streak when it
+// sits inside the visible window, or returns empty lines when it is folded.
+func collapsedStreakMemberLines(entries *client.EntryList, index int, head int, cache *TranscriptRenderCache) *CachedEntry {
+	c := &CachedEntry{}
+	w := cache.streakWindow(entries, head)
+	if w.firstVisible < 0 || index < w.firstVisible {
+		return c
+	}
+	entry := entries.At(index)
+	renderToolListItem(c, &entry, cache)
+	if index == w.lastVisible {
+		c.lines = append(c.lines, emptyRow())
+		c.groupTrack.Copies = append(c.groupTrack.Copies, rowCopy{})
+	}
 	return c
 }
 
@@ -1089,7 +1158,9 @@ func drawEntry(entries *client.EntryList, cache *TranscriptRenderCache, index in
 	case client.EntryCollapseExpanded:
 		rows = renderTranscriptEntryExpanded(detailEntry, width)
 	case client.EntryCollapseSummary:
-		return collapsedStreakLines(entries, entries.CollapsedStreak(index, collapse.End), cache)
+		return collapsedStreakHeadLines(entries, index, cache)
+	case client.EntryCollapseGroupMember:
+		return collapsedStreakMemberLines(entries, index, collapse.Head, cache)
 	}
 	if len(rows) > 0 &&
 		(cache.mode == client.TranscriptRenderModeRaw || collapse.Kind == client.EntryCollapseExpanded) {
@@ -1147,6 +1218,7 @@ func (c *TranscriptRenderCache) detailEntry(entry *core.ChatEntry, collapse clie
 // prepareRenderCache compares.
 func (c *TranscriptRenderCache) clear() {
 	c.entries = nil
+	c.streakWindows = nil
 	c.rowsVersion++
 }
 
@@ -1228,11 +1300,6 @@ func (s *ChatState) applyToolDetail(generation uint64, stableID string, revision
 func (s *ChatState) invalidateToolDetailRows(index int) {
 	if index < len(s.renderCache.entries) {
 		s.renderCache.entries[index] = nil
-		if index < len(s.renderCache.collapse) {
-			if state := s.renderCache.collapse[index]; state.Kind == client.EntryCollapseHidden && state.Head < len(s.renderCache.entries) {
-				s.renderCache.entries[state.Head] = nil
-			}
-		}
 		s.renderCache.rowsVersion++
 	}
 	s.renderCacheGeneration++
@@ -1539,6 +1606,37 @@ func (s *ChatState) prepareTranscriptScrollbarMetrics(width int) {
 		} else if index < len(s.renderCache.entries) &&
 			s.renderCache.entries[index] != nil {
 			rows = len(s.renderCache.entries[index].lines)
+		} else if collapse.Kind == client.EntryCollapseSummary {
+			w := s.renderCache.streakWindow(s.entries, index)
+			if w.thought >= 0 {
+				thought := s.entries.At(w.thought)
+				rows += estimatedEntryRows(&thought, width, s.renderMode, toolView)
+			}
+			if w.hasToggle() {
+				rows++
+			}
+			if w.firstVisible == index {
+				if _, open := s.expandedToolCalls[entry.StartSeq]; open {
+					rows += estimatedEntryRows(&entry, width, s.renderMode, ToolViewExpanded{})
+				} else {
+					rows += 1 + len(entry.ToolDiffstats)
+				}
+				if w.lastVisible == index {
+					rows++
+				}
+			}
+		} else if collapse.Kind == client.EntryCollapseGroupMember {
+			w := s.renderCache.streakWindow(s.entries, collapse.Head)
+			if w.firstVisible >= 0 && index >= w.firstVisible {
+				if _, open := s.expandedToolCalls[entry.StartSeq]; open {
+					rows = estimatedEntryRows(&entry, width, s.renderMode, ToolViewExpanded{})
+				} else {
+					rows = 1 + len(entry.ToolDiffstats)
+				}
+				if index == w.lastVisible {
+					rows++
+				}
+			}
 		} else {
 			if fingerprint := client.EntryRenderFingerprint(&entry); !estimate.estimates(&entry, fingerprint) {
 				*estimate = transcriptTextEstimate{
@@ -1549,21 +1647,6 @@ func (s *ChatState) prepareTranscriptScrollbarMetrics(width int) {
 				}
 			}
 			rows = estimate.rows
-			if collapse.Kind == client.EntryCollapseSummary {
-				group := s.entries.CollapsedStreak(index, collapse.End)
-				tools, label := s.renderCache.visibleTools(group, s.entries)
-				rows = len(tools)
-				if len(tools) > 0 {
-					rows++
-				}
-				if label != "" {
-					rows++
-				}
-				if group.Thought >= 0 {
-					thought := s.entries.At(group.Thought)
-					rows += estimatedEntryRows(&thought, width, s.renderMode, toolView)
-				}
-			}
 		}
 		state.estimates = append(state.estimates, scrollbarEntryRows{identity: scrollbarIdentityOf(&entry), start: row, rows: rows})
 		if rows > 0 && entry.IsUserAuthored() {
@@ -1714,25 +1797,6 @@ func (s *ChatState) viewport(width int, height int) TranscriptViewport {
 		}
 	}
 	if anchor, ok := s.anchor.(TranscriptAnchorRow); ok && anchor.Entry < s.entries.Len() {
-		if anchor.Entry < len(s.renderCache.collapse) && s.renderCache.collapse[anchor.Entry].Kind == client.EntryCollapseHidden {
-			head := s.renderCache.collapse[anchor.Entry].Head
-			if head < anchor.Entry && head < len(s.renderCache.collapse) &&
-				s.renderCache.collapse[head].Kind == client.EntryCollapseSummary &&
-				anchor.Entry < s.renderCache.collapse[head].End {
-				resolved := TranscriptAnchorRow{Entry: head, Row: 0}
-				cachedEntryLines(s.entries, &s.renderCache, head)
-				if cached := s.renderCache.entries[head]; cached != nil {
-					targetSeq := s.entries.At(anchor.Entry).StartSeq
-					for _, item := range cached.tools {
-						if !item.toggle && item.startSeq == targetSeq {
-							resolved = TranscriptAnchorRow{Entry: head, Row: min(item.start+anchor.Row, max(item.end-1, item.start))}
-							break
-						}
-					}
-				}
-				anchor = resolved
-			}
-		}
 		rows := make([]Line, 0, height)
 		skip := anchor.Row
 		for index := anchor.Entry; index < s.entries.Len(); index++ {
@@ -2054,6 +2118,14 @@ func (s *ChatState) scrollHistoryDown(rows int) bool {
 		entry++
 		row = 0
 	}
+	for entry < s.entries.Len() && s.entryRows(entry) == 0 {
+		entry++
+		row = 0
+	}
+	if entry >= s.entries.Len() {
+		s.setAnchor(TranscriptAnchorBottom{})
+		return s.anchor != before
+	}
 	position := AnchorRow{entry: entry, row: row}
 	// A scroll step can land exactly on the first row of the final
 	// screenful. That page fills the viewport, but it is still the live tail
@@ -2183,7 +2255,7 @@ func (s *ChatState) rebuildTranscriptClickTargets(inner uv.Rectangle, top Anchor
 			case collapse.Kind == client.EntryCollapseNone &&
 				(entry.Role == core.ChatRoleTool || entry.ToolDetailTrimmed):
 				addWholeToolRows(targets, inner, entryStart, skip, lines, entry.StartSeq)
-			case collapse.Kind == client.EntryCollapseSummary:
+			case collapse.Kind == client.EntryCollapseSummary || collapse.Kind == client.EntryCollapseGroupMember:
 				for _, tool := range cached.tools {
 					start, end := max(skip, tool.start), min(skip+visibleLineCount, tool.end)
 					if end > start {
@@ -2244,7 +2316,7 @@ func (s *ChatState) transcriptLinkAt(column int, row int) (string, bool) {
 			var mode client.TranscriptRenderMode
 			var tool ToolView
 			switch collapse.Kind {
-			case client.EntryCollapseSummary:
+			case client.EntryCollapseSummary, client.EntryCollapseGroupMember:
 				return findRowLink(s.renderCache.entries[index].groupTrack.Links, entryRow, column)
 			case client.EntryCollapseNone:
 				mode, tool = s.renderCache.mode, s.renderCache.tools.view()
@@ -2281,31 +2353,24 @@ func (s *ChatState) toggleTranscriptAt(column int, row int) bool {
 	}
 	target := s.transcriptClickTargets[index]
 	anchor, hasRowAnchor := s.anchor.(TranscriptAnchorRow)
-	var anchoredTool *toolRowRange
-	var anchoredOffset int
-	var anchoredAfterTools bool
-	var standaloneToolMatch bool
-	if hasRowAnchor && target.Disclosure == nil && anchor.Entry < len(s.renderCache.entries) {
-		if cached := s.renderCache.entries[anchor.Entry]; cached != nil {
-			if len(cached.tools) == 0 {
-				standaloneToolMatch = s.entries.At(anchor.Entry).StartSeq == target.StartSeq
-			} else {
-				for i := range cached.tools {
-					item := cached.tools[i]
-					if anchor.Row >= item.start && anchor.Row < item.end {
-						anchoredTool = &item
-						if item.startSeq != target.StartSeq || item.toggle != target.GroupToggle {
-							anchoredOffset = anchor.Row - item.start
-						}
+	anchorInClickedTool := false
+	if hasRowAnchor && target.Disclosure == nil && !target.GroupToggle && anchor.Entry < s.entries.Len() && s.entries.At(anchor.Entry).StartSeq == target.StartSeq {
+		if anchor.Entry < len(s.renderCache.entries) {
+			if cached := s.renderCache.entries[anchor.Entry]; cached != nil && len(cached.tools) > 0 {
+				for _, item := range cached.tools {
+					if !item.toggle && item.startSeq == target.StartSeq && anchor.Row >= item.start && anchor.Row < item.end {
+						anchorInClickedTool = true
 						break
 					}
 				}
-				if anchoredTool == nil && anchor.Row >= cached.tools[len(cached.tools)-1].end {
-					anchoredAfterTools = true
-				}
+			} else {
+				anchorInClickedTool = true
 			}
+		} else {
+			anchorInClickedTool = true
 		}
 	}
+	closedTool := false
 	if key := target.Disclosure; key != nil {
 		if s.expandedDisclosures == nil {
 			s.expandedDisclosures = map[TranscriptDisclosureId]struct{}{}
@@ -2355,6 +2420,7 @@ func (s *ChatState) toggleTranscriptAt(column int, row int) bool {
 		}
 	} else if _, open := s.expandedToolCalls[target.StartSeq]; open {
 		delete(s.expandedToolCalls, target.StartSeq)
+		closedTool = true
 	} else {
 		if s.expandedToolCalls == nil {
 			s.expandedToolCalls = map[uint64]struct{}{}
@@ -2368,47 +2434,73 @@ func (s *ChatState) toggleTranscriptAt(column int, row int) bool {
 		}
 	}
 
-	// Resolve a scrolled anchor against the rows that remain visible after the toggle.
-	if standaloneToolMatch {
-		anchor.Row = 0
-		s.anchor = anchor
-	} else if (anchoredTool != nil || anchoredAfterTools) && s.renderCache.width > 0 {
-		s.prepareEntryRows()
-		cachedEntryLines(s.entries, &s.renderCache, anchor.Entry)
-		if cached := s.renderCache.entries[anchor.Entry]; cached != nil {
-			if anchoredTool != nil {
-				resolved := 0
-				matched := false
-				for _, item := range cached.tools {
-					if item.startSeq == anchoredTool.startSeq && item.toggle == anchoredTool.toggle {
-						resolved = min(item.start+anchoredOffset, max(item.end-1, item.start))
-						matched = true
-						break
+	// Keep a scrolled tool body anchored to its header when it closes, or to
+	// its group's fold toggle if closing folded the call away.
+	if hasRowAnchor && target.Disclosure == nil && anchor.Entry < s.entries.Len() {
+		if closedTool && anchorInClickedTool {
+			if s.renderCache.width == 0 {
+				s.anchor = TranscriptAnchorRow{Entry: anchor.Entry, Row: 0}
+			} else {
+				s.prepareEntryRows()
+				if s.entryRows(anchor.Entry) == 0 {
+					head := anchor.Entry
+					if collapse := s.renderCache.collapse[anchor.Entry]; collapse.Kind == client.EntryCollapseGroupMember {
+						head = collapse.Head
 					}
-				}
-				if !matched {
-					for _, item := range cached.tools {
-						if item.toggle {
-							resolved = item.start
-							matched = true
-							break
+					cachedEntryLines(s.entries, &s.renderCache, head)
+					s.anchor = TranscriptAnchorRow{Entry: head, Row: toolToggleRow(s.renderCache.entries[head])}
+				} else {
+					row := 0
+					if cached := s.renderCache.entries[anchor.Entry]; cached != nil && len(cached.tools) > 0 {
+						found := false
+						for _, item := range cached.tools {
+							if !item.toggle && item.startSeq == target.StartSeq {
+								row = item.start
+								found = true
+								break
+							}
+						}
+						if !found {
+							row = toolToggleRow(cached)
 						}
 					}
-					if !matched && len(cached.tools) > 0 {
-						resolved = cached.tools[0].start
-					}
+					s.anchor = TranscriptAnchorRow{Entry: anchor.Entry, Row: row}
 				}
-				anchor.Row = resolved
-			} else {
-				anchor.Row = min(anchor.Row, max(len(cached.lines)-1, 0))
 			}
-			s.anchor = anchor
+		} else if target.GroupToggle && s.renderCache.width > 0 {
+			s.prepareEntryRows()
+			collapse := s.renderCache.collapse[anchor.Entry]
+			head := anchor.Entry
+			if collapse.Kind == client.EntryCollapseGroupMember {
+				head = collapse.Head
+			}
+			if collapse.Kind == client.EntryCollapseSummary || collapse.Kind == client.EntryCollapseGroupMember {
+				if s.entryRows(anchor.Entry) == 0 || (anchor.Entry == head && anchor.Row >= s.entryRows(head)) {
+					cachedEntryLines(s.entries, &s.renderCache, head)
+					s.anchor = TranscriptAnchorRow{Entry: head, Row: toolToggleRow(s.renderCache.entries[head])}
+				}
+			}
 		}
 	}
 	s.transcriptSelection = nil
 	s.transcriptSelectionInvalid = true
 	s.transcriptClickTargets = s.transcriptClickTargets[:0]
 	return true
+}
+
+func toolToggleRow(cached *CachedEntry) int {
+	if cached == nil {
+		return 0
+	}
+	for _, item := range cached.tools {
+		if item.toggle {
+			return item.start
+		}
+	}
+	if len(cached.tools) > 0 {
+		return cached.tools[0].start
+	}
+	return 0
 }
 
 // pinTranscriptSelection restarts the row space at the viewport top, and
@@ -2553,7 +2645,7 @@ func (s *ChatState) transcriptRowsFrom(start AnchorRow, count int) ([]CopiedRow,
 			stored := s.entries.At(index)
 			entry := s.renderCache.detailEntry(&stored, collapse)
 			switch collapse.Kind {
-			case client.EntryCollapseSummary:
+			case client.EntryCollapseSummary, client.EntryCollapseGroupMember:
 				copies = s.renderCache.entries[index].groupTrack.Copies
 			case client.EntryCollapseNone:
 				copies = trackTranscriptEntry(entry, width, s.renderCache.mode, s.renderCache.tools.view()).Copies

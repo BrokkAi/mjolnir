@@ -54,6 +54,9 @@ After this change, every consecutive run of tool calls in grouped mode renders a
 - Decision: Lift Web/Desktop per-call open state (`expandedTools`) to `TranscriptFeedContent` (keyed by durable `entryKey`, reset per `sessionId`), making `ToolCard` strictly controlled and deleting its dual local/controlled state, and remap TUI scrolled `TranscriptAnchorRow`s when a hidden entry merges into an earlier `EntryCollapseSummary` head.
   Rationale: Keeps open tool details mounted and visible across approval resolution, approval splits, list merges, and grouped↔inline toggles (matching TUI's `ChatState.expandedToolCalls` ownership), and prevents a scrolled TUI viewport from jumping past a group when an approval entry resolves into it. Approved via review check-in decision `dec_7045ba6ccb1d886e44396e7744fd0897`.
   Date/Author: 2026-12-25 / Coordinator (user-approved).
+- Decision: Give each TUI tool call its own rendered entry (`EntryCollapseGroupMember`) so the streak head draws only any leading thought, fold toggle, and its own call when visible while every subsequent tool draws under its own entry index (or zero rows when folded); fix Web `oldestLivePosition` to compute the minimum live ID across `orderedIds`.
+  Rationale: Deletes the multi-entry anchor-remapping workarounds and eliminates approval split/merge jumps, roll-forward viewport drift while reading an open body, and the single-row Down-scroll loop by design; prevents duplicate history rows when a newer thought is projected before an older tool. Approved via review check-in decision `dec_524f9373481b156a383b8fc4a941ff64`.
+  Date/Author: 2026-12-25 / Coordinator (user-approved).
 
 ## Outcomes & Retrospective
 

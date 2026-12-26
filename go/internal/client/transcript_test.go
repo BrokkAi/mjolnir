@@ -1095,7 +1095,10 @@ func TestGroupedToolsKeepIdentityAndAppendCursor(t *testing.T) {
 	}
 	entries[4].AwaitingApproval = true
 	states := EntryCollapseStates(entries, TranscriptRenderModeRich, core.ToolOutputGrouped, nil)
-	if states[4].Kind != EntryCollapseNone || states[0].End != 4 || states[5].End != 11 || BrowserTranscript(entries, 11, 0, nil).PresentationKey == folded.PresentationKey {
+	if states[4].Kind != EntryCollapseNone || states[0].End != 4 || states[5].End != 11 ||
+		states[1].Kind != EntryCollapseGroupMember || states[1].Head != 0 ||
+		states[10].Kind != EntryCollapseHidden || states[10].Head != 5 ||
+		BrowserTranscript(entries, 11, 0, nil).PresentationKey == folded.PresentationKey {
 		t.Fatalf("approval %#v", states)
 	}
 	entries[4].AwaitingApproval = false

@@ -1037,7 +1037,7 @@ func TestClickingACollapsedMemberExpandsOnlyThatCallInPlace(t *testing.T) {
 	if _, ok := chat.expandedToolCalls[2]; !ok {
 		t.Fatal("the second call is expanded")
 	}
-	if chat.renderCache.collapse[1].Kind != client.EntryCollapseHidden {
+	if chat.renderCache.collapse[1].Kind != client.EntryCollapseGroupMember {
 		t.Fatalf("collapse %#v", chat.renderCache.collapse[1])
 	}
 	if collapse := chat.renderCache.collapse[0]; collapse.Kind != client.EntryCollapseSummary || collapse.End != 4 {
@@ -2241,7 +2241,7 @@ func TestToolListStatusColorsAndOrder(t *testing.T) {
 	assertStrings(t, transcriptText(chat, 80), "● wait", "✓ done", "● run", "× fail", "■ stop · ended after interrupt", "")
 	p := ThemePalette()
 	for i, color := range []Color{p.Warning, p.Muted, p.Warning, p.Error, p.Muted} {
-		for _, span := range chat.renderCache.entries[0].lines[i].Spans {
+		for _, span := range chat.renderCache.entries[i].lines[0].Spans {
 			if span.Style.Fg != color {
 				t.Fatalf("row %d: %#v", i, span)
 			}
@@ -2265,7 +2265,7 @@ func TestRollingToolListAndInPlaceExpansion(t *testing.T) {
 	if !shows(rows, "▸ 4 earlier tool calls") || shows(rows, "call-04") {
 		t.Fatal(rows)
 	}
-	copied, ok := chat.transcriptRowsFrom(AnchorRow{}, len(chat.renderCache.entries[0].lines))
+	copied, ok := chat.transcriptRowsFrom(AnchorRow{}, 20)
 	if text := copiedRowsText(copied, chat.renderCache.width); !ok || !strings.Contains(text, "details") || !strings.Contains(text, "✓ call-07") || strings.Contains(text, "call-04") {
 		t.Fatal(text)
 	}
@@ -2420,24 +2420,15 @@ func TestClosingRolledOutToolKeepsViewportInList(t *testing.T) {
 	// Tool seq 3 rolled out of the latest 6 (seq 8..13) but stays visible because it is expanded.
 	chat.expandedToolCalls = map[uint64]struct{}{3: {}}
 
-	// Measure rendered layout from the top of the group so we can scroll inside tool seq 3's body.
+	// Measure toggle row on the streak head; tool seq 3 renders under its own entry index (2).
 	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
 	drawnTranscript(chat, 60, 15)
-	cached := chat.renderCache.entries[0]
-	var toggleRow, bodyRow int
-	for _, item := range cached.tools {
-		if item.toggle {
-			toggleRow = item.start
-		}
-		if !item.toggle && item.startSeq == 3 {
-			bodyRow = item.start + 5
-		}
-	}
-	if bodyRow <= toggleRow {
-		t.Fatalf("expected expanded rolled-out body below toggle (toggle=%d, body=%d)", toggleRow, bodyRow)
+	toggleRow := toolToggleRow(chat.renderCache.entries[0])
+	if toggleRow == 0 {
+		t.Fatalf("expected fold toggle below thought, got toggleRow=%d", toggleRow)
 	}
 
-	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: bodyRow}
+	chat.anchor = TranscriptAnchorRow{Entry: 2, Row: 5}
 	before := drawnTranscript(chat, 60, 15)
 	if !shows(before, "rolled-out detail line") {
 		t.Fatalf("expected rolled-out tool body visible before close: %#v", before)
@@ -2456,24 +2447,14 @@ func TestClosingRolledOutToolKeepsViewportInList(t *testing.T) {
 		t.Fatalf("expected anchor on toggle row %d of entry 0, got %#v", toggleRow, chat.anchor)
 	}
 
-	// Also verify the case where a rolled-out call sits past an earlier open call
-	// (so closing the earlier call moves the toggle row and keeps the second open call visible),
-	// and closing the first call when no toggle row existed before close.
+	// Also verify closing the first call when no toggle row existed before close
+	// while a later rolled-out call (tool-06) remains open.
 	chat.expandedToolCalls = map[uint64]struct{}{2: {}, 6: {}}
 	chat.entries.Update(func(es []core.ChatEntry) []core.ChatEntry {
 		es[1].ToolContent = []core.ToolDetail{{Text: strings.Repeat("first-tool detail\n", 14)}}
 		return es
 	})
-	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
-	drawnTranscript(chat, 60, 15)
-	cached = chat.renderCache.entries[0]
-	var firstBodyRow int
-	for _, item := range cached.tools {
-		if !item.toggle && item.startSeq == 2 {
-			firstBodyRow = item.start + 5
-		}
-	}
-	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: firstBodyRow}
+	chat.anchor = TranscriptAnchorRow{Entry: 1, Row: 5}
 	drawnTranscript(chat, 60, 15)
 	firstTarget := findClickTarget(t, chat, 2, "first rolled-out tool body is clickable")
 	if !chat.toggleTranscriptAt(firstTarget.Rect.Min.X, firstTarget.Rect.Min.Y) {
@@ -2485,5 +2466,156 @@ func TestClosingRolledOutToolKeepsViewportInList(t *testing.T) {
 	}
 	if got, ok := chat.anchor.(TranscriptAnchorRow); !ok || got.Entry != 0 || got.Row != toggleRow {
 		t.Fatalf("expected anchor on newly created toggle row %d, got %#v", toggleRow, chat.anchor)
+	}
+}
+
+func numberedDetail(prefix string, count int) string {
+	var b strings.Builder
+	for i := 1; i <= count; i++ {
+		fmt.Fprintf(&b, "%s %02d\n", prefix, i)
+	}
+	return b.String()
+}
+
+func TestApprovalSplitAndMergeKeepScrolledToolAtTop(t *testing.T) {
+	for _, withMiddle := range []bool{false, true} {
+		name := "becomes-head"
+		if withMiddle {
+			name = "stays-member"
+		}
+		t.Run(name, func(t *testing.T) {
+			chat := newTranscriptChat()
+			left := completedTool(1, "left-tool")
+			approval := core.ChatEntryTool(2, "approval-tool", nil, core.ToolStatusRunning)
+			entries := []core.ChatEntry{left, approval}
+			seq := uint64(3)
+			if withMiddle {
+				entries = append(entries, completedTool(seq, "middle-tool"))
+				seq++
+			}
+			bIndex := len(entries)
+			bSeq := seq
+			b := completedTool(bSeq, "target-tool")
+			b.ToolContent = []core.ToolDetail{{Text: numberedDetail("B-line", 18)}}
+			entries = append(entries, b, completedTool(bSeq+1, "after-tool"))
+			entries = append(entries, core.ChatEntryPlain(bSeq+2, core.ChatRoleAgent, numberedDetail("reply-line", 25)))
+			chat.entries.Append(entries...)
+			chat.expandedToolCalls = map[uint64]struct{}{bSeq: {}}
+
+			// Find the exact row of "B-line 06" inside target-tool's own entry.
+			chat.anchor = TranscriptAnchorRow{Entry: bIndex, Row: 0}
+			drawnTranscript(chat, 60, 14)
+			targetRow := -1
+			for rowIdx, line := range chat.renderCache.entries[bIndex].lines {
+				if strings.Contains(line.String(), "B-line 06") {
+					targetRow = rowIdx
+					break
+				}
+			}
+			if targetRow < 0 {
+				t.Fatalf("could not locate B-line 06 in cached entry %d", bIndex)
+			}
+			chat.anchor = TranscriptAnchorRow{Entry: bIndex, Row: targetRow}
+			before := drawnTranscript(chat, 60, 14)
+			if !strings.Contains(before[1], "B-line 06") {
+				t.Fatalf("expected B-line 06 at top row before split, got %q", before[1])
+			}
+
+			// Approval splits the list into [left], [approval], and [..., target-tool, after-tool].
+			chat.entries.Update(func(es []core.ChatEntry) []core.ChatEntry {
+				es[1].AwaitingApproval = true
+				return es
+			})
+			afterSplit := drawnTranscript(chat, 60, 14)
+			if !strings.Contains(afterSplit[1], "B-line 06") {
+				t.Fatalf("expected B-line 06 to stay at top row after split, got %q (%#v)", afterSplit[1], afterSplit)
+			}
+			if shows(afterSplit, "approval-tool") {
+				t.Fatalf("expected viewport not to jump back to approval-tool: %#v", afterSplit)
+			}
+
+			// Scroll down one row between an approval resolve and the next draw.
+			chat.entries.Update(func(es []core.ChatEntry) []core.ChatEntry {
+				es[1].AwaitingApproval = false
+				return es
+			})
+			if !chat.scrollHistoryDown(1) {
+				t.Fatal("expected single-row scroll down after approval merge")
+			}
+			afterMerge := drawnTranscript(chat, 60, 14)
+			if !strings.Contains(afterMerge[1], "B-line 07") {
+				t.Fatalf("expected B-line 07 at top row after merge + scroll down, got %q (%#v)", afterMerge[1], afterMerge)
+			}
+		})
+	}
+}
+
+func TestRollForwardDoesNotDriftOpenToolViewport(t *testing.T) {
+	chat := newTranscriptChat()
+	var entries []core.ChatEntry
+	for seq := uint64(1); seq <= 8; seq++ {
+		tool := completedTool(seq, fmt.Sprintf("tool-%02d", seq))
+		if seq == 5 {
+			tool.ToolContent = []core.ToolDetail{{Text: numberedDetail("open-five", 16)}}
+		}
+		entries = append(entries, tool)
+	}
+	entries = append(entries, core.ChatEntryPlain(9, core.ChatRoleAgent, numberedDetail("reply-line", 25)))
+	chat.entries.Append(entries...)
+	chat.expandedToolCalls = map[uint64]struct{}{5: {}}
+
+	chat.anchor = TranscriptAnchorRow{Entry: 4, Row: 0}
+	drawnTranscript(chat, 60, 14)
+	targetRow := -1
+	for rowIdx, line := range chat.renderCache.entries[4].lines {
+		if strings.Contains(line.String(), "open-five 05") {
+			targetRow = rowIdx
+			break
+		}
+	}
+	if targetRow < 0 {
+		t.Fatal("could not locate open-five 05 in tool 5")
+	}
+	chat.anchor = TranscriptAnchorRow{Entry: 4, Row: targetRow}
+	before := drawnTranscript(chat, 60, 14)
+	if !strings.Contains(before[1], "open-five 05") {
+		t.Fatalf("expected open-five 05 at top row before roll-forward, got %q", before[1])
+	}
+
+	// Insert new tools before the reply so earlier calls fold behind the toggle.
+	chat.entries.Update(func(es []core.ChatEntry) []core.ChatEntry {
+		reply := es[len(es)-1]
+		reply.StartSeq = 11
+		return append(es[:len(es)-1], completedTool(9, "tool-09"), completedTool(10, "tool-10"), reply)
+	})
+	after := drawnTranscript(chat, 60, 14)
+	if !strings.Contains(after[1], "open-five 05") {
+		t.Fatalf("expected open-five 05 to stay at top row after roll-forward, got %q (%#v)", after[1], after)
+	}
+}
+
+func TestSingleRowDownScrollAdvancesPastMultiToolGroup(t *testing.T) {
+	chat := newTranscriptChat()
+	chat.entries.Append(
+		completedTool(1, "tool-one"),
+		completedTool(2, "tool-two"),
+		core.ChatEntryPlain(3, core.ChatRoleAgent, numberedDetail("reply-line", 25)),
+	)
+	chat.anchor = TranscriptAnchorRow{Entry: 0, Row: 0}
+	drawnTranscript(chat, 60, 14)
+
+	reachedReply := false
+	for step := 0; step < 6; step++ {
+		if !chat.scrollHistoryDown(1) {
+			break
+		}
+		frame := drawnTranscript(chat, 60, 14)
+		if strings.Contains(frame[1], "reply-line 01") {
+			reachedReply = true
+			break
+		}
+	}
+	if !reachedReply {
+		t.Fatalf("single-row Down scroll did not advance past the two-tool group onto reply-line 01; anchor=%#v", chat.anchor)
 	}
 }

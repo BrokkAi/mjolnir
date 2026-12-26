@@ -65,6 +65,10 @@ const (
 	// EntryCollapseSummary is the head of a collapsed streak spanning
 	// index..End (End exclusive).
 	EntryCollapseSummary
+	// EntryCollapseGroupMember is a non-head tool call in a collapsed streak
+	// headed by EntryCollapse.Head. It renders its own rows when visible and
+	// renders nothing when folded behind the streak toggle.
+	EntryCollapseGroupMember
 )
 
 // EntryCollapse is one entry's collapse state. One struct with a kind: End
@@ -1043,7 +1047,7 @@ func BrowserProjectionEntries(entries []core.ChatEntry, collapse []EntryCollapse
 				projected = append(projected, *entry)
 			}
 			index++
-		case EntryCollapseOmitted, EntryCollapseHidden:
+		case EntryCollapseOmitted, EntryCollapseHidden, EntryCollapseGroupMember:
 			index++
 		case EntryCollapseSummary:
 			end := collapse[index].End
@@ -1414,10 +1418,15 @@ func EntryCollapseStates(entries []core.ChatEntry, mode TranscriptRenderMode, to
 		}
 		if end > start+1 || entries[start].Role == core.ChatRoleTool {
 			states[start] = EntryCollapse{Kind: EntryCollapseSummary, End: end}
-			// Omitted members render nothing either way, so one state covers
-			// everything the head speaks for.
+			// Non-head tools render under their own entry index so scroll
+			// anchors, detail hydration, and click targets follow each call.
+			// Omitted entries and superseded thoughts remain hidden.
 			for i := start + 1; i < end; i++ {
-				states[i] = EntryCollapse{Kind: EntryCollapseHidden, Head: start}
+				if !entries[i].RawOnly && entries[i].Role == core.ChatRoleTool {
+					states[i] = EntryCollapse{Kind: EntryCollapseGroupMember, Head: start}
+				} else {
+					states[i] = EntryCollapse{Kind: EntryCollapseHidden, Head: start}
+				}
 			}
 		}
 		start = end
