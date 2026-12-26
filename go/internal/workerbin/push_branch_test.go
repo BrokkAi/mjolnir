@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -21,8 +22,10 @@ import (
 // github.com credentials the way the push itself would. When the daemon
 // names the credential, Git uses that one and never the session's stored
 // token, which a failed removal or replacement leaves behind (#3156): the
-// token on standard input, the target's own `gh` login, or none. A
-// credential-free session ignores it.
+// token on standard input, the target's own `gh` login (none when the target
+// has no `gh`), or none. A credential-free session ignores it. The push's
+// hooks keep the session's other launchers: its `slopcop` reads the staged
+// login.
 func TestBranchPushUsesTheSessionGitSetup(t *testing.T) {
 	git, err := exec.LookPath("git")
 	if err != nil {
@@ -40,11 +43,14 @@ func TestBranchPushUsesTheSessionGitSetup(t *testing.T) {
 		input          string
 		// password is the password Git finds for github.com, empty for none.
 		password string
+		// noGh leaves the target without a `gh` of its own.
+		noGh bool
 	}{
 		{name: "with GitHub credentials", password: "session-token"},
 		{name: "with the resolved token", credential: "token", input: "resolved-token", password: "resolved-token"},
 		{name: "with a resolved token at the size limit", credential: "token", input: strings.Repeat("t", core.MaxGithubTokenBytes), password: strings.Repeat("t", core.MaxGithubTokenBytes)},
 		{name: "with the target's login", credential: "target-login", password: "unset"},
+		{name: "with the target's login and no gh", credential: "target-login", noGh: true},
 		{name: "with no resolved credential", credential: "none"},
 		{name: "without GitHub credentials", credentialFree: true},
 		{name: "without GitHub credentials given a token", credentialFree: true, credential: "token", input: "resolved-token"},
@@ -81,22 +87,41 @@ func TestBranchPushUsesTheSessionGitSetup(t *testing.T) {
 			runGit(repository, "commit", "-q", "--allow-empty", "-m", "initial")
 			runGit(repository, "remote", "add", "origin", remote)
 			runGit(repository, "config", "user.email", "local@example.invalid")
-			hook := "#!/bin/sh\nprintf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill > .git/filled 2>&1\ngit config user.email > .git/email\nexit 0\n"
+			hook := "#!/bin/sh\nprintf 'protocol=https\\nhost=github.com\\n\\n' | git credential fill > .git/filled 2>&1\ngit config user.email > .git/email\nslopcop > .git/slopcop 2>&1\nexit 0\n"
 			if err := os.WriteFile(filepath.Join(repository, ".git", "hooks", "pre-push"), []byte(hook), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			core.InstallFakeCommand(fakes, "gh", `#!/bin/sh
+			core.InstallFakeCommand(fakes, "slopcop", `#!/bin/sh
+printf 'token=%s\n' "${SLOPCOP_TOKEN-unset}"
+`)
+			systemPath := os.Getenv("PATH")
+			if test.noGh {
+				systemPath = pathWithoutGh(t, directory, systemPath)
+			} else {
+				core.InstallFakeCommand(fakes, "gh", `#!/bin/sh
 [ "${1-}" = auth ] && [ "${2-}" = git-credential ] || exit 1
 cat >/dev/null
 if [ "${3-}" = get ]; then
     printf 'username=x-access-token\npassword=%s\n' "${GH_TOKEN-unset}"
 fi
 `)
+			}
 
-			path := fakes + string(os.PathListSeparator) + os.Getenv("PATH")
+			path := fakes + string(os.PathListSeparator) + systemPath
 			// The session inherited a setting that outranks the repository's.
 			inherited := map[string]string{"HOME": home, "PATH": path, "GIT_CONFIG_PARAMETERS": "'user.email'='inherited@example.invalid'"}
 			if err := worker.ConfigureGitSetupGeneration(root, inherited, &home, nil, credentialFree); err != nil {
+				t.Fatal(err)
+			}
+			setupName, err := os.ReadFile(filepath.Join(root, "current-git-setup"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			login := filepath.Join(directory, "slopcop-login")
+			if err := os.WriteFile(login, []byte("slopcop-staged-token\nslopcop-service\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := worker.ConfigureSlopcopCLI(filepath.Join(root, string(setupName)), login, false, nil); err != nil {
 				t.Fatal(err)
 			}
 			// A credential-free session ignores a token that appears later.
@@ -183,6 +208,9 @@ fi
 			} else if !strings.Contains(string(filled), "password="+test.password+"\n") {
 				t.Fatalf("Git did not use the password %q:\n%s", test.password, filled)
 			}
+			if hooked, err := os.ReadFile(filepath.Join(repository, ".git", "slopcop")); err != nil || !strings.Contains(string(hooked), "token=slopcop-staged-token\n") {
+				t.Fatalf("the hook's slopcop printed %q (%v), want the staged login", hooked, err)
+			}
 			if credentialFree {
 				return
 			}
@@ -191,4 +219,38 @@ fi
 			}
 		})
 	}
+}
+
+// pathWithoutGh is path with no `gh` on it: a directory holding one is
+// replaced by links to everything else in it (on Windows, where `gh` has a
+// directory of its own, it is left out).
+func pathWithoutGh(t *testing.T, directory, path string) string {
+	t.Helper()
+	var entries []string
+	for index, entry := range filepath.SplitList(path) {
+		if _, err := exec.LookPath(filepath.Join(entry, "gh")); err != nil {
+			entries = append(entries, entry)
+			continue
+		}
+		if runtime.GOOS == "windows" {
+			continue
+		}
+		links := filepath.Join(directory, "without-gh", strconv.Itoa(index))
+		if err := os.MkdirAll(links, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		names, err := os.ReadDir(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			if name.Name() != "gh" {
+				if err := os.Symlink(filepath.Join(entry, name.Name()), filepath.Join(links, name.Name())); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		entries = append(entries, links)
+	}
+	return strings.Join(entries, string(os.PathListSeparator))
 }

@@ -765,7 +765,8 @@ func applyBranchPushSettings(environment harnessinstall.LoginEnvironmentEnvironm
 		return fmt.Errorf("load branch export target settings; %s: %w", worker.SessionSetupGuidance, err)
 	}
 	core.ApplyEnvironmentForTarget(environment, launch.TargetEnvironment, core.ThisMachineOS())
-	if err := worker.AttachSessionGitEnvironment(push.root, environment, launch.NoGithubCredentials); err != nil {
+	setup, err := worker.AttachSessionGitEnvironment(push.root, environment, launch.NoGithubCredentials)
+	if err != nil {
 		return err
 	}
 	if push.githubCredential == "" || launch.NoGithubCredentials {
@@ -782,7 +783,7 @@ func applyBranchPushSettings(environment harnessinstall.LoginEnvironmentEnvironm
 			return fmt.Errorf("read the branch push's GitHub token: %w", err)
 		}
 	}
-	return worker.ApplyBranchPushGithubCredential(environment, credential, token)
+	return worker.ApplyBranchPushGithubCredential(environment, setup, credential, token)
 }
 
 func branchExportSettings(root string) (core.WorkerLaunchConfig, error) {
