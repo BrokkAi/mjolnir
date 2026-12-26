@@ -2131,9 +2131,9 @@ func TestALoginThatStopsAnsweringKeepsItsFilesystems(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		probes := newCapacityProbeState()
 		usage, _, _ := probes.sampleTargetWith(context.Background(), host, twoLoginRunner(map[string]bool{"bob@" + sshStorageHost: true}))
-		targets.RecordSourceSamples(usage.Storage, storageSources(&host), 100)
+		recordStorage(&capacityPollUpdate{target: host, Storage: usage.Storage, StorageSampledAtEpochSeconds: 100})
 		usage, _, _ = probes.sampleTargetWith(context.Background(), host, twoLoginRunner(map[string]bool{"alice@" + sshStorageHost: true}))
-		targets.RecordSourceSamples(usage.Storage, storageSources(&host), 200)
+		recordStorage(&capacityPollUpdate{target: host, Storage: usage.Storage, StorageSampledAtEpochSeconds: 200})
 		view, _ := targets.View(sshStorageHost)
 		if view.FilesystemFor("/home/alice/.local/share/hel/workers") == nil || view.FilesystemFor("/home/bob/.local/share/containers") == nil {
 			t.Fatalf("a login's filesystems left the board: %+v", view.Filesystems)

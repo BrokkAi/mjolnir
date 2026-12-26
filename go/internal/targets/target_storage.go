@@ -271,36 +271,46 @@ func AttachRefresh(refresh *FullHostReports) (detach func()) {
 // samples. It replaces each sampled host's filesystems, and supersedes the
 // full-disk failures it was taken after.
 func RecordSamples(samples []core.HostStorageSample, sampledAt uint64) {
-	RecordSourceSamples(samples, nil, sampledAt)
+	hosts := []string{}
+	for index := range samples {
+		if !slices.Contains(hosts, samples[index].Host) {
+			hosts = append(hosts, samples[index].Host)
+		}
+	}
+	recordHosts(hosts, samples, nil, sampledAt)
 }
 
-// RecordSourceSamples installs a measurement. Each sample replaces the
-// reading its source took earlier of its host, and supersedes the full-disk
-// failures on the filesystems it measured that it was taken after.
-//
-// sources, when not nil, is every source that measures the sampled hosts, in
-// order: a host keeps the reading of a source that did not answer this time,
-// and drops that of one no longer listed. Nil means the samples are every
-// source of their hosts.
-func RecordSourceSamples(samples []core.HostStorageSample, sources []string, sampledAt uint64) {
-	if len(samples) == 0 {
-		return
-	}
+// RecordSourceSamples installs what sources, every source that measures
+// host in order, measured of it: one sample from each that answered. Each
+// replaces the reading its source took earlier, and supersedes the
+// full-disk failures on the filesystems it measured that it was taken
+// after. The host keeps the reading of a source that did not answer, and
+// drops that of one sources no longer lists, even when none answered.
+func RecordSourceSamples(host string, sources []string, samples []core.HostStorageSample, sampledAt uint64) {
+	// Never nil: nil would make the samples every source.
+	recordHosts([]string{host}, samples, append([]string{}, sources...), sampledAt)
+}
+
+// recordHosts installs samples over each of hosts (recordedParts).
+func recordHosts(hosts []string, samples []core.HostStorageSample, sources []string, sampledAt uint64) {
 	b := currentBoard()
-	changed := false
+	changed, touched := false, false
 	func() {
 		b.hostsMu.Lock()
 		defer b.hostsMu.Unlock()
-		hosts := []string{}
-		for index := range samples {
-			if !slices.Contains(hosts, samples[index].Host) {
-				hosts = append(hosts, samples[index].Host)
-			}
-		}
 		for _, host := range hosts {
+			sampled := slices.ContainsFunc(samples, func(sample core.HostStorageSample) bool { return sample.Host == host })
+			if _, known := b.hosts[host]; !known && !sampled {
+				continue
+			}
 			entry := b.entry(host)
 			before := entry.view(host)
-			entry.parts = recordedParts(entry.parts, samples, host, sources, sampledAt)
+			parts := recordedParts(entry.parts, samples, host, sources, sampledAt)
+			if !sampled && len(parts) == len(entry.parts) {
+				// No source answered or left.
+				continue
+			}
+			touched, entry.parts = true, parts
 			for mount, failure := range entry.noSpace {
 				if entry.measuredSince(mount, failure.at) {
 					delete(entry.noSpace, mount)
@@ -315,9 +325,11 @@ func RecordSourceSamples(samples []core.HostStorageSample, sources []string, sam
 				changed = true
 			}
 		}
-		b.publicationMu.Lock()
-		b.publication = nil
-		b.publicationMu.Unlock()
+		if touched {
+			b.publicationMu.Lock()
+			b.publication = nil
+			b.publicationMu.Unlock()
+		}
 	}()
 	if changed {
 		b.changed()

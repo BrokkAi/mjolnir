@@ -1176,19 +1176,24 @@ func localEC2InstanceType() (string, bool) {
 	return text, text != ""
 }
 
-// storageSources are the connections that measure target's storage, in
-// order, for the storage owner (targets.RecordSourceSamples): an SSH host
-// keeps what a connection that did not answer measured before. Nil for
-// this machine and a fleet, whose samples are each machine's whole reading.
-func storageSources(target *core.DeploymentCapacityTarget) []string {
-	if target.Kind != core.DeploymentCapacityKindHost || target.Local {
-		return nil
+// recordStorage gives the storage owner what update's probe measured. An SSH
+// host's connections each keep their own reading
+// (targets.RecordSourceSamples): one that did not answer keeps what it
+// measured before, and one that left the host is dropped even when no other
+// answered. This machine's and a fleet's samples are each machine's whole
+// reading.
+func recordStorage(update *capacityPollUpdate) {
+	target := &update.target
+	if target.Kind != core.DeploymentCapacityKindHost || target.Local || len(target.StorageProbes) == 0 {
+		targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
+		return
 	}
 	sources := make([]string, 0, len(target.StorageProbes))
 	for index := range target.StorageProbes {
 		sources = append(sources, core.StorageSourceOf(&target.StorageProbes[index]))
 	}
-	return sources
+	// Every connection reaches the same host.
+	targets.RecordSourceSamples(probeStorageHost(&target.StorageProbes[0]), sources, update.Storage, update.StorageSampledAtEpochSeconds)
 }
 
 // The storage owner's name for the machine a probe ran on.
