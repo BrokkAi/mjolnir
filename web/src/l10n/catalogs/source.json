@@ -7322,6 +7322,11 @@
         "web/src/stores/useSessionStore.ts"
       ]
     },
+    "This target cannot attach directories. The session starts without these: %s": {
+      "in": [
+        "web/src/features/new-session/MountsEditor.tsx"
+      ]
+    },
     "This target reports %s allocation rather than container sizing. Changing these fields may be refused by the server.": {
       "in": [
         "web/src/features/lifecycle/ContainerSettingsDialog.tsx"

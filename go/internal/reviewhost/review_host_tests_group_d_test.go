@@ -22,7 +22,6 @@ package reviewhost
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"maps"
 	"os"
 	"os/exec"
@@ -80,18 +79,18 @@ func groupDShutdown(t *testing.T, host TurnReviewHost) {
 	}
 }
 
-// groupDRefusal is the text of a StartRefusal (Rust's `.0`); any other error,
+// groupDRefusal is the text of a core.Refusal (Rust's `.0`); any other error,
 // or none, fails the test.
 func groupDRefusal(t *testing.T, err error) string {
 	t.Helper()
 	if err == nil {
 		t.Fatal("the request is refused, but it succeeded")
 	}
-	var refusal StartRefusal
-	if !errors.As(err, &refusal) {
-		t.Fatalf("the refusal is a StartRefusal, got %T: %v", err, err)
+	refusal, ok := core.RefusalOf(err)
+	if !ok {
+		t.Fatalf("the refusal is a core.Refusal, got %T: %v", err, err)
 	}
-	return string(refusal)
+	return refusal.Message()
 }
 
 // groupDAcceptedValue is `assert_eq!(answer["accepted"], true)`.

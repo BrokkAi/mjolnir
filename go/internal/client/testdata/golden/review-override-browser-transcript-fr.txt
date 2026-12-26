@@ -1,5 +1,5 @@
 {
-  "latest_seq": 5,
+  "latest_seq": 6,
   "presentation_key": "6ced30b9bb5369d4717443e7ac9870b10ded249371bb6551ada3084e153d1665",
   "window_start_seq": 3,
   "reset": false,
@@ -84,6 +84,48 @@
             "  Reason: The current order is intentional.",
             "…[overrides truncated]…",
             "Synthèse ayant fait l'objet de la dérogation (relecture review-18) :",
+            "Review findings.",
+            "Dépôts :",
+            "/workspace/mjolnir: abc123..def456 (tree 789abc)"
+          ]
+        }
+      ],
+      "glyph": "─",
+      "tone": "system"
+    },
+    {
+      "id": 6,
+      "updated_seq": 6,
+      "role": "system",
+      "label": "Mjolnir",
+      "recorded_at_ms": null,
+      "lines": [
+        "Dérogation à la relecture avant push demandée par l'agent. L'agent a refusé de corriger ces constats :",
+        "- Constat : [P2] Keep the existing mailbox ordering",
+        "    across a live update",
+        "  Raison : The current order is intentional.",
+        "- Constat : [P3] 支",
+        "…[dérogations tronquées]…",
+        "Synthèse ayant fait l'objet de la dérogation (relecture review-19) :",
+        "Review findings.",
+        "Dépôts :",
+        "/workspace/mjolnir: abc123..def456 (tree 789abc)"
+      ],
+      "disclosures": [
+        {
+          "summary": [
+            "- [P2] Keep the existing mailbox ordering across a live update",
+            "- [P3] 支",
+            "… [tronqué]"
+          ],
+          "body": [
+            "Dérogation à la relecture avant push demandée par l'agent. L'agent a refusé de corriger ces constats :",
+            "- Constat : [P2] Keep the existing mailbox ordering",
+            "    across a live update",
+            "  Raison : The current order is intentional.",
+            "- Constat : [P3] 支",
+            "…[dérogations tronquées]…",
+            "Synthèse ayant fait l'objet de la dérogation (relecture review-19) :",
             "Review findings.",
             "Dépôts :",
             "/workspace/mjolnir: abc123..def456 (tree 789abc)"

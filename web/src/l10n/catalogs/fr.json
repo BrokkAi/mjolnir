@@ -1635,6 +1635,7 @@
     "This session is transitioning…": "Cette session change d'état…",
     "This session needs a person.": "Cette session a besoin d'une personne.",
     "This session no longer exists.": "Cette session n’existe plus.",
+    "This target cannot attach directories. The session starts without these: %s": "Cette cible ne peut pas attacher de répertoires. La session démarre sans ceux-ci : %s",
     "This target reports %s allocation rather than container sizing. Changing these fields may be refused by the server.": "Cette cible indique une allocation %s plutôt qu'un dimensionnement de conteneur. Le serveur peut refuser la modification de ces champs.",
     "This target runs directly in a directory on its host.": "Cette cible s'exécute directement dans un répertoire de son hôte.",
     "This transcript has no restorable conversation content.": "Cette transcription ne contient aucune conversation restaurable.",
