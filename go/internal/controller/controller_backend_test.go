@@ -973,7 +973,7 @@ func TestDeploymentCapacityTargetsIgnoreBareSessionChurn(t *testing.T) {
 					directory := *record.ProjectDirectory
 					projectDirectory = &directory
 				}
-				storage := core.SessionStoragePathsOf(record.Target, record.ID, projectDirectory)
+				storage := core.SessionStoragePathsOf(record.Target, record.ID, record.HarnessKind, projectDirectory)
 				for _, path := range storage.All() {
 					if local {
 						if !slices.Contains(active[0].LocalStoragePaths, path) {

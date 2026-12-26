@@ -1164,7 +1164,7 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	// The poller is waiting before it tries this host again. A launch that uses
 	// the older reading still ends the wait.
 	for range 2 {
-		probes.settle(newHost, 0, nil, errors.New("unreachable"))
+		probes.settle(newHost, 0, errors.New("unreachable"))
 	}
 	admission, err := state.admitContainerLaunch(t.Context(), moved)
 	if err != nil {

@@ -54,13 +54,12 @@ func summary(hosts []core.DeploymentCapacityTarget) string {
 	return strings.Join(lines, "\n\t")
 }
 
-// measures is whether the host's probes or local paths name path. An EC2
-// fleet measures storage in its capacity probes.
+// measures reports whether the storage probes or local paths name path.
 func measures(host core.DeploymentCapacityTarget, path string) bool {
 	if slices.Contains(host.LocalStoragePaths, path) {
 		return true
 	}
-	for _, probe := range slices.Concat(host.Probes, host.StorageProbes) {
+	for _, probe := range host.StorageProbes {
 		for _, argument := range probe.Args {
 			if strings.Contains(argument, path) {
 				return true
@@ -85,6 +84,7 @@ func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
 	hostPath := core.PodmanWorkspaceLocatorHostPath{Path: "/srv/pod-workspaces/live-workspace", Helper: []string{"workspace-helper"}, Resource: "live-workspace"}
 	cases := []struct {
 		name     string
+		kind     core.HarnessKind
 		config   core.Config
 		locator  core.TargetLocator
 		hostID   string
@@ -92,6 +92,7 @@ func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
 	}{
 		{
 			name:    "local bare",
+			kind:    core.HarnessKindOpenCode,
 			config:  capacityConfig(map[string]core.TargetTemplate{"here": core.TargetTemplateLocalBare{}}),
 			locator: core.TargetLocatorLocalBare{WorkerRoot: "/srv/workers/live"},
 			hostID:  core.LocalCapacityHostID,
@@ -139,6 +140,9 @@ func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
 			records := core.NewStateState()
 			// An EC2 probe needs a session ID it can name on the instance.
 			session := liveSessionOn("live-session", "here", test.locator, project)
+			if test.kind != "" {
+				session.HarnessKind = test.kind
+			}
 			records.Sessions.Insert(session.ID, session)
 			records.EnvironmentOwners.Insert(session.ID, session.ID)
 

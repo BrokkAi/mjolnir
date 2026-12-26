@@ -336,17 +336,23 @@ func addFleetProbes(host *core.DeploymentCapacityTarget, config *core.Config, in
 	for _, instance := range instances {
 		session := instance.session
 		locator, err := BackendLocator(session.Target, session, config)
-		var command core.CommandSpec
+		var command, storage core.CommandSpec
+		if err == nil && len(host.TargetIDs) != 0 {
+			command, err = AWSAllocatedCapacityCommand(&locator, session.ID)
+		}
 		if err == nil {
 			paths := slices.DeleteFunc(sortedDedup(append(sshHostStoragePaths(), instance.paths...)), func(path string) bool { return path == "" })
-			command, err = AWSAllocatedCapacityCommand(&locator, session.ID, paths)
+			storage, err = AWSStorageCommand(&locator, session.ID, paths)
 		}
 		if err != nil {
 			message := err.Error()
 			host.ProbeError = &message
 			continue
 		}
-		host.Probes = append(host.Probes, command)
+		if len(host.TargetIDs) != 0 {
+			host.Probes = append(host.Probes, command)
+		}
+		host.StorageProbes = append(host.StorageProbes, storage)
 	}
 }
 

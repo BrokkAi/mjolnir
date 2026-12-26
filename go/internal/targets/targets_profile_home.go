@@ -5,8 +5,6 @@
 package targets
 
 import (
-	"path/filepath"
-
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
@@ -36,13 +34,15 @@ func RemovableProfileRoot(locator *core.TargetsTargetLocator, sessionID string, 
 }
 
 func removableProfileRootForKind(locator *core.TargetsTargetLocator, sessionID string, kind core.HarnessKind) string {
-	if locator.Kind == core.TargetsTargetLocatorLocalBare && !kind.NestedHome() {
-		return core.Text(core.Join(locator.WorkerRoot, "profile"))
+	switch locator.Kind {
+	case core.TargetsTargetLocatorLocalBare:
+		return core.CurrentDataLayout().BareProfileRoot(locator.WorkerRoot, sessionID, kind)
+	case core.TargetsTargetLocatorSshHostBare:
+		layout := core.DataLayoutAt(locator.DataRoot)
+		return core.Text(layout.BareProfileRoot(layout.WorkerRoot(sessionID), sessionID, kind))
+	default:
+		return sessionProfileRoot(locator, sessionID)
 	}
-	if locator.Kind == core.TargetsTargetLocatorSshHostBare && !kind.NestedHome() {
-		return core.Text(filepath.Join(core.DataLayoutAt(locator.DataRoot).WorkerRoot(sessionID), "profile"))
-	}
-	return sessionProfileRoot(locator, sessionID)
 }
 
 // sessionProfileRoot is the profile root to remove when the original harness

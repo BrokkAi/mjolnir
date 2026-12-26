@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -137,21 +136,24 @@ printf 'logical.cores=%s\n' "$cores"
 `
 
 // AWSAllocatedCapacityCommand samples an EC2 instance's memory, cores and
-// disk size, and measures the free space at its workspace and at each of
-// storagePaths (relative paths are under the SSH user's home).
-func AWSAllocatedCapacityCommand(locator *core.TargetsTargetLocator, sessionID string, storagePaths []string) (core.CommandSpec, error) {
+// workspace disk size.
+func AWSAllocatedCapacityCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
 	if locator.Kind != core.TargetsTargetLocatorAwsEc2 {
 		return core.CommandSpec{}, errors.New("AWS allocated-capacity probes require an EC2 locator")
 	}
-	args := []string{
-		"sh", "-c",
-		awsAllocatedCapacityScript + "\n" + core.StorageProbeScript,
-		"sh", locator.Workspace,
-	}
-	// The workspace is the script's first argument, which it measures too.
-	others := slices.DeleteFunc(slices.Clone(storagePaths), func(path string) bool { return path == locator.Workspace })
-	args = append(args, others...)
+	args := []string{"sh", "-c", awsAllocatedCapacityScript, "sh", locator.Workspace}
 	return core.CommandOnLocator(core.SshTrafficClassControl, locator, sessionID, args, "sample EC2 allocated capacity")
+}
+
+// AWSStorageCommand measures the workspace and the session's other paths.
+func AWSStorageCommand(locator *core.TargetsTargetLocator, sessionID string, storagePaths []string) (core.CommandSpec, error) {
+	args := []string{"sh", "-c", core.StorageProbeScript, "sh", locator.Workspace}
+	for _, path := range storagePaths {
+		if path != locator.Workspace {
+			args = append(args, path)
+		}
+	}
+	return core.CommandOnLocator(core.SshTrafficClassControl, locator, sessionID, args, "measure EC2 instance free space")
 }
 
 // StorageSamples is the storage lines of a probe's output, as one sample for
@@ -237,7 +239,7 @@ func ParseHostCapacity(output []byte) (core.DeploymentCapacityUsage, error) {
 	}, nil
 }
 
-func ParseAWSAllocatedCapacity(output []byte, host string) (core.DeploymentCapacityUsage, error) {
+func ParseAWSAllocatedCapacity(output []byte) (core.DeploymentCapacityUsage, error) {
 	values := parseKeyValues(output)
 	memoryTotal, err := parseRequiredU64(values, "memory.total")
 	if err != nil {
@@ -255,7 +257,7 @@ func ParseAWSAllocatedCapacity(output []byte, host string) (core.DeploymentCapac
 		MemoryTotalBytes: memoryTotal,
 		LogicalCores:     cores,
 		DiskTotalBytes:   &disk,
-		Storage:          StorageSamples(output, host),
+		Storage:          []core.HostStorageSample{},
 	}, nil
 }
 

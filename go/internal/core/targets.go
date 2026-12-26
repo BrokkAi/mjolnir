@@ -1042,10 +1042,10 @@ type DeploymentCapacityTarget struct {
 	// its CPU and memory, and its storage is measured over
 	// LocalStoragePaths.
 	Probes []CommandSpec
-	// StorageProbes are alternative commands measuring an SSH host's free
-	// space, one per connection beside Probes. They run apart from Probes so
-	// a `df` that hangs costs the host only its storage reading. A fleet's
-	// probes measure storage themselves, and the local host has none.
+	// StorageProbes measure free space apart from Probes, so a `df` that
+	// hangs costs only the storage reading: for an SSH host, alternative
+	// commands, one per connection; for a fleet, one command per live
+	// instance, each measured on its own. The local host has none.
 	StorageProbes []CommandSpec
 	// LocalStoragePaths are the paths on this machine whose filesystems
 	// local targets write to. Empty for every other host, whose storage

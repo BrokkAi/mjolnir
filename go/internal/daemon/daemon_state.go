@@ -1519,8 +1519,8 @@ func (r *RuntimeState) startupConfigurationContext(sessionID string, key string,
 		}
 		var host *string
 		if record.Target != nil {
-			storage := core.SessionStoragePathsOf(record.Target, sessionID, nil)
-			host = &storage.Host
+			storageHost := core.SessionStorageHost(record.Target, sessionID)
+			host = &storageHost
 		}
 		text := l10n.Msg("target %s", record.TargetTemplateID)
 		if host != nil {

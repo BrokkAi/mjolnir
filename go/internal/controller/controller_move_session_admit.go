@@ -502,7 +502,7 @@ func (c *Controller) validateMoveBundleSources(operation *core.MoveOperation, ma
 	var host string
 	if operation.SourceTarget == nil {
 		host = "the source host"
-	} else if sourceHost := core.SessionStoragePathsOf(operation.SourceTarget, operation.Selection.SessionID, nil).Host; sourceHost != core.LocalStorageHost {
+	} else if sourceHost := core.SessionStorageHost(operation.SourceTarget, operation.Selection.SessionID); sourceHost != core.LocalStorageHost {
 		host = sourceHost
 	} else {
 		// Read the name of the engine host, outside the source container.

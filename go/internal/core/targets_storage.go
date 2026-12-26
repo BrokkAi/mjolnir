@@ -288,7 +288,7 @@ func (s *StateState) SessionStorage(session *SessionRecord) (SessionStoragePaths
 	if directory, ok := checkout.ProjectDirectory(); ok {
 		projectDirectory = &directory
 	}
-	paths := SessionStoragePathsOf(session.Target, session.ID, projectDirectory)
+	paths := SessionStoragePathsOf(session.Target, session.ID, session.HarnessKind, projectDirectory)
 	if session.BuildCache != nil {
 		paths.BuildCache = session.BuildCache.HostPaths()
 	}
@@ -296,13 +296,11 @@ func (s *StateState) SessionStorage(session *SessionRecord) (SessionStoragePaths
 }
 
 // SessionStoragePathsOf is SessionStoragePaths for a recorded target
-// (Rust: session_storage_paths). projectDirectory is the session's checkout
-// on a local bare target; empty means none.
-//
-// A bare session's staged profile home is its profile root, or lies in it or
-// in the worker root, whatever its harness (targets.TargetProfileHome), so
-// the paths name the root and need no harness.
-func SessionStoragePathsOf(locator TargetLocator, sessionID string, projectDirectory *string) SessionStoragePaths {
+// (Rust: session_storage_paths). kind is the session's harness, which decides
+// where a bare session's staged profile home lives (DataLayout.BareProfileRoot).
+// projectDirectory is the session's checkout on a local bare target; empty
+// means none.
+func SessionStoragePathsOf(locator TargetLocator, sessionID string, kind HarnessKind, projectDirectory *string) SessionStoragePaths {
 	remoteProfile := RemoteProfilesDirectory + "/" + sessionID
 	paths := SessionStoragePaths{Host: LocalStorageHost, Others: []string{}}
 	switch locator := locator.(type) {
@@ -311,7 +309,7 @@ func SessionStoragePathsOf(locator TargetLocator, sessionID string, projectDirec
 		if projectDirectory != nil {
 			paths.Others = append(paths.Others, *projectDirectory)
 		}
-		paths.Others = append(paths.Others, CurrentDataLayout().ProfileRoot(sessionID), TemporaryDirectory)
+		paths.Others = append(paths.Others, CurrentDataLayout().BareProfileRoot(locator.WorkerRoot, sessionID, kind), TemporaryDirectory)
 	case TargetLocatorLocalPodman:
 		paths.WorkerRoot = LocalHomePath(ContainerStoragePodman.Path())
 		paths.Others = podmanHostWorkspace(locator.WorkspaceStorage)
@@ -333,7 +331,7 @@ func SessionStoragePathsOf(locator TargetLocator, sessionID string, projectDirec
 		if projectDirectory != nil {
 			paths.Others = append(paths.Others, *projectDirectory)
 		}
-		paths.Others = append(paths.Others, layout.ProfileRoot(sessionID), TemporaryDirectory)
+		paths.Others = append(paths.Others, layout.BareProfileRoot(paths.WorkerRoot, sessionID, kind), TemporaryDirectory)
 	case TargetLocatorSshBare:
 		paths.Host = SSHHostName(locator.Host)
 		worker := sessionID
@@ -360,6 +358,12 @@ func SessionStoragePathsOf(locator TargetLocator, sessionID string, projectDirec
 		paths.WorkerRoot = ContainerStorageMicrovm.Path()
 	}
 	return paths
+}
+
+// SessionStorageHost is the storage board's name for the machine a session
+// with the recorded target runs on.
+func SessionStorageHost(locator TargetLocator, sessionID string) string {
+	return SessionStoragePathsOf(locator, sessionID, "", nil).Host
 }
 
 // podmanHostWorkspace is the directory on the Podman host that holds a
