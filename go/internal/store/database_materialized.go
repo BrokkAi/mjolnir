@@ -765,13 +765,11 @@ func LoadPromptAcceptance(sessionID string, commandID string) (uint64, bool, err
 }
 
 // LoadMaterializedSessionWithSettledCommands loads a projection and its
-// generation together with the subset of commandIDs that the projection saw
-// accepted at or before acceptedThrough and reach a terminal outcome at or
-// before its frontier: completion, rejection, interruption or removal from
-// the queue. One read snapshot holds all three, so every settlement returned
-// is already part of the returned projection. A command accepted again after
-// acceptedThrough does not count.
-func LoadMaterializedSessionWithSettledCommands(sessionID string, acceptedThrough uint64, commandIDs []string) (*core.MaterializedSession, uint64, map[string]struct{}, error) {
+// generation together with the subset of commandIDs that reached a terminal
+// outcome at or before its frontier: completion, rejection, interruption or
+// removal from the queue. One read snapshot holds all three, so every
+// settlement returned is already part of the returned projection.
+func LoadMaterializedSessionWithSettledCommands(sessionID string, commandIDs []string) (*core.MaterializedSession, uint64, map[string]struct{}, error) {
 	encoded, err := json.Marshal(nonNilSlice(commandIDs))
 	if err != nil {
 		return nil, 0, nil, err
@@ -790,9 +788,9 @@ func LoadMaterializedSessionWithSettledCommands(sessionID string, acceptedThroug
 		return nil, 0, nil, err
 	}
 	rows, err := tx.Query(`SELECT command_id FROM materialized_accepted_commands
- WHERE session_id = ?1 AND discarded = 0 AND accepted_ordinal <= ?2 AND terminal_ordinal <= ?3
- AND command_id IN (SELECT value FROM json_each(?4))`,
-		sessionID, acceptedThrough, projection.AppliedEventOrdinal, string(encoded))
+ WHERE session_id = ?1 AND discarded = 0 AND terminal_ordinal <= ?2
+ AND command_id IN (SELECT value FROM json_each(?3))`,
+		sessionID, projection.AppliedEventOrdinal, string(encoded))
 	if err != nil {
 		return nil, 0, nil, err
 	}

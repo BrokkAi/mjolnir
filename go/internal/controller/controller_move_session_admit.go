@@ -448,29 +448,38 @@ func (c *Controller) moveMirrorQueue(operation *core.MoveOperation) ([]core.Cano
 		return nil, nil, errors.New("Move generation has no worker fields")
 	}
 	fields := selection.MirrorFields
-	var queued []core.CanonicalQueuedPrompt
-	var loaded *core.MaterializedSession
-	if fields.QueuedPrompts != nil {
-		loaded, _, queued, err = loadMirrorCut(id, fields)
-		if err != nil {
-			return nil, nil, err
-		}
-	} else {
+	mailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
+	if fields.QueuedPrompts == nil {
 		materialized, err := store.LoadSessionQueuedPrompts(id)
 		if err != nil {
 			return nil, nil, err
 		}
-		queued, err = transcript.CanonicalQueuedPromptsFromMaterialized(materialized)
+		queued, err := transcript.CanonicalQueuedPromptsFromMaterialized(materialized)
 		if err != nil {
 			return nil, nil, err
 		}
+		restoreQueue(&queued, fields.Mailbox.WakePrompts)
+		return queued, &mailbox, nil
+	}
+	if operation.QueueAdmissionStarted {
+		if operation.AcceptedPreparation == nil {
+			return nil, nil, errors.New("Move queue admission started without a confirmed queue")
+		}
+		queued := cloneCanonicalQueuedPrompts(*fields.QueuedPrompts)
+		restoreQueue(&queued, fields.Mailbox.WakePrompts)
+		selected, err := selectConfirmedMirrorQueue(operation.AcceptedPreparation.QueuedCommands, queued, &mailbox)
+		if err != nil {
+			return nil, nil, err
+		}
+		return selected, &mailbox, nil
+	}
+	loaded, _, queued, err := loadMirrorCut(id, fields)
+	if err != nil {
+		return nil, nil, err
 	}
 	restoreQueue(&queued, fields.Mailbox.WakePrompts)
-	mailbox := cloneCanonicalMailbox(fields.Mailbox.Mailbox)
-	if fields.QueuedPrompts != nil {
-		if !(operation.QueueAdmissionStarted && adoptConfirmedMirrorReplayIDs(operation.AcceptedPreparation, queued, &mailbox)) && loaded != nil {
-			dedupeMirrorReplayQueuedPrompts(loaded, queued, &mailbox)
-		}
+	if loaded != nil {
+		dedupeMirrorReplayQueuedPrompts(loaded, queued, &mailbox)
 	}
 	return queued, &mailbox, nil
 }

@@ -242,17 +242,15 @@ func TestSettledCommandsAreReadAtTheProjectionFrontier(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	// The cut is at ordinal 5 and the projection's frontier at 10.
 	mailboxTestExec(t, db, `UPDATE materialized_sessions SET applied_event_ordinal=10, applied_event_digest=?1 WHERE session_id='session'`, EventDigest(10))
 	mailboxTestExec(t, db, `INSERT INTO materialized_accepted_commands(session_id,command_id,accepted_ordinal,command_digest,terminal_ordinal,discarded) VALUES
  ('session','settled',3,'',8,0),
  ('session','at-frontier',3,'',10,0),
  ('session','after-frontier',3,'',11,0),
- ('session','accepted-after-cut',7,'',8,0),
  ('session','unsettled',3,'',NULL,0),
  ('session','discarded',3,'',8,1)`)
-	ids := []string{"settled", "at-frontier", "after-frontier", "accepted-after-cut", "unsettled", "discarded", "unknown"}
-	projection, _, settled, err := LoadMaterializedSessionWithSettledCommands("session", 5, ids)
+	ids := []string{"settled", "at-frontier", "after-frontier", "unsettled", "discarded", "unknown"}
+	projection, _, settled, err := LoadMaterializedSessionWithSettledCommands("session", ids)
 	if err != nil {
 		t.Fatal(err)
 	}
