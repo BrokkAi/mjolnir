@@ -805,17 +805,6 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 		})
 	}
 
-	// passesOf counts the admission passes that start for the session.
-	passesOf := func(t *testing.T, id string) *atomic.Int32 {
-		var passes atomic.Int32
-		lifecycleAdmissionPassStarted = func(sessionID string) {
-			if sessionID == id {
-				passes.Add(1)
-			}
-		}
-		t.Cleanup(func() { lifecycleAdmissionPassStarted = nil })
-		return &passes
-	}
 	// stalled holds the engine at the image tag, which is where an accepted or
 	// recovered upgrade waits, until the returned function ends it.
 	stalled := func(t *testing.T, dir string) (inspected func() bool, end func()) {
@@ -831,8 +820,8 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 		startupTestWaitUntil(t, daemonTestWait, "the upgrade to end", func() bool { return !fencedLifecycleRunning(state, id) })
 	}
 
-	t.Run("settings", func(t *testing.T) {
-		const id = "retry-settings"
+	settingsRequest := func(t *testing.T, id string) (*RuntimeState, core.ContainerUpgradeRequest) {
+		t.Helper()
 		configureTopLevel(t, core.HarnessKindCodex)
 		fakeUpgradeEngine(t, id, "parked-running")
 		locator, template := upgradeTestTarget(t, id)
@@ -855,6 +844,101 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 			t.Fatal("wanted a replacement with mount history")
 		}
 		request := core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true}
+		return state, request
+	}
+	for _, duplicate := range []bool{false, true} {
+		id := "different-history"
+		if duplicate {
+			id = "same-history"
+		}
+		t.Run(id, func(t *testing.T) {
+			state, first := settingsRequest(t, id)
+			defer ended(t, state, id)
+			second := first
+			if !duplicate {
+				settings := *first.Selection.Settings
+				settings.MountHistory = &[]string{t.TempDir()}
+				second.Selection.Settings = &settings
+			}
+
+			// Both confirmations read no intent. Let the first record its
+			// selection before the second takes its turn at admission.
+			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+			defer cancel()
+			waiting := make(chan struct{})
+			admit := make(chan struct{})
+			var arrived atomic.Bool
+			lifecycleAdmissionPassStarted = func(sessionID string) {
+				if sessionID == id && !arrived.Swap(true) {
+					close(waiting)
+					select {
+					case <-admit:
+					case <-ctx.Done():
+					}
+				}
+			}
+			held := make(chan *async.WatchSender[*async.Result[struct{}]], 1)
+			release := make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			containerUpgradeBeforeAcceptance = func(sessionID string, accepted *async.WatchSender[*async.Result[struct{}]]) {
+				if sessionID == id {
+					held <- accepted
+					<-release
+				}
+			}
+			defer func() { lifecycleAdmissionPassStarted = nil; containerUpgradeBeforeAcceptance = nil }()
+			bCtx, withdraw := context.WithCancel(ctx)
+			defer withdraw()
+			b := make(chan error, 1)
+			go func() { b <- state.UpgradeContainer(bCtx, second) }()
+			select {
+			case <-waiting:
+			case err := <-b:
+				t.Fatalf("second confirmation before admission: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			a := make(chan error, 1)
+			go func() { a <- state.UpgradeContainer(ctx, first) }()
+			var accepted *async.WatchSender[*async.Result[struct{}]]
+			select {
+			case accepted = <-held:
+			case err := <-a:
+				t.Fatalf("first confirmation before recording: %v", err)
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			before := accepted.ReceiverCount()
+			close(admit)
+			startupTestWaitUntil(t, daemonTestWait, "second confirmation to join or queue", func() bool {
+				return lifecycleRegistryIntents(state, id) > 0 || accepted.ReceiverCount() > before || len(b) > 0
+			})
+			if joined := accepted.ReceiverCount() > before; joined != duplicate || len(b) > 0 {
+				t.Errorf("second confirmation joined = %v, answered early = %v, identical history = %v", joined, len(b) > 0, duplicate)
+			}
+			if !duplicate {
+				withdraw()
+				if err := <-b; !errors.Is(err, context.Canceled) {
+					t.Errorf("withdrawn confirmation: %v", err)
+				}
+			}
+			unblock()
+			resumeMust(t, <-a)
+			if duplicate {
+				resumeMust(t, <-b)
+			}
+			history, err := store.LoadMountHistory()
+			resumeMust(t, err)
+			if !slices.Equal(history["local"], *first.Selection.Settings.MountHistory) {
+				t.Errorf("saved history = %v, want %v", history, *first.Selection.Settings.MountHistory)
+			}
+		})
+	}
+
+	t.Run("settings", func(t *testing.T) {
+		const id = "retry-settings"
+		state, request := settingsRequest(t, id)
 		race := &upgradeRetryRace{t: t, state: state, id: id, request: request, retryFromPreview: true}
 		defer ended(t, state, id)
 		race.run(func() {})
@@ -864,7 +948,7 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 	})
 
 	// A is accepted after B has joined it, so both succeed. A retry that meets
-	// the accepted upgrade while it runs succeeds without admission.
+	// the accepted upgrade while it runs joins immediately.
 	t.Run("accepted", func(t *testing.T) {
 		const id = "retry-accepted"
 		state, request, dir := setup(t, id, true)
@@ -878,12 +962,10 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 			t.Fatalf("retry A answered %v, retry B answered %v, want both to succeed", race.a, race.b)
 		}
 		startupTestWaitUntil(t, daemonTestWait, "the accepted upgrade to reach the engine", inspected)
-		passes := passesOf(t, id)
-		if err := state.UpgradeContainer(t.Context(), request); err != nil {
+		ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+		defer cancel()
+		if err := state.UpgradeContainer(ctx, request); err != nil {
 			t.Errorf("a retry of the running accepted upgrade answered %v", err)
-		}
-		if passes.Load() != 0 {
-			t.Error("a retry of the running accepted upgrade went through admission")
 		}
 		end()
 		ended(t, state, id)
@@ -892,29 +974,33 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 	// Recovery has no unaccepted state: it registers with an acceptance that
 	// is already published. A person's retry succeeds at once and does not
 	// cancel it.
-	t.Run("recovery", func(t *testing.T) {
-		const id = "retry-recovery"
-		state, request, dir := setup(t, id, true)
-		inspected, end := stalled(t, dir)
-		intent, err := store.LoadSessionRestart(id)
-		resumeMust(t, err)
-		if _, err := state.recoverRestarts(t.Context(), []store.SessionRestartIntent{*intent}); err != nil {
-			t.Fatal(err)
+	for _, committed := range []bool{true, false} {
+		id := "retry-recovery"
+		if !committed {
+			id += "-pending"
 		}
-		startupTestWaitUntil(t, daemonTestWait, "the recovery to reach the engine", inspected)
-		passes := passesOf(t, id)
-		if err := state.UpgradeContainer(t.Context(), request); err != nil {
-			t.Errorf("a retry of the running recovery answered %v", err)
-		}
-		if passes.Load() != 0 {
-			t.Error("a retry of the running recovery went through admission")
-		}
-		if running, cancelAccepted := fencedActiveState(t, state, id, "the recovery is not registered"); !running || cancelAccepted {
-			t.Errorf("after the retry the recovery is running = %v, cancel accepted = %v", running, cancelAccepted)
-		}
-		end()
-		ended(t, state, id)
-	})
+		t.Run(id, func(t *testing.T) {
+			state, request, dir := setup(t, id, committed)
+			inspected, end := stalled(t, dir)
+			intent, err := store.LoadSessionRestart(id)
+			resumeMust(t, err)
+			if _, err := state.recoverRestarts(t.Context(), []store.SessionRestartIntent{*intent}); err != nil {
+				t.Fatal(err)
+			}
+			startupTestWaitUntil(t, daemonTestWait, "the recovery to reach the engine", inspected)
+			ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+			defer cancel()
+			if err := state.UpgradeContainer(ctx, request); err != nil {
+				t.Errorf("a retry of the running recovery answered %v", err)
+			}
+			if running, cancelAccepted := fencedActiveState(t, state, id, "the recovery is not registered"); !running || cancelAccepted {
+				t.Errorf("after the retry the recovery is running = %v, cancel accepted = %v", running, cancelAccepted)
+			}
+			end()
+			ended(t, state, id)
+		})
+
+	}
 
 	// A cancelled upgrade cannot be joined, so a retry waits for it to end
 	// instead of succeeding.

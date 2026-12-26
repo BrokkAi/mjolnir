@@ -793,6 +793,7 @@ type activeLifecycle struct {
 	resumeDestination *[2]string
 	notice            *string
 	requestKey        *string
+	upgradeRetryKey   *string
 	moveGuard         *sessionruntime.MoveMutationGuard
 	result            lifecycleWatch
 	acceptance        lifecycleAcceptance
@@ -840,7 +841,8 @@ func (a *activeLifecycle) isJoinable() bool {
 }
 
 func (a *activeLifecycle) checkRequest(sessionID string, kind lifecycleKind, key *string, workspace *string, childClose bool, permanentClose bool) error {
-	sameRequest := (a.requestKey == nil) == (key == nil) && (key == nil || *a.requestKey == *key)
+	sameRequest := optionalStringsEqual(a.requestKey, key) ||
+		(a.upgradeRetryKey != nil && key != nil && *a.upgradeRetryKey == *key)
 	sameWorkspace := workspace == nil || (a.resumeWorkspaceID != nil && *a.resumeWorkspaceID == *workspace)
 	switch core.AdmitJoin(childClose, sameRequest, a.kind == kind, sameWorkspace, !permanentClose || a.permanentClose) {
 	case core.JoinDecisionDifferentRequest:
