@@ -57,7 +57,7 @@ func TestLifecycleFailureLevelFollowsCancellationAndCleanup(t *testing.T) {
 		{"mixed cancellation", lifecycleKindSuspend, 1, errors.Join(context.Canceled, errors.New("cleanup failed")), "INFO", "lifecycle operation cancelled"},
 		{"pending suspension after cancel", lifecycleKindSuspend, 1, sessiontypes.LifecycleFailureReasonSuspendPending, "WARN", "lifecycle operation left a suspension pending"},
 		{"pending suspension without cancel", lifecycleKindSuspend, 0, sessiontypes.LifecycleFailureReasonSuspendPending, "WARN", "lifecycle operation left a suspension pending"},
-		{"committed move shutdown", lifecycleKindMove, 4, context.Canceled, "INFO", "lifecycle operation stopped by daemon exit"},
+		{"committed move shutdown", lifecycleKindMove, 4, context.Canceled, "INFO", "lifecycle operation yielded to the replacement daemon"},
 		{"plain failure", lifecycleKindSuspend, 0, errors.New("target refused connection"), "ERROR", "lifecycle operation failed"},
 	}
 	for _, tc := range tests {
@@ -647,6 +647,7 @@ func TestMoveDestinationCleanupRetryLogsWarningWithoutError(t *testing.T) {
 	if _, ok := saved.PreparedDestination.State.(core.PreparedDestinationStateCleanupPending); !ok {
 		t.Fatalf("destination retry state = %#v", saved.PreparedDestination.State)
 	}
+	checkCleanupNotices(t, state, session.ID, 1)
 }
 
 func TestStartupCleanupReloadFailureRemainsPendingForRetry(t *testing.T) {
