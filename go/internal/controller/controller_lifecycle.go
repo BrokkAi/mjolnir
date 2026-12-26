@@ -848,6 +848,19 @@ func suspendResumableWork(executor core.CommandExecutor, label string, work func
 	return err
 }
 
+// labelAcceptedOrigins gives each live repository the origin its acceptance
+// recorded.
+func labelAcceptedOrigins(live []core.SyncRepository, accepted map[string]core.AcceptedOrigin) error {
+	for index := range live {
+		origin, ok := accepted[live[index].ID]
+		if !ok {
+			return errors.New("accepted origin is missing for a checkpoint repository")
+		}
+		live[index].AcceptedOrigin = origin
+	}
+	return nil
+}
+
 func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.SessionAdmission, sessionID string, operation string, repositories *[]core.SyncRepository, historyOnly bool, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins map[string]core.AcceptedOrigin, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, originDelta *originDeltaSuspend, previous *core.SessionRecord, heldRelay *controllerRelayLease, beforeClose BeforeClose, harnessFailure *core.WorkerHarnessStartupFailure, owningSuspend bool, settlement SuspendSettlement, retry CheckpointRetry, idleMove core.MovePurpose, relaySealed *bool) (finalCheckpointOutcome, error) {
 	move := operation == "move"
 	legacy, sealed, err := c.prepareCheckpointStop(
@@ -892,6 +905,10 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 	var missing string
 	var operationInProgress bool
 	var selection sessionruntime.FinalSyncSelection
+	// The origins a passing preflight observed for repositories labelled
+	// without recorded origins.
+	var unrecorded map[string]core.AcceptedOrigin
+	var observed map[string]core.AcceptedOrigin
 	defer func() { selection.Exclusion.Release() }()
 	err = suspendResumableWork(executor, "prepare final suspend sync", func() error {
 		if historyOnly {
@@ -916,6 +933,7 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 				return err
 			}
 			operationInProgress = len(preflight.Operations) > 0
+			observed = preflight.AcceptedOrigins
 		}
 		if repositories != nil {
 			return nil
@@ -933,36 +951,39 @@ func (c *Controller) takeFinalCheckpoint(ctx context.Context, admission *core.Se
 			}
 			return err
 		}
-		var specs []core.WorkerPreflightRepo
-		legacy := len(acceptedOrigins) == 0
-		if legacy {
-			specs, err = c.suspendRepositorySpecs(sessionID, &policy, executor)
-			if err != nil {
-				return err
-			}
+		if len(acceptedOrigins) != 0 {
+			return labelAcceptedOrigins(live, acceptedOrigins)
+		}
+		specs, err := c.suspendRepositorySpecs(sessionID, &policy, executor)
+		if err != nil {
+			return err
 		}
 		for index := range live {
 			repository := &live[index]
-			if legacy {
-				position := slices.IndexFunc(specs, func(spec core.WorkerPreflightRepo) bool { return spec.ID == repository.ID })
-				if position < 0 {
-					return errors.New("checkpoint repository is missing from the legacy inventory")
-				}
-				if specs[position].Raw || specs[position].ExcludeCommits != nil {
-					repository.AcceptedOrigin = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNotAccepted}
-				} else {
-					repository.AcceptedOrigin = core.AcceptedOrigin{Kind: core.AcceptedOriginKindPresentURLUnknown}
-				}
+			position := slices.IndexFunc(specs, func(spec core.WorkerPreflightRepo) bool { return spec.ID == repository.ID })
+			if position < 0 {
+				return errors.New("checkpoint repository is missing from the legacy inventory")
+			}
+			if specs[position].Raw || specs[position].ExcludeCommits != nil {
+				repository.AcceptedOrigin = core.AcceptedOrigin{Kind: core.AcceptedOriginKindNotAccepted}
 			} else {
-				origin, ok := acceptedOrigins[repository.ID]
-				if !ok {
-					return errors.New("accepted origin is missing for a checkpoint repository")
-				}
-				repository.AcceptedOrigin = origin
+				repository.AcceptedOrigin = core.AcceptedOrigin{Kind: core.AcceptedOriginKindPresentURLUnknown}
 			}
 		}
+		unrecorded = observed
 		return nil
 	})
+	// A Suspend accepted without origins (a history-only acceptance a full
+	// Suspend retried, or an older intent) records the origins this passing
+	// preflight observed, so the capture uses them, not the legacy labels.
+	// The first origins recorded stay. The write waits for readmission.
+	if err == nil && !move && len(unrecorded) != 0 {
+		var recorded map[string]core.AcceptedOrigin
+		recorded, err = store.RecordClosingAcceptedOriginsIfUnset(sessionID, unrecorded)
+		if err == nil && len(recorded) != 0 {
+			err = labelAcceptedOrigins(*repositories, recorded)
+		}
+	}
 	if err != nil {
 		return nil, c.rollbackFinalCapture(ctx, admission, sessionID, executor, manager, attempt, previous, heldRelay, err)
 	}
@@ -1666,7 +1687,7 @@ func (c *Controller) PreflightOriginDeltaSuspension(ctx context.Context, admissi
 }
 
 func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.SuspendConsent, moveKeep *core.MoveKeepSpec, acceptedOrigins *map[string]core.AcceptedOrigin, executor core.CommandExecutor) (map[string]core.AcceptedOrigin, error) {
-	if !consent.CapturesGit() {
+	if consent.WithoutCheckpoint || consent.HistoryOnly {
 		return map[string]core.AcceptedOrigin{}, nil
 	}
 	if moveKeep == nil && c.missingCheckout(sessionID, executor) != "" {

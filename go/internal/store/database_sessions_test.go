@@ -792,6 +792,51 @@ func TestLostSessionBlocksDiscardWithRecoveryCopy(t *testing.T) {
 	}
 }
 
+// A final capture of a Suspend accepted without origins records the origins
+// its passing preflight observed, once: what it records first stays, and the
+// consent it was accepted with is kept. A session without a stored consent, or
+// no longer Closing, records nothing.
+func TestFinalCaptureRecordsOriginsOnlyForAnAcceptanceThatRecordedNone(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	writer := InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	observed := map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindURL, URL: "/source/repo"}}
+	other := map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindNoOrigin}}
+	none := map[string]core.AcceptedOrigin{}
+
+	record := session("history-only", "project")
+	record.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&record))
+	historyOnly := &core.SuspendConsent{HistoryOnly: true}
+	dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, historyOnly, none, false, nil, core.CloseKindSuspend))
+	full := &core.SuspendConsent{Interrupt: true}
+	dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, full, none, false, nil, core.CloseKindSuspend))
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(record.ID, observed)), observed)
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(record.ID, other)), observed)
+	dtEqual(t, dtMust(LoadClosingAcceptedOrigins(record.ID)), observed)
+	dtEqual(t, *dtMust(LoadClosingConsent(record.ID)), *full)
+
+	recorded := session("recorded", "project")
+	recorded.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&recorded))
+	dtOK(t, SaveSuspensionIntentWithOrigins(&recorded, nil, full, other, false, nil, core.CloseKindSuspend))
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(recorded.ID, observed)), other)
+
+	noConsent := session("no-consent", "project")
+	noConsent.State = core.SessionStateClosing
+	dtOK(t, SaveSession(&noConsent))
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(noConsent.ID, observed)), none)
+	if consent := dtMust(LoadClosingConsent(noConsent.ID)); consent != nil {
+		t.Fatalf("a session without a stored consent gained one: %+v", consent)
+	}
+
+	running := session("running", "project")
+	running.State = core.SessionStateRunning
+	dtOK(t, SaveSession(&running))
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset(running.ID, observed)), none)
+	dtEqual(t, dtMust(RecordClosingAcceptedOriginsIfUnset("unknown", observed)), none)
+}
+
 // The origins a Suspend records are decided once, by the acceptance that
 // moves the session to Closing. A repeated Suspend of the Closing session
 // records no origins of its own (it may not probe them), and neither its
@@ -803,36 +848,15 @@ func TestRepeatedSuspendKeepsTheOriginsItsFirstAcceptanceRecorded(t *testing.T) 
 	defer writer.Shutdown()
 	first := map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindURL, URL: "https://example.test/repo"}}
 	other := map[string]core.AcceptedOrigin{"repo": {Kind: core.AcceptedOriginKindNoOrigin}}
-	t.Run("history only then two Git captures", func(t *testing.T) {
-		record := session("history-only", "project")
-		record.State = core.SessionStateRunning
-		dtOK(t, SaveSession(&record))
-		dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, &core.SuspendConsent{HistoryOnly: true}, nil, false, nil, core.CloseKindSuspend))
-		for _, origins := range []map[string]core.AcceptedOrigin{first, other} {
-			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, &core.SuspendConsent{}, origins, false, nil, core.CloseKindSuspend))
-			dtEqual(t, dtMust(LoadClosingAcceptedOrigins(record.ID)), first)
-		}
-	})
-	t.Run("history only between Git captures", func(t *testing.T) {
-		record := session("history-between", "project")
-		record.State = core.SessionStateRunning
-		dtOK(t, SaveSession(&record))
-		dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, &core.SuspendConsent{}, first, false, nil, core.CloseKindSuspend))
-		dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, &core.SuspendConsent{HistoryOnly: true}, nil, false, nil, core.CloseKindSuspend))
-		dtEqual(t, dtMust(LoadClosingAcceptedOrigins(record.ID)), first)
-		dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, &core.SuspendConsent{}, other, false, nil, core.CloseKindSuspend))
-		dtEqual(t, dtMust(LoadClosingAcceptedOrigins(record.ID)), first)
-	})
 	for _, tc := range []struct {
 		name     string
 		id       string
 		accepted map[string]core.AcceptedOrigin
 		repeated map[string]core.AcceptedOrigin
-		want     map[string]core.AcceptedOrigin
 	}{
-		{"origins recorded, repeat records none", "repeat-none", first, map[string]core.AcceptedOrigin{}, first},
-		{"origins recorded, repeat passes others", "repeat-others", first, other, first},
-		{"no origins recorded, repeat passes some", "unrecorded", map[string]core.AcceptedOrigin{}, other, other},
+		{"origins recorded, repeat records none", "repeat-none", first, map[string]core.AcceptedOrigin{}},
+		{"origins recorded, repeat passes others", "repeat-others", first, other},
+		{"no origins recorded, repeat passes some", "unrecorded", map[string]core.AcceptedOrigin{}, other},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := session(tc.id, "project")
@@ -842,7 +866,9 @@ func TestRepeatedSuspendKeepsTheOriginsItsFirstAcceptanceRecorded(t *testing.T) 
 			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, tc.accepted, false, nil, core.CloseKindSuspend))
 			dtEqual(t, loadedSession(LoadSessionRecord(record.ID)).State, core.SessionStateClosing)
 			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, tc.repeated, false, nil, core.CloseKindSuspend))
-			dtEqual(t, dtMust(LoadClosingAcceptedOrigins(record.ID)), tc.want)
+			if got := dtMust(LoadClosingAcceptedOrigins(record.ID)); !reflect.DeepEqual(got, tc.accepted) {
+				t.Fatalf("accepted origins after a repeated Suspend %+v, want the first acceptance's %+v", got, tc.accepted)
+			}
 			dtOK(t, RollbackSuspensionAcceptance(&record, false))
 			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, other, false, nil, core.CloseKindSuspend))
 			if got := dtMust(LoadClosingAcceptedOrigins(record.ID)); !reflect.DeepEqual(got, other) {

@@ -608,7 +608,7 @@ func captureOwningChild(t *testing.T, retryHistoryOnly func(context.Context, *Ru
 			if err != nil {
 				return sessionruntime.SyncInputs{}, err
 			}
-			if consent == nil || !consent.CapturesGit() || len(origins) == 0 {
+			if consent == nil || consent.HistoryOnly || consent.WithoutCheckpoint || len(origins) == 0 {
 				return sessionruntime.SyncInputs{}, fmt.Errorf("expected Git capture with accepted origins, got consent=%+v origins=%v", consent, origins)
 			}
 		}

@@ -747,16 +747,6 @@ func checkSuspendPreparation(ctx context.Context, sessionID string, cascadeOwned
 	return nil
 }
 
-// retryRefusalSettlesInClose reports whether a Closing row's retry inventory
-// refused for a reason the close itself refuses again: the close then settles
-// the accepted stop, restarting the stopped worker so the person can fix the
-// blocker. Handoff refusals and other failures end the retry here.
-func retryRefusalSettlesInClose(err error) bool {
-	_, refused := core.RefusalOf(err)
-	return refused && !isUpgradeHandoffRefusal(err) &&
-		!errors.Is(err, core.ErrOperationCancelled) && !errors.Is(err, context.Canceled)
-}
-
 // suspendOriginWork is the lifecycle work of a Suspend: it decides the
 // suspend's admission, makes its intent durable, tells its caller it was
 // accepted, and runs the close. Everything it takes before the close is
@@ -935,19 +925,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		!consent.WithoutCheckpoint && ownsEnvironment && record.Target != nil &&
 		(offline || !consent.HistoryOnly && (record.State == core.SessionStateRunning ||
 			record.State == core.SessionStateDisconnected || record.State == core.SessionStateCheckpointing))
-	// A retry can fill in missing origins without replacing the target's stop
-	// acceptance. Its consent refusals are left to the close, which settles
-	// the accepted stop.
-	inventory := recordAcceptance
-	if origin == core.LifecycleOriginPerson && consent.CapturesGit() && ownsEnvironment &&
-		record.Target != nil && record.State == core.SessionStateClosing {
-		stored, err := blocking(ctx, func() (map[string]core.AcceptedOrigin, error) { return store.LoadClosingAcceptedOrigins(sessionID) })
-		if err != nil {
-			return nil, err
-		}
-		inventory = len(stored) == 0
-	}
-	if inventory {
+	if recordAcceptance {
 		executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 		// Both the inventory and the acceptance record
 		// read and write the target, so both run with
@@ -957,7 +935,7 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		// short (shutdown-only view); shutdown still does,
 		// and the next daemon recovers a leftover record.
 		origins, preflightErr := loaded.PreflightOriginDeltaSuspension(ctx, sessionAdmission, sessionID, &consent, &executor)
-		if preflightErr != nil && (recordAcceptance || !retryRefusalSettlesInClose(preflightErr)) {
+		if preflightErr != nil {
 			return nil, preflightErr
 		}
 		acceptedOrigins = origins

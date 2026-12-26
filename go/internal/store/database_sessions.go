@@ -2426,14 +2426,16 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 		}
 		var consentJSON any
 		if consent != nil {
-			// The first acceptance that records origins decides them. Later acceptances keep them.
+			// The acceptance that moved the session to Closing decided its
+			// origins; a repeated Suspend keeps them whatever it passes.
 			origins := acceptedOrigins
 			if previous.State == core.SessionStateClosing {
 				stored, err := loadClosingConsentRecordWith(tx, record.ID)
 				if err != nil {
 					return core.SessionRecord{}, err
 				}
-				if stored != nil && len(stored.AcceptedOrigins) > 0 {
+				origins = nil
+				if stored != nil {
 					origins = stored.AcceptedOrigins
 				}
 			}
@@ -2604,6 +2606,51 @@ func LoadClosingAcceptedOrigins(sessionID string) (map[string]core.AcceptedOrigi
 		return map[string]core.AcceptedOrigin{}, nil
 	}
 	return record.AcceptedOrigins, nil
+}
+
+// RecordClosingAcceptedOriginsIfUnset records observed as the origins of a
+// Closing session's accepted Suspend when that acceptance recorded none, and
+// returns the origins the session now has. The first origins recorded stay.
+// A session with no stored consent, or not Closing, records nothing and
+// returns none.
+func RecordClosingAcceptedOriginsIfUnset(sessionID string, observed map[string]core.AcceptedOrigin) (map[string]core.AcceptedOrigin, error) {
+	return submitDatabaseWrite("record closing accepted origins", func(connection *Connection) (map[string]core.AcceptedOrigin, error) {
+		tx, err := connection.BeginWith(TransactionImmediate)
+		if err != nil {
+			return nil, err
+		}
+		defer tx.Rollback()
+		var state string
+		err = tx.QueryRow("SELECT state FROM sessions WHERE session_id=?1", sessionID).Scan(&state)
+		if errors.Is(err, sql.ErrNoRows) {
+			return map[string]core.AcceptedOrigin{}, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		stored, err := loadClosingConsentRecordWith(tx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if stored == nil || state != core.SessionStateClosing.AsStr() {
+			return map[string]core.AcceptedOrigin{}, nil
+		}
+		if len(stored.AcceptedOrigins) != 0 {
+			return stored.AcceptedOrigins, nil
+		}
+		stored.AcceptedOrigins = observed
+		encoded, err := databaseMarshalJSON(stored)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec("UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1", sessionID, string(encoded)); err != nil {
+			return nil, err
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return observed, nil
+	})
 }
 
 // RollbackSuspensionAcceptance undoes acceptance that failed before the
