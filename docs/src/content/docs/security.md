@@ -528,9 +528,9 @@ For the clone cache and checks against a project's Git remote, Mjolnir uses
 `core.sshCommand` from its configuration there, then Mjolnir's default if
 neither is set. Mjolnir does not forward the controller's command to SSH
 hosts. To require strict host key checking for a cache on an SSH host, set
-the command on that host. Git reads `core.sshCommand` as it does for the
-cache's own repository, so an `includeIf` rule for the cache's directory
-applies.
+the command on that host. Refreshes read `core.sshCommand` in the cache's
+repository, so an `includeIf` rule for it applies there. The first clone of
+a source cannot see such a rule yet (#3168).
 
 Git that a session's worker runs on its target, such as a branch push or a
 checkpoint export, uses the same default unless `GIT_SSH_COMMAND` is set in

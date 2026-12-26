@@ -224,23 +224,17 @@ func (p gitCachePrepare) refreshMirror(git cacheGit, entry, staging, observed st
 		if err := os.Mkdir(partial, 0o700); err != nil {
 			return err
 		}
-		// Populated by the same fetch as a refresh, in a repository that
-		// exists first: Git's configuration for it, such as an includeIf
-		// gitdir rule, then applies to the read of core.sshCommand as it does
-		// to the fetch. --git-dir= keeps the working directory, from which an
-		// SSH command's relative paths resolve. HEAD follows the source's, as
-		// `clone --mirror` set it.
+		// A plain clone, without -C: it takes the source's object format,
+		// records remote.origin.url, sets HEAD from the advertisement it
+		// fetched, and keeps the working directory, from which a relative
+		// path in an SSH command resolves. The core.sshCommand read before
+		// it cannot see configuration for the repository the clone creates,
+		// such as an includeIf gitdir rule (#3168).
 		repository := filepath.Join(partial, "repo.git")
-		if _, err := git.run("init", "--quiet", "--bare", "--", repository); err != nil {
+		if _, err := git.remote("clone", "--mirror", "--", p.Source, repository); err != nil {
 			return err
 		}
 		if _, err := git.run("-C", repository, "config", "gc.auto", "0"); err != nil {
-			return err
-		}
-		if _, err := git.remote("--git-dir="+repository, "fetch", "--prune", "--", p.Source, "+refs/*:refs/*"); err != nil {
-			return err
-		}
-		if err := p.followDefaultBranch(git, repository); err != nil {
 			return err
 		}
 		if err := os.WriteFile(filepath.Join(partial, "generation"), []byte(nextGeneration+"\n"), 0o600); err != nil {

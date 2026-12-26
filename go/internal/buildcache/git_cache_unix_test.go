@@ -184,7 +184,7 @@ func TestRemoteCacheStdinEOFCleansUpAndAllowsSameKeyRetry(t *testing.T) {
 	writeExecutable(t, filepath.Join(bin, "git"), `#!/bin/sh
 set -eu
 case " $* " in
-*" fetch --prune "*)
+*" clone "*)
     if [ "$SLOW_CLONE" = 1 ]; then
         [ "${GH_TOKEN:-}" = "$EXPECTED_TOKEN" ]
         sleep 60 &
@@ -546,7 +546,8 @@ wait_for() {
         sleep 0.05
     done
 }
-if [ "${1#--git-dir=}" != "$1" ] && [ "$2" = fetch ] && [ "$3" = --prune ]; then
+if { [ "$1" = clone ] && [ "$2" = --mirror ] && [ "$3" = -- ]; } ||
+   { [ "${1#--git-dir=}" != "$1" ] && [ "$2" = fetch ] && [ "$3" = --prune ]; }; then
     echo refresh >> "$CACHE_TEST_ROOT/refreshes"
     : > "$CACHE_TEST_ROOT/refresh-started"
     wait_for "$CACHE_TEST_ROOT/release-refresh"
@@ -849,17 +850,19 @@ func cancellableGitExecutor(environment map[string]string, cancelled *atomic.Boo
 }
 
 func TestSSHCacheHelperUsesHostSSHSettings(t *testing.T) {
-	// included is a core.sshCommand that only the cache's repositories get,
-	// from an includeIf gitdir rule. relative names the fake SSH by a path
-	// that resolves from the helper's working directory.
+	// included is a core.sshCommand that only the mirror gets, from an
+	// includeIf rule on condition, which the refresh reads in the mirror.
+	// relative names the fake SSH by a path that resolves from the helper's
+	// working directory.
 	for _, tc := range []struct {
-		name, config, included, env, want string
-		relative                          bool
+		name, config, condition, included, env, want string
+		relative                                     bool
 	}{
 		{name: "global", config: "ssh -i global", want: "-i global"},
 		{name: "environment", config: "ssh -i global", env: "ssh -i host", want: "-i host"},
 		{name: "default", want: "BatchMode=yes"},
-		{name: "includeIf", included: "ssh -i included", want: "-i included"},
+		{name: "gitdir", condition: "gitdir:<root>/", included: "ssh -i included", want: "-i included"},
+		{name: "hasconfig", condition: "hasconfig:remote.*.url:ssh://git.example.invalid/**", included: "ssh -i included", want: "-i included"},
 		{name: "relative", env: "./ssh -i relative", want: "-i relative", relative: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -875,7 +878,8 @@ func TestSSHCacheHelperUsesHostSSHSettings(t *testing.T) {
 			if tc.included != "" {
 				included := filepath.Join(f.home, "cache.gitconfig")
 				gitIn(t, f.home, "config", "--file", included, "core.sshCommand", tc.included)
-				gitIn(t, f.home, "config", "--global", "includeIf.gitdir:"+f.root+"/.path", included)
+				condition := strings.ReplaceAll(tc.condition, "<root>", f.root)
+				gitIn(t, f.home, "config", "--global", "includeIf."+condition+".path", included)
 			}
 			if tc.relative {
 				t.Chdir(f.home)
@@ -896,12 +900,49 @@ exec git-upload-pack "$HOME/source"
 					t.Fatal(err)
 				}
 				defaulted := tc.config == "" && tc.included == "" && tc.env == ""
-				if !strings.HasPrefix(string(data), "force ") || !strings.Contains(string(data), tc.want) || strings.Contains(string(data), "-i controller") || defaulted != strings.Contains(string(data), "StrictHostKeyChecking=accept-new") {
-					t.Errorf("%s: want prompt guard and %s, got %s", session, tc.want, data)
+				// The clone's own configuration is not read before it (#3168).
+				coldConditional := tc.included != "" && session == "clone"
+				if !strings.HasPrefix(string(data), "force ") || strings.Contains(string(data), "-i controller") {
+					t.Errorf("%s: want prompt guard and not the controller's command, got %s", session, data)
+				} else if !coldConditional && (!strings.Contains(string(data), tc.want) || defaulted != strings.Contains(string(data), "StrictHostKeyChecking=accept-new")) {
+					t.Errorf("%s: want %s, got %s", session, tc.want, data)
 				}
 				if err := os.Remove(log); err != nil {
 					t.Fatal(err)
 				}
+			}
+		})
+	}
+}
+
+// A source in the other object format than the host's default: the mirror
+// takes the source's format, as `git clone` negotiates it.
+func TestColdCacheMirrorsASourceInEitherObjectFormat(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			temporary := t.TempDir()
+			source := filepath.Join(temporary, "source")
+			cacheRoot := filepath.Join(temporary, "cache")
+			snapshot := filepath.Join(cacheRoot, "sessions/session-12345678/repository.git")
+			gitIn(t, temporary, "init", "--quiet", "--object-format="+format, "--initial-branch=main", source)
+			gitIn(t, source, "-c", "user.name=Hel Test", "-c", "user.email=hel@example.test", "commit", "--quiet", "--allow-empty", "-m", "initial")
+			head := gitIn(t, source, "rev-parse", "HEAD")
+			// The host's default is the other format.
+			other := "sha256"
+			if format == "sha256" {
+				other = "sha1"
+			}
+			config := filepath.Join(temporary, "gitconfig")
+			gitIn(t, temporary, "config", "--file", config, "init.defaultObjectFormat", other)
+			executor := gitExecutor(map[string]string{"GIT_CONFIG_GLOBAL": config, "GIT_CONFIG_NOSYSTEM": "1"})
+			if err := prepareRepository(cacheLocation{}, cacheRoot, "podman", "repository", source, snapshot, nil, nil, nil, executor); err != nil {
+				t.Fatal(err)
+			}
+			if got := gitIn(t, snapshot, "rev-parse", "--show-object-format"); got != format {
+				t.Fatalf("snapshot object format = %s, want %s", got, format)
+			}
+			if got := gitIn(t, snapshot, "rev-parse", "--verify", "HEAD"); got != head {
+				t.Fatalf("snapshot HEAD = %s, want %s", got, head)
 			}
 		})
 	}
