@@ -808,7 +808,7 @@ type ChatState struct {
 	sessionReview core.SessionReview
 	// reviewUnavailable is why review cannot run for this session, which
 	// `/review status` says instead of describing `[review]`.
-	reviewUnavailable *string
+	reviewUnavailable *l10n.Message
 	// elicitationIsReviewers is whether the dialog on screen belongs to the
 	// reviewer rather than the primary, so its answer is routed to the
 	// harness that asked.
@@ -1090,7 +1090,8 @@ func (s *ChatState) Draft() string {
 // draft still leaves an easy mouse target.
 func (s *ChatState) DesiredPromptHeight(width int) int {
 	contentWidth := promptContentWidth(width)
-	inputRows := InputVisualRows(s.input, contentWidth)
+	input, _ := s.displayedPrompt()
+	inputRows := InputVisualRows(input, contentWidth)
 	queued := min(len(s.queuedPrompts), 3)
 	rows := inputRows + queued + 2
 	if queued > 0 {

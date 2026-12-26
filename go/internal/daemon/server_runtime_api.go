@@ -5741,10 +5741,12 @@ func (a *ApiBackend) PromptHistory(ctx context.Context, sessionID string, query 
 			return server.ViewerPromptHistory{}, err
 		}
 		entries := make([]string, 0, len(page.Entries))
+		drawn := make([]string, 0, len(page.Entries))
 		for _, entry := range page.Entries {
 			entries = append(entries, entry.Text)
+			drawn = append(drawn, core.SanitizeTerminalText(entry.Text))
 		}
-		return server.ViewerPromptHistory{Entries: entries, Truncated: page.Next != nil}, nil
+		return server.ViewerPromptHistory{Entries: entries, Drawn: drawn, Truncated: page.Next != nil}, nil
 	})
 }
 

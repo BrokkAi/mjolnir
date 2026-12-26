@@ -104,8 +104,10 @@ func validateProjectDirectory(ctx context.Context, state *serverState, r *http.R
 	if err != nil {
 		return nil, err
 	}
+	localizer := requestLocalizer(ctx)
 	return runTerminalRead(ctx, state, func(ctx context.Context) (client.PreflightNew, error) {
-		return backend.MachineValidateProjectDirectory(ctx, request)
+		preflight, err := backend.MachineValidateProjectDirectory(ctx, request)
+		return preflight.In(localizer), err
 	})
 }
 

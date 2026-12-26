@@ -214,7 +214,7 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 		t.Fatal("a Windows target has no direct checkout notice")
 	}
 	for _, lacking := range []string{"selected checkout", "Git sandbox", "Mjolnir tools", "end of a turn", "Codex Git sandbox enforcement on Windows has not been verified"} {
-		if !strings.Contains(notice, lacking) {
+		if !strings.Contains(notice.English(), lacking) {
 			t.Fatalf("%s: %s", lacking, notice)
 		}
 	}
@@ -226,7 +226,7 @@ func TestAWindowsSessionRunsInTheSelectedCheckoutAndSaysWhatThatLacksOnce(t *tes
 	}
 	if local.HostOS().IsWindows() {
 		notice, ok := directCheckoutNotice(local, true)
-		if !ok || !strings.Contains(notice, "managed clone") || strings.Contains(notice, "runs directly") {
+		if !ok || !strings.Contains(notice.English(), "managed clone") || strings.Contains(notice.English(), "runs directly") {
 			t.Fatalf("a local Windows clone notice = %q, %v", notice, ok)
 		}
 	} else if _, ok := directCheckoutNotice(local, true); ok {
