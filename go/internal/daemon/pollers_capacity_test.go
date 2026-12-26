@@ -1683,6 +1683,12 @@ func (f *fleetFixture) set(host string, instance fleetInstance) {
 }
 
 func (f *fleetFixture) publish(generation uint64, hosts ...string) {
+	f.targets.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{fleetOf(hosts...)}, refreshGeneration: generation})
+	synctest.Wait()
+}
+
+// fleetOf is the fleet's probe definition with one live instance per host.
+func fleetOf(hosts ...string) core.DeploymentCapacityTarget {
 	fleet := core.DeploymentCapacityTarget{ID: "aws:fleet", Host: "fleet", TargetIDs: []string{"fleet"}, Kind: core.DeploymentCapacityKindAwsFleet}
 	for _, host := range hosts {
 		if host == "no address" {
@@ -1692,8 +1698,7 @@ func (f *fleetFixture) publish(generation uint64, hosts ...string) {
 		fleet.StorageProbes = append(fleet.StorageProbes, core.NewCommandSpec("storage", nil).WithSSHDestination("ubuntu@"+host))
 		fleet.Probes = append(fleet.Probes, core.NewCommandSpec("probe", nil).WithSSHDestination("ubuntu@"+host))
 	}
-	f.targets.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{fleet}, refreshGeneration: generation})
-	synctest.Wait()
+	return fleet
 }
 
 func (f *fleetFixture) at(second int) {
@@ -1926,6 +1931,46 @@ func TestFleetStorageTimeoutKeepsCapacityAndOtherDisks(t *testing.T) {
 		f.publish(1, "hung", "healthy")
 		f.at(151)
 		f.expectStarts("hung", 106, 150)
+	})
+}
+
+// A fleet's row lists the disks of each live instance, also one whose
+// free-space probe stopped answering after it measured a full disk: the
+// board still holds that disk as full, while the fleet's CPU and memory go on
+// publishing without it.
+func TestAFleetRowListsTheDisksOfAnInstanceWhoseFreeSpaceProbeHangs(t *testing.T) {
+	runFleetTest(t, func(t *testing.T, f *fleetFixture) {
+		f.set("full", fleetInstance{freeKiB: 0})
+		f.set("healthy", fleetInstance{freeKiB: roomKiB})
+		f.publish(0, "full", "healthy")
+		f.at(1)
+		f.expectRoom("measured", "full", false)
+		f.set("full", fleetInstance{storageHang: true})
+		f.at(91)
+		reading := f.reading()
+		if reading.Usage == nil || reading.ProbeError != nil {
+			t.Fatalf("the fleet's CPU and memory did not publish: %+v", reading)
+		}
+		views := []core.TargetStorageView{}
+		for _, host := range []string{"full", "healthy"} {
+			view, known := targets.View(host)
+			if !known {
+				t.Fatalf("nothing is known about %s", host)
+			}
+			views = append(views, view)
+		}
+		fleet := fleetOf("full", "healthy")
+		row := core.NewHostCapacityRow(&fleet, &reading, views)
+		listed := map[string]core.StorageCondition{}
+		for _, filesystem := range row.Filesystems {
+			listed[filesystem.Host] = filesystem.Condition
+		}
+		if condition, ok := listed["full"]; !ok || condition != core.StorageConditionFull {
+			t.Errorf("the row lists %v, want the full disk of the instance whose probe hangs", listed)
+		}
+		if _, ok := listed["healthy"]; !ok {
+			t.Errorf("the row lists %v, want the healthy instance's disk", listed)
+		}
 	})
 }
 
