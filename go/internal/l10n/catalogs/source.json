@@ -20378,6 +20378,11 @@
         "internal/core/state.go"
       ]
     },
+    "This session was registered in a folder with no checked-out Git commit, so it cannot have the managed worktree or `base` it asks for, even after a first commit. Start a new session in the folder instead: to get a managed worktree, make the first commit before you start it; to work in the folder directly, turn the managed worktree off and omit `base`.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "This session's Muse runtime does not accept MCP servers, so Mjolnir's session-history and other MCP tools are unavailable in it. %s.": {
       "in": [
         "internal/worker/acp_session.go"
