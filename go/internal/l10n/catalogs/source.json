@@ -2467,8 +2467,10 @@
     },
     "%s": {
       "in": [
+        "internal/client/transcript.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_restore.go",
+        "internal/core/refusal.go",
         "internal/core/review_verdict.go",
         "internal/core/state.go",
         "internal/core/transcript.go",
@@ -2484,7 +2486,9 @@
         "internal/server/server_actions.go",
         "internal/server/server_api_failure.go",
         "internal/server/server_viewer_types.go",
+        "internal/sessionruntime/worker_client_exchange.go",
         "internal/sessiontypes/lib.go",
+        "internal/store/database_startup.go",
         "internal/worker/acp_instructions.go",
         "internal/worker/acp_session_config.go",
         "internal/worker/worker_runtime_harness_launch.go"
@@ -2522,6 +2526,7 @@
     "%s %s": {
       "in": [
         "internal/controller/controller_lifecycle.go",
+        "internal/controller/controller_move_session_finish.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_session.go",
         "internal/core/subagent.go",
@@ -2655,7 +2660,7 @@
     },
     "%s ACP supports one workspace root; use a single-repository bundle without attached directories": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/core/move_profile_eligibility.go"
       ]
     },
     "%s Check %s.": {
@@ -2676,6 +2681,11 @@
     "%s Choosing a profile from %s's provider.": {
       "in": [
         "internal/tui/lib.go"
+      ]
+    },
+    "%s Could not check: %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "%s Could not compare it with the daemon's start time: %s": {
@@ -3657,7 +3667,7 @@
     },
     "%s.": {
       "in": [
-        "internal/server/server_actions.go"
+        "internal/core/refusal.go"
       ]
     },
     "%s. %s The daemon log records the reason under reference %s": {
@@ -3668,6 +3678,11 @@
     "%s. A review is open now.": {
       "in": [
         "internal/chat/chat.go"
+      ]
+    },
+    "%s. Could not check: %s.": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "%s. Follow this guidance, then retry the action.": {
@@ -3804,6 +3819,11 @@
     "%s; it reported:\n%s": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "%s; it was saved as a detached draft because %s": {
+      "in": [
+        "internal/store/database_startup.go"
       ]
     },
     "%s; it wrote nothing to %s": {
@@ -6153,11 +6173,6 @@
     "Cleanup of old EC2 operation %s failed: %v; retry with mj ec2 destroy %s --region %s": {
       "in": [
         "internal/daemon/daemon_ec2_replace_swap_clean.go"
-      ]
-    },
-    "Cleanup of retained container upgrade resources failed during Destroy for session %s. Resources may remain; details are in the daemon logs.": {
-      "in": [
-        "internal/daemon/daemon_lifecycle.go"
       ]
     },
     "Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.": {
@@ -11940,6 +11955,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Move failed: %s": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
     "Move for %s will continue after daemon upgrade. (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -12070,6 +12090,11 @@
         "internal/daemon/daemon_lifecycle.go"
       ]
     },
+    "Move was cancelled: %s": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
     "Moved %s to %s; ready and idle (operation %s)": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -12128,6 +12153,16 @@
     "Moving the Mjolnir daemon where Settings say...": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Muse Code supports one workspace root, so it cannot open a multi-repository project. Go back and choose another profile or a single-repository project.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
+      ]
+    },
+    "Muse Code supports one workspace root, so it cannot use attached directories. Remove the attached directories or go back and choose another profile.": {
+      "in": [
+        "internal/tui/wizards_dashboard_new_session.go"
       ]
     },
     "Muse works in one directory, so it cannot use the runtime's writable directories: %s": {
@@ -12725,11 +12760,6 @@
       ]
     },
     "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. Run the command again with the --target of the one you mean, or keep this target and add --resource with its name.": {
-      "in": [
-        "internal/controller/controller_recovery_scan.go"
-      ]
-    },
-    "No worker of session %s is known to belong to target %s, which reaches: %s. Nothing was changed. To destroy one, run its command:\n%s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
       ]
@@ -16756,6 +16786,11 @@
         "internal/daemon/pollers_credential_sync.go"
       ]
     },
+    "Session %s stopped during cleanup with an unfinished container upgrade. Its upgrade record was kept. Use Destroy only if you intend to discard this session.": {
+      "in": [
+        "internal/daemon/pollers_lifecycle.go"
+      ]
+    },
     "Session %s was lost because its managed target no longer exists; its record was removed.": {
       "in": [
         "internal/daemon/daemon_resume.go"
@@ -19242,7 +19277,7 @@
         "internal/cli/api_commands.go"
       ]
     },
-    "The platform of this host could not be read over SSH, so its worker binary is not checked; see `runtime.ssh-bare.%s`.": {
+    "The platform of this host could not be read over SSH, so its worker binary is not checked; see `%s`.": {
       "in": [
         "internal/setup/doctor.go"
       ]
@@ -20001,6 +20036,11 @@
         "internal/tui/wizards_dashboard_targets.go"
       ]
     },
+    "This session cannot be resumed. Mjolnir kept its container. Start a new session to continue the work.": {
+      "in": [
+        "internal/controller/controller_subagent_park.go"
+      ]
+    },
     "This session changed while Retry launch was waiting. Check its current status.": {
       "in": [
         "internal/daemon/daemon_create.go"
@@ -20156,6 +20196,16 @@
         "internal/controller/controller_resume_select.go"
       ]
     },
+    "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace. Choose a local bare target.": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -20184,6 +20234,11 @@
     "This session's worker was started by an older Mjolnir, which has no terminal. It is replaced with the current build by itself the next time the session is idle; open the terminal again then.": {
       "in": [
         "internal/daemon/daemon_session_terminal.go"
+      ]
+    },
+    "This session's working directory is missing or is no longer a Git repository. Restore it": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This setting cannot be changed that way here.": {
@@ -23696,6 +23751,11 @@
         "internal/tui/resume.go"
       ]
     },
+    "foreground tool %s to finish": {
+      "in": [
+        "internal/worker/relay.go"
+      ]
+    },
     "generate EC2 operation ID: %w": {
       "in": [
         "internal/controller/ec2_record.go"
@@ -24331,6 +24391,11 @@
     "list searched instance operation tags; destroy searches instance client-token and operation tags, and spot request operation tags": {
       "in": [
         "internal/cli/ec2_destroy.go"
+      ]
+    },
+    "live harness terminal %s to exit": {
+      "in": [
+        "internal/worker/relay.go"
       ]
     },
     "load project workspace bindings task failed: %w": {
@@ -25446,6 +25511,16 @@
         "internal/cli/pollers.go"
       ]
     },
+    "orphan has no ownership marker; pass --bundle": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "orphan has no ownership marker; pass --profile": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "output %d": {
       "in": [
         "internal/cli/api_commands.go"
@@ -26299,6 +26374,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    "refusing destructive recovery: --confirm must exactly match the session ID": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "refusing to replace a newer daemon with this client: %s": {
       "in": [
         "internal/cli/daemon.go"
@@ -26689,6 +26769,11 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
+    "running shell %s to finish": {
+      "in": [
+        "internal/worker/relay.go"
+      ]
+    },
     "running, %s": {
       "in": [
         "internal/cli/api_commands.go"
@@ -26899,6 +26984,11 @@
     "session %s no longer exists": {
       "in": [
         "internal/server/server_api_mailbox.go"
+      ]
+    },
+    "session %s was already adopted with %s %q; retry without --%s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "session %s: task %s; parent %s; %s": {
@@ -27442,6 +27532,11 @@
         "internal/core/config.go"
       ]
     },
+    "target %s is not configured": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "target %s must be a table": {
       "in": [
         "internal/core/config.go"
@@ -27499,6 +27594,7 @@
     },
     "target %s: %s": {
       "in": [
+        "internal/controller/controller_recovery_scan.go",
         "internal/core/config_targets.go"
       ]
     },
@@ -27748,6 +27844,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "the accepted native goal resume to finish": {
+      "in": [
+        "internal/worker/relay.go"
+      ]
+    },
     "the account shell": {
       "in": [
         "internal/setup/doctor.go"
@@ -27805,6 +27906,11 @@
       ]
     },
     "the controller could not check this project": {
+      "in": [
+        "internal/server/server_handlers.go"
+      ]
+    },
+    "the controller could not check this session": {
       "in": [
         "internal/server/server_handlers.go"
       ]
@@ -27937,6 +28043,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "the destination was not ready": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
     "the destruction did not finish": {
       "in": [
         "internal/core/state.go"
@@ -27982,6 +28093,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "the in-flight configuration change to finish": {
+      "in": [
+        "internal/worker/relay.go"
+      ]
+    },
     "the indexed session %s records no profile; name one with --profile": {
       "in": [
         "internal/cli/api_commands.go"
@@ -28010,6 +28126,11 @@
     "the move did not finish": {
       "in": [
         "internal/core/state.go"
+      ]
+    },
+    "the pending turn cancellation to finish": {
+      "in": [
+        "internal/worker/relay.go"
       ]
     },
     "the pinned worker cache holds %s instead": {
@@ -28185,6 +28306,21 @@
     "the worker": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's context reset (/clear) to finish": {
+      "in": [
+        "internal/worker/relay.go"
+      ]
+    },
+    "the worker's current turn to finish": {
+      "in": [
+        "internal/worker/relay.go"
+      ]
+    },
+    "the worker's current turn, blocked on a pending question or approval, to finish": {
+      "in": [
+        "internal/worker/relay.go"
       ]
     },
     "the workspace name \"default\" is reserved: it holds sessions made before Mjolnir had workspaces; choose another name": {
@@ -28760,6 +28896,11 @@
         "internal/server/server_validation.go"
       ]
     },
+    "unknown profile %q": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "unknown profile %s; choose another profile, or add it in Settings › Profiles": {
       "in": [
         "internal/core/config.go"
@@ -28768,6 +28909,11 @@
     "unknown profile %s; configured profiles: %s": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "unknown project %q": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "unknown runtime %s; choose another runtime, or add it in Settings › Runtimes": {
@@ -29129,6 +29275,16 @@
     "work completion acknowledgement": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "worker %s belongs to instance %q, not this instance %q; pass --all-instances to act on it": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "worker %s has no instance stamp (created by an older build); pass --all-instances to act on it": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "worker %s recorded no usable workspace. Mjolnir assumed %s, from the workspace_prefix that target %s had when the worker was adopted. If the session was created with another prefix, closing it leaves its real workspace behind.": {

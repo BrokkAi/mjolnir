@@ -380,7 +380,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			)
 		case resumeEnvironmentAbsent:
 			if _, noSource := selection.Source.(restoreSourceNone); noSource && len(selection.Failures) > 0 {
-				return none, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
+				return none, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 			}
 			if _, mirror := selectedSource.(restoreSourceMirror); mirror {
 				// A published mirror is a recovery copy even when no legacy
@@ -416,7 +416,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 	}
 	if _, noSource := selection.Source.(restoreSourceNone); (moveOperation == nil || moveOperation.SourceSnapshot == nil) && noSource && len(selection.Failures) > 0 {
-		return none, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
+		return none, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 	}
 	if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 		return none, err
@@ -490,6 +490,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	if err != nil {
 		return none, err
 	}
+	sourceToken := c.lazySessionGithubToken(ctx, sessionID)
 	var verifiedArchive verifiedResumeArchive
 	if moveOperation != nil && moveOperation.SourceSnapshot != nil {
 		snapshot := moveOperation.SourceSnapshot
@@ -527,15 +528,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			err := func() error {
 				phase := newResumePhaseTimer(sessionID, "preflight repository sources")
 				defer phase.Drop()
-				var preflightToken *string
-				if !(loss != nil && previousProjectDirectory != nil) {
-					token, found, err := c.githubTokenForRepositoryPreflight(ctx, sessionID)
-					if err != nil {
-						return err
-					}
-					if found {
-						preflightToken = &token
-					}
+				preflightToken := sourceToken
+				if loss != nil && previousProjectDirectory != nil {
+					preflightToken = fixedGithubToken(nil)
 				}
 				preflight, err := c.preflightRepositorySourcesWithSource(sessionID, targetID, false, preflightToken, executor, &selection)
 				if err != nil {
@@ -674,15 +669,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				return none, core.RefusalPreconditionf("This older session still has a local managed checkout on disk; resume it on its original target first, then suspend or move it.").Final()
 			}
 		}
-		token, found, err := c.githubTokenForRepositoryPreflight(ctx, sessionID)
-		if err != nil {
-			return none, err
-		}
-		var tokenPointer *string
-		if found {
-			tokenPointer = &token
-		}
-		if err := ensureLegacyWorktreeCrossTargetBaseOnOrigin(&previous, previousManagedWorktree, archivePath, archiveManifest, executor, tokenPointer); err != nil {
+		if err := ensureLegacyWorktreeCrossTargetBaseOnOrigin(&previous, previousManagedWorktree, archivePath, archiveManifest, executor, sourceToken); err != nil {
 			return none, err
 		}
 	}

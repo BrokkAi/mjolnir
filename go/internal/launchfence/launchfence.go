@@ -77,46 +77,51 @@ func InstalledWorker(locator *core.TargetsTargetLocator, root string) string {
 
 // InstalledUnavailable is whether the worker installed in root could not run
 // a command, given that command's result: no worker is installed, or an
-// older one rejected the subcommand with clap's usage error. A local start
-// reports a missing executable as ENOENT. On other targets a failed command
-// is followed by a check that the worker is absent, because the shell, SSH
-// server or engine that reports a failed start words it in its own way and
-// language (#2814).
+// older one rejected the command line with clap's usage error because it
+// does not know the subcommand or one of its options. A local start reports
+// a missing executable as ENOENT. On other targets the executor starts SSH or
+// a container engine, so its own failure says nothing about the worker; a
+// failed command is followed by a check that the worker is absent, because
+// the shell, SSH server or engine that reports a failed start words it, and
+// chooses its status, in its own way (#2814).
 func InstalledUnavailable(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root string, output core.CommandOutput, err error) (bool, error) {
-	if errors.Is(err, os.ErrNotExist) {
+	local := locator.Kind == core.TargetsTargetLocatorLocalBare
+	if local && errors.Is(err, os.ErrNotExist) {
 		return true, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	diagnostic := strings.ToLower(string(output.Stderr))
-	if output.Status == 2 && (strings.Contains(diagnostic, "unrecognized subcommand") || strings.Contains(diagnostic, "unknown command")) {
+	if RejectedCommandLine(output) {
 		return true, nil
 	}
-	windows, isWindows := targets.WindowsTargetOf(locator)
-	if output.Status == 0 || output.Status == 255 || locator.Kind == core.TargetsTargetLocatorLocalBare || (isWindows && windows.Local()) {
+	if output.Status == 0 || output.Status == 255 || local {
 		return false, nil
 	}
+	_, isWindows := targets.WindowsTargetOf(locator)
 	name := "hel"
 	if isWindows {
 		name = "hel.exe"
 	}
-	command, output, err := probeRoot(executor, locator, root, name, "check for an installed worker")
-	if err != nil {
-		return false, err
+	present, err := probeRoot(executor, locator, root, name, "check for an installed worker")
+	return !present && err == nil, err
+}
+
+// RejectedCommandLine is whether a worker that ran refused the command line
+// with clap's usage error because it does not know the subcommand or one of
+// its options: what a worker older than the command answers.
+func RejectedCommandLine(output core.CommandOutput) bool {
+	if output.Status != 2 {
+		return false
 	}
-	// where.exe prints nothing: its status 1 alone is absence.
-	if output.Status == 1 && (isWindows || strings.TrimSpace(string(output.Stdout)) == "absent") {
-		return true, nil
-	}
-	_, err = targets.CheckOutput(&command, output)
-	return false, err
+	diagnostic := strings.ToLower(string(output.Stderr))
+	return strings.Contains(diagnostic, "unrecognized subcommand") || strings.Contains(diagnostic, "unexpected argument") || strings.Contains(diagnostic, "unknown command")
 }
 
 // A new root is legacy. Walk to an accessible ancestor before treating a
 // failed lookup as absence, so an inaccessible root remains an error. Absence
 // is also printed, because a container engine that cannot run the probe
-// exits 1 as well.
+// exits 1 as well (#2926).
 const posixLayoutProbe = `if test -e "$1/$2" || test -L "$1/$2"; then exit 0; fi
 p=$1
 while :; do
@@ -139,25 +144,20 @@ func ReadLayout(executor core.CommandExecutor, locator *core.TargetsTargetLocato
 	if locator.Kind == core.TargetsTargetLocatorLocalBare {
 		return core.LocalWorkerRootLayout(root)
 	}
-	command, output, err := probeRoot(executor, locator, root, core.WorkerLaunchStateFile, "inspect worker launch state")
+	fenced, err := probeRoot(executor, locator, root, core.WorkerLaunchStateFile, "inspect worker launch state")
 	if err != nil {
 		return core.WorkerRootLayout{}, err
 	}
-	if output.Status == 1 {
-		return core.WorkerRootLayouts(false), nil
-	}
-	if _, err := targets.CheckOutput(&command, output); err != nil {
-		return core.WorkerRootLayout{}, err
-	}
-	return core.WorkerRootLayouts(true), nil
+	return core.WorkerRootLayouts(fenced), nil
 }
 
-// probeRoot checks whether root on a remote or container target holds name:
-// status 0 when it does, 1 when it does not, including when root does not
-// exist, and 2 when the root is inaccessible.
-func probeRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, name, purpose string) (core.CommandSpec, core.CommandOutput, error) {
+// probeRoot reports whether root on a remote or container target holds
+// name. A root that does not exist holds nothing; an inaccessible root, or a
+// probe that did not run, is an error.
+func probeRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator, root, name, purpose string) (bool, error) {
 	var command core.CommandSpec
-	if windows, ok := targets.WindowsTargetOf(locator); ok {
+	windows, isWindows := targets.WindowsTargetOf(locator)
+	if isWindows {
 		// where.exe's path:pattern form checks only this root; status 1
 		// means absent, while 2 reports an error in the check itself.
 		command = core.SSHWindowsDirectCommandInHome(core.SshTrafficClassControl, windows.SSH, []string{"where.exe", "/Q", root + ":" + name})
@@ -166,7 +166,17 @@ func probeRoot(executor core.CommandExecutor, locator *core.TargetsTargetLocator
 	}
 	command.Purpose = purpose
 	output, err := executor.Execute(&command)
-	return command, output, err
+	if err != nil {
+		return false, err
+	}
+	// where.exe prints nothing: its status 1 alone is absence.
+	if output.Status == 1 && (isWindows || strings.TrimSpace(string(output.Stdout)) == "absent") {
+		return false, nil
+	}
+	if _, err := targets.CheckOutput(&command, output); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // ReadWorkerRoot reads the record after selecting the layout independently of

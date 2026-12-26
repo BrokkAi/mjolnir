@@ -81,3 +81,35 @@ func TestGoldenTextTruncation(t *testing.T) {
 	appendTruncatedRender(&output, "plain preserves repeated spaces", "alpha  beta", 20, TruncatePlain)
 	core.AssertGolden(t, "testdata", "text-truncation", output.String())
 }
+
+func TestNoticeClippingAtGraphemeBoundaries(t *testing.T) {
+	const hint = "ctrl+p › Recent messages"
+	suffix := FooterSeparator() + hint
+	for _, cluster := range []string{"界", "👩‍💻", "e\u0301"} {
+		text := cluster + strings.Repeat("x", 60)
+		cells := displayWidth(cluster)
+		for _, tc := range []struct {
+			width int
+			want  string
+		}{
+			{0, ""}, {1, "…"}, {5, cluster + strings.Repeat("x", 4-cells) + "…"},
+			{10, cluster + strings.Repeat("x", 9-cells) + "…"},
+			{displayWidth(suffix) + cells + 1, cluster + "…" + suffix},
+			{displayWidth(suffix) + cells, cluster + strings.Repeat("x", displayWidth(suffix)-1) + "…"},
+		} {
+			if got := FitNotice(text, tc.width, hint); got != tc.want {
+				t.Errorf("%q at %d cells: got %q, want %q", cluster, tc.width, got, tc.want)
+			}
+		}
+		if got := FitNotice(text, 40, ""); got != cluster+strings.Repeat("x", 39-cells)+"…" {
+			t.Errorf("without history: %q", got)
+		}
+	}
+	WithSymbols(core.SymbolSetAscii, func() {
+		for width, want := range []string{"", ".", "..", "a..", "ab.."} {
+			if got := FitNotice("abcdef", width, hint); got != want {
+				t.Errorf("ASCII at %d cells: got %q, want %q", width, got, want)
+			}
+		}
+	})
+}

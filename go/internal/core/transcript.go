@@ -1500,7 +1500,8 @@ type ChatEntry struct {
 	// Text remains the original provider title for Raw mode.
 	ToolSummary *string `json:"tool_summary,omitempty"`
 	// Words holds the row's Rich text in pieces when Mjolnir wrote part of it
-	// (ToolSummary when set, otherwise Text). It is never sent.
+	// (ToolSummary when set, otherwise Text). For a failed command it holds
+	// only the start the browser's clipped line shows. It is never sent.
 	Words *l10n.Message `json:"-"`
 	// LastLineWords is the words of Text's last line when Mjolnir wrote that
 	// line (how a terminal ended), so a reader of another language has that

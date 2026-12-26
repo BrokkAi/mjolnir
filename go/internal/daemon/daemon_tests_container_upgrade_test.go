@@ -9,7 +9,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -559,21 +562,11 @@ func TestACommittedContainerUpgradeRefusesStopsAfterItsLifecycleIsForgotten(t *t
 	if !startupPromptTestStore(t) {
 		return
 	}
-	resource, err := core.ResourceName("session-1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	record := containerUpgradeTestSession(core.TargetLocatorLocalPodman{ContainerID: resource, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}, "podman")
-	if err := store.SaveSession(&record); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.BeginContainerUpgrade("session-1", "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan("session-1"), nil); err != nil {
-		t.Fatal(err)
-	}
-	if commit, err := store.TryCommitContainerUpgrade("session-1", "upgrade-test", nil); err != nil || !commit.IsCommitted() {
-		t.Fatalf("commit = %#v (%v), want committed", commit, err)
-	}
+	record := runtimeTestSession("session-1", core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &record)
+	checkRemoved := commitUpgradeForDestroy(t, record.ID)
 	state := testRuntimeState(t)
+	insertTestSession(state, record)
 	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()
 	requestKey := "recovered"
@@ -634,13 +627,8 @@ func TestACommittedContainerUpgradeRefusesStopsAfterItsLifecycleIsForgotten(t *t
 	if _, err := runtimeStateWaitLifecycleResult(ctx, retry); err == nil {
 		t.Fatal("the fixture retry reported success")
 	}
-	destroy, err := state.startOrJoinLifecycle(ctx, "session-1", lifecycleKindForceDestroy, done)
-	if err != nil {
-		t.Fatalf("Destroy was refused: %v", err)
-	}
-	if _, err := runtimeStateWaitLifecycleResult(ctx, destroy); err != nil {
-		t.Fatalf("Destroy failed: %v", err)
-	}
+	resumeMust(t, state.ForceDestroySession(ctx, record.ID, controller.BranchDispositionKeep))
+	checkRemoved()
 	if intent, err := store.LoadSessionRestart("session-1"); err != nil || intent != nil {
 		t.Fatalf("intent after Destroy = %+v (%v), want none", intent, err)
 	}
@@ -901,5 +889,59 @@ func TestContainerReplacementWaitsForAWakeThatHasSavedNothingYet(t *testing.T) {
 	close(releaseUpgrade)
 	if _, err := runtimeStateWaitLifecycleResult(ctx, upgrade); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// pinTestEngine stands in for Podman on a host that holds one upgrade's
+// temporary image tag, the file "pin".
+const pinTestEngine = `#!/bin/sh
+cd "${0%/*}" || exit 1
+printf '%s\n' "$*" >>log
+case "$*" in
+    "image inspect "*)
+        touch inspected
+        while [ -f stall ]; do sleep .02; done
+        if [ -f unreachable ]; then echo "connection refused" >&2; exit 125; fi
+        if [ ! -f pin ]; then echo "image not known" >&2; exit 125; fi
+        echo sha256:target ;;
+    "container inspect "*)
+        [ -f backup ] || { echo "no such container" >&2; exit 1; }
+        case "$3" in
+            *-upgrade-upgrade-test|source-container) id=source-container ;;
+            *) [ ! -f renamed ] || { echo "no such container" >&2; exit 1; }
+               id=replacement ;;
+        esac
+        echo '[{"Id":"'"$id"'","Name":"fixture","Image":"sha256:image","Mounts":[],"HostConfig":{},"State":{"Status":"exited","Running":false},"Config":{"Image":"fixture","Labels":{"dev.mj.managed":"true","dev.mj.session":"session-1","dev.mj.container-upgrade":"upgrade-test"}}}]' ;;
+    "rm source-container") rm backup ;;
+    "untag "*) rm pin ;;
+    "container ls "*|"volume ls "*|"rm --force "*|info*) ;;
+    *) echo "no such container" >&2; exit 1 ;;
+esac
+`
+
+func commitUpgradeForDestroy(t *testing.T, id string) func() {
+	t.Helper()
+	dir := t.TempDir()
+	plan := targets.ContainerUpgradeTestPlan(id)
+	if runtime.GOOS != "windows" {
+		plan.ImagePinReserved = true
+		resumeMust(t, os.WriteFile(filepath.Join(dir, "podman"), []byte(strings.ReplaceAll(pinTestEngine, "session-1", id)), 0700))
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		for _, name := range []string{"pin", "backup", "renamed"} {
+			resumeMust(t, os.WriteFile(filepath.Join(dir, name), nil, 0600))
+		}
+	}
+	_, err := store.BeginContainerUpgrade(id, "upgrade-test", new(atomic.Bool), plan, nil)
+	resumeMust(t, err)
+	if commit, err := store.TryCommitContainerUpgrade(id, "upgrade-test", nil); err != nil || !commit.IsCommitted() {
+		t.Fatalf("commit = %#v (%v), want committed", commit, err)
+	}
+	return func() {
+		t.Helper()
+		for _, name := range []string{"pin", "backup"} {
+			if _, err := os.Stat(filepath.Join(dir, name)); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s after destroy: %v", name, err)
+			}
+		}
 	}
 }

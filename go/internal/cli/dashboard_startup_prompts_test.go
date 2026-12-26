@@ -4,6 +4,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -996,4 +998,36 @@ func TestARefusedPromptThatDoesNotFitWaitsForTheComposerToChange(t *testing.T) {
 			t.Fatalf("resend = %#v, want the held prompt", resend)
 		}
 	})
+}
+
+// The daemon sends a stored refusal's words beside its English reason, and the
+// terminal words them in its own language inside its own sentence.
+func TestARefusedPromptIsReportedInTheTerminalsLanguage(t *testing.T) {
+	t.Cleanup(func() { l10n.Configure("") })
+	l10n.Configure("fr")
+	config := core.DefaultConfig()
+	dashboard := tui.NewDashboardState(config, core.NewStateState(), map[string]wiretypes.ProfileQuota{})
+	composer := standbyComposer("apart", &config)
+	composer.SetDraft("queued")
+	composer.HandleKey(pressKey(tea.KeyEnter))
+	prompt, ok := composer.LatestStartupPrompt()
+	if !ok {
+		t.Fatal("Enter queued no startup prompt")
+	}
+	dashboard.AdoptStandbyComposer("apart", composer.TakeLiveComposer())
+	var pending startupPrompts
+	pending.insertPending("apart", prompt.CommandID, waitingPrompt(prompt, nil, false, 1))
+	words, err := json.Marshal(l10n.Msg("Move failed: %s", l10n.Msg("the destination was not ready")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := wiretypes.UnmarshalStartupPromptOutcomeJSON([]byte(`{"state":"refused","encoded_draft":"","reason":"Move failed: the destination was not ready","words":` + string(words) + `}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending.applyOutcomes("apart", map[string]wiretypes.StartupPromptOutcome{prompt.CommandID: outcome}, dashboard, map[string]*chat.ActiveChat{})
+	const want = "Prompt en file d'attente non envoyé. Pour le récupérer, ouvrez Espaces de travail et choisissez Brouillons : Le déplacement a échoué : la destination n'était pas prête"
+	if _, shown := dashboard.ShownNotice(); shown != want {
+		t.Fatalf("notice = %q, want %q", shown, want)
+	}
 }

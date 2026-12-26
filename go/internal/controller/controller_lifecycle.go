@@ -1672,9 +1672,6 @@ func (c *Controller) checkOriginDeltaPreflight(sessionID string, consent *core.S
 	if moveKeep == nil && c.missingCheckout(sessionID, executor) != "" {
 		return map[string]core.AcceptedOrigin{}, nil
 	}
-	if session := c.State.Sessions.GetShared(sessionID); session != nil && session.State == core.SessionStateError {
-		return nil, nil
-	}
 	policy, err := c.exportPolicyWithDirectory(sessionID, executor)
 	if err != nil {
 		return nil, err
@@ -3563,9 +3560,10 @@ func deferredCleanupRecoveryCopy(session *core.SessionRecord, config *core.Confi
 }
 
 // Finish cleanup for a stopped target: the worker of a borrower whose stop
-// failed, or the storage of an owner's Podman target retained by the
-// quiescence transition. The locator stays durable until every command
-// succeeds, making daemon restart and explicit retry idempotent.
+// failed, or an owner's target: Podman storage retained by the quiescence
+// transition, or any target an older daemon left on a Stopped record. The
+// locator stays durable until every command succeeds, making daemon restart
+// and explicit retry idempotent.
 func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
@@ -3581,10 +3579,6 @@ func (c *Controller) DeferredCleanupFailureUnchanged(sessionID string) bool {
 	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
 		return false
-	}
-	if strings.Contains(failure, "retained a non-Podman target after stopping") {
-		plan, err := targets.QuiescePlan(&backend, sessionID)
-		return err == nil && plan == nil
 	}
 	if strings.Contains(failure, checkoutKeptFailure) {
 		// The cleanup asks the same question again, so the answer here is
@@ -3671,17 +3665,10 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 				_, _, err = retireOwnedEnvironmentWithLoss(ctx, *environment, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove, cloneRetirementPrerequisiteNone, loss)
 				return err
 			}
-			backend, err := targets.BackendLocator(previous.Target, &previous, &c.Config)
-			if err != nil {
-				return err
-			}
-			plan, err := targets.QuiescePlan(&backend, sessionID)
-			if err != nil {
-				return err
-			}
-			if plan == nil {
-				return fmt.Errorf("session %s retained a non-Podman target after stopping", sessionID)
-			}
+			// Every kind retires through the owner Suspend uses
+			// (teardownStoppingSession). A Podman target is kept by the
+			// quiescence transition; another kind, only by a record an
+			// older daemon left Stopped with its target.
 			if !known {
 				return errors.New("only an environment owner can retire a deferred target")
 			}
@@ -3708,8 +3695,6 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			remedy := ""
 			if strings.Contains(detail, "Identity file") {
 				remedy = " Restore the SSH identity before retrying cleanup."
-			} else if strings.Contains(detail, "retained a non-Podman target after stopping") {
-				remedy = " Review the retained target placement before retrying cleanup."
 			}
 			record.SetLastFailure(core.SessionFailureDeferredCleanup, "deferred target cleanup failed: "+detail+remedy)
 			persisted := persistSessionRecordTransitionOrRestore(
@@ -3732,7 +3717,7 @@ func (c *Controller) cleanupStoppedTargetWith(ctx context.Context, sessionID str
 			&c.State,
 			sessionID,
 			&previous,
-			"persist completion of deferred Podman target cleanup",
+			"persist completion of deferred target cleanup",
 			persist,
 		)
 	})
@@ -3834,6 +3819,9 @@ func (c *Controller) destroyStoppedSessionSteps(ctx context.Context, sessionID s
 		if err := c.CleanupPreparedMoveDestination(ctx, operation, executor); err != nil {
 			return "", false, err
 		}
+	}
+	if err := retireRestartForDestroy(sessionID, executor, nil); err != nil {
+		return "", false, err
 	}
 	owns, known := c.State.OwnsEnvironment(sessionID)
 	if !known {
@@ -4008,6 +3996,9 @@ func (c *Controller) destroyRetiredHarnessMember(ctx context.Context, gate *core
 			return err
 		}
 		if err := c.revokeRetiredMoveCredentials(retired, environments, operation, executor); err != nil {
+			return err
+		}
+		if err := retireRestartForDestroy(id, executor, nil); err != nil {
 			return err
 		}
 		for _, environment := range environments {
@@ -4322,6 +4313,12 @@ func (c *Controller) forceDestroySessionSteps(ctx context.Context, sessionID str
 			); err != nil {
 				return DestroyOutcome{}, err
 			}
+		}
+		if err := retireRestartForDestroy(sessionID, executor, func(err error) error {
+			_, err = outcome.cleanup(err, &session, "retained container upgrade", cleanup, executor)
+			return err
+		}); err != nil {
+			return DestroyOutcome{}, err
 		}
 		owns, known := c.State.OwnsEnvironment(sessionID)
 		if !known {
@@ -4910,6 +4907,36 @@ func teardownStoppingSession(ctx context.Context, session *core.SessionRecord, c
 		return false, err
 	}
 	return false, nil
+}
+
+// retireRestartForDestroy runs after destroy acceptance and before environment
+// cleanup because a retained backup can hold volumes. Success finishes the
+// exact intent we loaded. Cancellation or required cleanup failure returns
+// before that step. After a best-effort warning, session deletion cascades
+// to the intent so a later failure still leaves the resources named for retry.
+func retireRestartForDestroy(id string, executor core.CommandExecutor, onFailure func(error) error) error {
+	intent, err := store.LoadSessionRestart(id)
+	if err != nil || intent == nil {
+		return err
+	}
+	if executor.CancellationRequested() {
+		return core.OperationCancelled("destroy cancelled before retiring its restart")
+	}
+	if plan := intent.ContainerUpgrade; plan != nil {
+		terminated, err := sshTargetEc2Terminated(plan.Locator.SSH)
+		if err != nil {
+			return err
+		}
+		if !terminated {
+			if err := plan.RetireForDestroy(id, executor); err != nil {
+				if onFailure != nil {
+					return onFailure(err)
+				}
+				return err
+			}
+		}
+	}
+	return store.FinishSessionRestart(id, intent.OperationID)
 }
 
 // Exact teardown proved there is no process left whose boot must be

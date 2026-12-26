@@ -1877,7 +1877,7 @@ func (r *RuntimeState) startDeferredCleanup(ctx context.Context, sessionID strin
 		defer result.Close()
 		defer channel.Close()
 		if _, err := runtimeStateWaitLifecycleResult(context.Background(), result); err != nil {
-			slog.Warn("deferred Podman cleanup failed", "session_id", sessionID, "error", errorChainText(err))
+			slog.Warn("deferred target cleanup failed", "session_id", sessionID, "error", errorChainText(err))
 			state.pushNoticef(sessionID, "Container storage cleanup failed; the stopped session retains its target for retry.")
 		}
 		state.removeCompletedLifecycle(channel)
@@ -2082,7 +2082,7 @@ func (r *RuntimeState) resumeRetainedCleanups(ctx context.Context) {
 		cleanup, err := r.startDeferredCleanup(ctx, sessionID)
 		if err != nil {
 			if !isUpgradeHandoffRefusal(err) {
-				slog.Warn("could not resume deferred Podman cleanup", "session_id", sessionID, "error", errorChainText(err))
+				slog.Warn("could not resume deferred target cleanup", "session_id", sessionID, "error", errorChainText(err))
 				r.pushNoticef(sessionID, "Could not resume container storage cleanup: %s", errorChainWords(err))
 			}
 			continue

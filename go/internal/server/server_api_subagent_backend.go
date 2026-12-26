@@ -61,9 +61,34 @@ func (b UploadBody) IntoParts() (io.Reader, func()) { return b.reader, b.abort }
 // session starts from. The zero value means the target is not chosen yet; a
 // profile is then checked by this machine's rules, and checked again where it
 // runs once its target is known.
+//
+// BundleID and HasAdditionalMounts describe a new session's workspace, so a
+// profile whose harness cannot open it is left out (core.WorkspaceLaunchRefusal).
+// They are empty for every other host.
 type CandidateHost struct {
-	SessionID        string
-	TargetTemplateID string
+	SessionID           string
+	TargetTemplateID    string
+	BundleID            string
+	HasAdditionalMounts bool
+}
+
+// NewSessionHost is the host of a new session launched on target with bundle
+// and mounts. A session that works in directory (a bare target) opens that
+// folder, not the bundle, as registration does.
+func NewSessionHost(target, bundle string, directory *string, mounts []core.AdditionalMount) CandidateHost {
+	if directory != nil {
+		bundle = ""
+	}
+	return CandidateHost{TargetTemplateID: target, BundleID: bundle, HasAdditionalMounts: len(mounts) > 0}
+}
+
+// Bundle is the configured bundle the host's new session works in, or nil
+// when it works in a folder or names no configured bundle.
+func (h CandidateHost) Bundle(config *core.Config) *core.ProjectBundle {
+	if bundle, ok := config.Bundles[h.BundleID]; h.BundleID != "" && ok {
+		return &bundle
+	}
+	return nil
 }
 
 // SubagentBackend is everything the API needs from the daemon: live session
@@ -95,7 +120,11 @@ type SubagentBackend interface {
 	SetContainerSettings(ctx context.Context, sessionID string, resourceAllocation *core.SessionResourceAllocation, mounts []core.AdditionalMount) (InnerResult[*core.ContainerUpgradePreview, ActionOutcome], error)
 	ContainerUpgradePreview(ctx context.Context, sessionID string) (InnerResult[core.ContainerUpgradePreview, string], error)
 	ResolveSuspendBlockers(ctx context.Context, sessionID string) (InnerResult[core.ResolveSuspendBlockersResponse, string], error)
-	SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (InnerResult[core.SuspendPreflight, string], error)
+	// SuspendPreflight answers a refusal the caller can act on, a daemon
+	// handoff, and any failure of a direct (loopback-authenticated) request
+	// as its error; any other failure is a check that could not complete,
+	// whose detail stays in the daemon log.
+	SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error)
 	PurgeUntracked(ctx context.Context, request PurgeUntrackedRequest) (InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure], error)
 	StopBackgroundTask(ctx context.Context, sessionID, backgroundTaskID string) (InnerResult[unit, BackgroundTaskStopFailure], error)
 	PushNotice(sessionID string, message l10n.Message)
@@ -397,8 +426,8 @@ func (SubagentBackendDefaults) ResolveSuspendBlockers(ctx context.Context, sessi
 	return InnerResult[core.ResolveSuspendBlockersResponse, string]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly bool) (InnerResult[core.SuspendPreflight, string], error) {
-	return InnerResult[core.SuspendPreflight, string]{}, controllerUnavailable()
+func (SubagentBackendDefaults) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error) {
+	return InnerResult[core.SuspendPreflight, PreflightFailureController]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) PurgeUntracked(ctx context.Context, request PurgeUntrackedRequest) (InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure], error) {

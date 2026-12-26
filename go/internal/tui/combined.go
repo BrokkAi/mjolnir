@@ -872,6 +872,7 @@ func renderCombinedThemed(frame *chat.Frame, dashboard *DashboardState, chats ma
 			var footer *chat.ChatFooter
 			if chatFocused {
 				footer = &chat.ChatFooter{
+					NoticeHint:  dashboard.noticeHint(),
 					Area:        footerArea,
 					Chords:      chordTexts,
 					ChordPrefix: prefix,

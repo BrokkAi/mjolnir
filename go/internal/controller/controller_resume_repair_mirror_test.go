@@ -336,7 +336,7 @@ func TestMirrorRestoreCheckoutRetryPreservesParentState(t *testing.T) {
 			WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{},
 		},
 	}
-	_, err = controller.preflightRepositorySourcesWithSource(session.ID, "preflight-test", false, nil, &RefusingExecutor{Value: "mirror preflight"}, &selection)
+	_, err = controller.preflightRepositorySourcesWithSource(session.ID, "preflight-test", false, fixedGithubToken(nil), &RefusingExecutor{Value: "mirror preflight"}, &selection)
 	requireNoError(t, err)
 	// Checkout repair preflights the Git-only selection even when native data is corrupt.
 	corruptNative := partial
@@ -354,7 +354,7 @@ func TestMirrorRestoreCheckoutRetryPreservesParentState(t *testing.T) {
 	}
 	checkoutSelection, err := selectRestoreSource(&session, &controller.Config, restoreScopeGitOnly, nil)
 	requireNoError(t, err)
-	_, err = controller.preflightRepositorySourcesWithSource(session.ID, "preflight-test", false, nil, &RefusingExecutor{Value: "checkout preflight"}, &checkoutSelection)
+	_, err = controller.preflightRepositorySourcesWithSource(session.ID, "preflight-test", false, fixedGithubToken(nil), &RefusingExecutor{Value: "checkout preflight"}, &checkoutSelection)
 	requireNoError(t, err)
 	notice, ok := mirrorMissingRepositoriesNotice(selection.MissingRepositories)
 	if !ok || notice.English() != "The mirror did not restore these repositories: second." {

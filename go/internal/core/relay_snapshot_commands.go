@@ -1108,7 +1108,10 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 				removable = append(removable, queued.CommandID)
 			}
 		}
-		if !slices.Equal(removable, changed.RemovedCommandIds) && !slices.Equal(all, changed.RemovedCommandIds) {
+		// Journals from older workers hold the whole removable queue at
+		// finish, or the whole queue.
+		if !slices.Equal(snapshot.ClearedQueuedPrompts(commandID), changed.RemovedCommandIds) &&
+			!slices.Equal(removable, changed.RemovedCommandIds) && !slices.Equal(all, changed.RemovedCommandIds) {
 			return errors.New("cleared queue outcome does not match the durable queue")
 		}
 		if err := terminalizeRemovedPrompts(snapshot, changed.RemovedCommandIds, ordinal); err != nil {

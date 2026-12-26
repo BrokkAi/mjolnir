@@ -2360,6 +2360,95 @@ func unquoteGitPath(path []byte) (string, error) {
 	return core.FromGitBytes(decoded)
 }
 
+// worktreeRegistration is a folder in a Git directory's worktrees folder,
+// which Git reads as the registration of a linked worktree.
+type worktreeRegistration struct {
+	// admin is the registration's folder.
+	admin string
+	// gitdir is its gitdir file without the final newline: where the
+	// worktree's .git is. missing is set when there is no gitdir file, or
+	// it is not a file.
+	gitdir  []byte
+	missing bool
+}
+
+// readWorktreeRegistrations reads the registrations in gitDir's worktrees
+// folder, as Git does: an entry that is not a folder holds no gitdir file and
+// is not one. It is the one reader of the folder, so every reader of the
+// registrations agrees which ones cannot be read.
+//
+// A registration whose gitdir cannot be read is left out of `git worktree
+// list`, which hides whether, and where, it is a worktree that may hold work.
+// Those come back in unreadable with the reason, as the folders that refuse:
+// the registration, or the worktrees folder when it cannot be listed or
+// searched and so hides them all.
+func readWorktreeRegistrations(gitDir string) (registrations []worktreeRegistration, unreadable map[string]error, err error) {
+	folder := filepath.Join(gitDir, "worktrees")
+	entries, err := os.ReadDir(folder)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil, nil
+	case errors.Is(err, fs.ErrPermission):
+		return nil, map[string]error{folder: err}, nil
+	case err != nil:
+		return nil, nil, fmt.Errorf("list worktree registrations: %w", err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		admin := filepath.Join(folder, entry.Name())
+		if _, err := os.Lstat(admin); errors.Is(err, fs.ErrPermission) {
+			return nil, map[string]error{folder: err}, nil
+		}
+		gitdir := filepath.Join(admin, "gitdir")
+		info, err := os.Stat(gitdir)
+		var raw []byte
+		if err == nil {
+			if !info.Mode().IsRegular() {
+				// Git reads only a gitdir file and skips the registration.
+				registrations = append(registrations, worktreeRegistration{admin: admin, missing: true})
+				continue
+			}
+			raw, err = os.ReadFile(gitdir)
+		}
+		switch {
+		case err == nil:
+			registrations = append(registrations, worktreeRegistration{admin: admin, gitdir: bytes.TrimSuffix(raw, []byte("\n"))})
+		case errors.Is(err, fs.ErrNotExist):
+			registrations = append(registrations, worktreeRegistration{admin: admin, missing: true})
+		case errors.Is(err, fs.ErrPermission):
+			if unreadable == nil {
+				unreadable = map[string]error{}
+			}
+			unreadable[admin] = err
+		default:
+			return nil, nil, fmt.Errorf("read worktree registration: %w", err)
+		}
+	}
+	return registrations, unreadable, nil
+}
+
+// unreadableRegistrationsError is the error for registrations in the
+// checkout's common Git directory that cannot be read. Inside the checkout
+// they are its unreadable folders; a Git directory outside it is not the
+// checkout's to name, so it is refused plainly.
+func unreadableRegistrationsError(repository string, topLevel string, commonDirectory string, unreadable map[string]error) error {
+	var folders, problems []string
+	outside := false
+	for _, folder := range slices.Sorted(maps.Keys(unreadable)) {
+		problems = append(problems, unreadable[folder].Error())
+		relative, inside := gitStripPrefix(folder, topLevel)
+		outside = outside || !inside
+		folders = append(folders, relative)
+	}
+	if outside {
+		return fmt.Errorf("Git cannot read linked worktree registrations in %s, so their worktrees cannot be found: %s; let the session's user read them with `chmod u+rwx`, or remove them",
+			commonDirectory, strings.Join(problems, "\n"))
+	}
+	return &unreadableCheckoutError{Checkout: repository, Folders: folders, Problems: strings.Join(problems, "\n")}
+}
+
 // registeredWorktreePathsScoped reads registered checkout paths without
 // pruning them. Old-Git path checks apply only inside the requested
 // checkout.
@@ -2371,17 +2460,40 @@ func registeredWorktreePathsForNotices(runner GitCommandRunner, repository strin
 	return registeredWorktreePaths(runner, repository, scope, false)
 }
 
+// registeredWorktreePaths returns the paths Git lists. Registrations that
+// cannot be read are left out of the list and reported in an error, an
+// *unreadableCheckoutError with the paths listed when they are in the
+// checkout.
 func registeredWorktreePaths(runner GitCommandRunner, repository string, scope worktreeScope, filterExternal bool) ([]string, error) {
 	topLevel, err := core.Canonicalize(repository)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", repository, err)
 	}
-	_, commonDirectory, err := gitDirectories(runner, repository)
+	gitDir, commonDirectory, err := gitDirectories(runner, repository)
 	if err != nil {
+		return nil, err
+	}
+	if commonDirectory, err = core.Canonicalize(commonDirectory); err != nil {
 		return nil, err
 	}
 	if scope, err = ownedExternalScope(scope, commonDirectory, topLevel); err != nil {
 		return nil, err
+	}
+	registrations, unreadable, err := readWorktreeRegistrations(commonDirectory)
+	if err != nil {
+		return nil, err
+	}
+	if gitDir, err = core.Canonicalize(gitDir); err != nil {
+		return nil, err
+	}
+	// A linked checkout's own registration only leads back to the checkout.
+	delete(unreadable, gitDir)
+	var hidden error
+	if len(unreadable) > 0 {
+		hidden = unreadableRegistrationsError(repository, topLevel, commonDirectory, unreadable)
+		if _, inside := errors.AsType[*unreadableCheckoutError](hidden); !inside {
+			return nil, hidden
+		}
 	}
 	listed, err := runGit(runner, repository, []string{"worktree", "list", "--porcelain", "-z"}, nil)
 	if err != nil {
@@ -2396,44 +2508,25 @@ func registeredWorktreePaths(runner GitCommandRunner, repository string, scope w
 		if strings.Contains(topLevel, "\n") {
 			return nil, errors.New(newlineError)
 		}
-		_, commonDirectory, err := gitDirectories(runner, repository)
-		if err != nil {
-			return nil, err
-		}
-		entries, err := os.ReadDir(filepath.Join(commonDirectory, "worktrees"))
-		switch {
-		case err == nil:
-			for _, entry := range entries {
-				if !entry.IsDir() {
-					continue
-				}
-				raw, err := os.ReadFile(filepath.Join(commonDirectory, "worktrees", entry.Name(), "gitdir"))
-				if errors.Is(err, fs.ErrNotExist) {
-					continue
-				}
-				if err != nil {
-					return nil, fmt.Errorf("read legacy worktree registration: %w", err)
-				}
-				raw = bytes.TrimSuffix(raw, []byte("\n"))
-				registered, err := core.FromGitBytes(raw)
-				if err != nil {
-					return nil, err
-				}
-				checkout, ok := checkpointParent(registered)
-				if !ok {
-					return nil, errors.New("worktree registration has no checkout")
-				}
-				if !archivePathStartsWith(checkout, repository) && !archivePathStartsWith(checkout, topLevel) &&
-					(scope == worktreeScopeInCloneOnly || checkpointExists(filepath.Join(commonDirectory, "worktrees", entry.Name(), "locked"))) {
-					continue
-				}
-				if bytes.Contains(raw, []byte("\n")) {
-					return nil, errors.New(newlineError)
-				}
+		for _, registration := range registrations {
+			if registration.missing {
+				continue
 			}
-		case errors.Is(err, fs.ErrNotExist):
-		default:
-			return nil, fmt.Errorf("inspect legacy worktree registrations: %w", err)
+			registered, err := core.FromGitBytes(registration.gitdir)
+			if err != nil {
+				return nil, err
+			}
+			checkout, ok := checkpointParent(registered)
+			if !ok {
+				return nil, errors.New("worktree registration has no checkout")
+			}
+			if !archivePathStartsWith(checkout, repository) && !archivePathStartsWith(checkout, topLevel) &&
+				(scope == worktreeScopeInCloneOnly || checkpointExists(filepath.Join(registration.admin, "locked"))) {
+				continue
+			}
+			if bytes.Contains(registration.gitdir, []byte("\n")) {
+				return nil, errors.New(newlineError)
+			}
 		}
 		if listed, err = runGit(runner, repository, []string{"worktree", "list", "--porcelain"}, nil); err != nil {
 			return nil, err
@@ -2473,7 +2566,7 @@ func registeredWorktreePaths(runner GitCommandRunner, repository string, scope w
 			locked = true
 		}
 	}
-	return paths, nil
+	return paths, hidden
 }
 
 // publicationRecordName names the record of a checkout's publication in its
@@ -2704,6 +2797,13 @@ func discoverLinkedWorktrees(runner GitCommandRunner, repository string) ([]link
 // registration. An unlocked external worktree is included only when scope
 // asks for it and the checkout owns its Git directory, under a stable name
 // inside the clone.
+//
+// A folder that cannot be searched hides whether a registered worktree inside
+// the checkout is still there, and a .git file that cannot be read hides
+// whether it is ours; a registration in the checkout's Git directory that
+// cannot be read hides whether, and where, it is a worktree. Each may hold
+// work. The worktrees found are then returned with an *unreadableCheckoutError
+// naming the folder.
 func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, scope worktreeScope) ([]linkedWorktreeDirectory, error) {
 	topLevel, err := core.Canonicalize(repository)
 	if err != nil {
@@ -2717,14 +2817,28 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 		return nil, err
 	}
 	registered, err := registeredWorktreePathsScoped(runner, repository, scope)
-	if err != nil {
+	unregistered, _ := errors.AsType[*unreadableCheckoutError](err)
+	if err != nil && unregistered == nil {
 		return nil, err
 	}
 	var found []linkedWorktreeDirectory
 	type externalWorktree struct{ admin, directory string }
 	var external []externalWorktree
+	hidden := map[string]bool{}
+	var problems []string
+	if unregistered != nil {
+		for _, folder := range unregistered.Folders {
+			hidden[folder] = true
+		}
+		problems = append(problems, unregistered.Problems)
+	}
 	for _, path := range registered {
 		if scope == worktreeScopeInCloneOnly && !archivePathStartsWith(path, repository) && !archivePathStartsWith(path, topLevel) {
+			continue
+		}
+		if folder, problem, ok := hidingWorktreeFolder(repository, topLevel, path); ok {
+			hidden[folder] = true
+			problems = append(problems, problem)
 			continue
 		}
 		directory, err := core.Canonicalize(path)
@@ -2732,10 +2846,51 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 			// Registered, but the directory is gone: nothing to capture.
 			continue
 		}
+		if lookup, ok := refusedLookup(err); ok {
+			// The folder that refused the lookup is where the links before it
+			// lead. One outside the checkout is not the checkout's: the
+			// worktree is outside in effect and, like an external worktree
+			// whose .git cannot be read, is left out.
+			if folder, inside := gitStripPrefix(filepath.Dir(lookup.Path), topLevel); inside {
+				problems = append(problems, fmt.Sprintf("%s: %v", gitJoin(folder, filepath.Base(lookup.Path)), lookup.Err))
+				if folder == "" {
+					folder = "./"
+				}
+				hidden[folder] = true
+			}
+			continue
+		}
 		if err != nil {
 			return nil, fmt.Errorf("resolve %s: %w", path, err)
 		}
-		if info, err := os.Stat(filepath.Join(directory, ".git")); directory == topLevel || err != nil || !info.Mode().IsRegular() {
+		if directory == topLevel {
+			continue
+		}
+		gitFile := filepath.Join(directory, ".git")
+		info, err := os.Stat(gitFile)
+		if err == nil && info.Mode().IsRegular() {
+			// Git opens the .git file it finds, as here; one it cannot read
+			// hides whether the worktree is ours.
+			var file *os.File
+			if file, err = os.Open(gitFile); err == nil {
+				err = file.Close()
+			}
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			// Reached past a link Git does not follow, so hidingWorktreeFolder
+			// did not see it, or the .git file cannot be read. Only a worktree
+			// in the checkout is named.
+			if relative, inside := gitStripPrefix(directory, topLevel); inside {
+				cause := err
+				if lookup, ok := errors.AsType[*fs.PathError](err); ok {
+					cause = lookup.Err
+				}
+				hidden[relative] = true
+				problems = append(problems, fmt.Sprintf("%s: %v", gitJoin(relative, ".git"), cause))
+			}
+			continue
+		}
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		// A directory Git no longer reads as a repository is not one of ours.
@@ -2808,7 +2963,50 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 	slices.SortStableFunc(found, func(left, right linkedWorktreeDirectory) int {
 		return gitComparePaths(left.relative, right.relative)
 	})
+	if len(hidden) > 0 {
+		return found, &unreadableCheckoutError{Checkout: repository, Folders: slices.Sorted(maps.Keys(hidden)), Problems: strings.Join(problems, "\n")}
+	}
 	return found, nil
+}
+
+// hidingWorktreeFolder names the folder of the checkout that refuses the
+// lookup of the registered worktree at path, as Git looks it up, or the
+// worktree itself when its .git link leads through a folder that cannot be
+// searched. A worktree outside the checkout has none.
+func hidingWorktreeFolder(repository string, topLevel string, path string) (string, string, bool) {
+	root := topLevel
+	relative, inside := gitStripPrefix(path, topLevel)
+	if !inside {
+		root = repository
+		relative, inside = gitStripPrefix(path, repository)
+	}
+	if !inside || relative == "" {
+		return "", "", false
+	}
+	gitFile := gitJoin(relative, ".git")
+	metadata, err := gitWorktreeEntry(root, gitFile)
+	if err == nil && metadata != nil && core.ModeIsLink(metadata.Mode()) {
+		// Git follows the link, as submoduleCheckedOut does.
+		if _, err := os.Stat(gitJoin(root, gitFile)); errors.Is(err, fs.ErrPermission) {
+			return relative, err.Error(), true
+		}
+	}
+	if !errors.Is(err, fs.ErrPermission) {
+		return "", "", false
+	}
+	cause := err
+	if lookup, ok := errors.AsType[*fs.PathError](err); ok {
+		cause = lookup.Err
+	}
+	return hidingFolder(err), fmt.Sprintf("%s: %v", gitFile, cause), true
+}
+
+// refusedLookup is the lookup that err, from core.Canonicalize, reports was
+// refused, with the links before it resolved. Git does not follow a link in a
+// checkout, so a worktree registered below one is where the link leads.
+func refusedLookup(err error) (*fs.PathError, bool) {
+	lookup, ok := errors.AsType[*fs.PathError](err)
+	return lookup, ok && errors.Is(lookup.Err, fs.ErrPermission)
 }
 
 // linkedWorktreeDirectoriesForHistory returns the absolute directories of

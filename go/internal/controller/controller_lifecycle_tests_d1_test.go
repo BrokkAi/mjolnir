@@ -327,7 +327,7 @@ func (f *sshBareTargetWireFake) ExecuteWithoutDeadline(command *core.CommandSpec
 		if f.files.has(core.WorkerLaunchStateFile) {
 			return core.CommandOutput{}, nil
 		}
-		return core.CommandOutput{Status: 1}, nil
+		return core.CommandOutput{Status: 1, Stdout: []byte("absent\n")}, nil
 	}
 	if command.Purpose == "read worker launch state" {
 		data, found := f.files.get(core.WorkerLaunchStateFile)

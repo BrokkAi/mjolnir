@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { FolderSearch, LoaderCircle, RefreshCw, Trash2 } from 'lucide-react';
 import {
   ApiError,
@@ -71,6 +71,11 @@ interface BundleChoice {
   repositories: string[];
   saved: boolean;
   search?: string;
+}
+
+// The daemon's `core.IsObjectID`: a full, nonzero SHA-1 or SHA-256 commit ID.
+function isObjectId(value: string): boolean {
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(value) && /[1-9a-f]/i.test(value);
 }
 
 function sessionActivityMs(row: SessionRow): number {
@@ -236,6 +241,11 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [at, setAt] = useState('');
   const [branch, setBranch] = useState('');
   const [base, setBase] = useState('');
+  const startPointHintId = useId();
+  const exactCheckoutHintId = useId();
+  const historyLimitHintId = useId();
+  const atErrorId = useId();
+  const baseErrorId = useId();
   const [noLaterHistory, setNoLaterHistory] = useState(false);
   const [title, setTitle] = useState('');
 
@@ -777,7 +787,44 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const dirtyAcknowledged = dirtyRepositories.every(repository => acknowledgement[repository] === true);
   const preflightFresh = preflight !== null && appliedKey === requestKey && !preflightLoading;
   const worktreeAvailable = requiresProjectDirectory && preflight?.managed_worktree.available === true;
-  const mountsIncomplete = mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  // A bare target without a managed checkout runs in the directory as it
+  // stands, so the daemon refuses Branch and Diff base there. A container
+  // checks them out in its own workspace either way.
+  const startPointUnavailable = requiresProjectDirectory && !(worktreeAvailable && createManagedWorktree);
+  // At checks out a commit of the project bundle's primary repository, and a
+  // bare target opens a directory instead of a bundle, so the daemon refuses
+  // At and the history limit that depends on it there.
+  const exactCheckoutUnavailable = requiresProjectDirectory;
+  // How many repositories registration finds in the bundle. It gives only a
+  // single-repository bundle the history limit (the other repositories would
+  // start with their whole history), and refuses Muse Code over ACP more than
+  // one. The preflight read is live, but it lists none while it runs or while
+  // Git tracking needs repairs; the bundle choice answers then, so a person
+  // learns of a restriction before repairing checkouts. A bare target opens
+  // a directory, not a bundle.
+  const repositoryCount = requiresProjectDirectory
+    ? 0
+    : preflight !== null && appliedKey === requestKey && preflight.remote_repositories.length > 0
+      ? preflight.remote_repositories.length
+      : (selectedBundle?.repositories.length ?? 0);
+  const multiRepository = repositoryCount > 1;
+  const historyLimitUnavailable = exactCheckoutUnavailable || multiRepository;
+  const sendsAt = !exactCheckoutUnavailable && Boolean(at.trim());
+  const sendsHistoryLimit = sendsAt && noLaterHistory && !historyLimitUnavailable;
+  const atInvalid = sendsAt && !isObjectId(at.trim());
+  // The history limit leaves the workspace no remote branches or tags, so the
+  // daemon takes only a full commit ID as Diff base then.
+  const baseInvalid = sendsHistoryLimit && !startPointUnavailable && Boolean(base.trim()) && !isObjectId(base.trim());
+  // A bare target hides the mounts and sends none, so their rows cannot block it.
+  const mountsIncomplete = !requiresProjectDirectory && mounts.some(mount => !mount.source.trim() || !mount.destination.trim());
+  // Registration refuses Muse Code over ACP a second workspace root: a
+  // multi-repository project or an attached directory. A bare target opens
+  // one directory and sends no mounts. Any mount row warns, so an unfinished
+  // row is not first asked to be finished. Auto (Primary) picks the account
+  // at launch, so its harness is unknown here.
+  const museProfile = !providerPending && launchProfile?.harness === 'muse';
+  const museMultiRepository = museProfile && multiRepository;
+  const museMounts = museProfile && !requiresProjectDirectory && mounts.length > 0;
 
   const canLaunch =
     !loading &&
@@ -788,6 +835,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     dirtyAcknowledged &&
     !needsModel &&
     !mountsIncomplete &&
+    !museMultiRepository &&
+    !museMounts &&
+    !atInvalid &&
+    !baseInvalid &&
     !allocationError &&
     (preflight?.remote_repairs?.length ?? 0) === 0 &&
     (!requiresProjectDirectory || Boolean(projectDirectory.trim()));
@@ -817,10 +868,14 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     if (requiresProjectDirectory) {
       action.create_managed_worktree = worktreeAvailable ? createManagedWorktree : false;
     }
-    if (at.trim()) action.at = at.trim();
-    if (branch.trim()) action.branch = branch.trim();
-    if (base.trim()) action.base = base.trim();
-    if (noLaterHistory && at.trim()) action.no_later_history = true;
+    if (sendsAt) {
+      action.at = at.trim();
+      if (sendsHistoryLimit) action.no_later_history = true;
+    }
+    if (!startPointUnavailable) {
+      if (branch.trim()) action.branch = branch.trim();
+      if (base.trim()) action.base = base.trim();
+    }
     action.subagents = delegationPolicy(draft);
     if (reviewMode !== 'inherit') {
       action.review = { mode: reviewMode } satisfies SessionReview;
@@ -857,10 +912,12 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     rememberSize,
     worktreeAvailable,
     createManagedWorktree,
+    startPointUnavailable,
+    sendsAt,
+    sendsHistoryLimit,
     at,
     branch,
     base,
-    noLaterHistory,
     draft,
     reviewMode,
     noProjectMemory,
@@ -1291,6 +1348,16 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         <ProfilePicker picker={picker} profileId={profileId} primary={options?.primary_configured} />
         {autoPrimary ? <p className="text-xs text-muted">{t('Load-balanced across configured primary models.')}</p> : !autoProvider && <AvailabilityBadge status={profileBadge.status} reason={profileBadge.reason} />}
         {launchProfile && <p className="text-xs text-muted">{tf('%s via %s', launchProfile.harness, launchTarget?.host || launchTarget?.kind || targetId)}</p>}
+        {museMultiRepository && (
+          <p className="text-sm text-danger" role="alert">
+            {t('Muse Code supports one workspace root, so it cannot open a multi-repository project. Choose another account or a single-repository project.')}
+          </p>
+        )}
+        {museMounts && (
+          <p className="text-sm text-danger" role="alert">
+            {t('Muse Code supports one workspace root, so it cannot use additional mounts. Remove the additional mounts or choose another account.')}
+          </p>
+        )}
       </Section>
 
       <details className="rounded-xl border border-line bg-surface p-4">
@@ -1312,35 +1379,73 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                 <input
                   value={at}
                   onChange={event => setAt(event.target.value)}
+                  disabled={exactCheckoutUnavailable}
+                  aria-describedby={exactCheckoutUnavailable ? exactCheckoutHintId : atInvalid ? atErrorId : undefined}
+                  aria-invalid={atInvalid || undefined}
                   spellCheck={false}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg"
+                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg disabled:opacity-50"
                 />
               </Field>
               <Field label={t('Branch')}>
                 <input
                   value={branch}
                   onChange={event => setBranch(event.target.value)}
+                  disabled={startPointUnavailable}
+                  aria-describedby={startPointUnavailable ? startPointHintId : undefined}
                   spellCheck={false}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg"
+                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg disabled:opacity-50"
                 />
               </Field>
               <Field label={t('Diff base')}>
                 <input
                   value={base}
                   onChange={event => setBase(event.target.value)}
+                  disabled={startPointUnavailable}
+                  aria-describedby={startPointUnavailable ? startPointHintId : baseInvalid ? baseErrorId : undefined}
+                  aria-invalid={baseInvalid || undefined}
                   spellCheck={false}
-                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg"
+                  className="rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg disabled:opacity-50"
                 />
               </Field>
             </div>
-            <label className="flex items-center gap-2 text-sm text-fg">
+            {startPointUnavailable && (
+              <p id={startPointHintId} className="text-xs text-muted">
+                {t('Branch and Diff base apply only with an isolated managed checkout.')}
+              </p>
+            )}
+            {atInvalid && (
+              <p id={atErrorId} className="text-xs text-danger" role="alert">
+                {t('At (commit) must be a full commit ID.')}
+              </p>
+            )}
+            {baseInvalid && (
+              <p id={baseErrorId} className="text-xs text-danger" role="alert">
+                {t('With Keep only commits reachable from At and Diff base, Diff base must be a full commit ID.')}
+              </p>
+            )}
+            <label className="flex items-center gap-2 text-sm text-fg has-[:disabled]:text-muted">
               <input
                 type="checkbox"
-                checked={noLaterHistory}
+                // Unavailable, it shows what the launch does and keeps the
+                // choice for a target or project that takes it.
+                checked={noLaterHistory && !historyLimitUnavailable}
                 onChange={event => setNoLaterHistory(event.target.checked)}
+                disabled={historyLimitUnavailable}
+                aria-describedby={
+                  exactCheckoutUnavailable ? exactCheckoutHintId : multiRepository ? historyLimitHintId : undefined
+                }
               />
               {t('Keep only commits reachable from At and Diff base')}
             </label>
+            {exactCheckoutUnavailable ? (
+              <p id={exactCheckoutHintId} className="text-xs text-muted">
+                {t('At (commit) and Keep only commits reachable from At and Diff base apply only on an isolated target.')}
+              </p>
+            ) : multiRepository && (
+              <p id={historyLimitHintId} className="text-xs text-muted">
+                {t('Keep only commits reachable from At and Diff base applies only to a single-repository project.')}
+              </p>
+            )}
             <label className="flex items-center gap-2 text-sm text-fg">
               <input
                 type="checkbox"
@@ -1546,7 +1651,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
             ))}
           </div>
         )}
-        {preflightFresh && !dirtyRepositories.length && pendingRepairs.length === 0 && (
+        {/* Launch's own condition decides readiness, so this never contradicts a disabled Launch. */}
+        {canLaunch && !dirtyRepositories.length && (
           <p className="text-sm text-ok">{t('Preflight passed. This project is ready to launch.')}</p>
         )}
         {launchError && (
@@ -1565,13 +1671,20 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         </button>
         {!canLaunch && !launching && (
           <p className="text-center text-xs text-muted">
-            {preflight?.remote_repairs?.length
-              ? t('Repair Git tracking before launching.')
-              : dirtyRepositories.length && !dirtyAcknowledged
-                ? t('Acknowledge every repository with uncommitted changes.')
-                : allocationError || mountsIncomplete || !preflightFresh
-                  ? t('Finish the project and resource choices above.')
-                  : ''}
+            {/* An account that cannot open the chosen project and mounts comes
+                first: no Git repair, acknowledgement or correction of those
+                choices makes them launch. */}
+            {museMultiRepository || museMounts
+              ? t('Choose another account, or change the project or mounts above.')
+              : preflight?.remote_repairs?.length
+                ? t('Repair Git tracking before launching.')
+                : dirtyRepositories.length && !dirtyAcknowledged
+                  ? t('Acknowledge every repository with uncommitted changes.')
+                  : atInvalid || baseInvalid
+                    ? t('Correct the Git start point above.')
+                    : allocationError || mountsIncomplete || !preflightFresh
+                      ? t('Finish the project and resource choices above.')
+                      : ''}
           </p>
         )}
       </Section>

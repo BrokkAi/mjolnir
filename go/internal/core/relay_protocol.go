@@ -26,6 +26,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/serdejson"
 )
 
@@ -4444,7 +4445,11 @@ func (v RelayResponsePayloadStatus) MarshalJSONTo(enc *jsontext.Encoder) error {
 }
 
 type RelayResponsePayloadLiveBaselineWaiting struct {
-	Blockers []string `json:"blockers"`
+	// Words is Blockers in pieces, for the daemon to word in the language of
+	// the client that adopts. An older worker sends Blockers alone, and an
+	// older daemon ignores Words.
+	Words    []l10n.Message `json:"words,omitempty"`
+	Blockers []string       `json:"blockers"`
 }
 
 func (RelayResponsePayloadLiveBaselineWaiting) isRelayResponsePayload() {}

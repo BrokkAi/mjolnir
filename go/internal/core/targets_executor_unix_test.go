@@ -50,11 +50,7 @@ func waitForDescendantExit(t *testing.T, pid int, failure string) {
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
-		state, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-		if err != nil {
-			return
-		}
-		if index := strings.LastIndex(string(state), ") "); index >= 0 && strings.HasPrefix(string(state)[index+2:], "Z") {
+		if stat, present := testProcStat(t, pid); !present || stat.Zombie() {
 			return
 		}
 		if time.Now().After(deadline) {

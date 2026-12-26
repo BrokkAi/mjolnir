@@ -169,6 +169,19 @@ func (s *ProjectBundleSnapshot) Name() string {
 	return strings.Join(names, " + ")
 }
 
+// NetworkSource is the network source the project accepted for repository
+// id; nil when it accepted none or there is no project.
+func (s *ProjectBundleSnapshot) NetworkSource(id string) *NetworkGitSource {
+	if s == nil {
+		return nil
+	}
+	source, found := s.NetworkSources[id]
+	if !found {
+		return nil
+	}
+	return &source
+}
+
 // GithubRepository is a GitHub owner and repository name, spelled as the
 // project's source spells them.
 type GithubRepository struct {
@@ -177,42 +190,63 @@ type GithubRepository struct {
 }
 
 // GithubRepositories is the GitHub repositories of an accepted project,
-// from what it recorded: a repository's GitHub source, else its network
-// source, else the identity resolved where the project was accepted. The
-// sources come first because an origin repair on resume rewrites them and
-// keeps the identity. A local path is never read: a directory project's
-// path is on the session's host, which may be another machine with another
-// repository at the same path here (#2671). A nil project has none.
+// each from GithubRepositoryOf. A nil project has none.
 func (s *ProjectBundleSnapshot) GithubRepositories() []GithubRepository {
 	var repositories []GithubRepository
-	add := func(source string) {
-		if owner, name, ok := GithubOwnerRepo(source); ok {
-			repositories = append(repositories, GithubRepository{Owner: owner, Repository: name})
-		}
-	}
 	if s == nil {
 		return SortedGithubRepositories(repositories)
 	}
 	for index := range s.Bundle.Repositories {
-		repository := &s.Bundle.Repositories[index]
-		if repository.Github != nil {
-			add(*repository.Github)
-			continue
-		}
-		if source, found := s.NetworkSources[repository.ID]; found {
-			add(source.FetchURL)
-			continue
-		}
-		switch identity := s.Identities[repository.ID].(type) {
-		case RepositoryIdentityGithub:
-			repositories = append(repositories, GithubRepository{Owner: identity.Owner, Repository: identity.Repository})
-		case RepositoryIdentityNetwork:
-			// GitHub over ssh.github.com or an explicit port.
-			add(identity.URL)
-		case RepositoryIdentityLocal, RepositoryIdentityRemoteDirectory, nil:
+		if repository, ok := s.GithubRepositoryOf(&s.Bundle.Repositories[index]); ok {
+			repositories = append(repositories, repository)
 		}
 	}
 	return SortedGithubRepositories(repositories)
+}
+
+// RecordedSource is the network source the project recorded for
+// repository: its GitHub source, else its accepted network source. It is
+// false when it recorded neither, as for a committed directory project or a
+// plain directory without a remote, and for a nil project or repository.
+func (s *ProjectBundleSnapshot) RecordedSource(repository *ProjectRepository) (string, bool) {
+	if s == nil || repository == nil {
+		return "", false
+	}
+	if repository.Github != nil {
+		return *repository.Github, true
+	}
+	if source, found := s.NetworkSources[repository.ID]; found {
+		return source.FetchURL, true
+	}
+	return "", false
+}
+
+// GithubRepositoryOf is the GitHub repository the project recorded for
+// repository: from its RecordedSource, else from the identity resolved
+// where the project was accepted. The source comes first because an origin
+// repair on resume rewrites it and keeps the identity. A recorded source
+// on another host is not on GitHub, whatever the identity says. A local
+// path is never read: a directory project's path is on the session's host,
+// which may be another machine with another repository at the same path
+// here (#2671).
+func (s *ProjectBundleSnapshot) GithubRepositoryOf(repository *ProjectRepository) (GithubRepository, bool) {
+	if s == nil || repository == nil {
+		return GithubRepository{}, false
+	}
+	if source, recorded := s.RecordedSource(repository); recorded {
+		owner, name, ok := GithubOwnerRepo(source)
+		return GithubRepository{Owner: owner, Repository: name}, ok
+	}
+	switch identity := s.Identities[repository.ID].(type) {
+	case RepositoryIdentityGithub:
+		return GithubRepository{Owner: identity.Owner, Repository: identity.Repository}, true
+	case RepositoryIdentityNetwork:
+		// GitHub over ssh.github.com or an explicit port.
+		owner, name, ok := GithubOwnerRepo(identity.URL)
+		return GithubRepository{Owner: owner, Repository: name}, ok
+	case RepositoryIdentityLocal, RepositoryIdentityRemoteDirectory, nil:
+	}
+	return GithubRepository{}, false
 }
 
 // SortedGithubRepositories sorts repositories by owner, then name, and
@@ -470,6 +504,11 @@ type ResolvedDirectory struct {
 	// The directory has no committed Git checkout. Only a bare local target
 	// accepts one; see ResolveLocalDirectory.
 	PlainDirectory bool
+	// NetworkSource is the network repository a plain directory names: the
+	// remote of a repository that has not made its first commit, without
+	// credentials. Nil for every other directory; a committed checkout's
+	// remote is its Identity.
+	NetworkSource *NetworkGitSource
 }
 
 // RepositoryUnavailable is expected absence when discovering historical
@@ -694,7 +733,7 @@ func ResolveLocalDirectory(path string, executor CommandExecutor) (ResolvedDirec
 	// It becomes a plain project at acceptance, before a later commit can
 	// change checkpoint semantics.
 	case head.Status == 0 || head.Status == 1:
-		return plainLocalDirectory(path)
+		return unbornLocalDirectory(path, executor)
 	default:
 		return ResolvedDirectory{}, fmt.Errorf("inspect local project commit failed with status %d: %s", head.Status, strings.TrimSpace(fromUTF8Lossy(head.Stderr)))
 	}
@@ -720,6 +759,30 @@ func plainLocalDirectory(path string) (ResolvedDirectory, error) {
 		Identity:       RepositoryIdentityLocal{Root: root},
 		PlainDirectory: true,
 	}, nil
+}
+
+// unbornLocalDirectory is a plain directory in a repository that has not
+// made its first commit, such as a clone of an empty repository. Nothing in
+// it can be captured or cloned, but its remote still names the repository
+// the session works on, which selects the session's GitHub App token
+// (#2815). An empty remote has no default branch to choose a remote by, so
+// the remote that identifies it is the initial one.
+func unbornLocalDirectory(path string, executor CommandExecutor) (ResolvedDirectory, error) {
+	resolved, err := plainLocalDirectory(path)
+	if err != nil {
+		return ResolvedDirectory{}, err
+	}
+	// The source only selects an optional token; the directory is already
+	// usable as plain. Remotes that name no single repository, or one Git
+	// cannot read, such as a push-only remote, leave it without a source.
+	_, _, url, err := initialIdentityRemote(path, executor)
+	if err == nil && url != nil {
+		// Recorded for reading only: Mjolnir never fetches or pushes a plain
+		// directory, so the source has no push URLs and keeps no
+		// credentials, not even in a query.
+		resolved.NetworkSource = &NetworkGitSource{FetchURL: DisplayNetworkURL(DisplayRepositoryURL(*url)), PushURLs: []string{}}
+	}
+	return resolved, nil
 }
 
 // commandNotFound is whether any cause of err is a missing file or

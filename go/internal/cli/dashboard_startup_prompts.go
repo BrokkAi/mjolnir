@@ -951,10 +951,10 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 			if outcome.EncodedDraft != "" {
 				// The prompt is still here as it was queued, so the daemon's
 				// copy of it is not needed.
-				p.refuse(sessionID, waiting, outcome.Reason, true, dashboard, chats)
+				p.refuse(sessionID, waiting, outcome.ReasonIn(l10n.Current()), true, dashboard, chats)
 				continue
 			}
-			replyResult, savedApart = errors.New(outcome.Reason), true
+			replyResult, savedApart = errors.New(outcome.ReasonIn(l10n.Current())), true
 		case wiretypes.StartupPromptOutcomeWithdrawn:
 			replyResult = l10n.Errorf("The reply was withdrawn")
 		}
@@ -964,7 +964,7 @@ func (p *startupPrompts) applyOutcomes(sessionID string, outcomes map[string]wir
 		}
 		switch outcome := outcome.(type) {
 		case wiretypes.StartupPromptOutcomeRefused:
-			dashboard.SetFailureNotice(l10n.F("Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s", outcome.Reason))
+			dashboard.SetFailureNotice(l10n.F("Queued prompt not sent. To recover it, open Workspaces and choose Drafts: %s", outcome.ReasonIn(l10n.Current())))
 		case wiretypes.StartupPromptOutcomeAccepted:
 			if !waiting.recalled {
 				break

@@ -47,7 +47,7 @@ const unnamedCommandSummary = "…"
 
 // ToolSummaryVersion is the parser-rule version stored with cached tool
 // summaries.
-const ToolSummaryVersion uint8 = 17
+const ToolSummaryVersion uint8 = 18
 
 const errorLineBytes = 256
 const editSnippetBytes = 512
@@ -198,23 +198,23 @@ func ToolOutputIsError(call *acp.ToolCall, terminalOutputs []core.TerminalOutput
 // after ACP settlement. body is a pointer to the interface so a Tool body,
 // held by value, can be replaced; a stored presentation is copied before it
 // changes, because other snapshots share it.
-func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int64) {
+func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int64) *acp.ToolCall {
 	tool, ok := (*body).(core.TranscriptBodyTool)
 	if !ok {
-		return
+		return nil
 	}
 	switch tool.Call.TypedStatus() {
 	case acp.ToolCallStatusCompleted, acp.ToolCallStatusFailed:
 	default:
-		return
+		return nil
 	}
 	if tool.Presentation != nil && tool.Presentation.DetailTrimmed {
-		return
+		return nil
 	}
 	call, err := tool.Call.Decode()
 	if err != nil {
 		slog.Warn("could not enrich a stored tool call", "error", err)
-		return
+		return nil
 	}
 	presentation := MaterializedToolCallPresentation(tool.Presentation, &call)
 	output := ToolOutput(&call, tool.TerminalOutputs)
@@ -237,7 +237,6 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 	name, protected := HistoryToolName(&call)
 	if protected {
 		presentation.ErrorSnippet = nil
-		presentation.Summary = name
 	}
 	if strings.HasPrefix(name, "spawn_") {
 		if params := core.HistorySpawnParams(call.RawInput); params != nil {
@@ -274,6 +273,7 @@ func enrichSettledToolAt(body *core.TranscriptBody, createdAtMs, settledAtMs int
 	presentation.Source = core.PackedText{}
 	tool.Presentation = &presentation
 	*body = tool
+	return &call
 }
 
 // CompactToolCallForRetention keeps the visible tool summary and the
@@ -299,7 +299,11 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 	// still here: a row settled by an older build holds the old first
 	// line (often just "{"), and compaction is the last chance to
 	// unwrap it. Historical last-change times do not imply a duration.
-	enrichSettledToolAt(body, 0, 0)
+	call := enrichSettledToolAt(body, 0, 0)
+	if call == nil {
+		return false
+	}
+	identity, protected := ResolveMjolnirMCPCall(call)
 	tool = (*body).(core.TranscriptBodyTool)
 	if tool.Presentation == nil {
 		return false
@@ -325,28 +329,16 @@ func CompactToolCallForRetention(body *core.TranscriptBody) bool {
 		if !ok {
 			return
 		}
-		// Keep the protected server identity when it was supplied only in rawInput.
-		input, _ := object.Get("rawInput")
-		title, _ := object.Get("title")
-		name, _ := object.Get("name")
-		titleText, _ := title.(string)
-		nameText, _ := name.(string)
-		if !core.IsProtectedMjolnirMCPToolName(titleText) && !core.IsProtectedMjolnirMCPToolName(nameText) {
-			if protected, ok := core.ProtectedMjolnirMCPInput(input); ok {
-				object.Set("name", protected.Server+"."+protected.Tool)
-			}
-		}
-		if core.IsProtectedMjolnirMCPToolName(titleText) || core.IsProtectedMjolnirMCPToolName(nameText) {
-			safe := "mj-agents.unknown"
-			for _, token := range []string{nameText, titleText} {
-				if t, _, ok := core.ParseMjolnirMCPToolTitle(token); ok && core.IsProtectedMjolnirMCPServer(t.Server) {
-					safe = t.Server + "." + t.Tool
-					break
+		if protected {
+			object.Set("title", identity.CanonicalTitle())
+			nameStr := stringValue(call.Name)
+			if !core.IsProtectedMjolnirMCPToolName(call.Title) && !core.IsProtectedMjolnirMCPToolName(nameStr) {
+				object.Set("name", identity.CanonicalTitle())
+			} else if core.IsProtectedMjolnirMCPToolName(nameStr) {
+				if nameTool, ok := resolveProtectedTitle(nameStr, ""); !ok || nameTool != identity {
+					object.Set("name", identity.CanonicalTitle())
 				}
 			}
-			object.Set("title", safe)
-		} else if _, ok := core.ProtectedMjolnirMCPInput(input); ok {
-			object.Set("title", presentation.Summary)
 		}
 		// serde_json's Map::remove under preserve_order is swap_remove.
 		for _, field := range []string{"rawInput", "rawOutput", "_meta"} {
@@ -604,8 +596,8 @@ func UpdateToolCall(call *acp.ToolCall, fields *acp.ToolCallUpdate) {
 // complete ACP call.
 func ToolCallPresentation(call *acp.ToolCall) core.ToolCallPresentation {
 	kind := toolCallKind(call)
-	if _, protected := HistoryToolName(call); protected {
-		return presentationFromTitle(call.Title, kind)
+	if tool, protected := ResolveMjolnirMCPCall(call); protected {
+		return mjToolPresentation(call, tool, nil)
 	}
 	if kind != acp.ToolKindExecute {
 		return filePresentation(call.Title, kind, call.RawInput, toolLocationPaths(call.Locations), ToolDiffPaths(call.Content), nil)
@@ -677,8 +669,9 @@ func updateToolCallPresentation(previous *core.ToolCallPresentation, title strin
 	if effectiveInput == nil {
 		effectiveInput = retainedInput
 	}
-	if _, protected := HistoryToolName(&acp.ToolCall{Name: state.Name, Title: title, RawInput: effectiveInput}); protected {
-		return presentationFromTitle(title, nextKind)
+	effectiveCall := &acp.ToolCall{Name: state.Name, Title: title, Kind: &nextKind, RawInput: effectiveInput}
+	if tool, protected := ResolveMjolnirMCPCall(effectiveCall); protected {
+		return mjToolPresentation(effectiveCall, tool, previous)
 	}
 	if nextKind != acp.ToolKindExecute {
 		return filePresentation(title, nextKind, effectiveInput, state.LocationPaths, diffs, previous)
@@ -1226,7 +1219,7 @@ func presentationFromTitle(title string, toolKind acp.ToolKind) core.ToolCallPre
 // keep the raw spelling.
 func ToolDisplayTitle(title string) string {
 	if tool, suffix, ok := core.ParseMjolnirMCPToolTitle(title); ok {
-		return "mj_" + tool.Tool + suffix
+		return tool.DisplayName() + suffix
 	}
 	name, suffix, strippedRun, ok := core.ToolTitleToken(title)
 	if !ok {
@@ -1304,7 +1297,7 @@ func (s shellSummary) grouped() string {
 }
 
 func summarizeShell(source string, nesting int) (string, bool) {
-	summary, ok := summarizeShellSummary(source, nesting)
+	summary, ok := summarizeShellSummary(boundSummarySource(source), nesting)
 	return summary.text, ok
 }
 
@@ -2725,20 +2718,8 @@ func rustLines(text string) []string {
 
 // HistoryToolName resolves structured MCP names before considering a title.
 func HistoryToolName(call *acp.ToolCall) (string, bool) {
-	var envelope struct{ Server, Tool string }
-	if len(call.RawInput) > 0 && json.Unmarshal(call.RawInput, &envelope) == nil && envelope.Server != "" && core.IsToolNameToken(envelope.Tool) {
-		return envelope.Tool, core.IsProtectedMjolnirMCPServer(envelope.Server)
-	}
-	for _, s := range []string{stringValue(call.Name), call.Title} {
-		if tool, _, ok := core.ParseMjolnirMCPToolTitle(s); ok {
-			return tool.Tool, core.IsProtectedMjolnirMCPServer(tool.Server)
-		}
-		if core.IsProtectedMjolnirMCPToolName(s) {
-			return "unknown", true
-		}
-	}
-	if core.IsProtectedMjolnirMCPServer(envelope.Server) {
-		return "unknown", true
+	if tool, protected := ResolveMjolnirMCPCall(call); tool.Tool != "" {
+		return tool.Tool, protected
 	}
 	for _, s := range []string{stringValue(call.Name), call.Title} {
 		if token, _, _, ok := core.ToolTitleToken(s); ok && core.IsToolNameToken(token) {

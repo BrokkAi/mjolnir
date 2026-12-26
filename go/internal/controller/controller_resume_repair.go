@@ -716,7 +716,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	}
 	_, noSource := source.(restoreSourceNone)
 	if noSource && len(selection.Failures) != 0 {
-		return core.MaterializedSession{}, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
+		return core.MaterializedSession{}, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 	}
 	if noSource {
 		profile, err := c.Config.NamedProfile(record.LastProfile)
@@ -1049,7 +1049,7 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 		}
 		if checkoutSelection != nil {
 			if _, none := checkoutSelection.Source.(restoreSourceNone); none && len(checkoutSelection.Failures) != 0 {
-				return false, fmt.Errorf("no recovery copy verifies: %s", strings.Join(checkoutSelection.Failures, "; "))
+				return false, fmt.Errorf("no recovery copy verifies: %s", checkoutSelection.Failures.text())
 			}
 		}
 		var checkoutSource restoreSource
@@ -1350,25 +1350,37 @@ func pathHasParentDir(path string) bool {
 	return slices.Contains(parts, "..")
 }
 
+// missingCheckoutRestoreError is why a lost checkout cannot be restored from
+// selection, or nil when a recovery copy was selected. No copy, or only
+// history-only ones, decides that the files are gone: a final refusal. Any
+// other failure, such as a read error, does not, so it stays plain.
+func missingCheckoutRestoreError(selection *restoreSelection) error {
+	if _, none := selection.Source.(restoreSourceNone); !none {
+		return nil
+	}
+	for _, failure := range selection.Failures {
+		if !errors.Is(failure.err, errHistoryOnlyMirrorHasNoGit) {
+			return fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+		}
+	}
+	return core.RefusalPreconditionf("This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work.").Final()
+}
+
 func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, selection *restoreSelection, rebindWorkspaceID *string, prep LifecycleWorker) (core.MaterializedSession, error) {
 	current := c.State.Sessions.GetShared(sessionID)
 	if current == nil {
 		return core.MaterializedSession{}, fmt.Errorf("unknown session %s", sessionID)
 	}
 	record := *current
-	if _, none := selection.Source.(restoreSourceNone); none && len(selection.Failures) > 0 {
-		return core.MaterializedSession{}, fmt.Errorf("no recovery copy verifies: %s", strings.Join(selection.Failures, "; "))
-	}
 	source := selection.Source
+	if err := missingCheckoutRestoreError(selection); err != nil {
+		return core.MaterializedSession{}, err
+	}
 	// A container upgrade reaches here without Resume's check.
 	if err := c.ensureRecoveryCopyOwned(source, sessionID); err != nil {
 		return core.MaterializedSession{}, err
 	}
-	sourceIdentity := resumeRestoreSourceId(source)
-	if sourceIdentity == nil {
-		return core.MaterializedSession{}, errors.New("The parent history was kept but its checkout is missing and no recovery copy holds the files.")
-	}
-	sourceID := restoreSourceIdReceiptKey(sourceIdentity)
+	sourceID := restoreSourceIdReceiptKey(resumeRestoreSourceId(source))
 	// The transient archive of a mirror source is removed when this returns,
 	// after the staging directory below (Rust: the drop order of the locals).
 	var transient *checkpoint.TransientArchive
@@ -1401,21 +1413,14 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 		for _, repository := range repositories {
 			plainDirectory = plainDirectory || repository.PlainDirectory
 		}
-	default:
-		return core.MaterializedSession{}, errors.New("The parent history was kept but its checkout is missing and no recovery copy holds the files.")
+	case restoreSourceNone:
+		panic("missing recovery source already handled")
 	}
 	if plainDirectory {
 		return core.MaterializedSession{}, errors.New("The missing attached directory was not captured in the recovery copy. Restore that directory and retry Resume; parent history and children were kept.")
 	}
-	var githubToken *string
-	token, found, err := c.githubTokenForRepositoryPreflight(ctx, sessionID)
-	if err != nil {
-		return core.MaterializedSession{}, err
-	}
-	if found {
-		githubToken = &token
-	}
-	preflight, err := c.preflightRepositorySourcesWithSource(sessionID, record.TargetTemplateID, false, githubToken, executor, selection)
+	sourceToken := c.lazySessionGithubToken(ctx, sessionID)
+	preflight, err := c.preflightRepositorySourcesWithSource(sessionID, record.TargetTemplateID, false, sourceToken, executor, selection)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -1744,6 +1749,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 			if err != nil {
 				return core.MaterializedSession{}, err
 			}
+			var needsToken bool
 			existingRepositories := map[string]struct{}{}
 			for _, repository := range bundle.Repositories {
 				dotGit := core.Join(core.Join(livePath(recovery.Restore.WorkspaceRoot), repository.Destination), ".git")
@@ -1753,6 +1759,15 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 				}
 				if present {
 					existingRepositories[repository.Destination] = struct{}{}
+				} else if repository.URL != nil && core.IsGithubHTTPSURL(*repository.URL) {
+					needsToken = true
+				}
+			}
+			var githubToken *string
+			if needsToken {
+				githubToken, err = sourceToken()
+				if err != nil {
+					return core.MaterializedSession{}, err
 				}
 			}
 			plan, err := targets.RecoverCheckoutPlan(
