@@ -13,7 +13,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"unicode/utf8"
 
 	acpschema "github.com/BrokkAi/acp-go/schema"
@@ -69,11 +68,13 @@ type localTurnReport struct {
 	// items (A -> B -> A or A -> tool -> A), so this turn's last segment is
 	// only a suffix.
 	seenMessageIDs map[string]struct{}
-	// resumedMessageID: an explicit ACP message id resumed after it was
-	// closed or interleaved. A local last-message report would carry only
-	// that suffix, so the daemon must report the canonical materialized
-	// message unless a handback names the report explicitly.
-	resumedMessageID bool
+	// incompleteMessage: this turn holds only part of a message. Either an
+	// explicit ACP message id resumed after it was closed or interleaved, so
+	// the segment is a suffix, or a segment outgrew the mailbox budget, so
+	// the part kept cannot say which message is last or what it says. The
+	// daemon must report the canonical materialized message unless a
+	// handback names the report explicitly. It holds until the turn resets.
+	incompleteMessage bool
 	// lastSegment is the last closed non-empty assistant segment in this
 	// turn.
 	lastSegment string
@@ -84,7 +85,7 @@ func (t *localTurnReport) resetAt(startPosition uint64, commandID string) {
 }
 
 func (t *localTurnReport) closeSegment() {
-	if strings.TrimSpace(t.segment) != "" {
+	if !core.VisibleTextBlank(t.segment) {
 		t.lastSegment = t.segment
 		t.segment = ""
 	} else {
@@ -95,10 +96,10 @@ func (t *localTurnReport) closeSegment() {
 
 func (t *localTurnReport) lastMessage() *string {
 	text := t.segment
-	if strings.TrimSpace(t.segment) == "" {
+	if core.VisibleTextBlank(t.segment) {
 		text = t.lastSegment
 	}
-	if strings.TrimSpace(text) == "" {
+	if core.VisibleTextBlank(text) {
 		return nil
 	}
 	return &text
@@ -112,18 +113,19 @@ func localTurnBelongsTo(turn *localTurnReport, commandID string) bool {
 }
 
 // appendCapped appends text to target, keeping at most maximum bytes from
-// the start at a character boundary. A report within the budget keeps its
-// exact omitted character count; a report beyond it is already degraded.
-func appendCapped(target *string, text string, maximum int) {
-	remaining := max(maximum-len(*target), 0)
-	if remaining == 0 || text == "" {
-		return
+// the start at a character boundary, and reports whether it dropped any of
+// text.
+func appendCapped(target *string, text string, maximum int) bool {
+	if text == "" {
+		return false
 	}
+	remaining := max(maximum-len(*target), 0)
 	end := min(len(text), remaining)
 	for end > 0 && end < len(text) && !utf8.RuneStart(text[end]) {
 		end--
 	}
 	*target += text[:end]
+	return end < len(text)
 }
 
 // observeLocalTurn keeps the running turn's span and last assistant message
@@ -216,13 +218,18 @@ func (r *DurableRelay) observeLocalTurnWithActive(event *core.RelayEvent, active
 						// The projection keeps updating the item this id
 						// opened earlier, so this segment is only a suffix
 						// of the message the parent will materialize.
-						r.localTurn.resumedMessageID = true
+						r.localTurn.incompleteMessage = true
 					}
 					r.localTurn.seenMessageIDs[id] = struct{}{}
 					r.localTurn.segmentMessageID = &id
 				}
 			}
-			appendCapped(&r.localTurn.segment, localTurnChunkText(&update.AgentMessageChunk.Content), core.RelayMailboxByteBudget)
+			if appendCapped(&r.localTurn.segment, localTurnChunkText(&update.AgentMessageChunk.Content), core.RelayMailboxByteBudget) {
+				// The segment is cut, so whether it draws anything, and
+				// what it says, are the daemon's to read from the whole
+				// message.
+				r.localTurn.incompleteMessage = true
+			}
 		case core.ClosesAssistantMessage(update):
 			r.localTurn.closeSegment()
 		}
@@ -230,8 +237,9 @@ func (r *DurableRelay) observeLocalTurnWithActive(event *core.RelayEvent, active
 	}
 }
 
-// localTurnChunkText is an assistant chunk's text as the transcript reads
-// it. Rust's content_block_text reads the one ContentBlock type; the Go
+// localTurnChunkText is an assistant chunk's text exactly as
+// core.MaterializedChunksText reads it, so a local report and the daemon's
+// report hand the parent the same text. Rust's content_block_text reads the one ContentBlock type; the Go
 // projection reads the unstable schema, which shares the wire form, so the
 // block crosses by its JSON.
 func localTurnChunkText(content *acpschema.ContentBlock) string {
@@ -243,11 +251,8 @@ func localTurnChunkText(content *acpschema.ContentBlock) string {
 	if json.Unmarshal(encoded, &block) != nil {
 		return ""
 	}
-	text, ok := core.ContentBlockText(&block)
-	if !ok {
-		return ""
-	}
-	return core.SanitizeTerminalText(text)
+	text, _ := core.ContentBlockText(&block)
+	return text
 }
 
 // steerLocalTurn: a steer moved the running turn to queuedCommandID at
@@ -400,13 +405,13 @@ func (r *DurableRelay) reportableLocalFinish(startPosition, completedOrdinal uin
 	}
 	lastAssistantMessage := r.localTurn.lastMessage()
 	decision := core.LocalFinishDecision(&core.LocalTurnFacts{
-		Busy:             busy,
-		ReviewOpen:       r.snapshot.ReviewOpen,
-		Unfinished:       unfinished,
-		HandbackRequired: r.handbackTool,
-		HasHandback:      handbackMessage != nil,
-		ResumedMessage:   r.localTurn.resumedMessageID,
-		EmptyMailboxWake: core.CarriesMailboxWake(commandID) && lastAssistantMessage == nil,
+		Busy:              busy,
+		ReviewOpen:        r.snapshot.ReviewOpen,
+		Unfinished:        unfinished,
+		HandbackRequired:  r.handbackTool,
+		HasHandback:       handbackMessage != nil,
+		IncompleteMessage: r.localTurn.incompleteMessage,
+		EmptyMailboxWake:  core.CarriesMailboxWake(commandID) && lastAssistantMessage == nil,
 	})
 	var source core.FinishSource
 	switch decision := decision.(type) {

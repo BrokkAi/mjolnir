@@ -1058,7 +1058,9 @@ func resolveReviewerSelectionWithin(ctx context.Context, host CandidateHost, bac
 }
 
 // withCouldNotCheck adds the profiles whose capabilities could not be checked
-// to a refusal, except the alreadyListed ones its message names.
+// to a refusal, except the alreadyListed ones its message names. A refusal
+// made in pieces gets the list in pieces too, so its reader's language words
+// both; one made from an English sentence stays English.
 func withCouldNotCheck(failure *ApiFailure, unavailable [][2]string, alreadyListed []string) *ApiFailure {
 	var missingParts []string
 	for _, entry := range unavailable {
@@ -1070,15 +1072,23 @@ func withCouldNotCheck(failure *ApiFailure, unavailable [][2]string, alreadyList
 	if missing == "" {
 		return failure
 	}
-	if strings.Contains(failure.Message, "Could not check:") {
+	inPieces := !failure.Words.IsZero() && failure.Words.English() == failure.Message
+	switch {
+	case strings.Contains(failure.Message, "Could not check:"):
 		if listed, ok := strings.CutSuffix(failure.Message, "."); ok {
 			failure.Message = fmt.Sprintf("%s; %s.", listed, missing)
 		} else {
 			failure.Message += fmt.Sprintf("; %s", missing)
 		}
-	} else if strings.HasSuffix(failure.Message, ".") {
+	case inPieces && strings.HasSuffix(failure.Message, "."):
+		failure.Words = l10n.Msg("%s Could not check: %s.", failure.Words, missing)
+		failure.Message = failure.Words.English()
+	case inPieces:
+		failure.Words = l10n.Msg("%s. Could not check: %s.", failure.Words, missing)
+		failure.Message = failure.Words.English()
+	case strings.HasSuffix(failure.Message, "."):
 		failure.Message += fmt.Sprintf(" Could not check: %s.", missing)
-	} else {
+	default:
 		failure.Message += fmt.Sprintf(". Could not check: %s.", missing)
 	}
 	return failure

@@ -63,20 +63,7 @@ func (l *EntryList) Collapse(mode TranscriptRenderMode, tools core.ToolOutput, e
 	return EntryCollapseStates(l.entries, mode, tools, expandedToolCalls)
 }
 
-// CollapsedTools is the calls the tool summary of the entries from start up to
-// end names, in order.
-func (l *EntryList) CollapsedTools(start, end int) []CollapsedTool {
-	var tools []CollapsedTool
-	for index := start; index < end; index++ {
-		if entry := &l.entries[index]; IsCompletedTool(entry) {
-			tools = append(tools, CollapsedTool{StartSeq: entry.StartSeq, Title: collapsedToolTitle(entry)})
-		}
-	}
-	return tools
-}
-
-// CollapsedStreak is CollapsedStreakEntries for the entries from start up to
-// end.
-func (l *EntryList) CollapsedStreak(start, end int) []core.ChatEntry {
-	return CollapsedStreakEntries(l.entries[start:end])
+// CollapsedStreak returns the newest thought followed by all tools.
+func (l *EntryList) CollapsedStreak(start, end int) StreakGroupInfo {
+	return streakGroup(l.entries, start, end)
 }

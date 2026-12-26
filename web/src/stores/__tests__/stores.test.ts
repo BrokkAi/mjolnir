@@ -1671,6 +1671,37 @@ describe('conversation fetch gating', () => {
     expect(cached.olderPrepends).toBe(1);
   });
 
+  it('uses the minimum live id for earlier history when a newer thought is projected before an older tool', async () => {
+    net = mockFetch({
+      '/api/v1/conversations/s1': () =>
+        jsonResponse(
+          transcript({
+            latest_seq: 11,
+            window_start_seq: 11,
+            entries: [
+              entry(11, { stable_id: 'thought-11', role: 'thought', lines: ['thinking'] }),
+              entry(10, { stable_id: 'tool-10', role: 'tool', tone: 'running', tool_status: 'running', lines: ['Read main.go'] }),
+            ],
+          }),
+        ),
+      '/api/v1/sessions/s1/history': () =>
+        jsonResponse({
+          items: [
+            { stable_id: 'old-9', position: 9, role: 'user', text: 'earlier' },
+            { stable_id: 'tool-10', position: 10, role: 'tool', text: 'Read main.go' },
+          ],
+          before: null,
+          frontier: 11,
+        }),
+    });
+    await open('s1');
+    await transcripts().loadEarlierHistory('s1');
+    expect(net.urls()).toContain('/api/v1/sessions/s1/history?before_position=10&before_id=');
+    const cached = transcripts().entries.s1;
+    expect(cached.orderedIds).toEqual(['thought-11', 'tool-10']);
+    expect(visibleOlderItems(cached).map(item => item.stable_id)).toEqual(['old-9']);
+  });
+
   it('discards an in-flight loadEarlierHistory page after a stopped session resumes live', async () => {
     sessions().applySnapshot(
       snapshot(

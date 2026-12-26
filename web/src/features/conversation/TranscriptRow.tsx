@@ -9,7 +9,6 @@ import {
 import { MarkdownContent } from '../../components/MarkdownContent';
 import type { BrowserTranscriptEntry, TranscriptDisclosure } from '../../api/types';
 import { roleLabel } from './format';
-import { ToolCard } from './ToolCard';
 import { useThrottledValue } from './useThrottledValue';
 import { TranscriptTimestamp } from './TranscriptTimestamp';
 import { t, tc, tf, tn } from '../../l10n';
@@ -383,14 +382,10 @@ function PlanRow({
 
 function TranscriptRowImpl({
   entry,
-  sessionId,
   isStreaming,
   onBeforeExpand,
   streamingRef,
 }: TranscriptRowProps) {
-  if (entry.role === 'tool') {
-    return <ToolCard entry={entry} sessionId={sessionId} onBeforeExpand={onBeforeExpand} />;
-  }
   if (entry.role === 'user') {
     return <UserRow entry={entry} rowRef={isStreaming ? streamingRef : undefined} />;
   }

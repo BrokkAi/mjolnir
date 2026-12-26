@@ -74,16 +74,19 @@ func TemplateSite(template TargetTemplate) LaunchSite {
 	return LaunchSite{OS: template.HostOS(), Environment: TargetTemplateEnvironment(template)}
 }
 
-// RefusalAt is why a launch at site would refuse this profile itself: it is
-// not ready there (EnsureReadyAt), or it signs in with a login file it does not
-// have and no key the site reads stands in for it (MissingNativeLoginReason).
-// Refusals that belong to the runtime, such as TargetLaunchRefusal, are not
-// part of it. Candidate selection asks it where the chosen profile will run.
-func (h HarnessProfile) RefusalAt(id string, site LaunchSite) (string, bool) {
+// RefusalAt is why a launch at site would refuse this profile itself, or nil:
+// it is not ready there (EnsureReadyAt), or it signs in with a login file it
+// does not have and no key the site reads stands in for it
+// (missingNativeLogin). The error keeps its sentence in pieces (l10n.Worded),
+// so a refusal that reports it is worded in its reader's language; it does
+// not name the profile, which its callers do. Refusals that belong to the
+// runtime, such as TargetLaunchRefusal, are not part of it. Candidate
+// selection and Move preparation ask it where the chosen profile will run.
+func (h HarnessProfile) RefusalAt(id string, site LaunchSite) error {
 	if err := h.ready(id, site); err != nil {
-		return err.Error(), true
+		return err
 	}
-	return h.MissingNativeLoginReason(id, site)
+	return h.missingNativeLogin(id, site)
 }
 
 // SignInScheme is how this profile authenticates at sites

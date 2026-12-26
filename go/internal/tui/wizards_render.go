@@ -384,10 +384,10 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		}
 		conflicts := dashboard.museWorkspaceConflicts(wizard)
 		submitLabel := l10n.T("Create")
-		if wizard.remotePreflightError != nil && len(conflicts) == 0 {
+		reviewError := wizard.reviewError(dashboard)
+		if reviewError != nil && len(conflicts) == 0 {
 			submitLabel = l10n.T("Retry")
 		}
-		_, subagentError := wizard.subagents.error()
 		size := dashboard.wizardSize(wizard)
 		var reviewNotice *string
 		if rawProject && wizard.selectedReviewTurnsOff() {
@@ -399,26 +399,25 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 			area,
 			dashboard,
 			ReviewWizardView{
-				worktree:       worktree,
-				profileID:      wizard.selectedProfileLabel(dashboard),
-				projectLabel:   projectLabel,
-				project:        project,
-				projectNote:    projectNote,
-				targetID:       targetID,
-				allocation:     size,
-				sizeNote:       dashboard.defaultSizeNote(wizard),
-				sizeWarning:    dashboard.wizardSizeWarning(wizard, size),
-				mountsWarnings: dashboard.leftOutMountsWarnings(wizard),
-				mounts:         &wizard.mounts,
-				title:          title,
-				submitLabel:    submitLabel,
-				conflicts:      conflicts,
-				submitEnabled: (!rawProject || hasOptions || wizard.remotePreflightError != nil) &&
-					!subagentError && len(conflicts) == 0,
+				worktree:                worktree,
+				profileID:               wizard.selectedProfileLabel(dashboard),
+				projectLabel:            projectLabel,
+				project:                 project,
+				projectNote:             projectNote,
+				targetID:                targetID,
+				allocation:              size,
+				sizeNote:                dashboard.defaultSizeNote(wizard),
+				sizeWarning:             dashboard.wizardSizeWarning(wizard, size),
+				mountsWarnings:          dashboard.leftOutMountsWarnings(wizard),
+				mounts:                  &wizard.mounts,
+				title:                   title,
+				submitLabel:             submitLabel,
+				conflicts:               conflicts,
+				submitEnabled:           wizard.reviewSubmitEnabled(dashboard, conflicts),
 				subagents:               wizard.subagents,
 				remoteRepositories:      wizard.remoteRepositories,
 				remotePreflightInFlight: wizard.remotePreflightInFlight,
-				remotePreflightError:    wizard.remotePreflightError,
+				remotePreflightError:    reviewError,
 				localChangesExcluded:    !rawProject,
 				reviewNotice:            reviewNotice,
 			},

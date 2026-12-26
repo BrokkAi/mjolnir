@@ -2145,6 +2145,17 @@ func ToolContentDetails(content []acp.ToolCallContent, terminalOutputs []core.Te
 	return details
 }
 
+// toolTerminalDetails is what ToolContentDetails shows for the terminals a
+// call ran, without the call's text blocks and diffs: the flat text of a tool
+// row gives its summary instead of those, and must not drift from the tool
+// detail on what each terminal printed and how it ended.
+func toolTerminalDetails(call *acp.ToolCall, terminalOutputs []core.TerminalOutputRecord) []core.ToolDetail {
+	terminals := slices.DeleteFunc(slices.Clone(call.Content), func(item acp.ToolCallContent) bool {
+		return item.Terminal == nil
+	})
+	return ToolContentDetails(terminals, terminalOutputs, call.RawOutput, core.ToolStatusOf(toolCallStatus(call)))
+}
+
 // ToolErrorDetail reads a textual diagnostic from an ACP provider-specific
 // `rawOutput.error`. Other raw output is deliberately not exposed here:
 // successful result payloads can contain arbitrary data and belong to the
@@ -2627,9 +2638,9 @@ func transcriptItemText(item *core.TranscriptItem, outputs *core.TerminalOutputs
 	case core.TranscriptBodyMessage:
 		return receivedMessageText(body.Event, l)
 	case core.TranscriptBodyAgent:
-		return core.MaterializedChunksText(body.Chunks)
+		return core.SanitizeTerminalText(core.MaterializedChunksText(body.Chunks))
 	case core.TranscriptBodyThought:
-		return core.MaterializedChunksText(body.Chunks)
+		return core.SanitizeTerminalText(core.MaterializedChunksText(body.Chunks))
 	case core.TranscriptBodyTool:
 		call, err := body.Call.Decode()
 		if err != nil {
@@ -2639,8 +2650,10 @@ func transcriptItemText(item *core.TranscriptItem, outputs *core.TerminalOutputs
 		if strings.TrimSpace(text) == "" {
 			text = call.Title
 		}
-		for _, record := range outputs.ForTool(item.StableID) {
-			text += "\n" + TerminalOutputDetail(&record).Message().In(l)
+		for _, detail := range toolTerminalDetails(&call, outputs.ForTool(item.StableID)) {
+			if line := detail.Message().In(l); line != "" {
+				text += "\n" + line
+			}
 		}
 		return core.SanitizeTerminalText(text)
 	case core.TranscriptBodyTerminalOutput:

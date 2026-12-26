@@ -844,10 +844,11 @@ type ChatState struct {
 	toolDisplay         ToolDisplay
 	renderCache         TranscriptRenderCache
 	transcriptScrollbar TranscriptScrollbarState
-	// expandedToolCalls is completed tool calls the user has opened in the
+	// expandedToolCalls records the calls the user has opened in the
 	// Rich transcript. Presentation state is local to this chat and keyed by
 	// durable entry.
 	expandedToolCalls         map[uint64]struct{}
+	expandedToolGroups        map[uint64]struct{}
 	toolDetailGeneration      uint64
 	pendingToolDetailRequests []core.ChatEntry
 	// expandedDisclosures is open transcript disclosures, keyed by durable

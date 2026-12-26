@@ -95,8 +95,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		}
 		site := core.TemplateSite(destination)
 		return blocking(ctx, func() (bool, error) {
-			_, refused := profile.RefusalAt(id, site)
-			return !refused, nil
+			return profile.RefusalAt(id, site) == nil, nil
 		})
 	}
 	if request.MoveSessionID != nil {
@@ -137,17 +136,17 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			if err != nil {
 				return "", err
 			}
-			if provider != request.Provider {
-				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
-			}
-			// The draw below chooses again for the target when it refuses this
-			// profile.
-			usable, err := profileUsableAtTarget(*request.ProfileID, profile)
-			if err != nil {
-				return "", err
-			}
-			if usable {
-				return *request.ProfileID, nil
+			// For a new session the previous account is a preference: the draw
+			// below chooses again within the provider when the account has left
+			// it or cannot launch this target or workspace.
+			if provider == request.Provider {
+				usable, err := profileUsableAtTarget(*request.ProfileID, profile)
+				if err != nil {
+					return "", err
+				}
+				if usable {
+					return *request.ProfileID, nil
+				}
 			}
 		}
 	}
