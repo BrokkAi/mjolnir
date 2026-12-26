@@ -532,6 +532,10 @@ type OpenReply struct {
 	// (trailingOpenEscape), which continues into its next chunk; empty when
 	// none is open.
 	Escape string `json:"escape,omitempty"`
+	// Completed: the reply began before a turn that completed while a goal
+	// kept the replies open (CompleteTurn). A dismissal of that turn's
+	// request sets it aside. Completed replies come first in OpenReplies.
+	Completed bool `json:"completed,omitempty"`
 }
 
 // OpenReplyState is where an open reply's text is.
@@ -903,9 +907,11 @@ func (h *ContextHistory) userWithSource(id string, prompt []schema.ContentBlock,
 }
 
 // SetAsideReplies: the person set aside every stored entry. A dismissal
-// belongs to a completed turn, so the open replies (throughOpen false) are a
-// later turn's text and stay visible, wherever the latest one is among
-// them; the fence never moves back. An answered elicitation arrives mid-turn
+// belongs to a completed turn, so the open replies (throughOpen false) that
+// began after it are a later turn's text and stay visible, wherever the
+// latest one is among them; replies of a turn that completed while a goal
+// kept them open (Completed) are set aside whole. The fence never moves
+// back. An answered elicitation arrives mid-turn
 // and ends the current reply (throughOpen true): the open replies are set
 // aside too, and the next chunk starts a new entry. OpenAssistantID is
 // unchanged, so the reply keeps one identity for the question message.
@@ -927,12 +933,40 @@ func (h *ContextHistory) SetAsideReplies(throughOpen bool) {
 		h.setOpenReplies(replies)
 		return
 	}
-	// The open replies' entries end Messages.
-	fence := n - h.openEntriesAfter(-1)
+	// The open replies' entries end Messages, in the replies' order, and
+	// the completed replies come first, so the entries kept are the last.
+	replies, kept := []OpenReply{}, 0
+	for _, r := range h.OpenReplies {
+		switch {
+		case !r.Completed:
+			replies = append(replies, r)
+			if r.State == OpenReplyEntry {
+				kept++
+			}
+		case r.State == OpenReplyPending:
+			r.Completed = false
+			replies = append(replies, r)
+		default:
+		}
+	}
+	fence := n - kept
 	if h.SetAsideThrough != nil {
 		fence = max(fence, *h.SetAsideThrough)
 	}
 	h.SetAsideThrough = &fence
+	h.setOpenReplies(replies)
+}
+
+// CompleteTurn marks the open replies as a completed turn's while a goal
+// keeps them open: text may still join them, and a dismissal of the turn's
+// request sets them aside (SetAsideReplies).
+func (h *ContextHistory) CompleteTurn() {
+	h.adoptLegacyReplies()
+	replies := slices.Clone(h.OpenReplies)
+	for j := range replies {
+		replies[j].Completed = true
+	}
+	h.setOpenReplies(replies)
 }
 
 // CloseAssistant ends the open replies: the next text starts a new entry,

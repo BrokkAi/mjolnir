@@ -574,7 +574,8 @@ func TestBlankReplyLeavesTheReplyBeforeItOpen(t *testing.T) {
 // A dismissal sets aside what came before the open replies. Replies of a
 // later turn stay visible however they interleave: with A, B and A again,
 // the open reply A comes before B, and both stay, also when the person
-// dismisses again and when A goes on.
+// dismisses again and when A goes on. The question's turn may have completed
+// while a goal kept its replies open; they are set aside all the same.
 func TestDismissalKeepsInterleavedOpenRepliesVisible(t *testing.T) {
 	prompt := []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Fix it."}}}
 	visible := func(h *ContextHistory) []string {
@@ -590,16 +591,15 @@ func TestDismissalKeepsInterleavedOpenRepliesVisible(t *testing.T) {
 		question, a, b := "question", "A", "B"
 		history.Assistant(&question, 1, "Shall I commit?", "")
 		if completed {
-			// The turn completed; a goal running would keep its replies open.
 			history.CloseAssistant()
+		} else {
+			// The turn completed while a goal kept its replies open.
+			history.CompleteTurn()
 		}
 		history.Assistant(&a, 2, "First ", "")
 		history.Assistant(&b, 3, "Other.", "")
 		history.Assistant(&a, 4, "part.", "")
 		want := []string{"user:0=Fix it.", "A=First part.", "B=Other."}
-		if !completed {
-			want = slices.Insert(want, 1, "question=Shall I commit?")
-		}
 		for dismissal := range 2 {
 			history.SetAsideReplies(false)
 			if got := visible(&history); !slices.Equal(got, want) || *history.OpenAssistantID != a {

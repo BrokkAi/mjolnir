@@ -569,7 +569,9 @@ func (s *RelaySnapshot) applyPromptCompletionAssessment(commandID, stopReason st
 		recordNotification(snapshot, NotificationStackEntry{CompletedOrdinal: ordinal, CompletedAtMs: recordedAtMs, Kind: NotificationKindNeedsInput, Message: message}, ordinal)
 	}
 	snapshot.Assessment = &assessment
-	if !snapshot.Goal.Running() {
+	if snapshot.Goal.Running() {
+		editAssessmentContext(snapshot, (*ContextHistory).CompleteTurn)
+	} else {
 		editAssessmentContext(snapshot, (*ContextHistory).CloseAssistant)
 	}
 }

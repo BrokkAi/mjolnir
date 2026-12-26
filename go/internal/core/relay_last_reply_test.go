@@ -520,6 +520,55 @@ func TestRelayAnsweredFormsLeaveNoOpenRepliesBehind(t *testing.T) {
 	}
 }
 
+// While a goal runs, a completed turn leaves its replies open, so text the
+// reply writes later still joins it. A dismissal of the turn's question sets
+// aside the turn's replies, interleaved or not, and keeps those of the next
+// goal turn, which go on.
+func TestRelayDismissalSetsAsideACompletedGoalTurn(t *testing.T) {
+	snapshot := NewRelaySnapshot("s")
+	s := &snapshot
+	s.Execution = RelayExecutionStateRunning
+	s.Goal = GoalState{Known: true, Execution: &GoalExecution{Status: "running"}}
+	s.resetLastReplyItem()
+	history := DefaultContextHistory()
+	history.User("0", []acpschema.ContentBlock{credentialsTextBlock("Fix it.")})
+	s.AssessmentContext = &history
+	ordinal := uint64(0)
+	send := func(id, text string) {
+		t.Helper()
+		ordinal++
+		messageID := acpschema.MessageId(id)
+		event := RelayObservationSessionUpdate{Update: acpschema.SessionUpdate{Kind: acpschema.SessionUpdateKindAgentMessageChunk, AgentMessageChunk: &acpschema.ContentChunk{MessageID: &messageID, Content: credentialsTextBlock(text)}}}
+		if _, err := s.ApplySessionUpdate(&event, ordinal, 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	visible := func() []string {
+		var shown []string
+		for _, m := range s.AssessmentContext.ReaderView().Messages {
+			shown = append(shown, m.ID+"="+m.Text)
+		}
+		return shown
+	}
+	send("Q", "Shall I ")
+	send("B", "Report.")
+	send("Q", "commit?")
+	ordinal++
+	s.applyPromptCompletionAssessment("prompt", "end_turn", nil, ordinal, 0)
+	send("Q", " Waiting.")
+	send("X", "Next ")
+	send("Y", "Other.")
+	send("X", "step.")
+	editAssessmentContext(s, func(context *ContextHistory) { context.SetAsideReplies(false) })
+	if got, want := visible(), []string{"user:0=Fix it.", "X=Next step.", "Y=Other."}; !slices.Equal(got, want) {
+		t.Fatalf("visible %q, want %q", got, want)
+	}
+	send("X", " Done.")
+	if got, want := visible(), []string{"user:0=Fix it.", "X=Next step. Done.", "Y=Other."}; !slices.Equal(got, want) {
+		t.Fatalf("after X went on: visible %q, want %q", got, want)
+	}
+}
+
 // A provider may name a reply agent:foo, the form the relay gives its items.
 // The reply keeps its own open escape, rated or not, through text that names
 // no reply and text that names it.
