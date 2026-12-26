@@ -66,6 +66,16 @@ func (f *ApiFailure) wordedIn(l l10n.Localizer) *ApiFailure {
 	return &worded
 }
 
+// words is the failure's message for any reader's language to word, for a
+// caller that wraps it in a sentence of its own. Words count only while they
+// still say Message, as in wordedIn; otherwise Message stays as it is.
+func (f *ApiFailure) words() l10n.Message {
+	if f.Words.IsZero() || f.Words.English() != f.Message {
+		return l10n.Msg("%s", f.Message)
+	}
+	return f.Words
+}
+
 // WithCode is `ApiFailure::with_code`: it sets the code and returns the
 // failure.
 func (f *ApiFailure) WithCode(code *string) *ApiFailure {
@@ -214,11 +224,7 @@ func CallerFailureWords(err error) (l10n.Message, bool) {
 	if !ok || failure.Status >= http.StatusInternalServerError {
 		return l10n.Message{}, false
 	}
-	// Words count only while they still say Message, as in wordedIn.
-	if failure.Words.IsZero() || failure.Words.English() != failure.Message {
-		return l10n.Msg("%s", failure.Message), true
-	}
-	return failure.Words, true
+	return failure.words(), true
 }
 
 // ApiFailureFromError is `From<anyhow::Error> for ApiFailure`: an *ApiFailure

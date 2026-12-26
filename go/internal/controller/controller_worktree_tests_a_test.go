@@ -1013,7 +1013,7 @@ exec git upload-pack .
 			if _, remote := tc.target.(core.ManagedWorktreeTargetSsh); remote {
 				repo = "."
 			}
-			branch, remote, err := managedCloneStartingBranch(executor, tc.target, repo, nil, token)
+			branch, start, err := managedCloneStartingBranch(executor, tc.target, repo, nil, token)
 			if got := store.TestGit(root, []string{"config", "--get", "remote.origin.url"}); got != tc.url {
 				t.Fatalf("origin changed to %q", got)
 			}
@@ -1030,8 +1030,8 @@ exec git upload-pack .
 			if got := store.TestGit(root, []string{"branch", "-r", "--list", "origin/retired"}); got != "" {
 				t.Fatalf("fetch ignored remote.origin.prune and retained %q", got)
 			}
-			if !remote || branch != "master" || lookups == 0 {
-				t.Fatalf("branch=%q remote=%t lookups=%d", branch, remote, lookups)
+			if start != "refs/remotes/origin/master" || branch != "master" || lookups == 0 {
+				t.Fatalf("branch=%q start=%q lookups=%d", branch, start, lookups)
 			}
 		})
 	}
@@ -1422,7 +1422,7 @@ func TestRawConversionRefusesRemovedCheckout(t *testing.T) {
 	}
 }
 
-func TestRawConversionRedactsRecordedCredentials(t *testing.T) {
+func TestLaunchSnapshotAndRawConversionOmitRemoteCredentials(t *testing.T) {
 	path, _, _ := CheckoutWithNetworkRemote(t)
 	const origin = "https://example-user:password@example.test/repo.git"
 	store.TestGit(path, []string{"remote", "set-url", "origin", origin})
@@ -1436,8 +1436,8 @@ func TestRawConversionRedactsRecordedCredentials(t *testing.T) {
 	if source.FetchURL != "https://example.test/repo.git" || !slices.Equal(source.PushURLs, []string{source.FetchURL}) {
 		t.Fatalf("unexpected redacted source %+v", source)
 	}
-	if !slices.Equal(project.NetworkSources["project"].PushURLs, []string{origin}) {
-		t.Fatal("planning modified the recorded push URLs")
+	if !slices.Equal(project.NetworkSources["project"].PushURLs, []string{source.FetchURL}) {
+		t.Fatal("snapshot retained credentials in recorded push URLs")
 	}
 }
 

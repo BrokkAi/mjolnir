@@ -439,7 +439,7 @@ func backendBundleWithSources(bundle *core.ProjectBundle, sources *map[string]co
 		fetchURL := source.FetchURL
 		repositories = append(repositories, core.RepositorySpec{
 			URL:         &fetchURL,
-			PushURLs:    source.PushURLs,
+			PushURLs:    slices.Clone(source.PushURLs),
 			Destination: repository.Destination,
 			GitRef:      nil,
 			Reference:   nil,

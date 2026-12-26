@@ -95,6 +95,20 @@ func TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities(t *test
 			t.Fatalf("%s of a failed session = %d %q, want 400 naming Resume", name, refusal.status, refusal.message)
 		}
 	}
+	// While startup cleanup runs, Resume takes the session only as a failed
+	// first launch, so a recovery copy alone must not bring Resume advice.
+	suspended.State, suspended.ResumeSource = string(core.SessionStateStartupCleanup), true
+	for failedLaunch, wantResume := range map[bool]bool{false: false, true: true} {
+		suspended.FailedLaunchRetry = failedLaunch
+		for name, action := range map[string]ControllerAction{"restart": restart, "container upgrade": upgrade} {
+			refusal = validationRefusal(t, validateAction(action, &snapshot))
+			resume := strings.Contains(refusal.message, "`mj resume --session session-1`")
+			if refusal.status != http.StatusBadRequest || resume != wantResume || strings.Contains(refusal.message, "still cleaning up") == wantResume {
+				t.Fatalf("%s during startup cleanup, failed launch %v = %d %q, want 400 naming Resume: %v", name, failedLaunch, refusal.status, refusal.message, wantResume)
+			}
+		}
+	}
+	suspended.FailedLaunchRetry = false
 	// A session that is starting or resuming is told to wait. While a Move or a
 	// teardown owns it, waiting for it to start would be wrong.
 	suspended.State, suspended.ResumeSource, suspended.Transitioning = "provisioning", false, true

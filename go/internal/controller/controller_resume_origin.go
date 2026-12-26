@@ -101,20 +101,9 @@ func (c *Controller) prepareResumeRepositoryOrigin(ctx context.Context, sessionI
 		}
 	case app != nil:
 		if project != nil {
-			provider, err := sessionruntime.SharedGithubAppTokenProvider(app)
+			githubToken, err = sessionruntime.SessionAppToken(ctx, app, bundleID, project.GithubRepositories())
 			if err != nil {
 				return nil, err
-			}
-			scope, selection := provider.TokenForOwnerRepoPairs(ctx, bundleID, project.GithubRepositories())
-			if selection != nil {
-				return nil, selection.IntoError()
-			}
-			if scope != nil {
-				token, err := provider.TokenForInstallation(ctx, scope.InstallationID, scope.Repositories, app.SessionPermissions)
-				if err != nil {
-					return nil, err
-				}
-				githubToken = &token
 			}
 		}
 	default:
@@ -417,7 +406,7 @@ func replacementRepositorySourceBody(id string, replacement string) (core.Projec
 			return core.ProjectRepository{}, fmt.Errorf("origin must be a Git URL, GitHub owner/repository, or an absolute local repository path: %w", err)
 		}
 		if stripped {
-			slog.Warn("HTTP userinfo removed", "detail", core.HTTPUserinfoRemoved)
+			slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved)
 		}
 		github = &source
 	}

@@ -584,23 +584,29 @@ func (c *HttpDaemonClient) send(ctx context.Context, spec *httpRequest, reconnec
 }
 
 func httpJSON[T any](ctx context.Context, c *HttpDaemonClient, spec *httpRequest, reconnect bool) (T, error) {
+	decoded, _, err := httpJSONHeader[T](ctx, c, spec, reconnect)
+	return decoded, err
+}
+
+// httpJSONHeader is httpJSON that also answers the response's headers.
+func httpJSONHeader[T any](ctx context.Context, c *HttpDaemonClient, spec *httpRequest, reconnect bool) (T, http.Header, error) {
 	var decoded T
 	// Keep the exact forward that delivered the response while reading its
 	// body. Other calls may have already refreshed the client endpoint.
 	response, lease, err := c.send(ctx, spec, reconnect)
 	if err != nil {
-		return decoded, err
+		return decoded, nil, err
 	}
 	defer runtime.KeepAlive(lease)
 	defer response.Body.Close()
 	body, err := io.ReadAll(response.Body)
 	if err != nil {
-		return decoded, err
+		return decoded, nil, err
 	}
 	if err := json.Unmarshal(body, &decoded); err != nil {
-		return decoded, err
+		return decoded, nil, err
 	}
-	return decoded, nil
+	return decoded, response.Header, nil
 }
 
 // jsonBody is body serialized as the request's JSON.

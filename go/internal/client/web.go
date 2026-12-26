@@ -119,7 +119,8 @@ func (v BrowserTranscriptEntry) MarshalJSON() ([]byte, error) {
 
 // WordedIn is the entry as a reader of l's language sees it: its label is
 // worded in l, and so is a line recorded with its words. Text a person or an
-// agent wrote stays as it is.
+// agent wrote stays as it is, but a line too long for the browser is clipped
+// here, with a marker in l (TruncateBrowserLine).
 func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntry {
 	if !e.LabelWords.IsZero() {
 		e.Label = e.LabelWords.In(l)
@@ -132,40 +133,34 @@ func (e BrowserTranscriptEntry) WordedIn(l l10n.Localizer) BrowserTranscriptEntr
 	if e.ToolTitleWords != nil {
 		e.ToolTitle = e.ToolTitleWords.In(l)
 	}
-	hasWords := func(line ToolPreviewLine) bool { return line.Words != nil }
-	if p := e.ToolPreview; p != nil && l.Language() != l10n.English && (slices.ContainsFunc(p.Head, hasWords) || slices.ContainsFunc(p.Tail, hasWords)) {
-		preview := *p
-		preview.Head = slices.Clone(preview.Head)
-		preview.Tail = slices.Clone(preview.Tail)
-		for _, lines := range [][]ToolPreviewLine{preview.Head, preview.Tail} {
-			for i, line := range lines {
-				if line.Words != nil {
-					lines[i].Text = TruncateBrowserLine(line.In(l))
-				}
-			}
-		}
+	if e.ToolPreview != nil {
+		preview := e.ToolPreview.In(l)
 		e.ToolPreview = &preview
 	}
 	if e.LastLineWords != nil && len(e.Lines) > 0 {
 		e.Lines = slices.Clone(e.Lines)
-		e.Lines[len(e.Lines)-1] = TruncateBrowserLine(core.SanitizeTerminalText(e.LastLineWords.In(l)))
+		e.Lines[len(e.Lines)-1] = core.SanitizeTerminalText(e.LastLineWords.In(l))
 	}
-	if e.Words == nil || e.Words.IsZero() {
-		return e
-	}
-	// Words can quote the harness or the person, as the text beside them does.
-	text := core.SanitizeTerminalText(e.Words.In(l))
-	if e.Role == "tool" {
-		e.Lines = slices.Clone(e.Lines)
-		if len(e.Lines) > 0 {
-			e.Lines[0] = TruncateBrowserLine(text)
+	if e.Words != nil && !e.Words.IsZero() {
+		// Words can quote the harness or the person, as the text beside them does.
+		text := core.SanitizeTerminalText(e.Words.In(l))
+		if e.Role != "tool" {
+			e.Lines = rustLines(text)
+			if e.Role == "system" {
+				e.Disclosures = TranscriptDisclosures(core.ChatRoleSystem, e.Lines)
+			}
+		} else if len(e.Lines) > 0 {
+			e.Lines = slices.Clone(e.Lines)
+			e.Lines[0] = text
 		}
-		return e
 	}
-	source := rustLines(text)
-	e.Lines = browserLines(source, e.WholeLines)
-	if e.Role == "system" {
-		e.Disclosures = TranscriptDisclosures(core.ChatRoleSystem, source)
+	// The projection keeps a line too long for the browser only as far as
+	// any reader is shown it; the reader's language decides where it ends.
+	if !e.WholeLines && slices.ContainsFunc(e.Lines, func(line string) bool { return len(line) > BrowserLineBytes }) {
+		e.Lines = slices.Clone(e.Lines)
+		for i, line := range e.Lines {
+			e.Lines[i] = TruncateBrowserLine(l, line)
+		}
 	}
 	return e
 }

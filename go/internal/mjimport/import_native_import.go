@@ -644,15 +644,7 @@ func collectLocalRepository(
 			core.RustDebugString(repository.ID), err)
 	}
 	if source != nil {
-		pushURLs := make([]string, 0, len(source.PushURLs))
-		for _, url := range source.PushURLs {
-			redacted, err := checkpoint.RedactOriginCredentials(url)
-			if err != nil {
-				return checkpoint.RepositorySnapshot{}, err
-			}
-			pushURLs = append(pushURLs, redacted)
-		}
-		snapshot.Metadata.PushURLs = pushURLs
+		snapshot.Metadata.PushURLs = source.PushURLs
 		snapshot.Metadata.RemoteWorkspace = true
 	} else {
 		snapshot.Metadata.PushURLs = []string{}

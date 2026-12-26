@@ -395,7 +395,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				record.Target = nil
 				record.State = core.SessionStateLost
 				record.UpdatedAt = now()
-				reason := fmt.Sprintf("The target is confirmed absent and this session has no checkpoint. Run `mj destroy --session %s` to clean its remaining resources, or restore another recovery archive.", sessionID)
+				refusal := core.RefusalPreconditionf("The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.", sessionID).Final()
+				reason := refusal.Message()
 				record.LastError = &reason
 				saved, err := store.SaveLostIfNoCheckpoint(record)
 				if err != nil {
@@ -410,7 +411,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					); err != nil {
 						return none, err
 					}
-					return none, errors.New(reason)
+					return none, refusal
 				}
 			}
 		}
@@ -604,7 +605,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}{prepared.Mailbox, prepared.WorkerFieldsOrdinal}
 			verifiedArchive = verified
 		default:
-			return none, errors.New("session has no checkpoint")
+			return none, noRecoveryCopyRefusal()
 		}
 	}
 	archivePath := verifiedArchive.ArchivePath

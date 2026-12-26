@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
@@ -56,8 +57,16 @@ func TestBrowserToolDisplayControlsProjection(t *testing.T) {
 	if err != nil || grouped == nil {
 		t.Fatalf("grouped projection: %v %v", grouped, err)
 	}
-	if len(grouped.Entries) != 2 || grouped.Entries[0].Role != "thought" || grouped.Entries[1].Role != "tool" {
-		t.Fatalf("grouped entries = %+v", grouped.Entries)
+	// Grouped tools stay one row each, with their own stable IDs, for the
+	// browser to draw as one list; only inline rows carry a title and preview.
+	if len(grouped.Entries) != 3 || grouped.Entries[0].Role != "thought" {
+		t.Fatalf("grouped has %d entries, want a thought and two tools", len(grouped.Entries))
+	}
+	for i, tool := range grouped.Entries[1:] {
+		want := materialized.Transcript[i+1].StableID
+		if tool.Role != "tool" || tool.StableID == nil || *tool.StableID != want || tool.ToolTitle != "" || tool.ToolPreview != nil {
+			t.Fatalf("grouped tool %s = %+v", want, *tool)
+		}
 	}
 
 	revision, changed := state.setBrowserToolDisplay(client.BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5})
@@ -97,5 +106,29 @@ func TestBrowserToolDisplayControlsProjection(t *testing.T) {
 	groupedKey.display = nextRevision
 	if retry := state.installBrowserConversation(id, groupedKey, *grouped, gen); retry != nil {
 		t.Fatalf("grouped install returned retry %+v", retry)
+	}
+}
+
+// A session's preview is made from its conversation's projection, which keeps
+// a long line unclipped for each reader to clip. The preview clips it before
+// trimming it, so a line that starts or ends with spaces at the cut still
+// shows that it is clipped. A message's lines are never clipped, there as in
+// the conversation.
+func TestASessionPreviewClipsALongLineBeforeTrimmingIt(t *testing.T) {
+	agent := core.ChatEntryPlain(1, core.ChatRoleAgent, "first\n    "+strings.Repeat("y", 5_000)+"\n"+strings.Repeat("z", client.BrowserLineBytes)+"     tail")
+	entry := client.BrowserEntry(&agent)
+	message := strings.Repeat(" ", client.BrowserLineBytes) + "the message"
+	whole := client.BrowserTranscriptEntry{Role: "message", Label: "Message from Peer", Lines: []string{message}, WholeLines: true}
+	preview := conversationPreviewOf(conversationProjectionKey{ordinal: 1}, &client.WebBrowserTranscript{Entries: []*client.BrowserTranscriptEntry{&entry, &whole}})
+	if len(preview.lines) != 4 || preview.lines[0] != "Agent: first" {
+		t.Fatalf("preview %q", preview.lines)
+	}
+	for _, line := range preview.lines[1:3] {
+		if !strings.HasSuffix(line, "… [truncated]") || len(line) > client.BrowserLineBytes {
+			t.Errorf("preview line of %d bytes ends %q", len(line), line[len(line)-20:])
+		}
+	}
+	if preview.lines[3] != "Message from Peer: the message" {
+		t.Errorf("message preview %q", preview.lines[3])
 	}
 }

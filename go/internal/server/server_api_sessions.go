@@ -538,7 +538,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	notice := accepted.Notice
 	if stripped {
-		credentials := core.HTTPUserinfoRemoved
+		credentials := core.GitURLCredentialsRemoved
 		if notice != nil {
 			credentials = credentials + "\n" + *notice
 		}

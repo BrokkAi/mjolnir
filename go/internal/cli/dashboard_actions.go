@@ -469,7 +469,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		// change.
 		c.checkpointArchiveRecords.Clear()
 		c.controllerChanged = true
-		c.requestQuotaRefresh()
+		c.pressQuotaRefresh()
 		spawnCapacityRefreshRequest(c.dashboardIoTx)
 		c.quotaRefresh = c.dashboard.SetNotice(l10n.T(quotaRefreshNotice))
 	case tui.DashboardActionLoadWebAccess, tui.DashboardActionRecoverWebViewer, tui.DashboardActionInspectWebListener:
@@ -726,7 +726,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionSetQuotaPreferredProfile:
 		spawnQuotaPreferredSave(action.ProfileID, action.Preferred, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionProbeQuotaProfile:
-		c.requestQuotaProbe(action.ProfileID, progressNotice{c.dashboard.SetNotice(l10n.F("Refreshing %s's quota…", action.ProfileID))})
+		c.pressQuotaProbe(action.ProfileID, progressNotice{c.dashboard.SetNotice(l10n.F("Refreshing %s's quota…", action.ProfileID))})
 	case tui.DashboardActionChangeWorkspace:
 		c.dashboard.SetNotice(l10n.T("Moving session…"))
 		sessionName := c.sessionNoticeName(action.SessionID)
@@ -1130,10 +1130,11 @@ func validateMoveProvider(ctx context.Context, api *client.HttpDaemonClient, pro
 		return errors.New(l10n.T("Move confirmation expired; prepare the move again."))
 	}
 	selected, err := api.SelectProviderProfile(ctx, client.ProviderProfileSelectionRequest{
-		Provider:         provider,
-		ProfileID:        selection.ProfileID,
-		TargetTemplateID: selection.TargetTemplateID,
-		MoveSessionID:    &selection.SessionID,
+		Provider:            provider,
+		ProfileID:           selection.ProfileID,
+		TargetTemplateID:    selection.TargetTemplateID,
+		MoveSessionID:       &selection.SessionID,
+		HasAdditionalMounts: selection.AdditionalMounts != nil && len(*selection.AdditionalMounts) > 0,
 	})
 	if err != nil {
 		return err

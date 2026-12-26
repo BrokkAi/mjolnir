@@ -848,9 +848,9 @@ func browserLineWords(summary string, details []core.ToolDetail) l10n.Message {
 	shown := 0
 	// clip is text as the line shows it. Sanitizing never joins text to the
 	// line after it, so text followed by a line break is sanitized as when
-	// that break follows it. Text that does not fit keeps one character more
-	// than the room left, so the line is still clipped inside it. What it
-	// keeps is copied out of the sanitizer's buffer, which is as large as
+	// that break follows it. Text that does not fit is kept only past the
+	// room left (keepToClip), so the line is still clipped inside it. What
+	// it keeps is copied out of the sanitizer's buffer, which is as large as
 	// the whole output.
 	clip := func(text string, broken bool) string {
 		if broken {
@@ -862,12 +862,9 @@ func browserLineWords(summary string, details []core.ToolDetail) l10n.Message {
 			shown += len(text)
 			return strings.Clone(text)
 		}
-		end := BrowserLineBytes - shown + 1
-		for end < len(text) && !utf8.RuneStart(text[end]) {
-			end++
-		}
+		kept := keepToClip(text, BrowserLineBytes-shown)
 		shown = BrowserLineBytes + 1
-		return strings.Clone(text[:end])
+		return kept
 	}
 	words := l10n.Msg("%s", clip(summary, len(details) > 0))
 	// Each detail is the lines of core.ToolDetail.Message, decided by the
@@ -1031,13 +1028,14 @@ func browserEntryWithDisplay(entry *core.ChatEntry, display BrowserToolDisplay, 
 	}
 }
 
-// browserLines is a row's lines as they are sent: whole for a message a person
-// or a session wrote, clipped for everything else.
+// browserLines is a row's lines as the projection keeps them: whole for a
+// message a person or a session wrote, and otherwise only as much as each
+// request needs to clip them in its reader's language (WordedIn).
 func browserLines(source []string, whole bool) []string {
 	lines := make([]string, len(source))
 	for i, line := range source {
 		if !whole {
-			line = TruncateBrowserLine(line)
+			line = keepToClip(line, BrowserLineBytes)
 		}
 		lines[i] = line
 	}
@@ -1280,16 +1278,37 @@ func parseRustUint32(text string) (uint32, error) {
 	}
 	return uint32(value), nil
 }
-func TruncateBrowserLine(line string) string {
+
+// TruncateBrowserLine is line as a reader of l's language is shown it: whole
+// when it fits BrowserLineBytes, otherwise as much of its start as fits whole
+// characters beside the marker in l, which says the rest is left out. The
+// marker's length depends on the language, so a line is clipped only once its
+// reader is known.
+func TruncateBrowserLine(l l10n.Localizer, line string) string {
 	if len(line) <= BrowserLineBytes {
 		return line
 	}
-	const suffix = "… [truncated]"
-	end := BrowserLineBytes - len(suffix)
+	marker := l.T("… [truncated]")
+	end := BrowserLineBytes - len(marker)
 	for !utf8.RuneStart(line[end]) {
 		end--
 	}
-	return line[:end] + suffix
+	return line[:end] + marker
+}
+
+// keepToClip is text, or when it is longer than room bytes a copy of its
+// start through the character that does not fit: everything
+// TruncateBrowserLine shows of it in any language, and still too long, so it
+// is still clipped. A copy, so a row does not keep a large output alive.
+func keepToClip(text string, room int) string {
+	if len(text) <= room {
+		return text
+	}
+	end := room + 1
+	for end < len(text) && !utf8.RuneStart(text[end]) {
+		end++
+	}
+	return strings.Clone(text[:end])
 }
 
 const ToolAwaitingApproval = "waiting for approval"
