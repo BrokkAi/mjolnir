@@ -565,3 +565,76 @@ func TestViewerDockerDefaultCandidate(t *testing.T) {
 		})
 	}
 }
+
+// A Move of a sub-agent that works in another session's environment must name
+// the size and directories that environment runs with
+// (core.AppliedContainerSettingsOf), which can differ from the ones saved on
+// its record for a later container. The row carries them only for the
+// sessions state.MoveKeepsTarget names, and a standalone orchestrator that
+// owns its environment is not one.
+func TestViewerRowCarriesTheEnvironmentASubagentMoveKeeps(t *testing.T) {
+	config, state := sampleConfigState()
+	parent := *state.Sessions.GetShared("session-1")
+	applied := []core.AdditionalMount{{Source: "/shared", Destination: "/shared", Access: core.MountAccessRo}}
+	child := parent
+	child.ID = "child"
+	runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets["podman"])
+	runtime.ContainerSettings = &core.ContainerSettings{
+		AdditionalMounts:   applied,
+		ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30},
+	}
+	child.TargetRuntime = &runtime
+	child.AdditionalMounts = append(slices.Clone(applied), core.AdditionalMount{Source: "/pending", Destination: "/pending", Access: core.MountAccessRw})
+	child.ResourceAllocation = core.SessionResourceAllocationContainer{Cpus: 8, MemoryBytes: 16 << 30}
+	state.Sessions.Insert(child.ID, child)
+	state.EnvironmentOwners.Insert(child.ID, parent.ID)
+	metadata := core.SubagentMetadata{
+		Kind:            core.SubagentKindWorker,
+		ChildSessionID:  child.ID,
+		ParentSessionID: parent.ID,
+		TaskName:        "piece",
+		ProfileID:       "codex-1",
+		RequestKey:      "piece",
+		CreatedAt:       "now",
+	}
+	state.Subagents.Insert(child.ID, metadata)
+	published := func(id string) string {
+		t.Helper()
+		snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+		row, ok := snapshot.Sessions.Get(id)
+		if !ok {
+			t.Fatalf("no row %s", id)
+		}
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(marshalToString(t, row)), &members); err != nil {
+			t.Fatal(err)
+		}
+		return string(members["move_keeps_target"])
+	}
+	const kept = `{"resource_allocation":{"kind":"container","cpus":2,"memory_bytes":4294967296},"additional_mounts":[{"source":"/shared","destination":"/shared","read_only":true}]}`
+	if got := published(child.ID); got != kept {
+		t.Fatalf("borrowed worker move_keeps_target = %s, want %s", got, kept)
+	}
+	// A client of the Go API reads the field back: the size is an interface.
+	for _, wire := range []string{`{}`, kept} {
+		var decoded ViewerKeptEnvironment
+		if err := json.Unmarshal([]byte(wire), &decoded); err != nil {
+			t.Fatalf("decode %s: %v", wire, err)
+		}
+		if again := marshalToString(t, &decoded); again != wire {
+			t.Fatalf("round trip of %s = %s", wire, again)
+		}
+	}
+	if got := published(parent.ID); got != "" {
+		t.Fatalf("top-level session move_keeps_target = %s, want none", got)
+	}
+	metadata.Orchestrator = true
+	state.Subagents.Insert(child.ID, metadata)
+	if got := published(child.ID); got != kept {
+		t.Fatalf("orchestrator in its parent's environment move_keeps_target = %s, want %s", got, kept)
+	}
+	state.EnvironmentOwners.Insert(child.ID, child.ID)
+	if got := published(child.ID); got != "" {
+		t.Fatalf("standalone orchestrator move_keeps_target = %s, want none", got)
+	}
+}
