@@ -1359,6 +1359,34 @@ func TestAHungFreeSpaceProbeKeepsItsWaitWhileCPUAndMemoryFail(t *testing.T) {
 	})
 }
 
+// A host whose CPU and memory and storage both fail has two waits, and every
+// timer round counts against both, so neither waits out the other's rounds.
+// Storage that answers while CPU and memory still fail is measured by the
+// next probe the host's own wait admits.
+func TestTheFreeSpaceWaitOfAHostWhoseCPUAndMemoryFailCountsEveryRound(t *testing.T) {
+	isolateTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		f := newSSHStorageFixture(t)
+		f.hang(true)
+		f.failCapacity("microvm engine info failed")
+		f.publish(0, sshStorageTarget(true, ".cache/mjolnir"))
+		f.at(100)
+		f.hang(false)
+		f.at(211)
+		f.expectStarts("failing", "capacity", 0, 30, 90, 210)
+		f.expectStarts("failing", "storage", 0, 30, 90, 210)
+		if view, known := targets.View(sshStorageHost); !known || view.FilesystemFor("/home/build/.cache/mjolnir") == nil {
+			t.Fatalf("the storage that answered was not recorded: %+v", view)
+		}
+		if reading := f.reading(); reading.ProbeError == nil || *reading.ProbeError != "microvm engine info failed" {
+			t.Fatalf("reading = %+v", reading)
+		}
+		if logs := f.takeLogs(); strings.Contains(logs, `level=WARN msg="free-space probe failed"`) || strings.Contains(logs, "free-space probe answered again") {
+			t.Fatalf("logs:\n%s", logs)
+		}
+	})
+}
+
 // A host no configured target reaches is measured only for its storage, so a
 // free-space probe that hangs there is its probe failing, with an offline
 // host's wait, and no capacity probe runs on it.

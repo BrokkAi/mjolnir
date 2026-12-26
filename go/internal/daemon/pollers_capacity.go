@@ -150,13 +150,24 @@ func (w *probeWait) admitRound() bool {
 
 // admitRound reports whether a timer round probes the target. When it does
 // not, the round counts against the target's wait, and storageOf names the
-// fleet instances whose storage the round still measures.
-func (s *capacityProbeState) admitRound(targetID string) (admitted bool, storageOf map[string]struct{}) {
+// fleet instances whose storage the round still measures. freeSpaceDue says
+// whether a probe of an SSH host in this round measures its storage: the
+// round counts against the host's free-space wait whether or not the
+// target's own wait admits it, so the two waits do not compound.
+func (s *capacityProbeState) admitRound(target *core.DeploymentCapacityTarget) (admitted bool, storageOf map[string]struct{}, freeSpaceDue bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	outage := s.outages[targetID]
+	freeSpaceDue = true
+	if waiting := s.freeSpace[target.ID]; waiting != nil && target.Kind == core.DeploymentCapacityKindHost && len(target.Probes) != 0 {
+		if sameCommands(waiting.probes, target.StorageProbes) {
+			freeSpaceDue = waiting.admitRound()
+		} else {
+			waiting.probeWait = probeWait{}
+		}
+	}
+	outage := s.outages[target.ID]
 	if outage == nil {
-		return true, nil
+		return true, nil, freeSpaceDue
 	}
 	storageOf = map[string]struct{}{}
 	for host, wait := range outage.instances {
@@ -165,9 +176,9 @@ func (s *capacityProbeState) admitRound(targetID string) (admitted bool, storage
 		}
 	}
 	if outage.admitRound() {
-		return true, nil
+		return true, nil, freeSpaceDue
 	}
-	return false, storageOf
+	return false, storageOf, freeSpaceDue
 }
 
 // restartWait makes the next timer round probe the target: a launch is about
@@ -298,25 +309,17 @@ func (s *capacityProbeState) settleFreeSpace(target *core.DeploymentCapacityTarg
 		"retry_in_ms", uint64(time.Duration(outage.skipRounds+1)*CapacityPollInterval/time.Millisecond))
 }
 
-// freeSpaceDue reports whether a probe of an SSH host measures its storage.
-// A timer round counts against a failing host's wait; any other probe (a
-// refresh, a changed host, a full disk) restarts the wait, as do storage
-// probes that differ from those that failed.
-func (s *capacityProbeState) freeSpaceDue(target *core.DeploymentCapacityTarget, timerRound bool) bool {
+// restartFreeSpaceWait makes the probe about to start measure the host's
+// storage: a probe that no timer round asked for (a refresh, a changed host,
+// a full disk) restarts the host's free-space wait.
+func (s *capacityProbeState) restartFreeSpaceWait(targetID string) {
 	if s == nil {
-		return true
+		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	outage := s.freeSpace[target.ID]
-	switch {
-	case outage == nil:
-		return true
-	case !timerRound || !sameCommands(outage.probes, target.StorageProbes):
+	if outage := s.freeSpace[targetID]; outage != nil {
 		outage.probeWait = probeWait{}
-		return true
-	default:
-		return outage.admitRound()
 	}
 }
 
@@ -694,7 +697,7 @@ loop:
 				slices.ContainsFunc(inputs.targets, func(known core.DeploymentCapacityTarget) bool {
 					return known.SameScheduleIdentity(&current)
 				}) {
-				samples.start(current, latest.refreshGeneration, unanswered, false, collect)
+				samples.start(current, latest.refreshGeneration, unanswered, false, true, collect)
 			}
 			continue
 		}
@@ -709,9 +712,9 @@ loop:
 				!slices.ContainsFunc(inputs.targets, func(known core.DeploymentCapacityTarget) bool {
 					return known.SameScheduleIdentity(&target)
 				})
-			timerRound := round && !whole
+			timerRound, freeSpaceDue := round && !whole, true
 			if timerRound {
-				whole, storageOf = probes.admitRound(target.ID)
+				whole, storageOf, freeSpaceDue = probes.admitRound(&target)
 			}
 			if whole {
 				storageOf = nil
@@ -729,7 +732,7 @@ loop:
 				}
 				continue
 			}
-			samples.start(target, latest.refreshGeneration, storageOf, timerRound, collect)
+			samples.start(target, latest.refreshGeneration, storageOf, timerRound, freeSpaceDue, collect)
 		}
 		inputs = capacityProbeSet{targets: slices.Clone(latest.targets), refreshGeneration: latest.refreshGeneration}
 	}
@@ -812,8 +815,10 @@ func (c *capacitySamples) of(targetID string) *runningCapacityProbe {
 // limits the probe to the storage of those instances. A host has one reading,
 // so it is always probed whole.
 //
-// timerRound says that a timer round, and nothing else, asked for the probe.
-func (c *capacitySamples) start(target core.DeploymentCapacityTarget, generation uint64, storageOf map[string]struct{}, timerRound bool, collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)) {
+// timerRound says that a timer round, and nothing else, asked for the probe,
+// and freeSpaceDue is that round's admitRound answer for an SSH host's
+// storage.
+func (c *capacitySamples) start(target core.DeploymentCapacityTarget, generation uint64, storageOf map[string]struct{}, timerRound, freeSpaceDue bool, collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)) {
 	if _, held := c.probes.held(&target, generation); held {
 		return
 	}
@@ -832,8 +837,13 @@ func (c *capacitySamples) start(target core.DeploymentCapacityTarget, generation
 			return
 		}
 	}
-	if target.Kind == core.DeploymentCapacityKindHost && len(target.Probes) != 0 && !c.probes.freeSpaceDue(&target, timerRound) {
-		sampled.StorageProbes = nil
+	if target.Kind == core.DeploymentCapacityKindHost && len(target.Probes) != 0 {
+		switch {
+		case !timerRound:
+			c.probes.restartFreeSpaceWait(target.ID)
+		case !freeSpaceDue:
+			sampled.StorageProbes = nil
+		}
 	}
 	started := time.Now()
 	handle := c.tasks.Spawn(c.ctx, func(ctx context.Context) capacityProbeOutcome {
