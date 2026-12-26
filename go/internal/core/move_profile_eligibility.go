@@ -24,17 +24,8 @@ func WorkspaceLaunchRefusal(harness HarnessKind, bundle *ProjectBundle, hasAttac
 type MoveProfileRestrictions struct {
 	reviewerHarness HarnessKind
 	limitReviewer   bool
-	noMuseACP       bool
+	bundle          *ProjectBundle
 }
-
-// MoveProfileRejection identifies the reason a harness cannot be used.
-type MoveProfileRejection uint8
-
-const (
-	MoveProfileAllowed MoveProfileRejection = iota
-	MoveProfileReviewerHarness
-	MoveProfileMuseWorkspace
-)
 
 // MoveProfileEligibility derives profile restrictions from the source checkout
 // and durable reviewer role, without consulting individual profiles.
@@ -42,34 +33,39 @@ func MoveProfileEligibility(source *SessionRecord, checkout Checkout, config *Co
 	return MoveProfileRestrictions{
 		reviewerHarness: source.HarnessKind,
 		limitReviewer:   reviewer,
-		noMuseACP:       !SessionSupportsMuseACP(source, checkout, config),
+		bundle:          sessionWorkspaceBundle(source, checkout, config),
 	}
 }
 
 // SessionSupportsMuseACP reports whether the session has one workspace root.
 func SessionSupportsMuseACP(source *SessionRecord, checkout Checkout, config *Config) bool {
-	_, hasDirectory := checkout.ProjectDirectory()
-	bundle := source.ProjectBundle(config)
-	if hasDirectory {
-		bundle = nil
-	}
-	return singleWorkspaceRoot(bundle, false)
+	return singleWorkspaceRoot(sessionWorkspaceBundle(source, checkout, config), false)
 }
 
-// Allows reports whether this harness can be selected for the Move.
+func sessionWorkspaceBundle(source *SessionRecord, checkout Checkout, config *Config) *ProjectBundle {
+	if _, ok := checkout.ProjectDirectory(); ok {
+		return nil
+	}
+	return source.ProjectBundle(config)
+}
+
+// Allows reports whether a Move without attached directories can use harness.
 func (r MoveProfileRestrictions) Allows(harness HarnessKind) bool {
-	return r.Rejection(harness) == MoveProfileAllowed
+	_, refused := r.WorkspaceRefusal(harness, false)
+	return !r.RejectsReviewerHarness(harness) && !refused
 }
 
-// Rejection returns the first restriction that excludes a harness.
-func (r MoveProfileRestrictions) Rejection(harness HarnessKind) MoveProfileRejection {
-	if r.limitReviewer && harness != r.reviewerHarness {
-		return MoveProfileReviewerHarness
-	}
-	if r.noMuseACP && harness == HarnessKindMuse {
-		return MoveProfileMuseWorkspace
-	}
-	return MoveProfileAllowed
+// RejectsReviewerHarness reports whether a reviewer session would leave its
+// harness for harness.
+func (r MoveProfileRestrictions) RejectsReviewerHarness(harness HarnessKind) bool {
+	return r.limitReviewer && harness != r.reviewerHarness
+}
+
+// WorkspaceRefusal is why harness cannot open this session's workspace after a
+// Move that keeps attached directories (keepsAttached) or keeps none. Move
+// preparation, the Move's automatic draw and its pinned check all decide by it.
+func (r MoveProfileRestrictions) WorkspaceRefusal(harness HarnessKind, keepsAttached bool) (l10n.Message, bool) {
+	return WorkspaceLaunchRefusal(harness, r.bundle, keepsAttached)
 }
 
 // ExcludedHarnesses returns the wire IDs of excluded harnesses.

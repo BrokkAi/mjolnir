@@ -78,6 +78,32 @@ type BrowserToolPreview struct {
 	Tail    []ToolPreviewLine `json:"tail"`
 }
 
+// In is the preview as a reader of l's language is shown it: each row Mjolnir
+// wrote is worded in l, and each row too long for the browser is clipped for
+// that reader. The projection's preview is shared by every request and stays
+// as it is.
+func (p BrowserToolPreview) In(l l10n.Localizer) BrowserToolPreview {
+	// The projection words its rows in English.
+	reword := l.Language() != l10n.English
+	shown := func(lines []ToolPreviewLine) []ToolPreviewLine {
+		lines = slices.Clone(lines)
+		for i, line := range lines {
+			if line.Words != nil && reword {
+				line.Text = line.In(l)
+			}
+			line.Text = TruncateBrowserLine(l, line.Text)
+			if line.Error != nil {
+				value := TruncateBrowserLine(l, *line.Error)
+				line.Error = &value
+			}
+			lines[i] = line
+		}
+		return lines
+	}
+	p.Head, p.Tail = shown(p.Head), shown(p.Tail)
+	return p
+}
+
 // Keep the line offsets in the sanitized output, before trimming the outer newlines.
 func previewOutput(entry *core.ChatEntry) []ToolPreviewLine {
 	var output strings.Builder
@@ -178,10 +204,10 @@ type compactToolPreviewSource struct {
 func compactToolPreviewLines(lines []ToolPreviewLine) compactToolPreviewSource {
 	truncate := func(line ToolPreviewLine) ToolPreviewLine {
 		if line.Error != nil {
-			value := TruncateBrowserLine(*line.Error)
+			value := keepToClip(*line.Error, BrowserLineBytes)
 			return ToolPreviewLine{Error: &value}
 		}
-		return ToolPreviewLine{Text: TruncateBrowserLine(line.Text), Words: line.Words}
+		return ToolPreviewLine{Text: keepToClip(line.Text, BrowserLineBytes), Words: line.Words}
 	}
 	for i := range lines {
 		lines[i] = truncate(lines[i])

@@ -261,13 +261,15 @@ type ProfileChoice struct {
 	ID string
 	// ExpectedProvider pins the provider selected for an automatic Move.
 	ExpectedProvider core.QuotaProvider
-	// Target and ConfigRevision are the target an automatic Move's account
-	// was drawn for and the configuration it was drawn under. The account
+	// Target, HasAdditionalMounts and ConfigRevision are the target an
+	// automatic Move's account was drawn for, whether that Move kept attached
+	// directories, and the configuration it was drawn under. The account
 	// holds only for that target; on the profile and target steps also only
-	// under that configuration, since the client cannot tell which of its
-	// facts the daemon's draw read.
-	Target         string
-	ConfigRevision uint64
+	// for those directories and that configuration, since the client cannot
+	// tell which of its facts the daemon's draw read.
+	Target              string
+	HasAdditionalMounts bool
+	ConfigRevision      uint64
 	// Invalid requires a fresh choice after the account or provider is lost.
 	Invalid bool
 }
@@ -741,7 +743,10 @@ func wizardResolvedProfilesEqual(left, right *newWizardResolvedProfile) bool {
 	if left.id != right.id || left.provider != right.provider || !left.confirmed.answers(&right.confirmed.request, right.confirmed.revision) {
 		return false
 	}
-	a, b := left.refused, right.refused
+	return providerRefusalsEqual(left.refused, right.refused)
+}
+
+func providerRefusalsEqual(a, b *providerRefusal) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -1091,6 +1096,7 @@ type ResumeWizard struct {
 	// preparationError is a failed preparation, which remains visible in the
 	// review modal so retry is an explicit, single action.
 	preparationError PreparationIssue
+	drawRefusal      *providerRefusal
 	consent          moveConsent
 	preflightError   *string
 	step             WizardStep
@@ -1134,6 +1140,7 @@ func (w *ResumeWizard) equal(other *ResumeWizard) bool {
 		wizardOptionalEqual(w.preparationRequestID, other.preparationRequestID) &&
 		w.pathCheck == other.pathCheck &&
 		wizardOptionalStringsEqual(w.preflightError, other.preflightError) &&
+		providerRefusalsEqual(w.drawRefusal, other.drawRefusal) &&
 		w.preparationError == other.preparationError &&
 		reflect.DeepEqual(w.consent, other.consent) &&
 		w.step == other.step &&

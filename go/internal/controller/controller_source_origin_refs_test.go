@@ -1,0 +1,378 @@
+package controller
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// The source checkouts below hold origin's branches where origin's fetch
+// refspecs put them, and refs of a remote named origin/fork under
+// `refs/remotes/origin/` (#2894).
+
+var sourceOriginIdentity = []string{"-c", "user.name=Hel Tests", "-c", "user.email=hel@example.invalid"}
+
+// sourceOriginUpstream is a repository with branches master and feature.
+func sourceOriginUpstream(t *testing.T) string {
+	upstream := CommittedRepository(t)
+	store.TestGit(upstream, []string{"branch", "feature"})
+	store.TestGit(upstream, append(sourceOriginIdentity, "commit", "-q", "--allow-empty", "-m", "feature work", "--", "."))
+	store.TestGit(upstream, []string{"update-ref", "refs/heads/feature", "HEAD"})
+	store.TestGit(upstream, []string{"reset", "-q", "--hard", "HEAD~"})
+	return upstream
+}
+
+// sourceOriginCheckout clones upstream with clone's extra arguments and runs
+// setup in the clone.
+func sourceOriginCheckout(t *testing.T, upstream string, clone []string, setup [][]string) string {
+	source := filepath.Join(t.TempDir(), "source")
+	store.TestGit(upstream, append(append([]string{"clone", "-q"}, clone...), upstream, source))
+	for _, args := range setup {
+		store.TestGit(source, args)
+	}
+	return source
+}
+
+var (
+	customNamespaceOnly = [][]string{
+		{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/custom/*"},
+		{"fetch", "-q", "origin"},
+	}
+	cacheNamespaceOnly = [][]string{
+		{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"},
+		{"update-ref", "-d", "refs/remotes/origin/master"},
+		{"update-ref", "-d", "refs/remotes/origin/feature"},
+		{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/cache/*"},
+		{"fetch", "-q", "origin"},
+	}
+	// Only refs under refs/remotes/ track a remote: a commit moves a
+	// branch, `git tag -f` a tag.
+	outsideRemotesOnly = [][]string{
+		{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"},
+		{"update-ref", "-d", "refs/remotes/origin/master"},
+		{"update-ref", "-d", "refs/remotes/origin/feature"},
+		{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/cache/origin/*"},
+		{"fetch", "-q", "origin"},
+	}
+	goneUnderTwoNames = [][]string{
+		{"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/cache/*"},
+		{"update-ref", "refs/remotes/cache/gone", "HEAD"},
+		append(sourceOriginIdentity, "commit", "-q", "--allow-empty", "-m", "gone"),
+		{"update-ref", "refs/remotes/origin/gone", "HEAD"},
+		{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone"},
+	}
+	forkUnderOrigin = [][]string{
+		{"remote", "add", "origin/fork", "."},
+		{"config", "--replace-all", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/origin/fork/*"},
+		{"fetch", "-q", "origin/fork"},
+	}
+)
+
+func managedCloneStartingCommit(repository string, selected *string) (string, string, error) {
+	branch, start, err := managedCloneStartingBranch(core.ProcessExecutor{}, core.ManagedWorktreeTargetLocal{}, repository, selected, nil)
+	if err != nil {
+		return "", "", err
+	}
+	return branch, store.TestGit(repository, []string{"rev-parse", "--verify", start + "^{commit}"}), nil
+}
+
+func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing.T) {
+	upstream := sourceOriginUpstream(t)
+	for _, test := range []struct {
+		name     string
+		clone    []string
+		setup    [][]string
+		selected *string
+		branch   string
+		// held is the source ref the start is taken from, when origin no
+		// longer has the branch.
+		held    string
+		refusal string
+	}{
+		{
+			// Git points origin/HEAD at refs/remotes/custom/master.
+			name:   "a clone into a custom tracking namespace",
+			clone:  []string{"-c", "remote.origin.fetch=+refs/heads/*:refs/remotes/custom/*"},
+			branch: "master",
+		},
+		{
+			// refs/remotes/origin/master stays as the clone left it.
+			name:   "origin's refspec changed after the clone",
+			setup:  append([][]string{{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"}}, customNamespaceOnly...),
+			branch: "master",
+		},
+		{
+			name: "a selected branch in a custom tracking namespace",
+			setup: append([][]string{
+				{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"},
+				{"update-ref", "-d", "refs/remotes/origin/feature"},
+			}, customNamespaceOnly...),
+			selected: ctlStr("feature"),
+			branch:   "feature",
+		},
+		{
+			name:   "a second namespace under refs/remotes",
+			setup:  cacheNamespaceOnly,
+			branch: "master",
+		},
+		{
+			name:     "a selected branch in a second namespace under refs/remotes",
+			setup:    cacheNamespaceOnly,
+			selected: ctlStr("feature"),
+			branch:   "feature",
+		},
+		{
+			name:    "a namespace outside refs/remotes",
+			setup:   outsideRemotesOnly,
+			refusal: "origin default branch \"master\" is not in the source repository",
+		},
+		{
+			name:     "a selected branch in a namespace outside refs/remotes",
+			setup:    outsideRemotesOnly,
+			selected: ctlStr("feature"),
+			refusal:  "selected branch \"feature\" is unavailable in the source repository",
+		},
+		{
+			// A commit can move a local branch past origin's.
+			name: "origin's branch fetched into a local branch",
+			setup: [][]string{
+				{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"},
+				{"update-ref", "-d", "refs/remotes/origin/master"},
+				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/feature:refs/remotes/origin/feature"},
+				{"config", "--add", "remote.origin.fetch", "+refs/heads/master:refs/heads/upstream"},
+			},
+			refusal: "origin default branch \"master\" is not in the source repository",
+		},
+		{
+			// A refspec added later keeps an older ref of branch gone,
+			// which origin deleted, under a name that sorts first.
+			name:   "origin's cached HEAD with a second, older ref of its branch",
+			setup:  goneUnderTwoNames,
+			branch: "gone",
+			held:   "refs/remotes/origin/gone",
+		},
+		{
+			name:     "a selected branch with a second, older ref",
+			setup:    goneUnderTwoNames,
+			selected: ctlStr("gone"),
+			branch:   "gone",
+			held:     "refs/remotes/origin/gone",
+		},
+		{
+			name:     "a selected branch of a remote named origin/fork",
+			setup:    forkUnderOrigin,
+			selected: ctlStr("fork/master"),
+			refusal:  "selected branch \"fork/master\" is unavailable in the source repository",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := sourceOriginCheckout(t, upstream, test.clone, test.setup)
+			// The starting commit is origin's, fetched as the session starts.
+			store.TestGit(upstream, append(sourceOriginIdentity, "commit", "-q", "--allow-empty", "-m", "later"))
+			store.TestGit(upstream, []string{"update-ref", "refs/heads/feature", "HEAD"})
+			branch, commit, err := managedCloneStartingCommit(source, test.selected)
+			if test.refusal != "" {
+				requireErrorContains(t, err, test.refusal)
+				return
+			}
+			requireNoError(t, err)
+			var want string
+			if test.held != "" {
+				want = store.TestGit(source, []string{"rev-parse", test.held})
+			} else {
+				want = store.TestGit(upstream, []string{"rev-parse", "refs/heads/" + test.branch})
+			}
+			if branch != test.branch || commit != want {
+				t.Fatalf("starting point = %s at %s, want %s at %s", branch, commit, test.branch, want)
+			}
+		})
+	}
+}
+
+// A managed clone's origin is a plain `git remote add`, so it holds origin's
+// branches under Git's names. The seed copies those the source holds there,
+// never renaming another ref to such a name, and brings the starting commit
+// whichever ref holds it.
+func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
+	upstream := sourceOriginUpstream(t)
+	for _, test := range []struct {
+		name  string
+		clone []string
+		setup [][]string
+		// selected is the branch the session starts from, or the source's
+		// HEAD.
+		selected *string
+		// held are the branches the clone holds, at origin's commits.
+		held []string
+		// head is the branch the clone's origin/HEAD names, if any.
+		head string
+		// launch are more branches a session can start from.
+		launch []string
+	}{
+		{
+			// A ref to a tree is no branch.
+			name:  "a remote named origin/fork",
+			setup: append([][]string{{"update-ref", "refs/remotes/origin/tree", "HEAD^{tree}"}}, forkUnderOrigin...),
+			held:  []string{"feature", "master"},
+			head:  "master",
+		},
+		{
+			name:  "origin's refspec changed after the clone",
+			setup: append([][]string{{"update-ref", "refs/remotes/origin/retired", "HEAD"}}, customNamespaceOnly...),
+		},
+		{
+			name:  "a namespace outside refs/remotes",
+			setup: outsideRemotesOnly,
+		},
+		{
+			// Only the alternate object store holds feature's commit.
+			name:     "a branch only a second namespace holds, in a shared clone",
+			clone:    []string{"--shared"},
+			setup:    cacheNamespaceOnly,
+			selected: ctlStr("feature"),
+		},
+		{
+			// A ref of deleted branch topic stays beside topic/sub's.
+			name: "branch names that cannot coexist under Git's refspec",
+			setup: [][]string{
+				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/cache/*-snapshot"},
+				{"fetch", "-q", "origin"},
+				{"update-ref", "refs/remotes/cache/topic-snapshot", "HEAD"},
+				{"update-ref", "refs/remotes/cache/topic/sub-snapshot", "HEAD"},
+			},
+			launch: []string{"master", "topic", "topic/sub"},
+		},
+		{
+			// Git's refspec cannot write HEAD/topic beside origin/HEAD.
+			name: "a branch named HEAD/topic in another namespace",
+			setup: [][]string{
+				{"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/cache/*"},
+				{"fetch", "-q", "origin"},
+				{"update-ref", "refs/remotes/cache/HEAD/topic", "HEAD"},
+			},
+			held:   []string{"feature", "master"},
+			head:   "master",
+			launch: []string{"HEAD/topic"},
+		},
+		{
+			// The seed fetches each branch by its commit.
+			name:  "refs the source hides from upload-pack",
+			setup: [][]string{{"config", "uploadpack.hideRefs", "refs/remotes/"}},
+			held:  []string{"feature", "master"},
+			head:  "master",
+		},
+		{
+			name:  "a custom namespace under origin's own name",
+			clone: []string{"-c", "remote.origin.fetch=+refs/heads/*:refs/remotes/origin/mirror/*"},
+			setup: [][]string{
+				{"config", "--fixed-value", "--unset", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
+				{"update-ref", "-d", "refs/remotes/origin/master"},
+				{"update-ref", "-d", "refs/remotes/origin/feature"},
+			},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := sourceOriginCheckout(t, upstream, test.clone, test.setup)
+			base := store.TestGit(source, []string{"rev-parse", "HEAD"})
+			if test.selected != nil {
+				var err error
+				_, base, err = managedCloneStartingCommit(source, test.selected)
+				requireNoError(t, err)
+			}
+			checkout := core.ManagedWorktree{
+				Kind:                   core.ManagedCheckoutKindClone,
+				SourceProjectDirectory: source,
+				SourceRepository:       source,
+				WorktreeRoot:           filepath.Join(source, ".mj/clones/origin-refs"),
+				Branch:                 "session",
+				Target:                 core.ManagedWorktreeTargetLocal{},
+				BaseCommit:             &base,
+			}
+			requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout))
+			clone := checkout.WorktreeRoot
+			if got := store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != base {
+				t.Fatalf("clone starts at %s, want %s", got, base)
+			}
+			var want []string
+			for _, branch := range test.held {
+				want = append(want, "refs/remotes/origin/"+branch+" "+store.TestGit(upstream, []string{"rev-parse", branch}))
+			}
+			var got []string
+			for _, line := range strings.Split(store.TestGit(clone, []string{"for-each-ref", "--format=%(refname) %(objectname)", "refs/remotes/"}), "\n") {
+				if line != "" && !strings.HasPrefix(line, "refs/remotes/origin/HEAD ") {
+					got = append(got, line)
+				}
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("clone's remote refs:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+			}
+			output := worktreeOriginHeadSymbolicRef(t, clone)
+			head := strings.TrimPrefix(strings.TrimSpace(string(output.Stdout)), "refs/remotes/origin/")
+			if head != test.head {
+				t.Fatalf("clone's origin/HEAD names %q, want %q", head, test.head)
+			}
+			for _, branch := range test.launch {
+				if _, _, err := managedCloneStartingCommit(source, &branch); err != nil {
+					t.Fatalf("start from %s: %v", branch, err)
+				}
+			}
+		})
+	}
+}
+
+// Commits on another remote's refs under `refs/remotes/origin/`, or on
+// origin's refs the refspecs no longer write, are not on origin.
+func TestUnpushedCommitsAreTheCommitsOutsideOriginsBranches(t *testing.T) {
+	upstream := sourceOriginUpstream(t)
+	for _, test := range []struct {
+		name  string
+		setup [][]string
+	}{
+		{name: "a remote named origin/fork", setup: forkUnderOrigin},
+		{name: "a second namespace under refs/remotes", setup: cacheNamespaceOnly},
+		{
+			// A commit can move a local branch past origin's.
+			name: "origin's branch fetched into the local branch",
+			setup: [][]string{
+				{"update-ref", "-d", "refs/remotes/origin/master"},
+				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/feature:refs/remotes/origin/feature"},
+				{"config", "--add", "remote.origin.fetch", "+refs/heads/master:refs/heads/master"},
+			},
+		},
+		{
+			// refs/remotes/origin/master is origin's master, as a session
+			// starts from it.
+			name: "a second ref of origin's branch that holds the commits",
+			setup: [][]string{
+				{"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/cache/*"},
+				{"update-ref", "refs/remotes/cache/master", "HEAD"},
+			},
+		},
+		{
+			name: "origin's refspec changed after the clone",
+			setup: append([][]string{
+				{"update-ref", "-d", "refs/remotes/origin/master"},
+				{"update-ref", "-d", "refs/remotes/origin/feature"},
+			}, customNamespaceOnly...),
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := sourceOriginCheckout(t, upstream, nil, nil)
+			for _, message := range []string{"one", "two"} {
+				store.TestGit(source, append(sourceOriginIdentity, "commit", "-q", "--allow-empty", "-m", message))
+			}
+			for _, args := range test.setup {
+				store.TestGit(source, args)
+			}
+			count, err := unpushedCommitCount(core.ProcessExecutor{}, source)
+			requireNoError(t, err)
+			if count != 2 {
+				t.Fatalf("unpushed commits = %d, want 2", count)
+			}
+		})
+	}
+}

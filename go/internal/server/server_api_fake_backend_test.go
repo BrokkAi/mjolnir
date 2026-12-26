@@ -381,6 +381,10 @@ type FakeBackend struct {
 	// ResolveSuspendBlockers and SuspendPreflight with failure or err, or with
 	// each one's value when both are nil; nil answers as each does without it.
 	controllerAnswer func(direct bool) (failure *PreflightFailureController, err error)
+	// projectCatalog, when set and controllerAnswer is nil, is the view
+	// ProjectCatalog answers with every time, sharing its slices as the
+	// controller's catalog would if a handler wrote through them.
+	projectCatalog *core.ProjectCatalogView
 
 	// mu guards the fields a test may change while a handler reads them:
 	// turnStates, transcript, childReport, events, bundleCalls, purgeCalls
@@ -595,6 +599,9 @@ func fakeControllerAnswer[T any](answer func(direct bool) (*PreflightFailureCont
 
 func (b *FakeBackend) ProjectCatalog(ctx context.Context, refresh, retry, direct bool) (InnerResult[core.ProjectCatalogView, PreflightFailureController], error) {
 	if b.controllerAnswer == nil {
+		if b.projectCatalog != nil {
+			return InnerOk[core.ProjectCatalogView, PreflightFailureController](*b.projectCatalog), nil
+		}
 		return b.SubagentBackendDefaults.ProjectCatalog(ctx, refresh, retry, direct)
 	}
 	return fakeControllerAnswer(b.controllerAnswer, direct, core.ProjectCatalogView{})

@@ -28,6 +28,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -1665,7 +1666,8 @@ func TestBrowserTranscriptPreservesRowsIsUtf8SafeAndSupportsDeltas(t *testing.T)
 	if full.Entries[0].Lines[0] != "line 0" {
 		t.Fatalf("first line %q", full.Entries[0].Lines[0])
 	}
-	truncated := last.Lines[0]
+	// Clipped as the conversation route sends it to an English reader.
+	truncated := last.WordedIn(l10n.For(l10n.English)).Lines[0]
 	if !strings.HasSuffix(truncated, "… [truncated]") {
 		t.Fatalf("truncated %q", truncated)
 	}
