@@ -344,7 +344,8 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
         profile_id: profileId || null,
         target_template_id: targetId || null,
         ...(subagents ? { subagents } : {}),
-        clear_resource_allocation: !kept && (destinationKind !== 'container' || clearAllocation),
+        // A target without container sizing takes no size, so the saved one is cleared rather than kept.
+        clear_resource_allocation: destinationKind !== 'container' || (!kept && clearAllocation),
         // Null keeps the session's saved directories, so an emptied list is sent as one.
         additional_mounts: bareDestination ? null : mounts.map(serializeAdditionalMount),
         // Null would also mean the saved size, which can differ from the size of the environment a sub-agent keeps.

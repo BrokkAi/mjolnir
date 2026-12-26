@@ -846,9 +846,10 @@ describe('move session', () => {
   // preparation compares its request with the environment it runs in, not with
   // the settings saved for a later container.
   it.each([
-    ['container', 't1', { kind: 'container' as const, cpus: 2, memory_bytes: 8 * GIB }],
-    ['Nitro', 'nitro', undefined],
-  ])('keeps the target, size and attached directories of a sub-agent on a %s target', async (_kind, targetId, applied) => {
+    ['container', 't1', { kind: 'container' as const, cpus: 2, memory_bytes: 8 * GIB }, false],
+    // A Nitro environment has no size, and naming none would ask for the saved one.
+    ['Nitro', 'nitro', undefined, true],
+  ])('keeps the target, size and attached directories of a sub-agent on a %s target', async (_kind, targetId, applied, clear) => {
     const row = liveRow('s1', {
       ...SESSION,
       target_id: targetId,
@@ -893,7 +894,7 @@ describe('move session', () => {
       session_id: 's1',
       profile_id: 'p1',
       target_template_id: targetId,
-      clear_resource_allocation: false,
+      clear_resource_allocation: clear,
       additional_mounts: SESSION.additional_mounts,
       resource_allocation: applied ?? null,
       skip_keep_paths: [],
