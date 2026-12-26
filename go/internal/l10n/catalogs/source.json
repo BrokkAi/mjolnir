@@ -2570,6 +2570,11 @@
         "internal/core/elicitation.go"
       ]
     },
+    "%s\n    %s": {
+      "in": [
+        "internal/review/review.go"
+      ]
+    },
     "%s\n%s": {
       "in": [
         "internal/client/transcript.go",
@@ -30226,12 +30231,22 @@
         "internal/review/review.go"
       ]
     },
+    "…[finding truncated]…": {
+      "in": [
+        "internal/reviewhost/review_host_override_push.go"
+      ]
+    },
     "…[head commit truncated]…": {
       "in": [
         "internal/review/review.go"
       ]
     },
     "…[overridden findings truncated]…": {
+      "in": [
+        "internal/reviewhost/review_host_override_push.go"
+      ]
+    },
+    "…[override reason truncated]…": {
       "in": [
         "internal/reviewhost/review_host_override_push.go"
       ]

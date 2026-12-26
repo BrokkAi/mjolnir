@@ -117,9 +117,9 @@ func TestGoldenMailboxBrowserTranscript(t *testing.T) {
 	// Since the list kept its words too, its labels and the line that says
 	// it was cut are worded as well.
 	listed := l10n.Msg("Before-push review override requested by the agent. The agent declined to fix these findings:\n%s\nOverridden synthesis (review %s):\n%s\nRepositories:\n%s",
-		review.DeclinedNotice([]core.ReviewOverride{
-			{Finding: "[P2] Keep the existing mailbox ordering\nacross a live update", Reason: "The current order is intentional."},
-			{Finding: "[P3] 支持 Unicode and <script>literal text</script>", Reason: "This is outside the requested scope."},
+		review.DeclinedNotice([]review.Declined{
+			{Finding: review.Bounded{Head: "[P2] Keep the existing mailbox ordering\nacross a live update"}, Reason: review.Bounded{Head: "The current order is intentional."}},
+			{Finding: review.Bounded{Head: "[P3] 支持 Unicode and <script>literal text</script>"}, Reason: review.Bounded{Head: "This is outside the requested scope."}},
 		}, 168),
 		"review-19", "Review findings.", "/workspace/mjolnir: abc123..def456 (tree 789abc)\n")
 	listedNotice := core.ChatEntryPlain(6, core.ChatRoleSystem, listed.English())
