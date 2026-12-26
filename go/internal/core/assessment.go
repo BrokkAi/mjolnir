@@ -528,15 +528,34 @@ const MaxMessages = 256
 const trimMiddleMarkerSuffix = " bytes omitted from the middle of this message ...]\n"
 
 // TrimMiddle keeps the first MessageHeadBytes and last MessageTailBytes of a
-// long message, with the omitted byte count in between.
+// long message, with the omitted byte count in between: the bytes of text
+// the result does not show.
 func TrimMiddle(text string) string {
 	if len(text) <= MessageHeadBytes+MessageTailBytes {
 		return text
 	}
 	headEnd := agentFloorCharBoundary(text, MessageHeadBytes)
-	tailStart := agentCeilCharBoundary(text, len(text)-MessageTailBytes)
+	tail := trimmedTail(text)
 	return fmt.Sprintf("%s\n[... %d%s%s",
-		text[:headEnd], tailStart-headEnd, trimMiddleMarkerSuffix, text[tailStart:])
+		text[:headEnd], len(text)-headEnd-len(tail), trimMiddleMarkerSuffix, tail)
+}
+
+// trimmedTail is the tail a trim keeps of text, which starts outside any
+// escape sequence. The marker's line break ends a sequence the head leaves
+// open, so a tail cut inside one would draw the rest of its payload. The tail
+// therefore starts with the introducer of the sequence open at the cut
+// (trailingOpenEscape), and what follows reads as it did in text. It is the
+// longest such tail of at most MessageTailBytes; the introducer is at most
+// two bytes, so one always fits.
+func trimmedTail(text string) string {
+	start := agentCeilCharBoundary(text, max(len(text)-MessageTailBytes, 0))
+	open := trailingOpenEscape(text[:start])
+	for len(open)+len(text)-start > MessageTailBytes {
+		next := agentCeilCharBoundary(text, start+1)
+		open = trailingOpenEscape(open + text[start:next])
+		start = next
+	}
+	return open + text[start:]
 }
 
 func appendTrimmed(existing *string, delta string) {
@@ -570,15 +589,15 @@ func appendTrimmed(existing *string, delta string) {
 		tailStart := countEnd + len(trimMiddleMarkerSuffix)
 		if countText != "" && assessmentAllASCIIDigits(countText) && len(*existing)-tailStart <= MessageTailBytes {
 			if previousOmitted, err := strconv.ParseUint(countText, 10, 64); err == nil {
+				// The kept tail reads from the start as the text did at that
+				// point, so the tail of tail and delta is the tail of the
+				// whole text, and the bytes it no longer shows add to the
+				// count.
 				tailBuffer := (*existing)[tailStart:] + delta
-				tailLimit := len(tailBuffer) - MessageTailBytes
-				if tailLimit < 0 {
-					tailLimit = 0
-				}
-				dropBytes := agentCeilCharBoundary(tailBuffer, tailLimit)
-				newOmitted := SaturatingAddUint64(previousOmitted, uint64(dropBytes))
+				tail := trimmedTail(tailBuffer)
+				newOmitted := SaturatingAddUint64(previousOmitted, uint64(len(tailBuffer)-len(tail)))
 				*existing = fmt.Sprintf("%s\n[... %d%s%s",
-					(*existing)[:headEnd], newOmitted, trimMiddleMarkerSuffix, tailBuffer[dropBytes:])
+					(*existing)[:headEnd], newOmitted, trimMiddleMarkerSuffix, tail)
 				return
 			}
 		}
