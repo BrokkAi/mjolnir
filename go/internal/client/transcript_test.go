@@ -1123,3 +1123,18 @@ func TestInlineToolProjectionLoadsCompactedOutputForPreview(t *testing.T) {
 		t.Fatalf("compacted preview = %+v", preview)
 	}
 }
+
+// The browser draws history text as the server sends it, so the history
+// entries remove the escape sequences, controls and bidirectional marks in an
+// agent's reply and thoughts, which the transcript keeps.
+func TestHistoryStripsDisplayControlsFromAgentText(t *testing.T) {
+	chunks := []json.RawMessage{transcriptEncode(t, map[string]any{"content": map[string]string{"type": "text", "text": "abc\u202etxt.exe \x1b[31mred\x1b[0m\u0085 bell\x07"}})}
+	page := core.TranscriptHistoryPage{Items: []*core.TranscriptItem{
+		transcriptItem(1, core.TranscriptBodyAgent{Chunks: chunks}),
+		transcriptItem(2, core.TranscriptBodyThought{Chunks: chunks}),
+	}}
+	history := HistoryEntries(&page, l10n.Localizer{})
+	if len(history) != 2 || history[0].Text != "abctxt.exe red bell" || history[1].Text != "abctxt.exe red bell" {
+		t.Fatalf("history with display controls: %#v", history)
+	}
+}

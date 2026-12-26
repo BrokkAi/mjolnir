@@ -847,7 +847,7 @@ func (q *quotaWait) wait(ctx context.Context) error {
 // for capabilities.
 func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (core.Config, core.LaunchSite, error) {
 	config, record, found := a.exports.CandidatePlacement(host)
-	if host == (server.CandidateHost{}) {
+	if host.SessionID == "" && host.TargetTemplateID == "" {
 		return config, core.ProfileOnlySite(core.ThisMachineOS()), nil
 	}
 	site, err := resolveCandidateSite(host, record, found, &config)
@@ -937,6 +937,9 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		harness   core.HarnessKind
 		profile   core.HarnessProfile
 	}
+	bundle := host.Bundle(&placing)
+	var workspaceErr error
+	refusedCount := 0
 	eligible := make([]profileKind, 0, len(ids))
 	var unavailable []profileReason
 	var toCheck []pendingCheck
@@ -955,6 +958,12 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 		defer a.rejectedLogins.Unlock()
 		for _, id := range ids {
 			profileID, harness := id.V0, id.V1
+			if words, refused := core.WorkspaceLaunchRefusal(harness, bundle, host.HasAdditionalMounts); refused {
+				workspaceErr = core.RefusalUnusableMsg(words)
+				refusedCount++
+				unavailable = append(unavailable, profileReason{profileID, words.English()})
+				continue
+			}
 			if reason, found := rejected.Refusal(profileID); found {
 				unavailable = append(unavailable, profileReason{profileID, reason})
 				continue
@@ -973,6 +982,9 @@ func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.Can
 			toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
 		}
 	}()
+	if workspaceErr != nil && refusedCount == len(ids) {
+		return nil, nil, workspaceErr
+	}
 	type checkedProfile struct {
 		profileID string
 		harness   core.HarnessKind

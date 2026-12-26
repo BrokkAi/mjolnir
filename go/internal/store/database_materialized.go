@@ -602,11 +602,7 @@ func lastMaterializedAgentMessageIn(connection Queryer, sessionID string, afterP
 	if !ok {
 		return 0, "", false, nil
 	}
-	text := core.MaterializedChunksText(agent.Chunks)
-	if isRustBlank(text) {
-		return 0, "", false, nil
-	}
-	return item.Position, text, true, nil
+	return item.Position, core.MaterializedChunksText(agent.Chunks), true, nil
 }
 
 // scanStoredTranscriptItem reads the stable_id, position,
@@ -646,8 +642,13 @@ func queryStoredTranscriptItems(connection Queryer, sessionID string, query stri
 	return items, nil
 }
 
+// lastMaterializedAgentItemIn is the newest transcript item in the span that
+// carries content chunks with text. SQL keeps items with a nonblank text chunk; an agent message whose text
+// draws nothing (only an escape sequence or bidirectional marks) is passed
+// over here, as the worker's local report passes it over, so it never hides
+// the reply before it.
 func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosition uint64, throughPosition *uint64, throughOrdinal *uint64) (*core.TranscriptItem, error) {
-	item, err := scanStoredTranscriptItem(connection.QueryRow(`SELECT stable_id, position, latest_content_event_ordinal, created_at_ms, last_changed_at_ms, body_json
+	rows, err := connection.Query(`SELECT stable_id, position, latest_content_event_ordinal, created_at_ms, last_changed_at_ms, body_json
              FROM materialized_transcript_items
              WHERE session_id = ?1
                AND position > ?2
@@ -670,12 +671,22 @@ func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosi
                          OR trim(coalesce(json_extract(chunk.value, '$.content.text'), '')) <> ''
                      )
                )
-             ORDER BY position DESC, stable_id DESC
-             LIMIT 1`, sessionID, afterPosition, throughPosition, throughOrdinal).Scan, sessionID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+             ORDER BY position DESC, stable_id DESC`, sessionID, afterPosition, throughPosition, throughOrdinal)
+	if err != nil {
+		return nil, err
 	}
-	return item, err
+	defer rows.Close()
+	for rows.Next() {
+		item, err := scanStoredTranscriptItem(rows.Scan, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if agent, ok := item.Body.(core.TranscriptBodyAgent); ok && core.VisibleTextBlank(core.MaterializedChunksText(agent.Chunks)) {
+			continue
+		}
+		return item, nil
+	}
+	return nil, rows.Err()
 }
 
 // MaterializedTurnState is the execution state, the running turn, and the

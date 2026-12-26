@@ -20,6 +20,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ProjectMemoryTurnSnapshotResult is the worker's turn Snapshot outcome,
@@ -1902,7 +1903,7 @@ func (c *RelayClient) ReadPendingElicitation(ctx context.Context, elicitationID 
 	return nil, errors.New("relay returned an unexpected pending question response")
 }
 
-func (c *RelayClient) SetAdoptionWaitProgress(progress *async.WatchSender[*[]string]) {
+func (c *RelayClient) SetAdoptionWaitProgress(progress *async.WatchSender[*[]l10n.Message]) {
 	c.adoptionWaitProgress = progress
 }
 

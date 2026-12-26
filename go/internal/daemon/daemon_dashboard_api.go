@@ -59,7 +59,11 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	}
 	config := current.config
 	var destination core.TargetTemplate
-	var destinationID string
+	host := server.CandidateHost{}
+	if request.MoveSessionID == nil {
+		host.BundleID = request.BundleID
+		host.HasAdditionalMounts = request.HasAdditionalMounts
+	}
 	if request.TargetTemplateID != nil {
 		id := *request.TargetTemplateID
 		target, configured := config.Targets[id]
@@ -67,7 +71,12 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			return "", fmt.Errorf("target %s is no longer configured", id)
 		}
 		destination = target
-		destinationID = id
+		host.TargetTemplateID = id
+		// A bare target opens one folder: no bundle and no attached
+		// directories, as registration has it.
+		if core.IsBareProjectTarget(target) {
+			host.BundleID, host.HasAdditionalMounts = "", false
+		}
 	}
 	// profileUsableAtTarget: a new session's profile drawn before its target
 	// was chosen is checked again there, as its launch will be: its harness
@@ -75,6 +84,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	// example with a key spelled the way that system reads it. It reads the
 	// profile's home.
 	profileUsableAtTarget := func(id string, profile core.HarnessProfile) (bool, error) {
+		if _, refused := core.WorkspaceLaunchRefusal(profile.Kind, host.Bundle(&config), host.HasAdditionalMounts); refused {
+			return false, nil
+		}
 		if destination == nil {
 			return true, nil
 		}
@@ -146,9 +158,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 	if err != nil {
 		return "", err
 	}
-	selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, nil, destinationID)
+	selected, err := server.ResolveProviderSessionSelection(ctx, backend, &config, request.Provider, nil, host)
 	if err != nil {
-		return "", errors.New(apiFailureMessage(err))
+		return "", err
 	}
 	// Browsing the remaining pages must not hold quota headroom.
 	selected.Reservation.Release()

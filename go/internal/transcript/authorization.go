@@ -86,7 +86,7 @@ func EvidenceFromItems(items iter.Seq2[*core.TranscriptItem, error]) (core.Conti
 				break
 			}
 			text = core.MaterializedChunksText(body.Chunks)
-			if strings.TrimSpace(text) == "" {
+			if core.VisibleTextBlank(text) {
 				continue
 			}
 			if assistantHistoryOmitted || assistantBytes+len(text) > core.AssistantBytes {
