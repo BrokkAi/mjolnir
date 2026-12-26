@@ -1441,32 +1441,39 @@ func TestALaunchFailureNamesWhereMjolnirFoundTheRejectedKey(t *testing.T) {
 		{"a target entry naming a secret", core.HarnessKindMcode, nil, nil, nil, map[string]string{"MINIMAX_API_KEY": "secret:TARGET_SECRET", "OTHER": "literal"},
 			"Update secret TARGET_SECRET in Mjolnir's secrets file, SECRETS. Then retry the launch."},
 		{"a Claude token read from Mjolnir's environment", core.HarnessKindClaude, nil, map[string]string{"PROXY_KEY": "s3cret-process"}, map[string]string{"ANTHROPIC_API_KEY": "env:PROXY_KEY"}, nil,
-			"If the launch uses ANTHROPIC_API_KEY, refresh PROXY_KEY in the environment Mjolnir started with and run `mj daemon restart`. For a stored login"},
+			"If the launch uses ANTHROPIC_API_KEY, refresh PROXY_KEY in the environment Mjolnir started with and run `mj daemon restart`. For a stored login, run `mj login --profile p`. For a stored setup token, run `mj login --profile p --setup-token`"},
+		{"a Grok login", core.HarnessKindGrok, nil, nil, nil, nil, "Run `mj login --profile p`"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
-			for name, text := range tc.files {
-				if err := os.WriteFile(filepath.Join(home, name), []byte(text), 0o600); err != nil {
-					t.Fatal(err)
+		for _, instance := range []string{"", "work"} {
+			t.Run(tc.name+"/"+instance, func(t *testing.T) {
+				t.Setenv("MJ_INSTANCE", instance)
+				home := t.TempDir()
+				for name, text := range tc.files {
+					if err := os.WriteFile(filepath.Join(home, name), []byte(text), 0o600); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-			resolver := core.SecretResolverFixed(tc.process, secrets)
-			got := core.WithSecretResolver(resolver, func() string {
-				profile := core.NewHarnessProfile(tc.kind, home)
-				profile.Environment = environment(tc.profile)
-				profile.InheritProviderKey()
-				config := core.DefaultConfig()
-				config.Profiles = map[string]core.HarnessProfile{"p": profile}
-				config.Targets = map[string]core.TargetTemplate{"box": core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
-					Image: "example.test/dev:1", Environment: environment(tc.target)}}}
-				session := &core.SessionRecord{LastProfile: "p", HarnessKind: profile.Kind, TargetTemplateID: "box"}
-				return launchFailureText(&config, session, "create ACP session: 401 authentication_error", "retry the launch")
+				resolver := core.SecretResolverFixed(tc.process, secrets)
+				got := core.WithSecretResolver(resolver, func() string {
+					profile := core.NewHarnessProfile(tc.kind, home)
+					profile.Environment = environment(tc.profile)
+					profile.InheritProviderKey()
+					config := core.DefaultConfig()
+					config.Profiles = map[string]core.HarnessProfile{"p": profile}
+					config.Targets = map[string]core.TargetTemplate{"box": core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+						Image: "example.test/dev:1", Environment: environment(tc.target)}}}
+					session := &core.SessionRecord{LastProfile: "p", HarnessKind: profile.Kind, TargetTemplateID: "box"}
+					return launchFailureText(&config, session, "create ACP session: 401 authentication_error", "retry the launch")
+				})
+				want := strings.NewReplacer("HOME", home, "SECRETS", core.SecretsPath()).Replace(tc.want)
+				if instance != "" {
+					want = strings.ReplaceAll(want, "`mj ", "`mj --instance work ")
+				}
+				if !strings.Contains(got, want) || strings.Contains(got, "s3cret") {
+					t.Fatalf("got %s\nwant %s", got, want)
+				}
 			})
-			want := strings.NewReplacer("HOME", home, "SECRETS", core.SecretsPath()).Replace(tc.want)
-			if !strings.Contains(got, want) || strings.Contains(got, "s3cret") {
-				t.Fatalf("got %s\nwant %s", got, want)
-			}
-		})
+		}
 	}
 }
 

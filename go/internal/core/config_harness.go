@@ -3218,8 +3218,8 @@ func (h *HarnessProfile) resolveDshKey() {
 	// Whether the profile's own entry is a key depends on the session's host.
 	if accountSignedIn {
 		problems = append(problems, l10n.NewError(
-			"DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `mj daemon restart`",
-			home, envKey))
+			"DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `%s`",
+			home, envKey, MjCommand("daemon restart")))
 	}
 	if len(problems) > 0 {
 		h.Environment.explainUnsupplied(envKey, joinedReasons(problems))
@@ -3305,16 +3305,16 @@ func (h HarnessProfile) ready(id string, site LaunchSite) error {
 			}
 		}
 		if h.Kind == HarnessKindVibe {
-			return l10n.NewError("Vibe needs %[1]s. Run `mj login --profile %[2]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]", envKey, id)
+			return l10n.NewError("Vibe needs %[1]s. Run `%[3]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]", envKey, id, MjCommand("login --profile "+id))
 		}
 		if h.Kind == HarnessKindDsh {
 			return l10n.NewError(
-				"DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `mj daemon restart`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]",
-				envKey, filepath.Join(h.Home, dshCredentialsFile), filepath.Join(h.Home, dshDotenvFile), id)
+				"DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `%[5]s`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]",
+				envKey, filepath.Join(h.Home, dshCredentialsFile), filepath.Join(h.Home, dshDotenvFile), id, MjCommand("daemon restart"))
 		}
 		return l10n.NewError(
-			"%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `mj daemon restart`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]",
-			source, envKey, id)
+			"%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `%[4]s`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]",
+			source, envKey, id, MjCommand("daemon restart"))
 	}
 	if h.GuardianReviewModel != nil && (provider == nil || provider.Custom() == nil) {
 		return l10n.NewError(
@@ -3784,5 +3784,5 @@ func (h HarnessProfile) missingNativeLogin(id string, site LaunchSite) error {
 	if !NativeLoginMissing(custody, filePresent, suppliesKey) {
 		return nil
 	}
-	return l10n.NewError("Codex login file auth.json is missing; run `mj login --profile %s`", id)
+	return l10n.NewError("Codex login file auth.json is missing; run `%s`", MjCommand("login --profile "+id))
 }
