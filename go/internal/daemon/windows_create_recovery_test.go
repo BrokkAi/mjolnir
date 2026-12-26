@@ -104,9 +104,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-					if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-						t.Fatal(err)
-					}
+					core.InstallScriptOnlyFake(bin, "ssh", script)
 					source := filepath.Join(root, "hel.exe")
 					if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 						t.Fatal(err)
@@ -425,9 +423,7 @@ func TestWindowsRetryValidatesBeforeHostAndRefusesUnpreparedDestination(t *testi
 	t.Setenv("MJ_TEST_RETRY_SSH", marker)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	ssh := "#!/bin/sh\nprintf called > \"$MJ_TEST_RETRY_SSH\"\nprintf 'MJOLNIR-SSH-SESSION-STARTED\\nAMD64\\n'\n"
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(ssh), 0700); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallScriptOnlyFake(bin, "ssh", ssh)
 	workerstaging.PinnedWorkerBinarySources.Set(&workerstaging.WorkerBinarySourceSnapshot{Entries: map[workerstaging.WorkerBinarySourceKey]workerstaging.WorkerBinarySourceResult{}})
 	config := core.DefaultConfig()
 	config.Targets["winbox"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "new.test", Os: core.SshHostOsWindows}, Permissions: core.PermissionModeGuardian, WorkspacePrefix: ".local/share/hel/workspaces"}
@@ -526,9 +522,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallScriptOnlyFake(bin, "ssh", script)
 	source := filepath.Join(root, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -721,9 +715,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallScriptOnlyFake(bin, "ssh", script)
 	source := filepath.Join(root, "hel.exe")
 	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 		t.Fatal(err)
@@ -861,9 +853,7 @@ case "$*" in
  *) exit 0;;
 esac
 `
-			if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte(script), 0700); err != nil {
-				t.Fatal(err)
-			}
+			core.InstallScriptOnlyFake(bin, "ssh", script)
 			source := filepath.Join(root, "hel.exe")
 			if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
 				t.Fatal(err)
@@ -1149,9 +1139,7 @@ func TestFreshWindowsCreateRejectsMalformedProjectBeforeHostContact(t *testing.T
 	if err := os.MkdirAll(bin, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\n: > \"$MJ_TEST_INVALID_PROJECT_CONTACT\"\nexit 1\n"), 0700); err != nil {
-		t.Fatal(err)
-	}
+	core.InstallScriptOnlyFake(bin, "ssh", "#!/bin/sh\n: > \"$MJ_TEST_INVALID_PROJECT_CONTACT\"\nexit 1\n")
 	marker := filepath.Join(root, "contact")
 	t.Setenv("MJ_TEST_INVALID_PROJECT_CONTACT", marker)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

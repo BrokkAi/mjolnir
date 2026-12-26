@@ -5997,17 +5997,18 @@ func awaitLiveBaseline(relay *RelayCell, frames <-chan connectionFrame, envelope
 	seen := false
 	for {
 		releases.BorrowAndUpdate()
-		var blockers []string
+		var words []l10n.Message
 		relay.Read(func(observer *DurableRelay) {
-			blockers = observer.adoptionBlockers()
+			words = observer.adoptionBlockers()
 		})
+		blockers := englishBlockers(words)
 		if !seen || !slices.Equal(previous, blockers) {
 			if len(blockers) > 0 {
 				response := core.RelayResponseEnvelope{
 					RequestID:       envelope.RequestID,
 					ProtocolVersion: envelope.ProtocolVersion,
 					Body: core.RelayResponseBodyOk{Payload: core.RelayResponsePayloadLiveBaselineWaiting{
-						Blockers: slices.Clone(blockers),
+						Blockers: blockers, Words: words,
 					}},
 				}
 				if err := writeLoggedResponse(writer, &response, sessionID, "live_baseline_waiting"); err != nil {

@@ -1293,7 +1293,7 @@ func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *test
 		},
 	}
 
-	selected, err := ResolveProviderSessionSelection(context.Background(), backend, &config, core.QuotaProviderAnthropic{}, nil, "")
+	selected, err := ResolveProviderSessionSelection(context.Background(), backend, &config, core.QuotaProviderAnthropic{}, nil, CandidateHost{})
 	if err != nil {
 		t.Fatalf("Anthropic should pick the non-exhausted Claude profile: %v", err)
 	}
@@ -1302,7 +1302,7 @@ func TestResolveProviderSessionSelectionFiltersToProviderAndLoadBalances(t *test
 	}
 	selected.Reservation.Release()
 
-	_, err = ResolveProviderSessionSelection(context.Background(), backend, &config, core.QuotaProviderGoogle{}, nil, "")
+	_, err = ResolveProviderSessionSelection(context.Background(), backend, &config, core.QuotaProviderGoogle{}, nil, CandidateHost{})
 	if err == nil {
 		t.Fatal("provider with no enabled profiles must fail")
 	}
@@ -1321,7 +1321,7 @@ func TestResolveProviderSessionSelectionHonorsTheSelectedTarget(t *testing.T) {
 	agy.Harness = core.HarnessKindAntigravity
 	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{agy}}}
 
-	selected, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil, "")
+	selected, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil, CandidateHost{})
 	if err != nil || selected.ProfileID != "agy" {
 		t.Fatalf("selection = %+v, %v; want agy", selected, err)
 	}
@@ -1329,7 +1329,7 @@ func TestResolveProviderSessionSelectionHonorsTheSelectedTarget(t *testing.T) {
 
 	windows := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win.test", Os: core.SshHostOsWindows}}
 	config.Targets["windows"] = windows
-	if _, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil, "windows"); err == nil {
+	if _, err := ResolveProviderSessionSelection(t.Context(), backend, &config, provider, nil, CandidateHost{TargetTemplateID: "windows"}); err == nil {
 		t.Fatal("provider selection chose Antigravity for a Windows target")
 	} else if message := selectionRefusal(t, err); !strings.Contains(message, "Windows") {
 		t.Fatalf("refusal = %q, want the target refusal", message)
@@ -1454,29 +1454,29 @@ func TestCopiedPlacementUsesCurrentProviderAndFallsBack(t *testing.T) {
 	}
 	for _, tc := range []struct{ model, want string }{{"anthropic/a", "claude"}, {"moonshot/a", "kimi"}} {
 		write(tc.model)
-		selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, "")
+		selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, CandidateHost{})
 		if err != nil || notice != nil || selected.ProfileID != tc.want {
 			t.Fatalf("%s: selection=%+v notice=%v err=%v", tc.model, selected, notice, err)
 		}
 		selected.Reservation.Release()
 	}
 	write("google/a")
-	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, "")
+	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, CandidateHost{})
 	if err != nil || notice == nil || !strings.Contains(notice.English(), "Google") {
 		t.Fatalf("fallback: %v %v", notice, err)
 	}
 	selected.Reservation.Release()
-	selected, notice, err = ResolveCopiedSessionPlacement(t.Context(), backend, &config, "missing", nil, "")
+	selected, notice, err = ResolveCopiedSessionPlacement(t.Context(), backend, &config, "missing", nil, CandidateHost{})
 	if err != nil || notice == nil || !strings.Contains(notice.English(), "no longer configured") {
 		t.Fatalf("missing: %v %v", notice, err)
 	}
 	selected.Reservation.Release()
 	backend.candidates.Offered = nil
-	_, _, err = ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, "")
+	_, _, err = ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, CandidateHost{})
 	if err == nil || !strings.Contains(err.Error(), "Enable a profile") {
 		t.Fatalf("unactionable refusal: %v", err)
 	}
-	_, _, err = ResolveCopiedSessionPlacement(t.Context(), copiedFailBackend{backend}, &config, "source", nil, "")
+	_, _, err = ResolveCopiedSessionPlacement(t.Context(), copiedFailBackend{backend}, &config, "source", nil, CandidateHost{})
 	if err == nil || !strings.Contains(err.Error(), "discovery failed") {
 		t.Fatalf("infrastructure failure lost: %v", err)
 	}
@@ -1492,7 +1492,7 @@ func TestCopiedPlacementKeepsProviderWhenDelegationUnavailable(t *testing.T) {
 	claude.Harness = core.HarnessKindClaude
 	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{kimi, claude}}}
 	policy := core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
-	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "kimi", &policy, "")
+	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "kimi", &policy, CandidateHost{})
 	if err != nil || selected.ProfileID != "kimi" || notice != nil {
 		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
 	}
@@ -1513,7 +1513,7 @@ func TestCopiedPlacementWidensPastExhaustedNativeProfiles(t *testing.T) {
 	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{claude, antigravity}}}
 	for _, mode := range []core.SubagentPolicyMode{core.SubagentPolicyNative, core.SubagentPolicyMjolnir} {
 		policy := core.SubagentPolicy{Mode: mode}
-		selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "claude", &policy, "")
+		selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "claude", &policy, CandidateHost{})
 		if err != nil || selected.ProfileID != "antigravity" || notice == nil {
 			t.Fatalf("%s: selection=%+v notice=%v err=%v", mode, selected, notice, err)
 		}
@@ -1532,7 +1532,7 @@ func TestCopiedPlacementRefusesActionablyWhenEveryProfileIsUnavailable(t *testin
 		Message:     "no configured profile is available: claude (its login file is missing)",
 	}}
 	policy := core.SubagentPolicy{Mode: core.SubagentPolicyNative}
-	_, _, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "claude", &policy, "")
+	_, _, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "claude", &policy, CandidateHost{})
 	var failure *ApiFailure
 	if !errors.As(err, &failure) || failure.Status != http.StatusConflict ||
 		!strings.Contains(failure.Message, "No profile can start the session now") ||
@@ -1559,7 +1559,7 @@ func TestCopiedPlacementTreatsAnUnreadableProviderAsUnresolved(t *testing.T) {
 	sibling := profileCandidate("codex-also-broken", percentLeft(100), "model")
 	sibling.Harness = core.HarnessKindCodex
 	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{sibling}}}
-	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "codex-broken", nil, "")
+	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "codex-broken", nil, CandidateHost{})
 	if err != nil || notice == nil || !strings.Contains(notice.English(), "provider of profile codex-broken could not be determined") {
 		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
 	}
@@ -1584,7 +1584,7 @@ func TestCopiedPlacementLeavesOutProfilesTheTargetCannotLaunch(t *testing.T) {
 	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{antigravity, codex}}}
 	for range 20 {
 		// The source is gone, so the copy draws from every enabled profile.
-		selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "removed", nil, "windows")
+		selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "removed", nil, CandidateHost{TargetTemplateID: "windows"})
 		if err != nil || selected.ProfileID != "codex" || notice == nil {
 			t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
 		}
@@ -1592,7 +1592,7 @@ func TestCopiedPlacementLeavesOutProfilesTheTargetCannotLaunch(t *testing.T) {
 	}
 	// The source's own provider holds only the profile the target cannot
 	// launch, so the copy leaves the provider and says why.
-	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "antigravity", nil, "windows")
+	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "antigravity", nil, CandidateHost{TargetTemplateID: "windows"})
 	if err != nil || selected.ProfileID != "codex" || notice == nil || !strings.Contains(notice.English(), "not yet supported on Windows") {
 		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
 	}
@@ -1614,7 +1614,7 @@ func TestCopiedOpenCodePlacementTreatsUnreadableProviderAsUnresolved(t *testing.
 	candidate := profileCandidate("sibling", percentLeft(100), "model")
 	candidate.Harness = core.HarnessKindOpenCode
 	backend := &fakeSelectionBackend{candidates: accounts.SubagentCandidates{Offered: []accounts.SubagentCandidate{candidate}}}
-	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, "")
+	selected, notice, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", nil, CandidateHost{})
 	if err != nil || selected.ProfileID != "sibling" || notice == nil || !strings.Contains(notice.English(), "provider of profile source could not be determined") {
 		t.Fatalf("selection=%+v notice=%v err=%v", selected, notice, err)
 	}
@@ -1644,7 +1644,7 @@ func TestCopiedPlacementLoadsCandidatesOnceAcrossWidening(t *testing.T) {
 		},
 	}
 	policy := &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
-	if _, _, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", policy, ""); err == nil {
+	if _, _, err := ResolveCopiedSessionPlacement(t.Context(), backend, &config, "source", policy, CandidateHost{}); err == nil {
 		t.Fatal("expected conflict when every profile is unavailable")
 	}
 	if backend.calls != 1 {
