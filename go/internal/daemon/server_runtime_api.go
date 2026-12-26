@@ -4908,18 +4908,20 @@ func shouldStageControlWorker(executor core.CommandExecutor, locator *core.Targe
 	return unavailable, err
 }
 
-// Install a current GitHub token on a session, through its live actor when
-// one is attached and directly in its worker root otherwise.
+// Make a session hold token, or no token when it is nil, through its live
+// actor when one is attached and directly in its worker root otherwise. The
+// caller holds the session's delivery turn.
 //
 // A session in `Error` keeps its target and worker root; an export such as a
-// branch push must still be able to authenticate there.
-func installRenewedSessionGithubToken(ctx context.Context, sessions *client.SessionControl, sessionID string, layout *controller.SessionExportLayout, token string) error {
+// branch push must still be able to authenticate there, and must not
+// authenticate with a token the session should no longer hold.
+func deliverSessionGithubToken(ctx context.Context, sessions *client.SessionControl, sessionID string, layout *controller.SessionExportLayout, token *string, stager targets.ControlWorkerStager) error {
 	handle, err := sessions.FindSession(ctx, sessionID)
 	if err != nil {
 		return server.ExportErrorFailed{Err: err}
 	}
 	if handle != nil {
-		if err := handle.InstallGithubToken(ctx, token); err != nil {
+		if err := handle.SyncGithubToken(ctx, token); err != nil {
 			return server.ExportErrorFailed{Err: err}
 		}
 		return nil
@@ -4929,9 +4931,16 @@ func installRenewedSessionGithubToken(ctx context.Context, sessions *client.Sess
 		return server.ExportErrorFailed{Err: err}
 	}
 	locator := layout.Backend
-	_, err = exportBlocking(ctx, "write the session GitHub token", func() (struct{}, error) {
+	purpose := "write the session GitHub token"
+	if token == nil {
+		purpose = "remove the session GitHub token"
+	}
+	_, err = exportBlocking(ctx, purpose, func() (struct{}, error) {
 		executor := core.CancellableProcessExecutorWithTimeout(exportTimeout).WithCancellation(ctx)
-		return struct{}{}, workerstaging.WriteSessionGithubToken(token, executor, &locator, root)
+		if token == nil {
+			return struct{}{}, targets.OperationsFor(&locator, stager).RemoveWorkerRootFile(executor, root, "github-token", purpose)
+		}
+		return struct{}{}, workerstaging.WriteSessionGithubToken(*token, executor, &locator, root)
 	})
 	return err
 }
@@ -6733,15 +6742,19 @@ func (a *ApiBackend) writeFile(ctx context.Context, sessionID string, path strin
 }
 
 // refreshSessionGithubToken gives the session the token it should hold now,
-// as credential sync would, so a push does not use a copy that sync last
-// wrote: a session with no live actor never receives another, and a live one
-// may push before the next sync pass.
-func (a *ApiBackend) refreshSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout) error {
-	token, err := sessionruntime.CurrentSessionGithubToken(ctx, sessionID)
-	if err != nil || token == nil {
+// or removes its copy when it should hold none, so a push does not use a copy
+// that sync last wrote: a session with no live actor never receives another,
+// and a live one may push before the next sync pass. The token is resolved
+// afresh and delivered in the session's delivery turn, the one a sync pass
+// takes, so a pass that read the previous token cannot overwrite it.
+func (a *ApiBackend) refreshSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, stager targets.ControlWorkerStager) error {
+	config, err := core.ConfigLoad()
+	if err != nil {
 		return err
 	}
-	return installRenewedSessionGithubToken(ctx, &a.sessions, sessionID, layout, *token)
+	return a.rejectedLogins.DeliverGithubToken(ctx, sessionID, config.Github, func(ctx context.Context, token *string) error {
+		return deliverSessionGithubToken(ctx, &a.sessions, sessionID, layout, token, stager)
+	})
 }
 
 // Rust: `SubagentBackend::push_branch`.
@@ -6772,7 +6785,7 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 	// credential-free session never holds a token.
 	var refreshErr error
 	if found && !record.NoGithubCredentials {
-		refreshErr = a.refreshSessionGithubToken(ctx, sessionID, &layout)
+		refreshErr = a.refreshSessionGithubToken(ctx, sessionID, &layout, stager)
 		if err := ctx.Err(); err != nil {
 			return server.PushedBranch{}, server.ExportErrorFailed{Err: err}
 		}

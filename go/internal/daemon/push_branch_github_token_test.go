@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -21,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -153,7 +155,7 @@ esac
 			liveMust(t, os.WriteFile(stdin, nil, 0o600))
 			github.minted = 0
 
-			backend := ApiBackend{sessions: client.NewSessionControl(noActorBackend{}), exports: stoppedExports{record: session}}
+			backend := ApiBackend{sessions: client.NewSessionControl(noActorBackend{}), exports: stoppedExports{record: session}, rejectedLogins: &sessionruntime.DeliveryRegistry{}}
 			stager := stagingCounter{controlStager{staged: new(atomic.Int64)}}
 			pushed, err := backend.pushBranch(t.Context(), test.id, "topic", stager)
 			commands, readErr := os.ReadFile(log)
@@ -186,13 +188,35 @@ esac
 	}
 }
 
+// pushActorBackend is a live session's actor whose worker keeps its GitHub
+// token at path.
+type pushActorBackend struct {
+	noActorBackend
+	client.SessionHandleBackend
+	path string
+}
+
+func (a pushActorBackend) FindSession(context.Context, string) (*client.SessionHandle, error) {
+	handle := client.NewSessionHandle(a)
+	return &handle, nil
+}
+
+func (a pushActorBackend) SyncGithubToken(_ context.Context, token *string) error {
+	if token == nil {
+		return os.Remove(a.path)
+	}
+	return os.WriteFile(a.path, []byte(*token+"\n"), 0600)
+}
+
 // A local bare session in Error keeps its token file but no credential sync
 // reaches it, so a branch push must refresh the token it is about to use: a
 // renewed App token, or the token now in `[github] session_token_path`, which
 // a person may have replaced since sync last wrote the session's copy. A push
 // that needs no token still works when there is none to be had: the session
 // of a directory project may push over SSH, to another directory, or to a
-// repository that the App does not cover.
+// repository that the App does not cover. Then the session must hold no token,
+// as credential sync would leave it, and a live session follows the same rule
+// through its actor (#2783).
 func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 	const child = "MJ_TEST_LOCAL_PUSH_BRANCH_GITHUB_TOKEN"
 	if os.Getenv(child) == "" {
@@ -234,21 +258,20 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			push:    "echo 'Git rejected it' >&2; exit 1",
 			failure: []string{"Git rejected it", "session_token_path"},
 		},
-		{name: "SSH remote outside the App", remote: "git@github.com:uncovered/widgets.git", push: pushes, token: expired},
-		{name: "directory remote", remote: "/srv/git/widgets.git", push: pushes, token: expired},
+		{name: "SSH remote outside the App", remote: "git@github.com:uncovered/widgets.git", push: pushes, token: "no token"},
+		{name: "directory remote", remote: "/srv/git/widgets.git", push: pushes, token: "no token"},
 		{
-			name: "no remote", token: expired,
+			name: "no remote", token: "no token",
 			push:    "echo 'no push remote configured'; exit " + strconv.Itoa(checkpoint.ExportRefusedExitCode),
 			refusal: "no push remote configured",
 		},
 		{
-			name: "rejected push outside the App", remote: "https://github.com/uncovered/widgets.git", token: expired,
+			name: "rejected push outside the App", remote: "https://github.com/uncovered/widgets.git", token: "no token",
 			push:    "echo 'Git rejected it' >&2; exit 1",
 			failure: []string{"Git rejected it"},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			github.minted = 0
 			id := strings.Repeat(strconv.Itoa(index), 32)
 			directory := t.TempDir()
 			root := filepath.Join(directory, "workers", id)
@@ -272,10 +295,6 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			})
 			liveMust(t, err)
 			tokenPath := filepath.Join(root, "github-token")
-			liveMust(t, os.WriteFile(tokenPath, []byte(expired), 0o600))
-			used := filepath.Join(directory, "used-token")
-			core.InstallScriptOnlyFake(root, "hel",
-				"#!/bin/sh\ncp "+core.PosixQuote(tokenPath)+" "+core.PosixQuote(used)+"\n"+test.push+"\n")
 
 			session := store.CheckpointTestSession(id)
 			session.WorkspaceID = workspace.ID
@@ -297,31 +316,45 @@ func TestALocalBareBranchPushRenewsTheTokenItUses(t *testing.T) {
 			}
 			liveMust(t, store.SaveSession(&session))
 
-			backend := ApiBackend{sessions: client.NewSessionControl(noActorBackend{}), exports: stoppedExports{record: session}}
-			_, err = backend.PushBranch(t.Context(), id, "topic", true)
-			switch {
-			case test.refusal != "":
-				if reason, refused := exportErrorReason(t, err); !refused || reason != test.refusal {
-					t.Errorf("push = %v, want the refusal %q", err, test.refusal)
-				}
-			case test.failure != nil:
-				for _, text := range test.failure {
-					if err == nil || !strings.Contains(err.Error(), text) {
-						t.Errorf("push = %v, want %q in the failure", err, text)
+			for _, mode := range []string{"retained", "live"} {
+				t.Run(mode, func(t *testing.T) {
+					used := filepath.Join(directory, "used-token-"+mode)
+					core.InstallScriptOnlyFake(root, "hel",
+						"#!/bin/sh\nif test -e "+core.PosixQuote(tokenPath)+"; then cat "+core.PosixQuote(tokenPath)+"; else printf 'no token'; fi > "+core.PosixQuote(used)+"\n"+test.push+"\n")
+
+					github.minted = 0
+					liveMust(t, os.WriteFile(tokenPath, []byte(expired), 0o600))
+					var actors client.SessionControlBackend = noActorBackend{}
+					if mode == "live" {
+						actors = pushActorBackend{path: tokenPath}
 					}
-				}
-			case err != nil:
-				t.Errorf("push: %v", err)
-			}
-			token, err := os.ReadFile(used)
-			if err != nil {
-				t.Fatalf("the worker never pushed: %v", err)
-			}
-			if string(token) != test.token {
-				t.Errorf("the push used %q, want %q", token, test.token)
-			}
-			if (test.credentialFree || test.configured != "") && github.minted != 0 {
-				t.Errorf("asked GitHub for %d tokens that nothing uses", github.minted)
+					backend := ApiBackend{sessions: client.NewSessionControl(actors), exports: stoppedExports{record: session}, rejectedLogins: &sessionruntime.DeliveryRegistry{}}
+					_, err := backend.PushBranch(t.Context(), id, "topic", true)
+					switch {
+					case test.refusal != "":
+						if reason, refused := exportErrorReason(t, err); !refused || reason != test.refusal {
+							t.Errorf("push = %v, want the refusal %q", err, test.refusal)
+						}
+					case test.failure != nil:
+						for _, text := range test.failure {
+							if err == nil || !strings.Contains(err.Error(), text) {
+								t.Errorf("push = %v, want %q in the failure", err, text)
+							}
+						}
+					case err != nil:
+						t.Errorf("push: %v", err)
+					}
+					token, err := os.ReadFile(used)
+					if err != nil {
+						t.Fatalf("the worker never pushed: %v", err)
+					}
+					if string(token) != test.token {
+						t.Errorf("the push used %q, want %q", token, test.token)
+					}
+					if (test.credentialFree || test.configured != "") && github.minted != 0 {
+						t.Errorf("asked GitHub for %d tokens that nothing uses", github.minted)
+					}
+				})
 			}
 		})
 	}

@@ -1330,7 +1330,7 @@ func (c *Controller) UnparkSession(ctx context.Context, admission *core.SessionA
 		// The next worker of a top-level session still owes its agent the wake
 		// this notice names.
 		if isSubagent {
-			if err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).RemoveWorkerRootFile(executor, workerRoot, core.DaemonReturnNoticeFile); err != nil {
+			if err := targets.OperationsFor(&backend, workerstaging.ControlWorker{}).RemoveWorkerRootFile(executor, workerRoot, core.DaemonReturnNoticeFile, "remove a parked sub-agent's daemon-return notice"); err != nil {
 				return struct{}{}, fmt.Errorf("remove stale daemon-return notice: %w", err)
 			}
 		}
