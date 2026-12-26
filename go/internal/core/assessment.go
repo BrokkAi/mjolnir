@@ -463,20 +463,21 @@ type ContextHistory struct {
 	AuthorizationComplete   bool              `json:"authorization_complete"`
 	AssistantHistoryOmitted bool              `json:"assistant_history_omitted"`
 	// OpenAssistantID names the reply that last drew text in the open
-	// replies, the turn's completed reply. Its entry need not be the last
-	// one: a reply resumed after another keeps its place.
+	// replies, the turn's completed reply. Its entry is the last one.
 	OpenAssistantID *string `json:"open_assistant_id"`
 	// LastReplyID is the reply that wrote the last text since the open
 	// replies began, drawing or not: text that names no reply continues it.
 	LastReplyID string `json:"last_reply_id,omitempty"`
 	// OpenReplies is every reply written since the last user message, close
-	// or set-aside, in the order each began. The transcript joins every
-	// fragment of one id into one item where the reply began, so text of a
-	// reply listed here continues its entry wherever it is. The entries of
-	// the replies listed with one are the last entries of Messages, in this
-	// order. A reply that draws nothing so far takes no entry, as in the
-	// evidence the daemon rebuilds; its text waits here, trimmed as an
-	// entry's is, and its entry goes where the reply began once it draws.
+	// or set-aside, in the order each last drew text. The transcript joins
+	// every fragment of one id into one item, so text of a reply listed here
+	// continues its entry. The entries of the replies listed with one are
+	// the last entries of Messages, in this order: a reply that draws moves
+	// to the end with its entry, so the last entry is the reply that last
+	// drew, the turn's reply. The daemon's evidence keeps each item where it
+	// began instead (#3149). A reply that draws nothing so far takes no
+	// entry, as in the evidence the daemon rebuilds; its text waits here,
+	// trimmed as an entry's is, and its entry goes at the end once it draws.
 	// Each reply's open escape sequence lives here with it, so it lasts as
 	// long as the reply is listed. A reply leaves the list when its entry
 	// gives way to the budget, or, drawing nothing, when its stream ends
@@ -537,7 +538,7 @@ type OpenReply struct {
 	Escape string `json:"escape,omitempty"`
 	// Completed: the reply began before a turn that completed while a goal
 	// kept the replies open (CompleteTurn). A dismissal of that turn's
-	// request sets it aside. Completed replies come first in OpenReplies.
+	// request sets it aside, wherever it drew last.
 	Completed bool `json:"completed,omitempty"`
 }
 
@@ -694,20 +695,10 @@ func (h *ContextHistory) assistantBytes() int {
 	return total
 }
 
-// evictOldestAssistant evicts the oldest assistant entry, but never the
-// turn's reply (TurnReplyIndex), and not the last entry when keepLast is
-// set. Returns false when none remains. The daemon's evidence keeps the
-// newest replies by where each began, so a reply that resumed after others
-// keeps a place here that it lacks there (#3149).
+// evictOldestAssistant evicts the oldest assistant entry, but not the last
+// entry when keepLast is set. Returns false when none remains.
 func (h *ContextHistory) evictOldestAssistant(keepLast bool) bool {
-	protected := TurnReplyIndex(h.Messages, h.OpenAssistantID)
-	index := -1
-	for i, m := range h.Messages {
-		if m.Role == "assistant" && i != protected {
-			index = i
-			break
-		}
-	}
+	index := slices.IndexFunc(h.Messages, func(m EvidenceMessage) bool { return m.Role == "assistant" })
 	if index < 0 || keepLast && index == len(h.Messages)-1 {
 		return false
 	}
@@ -717,27 +708,6 @@ func (h *ContextHistory) evictOldestAssistant(keepLast bool) bool {
 	h.removeEntry(index)
 	h.AssistantHistoryOmitted = true
 	return true
-}
-
-// TurnReplyIndex is the index in messages of the turn's reply: the last
-// assistant entry of the reply that last drew text (open), else the last
-// assistant entry; -1 when there is none. A reply that resumed after
-// another keeps the place where it began, so it need not be the last.
-func TurnReplyIndex(messages []EvidenceMessage, open *string) int {
-	last := -1
-	for i := len(messages) - 1; i >= 0; i-- {
-		m := &messages[i]
-		if m.Role != "assistant" {
-			continue
-		}
-		if open != nil && m.ID == *open {
-			return i
-		}
-		if last < 0 {
-			last = i
-		}
-	}
-	return last
 }
 
 // removeEntry removes one stored entry. All removals go through here or
@@ -763,38 +733,24 @@ func (h *ContextHistory) drainFront(end int) {
 }
 
 // dropOpenEntries forgets the open replies whose entries are
-// Messages[from:to], about to be removed, and with them every reply begun
-// before them that drew nothing so far: such a reply's entry would go before
-// the removed ones, where the daemon's evidence, read newest first, no
-// longer keeps a reply. Text that one of them writes later starts a new
-// entry at the end.
+// Messages[from:to], about to be removed. Text that one of them writes later
+// starts a new entry at the end.
 func (h *ContextHistory) dropOpenEntries(from, to int) {
-	if len(h.OpenReplies) == 0 {
-		return
-	}
 	// The open replies' entries end Messages.
 	position := len(h.Messages) - h.openEntriesAfter(-1)
-	last := -1
-	dropped := make([]bool, len(h.OpenReplies))
-	for j, r := range h.OpenReplies {
-		if r.State != OpenReplyEntry {
-			continue
-		}
-		if position >= from && position < to {
-			dropped[j], last = true, j
-		}
-		position++
-	}
-	if last < 0 {
-		return
-	}
 	replies := []OpenReply{}
-	for j, r := range h.OpenReplies {
-		if !dropped[j] && !(j < last && r.State == OpenReplyPending) {
-			replies = append(replies, r)
+	for _, r := range h.OpenReplies {
+		if r.State == OpenReplyEntry {
+			position++
+			if position-1 >= from && position-1 < to {
+				continue
+			}
 		}
+		replies = append(replies, r)
 	}
-	h.setOpenReplies(replies)
+	if len(replies) != len(h.OpenReplies) {
+		h.setOpenReplies(replies)
+	}
 }
 
 // EndUnnamedReply forgets reply id, which has no name and will write no
@@ -966,23 +922,28 @@ func (h *ContextHistory) SetAsideReplies(throughOpen bool) {
 		h.setOpenReplies(replies)
 		return
 	}
-	// The open replies' entries end Messages, in the replies' order, and
-	// the completed replies come first, so the entries kept are the last.
-	replies, kept := []OpenReply{}, 0
+	// The open replies' entries end Messages, in the replies' order. A
+	// completed reply that drew again since comes after later ones, so the
+	// completed replies' entries move ahead of the others, keeping each
+	// group's order, and the fence goes between them.
+	start := n - h.openEntriesAfter(-1)
+	var completed, kept []EvidenceMessage
+	replies := []OpenReply{}
 	for _, r := range h.OpenReplies {
 		switch {
-		case !r.Completed:
-			replies = append(replies, r)
-			if r.State == OpenReplyEntry {
-				kept++
-			}
 		case r.State == OpenReplyPending:
 			r.Completed = false
 			replies = append(replies, r)
+		case r.Completed:
+			completed = append(completed, h.Messages[start+len(completed)+len(kept)])
 		default:
+			kept = append(kept, h.Messages[start+len(completed)+len(kept)])
+			replies = append(replies, r)
 		}
 	}
-	fence := n - kept
+	copy(h.Messages[start:], completed)
+	copy(h.Messages[start+len(completed):], kept)
+	fence := start + len(completed)
 	if h.SetAsideThrough != nil {
 		fence = max(fence, *h.SetAsideThrough)
 	}
@@ -1147,7 +1108,11 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text, carried str
 	draws, reply.Escape = replyChunkDraws(open, text)
 	switch reply.State {
 	case OpenReplyEntry:
-		appendTrimmed(&h.Messages[len(h.Messages)-1-h.openEntriesAfter(j)].Text, text)
+		at := len(h.Messages) - 1 - h.openEntriesAfter(j)
+		appendTrimmed(&h.Messages[at].Text, text)
+		if draws {
+			moveLast(h.Messages, at)
+		}
 	case OpenReplyPending:
 		// A reply that draws nothing so far is no message yet: it takes no
 		// entry, no budget and no place under MaxMessages. Text that
@@ -1162,24 +1127,31 @@ func (h *ContextHistory) Assistant(id *string, ordinal uint64, text, carried str
 			h.boundPendingReplies(resolved)
 			return false, open
 		}
-		at := len(h.Messages) - h.openEntriesAfter(j)
-		if at == len(h.Messages) {
-			h.FinalReplyOmitted = false
-		}
-		h.Messages = slices.Insert(h.Messages, at, EvidenceMessage{ID: resolved, Role: "assistant", Text: reply.Text})
+		h.Messages = append(h.Messages, EvidenceMessage{ID: resolved, Role: "assistant", Text: reply.Text})
 		reply.Text, reply.State = "", OpenReplyEntry
 	}
+	open = reply.Escape
 	if draws {
+		// The reply that drew goes last, with its entry (moved above or
+		// just added): the last entry is the turn's reply.
+		moveLast(h.OpenReplies, j)
+		h.FinalReplyOmitted = false
 		h.OpenAssistantID = &resolved
 	}
 	// Oldest assistant entries give way to the byte budget and the wire cap,
 	// as in the daemon's evidence: the last entry is never evicted, and user
 	// entries are never evicted here. A history an earlier build stored over
 	// the cap stays over it until its next user message (#1845).
-	open = reply.Escape
 	for (h.assistantBytes() > AssistantBytes || len(h.Messages) > MaxMessages) && h.evictOldestAssistant(true) {
 	}
 	return draws, open
+}
+
+// moveLast moves items[i] to the end, keeping the others' order.
+func moveLast[T any](items []T, i int) {
+	item := items[i]
+	copy(items[i:], items[i+1:])
+	items[len(items)-1] = item
 }
 
 // ShrinkUntil evicts the oldest assistant entries, never the final reply,

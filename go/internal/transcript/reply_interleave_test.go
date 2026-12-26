@@ -3,7 +3,9 @@ package transcript
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -12,11 +14,11 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-// interleaveStep is one agent update: a text chunk of reply id ("" for a
+// interleaveStep is one user prompt or agent update: a text chunk of reply id ("" for a
 // reply without a name), or a tool call when tool is set.
 type interleaveStep struct {
-	id, text string
-	tool     bool
+	id, text   string
+	tool, user bool
 }
 
 type interleaveResult struct {
@@ -27,7 +29,7 @@ type interleaveResult struct {
 	locator       []string
 }
 
-// replayInterleaved sends one prompt and then steps through both sides as a
+// replayInterleaved sends an initial prompt and then steps through both sides as a
 // session runs them: the worker's relay snapshot, which keeps the live
 // assessment history, and the daemon's transcript projection, from which it
 // rebuilds the evidence. With rated set, each chunk is journaled with the
@@ -39,16 +41,23 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 	s.Execution = core.RelayExecutionStateRunning
 	s.LastReplyItemKnown = true
 	history := core.DefaultContextHistory()
-	history.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Fix it."}}})
 	s.AssessmentContext = &history
 	session := core.MaterializedSessionEmpty("isolated-interleaved-replies")
-	session.Transcript = append(session.Transcript, &core.TranscriptItem{
-		StableID: "user:0",
-		Body: core.TranscriptBodyUser{Content: []json.RawMessage{
-			transcriptTestJSON(map[string]any{"type": "text", "text": "Fix it."}),
-		}},
-	})
+	prompt := func(id string) {
+		s.AssessmentContext.User(id, []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Fix it."}}})
+		session.Transcript = append(session.Transcript, &core.TranscriptItem{
+			StableID: "user:" + id,
+			Body: core.TranscriptBodyUser{Content: []json.RawMessage{
+				transcriptTestJSON(map[string]any{"type": "text", "text": "Fix it."}),
+			}},
+		})
+	}
+	prompt("0")
 	for i, step := range steps {
+		if step.user {
+			prompt(fmt.Sprint(i + 1))
+			continue
+		}
 		update := schema.SessionUpdate{Kind: schema.SessionUpdateKindAgentMessageChunk}
 		if step.tool {
 			update = schema.SessionUpdate{Kind: schema.SessionUpdateKindToolCall, ToolCall: &schema.ToolCall{ToolCallID: schema.ToolCallId(fmt.Sprint("tool-", i)), Title: "build"}}
@@ -76,6 +85,24 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 			t.Fatal(err)
 		}
 		projectionApplyObservation(t, &session, observation)
+		if rated {
+			h := s.AssessmentContext
+			end := len(h.Messages)
+			if end > core.MaxMessages {
+				t.Fatalf("step %d: %d messages", i, end)
+			}
+			if s.LastReplyItemID != "" && "agent:"+strings.TrimPrefix(h.Messages[end-1].ID, "agent:") != s.LastReplyItemID {
+				t.Fatalf("step %d: last %q, relay %q", i, h.Messages[end-1].ID, s.LastReplyItemID)
+			}
+			for _, r := range slices.Backward(h.OpenReplies) {
+				if r.State == core.OpenReplyEntry {
+					end--
+					if end < 0 || h.Messages[end].ID != r.ID {
+						t.Fatalf("step %d: open reply %q does not match history %q", i, r.ID, h.Messages)
+					}
+				}
+			}
+		}
 	}
 	rebuilt, err := Evidence(&session)
 	if err != nil {
@@ -107,9 +134,59 @@ func interleaveSummary(e core.ContinuationEvidence) string {
 	return fmt.Sprintf("[%s] omitted=%t", strings.Join(parts, " "), e.AssistantHistoryOmitted)
 }
 
-// The live history keeps the window the daemon rebuilds from the
-// transcript, which joins every fragment of one provider id into one item at
-// the place where the reply began, however replies interleave.
+// checkExchanges compares the worker's and the daemon's entries as a set
+// within each exchange, sorting each exchange's replies by ID in place: the
+// worker orders replies by when each last drew, the daemon by where each
+// began. Each reply is one joined entry on both sides.
+func checkExchanges(t *testing.T, r interleaveResult) {
+	t.Helper()
+	for _, e := range []core.ContinuationEvidence{r.live, r.rebuilt} {
+		for start := 0; start < len(e.Messages); {
+			end := start + 1
+			for end < len(e.Messages) && e.Messages[end].Role == "assistant" {
+				end++
+			}
+			replies := e.Messages[start+1 : end]
+			start = end
+			slices.SortFunc(replies, func(a, b core.EvidenceMessage) int { return strings.Compare(a.ID, b.ID) })
+			for i := 1; i < len(replies); i++ {
+				if replies[i].ID == replies[i-1].ID {
+					t.Fatalf("split reply %q", replies[i].ID)
+				}
+			}
+		}
+	}
+	if !reflect.DeepEqual(r.live, r.rebuilt) {
+		t.Fatalf("worker %s differs from daemon %s", interleaveSummary(r.live), interleaveSummary(r.rebuilt))
+	}
+}
+
+func TestLiveHistoryRandomInterleavings(t *testing.T) {
+	for _, seed := range []int64{3072, 3149} {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			rng := rand.New(rand.NewSource(seed))
+			var steps []interleaveStep
+			for exchange := range 5 {
+				if exchange > 0 {
+					steps = append(steps, interleaveStep{user: true})
+				}
+				for i := range 12 + rng.Intn(20) {
+					id := fmt.Sprintf("%d-%c", exchange, 'A'+rng.Intn(4))
+					if i > 0 && rng.Intn(6) == 0 {
+						id = ""
+					}
+					text := fmt.Sprint(i)
+					if i > 0 && rng.Intn(4) == 0 {
+						text = "\x1b[0m"
+					}
+					steps = append(steps, interleaveStep{id: id, text: text})
+				}
+			}
+			checkExchanges(t, replayInterleaved(t, true, steps))
+		})
+	}
+}
+
 func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
 	cases := map[string][]interleaveStep{
 		"escape split by another reply":         {{id: "A", text: "\x1b["}, {id: "B", text: "visible"}, {id: "A", text: "0m"}},
@@ -138,16 +215,13 @@ func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
 			}
 			t.Logf("worker history:   %s open=%s locator=%q", interleaveSummary(r.live), open, r.locator)
 			t.Logf("daemon evidence:  %s", interleaveSummary(r.rebuilt))
-			if !reflect.DeepEqual(r.live, r.rebuilt) {
-				t.Errorf("worker history differs from the daemon's evidence")
-			}
+			checkExchanges(t, r)
 		})
 	}
 }
 
-// Over the budget, the worker keeps the turn's reply, the one the relay
-// names, wherever it began; the daemon's evidence keeps the newest replies by
-// where each began and drops it (#3149).
+// The worker orders by last drawn write and keeps A over budget.
+// The daemon orders by first position and drops A (#3149).
 func TestLiveHistoryKeepsTheTurnsReplyOverTheBudget(t *testing.T) {
 	big := func(c string, n int) string { return strings.Repeat(c, n) }
 	r := replayInterleaved(t, true, []interleaveStep{
@@ -159,8 +233,8 @@ func TestLiveHistoryKeepsTheTurnsReplyOverTheBudget(t *testing.T) {
 	for _, m := range r.live.Messages {
 		ids = append(ids, m.ID)
 	}
-	if want := []string{"user:0", "agent:A", "agent:C"}; !reflect.DeepEqual(ids, want) || !r.live.AssistantHistoryOmitted ||
-		r.lastReply != "agent:A" || len(r.locator) == 0 || r.locator[0] != "A" {
+	if want := []string{"user:0", "agent:C", "agent:A"}; !reflect.DeepEqual(ids, want) || !r.live.AssistantHistoryOmitted ||
+		r.lastReply != "agent:A" || len(r.locator) == 0 || r.locator[len(r.locator)-1] != "A" {
 		t.Fatalf("worker history %q (omitted %v), last reply %q, locator %q", ids, r.live.AssistantHistoryOmitted, r.lastReply, r.locator)
 	}
 }

@@ -599,7 +599,7 @@ func TestDismissalKeepsInterleavedOpenRepliesVisible(t *testing.T) {
 		history.Assistant(&a, 2, "First ", "")
 		history.Assistant(&b, 3, "Other.", "")
 		history.Assistant(&a, 4, "part.", "")
-		want := []string{"user:0=Fix it.", "A=First part.", "B=Other."}
+		want := []string{"user:0=Fix it.", "B=Other.", "A=First part."}
 		for dismissal := range 2 {
 			history.SetAsideReplies(false)
 			if got := visible(&history); !slices.Equal(got, want) || *history.OpenAssistantID != a {
@@ -607,7 +607,7 @@ func TestDismissalKeepsInterleavedOpenRepliesVisible(t *testing.T) {
 			}
 		}
 		history.Assistant(&a, 5, " Done.", "")
-		want[len(want)-2] = "A=First part. Done."
+		want[len(want)-1] = "A=First part. Done."
 		if got := visible(&history); !slices.Equal(got, want) {
 			t.Fatalf("completed %v: after the dismissals A went on to %q", completed, got)
 		}
@@ -721,5 +721,21 @@ func TestTrimmedHistoryEntriesKeepACutEscapePayloadInvisible(t *testing.T) {
 	}
 	for _, entry := range history.Messages {
 		checkTrimmedHidesCutEscapes(t, text, entry.Text)
+	}
+}
+
+func TestDismissalPartitionsResumedGoalReply(t *testing.T) {
+	h := DefaultContextHistory()
+	q, x := "Q", "X"
+	h.Assistant(&q, 1, "Ready?", "")
+	h.CompleteTurn()
+	h.Assistant(&x, 2, "Next.", "")
+	h.Assistant(&q, 3, " Waiting.", "")
+	if h.Messages[1].ID != q {
+		t.Fatalf("before dismissal: %q", h.Messages)
+	}
+	h.SetAsideReplies(false)
+	if got := h.ReaderView().Messages; len(got) != 1 || got[0].ID != x || h.Messages[0].ID != q || h.Messages[0].Text != "Ready? Waiting." || h.Messages[1].ID != x {
+		t.Fatalf("stored %q visible %q", h.Messages, got)
 	}
 }

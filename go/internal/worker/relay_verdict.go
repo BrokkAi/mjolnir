@@ -320,12 +320,8 @@ func (r *DurableRelay) preparePendingAssessment() error {
 		// The independent transcript tail can span a submitted form.
 		// Use the same eligible replies as the input check and locator.
 		evidence.AssistantTextTail = ""
-		// The turn's reply need not be the last: a reply that resumed
-		// after another keeps the place where it began.
 		if _, replies := evidence.Authorization.LatestExchange(); len(replies) > 0 {
-			if i := core.TurnReplyIndex(replies, h.OpenAssistantID); i >= 0 {
-				evidence.AssistantTextTail = transcript.Tail(replies[i].Text, core.AssistantTextBytes)
-			}
+			evidence.AssistantTextTail = transcript.Tail(replies[len(replies)-1].Text, core.AssistantTextBytes)
 		}
 	}
 	a.Evidence = &evidence

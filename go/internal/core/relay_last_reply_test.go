@@ -404,14 +404,14 @@ func TestRelayEvictedReplyLeavesNoState(t *testing.T) {
 	send("B", strings.Repeat("b", 6*1024), 3)
 	send("C", strings.Repeat("c", 6*1024), 4)
 	send("A", strings.Repeat("d", 3*1024), 5)
-	// B gave way, and P, which began before it and drew nothing, with it:
-	// its entry would go before B's.
-	if got := ids(); !slices.Equal(got, []string{"user:0", "A", "C", "open:A", "open:C"}) {
+	// B gave way, but P still owns its escape.
+	send("P", "\x07", 6)
+	if got := ids(); !slices.Equal(got, []string{"user:0", "C", "A", "open:P", "open:C", "open:A"}) {
 		t.Fatalf("entries %q after B gave way", got)
 	}
 	s.resetLastReplyItem()
 	send("B", "More.", 7)
-	if got := ids(); !slices.Equal(got, []string{"user:0", "A", "C", "B", "open:A", "open:C", "open:B"}) {
+	if got := ids(); !slices.Equal(got, []string{"user:0", "C", "A", "B", "open:P", "open:C", "open:A", "open:B"}) {
 		t.Fatalf("entries %q after B resumed in the next turn", got)
 	}
 }
@@ -560,11 +560,11 @@ func TestRelayDismissalSetsAsideACompletedGoalTurn(t *testing.T) {
 	send("Y", "Other.")
 	send("X", "step.")
 	editAssessmentContext(s, func(context *ContextHistory) { context.SetAsideReplies(false) })
-	if got, want := visible(), []string{"user:0=Fix it.", "X=Next step.", "Y=Other."}; !slices.Equal(got, want) {
+	if got, want := visible(), []string{"user:0=Fix it.", "Y=Other.", "X=Next step."}; !slices.Equal(got, want) {
 		t.Fatalf("visible %q, want %q", got, want)
 	}
 	send("X", " Done.")
-	if got, want := visible(), []string{"user:0=Fix it.", "X=Next step. Done.", "Y=Other."}; !slices.Equal(got, want) {
+	if got, want := visible(), []string{"user:0=Fix it.", "Y=Other.", "X=Next step. Done."}; !slices.Equal(got, want) {
 		t.Fatalf("after X went on: visible %q, want %q", got, want)
 	}
 }
@@ -684,11 +684,39 @@ func TestRelayAdoptsTheSingleReplyStateOfEarlierBuilds(t *testing.T) {
 	send("A", " More.", 7)
 	want := []EvidenceMessage{
 		{ID: "user:0", Role: "user", Text: "Fix it."},
-		{ID: "A", Role: "assistant", Text: "answer More."},
 		{ID: "B", Role: "assistant", Text: "\x1b]0;title\x07Done."},
+		{ID: "A", Role: "assistant", Text: "answer More."},
 	}
 	if got := s.AssessmentContext.Messages; !reflect.DeepEqual(got, want) || s.LastReplyItemID != "agent:A" ||
 		s.ReplyEscapeItem != "" || s.ReplyEscape != "" || s.AssessmentContext.PendingAssistantID != "" {
 		t.Fatalf("history %q, reply %q, legacy escape %q %q", got, s.LastReplyItemID, s.ReplyEscapeItem, s.ReplyEscape)
+	}
+}
+
+func TestReplyAtMessageLimit(t *testing.T) {
+	for _, tc := range []struct{ name, start, next, end, want string }{
+		{"first draw", " ", "A", "", "A"},
+		{"escape terminator", "\x1b[", "C", "0m", "C"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := DefaultContextHistory()
+			for i := range MaxMessages - 1 {
+				h.User(fmt.Sprint(i), []acpschema.ContentBlock{credentialsTextBlock("Go.")})
+			}
+			a, b := "A", "B"
+			h.Assistant(&a, 1, tc.start, "")
+			h.Assistant(&b, 2, "Report.", "")
+			h.Assistant(&tc.next, 3, "Done.", "")
+			if tc.end != "" {
+				h.Assistant(&a, 4, tc.end, "")
+			}
+			e := h.Evidence()
+			if err := e.Validate(); err != nil {
+				t.Errorf("evidence: %v", err)
+			}
+			if len(h.Messages) != MaxMessages || h.Messages[len(h.Messages)-1].ID != tc.want || !e.AssistantHistoryOmitted || h.FinalReplyOmitted {
+				t.Fatalf("messages=%d last=%q omitted=%t final omitted=%t", len(h.Messages), h.Messages[len(h.Messages)-1].ID, e.AssistantHistoryOmitted, h.FinalReplyOmitted)
+			}
+		})
 	}
 }
