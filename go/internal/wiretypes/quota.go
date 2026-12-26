@@ -336,7 +336,7 @@ func (c *PaidCredits) UnmarshalJSON(data []byte) error {
 // RefusedLoginMessage is actionable refusal text shared by profile, doctor,
 // and session views.
 func RefusedLoginMessage(profileID string) string {
-	return fmt.Sprintf("login refused; automatic renewal failed; run `mj login --profile %s`", profileID)
+	return fmt.Sprintf("login refused; automatic renewal failed; run `%s`", core.MjCommand("login --profile "+profileID))
 }
 
 // PrimaryWeeklyWindow is the primary seven-day allowance used for weekly

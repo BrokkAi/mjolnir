@@ -25,7 +25,7 @@ func TestMetadataOnlyWorkspaceAndStorageChangesRefreshExistingRows(t *testing.T)
 		record.Target = core.TargetLocatorLocalBare{WorkerRoot: core.LocalPathFixture(filepath.Join("/worker", id))}
 		insertSessionFixture(&controllerArg, record, nil)
 	}
-	runtimeArg := wiretypes.RuntimeProjection{Records: controllerArg.State.Sessions}
+	runtimeArg := wiretypes.RuntimeProjection{Records: controllerArg.State.Sessions, EnvironmentOwners: controllerArg.State.EnvironmentOwners}
 	workspace := func(id string) core.WorkspaceRecord {
 		return core.WorkspaceRecord{ID: id, Name: id, CreatedAt: "now", LastOpenedAt: "now", SessionCount: 0}
 	}

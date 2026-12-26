@@ -1519,13 +1519,7 @@ func (r *RuntimeState) startupConfigurationContext(sessionID string, key string,
 		}
 		var host *string
 		if record.Target != nil {
-			var projectDirectory *string
-			if checkout, err := ctrl.State.Checkout(sessionID); err == nil {
-				if directory, ok := checkout.ProjectDirectory(); ok {
-					projectDirectory = &directory
-				}
-			}
-			storage := core.SessionStoragePathsOf(record.Target, sessionID, projectDirectory)
+			storage := core.SessionStoragePathsOf(record.Target, sessionID, nil)
 			host = &storage.Host
 		}
 		text := l10n.Msg("target %s", record.TargetTemplateID)

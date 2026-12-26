@@ -3397,8 +3397,12 @@ const (
 	// moveRefusalProtocol: a failed Move may carry its refusal, which older
 	// strict MoveOperation readers reject.
 	moveRefusalProtocol = targetTestResultProtocol + 1
-	ProtocolVersion     = moveRefusalProtocol
-	MaxFrameBytes       = 8 * 1024 * 1024
+	// moveDrawSettingsProtocol: a Move's account draw carries the Move's
+	// attached directories and size, which an older daemon's strict reader
+	// rejects.
+	moveDrawSettingsProtocol = moveRefusalProtocol + 1
+	ProtocolVersion          = moveDrawSettingsProtocol
+	MaxFrameBytes            = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//

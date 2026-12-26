@@ -120,6 +120,19 @@ func ResolveParentSteps(path string) string {
 	return kept
 }
 
+// LocalDirectory is a directory that a variable names on this machine, ready
+// for filepath.Join: an absolute path with each `..` after a link resolved as
+// the system resolves it (ResolveParentSteps), or a relative path as set,
+// since what it names depends on the working directory of the program that
+// reads it (UserHome's rule). Call it only on a path on the machine this code
+// runs on.
+func LocalDirectory(path string) string {
+	if !filepath.IsAbs(path) {
+		return path
+	}
+	return ResolveParentSteps(path)
+}
+
 // linkTargetParent is the parent of the directory the link path leads to;
 // false when path is not a link to a directory.
 func linkTargetParent(path string) (string, bool) {

@@ -71,8 +71,9 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 	cancelPreparation := executor.CancelOnDrop()
 	defer cancelPreparation.Cancel()
 	type prepared struct {
-		plan *targets.RetainedContainer
-		err  error
+		plan     *targets.RetainedContainer
+		baseline store.ContainerSettingsBaseline
+		err      error
 	}
 	preparing := core.SpawnBlockingIn(ctx, func() prepared {
 		if sessionruntime.MoveOwnsSession(sessionID) {
@@ -87,7 +88,8 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 			return prepared{err: err}
 		}
 		if !replaces {
-			return prepared{err: loaded.ValidateSessionContainerSettings(sessionID, settings.ResourceAllocation, settings.Mounts, executor)}
+			baseline, err := loaded.ValidateSessionContainerSettings(sessionID, settings.ResourceAllocation, settings.Mounts, executor)
+			return prepared{baseline: baseline, err: err}
 		}
 		return prepared{plan: &plan}
 	})
@@ -122,7 +124,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 			if err != nil {
 				return err
 			}
-			return loaded.SaveValidatedSessionContainerSettings(sessionID, settings.ResourceAllocation, settings.Mounts, settings.MountHistory)
+			return loaded.SaveValidatedSessionContainerSettings(sessionID, outcome.baseline, settings.ResourceAllocation, settings.Mounts, settings.MountHistory)
 		}).Join(background)
 		if err != nil {
 			return fmt.Errorf("container settings persistence task panicked: %w", err)
@@ -393,21 +395,21 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 				if err != nil {
 					return store.SessionRestartIntent{}, err
 				}
+				var validated *store.ValidatedContainerSettings
 				if settings != nil {
-					if template, ok := current.Config.Targets[current.State.Sessions.Index(sessionID).TargetTemplateID]; ok {
+					// planConfirmedUpgrade validated the settings against
+					// this record; the intent's write must still find it.
+					validated = &store.ValidatedContainerSettings{
+						Change:   *settings,
+						Baseline: store.ContainerSettingsBaselineOf(current.State.Sessions.Index(sessionID)),
+					}
+					if template, ok := current.Config.Targets[validated.Baseline.TargetTemplateID]; ok {
 						if host, hosted := core.MountHistoryHost(template); hosted {
-							if settings.MountHistory != nil {
-								if err := store.ReplaceMountHistory(host, *settings.MountHistory); err != nil {
-									return store.SessionRestartIntent{}, err
-								}
-							}
-							if err := store.RememberMountSources(host, settings.Mounts); err != nil {
-								return store.SessionRestartIntent{}, err
-							}
+							validated.MountHistoryHost = &host
 						}
 					}
 				}
-				return store.BeginContainerUpgrade(sessionID, operationID, cancelled, plan, settings)
+				return store.BeginContainerUpgrade(sessionID, operationID, cancelled, plan, validated)
 			})
 			if err != nil {
 				return nil, err

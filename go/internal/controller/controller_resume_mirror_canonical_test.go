@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -613,7 +614,9 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 		}
 
 		// effort=high, queued at the cut, is removed from the queue after it
-		// while model=opus is still in flight when the host is lost.
+		// while model=opus is still in flight when the host is lost. Restore
+		// does not send effort again and keeps the removal's rejection, so
+		// its waiter returns.
 		{
 			id := "config-removed-after-cut"
 			newSession(id)
@@ -634,7 +637,15 @@ func TestMirrorCanonicalReconcilesActiveTurnMailboxContextsAndFrontierBounds(t *
 				t.Fatalf("%s: queue = %v, want %v", id, got, want)
 			}
 			requireConfigResult(id, "opus", false, false)
-			requireConfigResult(id, "effort", false, false)
+			rejection, done, err := store.LoadConfigResult(id, "effort")
+			requireNoError(t, err)
+			if want := "the queued configuration change was removed"; !done || rejection == nil || *rejection != want {
+				got := "none"
+				if rejection != nil {
+					got = strconv.Quote(*rejection)
+				}
+				t.Fatalf("%s: result of effort: done=%v rejection=%s, want the rejection %q", id, done, got, want)
+			}
 		}
 
 		// model=opus is still in flight at the cut. A restore that opens a

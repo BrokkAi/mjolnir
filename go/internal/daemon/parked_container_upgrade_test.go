@@ -37,11 +37,13 @@ import (
 // parked-settings modes confirm new container settings instead of a new image.
 // A preview the person has to act on (an image that pull_policy "never" keeps
 // out, a container that is gone, or one borrowed from another session) is a
-// refusal their language words.
+// refusal their language words. A settings save that lands while the upgrade
+// plans after the wake makes the upgrade's validated settings stale, so the
+// upgrade is refused and leaves that save's settings and suggestions (#3097).
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
 		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving",
-		"parked-settings-missing", "parked-settings-removed"} {
+		"parked-settings-missing", "parked-settings-removed", "parked-settings-overlapped"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
 	}
 }
@@ -208,6 +210,8 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		must(os.Remove(attached))
 	case "parked-settings-oversized":
 		readings.SendReplace(capacityReadings{"local": capacityReadingOf(host, 2)})
+	case "parked-settings-overlapped":
+		write("stall-plan", "")
 	}
 	if mode == "parked-stale" {
 		template := ctl.Config.Targets["podman"].(core.TargetTemplateLocalPodman)
@@ -277,6 +281,38 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	go func() {
 		done <- state.UpgradeContainer(ctx, core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true})
 	}()
+	if mode == "parked-settings-overlapped" {
+		startupTestWaitUntil(t, daemonTestWait, "the wake's launch", func() bool { return exists("start") || len(done) != 0 })
+		write("continue", "")
+		engineStalls()
+		// Another client saves while the upgrade plans. A copy-on-write
+		// directory waits for the next container, so this save is written at
+		// once, with the dialog's suggestions.
+		other := t.TempDir()
+		newer := core.ContainerSettingsChange{
+			Mounts:       []core.AdditionalMount{{Source: other, Destination: "/mnt/other", Access: core.MountAccessCow}},
+			MountHistory: &[]string{"/srv/newer"},
+		}
+		if _, replaces, err := state.SetContainerSettings(ctx, id, newer); err != nil || replaces {
+			t.Fatalf("the overlapping save: replaces %v, %v", replaces, err)
+		}
+		write("unstall", "")
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "container settings changed while saving") {
+			t.Fatalf("the upgrade answered %v, want a refusal of its stale settings", err)
+		}
+		noUpgrade()
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		if record.ResourceAllocation != nil || !slices.Equal(record.AdditionalMounts, newer.Mounts) {
+			t.Errorf("the refused upgrade left %+v, %+v, want the overlapping save's %+v", record.ResourceAllocation, record.AdditionalMounts, newer.Mounts)
+		}
+		loaded, err := store.LoadState()
+		must(err)
+		if history, _ := loaded.MountHistory.Get("local"); !slices.Equal(history, []string{other, "/srv/newer"}) {
+			t.Errorf("the refused upgrade left the suggestions %v, want the overlapping save's", history)
+		}
+		return
+	}
 	if moving {
 		startupTestWaitUntil(t, daemonTestWait, "the queued wake", func() bool { return queued() == 2 })
 		record, err := store.ReadDurableSessionRecord(id)

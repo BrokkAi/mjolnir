@@ -2893,6 +2893,27 @@ func (c *SessionBuildCache) MountedTargetRoot() (string, bool) {
 	return *c.TargetRoot, true
 }
 
+// NitroBuildCacheHostPrefix begins the Host of a cache a Nitro session keeps
+// on its guest's root disk, which no host directory backs.
+const NitroBuildCacheHostPrefix = "nitro:"
+
+// HostPaths is where the cache lives on its container host: the directory,
+// and the target root when it has a mount of its own. Empty for a Nitro
+// guest's cache.
+func (c *SessionBuildCache) HostPaths() []string {
+	if strings.HasPrefix(c.Host, NitroBuildCacheHostPrefix) {
+		return nil
+	}
+	paths := []string{}
+	if c.Directory != "" {
+		paths = append(paths, c.Directory)
+	}
+	if root, ok := c.MountedTargetRoot(); ok {
+		paths = append(paths, root)
+	}
+	return paths
+}
+
 // ArchiveSpacePreview is how much disk Mjolnir's own copies of sessions use,
 // and how much an archive_after_days value would free. Settings shows this
 // on the SessionWiki page so the effect of a value is visible before it is
@@ -3412,13 +3433,15 @@ func (r *SessionRecord) HasPollableTarget() bool {
 }
 
 // HasLiveCheckout reports whether the session's checkout can be read on its
-// target. A stopped session can keep its locator while cleanup of its target
-// is deferred, but its checkpoint is then the only copy of its work, so it has
-// no live checkout. Every reader of a session's checkout asks here: patch and
-// bundle exports of a session without one read its checkpoint, and diffs,
-// file reads and branch pushes are refused.
+// target. Only an active session has one. A stopped session can keep its
+// locator while cleanup of its target is deferred, and a lost one keeps the
+// locator of a host that was removed or a target that is gone; neither
+// target holds a checkout this session may still read. Every reader of a
+// session's checkout asks here: patch and bundle exports of a session without
+// one read its checkpoint; diffs, file reads, branch pushes, git status and
+// the export layout are refused; the dashboard offers and probes accordingly.
 func (r *SessionRecord) HasLiveCheckout() bool {
-	return r.Target != nil && r.State != SessionStateStopped
+	return r.Target != nil && r.State.IsActive()
 }
 
 // BorrowedRecoveryRefusal is why a sub-agent that works in another session's
@@ -5419,6 +5442,17 @@ func (s *StateState) ValidateSessionConfiguration(session *SessionRecord, config
 		return RefusalPrecondition(issue)
 	}
 	return nil
+}
+
+// CopyEnvironmentOf copies into s sessionID's environment binding from source
+// and the record of the session that owns the environment, so Checkout
+// resolves for sessionID in s. It copies nothing for a session source has no
+// binding for.
+func (s *StateState) CopyEnvironmentOf(source *StateState, sessionID string) {
+	if ownerID, ok := source.EnvironmentOwnerID(sessionID); ok {
+		s.EnvironmentOwners.CopyEntry(source.EnvironmentOwners, sessionID, true)
+		s.Sessions.CopyEntry(source.Sessions, ownerID, true)
+	}
 }
 
 // WorkspaceOwner is the record holding the physical checkout and workspace

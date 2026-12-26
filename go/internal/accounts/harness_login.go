@@ -255,8 +255,8 @@ func loginSpawnError(err error, program string, kind core.HarnessKind, profileID
 		return err
 	}
 	return fmt.Errorf(
-		"`%s` is not installed or is not on PATH, so the %s login cannot run. %s, then run `mj login --profile %s` again.",
-		program, kind.DisplayName(), kind.InstallAdvice(), profileID,
+		"`%s` is not installed or is not on PATH, so the %s login cannot run. %s, then run `%s` again.",
+		program, kind.DisplayName(), kind.InstallAdvice(), core.MjCommand("login --profile "+profileID),
 	)
 }
 

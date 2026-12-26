@@ -45,7 +45,7 @@ func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessPr
 		// making Copilot keep the login where sessions read it and without the
 		// token variables `copilot login` would store instead of signing in.
 		if options.Method != nil {
-			return nil, false, fmt.Errorf("%s signs in only with its command-line login; run `mj login --profile %s`", profile.Kind.DisplayName(), profileID)
+			return nil, false, fmt.Errorf("%s signs in only with its command-line login; run `%s`", profile.Kind.DisplayName(), core.MjCommand("login --profile "+profileID))
 		}
 		if !options.CLI {
 			pinned, err := locatePinnedCLI(ctx, profile)
@@ -91,8 +91,8 @@ func prepareLogin(ctx context.Context, profileID string, profile *core.HarnessPr
 			if options.Method != nil {
 				plan.release()
 				return nil, false, fmt.Errorf(
-					"ACP sign-in was requested but is unavailable: %s. Run `mj login --profile %s --cli` instead.",
-					outcome.Value, profileID,
+					"ACP sign-in was requested but is unavailable: %s. Run `%s` instead.",
+					outcome.Value, core.MjCommand("login --profile "+profileID+" --cli"),
 				)
 			}
 			fmt.Fprintf(os.Stderr, "ACP sign-in is unavailable for %s (%s); using its command-line login.\n", name, outcome.Value)

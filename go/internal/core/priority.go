@@ -252,6 +252,66 @@ func priorityItemsIn(items []PriorityItem, l l10n.Localizer) []PriorityItem {
 	return worded
 }
 
+// Drawn is the notifications as a browser draws them: every item is
+// PriorityItem.Drawn. n itself stays raw, because the TUI and the guardian
+// read it as written.
+func (n *PriorityNotifications) Drawn() *PriorityNotifications {
+	if n == nil {
+		return nil
+	}
+	drawn := *n
+	drawn.Items = priorityItemsDrawn(n.Items)
+	return &drawn
+}
+
+// Drawn is the activity as a browser draws it: every item is
+// PriorityItem.Drawn. a itself stays raw.
+func (a *PriorityActivity) Drawn() *PriorityActivity {
+	if a == nil {
+		return nil
+	}
+	drawn := *a
+	drawn.Items = priorityItemsDrawn(a.Items)
+	return &drawn
+}
+
+// Drawn is the item as a browser draws it: SanitizeTerminalText removes
+// escape sequences and other draw controls from every text a person reads
+// (the headline, the form's message, and the answer's choice and note). An
+// agent, an MCP server or the guardian model wrote those texts, and a
+// sequence's payload would otherwise draw as visible text or reorder what the
+// person reads. IDs and references stay as received: they are keys, not
+// labels. So does the launch error, which is not agent text. The item itself
+// stays raw, because the TUI and the guardian read it as written.
+func (i *PriorityItem) Drawn() PriorityItem {
+	drawn := *i
+	drawn.Headline = SanitizeTerminalText(i.Headline)
+	if form := i.Form; form != nil {
+		copied := *form
+		copied.Message = SanitizeTerminalText(form.Message)
+		drawn.Form = &copied
+	}
+	if response := i.Response; response != nil {
+		copied := *response
+		copied.Choice = SanitizeTerminalText(response.Choice)
+		copied.Note = SanitizeTerminalText(response.Note)
+		drawn.Response = &copied
+	}
+	return drawn
+}
+
+// priorityItemsDrawn is a copy of items with each drawn. A nil list stays nil.
+func priorityItemsDrawn(items []PriorityItem) []PriorityItem {
+	if items == nil {
+		return nil
+	}
+	drawn := make([]PriorityItem, len(items))
+	for i := range items {
+		drawn[i] = items[i].Drawn()
+	}
+	return drawn
+}
+
 func TerminalPriorityActivity(a *PriorityActivity) *PriorityActivity {
 	if a == nil {
 		return nil
