@@ -2401,7 +2401,7 @@ func cloneProjectBundles(bundles map[string]ProjectBundle) map[string]ProjectBun
 func stripProjectCredentials(bundles map[string]ProjectBundle) {
 	for _, bundle := range bundles {
 		for index := range bundle.Repositories {
-			bundle.Repositories[index].stripHTTPUserinfo()
+			bundle.Repositories[index].stripURLCredentials()
 		}
 	}
 }

@@ -4744,7 +4744,7 @@ func quota(ctx context.Context, args quotaArgs) error {
 		// The daemon coalesces this with any probe already running; the
 		// cycle count advancing past the request's is the refresh done.
 		pending := metadata.Quotas.Get().Cycles
-		if err := daemon.RefreshQuota(ctx); err != nil {
+		if _, err := daemon.RefreshQuota(ctx, ""); err != nil {
 			return err
 		}
 		feed, err := daemon.HTTP(ctx)
@@ -4768,7 +4768,7 @@ func quota(ctx context.Context, args quotaArgs) error {
 			}
 		}
 		if len(probe) > 0 {
-			if err := daemon.ProbeQuotaProfiles(ctx, probe, false); err != nil {
+			if err := daemon.ProbeQuotaProfiles(ctx, probe, false, ""); err != nil {
 				return err
 			}
 			feed, err := daemon.HTTP(ctx)

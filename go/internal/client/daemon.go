@@ -2712,25 +2712,27 @@ func (c *DaemonClient) RefreshCapacity(ctx context.Context) error {
 
 // RefreshQuota asks the daemon to probe every profile that is not on hold.
 // It returns when the daemon has accepted the request, not when the probes
-// finish.
-func (c *DaemonClient) RefreshQuota(ctx context.Context) error {
+// finish. A daemon takes in a requestID once and ignores a repeat; "" is
+// never a repeat. See HttpDaemonClient.RefreshQuota for the receipt.
+func (c *DaemonClient) RefreshQuota(ctx context.Context, requestID string) (*QuotaRefreshReceipt, error) {
 	api, err := c.HTTP(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return api.RefreshQuota(ctx)
+	return api.RefreshQuota(ctx, requestID)
 }
 
 // ProbeQuotaProfiles asks the daemon to probe exactly these profiles once,
 // even disabled ones. forced probes now, off each profile's schedule, even
 // with a fresh report. It returns when the daemon has queued the probes, not
-// when they finish; the reports arrive in the runtime feed.
-func (c *DaemonClient) ProbeQuotaProfiles(ctx context.Context, profileIDs []string, forced bool) error {
+// when they finish; the reports arrive in the runtime feed. requestID is as
+// for RefreshQuota, and holds for each profile.
+func (c *DaemonClient) ProbeQuotaProfiles(ctx context.Context, profileIDs []string, forced bool, requestID string) error {
 	api, err := c.HTTP(ctx)
 	if err != nil {
 		return err
 	}
-	return api.ProbeQuotaProfiles(ctx, profileIDs, forced)
+	return api.ProbeQuotaProfiles(ctx, profileIDs, forced, requestID)
 }
 
 func (c *DaemonClient) RenameProfile(ctx context.Context, oldID, newID string) error {

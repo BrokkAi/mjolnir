@@ -2194,25 +2194,11 @@ func redactSnapshotURL(value string) (string, error) {
 		}
 		return transport + redacted, nil
 	}
-	if url, ok := core.ParseURL(value); ok {
-		_, hasPassword := url.Password()
-		if url.Scheme() == "http" || url.Scheme() == "https" {
-			if url.Username() == "" && !hasPassword {
-				return value, nil
-			}
-			redacted, ok := url.WithoutCredentials()
-			if !ok {
-				return "", errors.New("cannot redact Git URL username")
-			}
-			return redacted.String(), nil
-		}
-		if hasPassword {
-			redacted, ok := url.WithoutPassword()
-			if !ok {
-				return "", errors.New("cannot redact Git URL password")
-			}
-			return redacted.String(), nil
-		}
+	if redacted := core.RedactOriginCredentials(value); redacted != value {
+		return redacted, nil
+	}
+	if url, ok := core.ParseURL(value); ok && (url.Scheme() == "http" || url.Scheme() == "https") {
+		return value, nil
 	}
 	if scheme := strings.Index(value, "://"); scheme >= 0 {
 		authority := scheme + 3

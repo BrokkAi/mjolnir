@@ -108,7 +108,12 @@ type SubagentBackend interface {
 	PreflightResume(ctx context.Context, sessionID, targetID string) (InnerResult[PreflightResume, PreflightFailure], error)
 	CompletePath(ctx context.Context, host core.CompletionHost, prefix string, kind core.CompletionKind) (InnerResult[core.PathCompletion, string], error)
 	DiscoverProjects(ctx context.Context, request core.ProjectDiscoveryRequest) (InnerResult[core.ProjectDiscovery, string], error)
-	ProjectCatalog(ctx context.Context, refresh, retry bool) (InnerResult[core.ProjectCatalogView, string], error)
+	// ProjectCatalog, ContainerUpgradePreview, ResolveSuspendBlockers and
+	// SuspendPreflight answer a refusal the caller can act on, a daemon
+	// handoff, and any failure of a direct (loopback-authenticated) request
+	// as its error; any other failure is one the controller could not
+	// complete, whose detail stays in the daemon log.
+	ProjectCatalog(ctx context.Context, refresh, retry, direct bool) (InnerResult[core.ProjectCatalogView, PreflightFailureController], error)
 	// PrepareMove: a refusal is `Err(Some(refusal))`; a failure with no
 	// refusal is `Err(None)`.
 	PrepareMove(ctx context.Context, selection core.MoveSelection, direct bool) (InnerResult[core.MovePreparation, *core.Refusal], error)
@@ -118,12 +123,8 @@ type SubagentBackend interface {
 	MarkWorkspaceRead(ctx context.Context, clientID, workspaceID string) (InnerResult[unit, string], error)
 	PromptHistory(ctx context.Context, sessionID, query, scope string) (InnerResult[ViewerPromptHistory, string], error)
 	SetContainerSettings(ctx context.Context, sessionID string, resourceAllocation *core.SessionResourceAllocation, mounts []core.AdditionalMount) (InnerResult[*core.ContainerUpgradePreview, ActionOutcome], error)
-	ContainerUpgradePreview(ctx context.Context, sessionID string) (InnerResult[core.ContainerUpgradePreview, string], error)
-	ResolveSuspendBlockers(ctx context.Context, sessionID string) (InnerResult[core.ResolveSuspendBlockersResponse, string], error)
-	// SuspendPreflight answers a refusal the caller can act on, a daemon
-	// handoff, and any failure of a direct (loopback-authenticated) request
-	// as its error; any other failure is a check that could not complete,
-	// whose detail stays in the daemon log.
+	ContainerUpgradePreview(ctx context.Context, sessionID string, direct bool) (InnerResult[core.ContainerUpgradePreview, PreflightFailureController], error)
+	ResolveSuspendBlockers(ctx context.Context, sessionID string, direct bool) (InnerResult[core.ResolveSuspendBlockersResponse, PreflightFailureController], error)
 	SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error)
 	PurgeUntracked(ctx context.Context, request PurgeUntrackedRequest) (InnerResult[PurgeUntrackedResponse, PurgeUntrackedFailure], error)
 	StopBackgroundTask(ctx context.Context, sessionID, backgroundTaskID string) (InnerResult[unit, BackgroundTaskStopFailure], error)
@@ -386,8 +387,8 @@ func (SubagentBackendDefaults) DiscoverProjects(ctx context.Context, request cor
 	return InnerResult[core.ProjectDiscovery, string]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) ProjectCatalog(ctx context.Context, refresh, retry bool) (InnerResult[core.ProjectCatalogView, string], error) {
-	return InnerResult[core.ProjectCatalogView, string]{}, controllerUnavailable()
+func (SubagentBackendDefaults) ProjectCatalog(ctx context.Context, refresh, retry, direct bool) (InnerResult[core.ProjectCatalogView, PreflightFailureController], error) {
+	return InnerResult[core.ProjectCatalogView, PreflightFailureController]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) PrepareMove(ctx context.Context, selection core.MoveSelection, direct bool) (InnerResult[core.MovePreparation, *core.Refusal], error) {
@@ -418,12 +419,12 @@ func (SubagentBackendDefaults) SetContainerSettings(ctx context.Context, session
 	return InnerResult[*core.ContainerUpgradePreview, ActionOutcome]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) ContainerUpgradePreview(ctx context.Context, sessionID string) (InnerResult[core.ContainerUpgradePreview, string], error) {
-	return InnerResult[core.ContainerUpgradePreview, string]{}, controllerUnavailable()
+func (SubagentBackendDefaults) ContainerUpgradePreview(ctx context.Context, sessionID string, direct bool) (InnerResult[core.ContainerUpgradePreview, PreflightFailureController], error) {
+	return InnerResult[core.ContainerUpgradePreview, PreflightFailureController]{}, controllerUnavailable()
 }
 
-func (SubagentBackendDefaults) ResolveSuspendBlockers(ctx context.Context, sessionID string) (InnerResult[core.ResolveSuspendBlockersResponse, string], error) {
-	return InnerResult[core.ResolveSuspendBlockersResponse, string]{}, controllerUnavailable()
+func (SubagentBackendDefaults) ResolveSuspendBlockers(ctx context.Context, sessionID string, direct bool) (InnerResult[core.ResolveSuspendBlockersResponse, PreflightFailureController], error) {
+	return InnerResult[core.ResolveSuspendBlockersResponse, PreflightFailureController]{}, controllerUnavailable()
 }
 
 func (SubagentBackendDefaults) SuspendPreflight(ctx context.Context, sessionID string, dryRun, withoutCheckpoint, historyOnly, direct bool) (InnerResult[core.SuspendPreflight, PreflightFailureController], error) {
