@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,6 +22,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
@@ -32,8 +35,10 @@ import (
 // upgrade is accepted, a daemon handoff ends the request whatever it waits for:
 // a stalled engine, a fence of the host, or the wake's launch. The
 // parked-settings modes confirm new container settings instead of a new image.
+// A preview the person has to act on (an image that pull_policy "never" keeps
+// out, or a container that is gone) is a refusal their language words.
 func TestParkedContainerUpgrade(t *testing.T) {
-	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving",
+	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached",
 		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving",
 		"parked-settings-missing", "parked-settings-removed"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
@@ -72,6 +77,11 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	write("release", "") // Uploads are not what this test orders.
 	ctl, channels, handle := controller.CloseCutControllerPlaced(t, ctx, core.SessionStateParked, false, func(session *core.SessionRecord, config *core.Config) {
 		locator, template := upgradeTestTarget(t, id)
+		if mode == "parked-uncached" {
+			podman := template.(core.TargetTemplateLocalPodman)
+			podman.ContainerTemplate.PullPolicy = core.ImagePullPolicyNever
+			template = podman
+		}
 		session.Target = locator
 		session.NoProjectMemory = true
 		config.Targets["podman"] = template
@@ -148,9 +158,11 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		if _, replaces, err := state.SetContainerSettings(ctx, id, settings); err != nil || replaces {
 			t.Fatalf("settings without a container: replaces %v, %v", replaces, err)
 		}
-		if _, err := state.PreviewContainerUpgrade(ctx, id); !errors.Is(err, targets.ErrRetainedContainerMissing) {
+		_, err := state.PreviewContainerUpgrade(ctx, id)
+		if !errors.Is(err, targets.ErrRetainedContainerMissing) {
 			t.Errorf("an image upgrade without a container: %v", err)
 		}
+		requireFrenchRefusal(t, err, "le conteneur existant est introuvable ; Redémarrer et la mise à niveau ne peuvent pas reconstruire son système de fichiers")
 		record, err := store.ReadDurableSessionRecord(id)
 		must(err)
 		if !reflect.DeepEqual(record.ResourceAllocation, settings.ResourceAllocation) || !slices.Equal(record.AdditionalMounts, settings.Mounts) {
@@ -159,6 +171,12 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		if applied := core.AppliedContainerSettingsOf(record); record.State != core.SessionStateParked || applied.ResourceAllocation != nil || exists("started") {
 			t.Errorf("saving left the session %s with %+v applied, container started %v", record.State, applied, exists("started"))
 		}
+		noUpgrade()
+		return
+	}
+	if mode == "parked-uncached" {
+		_, err := preview()
+		requireFrenchRefusal(t, err, "l'image cible n'est pas en cache et pull_policy vaut never ; récupérez l'image avant de demander une mise à niveau")
 		noUpgrade()
 		return
 	}
@@ -470,6 +488,22 @@ func TestContainerUpgradeNeverResumesASubagentBeingSuspended(t *testing.T) {
 	_, started := os.Stat(filepath.Join(engine, "started"))
 	if _, life, _, _ := state.ChildParkSnapshot(childID); life != core.ChildLifeAutoSuspended || resumed.Load() || saved != nil || started == nil {
 		t.Fatalf("the refused upgrade left life=%v resumed=%v upgrade=%+v, container started %v", life, resumed.Load(), saved, started == nil)
+	}
+}
+
+// requireFrenchRefusal: err is a refusal a browser reads as a 409 in its own
+// language, not a failure the controller hides.
+func requireFrenchRefusal(t *testing.T, err error, french string) {
+	t.Helper()
+	words, ok := server.CallerFailureWords(err)
+	if !ok {
+		t.Fatalf("%v is not a refusal the person can act on", err)
+	}
+	if status := server.ApiFailureFromError(t.Context(), err).Status; status != http.StatusConflict {
+		t.Errorf("the refusal answers %d, want 409", status)
+	}
+	if got := words.In(l10n.For("fr")); got != french {
+		t.Errorf("a French reader reads %q, want %q", got, french)
 	}
 }
 

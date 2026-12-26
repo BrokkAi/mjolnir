@@ -27033,6 +27033,11 @@
         "internal/server/server_api_turns.go"
       ]
     },
+    "session has no retained container": {
+      "in": [
+        "internal/controller/controller_container_upgrade.go"
+      ]
+    },
     "session history briefing failed: %v": {
       "in": [
         "internal/server/server_api_sessions.go"
@@ -27071,6 +27076,11 @@
     "session is closing; retry Resume after close completes": {
       "in": [
         "internal/daemon/daemon_lifecycle.go"
+      ]
+    },
+    "session is missing": {
+      "in": [
+        "internal/controller/controller_container_upgrade.go"
       ]
     },
     "session is moving; change its workspace after Move finishes": {
@@ -27661,6 +27671,11 @@
         "internal/core/config_targets.go"
       ]
     },
+    "target image is not cached and pull_policy is never; fetch the image before requesting an upgrade": {
+      "in": [
+        "internal/controller/controller_container_upgrade.go"
+      ]
+    },
     "target no longer registered": {
       "in": [
         "internal/daemon/daemon_state.go"
@@ -28084,6 +28099,11 @@
     "the downloaded %s does not match the checksum in the release; it was not installed": {
       "in": [
         "internal/cli/app_command.go"
+      ]
+    },
+    "the existing container is missing; Restart and upgrade cannot reconstruct its filesystem": {
+      "in": [
+        "internal/controller/controller_container_upgrade.go"
       ]
     },
     "the file attachment is unavailable": {
@@ -28659,6 +28679,11 @@
         "internal/client/target.go"
       ]
     },
+    "this target does not support storage-preserving container upgrades": {
+      "in": [
+        "internal/controller/controller_container_upgrade.go"
+      ]
+    },
     "this target's host capacity is not ready yet; refresh the target and retry": {
       "in": [
         "internal/daemon/daemon_capacity.go"
@@ -28951,6 +28976,7 @@
     },
     "unknown session": {
       "in": [
+        "internal/controller/controller_lifecycle.go",
         "internal/daemon/daemon_close.go",
         "internal/server/server_api_wait.go",
         "internal/server/server_handlers.go",
