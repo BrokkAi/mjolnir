@@ -15,11 +15,13 @@ import (
 )
 
 // Git that Mjolnir runs on this machine and that may reach a remote gets the
-// unattended guard (#3139): SSH cannot ask a question, and Mjolnir's
-// batch-mode SSH command applies unless Git finds a core.sshCommand where the
-// command itself reads its configuration (the checkout for the exact-checkout
-// fetch, the user's configuration for the rest, which run outside any
-// checkout). Unix only: a controlling terminal is what the guard takes away,
+// unattended guard (#3139): SSH cannot ask a question. Mjolnir's batch-mode
+// SSH command applies unless Git finds a core.sshCommand where the command
+// itself reads its configuration: the checkout for the exact-checkout fetch,
+// the user's configuration for the ls-remote check, which runs outside any
+// checkout. A clone gets no SSH command at all, since Git reads its
+// configuration in the repository the clone creates, where an includeIf.gitdir
+// rule can name one that no earlier read could see. Unix only: a controlling terminal is what the guard takes away,
 // and the exact-checkout fixture records a local bare session in its POSIX
 // form (#1291).
 func TestLocalNetworkGitUnattended(t *testing.T) {
@@ -36,6 +38,7 @@ func TestLocalNetworkGitUnattended(t *testing.T) {
 		{"legacy", "clone"},
 		{"exact", "fetch"},
 	} {
+		clone := tc.verb == "clone"
 		for _, mode := range []string{"default", "configured"} {
 			t.Run(tc.site+"/"+mode, func(t *testing.T) {
 				root := t.TempDir()
@@ -48,7 +51,15 @@ func TestLocalNetworkGitUnattended(t *testing.T) {
 				}
 				if mode == "configured" && tc.site != "exact" {
 					t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "gitconfig"))
-					store.TestGit(root, []string{"config", "--global", "core.sshCommand", "custom-ssh"})
+					if clone {
+						// Only the repository the clone creates below root
+						// matches the rule.
+						scoped := filepath.Join(root, "scoped-gitconfig")
+						store.TestGit(root, []string{"config", "--file", scoped, "core.sshCommand", "custom-ssh"})
+						store.TestGit(root, []string{"config", "--global", "includeIf.gitdir:" + root + "/.path", scoped})
+					} else {
+						store.TestGit(root, []string{"config", "--global", "core.sshCommand", "custom-ssh"})
+					}
 				}
 				// Stop at the transport boundary. Run setup and config reads through real Git.
 				var network *core.CommandSpec
@@ -86,10 +97,10 @@ func TestLocalNetworkGitUnattended(t *testing.T) {
 					}
 				}
 				ssh, set := env["GIT_SSH_COMMAND"]
-				if mode == "configured" && set {
+				if (clone || mode == "configured") && set {
 					t.Errorf("GIT_SSH_COMMAND=%q overrides core.sshCommand", ssh)
 				}
-				if mode == "default" && ssh != core.NonInteractiveGitSSHCommand {
+				if !clone && mode == "default" && ssh != core.NonInteractiveGitSSHCommand {
 					t.Errorf("GIT_SSH_COMMAND = %q, want %q", ssh, core.NonInteractiveGitSSHCommand)
 				}
 			})

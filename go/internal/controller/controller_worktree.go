@@ -1131,6 +1131,20 @@ func unattendedOnManagedTarget(executor core.CommandExecutor, target core.Manage
 	return command, nil
 }
 
+// unattendedCloneOnManagedTarget is unattendedOnManagedTarget for a `git
+// clone`: on this machine SSH cannot ask a question
+// (core.UnattendedGitEnvironment), but the command gets no SSH command of
+// Mjolnir's. Git reads a clone's configuration in the repository the clone
+// creates, so a core.sshCommand that an includeIf.gitdir rule gives that
+// repository applies to the clone, and core.UnattendedNetworkGit's read before
+// the clone cannot see it.
+func unattendedCloneOnManagedTarget(target core.ManagedWorktreeTarget, command core.CommandSpec) core.CommandSpec {
+	if _, local := target.(core.ManagedWorktreeTargetLocal); local {
+		core.UnattendedGitEnvironment(&command)
+	}
+	return command
+}
+
 func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) core.CommandSpec {
 	commandArgs := append([]string{"-C", directory, "-c", core.GitRefLockWaitConfig}, args...)
 	return targets.ManagedTargetCommand(class, target, "git", commandArgs).WithPurpose(purpose)
@@ -3531,10 +3545,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				"git",
 				[]string{"clone", "--no-checkout", "--", origin, staging},
 			).WithPurpose("seed independent managed clone from origin")
-			clone, err = unattendedOnManagedTarget(executor, checkout.Target, clone)
-			if err != nil {
-				return nil, err
-			}
+			clone = unattendedCloneOnManagedTarget(checkout.Target, clone)
 			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
@@ -4016,10 +4027,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 				"git",
 				[]string{"clone", "--no-checkout", "--", origin, staging},
 			).WithPurpose("clone origin for legacy worktree resume")
-			clone, err = unattendedOnManagedTarget(executor, checkout.Target, clone)
-			if err != nil {
-				return nil, err
-			}
+			clone = unattendedCloneOnManagedTarget(checkout.Target, clone)
 			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
