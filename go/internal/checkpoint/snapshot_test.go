@@ -3745,6 +3745,48 @@ func TestSafeSuspendRemediationClearsEachIndexAndMovesCollidingWorktrees(t *test
 	}
 }
 
+// The retained preview lists repositories that replace tracked files even
+// when Git skips those files. Checked-out submodules stay out of the list.
+func TestRetainedPreviewListsRepositoriesReplacingHiddenFiles(t *testing.T) {
+	t.Parallel()
+	r := newSnapRepo(t)
+	var want []string
+	for _, flag := range []string{"visible", "skip-worktree", "assume-unchanged"} {
+		dir, separate := flag+"-directory", flag+"-separate"
+		for _, name := range []string{dir, separate} {
+			snapMustDo(os.WriteFile(filepath.Join(r.checkout, name), nil, 0o644))
+			want = append(want, name+"/")
+		}
+		snapGit(r.checkout, "add", dir, separate)
+		if flag != "visible" {
+			sub := flag + "-sub"
+			snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, sub)
+			snapGit(r.checkout, "update-index", "--"+flag, dir, separate, sub)
+		}
+	}
+	snapGit(r.checkout, "commit", "-m", "tracked files and submodules")
+	for _, dir := range want {
+		path := filepath.Join(r.checkout, strings.TrimSuffix(dir, "/"))
+		snapMustDo(os.Remove(path))
+		if strings.HasSuffix(path, "-separate") {
+			snapGit(r.checkout, "init", "-q", "--separate-git-dir", t.TempDir(), path)
+		} else {
+			snapGit(r.checkout, "init", "-q", path)
+		}
+	}
+	snapGit(r.checkout, "remote", "rename", "origin", "kept")
+	inputs := []RepositoryInput{{ID: "root", Checkout: r.checkout, Ownership: CheckoutOwnershipRaw(nil)}}
+	kept := snapMust(SessionInventory(fileGit{}, inputs))["root"]
+	var got []string
+	for _, path := range kept.Untracked {
+		got = append(got, path.Path)
+	}
+	slices.Sort(want)
+	if !kept.InPlaceOnly || !slices.Equal(got, want) {
+		t.Fatalf("in place %t, untracked %q, want in place with %q", kept.InPlaceOnly, got, want)
+	}
+}
+
 // Hard-won: #1762: external linked worktrees could not move across filesystems.
 func TestExternalWorktreesCaptureInPlaceAndRestoreUnderStableNames(t *testing.T) {
 	t.Parallel()

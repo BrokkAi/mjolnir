@@ -552,7 +552,13 @@ func (d *ElicitationDraft) clone() ElicitationDraft {
 	return clone
 }
 
-func (d *ElicitationDraft) setResponseError(err string) { d.error = &err }
+// setResponseError keeps an answer's refusal to show with the form. The
+// refusal may quote a field title as the daemon received it, so it is drawn
+// sanitized like the form.
+func (d *ElicitationDraft) setResponseError(err string) {
+	err = core.SanitizeTerminalLine(err)
+	d.error = &err
+}
 
 // elicitationPage is the page a view last laid out: the question and whether
 // it was the unanswered-questions confirmation.
@@ -562,9 +568,14 @@ type elicitationPage struct {
 }
 
 type elicitationDialog struct {
-	// req is Rust's field `request`, renamed because the method takes the
-	// name.
-	req                core.ElicitationRequest
+	// req is the request as the dialog draws it (core.ElicitationRequest.Drawn):
+	// every read that lays out, paints, validates or answers the form uses
+	// it, so text an agent wrote never draws its escape sequences.
+	req core.ElicitationRequest
+	// received is the request exactly as it arrived. It is the form's
+	// identity: request() and the saved draft return it, so it matches the
+	// pending request it came from across syncs and handoff.
+	received           core.ElicitationRequest
 	values             []fieldValue
 	optionCursors      []int
 	displayFields      []displayField
@@ -802,7 +813,8 @@ func newElicitationDialog(request core.ElicitationRequest) *elicitationDialog {
 		}
 	}
 	dialog := &elicitationDialog{
-		req:                request,
+		req:                request.Drawn(),
+		received:           request,
 		values:             values,
 		optionCursors:      optionCursors,
 		displayFields:      fields,
@@ -854,7 +866,10 @@ func (d *elicitationDialog) selectSurface(surface ElicitationSurface) {
 	d.focus = focus
 }
 
-func (d *elicitationDialog) setResponseError(err string) { d.error = &err }
+func (d *elicitationDialog) setResponseError(err string) {
+	err = core.SanitizeTerminalLine(err)
+	d.error = &err
+}
 
 func (d *elicitationDialog) isNotificationSurface() bool {
 	return d.surface == ElicitationSurfaceNotification
@@ -890,7 +905,7 @@ func (d *elicitationDialog) pointerSurface() (ElicitationSurface, bool) {
 	return 0, false
 }
 
-func (d *elicitationDialog) request() *core.ElicitationRequest { return &d.req }
+func (d *elicitationDialog) request() *core.ElicitationRequest { return &d.received }
 
 // minimumHeight is the natural height of the current question page,
 // including its panel border, message, focused answer content, action row,
@@ -932,7 +947,7 @@ func (d *elicitationDialog) draft() ElicitationDraft {
 		err = &message
 	}
 	return ElicitationDraft{
-		req:                d.req,
+		req:                d.received,
 		error:              err,
 		values:             cloneFieldValues(d.values),
 		optionCursors:      slices.Clone(d.optionCursors),
@@ -958,7 +973,9 @@ func elicitationDialogFromDraft(request core.ElicitationRequest, draft Elicitati
 	viewports := draft.viewports
 	surface := draft.surface
 	dialog := newElicitationDialog(request)
-	dialog.error = draft.error
+	if draft.error != nil {
+		dialog.setResponseError(*draft.error)
+	}
 	// Rust moves the draft in; the dialog takes copies so a draft the caller
 	// keeps is never edited through the dialog.
 	dialog.values = cloneFieldValues(draft.values)

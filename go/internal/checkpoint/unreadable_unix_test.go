@@ -2259,25 +2259,49 @@ func TestTheRetainedPreviewListsRepositoriesInPlaceOfFilesGitCannotCompare(t *te
 		t.Run(locked, func(t *testing.T) {
 			r := newSnapRepo(t)
 			snapMustDo(os.Mkdir(filepath.Join(r.checkout, "d"), 0o755))
-			for _, name := range []string{"replaced", "hidden", "d/tracked"} {
-				snapMustDo(os.WriteFile(filepath.Join(r.checkout, name), []byte("tracked\n"), 0o644))
-			}
-			snapMustDo(os.Symlink("file", filepath.Join(r.checkout, "link")))
-			snapGit(r.checkout, "add", "replaced", "hidden", "link", "d")
-			snapGit(r.checkout, "commit", "-m", "tracked files")
+			snapMustDo(os.WriteFile(filepath.Join(r.checkout, "d", "tracked"), nil, 0o644))
+			snapGit(r.checkout, "add", "d")
 			lock := filepath.Join(r.checkout, "d")
 			mode := os.FileMode(0o600)
 			if locked == "git file" {
 				snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, "sub")
-				snapGit(r.checkout, "commit", "-m", "sub")
 				lock, mode = filepath.Join(r.checkout, "sub", ".git"), 0
 			}
-			snapGit(r.checkout, "update-index", "--skip-worktree", "hidden")
-			for _, name := range []string{"replaced", "hidden", "link"} {
+			var want []string
+			for _, flag := range []string{"visible", "assume-unchanged", "skip-worktree"} {
+				sub := flag + "-sub"
+				snapGit(r.checkout, "submodule", "add", newSnapRepo(t).origin, sub)
+				paths := []string{sub}
+				for _, kind := range []string{"file", "link"} {
+					for _, layout := range []string{"directory", "separate"} {
+						name := flag + "-" + kind + "-" + layout
+						path := filepath.Join(r.checkout, name)
+						if kind == "link" {
+							snapMustDo(os.Symlink("target", path))
+						} else {
+							snapMustDo(os.WriteFile(path, nil, 0o644))
+						}
+						paths = append(paths, name)
+						want = append(want, name+"/")
+					}
+				}
+				snapGit(r.checkout, append([]string{"add"}, paths...)...)
+				if flag != "visible" {
+					snapGit(r.checkout, append([]string{"update-index", "--" + flag}, paths...)...)
+				}
+			}
+			snapGit(r.checkout, "commit", "-m", "tracked files")
+			for _, dir := range want {
+				name := strings.TrimSuffix(dir, "/")
 				path := filepath.Join(r.checkout, name)
 				snapMustDo(os.Remove(path))
-				snapGit(r.checkout, "init", "-q", path)
+				if strings.HasSuffix(name, "separate") {
+					snapGit(r.checkout, "init", "-q", "--separate-git-dir", t.TempDir(), path)
+				} else {
+					snapGit(r.checkout, "init", "-q", path)
+				}
 			}
+			slices.Sort(want)
 			original := snapMust(os.Lstat(lock)).Mode().Perm()
 			restore := func() { snapMustDo(os.Chmod(lock, original)) }
 			t.Cleanup(restore)
@@ -2303,9 +2327,9 @@ func TestTheRetainedPreviewListsRepositoriesInPlaceOfFilesGitCannotCompare(t *te
 			}
 			got, notices := preview()
 			restore()
-			want, _ := preview()
-			if len(notices) == 0 || !slices.Equal(got, want) || !slices.Contains(want, "replaced/") || !slices.Contains(want, "link/") {
-				t.Errorf("retained preview %q (notices %q), want %q as once readable, with replaced/ and link/", got, notices, want)
+			readable, _ := preview()
+			if len(notices) == 0 || !slices.Equal(got, want) || !slices.Equal(readable, want) {
+				t.Errorf("unreadable %q (notices %q), readable %q, want %q", got, notices, readable, want)
 			}
 		})
 	}

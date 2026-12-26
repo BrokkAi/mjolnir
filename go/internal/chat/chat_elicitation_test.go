@@ -2283,3 +2283,85 @@ func TestElicitationPromptMarkdownMatchesPreviewAndSelection(t *testing.T) {
 		t.Fatalf("preview = %+v", got)
 	}
 }
+
+// Text an agent, an MCP server or the guardian model wrote reaches the
+// dialog raw: an escape sequence in it draws nothing, neither its ESC nor its
+// payload, and a bidirectional control cannot reorder what the person reads.
+// The form keeps its identity as received, so its draft still matches the
+// pending request.
+func TestElicitationDialogDrawsEscapeSequencesInUntrustedTextAsNothing(t *testing.T) {
+	escapes := "\x1b]0;OSC-TITLE\x07\x1b[31;1mred\x1b[0m\x1bP1;2|DCS-BODY\x1b\\\x1b_APC-BODY\x1b\\\u202eevil"
+	high := core.RiskLevelHigh
+	for _, c := range []struct {
+		label      string
+		permission bool
+		message    string
+	}{
+		{"tool permission", true,
+			core.DeniedEscalationPreface(&high, "rationale "+escapes+" from tool output") +
+				"Codex requests permission:\nRun action" + escapes},
+		{"agent question", false, "Question message" + escapes},
+	} {
+		parse := func() core.ElicitationRequest {
+			request := elFromParams(t, "escape-"+c.label, map[string]any{
+				"mode": "form", "sessionId": "session-1",
+				"message": c.message,
+				"requestedSchema": map[string]any{"type": "object", "title": "Form title" + escapes, "required": []any{"choice"}, "properties": map[string]any{
+					"choice": map[string]any{"type": "string", "title": "Field title" + escapes, "description": "Field description" + escapes, "oneOf": []any{
+						map[string]any{"const": "yes" + escapes, "title": "Option title" + escapes},
+						map[string]any{"const": "no", "title": "No"},
+					}},
+				}},
+			})
+			if c.permission {
+				request.ToolPermission = &core.ToolPermissionForm{}
+			}
+			return request
+		}
+		// Parsed twice, so a display copy that shares the request's storage
+		// cannot make the identity checks below compare a request with itself.
+		request, received := parse(), parse()
+		dialog := newElicitationDialog(request)
+		drawn := elBufferText(elRenderedInPane(dialog, 200, 30))
+		for _, leaked := range []string{"OSC-TITLE", "[31;1m", "[0m", "DCS-BODY", "APC-BODY", "\u202e", "\x1b"} {
+			if strings.Contains(drawn, leaked) {
+				t.Errorf("%s: dialog draws %q:\n%s", c.label, leaked, drawn)
+			}
+			if strings.Contains(dialog.displayedMessageText(), leaked) {
+				t.Errorf("%s: dialog copies %q:\n%s", c.label, leaked, dialog.displayedMessageText())
+			}
+		}
+		visible := []string{"Field titlered", "Field descriptionred", "Option titlered"}
+		if c.permission {
+			visible = append(visible, "rationale redevil from tool output", "Run actionred")
+		} else {
+			visible = append(visible, "Question messagered")
+		}
+		for _, text := range visible {
+			if !strings.Contains(drawn, text) {
+				t.Errorf("%s: dialog lost %q:\n%s", c.label, text, drawn)
+			}
+		}
+		// The answer and the draft carry the request as it arrived.
+		if !dialog.request().Equal(&received) {
+			t.Errorf("%s: dialog identity is not the received request", c.label)
+		}
+		elKey(dialog, ' ', 0)
+		response := elKey(dialog, tea.KeyEnter, 0)
+		if response == nil || response.Content["choice"] != core.ElicitationValueString("yes"+escapes) {
+			t.Errorf("%s: answer lost the option value as received: %s", c.label, elOptionResponseDebug(response))
+		}
+		saved := newElicitationDialog(request).draft()
+		data, err := json.Marshal(saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var restored ElicitationDraft
+		if err := json.Unmarshal(data, &restored); err != nil {
+			t.Fatal(err)
+		}
+		if !restored.Matches(&received) || elicitationDialogFromDraft(received, restored) == nil {
+			t.Errorf("%s: saved draft no longer matches the pending request", c.label)
+		}
+	}
+}
