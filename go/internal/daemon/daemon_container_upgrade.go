@@ -150,6 +150,9 @@ func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID st
 			return core.ContainerUpgradePreview{}, err
 		}
 		if found && intent.ContainerUpgrade != nil {
+			if err := refuseUpgradeAfterTeardownBegan(sessionID, &intent); err != nil {
+				return core.ContainerUpgradePreview{}, err
+			}
 			return retainedUpgradePreview(intent.ContainerUpgrade, session), nil
 		}
 		loaded, err := controller.ControllerLoad()
@@ -190,6 +193,25 @@ func planConfirmedUpgrade(loaded *controller.Controller, operationID string, sel
 		return targets.RetainedContainer{}, errors.New("container or settings changed since confirmation; review settings again")
 	}
 	return plan, nil
+}
+
+// refuseUpgradeAfterTeardownBegan refuses a person's retry of a recorded
+// upgrade that startup would hold, because only Destroy can go on from there.
+func refuseUpgradeAfterTeardownBegan(sessionID string, intent *store.SessionRestartIntent) error {
+	saved, err := store.LoadState()
+	if err != nil {
+		return err
+	}
+	session := saved.Sessions.GetShared(sessionID)
+	if session == nil {
+		return fmt.Errorf("unknown session %s", sessionID)
+	}
+	kind, _ := saved.CloseKinds.Get(sessionID)
+	begun, err := upgradeTeardownBegun(session, kind, intent)
+	if err != nil || !begun {
+		return err
+	}
+	return core.RefusalPreconditionf("Cleanup of this session has begun, so its container upgrade cannot be retried. Finish removing the session with `mj destroy --session %s`.", sessionID).Final()
 }
 
 // Acceptance returns only after the selection is durable. The lifecycle
@@ -298,8 +320,28 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			defer accepted.Close()
 			cancelled := control.Cancelled
 			// A new upgrade must not record an intent it cannot carry out. One
-			// already recorded owns the environment and is retried.
-			if existing == nil {
+			// already recorded owns the environment and is retried, unless a
+			// teardown began under it. A Destroy holds the lifecycle from
+			// BeginSessionDestroy to its end, so it cannot begin after this.
+			// The intent is read again here, because it can have advanced or
+			// ended before admission.
+			recorded := existing
+			if existing != nil {
+				current, err := blocking(ctx, func() (*store.SessionRestartIntent, error) {
+					current, err := store.LoadSessionRestart(sessionID)
+					if err != nil {
+						return nil, err
+					}
+					if current == nil || current.ContainerUpgrade == nil || current.OperationID != existing.OperationID {
+						return nil, errors.New("container upgrade state changed; refresh the upgrade preview")
+					}
+					return current, refuseUpgradeAfterTeardownBegan(sessionID, current)
+				})
+				if err != nil {
+					return nil, err
+				}
+				recorded = current
+			} else {
 				if _, err := blocking(ctx, func() (struct{}, error) {
 					current, err := store.ReadDurableSessionRecord(sessionID)
 					if err != nil {
@@ -319,8 +361,8 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 				}
 			}
 			intent, err := blocking(ctx, func() (store.SessionRestartIntent, error) {
-				if existing != nil {
-					return *existing, nil
+				if recorded != nil {
+					return *recorded, nil
 				}
 				operationID, err := core.NewCommandID("container-upgrade")
 				if err != nil {

@@ -6283,6 +6283,11 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
+    "Cleanup of this session has begun, so its container upgrade cannot be retried. Finish removing the session with `mj destroy --session %s`.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "Clear a configured GPU index to allow automatic WebGPU selection. DirectML uses the default adapter. Takes effect when the background server next starts.": {
       "in": [
         "internal/client/settings_schema.go"
