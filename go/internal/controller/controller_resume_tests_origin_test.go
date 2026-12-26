@@ -260,6 +260,9 @@ func TestRepositoryPreflightChecksDeclaredBoundaryWithoutImportingDeltaBundle(t 
 		}
 		var commands []core.CommandSpec
 		executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if output, ok := gitSSHCommandUnset(command); ok {
+				return output, nil
+			}
 			commands = append(commands, *command)
 			return core.CommandOutput{Status: 0, Stdout: []byte{}, Stderr: []byte{}}, nil
 		}}
@@ -423,7 +426,7 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 	requireNoError(t, json.Unmarshal(stored, &recovered))
 	canonical := resumeOriginClaudePriorSnapshot()
 	applyMoveSourceSnapshot(&canonical, &recovered)
-	seed, err := checkpoint.RelaySeedForRestore(&canonical, true, checkpoint.QueueRestorePolicyDefer)
+	seed, err := checkpoint.RelaySeedForRestore(&canonical, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyDefer)
 	requireNoError(t, err)
 	if !reflect.DeepEqual(seed.UncertainSteering, &steering) {
 		t.Fatalf("uncertain steering = %#v", seed.UncertainSteering)

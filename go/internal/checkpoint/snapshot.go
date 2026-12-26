@@ -5389,32 +5389,68 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 	return nil
 }
 
-// withUnreadableBelow is the unreadable folders of hidden's checkout together
-// with those of unreadable, from that checkout or one inside it, named from
-// hidden's checkout, so one cannot hide the other. When hidden already names
-// every folder, it stands alone, so no problem is reported twice.
-func withUnreadableBelow(unreadable *unreadableCheckoutError, hidden *unreadableCheckoutError) *unreadableCheckoutError {
-	if unreadable == nil || hidden == nil {
-		return cmp.Or(unreadable, hidden)
+// unreadableTogether is the folders Git cannot read that earlier and later
+// name, each refusal from a checkout in root, so one cannot hide the other.
+// Refusals from one checkout stay named from it; refusals from two are named
+// from root. A refusal that names no new folder adds nothing, and a line of
+// Git's report already given is not repeated.
+func unreadableTogether(root string, earlier *unreadableCheckoutError, later *unreadableCheckoutError) (*unreadableCheckoutError, error) {
+	if earlier == nil || later == nil {
+		return cmp.Or(earlier, later), nil
 	}
-	relative, ok := checkpointStripPrefix(unreadable.Checkout, hidden.Checkout)
-	if !ok {
-		return unreadable
-	}
-	folders := slices.Clone(hidden.Folders)
-	for _, folder := range unreadable.Folders {
-		if relative != "" {
-			folder = untrackedIn(relative, folder)
+	if !checkpointPathEqual(earlier.Checkout, later.Checkout) {
+		var err error
+		if earlier, err = earlier.from(root); err != nil {
+			return nil, err
 		}
+		if later, err = later.from(root); err != nil {
+			return nil, err
+		}
+	}
+	folders := slices.Clone(earlier.Folders)
+	for _, folder := range later.Folders {
 		if !slices.Contains(folders, folder) {
 			folders = append(folders, folder)
 		}
 	}
-	if len(folders) == len(hidden.Folders) {
-		return hidden
+	if len(folders) == len(earlier.Folders) {
+		return earlier, nil
 	}
 	slices.Sort(folders)
-	return &unreadableCheckoutError{Checkout: hidden.Checkout, Folders: folders, Problems: unreadable.Problems + "\n" + hidden.Problems}
+	problems := problemLines(earlier.Problems)
+	for _, line := range problemLines(later.Problems) {
+		if !slices.Contains(problems, line) {
+			problems = append(problems, line)
+		}
+	}
+	return &unreadableCheckoutError{Checkout: earlier.Checkout, Folders: folders, Problems: strings.Join(problems, "\n")}, nil
+}
+
+// from is the refusal named from root, which holds its checkout. Each folder
+// and each line of Git's report, which names paths from the checkout Git
+// scanned, is led by that checkout's path from root.
+func (e *unreadableCheckoutError) from(root string) (*unreadableCheckoutError, error) {
+	relative, ok := checkpointStripPrefix(e.Checkout, root)
+	switch {
+	case !ok:
+		return nil, fmt.Errorf("unreadable folders %q in %s are not in %s", e.Folders, e.Checkout, root)
+	case relative == "":
+		return e, nil
+	}
+	folders := make([]string, 0, len(e.Folders))
+	for _, folder := range e.Folders {
+		folders = append(folders, untrackedIn(relative, folder))
+	}
+	lines := problemLines(e.Problems)
+	for i, line := range lines {
+		lines[i] = relative + ": " + line
+	}
+	return &unreadableCheckoutError{Checkout: root, Folders: folders, Problems: strings.Join(lines, "\n")}, nil
+}
+
+// problemLines are the nonblank lines of a refusal's report.
+func problemLines(problems string) []string {
+	return slices.DeleteFunc(strings.Split(problems, "\n"), func(line string) bool { return strings.TrimSpace(line) == "" })
 }
 
 // inventoryCollect inventories one checkout (the inner `collect` of
@@ -5432,7 +5468,9 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		if !ok {
 			return WorkspaceInventory{}, err
 		}
-		unreadable = withUnreadableBelow(problem, unreadable)
+		if unreadable, err = unreadableTogether(checkout, unreadable, problem); err != nil {
+			return WorkspaceInventory{}, err
+		}
 	}
 	var modulePaths []string
 	for _, link := range submodules.indexGitlinks {
@@ -5629,7 +5667,9 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 	if err != nil {
 		return WorkspaceInventory{}, err
 	}
-	result.unreadable = withUnreadableBelow(result.unreadable, hidden)
+	if result.unreadable, err = unreadableTogether(checkout, result.unreadable, hidden); err != nil {
+		return WorkspaceInventory{}, err
+	}
 	stash, err := selectedStash(runner, checkout, ownership)
 	if err != nil {
 		return WorkspaceInventory{}, err
@@ -5700,7 +5740,9 @@ func workspaceInventoryScoped(runner GitCommandRunner, checkout string, ownershi
 		for _, worktree := range structure.worktrees {
 			result.UnrepresentedWorktrees = append(result.UnrepresentedWorktrees, scoped(key, worktree))
 		}
-		result.unreadable = withUnreadableBelow(result.unreadable, structure.unreadable)
+		if result.unreadable, err = unreadableTogether(checkout, result.unreadable, structure.unreadable); err != nil {
+			return WorkspaceInventory{}, err
+		}
 	}
 	blockers, err := inventoryBlockers(&result)
 	if err != nil {

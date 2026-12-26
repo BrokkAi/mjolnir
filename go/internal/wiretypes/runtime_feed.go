@@ -1111,6 +1111,9 @@ type RuntimeMetadata struct {
 	Lifecycles     []RuntimeLifecycleView             `json:"lifecycles"`
 	Reviews        []RuntimeReviewView                `json:"reviews"`
 	Notices        []RuntimeNotice                    `json:"notices"`
+	// CreationNoticeIDs lists only notices still in Notices that report what
+	// session creation changed. Older daemons omit it.
+	CreationNoticeIDs []uint64 `json:"creation_notice_ids,omitempty"`
 	// UIRequests is requests to change the dashboard made on the person's
 	// behalf, newest last. Bounded like Notices; see ui_request.go.
 	UIRequests []UiRequest `json:"ui_requests,omitempty"`

@@ -14,10 +14,16 @@ import (
 )
 
 // targetsSetProcessGroup starts the child in a process group of its own, so
-// cancellation can kill the whole group (Rust: process_group(0)).
-func targetsSetProcessGroup(process *exec.Cmd) {
+// cancellation can kill the whole group (Rust: process_group(0)). A child
+// started without a terminal gets a session of its own instead, which is
+// also a process group whose ID is the child's PID.
+func targetsSetProcessGroup(process *exec.Cmd, withoutTerminal bool) {
 	if process.SysProcAttr == nil {
 		process.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	if withoutTerminal {
+		process.SysProcAttr.Setsid = true
+		return
 	}
 	process.SysProcAttr.Setpgid = true
 	process.SysProcAttr.Pgid = 0

@@ -39,7 +39,10 @@ case "$MJ_TEST_MODE $*" in
     parked-uncached*" image inspect "*) echo "Error: no such image" >&2; exit 125 ;;
     parked*" image inspect "*) echo sha256:target; exit ;;
     parked*" run --rm "*"uname -sm"*) echo Linux x86_64; echo absent; exit ;;
-    parked*"tar --help"*) echo --one-file-system --unlink-first --strip-components --no-recursion --occurrence; exit ;;
+    parked*"tar --help"*)
+        # The upgrade's plan after the wake checks tar; the test can hold it there.
+        if [ -f stall-plan ]; then echo $$ >stalling; mv stalling stalled; hold unstall; fi
+        echo --one-file-system --unlink-first --strip-components --no-recursion --occurrence; exit ;;
     parked*liveness*) if [ -f awake ]; then echo alive; else echo dead; fi; exit ;;
     parked*" worker proxy "*) [ -f awake ] || exit 1; exec sh -c "$MJ_TEST_RELAY" ;;
     parked-broken*"worker publish-launch"*) echo "no space left on device" >&2; exit 1 ;;

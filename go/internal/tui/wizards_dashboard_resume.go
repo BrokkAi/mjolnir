@@ -132,8 +132,13 @@ func (d *DashboardState) moveDraw(wizard *ResumeWizard) *client.ProviderProfileS
 		}
 		targetID = fixed
 	}
-	_, mounts := core.RequestedContainerSettings(d.config.Get().Targets[targetID], nil, wizard.mounts.mounts)
-	hasMounts := mounts != nil && len(*mounts) > 0
+	size, mounts, clearSize := wizard.moveContainerSettings(d, targetID)
+	request := client.ProviderProfileSelectionRequest{
+		TargetTemplateID: &targetID, MoveSessionID: &wizard.sessionID,
+		HasAdditionalMounts: mounts != nil && len(*mounts) > 0,
+		AdditionalMounts:    mounts, ResourceAllocation: size, ClearResourceAllocation: clearSize,
+	}
+	settings := drawSettingsOf(&request)
 	picker := &wizard.picker
 	provider := picker.effectiveFocusedProvider(d)
 	// A reload alone preserves a reviewed account. A change to the
@@ -142,13 +147,14 @@ func (d *DashboardState) moveDraw(wizard *ResumeWizard) *client.ProviderProfileS
 	if provider == nil && picker.profile.ExpectedProvider != nil &&
 		(picker.profile.Target != targetID ||
 			(destinationStep && picker.profile.ConfigRevision != d.config.Revision()) ||
-			((destinationStep || wizard.step == WizardStepReview) && picker.profile.HasAdditionalMounts != hasMounts)) {
+			((destinationStep || wizard.step == WizardStepReview) && !picker.profile.Settings.equal(settings))) {
 		provider = picker.profile.ExpectedProvider
 	}
 	if provider == nil {
 		return nil
 	}
-	return &client.ProviderProfileSelectionRequest{Provider: provider, TargetTemplateID: &targetID, MoveSessionID: &wizard.sessionID, HasAdditionalMounts: hasMounts}
+	request.Provider = provider
+	return &request
 }
 
 func (w *ResumeWizard) drawRefused(d *DashboardState) bool {
@@ -270,24 +276,34 @@ func (w *ResumeWizard) moveSelection(d *DashboardState) core.MoveSelection {
 		return selection
 	}
 	profile, target := w.destinationProfile(), w.TargetID(d)
-	size, mounts := core.RequestedContainerSettings(d.config.Get().Targets[target], w.resourceAllocation, w.mounts.mounts)
-	selection := core.MoveSelection{
-		Consent:            w.consent.given,
-		SessionID:          w.sessionID,
-		ProfileID:          &profile,
-		TargetTemplateID:   &target,
-		Subagents:          w.subagentChange(d),
-		AdditionalMounts:   mounts,
-		ResourceAllocation: size,
+	size, mounts, clearSize := w.moveContainerSettings(d, target)
+	return core.MoveSelection{
+		Consent:                 w.consent.given,
+		SessionID:               w.sessionID,
+		ProfileID:               &profile,
+		TargetTemplateID:        &target,
+		Subagents:               w.subagentChange(d),
+		AdditionalMounts:        mounts,
+		ResourceAllocation:      size,
+		ClearResourceAllocation: clearSize,
 	}
+}
+
+// moveContainerSettings is the size and attached directories this draft's Move
+// to target names, and whether it clears the session's size. The one place that
+// says it: the Move's selection and the draw of its account both read it, so
+// the daemon draws for the Move it will prepare.
+func (w *ResumeWizard) moveContainerSettings(d *DashboardState, target string) (core.SessionResourceAllocation, *[]core.AdditionalMount, bool) {
+	size, mounts := core.RequestedContainerSettings(d.config.Get().Targets[target], w.resourceAllocation, w.mounts.mounts)
+	clearSize := false
 	if !d.state.Get().MoveKeepsTarget(w.sessionID) {
 		switch d.config.Get().Targets[target].(type) {
 		case core.TargetTemplateLocalBare, core.TargetTemplateSshBare:
-			selection.ClearResourceAllocation = true
+			clearSize = true
 		default:
 		}
 	}
-	return selection
+	return size, mounts, clearSize
 }
 
 // takeStaleMovePreparation prepares a Move again once an edit on its review

@@ -1950,7 +1950,7 @@
         "internal/tui/session_usage_report.go"
       ]
     },
-    "%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `mj daemon restart`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]": {
+    "%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `%[4]s`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]": {
       "in": [
         "internal/core/config_harness.go"
       ]
@@ -2543,7 +2543,6 @@
         "internal/core/state.go",
         "internal/core/transcript.go",
         "internal/daemon/daemon_create.go",
-        "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
@@ -2554,6 +2553,7 @@
         "internal/review/driver.go",
         "internal/review/review.go",
         "internal/reviewhost/review_host_dispatch.go",
+        "internal/reviewhost/review_host_override_push.go",
         "internal/reviewhost/review_host_persist.go",
         "internal/reviewhost/review_host_reviewer_child.go",
         "internal/server/server_actions.go",
@@ -2664,7 +2664,7 @@
         "internal/setup/doctor_harness.go"
       ]
     },
-    "%s (cached failure; fix the profile configuration, run `mj daemon restart`, or retry in %ds)": {
+    "%s (cached failure; fix the profile configuration, run `%s`, or retry in %ds)": {
       "in": [
         "internal/profilecatalog/profile_catalog.go"
       ]
@@ -2871,7 +2871,7 @@
         "internal/server/server_api_subagents.go"
       ]
     },
-    "%s Or export a provider key OpenCode reads, such as DEEPSEEK_API_KEY, and run `mj daemon restart`.": {
+    "%s Or export a provider key OpenCode reads, such as DEEPSEEK_API_KEY, and run `%s`.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -5417,7 +5417,7 @@
         "internal/daemon/pollers_credential_sync.go"
       ]
     },
-    "Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `mj login --profile %s`.": {
+    "Auth failure on profile %s (session %s): the provider refused the login checked during reconciliation. Run `%s`.": {
       "in": [
         "internal/daemon/pollers_credential_sync.go"
       ]
@@ -6561,7 +6561,7 @@
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
-    "Codex login file auth.json is missing; run `mj login --profile %s`": {
+    "Codex login file auth.json is missing; run `%s`": {
       "in": [
         "internal/core/config_harness.go"
       ]
@@ -6863,11 +6863,6 @@
     "Container size and mounts apply to container targets only.": {
       "in": [
         "internal/tui/dialogs_container.go"
-      ]
-    },
-    "Container storage cleanup failed; the stopped session retains its target for retry.": {
-      "in": [
-        "internal/daemon/daemon_close.go"
       ]
     },
     "Container target whose configured image supplies the base": {
@@ -7587,6 +7582,16 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "Could not restore Plan mode because this session does not offer it. Continuing without Plan mode.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Could not restore Plan mode: %s. Continuing without Plan mode.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
     "Could not restore model %s after clear (%s). You can change the model while this worker is running.": {
       "in": [
         "internal/worker/acp_session.go"
@@ -7989,12 +7994,12 @@
         "internal/cli/telemetry_status.go"
       ]
     },
-    "DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `mj daemon restart`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]": {
+    "DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `%[5]s`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]": {
       "in": [
         "internal/core/config_harness.go"
       ]
     },
-    "DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `mj daemon restart`": {
+    "DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `%s`": {
       "in": [
         "internal/core/config_harness.go"
       ]
@@ -8805,11 +8810,6 @@
         "internal/tui/wizards.go"
       ]
     },
-    "EC2 destination cleanup will retry automatically: %s": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
-      ]
-    },
     "EC2 directories stream as tar.gz through one SSH connection into the destination.": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -9088,7 +9088,7 @@
         "internal/tui/priority_cards.go"
       ]
     },
-    "Enter %s to save it in secrets.toml. For an existing Vibe profile, you can run `mj login --profile <id>` to sign in to Mistral instead.": {
+    "Enter %s to save it in secrets.toml. For an existing Vibe profile, you can run `%s` to sign in to Mistral instead.": {
       "in": [
         "internal/tui/setup_render.go"
       ]
@@ -11218,11 +11218,6 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Legacy Move %s recovery failed: %s": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
-      ]
-    },
     "Lifecycle": {
       "in": [
         "internal/client/usage_format.go",
@@ -11834,7 +11829,7 @@
         "internal/accounts/harness_login_vibe.go"
       ]
     },
-    "Mistral did not complete sign-in. Check the browser and run `mj login --profile %s` to try again.": {
+    "Mistral did not complete sign-in. Check the browser and run `%s` to try again.": {
       "in": [
         "internal/accounts/harness_login_vibe.go"
       ]
@@ -12322,11 +12317,6 @@
     "Move queue admission is incomplete; retry Move first": {
       "in": [
         "internal/tui/actions.go"
-      ]
-    },
-    "Move recovery failed: %s": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
       ]
     },
     "Move recovery has no retained destination profile.": {
@@ -16344,6 +16334,21 @@
         "internal/tui/palette.go"
       ]
     },
+    "Run `%s` to sign in to Mistral and save a key in the profile home.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Run `%s`. Interrupted authentication-failed work continues when the new login reaches its worker.": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
+    "Run `%s`; it signs in through the harness's ACP flow or its CLI (`%s %s` against %s).": {
+      "in": [
+        "internal/setup/doctor_harness.go"
+      ]
+    },
     "Run `chmod 600 %s`.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -16377,21 +16382,6 @@
     "Run `mj doctor` for non-interactive validation.": {
       "in": [
         "internal/cli/main.go"
-      ]
-    },
-    "Run `mj login --profile %s` to sign in to Mistral and save a key in the profile home.": {
-      "in": [
-        "internal/setup/doctor_harness.go"
-      ]
-    },
-    "Run `mj login --profile %s`. Interrupted authentication-failed work continues when the new login reaches its worker.": {
-      "in": [
-        "internal/setup/doctor_harness.go"
-      ]
-    },
-    "Run `mj login --profile %s`; it signs in through the harness's ACP flow or its CLI (`%s %s` against %s).": {
-      "in": [
-        "internal/setup/doctor_harness.go"
       ]
     },
     "Run `mj` and add an agent profile; that writes config.toml. Then rerun `mj doctor`.": {
@@ -19117,7 +19107,7 @@
         "internal/core/jev_provider.go"
       ]
     },
-    "The Mistral sign-in link expired. Run `mj login --profile %s` for a new link.": {
+    "The Mistral sign-in link expired. Run `%s` for a new link.": {
       "in": [
         "internal/accounts/harness_login_vibe.go"
       ]
@@ -20823,7 +20813,7 @@
         "internal/cli/dashboard_startup_prompts.go"
       ]
     },
-    "To store a new token, run `mj login --profile %s --setup-token`; if %s is a directory or a symbolic link, remove it first. If no session of this profile should use a stored token, remove it instead of storing a new one.": {
+    "To store a new token, run `%s`; if %s is a directory or a symbolic link, remove it first. If no session of this profile should use a stored token, remove it instead of storing a new one.": {
       "in": [
         "internal/setup/doctor_harness.go"
       ]
@@ -21207,7 +21197,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Use `mj login --profile %[1]s` without --cli or --method to create a %[2]s key through Mistral sign-in.": {
+    "Use `%[1]s` without --cli or --method to create a %[2]s key through Mistral sign-in.": {
       "in": [
         "internal/accounts/harness_login_vibe.go"
       ]
@@ -21367,7 +21357,7 @@
         "internal/accounts/harness_login_vibe.go"
       ]
     },
-    "Vibe needs %[1]s. Run `mj login --profile %[2]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]": {
+    "Vibe needs %[1]s. Run `%[3]s` to sign in to Mistral, or supply the key under [profiles.%[2]s.environment]": {
       "in": [
         "internal/core/config_harness.go"
       ]
@@ -23177,6 +23167,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "cannot read the workspace of %s (session %s): %s. Nothing was changed. Run the command again once its peer.json can be read.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "cannot resolve this daemon's ownership identity: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -23486,6 +23481,11 @@
     "container sessions require an explicit CPU and RAM allocation; choose a size before continuing": {
       "in": [
         "internal/daemon/daemon_capacity.go"
+      ]
+    },
+    "container settings changed while saving; review them and save again": {
+      "in": [
+        "internal/store/database_sessions.go"
       ]
     },
     "container settings replacement cancelled": {
@@ -28671,6 +28671,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "target %s: the workspace of %s (session %s) could not be read, so it cannot be adopted: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "target %s: worker %s records the unsafe workspace %q, which was ignored": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -29316,7 +29321,7 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "the provider refused this login (not a task error); it stays unavailable until repaired with `mj login --profile %s`, then spawn again": {
+    "the provider refused this login (not a task error); it stays unavailable until repaired with `%s`, then spawn again": {
       "in": [
         "internal/core/subagent.go"
       ]
@@ -29492,6 +29497,26 @@
       ]
     },
     "the worker's history no longer reaches its start, and it predates live-cut recovery, so it cannot be adopted. The agent's work continues on the worker, and its harness session files remain on the target. When you are done, run: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json could not be read": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json has trailing data": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json is not valid: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json names session %q": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
       ]

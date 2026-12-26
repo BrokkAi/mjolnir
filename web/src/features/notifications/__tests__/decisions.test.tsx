@@ -24,6 +24,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useSessionStore.setState({ dispatchAction: originalDispatch });
+  vi.unstubAllGlobals();
 });
 
 it('renders recommendation before choices, evidence and Q&A and submits each response kind', async () => {
@@ -186,4 +187,41 @@ it('leaves a decision answerable after Ask and after a failed answer', async () 
   await send('Steer & resume');
   expect(dispatch).toHaveBeenCalledTimes(3);
   expect(screen.getByLabelText('Quick Reply')).toBeDisabled();
+});
+
+// The daemon sends text with its escape sequences and bidirectional controls
+// removed, but Markdown decodes numeric character references into new ones.
+// The viewer also draws the review root as the daemon's escaped name.
+it('draws no bidirectional or carriage-return control, written as a character reference, from Markdown', () => {
+  const hostile: DecisionCard = {
+    ...card, kind: 'review_checkin', review_round: 2,
+    review_root: '/work/rev\u202eiew', review_root_name: '"rev\\u202eiew"',
+    headline: 'Pick&#x202e;ed &#8238;one', recommendation: '`a`&#x202d;b',
+    summary: 'Why&#x202E;now&#13;&#x0c;done [link](https://example.com "Ti&#x202e;tle") ![Al&#x202e;t](https://example.com/i.png)',
+    options: [{ id: 'a', label: 'Left&#x2066;', consequence: 'Slow&#x200f;' }],
+    evidence: [{ type: 'table', headers: ['H&#x61c;'], rows: [['C&#x202e;']], note: 'N&#x200e;' }],
+    context_qa: [{ id: 'q', question: 'Why&#x202e;?', answer: 'A', citation: 'S' }],
+  };
+  render(<DecisionCardItem card={hostile} row={row} now={10} />);
+  const text = document.body.textContent ?? '';
+  expect(text).not.toMatch(/[\p{Bidi_Control}\r\f]/u);
+  expect(text).toContain('Picked one');
+  expect(text).toContain('Why' + 'now');
+  expect(text).toContain('"rev\\u202eiew"');
+  expect(document.querySelector('a[title]')?.getAttribute('title')).toBe('Title');
+  expect(document.querySelector('img')?.getAttribute('alt')).toBe('Alt');
+});
+
+// A code block's language is decoded too, so it loses its controls; its code
+// is never decoded, so it is drawn and copied exactly as written.
+it('draws a code block language without decoded controls and keeps its code as written', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+  const code = 'x\u202ey';
+  render(<DecisionCardItem card={{ ...card, summary: '```go&#x202e;\n' + code + '\n```\n\n```&#x202e;\nz\n```' }} row={row} now={10} />);
+  const languages = [...document.querySelectorAll('pre')].map(pre => pre.previousElementSibling?.querySelector('span')?.textContent);
+  expect(languages).toEqual(['go', 'code']);
+  expect(document.querySelector('pre code')?.textContent).toBe(code);
+  fireEvent.click(screen.getAllByRole('button', { name: 'Copy code' })[0]);
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith(code));
 });

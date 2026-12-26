@@ -225,7 +225,7 @@ func RestoreCheckoutFromSpecFile(path string) error {
 			missing = true
 		}
 	}
-	ready := filepath.Join(spec.StagingRoot, ".mj-checkouts-restored")
+	ready := filepath.Join(spec.StagingRoot, checkpoint.CheckoutRecoveryReadyMarker)
 	readyExists, err := pathTryExists(ready)
 	if err != nil {
 		return err

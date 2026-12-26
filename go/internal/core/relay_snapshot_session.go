@@ -38,10 +38,20 @@ func (o *RelayObservationSessionUpdate) quietText() bool {
 
 // recordCatalogueMode: a catalogue and a legacy CurrentModeUpdate are both
 // ordered relay facts. Keep one effective value so a later recovery cut need
-// not guess precedence.
-func recordCatalogueMode(snapshot *RelaySnapshot) {
-	if mode := ConfigCurrentValue(snapshot.ConfigOptions, "mode"); mode != nil {
-		snapshot.Config["mode"] = *mode
+// not guess precedence. A selector the previous catalogue offered and this one
+// drops takes its value with it. The legacy modes are not a fallback here: on
+// the first catalogue after a fresh open they still belong to the previous
+// session, and the worker reports the new session's modes next. A mode the
+// catalogue never carried (Grok's unadvertised set_mode) stays.
+func recordCatalogueMode(snapshot *RelaySnapshot, previous []acpschema.SessionConfigOption) {
+	for _, key := range []string{"mode", "collaboration_mode"} {
+		if value := ConfigCurrentValue(snapshot.ConfigOptions, key); value != nil {
+			snapshot.Config[key] = *value
+		} else if FindSessionConfigOption(snapshot.ConfigOptions, key) == nil &&
+			(key == "collaboration_mode" || FindSessionConfigOption(previous, key) != nil) {
+			// collaboration_mode has no channel outside the catalogue.
+			delete(snapshot.Config, key)
+		}
 	}
 }
 
@@ -199,8 +209,9 @@ func (s *RelaySnapshot) ApplySessionOpened(nativeSessionID string, nativeContinu
 }
 
 func (s *RelaySnapshot) ApplySessionConfigured(configOptions []acpschema.SessionConfigOption) {
+	previous := s.ConfigOptions
 	s.ConfigOptions = relayNonNil(slices.Clone(configOptions))
-	recordCatalogueMode(s)
+	recordCatalogueMode(s, previous)
 }
 
 // ApplySessionModesConfigured: modes is Rust's Option: nil for none.
@@ -255,8 +266,9 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 	case acpschema.SessionUpdateKindAvailableCommandsUpdate:
 		snapshot.AvailableCommands = relayNonNil(slices.Clone(update.AvailableCommandsUpdate.AvailableCommands))
 	case acpschema.SessionUpdateKindConfigOptionUpdate:
+		previous := snapshot.ConfigOptions
 		snapshot.ConfigOptions = relayNonNil(slices.Clone(update.ConfigOptionUpdate.ConfigOptions))
-		recordCatalogueMode(snapshot)
+		recordCatalogueMode(snapshot, previous)
 	case acpschema.SessionUpdateKindCurrentModeUpdate:
 		if snapshot.Modes != nil {
 			modes := *snapshot.Modes

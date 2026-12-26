@@ -322,8 +322,11 @@ func checkClonePublication(executor core.CommandExecutor, clone *core.ManagedWor
 	if err := checkDestinations(evidence, origin, false); err != nil {
 		return err
 	}
-	cmd := managedNetworkGitCommand(core.SshTrafficClassControl, clone.Target, clone.SourceRepository,
+	cmd, err := managedNetworkGitCommand(executor, core.SshTrafficClassControl, clone.Target, clone.SourceRepository,
 		publicationRefArgs("origin"), "refresh published Git refs")
+	if err != nil {
+		return err
+	}
 	refs, err := advertisedPublicationRefs(executor, cmd)
 	if err != nil {
 		return err
@@ -556,8 +559,11 @@ func workspacePublicationRefs(executor core.CommandExecutor, url string) (map[st
 	if err != nil || output.Status != 0 || !sameWorkspaceURL(strings.TrimRight(string(output.Stdout), "\r\n"), url) {
 		return nil, errors.New("workspace remote identity could not be verified")
 	}
-	cmd := core.UnattendedRemoteGit(url, publicationRefArgs(url)).WithPurpose("refresh workspace Git refs")
-	return advertisedPublicationRefs(executor, cmd)
+	cmd, err := core.UnattendedRemoteGit(url, publicationRefArgs(url), executor)
+	if err != nil {
+		return nil, err
+	}
+	return advertisedPublicationRefs(executor, cmd.WithPurpose("refresh workspace Git refs"))
 }
 
 func advertisedPublicationRefs(executor core.CommandExecutor, cmd core.CommandSpec) (map[string]string, error) {

@@ -1668,3 +1668,110 @@ func TestDormantFencedFailedMoveCancelSettlesCancelled(t *testing.T) {
 		fencedMustNoError(t, "shut the session manager down", channels.Shutdown.Shutdown(t.Context()))
 	})
 }
+
+func TestShutdownInterruptedMoveLeavesFailureUnreported(t *testing.T) {
+	if !fencedIsolated(t) {
+		return
+	}
+	installFencedWriter(t)
+	operation := fencedSaveFencedMove(t, core.MovePhaseFailed, false)
+	state, _, _ := fencedFailingRuntime(t)
+	id := core.LatchRelaySession
+	stopped := errors.New("interrupted by shutdown")
+	result, err := state.admitLifecycle(t.Context(), id, lifecycleKindMove, lifecycleStart{
+		origin: core.LifecycleOriginAutomatic, phase: lifecyclePhaseExecuting{}, moveOperationID: &operation.OperationID,
+	}, func(_ context.Context, _ *RuntimeState, _ string, control LifecycleControl, _ core.SessionAdmission) (daemonLifecycleResult, error) {
+		control.cancelForShutdown()
+		return nil, stopped
+	})
+	fencedMustNoError(t, "admit Move", err)
+	defer result.Close()
+	if _, err := runtimeStateWaitLifecycleResult(t.Context(), result); err == nil || err.Error() != stopped.Error() {
+		t.Fatalf("Move returned %v, want interruption", err)
+	}
+	notices, err := store.LoadSessionNotices(id)
+	fencedMustNoError(t, "load Move notices", err)
+	if len(notices) != 0 {
+		t.Fatalf("next daemon resumes the Move, got notices %+v", notices)
+	}
+}
+
+func TestMoveRecoveryReportsControllerErrorOnce(t *testing.T) {
+	if !fencedIsolated(t) {
+		return
+	}
+	installFencedWriter(t)
+	operation := fencedSaveFencedMove(t, core.MovePhaseDestinationStarting, false)
+	state, _, _ := fencedFailingRuntime(t)
+	_, err := state.recoverMoves(t.Context(), []core.MoveOperation{operation}, nil, nil)
+	fencedMustNoError(t, "recover Move", err)
+	checkMoveRecoveryFailure(t, state)
+}
+
+func TestMoveRecoveryReportsFencedFailureOnce(t *testing.T) {
+	if !fencedIsolated(t) {
+		return
+	}
+	installFencedWriter(t)
+	source := fencedRecordedSource(t)
+	session := source.State.Sessions.GetMut(core.LatchRelaySession)
+	session.State, session.Target = core.SessionStateStopped, nil
+	fencedSaveSession(t, session)
+	operation := controller.InPlaceOperation(&source, controller.InPlaceDestinationProfile)
+	operation.Phase = core.MovePhaseFailed
+	operation.InPlaceState.FenceDispatch("store-1")
+	fencedSaveMove(t, &operation)
+	state, _, _ := fencedFailingRuntime(t)
+	// The controller loads, but the fenced Move has no live relay to reconcile.
+	state.controllerLoader = func() (controller.Controller, error) { return source, nil }
+	admitted, err := state.maybeRecoverFencedInPlaceMove(t.Context(), core.LatchRelaySession, fencedGeneration(1), false, nil)
+	fencedMustNoError(t, "recover fenced Move", err)
+	if !admitted {
+		t.Fatal("recovery was not admitted")
+	}
+	checkMoveRecoveryFailure(t, state)
+}
+
+func checkMoveRecoveryFailure(t *testing.T, state *RuntimeState) {
+	t.Helper()
+	id := core.LatchRelaySession
+	// The waiter removes the lifecycle after posting any passing notice.
+	deadline := time.Now().Add(30 * time.Second)
+	for withOwner(state, func(owner *runtimeStateOwner) bool { _, found := owner.lifecycle[id]; return found }) {
+		if !time.Now().Before(deadline) {
+			t.Fatal("Move recovery waiter did not finish")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	notices, err := store.LoadSessionNotices(id)
+	fencedMustNoError(t, "load Move notices", err)
+	if len(notices) != 1 || !strings.HasPrefix(notices[0].Text, core.MoveFailurePrefix) {
+		t.Fatalf("want one durable Move failure, got %+v", notices)
+	}
+	for _, text := range noticeTexts(state) {
+		// Returning queued prompts to drafts has a separate notice.
+		if !strings.HasPrefix(text, "Move did not deliver queued input") {
+			t.Errorf("unexpected passing Move notice %q", text)
+		}
+	}
+}
+
+func TestMoveRecoveryReportsLegacyControllerErrorOnce(t *testing.T) {
+	if !fencedIsolated(t) {
+		return
+	}
+	installFencedWriter(t)
+	fencedRecordedSource(t)
+	legacy := core.LegacyMoveOperation{OperationID: "legacy", Phase: core.LegacyMovePhasePreparing, Queue: core.ResumeQueueDispositionStart}
+	raw, err := json.Marshal(legacy)
+	fencedMustNoError(t, "encode legacy Move", err)
+	db, err := store.OpenConnection(store.DatabasePath())
+	fencedMustNoError(t, "open store", err)
+	_, err = db.Exec("INSERT INTO session_moves(session_id, operation_id, operation_json) VALUES (?, ?, ?)", core.LatchRelaySession, legacy.OperationID, string(raw))
+	fencedMustNoError(t, "close store", db.Close())
+	fencedMustNoError(t, "record legacy Move", err)
+	state, _, _ := fencedFailingRuntime(t)
+	_, err = state.recoverMoves(t.Context(), nil, nil, nil)
+	fencedMustNoError(t, "recover legacy Move", err)
+	checkMoveRecoveryFailure(t, state)
+}

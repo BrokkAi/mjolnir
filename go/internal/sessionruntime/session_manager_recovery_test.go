@@ -304,13 +304,15 @@ func TestRecoveryWaitsOnAFullDiskAndRestartsOnceSpaceIsMeasured(t *testing.T) {
 	exitRecord := fmt.Sprintf(
 		`{"launch_id":"full-disk-launch","reason":"relay coordinator failed: append journal: No space left on device (os error 28)","refusal":null,"at":"%s","version":"test","recent_log":["failed diagnostic\n"],"harness_startup_failure":{"message":"ACP runtime failed: No space left on device (os error 28)"}}    `,
 		stoppedAt.Format("2006-01-02T15:04:05Z"))
+	source := core.TargetLocatorSshBare{
+		Host: host,
+		// The workspace is on a mount of its own, apart from the worker
+		// root, and the exit record does not say which one was full.
+		Workspace: "/home/jonathan/Projects/" + core.LeasedRelaySession,
+	}
 	plan := sessiontypes.WorkerRecoveryPlan{
-		SourceTarget: core.TargetLocatorSshBare{
-			Host: host,
-			// The workspace is on a mount of its own, apart from the worker
-			// root, and the exit record does not say which one was full.
-			Workspace: "/home/jonathan/Projects/" + core.LeasedRelaySession,
-		},
+		SourceTarget:  source,
+		Storage:       core.SessionStoragePathsOf(source, core.LeasedRelaySession, nil),
 		ExitRecord:    &targets.WorkerExitRecordRead{Command: ptrTo(recoverySpec("printf", "read test worker exit record", "%s", exitRecord))},
 		LivenessProbe: smControlPlan(recoverySpec("printf", "probe test worker liveness", "dead\n")),
 		Restart:       recoveryRestartPlan("restart test worker", touchSpec(restarted, "restart test worker")),
@@ -589,7 +591,7 @@ func TestWindowsRecoveryFullStorageSkipsPublication(t *testing.T) {
 	paths := core.SessionStoragePathsOf(target, "", nil)
 	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
-	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: `worker`}
 	var probes atomic.Int32
 	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		return liveWindowsRecoveryExecutor{executor, "dead", &probes}
@@ -628,7 +630,7 @@ func TestWindowsRecoveryDeadPreflightAliveOnFullStorage(t *testing.T) {
 	targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
 	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: *locator, SessionID: "cold-store"}
-	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: "worker", BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}}
 	fixture := &deadThenAliveFullExecutor{}
 	outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		fixture.CancellableProcessExecutor = executor
@@ -668,7 +670,7 @@ func TestWindowsRecoveryUnknownLivenessOnFullStorage(t *testing.T) {
 			paths := core.SessionStoragePathsOf(target, "", nil)
 			targets.ObserveNoSpaceOn(host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
 			locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: host, Os: core.SshHostOsWindows}}
-			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}
+			plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: target, Storage: paths, WindowsProbeLocator: locator, WindowsProbeRoot: "worker"}
 			fixture := &unknownFullStorageExecutor{answer: answer}
 			outcome, err := recoverWorkerForSession(context.Background(), core.NewRecoveryGate(), plan, false, nil, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 				fixture.CancellableProcessExecutor = executor

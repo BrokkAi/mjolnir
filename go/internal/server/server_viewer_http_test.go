@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -176,6 +177,158 @@ func TestACardsQuestionIsWordedForTheBrowser(t *testing.T) {
 	if items[0].Form.Message != message.English() {
 		t.Errorf("wording Priority for a browser changed the shared item to %q", items[0].Form.Message)
 	}
+}
+
+// hostileText is what an agent, an MCP server or the guardian may write into a
+// question or a Decision Card: an OSC title, a CSI colour, DCS and APC payloads
+// and a right-to-left override around the words a person should read.
+func hostileText(words string) string {
+	return "\x1b]0;OSC-PAYLOAD\x07\x1b[31m" + words + "\x1b[0m\x1bPDCS-PAYLOAD\x1b\\\x1b_APC-PAYLOAD\x1b\\\u202e"
+}
+
+// requireDrawn fails for any string in value that an escape payload or a
+// bidirectional control survives in, except the answers listed: IDs and option
+// values are answers, so they stay as written. It returns the answers it met.
+func requireDrawn(t *testing.T, what string, value any, answers ...string) (met []string) {
+	t.Helper()
+	switch value := value.(type) {
+	case string:
+		if slices.Contains(answers, value) {
+			return []string{value}
+		}
+		if strings.ContainsAny(value, "\x1b\u202e") || strings.Contains(value, "-PAYLOAD") {
+			t.Errorf("%s draws %q", what, value)
+		}
+	case []any:
+		for _, item := range value {
+			met = append(met, requireDrawn(t, what, item, answers...)...)
+		}
+	case map[string]any:
+		for _, item := range value {
+			met = append(met, requireDrawn(t, what, item, answers...)...)
+		}
+	}
+	return met
+}
+
+// The browser draws agent text as it receives it, and a browser ignores ESC
+// but shows an escape sequence's payload, and reorders text around a
+// bidirectional control. The viewer's projections therefore draw the text of
+// questions, notification forms, Priority items and Decision Cards the way the
+// terminal does, while IDs and option values stay as written because they are
+// answers, and the daemon's own copies stay raw.
+func TestTheBrowserDrawsAgentTextWithoutEscapeSequences(t *testing.T) {
+	const rawValue = "matrix\u202e"
+	// An option whose title is only controls is labelled with its value,
+	// drawn; when the value is only controls too, the label stays empty.
+	const controls = "\x1b]0;OSC-PAYLOAD\x07\u202e"
+	untitledValue := hostileText("fallback")
+	holder := "session-1"
+	text := hostileText("Which?")
+	params, err := json.Marshal(map[string]any{
+		"sessionId": "session-1", "mode": "form", "message": text,
+		"requestedSchema": map[string]any{"type": "object", "title": text, "properties": map[string]any{
+			"question_0": map[string]any{"type": "string", "title": text, "description": text,
+				"oneOf": []any{
+					map[string]any{"const": rawValue, "title": text, "description": text},
+					map[string]any{"const": untitledValue, "title": controls},
+					map[string]any{"const": controls, "title": controls},
+				}}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	elicitation, err := core.ElicitationRequestFromACPParams("elicitation-1", params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	form := hostileText("Approve?")
+	items := []core.PriorityItem{
+		{SessionID: holder, Kind: core.PriorityKindForm, Form: &core.PriorityFormRef{Holder: holder, RequestID: "listed", RaisedAtMs: 12, Message: form}},
+		{SessionID: holder, Kind: core.PriorityKindResponse, Headline: hostileText("Chose"), Response: &core.ActivityResponseContent{Choice: hostileText("Yes"), Note: hostileText("Fine")}},
+	}
+	card := core.DecisionCard{
+		DecisionID: "dec_a", SessionID: holder, Headline: hostileText("Pick"), Summary: hostileText("Why"),
+		ReviewRoot: "/work/review" + hostileText("dir"),
+		Options:    []core.DecisionOption{{ID: "opt" + hostileText("id"), Label: hostileText("Left"), Consequence: hostileText("Slow")}},
+	}
+	app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+		row := snapshot.Sessions.Rows.GetMut(holder)
+		row.PendingElicitations = []core.ElicitationRequest{elicitation}
+		row.NotificationCard = &wiretypes.NotificationCard{
+			Badge: core.NotificationKindNeedsInput, Holder: &holder,
+			Form: &wiretypes.CardForm{Source: wiretypes.CardFormSourceElicitation, RaisedAtMs: 42, RequestID: "carded", Message: form},
+		}
+		snapshot.PriorityNotifications = &core.PriorityNotifications{Items: items}
+		snapshot.PriorityActivity = &core.PriorityActivity{Items: items}
+	}, nil)
+	cookie := loginCookie(t, app.handler)
+	for _, path := range []string{
+		"/api/v1/snapshot", "/api/v1/sessions/session-1/row",
+		"/api/v1/sessions/session-1/notification-message?holder=session-1&request_id=carded&raised_at_ms=42",
+		"/api/v1/sessions/session-1/notification-message?holder=session-1&request_id=listed&raised_at_ms=12",
+	} {
+		response := request(app.handler, http.MethodGet, path, cookieHeader(cookie), "")
+		if response.Code != http.StatusOK {
+			t.Errorf("%s: status = %d: %s", path, response.Code, response.Body)
+			continue
+		}
+		body := response.Body.String()
+		met := requireDrawn(t, path, jsonValue(t, body), "elicitation-1", rawValue, untitledValue, controls)
+		if !strings.HasSuffix(path, "/row") {
+			continue
+		}
+		for _, value := range []string{rawValue, untitledValue, controls} {
+			if !slices.Contains(met, value) {
+				t.Errorf("%s: the option value %q was not kept as written", path, value)
+			}
+		}
+		titles := optionTitles(jsonValue(t, body), map[string]string{})
+		if titles[untitledValue] != "fallback" || titles[controls] != "" {
+			t.Errorf("%s: untitled options are labelled %q, want their values drawn", path, titles)
+		}
+	}
+
+	var feed testFeed
+	snapshot := feedSnapshot(1, feedRow(t, "a", "live"))
+	snapshot.DecisionCards = decisionSnapshotMap(card)
+	frames, err := feed.start(snapshot, nil)
+	frames = mustEncode(t, frames, err)
+	sent := decodeFrame(t, frames[2])["card"].(map[string]any)
+	// The review root's name is escaped rather than stripped, so its payload shows as inert text.
+	name := core.VisiblePath("review" + hostileText("dir"))
+	requireDrawn(t, "the decision frame", sent, "dec_a", card.ReviewRoot, card.Options[0].ID, name)
+	if sent["review_root"] != card.ReviewRoot || sent["options"].([]any)[0].(map[string]any)["id"] != card.Options[0].ID {
+		t.Errorf("the decision frame changed the review root or an option ID: %v", sent)
+	}
+	if sent["review_root_name"] != name || strings.ContainsAny(name, "\x1b\u202e") {
+		t.Errorf("review_root_name = %q, want the escaped %q", sent["review_root_name"], name)
+	}
+	// The daemon's copies, which the guardian, the terminal and `mj api` read, stay raw.
+	if got, _ := snapshot.DecisionCards.Get("dec_a"); got.Headline != card.Headline || elicitation.Message != text || items[0].Form.Message != form || items[1].Response.Note != hostileText("Fine") {
+		t.Error("drawing for the browser changed the shared copies")
+	}
+}
+
+// optionTitles collects into titles the title of every option in value, by
+// its value.
+func optionTitles(value any, titles map[string]string) map[string]string {
+	switch value := value.(type) {
+	case []any:
+		for _, item := range value {
+			optionTitles(item, titles)
+		}
+	case map[string]any:
+		if option, ok := value["value"].(string); ok {
+			if title, ok := value["title"].(string); ok {
+				titles[option] = title
+			}
+		}
+		for _, item := range value {
+			optionTitles(item, titles)
+		}
+	}
+	return titles
 }
 
 // Hard-won: bbe5c1a01: retained questions intercepted live forms on the compatibility endpoint.

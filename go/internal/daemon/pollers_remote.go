@@ -51,7 +51,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 	if bootstrap.Cursor != nil {
 		incarnation = bootstrap.Cursor.Incarnation
 	}
-	notices := async.NewWatchCell(daemonfeed.NoticePublication{Incarnation: incarnation, Notices: metadata.Notices})
+	notices := async.NewWatchCell(daemonfeed.NoticePublication{Incarnation: incarnation, Notices: metadata.Notices, CreationNoticeIDs: metadata.CreationNoticeIDs})
 	quotas := async.NewWatchCell(daemonfeed.QuotaPublication{Incarnation: incarnation, Snapshot: metadata.Quotas.IntoInner()})
 	capabilities := async.NewWatchCell(metadata.ProfileCapabilities.IntoInner())
 	config := async.NewWatchCell(RuntimeLaunchConfigFrom(metadata))
@@ -231,7 +231,7 @@ func SpawnRemoteDashboardWorkerPoller(workspaceID string, bootstrap wiretypes.Ru
 					publishRuntimeState(state, runtimeStateUpdate(*snapshot, native.ViewsSnapshot()))
 					sendIfChanged(reviews, metadata.Reviews)
 					sendIfChanged(capabilities, metadata.ProfileCapabilities.IntoInner())
-					sendIfChanged(notices, daemonfeed.NoticePublication{Incarnation: snapshot.Incarnation, Notices: metadata.Notices})
+					sendIfChanged(notices, daemonfeed.NoticePublication{Incarnation: snapshot.Incarnation, Notices: metadata.Notices, CreationNoticeIDs: metadata.CreationNoticeIDs})
 					publishDecisionCards(&heldDecisionCards, snapshot.DecisionCards, decisionCards)
 					sendIfChanged(uiRequests, metadata.UIRequests)
 					sendIfChanged(quotas, daemonfeed.QuotaPublication{Incarnation: snapshot.Incarnation, Snapshot: metadata.Quotas.IntoInner()})

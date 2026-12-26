@@ -587,7 +587,10 @@ func TestResumeAndRollbackPreserveEditsCommittedAfterTheirSnapshot(t *testing.T)
 		Destination: "/new/destination",
 		Access:      core.MountAccessRo,
 	}}
-	if err := setSessionContainerSettingsTo(path, original.ID, allocation, mounts, "2026-11-13T00:00:00Z"); err != nil {
+	if err := setSessionContainerSettingsTo(path, original.ID, &ValidatedContainerSettings{
+		Change:   core.ContainerSettingsChange{ResourceAllocation: allocation, Mounts: mounts},
+		Baseline: ContainerSettingsBaselineOf(&current),
+	}, "2026-11-13T00:00:00Z"); err != nil {
 		t.Fatal(err)
 	}
 	// The converted-checkpoint publication still holds the provisioning snapshot.

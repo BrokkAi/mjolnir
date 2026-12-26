@@ -693,8 +693,8 @@ func (race *upgradeRetryRace) run(beforeAccept func()) {
 
 // A person's retry of a recorded upgrade is answered as a join would answer
 // it: it succeeds only once the upgrade it matches has been accepted, and is
-// refused with the refusal that upgrade gets. Recovery has no unaccepted
-// state, so a retry that meets it succeeds at once.
+// refused with the refusal that upgrade gets. Recovery carrying out the upgrade
+// accepts a retry at once. A retry waits for recovery retiring it.
 func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 	if !startupPromptTestStore(t) {
 		return
@@ -805,8 +805,8 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 		})
 	}
 
-	// stalled holds the engine at the image tag, which is where an accepted or
-	// recovered upgrade waits, until the returned function ends it.
+	// stalled holds the engine while tagging an image for an upgrade or
+	// inspecting the tag for removal during retirement.
 	stalled := func(t *testing.T, dir string) (inspected func() bool, end func()) {
 		resumeMust(t, os.WriteFile(filepath.Join(dir, "stall"), nil, 0600))
 		end = func() { _ = os.Remove(filepath.Join(dir, "stall")) }
@@ -971,9 +971,8 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 		ended(t, state, id)
 	})
 
-	// Recovery has no unaccepted state: it registers with an acceptance that
-	// is already published. A person's retry succeeds at once and does not
-	// cancel it.
+	// Recovery carrying out the upgrade publishes acceptance at registration.
+	// A person's retry succeeds at once and does not cancel it.
 	for _, committed := range []bool{true, false} {
 		id := "retry-recovery"
 		if !committed {
@@ -1000,6 +999,52 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 			ended(t, state, id)
 		})
 
+	}
+
+	for _, id := range []string{"retry-cancel-requested", "retry-superseded"} {
+		t.Run(id, func(t *testing.T) {
+			state, request, dir := setup(t, id, false)
+			if id == "retry-superseded" {
+				session := resumeDurableRecord(t, id)
+				session.State = core.SessionStateParked
+				resumeMust(t, store.SaveSession(session))
+				state = testRuntimeStateLoadingTheStore(t)
+			} else {
+				resumeMust(t, store.RequestSessionRestartCancel(id, "upgrade-test"))
+			}
+			inspected, end := stalled(t, dir)
+			intent, err := store.LoadSessionRestart(id)
+			resumeMust(t, err)
+			_, err = state.recoverRestarts(t.Context(), []store.SessionRestartIntent{*intent})
+			resumeMust(t, err)
+			startupTestWaitUntil(t, daemonTestWait, "retirement to inspect the image", inspected)
+			answer := make(chan error, 1)
+			go func() { answer <- state.UpgradeContainer(t.Context(), request) }()
+			startupTestWaitUntil(t, daemonTestWait, "retry to queue or answer", func() bool {
+				return lifecycleRegistryIntents(state, id) > 0 || len(answer) > 0
+			})
+			if running, cancelled := fencedActiveState(t, state, id, "missing retirement"); !running || cancelled {
+				t.Errorf("retirement running = %v, cancel accepted = %v", running, cancelled)
+			}
+			early := len(answer) > 0
+			end()
+			err = <-answer
+			ended(t, state, id)
+			if early {
+				t.Errorf("retry answered %v while retirement still ran", err)
+			}
+			if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "Retry the upgrade.") {
+				t.Errorf("retry answered %v, want a refusal to retry the upgrade", err)
+			}
+			if remaining, err := store.LoadSessionRestart(id); err != nil || remaining != nil {
+				t.Errorf("remaining intent = %v, error = %v", remaining, err)
+			}
+			log, err := os.ReadFile(filepath.Join(dir, "log"))
+			resumeMust(t, err)
+			if strings.Contains(string(log), "image tag ") {
+				t.Errorf("retry started an upgrade: %s", log)
+			}
+		})
 	}
 
 	// A cancelled upgrade cannot be joined, so a retry waits for it to end

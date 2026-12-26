@@ -733,6 +733,9 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 			}
 			return usage, true, nil
 		}
+		if lastError == nil && target.ProbeError != nil {
+			lastError = fmt.Errorf("capacity probe is unavailable: %s", *target.ProbeError)
+		}
 		if lastError == nil {
 			lastError = errors.New("no host probe is configured")
 		}

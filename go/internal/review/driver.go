@@ -560,7 +560,7 @@ func (d *TurnReviewDriver) roleSettled() []core.ReviewRequest {
 	if slices.ContainsFunc(d.roles, func(slot core.ReviewerOutcomeSlot) bool { return slot.Outcome == nil }) {
 		return []core.ReviewRequest{}
 	}
-	sections, failed, failures := d.reviewerReports()
+	sections, failed, failures := reviewerReports(d.roles)
 	var verdict core.ReviewVerdict
 	switch {
 	case !sections.IsZero():
@@ -575,15 +575,23 @@ func (d *TurnReviewDriver) roleSettled() []core.ReviewRequest {
 
 // SynthesisWords rebuilds the group's findings from the stored role reports.
 func (d *TurnReviewDriver) SynthesisWords() l10n.Message {
-	sections, _, _ := d.reviewerReports()
+	return SynthesisOf(d.roles)
+}
+
+// SynthesisOf is the findings of a group whose reviewers, in launch order,
+// settled with roles' outcomes, worded for each reader; zero when none of them
+// has findings. Its English is the synthesis the group's verdict stored.
+// Every role must have its outcome.
+func SynthesisOf(roles []core.ReviewerOutcomeSlot) l10n.Message {
+	sections, _, _ := reviewerReports(roles)
 	return sections
 }
 
 // reviewerReports combines the role reports in launch order. Without findings
 // the group gets only the failures, or a clean verdict.
-func (d *TurnReviewDriver) reviewerReports() (sections, failed l10n.Message, failures []core.ReviewerFailure) {
+func reviewerReports(roles []core.ReviewerOutcomeSlot) (sections, failed l10n.Message, failures []core.ReviewerFailure) {
 	hasFindings := false
-	for _, slot := range d.roles {
+	for _, slot := range roles {
 		var section l10n.Message
 		switch outcome := slot.Outcome.(type) {
 		case core.ReviewVerdictClean:
@@ -612,7 +620,7 @@ func (d *TurnReviewDriver) reviewerReports() (sections, failed l10n.Message, fai
 	if !hasFindings {
 		return l10n.Message{}, failed, failures
 	}
-	if len(d.roles) != 1 {
+	if len(roles) != 1 {
 		sections = l10n.Msg("Independent reviewer reports may overlap. Check each finding against the source.\n\n%s", sections)
 	}
 	return sections, failed, failures

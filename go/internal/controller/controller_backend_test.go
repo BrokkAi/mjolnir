@@ -1077,3 +1077,35 @@ func TestTargetReturnsDockerPreflightWarning(t *testing.T) {
 		t.Fatalf("missing Docker memory warning in successful test result: %v", warnings)
 	}
 }
+
+// A session that left its target can keep the locator: a stopped one while
+// cleanup is deferred, a lost one naming a removed host whose name may now
+// belong to another machine. Git status, the working context and the export
+// layout ask core.SessionRecord.HasLiveCheckout like every other checkout
+// reader, so none of them runs a command on that target (#3120).
+func TestASessionWithoutALiveCheckoutReadsNothingFromItsTarget(t *testing.T) {
+	for _, state := range []core.SessionState{core.SessionStateStopped, core.SessionStateLost, core.SessionStateDestroyedWithDataLoss} {
+		session := RawSessionOn("localhost", "/home/dev/project")
+		session.State = state
+		session.Target = core.TargetLocatorLocalBare{WorkerRoot: "/home/dev/.local/share/hel/workers/" + session.ID}
+		config := worktreeTestsLocalBareConfig()
+		config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
+		controller := worktreeTestsController(config, session)
+		commands := 0
+		executor := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			commands++
+			return core.CommandOutput{}, nil
+		}}
+		_, statusErr := controller.SessionGitStatus(session.ID, executor)
+		_, _, workingErr := controller.SessionWorkingContext(session.ID, executor)
+		_, layoutErr := controller.SessionExportLayout(session.ID, executor)
+		for name, err := range map[string]error{"git status": statusErr, "working context": workingErr, "export layout": layoutErr} {
+			if err == nil || !strings.Contains(err.Error(), "has no live target") {
+				t.Errorf("%s of a %s session that keeps its locator: got %v, want the no-live-target refusal", name, state, err)
+			}
+		}
+		if commands != 0 {
+			t.Errorf("%d commands reached the %s session's target", commands, state)
+		}
+	}
+}

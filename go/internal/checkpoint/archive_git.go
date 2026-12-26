@@ -225,7 +225,7 @@ func prepareGitCommand(repository string, command *GitCommand) *exec.Cmd {
 	ownSSHCommand := slices.ContainsFunc(command.Env, func(pair [2]string) bool {
 		return pair[0] == "GIT_SSH_COMMAND"
 	})
-	if ssh, ok := core.LocalGitSSHCommand(); ok && !ownSSHCommand {
+	if ssh, ok := core.LocalGitSSHCommand(false); ok && !ownSSHCommand {
 		process.Env = append(process.Env, "GIT_SSH_COMMAND="+ssh)
 	}
 	return process
@@ -4157,7 +4157,19 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		default:
 			return nil, gitFailure("read the linked worktree's branch", &current)
 		}
-		heldElsewhere := slices.ContainsFunc(listed, func(entry listedWorktree) bool {
+		// `worktree add -f` replaces the registration of a missing worktree at
+		// target, with any rebase or bisect it was in.
+		_, common, err := gitDirectories(runner, repository)
+		if err != nil {
+			return nil, err
+		}
+		operations, err := worktreeOperationsHolding(common, branch)
+		if err != nil {
+			return nil, err
+		}
+		heldElsewhere := slices.ContainsFunc(operations, func(dir core.WorktreeGitDir) bool {
+			return !dir.Linked || gitComparePaths(registeredCheckout(&dir), target) != 0
+		}) || slices.ContainsFunc(listed, func(entry listedWorktree) bool {
 			return gitComparePaths(entry.path, target) != 0 && entry.branch != nil && *entry.branch == branch
 		})
 		switch {
@@ -4469,14 +4481,62 @@ func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string
 	if worktrees.Status != 0 {
 		return gitFailure("list restore worktrees", &worktrees)
 	}
-	branchField := "branch refs/heads/" + branch
-	for _, field := range bytes.Split(worktrees.Stdout, []byte("\n")) {
-		if string(field) == branchField {
-			return fmt.Errorf("restore committed branch: branch %s is checked out in another worktree",
-				gitRustDebugString(branch))
+	// This checkout may itself be rebasing or bisecting the branch.
+	gitDir, common, err := gitDirectories(runner, repository)
+	if err != nil {
+		return err
+	}
+	operations, err := worktreeOperationsHolding(common, branch)
+	if err != nil {
+		return err
+	}
+	// Git can remove a holder's registration at any moment, so its own Git
+	// directory is told apart by name rather than by resolving the holder:
+	// the main worktree's is the common one, and a linked worktree's is the
+	// registration of that name in common/worktrees.
+	inMain, err := sameDirectory(gitDir, common)
+	if err != nil {
+		return err
+	}
+	heldElsewhere := slices.ContainsFunc(operations, func(dir core.WorktreeGitDir) bool {
+		if inMain {
+			return dir.Linked
 		}
+		return !dir.Linked || filepath.Base(dir.Path) != filepath.Base(gitDir)
+	})
+	branchField := "branch refs/heads/" + branch
+	if heldElsewhere || slices.ContainsFunc(bytes.Split(worktrees.Stdout, []byte("\n")), func(field []byte) bool {
+		return string(field) == branchField
+	}) {
+		return fmt.Errorf("restore committed branch: branch %s is checked out in another worktree",
+			gitRustDebugString(branch))
 	}
 	return nil
+}
+
+// worktreeOperationsHolding is the Git directories of the worktrees of the
+// repository whose common Git directory is common and whose unfinished rebase
+// or bisect holds branch while their HEAD is detached.
+func worktreeOperationsHolding(common string, branch string) ([]core.WorktreeGitDir, error) {
+	dirs, err := core.ReadLocalWorktreeGitDirs(common)
+	if err != nil {
+		return nil, err
+	}
+	return core.WorktreeGitDirsHolding(dirs, "refs/heads/"+branch), nil
+}
+
+// registeredCheckout is the checkout a linked worktree's gitdir file names:
+// the parent of its .git, relative to the Git directory when Git wrote a
+// relative path.
+func registeredCheckout(dir *core.WorktreeGitDir) string {
+	dotGit := strings.TrimRight(string(dir.GitDirFile), " \t\r\n")
+	if dotGit == "" {
+		return ""
+	}
+	if !filepath.IsAbs(dotGit) {
+		dotGit = filepath.Join(dir.Path, dotGit)
+	}
+	return filepath.Dir(dotGit)
 }
 
 // checkoutAdvice names the missing commit and how to make it reachable

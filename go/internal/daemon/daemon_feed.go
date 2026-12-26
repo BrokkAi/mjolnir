@@ -802,6 +802,9 @@ func (r *RuntimeState) captureRuntime() (wiretypes.RuntimeCursor, error) {
 		public := make([]wiretypes.RuntimeNotice, 0, len(*notices))
 		for _, entry := range *notices {
 			full.Metadata.Notices = append(full.Metadata.Notices, entry.notice)
+			if entry.creation {
+				full.Metadata.CreationNoticeIDs = append(full.Metadata.CreationNoticeIDs, entry.notice.ID)
+			}
 			if entry.publicText != nil {
 				visible := entry.notice
 				visible.Text = *entry.publicText
