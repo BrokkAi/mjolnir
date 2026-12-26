@@ -2162,6 +2162,7 @@ func (s *queueState) requestSlot(id string) core.RequestSlot {
 // SubagentEndpoint is the worker side of the sub-agent queue. Copies share
 // the queue, as Rust's Clone does.
 type SubagentEndpoint struct {
+	writers      *cellWriters
 	path         string
 	admission    *socketAdmission
 	relay        *RelayCell
@@ -2636,9 +2637,9 @@ func (e *SubagentEndpoint) spawnLocalFinish(reportable ReportableLocalFinish) {
 		return
 	}
 	endpoint := e.clone()
-	core.Spawn(func() struct{} {
+	if !e.writers.run(func(ctx context.Context) {
 		defer releaseRequestMutation(guard)
-		outcome := submitPeerMailboxToParent(context.Background(), local, &event, afterEventKeys)
+		outcome := submitPeerMailboxToParent(ctx, local, &event, afterEventKeys)
 		var finishOutcome core.PeerOutcome
 		switch outcome := outcome.(type) {
 		case peerSubmitAccepted:
@@ -2654,7 +2655,7 @@ func (e *SubagentEndpoint) spawnLocalFinish(reportable ReportableLocalFinish) {
 		// A refusal or an unreachable parent means the daemon still owes this
 		// report.
 		if len(effects) != 1 {
-			return struct{}{}
+			return
 		}
 		accepted := peerSubmitAccepted{ordinal: effects[0].RecordReceipt}
 		endpoint.confirmParentPredecessors(parentID, afterEventKeys)
@@ -2673,8 +2674,9 @@ func (e *SubagentEndpoint) spawnLocalFinish(reportable ReportableLocalFinish) {
 					"completed_ordinal", reportable.CompletedOrdinal, "error", err.Error())
 			}
 		}
-		return struct{}{}
-	})
+	}) {
+		releaseRequestMutation(guard)
+	}
 }
 
 // isPlainWorkerWithParent is whether this worker is a plain borrowed worker
@@ -3978,13 +3980,15 @@ func (r *socketReply) UnmarshalJSON(data []byte) error {
 }
 
 // subagentsOpenEndpoint opens this worker's in-process sub-agent endpoint,
-// without binding the socket a model's tools reach it through.
-func subagentsOpenEndpoint(root string, relay *RelayCell, subagentKind *core.SubagentKind, handbackTool bool, presence *DaemonPresence) (*SubagentEndpoint, error) {
+// without binding the socket a model's tools reach it through. writers owns
+// the goroutines that report a finished turn to the parent.
+func subagentsOpenEndpoint(root string, relay *RelayCell, writers *cellWriters, subagentKind *core.SubagentKind, handbackTool bool, presence *DaemonPresence) (*SubagentEndpoint, error) {
 	endpoint, err := SubagentEndpointOpen(root)
 	if err != nil {
 		return nil, err
 	}
 	endpoint.presence = presence
+	endpoint.writers = writers
 	// Preserve a closed gate if this worker restarts during Move recovery. A
 	// replacement worker explicitly reopens admission after it reconnects.
 	endpoint.relay = relay
