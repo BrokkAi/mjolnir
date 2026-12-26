@@ -882,30 +882,42 @@ func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredenti
 		t.Fatalf("status = %d, want 400: %s", got, refused.value.Body.String())
 	}
 
-	response := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(app, string(encoded)) })
-	bundle := receiveCall(t, server.bundles, "the bundle request")
-	if !bundle.Discovered {
-		t.Fatal("the project was not discovered")
-	}
-	if bundle.Source != "https://gitlab.example/team/hel.git" {
-		t.Fatalf("source = %q", bundle.Source)
-	}
-	bundle.Reply.Send(InnerOk[CreateBundleResponse, BundleFailure](CreateBundleResponse{BundleID: "hel"}))
-	forwarded := receiveAction(t, server.actions)
-	action := requireNewAction(t, forwarded)
-	if action.BundleID != "hel" {
-		t.Fatalf("bundle = %q, want hel", action.BundleID)
-	}
-	if action.ProjectDirectory != nil {
-		t.Fatalf("project_directory = %q, want none", *action.ProjectDirectory)
-	}
-	forwarded.Reply.Send(acceptedSession("s1"))
-	answered := response.Await(t)
-	if answered.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want 201: %s", answered.Code, answered.Body.String())
-	}
-	if got := jsonBody(t, answered)["notice"]; got != core.GitURLCredentialsRemoved {
-		t.Fatalf("notice = %v, want %q", got, core.GitURLCredentialsRemoved)
+	// The removal line comes first and, like the creation notices after it,
+	// is worded for the reader that asked.
+	for _, language := range []string{"en", "es", "fr", "pt-BR"} {
+		response := spawnRequest(func() *httptest.ResponseRecorder {
+			headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": language}
+			return postJSON(app, "/api/v1/sessions", headers, string(encoded))
+		})
+		bundle := receiveCall(t, server.bundles, "the bundle request")
+		if !bundle.Discovered {
+			t.Fatal("the project was not discovered")
+		}
+		if bundle.Source != "https://gitlab.example/team/hel.git" {
+			t.Fatalf("source = %q", bundle.Source)
+		}
+		bundle.Reply.Send(InnerOk[CreateBundleResponse, BundleFailure](CreateBundleResponse{BundleID: "hel"}))
+		forwarded := receiveAction(t, server.actions)
+		action := requireNewAction(t, forwarded)
+		if action.BundleID != "hel" {
+			t.Fatalf("bundle = %q, want hel", action.BundleID)
+		}
+		if action.ProjectDirectory != nil {
+			t.Fatalf("project_directory = %q, want none", *action.ProjectDirectory)
+		}
+		forwarded.Reply.Send(ActionOutcomeAccepted{ID: ptr("s1"), Notices: []l10n.Message{core.NoReviewersReviewOff()}})
+		answered := response.Await(t)
+		if answered.Code != http.StatusCreated {
+			t.Fatalf("%s: status = %d, want 201: %s", language, answered.Code, answered.Body.String())
+		}
+		reader := l10n.For(l10n.Language(language))
+		removed := core.GitURLCredentialsRemoved().In(reader)
+		if language != "en" && removed == core.GitURLCredentialsRemoved().English() {
+			t.Errorf("%s: the removal line is not translated: %q", language, removed)
+		}
+		if got, want := jsonBody(t, answered)["notice"], removed+"\n"+core.NoReviewersReviewOff().In(reader); got != want {
+			t.Errorf("%s: notice = %q, want %q", language, got, want)
+		}
 	}
 }
 
