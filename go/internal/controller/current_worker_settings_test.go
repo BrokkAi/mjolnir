@@ -65,7 +65,7 @@ func TestRemoteWindowsReadLaunchConfigUsesNativeProbe(t *testing.T) {
 				if id == "fenced" {
 					return core.CommandOutput{}, nil
 				}
-				return core.CommandOutput{Status: 1}, nil
+				return core.CommandOutput{Status: 1, Stdout: []byte(core.WindowsHomeEntered + "\r\n")}, nil
 			}
 			if strings.Contains(line, "finish-cutover") {
 				return core.CommandOutput{Stdout: []byte("published\n")}, nil

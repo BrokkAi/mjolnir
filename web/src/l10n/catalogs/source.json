@@ -510,6 +510,12 @@
       ],
       "other": "%d decisions"
     },
+    "%d earlier tool call": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ],
+      "other": "%d earlier tool calls"
+    },
     "%d file changed. Pick one above to read its diff.": {
       "in": [
         "web/src/features/conversation/SessionDiffSheet.tsx"
@@ -3363,6 +3369,11 @@
     "Hide detail": {
       "in": [
         "web/src/features/conversation/TranscriptFeed.tsx"
+      ]
+    },
+    "Hide earlier": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
       ]
     },
     "Hide form message": {
@@ -7999,6 +8010,11 @@
         "web/src/features/usage/usageMath.ts"
       ]
     },
+    "ended after interrupt": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
+      ]
+    },
     "exit %d": {
       "in": [
         "web/src/features/conversation/ToolCard.tsx"
@@ -8228,6 +8244,11 @@
     "verdict": {
       "in": [
         "web/src/features/conversation/LiveActivityBars.tsx"
+      ]
+    },
+    "waiting for approval": {
+      "in": [
+        "web/src/features/conversation/ToolCard.tsx"
       ]
     },
     "working tree": {

@@ -11,7 +11,7 @@
   ],
   "browser": {
     "latest_seq": 11,
-    "presentation_key": "4b02557e78c7697a9be330beb972e4ef0dda4f1cf7bcc405e8daf9e1502ed495",
+    "presentation_key": "998f82f5ade3348523f1d9b8041f21fd3560972825e04d87dc436e42280eedc6",
     "window_start_seq": 1,
     "reset": false,
     "entries": [

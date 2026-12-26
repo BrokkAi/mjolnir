@@ -1423,7 +1423,7 @@ func TestRawConversionRefusesRemovedCheckout(t *testing.T) {
 	}
 }
 
-func TestRawConversionRedactsRecordedCredentials(t *testing.T) {
+func TestLaunchSnapshotAndRawConversionOmitRemoteCredentials(t *testing.T) {
 	path, _, _ := CheckoutWithNetworkRemote(t)
 	const origin = "https://example-user:password@example.test/repo.git"
 	store.TestGit(path, []string{"remote", "set-url", "origin", origin})
@@ -1437,8 +1437,8 @@ func TestRawConversionRedactsRecordedCredentials(t *testing.T) {
 	if source.FetchURL != "https://example.test/repo.git" || !slices.Equal(source.PushURLs, []string{source.FetchURL}) {
 		t.Fatalf("unexpected redacted source %+v", source)
 	}
-	if !slices.Equal(project.NetworkSources["project"].PushURLs, []string{origin}) {
-		t.Fatal("planning modified the recorded push URLs")
+	if !slices.Equal(project.NetworkSources["project"].PushURLs, []string{source.FetchURL}) {
+		t.Fatal("snapshot retained credentials in recorded push URLs")
 	}
 }
 

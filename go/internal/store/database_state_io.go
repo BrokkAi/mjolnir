@@ -2242,6 +2242,17 @@ const localTargetKinds = "'local-bare','local-podman','local-docker','apple-cont
 // the target template names.
 const remoteTargetKinds = "'ssh-bare','ssh-host-bare','ssh-podman','ssh-docker','ssh-apple-container','ssh-nitro','aws-ec2'"
 
+// Every start and every config reload runs these, and a store can keep many
+// workers that no configured template places. Both therefore read only the
+// partial index of workers without a machine, never the whole table.
+const placeLocalWorkersSQL = `UPDATE environment_workers INDEXED BY environment_workers_unplaced
+                 SET machine_id = 'local' WHERE machine_id IS NULL AND kind IN (` + localTargetKinds + ")"
+
+const unplacedRemoteWorkersSQL = `SELECT lease_id, target_template_id, host, runtime_json
+                 FROM environment_workers INDEXED BY environment_workers_unplaced
+                 WHERE machine_id IS NULL AND target_template_id IN (SELECT value FROM json_each(?1))
+                   AND kind IN (` + remoteTargetKinds + ")"
+
 // BackfillMachineIDs fills the machine on stored placements that have none,
 // and returns the session placements filled so the caller can update its
 // copies.
@@ -2291,8 +2302,8 @@ func BackfillMachineIDs(templates map[string]TemplateMachine) (map[string]core.M
 			key, templateID string
 			host, runtime   *string
 		}
-		placements := func(query string) ([]placementRow, error) {
-			rows, err := tx.Query(query)
+		placements := func(query string, arguments ...any) ([]placementRow, error) {
+			rows, err := tx.Query(query, arguments...)
 			if err != nil {
 				return nil, err
 			}
@@ -2346,11 +2357,14 @@ func BackfillMachineIDs(templates map[string]TemplateMachine) (map[string]core.M
 				return nil, err
 			}
 		}
-		if _, err := tx.Exec("UPDATE environment_workers SET machine_id = 'local' WHERE machine_id IS NULL AND kind IN (" + localTargetKinds + ")"); err != nil {
+		if _, err := tx.Exec(placeLocalWorkersSQL); err != nil {
 			return nil, err
 		}
-		workers, err := placements(`SELECT lease_id, target_template_id, host, runtime_json FROM environment_workers
-                 WHERE machine_id IS NULL AND kind IN (` + remoteTargetKinds + ")")
+		configured, err := databaseMarshalJSON(slices.Sorted(maps.Keys(templates)))
+		if err != nil {
+			return nil, err
+		}
+		workers, err := placements(unplacedRemoteWorkersSQL, string(configured))
 		if err != nil {
 			return nil, err
 		}

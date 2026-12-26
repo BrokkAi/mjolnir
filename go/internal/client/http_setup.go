@@ -5,6 +5,10 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -102,6 +106,11 @@ func (v *SetQuotaPreferredRequest) UnmarshalJSON(data []byte) error {
 type ProbeQuotaProfilesRequest struct {
 	ProfileIDs []string `json:"profile_ids"`
 	Forced     bool     `json:"forced"`
+	// RequestID is chosen by the client. A daemon that has taken in a probe
+	// of a profile under this ID ignores another that carries it for that
+	// profile. "" is never a repeat, as for an older client. Omitted when
+	// empty: a member that is not optional would be required.
+	RequestID string `json:"request_id,omitempty"`
 }
 
 func (v ProbeQuotaProfilesRequest) MarshalJSON() ([]byte, error) {
@@ -263,14 +272,73 @@ func (c *HttpDaemonClient) RefreshCapacity(ctx context.Context) error {
 	return err
 }
 
-func (c *HttpDaemonClient) RefreshQuota(ctx context.Context) error {
-	_, err := HttpPostEmpty[httpUnit](ctx, c, "/api/v1/terminal/quota/refresh")
-	return err
+// RefreshQuotaQuery is the query of a Refresh of all quota. The ID travels
+// in the query, not a body: an older client sends none, and a daemon answers
+// a JSON body without a JSON content type with 415.
+type RefreshQuotaQuery struct {
+	// RequestID is as in ProbeQuotaProfilesRequest.
+	RequestID string `json:"request_id,omitempty"`
 }
 
-func (c *HttpDaemonClient) ProbeQuotaProfiles(ctx context.Context, profileIDs []string, forced bool) error {
+// QuotaRefreshReceipt is what a daemon answers a Refresh of all quota that
+// carried a request ID: the daemon that took the request in, as the runtime
+// feed names it (QuotaCycles.Incarnation), and the cycles it had finished
+// when it first did. The request ends when that daemon finishes one more. A
+// repeat of the request gets the first one's receipt.
+type QuotaRefreshReceipt struct {
+	Incarnation string
+	Cycles      uint64
+}
+
+// The receipt travels in response headers: the body stays null, which an
+// older client requires.
+const (
+	QuotaReceiptIncarnationHeader = "x-mjolnir-quota-incarnation"
+	QuotaReceiptCyclesHeader      = "x-mjolnir-quota-cycles"
+)
+
+// WriteHeader writes r as response headers.
+func (r QuotaRefreshReceipt) WriteHeader(header http.Header) {
+	header.Set(QuotaReceiptIncarnationHeader, r.Incarnation)
+	header.Set(QuotaReceiptCyclesHeader, strconv.FormatUint(r.Cycles, 10))
+}
+
+// quotaReceiptFrom is the receipt in header: nil when the daemon sent none,
+// as an older daemon does.
+func quotaReceiptFrom(header http.Header) (*QuotaRefreshReceipt, error) {
+	incarnation, cycles := header.Values(QuotaReceiptIncarnationHeader), header.Values(QuotaReceiptCyclesHeader)
+	if len(incarnation) == 0 && len(cycles) == 0 {
+		return nil, nil
+	}
+	if len(incarnation) != 1 || len(cycles) != 1 || incarnation[0] == "" {
+		return nil, errors.New("the daemon's quota receipt is incomplete")
+	}
+	count, err := strconv.ParseUint(cycles[0], 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("the daemon's quota receipt has no cycle count: %w", err)
+	}
+	return &QuotaRefreshReceipt{Incarnation: incarnation[0], Cycles: count}, nil
+}
+
+// RefreshQuota asks the daemon to refresh quota under requestID ("" for
+// none). The receipt is nil when the daemon sent none.
+func (c *HttpDaemonClient) RefreshQuota(ctx context.Context, requestID string) (*QuotaRefreshReceipt, error) {
+	var query [][2]string
+	if requestID != "" {
+		query = append(query, [2]string{"request_id", requestID})
+	}
+	_, header, err := httpJSONHeader[httpUnit](ctx, c, &httpRequest{
+		method: http.MethodPost, path: "/api/v1/terminal/quota/refresh", query: core.FormURLEncodePairs(query),
+	}, true)
+	if err != nil {
+		return nil, err
+	}
+	return quotaReceiptFrom(header)
+}
+
+func (c *HttpDaemonClient) ProbeQuotaProfiles(ctx context.Context, profileIDs []string, forced bool, requestID string) error {
 	_, err := HttpPostJSON[httpUnit](ctx, c, "/api/v1/terminal/quota/probe",
-		ProbeQuotaProfilesRequest{ProfileIDs: profileIDs, Forced: forced})
+		ProbeQuotaProfilesRequest{ProfileIDs: profileIDs, Forced: forced, RequestID: requestID})
 	return err
 }
 

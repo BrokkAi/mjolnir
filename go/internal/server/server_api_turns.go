@@ -885,7 +885,7 @@ type suspendPreflightQuery struct {
 // /api/v1/sessions/{session_id}/suspend-resolve-blockers`.
 func resolveSuspendBlockers(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	sessionID := r.PathValue("session_id")
-	resolved, err := askResolveSuspendBlockers(ctx, state, sessionID)
+	resolved, err := askResolveSuspendBlockers(ctx, state, sessionID, loopbackAuthenticated(state, r.Header))
 	if err != nil {
 		return nil, err
 	}
@@ -1263,12 +1263,12 @@ func containerUpgradePreview(ctx context.Context, state *serverState, r *http.Re
 	if err != nil {
 		return nil, err
 	}
-	preview, err := backend.ContainerUpgradePreview(ctx, sessionID)
+	preview, err := backend.ContainerUpgradePreview(ctx, sessionID, loopbackAuthenticated(state, r.Header))
 	if err != nil {
 		return nil, err
 	}
 	if preview.Failed {
-		return nil, ApiFailureConflict(preview.Err)
+		return nil, ApiFailureUnavailablef("the controller could not check this session")
 	}
 	return JSONResponse(http.StatusOK, preview.Value), nil
 }

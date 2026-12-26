@@ -1124,6 +1124,54 @@ func TestInlineToolProjectionLoadsCompactedOutputForPreview(t *testing.T) {
 	}
 }
 
+func TestGroupedToolsKeepIdentityAndAppendCursor(t *testing.T) {
+	var entries []core.ChatEntry
+	var key string
+	for i := uint64(1); i <= 10; i++ {
+		id := fmt.Sprintf("tool:%d", i)
+		tool := core.ChatEntryTool(i, id, nil, core.ToolStatusRunning)
+		tool.StableID = &id
+		tool.ToolDetailTrimmed = i == 2
+		entries = append(entries, tool)
+		after := i - 1
+		delta := BrowserTranscript(entries, i, 0, &after)
+		if len(delta.Entries) != 1 || delta.Entries[0].ID != i || delta.Entries[0].StableID == nil || *delta.Entries[0].StableID != id || delta.Entries[0].ToolDetailTrimmed != tool.ToolDetailTrimmed {
+			t.Fatalf("append %d: %#v", i, delta)
+		}
+		if i > 1 && delta.PresentationKey != key {
+			t.Fatalf("append %d reset cursor", i)
+		}
+		key = delta.PresentationKey
+	}
+	inline := DefaultBrowserToolDisplay()
+	inline.Layout = core.ToolOutputInline
+	if browserTranscriptWithDisplay(entries, 10, 0, nil, inline, nil).PresentationKey == key {
+		t.Fatal("inline layout kept grouped key")
+	}
+	entries = append(entries, core.ChatEntryPlain(11, core.ChatRoleThought, "latest"))
+	folded := BrowserTranscript(entries, 11, 0, nil)
+	if folded.PresentationKey == key || len(folded.Entries) != 11 || folded.Entries[0].ID != 11 {
+		t.Fatalf("fold %#v", folded)
+	}
+	for i, e := range folded.Entries[1:] {
+		if e.StableID == nil || *e.StableID != *entries[i].StableID {
+			t.Fatalf("lost tool %d", i)
+		}
+	}
+	entries[4].AwaitingApproval = true
+	states := EntryCollapseStates(entries, TranscriptRenderModeRich, core.ToolOutputGrouped, nil)
+	if states[4].Kind != EntryCollapseNone || states[0].End != 4 || states[5].End != 11 ||
+		states[1].Kind != EntryCollapseGroupMember || states[1].Head != 0 ||
+		states[10].Kind != EntryCollapseHidden || states[10].Head != 5 ||
+		BrowserTranscript(entries, 11, 0, nil).PresentationKey == folded.PresentationKey {
+		t.Fatalf("approval %#v", states)
+	}
+	entries[4].AwaitingApproval = false
+	if BrowserTranscript(entries, 11, 0, nil).PresentationKey != folded.PresentationKey {
+		t.Fatal("approval did not rejoin")
+	}
+}
+
 // The browser draws history text as the server sends it, so the history
 // entries remove the escape sequences, controls and bidirectional marks in an
 // agent's reply and thoughts, which the transcript keeps.

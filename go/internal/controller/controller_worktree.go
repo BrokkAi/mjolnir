@@ -1340,9 +1340,8 @@ type rawToWorkspaceConversion struct {
 	// configuration-backed definition.
 	project core.ProjectBundleSnapshot
 	// The network source the workspace target will use, without URL
-	// credentials (newRawToWorkspaceConversion). Configured GitHub sources
-	// remain authoritative; local-source bundles use the live checkout's
-	// resolved remote.
+	// credentials. Configured GitHub sources remain authoritative;
+	// local-source bundles use the live checkout's resolved remote.
 	source core.NetworkGitSource
 	// Removed once the target holds the checkout, and only then.
 	retire *core.ManagedWorktree
@@ -1487,20 +1486,13 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 	if directory, ok := session.RecordCheckout().ProjectDirectory(); ok {
 		checkout = directory
 	}
-	return newRawToWorkspaceConversion(checkout, repository, project, source, retire)
+	return newRawToWorkspaceConversion(checkout, repository, project, source, retire), nil
 }
 
 // newRawToWorkspaceConversion is the conversion every raw-to-workspace
 // planner returns. Its source becomes the new workspace's remote, the
-// accepted project's network source and the move preview's URLs. A Git
-// remote is read as Git reports it and configuration strips only HTTP(S)
-// user names and passwords, so the source can carry credentials; they are
-// dropped here, and the workspace clones without them.
-func newRawToWorkspaceConversion(checkout string, repository *core.ProjectRepository, project core.ProjectBundleSnapshot, source core.NetworkGitSource, retire *core.ManagedWorktree) (rawToWorkspaceConversion, error) {
-	source, err := redactedSource(source)
-	if err != nil {
-		return rawToWorkspaceConversion{}, err
-	}
+// accepted project's network source and the move preview's URLs.
+func newRawToWorkspaceConversion(checkout string, repository *core.ProjectRepository, project core.ProjectBundleSnapshot, source core.NetworkGitSource, retire *core.ManagedWorktree) rawToWorkspaceConversion {
 	return rawToWorkspaceConversion{
 		checkout:     checkout,
 		repositoryID: repository.ID,
@@ -1508,24 +1500,7 @@ func newRawToWorkspaceConversion(checkout string, repository *core.ProjectReposi
 		project:      project,
 		source:       source,
 		retire:       retire,
-	}, nil
-}
-
-// redactedSource is source without URL credentials. It copies the push URLs,
-// so the record the source came from is left as it is.
-func redactedSource(source core.NetworkGitSource) (core.NetworkGitSource, error) {
-	fetch, err := checkpoint.RedactOriginCredentials(source.FetchURL)
-	if err != nil {
-		return core.NetworkGitSource{}, err
 	}
-	push := make([]string, len(source.PushURLs))
-	for i, url := range source.PushURLs {
-		if push[i], err = checkpoint.RedactOriginCredentials(url); err != nil {
-			return core.NetworkGitSource{}, err
-		}
-	}
-	source.FetchURL, source.PushURLs = fetch, push
-	return source, nil
 }
 
 // Resolve a history-only mirror's recorded network source without probing its checkout.
@@ -1806,7 +1781,7 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	if acceptedIdentity != sourceIdentity && !(isLocal && core.HostPathEqual(local.Root, sourceRepository)) {
 		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.", core.RustDebugString(repository.ID)).Final()
 	}
-	return newRawToWorkspaceConversion(checkoutPath, repository, *project, source, retire)
+	return newRawToWorkspaceConversion(checkoutPath, repository, *project, source, retire), nil
 }
 
 type legacyRawConversionSnapshot struct {
@@ -1889,10 +1864,6 @@ func captureLegacyRawCheckoutSnapshotIn(packDir string, checkoutPath string, rep
 		return legacyRawConversionSnapshot{}, errors.New("raw checkout snapshot missing captured repository")
 	}
 
-	redactedOrigin, err := checkpoint.RedactOriginCredentials(source.FetchURL)
-	if err != nil {
-		return legacyRawConversionSnapshot{}, err
-	}
 	var branch *string
 	if snapshot.Metadata.Head.Kind == core.SnapshotHeadBranch {
 		name := snapshot.Metadata.Head.Name
@@ -1906,7 +1877,7 @@ func captureLegacyRawCheckoutSnapshotIn(packDir string, checkoutPath string, rep
 			ID:                     repositoryID,
 			RelativeDestination:    destination,
 			CheckoutSubdirectory:   nil,
-			Origin:                 redactedOrigin,
+			Origin:                 source.FetchURL,
 			PushURLs:               []string{},
 			RemoteWorkspace:        false,
 			PlainDirectory:         false,
