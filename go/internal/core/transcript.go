@@ -1786,8 +1786,20 @@ func SanitizeTerminalText(text string) string {
 // its introducer ("" when none is open). Text that follows reads the same
 // after it as after all of text: no sequence depends on the bytes before its
 // terminator.
+//
+// Only the text from the first ESC after the last character that ends every
+// sequence (endsEscape) is read, so plain text and earlier lines cost no
+// copy. It must be the first ESC, not the last: a CSI consumes an ESC inside
+// it without starting a new sequence ("\x1b[1\x1b0" leaves the CSI open).
 func trailingOpenEscape(text string) string {
-	_, open := sanitizeTerminalText(text)
+	if last := strings.LastIndexAny(text, "\n\r\x18\x1a"); last >= 0 {
+		text = text[last+1:]
+	}
+	esc := strings.IndexByte(text, '\x1b')
+	if esc < 0 {
+		return ""
+	}
+	_, open := sanitizeTerminalText(text[esc:])
 	return open
 }
 
