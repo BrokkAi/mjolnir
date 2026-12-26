@@ -576,3 +576,45 @@ func TestAnEmptyRegularFileAtGitModulesIsIgnoredButNothingElseNotADirectoryIs(t 
 		}
 	})
 }
+
+// The check before a scan keeps the gitlinks Git looks up, each once, and
+// copies nothing for the other entries of a large index.
+func TestComparedGitlinksKeepOnlyTheGitlinksGitLooksUp(t *testing.T) {
+	object := strings.Repeat("b", 40)
+	record := func(tag, mode string, stage int, path string) string {
+		return fmt.Sprintf("%s %s %s %d\t%s\x00", tag, mode, object, stage, path)
+	}
+	listed := record("H", "100644", 0, "file") +
+		record("H", "160000", 0, "plain") +
+		record("M", "160000", 1, "conflicted") +
+		record("M", "160000", 2, "conflicted") +
+		record("M", "160000", 3, "conflicted") +
+		record("S", "160000", 0, "skipped") +
+		record("h", "160000", 0, "assumed") +
+		record("H", "100644", 0, "zz-file")
+	links, err := comparedGitlinks([]byte(listed), "probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, link := range links {
+		got = append(got, string(link))
+	}
+	if want := []string{"plain", "conflicted"}; !slices.Equal(got, want) {
+		t.Errorf("gitlinks %q, want %q", got, want)
+	}
+	files := func(count int) []byte {
+		var listing strings.Builder
+		for index := range count {
+			listing.WriteString(record("H", "100644", 0, fmt.Sprintf("file-%06d", index)))
+		}
+		return []byte(listing.String())
+	}
+	small, large := files(1), files(10000)
+	allocations := func(listed []byte) float64 {
+		return testing.AllocsPerRun(10, func() { checkpointMust(comparedGitlinks(listed, "probe"))(t) })
+	}
+	if one, many := allocations(small), allocations(large); many > one {
+		t.Errorf("allocations: %v for one file, %v for 10000 files", one, many)
+	}
+}

@@ -206,16 +206,13 @@ func unreadableGitFiles(runner GitCommandRunner, checkout string, env [][2]strin
 	if err != nil {
 		return err
 	}
-	entries, err := scannedIndexEntries(listed.Stdout, action)
+	links, err := comparedGitlinks(listed.Stdout, action)
 	if err != nil {
 		return err
 	}
 	var folders, problems []string
-	for _, entry := range entries {
-		if !entry.gitlink || entry.hidden {
-			continue
-		}
-		link, err := core.FromGitBytes(entry.raw)
+	for _, raw := range links {
+		link, err := core.FromGitBytes(raw)
 		if err != nil {
 			return err
 		}

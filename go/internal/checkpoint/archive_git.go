@@ -4334,29 +4334,79 @@ type indexEntry struct {
 func scannedIndexEntries(listed []byte, action string) ([]*indexEntry, error) {
 	var order []*indexEntry
 	entries := map[string]*indexEntry{}
-	for _, record := range snapshotNonEmptyFields(listed, 0) {
-		tab := bytes.IndexByte(record, '\t')
-		fields := strings.Fields(string(record[:max(tab, 0)]))
-		if tab < 0 || len(fields) != 4 {
-			return nil, fmt.Errorf("%s: malformed index entry %s", action, gitRustDebugString(string(record)))
-		}
-		raw := record[tab+1:]
+	err := indexRecords(listed, action, func(tag, mode, raw []byte) {
 		found := entries[string(raw)]
 		if found == nil {
 			found = &indexEntry{raw: raw}
 			entries[string(raw)] = found
 			order = append(order, found)
 		}
-		tag := fields[0]
 		switch {
-		case tag == "C":
+		case string(tag) == "C":
 			found.modified = true
-		case tag == "S" || strings.ToLower(tag) == tag:
+		case hiddenIndexTag(tag):
 			found.hidden = true
 		}
-		found.gitlink = found.gitlink || fields[1] == "160000"
+		found.gitlink = found.gitlink || string(mode) == "160000"
+	})
+	return order, err
+}
+
+// indexRecords calls visit with the tag, mode and path of each record of
+// `git ls-files -v --stage -z` output, `<tag> <mode> <object> <stage>\t<path>`,
+// without copying them.
+func indexRecords(listed []byte, action string, visit func(tag, mode, raw []byte)) error {
+	for len(listed) > 0 {
+		record, rest, _ := bytes.Cut(listed, []byte{0})
+		listed = rest
+		if len(record) == 0 {
+			continue
+		}
+		fields, raw, ok := bytes.Cut(record, []byte{'\t'})
+		tag, fields, tagged := bytes.Cut(fields, []byte{' '})
+		mode, fields, moded := bytes.Cut(fields, []byte{' '})
+		object, stage, staged := bytes.Cut(fields, []byte{' '})
+		if !ok || !tagged || !moded || !staged || len(tag) == 0 || len(mode) == 0 || len(object) == 0 || len(stage) == 0 || bytes.IndexByte(stage, ' ') >= 0 {
+			return fmt.Errorf("%s: malformed index entry %s", action, gitRustDebugString(string(record)))
+		}
+		visit(tag, mode, raw)
 	}
-	return order, nil
+	return nil
+}
+
+// hiddenIndexTag is whether an `ls-files -v` tag marks an entry
+// skip-worktree (S) or assume-unchanged (lowercase), which Git's scans do
+// not look up.
+func hiddenIndexTag(tag []byte) bool {
+	return string(tag) == "S" || !bytes.ContainsFunc(tag, unicode.IsUpper)
+}
+
+// comparedGitlinks are the gitlink paths, in index order and once each, in
+// `git ls-files -v --stage -z` output that Git looks up when it compares the
+// index with the disk: every stage of a conflicted gitlink, and none marked
+// skip-worktree or assume-unchanged. Other entries are not copied.
+func comparedGitlinks(listed []byte, action string) ([][]byte, error) {
+	var links [][]byte
+	// The stages of a path are adjacent in the index; path is the gitlink
+	// of the previous record.
+	var path []byte
+	err := indexRecords(listed, action, func(tag, mode, raw []byte) {
+		if string(mode) != "160000" {
+			return
+		}
+		hidden := hiddenIndexTag(tag)
+		if path != nil && bytes.Equal(path, raw) {
+			if hidden && len(links) > 0 && bytes.Equal(links[len(links)-1], raw) {
+				links = links[:len(links)-1]
+			}
+			return
+		}
+		path = raw
+		if !hidden {
+			links = append(links, raw)
+		}
+	})
+	return links, err
 }
 
 // submoduleStatus asks a submodule whether it holds any change, untracked
