@@ -576,15 +576,41 @@ func (s *TranscriptSummary) push(role SummaryRole, id, text string, tool jsonval
 	}
 }
 
-// latestIndex is the index of the entry with role written last, -1 when
-// none. Entries stand where their items began, so a reply that resumed after
-// a later reply is not the last entry with its role; of entries written at
-// the same ordinal, the later one wins.
+// latestIndex is the index of the last entry with role, -1 when none. For
+// the assistant it is the visible reply written last.
+//
+// Entries stand where their items began, so a reply that resumed after a
+// later reply is not the last assistant entry; it ranks by when it was last
+// written. A reply whose later write crossed the next user or message entry
+// keeps the rank of where it began: its text after that prompt cannot be
+// placed after it, so it never displaces a reply written closer to the
+// prompt. A reply whose text draws nothing is passed over, as the store
+// passes it over. Of entries with the same rank, the later one wins.
 func (s *TranscriptSummary) latestIndex(role SummaryRole) int {
-	latest := -1
-	for i := range s.Entries {
-		if s.Entries[i].Role == role && (latest < 0 || s.Entries[i].writtenAt() >= s.Entries[latest].writtenAt()) {
-			latest = i
+	if role != SummaryRoleAssistant {
+		for i := len(s.Entries) - 1; i >= 0; i-- {
+			if s.Entries[i].Role == role {
+				return i
+			}
+		}
+		return -1
+	}
+	latest, latestRank := -1, uint64(0)
+	var nextPrompt uint64
+	for i := len(s.Entries) - 1; i >= 0; i-- {
+		entry := &s.Entries[i]
+		if entry.Role == SummaryRoleUser || entry.Role == SummaryRoleMessage {
+			nextPrompt = entry.Position
+		}
+		if entry.Role != SummaryRoleAssistant || core.VisibleTextBlank(entry.Text) {
+			continue
+		}
+		rank := entry.writtenAt()
+		if nextPrompt > 0 && rank > nextPrompt {
+			rank = entry.Position
+		}
+		if latest < 0 || rank > latestRank {
+			latest, latestRank = i, rank
 		}
 	}
 	return latest
