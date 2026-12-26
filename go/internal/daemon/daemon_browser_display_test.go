@@ -57,8 +57,16 @@ func TestBrowserToolDisplayControlsProjection(t *testing.T) {
 	if err != nil || grouped == nil {
 		t.Fatalf("grouped projection: %v %v", grouped, err)
 	}
-	if len(grouped.Entries) != 2 || grouped.Entries[0].Role != "thought" || grouped.Entries[1].Role != "tool" {
-		t.Fatalf("grouped entries = %+v", grouped.Entries)
+	// Grouped tools stay one row each, with their own stable IDs, for the
+	// browser to draw as one list; only inline rows carry a title and preview.
+	if len(grouped.Entries) != 3 || grouped.Entries[0].Role != "thought" {
+		t.Fatalf("grouped has %d entries, want a thought and two tools", len(grouped.Entries))
+	}
+	for i, tool := range grouped.Entries[1:] {
+		want := materialized.Transcript[i+1].StableID
+		if tool.Role != "tool" || tool.StableID == nil || *tool.StableID != want || tool.ToolTitle != "" || tool.ToolPreview != nil {
+			t.Fatalf("grouped tool %s = %+v", want, *tool)
+		}
 	}
 
 	revision, changed := state.setBrowserToolDisplay(client.BrowserToolDisplay{Layout: core.ToolOutputInline, OutputLines: 5})
