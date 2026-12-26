@@ -80,8 +80,10 @@ func TemplateSite(template TargetTemplate) LaunchSite {
 // (missingNativeLogin). The error keeps its sentence in pieces (l10n.Worded),
 // so a refusal that reports it is worded in its reader's language; it does
 // not name the profile, which its callers do. Refusals that belong to the
-// runtime, such as TargetLaunchRefusal, are not part of it. Candidate
-// selection and Move preparation ask it where the chosen profile will run.
+// runtime, such as TargetLaunchRefusal, are not part of it. Every launch
+// (provisioning, worker launch, sub-agent spawn and a reviewer's launch),
+// candidate selection and Move preparation ask it where the profile will run,
+// so a profile without a login is refused before anything starts.
 func (h HarnessProfile) RefusalAt(id string, site LaunchSite) error {
 	if err := h.ready(id, site); err != nil {
 		return err

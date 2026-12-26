@@ -62,7 +62,7 @@ func wakingTopLevelController(t *testing.T, root string) Controller {
 	}
 	home := filepath.Join(root, "profile")
 	requireNoError(t, os.MkdirAll(home, 0700))
-	controller.Config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+	controller.Config.Profiles["codex"] = loggedInCodexProfile(t, home)
 	return controller
 }
 
