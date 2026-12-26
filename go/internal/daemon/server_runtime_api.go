@@ -4971,8 +4971,8 @@ func shouldStageControlWorker(executor core.CommandExecutor, locator *core.Targe
 //
 // A session in `Error` keeps its target and worker root; an export such as a
 // branch push must still be able to authenticate there. A failure is the
-// caller's to report: a branch push still runs and lets Git decide, so after
-// a failed removal Git may still find the previous token (#3156).
+// caller's to report: a branch push still runs and lets Git decide, with the
+// credential it resolved rather than the copy left behind (#3156).
 func deliverSessionGithubToken(ctx context.Context, sessions *client.SessionControl, sessionID string, layout *controller.SessionExportLayout, token *string, stager targets.ControlWorkerStager) error {
 	handle, err := sessions.FindSession(ctx, sessionID)
 	if err != nil {
@@ -6804,16 +6804,27 @@ func (a *ApiBackend) writeFile(ctx context.Context, sessionID string, path strin
 }
 
 // refreshSessionGithubToken gives the session the token it should hold now,
-// or removes its copy when it should hold none, so a push does not use a copy
-// that sync last wrote: a session with no live actor never receives another,
-// and a live one may push before the next sync pass. The token is resolved
-// afresh and delivered in the session's delivery turn, the one a sync pass
-// takes, so a pass that read the previous token cannot overwrite it. Its
-// source is the daemon's current GitHub settings, read in that turn.
-func (a *ApiBackend) refreshSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, stager targets.ControlWorkerStager) error {
-	return a.rejectedLogins.DeliverGithubToken(ctx, sessionID, a.exports.GithubConfig, func(ctx context.Context, token *string) error {
+// or removes its copy when it should hold none: a session with no live actor
+// never receives another, and a live one may push before the next sync pass.
+// The token is resolved afresh and delivered in the session's delivery turn,
+// the one a sync pass takes, so a pass that read the previous token cannot
+// overwrite it. Its source is the daemon's current GitHub settings, read in
+// that turn.
+//
+// It returns the credential the push itself uses, and the token when that is
+// core.BranchPushGithubToken. The push takes them from this resolution, not
+// from the session's copy, which a failed delivery leaves as it was (#3156).
+// When the token cannot be resolved, the push gets no GitHub credential.
+func (a *ApiBackend) refreshSessionGithubToken(ctx context.Context, sessionID string, layout *controller.SessionExportLayout, stager targets.ControlWorkerStager) (core.BranchPushGithubCredential, *string, error) {
+	credential, resolved := core.BranchPushGithubNone, (*string)(nil)
+	err := a.rejectedLogins.DeliverGithubToken(ctx, sessionID, a.exports.GithubConfig, func(ctx context.Context, token *string) error {
+		credential, resolved = core.BranchPushGithubTargetLogin, token
+		if token != nil {
+			credential = core.BranchPushGithubToken
+		}
 		return deliverSessionGithubToken(ctx, &a.sessions, sessionID, layout, token, stager)
 	})
+	return credential, resolved, err
 }
 
 // Rust: `SubagentBackend::push_branch`.
@@ -6843,10 +6854,17 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 	// the repository, so failing to refresh it does not stop the push. A
 	// credential-free session never holds a token.
 	var refreshErr error
+	var credential core.BranchPushGithubCredential
+	var input *[]byte
 	if found && !record.NoGithubCredentials {
-		refreshErr = a.refreshSessionGithubToken(ctx, sessionID, &layout, stager)
+		var token *string
+		credential, token, refreshErr = a.refreshSessionGithubToken(ctx, sessionID, &layout, stager)
 		if err := ctx.Err(); err != nil {
 			return server.PushedBranch{}, server.ExportErrorFailed{Err: err}
+		}
+		if token != nil {
+			bare := []byte(*token)
+			input = &bare
 		}
 	}
 	repository, err := agentWorkingDirectory(&layout)
@@ -6872,7 +6890,12 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 		// option, so the push runs on the current build's worker instead.
 		arguments = append(arguments, "--session-git-environment")
 	}
-	stdout, err := workerCommandStaging(ctx, layout, sessionID, arguments, "session branch push", nil, stager)
+	if credential != "" {
+		// A worker from before #3156 refuses the option, so the push runs
+		// on the current build's worker instead, with the same input.
+		arguments = append(arguments, "--github-credential", string(credential))
+	}
+	stdout, err := workerCommandStaging(ctx, layout, sessionID, arguments, "session branch push", input, stager)
 	if err != nil {
 		var failed server.ExportErrorFailed
 		if refreshErr != nil && errors.As(err, &failed) {
