@@ -1088,7 +1088,7 @@ func (d *DashboardState) syncNotificationSelection(entry *NotificationEntry) {
 // wrapNotificationText wraps text to width, with prefix before the first line.
 func wrapNotificationText(prefix, text string, width int) wrappedText {
 	var wrapped wrappedText
-	for i, md := range chat.MarkdownLines(text, width, chat.Style{}) {
+	for i, md := range chat.MarkdownLines(core.SanitizeTerminalText(text), width, chat.Style{}) {
 		line := md.Line
 		if i == 0 && prefix != "" {
 			line.Spans = append([]chat.Span{chat.RawSpan(prefix)}, line.Spans...)

@@ -17,7 +17,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -59,49 +58,46 @@ func managedWorktreeExportCapture(t *testing.T, clearRecordedBase bool) (checkpo
 // out the user's own files there.
 func TestAPlainProjectDirectoryIsCapturedWithoutGit(t *testing.T) {
 	skipWhenUnported(t, func() {
-		directory := t.TempDir()
-		requireNoError(t, os.WriteFile(filepath.Join(directory, "todo.md"), []byte("# todo\n"), 0o666))
-		// Accepting the folder is what records it as plain; the layout reads that
-		// record rather than asking Git again.
-		resolved, err := core.ResolveLocalDirectory(directory, core.ProcessExecutor{})
-		requireNoError(t, err)
-		if !resolved.PlainDirectory {
-			t.Fatal("the folder is not plain")
-		}
-		project := mjimport.DirectorySnapshot(&resolved)
-		if !slices.Contains(project.PlainDirectories, project.Bundle.PrimaryRepo) {
-			t.Fatal("accepting a plain folder records it as one")
-		}
-		plain := store.CheckpointTestSession("3123456789abcdef0123456789abcdef")
-		sessionID := plain.ID
-		plain.State = core.SessionStateStopped
-		plain.TargetTemplateID = "local-bare"
-		plain.Target = core.TargetLocatorLocalBare{WorkerRoot: "/home/dev/.local/share/hel/workers/session"}
-		plain.ProjectDirectory = &directory
-		recorded := project
-		if !slices.Contains(recorded.PlainDirectories, recorded.Bundle.PrimaryRepo) {
-			recorded.PlainDirectories = append(slices.Clone(recorded.PlainDirectories), recorded.Bundle.PrimaryRepo)
-			slices.Sort(recorded.PlainDirectories)
-		}
-		plain.Project = &recorded
-		state := core.NewStateState()
-		state.Sessions.Insert(sessionID, plain)
-		state.EnvironmentOwners.Insert(sessionID, sessionID)
-		controller := Controller{Config: ResumeCompatibilityConfig(), State: state}
-
-		layout, err := controller.SessionExportLayout(sessionID, core.ProcessExecutor{})
-		requireNoError(t, err)
-		repository := layout.Repositories[0]
-		if repository.Capture.Mode != checkpoint.CheckpointRepositoryCapturePlainDirectory {
-			t.Fatalf("capture = %+v", repository.Capture)
-		}
-		if repository.RelativeDestination != filepath.Base(directory) {
-			t.Fatalf("relative destination = %q, want %q", repository.RelativeDestination, filepath.Base(directory))
-		}
-		if info, err := os.Stat(filepath.Join(directory, "todo.md")); err != nil || !info.Mode().IsRegular() {
-			t.Fatal("reading the layout leaves the folder alone")
+		for name, directory := range plainDirectories(t) {
+			t.Run(name, func(t *testing.T) { plainProjectDirectoryIsCapturedWithoutGit(t, name, directory) })
 		}
 	})
+}
+
+func plainProjectDirectoryIsCapturedWithoutGit(t *testing.T, name string, directory string) {
+	requireNoError(t, os.WriteFile(filepath.Join(directory, "todo.md"), []byte("# todo\n"), 0o666))
+	// Accepting the folder is what records it as plain; the layout reads that
+	// record rather than asking Git again.
+	project := acceptPlainDirectory(t, name, directory)
+	plain := store.CheckpointTestSession("3123456789abcdef0123456789abcdef")
+	sessionID := plain.ID
+	plain.State = core.SessionStateStopped
+	plain.TargetTemplateID = "local-bare"
+	plain.Target = core.TargetLocatorLocalBare{WorkerRoot: "/home/dev/.local/share/hel/workers/session"}
+	plain.ProjectDirectory = &directory
+	recorded := project
+	if !slices.Contains(recorded.PlainDirectories, recorded.Bundle.PrimaryRepo) {
+		recorded.PlainDirectories = append(slices.Clone(recorded.PlainDirectories), recorded.Bundle.PrimaryRepo)
+		slices.Sort(recorded.PlainDirectories)
+	}
+	plain.Project = &recorded
+	state := core.NewStateState()
+	state.Sessions.Insert(sessionID, plain)
+	state.EnvironmentOwners.Insert(sessionID, sessionID)
+	controller := Controller{Config: ResumeCompatibilityConfig(), State: state}
+
+	layout, err := controller.SessionExportLayout(sessionID, core.ProcessExecutor{})
+	requireNoError(t, err)
+	repository := layout.Repositories[0]
+	if repository.Capture.Mode != checkpoint.CheckpointRepositoryCapturePlainDirectory {
+		t.Fatalf("capture = %+v", repository.Capture)
+	}
+	if repository.RelativeDestination != filepath.Base(directory) {
+		t.Fatalf("relative destination = %q, want %q", repository.RelativeDestination, filepath.Base(directory))
+	}
+	if info, err := os.Stat(filepath.Join(directory, "todo.md")); err != nil || !info.Mode().IsRegular() {
+		t.Fatal("reading the layout leaves the folder alone")
+	}
 }
 
 // Hard-won: 074faa0c0155: managed worktree checkpoints omitted every commit after using the live HEAD as base

@@ -836,6 +836,8 @@ export interface ViewerQuota {
 export type QuotaProvider = 'Anthropic' | 'OpenAI' | 'Google' | 'XAI' | 'Moonshot' | 'DeepSeek' | 'Zai' | 'Meta' | { Other: string };
 
 export interface ProviderProfileSelectionRequest {
+  bundle_id?: string;
+  has_additional_mounts?: boolean;
   move_session_id?: string;
   provider: QuotaProvider;
   profile_id: string | null;

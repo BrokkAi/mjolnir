@@ -190,7 +190,7 @@ func readyCheckpoint(relay *DurableRelay, commandID string) core.RelayCursor {
 // liveBaselineWaitMessage is the wait notice a live baseline would publish
 // now, if anything blocks it.
 func (r *DurableRelay) liveBaselineWaitMessage() (string, bool) {
-	blockers := r.adoptionBlockers()
+	blockers := englishBlockers(r.adoptionBlockers())
 	if len(blockers) == 0 {
 		return "", false
 	}

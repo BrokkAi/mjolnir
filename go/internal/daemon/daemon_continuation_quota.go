@@ -259,6 +259,9 @@ func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
 	if turn.Diagnostic != nil {
 		text = fmt.Sprintf("%s\nProvider error: %s", reply, turn.Diagnostic.Message)
 	}
+	// The transcript keeps the reply as written, but the reset is parsed from
+	// the sentence a person reads, so escape sequences and controls go first.
+	text = core.SanitizeTerminalText(text)
 	// Preserve the whole current message; clipping could turn a quotation into
 	// an apparent provider failure.
 	if strings.TrimSpace(text) != "" && len(text) <= core.AssistantBytes {

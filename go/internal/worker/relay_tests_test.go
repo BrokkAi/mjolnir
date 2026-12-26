@@ -8300,8 +8300,8 @@ func TestAdoptionCutWaitsForAGoalResumeBeforeItsTurnOpens(t *testing.T) {
 	}
 	cut := relay.ReserveLiveBaseline()
 	rtNoCut(t, cut)
-	if !slices.ContainsFunc(relay.adoptionBlockers(), func(blocker string) bool { return strings.Contains(blocker, "goal resume") }) {
-		t.Fatalf("%v", relay.adoptionBlockers())
+	if !slices.ContainsFunc(englishBlockers(relay.adoptionBlockers()), func(blocker string) bool { return strings.Contains(blocker, "goal resume") }) {
+		t.Fatalf("%v", englishBlockers(relay.adoptionBlockers()))
 	}
 	rtMust(relay.RecordCommandCompleted("resume-without-turn", core.RelayCommandOutcomeGoalControlled{}))
 	rtCut(t, cut)
@@ -8358,8 +8358,8 @@ func TestAdoptionCutWaitsForUnledgeredNativeResumeUntilItsTurnEnds(t *testing.T)
 	cut := reserve()
 	rtNoCut(t, cut)
 	rtWithRelayObserve(cell, func(relay *DurableRelay) {
-		if !slices.ContainsFunc(relay.adoptionBlockers(), func(blocker string) bool { return strings.Contains(blocker, "goal resume") }) {
-			t.Fatalf("%v", relay.adoptionBlockers())
+		if !slices.ContainsFunc(englishBlockers(relay.adoptionBlockers()), func(blocker string) bool { return strings.Contains(blocker, "goal resume") }) {
+			t.Fatalf("%v", englishBlockers(relay.adoptionBlockers()))
 		}
 	})
 	rtWithRelayLock(cell, func(relay *DurableRelay) {

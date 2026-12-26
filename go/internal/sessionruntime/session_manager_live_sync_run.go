@@ -105,8 +105,15 @@ func RunLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, g
 	return runLiveSyncInner(ctx, target, guard, trigger, inputs, false, false, nil, nil, nil)
 }
 
+// runOrdinaryLiveSync reports a sync whose ctx ended as cancelled, however far
+// it got, so the actor runs it again. One preempted after it published looks
+// complete, but the S3 copy that follows publication may be missing.
 func runOrdinaryLiveSync(ctx context.Context, target *sessiontypes.RelaySessionTarget, guard *core.ProjectMemorySyncGuard, trigger string, inputs SyncInputs, projection *async.Unbounded[ProjectionRequest], keepS3Provider KeepS3SyncProvider) (*SyncPublication, error) {
-	return runLiveSyncInner(ctx, target, guard, trigger, inputs, false, false, projection, nil, keepS3Provider)
+	publication, err := runLiveSyncInner(ctx, target, guard, trigger, inputs, false, false, projection, nil, keepS3Provider)
+	if err == nil {
+		err = syncCancelled(ctx)
+	}
+	return publication, err
 }
 
 // ProjectionRequest asks the actor to catch its projection up to an ordinal;

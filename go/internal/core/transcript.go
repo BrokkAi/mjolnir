@@ -1500,7 +1500,8 @@ type ChatEntry struct {
 	// Text remains the original provider title for Raw mode.
 	ToolSummary *string `json:"tool_summary,omitempty"`
 	// Words holds the row's Rich text in pieces when Mjolnir wrote part of it
-	// (ToolSummary when set, otherwise Text). It is never sent.
+	// (ToolSummary when set, otherwise Text). For a failed command it holds
+	// only the start the browser's clipped line shows. It is never sent.
 	Words *l10n.Message `json:"-"`
 	// LastLineWords is the words of Text's last line when Mjolnir wrote that
 	// line (how a terminal ended), so a reader of another language has that
@@ -1806,6 +1807,14 @@ func SanitizeTerminalText(text string) string {
 	return sanitized.String()
 }
 
+// VisibleTextBlank says whether text draws nothing but white space: it is
+// empty once SanitizeTerminalText removes escape sequences and controls. It
+// decides which agent message is "the last one with text", so a message that
+// only resets a colour never stands in for the reply before it.
+func VisibleTextBlank(text string) bool {
+	return strings.TrimSpace(SanitizeTerminalText(text)) == ""
+}
+
 // SanitizeTerminalLine is SanitizeTerminalText for a single line: runs of
 // white space, line breaks included, become one space.
 func SanitizeTerminalLine(text string) string {
@@ -1937,6 +1946,11 @@ func MaterializedAgentMessageText(items []TranscriptItem, stableID string) (stri
 	return "", false
 }
 
+// MaterializedChunksText is the text of stored content chunks exactly as the
+// agent wrote it. It is data: a parent agent, the daemon and the classifiers
+// read it, so it keeps escape sequences and controls. Code that draws it, and
+// the history index, which is a redacted search copy of what a reader sees,
+// apply SanitizeTerminalText to the joined text.
 func MaterializedChunksText(chunks []json.RawMessage) string {
 	var text strings.Builder
 	for _, value := range chunks {
@@ -1946,7 +1960,7 @@ func MaterializedChunksText(chunks []json.RawMessage) string {
 			continue
 		}
 		if block, ok := ContentBlockText(&chunk.Content); ok {
-			text.WriteString(SanitizeTerminalText(block))
+			text.WriteString(block)
 		}
 	}
 	return text.String()

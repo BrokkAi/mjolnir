@@ -297,14 +297,14 @@ func TestACollapsedRunsClickTargetsFollowItsRows(t *testing.T) {
 		name  string
 		apply func()
 	}{
-		{"first draw", func() {}},
+		{"first draw", func() { chat.expandedToolGroups = map[uint64]struct{}{2: {}} }},
 		{"scrolled into the run", func() { chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 9}) }},
 		{"narrower", func() { view.width = 33 }},
 		{"scrolled past its end", func() { chat.scrollHistoryDown(25) }},
 		{"wider", func() { view.width = 90; chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 2}) }},
 		{"theme changed", func() { view.theme = core.UiThemeDarcula }},
 		{"a call opened", func() { chat.expandedToolCalls[60] = struct{}{} }},
-		{"scrolled to the second half", func() { chat.setAnchor(TranscriptAnchorRow{Entry: 60, Row: 3}) }},
+		{"scrolled to the second half", func() { chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 63}) }},
 		{"the call closed", func() {
 			delete(chat.expandedToolCalls, 60)
 			chat.setAnchor(TranscriptAnchorRow{Entry: 0, Row: 5})
@@ -315,6 +315,7 @@ func TestACollapsedRunsClickTargetsFollowItsRows(t *testing.T) {
 		fresh := newTranscriptChat()
 		fresh.entries = client.NewEntryList(chat.entries.Range(0, chat.entries.Len()))
 		fresh.expandedToolCalls = chat.expandedToolCalls
+		fresh.expandedToolGroups = chat.expandedToolGroups
 		fresh.setAnchor(chat.anchor)
 		view.draw(fresh)
 		if !slices.Equal(chat.transcriptClickTargets, fresh.transcriptClickTargets) {
@@ -325,7 +326,7 @@ func TestACollapsedRunsClickTargetsFollowItsRows(t *testing.T) {
 		inner := chat.transcriptLinkFrame.inner
 		found, previous := 0, uint64(0)
 		for _, target := range chat.transcriptClickTargets {
-			if target.StartSeq == 60 && len(chat.expandedToolCalls) > 0 {
+			if target.GroupToggle || target.StartSeq == 60 && len(chat.expandedToolCalls) > 0 {
 				continue
 			}
 			found++
@@ -340,7 +341,7 @@ func TestACollapsedRunsClickTargetsFollowItsRows(t *testing.T) {
 			for x := target.Rect.Min.X; x < target.Rect.Max.X; x++ {
 				text.WriteString(screen.CellAt(x, target.Rect.Min.Y).Content)
 			}
-			if text.Len() == 0 || !strings.Contains(summaries[target.StartSeq], text.String()) {
+			if text.Len() == 0 || !strings.Contains(text.String(), summaries[target.StartSeq]) {
 				t.Fatalf("%s: %v covers %q, not %q", step.name, target, text.String(), summaries[target.StartSeq])
 			}
 		}
@@ -428,22 +429,15 @@ func TestACollapsedRunsWrappedAndUnmatchedRowsKeepLaterTargets(t *testing.T) {
 	screen := view.screen(chat)
 	var got []string
 	for _, target := range chat.transcriptClickTargets {
-		var text strings.Builder
-		for x := target.Rect.Min.X; x < target.Rect.Max.X; x++ {
-			text.WriteString(screen.CellAt(x, target.Rect.Min.Y).Content)
+		for y := target.Rect.Min.Y; y < target.Rect.Max.Y; y++ {
+			var text strings.Builder
+			for x := target.Rect.Min.X; x < target.Rect.Max.X; x++ {
+				text.WriteString(screen.CellAt(x, y).Content)
+			}
+			got = append(got, fmt.Sprintf("%d: %s", target.StartSeq, strings.TrimSpace(text.String())))
 		}
-		got = append(got, fmt.Sprintf("%d: %s", target.StartSeq, text.String()))
 	}
-	assertStrings(t, got,
-		"1: first",
-		"2: a command that",
-		"2: wraps over several",
-		"2: rows of a narrow pane",
-		"4: **changed by",
-		"4: Markdown**",
-		"5: first",
-		"6: last",
-	)
+	assertStrings(t, got, "1: x first", "2: x a command that wraps", "2: over several rows of a", "2: narrow pane", "3: x", "4: x **changed by", "4: Markdown**", "5: x first", "6: x last")
 }
 
 // Every cell of a title in a collapsed run must open the call it names, and
@@ -484,7 +478,7 @@ func TestEveryCellOfACollapsedTitleOpensItsCall(t *testing.T) {
 			}
 		}
 		for index, title := range run.titles {
-			if withoutSpaces(opened[index]) != withoutSpaces(title) {
+			if withoutSpaces(opened[index]) != "✓"+withoutSpaces(title) {
 				t.Errorf("width %d: the cells that open call %d read %q, its title is %q", run.width, index+1, opened[index], title)
 			}
 		}
@@ -495,7 +489,7 @@ func TestEveryCellOfACollapsedTitleOpensItsCall(t *testing.T) {
 	alone := completedTool(1, "Use **git**?")
 	alone.ToolDiffstats = []string{"src/__init__.py  +1 −1"}
 	chat.entries.Append(alone)
-	assertStrings(t, transcriptText(chat, 60), "✓ Tool · done", "│ Use **git**?", "│ src/__init__.py  +1 −1", "")
+	assertStrings(t, transcriptText(chat, 60), "✓ Use **git**?", "  src/__init__.py  +1 −1", "")
 }
 
 // An open call must show its title and paths as written, and every cell of a
