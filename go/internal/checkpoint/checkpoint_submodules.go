@@ -207,12 +207,11 @@ func submoduleCheckedOut(checkout string, link string) (bool, error) {
 //
 // Git also stops where it resolves a submodule's HEAD through a packed-refs
 // it cannot read (#3107), which depends on how Git follows HEAD and the refs
-// it names. Rather than predict that, Git is asked: for a submodule whose Git
-// directory refuses a read, the same comparison runs limited to its gitlink,
-// and the submodule is refused when Git stops there. The listing before it
-// read the same index and configuration, so a failure there is the
-// gitlink's. Any other refusal is left to the scan and to the submodule
-// checks.
+// it names. Rather than predict that, Git is asked (gitStopsAtGitlink): for
+// a submodule whose Git directory refuses a read, the submodule is refused
+// when a comparison limited to its gitlink stops and the same comparison of
+// no entry does not. Any other refusal is left to the scan and to the
+// submodule checks.
 //
 // A status that compares submodules runs another in each one it looks up, at
 // every level, and stops with its own error at any whose .git it cannot
@@ -288,10 +287,22 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 
 // gitStopsAtGitlink is whether Git stops comparing the index that env
 // selects with the disk at the gitlink link, as Git's scans of checkout do.
+// Git reads its configuration, options and index before it compares, and
+// skips an entry the pathspec does not name before looking it up, so a
+// failure the comparison of .git, which names no entry, shares is not the
+// gitlink's: the scan then runs and reports it.
 func gitStopsAtGitlink(runner GitCommandRunner, checkout string, env [][2]string, link string) (bool, error) {
-	arguments := []string{"-c", "core.fsmonitor=false", "--literal-pathspecs", "diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--", link}
-	output, err := runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env})
-	return err == nil && output.Status != 0, err
+	compare := func(path string) (GitOutput, error) {
+		arguments := []string{"-c", "core.fsmonitor=false", "--literal-pathspecs", "diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--", path}
+		return runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env})
+	}
+	// Git stops with 128; another status, such as a signal's, is not a
+	// stop at the gitlink.
+	if output, err := compare(link); err != nil || output.Status != 128 {
+		return false, err
+	}
+	control, err := compare(".git")
+	return err == nil && control.Status == 0, err
 }
 
 // gitlinks are the gitlink paths in the checkout's index, sorted and

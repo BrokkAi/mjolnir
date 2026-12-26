@@ -2127,7 +2127,7 @@ func TestTheInventoryNamesEveryUnreadableFolderBelowTheCheckout(t *testing.T) {
 // Whether a gitlink's packed-refs that Git cannot read stops the checkout's
 // scans is Git's answer, not a guess (#3107): one the submodule checks never
 // name, as it is not registered, is refused only when Git stops at it, and a
-// checkout Git cannot read itself keeps Git's failure.
+// checkout whose index or diff configuration Git refuses keeps Git's failure.
 func TestGitDecidesWhetherAGitlinksUnreadablePackedRefsStopsTheScans(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
@@ -2136,46 +2136,64 @@ func TestGitDecidesWhetherAGitlinksUnreadablePackedRefsStopsTheScans(t *testing.
 		name string
 		// packed leaves the gitlink's HEAD on a packed branch.
 		packed bool
-		// corrupt replaces the checkout's index with one Git cannot read.
-		corrupt bool
+		// sibling adds a gitlink beside it whose packed-refs Git cannot
+		// read either, on a loose branch.
+		sibling bool
+		// broken is what of the checkout Git refuses: its "index", or
+		// its "diff configuration", which only comparisons read.
+		broken string
 		// inherited is a global pathspec setting in the environment, which
 		// Git refuses beside --literal-pathspecs.
 		inherited string
 	}{
 		{name: "unregistered gitlink on a packed branch", packed: true},
 		{name: "unregistered gitlink on a loose branch"},
+		{name: "unregistered gitlinks on a packed and a loose branch", packed: true, sibling: true},
 		{name: "unregistered gitlink on a loose branch with case-insensitive pathspecs inherited", inherited: "GIT_ICASE_PATHSPECS"},
 		{name: "unregistered gitlink on a loose branch with glob pathspecs inherited", inherited: "GIT_GLOB_PATHSPECS"},
-		{name: "checkout index Git cannot read", packed: true, corrupt: true},
+		{name: "checkout index Git cannot read", packed: true, broken: "index"},
+		{name: "unregistered gitlink on a loose branch with diff configuration Git refuses", broken: "diff configuration"},
+		{name: "unregistered gitlink on a packed branch with diff configuration Git refuses", packed: true, broken: "diff configuration"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.inherited != "" {
 				t.Setenv(tc.inherited, "1")
 			}
 			r := newSnapRepo(t)
-			snapGit(r.checkout, "clone", newSnapRepo(t).origin, "inner")
-			snapGit(r.checkout, "add", "inner")
-			snapGit(r.checkout, "commit", "-m", "inner")
-			if tc.packed {
-				snapGit(filepath.Join(r.checkout, "inner"), "pack-refs", "--all")
+			gitlinks := []string{"inner"}
+			if tc.sibling {
+				gitlinks = append(gitlinks, "loose")
 			}
-			packedRefs := filepath.Join(r.checkout, "inner", ".git", "packed-refs")
-			t.Cleanup(func() { snapMustDo(os.Chmod(packedRefs, 0o644)) })
-			snapMustDo(os.Chmod(packedRefs, 0))
-			if tc.corrupt {
+			for _, link := range gitlinks {
+				snapGit(r.checkout, "clone", newSnapRepo(t).origin, link)
+				snapGit(r.checkout, "add", link)
+			}
+			snapGit(r.checkout, "commit", "-m", "gitlinks")
+			for _, link := range gitlinks {
+				if tc.packed && link == "inner" {
+					snapGit(filepath.Join(r.checkout, link), "pack-refs", "--all")
+				}
+				packedRefs := filepath.Join(r.checkout, link, ".git", "packed-refs")
+				t.Cleanup(func() { snapMustDo(os.Chmod(packedRefs, 0o644)) })
+				snapMustDo(os.Chmod(packedRefs, 0))
+			}
+			switch tc.broken {
+			case "index":
 				snapMustDo(os.WriteFile(filepath.Join(r.checkout, ".git", "index"), []byte("not an index"), 0o644))
+			case "diff configuration":
+				snapGit(r.checkout, "config", "diff.renameLimit", "abc")
 			}
 			_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
 			problem, refused := errors.AsType[*unreadableCheckoutError](err)
 			switch {
-			case tc.corrupt && (refused || err == nil):
+			case tc.broken != "" && (refused || err == nil):
 				t.Errorf("scan: error %v, want Git's failure", err)
-			case !tc.corrupt && tc.packed && (!refused || !slices.Equal(problem.Folders, []string{"inner"})):
+			case tc.broken == "" && tc.packed && (!refused || !slices.Equal(problem.Folders, []string{"inner"})):
 				t.Errorf("scan: error %v, want inner refused", err)
-			case !tc.packed && err != nil:
+			case tc.broken == "" && !tc.packed && err != nil:
 				t.Errorf("scan: %v", err)
 			}
-			if tc.corrupt {
+			if tc.broken != "" {
 				return
 			}
 			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
