@@ -184,22 +184,26 @@ func TestRegisteredCreatePreservesDrainedRuntimeNoticeForItsSession(t *testing.T
 				session:     lifecycleSession("created", "workspace", core.SessionStateProvisioning),
 				cancelled:   new(atomic.Bool),
 			}})
+			// What creation changed stands alone: joined with the status, it
+			// overflows an 80-column footer and is cut for the history hint.
 			got := drainsTestNotice(dashboard)
-			if got == nil || !strings.Contains(*got, "Launching") || strings.Contains(*got, "Choosing a profile from") || strings.Contains(*got, explanation) != tc.wantExplanation {
-				t.Fatalf("registered notice %v, want Launching without pre-registration copy suffix and explanation=%t", drainsTestDescribe(got), tc.wantExplanation)
-			}
-			if tc.wantExplanation && !strings.HasPrefix(*got, explanation) {
-				t.Fatalf("registered notice %q should lead with explanation", *got)
+			if tc.wantExplanation {
+				if got == nil || *got != explanation {
+					t.Fatalf("registered notice %v, want the explanation alone", drainsTestDescribe(got))
+				}
+			} else if got == nil || !strings.Contains(*got, "Launching") || strings.Contains(*got, "Choosing a profile from") || strings.Contains(*got, explanation) {
+				t.Fatalf("registered notice %v, want Launching without pre-registration copy suffix or explanation", drainsTestDescribe(got))
 			}
 			c.applyLifecycleReloaded(&lifecycleReloaded{reload: lifecycleReload{update: dashboardLifecycleUpdate{
 				sessionID: "created", success: daemonfeed.LifecycleSuccessCreated{},
 			}}})
 			got = drainsTestNotice(dashboard)
-			if got == nil || !strings.Contains(*got, "is ready") || strings.Contains(*got, explanation) != tc.wantExplanation {
-				t.Fatalf("ready notice %v, want explanation=%t", drainsTestDescribe(got), tc.wantExplanation)
-			}
-			if tc.wantExplanation && !strings.HasPrefix(*got, explanation) {
-				t.Fatalf("ready notice %q should lead with explanation", *got)
+			if tc.wantExplanation {
+				if got == nil || *got != explanation {
+					t.Fatalf("ready notice %v, want the explanation alone", drainsTestDescribe(got))
+				}
+			} else if got == nil || !strings.Contains(*got, "is ready") || strings.Contains(*got, explanation) {
+				t.Fatalf("ready notice %v, want is ready without explanation", drainsTestDescribe(got))
 			}
 		})
 	}

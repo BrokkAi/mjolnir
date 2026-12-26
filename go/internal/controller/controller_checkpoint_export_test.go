@@ -20,6 +20,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -704,11 +705,11 @@ func TestAStoppedSessionWithOnlyEditsIsRefusedABundleAndPointedAtThePatch(t *tes
 	if !errors.As(err, &refused) {
 		t.Fatalf("a session without commits has no bundle: %v", err)
 	}
-	if !strings.Contains(refused.Value, "no commits beyond the session base") {
-		t.Fatalf("%s", refused.Value)
+	if !strings.Contains(refused.Error(), "no commits beyond the session base") {
+		t.Fatalf("%s", refused.Error())
 	}
-	if !strings.Contains(refused.Value, "mj export --kind patch") {
-		t.Fatalf("%s", refused.Value)
+	if !strings.Contains(refused.Error(), "mj export --kind patch") {
+		t.Fatalf("%s", refused.Error())
 	}
 
 	// The same checkpoint with no recorded base is compared with origin.
@@ -717,11 +718,11 @@ func TestAStoppedSessionWithOnlyEditsIsRefusedABundleAndPointedAtThePatch(t *tes
 	if !errors.As(err, &refused) {
 		t.Fatalf("a session without commits has no bundle: %v", err)
 	}
-	if !strings.Contains(refused.Value, "no commits beyond origin") {
-		t.Fatalf("%s", refused.Value)
+	if !strings.Contains(refused.Error(), "no commits beyond origin") {
+		t.Fatalf("%s", refused.Error())
 	}
-	if !strings.Contains(refused.Value, "mj export --kind patch") {
-		t.Fatalf("%s", refused.Value)
+	if !strings.Contains(refused.Error(), "mj export --kind patch") {
+		t.Fatalf("%s", refused.Error())
 	}
 }
 
@@ -784,8 +785,8 @@ func TestALegacyCheckpointExportsItsStoredBundleWithoutOriginOrACheckout(t *test
 	if !errors.As(err, &refused) {
 		t.Fatalf("a checkpoint without commits has no bundle: %v", err)
 	}
-	if !strings.Contains(refused.Value, "mj export --kind patch") {
-		t.Fatalf("%s", refused.Value)
+	if !strings.Contains(refused.Error(), "mj export --kind patch") {
+		t.Fatalf("%s", refused.Error())
 	}
 }
 
@@ -846,8 +847,8 @@ func TestASessionWithNoCommitsIsRefusedABundleEvenWhenItsSeedGainedATag(t *testi
 	if !errors.As(err, &refused) {
 		t.Fatalf("a session without commits has no bundle: %v", err)
 	}
-	if !strings.Contains(refused.Value, "mj export --kind patch") {
-		t.Fatalf("%s", refused.Value)
+	if !strings.Contains(refused.Error(), "mj export --kind patch") {
+		t.Fatalf("%s", refused.Error())
 	}
 }
 
@@ -861,7 +862,7 @@ func TestACheckpointThatCannotBeRebuiltIsRefusedWithAWayForward(t *testing.T) {
 		if !errors.As(err, &refused) {
 			t.Fatalf("expected a refusal, got %v", err)
 		}
-		return refused.Value
+		return refused.Error()
 	}
 
 	// A raw checkout with no origin stayed in place on its target.
@@ -932,7 +933,44 @@ func TestAStoppedSessionOnABranchWithNoCommitExportsItsWork(t *testing.T) {
 	store.TestGit(lane, []string{"checkout", "-q", "--orphan", "lane"})
 	_, exportErr = checkpoint.SessionBundleBytes(checkpoint.SystemGit{}, lane, &fixture.base, nil, false, nil)
 	var refused checkpoint.SessionExportErrorRefused
-	if !errors.As(exportErr, &refused) || !strings.Contains(string(refused), "no commits beyond the session base") {
+	if !errors.As(exportErr, &refused) || !strings.Contains(refused.Error(), "no commits beyond the session base") {
 		t.Fatalf("bundle of a branch with no commit: %v", exportErr)
+	}
+}
+
+// The commit disappears between checking its availability and resolving it for the diff.
+type disappearingPatchBase struct{ core.ProcessExecutor }
+
+func (e disappearingPatchBase) Execute(c *core.CommandSpec) (core.CommandOutput, error) {
+	if i := slices.Index(c.Args, "rev-parse"); i >= 0 && len(c.Args) == i+4 && c.Args[i+1] == "--verify" && c.Args[i+2] == "--end-of-options" && strings.HasSuffix(c.Args[i+3], "^{commit}") {
+		return core.CommandOutput{Status: 128}, nil
+	}
+	return e.ProcessExecutor.Execute(c)
+}
+
+func TestCheckpointPatchRefusesADisappearingBase(t *testing.T) {
+	for _, name := range []string{"recorded", "saved HEAD"} {
+		t.Run(name, func(t *testing.T) {
+			f := newExportFixture(t, true)
+			record := stoppedExportSession(t, &f, exportOriginDeltaRepository(t, &f, ""))
+			if name == "recorded" {
+				managedExportRecord(&f, &record)
+			}
+			_, err := ExportCheckpointPatch(&record, disappearingPatchBase{})
+			var refused CheckpointExportErrorRefused
+			var failed CheckpointExportErrorFailed
+			if !errors.As(err, &refused) || errors.As(err, &failed) {
+				t.Fatalf("want only a refusal, got %T: %v", err, err)
+			}
+			en, fr := refused.Words.English(), refused.Words.In(l10n.For("fr"))
+			if !strings.Contains(en, "choose one with `mj diff --base <commit>`") || fr == en {
+				t.Errorf("unexpected advice: %q / %q", en, fr)
+			}
+			for _, msg := range []string{en, fr} {
+				if strings.Contains(msg, "mj-export-") || strings.Contains(msg, f.temp) {
+					t.Errorf("local path in %q", msg)
+				}
+			}
+		})
 	}
 }

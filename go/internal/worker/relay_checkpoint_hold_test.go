@@ -550,6 +550,7 @@ func TestCheckpointLastReplyRoundTrip(t *testing.T) {
 	relay.snapshot.LastReplyItemID = "agent:reply"
 	relay.snapshot.LastReplyItemOrdinal = 42
 	relay.snapshot.LastReplyItemKnown = true
+	relay.snapshot.ReplyEscapeItem, relay.snapshot.ReplyEscape = "agent:next", "\x1b]"
 	fields, err := relay.liveSyncFields()
 	if err != nil {
 		t.Fatal(err)
@@ -567,7 +568,8 @@ func TestCheckpointLastReplyRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.LastReplyItemID != "agent:reply" || snapshot.LastReplyItemOrdinal != 42 || !snapshot.LastReplyItemKnown {
+	if snapshot.LastReplyItemID != "agent:reply" || snapshot.LastReplyItemOrdinal != 42 || !snapshot.LastReplyItemKnown ||
+		snapshot.ReplyEscapeItem != "agent:next" || snapshot.ReplyEscape != "\x1b]" {
 		t.Fatalf("restored reply: %+v", snapshot)
 	}
 }
@@ -857,5 +859,175 @@ func TestLegacyUnfinishedClearKeepsLaterPromptsOnOpen(t *testing.T) {
 	completed, ok := reopened.snapshot.HandledCommands[id].Outcome.(core.RelayCommandOutcomeQueueChanged)
 	if !ok || !reflect.DeepEqual(completed.RemovedCommandIds, []string{"queued-prompt-1", "queued-prompt-2"}) {
 		t.Errorf("clear outcome = %#v", reopened.snapshot.HandledCommands[id].Outcome)
+	}
+}
+
+func TestLiveSyncModeOrder(t *testing.T) {
+	for _, mode := range []core.RelayCommand{core.RelayCommandSetSessionMode{ModeID: "plan"}, core.RelayCommandRestoreExecutionMode{}} {
+		for _, state := range []string{"queued", "pending", "claimed"} {
+			t.Run(fmt.Sprintf("%T/%s", mode, state), func(t *testing.T) {
+				r := holdConfigured(t, t.TempDir())
+				defer r.Shutdown()
+				if state == "queued" {
+					submitRelay(r, "active-prompt", prompt("active-prompt"))
+					rtMust(r.ClaimPendingCommands(true))
+				}
+				submitRelay(r, "mode-command", mode)
+				queuePrompt(t, r, "later-prompt", "later-prompt")
+				if state != "queued" {
+					rtMust(r.ClaimPendingCommands(state == "claimed"))
+				}
+				fields := rtMust(r.liveSyncFields())
+				var ids []string
+				for _, q := range *fields.QueuedPrompts {
+					ids = append(ids, q.CommandID)
+				}
+				if !slices.Equal(ids, []string{"mode-command", "later-prompt"}) {
+					t.Fatalf("capture = %v", ids)
+				}
+				if got := (*fields.QueuedPrompts)[0].Kind; got != core.QueueKind(mode) {
+					t.Fatalf("kind = %+v", got)
+				}
+				root := t.TempDir()
+				seed := core.RestoredRelaySeed{QueuedPrompts: *fields.QueuedPrompts, EventFrontierDigest: core.RelayEventGenesisDigest}
+				journalTestWriteFile(t, core.RestoredRelaySeedPath(root), rtMust(core.SerdeJSON(seed)))
+				restored := holdConfigured(t, root)
+				defer restored.Shutdown()
+				claimed := rtMust(restored.ClaimPendingCommands(true))
+				if len(claimed) != 1 || claimed[0].CommandID != "mode-command" || !reflect.DeepEqual(claimed[0].Command, mode) {
+					t.Fatalf("restored claim = %+v", claimed)
+				}
+				if state == "queued" {
+					finishPrompt(r, "active-prompt")
+					got := rtMust(r.ClaimPendingCommands(true))
+					if len(got) != 1 || got[0].CommandID != "mode-command" {
+						t.Errorf("claimed = %+v", got)
+					}
+				}
+			})
+		}
+	}
+}
+
+// A file journal from a worker that kept mode changes outside the queue
+// replays under that worker's rules: its queue clears and starts still
+// match. Opening the relay finishes what that worker left unfinished, then
+// adopts the mode change that still waits behind the saved queue, whose
+// order it keeps.
+func TestLegacyQueuedModeAdoptedBehindSavedQueue(t *testing.T) {
+	modeID, laterID, clearID := "mode-command", "later-prompt", "clear-queue"
+	earlierID, frontID := "earlier-prompt", "move-continuation"
+	mode := core.RelayCommandSetSessionMode{ModeID: "plan"}
+	queued := func(id string, command core.RelayCommand, at int64) core.RelayObservation {
+		return core.RelayObservationCommandQueued{CommandID: id, Command: command, CreatedAtMs: at}
+	}
+	clearKind := core.RelayCommandKindClearQueuedPrompts
+	// An older worker cleared only what its queue held, which left out the
+	// mode change.
+	clearQueue := []core.RelayObservation{
+		queued(clearID, core.RelayCommandClearQueuedPrompts{}, 4),
+		core.RelayObservationCommandCompleted{CommandID: clearID, Command: &clearKind,
+			Outcome: core.RelayCommandOutcomeQueueChanged{RemovedCommandIds: []string{laterID}}},
+	}
+	for _, test := range []struct {
+		name string
+		// saved is journaled and saved in the snapshot; tail is the
+		// crash tail the snapshot does not hold.
+		saved, tail []core.RelayObservation
+		queue       []string
+		modeState   core.RelayDispatchState
+		// removed are prompts the clear removed.
+		removed []string
+	}{
+		{name: "waiting", saved: []core.RelayObservation{queued(modeID, mode, 1), queued(laterID, prompt("work"), 2)},
+			queue: []string{laterID, modeID}, modeState: core.RelayDispatchStateQueued},
+		// A continuation submitted to the front stays ahead of prompts
+		// accepted before it.
+		{name: "front entry", saved: []core.RelayObservation{
+			queued(earlierID, prompt("first"), 1), queued(modeID, mode, 2), queued(laterID, prompt("work"), 3),
+			core.RelayObservationCommandQueued{CommandID: frontID, Command: prompt("continue"), CreatedAtMs: 4, InsertAtFront: true},
+		}, queue: []string{frontID, earlierID, laterID, modeID}, modeState: core.RelayDispatchStateQueued},
+		{name: "started in tail", saved: []core.RelayObservation{queued(modeID, mode, 1), queued(laterID, prompt("work"), 2)},
+			tail:  []core.RelayObservation{core.RelayObservationCommandStarted{CommandID: modeID, StartedAtMs: 3}},
+			queue: []string{laterID}, modeState: core.RelayDispatchStatePending},
+		{name: "cleared in tail", saved: []core.RelayObservation{queued(modeID, mode, 1), queued(laterID, prompt("work"), 2)},
+			tail:  clearQueue,
+			queue: []string{modeID}, modeState: core.RelayDispatchStateQueued, removed: []string{laterID}},
+		// Before 3ec9db7bdd a worker could stop after accepting a clear and
+		// before finishing it; opening finishes it against that worker's queue.
+		{name: "clear accepted in tail", saved: []core.RelayObservation{queued(modeID, mode, 1), queued(laterID, prompt("work"), 2)},
+			tail:  clearQueue[:1],
+			queue: []string{modeID}, modeState: core.RelayDispatchStateQueued, removed: []string{laterID}},
+		{name: "queued and cleared in tail", saved: []core.RelayObservation{queued(laterID, prompt("work"), 2)},
+			tail:  append([]core.RelayObservation{queued(modeID, core.RelayCommandRestoreExecutionMode{}, 3)}, clearQueue...),
+			queue: []string{modeID}, modeState: core.RelayDispatchStateQueued, removed: []string{laterID}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root := t.TempDir()
+			r := holdConfigured(t, root)
+			for _, observation := range test.saved {
+				var id string
+				switch o := observation.(type) {
+				case core.RelayObservationCommandQueued:
+					id = o.CommandID
+				default:
+					t.Fatalf("unexpected saved observation %T", observation)
+				}
+				rtMust(r.appendRelayEvent(&id, observation))
+			}
+			// The older worker's snapshot, where only prompts are queued.
+			old := r.snapshot.Clone()
+			old.QueuedPrompts = slices.DeleteFunc(old.QueuedPrompts, func(entry core.QueuedRelayPrompt) bool {
+				return entry.CommandID == modeID
+			})
+			exportLegacyRoot(r)
+			journalTestWriteFile(t, filepath.Join(root, core.RelayStateFile), rtMust(core.SerdeJSON(&old)))
+			journal := filepath.Join(root, core.RelayJournalDir, core.RelayActiveSegment)
+			ordinal, digest := old.LatestOrdinal, old.LatestDigest
+			for index, observation := range test.tail {
+				var id string
+				switch o := observation.(type) {
+				case core.RelayObservationCommandQueued:
+					id = o.CommandID
+				case core.RelayObservationCommandStarted:
+					id = o.CommandID
+				case core.RelayObservationCommandCompleted:
+					id = o.CommandID
+				default:
+					t.Fatalf("unexpected tail observation %T", observation)
+				}
+				ordinal++
+				event := core.RelayEvent{Format: core.RelayEventFormatV1, Ordinal: ordinal, PreviousDigest: digest,
+					RecordedAtMs: int64(10 + index), CommandID: &id, Observation: observation}
+				event.Digest = rtMust(core.RelayEventDigest(&event))
+				digest = event.Digest
+				file := rtMust(os.OpenFile(journal, os.O_APPEND|os.O_WRONLY, 0o666))
+				if _, err := file.Write(append(rtMust(core.SerdeJSON(event)), '\n')); err != nil {
+					t.Fatal(err)
+				}
+				if err := file.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The second open finds nothing more to adopt.
+			for range 2 {
+				opened := rtMust(openRelayForCheckpoint(t, root, session, "1.0.0"))
+				var queue []string
+				for _, entry := range opened.snapshot.QueuedPrompts {
+					queue = append(queue, entry.CommandID)
+				}
+				mode := opened.snapshot.Dispatches[modeID]
+				var removed []string
+				for _, id := range []string{earlierID, laterID} {
+					if failure := opened.snapshot.HandledCommands[id].Failure; failure != nil && *failure == "queued command was removed" {
+						removed = append(removed, id)
+					}
+				}
+				opened.Shutdown()
+				if !slices.Equal(queue, test.queue) || mode.State != test.modeState || !slices.Equal(removed, test.removed) {
+					t.Fatalf("queue = %v, mode dispatch = %+v, removed = %v", queue, mode, removed)
+				}
+			}
+		})
 	}
 }

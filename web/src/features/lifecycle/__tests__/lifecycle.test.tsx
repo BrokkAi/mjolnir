@@ -35,7 +35,7 @@ const target: ViewerTarget = {
   subagents_configured: false,
   oracle_configured: false,
   resource_allocation_kind: 'container',
-  offers_attached_directories: false,
+  offers_attached_directories: true,
   requires_project_directory: true,
   container_host_limits: { cpus: 8, memory_bytes: 16 * GiB },
   availability: { status: 'available' },
@@ -440,6 +440,50 @@ describe('Session lifecycle dialogs', () => {
     await waitFor(() => expect(actions).toEqual([{ action: 'suspend', session_id: 's1' }]));
   });
 
+  it('preserves saved directories on Nitro size changes until explicitly removed', async () => {
+    const actions: ControllerAction[] = [];
+    mockFetch({
+      '/api/v1/actions': (_url, init) => {
+        actions.push(JSON.parse(String(init?.body)) as ControllerAction);
+        return new Response('', { status: 202 });
+      },
+    });
+    const saved = [{ source: '/src,old', destination: '/work', read_only: true }];
+    useSessionStore.setState({
+      sessionsById: { s1: session({ additional_mounts: saved }) },
+      meta: metadata({
+        targets: [{ ...target, kind: 'ssh-nitro', offers_attached_directories: false }],
+      }),
+    });
+    render(<SessionActionModal />);
+    openModal('container-settings');
+    fireEvent.change(await screen.findByLabelText('CPUs'), { target: { value: '3' } });
+    expect(screen.queryByRole('button', { name: 'Add mount' })).toBeNull();
+    expect(screen.queryByText(/Source directories must exist/)).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.getByText('/src,old → /work (Read-only)')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'This target cannot attach directories. The session starts without these: /src,old',
+    );
+    const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save container settings' }));
+    save();
+    await waitFor(() => expect(screen.queryByLabelText('CPUs')).toBeNull());
+    expect(actions).toEqual([{
+      action: 'set-container-settings',
+      session_id: 's1',
+      resource_allocation: { kind: 'container', cpus: 3, memory_bytes: 4 * GiB },
+      mounts: saved,
+    }]);
+
+    openModal('container-settings');
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove mount 1' }));
+    expect(screen.queryByText('Attached directories')).toBeNull();
+    expect(screen.queryByRole('status')).toBeNull();
+    save();
+    await waitFor(() => expect(actions[1]).toMatchObject({ action: 'set-container-settings', mounts: [] }));
+  });
+
   it('gives a session without a size none when only a mount changes', async () => {
     const actions: ControllerAction[] = [];
     mockFetch({
@@ -556,6 +600,7 @@ describe('Session lifecycle dialogs', () => {
     const memory = screen.getByLabelText('Memory (GiB)');
     expect(cpus).toHaveValue(2);
     expect(memory).toHaveValue(4);
+    expect(screen.getByRole('button', { name: 'Add mount' })).toBeEnabled();
     expect(screen.getByLabelText('Mount 1 source')).toHaveValue('/src');
     expect(screen.getByLabelText('Mount 1 destination')).toHaveValue('/work');
     expect(screen.getByLabelText('Mount 1 access')).toHaveValue('ro');

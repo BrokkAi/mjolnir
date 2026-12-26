@@ -110,6 +110,10 @@ func debugQueuedCommandKind(kind core.QueuedCommandKind) string {
 	switch kind := kind.(type) {
 	case nil, core.QueuedCommandKindPrompt:
 		return "Prompt"
+	case core.QueuedCommandKindSetSessionMode:
+		return fmt.Sprintf("SetSessionMode { mode_id: %s }", rustDebugString(kind.ModeID))
+	case core.QueuedCommandKindRestoreExecutionMode:
+		return "RestoreExecutionMode"
 	case core.QueuedCommandKindSetConfig:
 		return fmt.Sprintf("SetConfig { key: %s, value: %s }", rustDebugString(kind.Key), rustDebugString(kind.Value))
 	}

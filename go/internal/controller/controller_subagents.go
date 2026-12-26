@@ -400,9 +400,6 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		if !profile.Kind.SupportsDelegationTools() {
 			return core.SubagentRecord{}, errors.New("orchestrator profile must support delegation")
 		}
-		if profile.Kind == core.HarnessKindMuse && len(placement.Project.Bundle.Repositories) > 1 {
-			return core.SubagentRecord{}, errors.New("Muse ACP supports one workspace root. Use a single-repository project")
-		}
 		if err := targets.ValidateResourceAllocation(core.ResourceAllocationKindFrom(template), placement.Allocation); err != nil {
 			return core.SubagentRecord{}, err
 		}
@@ -432,6 +429,11 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		session.AdditionalMounts = session.AdditionalMounts[:0]
 		session.BuildCache = nil
 		session.NoGithubEvents = true
+		// A standalone orchestrator opens the roots its own record now names.
+		bundle, attached := session.WorkspaceRoots(session.RecordCheckout(), &c.Config)
+		if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
+			return core.SubagentRecord{}, core.RefusalUnusableMsg(words)
+		}
 	}
 	site, err := session.TargetRuntime.LaunchSite()
 	if err != nil {

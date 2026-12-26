@@ -24,7 +24,7 @@ import (
 
 // Hard-won: #1991: the replacement uploaded a worker after stopping the source.
 func TestContainerWorkerUpload(t *testing.T) {
-	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "cancel", "fail", "drain", "config", "restored-link", "no-tools", "no-sh", "no-uname", "old-path", "empty-path", "committed-image-without-uname", "committed-image-without-tar"} {
+	for _, mode := range []string{"custom", "release-image", "development-image", "no-host-worker", "architecture", "missing-worker", "committed", "committed-stopped", "committed-upload-error", "recovered", "cancel", "fail", "drain", "config", "restored-link", "no-tools", "no-sh", "no-uname", "old-path", "empty-path", "committed-image-without-uname", "committed-image-without-tar", "committed-missing-bind"} {
 		// The isolated child's filter matches suffixes, so no mode may end with another.
 		t.Run(mode, func(t *testing.T) { checkContainerWorkerUpload(t, mode) })
 	}
@@ -80,12 +80,16 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 	}})
 	plan := targets.ContainerUpgradeTestPlan(id)
 	oldPath := map[string]string{"old-path": "PATH=/old/bin:/old/sbin", "empty-path": "PATH="}[mode]
-	if oldPath != "" { // The replacement takes over the old container's environment.
+	if oldPath != "" || mode == "committed-missing-bind" {
 		saved, err := json.Marshal(plan)
 		must(err)
 		var fields map[string]any
 		must(json.Unmarshal(saved, &fields))
-		fields["environment"] = []string{oldPath}
+		if oldPath != "" { // The replacement takes over the old container's environment.
+			fields["environment"] = []string{oldPath}
+		} else { // The engine finds this bind's source gone when it starts the replacement.
+			fields["mounts"] = append(fields["mounts"].([]any), map[string]any{"kind": "bind", "source": "/missing/bind", "destination": "/data", "writable": true})
+		}
 		saved, err = json.Marshal(fields)
 		must(err)
 		must(json.Unmarshal(saved, &plan))
@@ -190,11 +194,8 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		reference := withOwner(state, func(owner *runtimeStateOwner) string { return owner.lifecycle[id].operationID })
 		completion, err := state.waitSessionLifecycle(ctx, client.LifecycleReceipt{SessionID: id, OperationID: reference})
 		must(err)
-		if committed {
-			guidance += "."
-		} else {
-			guidance += ". Follow this guidance, then retry the action."
-		}
+		// Each refusal names its own next step, so no retry advice follows it.
+		guidance += "."
 		want := client.LifecycleCompletionLifecycleFailed{Detail: core.ContainerUpgradeFailurePrefix + ": " + guidance + " Reference " + reference + "."}
 		if completion != want {
 			t.Errorf("got %+v, want %+v", completion, want)
@@ -231,6 +232,24 @@ func checkContainerWorkerUpload(t *testing.T, mode string) {
 		}
 	}
 	write("release", "")
+	if mode == "committed-missing-bind" {
+		write("continue", "")
+		startupTestWaitUntil(t, daemonTestWait, "refusal", func() bool { return !fencedLifecycleRunning(state, id) })
+		reference := withOwner(state, func(owner *runtimeStateOwner) string { return owner.lifecycle[id].operationID })
+		completion, err := state.waitSessionLifecycle(ctx, client.LifecycleReceipt{SessionID: id, OperationID: reference})
+		must(err)
+		// The refusal names its own retry, so the published text does not repeat it.
+		want := client.LifecycleCompletionLifecycleFailed{Detail: core.ContainerUpgradeFailurePrefix + ": The bind source for /data is missing. Recreate the source to retry this replacement, or remove the mount before the next container creation. Reference " + reference + "."}
+		if completion != want {
+			t.Errorf("got %+v, want %+v", completion, want)
+		}
+		saved, err := store.LoadSessionRestart(id)
+		must(err)
+		if saved == nil || saved.Phase != store.SessionRestartPhaseRecreatingContainer {
+			t.Errorf("the committed upgrade must stay to be retried: %+v", saved)
+		}
+		return
+	}
 	aborted := mode == "cancel" || mode == "fail" || mode == "committed-upload-error"
 	if !aborted && mode != "restored-link" {
 		wait("promote")

@@ -762,12 +762,12 @@ type dashboardIoUpdateSetupPathResolved struct {
 // tui.DashboardState.ApplyResolvedProjectDirectory takes it.
 type dashboardIoUpdateProjectValidation struct {
 	progressNotice
-	context        string
-	directory      string
-	resolved       string
-	options        core.ManagedWorktreeOptions
-	reviewTurnsOff bool
-	err            error
+	context      string
+	directory    string
+	resolved     string
+	options      core.ManagedWorktreeOptions
+	reviewNotice *string
+	err          error
 }
 
 // dashboardIoUpdateClipboardText: clipboard providers may use a blocking
@@ -2117,7 +2117,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateSetupPathResolved:
 		c.dashboard.SetupPathResolved(update.generation, update.draft, update.path, update.value, update.resolved, update.err)
 	case dashboardIoUpdateProjectValidation:
-		c.dashboard.ApplyResolvedProjectDirectory(update.context, update.directory, update.resolved, update.options, update.reviewTurnsOff, update.err)
+		c.dashboard.ApplyResolvedProjectDirectory(update.context, update.directory, update.resolved, update.options, update.reviewNotice, update.err)
 	}
 }
 
@@ -2277,6 +2277,19 @@ func (c *dashboardContext) reportedSessionNotice(sessionID string) (string, bool
 	return "", false
 }
 
+// launchStatusNotice is what the footer says as a launch registers or
+// finishes: what the daemon reported creation changed for sessionID (a
+// profile fallback, a folder edited directly), else status. The change
+// replaces the status instead of leading it, because the one-row footer
+// cuts an overflowing notice short to point to Recent messages, and that
+// would cut the change. The session row still shows the launch's progress.
+func (c *dashboardContext) launchStatusNotice(sessionID, status string) string {
+	if changed, ok := c.reportedSessionNotice(sessionID); ok {
+		return changed
+	}
+	return status
+}
+
 func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessionUpdate) {
 	switch update := update.(type) {
 	case dashboardCreateSessionUpdateRemoteRepair:
@@ -2305,14 +2318,8 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 			create.ProviderOfProfile = ""
 			action = create
 		}
-		launching := tui.DashboardActionAnnotateLaunchNotice(action, l10n.F("Launching %s…", noticeName))
-		// The daemon publishes what creation changed (a profile fallback, a
-		// delegation downgrade) before it answers. Lead with that change so a
-		// narrow single-line footer does not clip it behind the launch status.
-		if changed, ok := c.reportedSessionNotice(sessionID); ok {
-			launching = changed + " " + launching
-		}
-		c.dashboard.SetNotice(launching)
+		c.dashboard.SetNotice(c.launchStatusNotice(sessionID,
+			tui.DashboardActionAnnotateLaunchNotice(action, l10n.F("Launching %s…", noticeName))))
 		if stillLaunching {
 			c.lifecycleOperations[sessionID] = &activeLifecycleOperation{
 				cancelled:   registered.cancelled,
@@ -2411,11 +2418,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	}
 	switch success := update.success.(type) {
 	case daemonfeed.LifecycleSuccessCreated:
-		ready := l10n.F("Session %s is ready", name)
-		if changed, ok := c.reportedSessionNotice(sessionID); ok {
-			ready = changed + " " + ready
-		}
-		c.dashboard.SetNotice(ready)
+		c.dashboard.SetNotice(c.launchStatusNotice(sessionID, l10n.F("Session %s is ready", name)))
 		// No quota probe here. Creating, resuming or moving a session reads
 		// the quota already held; only the explicit Refresh and the
 		// scheduled poll ask the usage endpoint.

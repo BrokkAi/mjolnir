@@ -9,6 +9,7 @@ import (
 
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -481,5 +482,99 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 				}
 			})
 		}
+	}
+
+	// A person's preview and retry of a held upgrade follow the same rule: they
+	// are refused with Destroy as the way forward, touch no host and change
+	// nothing.
+	engine := t.TempDir()
+	core.InstallScriptOnlyFake(engine, "podman", "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"${0%/*}/log\"\nexit 1\n")
+	t.Setenv("PATH", engine+":"+os.Getenv("PATH"))
+	state := testRuntimeStateLoadingTheStore(t)
+	for _, tc := range cases {
+		if !tc.want.hold {
+			continue
+		}
+		t.Run("retry-"+tc.id, func(t *testing.T) {
+			intent, err := store.LoadSessionRestart(tc.id)
+			resumeMust(t, err)
+			before := resumeDurableRecord(t, tc.id)
+			_, previewErr := state.PreviewContainerUpgrade(t.Context(), tc.id)
+			upgradeErr := state.UpgradeContainer(t.Context(), core.ContainerUpgradeRequest{
+				Selection:                    retainedUpgradePreview(intent.ContainerUpgrade, *before),
+				AcknowledgeWritableLayerLoss: true,
+			})
+			for operation, err := range map[string]error{"preview": previewErr, "retry": upgradeErr} {
+				refusal, refused := core.RefusalOf(err)
+				if !refused || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "`mj destroy --session "+tc.id+"`") {
+					t.Fatalf("%s error = %v, want a final refusal that offers Destroy", operation, err)
+				}
+			}
+			if after := resumeDurableRecord(t, tc.id); !reflect.DeepEqual(before, after) {
+				t.Errorf("the refusal changed the record\nbefore %+v\n after %+v", before, after)
+			}
+			if kept, err := store.LoadSessionRestart(tc.id); err != nil || !reflect.DeepEqual(kept, intent) {
+				t.Errorf("the refusal changed the upgrade intent to %+v, error %v", kept, err)
+			}
+			if _, err := os.Stat(filepath.Join(engine, "log")); err == nil {
+				t.Error("the refused retry contacted the container engine")
+			}
+		})
+	}
+
+	// The intent can change while a retry waits for admission. An upgrade
+	// that a teardown now holds still gets the Destroy refusal; any other
+	// change gets a refusal that invites a retry.
+	for _, stale := range []struct {
+		id, want string
+		final    bool
+		change   func(intent *store.SessionRestartIntent) error
+	}{
+		{"unstamped", "Retry the upgrade.", false, func(intent *store.SessionRestartIntent) error {
+			return store.FinishSessionRestart(intent.SessionID, intent.OperationID)
+		}},
+		{"test-pending", "`mj destroy --session test-pending`", true, func(intent *store.SessionRestartIntent) error {
+			outcome, err := store.TryCommitContainerUpgrade(intent.SessionID, intent.OperationID, nil)
+			if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); err == nil && !ok {
+				err = errors.New("the upgrade did not commit")
+			}
+			return err
+		}},
+	} {
+		t.Run("stale-"+stale.id, func(t *testing.T) {
+			intent, err := store.LoadSessionRestart(stale.id)
+			resumeMust(t, err)
+			before := resumeDurableRecord(t, stale.id)
+			var armed atomic.Bool
+			armed.Store(true)
+			lifecycleAdmissionPassStarted = func(sessionID string) {
+				if sessionID == stale.id && armed.CompareAndSwap(true, false) {
+					if err := stale.change(intent); err != nil {
+						t.Errorf("change the intent: %v", err)
+					}
+				}
+			}
+			defer func() { lifecycleAdmissionPassStarted = nil }()
+			err = state.UpgradeContainer(t.Context(), core.ContainerUpgradeRequest{
+				Selection:                    retainedUpgradePreview(intent.ContainerUpgrade, *before),
+				AcknowledgeWritableLayerLoss: true,
+			})
+			if armed.Load() {
+				t.Fatal("the retry never reached admission")
+			}
+			refusal, refused := core.RefusalOf(err)
+			if !refused || refusal.IsFinal() != stale.final || !strings.Contains(refusal.Message(), stale.want) {
+				t.Fatalf("retry error = %v, want a refusal containing %q with final = %v", err, stale.want, stale.final)
+			}
+			if after := resumeDurableRecord(t, stale.id); !reflect.DeepEqual(before, after) {
+				t.Errorf("the refusal changed the record\nbefore %+v\n after %+v", before, after)
+			}
+			if _, err := os.Stat(filepath.Join(engine, "log")); err == nil {
+				t.Error("the refused retry contacted the container engine")
+			}
+		})
+	}
+	if active := state.ActiveLifecycles(); len(active) != 0 {
+		t.Errorf("active lifecycles = %+v, want none", active)
 	}
 }

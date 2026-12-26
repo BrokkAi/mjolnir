@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -567,5 +568,115 @@ func TestBlankReplyLeavesTheReplyBeforeItOpen(t *testing.T) {
 		if open := history.OpenAssistantID; open == nil || *open != blank || last.ID != blank || last.Text != "\x1b[0mCommitted." {
 			t.Fatalf("continued by %v: open %v, last %q", continued, open, last)
 		}
+	}
+}
+
+// trimCutEscapeTexts are messages whose trim cuts each escape sequence kind
+// at every byte: invisible payload ('a'), then text that draws. In the first
+// group each is visible filler, the sequence, "Done." and k more visible
+// bytes, so the tail cut, MessageTailBytes from the end, sweeps the sequence
+// as k grows; in the second the sequence moves across the head cut.
+func trimCutEscapeTexts() []string {
+	payload := strings.Repeat("a", 60)
+	sequences := []string{
+		"\x1b]0;" + payload + "\x07",
+		"\x1b]0;" + payload + "\x1b\\",
+		"\x1bP" + payload + "\x1b\\",
+		"\x1bX" + payload + "\x1b\\",
+		"\x1b^" + payload + "\x1b\\",
+		"\x1b_" + payload + "\x1b\\",
+		"\x1b[" + strings.Repeat("0;", 30) + "m",
+		strings.Repeat("\x1b(B\x1b7\x1b#8", 10),
+	}
+	var texts []string
+	for _, sequence := range sequences {
+		first := MessageTailBytes - len(sequence) - len("Done.") - 3
+		for k := first; k <= MessageTailBytes; k++ {
+			texts = append(texts, strings.Repeat("v", 6000)+sequence+"Done."+strings.Repeat("w", k))
+		}
+		// The head cut, at every byte of the sequence.
+		for j := range len(sequence) + 1 {
+			texts = append(texts, strings.Repeat("v", MessageHeadBytes-j)+sequence+strings.Repeat("w", 3000))
+		}
+	}
+	// A huge invisible sequence before a short reply, and one still open at
+	// the end of the text.
+	for _, end := range []string{"\x07", "\x1b\\", ""} {
+		for k := range 3 {
+			texts = append(texts, "\x1b]0;"+strings.Repeat("a", 7000)+end+"Done."+strings.Repeat("w", k))
+		}
+	}
+	return texts
+}
+
+// checkTrimmedHidesCutEscapes fails unless trimmed is text with its middle
+// replaced by the marker, the marker draws, the tail reads as it did in text (what it draws is
+// what the end of text draws, and none of the invisible payload), and the
+// counts add up.
+func checkTrimmedHidesCutEscapes(t *testing.T, text, trimmed string) {
+	t.Helper()
+	head := text[:agentFloorCharBoundary(text, MessageHeadBytes)]
+	rest, ok := strings.CutPrefix(trimmed, head+"\n[... ")
+	if !ok {
+		t.Fatalf("%.40q: trimmed text does not keep the head: %.60q", text, trimmed)
+	}
+	count, tail, ok := strings.Cut(rest, trimMiddleMarkerSuffix)
+	if !ok {
+		t.Fatalf("%.40q: no marker in %.60q", text, trimmed)
+	}
+	if omitted, err := strconv.Atoi(count); err != nil || omitted != len(text)-len(head)-len(tail) || len(tail) > MessageTailBytes {
+		t.Fatalf("%.40q: omitted %q with a %d-byte tail of a %d-byte text", text, count, len(tail), len(text))
+	}
+	if marker := "\n[... " + count + trimMiddleMarkerSuffix; !strings.Contains(SanitizeTerminalText(trimmed), marker) {
+		t.Fatalf("%.40q: the marker does not draw in %.80q", text, SanitizeTerminalText(trimmed))
+	}
+	drawn := SanitizeTerminalText(tail)
+	if strings.Contains(drawn, "a") || !strings.HasSuffix(SanitizeTerminalText(text), drawn) {
+		t.Fatalf("%.40q: the tail draws %.80q, which the end of the text does not", text, drawn)
+	}
+}
+
+// A trim that cuts an escape sequence must not leave the rest of its payload
+// to draw after the marker, whose line break ends the sequence, and it must
+// trim a reply the same way however it arrived in chunks.
+func TestTrimMiddleKeepsTheRestOfACutEscapeSequenceInvisible(t *testing.T) {
+	texts := trimCutEscapeTexts()
+	for i, text := range texts {
+		trimmed := TrimMiddle(text)
+		checkTrimmedHidesCutEscapes(t, text, trimmed)
+		// Every huge sequence and a spread of the cuts.
+		if i%23 != 0 && i < len(texts)-9 {
+			continue
+		}
+		for _, chunks := range [][]int{{1}, {3}, {2049}, {6145, 1}} {
+			if chunked := appendInChunks(text, chunks); chunked != trimmed {
+				t.Fatalf("%.40q in chunks of %v: %.60q, want %.60q", text, chunks, chunked, trimmed)
+			}
+		}
+	}
+}
+
+// The live history keeps a long prompt and a long reply trimmed; the part
+// after the marker must not draw a cut sequence's payload, wherever the
+// reply's chunks split it (here between the two bytes of the string
+// terminator the tail cut falls inside).
+func TestTrimmedHistoryEntriesKeepACutEscapePayloadInvisible(t *testing.T) {
+	sequence := "\x1b]0;" + strings.Repeat("a", 60) + "\x1b\\"
+	text := strings.Repeat("v", 6000) + sequence + "Done." + strings.Repeat("w", MessageTailBytes-6)
+	terminator := strings.LastIndex(text, "\x1b\\")
+	if len(text)-MessageTailBytes != terminator+1 {
+		t.Fatalf("the tail cut is at %d, not inside the terminator at %d", len(text)-MessageTailBytes, terminator)
+	}
+	history := DefaultContextHistory()
+	history.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: text}}})
+	id := "reply"
+	for _, chunk := range []string{text[:terminator+1], text[terminator+1:]} {
+		history.Assistant(&id, 1, chunk)
+	}
+	if len(history.Messages) != 2 {
+		t.Fatalf("entries %.60q", history.Messages)
+	}
+	for _, entry := range history.Messages {
+		checkTrimmedHidesCutEscapes(t, text, entry.Text)
 	}
 }

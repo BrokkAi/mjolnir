@@ -264,3 +264,35 @@ func TestEvidenceExcludesGeneratedInputAndPriorContext(t *testing.T) {
 		t.Fatal("non-text context was accepted as authorization")
 	}
 }
+
+// The daemon trims a long prompt as the worker does. Where the cut falls
+// inside an escape sequence, the rest of its payload ('a') must stay
+// invisible after the marker on both sides.
+func TestEvidenceTrimsAPromptWithoutDrawingACutEscapePayload(t *testing.T) {
+	payload := strings.Repeat("a", 60)
+	for _, sequence := range []string{
+		"\x1b]0;" + payload + "\x07", "\x1bP" + payload + "\x1b\\", "\x1b_" + payload + "\x1b\\",
+		"\x1b[" + strings.Repeat("0;", 30) + "m",
+	} {
+		// Cut after the introducer, inside the payload, and between the
+		// two bytes of a string terminator.
+		for _, cut := range []int{2, len(sequence) / 2, len(sequence) - 1} {
+			visible := strings.Repeat("w", core.MessageTailBytes-len(sequence)+cut)
+			prompt := strings.Repeat("v", 6000) + sequence + visible
+			s := authorizationSession([][2]string{{"user", prompt}, {"assistant", "Noted."}})
+			e, err := Evidence(&s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			live := core.DefaultContextHistory()
+			live.User("0", []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: prompt}}})
+			if len(e.Messages) != 2 || len(live.Messages) != 1 || e.Messages[0].Text != live.Messages[0].Text {
+				t.Fatalf("%q cut at %d: daemon %.60q, worker %.60q", sequence, cut, e.Messages, live.Messages)
+			}
+			_, tail, ok := strings.Cut(e.Messages[0].Text, " bytes omitted from the middle of this message ...]\n")
+			if drawn := core.SanitizeTerminalText(tail); !ok || drawn != visible {
+				t.Fatalf("%q cut at %d: the tail draws %.80q", sequence, cut, drawn)
+			}
+		}
+	}
+}

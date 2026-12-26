@@ -474,7 +474,7 @@ func importReview(config *core.Config, review core.SessionReview) (core.SessionR
 	if !ok {
 		return review, nil
 	}
-	notice := off.Notice()
+	notice := off.Notice("")
 	return review, &notice
 }
 

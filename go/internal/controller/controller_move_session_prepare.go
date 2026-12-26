@@ -355,7 +355,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if reason, refused := eligibility.WorkspaceRefusal(profile.Kind, len(requestedMounts) != 0); refused {
 		return none, core.RefusalUnusableMsg(reason)
 	}
-	if err := core.ValidateAdditionalMounts(requestedMounts); err != nil {
+	if err := core.ValidateRequestedAdditionalMounts(target, source.AdditionalMounts, requestedMounts); err != nil {
 		return none, err
 	}
 	var containerUpgrade *core.ContainerUpgradePreview

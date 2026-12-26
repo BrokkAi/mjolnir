@@ -57,6 +57,16 @@ func TestPushOverrideNoticeIsWordedForEachReader(t *testing.T) {
 		long = append(long, declined(strings.Repeat("é", 900), strings.Repeat("ü", 1900)))
 	}
 	truncated := recordedOverrideNotice(t, "override-words-truncated", long, "review-1", "fix the regression", app)
+	// A finding and a reason past their own bounds are cut where they
+	// always were.
+	finding, reason := "[P2] "+strings.Repeat("é", 1500), "Out of scope.\n"+strings.Repeat("ü", 2500)
+	fields := recordedOverrideNotice(t, "override-words-fields", []core.ReviewOverride{declined(finding, reason)}, "review-1", "fix the regression", app)
+	entry := fmt.Sprintf("- Finding: %s\n  Reason: %s\n",
+		strings.ReplaceAll(review.BoundTail(finding, 2*1024, "finding"), "\n", "\n    "),
+		strings.ReplaceAll(review.BoundTail(reason, 4*1024, "override reason"), "\n", "\n    "))
+	if !strings.Contains(fields.Text, entry+"Overridden synthesis (review ") {
+		t.Fatalf("the English notice does not cut the finding and its reason as it did:\n%s", fields.Text)
+	}
 	if !strings.Contains(truncated.Text, "\n…[overrides truncated]…\nOverridden synthesis (review ") {
 		t.Fatalf("the English notice ends the cut list with its marker: %s", truncated.Text)
 	}
@@ -103,6 +113,7 @@ func TestPushOverrideNoticeIsWordedForEachReader(t *testing.T) {
 	}{
 		{short, nil},
 		{truncated, []l10n.Text{"…[overrides truncated]…"}},
+		{fields, []l10n.Text{"…[finding truncated]…", "…[override reason truncated]…"}},
 		{cut, []l10n.Text{"…[review id truncated]…", "…[overridden findings truncated]…", "…[repositories truncated]…",
 			"…[repository path truncated]…", "…[base commit truncated]…", "…[tree truncated]…"}},
 	} {
@@ -112,7 +123,7 @@ func TestPushOverrideNoticeIsWordedForEachReader(t *testing.T) {
 		for _, language := range []l10n.Language{"fr", "es", "pt-BR"} {
 			worded := notice.Words.In(l10n.For(language))
 			for _, line := range notice.cuts {
-				if !strings.Contains(worded, "\n"+l10n.For(language).T(line)) {
+				if !strings.Contains(worded, "\n"+l10n.For(language).T(line)) && !strings.Contains(worded, "\n    "+l10n.For(language).T(line)) {
 					t.Errorf("%s: the notice does not say %q in the reader's language:\n%s", language, line, worded)
 				}
 			}

@@ -4,7 +4,7 @@ package controller
 
 import (
 	"context"
-	"encoding/json"
+
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
-
-	acpschema "github.com/BrokkAi/acp-go/schema"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -337,20 +335,9 @@ func (c *Controller) admitMoveQueue(ctx context.Context, operation *core.MoveOpe
 				if executor.CancellationRequested() {
 					return core.OperationCancelled("move cancelled during queue admission; destination retained")
 				}
-				var command core.RelayCommand
-				switch queued.Kind.Kind {
-				case core.CanonicalQueuedCommandKindSetConfig:
-					command = core.RelayCommandSetConfig{Key: queued.Kind.Key, Value: queued.Kind.Value}
-				default:
-					blocks := make([]acpschema.ContentBlock, 0, len(queued.Content))
-					for _, content := range queued.Content {
-						var block acpschema.ContentBlock
-						if err := json.Unmarshal(content, &block); err != nil {
-							return err
-						}
-						blocks = append(blocks, block)
-					}
-					command = core.RelayCommandPrompt{Prompt: blocks}
+				command, err := queued.RelayCommand()
+				if err != nil {
+					return err
 				}
 				if _, err := relay.SubmitAccepted(ctx, queued.CommandID, command); err != nil {
 					return err

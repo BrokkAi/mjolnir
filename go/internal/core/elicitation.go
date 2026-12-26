@@ -125,6 +125,49 @@ func (r *ElicitationRequest) In(localizer l10n.Localizer) ElicitationRequest {
 	return worded
 }
 
+// Drawn is the request as a terminal draws it: SanitizeTerminalText removes
+// escape sequences and other draw controls from every text a person reads.
+// An agent, an MCP server or the guardian model wrote those texts, and a
+// sequence's payload would otherwise draw as visible text. IDs, option
+// values and defaults stay as received: they are answers, not labels. The
+// request itself stays raw, because it is the form's identity and the
+// guardian reads it.
+func (r *ElicitationRequest) Drawn() ElicitationRequest {
+	drawn := *r
+	text := func(text *string) *string {
+		if text == nil {
+			return nil
+		}
+		sanitized := SanitizeTerminalText(*text)
+		return &sanitized
+	}
+	drawn.Message = SanitizeTerminalText(r.Message)
+	drawn.Title = text(r.Title)
+	drawn.Description = text(r.Description)
+	drawn.Fields = slices.Clone(r.Fields)
+	for i := range drawn.Fields {
+		field := &drawn.Fields[i]
+		field.Title = SanitizeTerminalText(field.Title)
+		field.Description = text(field.Description)
+		options := slices.Clone(elicitationSelectOptions(field.Kind))
+		for j := range options {
+			options[j].Title = SanitizeTerminalText(options[j].Title)
+			options[j].Description = text(options[j].Description)
+			options[j].Preview = text(options[j].Preview)
+		}
+		switch kind := field.Kind.(type) {
+		case ElicitationFieldKindSingleSelect:
+			kind.Options = options
+			field.Kind = kind
+		case ElicitationFieldKindMultiSelect:
+			kind.Options = options
+			field.Kind = kind
+		default:
+		}
+	}
+	return drawn
+}
+
 // ElicitationsIn is the requests in the localizer's language; requests itself
 // when none was asked in pieces.
 func ElicitationsIn(requests []ElicitationRequest, localizer l10n.Localizer) []ElicitationRequest {

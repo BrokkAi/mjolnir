@@ -119,8 +119,9 @@ func DirectorySnapshot(resolved *core.ResolvedDirectory) core.ProjectBundleSnaps
 		Identities:     map[string]core.RepositoryIdentity{id: resolved.Identity},
 		NetworkSources: map[string]core.NetworkGitSource{},
 	}
-	if resolved.PlainDirectory {
+	if resolved.IsPlain() {
 		project.PlainDirectories = []string{id}
+		project.PlainDirectoryReasons = map[string]core.PlainDirectoryReason{id: resolved.Plain}
 	}
 	if resolved.NetworkSource != nil {
 		project.NetworkSources[id] = *resolved.NetworkSource
@@ -348,7 +349,7 @@ func discoverLocal(path string, executor core.CommandExecutor) error {
 	if err != nil {
 		return err
 	}
-	if resolved.PlainDirectory {
+	if resolved.IsPlain() {
 		return core.RepositoryUnavailableNotRepository{Path: path}
 	}
 	_, _, err = AcceptDirectory(core.TargetTemplateLocalBare{}, path, executor)

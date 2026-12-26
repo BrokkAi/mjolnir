@@ -285,6 +285,25 @@ func stoppedSourceRecovery(sessionID string, destinationProfile *string, destina
 	return l10n.Msg("Source is stopped with a verified checkpoint. Bring it back with `%s`.", command)
 }
 
+// failedMoveSentence leads with the refusal when present. Keep the recovery
+// guidance separate for MoveOutcome.Recovery because the quota notice
+// publishes only refusals coded safe for the journal. Only the initial
+// publication knows the phase where the Move stopped.
+func failedMoveSentence(operation *core.MoveOperation, state *core.StateState, hasGeneration bool, phase *l10n.Message, cancelled bool) (published, recovery l10n.Message) {
+	var guidance l10n.Message
+	if refusal := operation.Refusal; refusal != nil && refusal.IsRecovery {
+		recovery = refusal.Sentence
+		guidance = recovery
+	} else {
+		recovery = failedMoveRecovery(operation, state, hasGeneration)
+		guidance = recovery
+		if refusal != nil {
+			guidance = l10n.Msg("%s %s", refusal.Sentence, recovery)
+		}
+	}
+	return failedMoveMessage(phase, cancelled, guidance, operation.OperationID), recovery
+}
+
 // The recovery guidance a failed or cancelled Move shows, from its persisted
 // state.
 //
@@ -508,12 +527,7 @@ func RecordFinishedMoveRecovery(state *core.StateState, operation *core.MoveOper
 	}
 	if !operation.IsActive() &&
 		record != nil && record.FailureKind() == core.SessionFailureMove {
-		message := failedMoveMessage(
-			nil,
-			operation.Phase == core.MovePhaseCancelled,
-			failedMoveRecovery(operation, state, generation != nil),
-			operation.OperationID,
-		)
+		message, _ := failedMoveSentence(operation, state, generation != nil, nil, operation.Phase == core.MovePhaseCancelled)
 		published := core.SessionRecord{}
 		published.SetLastFailureWords(core.SessionFailureMove, message)
 		_, err = store.SaveMoveOutcome(operation, published.LastError, published.LastFailureFact(), false)

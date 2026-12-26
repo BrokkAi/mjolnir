@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -396,6 +397,203 @@ func TestCredentialFreeContainerCreationOmitsRuntimeTokenEnvironment(t *testing.
 	}
 	if strings.Contains(fmt.Sprintf("%+v", plan), "checkout-secret") || strings.Contains(fmt.Sprintf("%#v", plan), "checkout-secret") {
 		t.Fatalf("%+v", plan)
+	}
+}
+
+// tokenPlacementExecutor models a Linux SSH host and records where each
+// command's sensitive standard input went.
+type tokenPlacementExecutor struct {
+	core.CommandExecutorDefaults
+	mu       sync.Mutex
+	commands []recordedCommand
+}
+
+type recordedCommand struct {
+	purpose string
+	args    string
+	stdin   string
+	hasIn   bool
+	creates bool
+}
+
+func (e *tokenPlacementExecutor) record(command *core.CommandSpec) {
+	input, present := command.SensitiveStdin()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.commands = append(e.commands, recordedCommand{command.Purpose, strings.Join(command.Args, " "), string(input), present, command.CreatesTarget})
+}
+
+func (e *tokenPlacementExecutor) PauseDeadline() *core.DeadlinePause { return core.DeadlinePauseNone() }
+
+func (e *tokenPlacementExecutor) CancellationRequestedWithoutDeadline() bool {
+	return e.CancellationRequested()
+}
+
+func (e *tokenPlacementExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e *tokenPlacementExecutor) ExecuteWithStdinWithoutDeadline(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
+	return e.ExecuteWithStdin(command, input)
+}
+
+func (e *tokenPlacementExecutor) ExecuteCleanup(command *core.CommandSpec) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e *tokenPlacementExecutor) ExecuteCleanupWithTimeout(command *core.CommandSpec, _ time.Duration) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e *tokenPlacementExecutor) ExecuteWithStdin(command *core.CommandSpec, _ io.Reader) (core.CommandOutput, error) {
+	return e.Execute(command)
+}
+
+func (e *tokenPlacementExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	e.record(command)
+	stdout := []byte{}
+	switch command.Purpose {
+	case "check negotiated profile receiver support":
+		return core.CommandOutput{Status: 127}, nil // Host without Perl uses tar.
+	case "probe mount source filesystem":
+		stdout = []byte("ext4\next4\n")
+	case "inspect worker launch state":
+		return core.CommandOutput{Status: 1, Stdout: []byte("absent\n")}, nil
+	case "detect build cache host platform and home":
+		stdout = targets.SSHPodmanProbeFixture([]targets.ProbeFixture{{Name: "platform", Stdout: "Linux x86_64"}, {Name: "home", Stdout: "/home/agent"}})
+	case "detect target platform":
+		stdout = []byte("Linux x86_64\n")
+	}
+	return core.CommandOutput{Stdout: stdout, Stderr: []byte{}}, nil
+}
+
+// provisionGithubBundleContainer provisions an SSH Docker container for a
+// session whose GitHub repository is spelled as an SSH URL, in an isolated
+// child's store (the caller installs its writer), and returns what the create ran and planned.
+func provisionGithubBundleContainer(t *testing.T, noGithubCredentials bool, source githubTokenSource) (*tokenPlacementExecutor, repositorySetup, error) {
+	t.Helper()
+	config := sshDockerRegistrationConfig(t)
+	docker := config.Targets["docker"].(core.TargetTemplateSshDocker)
+	docker.ContainerTemplate.BuildCache = &core.TargetBuildCache{Enabled: new(false)}
+	config.Targets["docker"] = docker
+	bundle := config.Bundles["project"]
+	bundle.Repositories[0].Github = ctlStr("git@github.com:owner/project.git")
+	config.Bundles["project"] = bundle
+	requireNoError(t, config.Save())
+	controller := &Controller{Config: config, State: core.NewStateState()}
+	options := launchOptions([]core.AdditionalMount{})
+	options.NoGithubCredentials = noGithubCredentials
+	sessionID, err := controller.RegisterSessionWithResources("codex", "project", "docker", "token placement", options)
+	requireNoError(t, err)
+	executor := &tokenPlacementExecutor{}
+	var setup repositorySetup
+	err = store.WorkerTestScopeAsync(t.Context(), sessionID, func(ctx context.Context) error {
+		var err error
+		setup, err = controller.provisionSessionTargetWithFailureDisposition(
+			ctx, sessionID, executor, source, provisioningFailureDispositionPreserve,
+			repositorySeedConfiguredBundle{}, false, func() bool { return false })
+		return err
+	})
+	return executor, setup, err
+}
+
+// The daemon looks the token up once for a create that clones from GitHub.
+// A credential-free session gets it only as the clone's standard input
+// (over HTTPS, whatever the origin's spelling) and its container gets no
+// GH_TOKEN; a credentialed session's container gets GH_TOKEN as an
+// environment secret and its clones carry no token.
+func TestAGithubBundleCreateLooksTheTokenUpOnceAndPlacesItByCredentialPolicy(t *testing.T) {
+	const marker = "MJ_TEST_GITHUB_BUNDLE_TOKEN_PLACEMENT"
+	if !checkpointTestsInChild(t, marker, func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root).
+			Env("MJ_INSTANCE", "github-token-placement").
+			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher())
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	const token = "checkout-secret"
+	for _, noGithubCredentials := range []bool{true, false} {
+		lookups := 0
+		executor, setup, err := provisionGithubBundleContainer(t, noGithubCredentials, githubTokenSource(func() (*string, error) {
+			lookups++
+			return ctlStr(token), nil
+		}).once())
+		requireNoError(t, err)
+		if lookups != 1 {
+			t.Fatalf("no_github_credentials=%v: %d token lookups, want 1", noGithubCredentials, lookups)
+		}
+		executed := append([]recordedCommand(nil), executor.commands...)
+		var all []recordedCommand
+		all = append(all, executed...)
+		for index := range setup.plan.Commands {
+			command := &setup.plan.Commands[index]
+			input, present := command.SensitiveStdin()
+			all = append(all, recordedCommand{command.Purpose, strings.Join(command.Args, " "), string(input), present, command.CreatesTarget})
+		}
+		clones, creates := 0, 0
+		for _, command := range all {
+			if strings.Contains(command.args, token) {
+				t.Fatalf("no_github_credentials=%v: the token is on the command line of %q", noGithubCredentials, command.purpose)
+			}
+			if strings.HasPrefix(command.purpose, "clone ") {
+				clones++
+				if !strings.Contains(command.args, "https://github.com/owner/project.git") {
+					t.Fatalf("no_github_credentials=%v: %q does not clone over HTTPS: %s", noGithubCredentials, command.purpose, command.args)
+				}
+				if got, want := command.hasIn && command.stdin == token+"\n", noGithubCredentials; got != want {
+					t.Fatalf("no_github_credentials=%v: %q stdin = %q (present %v)", noGithubCredentials, command.purpose, command.stdin, command.hasIn)
+				}
+				continue
+			}
+			if strings.Contains(command.args, "'--env' 'GH_TOKEN'") {
+				if noGithubCredentials || !command.creates {
+					t.Fatalf("unexpected GH_TOKEN on %q", command.purpose)
+				}
+				creates++
+				if got, want := command.hasIn && command.stdin == token+"\n", !noGithubCredentials; got != want {
+					t.Fatalf("no_github_credentials=%v: container GH_TOKEN secret = %q (present %v)", noGithubCredentials, command.stdin, command.hasIn)
+				}
+			} else if command.hasIn {
+				t.Fatalf("no_github_credentials=%v: %q has unexpected sensitive input", noGithubCredentials, command.purpose)
+			}
+		}
+		if clones == 0 {
+			t.Fatalf("no_github_credentials=%v: no clone ran or was planned: %+v", noGithubCredentials, all)
+		}
+		if want := !noGithubCredentials; (creates == 1) != want {
+			t.Fatalf("no_github_credentials=%v: %d container commands inherit GH_TOKEN", noGithubCredentials, creates)
+		}
+	}
+}
+
+// A failing credential lookup fails a create that clones from GitHub before
+// it reserves a target or runs any command; it never clones anonymously.
+func TestAGithubBundleCreateFailsOnAFailedTokenLookupBeforeReservingATarget(t *testing.T) {
+	const marker = "MJ_TEST_GITHUB_BUNDLE_TOKEN_LOOKUP_FAILURE"
+	if !checkpointTestsInChild(t, marker, func(test *targets.IsolatedTest, root string) {
+		test.IsolatedStore(root).
+			Env("MJ_INSTANCE", "github-token-failure").
+			Env("MJ_WORKER_BINARY", core.FakeWorkerDispatcher())
+	}) {
+		return
+	}
+	installIsolatedWriter(t)
+	lookups := 0
+	executor, _, err := provisionGithubBundleContainer(t, true, githubTokenSource(func() (*string, error) {
+		lookups++
+		return nil, errors.New("credential provider unavailable")
+	}).once())
+	if err == nil || !strings.Contains(alternateErrorText(err), "resolve GitHub credentials for session: credential provider unavailable") {
+		t.Fatalf("error = %v", err)
+	}
+	if lookups != 1 {
+		t.Fatalf("%d token lookups, want 1", lookups)
+	}
+	for _, command := range executor.commands {
+		if command.creates || strings.HasPrefix(command.purpose, "clone ") {
+			t.Fatalf("a target was created after the failed lookup: %q", command.purpose)
+		}
 	}
 }
 
@@ -1240,7 +1438,7 @@ func TestProvisioningTakesAProfilesKeyFromTheTargetEnvironment(t *testing.T) {
 			c.Config.Profiles = map[string]core.HarnessProfile{"mcode": profile}
 			session := &core.SessionRecord{ID: "test", TargetTemplateID: "box", LastProfile: "mcode"}
 			c.State.Sessions.Insert(session.ID, *session)
-			_, err := c.prepareProvisioningPlan(session.ID, session, nil, nil)
+			_, err := c.prepareProvisioningPlan(session.ID, session, nil, fixedGithubToken(nil))
 			// Later steps need an engine this test does not have; only the
 			// profile's readiness is in question.
 			refusedForKey := err != nil && strings.Contains(strings.Join(core.ErrorChain(err), " "), "MINIMAX_API_KEY")
@@ -1298,7 +1496,7 @@ func TestALaunchRefusesACodexProfileWithoutItsLogin(t *testing.T) {
 			}
 			// Later steps need an engine this test does not have; only the
 			// profile's login is in question.
-			_, err := c.prepareProvisioningPlan(session.ID, session, nil, nil)
+			_, err := c.prepareProvisioningPlan(session.ID, session, nil, fixedGithubToken(nil))
 			check("provisioning", err)
 			runtime := core.TargetRuntimeSettingsFromTemplate(box)
 			c.State.Sessions.GetMut(session.ID).TargetRuntime = &runtime

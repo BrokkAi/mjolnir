@@ -17,8 +17,14 @@ import (
 // An accepted Move that ends on a refusal publishes the refusal's own
 // sentence, in each reader's language, beside what became of the source. Any
 // other failure stays behind the generic guidance: its text can name host
-// paths and is for the daemon log only.
+// paths and is for the daemon log only. The Move keeps the refusal, so each
+// later rewrite of the sentence from the Move record keeps it too.
 func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
+	const (
+		rewriteCleanup        = "cleanup finished"
+		rewriteMissingArchive = "missing archive"
+		rewriteInPlaceSource  = "in-place source"
+	)
 	if !inIsolatedStore(t) {
 		return
 	}
@@ -26,6 +32,7 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 	// One of the raw-to-workspace refusals, over the Git failure it explains.
 	refusal := core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.", "/srv/origin").Final()
 	refused := refusal.Wrap(errors.New("git rev-parse: /srv/origin/.git: not a git repository"))
+	missing := (&Controller{}).missingCheckoutRefusal("move-missing", "/gone", true)
 	internal := fmt.Errorf("verify destination: %w", errors.New("git: /srv/secret/host-path: permission denied"))
 	for _, test := range []struct {
 		name, id string
@@ -34,6 +41,10 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 		err    error
 		// published must appear in the public sentence, and hidden must not.
 		published, hidden []string
+		// rewrite is the path that later rewrites the sentence from the
+		// Move record, and rewritten must appear in what it publishes.
+		rewrite   string
+		rewritten []string
 	}{
 		{
 			name:      "refused, source running",
@@ -42,6 +53,8 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 			err:       fmt.Errorf("validate the Move checkpoint: %w", refused),
 			published: []string{refusal.Message(), "Source retained and still running."},
 			hidden:    []string{"rev-parse"},
+			rewrite:   rewriteInPlaceSource,
+			rewritten: []string{refusal.Message(), "Source retained and still running."},
 		},
 		{
 			name:      "refused, source stopped",
@@ -50,6 +63,27 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 			err:       fmt.Errorf("validate the Move checkpoint: %w", refused),
 			published: []string{refusal.Message(), "Source is stopped with a verified checkpoint."},
 			hidden:    []string{"rev-parse"},
+			rewrite:   rewriteMissingArchive,
+			rewritten: []string{refusal.Message(), "Source is stopped with a verified checkpoint."},
+		},
+		{
+			name:      "missing checkout",
+			id:        "missing",
+			source:    core.SessionStateStopped,
+			err:       &missingMoveSource{refusal: missing},
+			published: []string{missing.Message()},
+			rewrite:   rewriteMissingArchive,
+			rewritten: []string{missing.Message()},
+		},
+		{
+			name:      "refused, destination cleanup",
+			id:        "cleanup",
+			source:    core.SessionStateRunning,
+			err:       refused,
+			published: []string{refusal.Message(), "Automatic EC2 cleanup is pending"},
+			hidden:    []string{"rev-parse"},
+			rewrite:   rewriteCleanup,
+			rewritten: []string{refusal.Message(), "EC2 destination cleaned up"},
 		},
 		{
 			name:      "internal",
@@ -58,6 +92,8 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 			err:       internal,
 			published: []string{"Source retained and still running."},
 			hidden:    []string{"/srv/secret/host-path"},
+			rewrite:   rewriteInPlaceSource,
+			rewritten: []string{"Source retained and still running."},
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -81,6 +117,14 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 				session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(dir, "workers", session.ID)}
 				operation.InPlace = true
 				operation.Phase = core.MovePhaseCapturing
+			}
+			if test.rewrite == rewriteCleanup {
+				operation.InPlace = false
+				operation.SourceTarget = session.Target
+				operation.PreparedDestination = &core.PreparedMoveDestination{
+					Runtime: core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{}),
+					State:   core.PreparedDestinationStateCleanupPending{},
+				}
 			}
 			requireNoError(t, store.SaveSession(&session))
 			requireNoError(t, store.SaveMoveOperation(&operation))
@@ -110,7 +154,11 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 					}
 				}
 			}
-			if _, refused := core.RefusalOf(test.err); refused {
+			if _, isMissing := test.err.(*missingMoveSource); isMissing {
+				if *out.Recovery != missing.Message() {
+					t.Errorf("missing source recovery = %q", *out.Recovery)
+				}
+			} else if _, refused := core.RefusalOf(test.err); refused {
 				if want := refusal.Words().In(l10n.For("es")); !strings.Contains(spanish, want) {
 					t.Errorf("Spanish sentence lacks the refusal's Spanish words %q: %s", want, spanish)
 				}
@@ -118,6 +166,65 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 				// coded safe for the journal.
 				if strings.Contains(*out.Recovery, refusal.Message()) {
 					t.Errorf("recovery carries the refusal: %s", *out.Recovery)
+				}
+			}
+			saved, err := store.LoadMoveOperation(session.ID)
+			requireNoError(t, err)
+			if saved == nil {
+				t.Fatal("failed Move absent from store")
+			}
+			r, isRefusal := core.RefusalOf(test.err)
+			if (saved.Refusal != nil) != isRefusal {
+				t.Fatalf("persisted refusal = %+v", saved.Refusal)
+			}
+			controller.State.Sessions.Insert(session.ID, *stored)
+			switch test.rewrite {
+			case rewriteCleanup:
+				// The pending EC2 cleanup finished.
+				saved.PreparedDestination.State = core.PreparedDestinationStateReleased{}
+				requireNoError(t, RecordFinishedMoveRecovery(&controller.State, saved))
+			case rewriteMissingArchive:
+				// Startup finds the Move's archive gone.
+				saved.Checkpoint = session.Checkpoint
+				requireNoError(t, recordMissingMoveArchives(&controller.State, []core.MoveOperation{*saved}))
+			case rewriteInPlaceSource:
+				// Startup settles an in-place row an older release left
+				// with a sealed source.
+				saved.RecoverySession = stored
+				requireNoError(t, releaseInPlaceMoveSources(&controller.State, []core.MoveOperation{*saved}))
+			default:
+				t.Fatalf("unknown rewrite %q", test.rewrite)
+			}
+			rewritten, err := store.LoadSessionRecord(session.ID)
+			requireNoError(t, err)
+			if rewritten.LastError == nil || *rewritten.LastError == english {
+				t.Fatal("recovery did not rewrite the published sentence")
+			}
+			for _, want := range test.rewritten {
+				if !strings.Contains(*rewritten.LastError, want) {
+					t.Errorf("rewritten sentence lacks %q: %s", want, *rewritten.LastError)
+				}
+			}
+			if _, ok := test.err.(*missingMoveSource); ok {
+				want := failedMoveMessage(nil, false, missing.Words(), saved.OperationID)
+				if *rewritten.LastError != want.English() {
+					t.Errorf("missing checkout should be the only guidance: %s", *rewritten.LastError)
+				}
+			}
+			core.MoveMachineStep(saved, core.MoveMachineEventRetry(saved.Queue))
+			if saved.Refusal != nil {
+				t.Error("retry kept the previous refusal")
+			}
+			for _, lang := range []l10n.Language{"en", "fr"} {
+				loc := l10n.For(lang)
+				text := rewritten.LastErrorWords().In(loc)
+				if isRefusal && !strings.Contains(text, r.Sentence().In(loc)) {
+					t.Errorf("rewritten %s sentence lacks refusal: %s", lang, text)
+				}
+				for _, hidden := range test.hidden {
+					if strings.Contains(text, hidden) {
+						t.Errorf("rewritten sentence names %q: %s", hidden, text)
+					}
 				}
 			}
 		})

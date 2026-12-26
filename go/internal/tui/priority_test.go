@@ -5308,3 +5308,26 @@ func TestPriorityCopyAfterMessageChangeMatchesAFreshDraw(t *testing.T) {
 		}
 	}
 }
+
+func TestPriorityClippedFormStripsTerminalEscapes(t *testing.T) {
+	const red = "\x1b]0;OSC-TITLE\x07\x1b[31mred\x1b[0m"
+	dashboard, chats, _ := inlineFormStream(t, "Choose "+red+" now")
+	title := "Allow " + red + " here"
+	mutableSessionDetail(dashboard, "q1").pendingElicitations[0].Title = &title
+	dashboard.SetPriorityTab(PriorityTabNotifications)
+	terminal := newRatatuiTestTerminal(120, 15)
+	terminal.drawPriority(dashboard, chats)
+	if dashboard.notifications.formArea == nil {
+		t.Fatal("expected a live inline form before scrolling")
+	}
+	dashboard.scrollNotification(-4)
+	lines := terminal.drawPriority(dashboard, chats)
+	if dashboard.notifications.formArea != nil {
+		t.Fatal("scroll did not clip the inline form")
+	}
+	text := strings.Join(lines, "\n")
+	if !strings.Contains(text, "Allow red here") || !strings.Contains(text, "Choose red now") ||
+		strings.Contains(text, "OSC-TITLE") || strings.Contains(text, "[31m") || strings.Contains(text, "[0m") {
+		t.Fatalf("unexpected clipped form:\n%s", text)
+	}
+}

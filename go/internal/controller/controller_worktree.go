@@ -67,14 +67,25 @@ func wantsManagedClone(create *bool, branch *string, base *string, primaryChecko
 // records the folder as plain: the record outlives a first commit and the
 // session's choices cannot change, so retrying cannot help, and the refusal
 // is final and points to a new session.
-func plainDirectoryCheckoutRefusal(create *bool, branch *string, base *string, recorded bool) error {
+func plainDirectoryCheckoutRefusal(create *bool, branch *string, base *string, recorded bool, reason core.PlainDirectoryReason) error {
 	if (create == nil || !*create) && branch == nil && base == nil {
 		return nil
 	}
 	if recorded {
-		return core.RefusalUnusablef("This session was registered in a folder with no checked-out Git commit, so it cannot have the managed worktree or `base` it asks for, even after a first commit. Start a new session in the folder instead: to get a managed worktree, make the first commit before you start it; to work in the folder directly, turn the managed worktree off and omit `base`.").Final()
+		return core.RefusalUnusablef("When this session was registered, Mjolnir found no checked-out Git commit in its folder, so it cannot have the managed worktree or `base` it asks for, even after a first commit. Start a new session in the folder instead: to get a managed worktree, make sure Git is installed and the folder has a commit before you start it; to work in the folder directly, turn the managed worktree off and omit `base`.").Final()
 	}
-	return core.RefusalUnusablef("Mjolnir found no checked-out Git commit in this folder, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	switch reason {
+	case core.PlainDirectoryNoRepository:
+		return core.RefusalUnusablef("This folder is not in a Git repository, so the session cannot have a managed worktree, `branch` or `base`. Run `git init` and make a first commit, then retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	case core.PlainDirectoryNoCommit:
+		return core.RefusalUnusablef("This folder's checked-out Git branch has no commit yet, so the session cannot have a managed worktree, `branch` or `base`. Make a commit or check out a branch that has one, then retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	case core.PlainDirectoryRepositoryUnusable:
+		return core.RefusalUnusablef("This folder's .git file names a Git repository that is missing or damaged, so the session cannot have a managed worktree, `branch` or `base`. Restore, mount or repair that repository and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	case core.PlainDirectoryGitUnavailable:
+		return core.RefusalUnusablef("Mjolnir could not run Git, so the session cannot have a managed worktree, `branch` or `base`. Install Git on the computer that runs the Mjolnir daemon or put it on the daemon's PATH, then retry; or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	default:
+		return core.RefusalUnusablef("Mjolnir found no checked-out Git commit in this folder, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.")
+	}
 }
 
 // The persisted checkout intent; materialization may run alongside worker setup.
@@ -179,11 +190,11 @@ func (c *Controller) ManagedWorktreeOptions(targetID string, directory string, e
 		return core.ManagedWorktreeOptions{}, err
 	}
 	if _, local := target.(core.ManagedWorktreeTargetLocal); local {
-		_, found, err := LocalProjectRepository(directory, executor)
+		resolved, err := core.ResolveLocalDirectory(directory, executor)
 		if err != nil {
 			return core.ManagedWorktreeOptions{}, err
 		}
-		if !found {
+		if resolved.IsPlain() {
 			return core.ManagedWorktreeOptions{}, nil
 		}
 	}
@@ -205,17 +216,17 @@ func (c *Controller) ResolveProjectDirectory(targetID string, directory string, 
 
 // [`Self::resolve_project_directory`], also saying whether the directory
 // is a plain folder without Git commits rather than a committed checkout.
-func (c *Controller) ResolveAndClassifyProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (string, bool, error) {
+func (c *Controller) ResolveAndClassifyProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (string, core.PlainDirectoryReason, error) {
 	if err := core.ValidateAbsoluteInput(directory); err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	resolved, err := c.ResolveInputPath(targetID, directory, executor)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	plainDirectory, err := c.classifyProjectDirectory(targetID, resolved, executor)
 	if err != nil {
-		return "", false, err
+		return "", "", err
 	}
 	return resolved, plainDirectory, nil
 }
@@ -296,31 +307,31 @@ func explainLocalRemoteRepair(err error) error {
 
 // Verify a bare project, and say whether it is a plain folder. Only a
 // local target accepts one; a remote bare project must be a repository.
-func (c *Controller) classifyProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (bool, error) {
+func (c *Controller) classifyProjectDirectory(targetID string, directory string, executor core.CommandExecutor) (core.PlainDirectoryReason, error) {
 	target, ok := c.Config.Targets[targetID]
 	if !ok {
-		return false, fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
+		return "", fmt.Errorf("unknown target template %s", core.RustDebugString(targetID))
 	}
 	switch template := target.(type) {
 	case core.TargetTemplateLocalBare:
 		info, err := os.Stat(directory)
 		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-			return false, err
+			return "", err
 		}
 		if err != nil || !info.IsDir() {
-			return false, core.RefusalUnusablef("The project directory does not exist or is not a directory. Choose an existing directory.")
+			return "", core.RefusalUnusablef("The project directory does not exist or is not a directory. Choose an existing directory.")
 		}
 		// This also accepts a plain folder, a repository without its
 		// first commit, and a host where Git is not installed.
 		resolved, err := core.ResolveLocalDirectory(directory, executor)
 		if err != nil {
-			return false, err
+			return "", err
 		}
-		return resolved.PlainDirectory, nil
+		return resolved.Plain, nil
 	case core.TargetTemplateSshBare:
-		return false, validateSSHProject(&template, directory, false, executor)
+		return "", validateSSHProject(&template, directory, false, executor)
 	default:
-		return false, errors.New("project directory validation requires a bare target")
+		return "", errors.New("project directory validation requires a bare target")
 	}
 }
 
@@ -441,15 +452,15 @@ func (c *Controller) planWorkspaceToRaw(session *core.SessionRecord, targetID st
 		worktree.BaseCommit = nil
 	} else if !reuseExistingBranch {
 		// Move and Resume plan this conversion before provisioning
-		// resolves credentials. Only the explicit override applies here.
-		token, configured, err := workerstaging.ConfiguredSessionGithubToken(&c.Config.Github)
-		if err != nil {
-			return workspaceToRawConversion{}, err
-		}
-		var githubToken *string
-		if configured {
-			githubToken = &token
-		}
+		// resolves credentials. Only the explicit override applies here,
+		// read when a GitHub HTTPS request needs it.
+		githubToken := githubTokenSource(func() (*string, error) {
+			token, configured, err := workerstaging.ConfiguredSessionGithubToken(&c.Config.Github)
+			if err != nil || !configured {
+				return nil, err
+			}
+			return &token, nil
+		}).once()
 		branch, start, err := managedCloneStartingBranch(executor, worktree.Target, source, session.LaunchBranch, githubToken)
 		if err != nil {
 			return workspaceToRawConversion{}, err
@@ -480,7 +491,7 @@ func (c *Controller) planWorkspaceToRaw(session *core.SessionRecord, targetID st
 	}, nil
 }
 
-func (c *Controller) planManagedRawWorktree(sessionID string, executor core.CommandExecutor, githubToken *string) (preparedManagedCheckout, bool, error) {
+func (c *Controller) planManagedRawWorktree(sessionID string, executor core.CommandExecutor, githubToken githubTokenSource) (preparedManagedCheckout, bool, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return preparedManagedCheckout{}, false, fmt.Errorf("unknown session %s", sessionID)
@@ -529,8 +540,7 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	// and review read that record, so a later first commit does not give the
 	// session a managed clone. Only a session registered before plain folders
 	// were recorded (nil Project) has its folder classified now.
-	recordedPlain := isPlainProjectDirectory(session)
-	plain := recordedPlain
+	plain, recordedPlain := session.Project.PrimaryPlainDirectory()
 	if locator, isHostBare := session.Target.(core.TargetLocatorSshHostBare); isHostBare && session.Project == nil {
 		backend, err := targets.BackendLocator(locator, session, &c.Config)
 		if err != nil {
@@ -549,20 +559,22 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 		if output.Status != 0 && output.Status != 1 {
 			return preparedManagedCheckout{}, false, fmt.Errorf("could not inspect retained project: %s", strings.TrimSpace(lossyText(output.Stderr)))
 		}
-		plain = output.Status == 1
+		if output.Status == 1 {
+			plain = core.PlainDirectoryUnrecorded
+		}
 	} else if session.Project == nil {
 		if _, local := target.(core.ManagedWorktreeTargetLocal); local {
-			_, found, err := LocalProjectRepository(selected, executor)
+			resolved, err := core.ResolveLocalDirectory(selected, executor)
 			if err != nil {
 				return preparedManagedCheckout{}, false, err
 			}
-			plain = !found
+			plain = resolved.Plain
 		}
 	}
-	if plain {
+	if plain != "" {
 		// A session registered before admission refused `branch` here ran
 		// in the folder without it; it must keep launching.
-		return preparedManagedCheckout{}, false, plainDirectoryCheckoutRefusal(session.CreateManagedWorktree, nil, session.LaunchBase, recordedPlain)
+		return preparedManagedCheckout{}, false, plainDirectoryCheckoutRefusal(session.CreateManagedWorktree, nil, session.LaunchBase, recordedPlain, plain)
 	}
 	inspection, err := inspectRawProject(executor, target, selected)
 	if err != nil {
@@ -727,7 +739,7 @@ type rawProjectInspection struct {
 // managedCloneStartingBranch is the branch a new managed clone starts on and
 // the ref in repository that holds its starting commit: the selected branch,
 // else origin's default branch, else the source's own branch.
-func managedCloneStartingBranch(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, selected, githubToken *string) (string, string, error) {
+func managedCloneStartingBranch(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, selected *string, githubToken githubTokenSource) (string, string, error) {
 	// Git resolves host aliases and mirrors here. Use the same endpoint
 	// for the fetch and, if needed, the default-branch lookup.
 	probe := managedGitCommand(core.SshTrafficClassControl, target, repository,
@@ -936,7 +948,7 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 // takes its starting commit from them, as a person fetches before branching.
 // The fetch lands in the source repository rather than the clone because
 // clone recovery requires the session's base commit there.
-func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, originURL string, githubToken *string) error {
+func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository, originURL string, githubToken githubTokenSource) error {
 	// Sessions provision concurrently, and two fetches into one repository
 	// race on its ref locks. One fetch at a time per repository.
 	lock, releaseLock := sourceFetchLock(target, repository)
@@ -966,15 +978,25 @@ func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorkt
 }
 
 // Try the configured transport first. Only GitHub HTTPS requests, including
-// the retry after a failed SSH command, can use the session token.
-func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, originURL string, githubToken *string, args []string, purpose string) (string, error) {
-	commandFor := func(args []string, purpose string, githubHTTPS bool) core.CommandSpec {
-		if githubHTTPS && githubToken != nil {
-			return targets.ManagedGithubCommand(class, target, repository, args, *githubToken).WithPurpose(purpose)
+// the retry after a failed SSH command, can use the session token, so only
+// they look it up (#3021).
+func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, originURL string, githubToken githubTokenSource, args []string, purpose string) (string, error) {
+	commandFor := func(args []string, purpose string, githubHTTPS bool) (core.CommandSpec, error) {
+		if githubHTTPS {
+			token, err := githubToken()
+			if err != nil {
+				return core.CommandSpec{}, fmt.Errorf("resolve GitHub credentials for session: %w", err)
+			}
+			if token != nil {
+				return targets.ManagedGithubCommand(class, target, repository, args, *token).WithPurpose(purpose), nil
+			}
 		}
-		return managedNetworkGitCommand(class, target, repository, args, purpose)
+		return managedNetworkGitCommand(class, target, repository, args, purpose), nil
 	}
-	command := commandFor(args, purpose, core.IsGithubHTTPSURL(originURL))
+	command, err := commandFor(args, purpose, core.IsGithubHTTPSURL(originURL))
+	if err != nil {
+		return "", err
+	}
 	output, err := executor.Execute(&command)
 	if err != nil {
 		return "", err
@@ -994,7 +1016,10 @@ func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExe
 		return "", sshError
 	}
 	httpsPurpose := purpose + " over HTTPS"
-	httpsCommand := commandFor(httpsArgs, httpsPurpose, true)
+	httpsCommand, err := commandFor(httpsArgs, httpsPurpose, true)
+	if err != nil {
+		return "", fmt.Errorf("%v; %w", sshError, err)
+	}
 	httpsOutput, err := executor.Execute(&httpsCommand)
 	if err != nil {
 		return "", err
@@ -1216,20 +1241,6 @@ func resolveGitRoot(target core.ManagedWorktreeTarget, directory string, executo
 	return repository, true, nil
 }
 
-// Inspect a local launch directory using the same Git error handling and
-// linked-worktree identity as existing sessions. The boolean is false for a
-// plain folder or a repository without commits.
-func LocalProjectRepository(directory string, executor core.CommandExecutor) (string, bool, error) {
-	resolved, err := core.ResolveLocalDirectory(directory, executor)
-	if err != nil {
-		return "", false, err
-	}
-	if resolved.PlainDirectory {
-		return "", false, nil
-	}
-	return resolved.RepositoryRoot, true, nil
-}
-
 // Which checkout each still-empty target repository is seeded from, or `None`
 // when this connect must not seed at all. A converting resume carries the
 // session's own checkout; every other seed comes from the bundle's local path.
@@ -1251,7 +1262,7 @@ func applyRawToWorkspace(record *core.SessionRecord, conversion *rawToWorkspaceC
 	for id, source := range project.NetworkSources {
 		updated.NetworkSources[id] = source
 	}
-	updated.NetworkSources[conversion.repositoryID] = conversion.source
+	updated.NetworkSources[conversion.repositoryID] = conversion.source.Network
 	record.Project = &updated
 	record.ProjectDirectory = nil
 	record.ManagedWorktree = nil
@@ -1347,8 +1358,9 @@ type rawToWorkspaceConversion struct {
 	project core.ProjectBundleSnapshot
 	// The network source the workspace target will use, without URL
 	// credentials. Configured GitHub sources remain authoritative;
-	// local-source bundles use the live checkout's resolved remote.
-	source core.NetworkGitSource
+	// local-source bundles use the live checkout's resolved remote, and
+	// the preview asks that remote for its default branch.
+	source core.ResolvedGitSource
 	// Removed once the target holds the checkout, and only then.
 	retire *core.ManagedWorktree
 }
@@ -1498,13 +1510,13 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 	if directory, ok := session.RecordCheckout().ProjectDirectory(); ok {
 		checkout = directory
 	}
-	return newRawToWorkspaceConversion(checkout, repository, project, source, retire), nil
+	return newRawToWorkspaceConversion(checkout, repository, project, core.ResolvedGitSource{Network: source}, retire), nil
 }
 
 // newRawToWorkspaceConversion is the conversion every raw-to-workspace
 // planner returns. Its source becomes the new workspace's remote, the
 // accepted project's network source and the move preview's URLs.
-func newRawToWorkspaceConversion(checkout string, repository *core.ProjectRepository, project core.ProjectBundleSnapshot, source core.NetworkGitSource, retire *core.ManagedWorktree) rawToWorkspaceConversion {
+func newRawToWorkspaceConversion(checkout string, repository *core.ProjectRepository, project core.ProjectBundleSnapshot, source core.ResolvedGitSource, retire *core.ManagedWorktree) rawToWorkspaceConversion {
 	return rawToWorkspaceConversion{
 		checkout:     checkout,
 		repositoryID: repository.ID,
@@ -1762,16 +1774,16 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	if repository == nil {
 		return rawToWorkspaceConversion{}, errors.New("accepted project primary repository is missing")
 	}
-	var source core.NetworkGitSource
+	var source core.ResolvedGitSource
 	var err error
 	switch {
 	case repository.Github != nil:
-		source, err = core.ResolveRepository(repository, executor)
+		source.Network, err = core.ResolveRepository(repository, executor)
 		if err != nil {
 			return rawToWorkspaceConversion{}, err
 		}
 	case originRepository != "":
-		source, err = core.ResolveRepositoryOrigin(originRepository, executor)
+		source.Network, err = core.ResolveRepositoryOrigin(originRepository, executor)
 		if err != nil {
 			return rawToWorkspaceConversion{}, fmt.Errorf("bundle repository %s has no network source in the origin remote of %s: %w", core.RustDebugString(repository.ID), originRepository, err)
 		}
@@ -1781,7 +1793,7 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 			return rawToWorkspaceConversion{}, fmt.Errorf("bundle repository %s has no network source for %s: add one (for example `git remote add origin <url>`) or resume this session on a bare target: %w", core.RustDebugString(repository.ID), checkoutPath, err)
 		}
 	}
-	sourceIdentity := core.RepositoryIdentityFromRemote(source.FetchURL)
+	sourceIdentity := core.RepositoryIdentityFromRemote(source.Network.FetchURL)
 	if sourceIdentity == nil {
 		return rawToWorkspaceConversion{}, errors.New("resolved checkout source has no repository identity")
 	}
@@ -1925,7 +1937,7 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	if err := rejectDirtySubmodulesForMove(&git, checkoutPath); err != nil {
 		return core.RawConversionPreview{}, err
 	}
-	defaultBranch, err := core.DefaultBranch(&conversion.source, executor)
+	defaultBranch, err := conversion.source.DefaultBranch(executor)
 	if err != nil {
 		return core.RawConversionPreview{}, err
 	}
@@ -1965,8 +1977,8 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 		Checkout:             checkoutPath,
 		Destination:          core.Join(containerWorkspace, conversion.destination),
 		Branch:               position.branch,
-		FetchURL:             conversion.source.FetchURL,
-		PushURLs:             slices.Clone(conversion.source.PushURLs),
+		FetchURL:             conversion.source.Network.FetchURL,
+		PushURLs:             slices.Clone(conversion.source.Network.PushURLs),
 		DefaultBranch:        defaultBranch,
 		UnpushedCommits:      unpushedCommits,
 		StagedFiles:          dirty.stagedFiles,

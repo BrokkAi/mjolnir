@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,7 +59,7 @@ func startupStoreQueue(t *testing.T, state *RuntimeState, sessionID, commandID s
 	if err := state.queueStartupStepsWithIDs(t.Context(), sessionID, []struct {
 		V0 string
 		V1 store.StartupStep
-	}{{commandID, step}}, &commandID, startupCancellation(t)); err != nil {
+	}{{commandID, step}}, &commandID); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -121,7 +122,7 @@ func TestAnUnreadableStoreDoesNotRefuseStartupSteps(t *testing.T) {
 		startupTestCancelAndJoin(t, state)
 		liveMust(t, handle.SyncNow(t.Context()))
 		repairSubmit := startupUnreadable(t, "subagent_sessions")
-		liveMust(t, state.restoreStartupDeliveries(t.Context(), startupCancellation(t)))
+		liveMust(t, state.restoreStartupDeliveries(t.Context()))
 		startupTestWaitUntil(t, time.Minute, commandID+" to be tried", func() bool { return done(failures()) })
 		repairSync := startupUnreadable(t, "worker_restart_intents")
 		if err := handle.SyncNow(t.Context()); err == nil || !strings.Contains(errorChainText(err), "worker_restart_intents") {
@@ -256,7 +257,7 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 			}
 			repair := startupUnreadable(t, table)
 			request := queuedPromptAction("kept-" + table)
-			if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request, startupCancellation(t)); err != nil {
+			if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request); err != nil {
 				t.Fatal(err)
 			}
 			startupTestWaitUntil(t, wakeBound, "the wake to be tried past the step's attempts", func() bool {
@@ -292,7 +293,7 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 			if err := state.ReloadController(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if err := state.restoreStartupDeliveries(t.Context(), startupCancellation(t)); err != nil {
+			if err := state.restoreStartupDeliveries(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 			deliver(t, request.CommandID)
@@ -314,7 +315,7 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		request := queuedPromptAction("returned")
-		if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request, startupCancellation(t)); err != nil {
+		if err := state.TerminalQueueStartupPrompt(t.Context(), record.ID, request); err != nil {
 			t.Fatal(err)
 		}
 		startupTestWaitUntil(t, wakeBound, "the prompt to be returned", func() bool {
@@ -325,6 +326,114 @@ func TestAnUnreadableStoreKeepsAPromptForAParkedSession(t *testing.T) {
 			t.Error("the conversation does not say that the session could not be started")
 		}
 	})
+}
+
+// Daemon shutdown interrupts the wake that a startup queue waits on. A queue
+// started outside any request, as a child's first delivery, an API follow-up
+// or a peer message is, must not take that interruption for a failed start: a
+// person's prompt stays queued for the next daemon rather than going back to
+// the draft, an API follow-up is neither failed nor reported as paused, and
+// nothing is logged above INFO.
+func TestShutdownKeepsStartupWorkWhoseWakeItInterrupts(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := startupRetryLogs(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	})
+	const prompted, followedUp = "session-1", "session-2"
+	for _, id := range []string{prompted, followedUp} {
+		// The held session gate keeps each wake from preparing its worker, so
+		// nothing ever reaches this host.
+		record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateParked)
+		record.Target = core.TargetLocatorSshBare{Host: "unreached.example", Workspace: "/work/" + id}
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state, _, _ := storeRuntimeWithManager(t, prompted, followedUp)
+	// Another operation holds each session, so the queue's wake waits before
+	// it prepares the worker until shutdown interrupts it.
+	for _, id := range []string{prompted, followedUp} {
+		hold, refusal := state.sessionGate().TryEnterForeground(id, "test hold", core.LifecycleOriginPerson)
+		if refusal != nil {
+			t.Fatalf("hold %s: %v", id, refusal)
+		}
+		defer hold.Release()
+	}
+	request := queuedPromptAction("kept across shutdown")
+	if err := state.TerminalQueueStartupPrompt(t.Context(), prompted, request); err != nil {
+		t.Fatal(err)
+	}
+	const group = "followup-group"
+	if err := state.queueStartupStepsWithIDs(t.Context(), followedUp, []struct {
+		V0 string
+		V1 store.StartupStep
+	}{{group, store.StartupStepApiPrompt{Text: "follow up"}}}, new(group)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{prompted, followedUp} {
+		startupTestWaitUntil(t, time.Minute, "the wake of "+id, func() bool {
+			return withOwner(state, func(owner *runtimeStateOwner) bool {
+				active := owner.lifecycle[id]
+				return active != nil && active.kind == lifecycleKindUnpark && active.isRunning()
+			})
+		})
+	}
+	// The order of the daemon's shutdown epilogue.
+	state.stopStartupQueues()
+	if err := state.cancelAndWaitLifecycles(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Let each queue act on its interrupted wake before the join: it either
+	// ends or reports a failure it will try again.
+	for _, id := range []string{prompted, followedUp} {
+		startupTestWaitUntil(t, time.Minute, "the queue of "+id+" to act on the interrupted wake", func() bool {
+			queues := state.startupPrompts.Lock()
+			_, running := queues.running[id]
+			state.startupPrompts.Unlock()
+			return !running || startupLogLines(logs, "WARN", "session_id="+id+" ") > 0
+		})
+	}
+	startupTestCancelAndJoin(t, state)
+	// A prompt that arrives after the stop is saved for the next daemon, and
+	// no queue starts for it.
+	late := queuedPromptAction("after the stop")
+	if err := state.TerminalQueueStartupPrompt(t.Context(), prompted, late); err != nil {
+		t.Fatal(err)
+	}
+	queues := state.startupPrompts.Lock()
+	if len(queues.running) != 0 {
+		t.Errorf("queues started after the stop: %v", slices.Collect(maps.Keys(queues.running)))
+	}
+	state.startupPrompts.Unlock()
+	for _, commandID := range []string{request.CommandID, group, late.CommandID} {
+		if phase := startupStorePhase(t, commandID); phase != "pending" {
+			t.Errorf("phase of %s = %q, want pending", commandID, phase)
+		}
+	}
+	if outcome := startupTestOutcomes(t, prompted, request.CommandID)[request.CommandID]; outcome != nil {
+		t.Errorf("outcome = %#v, want none", outcome)
+	}
+	if saved, err := store.LoadSessionRecord(prompted); err != nil || saved == nil || saved.DraftInput != "" {
+		t.Errorf("the prompt was returned to the draft: %v", err)
+	}
+	for _, id := range []string{prompted, followedUp} {
+		if notices, err := store.LoadSessionNotices(id); err != nil || len(notices) != 0 {
+			t.Errorf("conversation notices of %s = %v, %v; want none", id, notices, err)
+		}
+	}
+	notices := state.notices.Lock()
+	for _, notice := range *notices {
+		t.Errorf("notice for %s: %s", notice.notice.SessionID, notice.notice.Text)
+	}
+	state.notices.Unlock()
+	if lines := startupLogLines(logs, "WARN", "") + startupLogLines(logs, "ERROR", ""); lines != 0 {
+		t.Errorf("%d WARN or ERROR lines", lines)
+	}
 }
 
 // A daemon that stops while it submits an optional setting has no answer, so

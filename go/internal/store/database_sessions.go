@@ -3757,9 +3757,6 @@ func setSessionContainerSettingsTo(path string, sessionID string, allocation cor
 	if isRustBlank(updatedAt) {
 		return errors.New("session update timestamp is empty")
 	}
-	if err := core.ValidateAdditionalMounts(mounts); err != nil {
-		return err
-	}
 	connection, err := open(path)
 	if err != nil {
 		return err

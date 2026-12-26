@@ -37,11 +37,6 @@ func MoveProfileEligibility(source *SessionRecord, checkout Checkout, config *Co
 	}
 }
 
-// SessionSupportsMuseACP reports whether the session has one workspace root.
-func SessionSupportsMuseACP(source *SessionRecord, checkout Checkout, config *Config) bool {
-	return singleWorkspaceRoot(sessionWorkspaceBundle(source, checkout, config), false)
-}
-
 func sessionWorkspaceBundle(source *SessionRecord, checkout Checkout, config *Config) *ProjectBundle {
 	if _, ok := checkout.ProjectDirectory(); ok {
 		return nil

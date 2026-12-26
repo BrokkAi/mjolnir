@@ -343,6 +343,51 @@ func TestTrailingOpenEscapeReadsLikeTheWholeText(t *testing.T) {
 	}
 }
 
+// The escape grammar reads text as []rune(text) would: the character after
+// ESC, and after a two-byte introducer, is a whole rune, and an invalid byte
+// is one U+FFFD. A CSI consumes an ESC inside it without starting a new
+// sequence.
+func TestEscapeSequencesReadNonASCIIAndInvalidBytesAsRunes(t *testing.T) {
+	for _, c := range []struct{ text, drawn, open string }{
+		{"a\x1b\u00e9b", "ab", ""},
+		{"a\x1b(\u00e9b", "ab", ""},
+		{"a\x1b[\u00e9mb", "ab", ""},
+		{"a\x1b]\u00e9\x07b", "ab", ""},
+		{"a\x1b\xffb", "ab", ""},
+		{"a\x1b(\xffb", "ab", ""},
+		{"a\xffb", "a\ufffdb", ""},
+		{"a\x1b(\xe2\x82b", "a\ufffdb", ""},
+		{"a\x1b[1\xff", "a", "\x1b["},
+		{"a\x1b]0;\xe2\x82", "a", "\x1b]"},
+		{"a\x1b\u00e9", "a", ""},
+		{"\x1b[1\x1b0", "", "\x1b["},
+		{"\x1b[1\x1b0m\x1b_x", "", "\x1b_"},
+		{"\x1b]0;t\x1b", "", "\x1b"},
+		{"\x1b]0;open\x1ax\x1b(", "x", "\x1b("},
+	} {
+		if drawn, open := SanitizeTerminalText(c.text), trailingOpenEscape(c.text); drawn != c.drawn || open != c.open {
+			t.Errorf("%q draws %q and leaves %q open, want %q and %q", c.text, drawn, open, c.drawn, c.open)
+		}
+	}
+}
+
+// trailingOpenEscape runs on the whole discarded part of every long message
+// a trim cuts (trimmedTail): it must not copy it, whatever the text holds
+// before the cut.
+func TestTrailingOpenEscapeAllocatesNothing(t *testing.T) {
+	plain := strings.Repeat("plain text without escapes ", 40000)
+	for _, text := range []string{
+		plain,
+		strings.Repeat("\x1b]0;title\x07line\x1b[0m\n", 20000) + "last line",
+		"\x1b[0m" + plain,
+		"\x1b]0;" + plain + "\x07Done.",
+	} {
+		if allocs := testing.AllocsPerRun(10, func() { trailingOpenEscape(text) }); allocs != 0 {
+			t.Errorf("trailingOpenEscape(%.40q) allocates %v times", text, allocs)
+		}
+	}
+}
+
 // A bidirectional control written raw reorders the text around it: U+202E
 // shows a title "abc\u202etxt.exe" as "abcexe.txt". Every way Mjolnir draws
 // text must remove or escape each one, as it does a C0 or C1 control, while

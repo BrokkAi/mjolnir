@@ -1125,6 +1125,8 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 		snapshot.LastReplyItemID = state.LastReplyItemID
 		snapshot.LastReplyItemOrdinal = state.LastReplyItemOrdinal
 		snapshot.LastReplyItemKnown = state.LastReplyItemKnown
+		snapshot.ReplyEscapeItem = state.ReplyEscapeItem
+		snapshot.ReplyEscape = state.ReplyEscape
 		snapshot.AssessmentContext = state.Context
 		snapshot.Assessment = state.Assessment
 		snapshot.PendingRatings = state.PendingRatings
@@ -1183,20 +1185,9 @@ func restoredRelaySnapshot(root, sessionID string) (core.RelaySnapshot, error) {
 		if _, duplicate := snapshot.HandledCommands[queued.CommandID]; duplicate {
 			return snapshot, fmt.Errorf("restored canonical session contains duplicate queued command %s", queued.CommandID)
 		}
-		var command core.RelayCommand
-		switch queued.Kind.Kind {
-		case core.CanonicalQueuedCommandKindSetConfig:
-			command = core.RelayCommandSetConfig{Key: queued.Kind.Key, Value: queued.Kind.Value}
-		default:
-			prompt := make([]acpschema.ContentBlock, 0, len(queued.Content))
-			for _, content := range queued.Content {
-				var block acpschema.ContentBlock
-				if err := json.Unmarshal(content, &block); err != nil {
-					return snapshot, fmt.Errorf("decode ACP content for restored queued command %s: %w", queued.CommandID, err)
-				}
-				prompt = append(prompt, block)
-			}
-			command = core.RelayCommandPrompt{Prompt: prompt}
+		command, err := queued.RelayCommand()
+		if err != nil {
+			return snapshot, err
 		}
 		snapshot.HandledCommands[queued.CommandID] = core.HandledRelayCommand{
 			AcceptedOrdinal: restored.EventFrontier,
@@ -1520,9 +1511,6 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 			return nil, err
 		}
 	}
-	if err := relay.adoptUnqueuedQueueCommands(); err != nil {
-		return nil, err
-	}
 	if err := relay.ensureInitialCommandsSucceeded(); err != nil {
 		return nil, err
 	}
@@ -1531,6 +1519,13 @@ func durableRelayOpenWithHarness(root, sessionID, relayVersion string, checkpoin
 	}
 	if err := relay.recoverNonterminalCommands(); err != nil {
 		return nil, err
+	}
+	// After recovery, so a queue clear an older worker accepted but did not
+	// finish clears only what that worker had queued.
+	if adoptUnqueuedQueueCommands(&relay.snapshot) {
+		if err := relay.persistSnapshot(); err != nil {
+			return nil, err
+		}
 	}
 	if err := relay.ensureInitialCommandsSucceeded(); err != nil {
 		return nil, err
@@ -1717,57 +1712,45 @@ func relayCommandKindDebug(kind core.RelayCommandKind) string {
 }
 
 // adoptUnqueuedQueueCommands adopts queueable commands that an earlier relay
-// format accepted outside the durable queue. Configuration changes used to
-// dispatch through the control path, so a command accepted just before an
-// upgrade would otherwise stay accepted forever without ever being promoted.
-func (r *DurableRelay) adoptUnqueuedQueueCommands() error {
+// format accepted outside the durable queue: configuration changes before
+// they joined the queue, and session mode changes before #2935. A command
+// accepted just before an upgrade would otherwise stay accepted forever
+// without ever being promoted. The adopted commands go behind the saved
+// queue, in acceptance order, and the saved queue keeps its order, including
+// entries submitted to its front. That is where the older worker would have
+// run them: it started such a control only once no turn was running, after
+// the queue ahead of it had drained. It reports whether it changed the queue.
+func adoptUnqueuedQueueCommands(snapshot *core.RelaySnapshot) bool {
+	queued := make(map[string]bool, len(snapshot.QueuedPrompts))
+	for _, entry := range snapshot.QueuedPrompts {
+		queued[entry.CommandID] = true
+	}
 	type acceptedQueued struct {
-		accepted uint64
-		queued   core.QueuedRelayPrompt
+		accepted  uint64
+		commandID string
 	}
 	var adopted []acceptedQueued
-	for _, commandID := range slices.Sorted(maps.Keys(r.snapshot.Dispatches)) {
-		dispatch := r.snapshot.Dispatches[commandID]
-		if dispatch.State != core.RelayDispatchStateQueued ||
-			!core.RelayCommandIsQueueEntry(dispatch.Command) ||
-			slices.ContainsFunc(r.snapshot.QueuedPrompts, func(queued core.QueuedRelayPrompt) bool {
-				return queued.CommandID == commandID
-			}) {
+	for commandID, dispatch := range snapshot.Dispatches {
+		if dispatch.State != core.RelayDispatchStateQueued || !core.RelayCommandIsQueueEntry(dispatch.Command) || queued[commandID] {
 			continue
 		}
-		handled, ok := r.snapshot.HandledCommands[commandID]
+		handled, ok := snapshot.HandledCommands[commandID]
 		if !ok {
 			continue
 		}
-		adopted = append(adopted, acceptedQueued{
-			accepted: handled.AcceptedOrdinal,
-			queued: core.QueuedRelayPrompt{
-				CommandID:   commandID,
-				CreatedAtMs: core.EpochMillis(),
-			},
-		})
+		adopted = append(adopted, acceptedQueued{accepted: handled.AcceptedOrdinal, commandID: commandID})
 	}
 	if len(adopted) == 0 {
-		return nil
+		return false
 	}
-	ordered := make([]acceptedQueued, 0, len(r.snapshot.QueuedPrompts)+len(adopted))
-	for _, queued := range r.snapshot.QueuedPrompts {
-		var accepted uint64
-		if handled, ok := r.snapshot.HandledCommands[queued.CommandID]; ok {
-			accepted = handled.AcceptedOrdinal
-		}
-		ordered = append(ordered, acceptedQueued{accepted: accepted, queued: queued})
-	}
-	ordered = append(ordered, adopted...)
-	slices.SortStableFunc(ordered, func(a, b acceptedQueued) int {
-		return cmp.Compare(a.accepted, b.accepted)
+	slices.SortFunc(adopted, func(a, b acceptedQueued) int {
+		return cmp.Or(cmp.Compare(a.accepted, b.accepted), cmp.Compare(a.commandID, b.commandID))
 	})
-	queue := make([]core.QueuedRelayPrompt, 0, len(ordered))
-	for _, entry := range ordered {
-		queue = append(queue, entry.queued)
+	now := core.EpochMillis()
+	for _, entry := range adopted {
+		snapshot.QueuedPrompts = append(snapshot.QueuedPrompts, core.QueuedRelayPrompt{CommandID: entry.commandID, CreatedAtMs: now})
 	}
-	r.snapshot.QueuedPrompts = queue
-	return r.persistSnapshot()
+	return true
 }
 
 // originatingCommandID is called while the worker owner is held through
@@ -2881,10 +2864,8 @@ func (r *DurableRelay) configurationRequestInFlight() bool {
 		if dispatch.State != core.RelayDispatchStateInFlight {
 			continue
 		}
-		switch dispatch.Command.(type) {
-		case core.RelayCommandSetConfig, core.RelayCommandSetSessionMode, core.RelayCommandRestoreExecutionMode:
+		if core.RelayCommandIsConfiguration(dispatch.Command) {
 			return true
-		default:
 		}
 	}
 	return false

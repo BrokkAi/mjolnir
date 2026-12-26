@@ -5,6 +5,8 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -160,9 +163,19 @@ func TestPurgeUntrackedSkipsABusyLifecycleAndRewritesAStoppedLegacyArchive(t *te
 		return
 	}
 	installIsolatedWriter(t)
+	var logs lockedBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	busy, purge, unknown := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccccccccccccccc"
 	a := daemonPurgeSave(t, busy)
-	b := daemonPurgeSave(t, purge)
+	b := daemonPurgeSave(t, purge, func(repo *checkpoint.RepositorySnapshot) {
+		// An empty pack: the stash commit cannot be found in it.
+		pack := []byte("PACK\x00\x00\x00\x02\x00\x00\x00\x00")
+		trailer := sha1.Sum(pack)
+		repo.Metadata.StashStack = []core.SavedStashEntry{{Commit: strings.Repeat("c", 40), Message: "private stash words"}}
+		repo.CommittedBundle = append(append([]byte("# v2 git bundle\n\n"), pack...), trailer[:]...)
+	})
 	aBytes, err := os.ReadFile(a.ArchivePath)
 	requireNoError(t, err)
 	bBytes, err := os.ReadFile(b.ArchivePath)
@@ -258,5 +271,41 @@ func TestPurgeUntrackedSkipsABusyLifecycleAndRewritesAStoppedLegacyArchive(t *te
 	}
 	if _, err := os.Stat(a.ArchivePath); !os.IsNotExist(err) {
 		t.Fatalf("old archive: %v", err)
+	}
+
+	clean, err := state.purgeUntracked(ctx, server.PurgeUntrackedRequest{SessionID: &purge}, new(atomic.Bool))
+	requireNoError(t, err)
+	row := clean.Sessions[0]
+	if row.Status != server.PurgeUntrackedStatusSkipped || row.Reason == nil || *row.Reason != "untracked payloads are already empty" {
+		t.Fatalf("clean: %+v", row)
+	}
+	for _, r := range []server.PurgeUntrackedSession{dry.Sessions[1], live.Sessions[1], row} {
+		if len(r.WarningWords) != 1 || len(r.Warnings) != 1 || r.Warnings[0] != r.WarningWords[0].English() || !strings.HasPrefix(r.WarningWords[0].In(l10n.For("fr")), "dépôt project : impossible de vérifier") {
+			t.Fatalf("warnings: %+v", r)
+		}
+	}
+	// A browser reads only how many warnings a row had, so the daemon log
+	// names the session of each one, once per purge that reported it. The
+	// terminal reads the stash message; the log keeps it out.
+	if !strings.Contains(row.Warnings[0], "private stash words") {
+		t.Fatalf("terminal warning = %q", row.Warnings[0])
+	}
+	text := logs.String()
+	if strings.Contains(text, "private stash words") {
+		t.Fatalf("the daemon log holds the stash message: %s", text)
+	}
+	var logged []string
+	for _, line := range strings.Split(text, "\n") {
+		if strings.Contains(line, "repository_id=project") {
+			logged = append(logged, line)
+		}
+	}
+	if len(logged) != 3 {
+		t.Fatalf("logged warnings = %q, want one for each of the dry run, the purge and the clean skip", logged)
+	}
+	for _, line := range logged {
+		if !strings.Contains(line, `level=WARN msg="stash commit is not in the archived bundle" session_id=`+purge+` repository_id=project commit=`+strings.Repeat("c", 40)) {
+			t.Fatalf("logged warning = %q", line)
+		}
 	}
 }

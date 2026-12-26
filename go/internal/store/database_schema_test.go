@@ -31,7 +31,7 @@ import (
 // minimumCompatibleVersion is the expected compatibility floor shared by
 // migration regressions. Compatible migrations advance the revision without
 // changing this contract.
-const minimumCompatibleVersion int64 = mirrorManifestRevision
+const minimumCompatibleVersion int64 = moveRefusalRevision
 
 // forgetVerifiedSchema forgets that this process verified a database's
 // schema. Only tests need it: they simulate a store written by an older
@@ -2834,6 +2834,19 @@ func restoreV162Targets(t testing.TB, connection *Connection) {
             PRAGMA foreign_keys=ON;`)
 }
 
+// rewindSchemaMetadata restores the ledger and compatibility floor when
+// a fixture has already restored the earlier schema on an open connection.
+func rewindSchemaMetadata(t testing.TB, connection Queryer, version int64) {
+	t.Helper()
+	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
+	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
+	if version >= mirrorManifestRevision && version < moveRefusalRevision {
+		schemaTestExec(t, connection, "UPDATE schema_compatibility SET minimum_compatible_version=?1", mirrorManifestRevision)
+	} else if version >= compatibilityMetadataVersion {
+		schemaTestExec(t, connection, `UPDATE schema_compatibility SET minimum_compatible_version=min(minimum_compatible_version, ?1)`, version)
+	}
+}
+
 // stampSchemaVersion rewrites a store's recorded schema version the way
 // another build's migration ladder would, and forgets that this process
 // verified it.
@@ -3038,11 +3051,7 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 	if version < 93 {
 		schemaTestExecWhenColumn(t, connection, "session_turn_selections", "profile", `ALTER TABLE session_turn_selections DROP COLUMN profile;`)
 	}
-	schemaTestExec(t, connection, fmt.Sprintf("PRAGMA user_version = %d;", version))
-	schemaTestExec(t, connection, "DELETE FROM schema_migrations WHERE version > ?1", version)
-	if version >= compatibilityMetadataVersion {
-		schemaTestExec(t, connection, `UPDATE schema_compatibility SET minimum_compatible_version=min(minimum_compatible_version, ?1)`, version)
-	}
+	rewindSchemaMetadata(t, connection, version)
 	// Rewinding before the brief-writer fence restores the historical
 	// floor, including compatible revisions 133 through 135.
 	if 132 <= version && version < 136 {
@@ -3529,7 +3538,7 @@ func TestPendingQuestionWordsForwardMigration(t *testing.T) {
 	schemaTestMust(t, SaveMaterializedSessionTo(path, &saved))
 	previous := schemaTestOpen(t, path)
 	schemaTestExec(t, previous, "ALTER TABLE materialized_sessions DROP COLUMN pending_elicitation_words")
-	schemaTestExec(t, previous, fmt.Sprintf("DELETE FROM schema_migrations WHERE version>%[1]d; PRAGMA user_version=%[1]d;", elicitationWordsRevision-1))
+	rewindSchemaMetadata(t, previous, elicitationWordsRevision-1)
 	schemaTestMust(t, previous.Close())
 	connection := schemaTestWriter(t, path)
 	schemaTestExpectState(t, schemaTestState(t, connection), schemaVersion, minimumCompatibleVersion)
@@ -6032,7 +6041,25 @@ func TestEc2TerminatedOperationsForwardMigration(t *testing.T) {
 	stampSchemaVersion(t, path, ec2TerminatedOperationsRevision-1)
 	db = schemaTestWriter(t, path)
 	defer db.Close()
-	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, mirrorManifestRevision)
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+}
+
+// A Move may now record its refusal, which older strict Move decoders reject,
+// so the migration raises the floor past every build that cannot read it.
+func TestMoveRefusalForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	db := schemaTestWriter(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, moveRefusalRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	state := schemaTestState(t, db)
+	schemaTestExpectState(t, state, schemaVersion, moveRefusalRevision)
+	schemaTestIncompatible(t, state.ensureSupportedBy(moveRefusalRevision-1), moveRefusalRevision)
 	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
 		t.Fatal("migrated store differs from fresh schema")
 	}
@@ -6049,7 +6076,7 @@ func TestEc2ReplacementFencedForwardMigration(t *testing.T) {
 	stampSchemaVersion(t, path, 228)
 	db = schemaTestWriter(t, path)
 	defer db.Close()
-	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, mirrorManifestRevision)
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
 	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
 		t.Fatal("migrated store differs from fresh schema")
 	}

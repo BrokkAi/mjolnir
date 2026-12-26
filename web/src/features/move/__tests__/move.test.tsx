@@ -194,6 +194,28 @@ describe('move session', () => {
     expect(preview).toHaveTextContent('This local checkout will move into an isolated workspace.');
   });
 
+  it('shows queued configuration changes as the composer commands that make them', async () => {
+    const prepared: MovePreparation = {
+      ...preparation([]),
+      queued_commands: [
+        { command_id: 'c1', kind: { set_session_mode: { mode_id: 'plan' } }, content: [{ type: 'text', text: 'shown' }], queued_at_ms: 1 },
+        { command_id: 'c2', kind: { set_session_mode: { mode_id: 'default' } }, content: [{ type: 'text', text: 'shown' }], queued_at_ms: 2 },
+        { command_id: 'c3', kind: 'restore_execution_mode', content: [{ type: 'text', text: 'shown' }], queued_at_ms: 3 },
+        { command_id: 'c4', kind: { set_config: { key: 'model', value: 'opus' } }, content: [{ type: 'text', text: 'shown' }], queued_at_ms: 4 },
+      ],
+    };
+    mockFetch({ '/api/v1/moves/prepare': () => jsonResponse(prepared) });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Prepare move' }));
+
+    const list = (await screen.findByText(/1\. \/plan on/)).closest('ol, ul, div');
+    expect(list).toHaveTextContent('1. /plan on');
+    expect(list).toHaveTextContent('2. /plan off');
+    expect(list).toHaveTextContent('3. /plan off');
+    expect(list).toHaveTextContent('4. /model opus');
+    expect(list).not.toHaveTextContent(/\/mode\b/);
+  });
+
   it('keeps the spaces of the session location and shows every character', () => {
     const exact = (text: string) => text;
     const name = ' t1/my  app\tx\ny\x1b[2J\u202E ';

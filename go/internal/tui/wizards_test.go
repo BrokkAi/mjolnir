@@ -1636,7 +1636,7 @@ func TestBareSshNewSessionSelectsTargetThenRawProjectWithoutAttachments(t *testi
 	})
 
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/srv/repaired", "/srv/repaired",
-		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, false, nil)
+		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, nil, nil)
 
 	terminal.draw(dashboard)
 	rendered := wzBufferSymbols(terminal.buffer)
@@ -2536,7 +2536,7 @@ func TestRawLocalhostUsesLocalProjectHistory(t *testing.T) {
 		Directory:        "/home/me/project",
 	})
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/home/me/project", "/home/me/project",
-		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, false, nil)
+		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, nil, nil)
 	check, ok := dashboard.TakePrerequisiteCheck()
 	if !ok {
 		t.Fatal("the resolved directory starts the creation check")
@@ -3600,7 +3600,7 @@ func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 		dashboard := openReview(t, "bare")
 		check, _ := dashboard.TakePrerequisiteCheck()
 		wzAction(t, check, DashboardActionValidateProjectDirectory{TargetTemplateID: "bare", Directory: "/work/fresh"})
-		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, true, nil)
+		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
 		reviewed(t, dashboard, true)
 		newWizard(dashboard).form.Focus(WizardControlSubmit)
 		create, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionCreateSession)
@@ -3650,7 +3650,7 @@ func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 		wizard.mounts.mounts = []core.AdditionalMount{cacheMount()}
 		typeSource(dashboard, "/work/fresh")
 		activateProjectControl(dashboard, WizardControlNext)
-		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, true, nil)
+		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
 		if step := newWizard(dashboard).step; step != WizardStepReview {
 			t.Fatalf("step %v, want Review", step)
 		}
@@ -3984,7 +3984,7 @@ func TestAPathCheckOutlivesInterruptions(t *testing.T) {
 				}
 				context := dashboard.PathInputContext()
 				interrupt(dashboard, func() {
-					dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, false, nil)
+					dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, nil, nil)
 				})
 				wizard = newWizard(dashboard)
 				if _, checked := wizard.selectedWorktreeOptions(); !checked || wizard.step != WizardStepReview ||
@@ -4045,11 +4045,11 @@ func TestACancelledPathCheckDoesNotAnswerTheNext(t *testing.T) {
 		readyKey(dashboard, key('x'))
 		readyKey(dashboard, key(tea.KeyBackspace))
 		second := ask()
-		dashboard.ApplyResolvedProjectDirectory(first, "/work/p", "", core.ManagedWorktreeOptions{}, false, cancelled)
+		dashboard.ApplyResolvedProjectDirectory(first, "/work/p", "", core.ManagedWorktreeOptions{}, nil, cancelled)
 		if wizard := newWizard(dashboard); !wizard.form.SubmissionPending() || wizard.projectDirectoryError != nil {
 			t.Fatalf("pending %t, error %v", wizard.form.SubmissionPending(), wizard.projectDirectoryError)
 		}
-		dashboard.ApplyResolvedProjectDirectory(second, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, false, nil)
+		dashboard.ApplyResolvedProjectDirectory(second, "/work/p", "/work/p", core.ManagedWorktreeOptions{}, nil, nil)
 		if step := newWizard(dashboard).step; step == WizardStepProjectDirectory {
 			t.Fatal("the second answer did not move the wizard on")
 		}
@@ -4097,7 +4097,7 @@ func TestAPathCheckLetsItsFieldAskForCompletionAgain(t *testing.T) {
 		again(t, dashboard, func() DashboardAction {
 			return readyKey(dashboard, key(tea.KeyEnter))
 		}, func(context string) {
-			dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "", core.ManagedWorktreeOptions{}, false, unreachable)
+			dashboard.ApplyResolvedProjectDirectory(context, "/work/p", "", core.ManagedWorktreeOptions{}, nil, unreachable)
 			focusProjectControl(dashboard, WizardControlProjectDirectory)
 		})
 	})
@@ -6293,7 +6293,7 @@ func TestRawReviewWaitsForWorktreeInspectionAndPreservesExplicitSelection(t *tes
 	}
 	context := dashboard.PathInputContext()
 	resolved := core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}
-	dashboard.ApplyResolvedProjectDirectory(context, "/work/main", "/work/main", resolved, false, nil)
+	dashboard.ApplyResolvedProjectDirectory(context, "/work/main", "/work/main", resolved, nil, nil)
 	wizard = newWizard(dashboard)
 	if !wizard.createManagedWorktree {
 		t.Fatal("the inspection's default turns the managed worktree on")
@@ -6304,7 +6304,7 @@ func TestRawReviewWaitsForWorktreeInspectionAndPreservesExplicitSelection(t *tes
 		t.Fatal("Space turns the managed worktree off")
 	}
 	// Revalidating an unchanged directory keeps the explicit override.
-	dashboard.ApplyResolvedProjectDirectory(context, "/work/main", "/work/main", resolved, false, nil)
+	dashboard.ApplyResolvedProjectDirectory(context, "/work/main", "/work/main", resolved, nil, nil)
 	wizard = newWizard(dashboard)
 	if wizard.createManagedWorktree {
 		t.Fatal("revalidation overrode the explicit choice")
@@ -6333,14 +6333,14 @@ func TestWorktreeInspectionIgnoresOldDirectoriesAndAllowsLinkedCheckoutOptIn(t *
 	oldContext := dashboard.PathInputContext()
 	newWizard(dashboard).projectDirectory = chat.PathInputFromValue("/work/linked")
 	dashboard.ApplyResolvedProjectDirectory(oldContext, "/work/main", "/work/main",
-		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, false, nil)
+		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, nil, nil)
 	if options := newWizard(dashboard).worktreeOptions; options != nil {
 		t.Fatalf("an old directory's inspection was applied: %+v", *options)
 	}
 	newWizard(dashboard).remotePreflightInFlight = false
 	dashboard.TakePrerequisiteCheck()
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/linked", "/work/linked",
-		core.ManagedWorktreeOptions{Available: true, DefaultCreate: false}, false, nil)
+		core.ManagedWorktreeOptions{Available: true, DefaultCreate: false}, nil, nil)
 	wizard = newWizard(dashboard)
 	if wizard.createManagedWorktree {
 		t.Fatal("a linked checkout defaults to no managed worktree")
@@ -6944,7 +6944,7 @@ func newSessionSkipsTheTargetStepWhenOnlyOneTargetIsOffered(t *testing.T) {
 	// A folder without Git commits while review is on: the review page says
 	// the session will be created with review off.
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/project", "/work/project",
-		core.ManagedWorktreeOptions{}, true, nil)
+		core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
 	if step := newWizard(dashboard).step; step != WizardStepReview {
 		t.Fatalf("step %v, want Review", step)
 	}
@@ -7539,7 +7539,7 @@ func TestTheReviewComputeRowDoesNotStartWithASeparator(t *testing.T) {
 	dashboard.TakePrerequisiteCheck()
 	context := dashboard.PathInputContext()
 	dashboard.ApplyResolvedProjectDirectory(context, "/work/main", "/work/main",
-		core.ManagedWorktreeOptions{Available: false, DefaultCreate: false}, false, nil)
+		core.ManagedWorktreeOptions{Available: false, DefaultCreate: false}, nil, nil)
 
 	lines := capturedDrawn(dashboard, 120, 40)
 	wzContains(t, lines[wizardsRowOf(lines, "Compute:")], "Compute: fixed/default resources")
@@ -7938,7 +7938,7 @@ func singleProfileAndRawTargetCreateFromProjectWithoutConfirm(t *testing.T) {
 		t.Fatalf("action %s, want a project directory validation", wzDebug(action))
 	}
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/project", "/work/project",
-		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, false, nil)
+		core.ManagedWorktreeOptions{Available: true, DefaultCreate: true}, nil, nil)
 	if step := newWizard(dashboard).step; step != WizardStepLaunching {
 		t.Fatalf("step %v, want Launching", step)
 	}
@@ -8290,7 +8290,7 @@ func TestCreatingARepositoryDropsAnEarlierFolderCheck(t *testing.T) {
 	check := DashboardActionValidateProjectDirectory{TargetTemplateID: target, Directory: directory}
 	wzAction(t, activateProjectControl(dashboard, WizardControlNext), check)
 	pending := dashboard.PathInputContext()
-	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, true, nil)
+	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
 	newWizard(dashboard).step = WizardStepProjectDirectory
 	wzAction(t, activateProjectControl(dashboard, WizardControlNext), check)
 	pending = dashboard.PathInputContext()
@@ -8300,13 +8300,13 @@ func TestCreatingARepositoryDropsAnEarlierFolderCheck(t *testing.T) {
 		RequestID: awaitedProject(dashboard),
 		Request:   core.CreateProjectRequest{Repository: "fresh", TargetID: target, Directory: directory},
 	})
-	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, true, nil)
+	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
 	if step := newWizard(dashboard).step; step != WizardStepProjectDirectory {
 		t.Fatalf("the earlier check moved the draft to step %v", step)
 	}
 	dashboard.ApplyCreatedProjectDirectory(awaitedProject(dashboard), "me/fresh", directory)
-	if wizard := newWizard(dashboard); wizard.InputLocked() || wizard.selectedReviewTurnsOff() {
-		t.Fatalf("locked %v, review off %v", wizard.InputLocked(), wizard.selectedReviewTurnsOff())
+	if wizard := newWizard(dashboard); wizard.InputLocked() || wizard.selectedReviewNotice() != nil {
+		t.Fatalf("locked %v, review off %v", wizard.InputLocked(), wizard.selectedReviewNotice() != nil)
 	}
 	again, _ := dashboard.TakePrerequisiteCheck()
 	wzAction(t, again, check)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 func init() { core.EnableTestFixtures() }
@@ -48,6 +49,34 @@ func TestMemoryMcpIgnoresTheLegacyRootArgument(t *testing.T) {
 // A precondition failure leaves its reason on the process, not a generic
 // error: the daemon maps this exit code to a 409 carrying that reason.
 // Hard-won: 5d4d3a8: Caller-fixable export refusals were returned as server errors indistinguishable from broken git.
+func TestExportRefusalWireSeparatesThePrivateDiagnostic(t *testing.T) {
+	words := l10n.Msg("%s is not a regular file", "a\nb")
+	for _, diagnostic := range []error{nil, errors.New("private workspace detail")} {
+		var refused exportRefused
+		if !errors.As(exportError(checkpoint.SessionExportErrorRefused{Words: words, Err: diagnostic}), &refused) {
+			t.Fatal("expected export refusal")
+		}
+		var out, log strings.Builder
+		if err := refused.print(func(line string) { out.WriteString(line + "\n") }, func(line string) { log.WriteString(line + "\n") }); err != nil {
+			t.Fatal(err)
+		}
+		if out.String() != `{"refusal":{"format":"%s is not a regular file","args":[{"s":"a\nb"}]}}`+"\n" {
+			t.Fatalf("stdout = %q", out.String())
+		}
+		var decoded struct{ Refusal l10n.Message }
+		if err := json.Unmarshal([]byte(out.String()), &decoded); err != nil || decoded.Refusal.English() != words.English() {
+			t.Fatalf("decoded refusal = %v, %v", decoded, err)
+		}
+		want := words.English()
+		if diagnostic != nil {
+			want = diagnostic.Error()
+		}
+		if log.String() != want+"\n" {
+			t.Fatalf("stderr = %q", log.String())
+		}
+	}
+}
+
 func TestAnExportPreconditionFailureCarriesTheRefusalExitCode(t *testing.T) {
 	root := t.TempDir()
 	_, readErr := checkpoint.ReadSessionFile(root, "../secret.txt")

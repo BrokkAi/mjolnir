@@ -39,8 +39,16 @@ func newApiError(status int, message string) *apiError {
 
 // apiErrorWording is the error for a refusal's sentence, with the pieces the
 // reader's language words it from when the refusal was made in pieces. It
-// carries no code.
+// carries no code for an ordinary refusal.
+//
+// It owns the one exception every refusal shares: a handoff refusal becomes
+// ApiFailureHandoff (503 with DaemonHandoffCode and the retry headers),
+// whatever status the caller names, so its client asks the next daemon
+// instead of reading a 4xx as final.
 func apiErrorWording(status int, refusal core.Refusal) *apiError {
+	if code, ok := refusal.Code(); ok && code == DaemonHandoffCode {
+		return apiErrorFromFailure(ApiFailureHandoff())
+	}
 	failure := newApiError(status, refusal.Message())
 	failure.words = refusal.Words()
 	return failure

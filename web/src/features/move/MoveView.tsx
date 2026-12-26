@@ -67,6 +67,10 @@ function routeLabel(route: RoutePreview | string | undefined): string {
 }
 
 function queueText(item: MovePreparation['queued_commands'][number]): string {
+  if (item.kind === 'restore_execution_mode') return '/plan off';
+  if (item.kind && typeof item.kind === 'object' && 'set_session_mode' in item.kind) {
+    return item.kind.set_session_mode.mode_id === 'plan' ? '/plan on' : '/plan off';
+  }
   if (item.kind && typeof item.kind === 'object' && 'set_config' in item.kind) {
     return `/${item.kind.set_config.key} ${item.kind.set_config.value}`.trim();
   }

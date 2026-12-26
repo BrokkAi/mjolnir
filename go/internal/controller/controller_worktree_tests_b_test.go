@@ -286,11 +286,11 @@ func TestPlanningAConversionRecordsTheCheckoutsNetworkRemote(t *testing.T) {
 	conversion, err := planRawToWorkspace(&session, core.ProcessExecutor{})
 	requireNoError(t, err)
 
-	if conversion.source.FetchURL != FixtureFetchURL {
-		t.Fatalf("fetch URL = %q, want %q", conversion.source.FetchURL, FixtureFetchURL)
+	if conversion.source.Network.FetchURL != FixtureFetchURL {
+		t.Fatalf("fetch URL = %q, want %q", conversion.source.Network.FetchURL, FixtureFetchURL)
 	}
-	if !slices.Equal(conversion.source.PushURLs, []string{FixtureFetchURL}) {
-		t.Fatalf("push URLs = %v, want [%s]", conversion.source.PushURLs, FixtureFetchURL)
+	if !slices.Equal(conversion.source.Network.PushURLs, []string{FixtureFetchURL}) {
+		t.Fatalf("push URLs = %v, want [%s]", conversion.source.Network.PushURLs, FixtureFetchURL)
 	}
 	canonical, err := core.EvalSymlinks(checkout)
 	requireNoError(t, err)
@@ -321,7 +321,7 @@ func TestARawCheckoutSnapshotRestoresIntoAFreshCloneOfItsRemote(t *testing.T) {
 	source, err := core.ResolveLocalRepository(checkout, core.ProcessExecutor{})
 	requireNoError(t, err)
 
-	captured, err := captureLegacyRawCheckoutSnapshot(checkout, "project", &source, "project", checkpoint.SystemGit{})
+	captured, err := captureLegacyRawCheckoutSnapshot(checkout, "project", &source.Network, "project", checkpoint.SystemGit{})
 	requireNoError(t, err)
 	t.Cleanup(func() { requireNoError(t, captured.cleanup()) })
 
@@ -510,7 +510,7 @@ func TestAHistoryOnlyManagedCloneConvertsWithItsSourceRepositoryRemotes(t *testi
 	store.TestGit(repository, []string{"config", "branch.feature.remote", "fork"})
 	store.TestGit(repository, []string{"config", "branch.feature.merge", "refs/heads/feature"})
 	store.TestGit(repository, []string{"config", "remote.pushDefault", "fork"})
-	if live, err := core.ResolveLocalRepository(repository, core.ProcessExecutor{}); err != nil || live.FetchURL != forkURL {
+	if live, err := core.ResolveLocalRepository(repository, core.ProcessExecutor{}); err != nil || live.Network.FetchURL != forkURL {
 		t.Fatalf("the source checkout's own remote = %+v, %v; want the fork", live, err)
 	}
 
@@ -520,8 +520,8 @@ func TestAHistoryOnlyManagedCloneConvertsWithItsSourceRepositoryRemotes(t *testi
 	}
 	conversion, err := planHistoryOnlyRawConversion(&session, checkout, client.ResumePlanRawToWorkspace, &config, core.ProcessExecutor{})
 	requireNoError(t, err)
-	if conversion.source.FetchURL != FixtureFetchURL || !slices.Equal(conversion.source.PushURLs, []string{pushURL}) {
-		t.Fatalf("source = %+v, want fetch %s and push %s", conversion.source, FixtureFetchURL, pushURL)
+	if conversion.source.Network.FetchURL != FixtureFetchURL || !slices.Equal(conversion.source.Network.PushURLs, []string{pushURL}) {
+		t.Fatalf("source = %+v, want fetch %s and push %s", conversion.source.Network, FixtureFetchURL, pushURL)
 	}
 	if conversion.repositoryID != "project" || conversion.destination != "project" || conversion.checkout != clone {
 		t.Fatalf("conversion = %s %s %s", conversion.repositoryID, conversion.destination, conversion.checkout)

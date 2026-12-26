@@ -688,10 +688,7 @@ func (c *Controller) moveConfirmation(selection *core.MoveSelection, conversion 
 		}
 		queued = make([]core.MaterializedQueuedPrompt, 0, len(capturedPrompts))
 		for _, entry := range capturedPrompts {
-			var kind core.QueuedCommandKind = core.QueuedCommandKindPrompt{}
-			if entry.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
-				kind = core.QueuedCommandKindSetConfig{Key: entry.Kind.Key, Value: entry.Kind.Value}
-			}
+			kind := entry.Kind.Materialized()
 			content := make([]any, 0, len(entry.Content))
 			for _, block := range entry.Content {
 				var value any

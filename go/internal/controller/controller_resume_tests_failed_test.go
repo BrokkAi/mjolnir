@@ -27,6 +27,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -933,5 +934,85 @@ func TestResumeRefusesABorrowedSubagentsLegacyCheckpoint(t *testing.T) {
 	}
 	if after := parentCheckout(); after != before {
 		t.Fatalf("parent checkout changed:\n%s\nbecame\n%s", before, after)
+	}
+}
+
+func TestMuseResumeWorkspaceRoots(t *testing.T) {
+	const child = "MJ_TEST_MUSE_RESUME_ROOTS"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, failedIsolatedTest(t).Env(child, "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	archive := WriteNetworkCheckpointArchive(t.TempDir(), failedSessionID, 3)
+	mounts := []core.AdditionalMount{{}}
+	for _, tc := range []struct {
+		name, target string
+		roots        string
+		refused      bool
+	}{
+		{"in place applied directories", "podman", "directories", true},
+		{"in place multi", "podman", "multi", true},
+		{"cross target multi", "other", "multi", true},
+		{"destination directories", "other", "directories", true},
+		{"single repository", "other", "single", false},
+		{"single repository Nitro", "nitro", "single", false},
+		{"folder", "other", "folder", false},
+		{"folder Nitro", "nitro", "folder", false},
+		{"saved directories Nitro", "nitro", "directories", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := registrationConfig()
+			config.Profiles["muse"] = core.NewHarnessProfile(core.HarnessKindMuse, t.TempDir())
+			config.Targets["other"] = config.Targets["podman"]
+			config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+			session := store.CheckpointTestSession(failedSessionID)
+			session.State = core.SessionStateLost
+			if tc.roots == "folder" {
+				session.ProjectDirectory = ctlStr(t.TempDir())
+				session.TargetTemplateID = "local"
+				config.Targets["local"] = core.TargetTemplateLocalBare{}
+			}
+			if tc.roots == "multi" || tc.roots == "folder" {
+				b := config.Bundles[session.BundleID]
+				b.Repositories = append(b.Repositories, core.ProjectRepository{ID: "second", Destination: "second", Github: ctlStr("owner/second")})
+				config.Bundles[session.BundleID] = b
+			}
+			var options store.SessionResumeOptions
+			if tc.target == "podman" {
+				session.Target = core.TargetLocatorLocalPodman{ContainerID: "test", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+				session.Checkpoint = &archive
+				if tc.roots == "directories" {
+					session.TargetRuntime = &core.TargetRuntimeSettings{ContainerSettings: &core.ContainerSettings{AdditionalMounts: mounts}}
+				}
+			} else if tc.roots == "directories" {
+				session.Checkpoint = &archive
+				if tc.target == "nitro" {
+					session.AdditionalMounts = mounts
+				} else {
+					options.AdditionalMounts = &mounts
+				}
+			}
+			c := preflightController(config, session)
+			err := store.WorkerTestScopeAsync(t.Context(), session.ID, func(ctx context.Context) error {
+				if tc.target == "podman" {
+					_, err := c.planInPlaceRestore(&session, "muse", tc.target, core.ProcessExecutor{}, inPlaceRestoreModeLegacyRecovery{}, nil)
+					return err
+				}
+				_, err := c.ResumeSessionControlled(ctx, session.ID, "muse", tc.target, options, core.ProcessExecutor{})
+				return err
+			})
+			// Without an archive, a single root reaches recovery. A multi-repository bundle must fail before that step.
+			if !tc.refused {
+				requireErrorContains(t, err, noRecoveryCopyRefusal().Error())
+				return
+			}
+			requireUnusableRefusal(t, err, "one workspace root")
+			refusal, _ := core.RefusalOf(err)
+			words, _ := core.WorkspaceLaunchRefusal(core.HarnessKindMuse, nil, true)
+			fr := l10n.For("fr")
+			if got := refusal.MessageIn(fr); got != words.In(fr) || got == words.English() {
+				t.Fatalf("French refusal = %q, want %q", got, words.In(fr))
+			}
+		})
 	}
 }

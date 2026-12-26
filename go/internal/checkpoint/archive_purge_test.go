@@ -74,7 +74,7 @@ func TestPurgePackReaderMatchesGitObjectIDsAndInPackDeltas(t *testing.T) {
 		{twoID, "tracked only"},
 		{strings.Repeat("ab", 20), "missing"},
 	})
-	notes, warnings, err := inspectBundleStashes(purgeBundle(pack), &manifest)
+	notes, warnings, err := inspectBundleStashes(purgeBundle(pack), "session", &manifest)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,8 +84,8 @@ func TestPurgePackReaderMatchesGitObjectIDsAndInPackDeltas(t *testing.T) {
 	if notes[0].RepositoryID != "repo" || notes[0].Commit != strings.ToUpper(threeID) || notes[0].Message != "holds untracked" {
 		t.Fatalf("note = %+v", notes[0])
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], strings.Repeat("ab", 20)) {
-		t.Fatalf("warnings = %q", warnings)
+	if len(warnings) != 1 || !strings.Contains(warnings[0].English(), strings.Repeat("ab", 20)) {
+		t.Fatalf("warnings = %+v", warnings)
 	}
 }
 

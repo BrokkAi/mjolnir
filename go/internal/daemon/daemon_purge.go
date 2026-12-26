@@ -239,17 +239,16 @@ func purgeReport(sessions []server.PurgeUntrackedSession, dryRun bool) server.Pu
 	return server.PurgeUntrackedResponse{Sessions: sessions, TotalBytesReclaimed: total, DryRun: dryRun}
 }
 
-func skipped(sessionID string, reason l10n.Message) server.PurgeUntrackedSession {
+func skipped(sessionID string, reason l10n.Message, warnings ...l10n.Message) server.PurgeUntrackedSession {
 	english := reason.English()
-	return server.PurgeUntrackedSession{
+	return withWarnings(server.PurgeUntrackedSession{
 		SessionID:           sessionID,
 		Status:              server.PurgeUntrackedStatusSkipped,
 		BytesReclaimed:      0,
 		Reason:              &english,
 		ReasonWords:         &reason,
 		StashUntrackedNotes: []server.PurgeUntrackedStashNote{},
-		Warnings:            []string{},
-	}
+	}, warnings)
 }
 
 func failed(sessionID string, reason string) server.PurgeUntrackedSession {
@@ -266,25 +265,23 @@ func failed(sessionID string, reason string) server.PurgeUntrackedSession {
 func sessionRow(sessionID string, outcome controller.PurgeSessionOutcome) server.PurgeUntrackedSession {
 	switch outcome := outcome.(type) {
 	case controller.PurgeSessionOutcomePurged:
-		return server.PurgeUntrackedSession{
+		return withWarnings(server.PurgeUntrackedSession{
 			SessionID:           sessionID,
 			Status:              server.PurgeUntrackedStatusPurged,
 			BytesReclaimed:      outcome.BytesReclaimed,
 			Reason:              nil,
 			StashUntrackedNotes: wireNotes(outcome.StashUntrackedNotes),
-			Warnings:            presentStrings(outcome.Warnings),
-		}
+		}, outcome.Warnings)
 	case controller.PurgeSessionOutcomeDryRunWouldPurge:
-		return server.PurgeUntrackedSession{
+		return withWarnings(server.PurgeUntrackedSession{
 			SessionID:           sessionID,
 			Status:              server.PurgeUntrackedStatusDryRun,
 			BytesReclaimed:      outcome.BytesReclaimed,
 			Reason:              nil,
 			StashUntrackedNotes: wireNotes(outcome.StashUntrackedNotes),
-			Warnings:            presentStrings(outcome.Warnings),
-		}
+		}, outcome.Warnings)
 	case controller.PurgeSessionOutcomeSkipped:
-		return skipped(sessionID, outcome.Reason)
+		return skipped(sessionID, outcome.Reason, outcome.Warnings...)
 	case controller.PurgeSessionOutcomeAborted:
 		// The loop returns a handoff or cancel report before rendering a row.
 		return skipped(sessionID, shuttingDown)
@@ -292,12 +289,15 @@ func sessionRow(sessionID string, outcome controller.PurgeSessionOutcome) server
 	panic(fmt.Sprintf("unknown purge outcome %T", outcome))
 }
 
-// presentStrings is a Vec that serializes as `[]` when empty.
-func presentStrings(values []string) []string {
-	if values == nil {
-		return []string{}
+// withWarnings sets a row's warnings and their English text together. The
+// English list serializes as `[]` when empty.
+func withWarnings(row server.PurgeUntrackedSession, warnings []l10n.Message) server.PurgeUntrackedSession {
+	row.WarningWords = warnings
+	row.Warnings = make([]string, len(warnings))
+	for index, warning := range warnings {
+		row.Warnings[index] = warning.English()
 	}
-	return values
+	return row
 }
 
 func wireNotes(notes []checkpoint.StashUntrackedNote) []server.PurgeUntrackedStashNote {

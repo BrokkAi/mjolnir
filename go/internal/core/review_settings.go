@@ -184,8 +184,21 @@ func modelMatchesFamily(id, family string) bool {
 }
 
 // PlainDirectoryReviewOff is what every surface says about a session whose
-// folder has no Git commits.
-const PlainDirectoryReviewOff = "Code review is off for this session: its folder has no Git commits, and review finds changes through Git history."
+// folder was accepted without a committed checkout.
+func PlainDirectoryReviewOff(reason PlainDirectoryReason) string {
+	switch reason {
+	case PlainDirectoryNoRepository:
+		return "Code review is off for this session: Mjolnir found no Git repository for its folder, and review finds changes through Git history."
+	case PlainDirectoryNoCommit:
+		return "Code review is off for this session: its folder's checked-out Git branch has no commit yet, and review finds changes through Git history."
+	case PlainDirectoryRepositoryUnusable:
+		return "Code review is off for this session: its folder's .git file names a Git repository that is missing or damaged, and review finds changes through Git history."
+	case PlainDirectoryGitUnavailable:
+		return "Code review is off for this session: Mjolnir could not run Git (it is not installed or not on the daemon's PATH), and review finds changes through Git history."
+	default:
+		return "Code review is off for this session: its folder has no Git commits, and review finds changes through Git history."
+	}
+}
 
 const NoReviewersReviewOff = "Review is off for this session: no reviewers are configured. Choose reviewers in Settings › Code Review, or pass --reviewer."
 
@@ -199,11 +212,11 @@ const (
 )
 
 // Notice is what every surface tells the user about this rule.
-func (r AutomaticReviewOff) Notice() string {
+func (r AutomaticReviewOff) Notice(plain PlainDirectoryReason) string {
 	if r == AutomaticReviewOffNoReviewers {
 		return NoReviewersReviewOff
 	}
-	return PlainDirectoryReviewOff
+	return PlainDirectoryReviewOff(plain)
 }
 
 // AutomaticReviewOffFor is the one place the automatic rules live. (Rust:
@@ -216,7 +229,7 @@ func (r AutomaticReviewOff) Notice() string {
 //     reviewer list resolves empty has no reviewers. An omitted list means
 //     the global list; an explicitly empty list means none whatever the
 //     global list is. Legacy Auto is resolved during review preparation.
-//   - A session whose folder has no Git commits cannot be reviewed, because
+//   - A plain directory session cannot be reviewed, because
 //     review finds changes through Git history. This applies only when
 //     review would have run anyway.
 //

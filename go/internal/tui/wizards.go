@@ -150,13 +150,13 @@ const projectDirectoryCheckTTL = 60 * time.Second
 
 // WorktreeDirectoryCheck is the background check of a bare project
 // directory (Rust's `(String, String, ManagedWorktreeOptions, bool)`): the
-// target and directory it ran against, the checkout options, and whether
-// creation will turn review off.
+// target and directory it ran against, the checkout options, and any
+// notice explaining why review will be off.
 type WorktreeDirectoryCheck struct {
-	TargetID       string
-	Directory      string
-	Options        core.ManagedWorktreeOptions
-	ReviewTurnsOff bool
+	TargetID     string
+	Directory    string
+	Options      core.ManagedWorktreeOptions
+	ReviewNotice *string
 }
 
 // projectRequest is the project creation or removal a new-session draft waits
@@ -912,22 +912,20 @@ func (w *NewWizard) selectedWorktreeOptions() (core.ManagedWorktreeOptions, bool
 	return options, ok
 }
 
-// selectedReviewTurnsOff reports whether creating this session turns its
-// review off.
-func (w *NewWizard) selectedReviewTurnsOff() bool {
-	_, reviewTurnsOff, ok := w.selectedDirectoryCheck()
-	return ok && reviewTurnsOff
+func (w *NewWizard) selectedReviewNotice() *string {
+	_, notice, _ := w.selectedDirectoryCheck()
+	return notice
 }
 
 // selectedDirectoryCheck is the directory check, only while it still
 // matches the selection.
-func (w *NewWizard) selectedDirectoryCheck() (core.ManagedWorktreeOptions, bool, bool) {
+func (w *NewWizard) selectedDirectoryCheck() (core.ManagedWorktreeOptions, *string, bool) {
 	targetID := w.target
 	check := w.worktreeOptions
 	if check == nil || check.TargetID != targetID || check.Directory != strings.TrimSpace(w.projectDirectory.Value()) {
-		return core.ManagedWorktreeOptions{}, false, false
+		return core.ManagedWorktreeOptions{}, nil, false
 	}
-	return check.Options, check.ReviewTurnsOff, true
+	return check.Options, check.ReviewNotice, true
 }
 
 func (w *NewWizard) prepareDialogState() {

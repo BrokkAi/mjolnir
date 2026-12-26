@@ -447,10 +447,7 @@ func CanonicalSessionFromMaterializedOwned(materialized core.MaterializedSession
 func CanonicalQueuedPromptsFromMaterialized(queuedPrompts []core.MaterializedQueuedPrompt) ([]core.CanonicalQueuedPrompt, error) {
 	canonical := make([]core.CanonicalQueuedPrompt, 0, len(queuedPrompts))
 	for _, prompt := range queuedPrompts {
-		kind := core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindPrompt}
-		if config, ok := prompt.Kind.(core.QueuedCommandKindSetConfig); ok {
-			kind = core.CanonicalQueuedCommandKind{Kind: core.CanonicalQueuedCommandKindSetConfig, Key: config.Key, Value: config.Value}
-		}
+		kind := core.CanonicalQueueKind(prompt.Kind)
 		content, err := queuedContentRaw(prompt.Content)
 		if err != nil {
 			return nil, err
@@ -619,10 +616,7 @@ func MaterializedTranscriptItemFromCanonical(item *core.CanonicalTranscriptItem)
 func MaterializedQueuedPromptsFromCanonical(queuedPrompts []core.CanonicalQueuedPrompt) []core.MaterializedQueuedPrompt {
 	var prompts []core.MaterializedQueuedPrompt
 	for _, prompt := range queuedPrompts {
-		var kind core.QueuedCommandKind = core.QueuedCommandKindPrompt{}
-		if prompt.Kind.Kind == core.CanonicalQueuedCommandKindSetConfig {
-			kind = core.QueuedCommandKindSetConfig{Key: prompt.Kind.Key, Value: prompt.Kind.Value}
-		}
+		kind := prompt.Kind.Materialized()
 		// As in QueuedCommandContent, the projection keeps no payload for a
 		// mailbox wake; the archive carries it only for the worker's queue.
 		// A restored wake shows and starts as a live one does, and the next
