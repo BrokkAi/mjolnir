@@ -269,6 +269,44 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 	return r.commitSnapshot(next)
 }
 
+// sessionModeKeys are the selectors that can carry Plan.
+var sessionModeKeys = [...]string{"mode", "collaboration_mode"}
+
+// isSessionModeOption is whether option is a selector that can carry Plan.
+func isSessionModeOption(option acpschema.SessionConfigOption) bool {
+	for _, key := range sessionModeKeys {
+		if core.FindSessionConfigOption([]acpschema.SessionConfigOption{option}, key) != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// hasSavedSessionMode is whether snapshot keeps any trace of a session mode.
+func hasSavedSessionMode(snapshot *core.RelaySnapshot) bool {
+	for _, key := range sessionModeKeys {
+		if _, ok := snapshot.Config[key]; ok {
+			return true
+		}
+	}
+	return slices.ContainsFunc(snapshot.ConfigOptions, isSessionModeOption)
+}
+
+// forgetSessionModes retires every saved trace of the session's mode: the
+// values and the selectors of the catalogue that reported them.
+func forgetSessionModes(snapshot *core.RelaySnapshot) {
+	for _, key := range sessionModeKeys {
+		delete(snapshot.Config, key)
+	}
+	options := make([]acpschema.SessionConfigOption, 0, len(snapshot.ConfigOptions))
+	for _, option := range snapshot.ConfigOptions {
+		if !isSessionModeOption(option) {
+			options = append(options, option)
+		}
+	}
+	snapshot.ConfigOptions = options
+}
+
 // AdoptLaunch makes launch the launch the accepted model and effort belong
 // to, retiring whatever it makes stale from the journal and from the
 // runtime's shared view in one step. Another harness cannot restore this
@@ -311,6 +349,9 @@ func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
 	}
 	next := r.snapshot.Clone()
 	retireSelectorValues(next.Config, next.ConfigOptions, model, effort)
+	if previous != nil && previous.Harness != launch.Harness {
+		forgetSessionModes(&next)
+	}
 	next.AcceptedLaunch = &adopted
 	if err := r.commitSnapshot(next); err != nil {
 		return err

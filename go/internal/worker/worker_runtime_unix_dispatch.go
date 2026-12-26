@@ -2166,6 +2166,14 @@ func recordRuntimeEventLocked(relay *DurableRelay, inFlight map[string]core.Rela
 		if err := relay.BeginPendingParkedMove(); err != nil {
 			return err
 		}
+		// A carried Plan must survive a stop before the catalogue arrives.
+		if !event.Resumed && !event.PlanCarried && hasSavedSessionMode(&relay.snapshot) {
+			next := relay.snapshot.Clone()
+			forgetSessionModes(&next)
+			if err := relay.commitSnapshot(next); err != nil {
+				return err
+			}
+		}
 		if err := observe(core.RelayObservationSessionOpened{
 			NativeSessionID:               event.NativeSessionID,
 			Resumed:                       event.Resumed,
@@ -2831,15 +2839,28 @@ func parkedMoveDiscardNativeSessionID(config *core.WorkerLaunchConfig) *string {
 	return config.ParkedMove.DiscardNativeSessionID
 }
 
-// acceptedConfigForBoot is the model settings the harness opens with: none
-// when the launch discards the recorded native identity and nothing else is
-// resumed, so a harness change does not carry the previous harness's model.
-func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay, resumeSession *string) core.AcceptedSessionConfig {
+type bootSessionConfig struct {
+	core.AcceptedSessionConfig
+	restorePlan bool
+}
+
+func acceptedConfigForBoot(config *core.WorkerLaunchConfig, relay *DurableRelay, resumeSession *string) bootSessionConfig {
 	if parkedMoveDiscardNativeSessionID(config) != nil && resumeSession == nil {
-		return core.AcceptedSessionConfig{}
+		return bootSessionConfig{}
 	}
 	state := relay.OperationalState()
-	return core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions)
+	key := config.Harness.PlanSelectorKey()
+	selection := state.Config[key]
+	// collaboration_mode has no channel outside the catalogue, and a journal
+	// from a build whose fold mirrored only `mode` can hold a stale value. A
+	// seeded restore has no catalogue before its first open.
+	if key == "collaboration_mode" && len(state.ConfigOptions) > 0 {
+		selection = ""
+		if value := core.ConfigCurrentValue(state.ConfigOptions, key); value != nil {
+			selection = *value
+		}
+	}
+	return bootSessionConfig{AcceptedSessionConfig: core.AcceptedSessionConfigFromConfiguration(state.Config, state.ConfigOptions), restorePlan: config.Harness.IsPlanSelection(key, selection)}
 }
 
 // selectResumeSession is which native thread this worker should try to

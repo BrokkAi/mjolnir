@@ -1825,6 +1825,8 @@
     "Could not request an availability check: %s": "No se pudo solicitar una comprobación de disponibilidad: %s",
     "Could not resolve the build cache defaults: %s": "No se pudieron resolver los valores predeterminados de la caché de compilación: %s",
     "Could not restart the Mjolnir daemon: %w": "No se pudo reiniciar el daemon de Mjolnir: %w",
+    "Could not restore Plan mode because this session does not offer it. Continuing without Plan mode.": "No se pudo restaurar el modo plan porque esta sesión no lo ofrece. La sesión continuará sin el modo plan.",
+    "Could not restore Plan mode: %s. Continuing without Plan mode.": "No se pudo restaurar el modo plan: %s. La sesión continuará sin el modo plan.",
     "Could not restore model %s after clear (%s). You can change the model while this worker is running.": "No se pudo restaurar el modelo %s después de borrar el contexto (%s). Puedes cambiar el modelo mientras este worker esté en ejecución.",
     "Could not restore pending prompts: %v": "No se pudieron restaurar los prompts pendientes: %v",
     "Could not restore the composer (%s); copy the unsent text from this notice.": "No se pudo restaurar el cuadro de redacción (%s); copia el texto no enviado de este aviso.",

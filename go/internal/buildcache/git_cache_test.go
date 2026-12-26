@@ -4,9 +4,11 @@
 package buildcache
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -239,57 +241,49 @@ func TestTheOrphanCleanupSkipsSessionPruningWhenContainersCannotBeListed(t *test
 
 // Rust also checks that the Debug form says `<redacted>`; Go's fmt renders
 // unexported secrets as addresses, so the check here is that the token travels
-// as the command's secret environment here and as its secret input over SSH.
+// as the command's secret environment. Over SSH it travels as the request's
+// secret input (TestSshCacheHostAsksForTheTokenOnlyBeforeANetworkFetch).
 func TestCacheTokenNeverEntersArgumentsOrDebugOutput(t *testing.T) {
 	token := "github-token-that-must-stay-private"
 	root := t.TempDir()
-	for name, check := range map[string]struct {
-		location cacheLocation
-		carried  func(command *core.CommandSpec) bool
-	}{
-		"local": {cacheLocation{}, func(command *core.CommandSpec) bool {
-			value, ok := command.SensitiveEnv("GH_TOKEN")
-			return ok && value == token
-		}},
-		"ssh": {cacheLocation{host: CacheHost{SSH: &core.SshTarget{Destination: "cache.invalid"}}, worker: "bin/mj-worker"},
-			func(command *core.CommandSpec) bool {
-				input, ok := command.SensitiveStdin()
-				return ok && strings.Contains(string(input), token)
-			}},
-	} {
-		recording := &recordingExecutor{status: 1}
-		_ = prepareRepository(
-			check.location,
-			filepath.Join(root, name),
-			"podman",
-			"abc123",
-			"https://github.com/example/app.git",
-			filepath.Join(root, name, "sessions", "session-12345678", "abc123.git"),
-			nil,
-			nil,
-			core.FixedGithubToken(&token),
-			recording.executor(),
-		)
+	recording := &recordingExecutor{status: 1}
+	_ = prepareRepository(
+		cacheLocation{},
+		root,
+		"podman",
+		"abc123",
+		"https://github.com/example/app.git",
+		filepath.Join(root, "sessions", "session-12345678", "abc123.git"),
+		nil,
+		nil,
+		core.FixedGithubToken(&token),
+		recording.executor(),
+	)
+	command := recording.commands[len(recording.commands)-1]
+	assertTokenHidden(t, &command, token)
+	if value, ok := command.SensitiveEnv("GH_TOKEN"); !ok || value != token {
+		t.Fatalf("the token does not reach Git: %q", command.Args)
+	}
+}
 
-		command := recording.commands[len(recording.commands)-1]
-		if slices.ContainsFunc(command.Args, func(argument string) bool { return strings.Contains(argument, token) }) {
-			t.Fatalf("%s: %q", name, command.Args)
+// assertTokenHidden fails when token appears in command's arguments or in any
+// rendering of it.
+func assertTokenHidden(t *testing.T, command *core.CommandSpec, token string) {
+	t.Helper()
+	if slices.ContainsFunc(command.Args, func(argument string) bool { return strings.Contains(argument, token) }) {
+		t.Fatalf("the token is in the arguments: %q", command.Args)
+	}
+	for _, format := range []string{"%v", "%+v", "%#v"} {
+		if strings.Contains(fmt.Sprintf(format, *command), token) {
+			t.Fatalf("%s rendering leaks the token", format)
 		}
-		for _, format := range []string{"%v", "%+v", "%#v"} {
-			if strings.Contains(fmt.Sprintf(format, command), token) {
-				t.Fatalf("%s: %s rendering leaks the token", name, format)
-			}
-		}
-		if !check.carried(&command) {
-			t.Fatalf("%s: the token does not reach Git: %q", name, command.Args)
-		}
-		encoded, err := json.Marshal(command)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(encoded), token) {
-			t.Fatalf("%s: %s", name, encoded)
-		}
+	}
+	encoded, err := json.Marshal(*command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), token) {
+		t.Fatalf("JSON leaks the token: %s", encoded)
 	}
 }
 
@@ -892,5 +886,274 @@ func TestACutoffSnapshotContainsTheCutoffHistoryAlone(t *testing.T) {
 	}
 	if !exists(snapshot) {
 		t.Fatal("a failed cutoff removed an existing snapshot")
+	}
+}
+
+func TestGithubCutoffLaunchOnlyNeedsCredentialsOnCacheMiss(t *testing.T) {
+	home := t.TempDir()
+	setHome(t, home)
+	source := filepath.Join(home, "source")
+	mkdirAll(t, source)
+	gitIn(t, source, "init", "--quiet", "--initial-branch=main")
+	gitIn(t, source, "-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "head")
+	cutoff := &core.HistoryCutoff{Head: gitIn(t, source, "rev-parse", "HEAD")}
+	url := "https://github.com/example/app.git"
+	config := filepath.Join(home, "gitconfig")
+	gitIn(t, source, "config", "--file", config, "url."+source+".insteadOf", url)
+	executor := gitExecutor(map[string]string{"GIT_CONFIG_GLOBAL": config})
+	root := filepath.Join(home, cacheRelativeRoot)
+	key := repositoryCacheKey(url)
+	unavailable := errors.New("credentials unavailable")
+	calls := 0
+	lookup := core.GithubTokenSource(func() (*string, error) { calls++; return nil, unavailable })
+	prepare := func(token core.GithubTokenSource) error {
+		return prepareRepository(cacheLocation{}, root, "podman", key, url, filepath.Join(root, "sessions", "seed", "app.git"), cutoff, nil, token, executor)
+	}
+	if err := prepare(lookup); !errors.Is(err, unavailable) {
+		t.Fatalf("cold cache: %v", err)
+	}
+	if err := prepare(nil); err != nil {
+		t.Fatal(err)
+	}
+	calls = 0
+	if err := prepare(lookup); err != nil {
+		t.Errorf("warm cache: %v", err)
+	}
+	target := &core.TargetsTargetTemplate{Kind: core.TargetsTargetTemplateLocalPodman, Container: &core.TargetsContainerTemplate{Image: "ubuntu:24.04", PullPolicy: core.ImagePullPolicyAuto}}
+	bundle := &core.ProjectBundleSpec{Primary: "app", Repositories: []core.RepositorySpec{{Destination: "app", URL: &url, HistoryCutoff: cutoff}}}
+	token := lookup.Once()
+	var mounts []core.AdditionalMount
+	if _, err := Prepare(target, "session-12345678", bundle, &mounts, token, nil, nil, executor); err != nil {
+		t.Fatal(err)
+	}
+	_, err := targets.CloneCommands(bundle, "/workspace", token, func(args []string) core.CommandSpec { return core.NewCommandSpec(args[0], args[1:]) })
+	if err != nil || bundle.Repositories[0].Reference == nil || calls != 0 {
+		t.Errorf("warm launch: reference=%v calls=%d err=%v", bundle.Repositories[0].Reference, calls, err)
+	}
+}
+
+// sshCacheHelper answers an SSH cache host's requests by running the real
+// mj-worker helper in this process, and records each command and request.
+// banner and footer are what the host's shell prints before and after the
+// helper runs; between runs before the second request.
+type sshCacheHelper struct {
+	banner   string
+	footer   string
+	between  func()
+	commands []core.CommandSpec
+	requests []gitCachePrepare
+}
+
+func (h *sshCacheHelper) executor(t *testing.T) *funcExecutor {
+	return &funcExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if len(h.requests) == 1 && h.between != nil {
+			h.between()
+		}
+		h.commands = append(h.commands, *command)
+		input, ok := command.SensitiveStdin()
+		if !ok {
+			t.Fatalf("a clone-cache request without input: %q", command.Args)
+		}
+		var request gitCacheRequest
+		if err := json.Unmarshal(input, &request); err != nil || request.Prepare == nil {
+			t.Fatalf("not a preparation request: %v", err)
+		}
+		h.requests = append(h.requests, *request.Prepare)
+		// The controller keeps the helper's input open until it finishes.
+		open, keepOpen := io.Pipe()
+		defer keepOpen.Close()
+		stdout := bytes.NewBufferString(h.banner)
+		err := runGitCacheHelper(io.MultiReader(bytes.NewReader(input), open), stdout)
+		stdout.WriteString(h.footer)
+		// mj-worker's exit status for the helper's result (workerbin.Main).
+		switch {
+		case err == nil:
+			return core.CommandOutput{Stdout: stdout.Bytes()}, nil
+		case errors.Is(err, ErrGitCacheTokenRequired):
+			return core.CommandOutput{Status: GitCacheTokenRequiredExitCode, Stdout: stdout.Bytes()}, nil
+		default:
+			return core.CommandOutput{Status: 1, Stdout: stdout.Bytes(), Stderr: []byte(err.Error())}, nil
+		}
+	}}
+}
+
+// sshCacheFixture is a GitHub HTTPS source served from a local repository,
+// and a cache for it on an SSH host whose helper runs in this process.
+type sshCacheFixture struct {
+	home, url, root, key string
+	location             cacheLocation
+}
+
+func newSSHCacheFixture(t *testing.T) sshCacheFixture {
+	home := t.TempDir()
+	setHome(t, home)
+	url := "https://github.com/example/app.git"
+	// The helper runs Git through its own process executor, which inherits
+	// this process's environment.
+	for name, value := range sourceAs(t, home, url) {
+		t.Setenv(name, value)
+	}
+	return sshCacheFixture{
+		home:     home,
+		url:      url,
+		root:     filepath.Join(home, cacheRelativeRoot),
+		key:      repositoryCacheKey(url),
+		location: cacheLocation{host: CacheHost{SSH: &core.SshTarget{Destination: "cache.invalid"}}, worker: "bin/mj-worker"},
+	}
+}
+
+// prepare prepares session's snapshot through helper and counts the lookups
+// of lookup, which may be nil.
+func (f sshCacheFixture) prepare(t *testing.T, helper *sshCacheHelper, session string, cutoff *core.HistoryCutoff, lookup core.GithubTokenSource) (int, error) {
+	calls := 0
+	var source core.GithubTokenSource
+	if lookup != nil {
+		source = func() (*string, error) { calls++; return lookup() }
+	}
+	snapshot := filepath.Join(f.root, "sessions", session, "app.git")
+	err := prepareRepository(f.location, f.root, "podman", f.key, f.url, snapshot, cutoff, nil, source, helper.executor(t))
+	return calls, err
+}
+
+// breakSource makes every later fetch of the source fail.
+func (f sshCacheFixture) breakSource(t *testing.T) {
+	config := filepath.Join(f.home, "broken-gitconfig")
+	gitIn(t, f.home, "config", "--file", config, "url."+filepath.Join(f.home, "missing")+".insteadOf", f.url)
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+}
+
+// The controller sends an SSH cache host's helper no token. A helper that
+// reaches the network stops to ask for it and is run once more with the
+// looked-up token; a warm cache never asks. Text the host's shell prints
+// before or after the helper neither hides the request nor turns it into a
+// finished preparation.
+func TestSshCacheHostAsksForTheTokenOnlyBeforeANetworkFetch(t *testing.T) {
+	for name, shell := range map[string]struct{ banner, footer string }{
+		"quiet":        {},
+		"banner":       {banner: "Welcome to the host\n", footer: "Goodbye\n"},
+		"unterminated": {banner: "Welcome to the host", footer: "Goodbye"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newSSHCacheFixture(t)
+			root := fixture.root
+			cutoff := &core.HistoryCutoff{Head: gitIn(t, filepath.Join(fixture.home, "source"), "rev-parse", "HEAD")}
+			token := "github-token-that-must-stay-private"
+			unavailable := errors.New("credentials unavailable")
+			pendingWithoutToken := func(helper *sshCacheHelper) {
+				t.Helper()
+				if first := helper.requests[0]; !first.TokenPending || first.Token != nil {
+					t.Fatalf("first request: pending=%v token=%v", first.TokenPending, first.Token != nil)
+				}
+				assertTokenHidden(t, &helper.commands[0], token)
+				if input, _ := helper.commands[0].SensitiveStdin(); bytes.Contains(input, []byte(token)) {
+					t.Fatal("the first request carries the token")
+				}
+			}
+
+			helper := &sshCacheHelper{banner: shell.banner, footer: shell.footer}
+			calls, err := fixture.prepare(t, helper, "failing", cutoff, func() (*string, error) { return nil, unavailable })
+			if !errors.Is(err, unavailable) || calls != 1 || len(helper.requests) != 1 {
+				t.Fatalf("cold cache, failing lookup: err=%v lookups=%d requests=%d", err, calls, len(helper.requests))
+			}
+			pendingWithoutToken(helper)
+			for _, parent := range []string{filepath.Join(root, "mirrors"), filepath.Join(root, "cutoffs")} {
+				entries, err := os.ReadDir(parent)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(entries) != 0 {
+					t.Fatalf("the helper left %s behind in %s", entries[0].Name(), parent)
+				}
+			}
+
+			helper = &sshCacheHelper{banner: shell.banner, footer: shell.footer}
+			calls, err = fixture.prepare(t, helper, "cold", cutoff, core.FixedGithubToken(&token))
+			if err != nil || calls != 1 || len(helper.requests) != 2 {
+				t.Fatalf("cold cache: err=%v lookups=%d requests=%d", err, calls, len(helper.requests))
+			}
+			pendingWithoutToken(helper)
+			if retry := helper.requests[1]; retry.TokenPending || retry.Token == nil || *retry.Token != token {
+				t.Fatalf("retry: pending=%v token=%v", retry.TokenPending, retry.Token != nil)
+			}
+			assertTokenHidden(t, &helper.commands[1], token)
+			if !exists(filepath.Join(root, "sessions", "cold", "app.git")) {
+				t.Fatal("the cold preparation published no snapshot")
+			}
+
+			helper = &sshCacheHelper{banner: shell.banner, footer: shell.footer}
+			calls, err = fixture.prepare(t, helper, "warm", cutoff, func() (*string, error) { return nil, unavailable })
+			if err != nil || calls != 0 || len(helper.requests) != 1 {
+				t.Fatalf("warm cache: err=%v lookups=%d requests=%d", err, calls, len(helper.requests))
+			}
+			pendingWithoutToken(helper)
+			if !exists(filepath.Join(root, "sessions", "warm", "app.git")) {
+				t.Fatal("the warm preparation published no snapshot")
+			}
+		})
+	}
+}
+
+// Two preparations that overlap share one mirror refresh. Asking for the
+// token must not end that: a refresh another preparation publishes between
+// the request and its retry satisfies the retry, whether the mirror was
+// stale or missing when the request started. The source breaks before the
+// retry, so a second fetch fails the test.
+func TestSshCacheRetryKeepsTheMirrorGenerationItStartedFrom(t *testing.T) {
+	token := "github-token"
+	for name, warm := range map[string]bool{"stale mirror": true, "missing mirror": false} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newSSHCacheFixture(t)
+			if warm {
+				if _, err := fixture.prepare(t, &sshCacheHelper{}, "earlier", nil, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			generation := filepath.Join(fixture.root, "mirrors", fixture.key, "generation")
+			started := readCacheText(generation)
+			helper := &sshCacheHelper{between: func() {
+				// The overlapping preparation publishes its refresh.
+				if _, err := fixture.prepare(t, &sshCacheHelper{}, "overlapping", nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				if readCacheText(generation) == started {
+					t.Fatal("the overlapping preparation published no new generation")
+				}
+				fixture.breakSource(t)
+			}}
+			calls, err := fixture.prepare(t, helper, "retried", nil, core.FixedGithubToken(&token))
+			if err != nil || calls != 1 || len(helper.requests) != 2 {
+				t.Fatalf("err=%v lookups=%d requests=%d", err, calls, len(helper.requests))
+			}
+			if observed := helper.requests[1].ObservedGeneration; observed == nil || *observed != started {
+				t.Fatalf("the retry starts from %v, not %q", observed, started)
+			}
+		})
+	}
+}
+
+// A token request whose reply is missing or damaged fails the preparation
+// rather than passing for a finished one, so Prepare publishes no reference
+// to the snapshot the helper never made.
+func TestSshCacheTokenRequestWithoutItsReplyFails(t *testing.T) {
+	for name, stdout := range map[string]string{
+		"missing": "Welcome to the host\n",
+		"damaged": "\n" + gitCacheReplyPrefix + "{\"observed_generation\":\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			requests := 0
+			asking := &funcExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+				requests++
+				return core.CommandOutput{Status: GitCacheTokenRequiredExitCode, Stdout: []byte(stdout)}, nil
+			}}
+			location := cacheLocation{host: CacheHost{SSH: &core.SshTarget{Destination: "cache.invalid"}}, worker: "bin/mj-worker"}
+			token := "github-token"
+			url := "https://github.com/example/app.git"
+			err := prepareRepository(location, root, "podman", repositoryCacheKey(url), url,
+				filepath.Join(root, "sessions", "session-12345678", "app.git"), nil, nil, core.FixedGithubToken(&token), asking)
+			if err == nil || requests != 1 {
+				t.Fatalf("err=%v requests=%d", err, requests)
+			}
+		})
 	}
 }
