@@ -1586,6 +1586,7 @@
     "Claude subscription quota": "cuota de la suscripción de Claude",
     "Claude, Codex, DSH, and OpenCode sessions may opt in, up to %d sub-agents at once per session. Sub-agents may use any enabled profile that offers the configured model and effort.": "Las sesiones de Claude, Codex, DSH y OpenCode pueden optar por ello, con hasta %d subagentes a la vez por sesión. Los subagentes pueden usar cualquier perfil activado que ofrezca el modelo y el esfuerzo configurados.",
     "Clean cache": "Limpiar la caché",
+    "Cleanup after the failed launch did not finish. Mjolnir will retry it automatically.": "La limpieza tras el inicio fallido no terminó. Mjolnir la reintentará automáticamente.",
     "Cleanup failures warn about remaining resources; the session is still removed.": "Los fallos de limpieza avisan de los recursos restantes; la sesión se elimina de todos modos.",
     "Cleanup of old EC2 operation %s failed: %v; retry with mj ec2 destroy %s --region %s": "Falló la limpieza de la operación EC2 anterior %s: %v; reintenta con mj ec2 destroy %s --region %s",
     "Cleanup of retired-harness session %s is incomplete. Retry with `mj destroy --session %s`.": "La limpieza de la sesión de harness retirado %s está incompleta. Reintenta con `mj destroy --session %s`.",

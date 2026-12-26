@@ -1122,7 +1122,13 @@ type ViewerClientState struct {
 // ViewerPromptHistory is the answer of a prompt-history search. Rust:
 // deny_unknown_fields.
 type ViewerPromptHistory struct {
+	// Entries are the matching prompts as written, which picking one puts
+	// back in the composer.
 	Entries []string `json:"entries"`
+	// Drawn is each of Entries as a reader sees it, which the list shows:
+	// Drawn[i] is Entries[i] without escape sequences and other draw
+	// controls.
+	Drawn []string `json:"drawn"`
 	// Truncated is whether the search stopped before it ran out of history, so
 	// a phone can say the answer is partial rather than presenting it as
 	// complete.
