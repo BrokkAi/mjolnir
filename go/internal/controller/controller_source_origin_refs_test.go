@@ -49,6 +49,13 @@ var (
 		{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/cache/origin/*"},
 		{"fetch", "-q", "origin"},
 	}
+	goneUnderTwoNames = [][]string{
+		{"config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/cache/*"},
+		{"update-ref", "refs/cache/gone", "HEAD"},
+		append(sourceOriginIdentity, "commit", "-q", "--allow-empty", "-m", "gone"),
+		{"update-ref", "refs/remotes/origin/gone", "HEAD"},
+		{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone"},
+	}
 	forkUnderOrigin = [][]string{
 		{"remote", "add", "origin/fork", "."},
 		{"config", "--replace-all", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/origin/fork/*"},
@@ -72,7 +79,10 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 		setup    [][]string
 		selected *string
 		branch   string
-		refusal  string
+		// held is the source ref the start is taken from, when origin no
+		// longer has the branch.
+		held    string
+		refusal string
 	}{
 		{
 			// Git points origin/HEAD at refs/remotes/custom/master.
@@ -115,6 +125,21 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 			branch: "master",
 		},
 		{
+			// A refspec added later keeps an older ref of branch gone,
+			// which origin deleted, under a name that sorts first.
+			name:   "origin's cached HEAD with a second, older ref of its branch",
+			setup:  goneUnderTwoNames,
+			branch: "gone",
+			held:   "refs/remotes/origin/gone",
+		},
+		{
+			name:     "a selected branch with a second, older ref",
+			setup:    goneUnderTwoNames,
+			selected: ctlStr("gone"),
+			branch:   "gone",
+			held:     "refs/remotes/origin/gone",
+		},
+		{
 			name:     "a selected branch of a remote named origin/fork",
 			setup:    forkUnderOrigin,
 			selected: ctlStr("fork/master"),
@@ -132,7 +157,13 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 				return
 			}
 			requireNoError(t, err)
-			if want := store.TestGit(upstream, []string{"rev-parse", "refs/heads/" + test.branch}); branch != test.branch || commit != want {
+			var want string
+			if test.held != "" {
+				want = store.TestGit(source, []string{"rev-parse", test.held})
+			} else {
+				want = store.TestGit(upstream, []string{"rev-parse", "refs/heads/" + test.branch})
+			}
+			if branch != test.branch || commit != want {
 				t.Fatalf("starting point = %s at %s, want %s at %s", branch, commit, test.branch, want)
 			}
 		})

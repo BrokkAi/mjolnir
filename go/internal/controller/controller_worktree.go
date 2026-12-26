@@ -842,8 +842,10 @@ type sourceOriginBranches struct {
 	// refs maps each of origin's branches to the ref that holds it
 	// (core.TrackedBranch), among the refs origin's refspecs can write
 	// (core.FetchRefspecDestinationPrefixes). When two refspecs write one
-	// branch to two refs, a fetch updates both, so the first by name is
-	// kept.
+	// branch to two refs, Git's name `refs/remotes/origin/<branch>` is
+	// kept, as the clone holds and origin's cached HEAD names it, else the
+	// first by name. The two can differ: a refspec added later leaves its
+	// ref behind once origin deletes the branch.
 	refs map[string]string
 	// tracked is every ref that holds one of origin's branches, in Git's
 	// order by name, with the commit it held when listed.
@@ -912,8 +914,9 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 			continue
 		}
 		if branch, ok := core.TrackedBranch(specs, "origin", name); ok {
-			branches.tracked = append(branches.tracked, sourceOriginRef{ref: name, branch: branch, commit: commit})
-			if _, held := branches.refs[branch]; !held {
+			reference := sourceOriginRef{ref: name, branch: branch, commit: commit}
+			branches.tracked = append(branches.tracked, reference)
+			if _, held := branches.refs[branch]; !held || reference.gitNamed() {
 				branches.refs[branch] = name
 			}
 		}
