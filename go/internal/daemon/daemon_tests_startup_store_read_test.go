@@ -436,6 +436,116 @@ func TestShutdownKeepsStartupWorkWhoseWakeItInterrupts(t *testing.T) {
 	}
 }
 
+// A handoff that drains the upgrade gate refuses the wake a startup queue
+// waits on while this daemon still serves. That is no failed delivery: the
+// prompt stays queued without a notice, a warning or a used attempt, and this
+// daemon delivers it once the drain lapses because the handoff gave up.
+func TestAWaitingHandoffDoesNotUseUpAStartupStep(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	logs := startupRetryLogs(t)
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Log(logs.String())
+		}
+	})
+	const id = "session-1"
+	// The held session gate keeps the wake from preparing its worker, so
+	// nothing ever reaches this host.
+	record := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateParked)
+	record.Target = core.TargetLocatorSshBare{Host: "unreached.example", Workspace: "/work/" + id}
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	state, manager, _ := storeRuntimeWithManager(t, id)
+	state.startupRetryBackoff = time.Millisecond
+	hold, refusal := state.sessionGate().TryEnterForeground(id, "test hold", core.LifecycleOriginPerson)
+	if refusal != nil {
+		t.Fatalf("hold: %v", refusal)
+	}
+	release := sync.OnceFunc(hold.Release)
+	defer release()
+	request := queuedPromptAction("kept through a handoff")
+	if err := state.TerminalQueueStartupPrompt(t.Context(), id, request); err != nil {
+		t.Fatal(err)
+	}
+	waking := func(want bool) func() bool {
+		return func() bool {
+			return withOwner(state, func(owner *runtimeStateOwner) bool {
+				active := owner.lifecycle[id]
+				return (active != nil && active.kind == lifecycleKindUnpark && active.isRunning()) == want
+			})
+		}
+	}
+	waits := func() int {
+		return startupLogLines(logs, "DEBUG", "startup delivery waits for a daemon upgrade handoff")
+	}
+	gate := core.UpgradeGate()
+	t.Cleanup(gate.ExpireDrainForTest)
+	// More handoffs come and give up than the step has attempts.
+	for handoff := range startupStepAttempts + 1 {
+		if handoff > 0 {
+			// The refused wake ends first, so the wake the queue starts next is new.
+			startupTestWaitUntil(t, time.Minute, "the refused wake to end", waking(false))
+			gate.ExpireDrainForTest()
+		}
+		// A step given up starts no more wakes.
+		startupTestWaitUntil(t, time.Minute, "a wake", func() bool {
+			return waking(true)() || startupTestOutcomes(t, id, request.CommandID)[request.CommandID] != nil
+		})
+		if startupTestOutcomes(t, id, request.CommandID)[request.CommandID] != nil {
+			break
+		}
+		before := waits()
+		gate.BeginDraining()
+		startupTestWaitUntil(t, time.Minute, "the queue to act on the refused wake", func() bool {
+			return waits() > before || startupLogLines(logs, "WARN", "session_id="+id+" ") > 0
+		})
+		if startupLogLines(logs, "WARN", "") > 0 {
+			break
+		}
+	}
+	if lines := startupLogLines(logs, "WARN", "") + startupLogLines(logs, "ERROR", ""); lines != 0 {
+		t.Errorf("%d WARN or ERROR lines", lines)
+	}
+	notices := state.notices.Lock()
+	for _, notice := range *notices {
+		t.Errorf("notice for %s: %s", notice.notice.SessionID, notice.notice.Text)
+	}
+	state.notices.Unlock()
+	if phase := startupStorePhase(t, request.CommandID); phase != "pending" {
+		t.Errorf("phase = %q, want pending", phase)
+	}
+	if outcome := startupTestOutcomes(t, id, request.CommandID)[request.CommandID]; outcome != nil {
+		t.Errorf("outcome = %#v, want none", outcome)
+	}
+	if draft := sessionDraftInput(t, state); draft != "" {
+		t.Errorf("the prompt was returned to the draft: %q", draft)
+	}
+
+	// The session starts by other means while the last handoff gives up: the
+	// same queue delivers the prompt.
+	startupTestWaitUntil(t, time.Minute, "the refused wake to end", waking(false))
+	running := record
+	running.State = core.SessionStateRunning
+	if err := store.SaveLifecycleSession(&running); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.ReloadController(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	startupTestPublish(t, manager, id, readyStartupView())
+	release()
+	gate.ExpireDrainForTest()
+	if submit := startupTestRecvSubmit(t, manager, time.Minute, request.CommandID); submit.CommandID != request.CommandID {
+		t.Fatalf("submitted %q, want %q", submit.CommandID, request.CommandID)
+	} else {
+		startupTestAccept(submit.Reply, 7)
+	}
+	startupTestWaitUntil(t, time.Minute, "the queue to finish", func() bool { return len(startupTestDeliveries(t)) == 0 })
+}
+
 // A daemon that stops while it submits an optional setting has no answer, so
 // the next daemon still delivers the setting.
 func TestAStoppingDaemonDoesNotFinishAnOptionalSetting(t *testing.T) {
