@@ -4439,6 +4439,51 @@ func TestPromptSearchMatchesStoredPromptsAsDrawnAndKeepsThemAsWritten(t *testing
 	expectMatching(`"haystack"`)
 }
 
+// The backfill reads the history in batches; every batch boundary falls
+// between prompts that need a drawn form and prompts that do not.
+func TestPromptDrawnBackfillCoversEveryBatch(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "mj.sqlite3")
+	connection := schemaTestWriter(t, path)
+	schemaTestExec(t, connection, `INSERT INTO session_contexts(session_id, bundle_id, created_at)
+                     VALUES ('top', 'project', 'now');
+                 INSERT INTO sessions(session_id, title, harness_kind, last_profile,
+                                      target_template_id, state, updated_at)
+                     VALUES ('top', 'top', 'codex', 'codex', 'local', 'error', 'now');`)
+	prompts := []string{
+		"plain one",
+		"nee\x1b[31mdle two",
+		"plain three",
+		"nee\u200fdle four",
+		"nee\x1b]0;title\x07dle five",
+		"plain six",
+		"nee\x1b[1mdle seven",
+	}
+	// As an older build stores them, without drawn_text.
+	for ordinal, text := range prompts {
+		schemaTestExec(t, connection, `INSERT INTO prompt_history(session_id, event_ordinal, submitted_at, text)
+                     VALUES ('top', ?1, 'now', ?2)`, ordinal+1, text)
+	}
+	tx, err := connection.BeginWith(TransactionImmediate)
+	schemaTestMust(t, err)
+	schemaTestMust(t, backfillPromptDrawnText(tx, 2))
+	schemaTestMust(t, tx.Commit())
+
+	drawn := schemaTestTexts(t, connection, `SELECT COALESCE(drawn_text, 'NULL') FROM prompt_history ORDER BY history_id`)
+	want := []string{"NULL", "needle two", "NULL", "needle four", "needle five", "NULL", "needle seven"}
+	if !slices.Equal(drawn, want) {
+		t.Fatalf("drawn_text = %q, want %q", drawn, want)
+	}
+	found := schemaTestTexts(t, connection, `SELECT p.text FROM prompt_history_text f
+                 JOIN prompt_history p ON p.history_id = f.rowid
+                 WHERE prompt_history_text MATCH '"needle"' ORDER BY f.rowid`)
+	if !slices.Equal(found, []string{prompts[1], prompts[3], prompts[4], prompts[6]}) {
+		t.Fatalf("needle matched %q", found)
+	}
+	if _, err := connection.Exec(`INSERT INTO prompt_history_text(prompt_history_text, rank) VALUES ('integrity-check', 1)`); err != nil {
+		t.Fatalf("the index agrees with prompt_history: %v", err)
+	}
+}
+
 func TestStoppedTargetlessSessionsLoseTheirWorkerRestartIntentsAndOthersKeepThem(t *testing.T) {
 	directory := t.TempDir()
 	path := filepath.Join(directory, "mj.sqlite3")

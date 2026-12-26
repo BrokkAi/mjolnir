@@ -8140,28 +8140,8 @@ func migratePromptHistoryDrawn(connection *Connection) error {
 			return err
 		}
 	}
-	type drawnPrompt struct {
-		id    int64
-		drawn sql.NullString
-	}
-	prompts, err := valuesQueryMap(tx, "SELECT history_id, text FROM prompt_history WHERE drawn_text IS NULL", nil,
-		func(rows *sql.Rows) (drawnPrompt, error) {
-			var prompt drawnPrompt
-			var text string
-			err := rows.Scan(&prompt.id, &text)
-			prompt.drawn = promptDrawnText(text)
-			return prompt, err
-		})
-	if err != nil {
+	if err := backfillPromptDrawnText(tx, promptDrawnBackfillBatch); err != nil {
 		return err
-	}
-	for _, prompt := range prompts {
-		if !prompt.drawn.Valid {
-			continue
-		}
-		if _, err := tx.Exec("UPDATE prompt_history SET drawn_text = ?2 WHERE history_id = ?1", prompt.id, prompt.drawn); err != nil {
-			return err
-		}
 	}
 	if _, err := tx.Exec(fmt.Sprintf(`DROP TRIGGER IF EXISTS prompt_history_text_insert;
 DROP TRIGGER IF EXISTS prompt_history_text_delete;
@@ -8190,4 +8170,58 @@ PRAGMA user_version=%[1]d;`, promptHistoryDrawnRevision)); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+// promptDrawnBackfillBatch is how many prompts backfillPromptDrawnText reads
+// at a time, so the migration holds one batch of prompt text, not the whole
+// history.
+const promptDrawnBackfillBatch = 1000
+
+// backfillPromptDrawnText sets `drawn_text` on every stored prompt whose
+// drawn form differs, reading batch prompts at a time in history order. Each
+// batch's rows are closed before its updates run.
+func backfillPromptDrawnText(tx *Transaction, batch int) error {
+	type drawnPrompt struct {
+		id    int64
+		drawn string
+	}
+	var last int64
+	for first := true; ; first = false {
+		var rows *sql.Rows
+		var err error
+		if first {
+			rows, err = tx.Query(`SELECT history_id, text FROM prompt_history
+    WHERE drawn_text IS NULL ORDER BY history_id LIMIT ?1`, batch)
+		} else {
+			rows, err = tx.Query(`SELECT history_id, text FROM prompt_history
+    WHERE history_id > ?1 AND drawn_text IS NULL ORDER BY history_id LIMIT ?2`, last, batch)
+		}
+		if err != nil {
+			return err
+		}
+		scanned := 0
+		var changed []drawnPrompt
+		for rows.Next() {
+			var text string
+			if err := rows.Scan(&last, &text); err != nil {
+				rows.Close()
+				return err
+			}
+			scanned++
+			if drawn := promptDrawnText(text); drawn.Valid {
+				changed = append(changed, drawnPrompt{last, drawn.String})
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for _, prompt := range changed {
+			if _, err := tx.Exec("UPDATE prompt_history SET drawn_text = ?2 WHERE history_id = ?1", prompt.id, prompt.drawn); err != nil {
+				return err
+			}
+		}
+		if scanned < batch {
+			return nil
+		}
+	}
 }

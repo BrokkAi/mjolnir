@@ -104,8 +104,10 @@ func recordPromptTextWithConn(conn *Connection, sessionID, bundleID string, comm
 // matches, stored in `drawn_text`. It is NULL when drawing leaves the prompt
 // unchanged, as it is for every prompt an older build stored.
 func promptDrawnText(text string) sql.NullString {
-	drawn := core.SanitizeTerminalText(text)
-	return sql.NullString{String: drawn, Valid: drawn != text}
+	if drawn := core.SanitizeTerminalText(text); drawn != text {
+		return sql.NullString{String: drawn, Valid: true}
+	}
+	return sql.NullString{}
 }
 
 // recordPromptTextInTransaction stores the prompt as written, because recall
