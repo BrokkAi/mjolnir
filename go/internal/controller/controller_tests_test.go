@@ -1201,8 +1201,7 @@ func TestContainerSettingsRefuseANewMountWhoseSourceDoesNotExist(t *testing.T) {
 	scratch := t.TempDir()
 	missing := filepath.Join(scratch, "nonexistent-r3")
 
-	history := []string{}
-	err := controller.UpdateSessionContainerSettings(id, nil, []core.AdditionalMount{mount(missing)}, &history, core.ProcessExecutor{})
+	err := controller.UpdateSessionContainerSettings(id, nil, []core.AdditionalMount{mount(missing)}, nil, core.ProcessExecutor{})
 	requireErrorContains(t, err, missing)
 	if got := controller.State.Sessions.Index(id).AdditionalMounts; len(got) != 0 {
 		t.Fatalf("mounts = %v", got)
@@ -1218,17 +1217,15 @@ func TestContainerSettingsRefuseANewMountWhoseSourceDoesNotExist(t *testing.T) {
 
 	present := filepath.Join(scratch, "present")
 	requireNoError(t, os.Mkdir(present, 0o777))
-	history = []string{}
-	requireNoError(t, controller.UpdateSessionContainerSettings(id, nil, []core.AdditionalMount{mount(present)}, &history, core.ProcessExecutor{}))
+	requireNoError(t, controller.UpdateSessionContainerSettings(id, nil, []core.AdditionalMount{mount(present)}, nil, core.ProcessExecutor{}))
 	// A directory already attached is not checked again, so a size change
 	// still saves after it has gone away; the check is for what is added.
 	requireNoError(t, os.Remove(present))
-	history = []string{}
 	requireNoError(t, controller.UpdateSessionContainerSettings(
 		id,
 		core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30},
 		[]core.AdditionalMount{mount(present)},
-		&history,
+		nil,
 		core.ProcessExecutor{},
 	))
 }
@@ -1267,12 +1264,11 @@ func TestRegistrationRemembersLaunchSizeButSessionOverridesDoNotReplaceIt(t *tes
 		t.Fatalf("stored container size = %+v, %v", got, found)
 	}
 
-	history := []string{}
 	requireNoError(t, controller.UpdateSessionContainerSettings(
 		id,
 		core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30},
 		nil,
-		&history,
+		nil,
 		core.ProcessExecutor{},
 	))
 	state, err = store.LoadState()

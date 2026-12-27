@@ -730,7 +730,7 @@ func (race *upgradeRetryRace) run(beforeAccept func()) {
 	if race.retryFromPreview {
 		preview, err := race.state.PreviewContainerUpgrade(ctx, race.id)
 		resumeMust(t, err)
-		if preview.Settings == nil || preview.Settings.MountHistory != nil || len(preview.Settings.Mounts) != 0 {
+		if preview.Settings == nil || preview.Settings.ForgottenMountSources != nil || len(preview.Settings.Mounts) != 0 {
 			t.Fatalf("unexpected retained settings: %+v", preview.Settings)
 		}
 		preview.Settings.Mounts = []core.AdditionalMount{}
@@ -905,11 +905,11 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 		resumeMust(t, store.SaveSession(&session))
 		state := testRuntimeStateLoadingTheStore(t)
 		selection, replaces, err := state.SetContainerSettings(t.Context(), id, core.ContainerSettingsChange{
-			ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
-			MountHistory:       &[]string{t.TempDir()},
+			ResourceAllocation:    core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
+			ForgottenMountSources: []string{t.TempDir()},
 		})
 		resumeMust(t, err)
-		if !replaces || selection.Settings.MountHistory == nil {
+		if !replaces || selection.Settings.ForgottenMountSources == nil {
 			t.Fatal("wanted a replacement with mount history")
 		}
 		request := core.ContainerUpgradeRequest{Selection: selection, AcknowledgeWritableLayerLoss: true}
@@ -922,11 +922,12 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 		}
 		t.Run(id, func(t *testing.T) {
 			state, first := settingsRequest(t, id)
+			resumeMust(t, store.RememberMountSources("local", []core.AdditionalMount{{Source: first.Selection.Settings.ForgottenMountSources[0]}}))
 			defer ended(t, state, id)
 			second := first
 			if !duplicate {
 				settings := *first.Selection.Settings
-				settings.MountHistory = &[]string{t.TempDir()}
+				settings.ForgottenMountSources = []string{t.TempDir()}
 				second.Selection.Settings = &settings
 			}
 
@@ -999,8 +1000,8 @@ func TestContainerUpgradeRetryAnswersAsAJoinWould(t *testing.T) {
 			}
 			history, err := store.LoadMountHistory()
 			resumeMust(t, err)
-			if !slices.Equal(history["local"], *first.Selection.Settings.MountHistory) {
-				t.Errorf("saved history = %v, want %v", history, *first.Selection.Settings.MountHistory)
+			if slices.Contains(history["local"], first.Selection.Settings.ForgottenMountSources[0]) {
+				t.Errorf("forgotten source still present in %v", history)
 			}
 		})
 	}

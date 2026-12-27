@@ -99,8 +99,21 @@ func TestTerminalDashboardRoutesRoundTripAndReadsContinueDuringDrain(t *testing.
 	if err := terminal.SaveWorkspaceLayout(ctx, workspace.ID, layout); err != nil {
 		t.Fatal(err)
 	}
+	remember := func(source string) {
+		t.Helper()
+		if err := store.RememberMountSources("local", []core.AdditionalMount{{Source: source}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remember("/forgotten/mount")
+	before, err := terminal.StoredSessionMetadata(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgotten := *before.MountHistory.Index("local")
 	mountHistory := []string{"/retained/mount"}
-	preview, err := terminal.SetSessionContainerSettings(ctx, id, nil, []core.AdditionalMount{}, mountHistory)
+	remember(mountHistory[0])
+	preview, err := terminal.SetSessionContainerSettings(ctx, id, nil, []core.AdditionalMount{}, forgotten)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,6 +195,9 @@ func TestContainerSettingsLateAdmissionRefusesBothHTTPPathsWithoutWriting(t *tes
 		t.Fatal(err)
 	}
 
+	if err := store.RememberMountSources("local", []core.AdditionalMount{{Source: "/refused/mount"}}); err != nil {
+		t.Fatal(err)
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -191,9 +207,9 @@ func TestContainerSettingsLateAdmissionRefusesBothHTTPPathsWithoutWriting(t *tes
 	api := startTestDashboardHTTPAPIOn(t, state, listener)
 	allocation := core.SessionResourceAllocationContainer{Cpus: 2, MemoryBytes: 4 << 30}
 	terminalBody, err := json.Marshal(client.ContainerSettingsRequest{
-		ResourceAllocation: allocation,
-		Mounts:             []core.AdditionalMount{},
-		MountHistory:       []string{"/refused/mount"},
+		ResourceAllocation:    allocation,
+		Mounts:                []core.AdditionalMount{},
+		ForgottenMountSources: []string{"/refused/mount"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -258,7 +274,7 @@ func TestContainerSettingsLateAdmissionRefusesBothHTTPPathsWithoutWriting(t *tes
 		if record.UpdatedAt != session.UpdatedAt {
 			t.Fatalf("a refused request touched the session: updated_at %v, want %v", record.UpdatedAt, session.UpdatedAt)
 		}
-		if !stored.MountHistory.IsEmpty() {
+		if got, _ := stored.MountHistory.Get("local"); !reflect.DeepEqual(got, []string{"/refused/mount"}) {
 			t.Fatalf("a refused request wrote the mount history")
 		}
 	}

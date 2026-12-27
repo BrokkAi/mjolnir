@@ -746,11 +746,11 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			resourceAllocation = &allocation
 		}
 		spawnDashboardContainerSettings(progress, containerSettingsRequest{
-			saveID:             action.SaveID,
-			sessionID:          action.SessionID,
-			resourceAllocation: resourceAllocation,
-			additionalMounts:   action.AdditionalMounts,
-			mountHistory:       action.MountHistory,
+			saveID:                action.SaveID,
+			sessionID:             action.SessionID,
+			resourceAllocation:    resourceAllocation,
+			additionalMounts:      action.AdditionalMounts,
+			forgottenMountSources: action.ForgottenMountSources,
 		}, sessionName, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionDiscoverProjects:
 		job := &pathInputJob{draft: action.Context}

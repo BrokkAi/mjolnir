@@ -1549,11 +1549,11 @@ func spawnQuotaProbeRequest(progress progressNotice, profileID string, request *
 // containerSettingsRequest is what the container editor asks the
 // controller to persist.
 type containerSettingsRequest struct {
-	saveID             uint64
-	sessionID          string
-	resourceAllocation *core.SessionResourceAllocation
-	additionalMounts   []core.AdditionalMount
-	mountHistory       []string
+	saveID                uint64
+	sessionID             string
+	resourceAllocation    *core.SessionResourceAllocation
+	additionalMounts      []core.AdditionalMount
+	forgottenMountSources []string
 }
 
 func spawnDashboardContainerSettings(
@@ -1575,7 +1575,7 @@ func spawnDashboardContainerSettings(
 				allocation = *request.resourceAllocation
 			}
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (*core.ContainerUpgradePreview, error) {
-				return api.SetSessionContainerSettings(ctx, request.sessionID, allocation, request.additionalMounts, request.mountHistory)
+				return api.SetSessionContainerSettings(ctx, request.sessionID, allocation, request.additionalMounts, request.forgottenMountSources)
 			})
 		},
 		func(upgradePreview *core.ContainerUpgradePreview, err error) dashboardIoUpdate {

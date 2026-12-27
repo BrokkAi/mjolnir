@@ -28,22 +28,25 @@ func RememberMountSources(host string, mounts []core.AdditionalMount) error {
 	return err
 }
 
-func writeMountHistory(tx *Transaction, host string, sources []string) error {
+func writeMountHistory(tx *Transaction, host string, sources []string) ([]string, error) {
 	if _, err := tx.Exec("DELETE FROM mount_history WHERE host = ?1", host); err != nil {
-		return err
+		return nil, err
 	}
-	var written []string
-	for _, source := range sources[:min(len(sources), 20)] {
+	written := make([]string, 0, min(len(sources), 20))
+	for _, source := range sources {
+		if len(written) == 20 {
+			break
+		}
 		if slices.ContainsFunc(written, func(existing string) bool { return core.HostPathEqual(existing, source) }) {
 			continue
 		}
 		if _, err := tx.Exec("INSERT INTO mount_history(host, source, ordinal) VALUES (?1, ?2, ?3)",
 			host, pathToBlob(source), int64(len(written))); err != nil {
-			return err
+			return nil, err
 		}
 		written = append(written, source)
 	}
-	return nil
+	return written, nil
 }
 
 func writeHostContainerSize(tx *Transaction, host string, size core.HostContainerSize) error {
@@ -86,15 +89,16 @@ func rememberSources(path, host string, newSources []string) error {
 		return err
 	}
 	defer tx.Rollback()
-	if err := rememberSourcesIn(tx, host, newSources); err != nil {
+	if _, err := rememberSourcesIn(tx, host, newSources, nil); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
-// rememberSourcesIn moves newSources to the front of the host's history
-// within tx, keeping the 20 most recent.
-func rememberSourcesIn(tx *Transaction, host string, newSources []string) error {
+// rememberSourcesIn removes forgotten from the host's current history, then
+// moves newSources to its front, within tx, keeping the 20 most recent. It
+// returns the list it wrote.
+func rememberSourcesIn(tx *Transaction, host string, newSources, forgotten []string) ([]string, error) {
 	sources, err := valuesQueryMap(tx, "SELECT source FROM mount_history WHERE host = ?1 ORDER BY ordinal", []any{host},
 		func(rows *sql.Rows) (string, error) {
 			var blob any
@@ -112,13 +116,12 @@ func rememberSourcesIn(tx *Transaction, host string, newSources []string) error 
 			return blobToPath(bytes), nil
 		})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for index := len(newSources) - 1; index >= 0; index-- {
-		source := newSources[index]
-		sources = slices.DeleteFunc(sources, func(existing string) bool { return core.HostPathEqual(existing, source) })
-		sources = slices.Insert(sources, 0, source)
-	}
-	sources = sources[:min(len(sources), 20)]
-	return writeMountHistory(tx, host, sources)
+	sources = slices.DeleteFunc(sources, func(existing string) bool {
+		return slices.ContainsFunc(forgotten, func(source string) bool { return core.HostPathEqual(existing, source) })
+	})
+	// The writer keeps the first occurrence, so saved mounts win even
+	// when the editor also forgot their sources.
+	return writeMountHistory(tx, host, slices.Concat(newSources, sources))
 }

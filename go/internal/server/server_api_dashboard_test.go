@@ -205,7 +205,7 @@ func TestDashboardRoutesEnforceTerminalAuthAndMutationsRefuseDrain(t *testing.T)
 		{"PUT", "/workspaces/default/pane-sizes", `{"sizes":{"sessions":"standard","targets":"standard","quota":"standard"}}`, true},
 		{"PUT", "/workspaces/default/layout", `{"layout":{"root":{"kind":"pane","id":1},"focus":1,"sessions":{}}}`, true},
 		// Container settings admits the save in the runtime after validation.
-		{"PUT", "/sessions/session-1/container-settings", `{"resource_allocation":null,"mounts":[],"mount_history":[]}`, false},
+		{"PUT", "/sessions/session-1/container-settings", `{"resource_allocation":null,"mounts":[],"forgotten_mount_sources":[]}`, false},
 	}
 	send := func(method, path, body, header, value string) (int, map[string]any) {
 		response := request(app, method, "/api/v1"+path, map[string]string{header: value, "Content-Type": "application/json"}, body)
