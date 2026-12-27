@@ -1136,20 +1136,22 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 		}
 		return api.TouchWorkspace(ctx, workspaceID)
 	}
-	saves := func() [4]error {
-		var results [4]error
+	saves := func() [4]*shutdownSaveFailure {
+		var results [4]*shutdownSaveFailure
 		var group sync.WaitGroup
-		for index, save := range []func() error{
-			func() error {
+		for index, save := range []func() *shutdownSaveFailure{
+			func() *shutdownSaveFailure {
 				return finishShutdownSave(l10n.T("sidebar size"), deadline, func(context.Context) error { return c.sidebarSizePersistence.finish() })
 			},
-			func() error {
+			func() *shutdownSaveFailure {
 				return finishShutdownSave(l10n.T("workspace pane sizes"), deadline, func(context.Context) error { return c.paneSizePersistence.finish() })
 			},
-			func() error {
+			func() *shutdownSaveFailure {
 				return finishShutdownSave(l10n.T("workspace layout"), deadline, func(context.Context) error { return c.layoutPersistence.finish() })
 			},
-			func() error { return finishShutdownSave(l10n.T("last workspace"), deadline, lastWorkspace) },
+			func() *shutdownSaveFailure {
+				return finishShutdownSave(l10n.T("last workspace"), deadline, lastWorkspace)
+			},
 		} {
 			group.Add(1)
 			go func() {
@@ -1172,10 +1174,9 @@ func (c *dashboardContext) finishDashboard(restartExecutable *UpgradeTarget, clo
 		return nil
 	}
 	savesDone, managerDone := overlapFinalCleanup(saves, manager)
-	for _, err := range savesDone.output {
-		if err != nil {
-			slog.Warn("dashboard final persistence was not confirmed", "error", err)
-			fmt.Fprintln(os.Stderr, core.VisibleReport(err.Error()))
+	for _, failure := range savesDone.output {
+		if failure != nil {
+			failure.tell(os.Stderr)
 		}
 	}
 	isRestart := restartExecutable != nil && resume != nil

@@ -1855,7 +1855,7 @@
     "Could not resume container storage cleanup: %s": "No se pudo reanudar la limpieza del almacenamiento del contenedor: %s",
     "Could not run `git --version`: %s": "No se pudo ejecutar `git --version`: %s",
     "Could not run `ssh %s true`: %s": "No se pudo ejecutar `ssh %s true`: %s",
-    "Could not save %s before exit: %w": "No se pudo guardar antes de salir (%s): %w",
+    "Could not save %s before exit: %s": "No se pudo guardar antes de salir (%s): %s",
     "Could not save %s for %s: %v": "No se pudo guardar (%s) para %s: %v",
     "Could not save %s: background saver stopped": "No se pudo guardar (%s): el guardado en segundo plano se detuvo",
     "Could not save Settings: %s": "No se pudo guardar la configuración: %s",
