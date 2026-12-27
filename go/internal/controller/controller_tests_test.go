@@ -10,7 +10,6 @@ package controller
 
 import (
 	"database/sql"
-	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -277,7 +276,7 @@ func TestBundleCreationCombinesLocalAndGithubSourcesAndRejectsLocalAliases(t *te
 	before := cloneConfigForTest(config)
 	aliases := []string{root, nested}
 	_, err = CreateBundleFromSourcesInConfig(&config, aliases)
-	requireErrorContains(t, err, "duplicate repository source")
+	requireUnusableRefusal(t, err, "duplicate repository source")
 	if !reflect.DeepEqual(config, before) {
 		t.Fatal("a refused alias changed the config")
 	}
@@ -378,7 +377,7 @@ func TestBundleCreationRejectsDuplicateNormalizedSourcesAtomically(t *testing.T)
 	sources := []string{"example/app", "https://github.com/EXAMPLE/APP.git"}
 
 	_, err := CreateBundleFromSourcesInConfig(&config, sources)
-	requireErrorContains(t, err, "duplicate repository source")
+	requireUnusableRefusal(t, err, "duplicate repository source")
 	if !reflect.DeepEqual(config, before) {
 		t.Fatal("a refused request changed the config")
 	}
@@ -488,14 +487,7 @@ func TestBundleCreationSkipsUnreadableConfiguredRepositories(t *testing.T) {
 	requireNoError(t, config.Save())
 	invalidLocal := t.TempDir()
 	_, err = CreateBundleFromSources([]string{invalidLocal})
-	if err == nil {
-		t.Fatal("an invalid local source was accepted")
-	}
-	var invalid QuickBundleFailureInvalidSource
-	if !errors.As(err, &invalid) {
-		t.Fatalf("%v", err)
-	}
-	requireErrorContains(t, err, "not a Git repository")
+	requireUnusableRefusal(t, err, "not a Git repository")
 }
 
 func TestGithubCredentialsCreationDefaultIsResolvedOnceAndChildrenCanOptOut(t *testing.T) {

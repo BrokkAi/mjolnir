@@ -267,16 +267,20 @@ func discoverProject(ctx context.Context, directory, targetID string) (source st
 		if err != nil {
 			return lookup{err: err}
 		}
-		source, stripped, err := core.DiscoverProjectSource(resolved, executor)
+		source, stripped, err := core.DiscoverCheckoutSource(resolved, executor)
 		return lookup{source: source, stripped: stripped, err: err}
 	}).Join(ctx)
 	if err != nil {
 		return "", false, ApiFailureUnavailablef("project lookup failed: %v", err)
 	}
-	if found.err != nil {
+	var unavailable core.RepositoryUnavailable
+	if _, refused := core.RefusalOf(found.err); refused || errors.As(found.err, &unavailable) {
 		return "", false, ApiFailureBadRequestf(
 			"Could not discover a project in %s for target %s: %v. Supply a `bundle_id`, or use a bare target to open the directory.",
 			directory, core.RustDebugString(targetID), found.err)
+	}
+	if found.err != nil {
+		return "", false, fmt.Errorf("discover the project in %s: %w", directory, found.err)
 	}
 	return found.source, found.stripped, nil
 }

@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -315,7 +314,7 @@ func (c *Controller) classifyProjectDirectory(targetID string, directory string,
 	switch template := target.(type) {
 	case core.TargetTemplateLocalBare:
 		info, err := os.Stat(directory)
-		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		if err != nil && !core.PathAbsent(err) {
 			return "", err
 		}
 		if err != nil || !info.IsDir() {
