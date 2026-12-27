@@ -20,6 +20,10 @@ func TestPrepareMoveLaunchSite(t *testing.T) {
 	for _, tc := range []struct {
 		name                                             string
 		crossTarget, recordedKey, templateKey, unchanged bool
+		// The destination profile's custom provider takes its key from the
+		// GitHub Enterprise variable the target supplies; the worker removes
+		// that variable from a session that withholds GitHub credentials.
+		enterpriseKey, noGithubCredentials bool
 	}{
 		{name: "missing login"},
 		// A Move that changes nothing launches nothing, so it is not refused.
@@ -27,6 +31,8 @@ func TestPrepareMoveLaunchSite(t *testing.T) {
 		{name: "recorded key", recordedKey: true},
 		{name: "new target loses recorded key", crossTarget: true, recordedKey: true},
 		{name: "new target supplies key", crossTarget: true, templateKey: true},
+		{name: "enterprise key, credential-free session", recordedKey: true, enterpriseKey: true, noGithubCredentials: true},
+		{name: "enterprise key, session with credentials", recordedKey: true, enterpriseKey: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, name := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"} {
@@ -46,6 +52,11 @@ func TestPrepareMoveLaunchSite(t *testing.T) {
 			source.ProjectDirectory = nil // A container uses the workspace checkout.
 			runtime := core.TargetRuntimeSettingsFromTemplate(c.Config.Targets[source.TargetTemplateID])
 			key := map[string]string{"OPENAI_API_KEY": "test-key"}
+			if tc.enterpriseKey {
+				requireNoError(t, os.WriteFile(filepath.Join(home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'GH_ENTERPRISE_TOKEN'\n"), 0o600))
+				key = map[string]string{"GH_ENTERPRISE_TOKEN": "ghes_secret"}
+				source.NoGithubCredentials = tc.noGithubCredentials
+			}
 			if tc.recordedKey {
 				runtime.Environment = key
 			}
@@ -67,6 +78,15 @@ func TestPrepareMoveLaunchSite(t *testing.T) {
 			if tc.crossTarget && hasKey {
 				if err == nil || !strings.Contains(err.Error(), "teardown unavailable") {
 					t.Fatalf("expected destination probe, got %v", err)
+				}
+				return
+			}
+			if tc.enterpriseKey {
+				// A session with credentials reaches the later steps, which
+				// this fixture's engine cannot run.
+				refusal, ok := core.RefusalOf(err)
+				if refused := ok && refusal.Kind() == core.RefusalKindPrecondition && strings.Contains(err.Error(), "withholds GitHub credentials"); refused != tc.noGithubCredentials {
+					t.Fatalf("refused for the withheld Enterprise key = %v, want %v: %v", refused, tc.noGithubCredentials, err)
 				}
 				return
 			}

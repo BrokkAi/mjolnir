@@ -1131,6 +1131,10 @@ func buildLaunchRecord(runner GitCommandRunner, topLevel string) (LaunchRecord, 
 	if err != nil {
 		return LaunchRecord{}, err
 	}
+	// The record is JSON text, which would store another name for a ref whose
+	// name is not UTF-8. Left out, the ref counts as changed since launch, and
+	// capture refuses it by name.
+	maps.DeleteFunc(refs, func(name, _ string) bool { return !utf8.ValidString(name) })
 	stash, err := readStash(runner, topLevel)
 	if err != nil {
 		return LaunchRecord{}, err
@@ -1276,8 +1280,11 @@ func localSnapshotRef(name string) bool {
 			!core.IsReviewBaselinePin(name))
 }
 
+// readAllRefs keeps each ref name as the bytes Git prints, which need not be
+// UTF-8. Comparing names and handing them back to Git needs nothing more;
+// selectedRefs refuses a name the snapshot would have to record as text.
 func readAllRefs(runner GitCommandRunner, checkout string) (map[string]string, error) {
-	text, err := gitText(runner, checkout, []string{
+	output, err := gitBytes(runner, checkout, []string{
 		"for-each-ref",
 		"--format=%(refname)%00%(objectname)%00%(symref)",
 		"refs/heads",
@@ -1285,12 +1292,12 @@ func readAllRefs(runner GitCommandRunner, checkout string) (map[string]string, e
 		"refs/notes",
 		"refs/mj/",
 		"refs/remotes/",
-	})
+	}, nil, "list Git refs")
 	if err != nil {
 		return nil, err
 	}
 	refs := map[string]string{}
-	for _, line := range gitLines(text) {
+	for _, line := range gitLines(string(output)) {
 		fields := strings.Split(line, "\x00")
 		if len(fields) < 1 {
 			return nil, errors.New("missing Git ref name")
@@ -1511,6 +1518,11 @@ func readHead(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
 	if symbolic.Status > 1 {
 		return SnapshotHead{}, gitFailure("read symbolic HEAD", &symbolic)
 	}
+	// A snapshot records HEAD's branch as JSON text.
+	name := strings.TrimSuffix(string(symbolic.Stdout), "\n")
+	if symbolic.Status == 0 && !utf8.ValidString(name) {
+		return SnapshotHead{}, fmt.Errorf("HEAD names branch %s, which is not UTF-8; rename it", core.RustOsStrDebug(name))
+	}
 	commit, err := headOID(runner, checkout)
 	if err != nil {
 		return SnapshotHead{}, err
@@ -1518,11 +1530,7 @@ func readHead(runner GitCommandRunner, checkout string) (SnapshotHead, error) {
 	if symbolic.Status == 1 {
 		return SnapshotHead{Kind: core.SnapshotHeadDetached, Commit: commit}, nil
 	}
-	name, err := gitDecodeUTF8(symbolic.Stdout)
-	if err != nil {
-		return SnapshotHead{}, err
-	}
-	return SnapshotHead{Kind: core.SnapshotHeadBranch, Name: strings.TrimSuffix(name, "\n"), Commit: commit}, nil
+	return SnapshotHead{Kind: core.SnapshotHeadBranch, Name: name, Commit: commit}, nil
 }
 
 // headOID is the commit HEAD names, or "" when HEAD is unborn: it names a
@@ -3084,12 +3092,9 @@ func remoteObjects(runner GitCommandRunner, checkout string, remote string, fall
 	objects := []string{}
 	stale := false
 	if advertisedErr == nil && advertised.Status == 0 {
-		text, err := gitDecodeUTF8(advertised.Stdout)
-		if err != nil {
-			return originExclusions{}, err
-		}
+		// Ref names need not be UTF-8, and are only compared here.
 		var tips []string
-		for _, line := range gitLines(text) {
+		for _, line := range gitLines(string(advertised.Stdout)) {
 			oid, name, ok := strings.Cut(line, "\t")
 			if !ok {
 				return originExclusions{}, errors.New("malformed origin advertisement")
@@ -3332,6 +3337,16 @@ func selectedRefs(runner GitCommandRunner, checkout string, cut PinnedWorkspaceC
 		if keep {
 			selected[name] = oid
 		}
+	}
+	// A snapshot records the names as JSON text.
+	var invalid []string
+	for _, name := range slices.Sorted(maps.Keys(selected)) {
+		if !utf8.ValidString(name) {
+			invalid = append(invalid, core.RustOsStrDebug(name))
+		}
+	}
+	if len(invalid) > 0 {
+		return nil, fmt.Errorf("a snapshot cannot record Git refs whose names are not UTF-8; rename or delete %s", strings.Join(invalid, ", "))
 	}
 	return selected, nil
 }

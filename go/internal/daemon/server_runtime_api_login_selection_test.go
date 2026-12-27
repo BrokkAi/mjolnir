@@ -261,3 +261,74 @@ func TestCodexCandidatesReadKeyNamesByThePlacingRuntimesRules(t *testing.T) {
 		t.Errorf("edited profiles = %+v, %v", candidates, err)
 	}
 }
+
+// A custom provider whose env_key is a GitHub Enterprise token is offered only
+// for a launch whose session keeps that variable: the worker removes it from a
+// session that withholds GitHub credentials. A new session's policy is the
+// request's or the configuration's. On a session host, the session's own draw
+// keeps its record's; a child's also withholds when the request or the
+// configuration does (#3378).
+func TestCandidatesApplyTheLaunchesGithubCredentialPolicyToAnEnterpriseProviderKey(t *testing.T) {
+	for _, name := range core.GithubAuthenticationEnvironment {
+		t.Setenv(name, "")
+	}
+	proxy := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	proxy.Environment = core.EnvironmentFromMap(map[string]string{"GH_ENTERPRISE_TOKEN": "ghes_secret"})
+	if err := os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'GH_ENTERPRISE_TOKEN'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"proxy": proxy}
+	config.Targets = map[string]core.TargetTemplate{"pos": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix", Os: core.SshHostOsPosix}}}
+	catalog := profilecatalog.NewProfileCatalogWithProbe(modelsProbe(map[string][]string{"proxy": {"luna"}}))
+	catalog.SyncNow(t.Context(), &config)
+	withheldByConfig := config
+	withheldByConfig.Github.SessionCredentials = false
+	parent := func(noGithubCredentials bool) core.SessionRecord {
+		record := apiParentRecord("parent-1", "proxy")
+		record.TargetTemplateID, record.NoGithubCredentials = "pos", noGithubCredentials
+		return record
+	}
+	for _, tc := range []struct {
+		name   string
+		config core.Config
+		parent core.SessionRecord
+		host   server.CandidateHost
+		// relaunch draws for the session itself (SessionProfileCandidates)
+		// instead of a new sub-agent.
+		relaunch bool
+		offered  bool
+	}{
+		{"new session", config, core.SessionRecord{}, server.CandidateHost{TargetTemplateID: "pos"}, false, true},
+		{"new session asking to withhold", config, core.SessionRecord{}, server.CandidateHost{TargetTemplateID: "pos", NoGithubCredentials: true}, false, false},
+		{"new session in a configuration that withholds", withheldByConfig, core.SessionRecord{}, server.CandidateHost{TargetTemplateID: "pos"}, false, false},
+		{"new session with no target asking to withhold", config, core.SessionRecord{}, server.CandidateHost{NoGithubCredentials: true}, false, false},
+		{"session with credentials", config, parent(false), server.CandidateHost{SessionID: "parent-1"}, false, true},
+		{"session without credentials", config, parent(true), server.CandidateHost{SessionID: "parent-1"}, false, false},
+		{"session with credentials, request asks to withhold", config, parent(false), server.CandidateHost{SessionID: "parent-1", NoGithubCredentials: true}, false, false},
+		{"child of a session with credentials in a configuration that withholds", withheldByConfig, parent(false), server.CandidateHost{SessionID: "parent-1"}, false, false},
+		{"session with credentials relaunched in a configuration that withholds", withheldByConfig, parent(false), server.CandidateHost{SessionID: "parent-1"}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, feed := async.NewWatch(accounts.QuotaReportMap{})
+			backend := NewApiBackend(client.NewSessionControl(apiControl{sessionID: "parent"}), nil, &recordingExports{config: tc.config, parent: tc.parent})
+			backend = backend.WithProfileCatalog(catalog)
+			backend = backend.withQuotaPublications(feed)
+			backend = backend.withQuotaRefresh(async.NewUnbounded[quotaRefreshIntent]())
+			draw := backend.SubagentCandidates
+			if tc.relaunch {
+				draw = backend.SessionProfileCandidates
+			}
+			candidates, err := draw(t.Context(), tc.host, nil)
+			if tc.offered {
+				if err != nil || len(candidates.Offered) != 1 {
+					t.Fatalf("candidates = %+v, %v", candidates, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "withholds GitHub credentials") {
+				t.Fatalf("candidates = %+v, error %v; want a refusal naming the withheld GitHub credentials", candidates, err)
+			}
+		})
+	}
+}

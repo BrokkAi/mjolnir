@@ -937,7 +937,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 			if !subagents.PrimaryConfigured() {
 				return nil, apiErrorBadRequestf("primary auto-selection is not configured; set [subagents] primary in config.toml or choose an explicit profile")
 			}
-			selection, err := ResolvePrimarySessionSelection(ctx, NewSessionHost(created.TargetID, created.BundleID, created.ProjectDirectory, created.AdditionalMounts), backend, nil, subagents.PrimaryChoices(), created.Subagents)
+			selection, err := ResolvePrimarySessionSelection(ctx, NewSessionHost(created.TargetID, created.BundleID, created.ProjectDirectory, created.AdditionalMounts, created.NoGithubCredentials), backend, nil, subagents.PrimaryChoices(), created.Subagents)
 			if err != nil {
 				return nil, apiErrorFromFailure(ApiFailureFromError(ctx, err))
 			}

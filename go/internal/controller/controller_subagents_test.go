@@ -829,3 +829,64 @@ func TestBorrowedMuseRegistrationRefusesAParentWithMoreThanOneRoot(t *testing.T)
 		t.Fatalf("borrowed child roots = %+v, attached %v", bundle, attached)
 	}
 }
+
+// A child's launch is checked under its own GitHub credential policy, which is
+// its parent's, the request's or the configuration's: a custom provider whose
+// env_key is a GitHub Enterprise token is refused when that policy withholds
+// credentials, because the worker removes the variable (#3378).
+func TestSubagentRegistrationAppliesTheChildsGithubCredentialPolicyToTheProfilesKey(t *testing.T) {
+	if !subagentsInChild(t, "MJ_TEST_SUBAGENT_GITHUB_CREDENTIAL_POLICY_KEY", nil) {
+		return
+	}
+	installIsolatedWriter(t)
+	for _, name := range core.GithubAuthenticationEnvironment {
+		t.Setenv(name, "")
+	}
+	workdir := t.TempDir()
+	proxy := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	proxy.Environment = core.EnvironmentFromMap(map[string]string{"GH_ENTERPRISE_TOKEN": "ghes_secret"})
+	requireNoError(t, os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'GH_ENTERPRISE_TOKEN'\n"), 0o600))
+	config := core.DefaultConfig()
+	config.Subagents.MaxConcurrent = 8
+	config.Profiles["codex"] = loggedInCodexProfile(t, workdir)
+	config.Profiles["proxy"] = proxy
+	config.Targets["localhost"] = core.TargetTemplateLocalPodman{}
+	for _, id := range []string{"credentialed", "credential-free"} {
+		session := store.CheckpointTestSession(id)
+		session.State = core.SessionStateRunning
+		session.TargetTemplateID = "localhost"
+		session.Subagents = &core.SubagentPolicy{Mode: core.SubagentPolicyMjolnir}
+		session.NoGithubCredentials = id == "credential-free"
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: "container-" + id}
+		requireNoError(t, store.SaveSession(&session))
+	}
+	state, err := store.LoadState()
+	requireNoError(t, err)
+	controller := &Controller{Config: config, State: state}
+	for _, tc := range []struct {
+		name, parent    string
+		request, config bool
+		refused         bool
+	}{
+		{"parent with credentials", "credentialed", false, false, false},
+		{"parent without credentials", "credential-free", false, false, true},
+		{"request asks to withhold", "credentialed", true, false, true},
+		{"configuration withholds", "credentialed", false, true, true},
+	} {
+		controller.Config.Github.SessionCredentials = !tc.config
+		_, err := controller.RegisterSubagent(sessiontypes.RegisterSubagentRequest{
+			Kind:                core.SubagentKindWorker,
+			ParentSessionID:     tc.parent,
+			TaskName:            tc.name,
+			ProfileID:           "proxy",
+			WorkingDirectory:    workdir,
+			InitialPrompt:       "do work",
+			RequestKey:          "req-" + tc.name,
+			Category:            "straightforward",
+			NoGithubCredentials: tc.request,
+		})
+		if refused := err != nil && strings.Contains(err.Error(), "withholds GitHub credentials"); refused != tc.refused {
+			t.Errorf("%s: refused for the withheld key = %v, want %v: %v", tc.name, refused, tc.refused, err)
+		}
+	}
+}

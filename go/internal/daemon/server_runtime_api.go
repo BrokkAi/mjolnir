@@ -907,8 +907,9 @@ func (q *quotaWait) wait(ctx context.Context) error {
 //
 // The workspace a profile drawn for host opens is the session's, read from
 // the same snapshot, for a session host, and the one host describes for a
-// new session.
-func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (candidateCheck, error) {
+// new session. kind says whether a session host's draw is for that session
+// itself or for a new child of it (resolveCandidateSite).
+func (a *ApiBackend) candidatePlacement(host server.CandidateHost, kind candidateKind) (candidateCheck, error) {
 	if p := host.Placed; p != nil {
 		return candidateCheck{config: p.Config, site: p.Site, placed: true, bundle: p.Bundle, attached: p.Attached}, nil
 	}
@@ -920,12 +921,12 @@ func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (candidateChe
 	if host.SessionID == "" {
 		check.bundle, check.attached = host.Bundle(&check.config), host.HasAdditionalMounts
 		if host.TargetTemplateID == "" {
-			check.site = core.ProfileOnlySite(core.ThisMachineOS())
+			check.site = core.LaunchSite{OS: core.ThisMachineOS(), NoGithubCredentials: check.config.Github.WithholdsCredentials(host.NoGithubCredentials)}
 			return check, nil
 		}
 		check.attached = core.AttachesDirectories(check.config.Targets[host.TargetTemplateID], host.HasAdditionalMounts)
 	}
-	site, err := resolveCandidateSite(host, placing.Session, placing.Found, &check.config)
+	site, err := resolveCandidateSite(host, kind, placing.Session, placing.Found, &check.config)
 	if err != nil {
 		return candidateCheck{}, err
 	}
@@ -968,7 +969,13 @@ func (c candidateCheck) launchRefusal(harness core.HarnessKind) (core.Refusal, b
 // launches use it; a template's is checked the way a launch from it is, so a
 // turned-off or unknown runtime is refused with the reason the launch would
 // give.
-func resolveCandidateSite(host server.CandidateHost, record core.SessionRecord, found bool, config *core.Config) (*core.LaunchSite, error) {
+//
+// Its GitHub credential policy is the one the launched session records. A
+// session draw (configuredPool) relaunches the session itself, which keeps
+// its record's; a sub-agent or reviewer draw on a session host launches a
+// child, which also withholds credentials when the configuration does, as
+// sub-agent registration records it.
+func resolveCandidateSite(host server.CandidateHost, kind candidateKind, record core.SessionRecord, found bool, config *core.Config) (*core.LaunchSite, error) {
 	if host.SessionID != "" {
 		if !found {
 			return nil, core.RefusalPreconditionf("Session %s is missing", host.SessionID)
@@ -977,7 +984,11 @@ func resolveCandidateSite(host server.CandidateHost, record core.SessionRecord, 
 		if err != nil {
 			return nil, err
 		}
-		site, err := runtime.LaunchSite()
+		withholds := record.NoGithubCredentials || host.NoGithubCredentials
+		if kind != configuredPool {
+			withholds = config.Github.WithholdsCredentials(withholds)
+		}
+		site, err := runtime.LaunchSite(withholds)
 		if err != nil {
 			return nil, err
 		}
@@ -988,6 +999,7 @@ func resolveCandidateSite(host server.CandidateHost, record core.SessionRecord, 
 		return nil, err
 	}
 	site := core.TemplateSite(target)
+	site.NoGithubCredentials = config.Github.WithholdsCredentials(host.NoGithubCredentials)
 	return &site, nil
 }
 
@@ -1038,14 +1050,14 @@ func candidateWorkspace(record *core.SessionRecord, checkout core.Checkout, conf
 // unavailable (partitionEligibleProfiles). When every profile is refused for
 // its harness with the same reason, the answer is that refusal; refusals that
 // differ stay each profile's own reason, so none is hidden.
-func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.CandidateHost, ids []struct {
+func (a *ApiBackend) filterEligibleProfiles(ctx context.Context, host server.CandidateHost, kind candidateKind, ids []struct {
 	V0 string
 	V1 core.HarnessKind
 }) ([]struct {
 	V0 string
 	V1 core.HarnessKind
 }, []accounts.UnavailableProfile, error) {
-	eligible, unavailable, shared, err := a.partitionEligibleProfiles(ctx, host, ids)
+	eligible, unavailable, shared, err := a.partitionEligibleProfiles(ctx, host, kind, ids)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1068,7 +1080,7 @@ func (a *ApiBackend) sessionProfileEligible(ctx context.Context, host server.Can
 	if index < 0 {
 		return false, nil
 	}
-	eligible, _, _, err := a.partitionEligibleProfiles(ctx, host, profileKindPairs(candidates[index:index+1]))
+	eligible, _, _, err := a.partitionEligibleProfiles(ctx, host, configuredPool, profileKindPairs(candidates[index:index+1]))
 	return len(eligible) == 1, err
 }
 
@@ -1083,14 +1095,14 @@ func (a *ApiBackend) sessionProfileEligible(ctx context.Context, host server.Can
 // file. shared is the refusal every profile shares when each was refused for
 // its harness with the same reason, and nil otherwise. The file checks run on
 // a blocking goroutine so they never hold up the caller's context.
-func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.CandidateHost, ids []struct {
+func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.CandidateHost, kind candidateKind, ids []struct {
 	V0 string
 	V1 core.HarnessKind
 }) (eligible []struct {
 	V0 string
 	V1 core.HarnessKind
 }, unavailable []accounts.UnavailableProfile, shared error, err error) {
-	check, err := a.candidatePlacement(host)
+	check, err := a.candidatePlacement(host, kind)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -1245,7 +1257,7 @@ func (a *ApiBackend) discoverProfileCandidates(ctx context.Context, host server.
 	// A profile whose login the provider has refused or whose required
 	// login file was removed would fail at launch, so exclude it before
 	// discovery or cached capability lookup.
-	eligible, unavailable, err := a.filterEligibleProfiles(ctx, host, ids)
+	eligible, unavailable, err := a.filterEligibleProfiles(ctx, host, candidateKind, ids)
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -6208,7 +6220,7 @@ func (a *ApiBackend) ReviewerCandidatesForModel(ctx context.Context, host server
 	})
 	// Refused logins and missing login files fail at launch, so they
 	// are reported instead of probed.
-	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates))
+	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, reviewerPool, profileKindPairs(candidates))
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -6272,7 +6284,7 @@ func (a *ApiBackend) ReviewerAutoconfigureCandidates(ctx context.Context, host s
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
-	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates))
+	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, reviewerPool, profileKindPairs(candidates))
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
@@ -6370,7 +6382,7 @@ func (a *ApiBackend) ReviewerReadyCandidates(ctx context.Context, host server.Ca
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}
-	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, profileKindPairs(candidates))
+	ids, unavailable, err := a.filterEligibleProfiles(ctx, host, reviewerPool, profileKindPairs(candidates))
 	if err != nil {
 		return accounts.SubagentCandidates{}, err
 	}

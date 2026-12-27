@@ -458,7 +458,7 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 		return core.CommandOutput{Stdout: []byte("module\x00")}, nil
 	}})
 	requireNoError(t, err)
-	if status.Branch != `unavailable: Git cannot read submodule "module"` {
+	if status.Branch != `unavailable: Git cannot read repository "module"` {
 		t.Errorf("branch = %q", status.Branch)
 	}
 

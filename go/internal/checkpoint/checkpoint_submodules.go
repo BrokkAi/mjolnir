@@ -9,6 +9,7 @@ package checkpoint
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -212,12 +213,14 @@ func submoduleCheckedOut(runner GitCommandRunner, checkout string, link string) 
 	return false, err
 }
 
-// unreadableGitFiles refuses, before a status that compares submodules
-// runs in checkout, every submodule below it, at every level, whose .git Git
-// cannot read, as a file or as a repository, in one refusal: such a status
-// runs another in each submodule it looks up and stops with its own error at
-// any of them (#3009). Git does not look up a gitlink marked skip-worktree
-// or assume-unchanged, and looks up each stage of a conflicted one.
+// unreadableGitFiles refuses every submodule below checkout, at every level,
+// whose .git Git cannot read, as a file or as a repository, in one refusal,
+// without asking Git. A status that compares submodules runs another in
+// each one it looks up and stops at any of them (#3009), but skips one in a
+// folder it cannot search without a word, so statusDirty names what this
+// walk finds unless Git's failure stands. Git does not look up a gitlink
+// marked skip-worktree or assume-unchanged, and looks up each stage of a
+// conflicted one.
 //
 // walked lists, from checkout, checkout and each submodule below it whose
 // index was read, each once, so their tracked paths can be looked up where
@@ -296,8 +299,49 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, action 
 // stoppedAtRepositories is failure, Git's failure with status to run
 // comparison, which compares the index that env selects with the disk in
 // checkout, limited to paths when there are any, or, when Git stopped only
-// at repositories it cannot read, the refusal that names each one.
-// comparison is the command's arguments without its pathspec.
+// at repositories it cannot read, the refusal that names each one
+// (repositoryStops). comparison is the command's arguments without its
+// pathspec, and reads only the commit of each submodule.
+func stoppedAtRepositories(runner GitCommandRunner, checkout string, env [][2]string, paths []string, comparison []string, action string, status int, failure error) error {
+	stops := repositoryStops{runner: runner, env: env, action: action}
+	return stops.refusal(checkout, paths, comparison, status, failure)
+}
+
+// repositoryStops asks where a comparison of the index with the disk that
+// stopped stopped (at). nested is the command Git runs in each submodule
+// the comparison looks up (submoduleStatusCommand), or nil for a
+// comparison that reads only each submodule's commit. env is extra
+// environment for the comparison in the first checkout; Git does not pass
+// it on to a submodule. readOnly marks every command as one that changes
+// nothing and takes no lock (GitCommand.ReadOnly).
+type repositoryStops struct {
+	runner   GitCommandRunner
+	env      [][2]string
+	action   string
+	nested   []string
+	readOnly bool
+	// visited holds each repository a nested comparison reached, by
+	// canonical path, so a gitlink that leads back to one ends there.
+	visited map[string]bool
+}
+
+// refusal is failure, Git's failure with status to run comparison in
+// checkout, or, when Git stopped only at repositories it cannot read, the
+// refusal that names each one (at).
+func (s *repositoryStops) refusal(checkout string, paths []string, comparison []string, status int, failure error) error {
+	if status != 128 {
+		return failure
+	}
+	if found, err := s.at(checkout, paths, comparison); err == nil && found != nil {
+		return found
+	}
+	return failure
+}
+
+// at is the refusal that names each repository Git cannot read where
+// comparison, run in checkout and limited to paths when there are any,
+// stopped, or nil when anything else can have stopped it or asking fails.
+// err is a command that could not run.
 //
 // Git stops at a submodule whose .git file it cannot open, even one it is
 // told to ignore, where it cannot read the submodule's commondir or find the
@@ -311,52 +355,77 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, action 
 // is now a folder holding .git, and Git stops at one when the comparison
 // limited to it stops. Git can also stop at a setting, a filter or anything
 // else, in an order that depends on the command, so those repositories are
-// named only when the comparison of everything else finishes (#3252).
-// Otherwise, and wherever asking fails, Git's failure stands. Git does not
-// look up an entry marked skip-worktree or assume-unchanged, and looks up
-// each stage of a conflicted gitlink. A status runs another status in each
-// submodule, where no path can be left out, so a repository in a submodule
-// is named only by that submodule's own status.
-func stoppedAtRepositories(runner GitCommandRunner, checkout string, env [][2]string, paths []string, comparison []string, action string, status int, failure error) error {
-	if status != 128 {
-		return failure
+// named only when the comparison of everything else finishes (#3252). Git
+// does not look up an entry marked skip-worktree or assume-unchanged, and
+// looks up each stage of a conflicted gitlink.
+//
+// A nested comparison also runs nested in each submodule it looks up, and
+// stops when that stops, where no path from checkout can leave anything in
+// the submodule out. So each submodule present whose limited comparison
+// stops is asked in turn, with nested, and must name what stops it there:
+// a submodule's own failure, such as a setting it refuses, explains
+// nothing, and Git's failure stands (#3292). Git reads the submodule's
+// ignore setting and .gitmodules before it starts nested there, so the
+// limited comparison must also show, in its trace (failedInSubmodule), that
+// it stopped because nested failed. A submodule whose metadata Git cannot
+// read is not asked: any stop of its limited comparison is taken as its,
+// even one at its ignore setting when Git refuses only metadata that the
+// status it would start there reads, such as the index (#3394).
+func (s *repositoryStops) at(checkout string, paths []string, comparison []string) (*unreadableCheckoutError, error) {
+	if s.nested != nil {
+		canonical, err := core.Canonicalize(checkout)
+		if err != nil || s.visited[canonical] {
+			return nil, nil
+		}
+		if s.visited == nil {
+			s.visited = map[string]bool{}
+		}
+		s.visited[canonical] = true
+	}
+	run := func(arguments []string, env ...[2]string) (GitOutput, error) {
+		return s.runner.Run(checkout, &GitCommand{Arguments: arguments, Env: slices.Concat(s.env, env), ReadOnly: s.readOnly})
 	}
 	var listing []string
 	if len(paths) != 0 {
 		listing = append(listing, "--literal-pathspecs")
 	}
 	listing = append(append(listing, "-c", "core.fsmonitor=false", "ls-files", "-v", "--stage", "-z", "--"), paths...)
-	listed, err := runner.Run(checkout, &GitCommand{Arguments: listing, Env: env})
+	listed, err := run(listing)
 	if err != nil || listed.Status != 0 {
-		return failure
+		return nil, err
 	}
 	// A candidate's problem is the refusal its lookup gave, or nil when
-	// Git's message names the problem.
+	// Git's message names the problem. A submodule is one Git can read,
+	// whose own comparison says where it stopped.
 	type candidate struct {
-		path    string
-		problem *unreadableCheckoutError
+		path      string
+		problem   *unreadableCheckoutError
+		submodule bool
 	}
 	var candidates []candidate
-	links, err := comparedGitlinks(listed.Stdout, action)
+	links, err := comparedGitlinks(listed.Stdout, s.action)
 	if err != nil {
-		return failure
+		return nil, nil
 	}
 	for _, raw := range links {
 		link, err := core.FromGitBytes(raw)
 		if err != nil {
-			return failure
+			return nil, nil
 		}
-		if _, err := submoduleCheckedOut(runner, checkout, link); err != nil {
-			problem, unreadable := errors.AsType[*unreadableCheckoutError](err)
-			if !unreadable {
-				return failure
-			}
-			candidates = append(candidates, candidate{link, problem})
+		checkedOut, err := submoduleCheckedOut(s.runner, checkout, link)
+		problem, unreadable := errors.AsType[*unreadableCheckoutError](err)
+		switch {
+		case unreadable:
+			candidates = append(candidates, candidate{path: link, problem: problem})
+		case err != nil:
+			return nil, nil
+		case checkedOut && s.nested != nil:
+			candidates = append(candidates, candidate{path: link, submodule: true})
 		}
 	}
-	entries, err := scannedIndexEntries(listed.Stdout, action)
+	entries, err := scannedIndexEntries(listed.Stdout, s.action)
 	if err != nil {
-		return failure
+		return nil, nil
 	}
 	entries = slices.DeleteFunc(entries, func(entry *indexEntry) bool { return entry.hidden || entry.gitlink })
 	_, err = lookUpIndexEntries(checkout, entries, func(_ *indexEntry, path string, metadata fs.FileInfo) {
@@ -369,31 +438,46 @@ func stoppedAtRepositories(runner GitCommandRunner, checkout string, env [][2]st
 		}
 	})
 	if err != nil {
-		return failure
+		return nil, nil
 	}
 	var unreadable *unreadableCheckoutError
 	var excluded []string
 	for _, found := range candidates {
 		path := found.path
-		arguments := slices.Concat([]string{"--literal-pathspecs", "-c", "core.fsmonitor=false"}, comparison, []string{"--", path})
-		output, err := runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env})
-		if err != nil {
-			return failure
+		var trace [][2]string
+		if found.submodule {
+			trace = [][2]string{{"GIT_TRACE2_EVENT", "1"}}
 		}
-		if output.Status != 128 {
+		output, err := run(slices.Concat([]string{"--literal-pathspecs", "-c", "core.fsmonitor=false"}, comparison, []string{"--", path}), trace...)
+		switch {
+		case err != nil:
+			return nil, err
+		case output.Status == 0:
 			continue
+		case output.Status != 128:
+			return nil, nil
 		}
 		problem := found.problem
-		if problem == nil {
+		switch {
+		case found.submodule:
+			if !failedInSubmodule(output.Stderr, path) {
+				return nil, nil
+			}
+			inner := *s
+			inner.env = nil
+			if problem, err = inner.at(gitJoin(checkout, path), nil, s.nested); err != nil || problem == nil {
+				return nil, err
+			}
+		case problem == nil:
 			problem = &unreadableCheckoutError{Checkout: checkout, Folders: []string{path}, Problems: scanWarning(output.Stderr)}
 		}
 		if unreadable, err = unreadableTogether(checkout, unreadable, problem); err != nil {
-			return failure
+			return nil, nil
 		}
 		excluded = append(excluded, ":(exclude,literal)"+path)
 	}
 	if unreadable == nil {
-		return failure
+		return nil, nil
 	}
 	selection := []string{":/"}
 	if len(paths) != 0 {
@@ -404,11 +488,61 @@ func stoppedAtRepositories(runner GitCommandRunner, checkout string, env [][2]st
 	}
 	// Pathspec magic leaves the repositories out, so this command reads no
 	// --literal-pathspecs.
-	arguments := slices.Concat([]string{"-c", "core.fsmonitor=false"}, comparison, []string{"--"}, selection, excluded)
-	if rest, err := runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env}); err != nil || rest.Status != 0 {
-		return failure
+	if rest, err := run(slices.Concat([]string{"-c", "core.fsmonitor=false"}, comparison, []string{"--"}, selection, excluded)); err != nil || rest.Status != 0 {
+		return nil, err
 	}
-	return unreadable
+	return unreadable, nil
+}
+
+// failedInSubmodule is whether stderr, of a status run with
+// GIT_TRACE2_EVENT=1, shows that the status itself, not a command it ran,
+// started a command in the folder link, as it starts the status of a
+// submodule, and that the command failed. The status writes its first event
+// before it starts any. Git writes the folder's bytes as they are, and the
+// JSON decoder replaces each byte that is not UTF-8 with U+FFFD, as a
+// conversion to runes does, so link is compared in that form. Two folders
+// can then look alike, but a status limited to one gitlink starts a command
+// in that one only.
+func failedInSubmodule(stderr []byte, link string) bool {
+	traced := string([]rune(link))
+	var top string
+	started := map[int]bool{}
+	for line := range bytes.SplitSeq(stderr, []byte("\n")) {
+		var event struct {
+			Event   string `json:"event"`
+			Sid     string `json:"sid"`
+			ChildID *int   `json:"child_id"`
+			Cd      string `json:"cd"`
+			Code    int    `json:"code"`
+		}
+		if json.Unmarshal(line, &event) != nil || event.Sid == "" {
+			continue
+		}
+		if top == "" {
+			top = event.Sid
+		}
+		if event.Sid != top || event.ChildID == nil {
+			continue
+		}
+		switch event.Event {
+		case "child_start":
+			started[*event.ChildID] = event.Cd == traced
+		case "child_exit":
+			if started[*event.ChildID] && event.Code != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// submoduleStatusCommand is the status Git runs in each submodule that a
+// status with arguments, which compares submodules, looks up: `status
+// --porcelain=2`, after the options before the status in arguments, such as
+// -c settings, which Git passes on to it.
+func submoduleStatusCommand(arguments []string) []string {
+	options := arguments[:max(slices.Index(arguments, "status"), 0)]
+	return slices.Concat(options, []string{"status", "--porcelain=2"})
 }
 
 // gitlinks are the gitlink paths in the checkout's index, sorted and
