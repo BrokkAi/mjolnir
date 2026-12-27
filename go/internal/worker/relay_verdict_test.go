@@ -2168,15 +2168,91 @@ func TestGlideDisabledDoesNotBackfillMessagesOnReplay(t *testing.T) {
 	settledReplyWithID(t, r, settledID("a"), "One job remains.")
 	settledReplyWithID(t, r, settledID("b"), "It is building.")
 	finishPrompt(r, "disabled")
-	if r.snapshot.MessageStream != nil || len(r.snapshot.PendingRatings) != 0 {
+	// The relay follows each reply's item in every session, but rates none
+	// without a classifier.
+	if len(r.snapshot.PendingRatings) != 0 {
 		t.Fatal("queued ratings without a classifier")
 	}
 	r.Shutdown()
 	settledRemoveState(t, dir)
 	r = ratingRelay(t, dir)
 	defer r.Shutdown()
-	if r.snapshot.MessageStream != nil || len(r.snapshot.PendingRatings) != 0 {
+	if len(r.snapshot.PendingRatings) != 0 {
 		t.Fatal("replay queued disabled messages")
+	}
+}
+
+// Without a classifier, the worker and the daemon give text that names no
+// reply to the same item: the relay names it as the turn's reply, the
+// history ends with its text, and nothing is rated (#3147).
+func TestUnratedTextWithoutANameJoinsTheTranscriptsReply(t *testing.T) {
+	type step func(*testing.T, *DurableRelay)
+	text := func(id *string, value string) step {
+		return func(t *testing.T, r *DurableRelay) { settledReplyWithID(t, r, id, value) }
+	}
+	update := func(raw string) step {
+		return func(t *testing.T, r *DurableRelay) { journalTestSessionUpdate(t, r, verdictUpdateFromJSON(t, raw)) }
+	}
+	nextTurn := func(t *testing.T, r *DurableRelay) {
+		finishPrompt(r, "first-turn")
+		submitRelay(r, "second-turn", prompt("And then?"))
+		journalTestClaim(t, r)
+	}
+	a, b := settledID("A"), settledID("B")
+	cases := map[string][]step{
+		"after a resumed reply": {text(a, "One."), text(b, "Two."), text(a, " More."), text(nil, " Tail.")},
+		"after a reply begun with an image": {text(a, "One."),
+			update(`{"sessionUpdate":"agent_message_chunk","messageId":"B","content":{"type":"image","data":"YQ==","mimeType":"image/png"}}`),
+			text(nil, "Two.")},
+		"after a tool call": {text(a, "One."), update(`{"sessionUpdate":"tool_call","toolCallId":"build","title":"Build"}`), text(nil, "Two.")},
+		"after a thought":   {text(nil, "One."), update(`{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"Thinking."}}`), text(nil, "Two.")},
+		"after a plan": {text(nil, "One."),
+			update(`{"sessionUpdate":"plan","entries":[{"content":"Build","priority":"high","status":"in_progress"}]}`), text(nil, "Two.")},
+		"after a turn": {text(nil, "One."), nextTurn, text(nil, "Two.")},
+	}
+	relays := map[string]func(*testing.T, string) *DurableRelay{
+		"no classifier": settledClaudeRelay,
+		"managed child": func(t *testing.T, dir string) *DurableRelay {
+			r := ratingRelay(t, dir)
+			rtNoErr(r.setManagedSubagent(true))
+			return r
+		},
+	}
+	for relayName, open := range relays {
+		for name, steps := range cases {
+			t.Run(relayName+"/"+name, func(t *testing.T) {
+				r := open(t, t.TempDir())
+				defer r.Shutdown()
+				r.setAcpReady(true)
+				journalTestSessionConfigured(t, r)
+				submitRelay(r, "first-turn", prompt("Build it."))
+				journalTestClaim(t, r)
+				for _, step := range steps {
+					step(t, r)
+				}
+				// The turn's end writes its last chunk.
+				finishPrompt(r, r.snapshot.ActivePrompt.CommandID)
+				if len(r.snapshot.PendingRatings) != 0 {
+					t.Fatalf("rated %d replies without a classifier", len(r.snapshot.PendingRatings))
+				}
+				materialized := reportingProjected(t, retainedEvents(r))
+				var last *core.TranscriptItem
+				for _, item := range materialized.Transcript {
+					if item.LatestContentEventOrdinal != nil && (last == nil || *item.LatestContentEventOrdinal > *last.LatestContentEventOrdinal) {
+						last = item
+					}
+				}
+				if !r.snapshot.LastReplyItemKnown || r.snapshot.LastReplyItemID != last.StableID {
+					t.Fatalf("the relay names %q (known %v) as the reply, the transcript wrote last to %q",
+						r.snapshot.LastReplyItemID, r.snapshot.LastReplyItemKnown, last.StableID)
+				}
+				daemon, _ := core.MaterializedAgentMessageText([]core.TranscriptItem{*last}, last.StableID)
+				messages := r.snapshot.AuthorizationContext().Messages
+				if worker := messages[len(messages)-1]; worker.Text != strings.TrimPrefix(daemon, "[image]") {
+					t.Fatalf("the worker's reply %s=%q, the transcript's %s=%q", worker.ID, worker.Text, last.StableID, daemon)
+				}
+			})
+		}
 	}
 }
 

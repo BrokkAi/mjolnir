@@ -155,13 +155,21 @@ type MessagePosition struct {
 	Answer    bool   `json:"answer,omitempty"`
 }
 
-// MessageRatingItem selects the item once, when the worker journals the
-// update. Replay and projection use the recorded ID, including when an
-// unnamed message starts with an image or continues after a form opens.
-func (s *RelaySnapshot) MessageRatingItem(u *acpschema.SessionUpdate, ordinal uint64) string {
-	if s.AssessmentContext == nil {
-		return ""
+// RecordReplyItem chooses the item of an update once, when the worker
+// journals it, in every session, and records whether the worker rates it.
+// Replay, the live history, the relay's last reply and the transcript all
+// follow the recorded item, including when an unnamed message starts with
+// an image or continues after a form opens. Quiet text is no reply and has
+// no item.
+func (s *RelaySnapshot) RecordReplyItem(event *RelayObservationSessionUpdate, ordinal uint64, rated bool) {
+	if event.Quiet {
+		return
 	}
+	event.ReplyItem = s.replyItem(&event.Update, ordinal)
+	event.Unrated = event.ReplyItem != "" && !rated
+}
+
+func (s *RelaySnapshot) replyItem(u *acpschema.SessionUpdate, ordinal uint64) string {
 	open := ""
 	if s.MessageStream != nil {
 		open = s.MessageStream.Open
@@ -190,13 +198,14 @@ func (s *RelaySnapshot) observeMessage(event *RelayObservationSessionUpdate, ord
 	if s.MessageStream == nil {
 		s.MessageStream = &MessageStream{}
 	}
-	stream, id := s.MessageStream, event.RatingItem
+	stream, id := s.MessageStream, event.ReplyItem
 	if id != stream.Open {
 		s.finishMessage()
 		stream.Open = id
 		stream.Position = MessagePosition{First: ordinal, Named: chunk.MessageID != nil}
 	}
-	if chunk.Content.Text != nil {
+	// Only rated text queues a rating (queueMessage).
+	if chunk.Content.Text != nil && !event.Unrated {
 		stream.Last, stream.AtMs = ordinal, at
 	}
 }
@@ -275,6 +284,11 @@ func (s *RelaySnapshot) queueMessage() {
 	id, revision := stream.Open, stream.Last
 	stream.Last = 0
 	defer s.pruneAnswerLatches()
+	// A relay restored without a history has no evidence to rate with until
+	// the daemon seeds one.
+	if s.AssessmentContext == nil {
+		return
+	}
 	history := *s.AssessmentContext
 	history.SetAsideThrough = nil
 	history = history.ReaderView()

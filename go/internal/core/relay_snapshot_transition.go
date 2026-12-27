@@ -48,7 +48,7 @@ func RelayObservationStateful(observation RelayObservation) (StatefulObservation
 		RelayObservationElicitationsCleared, RelayObservationClosing, RelayObservationClosed:
 		mutatesState = true
 	case RelayObservationSessionUpdate:
-		mutatesState = observation.ParkWork != nil || observation.RatingItem != "" ||
+		mutatesState = observation.ParkWork != nil || observation.ReplyItem != "" ||
 			(SessionUpdateChangesState(&observation.Update) && !observation.quietText())
 	case RelayObservationNativeAgent:
 		_, update := observation.Event.(NativeAgentEventUpdate)
