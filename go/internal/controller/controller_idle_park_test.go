@@ -66,6 +66,23 @@ func wakingTopLevelController(t *testing.T, root string) Controller {
 	return controller
 }
 
+// moveKeepDirReply is Git's reply to each of resolveMoveKeepDir's commands
+// for a session whose directory is the top level of the checkout /source.
+// The top level and the prefix are asked for in separate commands (#3297).
+func moveKeepDirReply(t *testing.T, command *core.CommandSpec) core.CommandOutput {
+	t.Helper()
+	if n := len(command.Args); n >= 2 && command.Args[n-2] == "rev-parse" {
+		switch command.Args[n-1] {
+		case "--show-toplevel":
+			return core.CommandOutput{Stdout: []byte("/source\n")}
+		case "--show-prefix":
+			return core.CommandOutput{Stdout: []byte("\n")}
+		}
+	}
+	t.Errorf("keep-directory lookup ran %q, want rev-parse --show-toplevel or --show-prefix", command.Args)
+	return core.CommandOutput{Status: 128, Stderr: []byte("unexpected keep-directory command")}
+}
+
 type topLevelWakeTarget struct {
 	*wakeTarget
 	started     bool
@@ -85,7 +102,7 @@ func (w *topLevelWakeTarget) Execute(command *core.CommandSpec) (core.CommandOut
 		return core.ProcessExecutor{}.Execute(command)
 	case "resolve checkout top level for session keep directory":
 		w.recordPurpose(command.Purpose)
-		return core.CommandOutput{Stdout: []byte("\n/source\n")}, nil
+		return moveKeepDirReply(w.t, command), nil
 	case "start detached Mjolnir worker":
 		if w.failCapture {
 			return core.CommandOutput{}, fmt.Errorf("injected parked capture start failure")
