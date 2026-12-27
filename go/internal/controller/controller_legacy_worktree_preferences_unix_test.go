@@ -104,8 +104,9 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 	}
 	legacy, sessionHead, snapshot := session("legacy-sess", base)
 	// resume restores an archive of snapshot that records origin as recorded
-	// into a fresh clone whose checkout is the given one.
-	resume := func(t *testing.T, name string, worktree core.ManagedWorktree, checkout string, recorded string, snapshot checkpoint.RepositorySnapshot) (string, *argvRecordingExecutor) {
+	// into a fresh clone whose checkout is the given one, and which then
+	// records origin as want.
+	resume := func(t *testing.T, name string, worktree core.ManagedWorktree, checkout string, recorded string, want string, snapshot checkpoint.RepositorySnapshot) (string, *argvRecordingExecutor) {
 		t.Helper()
 		snapshot.Metadata.Origin = recorded
 		path := filepath.Join(temp, name+".hel.zip")
@@ -137,8 +138,8 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 		if got := store.TestGit(clone.WorktreeRoot, []string{"branch", "--show-current"}); got != worktree.Branch {
 			t.Fatalf("branch = %q, want %q", got, worktree.Branch)
 		}
-		if got := store.TestGit(clone.WorktreeRoot, []string{"config", "--get", "remote.origin.url"}); got != recorded {
-			t.Fatalf("origin = %q, want %q", got, recorded)
+		if got := store.TestGit(clone.WorktreeRoot, []string{"config", "--get", "remote.origin.url"}); got != want {
+			t.Fatalf("origin = %q, want %q", got, want)
 		}
 		// Origin's whole history, with every object.
 		if got := store.TestGit(clone.WorktreeRoot, []string{"rev-parse", "--is-shallow-repository"}); got != "false" {
@@ -161,8 +162,9 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 		configure(checkout)
 		store.TestGit(checkout, []string{"remote", "set-url", "origin", alias})
 	}
-	// `git remote get-url` records the URL the rule makes; an older build
-	// recorded the alias, which git clone alone would take for a path.
+	// `git remote get-url` records the URL the rule makes, and the clone
+	// keeps the checkout's spelling, which its rules rewrite to it; an older
+	// build recorded the alias, which git clone alone would take for a path.
 	for name, reach := range map[string]struct {
 		checkout string
 		recorded string
@@ -175,7 +177,7 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 	} {
 		t.Run(name, func(t *testing.T) {
 			id := strings.ReplaceAll(name, " ", "-")
-			clone, executor := resume(t, id, legacy, reach.checkout, reach.recorded, snapshot)
+			clone, executor := resume(t, id, legacy, reach.checkout, reach.recorded, alias, snapshot)
 			if got := store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != sessionHead {
 				t.Fatalf("HEAD = %q, want %q", got, sessionHead)
 			}
@@ -205,6 +207,58 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 		})
 	}
 
+	// An origin recorded as the checkout's rules rewrote it, which a second
+	// rule rewrites again, comes from the checkout's own spelling, rewritten
+	// once as its fetches are, and the clone keeps that spelling.
+	t.Run("chained rules", func(t *testing.T) {
+		chained := filepath.Join(temp, "chained")
+		store.TestGit(temp, []string{"init", "-b", "main", chained})
+		primary := "ssh://primary.invalid" + temp + "/"
+		for _, setting := range [][]string{
+			{"url." + primary + ".insteadOf", "work:"},
+			{"url.ssh://mirror.invalid" + temp + "/mirror/.insteadOf", primary},
+			{"core.sshCommand", ssh},
+		} {
+			store.TestGit(chained, []string{"config", setting[0], setting[1]})
+		}
+		store.TestGit(chained, []string{"remote", "add", "origin", "work:origin.git"})
+		recorded := store.TestGit(chained, []string{"remote", "get-url", "origin"})
+		if recorded != primary+"origin.git" {
+			t.Fatalf("recorded origin = %q, want %q", recorded, primary+"origin.git")
+		}
+		clone, _ := resume(t, "chained-rules", legacy, chained, recorded, "work:origin.git", snapshot)
+		store.TestGit(source, []string{"commit", "--allow-empty", "-m", "later chained"})
+		later := store.TestGit(source, []string{"rev-parse", "HEAD"})
+		store.TestGit(source, []string{"push", "origin", "HEAD:main"})
+		store.TestGit(clone, []string{"fetch", "origin"})
+		if got := store.TestGit(clone, []string{"rev-parse", "refs/remotes/origin/main"}); got != later {
+			t.Fatalf("origin/main = %q, want %q", got, later)
+		}
+	})
+
+	// A configured origin with credentials is not taken in place of the
+	// recorded one, which would put them on a command line and in the clone.
+	t.Run("configured origin with credentials", func(t *testing.T) {
+		secret := filepath.Join(temp, "secret")
+		store.TestGit(temp, []string{"init", "-b", "main", secret})
+		store.TestGit(secret, []string{"config", "url.ssh://example.invalid" + temp + "/.insteadOf", "ssh://git:SECRET@alias.invalid" + temp + "/"})
+		store.TestGit(secret, []string{"config", "core.sshCommand", ssh})
+		store.TestGit(secret, []string{"remote", "add", "origin", "ssh://git:SECRET@alias.invalid" + temp + "/origin.git"})
+		recorded := core.RedactOriginCredentials(store.TestGit(secret, []string{"remote", "get-url", "origin"}))
+		if recorded != "ssh://example.invalid"+origin {
+			t.Fatalf("recorded origin = %q, want %q", recorded, "ssh://example.invalid"+origin)
+		}
+		_, executor := resume(t, "configured-origin-with-credentials", legacy, secret, recorded, recorded, snapshot)
+		for _, command := range executor.commands {
+			if command.Purpose == "preserve Git identity and local preferences" {
+				continue
+			}
+			if line := strings.Join(command.Args, " "); strings.Contains(line, "SECRET") {
+				t.Errorf("%s ran with a credential on its command line: %s", command.Purpose, line)
+			}
+		}
+	})
+
 	// A base that origin lacks comes from the checkout's branches with its
 	// descendants, here the start of the session's archive.
 	t.Run("base only in the checkout", func(t *testing.T) {
@@ -217,7 +271,7 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 		start := store.TestGit(local, []string{"rev-parse", "HEAD"})
 		worktree, head, snapshot := session("legacy-local", start)
 		snapshot.Metadata.BaseCommit = localBase
-		clone, _ := resume(t, "base-only-in-the-checkout", worktree, source, alias, snapshot)
+		clone, _ := resume(t, "base-only-in-the-checkout", worktree, source, alias, alias, snapshot)
 		if got := store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != head {
 			t.Fatalf("HEAD = %q, want %q", got, head)
 		}
@@ -240,7 +294,7 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 		"unopenable checkout": unopenable,
 	} {
 		t.Run(name, func(t *testing.T) {
-			clone, _ := resume(t, strings.ReplaceAll(name, " ", "-"), legacy, checkout, origin, snapshot)
+			clone, _ := resume(t, strings.ReplaceAll(name, " ", "-"), legacy, checkout, origin, origin, snapshot)
 			if got := store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != sessionHead {
 				t.Fatalf("HEAD = %q, want %q", got, sessionHead)
 			}
