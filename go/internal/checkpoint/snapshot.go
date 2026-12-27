@@ -1430,7 +1430,11 @@ func trackedStash(runner GitCommandRunner, checkout string, entry SnapshotStashE
 // readStash is the stash a snapshot records, newest first. A snapshot
 // records each message as JSON text, which cannot hold one that is not
 // UTF-8, so readStash refuses such entries and names each by the selector
-// Git lists it under and its commit.
+// Git lists it under and its commit. The repair it gives works for any
+// layout: a branch keeps the commit, and `git reflog delete` without
+// --updateref removes the reflog slot %gd names and leaves refs/stash where
+// it is, so a tip Git does not list stays and the other selectors printed,
+// being lower, stay valid.
 func readStash(runner GitCommandRunner, checkout string) ([]SnapshotStashEntry, error) {
 	named, err := namedStash(runner, checkout)
 	if err != nil {
@@ -1446,7 +1450,9 @@ func readStash(runner GitCommandRunner, checkout string) ([]SnapshotStashEntry, 
 	}
 	if len(invalid) > 0 {
 		return nil, fmt.Errorf("a snapshot cannot record stash messages that are not UTF-8: %s; "+
-			"drop those stash entries or store their commits again under UTF-8 messages", strings.Join(invalid, ", "))
+			"to go on, keep any of these commits you need with `git branch <name> <commit>`, "+
+			"then remove each entry, highest selector first, with `git reflog delete --rewrite 'refs/stash@{N}'`",
+			strings.Join(invalid, ", "))
 	}
 	return entries, nil
 }

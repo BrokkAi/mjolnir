@@ -1825,11 +1825,59 @@ func TestCaptureRefusesStashMessagesThatAreNotUTF8(t *testing.T) {
 		if strings.Contains(err.Error(), "stash@{1}") || strings.Contains(err.Error(), "stash@{3}") {
 			t.Fatalf("capture error names a UTF-8 entry: %v", err)
 		}
-		snapGit(r.checkout, "stash", "drop", "stash@{2}")
-		snapGit(r.checkout, "stash", "drop", "stash@{0}")
-		kept := snapMust(readStash(fileGit{}, r.checkout))
-		if got := snapMust(readStash(fileGit{}, r.restore(r.capture(CheckoutOwnershipManaged())))); len(kept) != 2 || !reflect.DeepEqual(got, kept) {
-			t.Fatalf("restored stash %+v != %+v", got, kept)
+	})
+	// The repair the refusal gives keeps every commit, whatever else the
+	// stash holds: a tip Git does not list, a commit in two entries, and an
+	// entry that names no commit, which Git skips in its selectors.
+	t.Run("repair", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		bad4 := latin1Stash(r, "oldest")
+		snapGit(r.checkout, "update-ref", "-m", "tree", "refs/stash", "HEAD^{tree}")
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("kept\n"), 0o644))
+		kept := snapGit(r.checkout, "stash", "create")
+		snapMustDo(storeStash(fileGit{}, r.checkout, kept, "kept"))
+		bad1 := latin1Stash(r, "repeated")
+		snapMustDo(storeStash(fileGit{}, r.checkout, bad1, "repeated"))
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("unlisted\n"), 0o644))
+		tip := snapGit(r.checkout, "stash", "create")
+		snapGit(r.checkout, "reset", "--hard", "--quiet")
+		snapMustDo(storeStash(fileGit{}, r.checkout, tip, "unlisted"))
+		snapGit(r.checkout, "reflog", "delete", "refs/stash@{0}")
+
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "refused"), anyConsent(), nil)
+		for _, text := range []string{"stash@{1} " + bad1 + " ", "stash@{4} " + bad4 + " ", "`git branch <name> <commit>`", "`git reflog delete --rewrite 'refs/stash@{N}'`"} {
+			if err == nil || !strings.Contains(err.Error(), text) {
+				t.Fatalf("capture error %v does not hold %q", err, text)
+			}
+		}
+		for _, text := range []string{"stash@{0}", "stash@{2}", "stash@{3}"} {
+			if strings.Contains(err.Error(), text) {
+				t.Fatalf("capture error names %s: %v", text, err)
+			}
+		}
+		snapGit(r.checkout, "branch", "keep-oldest", bad4)
+		snapGit(r.checkout, "branch", "keep-repeated", bad1)
+		snapGit(r.checkout, "reflog", "delete", "--rewrite", "refs/stash@{4}")
+		snapGit(r.checkout, "reflog", "delete", "--rewrite", "refs/stash@{1}")
+
+		if got := snapGit(r.checkout, "rev-parse", "refs/stash"); got != tip {
+			t.Fatalf("refs/stash moved to %s", got)
+		}
+		left := snapMust(readStash(fileGit{}, r.checkout))
+		if len(left) != 3 || left[0].Commit != tip || left[1] != (SnapshotStashEntry{Commit: bad1, Message: "repeated"}) ||
+			left[2] != (SnapshotStashEntry{Commit: kept, Message: "kept"}) {
+			t.Fatalf("stash after repair %+v", left)
+		}
+		snapshot := r.capture(CheckoutOwnershipManaged())
+		restored := r.restore(snapshot)
+		if got := snapMust(readStash(fileGit{}, restored)); !reflect.DeepEqual(got, left) {
+			t.Fatalf("restored stash %+v != %+v", got, left)
+		}
+		for branch, commit := range map[string]string{"keep-oldest": bad4, "keep-repeated": bad1} {
+			if got := snapGit(restored, "rev-parse", branch); got != commit {
+				t.Fatalf("restored %s names %s, not %s", branch, got, commit)
+			}
 		}
 	})
 	t.Run("raw launch", func(t *testing.T) {
