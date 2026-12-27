@@ -104,13 +104,16 @@ const (
 // logJobFailure is the one rule for the level of a dashboard job's failure
 // (AGENTS.md, Logging). A cancellation is expected, so it is never a WARN or
 // an ERROR; a cancelled save may still have been applied, so it is an INFO
-// that says so. A refused save has its answer, which the user is shown. A
-// failed read, or a failed attempt that will be tried again, is a WARN, and
-// an attempt failing again as the one before it did is a DEBUG. Any other
-// failed save leaves the change unconfirmed and nothing retries it, so it is
-// an ERROR.
+// that says so. A refused save, including one turned away during a daemon
+// handoff, has its answer, which the user is shown. A failed read, or a
+// failed attempt that will be tried again, is a WARN, and an attempt failing
+// again as the one before it did is a DEBUG. Any other failed save leaves
+// the change unconfirmed and nothing retries it, so it is an ERROR.
 func logJobFailure(operation string, effect jobEffect, err error) {
 	cancelled := errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)
+	// A daemon handing off to its replacement says it did not admit the
+	// request, as a refusal does; any other 503 leaves the outcome unknown.
+	var answer *client.HttpApiError
 	switch {
 	case err == nil:
 	case cancelled && effect == jobSaves:
@@ -123,7 +126,7 @@ func logJobFailure(operation string, effect jobEffect, err error) {
 		slog.Debug("dashboard save is still not confirmed; retrying", "operation", operation, "error", err.Error())
 	case effect == jobRetriedSave:
 		slog.Warn("dashboard save was not confirmed; retrying", "operation", operation, "error", err.Error())
-	case client.IsConfirmedRefusal(err):
+	case client.IsConfirmedRefusal(err) || (errors.As(err, &answer) && answer.IsHandoff()):
 		slog.Debug("dashboard save was refused", "operation", operation, "error", err.Error())
 	default:
 		slog.Error("dashboard save was not confirmed", "operation", operation, "error", err.Error())

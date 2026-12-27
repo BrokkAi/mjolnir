@@ -1038,6 +1038,7 @@ func lifecycleSession(id, workspaceID string, state core.SessionState) core.Sess
 // logged at INFO.
 func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 	unconfirmed := client.DeliveryUnconfirmedCode
+	handoff := "daemon_handoff"
 	internal := &client.HttpApiError{Status: http.StatusInternalServerError, Message: "internal failure"}
 	type outcome uint8
 	const (
@@ -1053,6 +1054,9 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 		{&client.HttpApiError{Status: http.StatusConflict, Message: "open sessions"}, refused},
 		{&client.HttpApiError{Status: http.StatusForbidden, Message: "not allowed"}, refused},
 		{&client.HttpApiError{Status: http.StatusConflict, Code: &unconfirmed}, lost},
+		// The daemon is handing off to its replacement and did not admit it.
+		{&client.HttpApiError{Status: http.StatusServiceUnavailable, Code: &handoff, Message: "the daemon is being replaced"}, refused},
+		{&client.HttpApiError{Status: http.StatusServiceUnavailable, Message: "503 Service Unavailable"}, lost},
 		{internal, lost},
 		// The SSH proxy lost the daemon after it sent the request.
 		{&client.HttpApiError{Status: http.StatusBadGateway, Message: "502 Bad Gateway"}, lost},
