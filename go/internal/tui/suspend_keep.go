@@ -10,6 +10,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -153,7 +154,7 @@ func (b *keepBrowser) apply(page wiretypes.SessionListing, err error) {
 	b.stop()
 	l := b.current()
 	if err != nil {
-		l.failure = err.Error()
+		l.failure = client.FailureText(err)
 		return
 	}
 	// A changing directory can repeat entries. Advance past every returned

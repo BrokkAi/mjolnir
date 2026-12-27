@@ -289,9 +289,10 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 		// directory waits for the next container, so this save is written at
 		// once, with the dialog's suggestions.
 		other := t.TempDir()
+		must(store.RememberMountSources("local", []core.AdditionalMount{{Source: "/srv/old"}, {Source: "/srv/newer"}}))
 		newer := core.ContainerSettingsChange{
-			Mounts:       []core.AdditionalMount{{Source: other, Destination: "/mnt/other", Access: core.MountAccessCow}},
-			MountHistory: &[]string{"/srv/newer"},
+			Mounts:                []core.AdditionalMount{{Source: other, Destination: "/mnt/other", Access: core.MountAccessCow}},
+			ForgottenMountSources: []string{"/srv/old"},
 		}
 		if _, replaces, err := state.SetContainerSettings(ctx, id, newer); err != nil || replaces {
 			t.Fatalf("the overlapping save: replaces %v, %v", replaces, err)

@@ -3846,10 +3846,7 @@ type ValidatedContainerSettings struct {
 // change once the write is submitted.
 func (s ValidatedContainerSettings) clone() ValidatedContainerSettings {
 	s.Change.Mounts = slices.Clone(s.Change.Mounts)
-	if s.Change.MountHistory != nil {
-		history := slices.Clone(*s.Change.MountHistory)
-		s.Change.MountHistory = &history
-	}
+	s.Change.ForgottenMountSources = slices.Clone(s.Change.ForgottenMountSources)
 	s.Baseline.Mounts = slices.Clone(s.Baseline.Mounts)
 	return s
 }
@@ -3858,32 +3855,22 @@ func (s ValidatedContainerSettings) clone() ValidatedContainerSettings {
 // suggestions within tx when record still matches the baseline they were
 // validated against. It is the one write of validated settings, for a save
 // and for an upgrade that applies them.
-func writeValidatedContainerSettings(tx *Transaction, record *core.SessionRecord, settings *ValidatedContainerSettings, updatedAt string) error {
+func writeValidatedContainerSettings(tx *Transaction, record *core.SessionRecord, settings *ValidatedContainerSettings, updatedAt string) ([]string, error) {
 	if err := requireContainerSettingsBaseline(record, settings.Baseline); err != nil {
-		return err
+		return nil, err
 	}
 	if err := writeContainerSettings(tx, record.ID, settings.Change.ResourceAllocation, settings.Change.Mounts, updatedAt); err != nil {
-		return err
+		return nil, err
 	}
-	if settings.MountHistoryHost == nil {
-		return nil
+	if settings.MountHistoryHost == nil || (len(settings.Change.Mounts) == 0 && len(settings.Change.ForgottenMountSources) == 0) {
+		return nil, nil
 	}
 	host := *settings.MountHistoryHost
-	// The dialog owns the suggestion list, so forgetting a directory there
-	// has to survive the mounts being remembered right after.
-	if settings.Change.MountHistory != nil {
-		if err := writeMountHistory(tx, host, *settings.Change.MountHistory); err != nil {
-			return err
-		}
-	}
-	if len(settings.Change.Mounts) == 0 {
-		return nil
-	}
 	sources := make([]string, 0, len(settings.Change.Mounts))
 	for _, mount := range settings.Change.Mounts {
 		sources = append(sources, mount.Source)
 	}
-	return rememberSourcesIn(tx, host, sources)
+	return rememberSourcesIn(tx, host, sources, settings.Change.ForgottenMountSources)
 }
 
 // requireContainerSettingsBaseline refuses a write whose validation read a
@@ -3904,46 +3891,47 @@ func requireContainerSettingsBaseline(record *core.SessionRecord, baseline Conta
 // row owns is left to its own writer. A nil allocation clears the size
 // override. It refuses when the record no longer matches the baseline the
 // settings were validated against.
-func SetSessionContainerSettings(sessionID string, settings ValidatedContainerSettings, updatedAt string) error {
+// It returns the written mount history, or nil when history was untouched.
+func SetSessionContainerSettings(sessionID string, settings ValidatedContainerSettings, updatedAt string) ([]string, error) {
 	settings = settings.clone()
-	_, err := submitDatabaseWrite("set_session_container_settings", func(*Connection) (unitResult, error) {
-		return unitResult{}, setSessionContainerSettingsTo(DatabasePath(), sessionID, &settings, updatedAt)
+	return submitDatabaseWrite("set_session_container_settings", func(*Connection) ([]string, error) {
+		return setSessionContainerSettingsTo(DatabasePath(), sessionID, &settings, updatedAt)
 	})
-	return err
 }
 
-func setSessionContainerSettingsTo(path string, sessionID string, settings *ValidatedContainerSettings, updatedAt string) error {
+func setSessionContainerSettingsTo(path string, sessionID string, settings *ValidatedContainerSettings, updatedAt string) ([]string, error) {
 	if isRustBlank(updatedAt) {
-		return errors.New("session update timestamp is empty")
+		return nil, errors.New("session update timestamp is empty")
 	}
 	connection, err := open(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer connection.Close()
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer tx.Rollback()
 	var restarting bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM session_restart_intents WHERE session_id = ?1)", sessionID).Scan(&restarting); err != nil {
-		return err
+		return nil, err
 	}
 	if restarting {
-		return core.RefusalPreconditionf("finish Restart or suspend the session before changing container settings")
+		return nil, core.RefusalPreconditionf("finish Restart or suspend the session before changing container settings")
 	}
 	record, err := loadSessionWith(tx, sessionID, sessionsRootFor(path))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if record == nil {
-		return fmt.Errorf("unknown session %s", sessionID)
+		return nil, fmt.Errorf("unknown session %s", sessionID)
 	}
-	if err := writeValidatedContainerSettings(tx, record, settings, updatedAt); err != nil {
-		return err
+	history, err := writeValidatedContainerSettings(tx, record, settings, updatedAt)
+	if err != nil {
+		return nil, err
 	}
-	return tx.Commit()
+	return history, tx.Commit()
 }
 
 func writeContainerSettings(tx *Transaction, sessionID string, allocation core.SessionResourceAllocation, mounts []core.AdditionalMount, updatedAt string) error {

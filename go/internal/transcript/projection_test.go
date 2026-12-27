@@ -4648,7 +4648,7 @@ func TestCommandQueuedRecordsAcceptanceIdentity(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := []core.MaterializedAcceptedCommand{{CommandID: "command", AcceptedOrdinal: event.Ordinal, CommandDigest: digest}}
+		want := []core.MaterializedAcceptedCommand{{CommandID: "command", AcceptedOrdinal: event.Ordinal, CommandDigest: digest, Kind: core.RelayCommandKindOf(command)}}
 		if !reflect.DeepEqual(projected.Mutation.AcceptedCommands, want) {
 			t.Fatalf("%T: got %#v, want %#v", command, projected.Mutation.AcceptedCommands, want)
 		}

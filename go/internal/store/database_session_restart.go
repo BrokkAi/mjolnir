@@ -273,7 +273,7 @@ func beginSessionRestartWith(sessionID, operationID string, cancelled *atomic.Bo
 			return SessionRestartIntent{}, core.OperationCancelled("Restart was cancelled before its durable intent was recorded")
 		}
 		if settings != nil {
-			if err := writeValidatedContainerSettings(tx, record, settings, sessionRestartNow()); err != nil {
+			if _, err := writeValidatedContainerSettings(tx, record, settings, sessionRestartNow()); err != nil {
 				return SessionRestartIntent{}, err
 			}
 		}

@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -29,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -531,7 +534,7 @@ func TestPendingCreationPreflightKeepsBackAndCancelLiveAndIgnoresLateResults(t *
 		dashboard.BeginRemoteSessionPreflight(generation)
 		projectWizard(dashboard).form.Focus(control)
 		readyKey(dashboard, key(tea.KeyEnter))
-		dashboard.ApplyRemoteSessionPreflight(generation, nil, errors.New("late failure"))
+		dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("late failure"))
 		switch control {
 		case WizardControlBack:
 			wizard := projectWizard(dashboard)
@@ -573,7 +576,7 @@ func TestIsolatedCreationRunsOneCheckAtATimeAndRetriesAfterFailure(t *testing.T)
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
 
 	generation := dashboard.SessionPreflightGeneration()
-	dashboard.ApplyRemoteSessionPreflight(generation, nil, errors.New("remote unavailable"))
+	dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("remote unavailable"))
 	if check, ok := dashboard.TakePrerequisiteCheck(); ok {
 		t.Fatalf("a failed check waits for Retry: %s", wzDebug(check))
 	}
@@ -584,6 +587,64 @@ func TestIsolatedCreationRunsOneCheckAtATimeAndRetriesAfterFailure(t *testing.T)
 	retried, ok := dashboard.TakePrerequisiteCheck()
 	if !ok || !wzEqual(retried, originalCheck) {
 		t.Fatalf("Retry starts the same check again: %s", wzDebug(retried))
+	}
+}
+
+// The review and the launch screen show the daemon's refusal of the creation
+// check as the daemon wrote it, without its HTTP status, and say
+// "Prerequisite check failed:" once, only in front of a check that failed or
+// was not answered.
+func TestACreationCheckTheDaemonRefusedIsShownAsTheDaemonWroteIt(t *testing.T) {
+	unconfirmed := client.DeliveryUnconfirmedCode
+	encoded := func(err error) *server.Response { return server.ErrorResponse(t.Context(), err) }
+	precondition := core.RefusalPreconditionf("Profile %s is disabled; enable it in Settings or choose another profile.", "codex")
+	for _, test := range []struct {
+		name    string
+		answer  *server.Response
+		refused string
+	}{
+		{name: "unusable request", answer: encoded(core.RefusalUnusable("no enabled profile is configured")), refused: "no enabled profile is configured"},
+		{name: "refused", answer: encoded(precondition), refused: precondition.Error()},
+		{name: "check failed", answer: server.NewApiFailure(http.StatusServiceUnavailable, "the controller could not check this project").IntoResponse()},
+		{name: "delivery unconfirmed", answer: server.NewApiFailure(http.StatusConflict, "the daemon could not confirm delivery").WithCode(&unconfirmed).IntoResponse()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { test.answer.Send(w) }))
+			defer daemon.Close()
+			api, err := client.NewHttpDaemonClient(daemon.URL, "refusal-test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, answered := api.PreflightNewSession(t.Context(), &client.NewSessionPreflightRequest{})
+			if answered == nil {
+				t.Fatal("the daemon's failure reached the client as a success")
+			}
+			want := test.refused
+			if want == "" {
+				want = "Prerequisite check failed: " + answered.Error()
+			}
+
+			dashboard := wzNewDashboard(config(), core.NewStateState())
+			readyOpenNewWizard(dashboard)
+			for range 3 {
+				readyKey(dashboard, key(tea.KeyEnter))
+			}
+			if check, ok := dashboard.TakePrerequisiteCheck(); !ok || !isPreflightCreateSession(check) {
+				t.Fatalf("the review did not ask for its creation check: %s", wzDebug(check))
+			}
+			failure := PrerequisiteFailure(answered)
+			dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), nil, &failure)
+			terminal := newWizardsTerminal(200, 30)
+			terminal.draw(dashboard)
+			review := wzModalText(terminal.lines(), "New session")
+			wzContains(t, review, want)
+			if strings.Count(review, "Prerequisite check failed") > 1 || (test.refused != "" && strings.Contains(review, "Prerequisite check failed")) {
+				t.Errorf("daemon answer %q: review says\n%s", answered.Error(), review)
+			}
+			if launch, _ := newWizard(dashboard).LaunchError(); launch != want {
+				t.Errorf("daemon answer %q: launch screen %q, want %q", answered.Error(), launch, want)
+			}
+		})
 	}
 }
 
@@ -3066,6 +3127,31 @@ func rawConversionPreview() core.RawConversionPreview {
 	}
 }
 
+// wzModalText is the body of the modal whose title contains title, its rows
+// joined and their whitespace runs collapsed to single spaces, so a sentence
+// the modal wraps reads as one.
+func wzModalText(lines []string, title string) string {
+	var body []string
+	left, right := -1, -1
+	for _, line := range lines {
+		cells := []rune(line)
+		if left < 0 {
+			at := strings.Index(line, title)
+			if at < 0 {
+				continue
+			}
+			left = len([]rune(line[:strings.LastIndex(line[:at], "╭")]))
+			right = left + slices.Index(cells[left:], '╮')
+			continue
+		}
+		if right >= len(cells) || cells[left] == '╰' {
+			break
+		}
+		body = append(body, string(cells[left+1:right]))
+	}
+	return wzSpacedText(body)
+}
+
 // wzSpacedText is the lines joined and their whitespace runs collapsed to
 // single spaces.
 func wzSpacedText(lines []string) string {
@@ -4134,7 +4220,7 @@ func TestAMovePreparationReachesACoveredReview(t *testing.T) {
 		coverWizard(dashboard)
 		applied := false
 		if failed {
-			applied = dashboard.SetMovePreparationFailed("session-1", requestID, "destination is unavailable")
+			applied = dashboard.SetMovePreparationFailed("session-1", requestID, errors.New("destination is unavailable"))
 		} else {
 			applied = dashboard.ApplyMovePreparation(requestID, movePreparation())
 		}
@@ -5303,7 +5389,7 @@ func wzPreparationRequest(t testing.TB, action DashboardAction, context string) 
 func TestFailedMovePreparationStaysVisibleAndRetryRequestsPreparation(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	requestID := openMoveReview(t, dashboard)
-	if !dashboard.SetMovePreparationFailed("session-1", requestID, "destination is unavailable") {
+	if !dashboard.SetMovePreparationFailed("session-1", requestID, errors.New("destination is unavailable")) {
 		t.Fatal("the failure applies")
 	}
 
@@ -5314,7 +5400,7 @@ func TestFailedMovePreparationStaysVisibleAndRetryRequestsPreparation(t *testing
 	if mode.preparing || mode.preparation != nil {
 		t.Fatal("the failed preparation is neither running nor ready")
 	}
-	if mode.preparationError != PreparationIssueFailed("destination is unavailable") {
+	if mode.preparationError != PreparationIssueFailed("Move preparation failed: destination is unavailable") {
 		t.Fatalf("error %v", mode.preparationError)
 	}
 
@@ -5408,7 +5494,7 @@ func TestStaleMovePreparationIsIgnoredAfterCancelAndReopen(t *testing.T) {
 	if dashboard.ApplyMovePreparation(oldRequestID, preparation) {
 		t.Fatal("a cancelled move's preparation was applied")
 	}
-	if dashboard.SetMovePreparationFailed("session-1", oldRequestID, "late failure") {
+	if dashboard.SetMovePreparationFailed("session-1", oldRequestID, errors.New("late failure")) {
 		t.Fatal("a cancelled move's failure was applied")
 	}
 
@@ -11119,5 +11205,46 @@ func TestMoveProviderChangedReopensOnlySameSourceWithoutModal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWizardDaemonFailureText(t *testing.T) {
+	for _, tc := range []struct {
+		err     error
+		want    string
+		refused bool
+	}{
+		{&client.HttpApiError{Status: 409, Message: "Choose another."}, "Choose another.", true},
+		{errors.New("offline"), "offline", false},
+	} {
+		check := func(view, prefix string) {
+			t.Helper()
+			want := prefix + tc.want
+			if tc.refused {
+				want = tc.want
+				if strings.Contains(view, prefix) {
+					t.Errorf("unexpected %q before refusal:\n%s", prefix, view)
+				}
+			}
+			if !strings.Contains(view, want) || strings.Contains(view, "HTTP 409") {
+				t.Errorf("want %q:\n%s", want, view)
+			}
+		}
+
+		d := dashboardWithSession(runningSession())
+		request := openMoveReview(t, d)
+		d.SetMovePreparationFailed("session-1", request, tc.err)
+		check(strings.Join(capturedDrawn(d, 140, 40), "\n"), "Move preparation failed: ")
+
+		d = museAutoReview(t, "pair", nil)
+		action, _ := d.TakePrerequisiteCheck()
+		d.ApplyProviderProfileSelection(action.(DashboardActionSelectProviderProfile).Generation, "", tc.err)
+		check(museReviewText(d), "Could not select profile: ")
+
+		d = dashboardAtLocalProjectStep("/work/newer")
+		typeSource(d, "/work/newer")
+		readyKey(d, key(tea.KeyEnter))
+		d.ApplyProjectDirectoryValidation(newWizard(d).projectDirectory.String(), tc.err)
+		wzContains(t, strings.Join(capturedDrawn(d, 140, 40), "\n"), "Error: "+tc.want)
 	}
 }

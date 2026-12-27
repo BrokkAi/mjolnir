@@ -5,6 +5,7 @@
 package checkpoint
 
 import (
+	"bytes"
 	"fmt"
 	"io"
 	"os"
@@ -724,4 +725,242 @@ func TestRelinkWorktreesThroughSymlinkedParent(t *testing.T) {
 	snapMustDo(os.Rename(live, moved))
 	snapMustDo(RelinkWorktrees(fileGit{}, r.checkout, live, moved, []string{""}))
 	snapGit(moved, "status", "--porcelain")
+}
+
+// inPlaceRestoreCase sets up one case of the in-place restore tests below in
+// checkout, whose two nested worktrees, A at .mj/lanes/a on branch lane and
+// B at sub/b, were captured and are registered in repository. It returns
+// what to check after the restore.
+func inPlaceRestoreCase(t *testing.T, repository, checkout, temp, name string) func(error) {
+	t.Helper()
+	a, b := filepath.Join(checkout, ".mj", "lanes", "a"), filepath.Join(checkout, "sub", "b")
+	gitDirOf := func(path string) string {
+		return gitLine(path, "rev-parse", "--path-format=absolute", "--git-dir")
+	}
+	aAdmin, bAdmin := gitDirOf(a), gitDirOf(b)
+	// The registration of another worktree of the repository, with its
+	// gitdir file as it was.
+	kept := func(admin string) func() {
+		gitdir := checkpointReadFile(t, filepath.Join(admin, "gitdir"))
+		return func() {
+			if got := checkpointReadFile(t, filepath.Join(admin, "gitdir")); !bytes.Equal(got, gitdir) {
+				t.Fatalf("%s/gitdir = %q, want %q", admin, got, gitdir)
+			}
+		}
+	}
+	// A missing worktree at the same path below the folder outside names.
+	sibling := func(outside string) (string, func()) {
+		path := filepath.Join(outside, "lanes", "a")
+		gitLine(repository, "worktree", "add", "--detach", path)
+		admin := gitDirOf(path)
+		checkpointNoError(t, os.RemoveAll(path))
+		return admin, kept(admin)
+	}
+	commit := func(paths ...string) {
+		gitLine(checkout, append([]string{"add", "--"}, paths...)...)
+		gitLine(checkout, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "seed")
+	}
+	gitLine(checkout, "checkout", "-q", "-b", "seed")
+	restored := func(err error) {
+		checkpointNoError(t, err)
+		gitLine(repository, "worktree", "prune")
+		if got := gitLine(a, "branch", "--show-current"); got != "lane" {
+			t.Fatalf("restored branch = %q", got)
+		}
+		gitLine(b, "rev-parse", "--git-dir")
+	}
+	refused := func(err error, want string) {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected an error naming %q, got %v", want, err)
+		}
+	}
+	outside := filepath.Join(temp, "outside")
+	switch name {
+	case "tracked file":
+		// No folder above A to look into.
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		checkpointWriteFile(t, filepath.Join(checkout, ".mj"), []byte("a file\n"))
+		commit(".mj")
+		return restored
+	case "tracked link", "untracked link":
+		// The checkout replaces the tracked link; the untracked one stays,
+		// and A is not added through it.
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		_, siblingKept := sibling(outside)
+		checkpointNoError(t, os.Symlink(outside, filepath.Join(checkout, ".mj")))
+		if name == "tracked link" {
+			commit(".mj")
+			return func(err error) { siblingKept(); restored(err) }
+		}
+		return func(err error) { siblingKept(); refused(err, "traverses a symlink") }
+	case "alias registration":
+		// Another missing worktree, whose folder above is now a link to the
+		// folder above A, names a different path and is not A's.
+		checkpointNoError(t, os.RemoveAll(a))
+		checkpointNoError(t, os.RemoveAll(b))
+		alias := filepath.Join(temp, "alias")
+		aliasAdmin, aliasKept := sibling(alias)
+		modules := filepath.Join(aliasAdmin, "modules")
+		checkpointMkdirAll(t, modules)
+		checkpointNoError(t, os.RemoveAll(alias))
+		checkpointNoError(t, os.Symlink(filepath.Join(checkout, ".mj"), alias))
+		return func(err error) {
+			aliasKept()
+			if !checkpointExists(modules) {
+				t.Fatalf("%s was removed", modules)
+			}
+			// Git itself finds that registration at A's path through the
+			// link and refuses to add A there, which the restore reports.
+			if err != nil && strings.Contains(err.Error(), modules) {
+				t.Fatalf("refused for another worktree's submodules: %v", err)
+			}
+		}
+	case "live behind a link":
+		// A is still there, reached through a link where its folder was.
+		moved := filepath.Join(temp, "moved")
+		checkpointNoError(t, os.Rename(filepath.Join(checkout, ".mj"), moved))
+		checkpointNoError(t, os.Symlink(moved, filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		aKept := kept(aAdmin)
+		return func(err error) {
+			refused(err, "traverses a symlink")
+			aKept()
+			gitLine(filepath.Join(moved, "lanes", "a"), "rev-parse", "--git-dir")
+		}
+	case "tracked link loop":
+		// A link to itself above A reaches nothing, and the checkout
+		// replaces it.
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		checkpointNoError(t, os.Symlink(".mj", filepath.Join(checkout, ".mj")))
+		commit(".mj")
+		return restored
+	case "foreign file behind a tracked link", "foreign folder behind a tracked link":
+		// The link leads to another repository's checkout at A's path: a
+		// .git is there, but not A's, so A's registration is stale.
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		foreign := filepath.Join(outside, "lanes", "a")
+		if name == "foreign folder behind a tracked link" {
+			checkpointMkdirAll(t, foreign)
+			gitLine(foreign, "init", "-q")
+		} else {
+			other := filepath.Join(temp, "other")
+			checkpointMkdirAll(t, other)
+			gitLine(other, "init", "-q")
+			gitLine(other, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "other")
+			gitLine(other, "worktree", "add", "-q", "--detach", foreign)
+		}
+		checkpointNoError(t, os.Symlink(outside, filepath.Join(checkout, ".mj")))
+		commit(".mj")
+		return func(err error) {
+			restored(err)
+			if got := registrationsAt(t, checkout, a); len(got) != 1 {
+				t.Fatalf("registrations at %s = %q", a, got)
+			}
+			gitLine(foreign, "rev-parse", "--git-dir")
+		}
+	case "live behind a tracked link", "relative live behind a tracked link":
+		// A is still there, reached only through a tracked link that the
+		// checkout replaces: its registration stays, and A is not added
+		// again beside it.
+		moved := filepath.Join(temp, "moved")
+		checkpointNoError(t, os.Rename(filepath.Join(checkout, ".mj"), moved))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		if name == "relative live behind a tracked link" {
+			// Relative to where A now is, as the system resolves it.
+			from := checkpointMust(filepath.EvalSymlinks(filepath.Join(moved, "lanes", "a")))(t)
+			to := checkpointMust(filepath.EvalSymlinks(aAdmin))(t)
+			pointer := checkpointMust(filepath.Rel(from, to))(t)
+			checkpointWriteFile(t, filepath.Join(from, ".git"), []byte("gitdir: "+pointer+"\n"))
+		}
+		checkpointNoError(t, os.Symlink(moved, filepath.Join(checkout, ".mj")))
+		commit(".mj")
+		aKept := kept(aAdmin)
+		return func(err error) {
+			refused(err, "is still registered")
+			aKept()
+			gitLine(filepath.Join(moved, "lanes", "a"), "rev-parse", "--git-dir")
+		}
+	case "submodules below a tracked link":
+		// B's registration holds submodule repositories: the restore refuses
+		// before it changes anything, A's registration and the checkout's
+		// HEAD included.
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		modules := filepath.Join(bAdmin, "modules")
+		checkpointMkdirAll(t, modules)
+		checkpointMkdirAll(t, outside)
+		checkpointNoError(t, os.Symlink(outside, filepath.Join(checkout, "sub")))
+		commit("sub")
+		aKept := kept(aAdmin)
+		return func(err error) {
+			refused(err, modules)
+			aKept()
+			if got := gitLine(checkout, "symbolic-ref", "HEAD"); got != "refs/heads/seed" {
+				t.Fatalf("HEAD = %s after the refusal", got)
+			}
+		}
+	}
+	t.Fatalf("unknown case %s", name)
+	return nil
+}
+
+var inPlaceRestoreCases = []string{
+	"tracked file", "tracked link", "tracked link loop", "untracked link", "alias registration", "live behind a link",
+	"foreign file behind a tracked link", "foreign folder behind a tracked link",
+	"live behind a tracked link", "relative live behind a tracked link", "submodules below a tracked link",
+}
+
+// The stale registrations are removed before the checkout is restored, when
+// what stands above a nested worktree's path may still be what the checkout
+// replaces. They are matched by the path their gitdir file names, as Git
+// matches a duplicate, and never through a link, so a link cannot make
+// another worktree's registration match, and a refusal comes before any
+// change (#3264).
+func TestAnInPlaceLegacyRestoreReplacesStaleRegistrationsBelowWhatTheCheckoutReplaces(t *testing.T) {
+	t.Parallel()
+	for _, name := range inPlaceRestoreCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			temp := t.TempDir()
+			spec, _ := checkpointFixture(t, temp)
+			repo := filepath.Join(spec.WorkspaceRoot, "app")
+			gitLine(repo, "worktree", "add", "-b", "lane", filepath.Join(repo, ".mj", "lanes", "a"))
+			gitLine(repo, "worktree", "add", "--detach", filepath.Join(repo, "sub", "b"))
+			snapshot := checkpointMust(CollectGitSnapshot(SystemGit{}, repo, &GitCollectionSpec{
+				ID: "repo", RelativeDestination: "app", History: GitHistoryModeNoBundle{},
+			}))(t)
+			if len(snapshot.LinkedWorktrees) != 2 {
+				t.Fatalf("captured worktrees = %d", len(snapshot.LinkedWorktrees))
+			}
+			check := inPlaceRestoreCase(t, repo, repo, temp, name)
+			check(RestoreGitSnapshot(SystemGit{}, repo, &snapshot))
+		})
+	}
+}
+
+// TestAnInPlaceLegacyRestoreReplacesStaleRegistrationsBelowWhatTheCheckoutReplaces
+// for an origin-delta snapshot.
+func TestAnInPlaceSnapshotRestoreReplacesStaleRegistrationsBelowWhatTheCheckoutReplaces(t *testing.T) {
+	t.Parallel()
+	for _, name := range inPlaceRestoreCases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			root := filepath.Join(r.temp, "root")
+			snapGit(r.checkout, "worktree", "add", "-b", "managed", root)
+			snapGit(root, "worktree", "add", "-b", "lane", filepath.Join(root, ".mj", "lanes", "a"))
+			snapGit(root, "worktree", "add", "--detach", filepath.Join(root, "sub", "b"))
+			snapshot := snapMust(CaptureWorkspaceSnapshot(fileGit{}, root, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil))
+			if len(snapshot.Metadata.Worktrees) != 2 {
+				t.Fatalf("captured worktrees = %d", len(snapshot.Metadata.Worktrees))
+			}
+			check := inPlaceRestoreCase(t, r.checkout, root, r.temp, name)
+			_, err := RestoreWorkspaceSnapshot(fileGit{}, snapshot, root)
+			check(err)
+		})
+	}
 }

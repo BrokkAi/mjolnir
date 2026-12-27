@@ -21,8 +21,9 @@ func TestContainerSettingsWriteOverridesMountsAndRememberedSources(t *testing.T)
 	record := session("session-1", "project-1")
 	dtOK(t, SaveSessionTo(database, &record))
 	host := "local"
+	dtOK(t, rememberSources(database, host, []string{"/host/datasets", "/host/models"}))
 
-	dtOK(t, setSessionContainerSettingsTo(
+	dtMust(setSessionContainerSettingsTo(
 		database,
 		"session-1",
 		&ValidatedContainerSettings{
@@ -33,9 +34,7 @@ func TestContainerSettingsWriteOverridesMountsAndRememberedSources(t *testing.T)
 					Destination: "/mnt/models",
 					Access:      core.MountAccessRo,
 				}},
-				// The dialog's edited list replaces the suggestions before the
-				// attached directory is remembered at their front.
-				MountHistory: &[]string{"/host/datasets", "/host/models"},
+				ForgottenMountSources: []string{"/host/models"},
 			},
 			Baseline:         ContainerSettingsBaselineOf(&record),
 			MountHistoryHost: &host,
@@ -108,7 +107,7 @@ func TestLifecycleSavePreservesContainerSettingsAndMounts(t *testing.T) {
 
 	// A read-only mount proves the flag survives a stale lifecycle save too.
 	attached := core.AdditionalMount{Source: "/host/models", Destination: "/mnt/models", Access: core.MountAccessRo}
-	dtOK(t, setSessionContainerSettingsTo(
+	dtMust(setSessionContainerSettingsTo(
 		database,
 		"session-1",
 		&ValidatedContainerSettings{
@@ -398,7 +397,7 @@ func TestCheckpointedSavePreservesContainerSettingsAndMounts(t *testing.T) {
 	dtOK(t, SaveSessionTo(database, &stale))
 
 	attached := core.AdditionalMount{Source: "/host/models", Destination: "/mnt/models", Access: core.MountAccessRo}
-	dtOK(t, setSessionContainerSettingsTo(
+	dtMust(setSessionContainerSettingsTo(
 		database,
 		"session-1",
 		&ValidatedContainerSettings{
@@ -802,7 +801,7 @@ func TestContainerSettingsStoreLegacyDirectory(t *testing.T) {
 	record := session("session-1", "project-1")
 	record.AdditionalMounts = []core.AdditionalMount{{Source: "/host/a,b", Destination: "/mnt/a", Access: core.MountAccessRo}}
 	dtOK(t, SaveSessionTo(database, &record))
-	dtOK(t, setSessionContainerSettingsTo(database, record.ID, &ValidatedContainerSettings{
+	dtMust(setSessionContainerSettingsTo(database, record.ID, &ValidatedContainerSettings{
 		Change:   core.ContainerSettingsChange{ResourceAllocation: dtContainerAllocation(6, 12<<30), Mounts: record.AdditionalMounts},
 		Baseline: ContainerSettingsBaselineOf(&record),
 	}, "2026-08-13T00:00:00Z"))
@@ -863,5 +862,30 @@ func TestMissingTargetOnErrorOnlyRecordsPlacementLoss(t *testing.T) {
 		}
 		dtEqual(t, read(id), before)
 		dtEqual(t, events(), count)
+	}
+}
+
+// A save forgets only what the editor removed: a source remembered after the
+// editor read the history survives it (#3285).
+func TestContainerSettingsMergeCurrentHistory(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		forgotten, want []string
+	}{
+		{"forget", []string{"/a"}, []string{"/c", "/b"}},
+		{"resize", nil, []string{"/c", "/a", "/b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			database := dtDatabase(t, "hel.sqlite3")
+			record := session("session-1", "project-1")
+			dtOK(t, SaveSessionTo(database, &record))
+			host := "local"
+			dtOK(t, rememberSources(database, host, []string{"/a", "/b"}))
+			settings := ValidatedContainerSettings{Baseline: ContainerSettingsBaselineOf(&record), MountHistoryHost: &host, Change: core.ContainerSettingsChange{ResourceAllocation: dtContainerAllocation(6, 12<<30), ForgottenMountSources: tc.forgotten}}
+			dtOK(t, rememberSources(database, host, []string{"/c"}))
+			dtMust(setSessionContainerSettingsTo(database, record.ID, &settings, "2026-08-13T00:00:00Z"))
+			state := dtMust(LoadStateFrom(database))
+			dtEqual(t, *state.MountHistory.Index(host), tc.want)
+		})
 	}
 }

@@ -301,8 +301,28 @@ func ClipCatchUpPage(page RelayEventPage, previous *core.RelayCursor, frontier *
 		if through.Ordinal == frontier.Ordinal && through != *frontier {
 			return RelayEventPage{}, errors.New("relay catch-up page digest differs from its fixed frontier")
 		}
+		events := page.Events
+		if through.Ordinal < frontier.Ordinal {
+			// The page ended short of the frontier, because the next event
+			// did not fit or could not be read, so it can end between an event
+			// and the mode restatements committed with it. Leave that group to
+			// the next page: the nearest safe cut is at most
+			// len(core.SessionModeKeys) events back. The frontier is a commit
+			// boundary, so a page that reaches it keeps everything. A page that
+			// is one such group keeps it, so catch-up always advances; it is
+			// whole, because an event (at most core.RelayEventByteBudget) and
+			// its restatements always fit in a core.RelayReplayByteBudget page.
+			cut := len(events)
+			for cut > 0 && !core.RelayRestatementBoundary(events, cut) {
+				cut--
+			}
+			if cut > 0 && cut < len(events) {
+				events = events[:cut]
+				through = core.RelayCursor{Ordinal: events[cut-1].Ordinal, Digest: events[cut-1].Digest}
+			}
+		}
 		return RelayEventPage{
-			Events:         page.Events,
+			Events:         events,
 			ThroughOrdinal: through.Ordinal,
 			ThroughDigest:  through.Digest,
 			Clock:          page.Clock,

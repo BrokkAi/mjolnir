@@ -6047,6 +6047,13 @@ func RestoreWorkspaceSnapshot(runner GitCommandRunner, snapshot WorkspaceSnapsho
 // location, so the seed, restore fetch and later fetches resolve the same
 // repository.
 func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnapshot, destination string, originBase string) ([]string, error) {
+	return restoreWorkspaceSnapshotForSession(runner, snapshot, destination, originBase, nil)
+}
+
+// restoreWorkspaceSnapshotForSession is RestoreWorkspaceSnapshotAt for a
+// session's restore, which keeps the HEAD of a nested worktree's replaced
+// registration under the session's recovery refs.
+func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot WorkspaceSnapshot, destination string, originBase string, session *string) ([]string, error) {
 	metadata := snapshot.Metadata
 	var recorded RecordedOrigin
 	if metadata.OriginURL != nil {
@@ -6133,6 +6140,17 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 		}
 		return nil, fmt.Errorf("restore snapshot prerequisites from origin %s: %w", core.RustDebugString(origin), err)
 	}
+	// Before any ref or HEAD moves.
+	relatives := make([]string, 0, len(metadata.Worktrees))
+	for _, tree := range metadata.Worktrees {
+		if err := validateWorktreeRelativePath(tree.RelativePath); err != nil {
+			return nil, err
+		}
+		relatives = append(relatives, tree.RelativePath)
+	}
+	if err := forgetMissingNestedWorktrees(runner, destination, session, relatives); err != nil {
+		return nil, err
+	}
 	if err := removeSeedRefsInTheWay(runner, destination, metadata); err != nil {
 		return nil, err
 	}
@@ -6203,6 +6221,12 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 			if start, err = emptyCommit(runner, destination); err != nil {
 				return nil, err
 			}
+		}
+		if err := ensureNoSymlinkAncestors(destination, tree.RelativePath); err != nil {
+			return nil, err
+		}
+		if err := refuseRegisteredWorktreePath(runner, destination, tree.RelativePath); err != nil {
+			return nil, err
 		}
 		output, err := runner.Run(destination, &GitCommand{Arguments: []string{"worktree", "add", "--detach", "--", path, start}})
 		if err != nil {

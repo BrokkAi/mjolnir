@@ -39,6 +39,7 @@ type ContainerEditor struct {
 	offersDirectories bool
 	mounts            []core.AdditionalMount
 	suggestions       []string
+	forgotten         []string
 	source            chat.PathInput
 	destination       chat.PathInput
 	access            core.MountAccess
@@ -53,6 +54,15 @@ type ContainerEditor struct {
 	// saving is the id of the save whose answer the editor waits for, 0 for
 	// none. Until it comes the editor can be scrolled and closed, not changed.
 	saving uint64
+	// pendingHistoryHost is the mount history host whose remembered
+	// directories the editor has not read yet, nil once they are read or
+	// when the target has none. Save waits for this editor's read, because the
+	// editor can forget only directories it has listed.
+	pendingHistoryHost *string
+	// loading is the id of the read the editor waits for, 0 for none. A
+	// pending host with no read waiting means the last read failed, and Save
+	// reads again.
+	loading uint64
 	// editingMount is the listed attachment the editor fields are editing,
 	// when they were loaded from one. Adding then replaces that entry
 	// instead of appending.
@@ -68,6 +78,7 @@ func (e *ContainerEditor) Clone() ContainerEditor {
 	clone := *e
 	clone.mounts = append([]core.AdditionalMount(nil), e.mounts...)
 	clone.suggestions = append([]string(nil), e.suggestions...)
+	clone.forgotten = slices.Clone(e.forgotten)
 	clone.form = e.form.Clone()
 	return clone
 }
@@ -263,6 +274,8 @@ func (e *ContainerEditor) rows() []containerRow {
 	// A short terminal cuts the body off at the bottom, so the reason an action
 	// failed comes first.
 	switch {
+	case e.loading != 0:
+		rows = append(rows, containerRowText{chat.StyledLine(l10n.T("Loading remembered directories…"), dialogsWarningStyle())}, containerRowText{chat.RawLine("")})
 	case e.saving != 0:
 		rows = append(rows,
 			containerRowText{chat.StyledLine(l10n.T("Saving container size and mounts…"), dialogsWarningStyle())},
@@ -451,6 +464,7 @@ func (e *ContainerEditor) removeSelected() {
 		if len(e.suggestions) == 0 {
 			return
 		}
+		e.forgotten = append(e.forgotten, e.suggestions[e.suggestionIndex])
 		e.suggestions = slices.Delete(e.suggestions, e.suggestionIndex, e.suggestionIndex+1)
 		e.suggestionIndex = min(e.suggestionIndex, max(len(e.suggestions)-1, 0))
 		if len(e.suggestions) == 0 {
@@ -476,10 +490,10 @@ func (e *ContainerEditor) save() (DashboardActionSaveContainerSettings, error) {
 		}
 	}
 	return DashboardActionSaveContainerSettings{
-		SessionID:          e.sessionID,
-		ResourceAllocation: allocation,
-		AdditionalMounts:   slices.Clone(e.mounts),
-		MountHistory:       slices.Clone(e.suggestions),
+		SessionID:             e.sessionID,
+		ResourceAllocation:    allocation,
+		AdditionalMounts:      slices.Clone(e.mounts),
+		ForgottenMountSources: slices.Clone(e.forgotten),
 	}, nil
 }
 
@@ -499,7 +513,7 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 	for _, row := range rows {
 		// Saving disables Save, which can move the focus to a field. That must
 		// not scroll the status away.
-		if id, _, ok := containerRowControl(row, editor); ok && id == focused && editor.saving == 0 {
+		if id, _, ok := containerRowControl(row, editor); ok && id == focused && !editor.waiting() {
 			offset := 0
 			if list, isList := row.(containerRowList); isList {
 				offset = list.selected
@@ -585,20 +599,18 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 	form.EndFrame(ContainerEditFocusCpus)
 }
 
-func (d *DashboardState) beginContainerEdit() {
+func (d *DashboardState) beginContainerEdit() DashboardAction {
 	session := d.selectedContainerSession()
 	if session == nil {
 		d.notices.Set(l10n.T("Container size and mounts apply to container targets only."))
-		return
+		return DashboardActionNone{}
 	}
-	var suggestions []string
+	var pendingHost *string
 	var offersDirectories bool
 	if target, ok := d.config.Get().Targets[session.TargetTemplateID]; ok {
 		offersDirectories = core.OffersAttachedDirectories(target)
 		if host, ok := core.MountHistoryHost(target); ok {
-			if history, ok := d.state.Get().MountHistory.Get(host); ok {
-				suggestions = slices.Clone(history)
-			}
+			pendingHost = &host
 		}
 	}
 	var cpus, memory string
@@ -620,7 +632,7 @@ func (d *DashboardState) beginContainerEdit() {
 		memory:             chat.TextInputFromValue(memory),
 		offersDirectories:  offersDirectories,
 		mounts:             slices.Clone(session.AdditionalMounts),
-		suggestions:        suggestions,
+		pendingHistoryHost: pendingHost,
 		source:             chat.NewPathInput(),
 		destination:        chat.NewPathInput(),
 		access:             core.MountAccessRo,
@@ -629,6 +641,46 @@ func (d *DashboardState) beginContainerEdit() {
 	}
 	editor.prepare()
 	d.mode = ModeEditContainer{editor}
+	if pendingHost != nil {
+		return d.loadContainerHistory(editor)
+	}
+	return DashboardActionNone{}
+}
+
+func (e *ContainerEditor) waiting() bool { return e.saving != 0 || e.loading != 0 }
+
+func (d *DashboardState) loadContainerHistory(editor *ContainerEditor) DashboardAction {
+	d.containerLoadID++
+	editor.loading = d.containerLoadID
+	editor.error = nil
+	editor.form.SetSubmissionPending(true)
+	editor.form.RevealTop()
+	return DashboardActionLoadContainerHistory{LoadID: editor.loading}
+}
+
+// ContainerHistoryLoaded takes the answer to the read loadID: the stored
+// mount history, or the error that stopped it. Only the open editor that
+// waits for loadID takes it, and it fills its suggestions from this answer,
+// never from the dashboard's copy, which a failed read can leave stale. On a
+// failure the editor stays editable and Save reads again.
+func (d *DashboardState) ContainerHistoryLoaded(loadID uint64, history core.SnapshotMap[string, []string], err error) {
+	d.underConfirmations(func() {
+		editor, ok := d.mode.(ModeEditContainer)
+		if !ok || loadID == 0 || editor.loading != loadID {
+			return
+		}
+		editor.loading = 0
+		editor.form.SetSubmissionPending(false)
+		if err != nil {
+			editor.fail(l10n.F("Could not load remembered directories: %s. Select Save to try again.", err.Error()))
+			editor.prepare()
+			return
+		}
+		paths, _ := history.Get(*editor.pendingHistoryHost)
+		editor.suggestions = slices.Clone(paths)
+		editor.pendingHistoryHost = nil
+		editor.prepare()
+	})
 }
 
 // ContainerPathResolved takes the host's resolution of the attached
@@ -727,8 +779,8 @@ func (d *DashboardState) containerTargetChanged(sessionID string) string {
 
 // handleContainerEditEvent handles event and settles the path check after it.
 func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
-	if editor.saving != 0 {
-		return d.handleSavingContainerEditEvent(event, editor)
+	if editor.waiting() {
+		return d.handleWaitingContainerEditEvent(event, editor)
 	}
 	action := d.applyContainerEditEvent(event, editor)
 	if mode, ok := d.mode.(ModeEditContainer); ok {
@@ -737,10 +789,9 @@ func (d *DashboardState) handleContainerEditEvent(event tea.Msg, editor Containe
 	return action
 }
 
-// handleSavingContainerEditEvent lets the person look through the editor or
-// close it while the daemon saves. What the form reports as a change is
-// dropped: the answer is about the values that were sent.
-func (d *DashboardState) handleSavingContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
+// handleWaitingContainerEditEvent lets the person look through the editor or
+// close it while loading history or saving settings.
+func (d *DashboardState) handleWaitingContainerEditEvent(event tea.Msg, editor ContainerEditor) DashboardAction {
 	result := editor.form.HandleAt(event, d.now())
 	d.lastEventConsumed = result.Consumed
 	closing := false
@@ -872,6 +923,10 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 			editor.addMount()
 			changedStructure = true
 		case ContainerEditFocusCpus, ContainerEditFocusMemory, ContainerEditFocusMounts, ContainerEditFocusSave:
+			if editor.pendingHistoryHost != nil {
+				d.mode = ModeEditContainer{&editor}
+				return d.loadContainerHistory(&editor)
+			}
 			action, err := editor.save()
 			if err == nil {
 				d.containerSaveID++
@@ -903,7 +958,7 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 // directory lives on the session's own target host; the container
 // destination does not exist yet, so it does not complete.
 func (e *ContainerEditor) focusedPathInput(dashboard *DashboardState) (*chat.PathInput, core.CompletionHost, core.CompletionKind, bool) {
-	if e.saving != 0 || e.focused() != ContainerEditFocusSource {
+	if e.waiting() || e.focused() != ContainerEditFocusSource {
 		return nil, nil, 0, false
 	}
 	session, ok := dashboard.state.Get().Sessions.Get(e.sessionID)

@@ -817,7 +817,7 @@ func TestRestartComparesPersistedAppliedSettingsAndSerializesMountEdits(t *testi
 	if intent.ContainerUpgrade != nil {
 		t.Fatalf("a Restart carries a container upgrade: %+v", intent.ContainerUpgrade)
 	}
-	refused := store.SetSessionContainerSettings("session-1", store.ValidatedContainerSettings{Baseline: store.ContainerSettingsBaselineOf(&session)}, "later")
+	_, refused := store.SetSessionContainerSettings("session-1", store.ValidatedContainerSettings{Baseline: store.ContainerSettingsBaselineOf(&session)}, "later")
 	if refused == nil {
 		t.Fatal("a settings edit was accepted while a Restart owned the session")
 	}
@@ -835,7 +835,7 @@ func TestRestartComparesPersistedAppliedSettingsAndSerializesMountEdits(t *testi
 	if err := store.CancelSessionRestart("session-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetSessionContainerSettings("session-1", store.ValidatedContainerSettings{Baseline: store.ContainerSettingsBaselineOf(&session)}, "later"); err != nil {
+	if _, err := store.SetSessionContainerSettings("session-1", store.ValidatedContainerSettings{Baseline: store.ContainerSettingsBaselineOf(&session)}, "later"); err != nil {
 		t.Fatal(err)
 	}
 }

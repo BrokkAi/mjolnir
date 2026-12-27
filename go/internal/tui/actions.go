@@ -2375,8 +2375,7 @@ func (d *DashboardState) dispatchCommandInner(id CommandId) DashboardAction {
 		d.beginRename()
 		return DashboardActionNone{}
 	case CommandIdContainerSettings:
-		d.beginContainerEdit()
-		return DashboardActionNone{}
+		return d.beginContainerEdit()
 	case CommandIdChangeWorkspace:
 		d.beginChangeWorkspace()
 		return DashboardActionNone{}

@@ -234,7 +234,7 @@ func (d *DashboardState) ApplyGitIdentityCheck(identity client.GitIdentity, err 
 			d.resumeAfterGitIdentity(resume)
 		}
 	default:
-		d.SetFailureNotice(l10n.F("Could not read the Git identity on this host: %s", err))
+		d.SetFailureNotice(l10n.F("Could not read the Git identity on this host: %s", client.FailureText(err)))
 		d.settleGitIdentity(resume)
 	}
 }
@@ -265,12 +265,12 @@ func (d *DashboardState) ApplyGitIdentitySave(identity client.GitIdentity, err e
 	}
 	if saving {
 		open.saving = false
-		message := err.Error()
+		message := client.FailureText(err)
 		open.error = &message
 		open.form.RevealTop()
 		return
 	}
-	d.SetFailureNotice(l10n.F("Could not save the Git identity: %s", err))
+	d.SetFailureNotice(l10n.F("Could not save the Git identity: %s", client.FailureText(err)))
 }
 
 // TakeGitIdentityFollowup is the new-session action a settled identity check

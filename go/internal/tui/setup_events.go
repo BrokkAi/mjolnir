@@ -282,7 +282,7 @@ func (d *DashboardState) GuardianStatsFinished(generation uint64, response core.
 		return
 	}
 	if err != nil {
-		dialog.guardianStats = GuardianStatsStateFailed{message: err.Error()}
+		dialog.guardianStats = GuardianStatsStateFailed{message: client.FailureText(err)}
 		return
 	}
 	dialog.guardianStats = GuardianStatsStateLoaded{stats: response.Stats}
@@ -389,13 +389,13 @@ func (d *DashboardState) ApplyProfileHydration(generation uint64, keys map[strin
 		d.pendingCapabilityConfig = nil
 		d.profileHydrationFailedDemand = d.profileHydrationSent
 		d.profileHydrationSent = nil
-		failure := profileHydrationFailure{demand: *d.profileHydrationFailedDemand, message: err.Error()}
+		failure := profileHydrationFailure{demand: *d.profileHydrationFailedDemand, message: client.FailureText(err)}
 		if d.profileHydrationReported == nil {
 			d.profileHydrationReported = make(map[profileHydrationFailure]struct{})
 		}
 		if _, reported := d.profileHydrationReported[failure]; !reported {
 			d.profileHydrationReported[failure] = struct{}{}
-			d.SetNotice(l10n.F("Profile capability hydration failed: %s", err.Error()))
+			d.SetNotice(l10n.F("Profile capability hydration failed: %s", client.FailureText(err)))
 		}
 		return
 	}

@@ -231,11 +231,14 @@ type configRenameJournal struct {
 
 // The durable result of creating a quick bundle. The returned config is the
 // same fresh config that was written, allowing a serving projection to publish
-// the new bundle before acknowledging the request that created it.
+// the new bundle before acknowledging the request that created it. Project is
+// the snapshot the project catalog holds for BundleID after the same
+// transaction, so an answer needs no second read of the repositories.
 type QuickBundleCreation struct {
 	Notices  []l10n.Message
 	Config   core.Config
 	BundleID string
+	Project  core.ProjectBundleSnapshot
 }
 
 // Create a quick bundle from a local repository or GitHub source and persist
@@ -267,6 +270,7 @@ func CreateBundleFromSources(sources []string) (QuickBundleCreation, error) {
 
 func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreation, error) {
 	var notices []l10n.Message
+	var committed core.ProjectBundleSnapshot
 	config, bundleID, err := core.ConfigUpdate(func(config *core.Config) (string, error) {
 		previous := cloneBundles(config.Bundles)
 		id, messages, err := addProjectSources(config, sources, discovered)
@@ -297,6 +301,7 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 		if err != nil {
 			return "", err
 		}
+		committed = project
 		if canonical != id {
 			catalog, err := store.ReadProjectCatalog()
 			if err != nil {
@@ -313,16 +318,15 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 				return "", errors.New("canonical project is missing")
 			}
 			configured, isConfigured := config.Bundles[canonical]
-			preserveSaved := discovered && isConfigured
 			if isConfigured {
 				if err := checkBundleSSHLogins(canonical, &configured, &project.Bundle); err != nil {
 					return "", err
 				}
-				if discovered {
-					saved.Bundle = cloneBundle(configured)
-				}
 			}
-			if !preserveSaved {
+			// A discovered source leaves a configured project and its catalog
+			// row as they are; otherwise the row takes the new sources.
+			replacement := configured
+			if !discovered || !isConfigured {
 				saved.Bundle = cloneBundle(saved.Bundle)
 				for i := range saved.Bundle.Repositories {
 					repository := &saved.Bundle.Repositories[i]
@@ -341,22 +345,22 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 						}
 					}
 				}
-			}
-			config.ReplaceBundle(canonical, cloneBundle(saved.Bundle), id)
-			delete(config.Bundles, id)
-			config.Images.ConsolidateBundle(id, canonical)
-			if !preserveSaved {
 				if _, err := store.StoreCatalogProject(canonical, saved, true); err != nil {
 					return "", err
 				}
+				replacement = saved.Bundle
 			}
+			committed = *saved
+			config.ReplaceBundle(canonical, cloneBundle(replacement), id)
+			delete(config.Bundles, id)
+			config.Images.ConsolidateBundle(id, canonical)
 		}
 		return canonical, nil
 	})
 	if err != nil {
 		return QuickBundleCreation{}, err
 	}
-	return QuickBundleCreation{Notices: notices, Config: config, BundleID: bundleID}, nil
+	return QuickBundleCreation{Notices: notices, Config: config, BundleID: bundleID, Project: committed}, nil
 }
 
 // projectCatalogExecutor is `CancellableProcessExecutor::with_timeout(15s)`.
@@ -1911,7 +1915,7 @@ func (c *Controller) ValidateSessionContainerSettings(sessionID string, resource
 // Record the per-session container size overrides and attached
 // directories. Nothing is applied to a running container: the values are
 // read the next time the session's container is created.
-func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, mountHistory *[]string, executor core.CommandExecutor) error {
+func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, forgottenSources []string, executor core.CommandExecutor) error {
 	baseline, err := c.ValidateSessionContainerSettings(sessionID, resourceAllocation, additionalMounts, executor)
 	if err != nil {
 		return err
@@ -1921,18 +1925,18 @@ func (c *Controller) UpdateSessionContainerSettings(sessionID string, resourceAl
 		return err
 	}
 	defer admission.Release()
-	return c.SaveValidatedSessionContainerSettings(sessionID, baseline, resourceAllocation, additionalMounts, mountHistory)
+	return c.SaveValidatedSessionContainerSettings(sessionID, baseline, resourceAllocation, additionalMounts, forgottenSources)
 }
 
 // Persist settings after validation. The caller holds upgrade admission.
 // baseline is what validation read; the save is refused if the stored record
 // has changed since.
-func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, baseline store.ContainerSettingsBaseline, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, mountHistory *[]string) error {
+func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, baseline store.ContainerSettingsBaseline, resourceAllocation core.SessionResourceAllocation, additionalMounts []core.AdditionalMount, forgottenSources []string) error {
 	if c.State.Sessions.GetShared(sessionID) == nil {
 		return fmt.Errorf("unknown session %s", sessionID)
 	}
 	settings := store.ValidatedContainerSettings{
-		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, MountHistory: mountHistory},
+		Change:   core.ContainerSettingsChange{ResourceAllocation: resourceAllocation, Mounts: additionalMounts, ForgottenMountSources: forgottenSources},
 		Baseline: baseline,
 	}
 	if template, ok := c.Config.Targets[baseline.TargetTemplateID]; ok {
@@ -1941,14 +1945,17 @@ func (c *Controller) SaveValidatedSessionContainerSettings(sessionID string, bas
 		}
 	}
 	updatedAt := now()
-	if err := store.SetSessionContainerSettings(sessionID, settings, updatedAt); err != nil {
+	history, err := store.SetSessionContainerSettings(sessionID, settings, updatedAt)
+	if err != nil {
 		return err
 	}
-	if host := settings.MountHistoryHost; host != nil {
-		if mountHistory != nil {
-			c.State.MountHistory.Insert(*host, slices.Clone(*mountHistory))
+	if history != nil {
+		host := *settings.MountHistoryHost
+		if len(history) == 0 {
+			c.State.MountHistory.Remove(host)
+		} else {
+			c.State.MountHistory.Insert(host, history)
 		}
-		c.State.RememberMountSources(*host, additionalMounts)
 	}
 	updated := c.State.Sessions.GetMut(sessionID)
 	updated.ResourceAllocation = resourceAllocation

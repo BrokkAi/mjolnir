@@ -3,6 +3,8 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -296,57 +298,94 @@ func storageProbeShell(t *testing.T) string {
 	return shell
 }
 
-// A login that cannot enter the directory holding a mounted workspace
-// measures the workspace at an ancestor's filesystem. Merged with the
-// login that measured it on its own mount, the workspace belongs to that
-// mount, whichever has more room and in whichever order they merge.
-func TestAPathMeasuredAtAnAncestorBelongsToItsOwnMountOnceMerged(t *testing.T) {
-	const workspace = "/srv/ws/a"
-	for _, tc := range []struct {
-		name                    string
-		workspaceFree, rootFree uint64
-	}{
-		{"the workspace is full", 0, 400 << 30},
-		{"the root is full", 400 << 30, 0},
-	} {
-		own := []FilesystemSpace{{Mount: "/srv/ws", AvailableBytes: tc.workspaceFree, TotalBytes: 500 << 30, Paths: []string{workspace}}}
-		fallback := []FilesystemSpace{
-			{Mount: "/", AvailableBytes: tc.rootFree, TotalBytes: 500 << 30, Paths: []string{"/tmp", workspace}},
-			// Only the workspace's fallback: it leaves once the workspace does.
-			{Mount: "/srv", AvailableBytes: 9 << 30, TotalBytes: 500 << 30, Paths: []string{workspace}},
+// The connection identity crosses the wire in the board's views, so it is the
+// opaque hash of the connection key: every difference in the destination or
+// the `ssh` arguments (an `-o HostName` that reroutes a destination, a port, a
+// configuration file) is a different connection, the same target is always the
+// same one, and none of the arguments' text is in it.
+func TestStorageConnectionIsTheOpaqueHashOfTheConnectionKey(t *testing.T) {
+	if got := StorageConnectionOf(nil); got != "" {
+		t.Errorf("this machine's connection is %q, want none", got)
+	}
+	targets := []*SshTarget{
+		{Destination: "build"},
+		{Destination: "bob@build"},
+		{Destination: "build", SSHArgs: []string{"-l", "bob"}},
+		{Destination: "build", SSHArgs: []string{"-p", "2222"}},
+		{Destination: "build", SSHArgs: []string{"-F", "/etc/secret-a.conf"}},
+		{Destination: "build", SSHArgs: []string{"-F", "/etc/secret-b.conf"}},
+		{Destination: "bob@build", SSHArgs: []string{"-o", "HostName=10.0.0.1"}},
+		{Destination: "bob@build", SSHArgs: []string{"-o", "HostName=10.0.0.2"}},
+	}
+	seen := map[string]int{}
+	for index, ssh := range targets {
+		id := StorageConnectionOf(ssh)
+		if other, ok := seen[id]; ok {
+			t.Errorf("targets %d and %d share the connection %q", other, index, id)
 		}
-		for order, samples := range [][][]FilesystemSpace{{own, fallback}, {fallback, own}} {
-			merged := MergeFilesystems(samples)
-			view := TargetStorageViewEvaluate("box", nil, merged, nil, func(*FilesystemSpace) *string { return nil }, nil)
-			if filesystem := view.FilesystemFor(workspace + "/x"); filesystem == nil || filesystem.Mount != "/srv/ws" {
-				t.Fatalf("%s, order %d: the workspace lands on %+v in %+v", tc.name, order, filesystem, merged)
-			}
-			var lines []string
-			for _, filesystem := range merged {
-				lines = append(lines, filesystem.Mount+" "+strings.Join(filesystem.Paths, ","))
-			}
-			slices.Sort(lines)
-			if got, want := strings.Join(lines, "\n"), "/ /tmp\n/srv/ws "+workspace; got != want {
-				t.Fatalf("%s, order %d: merged\n%s\nwant\n%s", tc.name, order, got, want)
+		seen[id] = index
+		if again := StorageConnectionOf(&SshTarget{Destination: ssh.Destination, SSHArgs: slices.Clone(ssh.SSHArgs)}); again != id {
+			t.Errorf("target %d is %q, then %q", index, id, again)
+		}
+		sum := sha256.Sum256([]byte(connectionKey(ssh, SshTrafficClassControl)))
+		if id != hex.EncodeToString(sum[:]) {
+			t.Errorf("target %d is %q, want the SHA-256 of its connection key", index, id)
+		}
+		for _, text := range append([]string{ssh.Destination}, ssh.SSHArgs...) {
+			if len(text) > 3 && strings.Contains(id, text) {
+				t.Errorf("target %d: connection %q holds %q", index, id, text)
 			}
 		}
 	}
 }
 
-// A path two logins place on two filesystems neither of which holds the
-// other (a symlink each sees differently) belongs to the one with less room,
-// so a write is never admitted onto a full one.
-func TestAPathOnTwoUnrelatedMountsBelongsToTheFullerOne(t *testing.T) {
-	left := []FilesystemSpace{{Mount: "/mnt/a", AvailableBytes: 400 << 30, Paths: []string{"/home/x/ws", "/home/x/a"}}}
-	right := []FilesystemSpace{{Mount: "/mnt/b", AvailableBytes: 0, Paths: []string{"/home/x/ws"}}}
-	for order, samples := range [][][]FilesystemSpace{{left, right}, {right, left}} {
-		merged := MergeFilesystems(samples)
-		view := TargetStorageViewEvaluate("box", nil, merged, nil, func(*FilesystemSpace) *string { return nil }, nil)
-		if filesystem := view.FilesystemFor("/home/x/ws/f"); filesystem == nil || filesystem.Mount != "/mnt/b" {
-			t.Fatalf("order %d: /home/x/ws lands on %+v in %+v", order, filesystem, merged)
-		}
-		if filesystem := view.FilesystemFor("/home/x/a"); filesystem == nil || filesystem.Mount != "/mnt/a" {
-			t.Fatalf("order %d: /home/x/a lands on %+v", order, filesystem)
-		}
+// A host's connections show as one disk: per mount the worst reading, then the one
+// with less room, and a connection's unattributed hold stays named on the
+// filesystem it made full.
+func TestAHostsConnectionViewsMergeForDisplayWithTheWorstReadingPerMount(t *testing.T) {
+	space := func(free uint64, quota bool, paths ...string) []FilesystemSpace {
+		return []FilesystemSpace{{Mount: "/", AvailableBytes: free, TotalBytes: 100 << 30, Paths: paths, QuotaLimited: quota}}
+	}
+	evaluate := func(connection string, filesystems []FilesystemSpace, held *string) TargetStorageView {
+		view := TargetStorageViewEvaluate("box", nil, filesystems, nil, func(*FilesystemSpace) *string { return nil }, held)
+		view.Connection = connection
+		return view
+	}
+	hold := "write error"
+	views := []TargetStorageView{
+		evaluate("alice@box", space(40<<30, false, "/home/alice"), nil),
+		evaluate("bob@box", space(40<<30, false, "/home/bob"), &hold),
+		evaluate("carol@box", space(2<<30, true, "/home/carol"), nil),
+	}
+	merged := HostStorageViews(views, []string{"box"})
+	if len(merged) != 1 || len(merged[0].Filesystems) != 1 {
+		t.Fatalf("merged views = %+v", merged)
+	}
+	filesystem := &merged[0].Filesystems[0]
+	if filesystem.Condition != StorageConditionFull || filesystem.NoSpaceDetail == nil || *filesystem.NoSpaceDetail != hold {
+		t.Errorf("the merged filesystem is %+v, want full with bob's hold named", filesystem)
+	}
+	if got, want := strings.Join(filesystem.Paths, ","), "/home/alice,/home/bob,/home/carol"; got != want {
+		t.Errorf("merged paths %s, want %s", got, want)
+	}
+	if view := StorageViewFor(views, "box", "dave@box"); view != nil {
+		t.Errorf("a connection the host was not measured as reads %+v, want none", view)
+	}
+}
+
+// This machine's view is (local, ""). An SSH host named `local` shares its
+// host name, and a session there whose connection has no reading yet is not
+// measured: it never reads this machine's disk or its full-disk state.
+func TestASessionOnAnSSHHostNamedLocalDoesNotReadThisMachinesDisk(t *testing.T) {
+	held := "No space left on device"
+	full := []FilesystemSpace{{Mount: "/", AvailableBytes: 0, TotalBytes: 100 << 30, Paths: []string{"/srv/mj"}}}
+	views := []TargetStorageView{TargetStorageViewEvaluate(LocalStorageHost, nil, full, nil, func(*FilesystemSpace) *string { return nil }, &held)}
+	connection := StorageConnectionOf(&SshTarget{Destination: "user@local"})
+	if view := StorageViewFor(views, LocalStorageHost, connection); view != nil {
+		t.Fatalf("user@local with no reading reads %+v, want none", view)
+	}
+	paths := SessionStoragePaths{Host: LocalStorageHost, Connection: connection, WorkerRoot: "/srv/mj/worker"}
+	if problem, full := paths.ProblemIn(views); full {
+		t.Errorf("a session on user@local is disk-full from this machine's reading: %s", problem)
 	}
 }
