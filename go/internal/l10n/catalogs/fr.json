@@ -1825,7 +1825,6 @@
     "Could not refresh %s's quota: %s": "Impossible d'actualiser le quota de %s : %s",
     "Could not refresh quota: %s": "Impossible d'actualiser le quota : %s",
     "Could not refresh target capacity: %s": "Impossible d'actualiser la capacité des cibles : %s",
-    "Could not reload completed operation: %s": "Impossible de recharger l'opération terminée : %s",
     "Could not remember this conversation: %s": "Impossible de mémoriser cette conversation : %s",
     "Could not remove project: %s": "Impossible de retirer le projet : %s",
     "Could not rename %s: %s": "Impossible de renommer %s : %s",
