@@ -866,7 +866,7 @@ func WorkerRecoveryPlanWithResolver(ctx context.Context, config *core.Config, st
 	if sourceTarget == nil {
 		return fail(errors.New("session target is missing"))
 	}
-	storage, err := state.SessionStorage(record)
+	storage, err := state.SessionStorage(record, config)
 	if err != nil {
 		return fail(err)
 	}

@@ -1614,7 +1614,7 @@ func (s *StandaloneSession) ApplyEventPage(ctx context.Context, page RelayEventP
 		s.liveSyncTrigger = &trigger
 	}
 	eventCount := len(events)
-	transactionCount := (eventCount + projectionTransactionEventBudget - 1) / projectionTransactionEventBudget
+	transactionCount := 0
 	started := time.Now()
 	if len(events) == 0 {
 		sessionID := s.Materialized.SessionID
@@ -1634,14 +1634,21 @@ func (s *StandaloneSession) ApplyEventPage(ctx context.Context, page RelayEventP
 	}
 	// A page can outlast shutdown. Let the current transaction finish, then
 	// leave the rest unacknowledged for the next daemon to replay.
-	for start := 0; start < len(events); start += projectionTransactionEventBudget {
+	for start := 0; start < len(events); transactionCount++ {
 		if pollingStopped(ctx) {
 			return core.RelayCursor{}, errPollingStopped
 		}
-		chunk := events[start:min(start+projectionTransactionEventBudget, len(events))]
-		if err := s.applyEventChunk(ctx, chunk, page.Clock, now, historyFloorMs); err != nil {
+		// A transaction never separates an event from the mode restatements
+		// the worker committed with it; the nearest safe cut is at most
+		// len(core.SessionModeKeys) events on.
+		end := min(start+projectionTransactionEventBudget, len(events))
+		for end < len(events) && !core.RelayRestatementBoundary(events, end) {
+			end++
+		}
+		if err := s.applyEventChunk(ctx, events[start:end], page.Clock, now, historyFloorMs); err != nil {
 			return core.RelayCursor{}, err
 		}
+		start = end
 	}
 	slog.Debug("projection page committed", "target", "mj_controller::latency", "session_id", s.Materialized.SessionID,
 		"through_ordinal", throughOrdinal, "event_count", eventCount, "transaction_count", transactionCount,

@@ -1814,7 +1814,7 @@ func moveSession(ctx context.Context, args moveArgs) error {
 		if result.err != nil {
 			// After any other failure the Move may still be running, so no
 			// outcome is printed.
-			if args.json && isConfirmedRefusal(result.err) {
+			if args.json && client.IsConfirmedRefusal(result.err) {
 				outcome := moveErrorOutcome(&preparation, result.err.Error())
 				if printErr := printMoveJSON(&outcome); printErr != nil {
 					return printErr

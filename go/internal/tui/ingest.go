@@ -1342,7 +1342,7 @@ func (d *DashboardState) sessionFilesystems(sessionID string) []SessionFilesyste
 	if record == nil {
 		return []SessionFilesystem{}
 	}
-	paths, err := state.SessionStorage(record)
+	paths, err := state.SessionStorage(record, d.config.Get())
 	if err != nil {
 		return []SessionFilesystem{}
 	}
@@ -1374,7 +1374,7 @@ func (d *DashboardState) sessionStorageProblem(sessionID string) (string, bool) 
 	if record == nil {
 		return "", false
 	}
-	paths, err := state.SessionStorage(record)
+	paths, err := state.SessionStorage(record, d.config.Get())
 	if err != nil {
 		return "", false
 	}

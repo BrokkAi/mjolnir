@@ -654,18 +654,24 @@ func MainWorkingTree(checkoutRoot string, common string, git func(directory stri
 	return "", fmt.Errorf("Git did not say whether the repository at %s is bare: %s", common, debugString(output))
 }
 
+// gitOutputLine is the one value, such as a path, that Git printed in
+// output: output without the line feed Git puts after it. Everything before
+// that line feed belongs to the value, since a file name can hold line
+// breaks and end in spaces, a carriage return or another line break
+// (#3277). Git for Windows writes its standard output in binary mode, so it
+// ends the value with a line feed alone too.
+func gitOutputLine(output string) string {
+	return strings.TrimSuffix(output, "\n")
+}
+
 // ResolveGitPath validates and normalizes a Git path or a relative Git
 // configuration path against its working directory.
 func ResolveGitPath(directory string, output string) (string, error) {
 	if !IsProjectAbsolute(directory) {
 		return "", errors.New("Git working directory must be absolute")
 	}
-	lines := rustLines(output)
-	if len(lines) == 0 {
-		return "", errors.New("Git omitted the path")
-	}
-	value := lines[0]
-	if value == "" || strings.HasPrefix(value, "--") || len(lines) > 1 {
+	value := gitOutputLine(output)
+	if value == "" || strings.HasPrefix(value, "--") {
 		return "", fmt.Errorf("Git returned an invalid path: %s", debugString(output))
 	}
 	// A Windows target's Git prints a drive path (`C:/repo/.git`); this
@@ -774,7 +780,7 @@ func initialIdentityRemote(path string, executor CommandExecutor) (remotes []str
 	if err != nil {
 		return nil, "", nil, err
 	}
-	remotes, err = parseLines(listed.Stdout, "project remotes")
+	remotes, err = remoteNames(listed.Stdout)
 	if err != nil || len(remotes) == 0 {
 		return nil, "", nil, err
 	}
@@ -802,7 +808,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		return nil, err
 	}
 	initialURL := *found
-	trackingCommand := gitCommand(path, []string{"config", "--get-regexp", `^branch\..*\.remote$`}).
+	trackingCommand := gitCommand(path, []string{"config", "--null", "--get-regexp", `^branch\..*\.remote$`}).
 		WithPurpose("read project branch remotes")
 	tracking, err := executor.Execute(&trackingCommand)
 	if err != nil {
@@ -817,9 +823,11 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	}
 	// Avoid a network probe when every possible branch selects the same
 	// remote. This also makes ordinary directory discovery work offline.
+	// Each entry is `key\nvalue\0`, and the value is the remote name as
+	// set, so a name holding Unicode whitespace is compared whole.
 	divergent := false
-	for _, line := range rustLines(trackingText) {
-		if fields := strings.Fields(line); len(fields) > 1 && fields[1] != initial {
+	for _, entry := range strings.Split(strings.TrimSuffix(trackingText, "\x00"), "\x00") {
+		if _, value, ok := strings.Cut(entry, "\n"); ok && value != initial {
 			divergent = true
 			break
 		}
@@ -1064,7 +1072,7 @@ func DiscoverProjectSource(path string, executor CommandExecutor) (source string
 		if err != nil {
 			return "", false, err
 		}
-		remotes, err := parseLines(listed.Stdout, "Git remote names")
+		remotes, err := remoteNames(listed.Stdout)
 		if err != nil {
 			return "", false, err
 		}
@@ -1135,7 +1143,7 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 	if err != nil {
 		return ResolvedGitSource{}, err
 	}
-	remotes, err := parseLines(remoteOutput.Stdout, "Git remote names")
+	remotes, err := remoteNames(remoteOutput.Stdout)
 	if err != nil {
 		return ResolvedGitSource{}, err
 	}
@@ -1225,7 +1233,7 @@ func ResolveRepositoryOrigin(path string, executor CommandExecutor) (NetworkGitS
 	if err != nil {
 		return NetworkGitSource{}, err
 	}
-	remotes, err := parseLines(remoteOutput.Stdout, "Git remote names")
+	remotes, err := remoteNames(remoteOutput.Stdout)
 	if err != nil {
 		return NetworkGitSource{}, err
 	}
@@ -1501,7 +1509,9 @@ func gitConfig(path string, key string, executor CommandExecutor) (*string, erro
 		if err != nil {
 			return nil, err
 		}
-		value := strings.TrimSpace(text)
+		// Only Git's line end: ensureRemoteName refuses a remote name that
+		// holds whitespace instead of reading a trimmed one.
+		value := strings.TrimSuffix(text, "\n")
 		return &value, nil
 	case 1:
 		return nil, nil
@@ -1530,23 +1540,30 @@ func fetchRefspecsByRemote(path string, executor CommandExecutor) (map[string][]
 	return ParseFetchRefspecs(&output)
 }
 
-func parseLines(output []byte, kind string) ([]string, error) {
-	text, err := decodeUTF8(output, fmt.Sprintf("decode %s", kind))
+// remoteNames reads the output of `git remote`, which prints each name as
+// its config section spells it, one per line, and refuses a name that holds
+// whitespace as Go defines it. Git lists such a name from a hand-written
+// section, and also lets `git remote add` create one with non-ASCII
+// whitespace such as a no-break space. Other readers of remote names, such
+// as the push in checkpoint.pushRemote, trim that whitespace, so they would
+// read another remote. The refusal does not repeat the name, which cannot be
+// shown on one line or pasted into a command unquoted.
+func remoteNames(output []byte) ([]string, error) {
+	text, err := decodeUTF8(output, "decode Git remote names")
 	if err != nil {
 		return nil, err
 	}
-	var lines []string
-	for _, line := range rustLines(text) {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		if strings.IndexFunc(line, unicode.IsSpace) >= 0 {
-			return nil, fmt.Errorf("%s contains an invalid whitespace-bearing entry", kind)
-		}
-		lines = append(lines, line)
+	if text == "" {
+		return nil, nil
 	}
-	return lines, nil
+	names := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
+	for _, name := range names {
+		if strings.IndexFunc(name, unicode.IsSpace) >= 0 {
+			return nil, RefusalUnusablef("A remote of the project's Git repository has a name that contains whitespace. `git remote` lists the names. Rename that remote, for example `git remote rename \"<name>\" <new-name>`.").
+				Wrap(fmt.Errorf("Git remote name %s contains whitespace", debugString(name)))
+		}
+	}
+	return names, nil
 }
 
 func missingRemote(setting, name string) error {

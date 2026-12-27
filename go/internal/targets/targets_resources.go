@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -58,14 +59,23 @@ if vendor=$(cat "$dmi/sys_vendor" 2>/dev/null) &&
 fi
 `
 
+// awsAllocatedCapacityScript reads the disk of the workspace $1 at its nearest
+// existing ancestor, as core.StorageProbeScript does, so a workspace not made
+// yet does not fail the reading.
 const awsAllocatedCapacityScript = `
 awk '/^MemTotal:/ { printf "memory.total=%.0f\n", $2 * 1024 }' /proc/meminfo
 printf 'logical.cores=%s\n' "$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc)"
-df -B1 -P -- "$1" | awk 'NR == 2 { print "disk.total=" $2 }'
+hel_disk=$1
+while [ ! -e "$hel_disk" ]; do
+    hel_parent=$(dirname -- "$hel_disk") || break
+    [ "$hel_parent" != "$hel_disk" ] || break
+    hel_disk=$hel_parent
+done
+df -B1 -P -- "$hel_disk" | awk 'NR == 2 { print "disk.total=" $2 }'
 `
 
-// ec2StoragePaths is where Mjolnir writes on an EC2 instance besides its
-// workspace.
+// ec2StoragePaths is where Mjolnir writes on an EC2 instance besides the paths
+// of its sessions.
 var ec2StoragePaths = [5]string{
 	core.RemoteWorkersDirectory,
 	core.RemoteProfilesDirectory,
@@ -145,7 +155,10 @@ printf '%s\n' "$cpu" | awk '
 printf 'logical.cores=%s\n' "$cores"
 `
 
-func AWSAllocatedCapacityCommand(locator *core.TargetsTargetLocator, sessionID string) (core.CommandSpec, error) {
+// AWSAllocatedCapacityCommand samples the totals of the EC2 instance locator
+// names and measures its storage: the instance's own directories and
+// sessionPaths, the paths of the sessions on it (core.SessionStoragePaths).
+func AWSAllocatedCapacityCommand(locator *core.TargetsTargetLocator, sessionID string, sessionPaths []string) (core.CommandSpec, error) {
 	if locator.Kind != core.TargetsTargetLocatorAwsEc2 {
 		return core.CommandSpec{}, errors.New("AWS allocated-capacity probes require an EC2 locator")
 	}
@@ -154,7 +167,7 @@ func AWSAllocatedCapacityCommand(locator *core.TargetsTargetLocator, sessionID s
 		awsAllocatedCapacityScript + "\n" + core.StorageProbeScript,
 		"sh", locator.Workspace,
 	}
-	args = append(args, ec2StoragePaths[:]...)
+	args = append(args, sortedDedup(slices.Concat(ec2StoragePaths[:], sessionPaths))...)
 	return core.CommandOnLocator(core.SshTrafficClassControl, locator, sessionID, args, "sample EC2 allocated capacity")
 }
 

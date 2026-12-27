@@ -418,6 +418,12 @@ type CommandSpec struct {
 	// to, when it does. Tagged commands retry a server refusal before
 	// authentication rather than reporting it as a command failure.
 	SSHDestination *string
+	// storageConnection is the SSH connection (StorageConnectionOf) this
+	// command's storage failures are charged to: set by WithStorageOwner, or
+	// captured when the SSH session is leased, because the executors clear
+	// SSHSession before the command finishes (see StorageConnection).
+	// Executor-local, never persisted in command plans.
+	storageConnection string
 	// writesLocally: this command's own writes land on this machine although
 	// it connects to SSHDestination (SCPDownload), so a full disk it reports
 	// is this machine's. Executor-local, never persisted in command plans.
@@ -431,8 +437,10 @@ type CommandSpec struct {
 	errorPaths errorPaths
 	// stderrPeer is the SSH destination of the second host this command
 	// drives, whose error lines TagPeerStderr marked; empty means none.
+	// stderrPeerConnection is that host's connection (StorageConnectionOf).
 	// Executor-local, never persisted in command plans.
-	stderrPeer string
+	stderrPeer           string
+	stderrPeerConnection string
 	// peerErrorPaths is errorPaths for the second host's errors.
 	peerErrorPaths errorPaths
 	// SSHSession is the shared SSH connection this command runs on as one
@@ -784,7 +792,7 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 	}
 	if c.unsharedSSH {
 		command := c.Clone()
-		command.SSHSession = nil
+		command.releaseSSHSession()
 		command.unsharedSSH = false
 		return &SessionCommand{command: &command}, nil
 	}
@@ -805,7 +813,7 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 		}
 	}
 	command := *c
-	command.SSHSession = nil
+	command.releaseSSHSession()
 	command.SSHSessionProbe = false
 	command.Args = SessionCommandArgs(c.Program, c.Args, ssh, lease)
 	if c.KeepStdinOpen && c.Program == "ssh" {
@@ -1015,13 +1023,22 @@ func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
 // probes and in-flight validity, while executing every live path on
 // periodic, manual and disk-full samples.
 type HostCapacityIdentity struct {
-	Connections        []HostCapacityConnection
+	Connections []HostCapacityConnection
+	// StorageConnections are the connections (StorageConnectionOf) the host's
+	// storage probes measure through, configured ones then those only a live
+	// session uses. A reading of the host's storage describes the same
+	// connections or none.
+	StorageConnections []string
 	LocalTemplatePaths []string
 }
 
-// Equal reports whether both identities hold the same connections and paths.
+// Equal reports whether both identities hold the same connections, storage
+// connections and paths. The storage connections are part of the schedule's
+// identity so that a round measuring one set of them cannot report after
+// another connection joined and prune what that connection measured.
 func (i HostCapacityIdentity) Equal(other HostCapacityIdentity) bool {
 	return slices.EqualFunc(i.Connections, other.Connections, HostCapacityConnection.equal) &&
+		slices.Equal(i.StorageConnections, other.StorageConnections) &&
 		slices.Equal(i.LocalTemplatePaths, other.LocalTemplatePaths)
 }
 

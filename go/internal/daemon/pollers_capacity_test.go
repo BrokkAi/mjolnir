@@ -1091,6 +1091,29 @@ type sshStorageFixture struct {
 
 const sshStorageHost = "build.example"
 
+// sshStorageConnection is the connection of the one probe sshStorageTarget
+// builds.
+var sshStorageConnection = core.StorageConnectionOf(&core.SshTarget{Destination: sshStorageHost, SSHArgs: []string{}})
+
+// fleetConnection is the connection of a fleet instance's probe, as the fleet
+// fixture builds it.
+func fleetConnection(host string) string {
+	return core.StorageConnectionOf(&core.SshTarget{Destination: "ubuntu@" + host})
+}
+
+// probeConnection is the connection of host's storage probe through
+// destination.
+func probeConnection(t *testing.T, host core.DeploymentCapacityTarget, destination string) string {
+	t.Helper()
+	for index := range host.StorageProbes {
+		if *host.StorageProbes[index].SSHDestination == destination {
+			return host.StorageProbes[index].StorageConnection()
+		}
+	}
+	t.Fatalf("no storage probe through %s", destination)
+	return ""
+}
+
 func newSSHStorageFixture(t *testing.T) *sshStorageFixture {
 	f := &sshStorageFixture{t: t, probes: newCapacityProbeState(), began: time.Now(), starts: map[string][]int{}}
 	previous := slog.Default()
@@ -1313,7 +1336,7 @@ func TestAHungFreeSpaceProbesWaitEndsWhenItsInputsChangeOrItAnswers(t *testing.T
 			if logs := f.takeLogs(); !strings.Contains(logs, `level=INFO msg="free-space probe answered again" target_id=ssh:build.example`) {
 				t.Fatalf("logs:\n%s", logs)
 			}
-			if view, known := targets.View(sshStorageHost); !known || view.FilesystemFor("/home/build/.cache/mjolnir") == nil {
+			if view, known := targets.View(sshStorageHost, sshStorageConnection); !known || view.FilesystemFor("/home/build/.cache/mjolnir") == nil {
 				t.Fatalf("the storage that answered was not recorded: %+v", view)
 			}
 			f.hang(true)
@@ -1375,7 +1398,7 @@ func TestTheFreeSpaceWaitOfAHostWhoseCPUAndMemoryFailCountsEveryRound(t *testing
 		f.at(211)
 		f.expectStarts("failing", "capacity", 0, 30, 90, 210)
 		f.expectStarts("failing", "storage", 0, 30, 90, 210)
-		if view, known := targets.View(sshStorageHost); !known || view.FilesystemFor("/home/build/.cache/mjolnir") == nil {
+		if view, known := targets.View(sshStorageHost, sshStorageConnection); !known || view.FilesystemFor("/home/build/.cache/mjolnir") == nil {
 			t.Fatalf("the storage that answered was not recorded: %+v", view)
 		}
 		if reading := f.reading(); reading.ProbeError == nil || *reading.ProbeError != "microvm engine info failed" {
@@ -1556,6 +1579,7 @@ func TestAFullDiskReportNamesTheProbeOfEachTargetKind(t *testing.T) {
 	runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets["fleet"])
 	instance.TargetRuntime = &runtime
 	state.Sessions.Insert(instance.ID, instance)
+	state.EnvironmentOwners.Insert(instance.ID, instance.ID)
 	probed := targets.DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
 	if len(probed) != len(locators) {
 		t.Fatalf("probed targets = %+v", probed)
@@ -1574,7 +1598,7 @@ func TestAFullDiskReportNamesTheProbeOfEachTargetKind(t *testing.T) {
 			destination = probed[index].Probes[0].SSHDestination
 		}
 		for _, host := range []string{core.StorageHostOfDestination(destination), core.SessionStorageHost(locator, instance.ID)} {
-			targets.ObserveNoSpace(host, "No space left on device")
+			targets.ObserveNoSpace(host, "", "No space left on device")
 			hosts := reports.Take()
 			var matched []string
 			for index := range probed {
@@ -1592,12 +1616,12 @@ func TestAFullDiskReportNamesTheProbeOfEachTargetKind(t *testing.T) {
 	next := targets.NewFullHostReports()
 	detachNext := targets.AttachRefresh(next)
 	detach()
-	targets.ObserveNoSpace("plain", "No space left on device")
+	targets.ObserveNoSpace("plain", "", "No space left on device")
 	if old, current := reports.Take(), next.Take(); len(old) != 0 || len(current) != 1 {
 		t.Errorf("after replacement the old service took %v and the new one %v", old, current)
 	}
 	detachNext()
-	targets.ObserveNoSpace("plain", "No space left on device")
+	targets.ObserveNoSpace("plain", "", "No space left on device")
 	if left := next.Take(); len(left) != 0 {
 		t.Errorf("a detached service took %v", left)
 	}
@@ -1684,7 +1708,7 @@ func (f *fleetFixture) publish(generation uint64, hosts ...string) {
 			fleet.ProbeError = &host
 			continue
 		}
-		fleet.Probes = append(fleet.Probes, core.NewCommandSpec("probe", nil).WithSSHDestination("ubuntu@"+host))
+		fleet.Probes = append(fleet.Probes, core.NewCommandSpec("probe", nil).WithSSHSession(&core.SshTarget{Destination: "ubuntu@" + host}, core.SshTrafficClassControl))
 	}
 	f.targets.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{fleet}, refreshGeneration: generation})
 	synctest.Wait()
@@ -1708,7 +1732,7 @@ func (f *fleetFixture) expectStarts(host string, want ...int) {
 // expectRoom checks whether the storage owner lets a write to host through.
 func (f *fleetFixture) expectRoom(when, host string, want bool) {
 	f.t.Helper()
-	view, known := targets.View(host)
+	view, known := targets.View(host, fleetConnection(host))
 	if !known {
 		f.t.Fatalf("%s: nothing is known about %s", when, host)
 	}
@@ -1779,7 +1803,7 @@ func TestAFullDiskOnOneInstanceProbesOnlyThatInstance(t *testing.T) {
 		}
 		// In a healthy fleet.
 		f.at(5)
-		targets.ObserveNoSpace("full", "No space left on device")
+		targets.ObserveNoSpace("full", fleetConnection("full"), "No space left on device")
 		f.at(6)
 		f.expectStarts("full", 0, 5)
 		f.expectStarts("other", 0)
@@ -1795,7 +1819,7 @@ func TestAFullDiskOnOneInstanceProbesOnlyThatInstance(t *testing.T) {
 		f.at(169)
 		f.expectStarts("full", 30, 60, 90, 120, 150)
 		f.expectStarts("other", 30, 60, 90, 150)
-		targets.ObserveNoSpace("full", "No space left on device")
+		targets.ObserveNoSpace("full", fleetConnection("full"), "No space left on device")
 		f.at(170)
 		f.expectRoom("a reading as old as the failure", "full", false)
 		f.at(269)
@@ -1819,7 +1843,7 @@ func TestAnInstanceThatRecoversInAnOfflineFleetIsMeasuredAgain(t *testing.T) {
 		f.expectStarts("offline", 0, 30, 90, 210)
 		// The fleet waits from 210 to 450.
 		f.set("recovers", fleetInstance{freeKiB: roomKiB})
-		targets.ObserveNoSpace("recovers", "No space left on device")
+		targets.ObserveNoSpace("recovers", fleetConnection("recovers"), "No space left on device")
 		f.at(220)
 		f.expectRoom("a reading as old as the failure", "recovers", false)
 		f.at(271)
@@ -1879,7 +1903,7 @@ func TestEachInstanceOfAnOfflineFleetHasItsOwnWait(t *testing.T) {
 		f.expectStarts("second", 480, 510, 570, 690)
 		// Its wait would last until 930. An answer to a full disk ends it.
 		f.set("second", fleetInstance{freeKiB: roomKiB})
-		targets.ObserveNoSpace("second", "No space left on device")
+		targets.ObserveNoSpace("second", fleetConnection("second"), "No space left on device")
 		f.at(771)
 		f.expectRoom("a round the fleet sat out", "second", true)
 		f.at(931)
@@ -1889,7 +1913,7 @@ func TestEachInstanceOfAnOfflineFleetHasItsOwnWait(t *testing.T) {
 	fleet := func(hosts ...string) core.DeploymentCapacityTarget {
 		target := core.DeploymentCapacityTarget{ID: "aws:fleet", Kind: core.DeploymentCapacityKindAwsFleet}
 		for _, host := range hosts {
-			target.Probes = append(target.Probes, core.NewCommandSpec("probe", nil).WithSSHDestination("ubuntu@"+host))
+			target.Probes = append(target.Probes, core.NewCommandSpec("probe", nil).WithSSHSession(&core.SshTarget{Destination: "ubuntu@" + host}, core.SshTrafficClassControl))
 		}
 		return target
 	}
@@ -1913,17 +1937,17 @@ func TestAFullDiskReportIsKeptWhileItsFleetIsProbed(t *testing.T) {
 		full, offline []int
 	}{
 		{"by an instance that answers", func(f *fleetFixture) {
-			targets.ObserveNoSpace("full", "No space left on device")
+			targets.ObserveNoSpace("full", fleetConnection("full"), "No space left on device")
 		}, []int{210, 240}, []int{210}},
 		{"by an instance that does not answer", func(f *fleetFixture) {
-			targets.ObserveNoSpace("offline", "No space left on device")
+			targets.ObserveNoSpace("offline", fleetConnection("offline"), "No space left on device")
 		}, []int{210, 240}, []int{210, 215}},
 		{"by an instance that leaves the fleet", func(f *fleetFixture) {
-			targets.ObserveNoSpace("offline", "No space left on device")
+			targets.ObserveNoSpace("offline", fleetConnection("offline"), "No space left on device")
 			f.publish(0, "full", "third")
 		}, []int{210, 215, 240}, []int{210}},
 		{"beside a refresh", func(f *fleetFixture) {
-			targets.ObserveNoSpace("offline", "No space left on device")
+			targets.ObserveNoSpace("offline", fleetConnection("offline"), "No space left on device")
 			f.publish(1, "full", "offline", "third")
 		}, []int{210, 215, 240}, []int{210, 215, 240}},
 	} {
@@ -1958,7 +1982,7 @@ func TestWhatFallsDueDuringAStorageProbeFollowsIt(t *testing.T) {
 		{"nothing but the round at 30", func(*fleetFixture) {}, 36, []int{25, 35}, []int{35}},
 		{"a refresh", func(f *fleetFixture) { f.publish(1, "slow", "other") }, 36, []int{25, 35}, []int{35}},
 		{"a full disk on another instance", func(f *fleetFixture) {
-			targets.ObserveNoSpace("other", "No space left on device")
+			targets.ObserveNoSpace("other", fleetConnection("other"), "No space left on device")
 		}, 36, []int{25, 35}, []int{35}},
 		{"a changed address", func(f *fleetFixture) { f.publish(0, "moved", "other") }, 36, []int{25}, []int{35}},
 	} {
@@ -1973,7 +1997,7 @@ func TestWhatFallsDueDuringAStorageProbeFollowsIt(t *testing.T) {
 				f.at(25)
 				f.expectStarts("slow", 0)
 				f.expectStarts("other", 0)
-				targets.ObserveNoSpace("slow", "No space left on device")
+				targets.ObserveNoSpace("slow", fleetConnection("slow"), "No space left on device")
 				f.at(27)
 				tc.act(f)
 				f.at(tc.until)
@@ -2006,7 +2030,7 @@ func TestWhatFallsDueDuringAStorageProbeFollowsIt(t *testing.T) {
 			f.at(237)
 			f.expectStarts("healthy", 0, 30, 60, 90, 120, 150, 180, 210)
 			f.expectStarts("offline", 0, 30, 90, 210)
-			targets.ObserveNoSpace("offline", "No space left on device")
+			targets.ObserveNoSpace("offline", fleetConnection("offline"), "No space left on device")
 			f.at(271)
 			f.expectStarts("healthy", 242, 270)
 			f.expectStarts("offline", 237)
@@ -2018,10 +2042,10 @@ func TestWhatFallsDueDuringAStorageProbeFollowsIt(t *testing.T) {
 			f.set("other", fleetInstance{freeKiB: roomKiB})
 			f.publish(0, "slow", "other")
 			f.at(12)
-			targets.ObserveNoSpace("slow", "No space left on device")
+			targets.ObserveNoSpace("slow", fleetConnection("slow"), "No space left on device")
 			f.at(14)
-			targets.ObserveNoSpace("other", "No space left on device")
-			targets.ObserveNoSpace("gone", "No space left on device")
+			targets.ObserveNoSpace("other", fleetConnection("other"), "No space left on device")
+			targets.ObserveNoSpace("gone", fleetConnection("gone"), "No space left on device")
 			f.at(29)
 			f.expectStarts("slow", 0, 12)
 			f.expectStarts("other", 0, 22)
@@ -2037,7 +2061,7 @@ func TestASlowFleetProbeDoesNotEndTheHoldOfALaterFailure(t *testing.T) {
 		f.set("full", fleetInstance{freeKiB: roomKiB})
 		f.set("offline", fleetInstance{fails: "hang"})
 		f.publish(0, "full", "offline")
-		targets.ObserveNoSpace("full", "No space left on device")
+		targets.ObserveNoSpace("full", fleetConnection("full"), "No space left on device")
 		f.at(16)
 		f.expectRoom("the reading is from before the failure", "full", false)
 		f.at(46)
@@ -2095,8 +2119,8 @@ func twoLoginRunner(fails map[string]bool) capacityResourceRunner {
 }
 
 // A host reached by two logins measures the paths of both: each login's own
-// filesystems reach the board, and a filesystem both measure keeps the paths
-// of each.
+// filesystems reach the board as a view of that login, so a filesystem both
+// measure keeps what each login read of it.
 func TestEveryConnectionToAnSSHHostMeasuresItsStorage(t *testing.T) {
 	isolateTestStore(t)
 	host := twoLoginHost(t)
@@ -2106,19 +2130,25 @@ func TestEveryConnectionToAnSSHHostMeasuresItsStorage(t *testing.T) {
 			t.Fatalf("found=%t err=%v usage=%+v", found, err, usage)
 		}
 		targets.RecordSamples(usage.Storage, 100)
-		view, known := targets.View(sshStorageHost)
-		if !known {
-			t.Fatal("the host's storage was not recorded")
+		board := func(destination string) string {
+			view, known := targets.View(sshStorageHost, probeConnection(t, host, destination))
+			if !known {
+				t.Fatalf("%s's storage was not recorded", destination)
+			}
+			var lines []string
+			for _, filesystem := range view.Filesystems {
+				lines = append(lines, fmt.Sprintf("%s avail=%d paths=%v", filesystem.Mount, filesystem.AvailableBytes, filesystem.Paths))
+			}
+			return strings.Join(lines, "\n")
 		}
-		var lines []string
-		for _, filesystem := range view.Filesystems {
-			lines = append(lines, fmt.Sprintf("%s avail=%d paths=%v", filesystem.Mount, filesystem.AvailableBytes, filesystem.Paths))
-		}
-		got := strings.Join(lines, "\n")
-		want := "/ avail=501760 paths=[/home/alice/.local/share/hel/workers /tmp]\n" +
-			"/srv avail=204800 paths=[/home/bob/.local/share/containers]"
-		if got != want {
-			t.Fatalf("the board holds\n%s\nwant\n%s", got, want)
+		for destination, want := range map[string]string{
+			"alice@" + sshStorageHost: "/ avail=512000 paths=[/home/alice/.local/share/hel/workers /tmp]",
+			"bob@" + sshStorageHost: "/ avail=501760 paths=[/tmp]\n" +
+				"/srv avail=204800 paths=[/home/bob/.local/share/containers]",
+		} {
+			if got := board(destination); got != want {
+				t.Fatalf("the board holds for %s\n%s\nwant\n%s", destination, got, want)
+			}
 		}
 	})
 }
@@ -2134,11 +2164,105 @@ func TestALoginThatStopsAnsweringKeepsItsFilesystems(t *testing.T) {
 		recordStorage(&capacityPollUpdate{target: host, Storage: usage.Storage, StorageSampledAtEpochSeconds: 100})
 		usage, _, _ = probes.sampleTargetWith(context.Background(), host, twoLoginRunner(map[string]bool{"alice@" + sshStorageHost: true}))
 		recordStorage(&capacityPollUpdate{target: host, Storage: usage.Storage, StorageSampledAtEpochSeconds: 200})
-		view, _ := targets.View(sshStorageHost)
-		if view.FilesystemFor("/home/alice/.local/share/hel/workers") == nil || view.FilesystemFor("/home/bob/.local/share/containers") == nil {
-			t.Fatalf("a login's filesystems left the board: %+v", view.Filesystems)
+		alice, _ := targets.View(sshStorageHost, probeConnection(t, host, "alice@"+sshStorageHost))
+		bob, _ := targets.View(sshStorageHost, probeConnection(t, host, "bob@"+sshStorageHost))
+		if alice.FilesystemFor("/home/alice/.local/share/hel/workers") == nil || bob.FilesystemFor("/home/bob/.local/share/containers") == nil {
+			t.Fatalf("a connection's filesystems left the board: %+v %+v", alice.Filesystems, bob.Filesystems)
 		}
 	})
+}
+
+// Two routes reach alice (identity keys), whether two targets configure them or
+// two live sessions on a host no target reaches record them. Each is its own
+// connection with its own reading. The first breaks; it backs off apart from
+// the second, which keeps measuring, and a hold on the second clears from its
+// own fresh sample.
+func TestAFailingConnectionBacksOffAloneWhileTheLoginsOtherConnectionStaysMeasured(t *testing.T) {
+	routes := map[string][]string{"first": {"-i", "/keys/first"}, "second": {"-i", "/keys/second"}}
+	for name, build := range map[string]func() (core.Config, core.StateState){
+		"two configured targets": func() (core.Config, core.StateState) {
+			config := core.DefaultConfig()
+			config.Targets = map[string]core.TargetTemplate{}
+			for route, args := range routes {
+				config.Targets["a-"+route] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: sshStorageHost, User: new("alice"), ExtraArgs: args}}
+			}
+			return config, core.NewStateState()
+		},
+		"two live sessions on an uncovered host": func() (core.Config, core.StateState) {
+			config := capacityConfig(map[string]core.TargetTemplate{
+				"other": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test"}},
+			})
+			state := core.NewStateState()
+			for route, args := range routes {
+				runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: sshStorageHost, User: new("alice"), ExtraArgs: args}})
+				session := liveSessionOn(route, "removed-target", core.TargetLocatorSshBare{Host: sshStorageHost, Workspace: "/srv/ws/" + route}, "")
+				session.TargetRuntime = &runtime
+				state.Sessions.Insert(session.ID, session)
+				state.EnvironmentOwners.Insert(session.ID, session.ID)
+			}
+			return config, state
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			isolateTestStore(t)
+			config, state := build()
+			probed := targets.DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+			index := slices.IndexFunc(probed, func(target core.DeploymentCapacityTarget) bool {
+				return target.ID == core.SSHCapacityHostID(sshStorageHost)
+			})
+			if index < 0 || len(probed[index].StorageProbes) != 2 {
+				t.Fatalf("no host with a storage probe per connection among %+v", probed)
+			}
+			host := probed[index]
+			var first, second string
+			for position := range host.StorageProbes {
+				connection := host.StorageProbes[position].StorageConnection()
+				if slices.Contains(host.StorageProbes[position].SSHSession.Target.SSHArgs, "/keys/first") {
+					first = connection
+				} else {
+					second = connection
+				}
+			}
+			if first == "" || second == "" || first == second {
+				t.Fatalf("the routes are not two connections: %q %q", first, second)
+			}
+			run := func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+				line := strings.Join(command.SSHSession.Target.SSHArgs, " ")
+				switch {
+				case !strings.Contains(strings.Join(command.Args, " "), "df -Pk"):
+					return core.CommandOutput{Stdout: []byte("cpu.percent=30\nmemory.current=1000\nmemory.max=4000\nlogical.cores=8\n")}, nil
+				case strings.Contains(line, "/keys/first"):
+					return core.CommandOutput{}, errors.New("connection refused")
+				}
+				return core.CommandOutput{Stdout: []byte(twoLoginOutput["alice@"+sshStorageHost])}, nil
+			}
+			synctest.Test(t, func(t *testing.T) {
+				probes := newCapacityProbeState()
+				sample := func(at uint64) {
+					usage, _, _ := probes.sampleTargetWith(context.Background(), host, run)
+					recordStorage(&capacityPollUpdate{target: host, Storage: usage.Storage, StorageSampledAtEpochSeconds: at})
+				}
+				sample(100)
+				if view, known := targets.View(sshStorageHost, second); !known || view.FilesystemFor("/tmp") == nil {
+					t.Fatalf("the second connection was not measured: %+v", view)
+				}
+				if view, known := targets.View(sshStorageHost, first); known {
+					t.Fatalf("the broken connection reads as measured: %+v", view)
+				}
+				if len(probes.freeSpace) != 1 {
+					t.Fatalf("the broken connection did not back off alone: %v", probes.freeSpace)
+				}
+				targets.ObserveNoSpaceAt(sshStorageHost, second, nil, "No space left on device", 110)
+				if view, _ := targets.View(sshStorageHost, second); view.UnattributedNoSpace == nil {
+					t.Fatal("the failed write did not hold the second connection")
+				}
+				sample(200)
+				if view, _ := targets.View(sshStorageHost, second); view.UnattributedNoSpace != nil {
+					t.Fatalf("the connection's fresh sample did not clear its hold: %+v", view)
+				}
+			})
+		})
+	}
 }
 
 // Each login's free-space probe keeps a wait of its own: one that hangs is
@@ -2164,13 +2288,14 @@ func TestEachLoginsHungFreeSpaceProbeWaitsAlone(t *testing.T) {
 				}
 				answer := twoLoginRunner(nil)
 				f.run = func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
-					kind := "capacity"
-					if strings.Contains(strings.Join(command.Args, " "), "df -Pk") {
+					storage := strings.Contains(strings.Join(command.Args, " "), "df -Pk")
+					kind := "capacity " + *command.SSHDestination
+					if storage {
 						kind = "storage " + *command.SSHDestination
 					}
 					f.mu.Lock()
 					f.starts[kind] = append(f.starts[kind], int(time.Since(f.began)/time.Second))
-					hangs := kind != "capacity" && hung[*command.SSHDestination]
+					hangs := storage && hung[*command.SSHDestination]
 					f.mu.Unlock()
 					if hangs {
 						<-ctx.Done()
@@ -2180,8 +2305,8 @@ func TestEachLoginsHungFreeSpaceProbeWaitsAlone(t *testing.T) {
 				}
 				f.publish(0, host)
 				f.at(450)
-				f.expectStarts("hung", "capacity", everyRound(0, 450)...)
 				for _, destination := range []string{alice, bob} {
+					f.expectStarts("hung", "capacity "+destination, everyRound(0, 450)...)
 					want := everyRound(0, 450)
 					if hung[destination] {
 						want = []int{0, 30, 90, 210, 450}
@@ -2201,7 +2326,7 @@ func TestEachLoginsHungFreeSpaceProbeWaitsAlone(t *testing.T) {
 				if reading := f.reading(); reading.ProbeError != nil || reading.Usage == nil || reading.Usage.CPUPercent == nil {
 					t.Fatalf("the host's CPU and memory were not published: %+v", reading)
 				}
-				view, _ := targets.View(sshStorageHost)
+				view, _ := targets.View(sshStorageHost, probeConnection(t, host, alice))
 				if (view.FilesystemFor("/home/alice/.local/share/hel/workers") != nil) == hung[alice] {
 					t.Fatalf("alice's storage on the board: %+v", view.Filesystems)
 				}
@@ -2219,9 +2344,10 @@ func TestEachLoginsHungFreeSpaceProbeWaitsAlone(t *testing.T) {
 						t.Fatalf("no single %q in logs:\n%s", line, logs)
 					}
 				}
-				view, _ = targets.View(sshStorageHost)
-				if view.FilesystemFor("/home/alice/.local/share/hel/workers") == nil || view.FilesystemFor("/home/bob/.local/share/containers") == nil {
-					t.Fatalf("a login's storage is missing from the board: %+v", view.Filesystems)
+				view, _ = targets.View(sshStorageHost, probeConnection(t, host, alice))
+				bobView, _ := targets.View(sshStorageHost, probeConnection(t, host, bob))
+				if view.FilesystemFor("/home/alice/.local/share/hel/workers") == nil || bobView.FilesystemFor("/home/bob/.local/share/containers") == nil {
+					t.Fatalf("a login's storage is missing from the board: %+v %+v", view.Filesystems, bobView.Filesystems)
 				}
 			})
 		})
@@ -2267,4 +2393,161 @@ func TestAFullDiskReportDuringARoundThatSkipsALoginMeasuresEveryLogin(t *testing
 		f.expectStarts("the report", "storage "+alice, 0, 30, 60, 65)
 		f.expectStarts("the report", "storage "+bob, 65)
 	})
+}
+
+// connectionAnswer is how one login of twoConnectionHost answers its CPU and
+// memory probe: "hang" until the probe is stopped, "fail" or "panic" at
+// once, or "answer" with a reading, or "garble" it, after delay. A Nitro probe's answer reports the
+// engine's pool unless noEngine says the login has none installed.
+type connectionAnswer struct {
+	how      string
+	delay    time.Duration
+	noEngine bool
+}
+
+// twoConnectionHost is cap.example reached by alice's target "a" and bob's
+// target "b", in that order, each Nitro or not.
+func twoConnectionHost(t *testing.T, aliceNitro, bobNitro bool) core.DeploymentCapacityTarget {
+	t.Helper()
+	template := func(user string, nitro bool) core.TargetTemplate {
+		ssh := core.SshConnection{Host: "cap.example", User: new(user)}
+		if nitro {
+			return core.TargetTemplateSshNitro{SSH: ssh}
+		}
+		return core.TargetTemplateSshBare{SSH: ssh}
+	}
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{"a": template("alice", aliceNitro), "b": template("bob", bobNitro)}
+	state := core.NewStateState()
+	probed := targets.DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+	index := slices.IndexFunc(probed, func(target core.DeploymentCapacityTarget) bool {
+		return target.ID == core.SSHCapacityHostID("cap.example")
+	})
+	if index < 0 || len(probed[index].Probes) != 2 {
+		t.Fatalf("no host with two capacity probes among %+v", probed)
+	}
+	return probed[index]
+}
+
+// An SSH host's CPU and memory come from its earliest connection, in order,
+// that answers. A connection that hangs or fails costs the host nothing when
+// another answers, a Nitro connection's pool keeps its place ahead of a later
+// connection's physical memory, a panic in any connection holds the host, and
+// nothing the probe started outlives it.
+func TestAnSSHHostsCPUAndMemoryComeFromItsEarliestConnectionThatAnswers(t *testing.T) {
+	const pool = `microvm.info={"engine_version":"2.70.0","state_format":1,"firecracker_version":"1.18.0","kernel_version":"6.18.56","memory_pool_total_mib":4,"memory_pool_free_mib":3,"slots_in_use":1,"slots_total":80,"cpus":16}` + "\n"
+	cpu := map[string]string{"alice": "10", "bob": "20"}
+	for _, test := range []struct {
+		name                 string
+		aliceNitro, bobNitro bool
+		alice, bob           connectionAnswer
+		cancelAt             time.Duration
+		// wantFrom is the login whose reading wins, "" for none; wantPool
+		// says it is a Nitro pool; wantErr is in the failure.
+		wantFrom string
+		wantPool bool
+		wantErr  string
+		wantHold bool
+		wantAt   time.Duration
+	}{
+		{name: "the first connection hangs", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantAt: resourcePollTimeout},
+		{name: "a later connection hangs", alice: connectionAnswer{how: "answer"}, bob: connectionAnswer{how: "hang"}, wantFrom: "alice"},
+		{name: "the first connection fails", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob"},
+		{name: "both answer", alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
+		{name: "the first connection garbles its reading", alice: connectionAnswer{how: "garble"}, bob: connectionAnswer{how: "answer"}, wantErr: "memory.max"},
+		{name: "the first connection panics", alice: connectionAnswer{how: "panic"}, bob: connectionAnswer{how: "answer"}, wantErr: "alice panicked", wantHold: true},
+		{name: "a later connection panics", alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "panic"}, wantErr: "bob panicked", wantHold: true, wantAt: time.Second},
+		{name: "both fail", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "fail"}, wantErr: "bob refused"},
+		{name: "both hang", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, wantErr: "timed out", wantAt: resourcePollTimeout},
+		{name: "the caller stops", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, cancelAt: time.Second, wantErr: context.Canceled.Error(), wantAt: time.Second},
+		{name: "a slower Nitro pool comes first", aliceNitro: true, alice: connectionAnswer{how: "answer", delay: 5 * time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantPool: true, wantAt: 5 * time.Second},
+		{name: "an earlier physical reading comes before a Nitro pool", bobNitro: true, alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
+		{name: "a failed Nitro connection yields to physical memory", aliceNitro: true, alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob"},
+		{name: "a hung Nitro connection yields at the deadline", aliceNitro: true, alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantAt: resourcePollTimeout},
+		{name: "a hung Nitro connection yields to another pool at the deadline", aliceNitro: true, bobNitro: true, alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true, wantAt: resourcePollTimeout},
+		{name: "a Nitro login with no engine gives physical memory in its place", aliceNitro: true, bobNitro: true, alice: connectionAnswer{how: "answer", delay: time.Second, noEngine: true}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			isolateTestStore(t)
+			host := twoConnectionHost(t, test.aliceNitro, test.bobNitro)
+			synctest.Test(t, func(t *testing.T) {
+				var mu sync.Mutex
+				running := map[string]bool{}
+				run := func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+					if strings.Contains(strings.Join(command.Args, " "), "df -Pk") {
+						return core.CommandOutput{}, nil
+					}
+					login, _, _ := strings.Cut(*command.SSHDestination, "@")
+					answer := map[string]connectionAnswer{"alice": test.alice, "bob": test.bob}[login]
+					mu.Lock()
+					running[login] = true
+					mu.Unlock()
+					defer func() {
+						mu.Lock()
+						running[login] = false
+						mu.Unlock()
+					}()
+					switch answer.how {
+					case "hang":
+						<-ctx.Done()
+						return core.CommandOutput{}, fmt.Errorf("wait for %s: deadline has elapsed", command.Purpose)
+					case "fail":
+						return core.CommandOutput{}, errors.New(login + " refused")
+					case "panic":
+						panic(login + " panicked")
+					}
+					timer := time.NewTimer(answer.delay)
+					defer timer.Stop()
+					select {
+					case <-timer.C:
+					case <-ctx.Done():
+						return core.CommandOutput{}, ctx.Err()
+					}
+					if answer.how == "garble" {
+						return core.CommandOutput{Stdout: []byte("cpu.percent=10\n")}, nil
+					}
+					output := "cpu.percent=" + cpu[login] + "\nmemory.current=1000\nmemory.max=4000\nlogical.cores=8\n"
+					if strings.Contains(command.Args[len(command.Args)-1], "microvm.info=") && !answer.noEngine {
+						output += pool
+					}
+					return core.CommandOutput{Stdout: []byte(output)}, nil
+				}
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if test.cancelAt != 0 {
+					time.AfterFunc(test.cancelAt, cancel)
+				}
+				started := time.Now()
+				usage, found, err := newCapacityProbeState().sampleTargetWith(ctx, host, run)
+				if elapsed := time.Since(started); elapsed != test.wantAt {
+					t.Errorf("the sample took %v, want %v", elapsed, test.wantAt)
+				}
+				mu.Lock()
+				for login, live := range running {
+					if live {
+						t.Errorf("%s's probe outlived the sample", login)
+					}
+				}
+				mu.Unlock()
+				if test.wantFrom == "" {
+					if err == nil || found || !strings.Contains(err.Error(), test.wantErr) {
+						t.Fatalf("found=%t err=%v, want a failure naming %q", found, err, test.wantErr)
+					}
+					if _, held := capacityProbePanicOf(err); held != test.wantHold {
+						t.Fatalf("the failure %v holds the target: %t, want %t", err, held, test.wantHold)
+					}
+					return
+				}
+				if err != nil || !found || usage.CPUPercent == nil {
+					t.Fatalf("found=%t err=%v usage=%+v", found, err, usage)
+				}
+				if got := fmt.Sprint(*usage.CPUPercent); got != cpu[test.wantFrom] {
+					t.Errorf("the reading came from the login with cpu %s, want %s's", got, test.wantFrom)
+				}
+				if pooled := usage.PhysicalMemory != nil; pooled != test.wantPool || pooled && usage.MemoryTotalBytes != 4*1024*1024 {
+					t.Errorf("pool=%t total=%d, want pool=%t", pooled, usage.MemoryTotalBytes, test.wantPool)
+				}
+			})
+		})
+	}
 }
