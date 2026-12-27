@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -281,6 +282,150 @@ func TestStorageCheckReportsAFullDiskAndItsRootReserve(t *testing.T) {
 	checks = storageChecks(configStatus{Value: &config}, executor)
 	if len(checks) == 0 || checks[0].Status != CheckStatusReady {
 		t.Fatalf("%+v", checks)
+	}
+}
+
+// A host that two logins reach is measured through both, and the readings
+// merge as the daemon merges them (#3233): bob's Podman storage on /srv of
+// its own is checked beside alice's paths, and on `/`, which both measure,
+// the login with less room describes it. A connection that fails, or whose
+// probe finds no filesystem, is named beside what the others measured, with
+// the targets that use it when another connection shares its destination
+// but never its `ssh` arguments, which can hold secrets. A connection that
+// does not answer is named too while another answers; a host no connection
+// answers is left to its access checks. The probes run at once, and their
+// answers are read in probe order.
+func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
+	const (
+		alice = "alice@example.test"
+		bob   = "bob@example.test"
+		// alicePort is the route alice-port configures to alice, as the
+		// executor tells it apart.
+		alicePort = "alice@example.test -p 2222"
+	)
+	bobTarget := targetEntry{"bob", core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("bob"), ExtraArgs: []string{}}}}
+	alicePortTarget := targetEntry{"alice-port", core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("alice"), ExtraArgs: []string{"-p", "2222", "-o", "SetEnv=SECRET_TOKEN=s3cr3t"}}, Permissions: core.PermissionModeYolo}}
+	roomy := output("home=/home/bob\nstorage=41943040\t100000000\t58056960\t/\t/tmp\n")
+	answers := map[string]core.CommandOutput{
+		alice: output("home=/home/alice\n" +
+			"storage=41943040\t100000000\t58056960\t/\t.local/share/hel/workers\n" +
+			"storage=41943040\t100000000\t58056960\t/\t/tmp\n"),
+		bob: output("home=/home/bob\n" +
+			"storage=40000000\t100000000\t60000000\t/\t/tmp\n" +
+			"storage=0\t976762584\t976762584\t/srv\t.local/share/containers\n"),
+	}
+	stale := failed("df: /srv: Stale file handle")
+	unreachable := core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte("ssh: connect to host example.test port 22: Connection refused")}
+	full := "Free at least " + core.FormatBytes(core.WriteReserveBytes) + " on /srv of example.test."
+	for _, c := range []struct {
+		name string
+		// second is the other target on the host, bob unless named.
+		second      *targetEntry
+		replies     map[string]core.CommandOutput
+		status      CheckStatus
+		detail      string
+		remediation string
+	}{
+		{"every connection answers", nil, map[string]core.CommandOutput{}, CheckStatusFixable,
+			"Disk full on /srv: /: 40.96 GB free; /srv: 0 B free (full). Mjolnir refuses writes there, and sessions that write there wait instead of restarting.",
+			full},
+		{"one connection fails", nil, map[string]core.CommandOutput{bob: stale}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through bob@example.test: df: /srv: Stale file handle",
+			"Check that `df` runs on the host."},
+		{"the first connection fails", nil, map[string]core.CommandOutput{alice: stale}, CheckStatusFixable,
+			"Disk full on /srv: /: 40.96 GB free; /srv: 0 B free (full). Mjolnir refuses writes there, and sessions that write there wait instead of restarting. " +
+				"Could not measure free space through alice@example.test: df: /srv: Stale file handle",
+			full + " Check that `df` runs on the host."},
+		{"a connection fails without saying why", nil, map[string]core.CommandOutput{bob: failed("")}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through bob@example.test: the probe exited with status 1",
+			"Check that `df` runs on the host."},
+		{"one connection does not answer", nil, map[string]core.CommandOutput{bob: unreachable}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through bob@example.test: ssh: connect to host example.test port 22: Connection refused",
+			"Check that the host is reachable and `df` runs on it."},
+		{"the first connection does not answer", nil, map[string]core.CommandOutput{alice: unreachable, bob: roomy}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through alice@example.test: ssh: connect to host example.test port 22: Connection refused",
+			"Check that the host is reachable and `df` runs on it."},
+		{"the first connection does not answer and the other's disk is full", nil, map[string]core.CommandOutput{alice: unreachable}, CheckStatusFixable,
+			"Disk full on /srv: /: 40.96 GB free; /srv: 0 B free (full). Mjolnir refuses writes there, and sessions that write there wait instead of restarting. " +
+				"Could not measure free space through alice@example.test: ssh: connect to host example.test port 22: Connection refused",
+			full + " Check that the host is reachable and `df` runs on it."},
+		{"every connection fails", nil, map[string]core.CommandOutput{alice: stale, bob: stale}, CheckStatusWarning,
+			"Could not measure free space through alice@example.test: df: /srv: Stale file handle; " +
+				"Could not measure free space through bob@example.test: df: /srv: Stale file handle",
+			"Check that `df` runs on the host."},
+		{"a connection finds no filesystem", nil, map[string]core.CommandOutput{alice: output("home=/home/alice\n"), bob: roomy}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through alice@example.test: The probe reported no filesystem.",
+			"Check that `df -Pk` runs on the host."},
+		{"a connection that shares a destination fails", &alicePortTarget, map[string]core.CommandOutput{alicePort: stale}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through alice@example.test (alice-port): df: /srv: Stale file handle",
+			"Check that `df` runs on the host."},
+		{"the other connection that shares the destination fails", &alicePortTarget, map[string]core.CommandOutput{alice: stale}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through alice@example.test (alice): df: /srv: Stale file handle",
+			"Check that `df` runs on the host."},
+		{"no connection answers", nil, map[string]core.CommandOutput{alice: unreachable, bob: unreachable}, "", "", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			second, want := bobTarget, []string{alice, bob}
+			if c.second != nil {
+				second, want = *c.second, []string{alice, alicePort}
+			}
+			config := configWith(
+				targetEntry{"alice", core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("alice"), ExtraArgs: []string{}}, Permissions: core.PermissionModeYolo}},
+				second,
+			)
+			// Each probe answers only once both have started, so probes
+			// run one after another fail.
+			var lock sync.Mutex
+			var probed []string
+			started := make(chan struct{})
+			executor := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				connection := *command.SSHDestination
+				if slices.Contains(command.SSHSession.Target.SSHArgs, "2222") {
+					connection += " -p 2222"
+				}
+				lock.Lock()
+				probed = append(probed, connection)
+				if len(probed) == len(want) {
+					close(started)
+				}
+				lock.Unlock()
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					return core.CommandOutput{}, errors.New("the probes ran one after another")
+				}
+				if reply, ok := c.replies[connection]; ok {
+					return reply, nil
+				}
+				return answers[*command.SSHDestination], nil
+			}}
+			checks := storageChecks(configStatus{Value: &config}, executor)
+			if slices.Sort(probed); !slices.Equal(probed, want) {
+				t.Errorf("probed %v", probed)
+			}
+			if c.status == "" {
+				if len(checks) != 0 {
+					t.Fatalf("%+v", checks)
+				}
+				return
+			}
+			if len(checks) != 1 {
+				t.Fatalf("%+v", checks)
+			}
+			check := checks[0]
+			remediation := ""
+			if check.Remediation != nil {
+				remediation = *check.Remediation
+			}
+			if check.ID != "storage:ssh:example.test" || check.Status != c.status || check.Detail != c.detail || remediation != c.remediation {
+				t.Fatalf("got  %s %s %q %q\nwant %s %q %q", check.ID, check.Status, check.Detail, remediation, c.status, c.detail, c.remediation)
+			}
+			for _, secret := range []string{"SetEnv", "s3cr3t"} {
+				if strings.Contains(check.Detail+check.Title+remediation, secret) {
+					t.Fatalf("%q in %+v", secret, check)
+				}
+			}
+		})
 	}
 }
 
