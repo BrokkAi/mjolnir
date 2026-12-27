@@ -41,6 +41,8 @@ type ownedRecoveryFixture struct {
 	settings []byte
 	wrap     func(core.CancellableProcessExecutor) core.CommandExecutor
 	gate     *core.RecoveryGate
+	// deferRestart runs recovery as the actor does while a restart waits.
+	deferRestart bool
 }
 
 func newOwnedRecoveryFixture(t *testing.T, plan sessiontypes.WorkerRecoveryPlan) *ownedRecoveryFixture {
@@ -104,7 +106,7 @@ func (f *ownedRecoveryFixture) run(restart bool) (WorkerRecoveryOutcome, error) 
 	if gate == nil {
 		gate = core.NewRecoveryGate()
 	}
-	return recoverWithPark(context.Background(), gate, f.plan, restart, true, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+	return recoverWithPark(context.Background(), gate, f.plan, restart, !f.deferRestart, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		var underlying core.CommandExecutor = executor
 		if f.wrap != nil {
 			underlying = f.wrap(executor)
