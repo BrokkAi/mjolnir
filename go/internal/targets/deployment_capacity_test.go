@@ -150,3 +150,57 @@ func TestALiveRouteOfAHostTwoCapacityEntriesShareIsProbedOnce(t *testing.T) {
 		t.Errorf("the entries name %d storage connections, want one for each route", len(identities))
 	}
 }
+
+// Whether an SSH host's memory total is a Nitro pool is a fact about the
+// host, not about one login to it: another runtime that draws on the host's
+// memory through any login makes every login sample physical memory, however
+// the targets are named. A disabled sibling with no live session draws on
+// none, and a host with no Nitro target has no pool.
+func TestAHostsMemoryTotalIsTheNitroPoolOnlyWhenNoLoginRunsAnotherRuntime(t *testing.T) {
+	connection := func(user string) core.SshConnection {
+		return core.SshConnection{Host: "shared.test", User: &user}
+	}
+	nitro := core.TargetTemplateSshNitro{SSH: connection("alice")}
+	podman := core.TargetTemplateSshPodman{SSH: connection("bob")}
+	for _, test := range []struct {
+		name           string
+		disabled, live bool
+		noNitro        bool
+		wantPool       bool
+	}{
+		{name: "an enabled Podman target"},
+		{name: "a disabled Podman target", disabled: true, wantPool: true},
+		{name: "a disabled Podman target with a live session", disabled: true, live: true},
+		{name: "only disabled Podman targets", disabled: true, noNitro: true},
+	} {
+		for _, names := range [][2]string{{"a", "b"}, {"b", "a"}} {
+			t.Run(test.name+" named "+names[1], func(t *testing.T) {
+				config := core.DefaultConfig()
+				config.Targets = map[string]core.TargetTemplate{names[0]: nitro, names[1]: podman}
+				if test.disabled {
+					config.DisabledTargets = map[string]struct{}{names[1]: {}}
+				}
+				if test.noNitro {
+					config.Targets[names[0]] = core.TargetTemplateSshPodman{SSH: connection("alice")}
+					config.DisabledTargets[names[0]] = struct{}{}
+				}
+				state := core.NewStateState()
+				if test.live {
+					state.Sessions.Insert("live", core.SessionRecord{ID: "live", TargetTemplateID: names[1], State: core.SessionStateRunning})
+				}
+				hosts := DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+				index := slices.IndexFunc(hosts, func(host core.DeploymentCapacityTarget) bool {
+					return host.ID == core.SSHCapacityHostID("shared.test")
+				})
+				if index < 0 || len(hosts[index].Probes) != 2 {
+					t.Fatalf("no host with two capacity probes among %+v", hosts)
+				}
+				for _, probe := range hosts[index].Probes {
+					if pool := strings.Contains(probe.Args[len(probe.Args)-1], "microvm.info="); pool != test.wantPool {
+						t.Errorf("%s samples the Nitro pool: %t, want %t", *probe.SSHDestination, pool, test.wantPool)
+					}
+				}
+			})
+		}
+	}
+}

@@ -84,7 +84,7 @@ func TestRestoredArchiveIsRegisteredOnContainerAndBareTargets(t *testing.T) {
 		{name: "untouched size", target: "podman", wantSize: container(20, 64<<30)},
 		{name: "bare", target: "bare", directory: &project},
 	} {
-		request, err := wikiRestoreCreateRequest(t.Context(), client.WikiRestoreRequest{
+		request, err := state.wikiRestoreCreateRequest(t.Context(), client.WikiRestoreRequest{
 			WorkspaceID:        workspaceID,
 			ProfileID:          "codex",
 			TargetTemplateID:   restore.target,
@@ -128,7 +128,7 @@ func TestRestoreRefusedByAWaitingHandoffRegistersNothingAndItsReplayRegistersOne
 
 	prepare := func() (client.CreateSessionRequest, int) {
 		t.Helper()
-		request, err := wikiRestoreCreateRequest(t.Context(), client.WikiRestoreRequest{
+		request, err := state.wikiRestoreCreateRequest(t.Context(), client.WikiRestoreRequest{
 			WorkspaceID: workspaceID, ProfileID: "codex", TargetTemplateID: "podman",
 		}, &history.ArchivedSession{Title: "Pomegranate work", ProjectDirectory: &project})
 		if err != nil {
@@ -198,7 +198,7 @@ func TestRestorePreparationRefusesADirectoryTheCallerCanChange(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
 	}
-	project, workspaceID, _ := restoreFixture(t, func(*core.Config, string) {})
+	project, workspaceID, state := restoreFixture(t, func(*core.Config, string) {})
 	missing := filepath.Join(project, "missing")
 	plain := t.TempDir()
 	bare := filepath.Join(t.TempDir(), "bare.git")
@@ -207,7 +207,7 @@ func TestRestorePreparationRefusesADirectoryTheCallerCanChange(t *testing.T) {
 	}
 	prepare := func(archived, requested *string) (*server.ApiFailure, error) {
 		t.Helper()
-		_, err := wikiRestoreCreateRequest(t.Context(), client.WikiRestoreRequest{
+		_, err := state.wikiRestoreCreateRequest(t.Context(), client.WikiRestoreRequest{
 			WorkspaceID: workspaceID, ProfileID: "codex", TargetTemplateID: "podman", ProjectDirectory: requested,
 		}, &history.ArchivedSession{Title: "Pomegranate work", ProjectDirectory: archived})
 		if err == nil {
