@@ -13,6 +13,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -80,6 +81,8 @@ func TestRepairSettlesAFailedAfterCommitFencedHold(t *testing.T) {
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
+	_, err = fixture.Controller.settleCommittedInPlaceReload(core.LatchRelaySession, stagedMoveExecutor())
+	requireNoError(t, err)
 	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{}, nil)
 	// A failed replacement harness is a settled destination failure, not a
 	// ready session: repair must report it and never publish Running.
@@ -177,6 +180,8 @@ func TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart(t *testing
 	failedExecutor := stagedMoveExecutor()
 	failedExecutor.FailPurpose = ctlStr("start detached Mjolnir worker")
 	fencedExecutor := newFenceFixtureExecutor(t, failedExecutor)
+	_, err = fixture.Controller.settleCommittedInPlaceReload(core.LatchRelaySession, fencedExecutor)
+	requireNoError(t, err)
 	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor, nil, LifecycleWorker{}, nil)
 	if err == nil {
 		t.Fatal("repair with a failing worker start succeeded")
@@ -331,9 +336,64 @@ func TestRepairOfACommittedMoveRefusesAHeldDestinationAccount(t *testing.T) {
 	}
 }
 
+// Resume recovering a parent-data-missing environment of a committed in-place Move
+// checks the account of the destination it launches, not the source's: a held
+// source does not stop it, and it stages the worker from the destination.
+func TestRecoveryOfParentDataMissingCommittedMoveIgnoresAHeldSourceAccount(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairIn(t, resumeEnvironmentParentDataMissing{}, true, InPlaceSourceProfile)
+	}
+}
+
+// A held destination is refused before a worker starts on it, when Resume
+// recovers a parent-data-missing environment of a committed in-place Move.
+func TestRecoveryOfParentDataMissingCommittedMoveRefusesAHeldDestinationAccount(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairIn(t, resumeEnvironmentParentDataMissing{}, true, InPlaceDestinationProfile)
+	}
+}
+
+// Resume recovering a missing-checkout environment of a committed in-place Move
+// checks the account of the destination it launches, not the source's: a held
+// source does not stop it, and it stages the worker from the destination.
+func TestRecoveryOfCheckoutMissingCommittedMoveIgnoresAHeldSourceAccount(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairIn(t, resumeEnvironmentCheckoutMissing{}, true, InPlaceSourceProfile)
+	}
+}
+
+// A held destination is refused before a worker starts on it, when Resume
+// recovers a missing-checkout environment of a committed in-place Move.
+func TestRecoveryOfCheckoutMissingCommittedMoveRefusesAHeldDestinationAccount(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairIn(t, resumeEnvironmentCheckoutMissing{}, true, InPlaceDestinationProfile)
+	}
+}
+
 // Rust: `staged_in_place_tests::committed_destination_repair_case`. The
 // account of held, when it is not empty, is held.
 func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, held string, interrupted ...bool) {
+	t.Helper()
+	stagedCommittedDestinationRepairIn(t, resumeEnvironmentWorkerMissing{}, startedHold, held, interrupted...)
+}
+
+// A Resume of a committed in-place Move whose worker died repairs the
+// environment as retained is classified. Each of the three conditions below
+// must settle the Move onto the destination, so the destination's account is
+// the one checked, not the source's:
+//   - worker missing: the retained environment only lacks its worker;
+//   - parent data missing: a parent recovery receipt of an interrupted
+//     recovery is in the worker root (the probe's "partial");
+//   - checkout missing: the checkout directory is gone, so the recovery copy
+//     restores it.
+//
+// retained is the condition Resume must classify, and it fails the test when
+// the fixture classifies as anything else.
+func stagedCommittedDestinationRepairIn(t *testing.T, retained resumeEnvironment, startedHold bool, held string, interrupted ...bool) {
 	t.Helper()
 	installIsolatedWriter(t)
 	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
@@ -387,6 +447,49 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, held s
 	requireNoError(t, err)
 	defer owner.Release()
 	fencedExecutor := newFenceFixtureExecutor(t, stagedMoveExecutor())
+	if _, workerMissing := retained.(resumeEnvironmentWorkerMissing); !workerMissing {
+		// The recovery steps of the worker run through the stand-in worker's
+		// script. Parent recovery reports its outcome; checkout recovery
+		// reports nothing, as the stand-in publishes no checkout.
+		script := filepath.Join(fixture.WorkerRoot, "hel.script")
+		recovered := "restore-checkpoint) case \"$*\" in *--missing-parent*) printf '%s\\n' '{\"native_restored\":true,\"relay_restored\":true}' ;; esac ;;\n*) exit 0 ;;"
+		body := strings.Replace(string(tbReadFile(t, script)), "*) exit 0 ;;", recovered, 1)
+		requireNoError(t, os.WriteFile(script, []byte(body), 0o755))
+	}
+	switch retained.(type) {
+	case resumeEnvironmentWorkerMissing:
+		// The fixture already has a missing worker.
+	case resumeEnvironmentAbsent, resumeEnvironmentLiveWorker, resumeEnvironmentRetainedContainerMissing, resumeEnvironmentUnknown:
+		t.Fatalf("unsupported repair fixture %T", retained)
+	case resumeEnvironmentParentDataMissing:
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json"), []byte("{}"), 0o600))
+	case resumeEnvironmentCheckoutMissing:
+		// A managed worktree is the checkout a recovery can rebuild; its
+		// directory is gone and its branch is in the source repository.
+		branch := "mj/" + core.LatchRelaySession
+		store.TestGit(fixture.Checkout, []string{"branch", branch})
+		worktree := &core.ManagedWorktree{
+			SourceProjectDirectory: fixture.Checkout,
+			SourceRepository:       fixture.Checkout,
+			WorktreeRoot:           filepath.Join(fixture.Checkout, ".mj", "worktrees", core.LatchRelaySession),
+			Branch:                 branch,
+			Target:                 core.ManagedWorktreeTargetLocal{},
+		}
+		projectDirectory, ok := worktree.CheckoutDirectory()
+		if !ok {
+			t.Fatal("the managed worktree has no checkout directory")
+		}
+		session := fixture.Controller.State.Sessions.GetMut(core.LatchRelaySession)
+		session.ManagedWorktree = worktree
+		session.ProjectDirectory = &projectDirectory
+		requireNoError(t, store.SaveSession(session))
+	}
+	// Resume dispatches on this classification, so this is the path the case
+	// takes: recoverMissingParentData or recoverMissingCheckout for the
+	// recovery conditions, repairExistingEnvironment for a missing worker.
+	if classified := classifyResumeEnvironment(owner.Scope(ctx), &fixture.Controller, core.LatchRelaySession, fencedExecutor); reflect.TypeOf(classified) != reflect.TypeOf(retained) {
+		t.Fatalf("retained environment = %T (%+v), want %T", classified, classified, retained)
+	}
 	record := tbLoadSession(t)
 	holds := AccountHolds(func(profileID string) (l10n.Message, bool) {
 		return l10n.Msg("run `mj quota --profile %s`", profileID), profileID == held
@@ -540,4 +643,82 @@ func stagedReleasedReloadFailureCase(t *testing.T, storedByEarlierRelease bool) 
 	}
 	requireNoError(t, store.SaveMoveOperation(settled))
 	requireNoSwitchedInPlaceNotice(t)
+}
+
+// Losing the container leaves the Move unsettled. A hold must refuse Resume
+// before acceptance and preserve the session's original failure.
+func TestResumeAwaitingReloadHeldMissingContainer(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_REFUSAL_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+
+	held := AccountHolds(func(profile string) (l10n.Message, bool) { return l10n.Msg("held"), profile == InPlaceSourceProfile })
+	if err := testAwaitingReloadRefusal(t, resumeEnvironmentRetainedContainerMissing{}, nil, held); !isAccountHold(err) {
+		t.Fatalf("expected account hold, got %v", err)
+	}
+}
+
+// A stale checkpoint receipt must refuse even the worker preparation pass.
+func TestResumeAwaitingReloadStaleReceipt(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_REFUSAL_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+
+	receipt := &core.ResumeRepositorySourceReceipt{CheckpointSha256: "stale"}
+	if err := testAwaitingReloadRefusal(t, resumeEnvironmentWorkerMissing{}, receipt, nil); err == nil || err.Error() != "the session's checkpoint changed; run Resume again" {
+		t.Fatalf("expected checkpoint refusal, got %v", err)
+	}
+}
+
+func testAwaitingReloadRefusal(t *testing.T, want resumeEnvironment, receipt *core.ResumeRepositorySourceReceipt, holds AccountHolds) error {
+	t.Helper()
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixtureInContainer(core.HarnessKindClaude, core.HarnessKindClaude, t.TempDir())
+	defer fixture.Drop()
+	c := &fixture.Controller
+	const id = core.LatchRelaySession
+	session := c.State.Sessions.GetMut(id)
+	session.ProjectDirectory = nil
+	session.AdditionalMounts = []core.AdditionalMount{{Source: fixture.Checkout, Destination: core.ContainerWorkspaceRoot(nil), Access: core.MountAccessRw}}
+	tbSeedSessionError(t, &fixture, ctlStr("worker disappeared"))
+	operation := InPlaceOperation(c, InPlaceDestinationProfile)
+	operation.Phase = core.MovePhaseFailed
+	operation.InPlaceState.FenceDispatch("relay-store")
+	requireNoError(t, store.SaveMoveOperation(&operation))
+	before := tbLoadSession(t)
+	_, missing := want.(resumeEnvironmentRetainedContainerMissing)
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if missing && strings.HasPrefix(cmd.Purpose, "check for ") {
+			return core.CommandOutput{Status: 1}, nil
+		}
+		answer := "present"
+		switch cmd.Purpose {
+		case "inspect Mjolnir Docker session container":
+			answer = `[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":"` + id + `"}},"State":{"Status":"running"}}]`
+		case "probe Mjolnir worker daemon liveness":
+			answer = "dead"
+		case "probe Mjolnir worker root":
+			answer = "recoverable"
+		}
+		return core.CommandOutput{Stdout: []byte(answer)}, nil
+	}}
+	ctx := context.Background()
+	if got := classifyResumeEnvironment(ctx, c, id, executor); reflect.TypeOf(got) != reflect.TypeOf(want) {
+		if u, ok := got.(resumeEnvironmentUnknown); ok {
+			t.Fatal(u.value)
+		}
+		t.Fatalf("environment = %T (%+v), want %T", got, got, want)
+	}
+	accepted := false
+	_, err := store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
+		result, err := c.ResumeSessionWithConfirmedLoss(ctx, id, before.LastProfile, before.TargetTemplateID, store.SessionResumeOptions{}, receipt, nil, executor, func() { accepted = true }, nil, LifecycleWorker{Request: errors.New("prepare worker")}, holds)
+		return preflightResumeOutcome{materialized: result, err: err}
+	}).unpack()
+	if accepted {
+		t.Errorf("accepted before refusal: %v", err)
+	}
+	if after := tbLoadSession(t); after.State != before.State || !reflect.DeepEqual(after.LastError, before.LastError) {
+		t.Errorf("session changed to %v: %q", after.State, stringOrEmpty(after.LastError))
+	}
+	return err
 }

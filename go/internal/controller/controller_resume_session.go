@@ -221,6 +221,15 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		return none, err
 	}
 	defer syncExclusion.Release()
+	// An in-place Move may settle in the middle of this Resume, which then
+	// accepts earlier than its dispatch does; accept once.
+	accepted := false
+	accept := func() {
+		if !accepted {
+			accepted = true
+			onAccepted()
+		}
+	}
 	transferringWorkspace := moveOperation != nil
 	storedMove, err := store.LoadMoveOperation(sessionID)
 	if err != nil {
@@ -274,11 +283,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		generation := mirror.Generation
 		pinnedGeneration = &generation
 	}
-	scope := restoreScopeFullRestore
-	if _, checkoutMissing := condition.(resumeEnvironmentCheckoutMissing); checkoutMissing {
-		scope = restoreScopeGitOnly
+	scopeFor := func(condition resumeEnvironment) restoreScope {
+		if _, checkoutMissing := condition.(resumeEnvironmentCheckoutMissing); checkoutMissing {
+			return restoreScopeGitOnly
+		}
+		return restoreScopeFullRestore
 	}
-	selection, err := selectRestoreSource(&sourceRecord, &c.Config, scope, pinnedGeneration)
+	selection, err := selectRestoreSource(&sourceRecord, &c.Config, scopeFor(condition), pinnedGeneration)
 	if err != nil {
 		return none, err
 	}
@@ -330,29 +341,65 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if err := resumeRepairRefusal(&previous, profileID, targetID); err != nil {
 				return none, err
 			}
-			// A repair that starts a worker launches the current profile,
-			// which resumeRepairRefusal made profileID, so it is refused here,
-			// before it is accepted. Repair decides for a live worker, which
-			// it restarts only when its harness preparation failed, and for a
-			// missing one whose in-place Move it may first settle onto the
-			// destination profile (repairExistingEnvironment).
+			// An in-place Move whose reload may have committed decides the
+			// profile the worker launches. A pass that only asks for worker
+			// preparation leaves it as it is. The pass that repairs accepts,
+			// settles the Move and classifies again, so every repair stages,
+			// and checks the account of, the profile the worker launches.
 			_, live := condition.(resumeEnvironmentLiveWorker)
-			_, missing := condition.(resumeEnvironmentWorkerMissing)
-			settlesMove := missing && storedMove != nil && storedMove.AwaitsWorkerReload()
-			if !live && !settlesMove {
-				if err := accountHolds.Refusal(profileID); err != nil {
+			settledReload := false
+			if storedMove != nil && storedMove.AwaitsWorkerReload() && !retainedContainerMissing {
+				if !live && prep.Request != nil {
+					accept()
+					return none, prep.Request
+				}
+				accept()
+				if live {
+					// Live observation may settle a Move and clear queued
+					// prompts. It must never be replayed.
+					prep = LifecycleWorker{}
+				}
+				settledReload = true
+				changed, err := c.settleCommittedInPlaceReload(sessionID, executor)
+				if err != nil {
+					return none, c.settleRepairFailure(sessionID, err)
+				}
+				if changed {
+					previous = *c.State.Sessions.GetShared(sessionID)
+					sourceRecord = previous
+					targetID = previous.TargetTemplateID
+					profileID = previous.LastProfile
+					condition = c.resumeRetainedEnvironment(ctx, &previous, targetID, loss, executor)
+					_, live = condition.(resumeEnvironmentLiveWorker)
+					_, absent = condition.(resumeEnvironmentAbsent)
+					_, unknown = condition.(resumeEnvironmentUnknown)
+					selection, err = selectRestoreSource(&sourceRecord, &c.Config, scopeFor(condition), pinnedGeneration)
+					if err != nil {
+						return none, c.settleRepairFailure(sessionID, err)
+					}
+					selectedSource = selection.Source
+				}
+			}
+			// A live worker launches nothing unless its harness preparation
+			// failed, which repair checks. A refusal after this Resume was
+			// accepted is recorded on the session.
+			if !absent && !unknown && !live {
+				if err := accountHolds.Refusal(previous.LastProfile); err != nil {
+					if settledReload {
+						return none, c.settleRepairFailure(sessionID, err)
+					}
 					return none, err
 				}
 			}
-			if (additionalMounts != nil && !slices.EqualFunc(*additionalMounts, previous.AdditionalMounts, func(left, right core.AdditionalMount) bool {
+			if !absent && !unknown && ((additionalMounts != nil && !slices.EqualFunc(*additionalMounts, previous.AdditionalMounts, func(left, right core.AdditionalMount) bool {
 				return reflect.DeepEqual(left, right)
-			})) || (resourceAllocation != nil && !reflect.DeepEqual(resourceAllocation, previous.ResourceAllocation)) {
+			})) || (resourceAllocation != nil && !reflect.DeepEqual(resourceAllocation, previous.ResourceAllocation))) {
 				executor.NotifyNotice("Resume keeps the existing container resources and attached directories. Use Move after repair to change them.")
 			}
 		}
 		switch environment := condition.(type) {
 		case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing:
-			onAccepted()
+			accept()
 			var worker retainedWorker = retainedWorkerMissing{}
 			if _, live := environment.(resumeEnvironmentLiveWorker); live {
 				// Live observation may settle a Move and clear queued prompts
@@ -365,13 +412,13 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 				return none, err
 			}
-			onAccepted()
+			accept()
 			return c.recoverMissingParentData(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID, prep)
 		case resumeEnvironmentRetainedContainerMissing:
 			if err := c.ensureRecoveryCopyOwned(selectedSource, sessionID); err != nil {
 				return none, err
 			}
-			onAccepted()
+			accept()
 			if err := c.recoverRemovedResumeContainer(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID); err != nil {
 				return none, err
 			}
@@ -387,7 +434,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			if err := c.ensureRecoveryCopyOwned(selection.Source, sessionID); err != nil {
 				return none, err
 			}
-			onAccepted()
+			accept()
 			return c.recoverMissingCheckout(ctx, sessionID, discardQueue, executor, &selection, options.RebindWorkspaceID, prep)
 		case resumeEnvironmentUnknown:
 			return none, fmt.Errorf(
@@ -1159,7 +1206,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 		record.WorkspaceID = *requests.RebindWorkspaceID
 	}
-	onAccepted()
+	accept()
 
 	recreatedManagedWorktree := false
 	// Ephemeral temp directory holding an origin-delta archive for legacy

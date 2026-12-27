@@ -66,6 +66,10 @@ func stagedIsolated(t *testing.T) bool {
 		"TestRepairAppliesACommittedDestinationWithARecreatedStore",
 		"TestRepairOfACommittedMoveIgnoresAHeldSourceAccount",
 		"TestRepairOfACommittedMoveRefusesAHeldDestinationAccount",
+		"TestRecoveryOfParentDataMissingCommittedMoveIgnoresAHeldSourceAccount",
+		"TestRecoveryOfParentDataMissingCommittedMoveRefusesAHeldDestinationAccount",
+		"TestRecoveryOfCheckoutMissingCommittedMoveIgnoresAHeldSourceAccount",
+		"TestRecoveryOfCheckoutMissingCommittedMoveRefusesAHeldDestinationAccount",
 		"TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart":
 		workerDirectory := t.TempDir()
 		core.InstallFakeWorker(workerDirectory, "mj-worker", "#!/bin/sh\nexit 0\n")

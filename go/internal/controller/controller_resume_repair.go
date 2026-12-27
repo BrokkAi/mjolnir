@@ -342,9 +342,73 @@ func (c *Controller) reconcileInPlaceMoveForRepair(ctx context.Context, sessionI
 	return relay.Sync(ctx)
 }
 
-// A Resume's repair refuses to start a worker on a held account
-// (accountHolds) once it knows which profile that worker launches; recovery of
-// accepted work and the repair's own continuations pass nil.
+// settleCommittedInPlaceReload records on the session the destination an
+// in-place Move's reload committed on disk before its worker stopped, and
+// reports whether it changed the session. Resume and container recovery call
+// it before they classify the environment or stage worker files, because
+// staging replaces the launch settings that prove the commit. A failed read
+// is returned, never ignored: an unknown committed destination must not be
+// overwritten with the source's credentials.
+func (c *Controller) settleCommittedInPlaceReload(sessionID string, executor core.CommandExecutor) (bool, error) {
+	operation, err := store.LoadMoveOperation(sessionID)
+	if err != nil || operation == nil || !operation.AwaitsWorkerReload() {
+		return false, err
+	}
+	failure, failed, err := c.committedInPlaceFailure(operation, executor)
+	if err != nil {
+		return false, err
+	}
+	if failed {
+		return true, c.settleInPlaceReloadFailure(operation, failure)
+	}
+	if operation.InPlaceState.DestinationCommitted() {
+		return false, nil
+	}
+	launch, committed, err := c.committedInPlaceLaunch(operation, executor)
+	if err != nil || !committed {
+		return false, err
+	}
+	// The destination harness started before its worker died. Its launch
+	// is the durable record that the switch committed; apply it before
+	// touching the source files.
+	if err := c.applyInPlaceDestination(operation); err != nil {
+		return false, err
+	}
+	session := c.State.Sessions.GetMut(sessionID)
+	if session == nil {
+		return false, errors.New("Move session missing")
+	}
+	session.StagedAwsProfile = nil
+	if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
+		session.StagedAwsProfile = &profile
+	}
+	if err := store.SaveResumedSession(session, nil); err != nil {
+		return false, err
+	}
+	continuity, err := c.moveNativeContinuity(operation)
+	if err != nil {
+		return false, err
+	}
+	if continuity {
+		// Same-harness repair resumes the destination directly. Record the
+		// commit durably so a crash or a recreated journal cannot regress
+		// to the source.
+		operation.InPlaceState.MarkHandoffComplete()
+	} else {
+		// A cross-harness prompt handoff is still owed on the restarted
+		// relay. Persist that the destination committed before worker
+		// files (including launch.json) are replaced, so a crash or
+		// recreated journal cannot lose the handoff.
+		operation.InPlaceState.MarkDestinationCommitted()
+	}
+	operation.UpdatedAt = now()
+	if err := store.SaveMoveOperation(operation); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// A live worker needs a hold check only if repair must restart it.
 func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID string, workerState retainedWorker, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker, accountHolds AccountHolds) (core.MaterializedSession, error) {
 	if prep.Request != nil {
 		return core.MaterializedSession{}, prep.Request
@@ -361,73 +425,6 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 	defer reservation.Release()
 	executor.NotifyNotice("Resuming in the existing environment; current files and sub-agents are kept.")
 	result, err := func() (core.MaterializedSession, error) {
-		// A reload that committed before its harness failed names the
-		// destination profile. Settle it, or apply the committed
-		// destination, before staging a replacement worker from the
-		// profile files, which would otherwise start the old source
-		// account. Reading disk state must not fail silently here: an
-		// unknown committed destination must never be overwritten with
-		// source credentials.
-		operation, err := store.LoadMoveOperation(sessionID)
-		if err != nil {
-			return core.MaterializedSession{}, err
-		}
-		if operation != nil && operation.AwaitsWorkerReload() {
-			failure, failed, err := c.committedInPlaceFailure(operation, executor)
-			if err != nil {
-				return core.MaterializedSession{}, err
-			}
-			if failed {
-				if err := c.settleInPlaceReloadFailure(operation, failure); err != nil {
-					return core.MaterializedSession{}, err
-				}
-			} else if !operation.InPlaceState.DestinationCommitted() {
-				launch, committed, err := c.committedInPlaceLaunch(operation, executor)
-				if err != nil {
-					return core.MaterializedSession{}, err
-				}
-				if committed {
-					// The destination harness started before its worker died.
-					// Its launch is the durable record that the switch
-					// committed; apply it before touching the source files.
-					if err := c.applyInPlaceDestination(operation); err != nil {
-						return core.MaterializedSession{}, err
-					}
-					session := c.State.Sessions.GetMut(sessionID)
-					if session == nil {
-						return core.MaterializedSession{}, errors.New("Move session missing")
-					}
-					session.StagedAwsProfile = nil
-					if profile, ok := launch.Environment["AWS_PROFILE"]; ok {
-						session.StagedAwsProfile = &profile
-					}
-					if err := store.SaveResumedSession(session, nil); err != nil {
-						return core.MaterializedSession{}, err
-					}
-					continuity, err := c.moveNativeContinuity(operation)
-					if err != nil {
-						return core.MaterializedSession{}, err
-					}
-					if continuity {
-						// Same-harness repair resumes the destination directly.
-						// Record the commit durably so a crash or a recreated
-						// journal cannot regress to the source.
-						operation.InPlaceState.MarkHandoffComplete()
-					} else {
-						// A cross-harness prompt handoff is still owed on the
-						// restarted relay. Persist that the destination
-						// committed before worker files (including
-						// launch.json) are replaced, so a crash or recreated
-						// journal cannot lose the handoff.
-						operation.InPlaceState.MarkDestinationCommitted()
-					}
-					operation.UpdatedAt = now()
-					if err := store.SaveMoveOperation(operation); err != nil {
-						return core.MaterializedSession{}, err
-					}
-				}
-			}
-		}
 		// Preparation and journal replay can resume from this retained
 		// placement after daemon handoff; they must not hold admission.
 		if err := executor.BeginResumableWork(); err != nil {
@@ -496,14 +493,6 @@ func (c *Controller) repairExistingEnvironment(ctx context.Context, sessionID st
 					}
 				}
 			default:
-				return core.MaterializedSession{}, err
-			}
-		}
-		// Every way on from here starts a worker on the profile the
-		// session now names, a settled in-place Move's destination
-		// included.
-		if attached == nil {
-			if err := accountHolds.Refusal(c.State.Sessions.Index(sessionID).LastProfile); err != nil {
 				return core.MaterializedSession{}, err
 			}
 		}

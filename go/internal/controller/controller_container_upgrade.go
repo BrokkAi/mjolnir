@@ -583,6 +583,10 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	if restoreRepositories {
 		return errors.New("retained workspace disappeared while replacing its container; recovery copy and any remaining storage were kept")
 	}
+	if _, err := c.settleCommittedInPlaceReload(sessionID, executor); err != nil {
+		return err
+	}
+	record = *c.State.Sessions.GetShared(sessionID)
 	environment := classifyResumeEnvironment(ctx, c, sessionID, executor)
 	switch environment := environment.(type) {
 	case resumeEnvironmentCheckoutMissing:
