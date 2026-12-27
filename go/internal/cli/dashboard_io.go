@@ -332,15 +332,13 @@ type dashboardIoUpdateStartupPromptWithdrawn struct {
 	err       error
 }
 
-// dashboardIoUpdateContainerSettings carries Rust's
-// `Result<Result<DashboardMetadata, ContainerUpgradePreview>, String>`:
-// upgradePreview is set when the daemon answered with the inner Err,
-// metadata otherwise.
+// dashboardIoUpdateContainerSettings is the daemon's answer to a container
+// settings change: saved, or upgradePreview when the change needs an upgrade
+// first.
 type dashboardIoUpdateContainerSettings struct {
 	progressNotice
 	saveID         uint64
 	sessionID      string
-	metadata       dashboardMetadata
 	upgradePreview *core.ContainerUpgradePreview
 	err            error
 }
@@ -372,7 +370,14 @@ type dashboardIoUpdateTargetTest struct {
 }
 
 type dashboardIoUpdateConfigRename struct {
-	what     string
+	what string
+	err  error
+}
+
+// dashboardIoUpdateStoredMetadata is the stored metadata read again after a
+// confirmed change, named by after for the log.
+type dashboardIoUpdateStoredMetadata struct {
+	after    string
 	metadata dashboardMetadata
 	err      error
 }
@@ -572,8 +577,8 @@ type dashboardIoUpdateQuotaPreferredSaved struct {
 }
 
 type dashboardIoUpdateSpinnerStyleSaved struct {
-	config core.Config
-	err    error
+	style core.SpinnerStyle
+	err   error
 }
 
 type dashboardIoUpdateTerminalDraft struct {
@@ -839,6 +844,7 @@ func (dashboardIoUpdateProjectCatalog) isDashboardIoUpdate()                {}
 func (dashboardIoUpdateMountHistory) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateTargetTest) isDashboardIoUpdate()                    {}
 func (dashboardIoUpdateConfigRename) isDashboardIoUpdate()                  {}
+func (dashboardIoUpdateStoredMetadata) isDashboardIoUpdate()                {}
 func (dashboardIoUpdateQuotaRefreshRequested) isDashboardIoUpdate()         {}
 func (dashboardIoUpdateCapacityRefreshRequested) isDashboardIoUpdate()      {}
 func (dashboardIoUpdateQuotaProbeRequested) isDashboardIoUpdate()           {}
@@ -1602,14 +1608,13 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.ContainerSettingsNeedRecreation(update.saveID, *update.upgradePreview)
 		default:
 			c.dashboard.ContainerSettingsSaved(update.saveID)
-			c.applyControllerMetadata(update.metadata)
 			c.dashboard.SetConfig(c.controller.Config)
-			c.dashboard.SetState(c.controller.State)
 			c.refreshChatContext()
 			c.dashboard.SetNotice(l10n.F(
 				"Container settings saved for %s; applies when it is next recreated.",
 				c.sessionNoticeName(update.sessionID),
 			))
+			spawnStoredMetadataReload("saving container settings", c.dashboardIoTx)
 		}
 	case dashboardIoUpdateProjectCatalog:
 		if update.err != nil {
@@ -1661,13 +1666,21 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetNotice(l10n.F("Could not rename %s: %s", update.what, update.err.Error()))
 			return
 		}
-		c.applyControllerMetadata(update.metadata)
 		c.dashboard.SetConfig(c.controller.Config)
-		c.dashboard.SetState(c.controller.State)
 		c.refreshChatContext()
 		// The daemon renamed the profile, saw the profile set change and
 		// probes the new id once; nothing to ask here.
 		c.dashboard.SetNotice(l10n.F("Renamed %s.", update.what))
+		spawnStoredMetadataReload("renaming a profile or target", c.dashboardIoTx)
+	case dashboardIoUpdateStoredMetadata:
+		// The change was reported when the daemon confirmed it. A failed
+		// read keeps the metadata the dashboard has.
+		if update.err != nil {
+			slog.Warn("could not reload stored metadata after a change", "after", update.after, "error", update.err.Error())
+			return
+		}
+		c.applyControllerMetadata(update.metadata)
+		c.dashboard.SetState(c.controller.State)
 	case dashboardIoUpdateGitIdentityChecked:
 		c.dashboard.ApplyGitIdentityCheck(update.identity, update.err)
 	case dashboardIoUpdateGitIdentitySaved:
@@ -1867,9 +1880,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			return
 		}
 		if key, ok := c.dashboard.FirstKeyLabel(tui.CommandIdPalette); ok {
-			c.dashboard.SetNotice(l10n.F("Spinner: %s. %s → Next spinner style to change it.", update.config.Spinner, key))
+			c.dashboard.SetNotice(l10n.F("Spinner: %s. %s → Next spinner style to change it.", update.style, key))
 		} else {
-			c.dashboard.SetNotice(l10n.F("Spinner: %s. Next spinner style to change it.", update.config.Spinner))
+			c.dashboard.SetNotice(l10n.F("Spinner: %s. Next spinner style to change it.", update.style))
 		}
 	case dashboardIoUpdateClipboardWritten:
 		if update.err != nil {
