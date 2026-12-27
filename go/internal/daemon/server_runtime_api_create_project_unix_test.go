@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -35,8 +35,9 @@ func (e failingSaveExports) CreateViewerBundle(context.Context, string, *[]strin
 
 // When the repository is on GitHub but the project save fails, the refusal
 // the viewer shows names the repository and offers to use it, and keeps the
-// save's own error, which can name host paths, in the daemon log only. A
-// save the daemon refused keeps the words of that refusal.
+// save's own error, which can name host paths, in the daemon log only: one
+// WARN line. A save the daemon refused keeps that refusal's text, in the
+// reader's language when it has one, and logs no WARN.
 func TestCreatedRepositoryWhoseSaveFailsIsRefusedWithoutTheSaveError(t *testing.T) {
 	programs := t.TempDir()
 	gh := "#!/bin/sh\n[ \"$1 $2\" = \"repo create\" ] || exit 2\necho \"https://github.com/me/$3\"\n"
@@ -45,23 +46,31 @@ func TestCreatedRepositoryWhoseSaveFailsIsRefusedWithoutTheSaveError(t *testing.
 	}
 	t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
 	secret := "/secret/host/path/config.toml"
-	// As the config save fails: each step names its file in a layer of its
-	// own, because the log's error chain shows an OS error without its path.
-	saveErr := fmt.Errorf("lock config %s: %w", secret, &fs.PathError{Op: "open", Path: secret, Err: syscall.EACCES})
 	cases := []struct {
-		name string
-		err  error
-		want string
+		name   string
+		err    error
+		want   string
+		french string
+		warn   bool
 	}{
 		{
-			name: "save error",
-			err:  saveErr,
-			want: "me/fresh is on GitHub, but it could not be saved as a project. Check the daemon log, then use the existing repository.",
+			name:   "save error",
+			err:    &fs.PathError{Op: "open", Path: secret, Err: syscall.EACCES},
+			want:   "me/fresh is on GitHub, but it could not be saved as a project. Check the daemon log, then use the existing repository.",
+			french: "me/fresh est sur GitHub, mais n'a pas pu être enregistré comme projet. Consultez le journal du démon, puis utilisez le dépôt existant.",
+			warn:   true,
 		},
 		{
-			name: "refusal",
-			err:  core.RefusalPreconditionf("GitHub's API rate limit was reached. Wait a few minutes and retry.").Wrap(saveErr),
-			want: "me/fresh is on GitHub, but it could not be saved as a project: GitHub's API rate limit was reached. Wait a few minutes and retry.",
+			name:   "refusal",
+			err:    core.RefusalPreconditionf("GitHub's API rate limit was reached. Wait a few minutes and retry."),
+			want:   "me/fresh is on GitHub, but it could not be saved as a project: GitHub's API rate limit was reached. Wait a few minutes and retry.",
+			french: "me/fresh est sur GitHub, mais n'a pas pu être enregistré comme projet : La limite de requêtes de l'API GitHub est atteinte. Attendez quelques minutes et réessayez.",
+		},
+		{
+			name:   "refusal without words",
+			err:    core.RefusalPrecondition("The saved projects changed meanwhile."),
+			want:   "me/fresh is on GitHub, but it could not be saved as a project: The saved projects changed meanwhile.",
+			french: "me/fresh est sur GitHub, mais n'a pas pu être enregistré comme projet : The saved projects changed meanwhile.",
 		},
 	}
 	for _, tc := range cases {
@@ -78,12 +87,23 @@ func TestCreatedRepositoryWhoseSaveFailsIsRefusedWithoutTheSaveError(t *testing.
 			if got := result.Err.Message(); got != tc.want {
 				t.Errorf("refusal = %q, want %q", got, tc.want)
 			}
+			if got := result.Err.Words().In(l10n.For("fr")); got != tc.french {
+				t.Errorf("French refusal = %q, want %q", got, tc.french)
+			}
 			if code, ok := result.Err.Code(); !ok || code != core.GithubRepositoryExistsCode {
 				t.Errorf("refusal code = %q, %v; want %q", code, ok, core.GithubRepositoryExistsCode)
 			}
-			text := logs.String()
-			if !strings.Contains(text, `level=WARN msg="project creation failed"`) || !strings.Contains(text, secret) {
-				t.Errorf("daemon log does not keep the save error:\n%s", text)
+			var warnings []string
+			for _, line := range strings.Split(logs.String(), "\n") {
+				if strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR") {
+					warnings = append(warnings, line)
+				}
+			}
+			switch {
+			case !tc.warn && len(warnings) != 0:
+				t.Errorf("a refused save logged\n%s", strings.Join(warnings, "\n"))
+			case tc.warn && (len(warnings) != 1 || !strings.Contains(warnings[0], secret)):
+				t.Errorf("daemon log does not keep the save error in one line:\n%s", logs.String())
 			}
 		})
 	}
