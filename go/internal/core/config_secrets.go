@@ -456,14 +456,41 @@ func missingValueWords(value missingValue) l10n.Message {
 		// replace some of them.
 		return l10n.Msg("the stored value for %s cannot be used; run `%s` to see why", value.key, doctor)
 	}
+	// A reference name is the user's own text and reaches every reader, so
+	// the words name it only when it is a plain identifier: anything else
+	// could be a value typed in the wrong place, such as `API_KEY=sk-...`.
 	switch source := value.source.(type) {
 	case EnvironmentValueFromEnv:
+		if !isPortableEnvVarName(source.Value) {
+			return l10n.Msg("the environment reference for %s is not a valid variable name; correct it in the configuration", value.key)
+		}
 		return l10n.Msg("%s needs %s set in the environment Mjolnir starts with; set it and run `%s`", value.key, source.Value, MjCommand("daemon restart"))
 	case EnvironmentValueFromSecret:
-		return l10n.Msg("%s needs the secret %s, which secrets.toml does not supply; run `%s` to see why", value.key, source.Value, doctor)
+		// secrets.toml can hold any TOML key, so another name is not wrong;
+		// it falls through to the clause that names only the key.
+		if isPortableEnvVarName(source.Value) {
+			return l10n.Msg("%s needs the secret %s, which secrets.toml does not supply; run `%s` to see why", value.key, source.Value, doctor)
+		}
 	case EnvironmentValueLiteral, nil:
 	}
 	return l10n.Msg("no value is available for %s; run `%s` to see why", value.key, doctor)
+}
+
+// isPortableEnvVarName reports whether name is an identifier every
+// platform accepts as an environment variable name: [A-Za-z_][A-Za-z0-9_]*.
+func isPortableEnvVarName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i, r := range name {
+		switch {
+		case r == '_', 'A' <= r && r <= 'Z', 'a' <= r && r <= 'z':
+		case i > 0 && '0' <= r && r <= '9':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // joinedReasons is reasons, of which there is at least one, as one error

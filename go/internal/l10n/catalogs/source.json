@@ -29556,6 +29556,11 @@
         "internal/cli/app_command.go"
       ]
     },
+    "the environment reference for %s is not a valid variable name; correct it in the configuration": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
     "the existing container is missing; Restart and upgrade cannot reconstruct its filesystem": {
       "in": [
         "internal/controller/controller_container_upgrade.go"

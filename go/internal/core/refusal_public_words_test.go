@@ -84,15 +84,18 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 
 	// Each value Mjolnir finds no value for says what to do from what the
 	// table knows of it: the variable or the secret, or `mj doctor`.
-	fromEnv := WithSecretResolver(SecretResolverFixed(map[string]string{}, nil), func() HarnessProfile {
-		profile := NewHarnessProfile(HarnessKindClaude, filepath.Join(dir, "claude-home"))
-		environment, err := readEnvironmentTOML("TOKEN = { from_env = \"ABSENT_VARIABLE\" }")
-		if err != nil {
-			t.Fatal(err)
-		}
-		profile.Environment = environment
-		return profile
-	})
+	referring := func(entry string) HarnessProfile {
+		return WithSecretResolver(SecretResolverFixed(map[string]string{}, nil), func() HarnessProfile {
+			profile := NewHarnessProfile(HarnessKindClaude, filepath.Join(dir, "claude-home"))
+			environment, err := readEnvironmentTOML("TOKEN = " + entry)
+			if err != nil {
+				t.Fatal(err)
+			}
+			profile.Environment = environment
+			return profile
+		})
+	}
+	fromEnv := referring(`{ from_env = "ABSENT_VARIABLE" }`)
 	vibeHome := filepath.Join(dir, "vibe-home")
 	// A directory in the stored key's place cannot be read.
 	if err := os.MkdirAll(VibeSignInKeyPath(vibeHome), 0o755); err != nil {
@@ -154,6 +157,12 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 	tests := []row{
 		{"target secret", target.EnsureReady("box"), []string{secrets, "from_secret"}, []string{"TOKEN needs the secret ABSENT, which secrets.toml does not supply; run `" + MjCommand("doctor") + "` to see why"}},
 		{"from_env", profileRefusal(fromEnv), []string{"from_env"}, []string{"TOKEN needs ABSENT_VARIABLE set in the environment Mjolnir starts with; set it and run `" + MjCommand("daemon restart") + "`"}},
+		// A reference that is no plain name can be a value typed in the wrong
+		// place: the words name only the key.
+		{"invalid from_env", profileRefusal(referring(`{ from_env = "API_KEY=sk-secret" }`)), []string{"sk-secret"}, []string{"the environment reference for TOKEN is not a valid variable name; correct it in the configuration"}},
+		{"from_secret with =", profileRefusal(referring(`{ from_secret = "KEY=sk-secret" }`)), []string{"sk-secret"}, []string{"no value is available for TOKEN; run `" + MjCommand("doctor") + "` to see why"}},
+		{"from_secret with a space", profileRefusal(referring(`{ from_secret = "my secret" }`)), []string{"my secret"}, []string{"no value is available for TOKEN; run `" + MjCommand("doctor") + "` to see why"}},
+		{"from_secret with a dash", profileRefusal(referring(`{ from_secret = "sk-ant-123" }`)), []string{"sk-ant-123"}, []string{"no value is available for TOKEN; run `" + MjCommand("doctor") + "` to see why"}},
 		// Signing in again cannot replace a directory in the stored key's place.
 		{"refused sign-in key", profileRefusal(vibe), []string{vibeHome}, []string{"the stored value for MISTRAL_API_KEY cannot be used; run `" + MjCommand("doctor") + "` to see why"}},
 		{"unsupplied dsh key", profileRefusal(unreadableDsh), []string{unreadableDshHome}, []string{"no value is available for DEEPSEEK_API_KEY; run `" + MjCommand("doctor") + "` to see why"}},

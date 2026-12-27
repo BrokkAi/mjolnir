@@ -6282,6 +6282,7 @@
     "the destruction did not finish": "a destruição não terminou",
     "the directory is a bare Git repository or a Git directory, not a checkout; choose the directory of a checkout": "o diretório é um repositório Git bare ou um diretório do Git, não uma cópia de trabalho; escolha o diretório de uma cópia de trabalho",
     "the downloaded %s does not match the checksum in the release; it was not installed": "o arquivo %s baixado não corresponde ao checksum da versão; ele não foi instalado",
+    "the environment reference for %s is not a valid variable name; correct it in the configuration": "a referência de ambiente de %s não é um nome de variável válido; corrija-a na configuração",
     "the existing container is missing; Restart and upgrade cannot reconstruct its filesystem": "o contêiner existente não foi encontrado; Reiniciar e o upgrade não conseguem reconstruir seu sistema de arquivos",
     "the file attachment is unavailable": "o anexo de arquivo está indisponível",
     "the following required arguments were not provided:": "os seguintes argumentos obrigatórios não foram fornecidos:",
