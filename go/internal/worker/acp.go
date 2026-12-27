@@ -1427,20 +1427,19 @@ func bridgeExecutable(command string, environment map[string]string) (string, er
 // environment, its working directory, and piped standard streams.
 func startBridgeProcess(ctx context.Context, spec *LaunchSpec, extraArgs ...string) (*bridgeChild, io.WriteCloser, io.ReadCloser, io.ReadCloser, error) {
 	launchError := func(err error) error {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
-			if info, statErr := os.Stat(spec.Cwd); statErr != nil || !info.IsDir() {
-				return fmt.Errorf("ACP bridge working directory %s does not exist or is not a directory: %s",
-					spec.Cwd, acpIOError(err))
-			}
+		switch {
+		case core.IsProgramNotFound(err):
 			return fmt.Errorf("ACP bridge executable %s was not found while starting in working directory %s: %s",
 				spec.Command, spec.Cwd, acpIOError(err))
+		case errors.Is(err, fs.ErrNotExist):
+			// The start found its program, so what is missing is the
+			// directory it changes to.
+			return fmt.Errorf("ACP bridge working directory %s does not exist or is not a directory: %s",
+				spec.Cwd, acpIOError(err))
 		}
 		return fmt.Errorf("launch ACP bridge %s in working directory %s: %s", spec.Command, spec.Cwd, acpIOError(err))
 	}
-	program, err := bridgeExecutable(spec.Command, spec.Environment)
-	if err != nil {
-		return nil, nil, nil, nil, launchError(err)
-	}
+	program, lookupErr := bridgeExecutable(spec.Command, spec.Environment)
 	stdinRead, stdinWrite, err := os.Pipe()
 	if err != nil {
 		return nil, nil, nil, nil, launchError(err)
@@ -1460,6 +1459,10 @@ func startBridgeProcess(ctx context.Context, spec *LaunchSpec, extraArgs ...stri
 	}
 	command := exec.Command(program, append(slices.Clone(spec.Args), extraArgs...)...)
 	command.Args[0] = spec.Command
+	if lookupErr != nil {
+		// A program found nowhere fails to start, which marks it missing.
+		command.Err = lookupErr
+	}
 	command.Env = workerRuntimeEnvironmentList(spec.Environment)
 	command.Dir = spec.Cwd
 	command.Stdin = stdinRead

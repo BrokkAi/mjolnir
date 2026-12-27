@@ -884,10 +884,10 @@ func (c *Controller) MoveLaunchSite(source *core.SessionRecord, targetID string,
 		if err != nil {
 			return core.LaunchSite{}, err
 		}
-		return runtime.LaunchSite()
+		return runtime.LaunchSite(source.NoGithubCredentials)
 	}
 	runtime := core.TargetRuntimeSettingsFromTemplateWithGuardian(c.Config.Targets[targetID], c.Config.Guardian)
-	return runtime.LaunchSite()
+	return runtime.LaunchSite(source.NoGithubCredentials)
 }
 
 // launchRefusal is why launching profile for source would refuse it, as a

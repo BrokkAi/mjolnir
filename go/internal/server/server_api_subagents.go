@@ -81,7 +81,7 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	if request.TaskType != nil && *request.TaskType != "" {
 		taskType = *request.TaskType
 	}
-	selection, err := ResolveSubagentPolicySelection(ctx, CandidateHost{SessionID: parentSessionID}, backend, parentProfileID, &parentPolicy, taskType)
+	selection, err := ResolveSubagentPolicySelection(ctx, CandidateHost{SessionID: parentSessionID, NoGithubCredentials: request.NoGithubCredentials}, backend, parentProfileID, &parentPolicy, taskType)
 	if err != nil {
 		return nil, err
 	}

@@ -205,31 +205,31 @@ func storageKeys() []targets.StorageKey {
 	return keys
 }
 
-// An AWS fleet whose last instance terminated plans no probes, and that is a
-// complete answer: the terminated instance's reading and hold leave the board.
-// A fleet whose plan failed (ProbeError) keeps them.
+// An AWS fleet whose last instance terminated plans no probes, so the
+// terminated instance's reading and hold leave the board. A fleet whose plan
+// failed (ProbeError) cannot measure the instance either, so they leave too:
+// the capacity entry reports the failure.
 func TestAnAWSFleetWithNoInstancesLeftRetiresItsBoardEntries(t *testing.T) {
 	const host, connection = "ip-10-0-0-7", "instance"
 	failed := "a live instance has no address yet"
 	for _, tc := range []struct {
 		name       string
 		probeError *string
-		kept       bool
-	}{{"no instances left", nil, false}, {"plan failed", &failed, true}} {
+	}{{"no instances left", nil}, {"plan failed", &failed}} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateTestStore(t)
 			fleet := core.DeploymentCapacityTarget{ID: "aws:fleet", Kind: core.DeploymentCapacityKindAwsFleet}
+			targets.PublishStoragePlan([]targets.StorageKey{{Host: host, Connection: connection}})
 			targets.RecordSamples([]core.HostStorageSample{boardSample(host, connection, 40<<30)}, 100)
 			targets.ObserveNoSpaceAt(host, connection, nil, "No space left on device", 110)
-			targets.PublishStoragePlan([]targets.StoragePlanEntry{{ID: fleet.ID, Keys: []targets.StorageKey{{Host: host, Connection: connection}}, Known: true}})
 			fleet.ProbeError = tc.probeError
 			plan := storagePlanOf([]core.DeploymentCapacityTarget{fleet})
-			if len(plan) != 1 || len(plan[0].Keys) != 0 || plan[0].Known != (tc.probeError == nil) {
+			if len(plan) != 0 {
 				t.Fatalf("plan of the fleet = %+v", plan)
 			}
 			targets.PublishStoragePlan(plan)
-			if _, known := targets.View(host, connection); known != tc.kept {
-				t.Errorf("terminated instance's board entry known=%t, want %t", known, tc.kept)
+			if view, known := targets.View(host, connection); known {
+				t.Errorf("terminated instance's board entry stayed: %+v", view)
 			}
 		})
 	}
@@ -285,4 +285,277 @@ func TestAFullQuotaIsAnnouncedForEachLoginAndAFullDiskOnceForTheHost(t *testing.
 	if got := notices()[2:]; len(got) != 1 || strings.Contains(got[0], "target-") {
 		t.Errorf("full shared disk notices = %q, want one for the host", got)
 	}
+}
+
+// setLiveSessions replaces the live sessions the fixture's runtime has, as
+// sessions starting and ending do. Their IDs start with "live-".
+func (f *capacityConfigFixture) setLiveSessions(sessions ...core.SessionRecord) {
+	f.t.Helper()
+	withOwner(f.state, func(owner *runtimeStateOwner) struct{} {
+		state := &owner.controller().State
+		for _, id := range slices.Collect(state.Sessions.Keys()) {
+			if strings.HasPrefix(id, "live-") {
+				state.Sessions.Remove(id)
+				state.EnvironmentOwners.Remove(id)
+			}
+		}
+		for _, session := range sessions {
+			state.Sessions.Insert(session.ID, session)
+			state.EnvironmentOwners.Insert(session.ID, session.ID)
+		}
+		owner.indexes = recordIndexesBootstrap(state)
+		return struct{}{}
+	})
+}
+
+// replan is the capacity service publishing the plan its configuration and
+// live sessions now give.
+func (f *capacityConfigFixture) replan() {
+	f.t.Helper()
+	refreshProbeTargets(f.state, f.probes, f.readings, nil)
+}
+
+// locatorOf is the locator of a write through the connection of probe.
+func locatorOf(kind core.TargetsTargetLocatorKind, probe *core.CommandSpec) *core.TargetsTargetLocator {
+	return &core.TargetsTargetLocator{Kind: kind, SSH: &probe.SSHSession.Target}
+}
+
+// writeBlock is what keeps a write through locator from starting: a refused
+// write, a full filesystem a worker restart would wait on, or a full
+// filesystem the session's published views show. Empty when none does.
+func writeBlock(host, connection string, locator *core.TargetsTargetLocator) []string {
+	const path = "/tmp/x"
+	var blocks []string
+	if err := targets.EnsureRoom(locator, path, 0, "write"); err != nil {
+		blocks = append(blocks, "EnsureRoom refuses: "+err.Error())
+	}
+	if problem, full := targets.FullProblem(host, connection, []string{path}); full {
+		blocks = append(blocks, "FullProblem: "+problem)
+	}
+	paths := core.SessionStoragePaths{Host: host, Connection: connection, WorkerRoot: "/tmp/worker"}
+	if _, _, waits := targets.WorkerRestartProblem(&paths); waits {
+		blocks = append(blocks, "WorkerRestartProblem waits")
+	}
+	if problem, full := paths.ProblemIn(targets.Views()); full {
+		blocks = append(blocks, "ProblemIn: "+problem)
+	}
+	return blocks
+}
+
+func requireBlocked(t *testing.T, host, connection string, locator *core.TargetsTargetLocator, when string) {
+	t.Helper()
+	if len(writeBlock(host, connection, locator)) == 0 {
+		t.Fatalf("%s: writes through (%s, %.8s...) are not blocked", when, host, connection)
+	}
+}
+
+func requireNotBlocked(t *testing.T, host, connection string, locator *core.TargetsTargetLocator, when string) {
+	t.Helper()
+	if blocks := writeBlock(host, connection, locator); len(blocks) != 0 {
+		t.Errorf("%s: writes through (%s, %.8s...) are still blocked: %s", when, host, connection, strings.Join(blocks, "; "))
+	}
+}
+
+// fullThenHeld is the two ways a connection's disk is known to be unusable: a
+// reading with no room left, and a failed write the board has held since.
+var fullThenHeld = []struct {
+	name   string
+	record func(host, connection string)
+}{
+	{"a full reading", func(host, connection string) {
+		targets.RecordSamples([]core.HostStorageSample{boardSample(host, connection, 0)}, 100)
+	}},
+	{"an unattributed hold", func(host, connection string) {
+		targets.RecordSamples([]core.HostStorageSample{boardSample(host, connection, 40<<30)}, 100)
+		targets.ObserveNoSpaceAt(host, connection, nil, "No space left on device", 110)
+	}},
+}
+
+func liveOnSSH(id, targetID, host string) core.SessionRecord {
+	return liveSessionOn(id, targetID, core.TargetLocatorSshBare{Host: host, Workspace: "/srv/ws/" + id}, "")
+}
+
+// A host whose configured target was removed while a live session still
+// writes to it, and whose session's connection no longer resolves, has no
+// probe in the plan (a ProbeError). Its last reading and holds describe a
+// disk nothing measures now and must not keep refusing its writes.
+func TestAFullReadingOfAHostWhoseProbePlanFailedDoesNotBlockWrites(t *testing.T) {
+	const entry = "ssh:build"
+	for _, tc := range fullThenHeld {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTestStore(t)
+			f := newCapacityConfigFixture(t, capacityConfig(map[string]core.TargetTemplate{
+				"build": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "build"}},
+			}), nil)
+			f.setLiveSessions(liveOnSSH("live-a", "build", "build"))
+			f.replan()
+			probe := &f.entryOf(entry).StorageProbes[0]
+			connection := f.connectionOf(entry)
+			locator := locatorOf(core.TargetsTargetLocatorSshBare, probe)
+			tc.record("build", connection)
+			requireBlocked(t, "build", connection, locator, "measured")
+
+			f.serve(capacityConfig(map[string]core.TargetTemplate{
+				"other": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other"}},
+			}))
+			f.replan()
+			if f.entryOf(entry).ProbeError == nil {
+				t.Fatalf("the removed target's host has no ProbeError: %s", summary(f.probes.Borrow().targets))
+			}
+			requireNotBlocked(t, "build", connection, locator, "after its connection stopped resolving")
+		})
+	}
+}
+
+// One instance of an EC2 fleet terminates and another one's locator fails, so
+// the fleet's plan fails. The terminated instance's reading and holds must not
+// keep refusing writes through its key, while the instance that is still
+// measured keeps its own.
+func TestATerminatedInstanceOfAFleetWhosePlanFailedDoesNotBlockWrites(t *testing.T) {
+	const entry = "aws:fleet"
+	recorded := core.TargetRuntimeSettingsFromTemplate(ec2Template)
+	onInstance := func(id, instance string, address *string) core.SessionRecord {
+		session := liveSessionOn(id, "fleet", core.TargetLocatorAwsEc2{InstanceID: instance, Address: address}, "")
+		session.TargetRuntime = &recorded
+		return session
+	}
+	addressA, addressB := "10.0.0.5", "10.0.0.6"
+	for _, tc := range fullThenHeld {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTestStore(t)
+			f := newCapacityConfigFixture(t, capacityConfig(map[string]core.TargetTemplate{"fleet": ec2Template}), nil)
+			f.setLiveSessions(onInstance("live-session-a", "i-0123456789abcdef0", &addressA), onInstance("live-session-b", "i-0123456789abcdef1", &addressB))
+			f.replan()
+			probes := slices.Concat(f.entryOf(entry).Probes, f.entryOf(entry).StorageProbes)
+			if len(probes) != 2 {
+				t.Fatalf("the fleet has %d probes, want one for each instance: %s (error %s)", len(probes), summary(f.probes.Borrow().targets), ptrText(f.entryOf(entry).ProbeError))
+			}
+			a, b := &probes[0], &probes[1]
+			hostA, hostB := probeStorageHost(a), probeStorageHost(b)
+			locatorA, locatorB := locatorOf(core.TargetsTargetLocatorAwsEc2, a), locatorOf(core.TargetsTargetLocatorAwsEc2, b)
+			tc.record(hostA, a.StorageConnection())
+			tc.record(hostB, b.StorageConnection())
+			requireBlocked(t, hostB, b.StorageConnection(), locatorB, "instance B measured")
+
+			// B terminated; the session on a third instance has no address
+			// yet, so the fleet cannot say what it measures.
+			f.setLiveSessions(onInstance("live-session-a", "i-0123456789abcdef0", &addressA), onInstance("live-session-c", "i-0123456789abcdef2", nil))
+			f.replan()
+			fleet := f.entryOf(entry)
+			if fleet.ProbeError == nil || len(fleet.Probes) != 1 {
+				t.Fatalf("the fleet's plan did not fail with only instance A probed: %s", summary(f.probes.Borrow().targets))
+			}
+			requireNotBlocked(t, hostB, b.StorageConnection(), locatorB, "after instance B terminated")
+			requireBlocked(t, hostA, a.StorageConnection(), locatorA, "instance A, still measured")
+		})
+	}
+}
+
+// A failed write or reading through a connection the published plan does not
+// list, or for this machine when no capacity entry measures it, must not block
+// writes: no measurement would ever clear it, and the plan may not change.
+func TestAHoldThroughAConnectionNoProbeListsDoesNotBlockWrites(t *testing.T) {
+	t.Run("an SSH host's other connection", func(t *testing.T) {
+		isolateTestStore(t)
+		f := newCapacityConfigFixture(t, capacityConfig(map[string]core.TargetTemplate{
+			"build": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "build"}},
+		}), nil)
+		listed := f.connectionOf("ssh:build")
+		other := core.SshTarget{Destination: "build", SSHArgs: []string{"-i", "/keys/other"}}
+		connection := core.StorageConnectionOf(&other)
+		if connection == listed {
+			t.Fatal("the other connection is the listed one")
+		}
+		locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &other}
+		f.report("ssh:build", 100, boardSample("build", listed, 40<<30))
+		targets.ObserveNoSpaceAt("build", connection, nil, "No space left on device", 110)
+		f.replan()
+		requireNotBlocked(t, "build", connection, locator, "after the same plan was published again")
+	})
+	t.Run("this machine with no local entry in the plan", func(t *testing.T) {
+		for _, tc := range fullThenHeld {
+			t.Run(tc.name, func(t *testing.T) {
+				isolateTestStore(t)
+				f := newCapacityConfigFixture(t, capacityConfig(map[string]core.TargetTemplate{
+					"build": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "build"}},
+				}), nil)
+				for _, target := range f.probes.Borrow().targets {
+					if target.Local {
+						t.Fatalf("the plan has a local entry: %s", summary(f.probes.Borrow().targets))
+					}
+				}
+				locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+				tc.record(core.LocalStorageHost, "")
+				f.replan()
+				requireNotBlocked(t, core.LocalStorageHost, "", locator, "no probe measures this machine")
+			})
+		}
+	})
+}
+
+// Control: an SSH host called `local` and this machine share the board host
+// `local`. One leaving the plan, or its probe plan failing, must not stop the
+// other's measured full disk from refusing writes.
+func TestAnSSHHostNamedLocalLeavingThePlanDoesNotFreeThisMachinesFullDisk(t *testing.T) {
+	const local, remote = core.LocalCapacityHostID, "ssh:build@local"
+	config := func(templates ...string) core.Config {
+		all := map[string]core.TargetTemplate{
+			"here":  core.TargetTemplateLocalBare{},
+			"build": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "build@local"}},
+		}
+		kept := map[string]core.TargetTemplate{}
+		for _, name := range templates {
+			kept[name] = all[name]
+		}
+		return capacityConfig(kept)
+	}
+	setup := func(t *testing.T) (f *capacityConfigFixture, remoteLocator, localLocator *core.TargetsTargetLocator, connection string) {
+		isolateTestStore(t)
+		f = newCapacityConfigFixture(t, config("here", "build"), nil)
+		f.setLiveSessions(liveOnSSH("live-a", "build", "build@local"))
+		f.replan()
+		connection = f.connectionOf(remote)
+		remoteLocator = locatorOf(core.TargetsTargetLocatorSshBare, &f.entryOf(remote).StorageProbes[0])
+		localLocator = &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+		f.report(local, 100, boardSample(core.LocalStorageHost, "", 0))
+		f.report(remote, 100, boardSample(core.LocalStorageHost, connection, 0))
+		requireBlocked(t, core.LocalStorageHost, "", localLocator, "this machine measured")
+		requireBlocked(t, core.LocalStorageHost, connection, remoteLocator, "the SSH host measured")
+		return f, remoteLocator, localLocator, connection
+	}
+	t.Run("the SSH host's plan fails", func(t *testing.T) {
+		f, _, localLocator, _ := setup(t)
+		// The target is gone and the live session's connection does not resolve.
+		f.serve(config("here"))
+		f.replan()
+		if f.entryOf("ssh:local").ProbeError == nil {
+			t.Fatalf("the SSH host's plan did not fail: %s", summary(f.probes.Borrow().targets))
+		}
+		requireBlocked(t, core.LocalStorageHost, "", localLocator, "after the SSH host's plan failed")
+	})
+	t.Run("the SSH host is removed", func(t *testing.T) {
+		f, _, localLocator, _ := setup(t)
+		f.setLiveSessions()
+		f.serve(config("here"))
+		f.replan()
+		requireBlocked(t, core.LocalStorageHost, "", localLocator, "after the SSH host left the plan")
+	})
+	t.Run("this machine leaves the plan", func(t *testing.T) {
+		f, remoteLocator, _, connection := setup(t)
+		f.serve(config("build"))
+		f.replan()
+		for _, target := range f.probes.Borrow().targets {
+			if target.Local {
+				t.Fatalf("this machine is still in the plan: %s", summary(f.probes.Borrow().targets))
+			}
+		}
+		requireBlocked(t, core.LocalStorageHost, connection, remoteLocator, "after this machine left the plan")
+	})
+}
+
+func ptrText(text *string) string {
+	if text == nil {
+		return "none"
+	}
+	return *text
 }

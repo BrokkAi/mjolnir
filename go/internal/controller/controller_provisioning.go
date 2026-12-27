@@ -859,7 +859,7 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 	}
 	// The target's environment is part of what the harness reads, so it can
 	// supply what the profile needs.
-	site, err := runtime.LaunchSite()
+	site, err := runtime.LaunchSite(session.NoGithubCredentials)
 	if err != nil {
 		return nil, err
 	}
@@ -1596,7 +1596,7 @@ func launchFailureText(config *core.Config, session *core.SessionRecord, detail 
 	targetRuntime, err := session.TargetRuntimeSettings(config)
 	if err == nil {
 		site = core.ProfileOnlySite(targetRuntime.HostOS())
-		if launch, err := targetRuntime.LaunchSite(); err == nil {
+		if launch, err := targetRuntime.LaunchSite(session.NoGithubCredentials); err == nil {
 			site, siteKnown = launch, true
 		}
 	}

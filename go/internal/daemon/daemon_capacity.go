@@ -1128,6 +1128,10 @@ func refreshProbeTargets(state *RuntimeState, targetsTx *async.WatchSender[capac
 func publishProbePlan(targetsTx *async.WatchSender[capacityProbeSet], probeTargets []core.DeploymentCapacityTarget, refreshGeneration *uint64) bool {
 	publish := refreshGeneration != nil
 	targetsTx.SendIfModified(func(current *capacityProbeSet) bool {
+		// Every plan reaches the board, an unchanged one too: the first plan
+		// can equal the poller's empty starting set, and the board must still
+		// learn that there is a plan.
+		targets.PublishStoragePlan(storagePlanOf(probeTargets))
 		if refreshGeneration == nil && slices.EqualFunc(current.targets, probeTargets, func(a, b core.DeploymentCapacityTarget) bool { return reflect.DeepEqual(a, b) }) {
 			return false
 		}
@@ -1136,7 +1140,6 @@ func publishProbePlan(targetsTx *async.WatchSender[capacityProbeSet], probeTarge
 		if refreshGeneration != nil {
 			current.refreshGeneration = *refreshGeneration
 		}
-		targets.PublishStoragePlan(storagePlanOf(probeTargets))
 		return true
 	})
 	return publish

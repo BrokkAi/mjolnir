@@ -618,18 +618,8 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		if err != nil {
 			return err
 		}
-		if session.FailedLaunchRetry &&
-			(typed.ProfileID != session.ProfileID || typed.TargetID != session.TargetID || typed.WorkspaceID != session.WorkspaceID) {
-			return newApiErrorf(http.StatusConflict, "Retry launch uses the session's stored launch request. Retry without changing its settings.")
-		}
-		if err := requireNamedProfile(snapshot, typed.ProfileID); err != nil {
+		if err := validateResumeOnto(snapshot, session, typed.WorkspaceID, typed.ProfileID, typed.TargetID); err != nil {
 			return err
-		}
-		if err := requireResumeTarget(snapshot, session, typed.TargetID); err != nil {
-			return err
-		}
-		if !session.FailedLaunchRetry && slices.Contains(session.IncompatibleResumeTargets, typed.TargetID) {
-			return resumeRefusal(session, typed.TargetID)
 		}
 		return validateResumeSettings(typed.AdditionalMounts, typed.ResourceAllocation)
 	case ControllerActionMove:
@@ -923,6 +913,26 @@ func newActionHTTPError(err error) error {
 		return apiErrorFromRefusal(http.StatusBadRequest, refusal)
 	}
 	return apiErrorBadRequest(strings.Join(core.ErrorChain(err), ": "))
+}
+
+// validateResumeOnto is where the Resume action refuses a session's
+// workspace, profile and target before the daemon decides anything. The
+// resume preflight asks it too (ValidateResumePreflight).
+func validateResumeOnto(snapshot *ViewerSnapshot, session *ViewerSession, workspaceID, profileID, targetID string) error {
+	if session.FailedLaunchRetry &&
+		(profileID != session.ProfileID || targetID != session.TargetID || workspaceID != session.WorkspaceID) {
+		return newApiErrorf(http.StatusConflict, "Retry launch uses the session's stored launch request. Retry without changing its settings.")
+	}
+	if err := requireNamedProfile(snapshot, profileID); err != nil {
+		return err
+	}
+	if err := requireResumeTarget(snapshot, session, targetID); err != nil {
+		return err
+	}
+	if !session.FailedLaunchRetry && slices.Contains(session.IncompatibleResumeTargets, targetID) {
+		return resumeRefusal(session, targetID)
+	}
+	return nil
 }
 
 func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) error {

@@ -395,9 +395,9 @@ func TestALateMissingWorkspaceReportCannotInvalidateANewerSession(t *testing.T) 
 // the words cannot disagree with the state.
 func TestMissingWorkspaceErrorIsWordedFromTheCopyThatDecidesItsState(t *testing.T) {
 	database := dtDatabase(t, "hel.sqlite3")
-	word := func(hasRecoveryCopy, restoresFromIt bool) string {
-		if !restoresFromIt && hasRecoveryCopy {
-			return "unusable copy"
+	word := func(hasRecoveryCopy, restoresFromCopy bool) string {
+		if !restoresFromCopy {
+			return "parent's checkout"
 		}
 		if hasRecoveryCopy {
 			return "rebuild it from the copy"
@@ -425,7 +425,7 @@ func TestMissingWorkspaceErrorIsWordedFromTheCopyThatDecidesItsState(t *testing.
 				t.Fatal(err)
 			}
 		}
-		state, detail, marked, err := markSessionTargetMissingWordedWith(connection, test.id, word, "2026-12-27T00:01:00Z", &observed, "", core.SessionFailureTargetMissing)
+		state, detail, marked, err := markSessionWorkspaceMissingWith(connection, test.id, word, "2026-12-27T00:01:00Z", &observed)
 		if err != nil || !marked || state != test.state || detail != test.detail {
 			t.Fatalf("%s: mark = (%v, %q, %v, %v), want (%v, %q)", test.id, state, detail, marked, err, test.state, test.detail)
 		}

@@ -944,7 +944,7 @@ func TestClaudeLoginDeliveryAtLaunchSite(t *testing.T) {
 		profile.Environment = core.EnvironmentFromMap(profileEnv)
 		settings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
 		settings.Environment = targetEnv
-		site, err := settings.LaunchSite()
+		site, err := settings.LaunchSite(false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1018,33 +1018,53 @@ func TestMuseNitroWorkspaceRoots(t *testing.T) {
 	}
 }
 
-// The worker removes GH_TOKEN and GITHUB_TOKEN from every harness, so the
-// daemon must not send either to a provider's catalog on the harness's
-// behalf, whether the profile or the target supplies it.
+// The worker removes GH_TOKEN and GITHUB_TOKEN from every harness, and the
+// GitHub Enterprise variables from a session that withholds GitHub
+// credentials, so the daemon must not send either to a provider's catalog on
+// the harness's behalf, whether the profile or the target supplies it. A
+// session with GitHub credentials keeps the Enterprise variables (#3378).
 func TestStagingNeverSendsAWithheldGithubTokenToTheProviderCatalog(t *testing.T) {
-	for _, envKey := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
+	for _, tc := range []struct {
+		envKey              string
+		noGithubCredentials bool
+		withheld            bool
+	}{
+		{"GITHUB_TOKEN", false, true},
+		{"GH_TOKEN", false, true},
+		{"GITHUB_TOKEN", true, true},
+		{"GH_ENTERPRISE_TOKEN", true, true},
+		{"GITHUB_ENTERPRISE_TOKEN", true, true},
+		{"GH_ENTERPRISE_TOKEN", false, false},
+		{"GITHUB_ENTERPRISE_TOKEN", false, false},
+	} {
 		for _, site := range []struct {
 			profile map[string]string
 			target  map[string]string
 		}{
-			{profile: map[string]string{envKey: "ghp_secret"}},
-			{target: map[string]string{envKey: "ghp_secret"}},
+			{profile: map[string]string{tc.envKey: "ghp_secret"}},
+			{target: map[string]string{tc.envKey: "ghp_secret"}},
 		} {
 			home := t.TempDir()
-			writeFixture(t, filepath.Join(home, "config.toml"), []byte(strings.Replace(zaiConfig, "ZAI_API_KEY", envKey, 1)))
+			writeFixture(t, filepath.Join(home, "config.toml"), []byte(strings.Replace(zaiConfig, "ZAI_API_KEY", tc.envKey, 1)))
 			profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
 			profile.Environment = core.EnvironmentFromMap(site.profile)
-			launch := core.LaunchSite{OS: core.ThisMachineOS(), Environment: site.target}
+			launch := core.LaunchSite{OS: core.ThisMachineOS(), Environment: site.target, NoGithubCredentials: tc.noGithubCredentials}
 			var sent []string
 			err := StageCodexCatalog("github-models", &profile, t.TempDir(), launch, func(url, apiKey string) ([]byte, error) {
 				sent = append(sent, apiKey)
 				return []byte(zaiCatalog), nil
 			}, newIsolatedCatalogCache())
-			if len(sent) != 0 {
-				t.Errorf("env_key %s from %+v: staging sent the withheld token to /models", envKey, site)
+			if tc.withheld {
+				if len(sent) != 0 {
+					t.Errorf("env_key %s from %+v, credential-free %v: staging sent the withheld token to /models", tc.envKey, site, tc.noGithubCredentials)
+				}
+				if err == nil {
+					t.Errorf("env_key %s from %+v, credential-free %v: staging succeeded without the provider's key", tc.envKey, site, tc.noGithubCredentials)
+				}
+				continue
 			}
-			if err == nil {
-				t.Errorf("env_key %s from %+v: staging succeeded without the provider's key", envKey, site)
+			if err != nil || len(sent) != 1 || sent[0] != "ghp_secret" {
+				t.Errorf("env_key %s from %+v with GitHub credentials: sent %q, err %v", tc.envKey, site, sent, err)
 			}
 		}
 	}

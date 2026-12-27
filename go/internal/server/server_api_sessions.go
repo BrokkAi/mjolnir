@@ -352,7 +352,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 			bundleID = *request.BundleID
 		}
 		// This route takes no attached directories.
-		host := NewSessionHost(targetID, bundleID, request.ProjectDirectory, nil)
+		host := NewSessionHost(targetID, bundleID, request.ProjectDirectory, nil, request.NoGithubCredentials)
 		switch {
 		case request.Model != nil:
 			selection, err := resolveSessionModelProfileSelection(ctx, host, backend, profileHint, *request.Model, request.Effort, request.Harness)

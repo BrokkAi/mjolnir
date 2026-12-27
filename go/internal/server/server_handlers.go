@@ -937,7 +937,7 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 			if !subagents.PrimaryConfigured() {
 				return nil, apiErrorBadRequestf("primary auto-selection is not configured; set [subagents] primary in config.toml or choose an explicit profile")
 			}
-			selection, err := ResolvePrimarySessionSelection(ctx, NewSessionHost(created.TargetID, created.BundleID, created.ProjectDirectory, created.AdditionalMounts), backend, nil, subagents.PrimaryChoices(), created.Subagents)
+			selection, err := ResolvePrimarySessionSelection(ctx, NewSessionHost(created.TargetID, created.BundleID, created.ProjectDirectory, created.AdditionalMounts, created.NoGithubCredentials), backend, nil, subagents.PrimaryChoices(), created.Subagents)
 			if err != nil {
 				return nil, apiErrorFromFailure(ApiFailureFromError(ctx, err))
 			}
@@ -1546,8 +1546,23 @@ func preflightResume(ctx context.Context, state *serverState, r *http.Request) (
 	}
 	recordRequestSession(ctx, request.SessionID)
 	snapshot := state.snapshotRx.Borrow()
-	if _, _, err := sessionView(state, &snapshot, request.SessionID); err != nil {
+	view, _, err := sessionView(state, &snapshot, request.SessionID)
+	if err != nil {
 		return nil, err
+	}
+	// The Resume action refuses its placement before the daemon decides
+	// anything (validateActionLive), so the preflight answers that refusal
+	// first. The daemon's preflight then answers for what the daemon does.
+	if err := ValidateResumePreflight(request.SessionID, request.ProfileID, request.TargetID, view); err != nil {
+		var refused *apiError
+		if !errors.As(err, &refused) || refused.status >= http.StatusInternalServerError {
+			return nil, err
+		}
+		detail := refused.message
+		if !refused.words.IsZero() {
+			detail = refused.words.In(requestLocalizer(ctx))
+		}
+		return JSONResponse(http.StatusOK, PreflightResumeUnavailable{Detail: detail, Words: refused.words}), nil
 	}
 	backend, err := viewerBackend(state)
 	if err != nil {
@@ -2087,6 +2102,23 @@ func askSuspendPreflight(ctx context.Context, state *serverState, sessionID stri
 		return core.SuspendPreflight{}, newApiErrorf(http.StatusServiceUnavailable, "the controller could not check this session")
 	}
 	return result.Value, nil
+}
+
+// ValidateResumePreflight validates a resume preflight request against a
+// snapshot, as the Resume action itself would (validateResumeOnto), with the
+// session's recorded workspace and, when the request names none, its recorded
+// profile. The preflight carries no workspace, mounts or size, so only the
+// placement is checked.
+func ValidateResumePreflight(sessionID string, profileID *string, targetID string, snapshot *ViewerSnapshot) error {
+	session, err := requireSessionRecord(snapshot, sessionID)
+	if err != nil {
+		return err
+	}
+	profile := session.ProfileID
+	if profileID != nil && strings.TrimSpace(*profileID) != "" {
+		profile = *profileID
+	}
+	return validateResumeOnto(snapshot, session, session.WorkspaceID, profile, targetID)
 }
 
 // ValidateNewPreflight validates a new-session preflight request against a

@@ -330,7 +330,7 @@ func (a *ApiBackend) executeSpawn(ctx context.Context, parentSessionID string, r
 		if parent.Subagents != nil {
 			policy = *parent.Subagents
 		}
-		resolved, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{SessionID: parentSessionID}, backend, parent.LastProfile, &policy, action.TaskType)
+		resolved, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{SessionID: parentSessionID, NoGithubCredentials: action.NoGithubCredentials}, backend, parent.LastProfile, &policy, action.TaskType)
 		if err != nil {
 			return nil, server.RefusalFromFailure(err, l10n.Message{})
 		}

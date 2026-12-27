@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"syscall"
@@ -636,6 +635,26 @@ type directoryRoots struct {
 }
 
 func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) (directoryRoots, error) {
+	probe, err := probeCheckout(path, host, executor)
+	if err != nil {
+		return directoryRoots{}, err
+	}
+	return probe.roots(executor)
+}
+
+// checkoutProbe is a project directory and Git's answer to the first Git
+// command run in it.
+type checkoutProbe struct {
+	path      string
+	host      *string
+	directory string
+	output    CommandOutput
+}
+
+// probeCheckout runs the first Git command for path, the one that finds out
+// whether Git is there: only its failure to start can mean that Git is
+// unavailable.
+func probeCheckout(path string, host *string, executor CommandExecutor) (checkoutProbe, error) {
 	var directory string
 	if host == nil {
 		canonical, err := Canonicalize(path)
@@ -643,19 +662,19 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 			if PathAbsent(err) {
 				err = RepositoryUnavailableDirectory{Path: path}
 			}
-			return directoryRoots{}, fmt.Errorf("resolve project directory %s: %w", path, err)
+			return checkoutProbe{}, fmt.Errorf("resolve project directory %s: %w", path, err)
 		}
 		directory = canonical
 		info, err := os.Stat(directory)
 		if err != nil {
-			return directoryRoots{}, fmt.Errorf("inspect project directory %s: %w", directory, err)
+			return checkoutProbe{}, fmt.Errorf("inspect project directory %s: %w", directory, err)
 		}
 		if !info.IsDir() {
-			return directoryRoots{}, RepositoryUnavailableDirectory{Path: path}
+			return checkoutProbe{}, RepositoryUnavailableDirectory{Path: path}
 		}
 	} else {
 		if !IsAbsolute(path) && !IsWindowsAbsolute(path) {
-			return directoryRoots{}, errors.New("remote project directory must be absolute")
+			return checkoutProbe{}, errors.New("remote project directory must be absolute")
 		}
 		directory = path
 	}
@@ -665,16 +684,22 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 		"-C", directory, "rev-parse", "--path-format=absolute", "--show-toplevel",
 	}).WithPurpose("resolve project checkout")
 	command.Env["LC_ALL"] = "C"
-	// The first Git command is the one that finds out whether Git is there.
-	output, err := executeGit(executor, &command)
+	output, err := executor.Execute(&command)
 	if err != nil {
-		return directoryRoots{}, err
+		return checkoutProbe{}, err
 	}
+	return checkoutProbe{path: path, host: host, directory: directory, output: output}, nil
+}
+
+// roots reads the checkout and repository roots from the probe's answer. A
+// Git command here that cannot start is an error like any other.
+func (p checkoutProbe) roots(executor CommandExecutor) (directoryRoots, error) {
+	path, host, directory, output := p.path, p.host, p.directory, p.output
 	// Files whose repository is missing or damaged can still be used as a plain
 	// directory.
 	var absence GitRepositoryAbsence
 	if host == nil {
-		err = RunWithCommandExecutorContext(context.Background(), executor, "check project repository", func(ctx context.Context) error {
+		err := RunWithCommandExecutorContext(context.Background(), executor, "check project repository", func(ctx context.Context) error {
 			var err error
 			absence, err = ReadLocalGitRepositoryAbsence(ctx, directory, output.Status, output.Stderr)
 			return err
@@ -783,29 +808,33 @@ func directoryIdentity(path string, host *string, repositoryRoot string, executo
 // still has to be a repository because it is addressed by the repository it
 // shares with its sessions.
 func ResolveLocalDirectory(path string, executor CommandExecutor) (ResolvedDirectory, error) {
-	roots, err := resolveDirectoryRoots(path, nil, executor)
+	probe, err := probeCheckout(path, nil, executor)
+	// Git is only used to recognize a richer project shape. A local
+	// directory does not need Git to be used directly, so a missing
+	// executable selects that shape instead of refusing the session.
+	if IsProgramNotFound(err) {
+		return plainLocalDirectory(path, PlainDirectoryGitUnavailable)
+	}
+	var roots directoryRoots
+	if err == nil {
+		roots, err = probe.roots(executor)
+	}
 	if err != nil {
 		var notRepository RepositoryUnavailableNotRepository
-		// Git is only used to recognize a richer project shape. A local
-		// directory does not need Git to be used directly, so a missing
-		// executable selects that shape instead of refusing the session.
 		if errors.As(err, &notRepository) {
 			if notRepository.Unusable {
 				return plainLocalDirectory(path, PlainDirectoryRepositoryUnusable)
 			}
 			return plainLocalDirectory(path, PlainDirectoryNoRepository)
 		}
-		if errors.As(err, new(gitNotFoundError)) {
-			return plainLocalDirectory(path, PlainDirectoryGitUnavailable)
-		}
 		return ResolvedDirectory{}, err
 	}
 	command := NewCommandSpec("git", []string{"-C", path, "rev-parse", "--verify", "--quiet", "HEAD"}).
 		WithPurpose("inspect local project commit")
 	command.Env["LC_ALL"] = "C"
-	head, err := executeGit(executor, &command)
+	head, err := executor.Execute(&command)
 	if err != nil {
-		if errors.As(err, new(gitNotFoundError)) {
+		if IsProgramNotFound(err) {
 			return plainLocalDirectory(path, PlainDirectoryGitUnavailable)
 		}
 		return ResolvedDirectory{}, err
@@ -866,26 +895,4 @@ func unbornLocalDirectory(path string, executor CommandExecutor) (ResolvedDirect
 		resolved.NetworkSource = &NetworkGitSource{FetchURL: DisplayNetworkURL(*url), PushURLs: []string{}}
 	}
 	return resolved, nil
-}
-
-// gitNotFoundError is an executor's failure to start a Git command because
-// there is no git program: none on PATH, or none at the path named. It is
-// the only error that says Git is unavailable; a missing file met anywhere
-// else, such as a checkout that is gone by the time it is canonicalized, is
-// a failure to report (#3298).
-type gitNotFoundError struct{ err error }
-
-func (e gitNotFoundError) Error() string { return e.err.Error() }
-func (e gitNotFoundError) Unwrap() error { return e.err }
-
-// executeGit runs a Git command and marks a start that found no git
-// program as gitNotFoundError. The executor's error is only about starting
-// the process: Git reports a missing directory named with -C as an exit
-// status, and these commands set no working directory.
-func executeGit(executor CommandExecutor, command *CommandSpec) (CommandOutput, error) {
-	output, err := executor.Execute(command)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
-		return output, gitNotFoundError{err: err}
-	}
-	return output, err
 }
