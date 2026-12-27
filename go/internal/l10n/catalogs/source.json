@@ -7236,6 +7236,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Could not confirm how the launch of %s ended: %s": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
     "Could not confirm reviewer efforts for %s (discovery failed or timed out); using defaults.": {
       "in": [
         "internal/server/server_settings.go"
@@ -15455,6 +15460,11 @@
     "Remove the fence from this instance's store. Does not start a daemon": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "Removed credentials from the Git URL. Configure Git credentials on the target.": {
+      "in": [
+        "internal/core/remote_git.go"
       ]
     },
     "Removed machine %s and its %d runtime %s.": {

@@ -339,15 +339,6 @@ func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, ke
 	if !core.IsGithubHTTPSURL(source) {
 		githubToken = nil
 	}
-	var sshCommand string
-	if location.host.IsLocal() {
-		sshCommand, _ = core.LocalGitSSHCommand(false)
-	} else {
-		var err error
-		if sshCommand, err = core.RemoteGitSSHCommand(); err != nil {
-			return err
-		}
-	}
 	sourceID := sha256.Sum256([]byte(source))
 	operation := gitCachePrepare{
 		CacheRoot:   cacheRoot,
@@ -355,7 +346,6 @@ func prepareRepositoryWithStaleCap(location cacheLocation, cacheRoot, engine, ke
 		Source:      source,
 		Snapshot:    snapshot,
 		tokenSource: githubToken,
-		SSHCommand:  sshCommand,
 		SourceID:    core.LowerHex(sourceID[:]),
 		HostOnly:    core.IsHostOnlyGitSource(source),
 		ExactRef:    exactRef,

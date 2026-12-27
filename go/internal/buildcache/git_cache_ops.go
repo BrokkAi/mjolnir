@@ -51,14 +51,10 @@ type gitCachePrepare struct {
 	// else consults it, so a warm cache never looks the token up. On an SSH
 	// host it is the helper's request to the controller (git_cache_remote.go).
 	tokenSource core.GithubTokenSource
-	// SSHCommand is how Git reaches an SSH remote, as the controller decided
-	// it. Empty leaves the host's GIT_SSH_COMMAND as it is: on this computer
-	// that is the operator's own command, inherited exactly.
-	SSHCommand string `json:"ssh_command,omitempty"`
-	SourceID   string `json:"source_id"`
-	HostOnly   bool   `json:"host_only,omitempty"`
-	ExactRef   string `json:"exact_ref,omitempty"`
-	CutoffKey  string `json:"cutoff_key,omitempty"`
+	SourceID    string `json:"source_id"`
+	HostOnly    bool   `json:"host_only,omitempty"`
+	ExactRef    string `json:"exact_ref,omitempty"`
+	CutoffKey   string `json:"cutoff_key,omitempty"`
 	// Cutoff is a history cutoff's head, then its base.
 	Cutoff   []string `json:"cutoff,omitempty"`
 	Engine   string   `json:"engine,omitempty"`
@@ -72,7 +68,7 @@ func (p gitCachePrepare) run(executor core.CommandExecutor) (err error) {
 		}
 	}
 	git := cacheGit{executor: executor, purpose: fmt.Sprintf("prepare cached Git objects for %s", core.DisplayURL(p.Source)),
-		token: p.tokenSource.Once(), sshCommand: p.SSHCommand}
+		token: p.tokenSource.Once()}
 	root := p.CacheRoot
 	sessionRoot := filepath.Dir(p.Snapshot)
 	for _, directory := range []string{
@@ -228,6 +224,12 @@ func (p gitCachePrepare) refreshMirror(git cacheGit, entry, staging, observed st
 		if err := os.Mkdir(partial, 0o700); err != nil {
 			return err
 		}
+		// A plain clone, without -C: it takes the source's object format,
+		// records remote.origin.url, sets HEAD from the advertisement it
+		// fetched, and keeps the working directory, from which a relative
+		// path in an SSH command resolves. The core.sshCommand read before
+		// it cannot see configuration for the repository the clone creates,
+		// such as an includeIf gitdir rule (#3168).
 		repository := filepath.Join(partial, "repo.git")
 		if _, err := git.remote("clone", "--mirror", "--", p.Source, repository); err != nil {
 			return err
@@ -246,7 +248,7 @@ func (p gitCachePrepare) refreshMirror(git cacheGit, entry, staging, observed st
 	if err := removeLeftoverGitLocks(mirror); err != nil {
 		return err
 	}
-	if _, err := git.remote("-C", mirror, "fetch", "--prune", "--", p.Source, "+refs/*:refs/*"); err != nil {
+	if _, err := git.remote("--git-dir="+mirror, "fetch", "--prune", "--", p.Source, "+refs/*:refs/*"); err != nil {
 		return err
 	}
 	// Only a host-only checkout reads the mirror's default branch.
@@ -284,7 +286,7 @@ func removeLeftoverGitLocks(repository string) error {
 
 // followDefaultBranch points the mirror's HEAD where the source's is.
 func (p gitCachePrepare) followDefaultBranch(git cacheGit, mirror string) error {
-	advertised, err := git.remote("-C", mirror, "ls-remote", "--symref", "--", p.Source, "HEAD")
+	advertised, err := git.remote("--git-dir="+mirror, "ls-remote", "--symref", "--", p.Source, "HEAD")
 	if err != nil {
 		return err
 	}
@@ -311,7 +313,7 @@ func (p gitCachePrepare) followDefaultBranch(git cacheGit, mirror string) error 
 	}
 	if !found {
 		// A detached HEAD may be outside every mirrored ref.
-		if _, err := git.remote("-C", mirror, "fetch", "--no-tags", "--", p.Source, "HEAD"); err != nil {
+		if _, err := git.remote("--git-dir="+mirror, "fetch", "--no-tags", "--", p.Source, "HEAD"); err != nil {
 			return err
 		}
 	}
@@ -338,7 +340,7 @@ func (p gitCachePrepare) fetchCommit(git cacheGit, repository, commit string) er
 	if err != nil || found {
 		return err
 	}
-	_, err = git.remote("-C", repository, "fetch", "--quiet", "--no-tags", "--", p.Source, commit)
+	_, err = git.remote("--git-dir="+repository, "fetch", "--quiet", "--no-tags", "--", p.Source, commit)
 	return err
 }
 
@@ -388,10 +390,9 @@ func cutoffUploadPack() string {
 
 // cacheGit runs Git for one preparation.
 type cacheGit struct {
-	executor   core.CommandExecutor
-	purpose    string
-	token      core.GithubTokenSource
-	sshCommand string
+	executor core.CommandExecutor
+	purpose  string
+	token    core.GithubTokenSource
 }
 
 func (g cacheGit) command(arguments []string) core.CommandSpec {
@@ -399,9 +400,6 @@ func (g cacheGit) command(arguments []string) core.CommandSpec {
 		WithStage(core.ProvisionStage{Kind: core.ProvisionStageCloning})
 	// English for core.ReportsNoSpace: the caller reads these errors from mj-worker.
 	command.Env = map[string]string{"GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
-	if g.sshCommand != "" {
-		command.Env["GIT_SSH_COMMAND"] = g.sshCommand
-	}
 	return command
 }
 
@@ -417,8 +415,14 @@ func (g cacheGit) execute(command core.CommandSpec, arguments []string) ([]byte,
 	}
 	if output.Status != 0 {
 		subcommand := 0
-		for subcommand+1 < len(arguments) && (arguments[subcommand] == "-c" || arguments[subcommand] == "-C") {
-			subcommand += 2
+		for subcommand+1 < len(arguments) {
+			if arguments[subcommand] == "-c" || arguments[subcommand] == "-C" {
+				subcommand += 2
+			} else if strings.HasPrefix(arguments[subcommand], "--git-dir=") {
+				subcommand++
+			} else {
+				break
+			}
 		}
 		return nil, fmt.Errorf("git %s failed with status %d: %s",
 			arguments[subcommand], output.Status, trimmedLossy(output.Stderr))
@@ -429,17 +433,24 @@ func (g cacheGit) execute(command core.CommandSpec, arguments []string) ([]byte,
 // remote runs Git against the source, answering GitHub's credential requests
 // with the token.
 func (g cacheGit) remote(arguments ...string) ([]byte, error) {
-	if g.token == nil {
-		return g.run(arguments...)
+	var token *string
+	if g.token != nil {
+		var err error
+		token, err = g.token()
+		if err != nil {
+			return nil, err
+		}
 	}
-	token, err := g.token()
-	if err != nil {
+	if token != nil {
+		arguments = append(core.GithubTokenCredentialConfig(), arguments...)
+	}
+	command := g.command(arguments)
+	if token != nil {
+		command = command.WithSensitiveEnv("GH_TOKEN", []byte(*token))
+	}
+	if err := core.UnattendedNetworkGit(&command, g.executor); err != nil {
 		return nil, err
 	}
-	if token == nil {
-		return g.run(arguments...)
-	}
-	command := g.command(append(core.GithubTokenCredentialConfig(), arguments...)).WithSensitiveEnv("GH_TOKEN", []byte(*token))
 	return g.execute(command, arguments)
 }
 

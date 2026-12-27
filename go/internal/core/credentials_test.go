@@ -1496,3 +1496,77 @@ func TestGithubCredentialsAreRemovedWithoutCaseSensitivity(t *testing.T) {
 		t.Fatalf("environment = %v", environment)
 	}
 }
+
+// Every token file Mjolnir keeps holds the token and one line end. A token
+// as long as its limit allows must read back from that file, while what is
+// longer, or more than one line, stays refused (#3218).
+func TestATokenAtItsSizeLimitReadsBackFromItsStoredFile(t *testing.T) {
+	home := t.TempDir()
+	github := filepath.Join(home, "github-token")
+	claude := filepath.Join(home, "profiles", "claude", "claude-oauth-token")
+	for name, token := range map[string]struct {
+		limit int
+		path  string
+		write func(string) error
+		read  func() (string, error)
+	}{
+		"GitHub token": {MaxGithubTokenBytes, github,
+			func(token string) error { _, err := WriteGithubToken(github, []byte(token)); return err },
+			func() (string, error) {
+				_, token, err := ReadGithubToken(github)
+				if token == nil {
+					return "", err
+				}
+				return *token, err
+			}},
+		"Claude setup token": {MaxClaudeOauthTokenBytes, claude,
+			func(token string) error { return WriteClaudeOauthToken(claude, []byte(token)) },
+			func() (string, error) { token, _, err := ReadClaudeOauthToken(claude); return token, err }},
+		"Mistral sign-in key": {maxVibeSignInKeyBytes, VibeSignInKeyPath(home),
+			func(key string) error { return WriteVibeSignInKey(home, key) },
+			func() (string, error) {
+				profile := NewHarnessProfile(HarnessKindVibe, home)
+				profile.InheritProviderKey()
+				if err := profile.Environment.EnsureResolved(ThisMachineOS()); err != nil {
+					return "", err
+				}
+				key, _ := profile.Environment.Get("MISTRAL_API_KEY", ThisMachineOS())
+				return key, nil
+			}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			full := strings.Repeat("t", token.limit)
+			if err := token.write(full); err != nil {
+				t.Fatal(err)
+			}
+			if stored, err := os.ReadFile(token.path); err != nil || string(stored) != full+"\n" {
+				t.Fatalf("stored %d bytes (%v), want the token and a line end", len(stored), err)
+			}
+			if got, err := token.read(); err != nil || got != full {
+				t.Fatalf("read %d bytes back: %v", len(got), err)
+			}
+			for content, refused := range map[string]string{
+				full + "t":        "is above the",
+				full + "t\n":      "is above the",
+				full + "\r\n":     "is above the",
+				full + "\n\n":     "is above the",
+				"first\nsecond\n": "contain no whitespace",
+				"token  \n":       "", // trailing spaces under the limit are trimmed, as before
+				"\n":              "is empty",
+				"":                "is empty",
+			} {
+				if err := os.WriteFile(token.path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				got, err := token.read()
+				if refused == "" {
+					if err != nil || got != "token" {
+						t.Errorf("a %d-byte file read %q, %v", len(content), got, err)
+					}
+				} else if err == nil || !strings.Contains(err.Error(), refused) {
+					t.Errorf("a %d-byte file read %d bytes, %v; want %q", len(content), len(got), err, refused)
+				}
+			}
+		})
+	}
+}

@@ -2,6 +2,7 @@ package workerbin
 
 import (
 	"bytes"
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,6 +66,30 @@ func TestWindowsGitRequestRunsGitAndValidatesProjects(t *testing.T) {
 	if !out.Status.Success() || strings.TrimSpace(string(out.Stdout)) != `value%"&` {
 		t.Fatalf("status %v stdout %q stderr %q", out.Status, out.Stdout, out.Stderr)
 	}
+	t.Run("host SSH command read", func(t *testing.T) {
+		legacy := base64.RawURLEncoding.EncodeToString([]byte(`{"args":["config","--get","test.example"]}`))
+		read, err := core.DecodeWindowsGitRequest(legacy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		file := filepath.Join(repo, "test.config")
+		git("config", "--file", file, "test.example", "configured")
+		t.Setenv("GIT_CONFIG", file)
+		t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		if result := run(read); string(result.Stdout) != "configured\n" {
+			t.Fatalf("legacy request: %+v", result)
+		}
+		read.EnvRemove = []string{"GIT_CONFIG"}
+		if result := run(read); result.Status.ExitCode() != 1 {
+			t.Fatalf("removed config: %+v", result)
+		}
+		t.Setenv("GIT_SSH_COMMAND", "host")
+		read.SkipWhenEnvSet = "GIT_SSH_COMMAND"
+		if result := run(read); !result.Status.Success() {
+			t.Fatalf("host override: %+v", result)
+		}
+	})
 	missing := filepath.Join(repo, "missing")
 	out = run(core.WindowsGitRequest{ValidateProject: missing})
 	if out.Status.ExitCode() != core.WindowsGitMissingDirectoryStatus || !strings.Contains(string(out.Stderr), core.WindowsGitMissingDirectorySentinel) {

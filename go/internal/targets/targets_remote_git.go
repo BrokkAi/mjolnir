@@ -19,7 +19,7 @@ type RemoteGitExecutor struct {
 	core.CommandExecutorDefaults
 	Executor   core.CommandExecutor
 	SSH        core.SshTarget
-	WindowsGit func(core.CommandExecutor, *core.SshTarget, *core.CommandSpec) (core.CommandOutput, error)
+	WindowsGit func(core.CommandExecutor, *core.SshTarget, *core.CommandSpec, string) (core.CommandOutput, error)
 }
 
 func (e *RemoteGitExecutor) windowsHost() bool {
@@ -27,15 +27,32 @@ func (e *RemoteGitExecutor) windowsHost() bool {
 	return ok
 }
 
-func (e *RemoteGitExecutor) remote(command *core.CommandSpec) core.CommandSpec {
-
-	arguments := []string{"env"}
+func (e *RemoteGitExecutor) remote(command *core.CommandSpec, sshRead bool) (core.CommandSpec, error) {
+	if command.ClearEnv {
+		return core.CommandSpec{}, fmt.Errorf("cannot clear the remote Git environment")
+	}
+	var arguments []string
+	if sshRead {
+		arguments = []string{"sh", "-c", `[ -n "${GIT_SSH_COMMAND+set}" ] && exit 0; exec "$@"`, "mj-ssh-command-read"}
+	}
+	arguments = append(arguments, "env")
+	for _, key := range command.EnvRemove {
+		if err := core.ValidateInheritedEnvironmentName(key); err != nil {
+			return core.CommandSpec{}, err
+		}
+		arguments = append(arguments, "-u", key)
+	}
 	for _, key := range slices.Sorted(maps.Keys(command.Env)) {
-		arguments = append(arguments, key+"="+command.Env[key])
+		if err := core.ValidateInheritedEnvironmentName(key); err != nil {
+			return core.CommandSpec{}, err
+		}
+		if !slices.Contains(command.EnvRemove, key) {
+			arguments = append(arguments, key+"="+command.Env[key])
+		}
 	}
 	arguments = append(arguments, command.Program)
 	arguments = append(arguments, command.Args...)
-	return core.SSHCommand(core.SshTrafficClassControl, &e.SSH, arguments).Wrapping(command)
+	return core.SSHCommand(core.SshTrafficClassControl, &e.SSH, arguments).Wrapping(command), nil
 }
 
 func (e *RemoteGitExecutor) ExecuteToFile(command *core.CommandSpec, output *os.File) (core.CommandOutput, error) {
@@ -56,13 +73,27 @@ func (e *RemoteGitExecutor) ExecuteToFile(command *core.CommandSpec, output *os.
 		result.Stdout = nil
 		return result, nil
 	}
-	remote := e.remote(command)
+	remote, err := e.remote(command, false)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
 	return core.ExecuteCommandToFile(e.Executor, &remote, output)
 }
 
-// RunsGitOnRemoteHost is always true: Git runs on e.SSH, over SSH or through
-// its Windows helper.
-func (e *RemoteGitExecutor) RunsGitOnRemoteHost() bool { return true }
+// ExecuteSSHCommandRead is core.RemoteHostGitExecutor's read: on a POSIX
+// host one SSH command, in which sh answers 0 when the host sets
+// GIT_SSH_COMMAND and otherwise execs the read under `env -u`; on Windows one
+// helper request whose SkipWhenEnvSet does the same.
+func (e *RemoteGitExecutor) ExecuteSSHCommandRead(command *core.CommandSpec) (core.CommandOutput, error) {
+	if e.windowsHost() {
+		return e.executeWindows(e.Executor, command, "GIT_SSH_COMMAND")
+	}
+	remote, err := e.remote(command, true)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
+	return e.Executor.Execute(&remote)
+}
 
 func (e *RemoteGitExecutor) PauseDeadline() *core.DeadlinePause {
 	return e.Executor.PauseDeadline()
@@ -74,20 +105,26 @@ func (e *RemoteGitExecutor) CancellationRequestedWithoutDeadline() bool {
 
 func (e *RemoteGitExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	if e.windowsHost() {
-		return e.executeWindows(e.Executor, command)
+		return e.executeWindows(e.Executor, command, "")
 	}
-	remote := e.remote(command)
+	remote, err := e.remote(command, false)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
 	return e.Executor.Execute(&remote)
 }
 
-func (e *RemoteGitExecutor) executeWindows(executor core.CommandExecutor, command *core.CommandSpec) (core.CommandOutput, error) {
+func (e *RemoteGitExecutor) executeWindows(executor core.CommandExecutor, command *core.CommandSpec, skipWhenEnvSet string) (core.CommandOutput, error) {
+	if command.ClearEnv {
+		return core.CommandOutput{}, fmt.Errorf("cannot clear the remote Git environment")
+	}
 	if e.WindowsGit == nil {
 		return core.CommandOutput{}, fmt.Errorf("Windows Git runner is unavailable")
 	}
 	if command.IsShutdownOnly() {
 		executor = core.NewShutdownOnly(executor)
 	}
-	return e.WindowsGit(executor, &e.SSH, command)
+	return e.WindowsGit(executor, &e.SSH, command, skipWhenEnvSet)
 }
 
 // ExecuteCleanup is the Rust trait default: Execute.
@@ -104,9 +141,12 @@ func (e *RemoteGitExecutor) ExecuteWithoutDeadline(command *core.CommandSpec) (c
 	if e.windowsHost() {
 		executor := core.NewWithoutDeadline(e.Executor)
 		defer executor.End()
-		return e.executeWindows(executor, command)
+		return e.executeWindows(executor, command, "")
 	}
-	remote := e.remote(command)
+	remote, err := e.remote(command, false)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
 	return e.Executor.ExecuteWithoutDeadline(&remote)
 }
 
@@ -116,7 +156,10 @@ func (e *RemoteGitExecutor) ExecuteWithStdin(command *core.CommandSpec, input io
 	if e.windowsHost() {
 		return e.CommandExecutorDefaults.ExecuteWithStdin(command, input)
 	}
-	remote := e.remote(command)
+	remote, err := e.remote(command, false)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
 	return e.Executor.ExecuteWithStdin(&remote, input)
 }
 
@@ -124,7 +167,10 @@ func (e *RemoteGitExecutor) ExecuteWithStdinWithoutDeadline(command *core.Comman
 	if e.windowsHost() {
 		return e.CommandExecutorDefaults.ExecuteWithStdin(command, input)
 	}
-	remote := e.remote(command)
+	remote, err := e.remote(command, false)
+	if err != nil {
+		return core.CommandOutput{}, err
+	}
 	return e.Executor.ExecuteWithStdinWithoutDeadline(&remote, input)
 }
 

@@ -38,11 +38,11 @@ func ProjectGitExecutor(executor core.CommandExecutor, ssh *core.SshTarget) *tar
 }
 
 func (p *ProjectGit) Executor() *targets.RemoteGitExecutor {
-	return &targets.RemoteGitExecutor{Executor: p.executor, SSH: *p.ssh, WindowsGit: func(executor core.CommandExecutor, _ *core.SshTarget, command *core.CommandSpec) (core.CommandOutput, error) {
+	return &targets.RemoteGitExecutor{Executor: p.executor, SSH: *p.ssh, WindowsGit: func(executor core.CommandExecutor, _ *core.SshTarget, command *core.CommandSpec, skipWhenEnvSet string) (core.CommandOutput, error) {
 		if command.Program != "git" && command.Program != "git.exe" {
 			return core.CommandOutput{}, fmt.Errorf("expected Git command, got %q", command.Program)
 		}
-		return p.run(executor, command, core.WindowsGitRequest{Args: command.Args, Env: command.Env})
+		return p.run(executor, command, core.WindowsGitRequest{Args: command.Args, Env: command.Env, EnvRemove: command.EnvRemove, SkipWhenEnvSet: skipWhenEnvSet})
 	}}
 }
 

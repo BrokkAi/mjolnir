@@ -672,11 +672,17 @@ func TestRegistrationRejectsABaseOrBranchItCannotHonour(t *testing.T) {
 }
 
 func TestMuseRegistrationRejectsMoreThanOneWorkspaceRootBeforePersisting(t *testing.T) {
+	if !inRegistrationChild(t, "MJ_TEST_MUSE_ROOT_REGISTRATION") {
+		return
+	}
+	installIsolatedWriter(t)
 	config := registrationConfig()
 	profile := config.Profiles["codex"]
 	profile.Kind = core.HarnessKindMuse
 	config.Profiles["codex"] = profile
-	bundle := config.Bundles["project"]
+	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "builder"}, ContainerTemplate: containerTarget("image", core.ImagePullPolicyAuto)}
+	single := config.Bundles["project"]
+	bundle := single
 	second := bundle.Repositories[0]
 	second.ID = "second"
 	second.Destination = "second"
@@ -687,8 +693,18 @@ func TestMuseRegistrationRejectsMoreThanOneWorkspaceRootBeforePersisting(t *test
 	_, err := controller.RegisterSessionWithResources("codex", "project", "podman", "unsupported", launchOptions(nil))
 
 	requireUnusableRefusal(t, err, "one workspace root")
+	controller.Config.Bundles["project"] = single
+	mounts := []core.AdditionalMount{{Source: "/host/models", Destination: "/mnt/models", Access: core.MountAccessRo}}
+	_, err = controller.RegisterSessionWithResources("codex", "project", "podman", "attached", launchOptions(mounts))
+	requireUnusableRefusal(t, err, "one workspace root")
 	if controller.State.Sessions.Len() != 0 {
 		t.Fatal("a refused registration left a session")
+	}
+	id, err := controller.RegisterSessionWithResources("codex", "project", "nitro", "saved", launchOptions(mounts))
+	requireNoError(t, err)
+	session, _ := controller.State.Sessions.Get(id)
+	if session.HarnessKind != core.HarnessKindMuse || !slices.Equal(session.AdditionalMounts, mounts) {
+		t.Fatalf("registered %v with mounts %v", session.HarnessKind, session.AdditionalMounts)
 	}
 }
 

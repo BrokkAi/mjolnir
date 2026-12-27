@@ -663,7 +663,7 @@ func interpretNetworkSource(source string, shorthand core.Shorthand) (interprete
 		return interpretedRepositorySource{}, core.RefusalUnusablef("use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host").Wrap(err)
 	}
 	if stripped {
-		slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved)
+		slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved().English())
 	}
 	identity := core.RepositoryIdentityFromRemoteWith(accepted, shorthand)
 	if identity == nil {
@@ -1382,7 +1382,8 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			launchBase = &lowered
 		}
 	}
-	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, len(options.AdditionalMounts) != 0); refused {
+	attached := core.AttachesDirectories(template, len(options.AdditionalMounts) != 0)
+	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
 		return SessionRegistration{}, core.RefusalUnusableMsg(words)
 	}
 	var plainDirectory core.PlainDirectoryReason

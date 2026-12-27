@@ -18,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/history"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -535,14 +536,10 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}); err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}
-	notice := accepted.NoticeIn(requestLocalizer(ctx))
 	if stripped {
-		credentials := core.GitURLCredentialsRemoved
-		if notice != nil {
-			credentials = credentials + "\n" + *notice
-		}
-		notice = &credentials
+		accepted.Notices = append([]l10n.Message{core.GitURLCredentialsRemoved()}, accepted.Notices...)
 	}
+	notice := accepted.NoticeIn(requestLocalizer(ctx))
 	return JSONResponse(http.StatusCreated, StartSessionResponse{SessionID: sessionID, TurnID: nil, Notice: notice}), nil
 }
 

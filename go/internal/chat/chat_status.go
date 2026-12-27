@@ -50,6 +50,14 @@ func (c *ChatState) SetSessionModes(modes *schema.SessionModeState) {
 	c.rebuildCommandChoices()
 }
 
+// adoptOperationalModes takes the session's modes from the relay fold's
+// operational state, which owns the current mode; the legacy list only says
+// which modes are offered.
+func (c *ChatState) adoptOperationalModes(operational *core.RelayOperationalState) {
+	c.acpSurface.AdoptOperationalModes(operational.Config, cloneSessionModes(operational.Modes))
+	c.rebuildCommandChoices()
+}
+
 func (c *ChatState) SetHarnessKind(harnessKind core.HarnessKind) {
 	c.acpSurface.SetHarnessKind(harnessKind)
 	c.rebuildCommandChoices()

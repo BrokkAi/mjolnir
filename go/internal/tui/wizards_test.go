@@ -9584,7 +9584,7 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	}
 	pressBack(t, d)
 	draw = drawMoveProvider(t, d)
-	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "", errors.New("redraw refused")), DashboardActionNone{})
+	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "", core.RefusalUnusable("redraw refused").WithCode(core.WorkspaceLaunchRefusedCode)), DashboardActionNone{})
 	if w.step != WizardStepReview || w.destinationProfile() != "" || w.preparing || w.preparation != nil {
 		t.Fatalf("failed redraw retained old account: step %v choice %+v", w.step, w.picker.profile)
 	}
