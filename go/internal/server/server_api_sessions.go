@@ -331,7 +331,11 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 			return nil, err
 		}
 	}
-	profileHint, targetID, err := resolveLaunch(ctx, state, &request)
+	view, err := currentViewerSnapshot(state)
+	if err != nil {
+		return nil, err
+	}
+	profileHint, targetID, err := resolveLaunch(ctx, state, view, &request)
 	if err != nil {
 		return nil, err
 	}
@@ -415,8 +419,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	bare := false
 	{
-		snapshot := state.snapshotRx.Borrow()
-		target, err := requireLaunchableTarget(&snapshot, targetID)
+		target, err := requireLaunchableTarget(view, targetID)
 		if err != nil {
 			return nil, err
 		}
@@ -605,8 +608,7 @@ func (r *StartSessionRequest) UnmarshalJSON(data []byte) error {
 // A saved default can name something the user has since deleted. That is
 // worth its own sentence: the caller named nothing, so "unknown profile" alone
 // would read as though it had.
-func resolveLaunch(ctx context.Context, state *serverState, request *StartSessionRequest) (profile *string, target string, err error) {
-	snapshot := state.snapshotRx.Borrow()
+func resolveLaunch(ctx context.Context, state *serverState, snapshot *ViewerSnapshot, request *StartSessionRequest) (profile *string, target string, err error) {
 	saved := savedDefault(state.preferencesPath)
 	modelFirst := request.ProfileID == nil && request.Model != nil
 	autoPrimary := request.ProfileID == nil && request.Model == nil && request.Effort == nil && snapshot.PrimaryConfigured
@@ -633,9 +635,9 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 	if !modelFirst && profileID != nil {
 		var refusal error
 		if request.ProfileID != nil {
-			refusal = requireNamedProfile(&snapshot, *profileID)
+			refusal = requireNamedProfile(snapshot, *profileID)
 		} else {
-			_, refusal = requireProfile(&snapshot, *profileID)
+			_, refusal = requireProfile(snapshot, *profileID)
 		}
 		if refusal != nil {
 			if request.ProfileID != nil {
@@ -645,7 +647,7 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 				"the saved default names an unknown profile \"%s\"; name a `profile_id`", *profileID)
 		}
 	}
-	if _, refusal := requireTarget(&snapshot, targetID); refusal != nil {
+	if _, refusal := requireTarget(snapshot, targetID); refusal != nil {
 		// A configured runtime that takes no work is refused with its own
 		// reason, which names it, wherever the id came from.
 		if _, configured := snapshot.TargetRefusals[targetID]; request.TargetID != nil || configured {
@@ -656,7 +658,7 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 	}
 	// A target whose runtime is not on this host is refused by name, with
 	// the reason, whether the caller named it or took it from the default.
-	if _, err := requireLaunchableTarget(&snapshot, targetID); err != nil {
+	if _, err := requireLaunchableTarget(snapshot, targetID); err != nil {
 		return nil, "", err
 	}
 	return profileID, targetID, nil
@@ -1130,14 +1132,17 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 	}
 	resourceAllocation := request.ResourceAllocation
 	if !includeRegistration {
-		snapshot := state.snapshotRx.Borrow()
-		if err := requireNamedProfile(&snapshot, request.ProfileID); err != nil {
+		view, err := currentViewerSnapshot(state)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireNamedProfile(view, request.ProfileID); err != nil {
 			return nil, err
 		}
 		// Refuse an unknown or unrunnable target here, before the daemon
 		// can find or create the archived project's bundle (writing
 		// bundle config) for a launch that will only fail.
-		if _, err := requireLaunchableTarget(&snapshot, request.TargetID); err != nil {
+		if _, err := requireLaunchableTarget(view, request.TargetID); err != nil {
 			return nil, err
 		}
 		// An omitted allocation stays omitted: the daemon resolves the

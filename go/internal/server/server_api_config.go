@@ -37,8 +37,11 @@ func profileConfig(ctx context.Context, state *serverState, r *http.Request) (*R
 	// still discoverable when the caller asks for it, through the same
 	// catalogue, which refuses an id the configuration does not have.
 	if !query.WithDisabled {
-		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireProfile(&snapshot, profileID); err != nil {
+		view, err := currentViewerSnapshot(state)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := requireProfile(view, profileID); err != nil {
 			return nil, err
 		}
 	}
@@ -92,9 +95,12 @@ func subagentOptions(ctx context.Context, state *serverState, r *http.Request) (
 	if query.Model != nil {
 		selection.Model = *query.Model
 	}
-	snapshot := state.snapshotRx.Borrow()
 	if profileID != "" {
-		if err := requireNamedProfile(&snapshot, profileID); err != nil {
+		view, err := currentViewerSnapshot(state)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireNamedProfile(view, profileID); err != nil {
 			return nil, err
 		}
 	}
