@@ -235,24 +235,53 @@ func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, st
 	return resetAtMs, retryAtMs, notice
 }
 
+// message is the text the ended turn's reset may be stated in: the reply that
+// last drew in the turn, with the provider's diagnostic.
+//
+// The transcript joins every fragment of a message ID into the item where it
+// began, so a reply that began earlier can draw after a later one, and an
+// item's Seq advances with every chunk, drawing or not (#3149). The worker
+// records which reply last drew while the turn ran, and that reply is read
+// when it began in the turn and was not written after it ended. Otherwise,
+// or when the worker does not know (an older worker, an unnamed reply), the
+// newest reply to begin in the turn is read, blank or not, as before #3205. When it knows no reply drew, no
+// reply is read.
 func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
 	turn, found := continuationEndedTurn(snapshot)
 	if !found {
 		return "", false
 	}
+	start := uint64(0)
+	if turn.StartPosition != nil {
+		start = *turn.StartPosition
+	}
+	named, known := liveReplyForCompletion(snapshot.Operational.Get(), start, turn.CompletedOrdinal)
 	reply := ""
-	transcript := snapshot.Materialized.Transcript
-	for i := len(transcript) - 1; i >= 0; i-- {
-		item := transcript[i]
-		if item.Position >= turn.CompletedOrdinal {
-			continue
+	if named != "" || !known {
+		// Read every item: an item upserted after it left the trimmed window
+		// is appended out of position order.
+		// Choose by the items' metadata and decode at most two.
+		var drewLast, newest *core.TranscriptItem
+		for _, item := range snapshot.Materialized.Transcript {
+			if item.Position < start || item.Position >= turn.CompletedOrdinal {
+				continue
+			}
+			if agent, ok := item.Body.(core.TranscriptBodyAgent); !ok || agent.Streaming {
+				continue
+			}
+			// Its text after the turn ended cannot be told apart.
+			if named != "" && item.StableID == named && item.Seq() < turn.CompletedOrdinal {
+				drewLast = item
+			}
+			if newest == nil || item.Position > newest.Position {
+				newest = item
+			}
 		}
-		if turn.StartPosition != nil && item.Position < *turn.StartPosition {
-			break
+		if drewLast != nil {
+			reply = core.MaterializedChunksText(drewLast.Body.(core.TranscriptBodyAgent).Chunks)
 		}
-		if agent, ok := item.Body.(core.TranscriptBodyAgent); ok && !agent.Streaming {
-			reply = core.MaterializedChunksText(agent.Chunks)
-			break
+		if core.VisibleTextBlank(reply) && newest != nil && newest != drewLast {
+			reply = core.MaterializedChunksText(newest.Body.(core.TranscriptBodyAgent).Chunks)
 		}
 	}
 	text := reply

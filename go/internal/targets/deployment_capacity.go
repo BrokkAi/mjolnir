@@ -293,8 +293,9 @@ func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, confi
 }
 
 // connectionsTo are the distinct SSH connections the sessions on the host
-// name recorded, in session ID order, that resolve to that host: alternative
-// probes, so one login that stops working does not leave the host unmeasured.
+// name recorded, in session ID order, that resolve to that host. Each
+// measures the host's storage, so one login that stops working does not
+// leave the host unmeasured.
 // None, without an error, when every such connection is to a Windows host,
 // which no probe samples. It fails only when no session's connection resolves
 // to name.

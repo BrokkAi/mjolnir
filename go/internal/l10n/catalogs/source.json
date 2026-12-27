@@ -9968,6 +9968,12 @@
         "internal/tui/wizards_projects.go"
       ]
     },
+    "Git cannot read %s in the checkout, so it cannot compare the session's changes; make it readable to the session and retry": {
+      "in": [
+        "internal/checkpoint/archive_git.go"
+      ],
+      "other": "Git cannot read %s in the checkout, so it cannot compare the session's changes; make them readable to the session and retry"
+    },
     "Git checkouts are clean.": {
       "in": [
         "internal/tui/dialogs_render.go"
