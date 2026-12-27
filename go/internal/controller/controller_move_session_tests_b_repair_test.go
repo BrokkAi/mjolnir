@@ -13,9 +13,11 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -80,6 +82,8 @@ func TestRepairSettlesAFailedAfterCommitFencedHold(t *testing.T) {
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
+	_, err = fixture.Controller.settleCommittedInPlaceReload(core.LatchRelaySession, stagedMoveExecutor())
+	requireNoError(t, err)
 	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{}, nil)
 	// A failed replacement harness is a settled destination failure, not a
 	// ready session: repair must report it and never publish Running.
@@ -177,6 +181,8 @@ func TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart(t *testing
 	failedExecutor := stagedMoveExecutor()
 	failedExecutor.FailPurpose = ctlStr("start detached Mjolnir worker")
 	fencedExecutor := newFenceFixtureExecutor(t, failedExecutor)
+	_, err = fixture.Controller.settleCommittedInPlaceReload(core.LatchRelaySession, fencedExecutor)
+	requireNoError(t, err)
 	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor, nil, LifecycleWorker{}, nil)
 	if err == nil {
 		t.Fatal("repair with a failing worker start succeeded")
@@ -331,12 +337,74 @@ func TestRepairOfACommittedMoveRefusesAHeldDestinationAccount(t *testing.T) {
 	}
 }
 
+// Resume recovering a parent-data-missing environment of a committed in-place Move
+// checks the account of the destination it launches, not the source's: a held
+// source does not stop it, and it stages the worker from the destination.
+func TestRecoveryOfParentDataMissingCommittedMoveIgnoresAHeldSourceAccount(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairIn(t, core.HarnessKindClaude, resumeEnvironmentParentDataMissing{}, true, InPlaceSourceProfile)
+	}
+}
+
+// A held destination is refused before a worker starts on it, when Resume
+// recovers a parent-data-missing environment of a committed in-place Move.
+func TestRecoveryOfParentDataMissingCommittedMoveRefusesAHeldDestinationAccount(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairIn(t, core.HarnessKindClaude, resumeEnvironmentParentDataMissing{}, true, InPlaceDestinationProfile)
+	}
+}
+
+// Resume recovering a missing-checkout environment of a committed in-place Move
+// checks the account of the destination it launches, not the source's: a held
+// source does not stop it, and it stages the worker from the destination.
+func TestRecoveryOfCheckoutMissingCommittedMoveIgnoresAHeldSourceAccount(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairIn(t, core.HarnessKindClaude, resumeEnvironmentCheckoutMissing{}, true, InPlaceSourceProfile)
+	}
+}
+
+// A held destination is refused before a worker starts on it, when Resume
+// recovers a missing-checkout environment of a committed in-place Move.
+func TestRecoveryOfCheckoutMissingCommittedMoveRefusesAHeldDestinationAccount(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairIn(t, core.HarnessKindClaude, resumeEnvironmentCheckoutMissing{}, true, InPlaceDestinationProfile)
+	}
+}
+
 // Rust: `staged_in_place_tests::committed_destination_repair_case`. The
 // account of held, when it is not empty, is held.
 func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, held string, interrupted ...bool) {
 	t.Helper()
+	stagedCommittedDestinationRepairIn(t, core.HarnessKindClaude, resumeEnvironmentWorkerMissing{}, startedHold, held, interrupted...)
+}
+
+func TestRecoveryOfCrossHarnessParent(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairIn(t, core.HarnessKindCodex, resumeEnvironmentParentDataMissing{}, true, "")
+	}
+}
+
+// A Resume of a committed in-place Move whose worker died repairs the
+// environment as retained is classified. Each of the three conditions below
+// must settle the Move onto the destination, so the destination's account is
+// the one checked, not the source's:
+//   - worker missing: the retained environment only lacks its worker;
+//   - parent data missing: a parent recovery receipt of an interrupted
+//     recovery is in the worker root (the probe's "partial");
+//   - checkout missing: the checkout directory is gone, so the recovery copy
+//     restores it.
+//
+// retained is the condition Resume must classify, and it fails the test when
+// the fixture classifies as anything else.
+func stagedCommittedDestinationRepairIn(t *testing.T, destination core.HarnessKind, retained resumeEnvironment, startedHold bool, held string, interrupted ...bool) {
+	t.Helper()
 	installIsolatedWriter(t)
-	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	fixture := TestFixturesInPlaceFixture(destination, core.HarnessKindClaude)
 	defer fixture.Drop()
 	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
 	// The retained relay is either the seeded source with its Started hold
@@ -386,7 +454,51 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, held s
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	fencedExecutor := newFenceFixtureExecutor(t, stagedMoveExecutor())
+	recorder := stagedMoveExecutor()
+	fencedExecutor := newFenceFixtureExecutor(t, recorder)
+	if _, workerMissing := retained.(resumeEnvironmentWorkerMissing); !workerMissing {
+		// The recovery steps of the worker run through the stand-in worker's
+		// script. Parent recovery reports its outcome; checkout recovery
+		// reports nothing, as the stand-in publishes no checkout.
+		script := filepath.Join(fixture.WorkerRoot, "hel.script")
+		recovered := "restore-checkpoint) case \"$*\" in *--missing-parent*) printf '%s\\n' '{\"native_restored\":true,\"relay_restored\":true}' ;; esac ;;\n*) exit 0 ;;"
+		body := strings.Replace(string(tbReadFile(t, script)), "*) exit 0 ;;", recovered, 1)
+		requireNoError(t, os.WriteFile(script, []byte(body), 0o755))
+	}
+	switch retained.(type) {
+	case resumeEnvironmentWorkerMissing:
+		// The fixture already has a missing worker.
+	case resumeEnvironmentAbsent, resumeEnvironmentLiveWorker, resumeEnvironmentRetainedContainerMissing, resumeEnvironmentUnknown:
+		t.Fatalf("unsupported repair fixture %T", retained)
+	case resumeEnvironmentParentDataMissing:
+		requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json"), []byte("{}"), 0o600))
+	case resumeEnvironmentCheckoutMissing:
+		// A managed worktree is the checkout a recovery can rebuild; its
+		// directory is gone and its branch is in the source repository.
+		branch := "mj/" + core.LatchRelaySession
+		store.TestGit(fixture.Checkout, []string{"branch", branch})
+		worktree := &core.ManagedWorktree{
+			SourceProjectDirectory: fixture.Checkout,
+			SourceRepository:       fixture.Checkout,
+			WorktreeRoot:           filepath.Join(fixture.Checkout, ".mj", "worktrees", core.LatchRelaySession),
+			Branch:                 branch,
+			Target:                 core.ManagedWorktreeTargetLocal{},
+		}
+		projectDirectory, ok := worktree.CheckoutDirectory()
+		if !ok {
+			t.Fatal("the managed worktree has no checkout directory")
+		}
+		session := fixture.Controller.State.Sessions.GetMut(core.LatchRelaySession)
+		session.ManagedWorktree = worktree
+		session.ProjectDirectory = &projectDirectory
+		requireNoError(t, store.SaveSession(session))
+	}
+	// Resume dispatches on this classification, so this is the path the case
+	// takes: recoverMissingParentData or recoverMissingCheckout for the
+	// recovery conditions, repairExistingEnvironment for a missing worker.
+	if classified := classifyResumeEnvironment(owner.Scope(ctx), &fixture.Controller, core.LatchRelaySession, fencedExecutor); reflect.TypeOf(classified) != reflect.TypeOf(retained) {
+		t.Fatalf("retained environment = %T (%+v), want %T", classified, classified, retained)
+	}
 	record := tbLoadSession(t)
 	holds := AccountHolds(func(profileID string) (l10n.Message, bool) {
 		return l10n.Msg("run `mj quota --profile %s`", profileID), profileID == held
@@ -427,14 +539,27 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, held s
 	if repaired.LastProfile != InPlaceDestinationProfile {
 		t.Fatalf("last profile = %q", repaired.LastProfile)
 	}
+	var launch core.WorkerLaunchConfig
+	requireNoError(t, json.Unmarshal(fencedExecutor.settings, &launch))
+	if destination == core.HarnessKindCodex {
+		// The stand-in relay reports "native-session" on connection. Check
+		// what repair actually asked the worker to load before that event.
+		if launch.NativeSessionID != nil || !strings.Contains(strings.Join(recorder.Purposes(), "\n"), "rebuild missing parent relay from durable state") || !strings.Contains(strings.Join(recorder.Notices(), "\n"), "rebuilt from durable state") {
+			t.Fatalf("launch native id %q, notices %v", stringOrEmpty(launch.NativeSessionID), recorder.Notices())
+		}
+		history := filepath.Join(launch.HarnessHome, core.HarnessKindClaude.NativeSessionDirs()[0], "native-session.jsonl")
+		if _, err := os.Stat(history); !os.IsNotExist(err) {
+			t.Fatalf("source history in destination home: %v", err)
+		}
+		return
+	}
 	// The restarted worker was staged from the destination, not the source.
 	var staged map[string]any
 	requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(fixture.WorkerRoot, "profile/settings.json")), &staged))
 	if staged["profile"] != "destination" {
 		t.Fatalf("settings.json profile = %v", staged["profile"])
 	}
-	var launch core.WorkerLaunchConfig
-	requireNoError(t, json.Unmarshal(fencedExecutor.settings, &launch))
+
 	// The restarted launch uses the staged profile that the destination
 	// staging just filled; the settings check above proves its owner.
 	if launch.HarnessHome != filepath.Join(fixture.WorkerRoot, "profile") {
@@ -540,4 +665,293 @@ func stagedReleasedReloadFailureCase(t *testing.T, storedByEarlierRelease bool) 
 	}
 	requireNoError(t, store.SaveMoveOperation(settled))
 	requireNoSwitchedInPlaceNotice(t)
+}
+
+// Without a pending reload, a hold must refuse Resume
+// before acceptance and preserve the session's original failure.
+func TestResumeAwaitingReloadHeldMissingContainer(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_REFUSAL_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+
+	held := AccountHolds(func(profile string) (l10n.Message, bool) { return l10n.Msg("held"), profile == InPlaceSourceProfile })
+	if err := testAwaitingReloadRefusal(t, resumeEnvironmentRetainedContainerMissing{}, nil, held, false); !isAccountHold(err) {
+		t.Fatalf("expected account hold, got %v", err)
+	}
+}
+
+func TestResumeAwaitingReloadDefersMissingContainerHold(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_REFUSAL_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	held := AccountHolds(func(profile string) (l10n.Message, bool) {
+		return l10n.Msg("held"), true
+	})
+	err := testAwaitingReloadRefusal(t, resumeEnvironmentRetainedContainerMissing{}, nil, held, true)
+	if err == nil || !strings.Contains(err.Error(), "container inspection failed") {
+		t.Fatalf("expected container inspection, got %v", err)
+	}
+}
+
+// A stale checkpoint receipt must refuse even the worker preparation pass.
+func TestResumeAwaitingReloadStaleReceipt(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_REFUSAL_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+
+	receipt := &core.ResumeRepositorySourceReceipt{CheckpointSha256: "stale"}
+	if err := testAwaitingReloadRefusal(t, resumeEnvironmentWorkerMissing{}, receipt, nil, true); err == nil || err.Error() != "the session's checkpoint changed; run Resume again" {
+		t.Fatalf("expected checkpoint refusal, got %v", err)
+	}
+}
+
+func testAwaitingReloadRefusal(t *testing.T, want resumeEnvironment, receipt *core.ResumeRepositorySourceReceipt, holds AccountHolds, awaiting bool) error {
+	t.Helper()
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixtureInContainer(core.HarnessKindClaude, core.HarnessKindClaude, t.TempDir())
+	defer fixture.Drop()
+	c := &fixture.Controller
+	const id = core.LatchRelaySession
+	session := c.State.Sessions.GetMut(id)
+	session.ProjectDirectory = nil
+	session.AdditionalMounts = []core.AdditionalMount{{Source: fixture.Checkout, Destination: core.ContainerWorkspaceRoot(nil), Access: core.MountAccessRw}}
+	tbSeedSessionError(t, &fixture, ctlStr("worker disappeared"))
+	_, missing := want.(resumeEnvironmentRetainedContainerMissing)
+	if awaiting {
+		operation := InPlaceOperation(c, InPlaceDestinationProfile)
+		operation.Phase = core.MovePhaseFailed
+		operation.InPlaceState.FenceDispatch("relay-store")
+		requireNoError(t, store.SaveMoveOperation(&operation))
+	}
+	before := tbLoadSession(t)
+	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
+		if missing && strings.HasPrefix(cmd.Purpose, "check for ") {
+			return core.CommandOutput{Status: 1}, nil
+		}
+		answer := "present"
+		switch cmd.Purpose {
+		case "inspect retained session container":
+			return core.CommandOutput{}, errors.New("container inspection failed")
+		case "inspect Mjolnir Docker session container":
+			answer = `[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":"` + id + `"}},"State":{"Status":"running"}}]`
+		case "probe Mjolnir worker daemon liveness":
+			answer = "dead"
+		case "probe Mjolnir worker root":
+			answer = "recoverable"
+		}
+		return core.CommandOutput{Stdout: []byte(answer)}, nil
+	}}
+	ctx := context.Background()
+	if got := classifyResumeEnvironment(ctx, c, id, executor); reflect.TypeOf(got) != reflect.TypeOf(want) {
+		if u, ok := got.(resumeEnvironmentUnknown); ok {
+			t.Fatal(u.value)
+		}
+		t.Fatalf("environment = %T (%+v), want %T", got, got, want)
+	}
+	accepted := false
+	_, err := store.WorkerTestScopeAsync(ctx, id, func(ctx context.Context) preflightResumeOutcome {
+		result, err := c.ResumeSessionWithConfirmedLoss(ctx, id, before.LastProfile, before.TargetTemplateID, store.SessionResumeOptions{}, receipt, nil, executor, func() { accepted = true }, nil, LifecycleWorker{Request: errors.New("prepare worker")}, holds)
+		return preflightResumeOutcome{materialized: result, err: err}
+	}).unpack()
+	if awaiting && missing {
+		if !accepted {
+			t.Errorf("refused before recreation: %v", err)
+		}
+		return err
+	}
+	if accepted {
+		t.Errorf("accepted before refusal: %v", err)
+	}
+	if after := tbLoadSession(t); after.State != before.State || !reflect.DeepEqual(after.LastError, before.LastError) {
+		t.Errorf("session changed to %v: %q", after.State, stringOrEmpty(after.LastError))
+	}
+	return err
+}
+
+func TestRecoveryOfCrossHarnessMissingJournal(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindCodex, core.HarnessKindClaude)
+	defer fixture.Drop()
+	const id = core.LatchRelaySession
+	op := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	op.Phase = core.MovePhaseFailed
+	op.InPlaceState.FenceDispatch("lost-store")
+	stagedWriteCommittedLaunch(t, fixture.WorkerRoot, op.OperationID)
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile), tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json")), 0600))
+	requireNoError(t, store.SaveMoveOperation(&op))
+	tbSeedSessionError(t, &fixture, ctlStr("worker disappeared"))
+	for _, name := range core.RelayRootDurableArtifacts {
+		requireNoError(t, os.RemoveAll(filepath.Join(fixture.WorkerRoot, name)))
+	}
+	projection := core.MaterializedSessionEmpty(id)
+	projection.Configuration.Values = map[string]any{"model": "source-model"}
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "queued", QueuedAtMs: 1, Content: []any{map[string]any{"type": "text", "text": "keep this"}}}}
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	generation, err := store.ReadProjectionGeneration(id)
+	requireNoError(t, err)
+	steering := core.SteeringOperation{CommandID: "steer", ActivePromptID: "active", QueuedPromptID: "queued", Status: core.SteeringStatusPending}
+	_, err = store.ApplyProjectionPage(id, generation, func(page *store.ProjectionPage) (core.ProjectionApplyOutcome, error) {
+		return page.Apply(1, projection.AppliedEventDigest, strings.Repeat("1", 64), &core.MaterializedSessionMutation{Steering: core.SteeringEventQueued{Operation: steering}})
+	})
+	requireNoError(t, err)
+	seed := recoverCrossHarnessParent(t, &fixture)
+	if tbLoadSession(t).LastProfile != InPlaceDestinationProfile || !tbLoadMove(t).InPlaceState.DestinationCommitted() {
+		t.Fatal("did not settle onto the destination")
+	}
+	if len(seed.AcceptedConfig) != 0 || len(seed.QueuedPrompts) != 1 || seed.QueuedPrompts[0].CommandID != "queued" || len(seed.QueuedPrompts[0].Content) != 1 || seed.UncertainSteering == nil || seed.UncertainSteering.CommandID != "steer" {
+		t.Fatalf("restored relay seed = %+v", seed)
+	}
+}
+
+func TestClassifyCrossHarnessMissingHomeWithJournal(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	requireNoError(t, os.Remove(filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json")))
+	requireNoError(t, os.RemoveAll(filepath.Join(fixture.WorkerRoot, "profile")))
+	if got := classifyResumeEnvironment(context.Background(), &fixture.Controller, core.LatchRelaySession, stagedMoveExecutor()); reflect.TypeOf(got) != reflect.TypeOf(resumeEnvironmentWorkerMissing{}) {
+		t.Fatalf("environment = %T", got)
+	}
+}
+
+func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	const id = core.LatchRelaySession
+	files := MirrorGitParts(id, []string{HostCheckoutRepository})
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+	fields := core.SyncWorkerFields{NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "claude-history", Usage: core.NativeSessionUseUnknown}}
+	data, err := core.SerdeJSON(fields)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(root, "fixture-fields"), data, 0600))
+	files[len(files)-1] = wholeFileManifestEntry("fields.json", "fixture-fields", data)
+	history := []byte("{}\n")
+	requireNoError(t, os.WriteFile(filepath.Join(root, "history"), history, 0600))
+	files = append(files, wholeFileManifestEntry("native/projects/claude-history.jsonl", "history", history))
+	manifest := checkpoint.Manifest{Files: files, RepositoriesCovered: []string{HostCheckoutRepository}, Trigger: "test", Git: core.GitCaptureBorrowed{}}
+	publishTestGeneration(t, id, 1, "one", mustMarshalManifest(t, &manifest))
+	record := fixture.Controller.State.Sessions.GetMut(id)
+	record.Checkpoint = nil
+	requireNoError(t, store.SaveSession(record))
+	selection, err := selectRestoreSource(record, &fixture.Controller.Config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireMirrorSource(t, selection)
+	recoverCrossHarnessParent(t, fixture)
+}
+
+func TestRecoveryOfFailedCrossHarnessWithoutCopy(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	const id = core.LatchRelaySession
+	record := fixture.Controller.State.Sessions.GetMut(id)
+	record.Checkpoint = nil
+	requireNoError(t, store.SaveSession(record))
+	requireNoError(t, os.RemoveAll(filepath.Join(fixture.WorkerRoot, "profile")))
+	// A relay seed that continues the source conversation pins its model.
+	projection := core.MaterializedSessionEmpty(id)
+	projection.Configuration.Values = map[string]any{"model": "source-model"}
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	seed := recoverCrossHarnessParent(t, fixture)
+	if len(seed.AcceptedConfig) != 0 {
+		t.Fatalf("restored source configuration: %v", seed.AcceptedConfig)
+	}
+}
+
+func TestRecoveryOfFailedCrossHarnessWake(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	const id = core.LatchRelaySession
+	wake := core.GeneratedPromptMailboxWake.CommandID("01234567")
+	prompt := core.CanonicalQueuedPrompt{CommandID: wake, QueuedAtMs: 1, Content: []json.RawMessage{json.RawMessage(`{"text":"saved wake","type":"text"}`)}}
+	input := CheckpointArchiveInput(id, 0, nil, nil)
+	input.Session.HarnessKind = core.HarnessKindClaude
+	input.Session.ProfileID = InPlaceSourceProfile
+	input.CanonicalSession.QueuedPrompts = []core.CanonicalQueuedPrompt{prompt}
+	archive := WriteCheckpointArchiveInput(t.TempDir(), id, input)
+	record := fixture.Controller.State.Sessions.GetMut(id)
+	record.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(record))
+	projection := core.MaterializedSessionEmpty(id)
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: wake, QueuedAtMs: 1}}
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	seed := recoverCrossHarnessParent(t, fixture)
+	if !reflect.DeepEqual(seed.QueuedPrompts, input.CanonicalSession.QueuedPrompts) {
+		t.Fatalf("restored queue = %+v", seed.QueuedPrompts)
+	}
+}
+
+func failedCrossHarnessParent(t *testing.T) *InPlaceFixture {
+	t.Helper()
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindCodex, core.HarnessKindClaude)
+	t.Cleanup(fixture.Drop)
+	op := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	op.InPlaceState.FenceDispatch("relay-store")
+	requireNoError(t, store.SaveMoveOperation(&op))
+	requireNoError(t, fixture.Controller.settleInPlaceReloadFailure(&op, committedReloadFailure{message: "startup failed"}))
+	if tbLoadMove(t).InPlaceState.DestinationCommitted() || tbLoadSession(t).LastProfile != InPlaceDestinationProfile {
+		t.Fatal("expected failed reload on destination with fence released")
+	}
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json"), []byte("{}"), 0600))
+	return &fixture
+}
+
+func recoverCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) core.RestoredRelaySeed {
+	t.Helper()
+	const id = core.LatchRelaySession
+	c := &fixture.Controller
+	specPath := filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json")
+
+	recorder := stagedMoveExecutor()
+	// Stop before the stand-in relay reports a new native session.
+	recorder.FailPurpose = ctlStr("start detached Mjolnir worker")
+	executor := newFenceFixtureExecutor(t, recorder)
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	owner, err := store.WorkerPermitAcquire(context.Background(), id, &admission)
+	requireNoError(t, err)
+	defer owner.Release()
+	ctx := owner.Scope(context.Background())
+	backend, _, err := c.workerPlacement(ctx, id)
+	requireNoError(t, err)
+	if got := classifyResumeEnvironment(ctx, c, id, executor); reflect.TypeOf(got) != reflect.TypeOf(resumeEnvironmentParentDataMissing{}) {
+		t.Fatalf("environment = %T", got)
+	}
+	record := tbLoadSession(t)
+	_, err = c.ResumeSessionWithConfirmedLoss(ctx, id, record.LastProfile, record.TargetTemplateID, store.SessionResumeOptions{}, nil, nil, executor, func() {}, nil, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend}}, nil)
+	if err == nil || !strings.Contains(err.Error(), *recorder.FailPurpose) {
+		t.Fatalf("expected worker start, got %v", err)
+	}
+	var spec checkpoint.CheckpointRestoreSpec
+	requireNoError(t, json.Unmarshal(tbReadFile(t, specPath), &spec))
+	if spec.RestoreNative {
+		t.Fatal("attempted native restore after failed cross-harness reload")
+	}
+	var launch core.WorkerLaunchConfig
+	requireNoError(t, json.Unmarshal(executor.settings, &launch))
+	data := tbReadFile(t, filepath.Join(fixture.WorkerRoot, "resume-parent-current-seed.json"))
+	if launch.NativeSessionID != nil || tbLoadSession(t).NativeSessionID != nil || strings.Contains(string(data), "claude-history") {
+		t.Fatal("source native history survived in launch, session or seed")
+	}
+	if _, err := os.Stat(filepath.Join(launch.HarnessHome, "projects", "claude-history.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("source history in destination: %v", err)
+	}
+	var seed core.RestoredRelaySeed
+	requireNoError(t, json.Unmarshal(data, &seed))
+	return seed
 }

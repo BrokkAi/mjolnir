@@ -194,7 +194,7 @@ func TestSealedSuspendRetainsItsCheckpointWhenCaptureContactFails(t *testing.T) 
 	operation := accepted.Operation()
 	fault := filepath.Join(root, "withhold-reattach")
 	liveMust(t, os.WriteFile(fault, []byte("fail capture observation"), 0o666))
-	err = clone.state.recoverSuspension(liveTimeout(t, 60*time.Second), core.LatchRelaySession)
+	err = clone.state.recoverSuspension(liveTimeout(t, 60*time.Second), core.LatchRelaySession, nil)
 	if err == nil {
 		t.Fatal("the recovery succeeded while the capture could not reach the relay")
 	}

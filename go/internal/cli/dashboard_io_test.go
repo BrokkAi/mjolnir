@@ -1102,7 +1102,7 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 				return spawnDashboardTask(func(ctx context.Context) {
 					var lastFailure string
 					value, _, err := awaitSaveAttempt(ctx, "workspace", 50*time.Millisecond, &lastFailure, work)
-					report("workspace", updates, answer(value, err))
+					report(updates, answer(value, err))
 				})
 			}},
 			{"bounded read", read, true, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
