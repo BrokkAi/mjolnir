@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -16,18 +15,18 @@ import (
 )
 
 // afterSaveExports runs afterSave once the daemon has saved a bundle and
-// before the bundle route builds its answer.
+// before the bundle route builds its answer; its error fails the request.
 type afterSaveExports struct {
 	delegationExports
-	afterSave func()
+	afterSave func() error
 }
 
 func (e afterSaveExports) CreateViewerBundle(ctx context.Context, source string, exactSources *[]string, discovered bool) (controller.QuickBundleCreation, error) {
 	created, err := e.delegationExports.CreateViewerBundle(ctx, source, exactSources, discovered)
-	if err == nil {
-		e.afterSave()
+	if err != nil {
+		return created, err
 	}
-	return created, err
+	return created, e.afterSave()
 }
 
 // POST /api/v1/bundles with include_project answers with the project the
@@ -61,13 +60,14 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 		return directory
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	var move func()
-	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, afterSaveExports{delegationExports{state}, func() {
-		if move != nil {
-			move()
+	var move func() error
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, afterSaveExports{delegationExports{state}, func() error {
+		if move == nil {
+			return nil
 		}
+		return move()
 	}})
-	create := func(source string, discovered bool) (string, json.RawMessage) {
+	create := func(source string, discovered bool) (string, json.RawMessage, *core.SavedProject) {
 		t.Helper()
 		result, err := backend.CreateBundle(t.Context(), source, nil, discovered, true, nil)
 		if err != nil {
@@ -83,14 +83,10 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 		if err != nil {
 			t.Fatal(err)
 		}
-		return result.Value.BundleID, answer
+		return result.Value.BundleID, answer, result.Value.Project
 	}
-	movedAway := func(directory string) func() {
-		return func() {
-			if err := os.Rename(directory, directory+"-moved"); err != nil {
-				t.Fatal(err)
-			}
-		}
+	movedAway := func(directory string) func() error {
+		return func() error { return os.Rename(directory, directory+"-moved") }
 	}
 	shown := func(bundleID string) json.RawMessage {
 		t.Helper()
@@ -114,7 +110,7 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 	// A new bundle.
 	fresh := checkout("fresh")
 	move = movedAway(fresh)
-	id, answer := create(fresh, false)
+	id, answer, _ := create(fresh, false)
 	if want := shown(id); string(answer) != string(want) {
 		t.Fatalf("new bundle answer =\n%s\nwant\n%s", answer, want)
 	}
@@ -122,9 +118,9 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 	// The same source again reuses the bundle.
 	reused := checkout("reused")
 	move = nil
-	first, _ := create(reused, false)
+	first, _, _ := create(reused, false)
 	move = movedAway(reused)
-	id, answer = create(reused, false)
+	id, answer, _ = create(reused, false)
 	if id != first {
 		t.Fatalf("reused bundle = %q, want %q", id, first)
 	}
@@ -144,7 +140,7 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 		t.Fatal(err)
 	}
 	move = movedAway(known)
-	id, answer = create(known, false)
+	id, answer, _ = create(known, false)
 	if id != "seeded" {
 		t.Fatalf("canonical bundle = %q, want seeded", id)
 	}
@@ -157,16 +153,16 @@ func TestCreatedBundleAnswersWithTheSavedProjectAfterTheCheckoutMoves(t *testing
 	// its catalog row as they are.
 	twin := checkout("twin")
 	move = movedAway(twin)
-	first, _ = create(twin, false)
+	first, _, _ = create(twin, false)
 	move = nil
-	id, answer = create("https://github.com/example/twin.git", true)
+	id, answer, project := create("https://github.com/example/twin.git", true)
 	if id != first {
 		t.Fatalf("discovered bundle = %q, want %q", id, first)
 	}
 	if want := shown(id); string(answer) != string(want) {
 		t.Fatalf("discovered bundle answer =\n%s\nwant\n%s", answer, want)
 	}
-	if !strings.Contains(string(answer), twin) {
+	if repositories := project.Project.Bundle.Repositories; len(repositories) != 1 || repositories[0].Local == nil || *repositories[0].Local != twin {
 		t.Fatalf("discovered bundle answer %s does not keep %s", answer, twin)
 	}
 }
