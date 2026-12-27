@@ -399,7 +399,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 					return api.InstallMbx(ctx, machine)
 				})
 				if err != nil {
-					failure := l10n.F("mbx installation interrupted — run Install again: %s", err)
+					failure := l10n.F("mbx installation interrupted — run Install again: %s", client.FailureText(err))
 					completion.installError = &failure
 				} else {
 					completion.install = installed
@@ -408,7 +408,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 					return api.PreviewBuildCache(ctx, machine)
 				})
 				if err != nil {
-					failure := err.Error()
+					failure := client.FailureText(err)
 					completion.previewError = &failure
 				} else {
 					completion.preview = availability.First
@@ -1673,7 +1673,7 @@ func spawnWebRequest(c *dashboardContext, action tui.DashboardAction) {
 		if err == nil {
 			return struct{}{}
 		}
-		message := l10n.F("Could not complete the web viewer request: %s", err)
+		message := l10n.F("Could not complete the web viewer request: %s", client.FailureText(err))
 		slog.Warn("web viewer request failed", "error", err)
 		var update dashboardIoUpdate = dashboardIoUpdateWebAccessError{generation: generation, message: message}
 		if inspecting {

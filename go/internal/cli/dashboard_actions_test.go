@@ -335,6 +335,7 @@ func TestARepairIsReportedAfterItsWizardIsGone(t *testing.T) {
 	}{
 		{nil, "Git tracking repaired."},
 		{errors.New("remote refused"), "Could not repair Git tracking: remote refused"},
+		{&client.HttpApiError{Status: 409, Message: "Choose another."}, "Could not repair Git tracking: Choose another."},
 	} {
 		dashboard := actionsPopulatedDashboard()
 		context := dashboardContext{dashboard: dashboard}

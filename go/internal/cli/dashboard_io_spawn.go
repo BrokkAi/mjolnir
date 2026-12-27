@@ -2029,7 +2029,7 @@ func spawnDashboardCreateSession(
 		}()
 		if err != nil {
 			report[dashboardIoUpdate]("creating session", updates, dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateFailed{
-				message:     err.Error(),
+				message:     client.FailureText(err),
 				retryLaunch: retryLaunch,
 				final:       client.IsFinalRefusal(err),
 			}})
@@ -2430,7 +2430,7 @@ func spawnDashboardRestoreSession(
 		})
 		if err != nil {
 			report[dashboardIoUpdate]("restoring archived session", updates, dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateFailed{
-				message:     err.Error(),
+				message:     client.FailureText(err),
 				retryLaunch: retryLaunch,
 				final:       client.IsFinalRefusal(err),
 			}})

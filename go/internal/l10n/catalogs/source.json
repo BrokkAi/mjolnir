@@ -12423,7 +12423,7 @@
     },
     "Move preparation failed: %s": {
       "in": [
-        "internal/tui/wizards_render.go"
+        "internal/tui/wizards_dashboard_resume.go"
       ]
     },
     "Move profile %s is no longer configured.": {

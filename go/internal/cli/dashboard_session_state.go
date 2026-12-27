@@ -337,7 +337,7 @@ func (c *dashboardContext) refreshGoContext() {
 		},
 		func(working wiretypes.DaemonPair[string, string], err error) dashboardIoUpdate {
 			if err != nil {
-				return dashboardIoUpdateGoContext{sessionID: reportID, result: client.DaemonErr[wiretypes.DaemonPair[string, string]](err.Error())}
+				return dashboardIoUpdateGoContext{sessionID: reportID, result: client.DaemonErr[wiretypes.DaemonPair[string, string]](client.FailureText(err))}
 			}
 			return dashboardIoUpdateGoContext{sessionID: reportID, result: client.DaemonOk(working)}
 		},
@@ -372,7 +372,7 @@ func (c *dashboardContext) spawnGitProbe(sessionID string) {
 		},
 		func(status core.SessionGitStatus, err error) dashboardIoUpdate {
 			if err != nil {
-				return dashboardIoUpdateGitStatus{sessionID: reportID, result: client.DaemonErr[core.SessionGitStatus](err.Error())}
+				return dashboardIoUpdateGitStatus{sessionID: reportID, result: client.DaemonErr[core.SessionGitStatus](client.FailureText(err))}
 			}
 			return dashboardIoUpdateGitStatus{sessionID: reportID, result: client.DaemonOk(status)}
 		},
