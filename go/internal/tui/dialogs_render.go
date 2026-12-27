@@ -564,7 +564,7 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 		selectedTab = groupIndex
 	}
 	if len(groups) == 0 {
-		chat.TabStripRenderEnabled(frame, tabsArea, labels, 0, false, &form.Form, DialogControlSessionCpuReportTabs)
+		chat.TabStripRenderEnabled(frame, tabsArea, labels, 0, cpuTabIdentity(groups), false, &form.Form, DialogControlSessionCpuReportTabs)
 		form.DeclareWithEnabled(
 			DialogControlSessionCpuReportRows,
 			chat.ControlKindChoiceList{Len: 0, Selected: 0},
@@ -573,7 +573,7 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 		frame.RenderWidget(dialogsTextParagraph(l10n.T("No active sessions.")).WithStyle(chat.Muted()), listArea)
 	} else {
 		group := &groups[selectedTab]
-		chat.TabStripRender(frame, tabsArea, labels, selectedTab, &form.Form, DialogControlSessionCpuReportTabs)
+		chat.TabStripRender(frame, tabsArea, labels, selectedTab, cpuTabIdentity(groups), &form.Form, DialogControlSessionCpuReportTabs)
 		chat.ChoiceListRenderWithRows(
 			frame,
 			listArea,

@@ -1,11 +1,13 @@
 package tui
 
 import (
+	"fmt"
 	"maps"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	uv "github.com/charmbracelet/ultraviolet"
 )
 
 func TestChoiceListRowsChanged(t *testing.T) {
@@ -136,6 +138,165 @@ func TestChoiceListRowsChanged(t *testing.T) {
 				}
 				wzAction(t, d.HandleMouse(mouseAt(tea.MouseReleaseMsg{Button: tea.MouseLeft}, pos)), DashboardActionNone{})
 				check(want)
+			})
+		}
+	}
+}
+
+func TestControlItemsChanged(t *testing.T) {
+	for _, control := range []string{"RecentProject", "Path", "Model", "CPUTab", "Disks", "Hours"} {
+		gestures := []string{"beforeClick", "duringPress", "redrawn", "unchanged"}
+		if control == "Disks" {
+			gestures = append(gestures, "insertAbove")
+		}
+		if control == "Hours" {
+			gestures = append(gestures, "duringDrag")
+		}
+		for _, gesture := range gestures {
+			t.Run(control+"/"+gesture, func(t *testing.T) {
+				var d *DashboardState
+				var replace func()
+				var selected func() string
+				old, next := "/opt/old", "/opt/new"
+				locate := func(label string) uv.Position { return point(componentEventsDraw(d), label) }
+				switch control {
+				case "RecentProject":
+					d = dashboardAtLocalProjectStep(old, "/opt/first")
+					replace = func() {
+						history := core.NewStateState()
+						history.RememberProjectDirectory("local", next)
+						history.RememberProjectDirectory("local", "/opt/first")
+						d.ApplyMountHistory(wzMountHistory(&history))
+					}
+					selected = func() string { return newWizard(d).projectDirectory.String() }
+				case "Path":
+					d = dashboardAtMountEditor("/opt/")
+					readyKey(d, wzBackTab())
+					apply := func(path string) {
+						readyKey(d, wizardsCtrlSpace())
+						d.ApplyPathCompletions(d.PathInputContext(), "/opt/", core.PathCompletion{Candidates: []string{"/opt/first", path}}, nil)
+					}
+					apply(old)
+					replace = func() { apply(next) }
+					selected = func() string { return wizardMounts(d).source.String() }
+				case "Model":
+					old, next = "gpt-6-terra", "gpt-6-sol"
+					cfg := config()
+					cfg.Review.Reviewers = []core.SubagentChoice{{Model: "offline"}}
+					d = reviewTestSetupDashboard(cfg)
+					apply := func(model string) { d.SetProfileCapabilities(reviewTestCatalog(d.config.Get(), []string{model})) }
+					apply(old)
+					editor := reviewTestEditor(t, d)
+					editor.form.Focus(ReviewSettingsFocusModel(0))
+					componentEventsDraw(d)
+					d.HandleKey(key(tea.KeyEnter))
+					replace = func() { apply(next) }
+					selected = func() string { return editor.review.Reviewers[0].Model }
+				case "CPUTab":
+					d, _ = twoMachineCPUReport()
+					old, next = "machine-b", "machine-c"
+					replace = func() {
+						targets := localCapacityTargets("machine-a", old)
+						targets[1].Host = next
+						d.setDeploymentCapacityTargets(targets)
+					}
+					selected = func() string { return *cpuReportDialog(t, d, "report").machineKey }
+				case "Disks":
+					d = dashboardWithSession(runningSession())
+					old, next = "ssh:precision-3260", "ssh:earlier"
+					target := precisionCapacityTarget()
+					apply := func(targets ...core.DeploymentCapacityTarget) {
+						d.setDeploymentCapacityTargets(targets)
+						usage := hostCapacityUsage()
+						var storage []core.TargetStorageView
+						for _, host := range targets {
+							d.applyDeploymentCapacity(host.ID, &usage, nil, renderNowEpochSeconds())
+							view := precisionStorage(40<<30, 40<<30)
+							view.Host = host.Host
+							storage = append(storage, view)
+						}
+						d.setTestCapacityStorage(storage)
+					}
+					apply(target)
+					replace = func() {
+						other := target
+						other.ID, other.Host = next, "earlier"
+						other.TargetIDs = []string{"earlier"}
+						if gesture == "insertAbove" {
+							apply(other, target)
+						} else {
+							apply(other)
+						}
+					}
+					locate = func(string) uv.Position { return point(componentEventsDraw(d), "Disks ▾") }
+					selected = func() string {
+						for _, id := range []string{old, next} {
+							if d.capacityDisksMenuOpen(id) {
+								return id
+							}
+						}
+						return ""
+					}
+				case "Hours":
+					d = dashboardWithSession(runningSession())
+					d.beginSessionUsageReport(nil)
+					apply := func(start int64) string {
+						generation, _, _ := d.SessionUsageRequest()
+						hours := make([]core.HourlyUsage, 24)
+						for i := range hours {
+							hours[i] = core.HourlyUsage{StartMs: (start + int64(i)) * core.HourMs, KnownCostUsdTicks: 10000000000}
+						}
+						d.ApplySessionUsageResult(generation, core.SessionUsageReport{Hours: hours, SinceMs: hours[0].StartMs, UntilMs: hours[23].StartMs + core.HourMs, CostUsdTicks: core.KnownCost(0)}, nil)
+						return fmt.Sprint(core.NewUsageHours(hours[0].StartMs))
+					}
+					old = apply(490000)
+					replace = func() { next = apply(490001) }
+					locate = func(string) uv.Position {
+						componentEventsDraw(d)
+						return d.mode.(ModeSessionUsageReport).hourGeometry.Min
+					}
+					selected = func() string {
+						_, q, _ := d.SessionUsageRequest()
+						if q.HourStartsMs == nil {
+							return ""
+						}
+						return fmt.Sprint(*q.HourStartsMs)
+					}
+				}
+				pos := locate(old)
+				if gesture == "duringDrag" {
+					d.HandleMouse(mouseAt(dialogsLeftDown, pos))
+					pos.X += d.mode.(ModeSessionUsageReport).hourPitch
+					d.HandleMouse(mouseAt(tea.MouseMotionMsg{Button: tea.MouseLeft}, pos))
+					if d.mode.(ModeSessionUsageReport).hourDragPreview == nil {
+						t.Fatal("no drag preview")
+					}
+				}
+				if gesture == "duringPress" {
+					d.HandleMouse(mouseAt(dialogsLeftDown, pos))
+				}
+				want := old
+				if gesture != "unchanged" {
+					replace()
+					want = selected()
+					if gesture == "insertAbove" {
+						want = old
+					}
+					if gesture == "duringDrag" {
+						componentEventsDraw(d)
+					}
+					if gesture == "redrawn" {
+						pos = locate(next)
+						want = next
+					}
+				}
+				if gesture != "duringPress" && gesture != "duringDrag" {
+					d.HandleMouse(mouseAt(dialogsLeftDown, pos))
+				}
+				d.HandleMouse(mouseAt(dialogsLeftUp, pos))
+				if got := selected(); got != want {
+					t.Fatalf("selected %q want %q", got, want)
+				}
 			})
 		}
 	}

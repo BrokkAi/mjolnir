@@ -144,17 +144,15 @@ func (d *DashboardState) beginWorkspaceDropdown() {
 // beginCapacityDisksMenu opens the selected capacity row's filesystem
 // details beneath its Disks cell, using the rendered button geometry as the
 // anchor.
-func (d *DashboardState) beginCapacityDisksMenu(index int) {
-	if index < 0 || index >= len(d.capacityDisksAreas) || d.capacityDisksAreas[index] == nil {
+func (d *DashboardState) beginCapacityDisksMenu(targetID string) {
+	anchor, ok := d.surfaceForm.ControlArea(SurfaceControlCapacityDisks(targetID))
+	if !ok || !d.surfaceForm.IsEnabled(SurfaceControlCapacityDisks(targetID)) {
 		return
 	}
-	anchor := *d.capacityDisksAreas[index]
-	ids := slices.Sorted(maps.Keys(d.capacityDetails))
-	if index >= len(ids) {
+	detail, ok := d.capacityDetails[targetID]
+	if !ok {
 		return
 	}
-	detail := d.capacityDetails[ids[index]]
-	targetID := detail.Reading.ID
 	rows := capacityDisksMenuLines(&detail)
 	if len(rows) == 0 {
 		return
@@ -171,7 +169,7 @@ func (d *DashboardState) beginCapacityDisksMenu(index int) {
 	}
 	d.focus = FocusTargets
 	d.setSessionActionFocus(nil)
-	d.capacityIndex = index
+	d.capacityIndex = slices.Index(slices.Sorted(maps.Keys(d.capacityDetails)), targetID)
 }
 
 func (d *DashboardState) capacityDisksMenuOpen(targetID string) bool {

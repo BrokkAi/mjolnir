@@ -3160,7 +3160,7 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		renderViewportText(frame, viewport, dialogsParagraph(failures), 0, len(failures))
 	}
 	tabLabels := resumeTabLabels(dashboard, dialog)
-	chat.TabStripRender(frame, rows[0], tabLabels, dialog.tab.index(), &form.Form, ResumeFocusTabs)
+	chat.TabStripRender(frame, rows[0], tabLabels, dialog.tab.index(), "", &form.Form, ResumeFocusTabs)
 	searchFocused := form.IsFocused(ResumeFocusSearch)
 	searchArea := uv.Rect(rows[1].Min.X, rows[1].Min.Y, rows[1].Dx(), min(rows[1].Dy(), 1))
 	searchLabel := l10n.T("Search: ")

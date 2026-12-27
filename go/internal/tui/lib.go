@@ -1594,11 +1594,7 @@ type DashboardState struct {
 	// the selection back into view.
 	sessionsWheelScrolledFrom *string
 	capacityIndex             int
-	// capacityDisksAreas are the last rendered Disks button bounds, indexed
-	// like capacityDetails. Keyboard commands use this geometry to anchor
-	// the details dropdown.
-	capacityDisksAreas []*uv.Rectangle
-	quotaSelection     QuotaRow
+	quotaSelection            QuotaRow
 	// quotaExpanded is the set of expanded groups, in Rust's BTreeSet order.
 	quotaExpanded []QuotaGroup
 	// newWizardExpandedProviders are the provider groups retained across

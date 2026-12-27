@@ -48,21 +48,24 @@ type ButtonSpec[K comparable] struct {
 	ID      K
 	Label   string
 	Enabled bool
+	// Identity names the item the button acts on (see [ListIdentity]). Leave it empty for a fixed action.
+	Identity ListIdentity
 }
 
 // buttonSpec is [ButtonSpec] with the id boxed, for the non-generic button
 // layouts.
 type buttonSpec struct {
-	ID      any
-	Label   string
-	Enabled bool
+	ID       any
+	Label    string
+	Enabled  bool
+	Identity ListIdentity
 }
 
 // buttonSpecs boxes the ids of buttons for the non-generic layouts.
 func buttonSpecs[K comparable](buttons []ButtonSpec[K]) []buttonSpec {
 	specs := make([]buttonSpec, len(buttons))
 	for i, button := range buttons {
-		specs[i] = buttonSpec{ID: button.ID, Label: button.Label, Enabled: button.Enabled}
+		specs[i] = buttonSpec{Identity: button.Identity, ID: button.ID, Label: button.Label, Enabled: button.Enabled}
 	}
 	return specs
 }
@@ -74,7 +77,7 @@ type Button struct{}
 //
 //go:noinline
 func buttonRender(frame *Frame, area uv.Rectangle, label string, enabled bool, form *formCore, id any) {
-	buttonRenderAligned(frame, area, label, enabled, form, id, AlignmentCenter)
+	buttonRenderAligned(frame, area, label, enabled, form, id, AlignmentCenter, "")
 }
 
 // ButtonRender draws and registers one button.
@@ -85,8 +88,8 @@ func ButtonRender[K comparable](frame *Frame, area uv.Rectangle, label string, e
 // buttonRenderAligned is the non-generic body of [ButtonRenderAligned].
 //
 //go:noinline
-func buttonRenderAligned(frame *Frame, area uv.Rectangle, label string, enabled bool, form *formCore, id any, alignment Alignment) {
-	form.Register(id, ControlKindButton{}, area, enabled)
+func buttonRenderAligned(frame *Frame, area uv.Rectangle, label string, enabled bool, form *formCore, id any, alignment Alignment, identity ListIdentity) {
+	form.Register(id, ControlKindButton{Identity: identity}, area, enabled)
 	paragraph := NewParagraph(TextFrom(LineFrom(RawSpan("  " + label + "  ")))).
 		WithStyle(controlStyle(form, id, enabled)).
 		WithAlignment(alignment)
@@ -96,7 +99,7 @@ func buttonRenderAligned(frame *Frame, area uv.Rectangle, label string, enabled 
 // ButtonRenderAligned draws and registers one button with an explicit label
 // alignment.
 func ButtonRenderAligned[K comparable](frame *Frame, area uv.Rectangle, label string, enabled bool, form *Form[K], id K, alignment Alignment) {
-	buttonRenderAligned(frame, area, label, enabled, &form.core, id, alignment)
+	buttonRenderAligned(frame, area, label, enabled, &form.core, id, alignment, "")
 }
 
 // RowAlign is which edge of its area a [ButtonRow] packs against when it
@@ -139,12 +142,12 @@ func buttonRowRenderAligned(frame *Frame, area uv.Rectangle, buttons []buttonSpe
 	}
 	if area.Dx() == 0 || area.Dy() == 0 {
 		for _, button := range buttons {
-			form.Register(button.ID, ControlKindButton{}, area, button.Enabled)
+			form.Register(button.ID, ControlKindButton{Identity: button.Identity}, area, button.Enabled)
 		}
 		return
 	}
 	for _, button := range buttons {
-		form.DeclareWithEnabled(button.ID, ControlKindButton{}, button.Enabled)
+		form.DeclareWithEnabled(button.ID, ControlKindButton{Identity: button.Identity}, button.Enabled)
 	}
 	widths := make([]int, len(buttons))
 	total := 0
@@ -176,7 +179,7 @@ func buttonRowRenderAligned(frame *Frame, area uv.Rectangle, buttons []buttonSpe
 		if visibleStart < visibleEnd {
 			rect = uv.Rect(area.Min.X+(visibleStart-scroll), area.Min.Y, visibleEnd-visibleStart, area.Dy())
 		}
-		buttonRender(frame, rect, button.Label, button.Enabled, form, button.ID)
+		buttonRenderAligned(frame, rect, button.Label, button.Enabled, form, button.ID, AlignmentCenter, button.Identity)
 		form.scrollsTo(button.ID)
 		start = end + 1
 	}
@@ -309,12 +312,12 @@ func buttonColumnRenderAligned(frame *Frame, area uv.Rectangle, buttons []button
 	}
 	if area.Dx() == 0 || area.Dy() == 0 {
 		for _, button := range buttons {
-			form.Register(button.ID, ControlKindButton{}, area, button.Enabled)
+			form.Register(button.ID, ControlKindButton{Identity: button.Identity}, area, button.Enabled)
 		}
 		return
 	}
 	for _, button := range buttons {
-		form.DeclareWithEnabled(button.ID, ControlKindButton{}, button.Enabled)
+		form.DeclareWithEnabled(button.ID, ControlKindButton{Identity: button.Identity}, button.Enabled)
 	}
 	width := min(buttonColumnWidth(buttons), area.Dx())
 	x := area.Min.X
@@ -334,7 +337,7 @@ func buttonColumnRenderAligned(frame *Frame, area uv.Rectangle, buttons []button
 		}
 		// Every row shares one width, so labels line up on the left the way
 		// the rows of a table align.
-		buttonRenderAligned(frame, rect, button.Label, button.Enabled, form, button.ID, AlignmentLeft)
+		buttonRenderAligned(frame, rect, button.Label, button.Enabled, form, button.ID, AlignmentLeft, button.Identity)
 		form.scrollsTo(button.ID)
 	}
 }
@@ -769,6 +772,7 @@ func comboBoxRender(
 	value string,
 	options []Line,
 	selected int,
+	identity ListIdentity,
 	expanded bool,
 	enabled bool,
 	title string,
@@ -778,7 +782,7 @@ func comboBoxRender(
 	id any,
 ) (outer uv.Rectangle, inner uv.Rectangle, ok bool) {
 	selected = min(selected, max(len(options)-1, 0))
-	kind := ControlKindComboBox{Len: len(options), Selected: selected, Expanded: expanded}
+	kind := ControlKindComboBox{Identity: identity, Len: len(options), Selected: selected, Expanded: expanded}
 	form.registerCombobox(id, kind, area, enabled, uv.Rectangle{}, nil)
 	display := clippedDisplay(value, area.Dx())
 	frame.RenderWidget(NewParagraph(RawText(display)).WithStyle(controlStyle(form, id, enabled)), area)
@@ -844,6 +848,7 @@ func ComboBoxRender[K comparable](
 	value string,
 	options []Line,
 	selected int,
+	identity ListIdentity,
 	expanded bool,
 	enabled bool,
 	title string,
@@ -852,7 +857,7 @@ func ComboBoxRender[K comparable](
 	form *Form[K],
 	id K,
 ) (outer uv.Rectangle, inner uv.Rectangle, ok bool) {
-	return comboBoxRender(frame, bounds, area, value, options, selected, expanded, enabled, title, preferredSide, maxVisibleRows, &form.core, id)
+	return comboBoxRender(frame, bounds, area, value, options, selected, identity, expanded, enabled, title, preferredSide, maxVisibleRows, &form.core, id)
 }
 
 // popupRowMap maps each row of a popup's frame to the option shown there:
@@ -1109,20 +1114,20 @@ type TabStrip struct{}
 // tabStripRender is the non-generic body of [TabStripRender].
 //
 //go:noinline
-func tabStripRender(frame *Frame, area uv.Rectangle, tabs []string, selected int, form *formCore, id any) {
-	tabStripRenderEnabled(frame, area, tabs, selected, true, form, id)
+func tabStripRender(frame *Frame, area uv.Rectangle, tabs []string, selected int, identity ListIdentity, form *formCore, id any) {
+	tabStripRenderEnabled(frame, area, tabs, selected, identity, true, form, id)
 }
 
 // TabStripRender draws and registers tabs.
-func TabStripRender[K comparable](frame *Frame, area uv.Rectangle, tabs []string, selected int, form *Form[K], id K) {
-	tabStripRender(frame, area, tabs, selected, &form.core, id)
+func TabStripRender[K comparable](frame *Frame, area uv.Rectangle, tabs []string, selected int, identity ListIdentity, form *Form[K], id K) {
+	tabStripRender(frame, area, tabs, selected, identity, &form.core, id)
 }
 
 // tabStripRenderEnabled is the non-generic body of [TabStripRenderEnabled].
 //
 //go:noinline
-func tabStripRenderEnabled(frame *Frame, area uv.Rectangle, tabs []string, selected int, enabled bool, form *formCore, id any) {
-	form.DeclareWithEnabled(id, ControlKindTabs{Len: len(tabs), Selected: selected}, enabled)
+func tabStripRenderEnabled(frame *Frame, area uv.Rectangle, tabs []string, selected int, identity ListIdentity, enabled bool, form *formCore, id any) {
+	form.DeclareWithEnabled(id, ControlKindTabs{Identity: identity, Len: len(tabs), Selected: selected}, enabled)
 	starts := make([]int, 0, len(tabs))
 	x := 0
 	for _, tab := range tabs {
@@ -1192,10 +1197,10 @@ func tabStripRenderEnabled(frame *Frame, area uv.Rectangle, tabs []string, selec
 		frame.RenderWidget(NewParagraph(RawText(rendered.String())).WithStyle(style), uv.Rect(tabX, area.Min.Y, tabWidth, area.Dy()))
 		regions = append(regions, regionSpan{start: tabX, end: tabX + tabWidth, index: index})
 	}
-	form.registerWithRegions(id, ControlKindTabs{Len: len(tabs), Selected: selected}, area, enabled, regions)
+	form.registerWithRegions(id, ControlKindTabs{Identity: identity, Len: len(tabs), Selected: selected}, area, enabled, regions)
 }
 
 // TabStripRenderEnabled draws a tab strip with explicit enabled state.
-func TabStripRenderEnabled[K comparable](frame *Frame, area uv.Rectangle, tabs []string, selected int, enabled bool, form *Form[K], id K) {
-	tabStripRenderEnabled(frame, area, tabs, selected, enabled, &form.core, id)
+func TabStripRenderEnabled[K comparable](frame *Frame, area uv.Rectangle, tabs []string, selected int, identity ListIdentity, enabled bool, form *Form[K], id K) {
+	tabStripRenderEnabled(frame, area, tabs, selected, identity, enabled, &form.core, id)
 }

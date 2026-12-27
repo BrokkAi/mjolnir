@@ -699,7 +699,7 @@ func renderNewWizardProjectDirectory(
 		frame.RenderWidget(dialogsParagraph([]chat.Line{line}), viewport.Row(detailsRow+index, 1))
 	}
 	for _, row := range recentRows {
-		form.Register(WizardControlRecentProject(row.index), chat.ControlKindButton{}, viewport.Row(row.start, row.height), true)
+		form.Register(WizardControlRecentProject(row.index), chat.ControlKindButton{Identity: chat.ListKeys(wizard.projectHistory[row.index])}, viewport.Row(row.start, row.height), true)
 	}
 	row := func(start int) uv.Rectangle { return viewport.Row(start, 1) }
 	chat.CheckboxRender(frame, row(choiceRow), l10n.T("Create a new GitHub repository here"), wizard.newRepository.enabled, ready, &form.Form, WizardControlNewRepository)
@@ -1340,6 +1340,7 @@ func accessDescription(access core.MountAccess) string {
 // accessComboKind is the form control kind for an access-mode combobox.
 func accessComboKind[K comparable](combo *chat.ComboBoxState[K], choices []core.MountAccess, access core.MountAccess, id K) chat.ControlKind {
 	return chat.ControlKindComboBox{
+		Identity: accessIdentity(choices),
 		Len:      len(choices),
 		Selected: combo.Selection(id, accessIndex(choices, access)),
 		Expanded: combo.IsOpen(id),
@@ -1369,7 +1370,7 @@ func renderAccessCombo[K comparable](frame *chat.Frame, bounds uv.Rectangle, fie
 	for _, choice := range choices {
 		options = append(options, chat.RawLine(accessDescription(choice)))
 	}
-	chat.ComboBoxRender(frame, bounds, field, value, options, selected, expanded, true, l10n.T(" Access "),
+	chat.ComboBoxRender(frame, bounds, field, value, options, selected, accessIdentity(choices), expanded, true, l10n.T(" Access "),
 		chat.PopupSideBelow, chat.ComboBoxDefaultMaxVisibleRows, form, id)
 }
 
@@ -1798,4 +1799,8 @@ func sourceRecoveryOf(preparation *core.MovePreparation) *core.MoveRecoveryNotic
 		return nil
 	}
 	return preparation.SourceRecovery
+}
+
+func accessIdentity(choices []core.MountAccess) chat.ListIdentity {
+	return chat.ListKeysOf(choices, func(mode core.MountAccess) string { return string(mode) })
 }
