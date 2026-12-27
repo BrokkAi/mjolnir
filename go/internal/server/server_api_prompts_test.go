@@ -203,12 +203,6 @@ func TestAPromptWaitsForTheRelayToReadAResumedWorker(t *testing.T) {
 		{"recovers", RelayStateConnecting, []RelayState{RelayStateUnreachable, RelayStateConnected}, 0, http.StatusAccepted, nil},
 		{"stays unreachable", RelayStateUnreachable, nil, promptReadinessWait, http.StatusConflict,
 			[]string{"did not report within 60 seconds", "relay state unreachable", "mj sessions --session session-1"}},
-		// No retry repairs a missing target, so the prompt is refused when
-		// the relay reports it.
-		{"target goes missing", RelayStateConnecting, []RelayState{RelayStateTargetMissing}, 0, http.StatusConflict,
-			[]string{"relay state target_missing", "mj sessions --session session-1"}},
-		{"target is missing", RelayStateTargetMissing, nil, 0, http.StatusConflict,
-			[]string{"relay state target_missing", "mj sessions --session session-1"}},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

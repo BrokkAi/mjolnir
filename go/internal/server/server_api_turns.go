@@ -389,11 +389,10 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 				// pass through stopped or failed records before restoring them.
 				// A transition can also precede the operation's publication.
 				// After it finishes, keep waiting for the worker's first report
-				// unless the session stopped or failed, or the relay reports a
-				// failure that retrying cannot repair.
+				// unless the session stopped or failed.
 				waiting = parked || session.Operation != nil ||
 					(session.Transitioning && !session.HasError) ||
-					(waiting && stillLive(session) && !relayTerminalFailure(session.RelayState)) ||
+					(waiting && stillLive(session)) ||
 					(!waiting && isComingUp(session))
 				if !waiting {
 					return 0, promptRefusal(session)
@@ -616,11 +615,6 @@ const promptReadinessWait = 60 * time.Second
 // answers.
 func promptRefusal(session *ViewerSession) *ApiFailure {
 	if session.Lifecycle != sessionruntime.ViewerLifecycleCategoryFailed {
-		if relayTerminalFailure(session.RelayState) {
-			return ApiFailureConflictf(
-				"the daemon cannot reach this session's worker (relay state %s), so the prompt was not submitted; check `mj sessions --session %s`",
-				string(*session.RelayState), session.ID)
-		}
 		return ApiFailureConflictf("this session cannot take a prompt right now")
 	}
 	id, destroy := session.ID, session.Capabilities.Destroy
@@ -667,8 +661,9 @@ func promptRefusal(session *ViewerSession) *ApiFailure {
 // isComingUp reports whether a session is on its way to taking prompts:
 // provisioning, or provisioned and waiting for its worker to attach. Resume
 // records a session running before the daemon's relay first reads its
-// worker, so a running session whose relay is still trying to read it is
-// coming up too.
+// worker, so a running session whose relay is not connected yet is coming up
+// too. The relay actor goes on retrying or restarting a worker it cannot
+// reach until the session's record is terminal, which stillLive notices.
 func isComingUp(session *ViewerSession) bool {
 	if !stillLive(session) {
 		return false
@@ -681,23 +676,9 @@ func isComingUp(session *ViewerSession) bool {
 		return false
 	}
 	if stored == core.SessionStateRunning {
-		return relayRetrying(session.RelayState)
+		return session.RelayState == nil || *session.RelayState != RelayStateConnected
 	}
 	return stored == core.SessionStateProvisioning || stored == core.SessionStateDisconnected
-}
-
-// relayRetrying reports whether the daemon's relay has not read the worker
-// yet but keeps trying: no relay view yet, connecting, or unreachable. The
-// relay actor publishes unreachable after a few failed reads and goes on
-// retrying or restarting the worker until the session's record is terminal.
-func relayRetrying(state *RelayState) bool {
-	return state == nil || *state == RelayStateConnecting || *state == RelayStateUnreachable
-}
-
-// relayTerminalFailure reports a relay failure that retrying cannot repair:
-// the target is missing, or the worker's journal failed verification.
-func relayTerminalFailure(state *RelayState) bool {
-	return state != nil && *state != RelayStateConnecting && *state != RelayStateConnected && *state != RelayStateUnreachable
 }
 
 // awaitingWorkerReport reports whether a session waits only for its worker's

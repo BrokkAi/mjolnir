@@ -29557,11 +29557,6 @@
         "internal/cli/api_client_fetch.go"
       ]
     },
-    "the daemon cannot reach this session's worker (relay state %s), so the prompt was not submitted; check `mj sessions --session %s`": {
-      "in": [
-        "internal/server/server_api_turns.go"
-      ]
-    },
     "the daemon connection ended while the Move was running, usually a daemon upgrade or restart; an accepted Move continues under the next daemon, so do not start another one: watch the session, and run `mj move` again with the same options only if it stays disconnected: %w": {
       "in": [
         "internal/cli/main.go"
