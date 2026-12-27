@@ -9,11 +9,11 @@ import (
 )
 
 // Git prints each path it is asked for on a line of its own, byte for byte, so
-// a directory name that holds a line break, or ends in one or in a space, is
-// still one path (#3277). Every reader of a local checkout resolves it: a
+// a directory name that holds a line break, or ends in one, in a carriage
+// return or in a space, is still one path (#3277). Every reader of a local checkout resolves it: a
 // bundle's local source, a bare session's directory and a container
 // session's project directory. Unix only: Windows file names cannot hold a
-// line break.
+// line break or a carriage return.
 func TestCheckoutPathsWithLineBreaksAndTrailingSpacesResolve(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -35,6 +35,8 @@ func TestCheckoutPathsWithLineBreaksAndTrailingSpacesResolve(t *testing.T) {
 	runTestGit(t, main, "remote", "add", "origin", "https://example.com/team/app.git")
 	linked := filepath.Join(base, "side\n")
 	runTestGit(t, main, "worktree", "add", "-q", "--detach", linked)
+	carriage := filepath.Join(base, "side\r")
+	runTestGit(t, main, "worktree", "add", "-q", "--detach", carriage)
 	// A bare repository called .git has no main working tree, so its
 	// worktree stands for itself.
 	bare := filepath.Join(base, "bare\nrepo", ".git")
@@ -47,6 +49,7 @@ func TestCheckoutPathsWithLineBreaksAndTrailingSpacesResolve(t *testing.T) {
 		{main, main, main},
 		{nested, main, main},
 		{linked, linked, main},
+		{carriage, carriage, main},
 		{bareLinked, bareLinked, bareLinked},
 	} {
 		resolved, err := ResolveDirectory(row.directory, nil, ProcessExecutor{})

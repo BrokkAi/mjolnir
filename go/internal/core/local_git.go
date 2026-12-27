@@ -655,14 +655,13 @@ func MainWorkingTree(checkoutRoot string, common string, git func(directory stri
 }
 
 // gitOutputLine is the one value, such as a path, that Git printed in
-// output: output without the line ending Git puts after it. Everything
-// before that ending belongs to the value, since a file name can hold line
-// breaks and end in spaces or another line break (#3277).
+// output: output without the line feed Git puts after it. Everything before
+// that line feed belongs to the value, since a file name can hold line
+// breaks and end in spaces, a carriage return or another line break
+// (#3277). Git for Windows writes its standard output in binary mode, so it
+// ends the value with a line feed alone too.
 func gitOutputLine(output string) string {
-	if withoutLF, ok := strings.CutSuffix(output, "\n"); ok {
-		return strings.TrimSuffix(withoutLF, "\r")
-	}
-	return output
+	return strings.TrimSuffix(output, "\n")
 }
 
 // ResolveGitPath validates and normalizes a Git path or a relative Git
