@@ -2907,6 +2907,47 @@ func TestOriginDependenciesFollowTheOriginAsSpelled(t *testing.T) {
 	}
 }
 
+// An origin whose repository Git opens inside the teardown set must move:
+// repacking it would not help. Git can reach that repository through the
+// path it opens, a link in that path, or a gitfile.
+func TestOriginRepositoryInTheTeardownMustMove(t *testing.T) {
+	t.Parallel()
+	root := newSnapRepo(t)
+	hidden := filepath.Join(root.checkout, "hidden.git")
+	snapMustDo(os.WriteFile(filepath.Join(root.checkout, ".git/info/exclude"), []byte("hidden.git\n"), 0o644))
+	snapGit(root.temp, "clone", "-q", "--bare", root.origin, hidden)
+	for _, tc := range []struct {
+		name    string
+		arrange func(origin string)
+	}{
+		{"origin.git is a link into the checkout", func(origin string) {
+			snapMustDo(os.Symlink(hidden, origin+".git"))
+		}},
+		{"origin/.git is a link into the checkout", func(origin string) {
+			snapMustDo(os.Mkdir(origin, 0o755))
+			snapMustDo(os.Symlink(hidden, filepath.Join(origin, ".git")))
+		}},
+		{"origin.git is a gitfile naming the checkout", func(origin string) {
+			snapMustDo(os.WriteFile(origin+".git", []byte("gitdir: "+hidden+"\n"), 0o644))
+		}},
+	} {
+		if runtime.GOOS == "windows" && strings.Contains(tc.name, "link") {
+			continue
+		}
+		origin := filepath.Join(snapMust(os.MkdirTemp(root.temp, "origin-")), "mirror")
+		tc.arrange(origin)
+		snapGit(root.checkout, "remote", "set-url", "origin", origin)
+		origins := snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipManaged())).OriginsRemovedByTeardown
+		if len(origins) == 0 || slices.ContainsFunc(origins, func(origin Scoped[OriginDependency]) bool { return origin.Value.ObjectProvider != nil }) {
+			t.Errorf("%s: origins %+v", tc.name, origins)
+		}
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "refused.pack"), anyConsent(), nil)
+		if _, ok := refusedAs[SnapshotRefusedOriginRemovedByTeardown](err); !ok || !strings.Contains(err.Error(), "remote set-url origin") || strings.Contains(err.Error(), "repack") {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+}
+
 // Hard-won: 58c5ca099: an external shared origin lost its only objects during source teardown.
 func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testing.T) {
 	t.Parallel()

@@ -5199,10 +5199,13 @@ func teardownPathDependency(absolute string, roots []string) (string, bool, bool
 // are unavailable. Native Git expands recursive object providers. Retain
 // literal alternates routes too: canonical provider names alone hide
 // symlinks through teardown. repository is the directory to run Git in for
-// the repository Git's transport opens.
+// the repository Git's transport opens, and locations are the paths that
+// place that repository (the path Git opens, its Git directories and their
+// link); providers are where it stores and borrows objects.
 type localOriginProviders struct {
 	unavailable *string
 	repository  string
+	locations   []string
 	providers   []string
 	shallow     *string
 }
@@ -5300,9 +5303,9 @@ func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker
 	}
 	slices.SortStableFunc(objectDirectories, checkpointPathCompare)
 	objectDirectories = slices.CompactFunc(objectDirectories, checkpointPathEqual)
-	var providers []string
-	for _, path := range []string{marker, private, common, objects} {
-		snapshotPathSetInsert(&providers, path)
+	var locations []string
+	for _, path := range []string{marker, private, common} {
+		snapshotPathSetInsert(&locations, path)
 	}
 	commondir := gitJoin(private, "commondir")
 	exists, err := checkpointTryExists(commondir)
@@ -5310,8 +5313,9 @@ func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker
 		return localOriginProviders{}, err
 	}
 	if exists {
-		snapshotPathSetInsert(&providers, commondir)
+		snapshotPathSetInsert(&locations, commondir)
 	}
+	var providers []string
 	for _, directory := range objectDirectories {
 		snapshotPathSetInsert(&providers, directory)
 		alternates := gitJoin(directory, "info/alternates")
@@ -5331,7 +5335,7 @@ func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker
 			snapshotPathSetInsert(&providers, gitJoin(directory, unquoted))
 		}
 	}
-	return localOriginProviders{providers: providers, shallow: shallow}, nil
+	return localOriginProviders{locations: locations, providers: providers, shallow: shallow}, nil
 }
 
 type originRepository struct {
@@ -5462,6 +5466,28 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 				}
 			}
 			providerCache[candidate.route] = found
+		}
+		// A repository placed in the teardown set has to move; one that
+		// only borrows objects from it can repack instead.
+		moved := false
+		for _, location := range found.locations {
+			canonical, targetIsRemoved, depends, err := teardownPathDependency(location, roots)
+			if err != nil {
+				return err
+			}
+			if depends {
+				inventory.OriginsRemovedByTeardown = append(inventory.OriginsRemovedByTeardown, scoped(candidate.key, OriginDependency{
+					ModuleURLKey:    candidate.moduleURLKey,
+					Route:           absolute,
+					CanonicalPath:   canonical,
+					TargetIsRemoved: targetIsRemoved,
+				}))
+				moved = true
+				break
+			}
+		}
+		if moved {
+			continue
 		}
 		for _, provider := range found.providers {
 			_, _, depends, err := teardownPathDependency(provider, roots)
