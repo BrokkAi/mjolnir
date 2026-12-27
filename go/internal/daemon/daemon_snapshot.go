@@ -240,8 +240,8 @@ func (r *RuntimeState) ObserveFailedCheckoutRead(ctx context.Context, sessionID 
 // timeout, since that read's caller is waiting for it. It reports whether it
 // recorded the loss and the daemon's sessions now show it.
 func (r *RuntimeState) observeFailedCheckoutRead(ctx context.Context, sessionID string, timeout time.Duration) bool {
-	confirm := func(ctx context.Context, loaded *controller.Controller) (bool, error) {
-		executor := core.CancellableProcessExecutorWithTimeout(timeout).WithCancellation(ctx)
+	confirm := func(cancelled *atomic.Bool, loaded *controller.Controller) (bool, error) {
+		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(timeout).WithCancellation(ctx)
 		return loaded.ConfirmedTargetMissing(ctx, sessionID, &executor)
 	}
 	return r.observeTargetWith(ctx, sessionID, confirm, store.MarkErrorTargetMissingIfCurrent)
@@ -250,14 +250,17 @@ func (r *RuntimeState) observeFailedCheckoutRead(ctx context.Context, sessionID 
 // observeTargetWith is observeFailedCheckoutRead with the check of the target
 // and the store write it records the loss with.
 //
-// The session's foreground admission belongs to the one task that checks and
-// writes, and that task releases it after the write returns, so a Resume never
-// starts while a write is still queued, even when the caller leaves first.
-// The check holds no upgrade admission: a handoff need not wait for a host
-// that does not answer, and the next read checks again. Only the write does,
-// and none starts once a handoff drains.
+// One task holds the session as background work from before it reads the
+// session until its write returns, so the record, the check and the write
+// fall in one window no lifecycle runs in. A lifecycle that arrives cancels
+// the check (confirm gets the admission's cancel flag) and waits only for the
+// task to leave, or for the write it already started; neither it nor a daemon
+// handoff waits for a host that does not answer. The check holds no upgrade
+// admission and no container lock; only the write holds upgrade admission,
+// and none starts once a handoff drains. A caller that leaves does not end
+// the admission before the write does.
 func (r *RuntimeState) observeTargetWith(ctx context.Context, sessionID string,
-	confirm func(context.Context, *controller.Controller) (bool, error),
+	confirm func(cancelled *atomic.Bool, loaded *controller.Controller) (bool, error),
 	mark func(sessionID, updatedAt, observedUpdatedAt string) (bool, error)) bool {
 	type candidate struct {
 		loaded    controller.Controller
@@ -280,31 +283,23 @@ func (r *RuntimeState) observeTargetWith(ctx context.Context, sessionID string,
 	if eligible() == nil {
 		return false
 	}
-	// A lifecycle publishes itself before it asks the gate for the session, so
-	// the check repeated under admission sees it, or it waits for this one.
-	admission, refusal := r.sessionGateField.TryEnterForeground(sessionID, "missing target observation", core.LifecycleOriginAutomatic)
-	if refusal != nil {
-		return false
-	}
-	found := eligible()
-	if found == nil {
-		admission.Release()
-		return false
-	}
-	// Whichever side claims the admission first releases it: the task, which
-	// then holds it through its write, or this call when the task never ran.
-	var claimed atomic.Bool
 	marked, err := core.SpawnBlockingIn(ctx, func() bool {
-		if !claimed.CompareAndSwap(false, true) {
+		attempt, refusal := r.sessionGate().TryStart(sessionID, core.BackgroundWorkTargetObservation)
+		if refusal != nil {
+			slog.Debug("missing target observation deferred", "session_id", sessionID, "holders", refusal.Holders)
 			return false
 		}
-		defer admission.Release()
-		missing, err := confirm(ctx, &found.loaded)
+		defer attempt.Release()
+		found := eligible()
+		if found == nil {
+			return false
+		}
+		missing, err := confirm(attempt.Cancellation(), &found.loaded)
 		if err != nil {
 			slog.Debug("could not observe the target of a failed session", "session_id", sessionID, "error", err)
 			return false
 		}
-		if !missing || ctx.Err() != nil {
+		if !missing || ctx.Err() != nil || attempt.Cancelled() {
 			return false
 		}
 		activity, err := core.UpgradeActivityUnlessDraining("missing target observation")
@@ -319,13 +314,7 @@ func (r *RuntimeState) observeTargetWith(ctx context.Context, sessionID string,
 		}
 		return written
 	}).Join(ctx)
-	if err != nil {
-		if claimed.CompareAndSwap(false, true) {
-			admission.Release()
-		}
-		return false
-	}
-	if !marked {
+	if err != nil || !marked {
 		return false
 	}
 	slog.Info("recorded the missing target of a failed session", "session_id", sessionID)

@@ -129,6 +129,11 @@ const (
 	BackgroundWorkWorkerObservation
 	BackgroundWorkDelegationDelivery
 	BackgroundWorkQuotaScheduling
+	// BackgroundWorkTargetObservation looks for the managed target of a
+	// failed session after a read of its checkout failed, and records it
+	// missing. A lifecycle preempts it, so neither the lifecycle nor a daemon
+	// handoff waits for a host that does not answer.
+	BackgroundWorkTargetObservation
 )
 
 // Label is the operation named in admission wait notices.
@@ -148,6 +153,8 @@ func (w BackgroundWork) Label() string { //l10n:ignore names daemon work in logs
 		return "delegation delivery"
 	case BackgroundWorkQuotaScheduling:
 		return "quota scheduling"
+	case BackgroundWorkTargetObservation:
+		return "missing target observation"
 	}
 	return fmt.Sprintf("background work %d", int(w))
 }

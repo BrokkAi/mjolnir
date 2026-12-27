@@ -201,26 +201,30 @@ esac
 	}
 }
 
-// The check of a failed session's target holds no upgrade admission, so a
-// handoff never waits for a host that does not answer; only the write does.
-// The session's admission stays with the task through the write, so a
-// Resume cannot start while that write is still queued, even after the
-// read that asked has gone.
-func TestMissingTargetObservationHoldsTheSessionThroughItsWriteButNotTheHandoff(t *testing.T) {
+// The check of a failed session's target is background work on the session:
+// a lifecycle that arrives cancels it and waits only for it to leave, so
+// neither the lifecycle nor a daemon handoff waits for a host that does not
+// answer, and the check holds no upgrade admission. The write is different:
+// it holds upgrade admission, a lifecycle that arrives during it waits for
+// it, and the session stays held until it returns even after the read that
+// asked has gone, so no Resume starts while the write is queued.
+func TestMissingTargetObservationYieldsToALifecycleButNotDuringItsWrite(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
 	config := runtimeTestConfig()
 	config.Bundles["project"] = store.LocalBundle(t.TempDir())
-	const id = "observed-session"
-	target, template := upgradeTestTarget(t, id)
-	config.Targets["local"] = template
+	_, config.Targets["local"] = upgradeTestTarget(t, "observed-session")
 	resumeMust(t, config.Save())
-	session := store.TestSession(id, "project")
-	session.Target = target
-	session.State = core.SessionStateError
-	resumeMust(t, store.SaveSession(&session))
+	ids := []string{"stalled-check", "lifecycle-during-write", "caller-leaves-during-write"}
+	for _, id := range ids {
+		session := store.TestSession(id, "project")
+		session.Target, _ = upgradeTestTarget(t, id)
+		session.State = core.SessionStateError
+		resumeMust(t, store.SaveSession(&session))
+	}
 	state := testRuntimeStateLoadingTheStore(t)
+	gate := state.sessionGate()
 
 	const label = "missing target observation"
 	admitted := func() bool {
@@ -231,66 +235,120 @@ func TestMissingTargetObservationHoldsTheSessionThroughItsWriteButNotTheHandoff(
 		}
 		return false
 	}
-	sessionFree := func() bool {
-		admission, refusal := state.sessionGateField.TryEnterForeground(id, "test", core.LifecycleOriginAutomatic)
+	held := func(id string) bool {
+		admission, refusal := gate.TryEnterForeground(id, "test", core.LifecycleOriginAutomatic)
 		if refusal != nil {
-			return false
+			return true
 		}
 		admission.Release()
-		return true
+		return false
 	}
-	checking, checked := make(chan struct{}), make(chan struct{})
-	writing, written, wrote := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	confirm := func(context.Context, *controller.Controller) (bool, error) {
+	lifecycle := func(id string) <-chan *core.ForegroundAdmission {
+		entered := make(chan *core.ForegroundAdmission, 1)
+		go func() {
+			admission, err := gate.EnterForeground(t.Context(), id, "Resume", core.LifecycleOriginPerson, new(atomic.Bool), core.ProcessExecutor{})
+			resumeMust(t, err)
+			entered <- admission
+		}()
+		return entered
+	}
+	waitFree := func(id string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for held(id) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s stayed held", id)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	loss := func(id string) core.SessionFailureKind {
+		stored, err := store.ReadDurableSessionRecord(id)
+		resumeMust(t, err)
+		return stored.PlacementLoss
+	}
+	notYet := func(entered <-chan *core.ForegroundAdmission, what string) {
+		t.Helper()
+		select {
+		case admission := <-entered:
+			admission.Release()
+			t.Fatalf("a lifecycle entered %s", what)
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+
+	// A lifecycle that arrives while the check stalls cancels it, enters once
+	// it has left, and finds nothing written, even though the check then
+	// answered that the target is gone.
+	checking := make(chan struct{})
+	stalled := func(cancelled *atomic.Bool, _ *controller.Controller) (bool, error) {
 		close(checking)
-		<-checked
+		for !cancelled.Load() {
+			time.Sleep(time.Millisecond)
+		}
 		return true, nil
 	}
-	mark := func(sessionID, updatedAt, observed string) (bool, error) {
-		close(writing)
-		<-written
-		defer close(wrote)
-		return store.MarkErrorTargetMissingIfCurrent(sessionID, updatedAt, observed)
+	unwritten := func(string, string, string) (bool, error) {
+		t.Error("a cancelled check wrote its result")
+		return false, nil
 	}
-	ctx, cancel := context.WithCancel(t.Context())
 	returned := make(chan bool, 1)
-	go func() { returned <- state.observeTargetWith(ctx, id, confirm, mark) }()
-
+	go func() { returned <- state.observeTargetWith(t.Context(), ids[0], stalled, unwritten) }()
 	<-checking
 	if admitted() {
-		t.Error("the target check holds upgrade admission, so a handoff would wait for it")
+		t.Error("the target check holds upgrade admission")
 	}
-	if sessionFree() {
-		t.Error("the session is free while its target is checked")
+	entered := lifecycle(ids[0])
+	select {
+	case admission := <-entered:
+		admission.Release()
+	case <-time.After(10 * time.Second):
+		t.Fatal("a lifecycle waited for a stalled target check")
 	}
-	close(checked)
+	if <-returned || loss(ids[0]) != "" {
+		t.Error("a check a lifecycle cancelled recorded the loss")
+	}
+
+	// A lifecycle that arrives during the write waits for it.
+	writing, written := make(chan struct{}), make(chan struct{})
+	gone := func(*atomic.Bool, *controller.Controller) (bool, error) { return true, nil }
+	blockedMark := func(sessionID, updatedAt, observed string) (bool, error) {
+		close(writing)
+		<-written
+		if !admitted() {
+			t.Error("the missing-target write holds no upgrade admission")
+		}
+		return store.MarkErrorTargetMissingIfCurrent(sessionID, updatedAt, observed)
+	}
+	go func() { returned <- state.observeTargetWith(t.Context(), ids[1], gone, blockedMark) }()
 	<-writing
-	if !admitted() {
-		t.Error("the missing-target write holds no upgrade admission")
+	entered = lifecycle(ids[1])
+	notYet(entered, "while the missing-target write was running")
+	close(written)
+	(<-entered).Release()
+	if !<-returned || loss(ids[1]) != core.SessionFailureTargetMissing {
+		t.Error("the write a lifecycle waited for was not recorded")
 	}
+
+	// The session stays held through the write after the caller has gone.
+	writing, written = make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() { returned <- state.observeTargetWith(ctx, ids[2], gone, blockedMark) }()
+	<-writing
 	cancel()
 	if <-returned {
 		t.Error("a read that left reports a recorded loss")
 	}
-	if sessionFree() {
-		t.Fatal("the session was released while its missing-target write was still queued")
+	if !held(ids[2]) {
+		t.Fatal("the session was released while its missing-target write was still running")
 	}
 	close(written)
-	<-wrote
-	deadline := time.Now().Add(10 * time.Second)
-	for !sessionFree() {
-		if time.Now().After(deadline) {
-			t.Fatal("the session stayed held after the write finished")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitFree(ids[2])
 	if admitted() {
 		t.Error("the write kept its upgrade admission")
 	}
-	stored, err := store.ReadDurableSessionRecord(id)
-	resumeMust(t, err)
-	if stored == nil || stored.PlacementLoss != core.SessionFailureTargetMissing || stored.State != core.SessionStateError {
-		t.Fatal("after the write the session is not an Error with its target recorded missing")
+	if loss(ids[2]) != core.SessionFailureTargetMissing {
+		t.Error("the write of a caller that left was not recorded")
 	}
 }
 
