@@ -803,7 +803,26 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 			return branch, reference, nil
 		}
 		if origin.Status == 0 && !core.FetchesBranch(cached.specs, "origin", branch) {
-			return "", "", unfetchableOriginBranch(branch)
+			// Advice to fetch a branch origin does not have would leave a
+			// refspec that fails every later fetch.
+			advertised, err := originNetworkGitStdout(
+				core.SshTrafficClassControl,
+				executor,
+				target,
+				repository,
+				originURL,
+				githubToken,
+				[]string{"ls-remote", "origin", "refs/heads/" + branch},
+				"find selected branch on origin",
+			)
+			if err != nil {
+				return "", "", err
+			}
+			for _, line := range rustLines(advertised) {
+				if _, ref, ok := strings.Cut(line, "\t"); ok && ref == "refs/heads/"+branch {
+					return "", "", unfetchableOriginBranch(cached.specs, branch)
+				}
+			}
 		}
 		return "", "", fmt.Errorf("selected branch %s is unavailable in the source repository", core.RustDebugString(branch))
 	}
@@ -840,7 +859,7 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		reference, ok := cached.refs[branch]
 		if !ok {
 			if !core.FetchesBranch(cached.specs, "origin", branch) {
-				return "", "", unfetchableOriginBranch(branch)
+				return "", "", unfetchableOriginBranch(cached.specs, branch)
 			}
 			// The fetch above brings it, so origin changed its default
 			// branch since.
@@ -861,12 +880,27 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 	return branch, "refs/heads/" + branch, nil
 }
 
-// unfetchableOriginBranch refuses to start from origin's branch, which the
-// source repository does not hold and which no fetch from origin brings into
-// it, so advice to fetch would not help (#2997).
-func unfetchableOriginBranch(branch string) error {
-	return core.RefusalPreconditionf("cannot start from origin's branch %[1]s: no fetch refspec of origin maps refs/heads/%[2]s, spelled in full, to a remote-tracking ref that no other remote writes, so fetching will not bring it. Run `git remote set-branches --add origin %[2]s` and remove any refspec that names %[2]s without refs/heads/, then fetch; or select a local branch to start from",
-		core.RustDebugString(branch), branch)
+// unfetchableOriginBranch refuses to start from origin's branch, which origin
+// has but the source repository does not hold and no fetch from origin
+// brings into it (specs are every remote's fetch refspecs), so advice to
+// fetch would not help (#2997). The commands it gives are quoted, as a
+// remote names its branches.
+func unfetchableOriginBranch(specs map[string][]string, branch string) error {
+	quote := func(value string) string {
+		word, _ := core.ShellQuoteVisible(value)
+		return word
+	}
+	blocking := core.BlockingFetchRefspecs(specs, "origin", branch)
+	if len(blocking) == 0 {
+		return core.RefusalPreconditionf("cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. Run `git remote set-branches --add origin %[2]s`, then fetch; or select a local branch to start from",
+			core.RustDebugString(branch), quote(branch))
+	}
+	removals := make([]string, 0, len(blocking))
+	for _, refspec := range blocking {
+		removals = append(removals, "`git config --fixed-value --unset-all "+quote("remote."+refspec.Remote+".fetch")+" "+quote(refspec.Spec)+"`")
+	}
+	return core.RefusalPreconditionf("cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. Remove the refspecs that stand in the way (%[3]s), run `git remote set-branches --add origin %[2]s`, then fetch; or select a local branch to start from",
+		core.RustDebugString(branch), quote(branch), strings.Join(removals, ", "))
 }
 
 // sourceOriginBranches are the refs of a user's checkout that hold origin's
