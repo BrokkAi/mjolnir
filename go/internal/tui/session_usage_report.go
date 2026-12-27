@@ -270,8 +270,14 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		if cursor < 0 {
 			cursor = max(len(visibleHours)-1, 0)
 		}
-		kind := chat.ControlKindTabs{Len: len(visibleHours), Selected: cursor, Identity: usageHourIdentity(visibleHours)}
-		dialog.form.DeclareWithEnabled(UsageControlHours, kind, len(visibleHours) > 0)
+		// Declare the chart only while the last frame drew it, so a refresh
+		// never brings back a chart the compact layout leaves out.
+		if dialog.form.IsEnabled(UsageControlHours) {
+			kind := chat.ControlKindTabs{Len: len(visibleHours), Selected: cursor, Identity: usageHourIdentity(visibleHours)}
+			dialog.form.DeclareWithEnabled(UsageControlHours, kind, len(visibleHours) > 0)
+		} else {
+			dialog.form.SetSelected(UsageControlHours, cursor)
+		}
 		profiles := map[string]struct{}{}
 		for _, profile := range report.Profiles {
 			profiles[profile] = struct{}{}

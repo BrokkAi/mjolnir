@@ -150,12 +150,12 @@ func TestControlItemsChanged(t *testing.T) {
 			gestures = append(gestures, "insertAbove")
 		}
 		if control == "Hours" {
-			gestures = append(gestures, "duringDrag")
+			gestures = append(gestures, "duringDrag", "compact", "openedCompact")
 		}
 		for _, gesture := range gestures {
 			t.Run(control+"/"+gesture, func(t *testing.T) {
 				var d *DashboardState
-				var replace func()
+				var replace, refresh func()
 				var selected func() string
 				old, next := "/opt/old", "/opt/new"
 				locate := func(label string) uv.Position { return point(componentEventsDraw(d), label) }
@@ -251,6 +251,7 @@ func TestControlItemsChanged(t *testing.T) {
 					}
 					old = apply(490000)
 					replace = func() { next = apply(490001) }
+					refresh = func() { apply(490000) }
 					locate = func(string) uv.Position {
 						componentEventsDraw(d)
 						return d.mode.(ModeSessionUsageReport).hourGeometry.Min
@@ -262,6 +263,22 @@ func TestControlItemsChanged(t *testing.T) {
 						}
 						return fmt.Sprint(*q.HourStartsMs)
 					}
+				}
+				if gesture == "compact" || gesture == "openedCompact" {
+					// A refresh with the same hours must not bring back a chart
+					// the compact layout does not draw.
+					if gesture == "compact" {
+						locate(old)
+					}
+					drawn(d, 120, 10)
+					if dialog := d.mode.(ModeSessionUsageReport); !dialog.hourGeometry.Empty() {
+						t.Fatal("the dialog drew its hour chart at 120x10")
+					}
+					refresh()
+					if d.mode.(ModeSessionUsageReport).form.IsEnabled(UsageControlHours) {
+						t.Fatal("a refresh enabled the hour chart the compact layout does not draw")
+					}
+					return
 				}
 				pos := locate(old)
 				if gesture == "duringDrag" {
