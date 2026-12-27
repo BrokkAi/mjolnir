@@ -1492,12 +1492,19 @@ func TestACheckTheDaemonRefusedIsShownAsTheDaemonWroteIt(t *testing.T) {
 		refused string
 	}{
 		{name: "refused", answer: encoded(core.RefusalUnusable("unknown target `podman`")), refused: "unknown target `podman`"},
-		{name: "check failed", answer: encoded(errors.New("worker did not answer"))},
+		{name: "check failed", answer: encoded(errors.New("lost"))},
 	} {
 		t.Run("attached directories/"+test.name, func(t *testing.T) {
 			answered := daemonAnswer(t, test.answer, mounts)
 			c := noticeOperations()
 			c.dashboard.DispatchCommand(tui.CommandIdNewSessionWizard)
+			// The review starts the check; its answer is drawn there.
+			for range 8 {
+				if _, asked := c.dashboard.TakePrerequisiteCheck(); asked {
+					break
+				}
+				c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
+			}
 			c.applyDashboardIoUpdate(dashboardIoUpdateSessionMountValidation{
 				generation: c.dashboard.SessionPreflightGeneration(), launch: tui.DashboardActionPreflightCreateSession{}, err: answered,
 			})
@@ -1507,6 +1514,15 @@ func TestACheckTheDaemonRefusedIsShownAsTheDaemonWroteIt(t *testing.T) {
 			}
 			if notice, _ := c.dashboard.Notice(); notice != want {
 				t.Errorf("daemon answer %q: notice %q, want %q", answered.Error(), notice, want)
+			}
+			// Once the notice is gone, the review still names the check.
+			shown, _ := c.dashboard.ShownNotice()
+			c.dashboard.ClearNotice(shown)
+			terminal := newDashboardTerminal(200, 50)
+			terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, c.dashboard, nil, nil, false) })
+			drawn := strings.Join(terminal.rows(), "\n")
+			if !strings.Contains(drawn, want) || strings.Contains(drawn, "Prerequisite check failed") {
+				t.Errorf("daemon answer %q: the review does not say only %q:\n%s", answered.Error(), want, drawn)
 			}
 		})
 	}

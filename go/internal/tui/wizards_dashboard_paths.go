@@ -251,7 +251,7 @@ func (d *DashboardState) applyResolvedProjectDirectory(context string, directory
 		if mode, ok := d.mode.(ModeNew); ok {
 			mode.remotePreflightInFlight = false
 			if mode.step == WizardStepReview || mode.step == WizardStepLaunching {
-				message := prerequisiteFailure(err)
+				message := PrerequisiteFailure(err)
 				mode.remotePreflightError = &message
 				mode.form.Focus(WizardControlSubmit)
 			}

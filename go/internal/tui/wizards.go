@@ -226,7 +226,7 @@ type NewWizard struct {
 	// attached-directory validation, then network source resolution.
 	remotePreflightInFlight bool
 	// remotePreflightError is the sentence the review and the launch screen
-	// show, as written, for a check that did not pass (prerequisiteFailure).
+	// show, as written, for a check that did not pass (PrerequisiteFailure).
 	remotePreflightError *string
 	// pathCheck is the PathInputContext of the path check this draft waits for,
 	// empty for none. Only that check's answer counts.

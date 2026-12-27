@@ -760,26 +760,25 @@ func (d *DashboardState) BeginRemoteSessionPreflight(generation uint64) {
 	})
 }
 
-// ApplyRemoteSessionPreflight applies a completed network clone plan, or
-// err, retaining the error in the modal when the configured bundle cannot be
-// used as an isolated source.
-func (d *DashboardState) ApplyRemoteSessionPreflight(generation uint64, repositories []RemoteRepositoryPreview, err error) {
+// ApplyRemoteSessionPreflight applies a completed network clone plan, or the
+// sentence failure says about a check that did not pass, retaining it in the
+// modal when the configured bundle cannot be used as an isolated source.
+func (d *DashboardState) ApplyRemoteSessionPreflight(generation uint64, repositories []RemoteRepositoryPreview, failure *string) {
 	if generation != d.SessionPreflightGeneration() {
 		return
 	}
 	d.underConfirmations(func() {
 		if mode, ok := d.mode.(ModeNew); ok {
-			mode.applyRemotePreflight(repositories, err)
+			mode.applyRemotePreflight(repositories, failure)
 		}
 	})
 }
 
-func (wizard *NewWizard) applyRemotePreflight(repositories []RemoteRepositoryPreview, err error) {
+func (wizard *NewWizard) applyRemotePreflight(repositories []RemoteRepositoryPreview, failure *string) {
 	wizard.remotePreflightInFlight = false
-	if err != nil {
+	if failure != nil {
 		wizard.remoteRepositories = nil
-		failure := prerequisiteFailure(err)
-		wizard.remotePreflightError = &failure
+		wizard.remotePreflightError = failure
 	} else {
 		checked := repositories
 		wizard.remoteRepositories = &checked
@@ -788,10 +787,10 @@ func (wizard *NewWizard) applyRemotePreflight(repositories []RemoteRepositoryPre
 	wizard.form.Focus(WizardControlSubmit)
 }
 
-// prerequisiteFailure is what the new-session wizard says about a check
+// PrerequisiteFailure is what the new-session wizard says about a check
 // before the launch that err ended: the daemon's refusal as it wrote it,
 // which tells the person what to change, or the check that failed.
-func prerequisiteFailure(err error) string {
+func PrerequisiteFailure(err error) string {
 	if refusal, refused := client.RefusalText(err); refused {
 		return refusal
 	}

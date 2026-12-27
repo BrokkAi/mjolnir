@@ -1507,12 +1507,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			return
 		}
 		if update.err != nil {
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, update.err)
+			failure := tui.PrerequisiteFailure(update.err)
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, &failure)
 			return
 		}
 		switch outcome := update.outcome.(type) {
 		case remotePreflightOutcomeRepair:
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, l10n.Errorf("Git tracking needs repair"))
+			failure := tui.PrerequisiteFailure(l10n.Errorf("Git tracking needs repair"))
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, &failure)
 			if create, ok := update.launch.(tui.DashboardActionCreateSession); ok {
 				c.dashboard.ShowRemoteRepairConfirmation(
 					create.BundleID,
@@ -1536,7 +1538,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.ClearNotice(update.notice)
 		if update.err != nil {
 			if update.generation != nil {
-				c.dashboard.ApplyRemoteSessionPreflight(*update.generation, nil, update.err)
+				failure := tui.PrerequisiteFailure(update.err)
+				c.dashboard.ApplyRemoteSessionPreflight(*update.generation, nil, &failure)
 			}
 			c.dashboard.ShowRemoteRepairFailure(update.err.Error(), update.retry)
 			return
@@ -2142,11 +2145,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		switch {
 		case update.err != nil:
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, update.err)
 			failure, refused := client.RefusalText(update.err)
 			if !refused {
 				failure = l10n.F("Could not check attached directories: %s", update.err.Error())
 			}
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, &failure)
 			c.dashboard.FailResumePreflight(failure)
 		case update.failure != nil:
 			c.dashboard.ApplySessionMountPreflightFailure(update.failure.First, update.failure.Second)

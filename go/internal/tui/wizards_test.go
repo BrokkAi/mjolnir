@@ -534,7 +534,7 @@ func TestPendingCreationPreflightKeepsBackAndCancelLiveAndIgnoresLateResults(t *
 		dashboard.BeginRemoteSessionPreflight(generation)
 		projectWizard(dashboard).form.Focus(control)
 		readyKey(dashboard, key(tea.KeyEnter))
-		dashboard.ApplyRemoteSessionPreflight(generation, nil, errors.New("late failure"))
+		dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("late failure"))
 		switch control {
 		case WizardControlBack:
 			wizard := projectWizard(dashboard)
@@ -576,7 +576,7 @@ func TestIsolatedCreationRunsOneCheckAtATimeAndRetriesAfterFailure(t *testing.T)
 	wzAction(t, readyKey(dashboard, key(tea.KeyEnter)), DashboardActionNone{})
 
 	generation := dashboard.SessionPreflightGeneration()
-	dashboard.ApplyRemoteSessionPreflight(generation, nil, errors.New("remote unavailable"))
+	dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("remote unavailable"))
 	if check, ok := dashboard.TakePrerequisiteCheck(); ok {
 		t.Fatalf("a failed check waits for Retry: %s", wzDebug(check))
 	}
@@ -632,7 +632,8 @@ func TestACreationCheckTheDaemonRefusedIsShownAsTheDaemonWroteIt(t *testing.T) {
 			if check, ok := dashboard.TakePrerequisiteCheck(); !ok || !isPreflightCreateSession(check) {
 				t.Fatalf("the review did not ask for its creation check: %s", wzDebug(check))
 			}
-			dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), nil, answered)
+			failure := PrerequisiteFailure(answered)
+			dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), nil, &failure)
 			terminal := newWizardsTerminal(200, 30)
 			terminal.draw(dashboard)
 			review := wzModalText(terminal.lines(), "New session")

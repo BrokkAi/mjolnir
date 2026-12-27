@@ -274,7 +274,7 @@ func TestNewSessionMuseCodeConflictAfterTheCheckBlocksCreate(t *testing.T) {
 		assertMuseAllowed(t, dashboard)
 		generation := dashboard.SessionPreflightGeneration()
 		if failed {
-			dashboard.ApplyRemoteSessionPreflight(generation, nil, errors.New("remote unavailable"))
+			dashboard.ApplyRemoteSessionPreflight(generation, nil, wzPtr("remote unavailable"))
 			wzContains(t, museReviewText(dashboard), "Retry")
 		} else {
 			dashboard.ApplyRemoteSessionPreflight(generation, wzRemoteHel(), nil)
