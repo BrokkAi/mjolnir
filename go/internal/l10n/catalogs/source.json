@@ -27861,11 +27861,6 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
-    "resolving project for %s": {
-      "in": [
-        "internal/cli/dashboard_io_spawn.go"
-      ]
-    },
     "resolving provider": {
       "in": [
         "internal/tui/render_quota_pools.go"

@@ -5942,7 +5942,6 @@
     "reset due, awaiting reading": "réinitialisation due, relevé en attente",
     "resolve recipe path: %w": "résoudre le chemin de la recette: %w",
     "resolving attached directory": "résolution du répertoire attaché",
-    "resolving project for %s": "résolution du projet pour %s",
     "resolving provider": "résolution du fournisseur",
     "resolving session repositories": "résolution des dépôts de la session",
     "resolving setup path": "résolution du chemin de configuration",
