@@ -321,7 +321,7 @@ func TestFinalLaunchRefusalKeepsItsKindThroughStartupCleanup(t *testing.T) {
 	requireNoRetry(core.SessionStateStartupCleanup)
 
 	requireNoError(t, store.WorkerTestScope(ctx, sessionID, func(ctx context.Context) error {
-		return controller.CleanupFailedStartupControlled(ctx, sessionID, &durableStateAtCleanup{sessionID: sessionID})
+		return controller.CleanupFailedStartupControlled(ctx, sessionID, &durableStateAtCleanup{sessionID: sessionID}, nil)
 	}))
 	requireNoRetry(core.SessionStateError)
 }

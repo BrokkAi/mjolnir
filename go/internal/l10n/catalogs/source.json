@@ -7587,11 +7587,6 @@
         "internal/cli/dashboard_io.go"
       ]
     },
-    "Could not reload completed operation: %s": {
-      "in": [
-        "internal/cli/dashboard_io.go"
-      ]
-    },
     "Could not remember this conversation: %s": {
       "in": [
         "internal/cli/dashboard_io.go"

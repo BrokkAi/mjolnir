@@ -1165,8 +1165,8 @@ func stageMode0600File(executor core.CommandExecutor, host *core.TargetsTargetLo
 // them for retry if a host was unreachable. A caller that retries passes
 // failures, so that each distinct one is a warning only once.
 func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.GrantedMoveKey, candidateTargets []*core.TargetsTargetLocator, executor core.CommandExecutor, failures *core.FailureLog) []core.GrantedMoveKey {
-	report := func(key *core.GrantedMoveKey, message, failure string, attributes ...any) {
-		level := failures.Level(strings.Join([]string{message, key.Host, key.Comment, failure}, "\n"))
+	report := func(key *core.GrantedMoveKey, message string, failure error, attributes ...any) {
+		level := failures.Level(fmt.Errorf("%s\n%s\n%s: %w", message, key.Host, key.Comment, failure))
 		attributes = append([]any{"operation_id", operationID, "host", key.Host}, attributes...)
 		slog.Log(context.Background(), level, message, attributes...) //nolint:sloglint // the callers pass constants
 	}
@@ -1176,7 +1176,7 @@ func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.Gr
 		// below can be another machine with the same name.
 		terminated, err := sshTargetEc2Terminated(key.SSHTarget)
 		if err != nil {
-			report(&key, "could not check whether the host of a Move SSH grant is terminated; treating it as running", err.Error(), "error", err)
+			report(&key, "could not check whether the host of a Move SSH grant is terminated; treating it as running", err, "error", err)
 		}
 		if terminated {
 			// The grant and its files ended with the instance, and another
@@ -1199,7 +1199,7 @@ func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.Gr
 		}
 		if host == nil {
 			if key.AuthorizedKeysPath != nil || key.WorkerBin != nil {
-				report(&key, "cannot resolve the host for a pending Move SSH grant", "cannot resolve the host")
+				report(&key, "cannot resolve the host for a pending Move SSH grant", errors.New("cannot resolve the host"))
 				remaining = append(remaining, key)
 			} else {
 				CleanupLocalMoveKeyFiles([]core.GrantedMoveKey{key})
@@ -1226,11 +1226,11 @@ func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.Gr
 			switch {
 			case err != nil:
 				ok = false
-				report(&key, "failed to revoke temporary Move authorized_keys entry during recovery", err.Error(), "error", err)
+				report(&key, "failed to revoke temporary Move authorized_keys entry during recovery", err, "error", err)
 			case output.Status != 0:
 				ok = false
 				stderr := strings.TrimSpace(core.LossyUTF8(output.Stderr))
-				report(&key, "failed to revoke temporary Move authorized_keys entry during recovery", stderr, "status", output.Status, "stderr", stderr)
+				report(&key, "failed to revoke temporary Move authorized_keys entry during recovery", errors.New(stderr), "status", output.Status, "stderr", stderr)
 			}
 		}
 		stageFiles := []string{}
@@ -1248,11 +1248,11 @@ func cleanupInterruptedMoveCredentials(operationID string, grantedKeys []core.Gr
 			switch {
 			case err != nil:
 				ok = false
-				report(&key, "failed to remove temporary Move SSH files during recovery", err.Error(), "error", err)
+				report(&key, "failed to remove temporary Move SSH files during recovery", err, "error", err)
 			case output.Status != 0:
 				ok = false
 				stderr := strings.TrimSpace(core.LossyUTF8(output.Stderr))
-				report(&key, "failed to remove temporary Move SSH files during recovery", stderr, "status", output.Status, "stderr", stderr)
+				report(&key, "failed to remove temporary Move SSH files during recovery", errors.New(stderr), "status", output.Status, "stderr", stderr)
 			}
 		}
 		if !ok {

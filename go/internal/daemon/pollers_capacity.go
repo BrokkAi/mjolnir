@@ -282,7 +282,7 @@ func (s *capacityProbeState) settle(target core.DeploymentCapacityTarget, genera
 		outage.instances = instances
 	}
 	text := err.Error()
-	slog.Log(context.Background(), outage.log.Level(text), "capacity probe failed", "target_id", target.ID, "error", text,
+	slog.Log(context.Background(), outage.log.Level(err), "capacity probe failed", "target_id", target.ID, "error", text,
 		"retry_in_ms", uint64(time.Duration(outage.skipRounds+1)*CapacityPollInterval/time.Millisecond))
 }
 
@@ -333,7 +333,7 @@ func (s *capacityProbeState) settleFreeSpace(target *core.DeploymentCapacityTarg
 		return
 	}
 	text := errorChainText(err)
-	slog.Log(context.Background(), outage.log.Level(text), "free-space probe failed", append([]any{"target_id", target.ID, "error", text,
+	slog.Log(context.Background(), outage.log.Level(err), "free-space probe failed", append([]any{"target_id", target.ID, "error", text,
 		"retry_in_ms", uint64(time.Duration(outage.skipRounds+1) * CapacityPollInterval / time.Millisecond)}, connection...)...)
 }
 
