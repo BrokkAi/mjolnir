@@ -77,6 +77,10 @@ type WorkerRecoveryOutcome struct {
 	TargetMissing string
 	// WorkspaceMissing is the missing directory of the WorkspaceMissing kind.
 	WorkspaceMissing string
+	// RecoveryCopy is whether the session of the WorkspaceMissing kind had a
+	// recovery copy when recovery read its record. When the daemon records the
+	// loss, the same fact makes the session Error rather than Lost.
+	RecoveryCopy bool
 	// Host is the host of the StorageFull kind. The target's disk is full.
 	// Nothing was restarted: a restart writes to the target, and a worker
 	// started there would stop again at once.
@@ -419,6 +423,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	}
 	var observedState *core.SessionState
 	var observedRevision string
+	recoveryCopy := false
 	if sessionID != nil {
 		id := *sessionID
 		session, err := store.ReadDurableSessionRecord(id)
@@ -438,6 +443,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		}
 		state := session.State
 		observedState, observedRevision = &state, session.UpdatedAt
+		recoveryCopy = session.HasRecoveryCopy()
 	}
 	// A failed Move can leave this actor with a plan from before recovery.
 	// Never overwrite the durable checkpoint-only launch with that old plan.
@@ -517,7 +523,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	output := outputs[len(outputs)-1]
 	liveness := strings.TrimSpace(core.LossyUTF8(output.Stdout))
 	if sessionID != nil {
-		outcome, err := resumeRecoveryLaunch(ctx, &plan, *sessionID, executor, liveness, staged)
+		outcome, err := resumeRecoveryLaunch(ctx, &plan, *sessionID, executor, liveness, staged, recoveryCopy)
 		if err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
@@ -545,7 +551,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		if full, forbidden := storageForbidsRestart(&plan); forbidden {
 			return full, nil
 		}
-		if missing, err := workspaceMissing(executor, &plan); err != nil {
+		if missing, err := workspaceMissing(executor, &plan, recoveryCopy); err != nil {
 			return WorkerRecoveryOutcome{}, err
 		} else if missing != nil {
 			return *missing, nil
@@ -584,7 +590,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			}
 			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindHarnessStartupFailed}, nil
 		}
-		if missing, err := workspaceMissing(executor, &plan); err != nil {
+		if missing, err := workspaceMissing(executor, &plan, recoveryCopy); err != nil {
 			return WorkerRecoveryOutcome{}, err
 		} else if missing != nil {
 			return *missing, nil
@@ -611,7 +617,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 
 // resumeRecoveryLaunch continues a dispatch whose acknowledgement was lost
 // with the daemon. The target record, not the new permit's ID, owns the boot.
-func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, liveness string, staged *workerstaging.PreparedWorkerBinary) (*WorkerRecoveryOutcome, error) {
+func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, liveness string, staged *workerstaging.PreparedWorkerBinary, recoveryCopy bool) (*WorkerRecoveryOutcome, error) {
 	intent, err := store.LoadWorkerRestart(sessionID)
 	if err != nil || intent == nil || !reflect.DeepEqual(intent.Target, plan.SourceTarget) {
 		return nil, err
@@ -715,7 +721,7 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 			if full, forbidden := storageForbidsRestart(plan); forbidden {
 				return &full, nil
 			}
-			if missing, err := workspaceMissing(executor, plan); err != nil || missing != nil {
+			if missing, err := workspaceMissing(executor, plan, recoveryCopy); err != nil || missing != nil {
 				return missing, err
 			}
 			if err := owner.VerifyTarget(plan.SourceTarget); err != nil {
@@ -793,8 +799,9 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 
 // workspaceMissing is the WorkspaceMissing outcome when the plan's workspace
 // directory is gone from its target; nil when it is there or the plan has no
-// workspace.
-func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRecoveryPlan) (*WorkerRecoveryOutcome, error) {
+// workspace. recoveryCopy is SessionRecord.HasRecoveryCopy of the record
+// recovery read.
+func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRecoveryPlan, recoveryCopy bool) (*WorkerRecoveryOutcome, error) {
 	if plan.Workspace == nil {
 		return nil, nil
 	}
@@ -813,7 +820,7 @@ func workspaceMissing(executor core.CommandExecutor, plan *sessiontypes.WorkerRe
 	if exists {
 		return nil, nil
 	}
-	return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindWorkspaceMissing, WorkspaceMissing: plan.Workspace.Directory}, nil
+	return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindWorkspaceMissing, WorkspaceMissing: plan.Workspace.Directory, RecoveryCopy: recoveryCopy}, nil
 }
 
 // settleStartupFailure fails the session whose worker died before configuring

@@ -1967,8 +1967,16 @@ func (a *sessionActor) recoverWorker(cause error) {
 			// Every viewer reads the detail, and the daemon stores it as the
 			// session's error, so it names no path; this line keeps the path
 			// in the daemon log, which the trace it points to shows.
-			slog.Warn("worker working directory is missing; the session waits for Resume from its recovery archive", "session_id", id, "path", outcome.WorkspaceMissing)
-			detail = fmt.Sprintf("the worker working directory is missing; resume this session from its recovery archive to restore it, or run `%s` on the computer that runs Mjolnir to see which directory is missing", core.MjCommand("trace --session "+id))
+			slog.Warn("worker working directory is missing", "session_id", id, "path", outcome.WorkspaceMissing, "recovery_copy", outcome.RecoveryCopy)
+			trace := core.MjCommand("trace --session " + id)
+			if outcome.RecoveryCopy {
+				// Resume rebuilds a checkout Mjolnir manages when the copy holds
+				// its files, and refuses to recreate a directory the person
+				// attached. Resume checks the copy; this only reports it.
+				detail = fmt.Sprintf("the worker working directory is missing; the session has a recovery copy, so Resume can try to rebuild the directory from it; if you attached the directory yourself, restore it at its original path before you resume; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
+			} else {
+				detail = fmt.Sprintf("the worker working directory is missing, and the session has no recovery copy to rebuild it from; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
+			}
 		}
 		for _, pending := range a.finalPending {
 			pending.reply.Send(async.Result[FinalSyncReceipt]{Err: fmt.Errorf("the session's target is missing; %s", detail)})

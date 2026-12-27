@@ -175,7 +175,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				if tc.badPlacement {
 					selectedPlan.LaunchLocator.WorkerRoot = filepath.Join(root, "other")
 				}
-				outcome, err := resumeRecoveryLaunch(ctx, &selectedPlan, id, executor, tc.live, nil)
+				outcome, err := resumeRecoveryLaunch(ctx, &selectedPlan, id, executor, tc.live, nil, false)
 				if tc.badPlacement {
 					if err == nil {
 						return fmt.Errorf("expected placement refusal")
@@ -206,7 +206,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				paths := core.SessionStoragePathsOf(plan.SourceTarget, id, "", nil)
 				targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(paths.Host, 40<<30, 40<<30)}, uint64(time.Now().Unix())+1)
 				run(func(ctx context.Context) error {
-					outcome, err := resumeRecoveryLaunch(ctx, &plan, id, executor, tc.live, nil)
+					outcome, err := resumeRecoveryLaunch(ctx, &plan, id, executor, tc.live, nil, false)
 					if err != nil {
 						return err
 					}
@@ -218,7 +218,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 			}
 			if tc.wantStart == 1 {
 				run(func(ctx context.Context) error {
-					_, err := resumeRecoveryLaunch(ctx, &plan, id, executor, "alive", nil)
+					_, err := resumeRecoveryLaunch(ctx, &plan, id, executor, "alive", nil, false)
 					return err
 				})
 				if starts != 1 {

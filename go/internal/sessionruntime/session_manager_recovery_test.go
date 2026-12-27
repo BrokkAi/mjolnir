@@ -276,7 +276,7 @@ func TestWindowsRecoveryLeavesWorkspaceCheckToWorker(t *testing.T) {
 		Workspace:           &sessiontypes.WorkerWorkspace{Target: core.ManagedWorktreeTargetSsh{Destination: "windows.example"}, Directory: `C:\project`},
 	}
 	// The executor cannot reach this synthetic host; a command is a failure.
-	missing, err := workspaceMissing(core.ProcessExecutor{}, &plan)
+	missing, err := workspaceMissing(core.ProcessExecutor{}, &plan, false)
 	if err != nil || missing != nil {
 		t.Fatalf("Windows workspace precheck: %v, %v", missing, err)
 	}
