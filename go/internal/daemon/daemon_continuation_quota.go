@@ -235,29 +235,70 @@ func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, st
 	return resetAtMs, retryAtMs, notice
 }
 
-func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
+// messageReset is the reset the ended turn's text states. The provider's
+// diagnostic is read first and on its own, so a reply that mentions "reset"
+// or is too long to read does not hide it (#3236); otherwise the reply.
+func messageReset(snapshot *core.ManagedSessionSnapshot, observedMs int64) *accounts.StatedReset {
 	turn, found := continuationEndedTurn(snapshot)
 	if !found {
-		return "", false
+		return nil
 	}
-	reply := ""
-	transcript := snapshot.Materialized.Transcript
-	for i := len(transcript) - 1; i >= 0; i-- {
-		item := transcript[i]
-		if item.Position >= turn.CompletedOrdinal {
-			continue
-		}
-		if turn.StartPosition != nil && item.Position < *turn.StartPosition {
-			break
-		}
-		if agent, ok := item.Body.(core.TranscriptBodyAgent); ok && !agent.Streaming {
-			reply = core.MaterializedChunksText(agent.Chunks)
-			break
-		}
-	}
-	text := reply
 	if turn.Diagnostic != nil {
-		text = fmt.Sprintf("%s\nProvider error: %s", reply, turn.Diagnostic.Message)
+		// The reset is parsed from the sentence a person reads, so escape
+		// sequences and controls go first.
+		if stated := accounts.MessageReset(core.SanitizeTerminalText(turn.Diagnostic.Message), observedMs); stated != nil {
+			return stated
+		}
+	}
+	if text, ok := endedTurnReply(snapshot, turn); ok {
+		return accounts.MessageReset(text, observedMs)
+	}
+	return nil
+}
+
+// endedTurnReply is the text of the reply that last drew in the ended turn.
+//
+// The transcript joins every fragment of a message ID into the item where it
+// began, so a reply that began earlier can draw after a later one, and an
+// item's Seq advances with every chunk, drawing or not (#3149). The worker
+// records which reply last drew while the turn ran, and that reply is read
+// when it began in the turn and was not written after it ended. Otherwise,
+// or when the worker does not know (an older worker, an unnamed reply), the
+// newest reply to begin in the turn is read, blank or not, as before #3205. When it knows no reply drew, no
+// reply is read.
+func endedTurnReply(snapshot *core.ManagedSessionSnapshot, turn endedTurn) (string, bool) {
+	start := uint64(0)
+	if turn.StartPosition != nil {
+		start = *turn.StartPosition
+	}
+	named, known := liveReplyForCompletion(snapshot.Operational.Get(), start, turn.CompletedOrdinal)
+	text := ""
+	if named != "" || !known {
+		// Read every item: an item upserted after it left the trimmed window
+		// is appended out of position order.
+		// Choose by the items' metadata and decode at most two.
+		var drewLast, newest *core.TranscriptItem
+		for _, item := range snapshot.Materialized.Transcript {
+			if item.Position < start || item.Position >= turn.CompletedOrdinal {
+				continue
+			}
+			if agent, ok := item.Body.(core.TranscriptBodyAgent); !ok || agent.Streaming {
+				continue
+			}
+			// Its text after the turn ended cannot be told apart.
+			if named != "" && item.StableID == named && item.Seq() < turn.CompletedOrdinal {
+				drewLast = item
+			}
+			if newest == nil || item.Position > newest.Position {
+				newest = item
+			}
+		}
+		if drewLast != nil {
+			text = core.MaterializedChunksText(drewLast.Body.(core.TranscriptBodyAgent).Chunks)
+		}
+		if core.VisibleTextBlank(text) && newest != nil && newest != drewLast {
+			text = core.MaterializedChunksText(newest.Body.(core.TranscriptBodyAgent).Chunks)
+		}
 	}
 	// The transcript keeps the reply as written, but the reset is parsed from
 	// the sentence a person reads, so escape sequences and controls go first.
@@ -498,9 +539,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		}
 	}
 	if stated == nil {
-		if text, ok := message(snapshot); ok {
-			stated = accounts.MessageReset(text, completedAtMs)
-		}
+		stated = messageReset(snapshot, completedAtMs)
 	}
 	operational := snapshot.Operational.Get()
 	c := &operational.Continuation

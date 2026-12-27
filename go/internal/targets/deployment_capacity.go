@@ -84,8 +84,7 @@ func awsFleetID(targetID string) string { return "aws:" + targetID }
 // connectionIndex is the position in identity of template's SSH connection,
 // which it adds when the host has none for it yet.
 func connectionIndex(identity *core.HostCapacityIdentity, template core.TargetTemplate) int {
-	ssh := TemplateSSH(template)
-	connection := core.SshTargetFromSshConnection(&ssh)
+	connection := templateConnection(template)
 	position := slices.IndexFunc(identity.Connections, func(known core.HostCapacityConnection) bool {
 		return SSHTargetsEqual(known.SSH, connection)
 	})
@@ -94,6 +93,26 @@ func connectionIndex(identity *core.HostCapacityIdentity, template core.TargetTe
 		identity.Connections = append(identity.Connections, core.HostCapacityConnection{SSH: connection, Nitro: true})
 	}
 	return position
+}
+
+// ConnectionTargetIDs are the configured targets of host that reach it
+// through ssh, the connection connectionIndex gives each of them, sorted.
+func ConnectionTargetIDs(host *core.DeploymentCapacityTarget, config *core.Config, ssh core.SshTarget) []string {
+	ids := []string{}
+	for _, targetID := range host.TargetIDs {
+		if template, ok := config.Targets[targetID]; ok && SSHTargetsEqual(templateConnection(template), ssh) {
+			ids = append(ids, targetID)
+		}
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// templateConnection is the SSH connection template reaches its host
+// through.
+func templateConnection(template core.TargetTemplate) core.SshTarget {
+	ssh := TemplateSSH(template)
+	return core.SshTargetFromSshConnection(&ssh)
 }
 
 func hasActiveSession(activeRecords iter.Seq[*core.SessionRecord], targetID string) bool {

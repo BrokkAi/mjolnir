@@ -1696,6 +1696,7 @@ export interface MoveSessionRequest {
 
 /** `POST /api/v1/preflight/resume` request. */
 export interface PreflightResumeRequest {
+  profile_id?: string;
   session_id: string;
   target_id: string;
 }
@@ -1888,6 +1889,7 @@ export type CreateBundleRequest = (
 ) & { include_project?: boolean };
 
 export interface CreateBundleResponse {
+  notice?: string;
   bundle_id: string;
   project?: SavedProject;
 }

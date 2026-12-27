@@ -905,11 +905,15 @@ type ActionOutcomeAccepted struct {
 
 // NoticeIn is the notices in l's language, one per line, or nil for none.
 func (o ActionOutcomeAccepted) NoticeIn(l l10n.Localizer) *string {
-	if len(o.Notices) == 0 {
+	return noticesIn(o.Notices, l)
+}
+
+func noticesIn(notices []l10n.Message, l l10n.Localizer) *string {
+	if len(notices) == 0 {
 		return nil
 	}
-	lines := make([]string, 0, len(o.Notices))
-	for _, notice := range o.Notices {
+	lines := make([]string, 0, len(notices))
+	for _, notice := range notices {
 		lines = append(lines, notice.In(l))
 	}
 	joined := strings.Join(lines, "\n")
@@ -987,6 +991,8 @@ type ControllerRequest struct {
 
 // CreateBundleResponse answers a bundle creation.
 type CreateBundleResponse struct {
+	Notices  []l10n.Message     `json:"-"`
+	Notice   *string            `json:"notice,omitempty" serde:"default"`
 	BundleID string             `json:"bundle_id"`
 	Project  *core.SavedProject `json:"project,omitempty"`
 }

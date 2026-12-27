@@ -85,8 +85,8 @@ var (
 // launcher with a TokenFile follows core.BranchPushGithubCredentialEnv when a
 // branch push sets it; a credential-free one ignores it.
 type ghLauncherSettings struct {
-	// CredentialFree runs gh with no token and a new, empty configuration
-	// directory for each call. Otherwise gh gets the session's latest token from TokenFile.
+	// CredentialFree refuses every gh command (githubCLICredentialFreeWrapper).
+	// Otherwise gh gets the session's latest token from TokenFile.
 	CredentialFree bool   `json:"credential_free"`
 	TokenFile      string `json:"token_file,omitempty"`
 }
@@ -243,34 +243,9 @@ func (l *launcher) runGh(args []string) int {
 	marker, _ := l.env.get(core.BranchPushGithubCredentialEnv)
 	credential := core.BranchPushGithubCredential(marker)
 	if settings.CredentialFree || credential == core.BranchPushGithubNone {
-		if ghCommandReadsStoredLogin(args) {
-			l.say("mj: gh %s %s is not available: this session has no GitHub credentials\n", args[0], args[1])
-			return 1
-		}
-		l.env.unset("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
-		// A configuration directory of this call's own, so a login an earlier
-		// call wrote does not reach it (#3216). Windows has no directory that
-		// refuses writes even to an administrator, as the script launchers use
-		// (ghConfigWithoutCredentials). This launcher waits for gh and removes
-		// the directory when gh exits; a forced end of the launcher skips
-		// that, and the directory, which no later call reads, stays with the
-		// setup. A setup of a session with credentials written before #3200
-		// has no parent.
-		parent := filepath.Join(l.setup(), "gh-without-credentials")
-		if err := core.CreateOwnerOnlyDirectory(parent); err != nil {
-			return l.fail(err)
-		}
-		config, err := os.MkdirTemp(parent, "gh.")
-		if err != nil {
-			return l.fail(fmt.Errorf("create its configuration directory: %w", err))
-		}
-		defer func() {
-			if err := os.RemoveAll(config); err != nil {
-				l.say("mj: gh: could not remove its configuration directory: %v\n", err)
-			}
-		}()
-		l.env.set("GH_CONFIG_DIR", config)
-		l.env.set("GH_PROMPT_DISABLED", "1")
+		// githubCLICredentialFreeWrapper says why this runs no gh.
+		l.say("%s\n", ghWithoutCredentialsRefusal)
+		return 1
 	} else if credential == core.BranchPushGithubToken {
 		l.env.unset("GITHUB_TOKEN")
 	} else if credential == core.BranchPushGithubTargetLogin {
@@ -291,16 +266,6 @@ func (l *launcher) runGh(args []string) int {
 		return l.fail(err)
 	}
 	return l.exec(real, args)
-}
-
-// ghCommandReadsStoredLogin is whether args run a gh command that prints the
-// login stored in the operating system's keyring even when gh's configuration
-// directory is empty: `gh auth token` and `gh auth git-credential`. Every
-// other command asks the configuration which hosts are logged in first, and
-// an empty one answers none. githubCLICredentialFreeWrapper states the same
-// rule for the Unix script.
-func ghCommandReadsStoredLogin(args []string) bool {
-	return len(args) >= 2 && args[0] == "auth" && (args[1] == "token" || args[1] == "git-credential")
 }
 
 // runSlopcop is the `slopcop` launcher.

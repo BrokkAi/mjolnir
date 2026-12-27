@@ -840,7 +840,7 @@ func (d *DashboardState) newSessionLikeRequest(source *core.SessionRecord) (Dash
 
 // ApplyCreatedBundle installs the config with the new project and selects it in
 // the wizard whose request it answers.
-func (d *DashboardState) ApplyCreatedBundle(requestID uint64, config core.Config, bundleID string) {
+func (d *DashboardState) ApplyCreatedBundle(requestID uint64, config core.Config, bundleID string, notice *string) {
 	d.SetConfig(config)
 	d.answerProject(requestID, func(wizard *NewWizard) {
 		if _, ok := d.config.Get().Bundles[bundleID]; !ok {
@@ -852,6 +852,12 @@ func (d *DashboardState) ApplyCreatedBundle(requestID uint64, config core.Config
 		wizard.bundle = bundleID
 		if wizard.onProjectStep() {
 			wizard.step = WizardStepReview
+		}
+		// A notice from creation, such as removed credentials, says more than
+		// the selection does.
+		if notice != nil && *notice != "" {
+			d.notices.Set(*notice)
+			return
 		}
 		d.notices.Set(l10n.F("Selected project %s.", bundleID))
 	})

@@ -1981,7 +1981,7 @@ func (r *RuntimeState) resumeStartupCleanups(ctx, shutdown context.Context, imme
 				return r.startStartupCleanup(recoveryCtx, sessionID, retry)
 			})
 			if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, core.ErrOperationCancelled) && !attempt.Cancelled() && shutdown.Err() == nil {
-				slog.Log(ctx, failures.Level(err.Error()), "Windows startup cleanup preparation failed; retry in 30s", "session_id", sessionID, "error", err)
+				slog.Log(ctx, failures.Level(err), "Windows startup cleanup preparation failed; retry in 30s", "session_id", sessionID, "error", err)
 			}
 		})
 	}
@@ -2008,7 +2008,7 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 					return false, nil
 				}
 				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, core.NewShutdownOnly(&executor)); err != nil {
+				if err := loaded.CleanupFailedStartupControlled(ctx, sessionID, core.NewShutdownOnly(&executor), failures); err != nil {
 					reported.Store(errors.Is(err, core.ErrRetryScheduled))
 					return false, err
 				}
@@ -2037,7 +2037,7 @@ func (r *RuntimeState) startStartupCleanup(ctx context.Context, sessionID string
 			case checkErr != nil:
 				slog.Warn("could not check whether the failed startup cleanup remains pending", "session_id", sessionID, "error", errorChainText(err), "check_error", errorChainText(checkErr))
 			case pending:
-				slog.Log(context.Background(), failures.Level(errorChainText(err)), "failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
+				slog.Log(context.Background(), failures.Level(err), "failed startup cleanup remains pending; retry in 30s", "session_id", sessionID, "error", errorChainText(err))
 			}
 		}
 		state.removeCompletedLifecycle(completed)

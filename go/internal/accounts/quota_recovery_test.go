@@ -3,6 +3,7 @@
 package accounts
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -169,6 +170,30 @@ func TestMessageClockUsesNamedZoneAndRejectsDstAmbiguity(t *testing.T) {
 	spring := recoveryRFC3339(t, "2026-03-08T04:00:00Z").UnixMilli()
 	recoveryStatedIs(t, MessageReset("resets 2:30am (America/Chicago)", spring), nil, "a skipped clock")
 	recoveryStatedIs(t, MessageReset("resets 1pm (Invalid/Zone)", observed), nil, "an unknown zone")
+}
+
+// A "reset" that states no time, such as an agent's "I'll reset the test
+// fixture" or a quoted "git reset --hard", does not end the search for one
+// that does (#3236), and a word that only contains "reset" states nothing.
+func TestMessageResetReadsTheFirstMentionThatStatesATime(t *testing.T) {
+	observed := recoveryRFC3339(t, "2026-11-16T23:32:00Z").UnixMilli()
+	in40s := &StatedReset{At: observed/1000 + 40, Relative: true}
+	recoveryStatedIs(t, MessageReset("I'll reset the test fixture. Usage limit reached. Resets in 40s", observed),
+		in40s, "a mention earlier on the line")
+	recoveryStatedIs(t, MessageReset("git reset --hard\nTry again; resets at 2026-11-17T02:00:00Z", observed),
+		&StatedReset{At: recoveryRFC3339(t, "2026-11-17T02:00:00Z").Unix(), Relative: false}, "a mention on an earlier line")
+	recoveryStatedIs(t, MessageReset("Kelvin \u212a, İstanbul: reset ✓\n⚠ Quota reached. Resets in 40s.", observed),
+		in40s, "non-ASCII text before the mentions")
+	recoveryStatedIs(t, MessageReset("Resets in 40s.\nThe weekly limit resets in 2h.", observed), in40s, "the first statement")
+	recoveryStatedIs(t, MessageReset("git reset --hard; reset the fixture; resetting", observed), nil, "no statement")
+	recoveryStatedIs(t, MessageReset("I'll reset the fixture. Loaded preset: 10m.", observed), nil, "a word that contains reset")
+	// A statement fills the rest of its line, so a later mention on that
+	// line leaves the earlier one stating nothing.
+	recoveryStatedIs(t, MessageReset("I'll reset in 10m, resetting the fixture after the run.", observed), nil, "a later mention on the line")
+	recoveryStatedIs(t, MessageReset("I'll reset\nin 10m, resetting the fixture.", observed), nil, "a later mention on the next line")
+	recoveryStatedIs(t, MessageReset("Resets in 40s.\nResetting session.", observed), in40s, "a mention on the following line")
+	// Each mention is read up to the next, so many cost one pass.
+	recoveryStatedIs(t, MessageReset(strings.Repeat("reset ", 100_000)+"Resets in 40s", observed), in40s, "many mentions")
 }
 
 // Hard-won: #1555: Antigravity states a quota reset as a duration from the
