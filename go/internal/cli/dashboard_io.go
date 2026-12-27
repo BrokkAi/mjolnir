@@ -2403,9 +2403,6 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 }
 
 func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
-	// The snapshot is the dashboard's, whatever becomes of the operation's
-	// result below.
-	c.applyStoredMetadataRead(reloaded.read)
 	update, operation := reloaded.reload.update, reloaded.reload.operation
 	sessionID := update.sessionID
 	if operation != nil {
@@ -2427,6 +2424,9 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		takenAtStart = &registeredName
 	}
 	name := lifecycleNoticeName(&c.controller.State, sessionID, takenAtStart)
+	// A replaced operation returned above without applying its read, which
+	// may predate metadata the dashboard took since.
+	c.applyStoredMetadataRead(reloaded.read)
 	if failure := update.failure; failure != nil &&
 		(failure.kind == dashboardLifecycleObservationUnavailable || failure.kind == dashboardLifecycleAdmissionUnconfirmed) {
 		c.resolveProjectSources()

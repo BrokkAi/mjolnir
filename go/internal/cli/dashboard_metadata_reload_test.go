@@ -139,15 +139,17 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 	}
 }
 
-// A lifecycle result that a newer operation on the session replaced is not
-// reported, but the metadata read after it is the dashboard's all the same.
-func TestAReplacedLifecycleResultStillAppliesItsMetadata(t *testing.T) {
+// A lifecycle result that a newer operation on the session replaced is
+// dropped with the metadata read after it. That read can predate a
+// snapshot the dashboard took since, here after a container settings save,
+// which it must not replace.
+func TestAReplacedLifecycleResultDropsItsMetadata(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_METADATA_RELOAD_REPLACED") {
 		return
 	}
 	daemon := newMetadataStandIn(t)
+	daemon.mutations = map[string]string{"PUT /api/v1/sessions/session-1/container-settings": `{"preview":null}`}
 	c := noticeOperations()
-	c.controller.State.Sessions.Insert("session-1", core.SessionRecord{ID: "session-1", Title: "First"})
 	c.controller.State.MountHistory.Insert("project:local", []string{"/work/project"})
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
@@ -161,18 +163,24 @@ func TestAReplacedLifecycleResultStillAppliesItsMetadata(t *testing.T) {
 		t.Fatal("the suspension's end was superseded")
 	}
 	c.spawnLifecycleReload(reload)
-	read := daemon.nextRead(ctx, t)
-	c.beginLifecycleOperation("session-1", tui.SessionOperationKindDestroying)
-	snapshot := metadataSnapshot(1)
-	read.answer(t, snapshot)
+	lifecycleRead := daemon.nextRead(ctx, t)
+	// A container settings save and its read complete while the
+	// suspension's read is held.
+	check(t, applyDashboardAction(ctx, c, openContainerEditorAndSave(t, c.dashboard)))
 	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
-	wantPaths, _ := snapshot.MountHistory.Get("project:local")
-	wantSize, _ := snapshot.ContainerSizes.Get("local")
+	newer := metadataSnapshot(2)
+	daemon.nextRead(ctx, t).answer(t, newer)
+	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+	c.beginLifecycleOperation("session-1", tui.SessionOperationKindDestroying)
+	lifecycleRead.answer(t, metadataSnapshot(1))
+	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+	wantPaths, _ := newer.MountHistory.Get("project:local")
+	wantSize, _ := newer.ContainerSizes.Get("local")
 	if got, _ := c.controller.State.MountHistory.Get("project:local"); !slices.Equal(got, wantPaths) {
-		t.Errorf("mount history %v, want %v", got, wantPaths)
+		t.Errorf("mount history %v, want the save's %v", got, wantPaths)
 	}
 	if got, _ := c.controller.State.ContainerSizes.Get("local"); got != wantSize {
-		t.Errorf("container size %v, want %v", got, wantSize)
+		t.Errorf("container size %v, want the save's %v", got, wantSize)
 	}
 	if notice, _ := c.dashboard.Notice(); strings.Contains(notice, "Suspended") {
 		t.Errorf("the replaced suspension was reported: %q", notice)
