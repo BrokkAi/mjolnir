@@ -425,6 +425,10 @@ type workerCommandSubagentMcp struct {
 	reviewServer bool
 }
 
+type workerCommandGitStatusStops struct{ repository string }
+
+func (workerCommandGitStatusStops) isWorkerCommand() {}
+
 // workerCommandDiff summarizes changes or prints a patch for selected paths
 // in a session checkout.
 type workerCommandDiff struct {
@@ -1523,6 +1527,17 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			SubtleSubagents:      command.subtleSubagents,
 			OrchestratorsEnabled: false,
 		})
+	case workerCommandGitStatusStops:
+		names, err := checkpoint.GitStatusStops(checkpoint.SystemGit{}, command.repository)
+		if err != nil {
+			return err
+		}
+		var data []byte
+		for _, name := range names {
+			data = append(data, name...)
+			data = append(data, 0)
+		}
+		return writeStdout(data)
 	case workerCommandDiff:
 		if command.base == nil && command.sessionID != nil {
 			base, failure := checkpoint.SessionLaunchBase(checkpoint.SystemGit{}, command.repository, *command.sessionID)

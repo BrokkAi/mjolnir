@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/buildcache"
-	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/mjimport"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -147,7 +146,10 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 		branch := checkoutGitFailure(&output)
 		var stopped []string
 		if output.Status == 128 && branch != notAGitCheckout {
-			stopped = stoppedSubmodules(executor, &backend, sessionID, cwd)
+			stopped, err = gitStatusStops(executor, &backend, sessionID, cwd)
+			if err != nil {
+				slog.Debug("could not ask git where its status stopped", "session_id", sessionID, "error", err)
+			}
 		}
 		if len(stopped) != 0 {
 			noun := "submodule"
@@ -181,127 +183,33 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 	return core.ParseGitStatus(cwd, status, numstat), nil
 }
 
-// stoppedSubmodules names, by path from the top of the repository that
-// holds cwd, the submodules at which a `git status` there stopped with 128,
-// or none when it stopped elsewhere or the answer is not known. Git stops at
-// a submodule whose .git file it cannot open, whose Git directory it cannot
-// find, or whose HEAD it reads from a packed-refs it cannot read (#3107), and
-// its message can carry a path of the target's. Rather than predict that,
-// Git is asked (submoduleProbe.level). Only a failed status costs these
-// commands. They only refine Git's message, so one that cannot run leaves
-// the message as it is.
-func stoppedSubmodules(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, cwd string) []string {
-	top, ok, err := gitPath(executor, backend, sessionID, cwd, nil, "--show-toplevel")
-	if err == nil && ok {
-		probe := submoduleProbe{executor: executor, backend: backend, sessionID: sessionID, top: top, visited: map[string]bool{}}
-		var stopped []string
-		if stopped, _, err = probe.level(nil); err == nil {
-			return stopped
-		}
-	}
+// gitStatusStops asks the session's installed worker which submodules, by
+// path from the repository top, stopped a `git status` of cwd with 128
+// (checkpoint.GitStatusStops). It runs on the target, so the answer costs
+// one command whatever the number of submodules. An error, including an
+// older worker that lacks the command or a malformed answer, leaves Git's
+// message as it is.
+func gitStatusStops(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, cwd string) ([]string, error) {
+	command, err := targets.OperationsFor(backend, nil).InstalledWorkerCommand(sessionID, []string{"git-status-stops", "--repository", cwd}, "find the submodule git status stops at")
 	if err != nil {
-		slog.Debug("could not ask git where its status stopped", "session_id", sessionID, "error", err)
+		return nil, err
 	}
-	return nil
-}
-
-const submoduleProbePurpose = "find the submodule git status stops at"
-
-// gitPath is the absolute path `git rev-parse --path-format=absolute <what>`
-// prints in the repository at prefix below directory, and whether Git
-// printed one. Only the line's end is removed: a folder's name can end in
-// a newline.
-func gitPath(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, directory string, prefix []string, what string) (string, bool, error) {
-	output, err := checkoutGit(executor, backend, sessionID, directory, append(slices.Clip(prefix), "rev-parse", "--path-format=absolute", what), submoduleProbePurpose)
-	if err != nil || output.Status != 0 {
-		return "", false, err
-	}
-	return strings.TrimSuffix(strings.TrimSuffix(string(output.Stdout), "\n"), "\r"), true, nil
-}
-
-// submoduleProbe asks the repository at top, and the submodules below it,
-// where a status stops. visited holds each Git directory asked, so a
-// submodule that leads back to one is not asked again.
-type submoduleProbe struct {
-	executor  core.CommandExecutor
-	backend   *core.TargetsTargetLocator
-	sessionID string
-	top       string
-	visited   map[string]bool
-}
-
-// level asks the repository at the path within, from top (top itself when
-// within is empty), where its status stops. stopped names, by path from
-// that repository, the submodules where it does: a gitlink stops the
-// status when the status limited to it stops, and the deepest submodule
-// below it that stops is named, or the gitlink itself when Git cannot read
-// that submodule. Git can also stop at a tracked file, in an order of its
-// own, so the submodules are named only when the status of everything
-// except them finishes (#3170). unreadable is whether Git cannot read the
-// repository itself: its Git directory, its index, or what the status of
-// no entry reads, such as HEAD. Any other answer, including a repository
-// already asked, names none, and the stop is left to Git's message. err is
-// a command that could not run.
-func (p *submoduleProbe) level(within []string) (stopped []string, unreadable bool, err error) {
-	var at []string
-	for _, link := range within {
-		at = append(at, "-C", link)
-	}
-	run := func(args ...string) (int, []byte, error) {
-		output, err := checkoutGit(p.executor, p.backend, p.sessionID, p.top, slices.Concat(at, args), submoduleProbePurpose)
-		return output.Status, output.Stdout, err
-	}
-	gitDir, ok, err := gitPath(p.executor, p.backend, p.sessionID, p.top, at, "--git-dir")
-	if err != nil || !ok || p.visited[gitDir] {
-		return nil, err == nil && !ok, err
-	}
-	p.visited[gitDir] = true
-	status, listed, err := run("ls-files", "-v", "--stage", "-z")
-	if err != nil || status != 0 {
-		return nil, err == nil, err
-	}
-	gitlinks, err := checkpoint.ComparedGitlinks(listed, submoduleProbePurpose)
+	out, err := executor.Execute(&command)
 	if err != nil {
-		return nil, false, nil
+		return nil, err
 	}
-	compare := func(pathspecs ...string) (int, error) {
-		status, _, err := run(slices.Concat(core.StatusArgs[:], []string{"--"}, pathspecs)...)
-		return status, err
+	if out.Status != 0 {
+		return nil, fmt.Errorf("git-status-stops exited with status %d", out.Status)
 	}
-	if status, err := compare(":(literal).git"); err != nil || status != 0 {
-		return nil, err == nil && status == 128, err
+	if len(out.Stdout) == 0 {
+		return nil, nil
 	}
-	others := []string{":/"}
-	for _, raw := range gitlinks {
-		link := string(raw)
-		status, err := compare(":(literal)" + link)
-		if err != nil || status != 0 && status != 128 {
-			return nil, false, err
-		}
-		if status == 0 {
-			continue
-		}
-		below, inner, err := p.level(append(slices.Clip(within), link))
-		switch {
-		case err != nil:
-			return nil, false, err
-		case inner:
-			stopped = append(stopped, link)
-		case len(below) == 0:
-			return nil, false, nil
-		}
-		for _, name := range below {
-			stopped = append(stopped, link+"/"+name)
-		}
-		others = append(others, ":(exclude,literal)"+link)
+	records, ok := strings.CutSuffix(string(out.Stdout), "\x00")
+	names := strings.Split(records, "\x00")
+	if !ok || slices.Contains(names, "") {
+		return nil, errors.New("malformed git-status-stops output")
 	}
-	if len(stopped) == 0 {
-		return nil, false, nil
-	}
-	if status, err := compare(others...); err != nil || status != 0 {
-		return nil, false, err
-	}
-	return stopped, false, nil
+	return names, nil
 }
 
 func (c *Controller) ReconnectCommand(sessionID string) (core.CommandSpec, error) {
