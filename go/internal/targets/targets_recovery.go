@@ -173,7 +173,7 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 	case "podman":
 		exists = core.NewCommandSpec("sh", []string{
 			"-c",
-			podmanResourceExistsScript + fmt.Sprintf("podman_resource_exists container \"$1\" || exit\n[ \"$mj_state\" != removing ] || exit %d\n", core.ContainerExistsRemovalInterrupted),
+			resourceExistsScript + fmt.Sprintf("resource_exists podman container \"$1\" || exit\n[ \"$mj_state\" != removing ] || exit %d\n", core.ContainerExistsRemovalInterrupted),
 			"mj-podman-exists",
 			containerID,
 		}).
@@ -193,7 +193,7 @@ func containerRecoveryPlan(locator *core.TargetsTargetLocator, ownerID string) *
 	case "docker":
 		exists = core.NewCommandSpec("sh", []string{
 			"-c",
-			`docker container inspect "$1" >/dev/null 2>&1 && exit 0; docker info >/dev/null 2>&1 && exit 1; exit 125`,
+			resourceExistsScript + `resource_exists docker container "$1"`,
 			"mj-docker-exists",
 			containerID,
 		}).WithPurpose("check for Mjolnir Docker session container").

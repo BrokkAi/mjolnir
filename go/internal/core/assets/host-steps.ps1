@@ -193,8 +193,8 @@ function Undo-MjLaunch($Step) {
         if ($script:MjStatus -eq 0) {
             if ($identity -cne "true|$session") { Stop-MjStep 1 "refusing to remove foreign $engine container $container" }
             Invoke-MjChecked @($engine, 'rm', '--force', $container) discard
-        } else {
-            Invoke-MjChecked @($engine, 'info') discard
+        } elseif ((Test-MjResource $engine 'container' $container) -ne 'absent') {
+            Stop-MjStep 1 "could not determine whether $engine container $container exists"
         }
     } catch {
         if ($_.Exception.Message) { Write-MjError $_.Exception.Message }
@@ -208,8 +208,8 @@ function Undo-MjLaunch($Step) {
             if ($script:MjStatus -eq 0) {
                 if ($identity -cne "true|$session") { Stop-MjStep 1 "refusing to remove foreign $engine temporary volume $temporary" }
                 Invoke-MjChecked @($engine, 'volume', 'rm', '--force', $temporary) discard
-            } else {
-                Invoke-MjChecked @($engine, 'info') discard
+            } elseif ((Test-MjResource $engine 'volume' $temporary) -ne 'absent') {
+                Stop-MjStep 1 "could not determine whether $engine temporary volume $temporary exists"
             }
         }
     } catch {

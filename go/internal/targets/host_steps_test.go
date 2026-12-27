@@ -517,6 +517,7 @@ func TestDockerHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: name}
 	ours, foreign := "true|"+session, "true|someone-else"
 	full := map[string]string{"container-" + name: ours, "volume-" + temporary: ours}
+	refusedInspection := map[string]string{"FAKE_FAIL": "container inspect"}
 
 	launch := func(template *core.TargetsContainerTemplate) func(*testing.T) []core.CommandSpec {
 		return func(t *testing.T) []core.CommandSpec {
@@ -603,13 +604,66 @@ func TestDockerHostStepsDoWhatTheHostScriptsDoGolden(t *testing.T) {
 		{name: "absent", commands: absence},
 		{name: "absent with a container left", seed: map[string]string{"container-" + name: ours}, commands: absence},
 		{name: "absent with a volume left", seed: map[string]string{"volume-" + temporary: ours}, commands: absence},
+		// A refused inspection does not prove absence: an authorization plugin
+		// can refuse it while it allows a listing (#3312).
+		{name: "absent with a container left when inspection is refused", seed: map[string]string{"container-" + name: ours}, environment: refusedInspection, commands: absence},
+		{name: "absence unknown", environment: map[string]string{"FAKE_FAIL": "container ls"}, commands: absence},
+		{name: "absence unknown when volumes cannot be listed", environment: map[string]string{"FAKE_FAIL": "volume ls"}, commands: absence},
 		{name: "exists", seed: full, commands: exists},
+		{name: "exists when inspection is refused", seed: full, environment: refusedInspection, commands: exists},
 		{name: "does not exist", commands: exists},
+		{name: "existence unknown", environment: map[string]string{"FAKE_FAIL": "container ls"}, commands: exists},
 	}
 	checkHostStepsTranscript(t, scenarios, hostStepsTranscript{
 		golden:               "docker-host-steps",
 		tools:                map[string]string{"docker": fakeHostDocker},
 		compareEngineChanges: true,
+	})
+}
+
+// The Docker stop and close scripts inspect the container to read its owner.
+// When the engine refuses that inspection but answers a listing, the
+// container is still there and nothing may be reported stopped or removed
+// (#3312). The Windows forms never inspect, so only the scripts run here.
+func TestDockerScriptsDoNotReadARefusedInspectionAsAbsence(t *testing.T) {
+	const session = "018f9dd2-a3b4-7c8d-9000-123456789abc"
+	name := mustResourceName(t, session)
+	t.Setenv("HOME", t.TempDir())
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalDocker, ContainerID: name}
+	full := map[string]string{"container-" + name: "true|" + session, "volume-" + ContainerTemporaryVolumeName(name): "true|" + session}
+	refused := map[string]string{"FAKE_FAIL": "container inspect"}
+	scripts := func(plan func() ([]core.CommandSpec, error)) func(*testing.T) []core.CommandSpec {
+		return func(t *testing.T) []core.CommandSpec {
+			commands, err := plan()
+			if err != nil {
+				t.Fatal(err)
+			}
+			for index := range commands {
+				commands[index] = commands[index].WithWindowsHostSteps()
+			}
+			return commands
+		}
+	}
+	stop := scripts(func() ([]core.CommandSpec, error) {
+		plan, err := StopContainerPlan(locator, session)
+		if err != nil {
+			return nil, err
+		}
+		return plan.Commands, nil
+	})
+	closing := scripts(func() ([]core.CommandSpec, error) {
+		plan, err := ClosePlan(locator, session)
+		if err != nil {
+			return nil, err
+		}
+		return plan.CommandsWithoutStaging()
+	})
+	checkHostStepsTranscript(t, []hostStepsScenario{
+		{name: "stop", seed: full, environment: refused, commands: stop},
+		{name: "close", seed: full, environment: refused, commands: closing},
+	}, hostStepsTranscript{
+		golden: "docker-refused-inspection",
+		tools:  map[string]string{"docker": fakeHostDocker},
 	})
 }
 
