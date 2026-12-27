@@ -105,3 +105,48 @@ func TestALiveSessionsPathsAreMeasuredThroughItsOwnLogin(t *testing.T) {
 		})
 	}
 }
+
+// Two capacity entries (hosts written `alice@build` and `bob@build`) share the
+// clean host name `build`. A live session's route to it is probed once, by one
+// entry, with the common paths, its targets' paths and the session's own.
+func TestALiveRouteOfAHostTwoCapacityEntriesShareIsProbedOnce(t *testing.T) {
+	aliceTarget := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "alice@build"}}
+	bobTarget := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "bob@build"}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(aliceTarget)
+	session := core.SessionRecord{
+		ID:               "alice-live",
+		TargetTemplateID: "alice-target",
+		State:            core.SessionStateRunning,
+		Target:           core.TargetLocatorSshBare{Host: "alice@build", Workspace: "/srv/alice/ws/alice-live"},
+		TargetRuntime:    &runtime,
+	}
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{"alice-target": aliceTarget, "bob-target": bobTarget}
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+
+	hosts := DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+	var alice []core.CommandSpec
+	var identities []string
+	for _, entry := range hosts {
+		identities = append(identities, entry.StableIdentity.StorageConnections...)
+		for _, probe := range entry.StorageProbes {
+			if probe.SSHDestination != nil && *probe.SSHDestination == "alice@build" {
+				alice = append(alice, probe)
+			}
+		}
+	}
+	if len(alice) != 1 {
+		t.Fatalf("alice's route is probed %d times, want once", len(alice))
+	}
+	args := strings.Join(alice[0].Args, " ")
+	for _, want := range []string{core.RemoteWorkersDirectory + "/alice-live", "/srv/alice/ws/alice-live"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("the probe does not measure %s: %s", want, args)
+		}
+	}
+	if len(identities) != 2 {
+		t.Errorf("the entries name %d storage connections, want one for each route", len(identities))
+	}
+}

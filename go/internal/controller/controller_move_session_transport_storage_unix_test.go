@@ -134,7 +134,7 @@ func TestMoveIntoAFullContainerHoldsTheWholeHost(t *testing.T) {
 			bin := t.TempDir()
 			core.InstallScriptOnlyFake(bin, "podman", "shift 3\nexec \"$@\"\n")
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			targets.RecordSamples([]core.HostStorageSample{{Host: "destination", Filesystems: []core.FilesystemSpace{
+			targets.RecordSamples([]core.HostStorageSample{{Host: "destination", Connection: core.StorageConnectionOf(&core.SshTarget{Destination: "user@destination", SSHArgs: []string{}}), Filesystems: []core.FilesystemSpace{
 				{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: []string{"/var"}},
 			}}}, core.EpochSeconds())
 			source := transportSSHBare("user@source")
@@ -156,7 +156,8 @@ func TestMoveIntoAFullContainerHoldsTheWholeHost(t *testing.T) {
 func TestPullFromAContainerRecordsTheSourcesFullEngineStorage(t *testing.T) {
 	worker := installFullDiskFakes(t, "engine")
 	t.Setenv("FULL_DISK_ERROR", "open /srv/storage/exec: No space left on device")
-	targets.RecordSamples([]core.HostStorageSample{{Host: "source", Filesystems: []core.FilesystemSpace{
+	sourceConnection := core.StorageConnectionOf(&core.SshTarget{Destination: "user@source", SSHArgs: []string{}})
+	targets.RecordSamples([]core.HostStorageSample{{Host: "source", Connection: sourceConnection, Filesystems: []core.FilesystemSpace{
 		{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: []string{core.TemporaryDirectory}},
 		{Mount: "/srv", AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: []string{"/srv/storage"}},
 	}}}, core.EpochSeconds())
@@ -167,7 +168,7 @@ func TestPullFromAContainerRecordsTheSourcesFullEngineStorage(t *testing.T) {
 	if err := moveTransferRoutes["pull"](&source, &destination, fullDiskPeer(t, worker)); err == nil {
 		t.Fatal("the pull succeeded")
 	}
-	view, _ := targets.View("source", "")
+	view, _ := targets.View("source", sourceConnection)
 	if view.UnattributedNoSpace != nil {
 		t.Fatalf("the whole host is held: %q", *view.UnattributedNoSpace)
 	}

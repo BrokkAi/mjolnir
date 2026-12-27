@@ -26,8 +26,16 @@ const (
 	storageClone  = "/home/jonathan/Projects/app/.mj/clones/abc/restore.hel.zip"
 )
 
+// storageSample is the reading of the connection storageSshBare(host) writes
+// through.
 func storageSample(host string, rootFree, projectsFree uint64) []core.HostStorageSample {
-	return []core.HostStorageSample{TestStorageSample(host, rootFree, projectsFree)}
+	sample := TestStorageSample(host, rootFree, projectsFree)
+	sample.Connection = storageConnection(host)
+	return []core.HostStorageSample{sample}
+}
+
+func storageConnection(host string) string {
+	return core.StorageConnectionOf(storageSshBare(host).SSH)
 }
 
 func storageMustHaveRoom(t *testing.T, err error) {
@@ -90,7 +98,7 @@ func TestAFailedWriteMarksTheFilesystemItNamesUntilALaterMeasurement(t *testing.
 	RecordSamples(storageSample(host, 20<<30, 20<<30), now)
 	changes := Subscribe().Changed()
 
-	ObserveNoSpace(host, "", `scp: write remote "/home/jonathan/Projects/app/.mj/clones/abc/x": No space left on device`)
+	ObserveNoSpace(host, storageConnection(host), `scp: write remote "/home/jonathan/Projects/app/.mj/clones/abc/x": No space left on device`)
 	select {
 	case <-changes:
 	default:
@@ -146,7 +154,7 @@ func TestAFailureNamingNoPathHoldsTheHostUntilMeasured(t *testing.T) {
 	host := "unattributed-3260"
 	target := storageSshBare(host)
 	RecordSamples(storageSample(host, 20<<30, 20<<30), nowEpochSeconds())
-	ObserveNoSpace(host, "", "Error response from daemon: ENOSPC: no space left on device")
+	ObserveNoSpace(host, storageConnection(host), "Error response from daemon: ENOSPC: no space left on device")
 	if EnsureRoom(target, storageWorker, 0, "stage the worker") == nil {
 		t.Fatal("staging was allowed while the host is held")
 	}
@@ -164,6 +172,7 @@ func TestASessionIsDiskFullOnlyWhenOneOfItsOwnFilesystemsIs(t *testing.T) {
 	elsewhere := core.TargetLocatorSshBare{Host: host, Workspace: "/srv/work/abc"}
 	RecordSamples(storageSample(host, 40<<30, 0), nowEpochSeconds())
 	sessionPaths := core.SessionStoragePathsOf(session, "abc", "", nil)
+	sessionPaths.Connection = storageConnection(host)
 	_, problem, ok := WorkerRestartProblem(&sessionPaths)
 	if !ok {
 		t.Fatal("the session's full filesystem was not reported")
@@ -172,6 +181,7 @@ func TestASessionIsDiskFullOnlyWhenOneOfItsOwnFilesystemsIs(t *testing.T) {
 		t.Fatal(problem)
 	}
 	elsewherePaths := core.SessionStoragePathsOf(elsewhere, "abc", "", nil)
+	elsewherePaths.Connection = storageConnection(host)
 	if _, problem, ok := WorkerRestartProblem(&elsewherePaths); ok {
 		t.Fatalf("a session elsewhere is reported full: %s", problem)
 	}
@@ -253,7 +263,6 @@ func TestEachLoginToAHostKeepsItsOwnReading(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	const host = "two-connections"
 	alice, bob := core.StorageConnectionOf(&core.SshTarget{Destination: "alice@" + host}), core.StorageConnectionOf(&core.SshTarget{Destination: "bob@" + host})
-	connections := []string{alice, bob}
 	sample := func(connection, home string, filesystems ...core.FilesystemSpace) core.HostStorageSample {
 		return core.HostStorageSample{Host: host, Connection: connection, Home: &home, Filesystems: filesystems}
 	}
@@ -284,14 +293,14 @@ func TestEachLoginToAHostKeepsItsOwnReading(t *testing.T) {
 		}
 	}
 
-	RecordSourceSamples(host, connections, []core.HostStorageSample{bobReading(20 << 30), aliceReading(40 << 30)}, 100)
+	RecordSamples([]core.HostStorageSample{bobReading(20 << 30), aliceReading(40 << 30)}, 100)
 	expect("both answered", alice, "home=/home/alice\n/ 40G ok /home/alice/.cache/mjolnir,/tmp")
 	expect("both answered", bob, "home=/home/bob\n/ 30G ok /tmp\n/data 20G ok /data/bob")
 
 	// bob stops answering; a write to its filesystem fails, and alice's
 	// newer readings do not clear it.
 	ObserveNoSpaceAt(host, bob, new("/data/bob/x"), "No space left on device", 110)
-	RecordSourceSamples(host, connections, []core.HostStorageSample{aliceReading(39 << 30)}, 130)
+	RecordSamples([]core.HostStorageSample{aliceReading(39 << 30)}, 130)
 	expect("alice answered alone", alice, "home=/home/alice\n/ 39G ok /home/alice/.cache/mjolnir,/tmp")
 	expect("alice answered alone", bob, "home=/home/bob\n/ 30G ok /tmp\n/data 20G full /data/bob")
 	// A report of that failure that arrives late is still news to bob's
@@ -302,10 +311,11 @@ func TestEachLoginToAHostKeepsItsOwnReading(t *testing.T) {
 	expect("late reports", alice, "home=/home/alice\n/ 39G ok /home/alice/.cache/mjolnir,/tmp")
 	expect("late reports", bob, "home=/home/bob\n/ 30G ok /tmp\n/data 20G full /data/bob")
 
-	RecordSourceSamples(host, connections, []core.HostStorageSample{bobReading(20 << 30)}, 150)
+	RecordSamples([]core.HostStorageSample{bobReading(20 << 30)}, 150)
 	expect("bob answered again", bob, "home=/home/bob\n/ 30G ok /tmp\n/data 20G ok /data/bob")
 
-	RecordSourceSamples(host, []string{alice}, []core.HostStorageSample{aliceReading(38 << 30)}, 180)
+	RecordSamples([]core.HostStorageSample{aliceReading(38 << 30)}, 180)
+	PublishStoragePlan([]StoragePlanEntry{{ID: host, Keys: []StorageKey{{host, alice}}, Known: true}})
 	expect("bob left the host", alice, "home=/home/alice\n/ 38G ok /home/alice/.cache/mjolnir,/tmp")
 	expect("bob left the host", bob, "not measured")
 }
@@ -318,7 +328,7 @@ func TestARemovedLoginsFullDiskLeavesWhenNoOtherLoginAnswers(t *testing.T) {
 	const host = "removed-login"
 	home := "/home/alice"
 	alice, bob := core.StorageConnectionOf(&core.SshTarget{Destination: "alice@" + host}), core.StorageConnectionOf(&core.SshTarget{Destination: "bob@" + host})
-	RecordSourceSamples(host, []string{alice, bob}, []core.HostStorageSample{{
+	RecordSamples([]core.HostStorageSample{{
 		Host: host, Connection: alice, Home: &home,
 		Filesystems: []core.FilesystemSpace{{Mount: "/data", AvailableBytes: 1 << 20, TotalBytes: 100 << 30, Paths: []string{"/data/alice"}}},
 	}}, 100)
@@ -328,7 +338,7 @@ func TestARemovedLoginsFullDiskLeavesWhenNoOtherLoginAnswers(t *testing.T) {
 	}
 	changes := Subscribe().Changed()
 
-	RecordSourceSamples(host, []string{bob}, nil, 200)
+	PublishStoragePlan([]StoragePlanEntry{{ID: host, Keys: []StorageKey{{host, bob}}, Known: true}})
 	select {
 	case <-changes:
 	default:
@@ -369,7 +379,7 @@ func TestALoginsRelativePathsAreReadAgainstItsOwnHome(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	const host = "two-homes"
 	alice, bob := newSharedHostConnection("alice", host), newSharedHostConnection("bob", host)
-	RecordSourceSamples(host, []string{alice.connection, bob.connection}, []core.HostStorageSample{
+	RecordSamples([]core.HostStorageSample{
 		sharedHostSample(host, alice, "/home/alice",
 			core.FilesystemSpace{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 100 << 30, Paths: []string{"/home/alice/.local/share/hel/workers/a1", "/tmp"}}),
 		sharedHostSample(host, bob, "/srv/bob",
@@ -409,13 +419,12 @@ func TestALoginsDiskQuotaBindsOnlyThatLogin(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	const host = "two-quotas"
 	alice, bob := newSharedHostConnection("alice", host), newSharedHostConnection("bob", host)
-	connections := []string{alice.connection, bob.connection}
 	aliceSample := sharedHostSample(host, alice, "/home/alice",
 		core.FilesystemSpace{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 100 << 30, Paths: []string{"/home/alice/.cache/mjolnir", "/tmp"}})
 	bobSample := sharedHostSample(host, bob, "/home/bob",
 		core.FilesystemSpace{Mount: "/", AvailableBytes: 0, TotalBytes: 100 << 30, Paths: []string{"/home/bob/.cache/mjolnir", "/tmp"}, QuotaLimited: true})
 	now := nowEpochSeconds()
-	RecordSourceSamples(host, connections, []core.HostStorageSample{aliceSample, bobSample}, now)
+	RecordSamples([]core.HostStorageSample{aliceSample, bobSample}, now)
 
 	check := func(when string) {
 		t.Helper()
@@ -430,7 +439,7 @@ func TestALoginsDiskQuotaBindsOnlyThatLogin(t *testing.T) {
 		}
 	}
 	check("both answered")
-	RecordSourceSamples(host, connections, []core.HostStorageSample{aliceSample}, now+60)
+	RecordSamples([]core.HostStorageSample{aliceSample}, now+60)
 	check("alice answered alone")
 }
 
@@ -442,13 +451,12 @@ func TestAnUnplacedFailedWriteHoldsOnlyItsLoginUntilThatLoginIsMeasured(t *testi
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	const host = "two-holds"
 	alice, bob := newSharedHostConnection("alice", host), newSharedHostConnection("bob", host)
-	connections := []string{alice.connection, bob.connection}
 	sample := func(connection sharedHostConnection, user string) core.HostStorageSample {
 		return sharedHostSample(host, connection, "/home/"+user,
 			core.FilesystemSpace{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 100 << 30, Paths: []string{"/home/" + user, "/tmp"}})
 	}
 	now := nowEpochSeconds()
-	RecordSourceSamples(host, connections, []core.HostStorageSample{sample(alice, "alice"), sample(bob, "bob")}, now)
+	RecordSamples([]core.HostStorageSample{sample(alice, "alice"), sample(bob, "bob")}, now)
 
 	pull := core.NewCommandSpec("ssh", []string{"podman", "pull", "image"}).WithSSHSession(bob.locator.SSH, core.SshTrafficClassControl)
 	core.FinishedCommand(&pull, time.Now(), 125, nil, []byte("Error response from daemon: ENOSPC: no space left on device"))
@@ -460,11 +468,11 @@ func TestAnUnplacedFailedWriteHoldsOnlyItsLoginUntilThatLoginIsMeasured(t *testi
 	}
 
 	later := now + noSpaceHoldSeconds + 5
-	RecordSourceSamples(host, connections, []core.HostStorageSample{sample(alice, "alice")}, later)
+	RecordSamples([]core.HostStorageSample{sample(alice, "alice")}, later)
 	if EnsureRoom(bob.locator, "/tmp/upload", 0, "upload") == nil {
 		t.Error("alice's reading cleared bob's hold before bob's connection measured the host")
 	}
-	RecordSourceSamples(host, connections, []core.HostStorageSample{sample(bob, "bob")}, later)
+	RecordSamples([]core.HostStorageSample{sample(bob, "bob")}, later)
 	storageMustHaveRoom(t, EnsureRoom(bob.locator, "/tmp/upload", 0, "upload"))
 }
 
@@ -484,9 +492,8 @@ func TestTargetsThatDifferOnlyInTheirHostNameAreSeparateConnections(t *testing.T
 		return sharedHostSample(host, connection, "/home/alice",
 			core.FilesystemSpace{Mount: "/", AvailableBytes: free, TotalBytes: 100 << 30, Paths: []string{"/home/alice", "/tmp"}, QuotaLimited: quota})
 	}
-	connections := []string{first.connection, second.connection}
 	now := nowEpochSeconds()
-	RecordSourceSamples(host, connections, []core.HostStorageSample{sample(first, 40<<30, false), sample(second, 0, true)}, now)
+	RecordSamples([]core.HostStorageSample{sample(first, 40<<30, false), sample(second, 0, true)}, now)
 	if err := EnsureRoom(first.locator, "/tmp/upload", 0, "upload"); err != nil {
 		t.Errorf("the second route's quota refused a write through the first: %v", err)
 	}
@@ -501,10 +508,29 @@ func TestTargetsThatDifferOnlyInTheirHostNameAreSeparateConnections(t *testing.T
 		t.Fatal("the first route was not held after its write failed for lack of space")
 	}
 	later := now + noSpaceHoldSeconds + 5
-	RecordSourceSamples(host, connections, []core.HostStorageSample{sample(second, 0, true)}, later)
+	RecordSamples([]core.HostStorageSample{sample(second, 0, true)}, later)
 	if EnsureRoom(first.locator, "/tmp/upload", 0, "upload") == nil {
 		t.Error("the second route's reading cleared the first route's hold")
 	}
-	RecordSourceSamples(host, connections, []core.HostStorageSample{sample(first, 40<<30, false), sample(second, 0, true)}, later)
+	RecordSamples([]core.HostStorageSample{sample(first, 40<<30, false), sample(second, 0, true)}, later)
 	storageMustHaveRoom(t, EnsureRoom(first.locator, "/tmp/upload", 0, "upload"))
+}
+
+// A capacity entry whose probes are not known (it failed to plan) is not an
+// empty one: the board keeps what it had until a plan lists the entry's probes
+// again, and drops it only when a known plan no longer has it.
+func TestAnUnknownProbePlanKeepsItsEntriesAndAKnownOneRetiresThem(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	const host = "unknown-plan"
+	key := StorageKey{host, "c1"}
+	RecordSamples([]core.HostStorageSample{{Host: host, Connection: "c1", Filesystems: []core.FilesystemSpace{{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 100 << 30, Paths: []string{"/tmp"}}}}}, 100)
+	PublishStoragePlan([]StoragePlanEntry{{ID: "entry", Keys: []StorageKey{key}, Known: true}})
+	PublishStoragePlan([]StoragePlanEntry{{ID: "entry", Known: false}})
+	if _, known := View(host, "c1"); !known {
+		t.Fatal("a plan that could not name the entry's probes retired its readings")
+	}
+	PublishStoragePlan([]StoragePlanEntry{{ID: "entry", Known: true}})
+	if view, known := View(host, "c1"); known {
+		t.Fatalf("a known plan without the probe kept its reading: %+v", view)
+	}
 }

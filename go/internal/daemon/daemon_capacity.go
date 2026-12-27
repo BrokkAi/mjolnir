@@ -963,7 +963,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 	targets.InstallNoSpaceObserver()
 	detachReports := targets.AttachRefresh(fullHostReports)
 	projection := state.activeControllerProjection()
-	targetsTx.SendReplace(capacityProbeSet{targets: projection.DeploymentCapacityTargets(), refreshGeneration: 0})
+	publishProbePlan(targetsTx, projection.DeploymentCapacityTargets(), nil)
 	statesTx, statesRx := async.NewWatch(capacityReadings{})
 	feed := capacityFeed{
 		targets: targetsTx.Subscribe(),
@@ -1113,6 +1113,18 @@ func refreshProbeTargets(state *RuntimeState, targetsTx *async.WatchSender[capac
 		*states = kept
 		return true
 	})
+	publish := publishProbePlan(targetsTx, probeTargets, refreshGeneration)
+	if publish {
+		state.publishRevision()
+	}
+}
+
+// publishProbePlan is the one place the capacity service publishes its probe
+// plan: it tells the storage board which entries the plan measures, then
+// publishes the plan to the poller, under the publication's own lock so plans
+// reach the board in the order they reach the poller. It reports whether the
+// poller must reschedule, as opposed to only re-reading a changed input.
+func publishProbePlan(targetsTx *async.WatchSender[capacityProbeSet], probeTargets []core.DeploymentCapacityTarget, refreshGeneration *uint64) bool {
 	publish := refreshGeneration != nil
 	targetsTx.SendIfModified(func(current *capacityProbeSet) bool {
 		if refreshGeneration == nil && slices.EqualFunc(current.targets, probeTargets, func(a, b core.DeploymentCapacityTarget) bool { return reflect.DeepEqual(a, b) }) {
@@ -1123,11 +1135,10 @@ func refreshProbeTargets(state *RuntimeState, targetsTx *async.WatchSender[capac
 		if refreshGeneration != nil {
 			current.refreshGeneration = *refreshGeneration
 		}
+		targets.PublishStoragePlan(storagePlanOf(probeTargets))
 		return true
 	})
-	if publish {
-		state.publishRevision()
-	}
+	return publish
 }
 
 func targetsMatchScheduleIdentity(left []core.DeploymentCapacityTarget, right []core.DeploymentCapacityTarget) bool {

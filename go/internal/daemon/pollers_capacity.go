@@ -1191,25 +1191,34 @@ func localEC2InstanceType() (string, bool) {
 	return text, text != ""
 }
 
-// recordStorage gives the storage owner what update's probe measured. An SSH
-// host's connections each keep their own reading
-// (targets.RecordSourceSamples): one that did not answer keeps what it
-// measured before, and one that left the host is dropped even when no other
-// answered. This machine's and a fleet's samples are each machine's whole
-// reading.
+// recordStorage gives the storage owner what update's probe measured: each
+// sample replaces the reading of exactly its (host, connection). Which entries
+// exist is the published probe plan's to say (storagePlanOf), so a probe that
+// did not answer keeps what it measured before.
 func recordStorage(update *capacityPollUpdate) {
-	target := &update.target
-	if target.Kind != core.DeploymentCapacityKindHost || target.Local || len(target.StorageProbes) == 0 {
-		targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
-		return
+	targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
+}
+
+// storagePlanOf is the board entries targets' probes measure, one plan entry
+// for each capacity entry, named the way the probes name their own samples. A
+// capacity entry whose probes are not all known (it has none, or its plan
+// failed) is not Known: the board keeps the keys it had.
+func storagePlanOf(plan []core.DeploymentCapacityTarget) []targets.StoragePlanEntry {
+	entries := make([]targets.StoragePlanEntry, 0, len(plan))
+	for index := range plan {
+		target := &plan[index]
+		keys := []targets.StorageKey{}
+		if target.Local {
+			keys = append(keys, targets.StorageKey{Host: core.LocalStorageHost})
+		}
+		for _, probe := range slices.Concat(target.Probes, target.StorageProbes) {
+			if probe.SSHDestination != nil {
+				keys = append(keys, targets.StorageKey{Host: probeStorageHost(&probe), Connection: probe.StorageConnection()})
+			}
+		}
+		entries = append(entries, targets.StoragePlanEntry{ID: target.ID, Keys: keys, Known: target.ProbeError == nil && len(keys) != 0})
 	}
-	// Every probe, backed off or not, names a connection that measures the
-	// host; a subset that answered replaces only its own readings.
-	connections := make([]string, 0, len(target.StorageProbes))
-	for index := range target.StorageProbes {
-		connections = append(connections, target.StorageProbes[index].StorageConnection())
-	}
-	targets.RecordSourceSamples(probeStorageHost(&target.StorageProbes[0]), connections, update.Storage, update.StorageSampledAtEpochSeconds)
+	return entries
 }
 
 // The storage owner's name for the machine a probe ran on.

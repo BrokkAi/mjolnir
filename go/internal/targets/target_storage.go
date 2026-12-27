@@ -109,6 +109,9 @@ type board struct {
 	hostsMu sync.Mutex
 	// hosts is each host's entries by connection.
 	hosts map[string]map[string]*connectionEntry
+	// plan is the keys each capacity entry's published probes measure
+	// (PublishStoragePlan), by capacity entry ID.
+	plan map[string][]StorageKey
 	// publication is guarded by publicationMu; nil until a reader asks.
 	publicationMu sync.Mutex
 	publication   *core.SharedSnapshot[[]core.TargetStorageView]
@@ -235,106 +238,126 @@ func AttachRefresh(refresh *FullHostReports) (detach func()) {
 	}
 }
 
-// RecordSamples installs a measurement that is every connection of the hosts it
-// samples. Each sample replaces its connection's reading and supersedes the
-// full-disk failures it was taken after; a sampled host keeps no other connection.
+// RecordSamples installs what probes measured. Each sample replaces the
+// reading of exactly its (host, connection) and supersedes the full-disk
+// failures it was taken after; nothing else on the board changes. Which
+// entries the board keeps is the published probe plan's to say
+// (PublishStoragePlan).
 func RecordSamples(samples []core.HostStorageSample, sampledAt uint64) {
-	var plan []hostConnections
-	for index := range samples {
-		sample := &samples[index]
-		at := slices.IndexFunc(plan, func(known hostConnections) bool { return known.host == sample.Host })
-		if at < 0 {
-			plan = append(plan, hostConnections{host: sample.Host})
-			at = len(plan) - 1
-		}
-		if !slices.Contains(plan[at].connections, sample.Connection) {
-			plan[at].connections = append(plan[at].connections, sample.Connection)
-		}
-	}
-	recordHosts(plan, samples, sampledAt)
-}
-
-// RecordSourceSamples installs what connections, every connection that measures host,
-// measured of it: one sample from each that answered. Each replaces the
-// reading its connection took earlier, and supersedes the full-disk failures
-// that connection holds it was taken after. The host keeps the reading of a connection
-// that did not answer, and drops that of one connections no longer lists, even
-// when none answered.
-func RecordSourceSamples(host string, connections []string, samples []core.HostStorageSample, sampledAt uint64) {
-	// Never nil: an empty list drops every connection.
-	recordHosts([]hostConnections{{host: host, connections: append([]string{}, connections...)}}, samples, sampledAt)
-}
-
-// hostConnections is a host and the connections that measure it.
-type hostConnections struct {
-	host        string
-	connections []string
-}
-
-// recordHosts installs samples over each host's connections.
-func recordHosts(plan []hostConnections, samples []core.HostStorageSample, sampledAt uint64) {
 	b := currentBoard()
-	changed, touched := false, false
+	changed := false
 	func() {
 		b.hostsMu.Lock()
 		defer b.hostsMu.Unlock()
-		for _, host := range plan {
-			entries, known := b.hosts[host.host]
-			answers := map[string]*core.HostStorageSample{}
-			for index := range samples {
-				sample := &samples[index]
-				if sample.Host == host.host && slices.Contains(host.connections, sample.Connection) {
-					answers[sample.Connection] = sample
-				}
+		before := map[string][]core.TargetStorageView{}
+		for index := range samples {
+			host := samples[index].Host
+			if _, seen := before[host]; !seen {
+				before[host] = b.hostViewsLocked(host)
 			}
-			dropped := slices.ContainsFunc(slices.Collect(maps.Keys(entries)), func(connection string) bool { return !slices.Contains(host.connections, connection) })
-			if !known && len(answers) == 0 || len(answers) == 0 && !dropped {
-				// No connection answered or left.
-				continue
-			}
-			before := b.hostViewsLocked(host.host)
-			touched = true
+		}
+		for index := range samples {
+			sample := &samples[index]
+			entries := b.hosts[sample.Host]
 			if entries == nil {
 				entries = map[string]*connectionEntry{}
-				b.hosts[host.host] = entries
+				b.hosts[sample.Host] = entries
 			}
-			for connection := range entries {
-				if !slices.Contains(host.connections, connection) {
-					delete(entries, connection)
-				}
+			entry, ok := entries[sample.Connection]
+			if !ok {
+				entry = &connectionEntry{noSpace: map[string]noSpaceFailure{}}
+				entries[sample.Connection] = entry
 			}
-			for connection, sample := range answers {
-				entry, ok := entries[connection]
-				if !ok {
-					entry = &connectionEntry{noSpace: map[string]noSpaceFailure{}}
-					entries[connection] = entry
-				}
-				// A sample that names no home keeps the one the connection reported.
-				if sample.Home != nil {
-					home := *sample.Home
-					entry.home = &home
-				}
-				entry.filesystems = storageCloneFilesystems(sample.Filesystems)
-				measured := sampledAt
-				entry.sampledAt = &measured
-				entry.clearMeasuredHolds()
+			// A sample that names no home keeps the one the connection reported.
+			if sample.Home != nil {
+				home := *sample.Home
+				entry.home = &home
 			}
-			if len(entries) == 0 {
-				delete(b.hosts, host.host)
-			}
-			if !reflect.DeepEqual(before, b.hostViewsLocked(host.host)) {
+			entry.filesystems = storageCloneFilesystems(sample.Filesystems)
+			measured := sampledAt
+			entry.sampledAt = &measured
+			entry.clearMeasuredHolds()
+		}
+		for host, views := range before {
+			if !reflect.DeepEqual(views, b.hostViewsLocked(host)) {
 				changed = true
 			}
 		}
-		if touched {
-			b.publicationMu.Lock()
-			b.publication = nil
-			b.publicationMu.Unlock()
+		if len(samples) != 0 {
+			b.invalidatePublicationLocked()
 		}
 	}()
 	if changed {
 		b.changed()
 	}
+}
+
+// StorageKey names one entry of the board: a connection to a host.
+type StorageKey struct {
+	Host, Connection string
+}
+
+// StoragePlanEntry is what one capacity entry's published probes measure. Keys
+// are the (host, connection) pairs of its probes. An entry whose probes are
+// not known to be complete (it has none, or its plan failed) keeps the keys it
+// had before: no news is not an empty host.
+type StoragePlanEntry struct {
+	ID    string
+	Keys  []StorageKey
+	Known bool
+}
+
+// PublishStoragePlan is how the capacity service says which entries the board
+// has: those of the published probes, and this machine's. Every other entry
+// and its holds is dropped, even when no probe has answered since; a failed
+// write through a connection no probe lists is kept only until the next
+// plan. The service publishes each plan once, before its probes run.
+func PublishStoragePlan(entries []StoragePlanEntry) {
+	b := currentBoard()
+	changed := func() bool {
+		b.hostsMu.Lock()
+		defer b.hostsMu.Unlock()
+		next := map[string][]StorageKey{}
+		keep := map[StorageKey]struct{}{{Host: core.LocalStorageHost}: {}}
+		for _, entry := range entries {
+			members := slices.Clone(entry.Keys)
+			if !entry.Known {
+				members = append(members, b.plan[entry.ID]...)
+			}
+			next[entry.ID] = members
+			for _, key := range members {
+				keep[key] = struct{}{}
+			}
+		}
+		b.plan = next
+		dropped := false
+		for host, connections := range b.hosts {
+			for connection := range connections {
+				if _, kept := keep[StorageKey{host, connection}]; !kept {
+					delete(connections, connection)
+					dropped = true
+				}
+			}
+			if len(connections) == 0 {
+				delete(b.hosts, host)
+			}
+		}
+		if dropped {
+			b.invalidatePublicationLocked()
+		}
+		return dropped
+	}()
+	if changed {
+		b.changed()
+	}
+}
+
+// invalidatePublicationLocked makes the next ViewsSnapshot rebuild. The caller
+// holds hostsMu.
+func (b *board) invalidatePublicationLocked() {
+	b.publicationMu.Lock()
+	b.publication = nil
+	b.publicationMu.Unlock()
 }
 
 // hostViewsLocked is the verdict-relevant views of host's connections, without
@@ -359,13 +382,12 @@ func (b *board) connectionViewsLocked(host string) []core.TargetStorageView {
 	return views
 }
 
-// entryFor is the entry a write through (host, connection) lands on, chosen the
-// way every reader chooses (core.StorageViewFor), and whether the board has
-// one. Without it, the returned entry is a new one for (host, connection) that the
-// caller may add with attach. The caller holds hostsMu.
+// entryFor is the entry a write through exactly (host, connection) lands on,
+// and whether the board has one. Without it, the returned entry is a new one
+// for that key that the caller may add with attach. The caller holds hostsMu.
 func (b *board) entryFor(host, connection string) (entry *connectionEntry, attach func()) {
-	if picked := core.StorageViewFor(b.connectionViewsLocked(host), host, connection); picked != nil {
-		return b.hosts[host][picked.Connection], func() {}
+	if known := b.hosts[host][connection]; known != nil {
+		return known, func() {}
 	}
 	entry = &connectionEntry{noSpace: map[string]noSpaceFailure{}}
 	return entry, func() {
@@ -444,9 +466,7 @@ func ObserveNoSpaceOn(host, connection string, paths []string, detail string, at
 			entry.noSpace[mount] = noSpaceFailure{at: at, detail: detail}
 		}
 		changed := !reflect.DeepEqual(before, b.hostViewsLocked(host))
-		b.publicationMu.Lock()
-		b.publication = nil
-		b.publicationMu.Unlock()
+		b.invalidatePublicationLocked()
 		return false, changed
 	}()
 	if superseded {
@@ -460,17 +480,18 @@ func ObserveNoSpaceOn(host, connection string, paths []string, detail string, at
 	b.requestRefresh(host)
 }
 
-// View is what the board says about connection on host, if it has heard anything
-// that applies to it (core.StorageViewFor).
+// View is what the board says about exactly (host, connection), if it has
+// heard anything about it. A reader that may talk to an older daemon asks
+// core.StorageViewFor of the published views instead.
 func View(host, connection string) (core.TargetStorageView, bool) {
 	b := currentBoard()
 	b.hostsMu.Lock()
 	defer b.hostsMu.Unlock()
-	view := core.StorageViewFor(b.connectionViewsLocked(host), host, connection)
-	if view == nil {
+	entry := b.hosts[host][connection]
+	if entry == nil {
 		return core.TargetStorageView{}, false
 	}
-	return *view, true
+	return entry.view(host, connection), true
 }
 
 // Views is every host and connection the board knows, for publication.
