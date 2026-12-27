@@ -64,7 +64,8 @@ func TestLocalNetworkGitUnattended(t *testing.T) {
 				// Stop at the transport boundary. Run setup and config reads through real Git.
 				var network *core.CommandSpec
 				executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-					if slices.Contains(cmd.Args, tc.verb) {
+					// `ls-remote --get-url` only expands the URL.
+					if slices.Contains(cmd.Args, tc.verb) && !slices.Contains(cmd.Args, "--get-url") {
 						network = cmd
 						return core.CommandOutput{}, errors.New("intercepted network Git")
 					}

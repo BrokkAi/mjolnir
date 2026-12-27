@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -315,7 +314,7 @@ func (c *Controller) classifyProjectDirectory(targetID string, directory string,
 	switch template := target.(type) {
 	case core.TargetTemplateLocalBare:
 		info, err := os.Stat(directory)
-		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		if err != nil && !core.PathAbsent(err) {
 			return "", err
 		}
 		if err != nil || !info.IsDir() {
@@ -1466,6 +1465,14 @@ func planRawToWorkspaceFromOriginDelta(session *core.SessionRecord, archiveManif
 	return planRawToWorkspaceFromMetadata(session, &archiveManifest.Repositories[0].Metadata, config, executor)
 }
 
+// originlessRawRefusal answers a raw checkpoint that records no Git origin, so
+// nothing outside the checkout can rebuild it. It also answers after a
+// confirmed host loss, when the original target is gone, so it names no
+// target.
+func originlessRawRefusal() core.Refusal {
+	return core.RefusalPreconditionf("This raw session has no Git origin remote, so its checkout cannot move to another target.").Final()
+}
+
 func rawRecoveryBundleRefusal() core.Refusal {
 	return core.RefusalPreconditionf("This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.").Final()
 }
@@ -1477,13 +1484,13 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 		return rawToWorkspaceConversion{}, errors.New("raw recovery requires origin-delta or history-only metadata")
 	}
 	if metadata.Origin == "" {
-		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("This raw session has no Git origin remote and can only be resumed on its original target.").Final()
+		return rawToWorkspaceConversion{}, originlessRawRefusal()
 	}
 	if metadata.CheckoutSubdirectory != nil {
 		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("This session opens a subdirectory of its checkout. Only a whole checkout can move to an isolated target.").Final()
 	}
 	if err := core.ValidateNetworkURL(metadata.Origin); err != nil {
-		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("The archived origin is not a network Git URL. Resume this session on its original target.").Final().Wrap(fmt.Errorf("archived origin %s: %w", core.RustDebugString(metadata.Origin), err))
+		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("The archived origin is not a network Git URL, so this session's checkout cannot move to another target.").Final().Wrap(fmt.Errorf("archived origin %s: %w", core.RustDebugString(metadata.Origin), err))
 	}
 	// Older attached sessions may have neither an accepted project snapshot
 	// nor a reachable configured directory. The archive's network origin is
@@ -1723,15 +1730,16 @@ func rawConversionProject(session *core.SessionRecord, checkout core.Checkout, c
 // rawCheckoutRepository is the canonical repository behind a raw checkout:
 // the source repository of a managed checkout, or the repository of an
 // attached or borrowed directory. A repository that is missing, or a
-// directory that is no longer a Git repository, is refused; any other failure
-// to read it is not. Other checkouts have none.
+// directory that is no longer a Git repository, is refused without its path,
+// and not as final, since restoring it makes the same request work; any other
+// failure to read it is not refused. Other checkouts have none.
 func rawCheckoutRepository(checkout core.Checkout) (string, error) {
 	var path string
 	var missing core.Refusal
 	switch resolved := checkout.(type) {
 	case core.CheckoutManagedWorktree:
 		path = resolved.Worktree.SourceRepository
-		missing = core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.", path).Final()
+		missing = core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it")
 	case core.CheckoutAttached, core.CheckoutBorrowed:
 		directory, ok := checkout.ProjectDirectory()
 		if !ok {
@@ -1869,7 +1877,7 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	}
 	local, isLocal := acceptedIdentity.(core.RepositoryIdentityLocal)
 	if acceptedIdentity != sourceIdentity && !(isLocal && core.HostPathEqual(local.Root, sourceRepository)) {
-		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.", core.RustDebugString(repository.ID)).Final()
+		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, or choose a local bare target.", core.RustDebugString(repository.ID))
 	}
 	return newRawToWorkspaceConversion(checkoutPath, repository, *project, source, retire), nil
 }
@@ -2003,6 +2011,9 @@ func rawConversionPreviewWithCheckout(session *core.SessionRecord, conversion *r
 	if err := rejectDirtySubmodulesForMove(&git, checkoutPath); err != nil {
 		return core.RawConversionPreview{}, err
 	}
+	// A source read from the checkout is asked by remote name inside it. A
+	// configured GitHub source is no remote of the checkout and is asked by
+	// URL, as the new workspace clones it (#3191).
 	defaultBranch, err := conversion.source.DefaultBranch(executor)
 	if err != nil {
 		return core.RawConversionPreview{}, err
@@ -3399,22 +3410,10 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 	}
 	published := false
 	seedFromSource := true
-	if expectedObjectFormat, snapshot := cloneSeedModeSnapshotObjectFormat(mode); snapshot {
-		seedFromSource, err = targets.PathExistsOnManagedTarget(executor, checkout.Target, checkout.SourceRepository)
+	if objectFormat, snapshot := cloneSeedModeSnapshotObjectFormat(mode); snapshot {
+		seedFromSource, err = snapshotCloneSeedsFromSource(executor, checkout.Target, checkout.SourceRepository, objectFormat)
 		if err != nil {
 			return nil, err
-		}
-		if seedFromSource {
-			formatCommand := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				checkout.SourceRepository,
-				[]string{"rev-parse", "--show-object-format"},
-				"check source repository object format before seeding clone",
-			)
-			output, err := executor.Execute(&formatCommand)
-			seedFromSource = err == nil && output.Status == 0 &&
-				strings.TrimSpace(lossyText(output.Stdout)) == expectedObjectFormat
 		}
 	}
 	create := func() ([]string, error) {
@@ -3599,6 +3598,29 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 	return notices, nil
 }
 
+// snapshotCloneSeedsFromSource is whether the clone that restores a snapshot
+// of objectFormat is seeded from source, the project's checkout on target, and
+// so takes the checkout's local Git preferences (cloneLocalPreferences). The
+// resume preflight asks it too, to check the origin under the rules the
+// restore will apply. A checkout that is missing, of another object format or
+// that Git cannot read does not seed: the clone then comes from origin.
+func snapshotCloneSeedsFromSource(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, objectFormat string) (bool, error) {
+	exists, err := targets.PathExistsOnManagedTarget(executor, target, source)
+	if err != nil || !exists {
+		return false, err
+	}
+	formatCommand := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		source,
+		[]string{"rev-parse", "--show-object-format"},
+		"check source repository object format before seeding clone",
+	)
+	output, err := executor.Execute(&formatCommand)
+	return err == nil && output.Status == 0 &&
+		strings.TrimSpace(lossyText(output.Stdout)) == objectFormat, nil
+}
+
 // configuredOriginURL is the URL `repository` fetches origin from, as
 // configured rather than rewritten. A clone copies the source's local `url.*`
 // rewrites, which then give it the same fetch and push destinations, and a
@@ -3775,42 +3797,63 @@ func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWo
 	return nil
 }
 
-func copyCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
+// gitConfigEntry is one value of a Git configuration variable. key is spelled
+// as `git config --list` prints it: section and variable in lower case.
+type gitConfigEntry struct {
+	key   string
+	value string
+}
+
+// cloneLocalPreferences lists, in order, the entries of source's own
+// configuration file that a clone seeded from it copies (cloneLocalPreference).
+func cloneLocalPreferences(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string) ([]gitConfigEntry, error) {
 	listCommand := managedGitCommand(
 		core.SshTrafficClassControl,
-		checkout.Target,
-		checkout.SourceRepository,
+		target,
+		source,
 		[]string{"config", "--local", "--null", "--list"},
 		"read source Git preferences",
 	)
 	config, err := executor.Execute(&listCommand)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if config.Status != 0 {
-		return fmt.Errorf("read source Git preferences failed with status %d", config.Status)
+		return nil, fmt.Errorf("read source Git preferences failed with status %d", config.Status)
 	}
+	var entries []gitConfigEntry
 	for _, entry := range splitNonEmptyNUL(config.Stdout) {
 		split := slices.Index(entry, '\n')
 		if split < 0 {
-			return errors.New("source Git configuration contains a malformed entry")
+			return nil, errors.New("source Git configuration contains a malformed entry")
 		}
 		key, err := stringFromUTF8(entry[:split])
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !cloneLocalPreference(key) {
 			continue
 		}
 		value, err := stringFromUTF8(entry[split+1:])
 		if err != nil {
-			return err
+			return nil, err
 		}
+		entries = append(entries, gitConfigEntry{key: key, value: value})
+	}
+	return entries, nil
+}
+
+func copyCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
+	entries, err := cloneLocalPreferences(executor, checkout.Target, checkout.SourceRepository)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
 		add := managedGitCommand(
 			core.SshTrafficClassControl,
 			checkout.Target,
 			staging,
-			[]string{"config", "--local", "--add", key, value},
+			[]string{"config", "--local", "--add", entry.key, entry.value},
 			"preserve Git identity and local preferences",
 		)
 		if _, err := targets.ExecuteChecked(executor, add); err != nil {

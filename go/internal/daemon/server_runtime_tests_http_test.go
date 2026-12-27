@@ -598,6 +598,10 @@ func TestBundleCredentialNoticeHTTP(t *testing.T) {
 	if _, ok := response["Notices"]; ok {
 		t.Error("internal notices serialized")
 	}
+	// The web viewer shows the created bundle from this project alone.
+	if project, ok := response["project"].(map[string]any); !ok || project["bundle_id"] != response["bundle_id"] {
+		t.Errorf("project = %v, want the saved project of bundle %v", response["project"], response["bundle_id"])
+	}
 	if got, want := response["notice"], core.GitURLCredentialsRemoved().In(l10n.For("fr")); got != want {
 		t.Errorf("notice = %v, want %q", got, want)
 	}

@@ -159,6 +159,9 @@ type snapshotOrigin interface{ isSnapshotOrigin() }
 
 type snapshotOriginConfigured struct {
 	value string
+	// objectFormat is the snapshot's, which decides whether the restore
+	// seeds its clone from the project's checkout (snapshotCloneSeedsFromSource).
+	objectFormat string
 }
 
 type snapshotOriginRetained struct {
@@ -241,7 +244,7 @@ func (c *Controller) observeResume(ctx context.Context, session *core.SessionRec
 	if !resumeClassifiesEnvironment(session) || c.resumeLeavesHostToDaemon(session, targetID) {
 		return observationUnknown
 	}
-	if PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &c.Config) {
+	if core.PlacementNoLongerConfigured(session.Target, session.MachineID, &c.Config) {
 		return observationAbsent
 	}
 	terminated, err := SessionConfirmedTerminatedEc2(session)
@@ -853,7 +856,7 @@ func (c *Controller) preflightRepositorySourcesWithSource(sessionID string, targ
 			continue
 		}
 		if err := validateSnapshotOrigin(
-			snapshotOriginConfigured{value: *delta.OriginURL},
+			snapshotOriginConfigured{value: *delta.OriginURL, objectFormat: delta.ObjectFormat},
 			delta.Prerequisites,
 			checkout.ManagedWorktree(),
 			managedTarget(targetID),

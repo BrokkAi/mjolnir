@@ -6199,7 +6199,7 @@ func TestPlacementLossForwardMigration(t *testing.T) {
 		}
 		return record
 	}
-	if loaded := read(); loaded.PlacementLoss != "" || !loaded.HasLiveCheckout() {
+	if loaded := read(); loaded.PlacementLoss != "" || !loaded.HasLiveCheckout(&core.Config{}) {
 		t.Fatalf("the session saved before the upgrade reads %+v", loaded)
 	}
 	state, changed, err := markSessionTargetMissingWith(db, "kept", "managed target is missing", "2026-12-26T00:00:01Z", nil, "", core.SessionFailureTargetMissing)
@@ -6209,11 +6209,11 @@ func TestPlacementLossForwardMigration(t *testing.T) {
 	}
 	schemaTestExec(t, db, "UPDATE sessions SET state='closing' WHERE session_id='kept'")
 	schemaTestExec(t, db, "UPDATE sessions SET state='error', last_error='the suspension did not finish' WHERE session_id='kept'")
-	if loaded := read(); loaded.PlacementLoss != core.SessionFailureTargetMissing || loaded.HasLiveCheckout() {
+	if loaded := read(); loaded.PlacementLoss != core.SessionFailureTargetMissing || loaded.HasLiveCheckout(&core.Config{}) {
 		t.Fatalf("a failed close cleared the placement loss: %+v", loaded)
 	}
 	schemaTestExec(t, db, "UPDATE sessions SET state='running', last_error=NULL WHERE session_id='kept'")
-	if loaded := read(); loaded.PlacementLoss != "" || !loaded.HasLiveCheckout() {
+	if loaded := read(); loaded.PlacementLoss != "" || !loaded.HasLiveCheckout(&core.Config{}) {
 		t.Fatalf("a returned worker kept the placement loss: %+v", loaded)
 	}
 }

@@ -4306,10 +4306,9 @@ func TestCredentialAdviceTargetsTheCurrentInstance(t *testing.T) {
 			t.Setenv("MJ_INSTANCE", tc.instance)
 			login := tc.command + " login --profile p"
 			restart := tc.command + " daemon restart"
-			invalid := "the provider refused this login (not a task error); it stays unavailable until repaired with `" + login + "`, then spawn again"
 			for _, check := range []struct{ got, want string }{
-				{LoginInvalidReason("p"), invalid},
-				{LoginInvalidWords("p").English(), invalid},
+				{LoginInvalidReason("p"), "the provider refused this login (not a task error); it stays unavailable until repaired with `" + login + "`, then spawn again"},
+				{LoginInvalidWords("p").English(), "the provider refused this login; run `" + login + "` to sign in again"},
 				{fmt.Sprint(NewHarnessProfile(HarnessKindCodex, home).missingNativeLogin("p", site)), "Codex login file auth.json is missing; run `" + login + "`"},
 				{fmt.Sprint(NewHarnessProfile(HarnessKindVibe, home).ready("p", site)), "Vibe needs MISTRAL_API_KEY. Run `" + login + "` to sign in to Mistral, or supply the key under [profiles.p.environment]"},
 				{fmt.Sprint(NewHarnessProfile(HarnessKindDsh, home).ready("p", site)), fmt.Sprintf("DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `%[5]s`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]", "DEEPSEEK_API_KEY", filepath.Join(home, ".credentials.yaml"), filepath.Join(home, ".env"), "p", restart)},

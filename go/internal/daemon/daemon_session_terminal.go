@@ -56,7 +56,7 @@ func (r *RuntimeState) sessionTerminalRelay(ctx context.Context, sessionID strin
 	if record == nil {
 		return nil, server.ApiFailureNotFoundf("no session %s", sessionID)
 	}
-	if err := liveTargetRefusal(ctx, r, record); err != nil {
+	if err := liveTargetRefusal(ctx, r, record, record.HasLiveCheckout(&current.Config)); err != nil {
 		return nil, err
 	}
 	spec, err := current.ReconnectCommand(sessionID)

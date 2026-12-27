@@ -3327,7 +3327,8 @@
     },
     "%s is not a Git repository; choose another directory": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/controller/controller.go",
+        "internal/server/server_api_sessions.go"
       ]
     },
     "%s is not a GitHub account or organization name. Write the repository as name or owner/name.": {
@@ -10089,6 +10090,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Git will not use this repository because of who owns it (dubious ownership); choose a checkout you own, or add its repository to Git's safe.directory setting": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "GitHub CLI (gh) could not run. Check its installation and the network connection, then retry.": {
       "in": [
         "internal/mjimport/project_picker.go"
@@ -10683,6 +10689,11 @@
       ]
     },
     "Imported %s as Mjolnir session %s (bundle %s)": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Imported %s session %s, but could not open it: %s. Open it from Sessions.": {
       "in": [
         "internal/cli/import.go"
       ]
@@ -13656,6 +13667,11 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "Opening imported session…": {
+      "in": [
+        "internal/cli/dashboard_drains.go"
+      ]
+    },
     "Opening session": {
       "in": [
         "internal/tui/combined.go",
@@ -15713,7 +15729,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.": {
+    "Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, or choose a local bare target.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -16083,6 +16099,11 @@
     "Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.": {
       "in": [
         "internal/controller/controller.go"
+      ]
+    },
+    "Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s, but could not open it: %s. Open it from Sessions. Unchecked repositories: %s.": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s; unchecked repositories: %s.": {
@@ -16807,7 +16828,6 @@
     },
     "Saving imported session…": {
       "in": [
-        "internal/cli/dashboard_drains.go",
         "internal/cli/import_dashboard.go"
       ]
     },
@@ -19380,7 +19400,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "The archived origin is not a network Git URL. Resume this session on its original target.": {
+    "The archived origin is not a network Git URL, so this session's checkout cannot move to another target.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -19970,7 +19990,7 @@
         "internal/core/local_git.go"
       ]
     },
-    "The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.": {
+    "The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -20611,9 +20631,8 @@
         "internal/sessionruntime/worker_client_reviewer.go"
       ]
     },
-    "This raw session has no Git origin remote and can only be resumed on its original target.": {
+    "This raw session has no Git origin remote, so its checkout cannot move to another target.": {
       "in": [
-        "internal/controller/controller_resume_session.go",
         "internal/controller/controller_worktree.go"
       ]
     },
@@ -23015,6 +23034,11 @@
         "internal/core/move_workspace.go"
       ]
     },
+    "at least one repository source is required": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "at most 32 attached directories are allowed": {
       "in": [
         "internal/server/server_validation.go"
@@ -24351,6 +24375,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "duplicate repository source %s": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "duplicate usage parameter %s": {
       "in": [
         "internal/server/server_api_turns.go"
@@ -24822,8 +24851,7 @@
     },
     "imported session disappeared": {
       "in": [
-        "internal/cli/dashboard_io_spawn.go",
-        "internal/cli/import_dashboard.go"
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "in %.1fs": {
@@ -25356,7 +25384,8 @@
     },
     "local repository path %s does not exist": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/controller/controller.go",
+        "internal/server/server_api_sessions.go"
       ]
     },
     "lock daemon exit waiter: %w": {
@@ -27991,11 +28020,6 @@
         "internal/cli/dashboard_io_spawn.go"
       ]
     },
-    "saving imported session": {
-      "in": [
-        "internal/cli/dashboard_io_spawn.go"
-      ]
-    },
     "saving load-balancing preference": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
@@ -29416,6 +29440,11 @@
         "internal/core/state.go"
       ]
     },
+    "the directory is a bare Git repository or a Git directory, not a checkout; choose the directory of a checkout": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "the downloaded %s does not match the checksum in the release; it was not installed": {
       "in": [
         "internal/cli/app_command.go"
@@ -29566,7 +29595,7 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "the provider refused this login (not a task error); it stays unavailable until repaired with `%s`, then spawn again": {
+    "the provider refused this login; run `%s` to sign in again": {
       "in": [
         "internal/core/subagent.go"
       ]
@@ -29579,6 +29608,11 @@
     "the release's update manifest has no checksum for %s": {
       "in": [
         "internal/cli/app_command.go"
+      ]
+    },
+    "the repository has multiple Git remotes and none is named origin; name one origin or select the project by its URL": {
+      "in": [
+        "internal/core/local_git.go"
       ]
     },
     "the request body is larger than this request accepts (%d bytes)": {
@@ -30742,8 +30776,7 @@
     },
     "use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host": {
       "in": [
-        "internal/controller/controller.go",
-        "internal/server/server_handlers.go"
+        "internal/controller/controller.go"
       ]
     },
     "v1 resource; profile and bundle unknown": {

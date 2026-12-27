@@ -1753,17 +1753,9 @@ func (c *Controller) checkPreflightForPolicy(sessionID string, consent *core.Sus
 	return core.SuspendPreflight{}, core.RefusalPrecondition(formatRefusal(len(paths), paths))
 }
 
-func (c *Controller) RecordOriginDeltaSuspendAcceptance(sessionID string, consent *core.SuspendConsent, executor core.CommandExecutor) error {
-	session := c.State.Sessions.GetShared(sessionID)
-	if session == nil {
-		return errors.New("unknown session")
-	}
-	parked := session.State == core.SessionStateParked
-	if session.State == core.SessionStateError {
-		if !consent.HistoryOnly && c.missingCheckout(sessionID, executor) == "" {
-			return nil
-		}
-	} else if !parked && !consent.HistoryOnly {
+func (c *Controller) RecordOriginDeltaSuspendAcceptance(sessionID string, previous core.SessionState, consent *core.SuspendConsent, executor core.CommandExecutor) error {
+	parked := previous == core.SessionStateParked
+	if !parked && !consent.HistoryOnly {
 		policy, err := c.explicitSuspendExportPolicyWithExecutor(sessionID, executor)
 		if err != nil {
 			return err

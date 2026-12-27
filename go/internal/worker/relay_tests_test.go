@@ -2773,7 +2773,7 @@ func TestCheckpointWaitsForEarlierQueuedControlAndFreezesLaterControl(t *testing
 	control := rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, len(control), 1)
 	rtEqual(t, control[0].CommandID, "config-before")
-	rtMust(relay.RecordCommandCompleted("config-before", core.RelayCommandOutcomeConfigured{}))
+	completeAppliedConfig(t, relay, "config-before", "model", "before")
 	rtEqual(t, relay.OperationalState().Config["model"], "before")
 
 	barrier := rtMust(relay.ClaimPendingCommands(true))
@@ -4830,7 +4830,7 @@ func TestConfigQueuedBehindAPromptAppliesInQueueOrder(t *testing.T) {
 	rtEqual(t, relay.OperationalState().Execution, core.RelayExecutionStateIdle)
 	rtNoClaims(t, relay)
 
-	rtMust(relay.RecordCommandCompleted("config-third", core.RelayCommandOutcomeConfigured{}))
+	completeAppliedConfig(t, relay, "config-third", "model", "sonnet")
 	model, ok := relay.OperationalState().Config["model"]
 	if !ok || model != "sonnet" {
 		t.Fatalf("model is %q (%v)", model, ok)
@@ -7452,10 +7452,10 @@ func TestPublishedApplyQueuedPreservesSettingsOrderAndSurvivesReconnect(t *testi
 	rtMust(relay.RecordCommandCompleted("apply-queued", core.RelayCommandOutcomeCancelled{}))
 	claimed = rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, claimed[0].CommandID, "model-change")
-	rtMust(relay.RecordCommandCompleted("model-change", core.RelayCommandOutcomeConfigured{}))
+	completeAppliedConfig(t, relay, "model-change", "model", "fable")
 	claimed = rtMust(relay.ClaimPendingCommands(true))
 	rtEqual(t, claimed[0].CommandID, "effort-change")
-	rtMust(relay.RecordCommandCompleted("effort-change", core.RelayCommandOutcomeConfigured{}))
+	completeAppliedConfig(t, relay, "effort-change", "effort", "high")
 	rtEqual(t, rtMust(relay.ClaimPendingCommands(true))[0].CommandID, "user-question")
 	var reconnected core.RelayOperationalState
 	rtNoErr(json.Unmarshal(rtMust(json.Marshal(relay.OperationalState())), &reconnected))
@@ -8247,7 +8247,7 @@ func TestAdoptionCutWaitsForPromotedConfiguration(t *testing.T) {
 	cut := relay.ReserveLiveBaseline()
 	rtNoCut(t, cut)
 	rtWaitMessage(t, relay, "configuration")
-	rtMust(relay.RecordCommandCompleted("config-before-cut", core.RelayCommandOutcomeConfigured{}))
+	completeAppliedConfig(t, relay, "config-before-cut", "model", "chosen")
 	rtEqual(t, rtCut(t, cut).State.Config["model"], "chosen")
 }
 

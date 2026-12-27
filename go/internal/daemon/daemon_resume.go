@@ -928,7 +928,7 @@ func (r *RuntimeState) startDestroyStoppedSession(ctx context.Context, sessionID
 // Configuration removal does not prove physical loss.
 func shouldKeepLostSession(loaded *controller.Controller, sessionID string) (bool, error) {
 	session := loaded.State.Sessions.GetShared(sessionID)
-	if !isTombstone(session) || controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &loaded.Config) {
+	if !isTombstone(session) || core.PlacementNoLongerConfigured(session.Target, session.MachineID, &loaded.Config) {
 		return true, nil
 	}
 	return store.LostSessionBlocksDiscard(sessionID)
