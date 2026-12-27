@@ -876,7 +876,7 @@ func checkLegacyNested(t *testing.T, root string) {
 // Git's local transport opens for the path, so it agrees with `git ls-remote`
 // and accepts a bare repository and a sibling `<path>.git`; the clone
 // exclusion is written with `git -C <path>` in a working tree, so only a
-// working-tree top level holds one.
+// working-tree top level holds one; a checkout configured bare has none.
 func TestSourceRepositoryChecksIgnoreTheRepositoryAroundIt(t *testing.T) {
 	outer := CommittedRepository(t)
 	checkout := filepath.Join(outer, "nested checkout")
@@ -885,6 +885,9 @@ func TestSourceRepositoryChecksIgnoreTheRepositoryAroundIt(t *testing.T) {
 	store.TestGit(outer, []string{"worktree", "add", "--detach", linked})
 	bare := filepath.Join(outer, "bare repository")
 	store.TestGit(outer, []string{"init", "--bare", bare})
+	configuredBare := filepath.Join(outer, "checkout configured bare")
+	store.TestGit(outer, []string{"init", configuredBare})
+	store.TestGit(configuredBare, []string{"config", "core.bare", "true"})
 	plain := filepath.Join(outer, "plain directory")
 	requireNoError(t, os.Mkdir(plain, 0o777))
 	sibling := filepath.Join(outer, "sibling")
@@ -912,6 +915,7 @@ func TestSourceRepositoryChecksIgnoreTheRepositoryAroundIt(t *testing.T) {
 		{checkout, true, true},
 		{linked, true, true},
 		{bare, true, false},
+		{configuredBare, true, false},
 		{sibling, true, false},
 		{plain, false, false},
 		{filepath.Join(outer, "nested"), false, false},

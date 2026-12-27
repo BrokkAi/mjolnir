@@ -3994,8 +3994,9 @@ func cloneLocalPreference(key string) bool {
 // `git -C <source>` commands that need a working tree. `--git-dir` alone also
 // answers for a repository in a parent directory (#3331);
 // `--resolve-git-dir .git` accepts only a Git directory or a gitfile in the
-// source repository itself. A failing probe command answers no, as Rust's
-// `is_ok_and` does.
+// source repository itself, and `--is-inside-work-tree` prints false when
+// that repository is configured bare. A failing probe command answers no, as
+// Rust's `is_ok_and` does.
 func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
 	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
 	if err != nil || !exists {
@@ -4005,11 +4006,17 @@ func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.Mana
 		core.SshTrafficClassControl,
 		worktree.Target,
 		worktree.SourceRepository,
-		[]string{"rev-parse", "--resolve-git-dir", ".git", "--git-dir"},
+		[]string{"rev-parse", "--resolve-git-dir", ".git", "--is-inside-work-tree"},
 		"check whether source repository is a Git repository",
 	)
 	output, err := executor.Execute(&command)
-	return err == nil && output.Status == 0, nil
+	if err != nil || output.Status != 0 {
+		return false, nil
+	}
+	// The last line answers `--is-inside-work-tree`; the Git directory
+	// printed before it may itself contain a newline.
+	stdout := bytes.TrimRight(output.Stdout, "\r\n")
+	return string(stdout[bytes.LastIndexByte(stdout, '\n')+1:]) == "true", nil
 }
 
 // Recreate a retired checkout from the session branch. Returns whether this
