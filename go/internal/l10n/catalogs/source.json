@@ -4516,7 +4516,17 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "A queued prompt could not be added to your draft. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
     "A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
+    "A queued prompt was refused and returned to your draft.": {
       "in": [
         "internal/store/database_startup.go"
       ]
@@ -29368,6 +29378,11 @@
     "the daemon connection ended while the Move was running, usually a daemon upgrade or restart; an accepted Move continues under the next daemon, so do not start another one: watch the session, and run `mj move` again with the same options only if it stays disconnected: %w": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "the daemon did not answer within %d seconds": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "the daemon did not publish its loopback HTTP API endpoint; restart the daemon": {

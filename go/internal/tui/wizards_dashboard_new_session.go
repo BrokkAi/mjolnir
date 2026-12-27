@@ -904,6 +904,14 @@ func (d *DashboardState) FailBundleRemoval(requestID uint64, reason string) {
 	d.notices.Set(outcome)
 }
 
+// ReleaseProjectRequest unlocks the draft that waits for project request
+// requestID and leaves it as it is: the daemon saved the change, but the
+// runtime feed has not shown it yet. The change appears when a config from
+// the feed reaches SetConfig.
+func (d *DashboardState) ReleaseProjectRequest(requestID uint64) {
+	d.answerProject(requestID, func(*NewWizard) {})
+}
+
 // FailBundleCreation reopens the new-bundle editor after its asynchronous
 // create failed. The draft remains untouched so the user can correct and
 // retry it.

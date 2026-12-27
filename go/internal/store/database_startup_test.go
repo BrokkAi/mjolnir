@@ -350,9 +350,18 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 			if draft != wantDraft {
 				t.Fatalf("session draft = %q, want %q", draft, wantDraft)
 			}
+			// Wherever the input went, the conversation is told once, in a
+			// fixed sentence that never holds the refusal, and a step with no
+			// input tells nothing.
 			notices := dtMust(LoadSessionNotices(tc.name))
-			if told := tc.saved != ""; refusal == nil || (refusal.Notice != nil) != told || (len(notices) == 1) != told {
+			if told := tc.name != "empty-step"; refusal == nil || (refusal.Notice != nil) != told || (len(notices) == 1) != told {
 				t.Fatalf("refusal %+v with notices %+v, want a notice: %v", refusal, notices, told)
+			}
+			if inDraft := tc.saved == "" && tc.name != "empty-step"; inDraft {
+				want := l10n.For("fr").T("A queued prompt was refused and returned to your draft.")
+				if got := notices[0].Words.In(l10n.For("fr")); got != want || refusal.InDraft != inDraft {
+					t.Fatalf("notice %q in draft %v, want %q", got, refusal.InDraft, want)
+				}
 			}
 			if next := dtMust(NextStartupDelivery(tc.name)); next != nil {
 				t.Fatalf("the refused step is still queued: %+v", next)
@@ -399,7 +408,7 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 		notice string
 	}{
 		{"failed", core.ChatDraftPrefix + "broken", core.MovePhaseFailed,
-			l10n.For("fr").F("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", "decode composer draft envelope: jsonvalue: not a JSON value serde_json accepts")},
+			l10n.For("fr").T("A queued prompt could not be added to your draft. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.")},
 		{"cancelled", "", core.MovePhaseCancelled,
 			l10n.For("fr").T("A Move did not deliver your queued prompts; they were returned to your draft.")},
 	} {
@@ -442,6 +451,16 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 				told = append(told, notice.Words.In(l10n.For("fr")))
 			}
 			dtEqual(t, told, []string{test.notice})
+		}
+		if test.phase == core.MovePhaseFailed {
+			// A notice stored before the sentence was fixed still names the
+			// merge error and still reads in each reader's language.
+			legacy := l10n.Msg("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", "merge error")
+			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
+				if got := legacy.In(l10n.For(lang)); got == legacy.English() || !strings.Contains(got, "merge error") {
+					t.Fatalf("a stored detached-draft notice reads %q in %s", got, lang)
+				}
+			}
 		}
 		if test.phase != core.MovePhaseCancelled {
 			continue

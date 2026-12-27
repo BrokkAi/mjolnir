@@ -379,9 +379,15 @@ func WithdrawStartupPrompt(sessionID, commandID string) (bool, error) {
 
 // StartupRefusal is what became of a refused step's input.
 type StartupRefusal struct {
-	// Notice tells the person where the input is when it could not join the
-	// session's draft. It is nil when the draft holds the input.
+	// Notice is what the conversation is told: where the input went. Its
+	// words are a fixed sentence and never hold the refusal, because every
+	// reader of the conversation sees them. It is nil when the step held no
+	// input to give back, and when a Move's return tells the conversation
+	// once for all its prompts.
 	Notice *SessionNotice
+	// InDraft: the input joined the session's draft.
+	InDraft   bool
+	sessionID string
 }
 
 // RefuseStartupPrompt ends an ungrouped prompt that no worker accepted, or a
@@ -394,7 +400,12 @@ type StartupRefusal struct {
 // caller can ask again.
 //
 // reason is the English diagnostic that API clients and parent agents read;
-// words is the refusal as a person is told it, worded by each reader.
+// words is the refusal as a person is told it, worded by each reader. Both
+// can hold a raw diagnostic and are stored only in startup_steps, which only
+// the terminal that queued the prompt reads, through the terminal-operations
+// API. They never reach session_notices: the conversation's notice of a
+// prompt returned to the draft is a fixed sentence, stored in the same
+// transaction so no return goes untold.
 func RefuseStartupPrompt(commandID, reason string, words l10n.Message) (*StartupRefusal, error) {
 	return submitDatabaseWrite("refuse startup prompt", func(connection *Connection) (*StartupRefusal, error) {
 		tx, err := connection.Begin()
@@ -406,9 +417,22 @@ func RefuseStartupPrompt(commandID, reason string, words l10n.Message) (*Startup
 		if err != nil {
 			return nil, err
 		}
+		if refusal != nil && refusal.InDraft {
+			notice := l10n.Msg("A queued prompt was refused and returned to your draft.")
+			recorded, err := insertSessionNotice(tx, refusal.sessionID, notice.English(), &notice)
+			if err != nil {
+				return nil, err
+			}
+			refusal.Notice = &recorded
+		}
 		return refusal, tx.Commit()
 	})
 }
+
+// Detached-draft notices stored before the notice became a fixed sentence
+// still carry this format in session_notices and conversation history, and
+// each reader words them from the catalogs, so its translations must stay.
+var _ = l10n.Msg("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", "")
 
 func refuseStartupPromptWith(conn Queryer, commandID, reason string, words l10n.Message) (*StartupRefusal, error) {
 	var sessionID, stepJSON string
@@ -427,8 +451,8 @@ func refuseStartupPromptWith(conn Queryer, commandID, reason string, words l10n.
 		_, err := conn.Exec("DELETE FROM startup_steps WHERE command_id=?1", commandID)
 		return nil, err
 	}
-	refusal := &StartupRefusal{}
 	draft, input, unmerged := mergeRefusedStartupInput(existing, commandID, stepJSON)
+	refusal := &StartupRefusal{sessionID: sessionID, InDraft: unmerged == nil && input != ""}
 	if draft != existing {
 		if _, err := conn.Exec("UPDATE sessions SET draft_input=?2 WHERE session_id=?1", sessionID, draft); err != nil {
 			return nil, err
@@ -444,7 +468,9 @@ func refuseStartupPromptWith(conn Queryer, commandID, reason string, words l10n.
 		if _, err := insertDetachedDraft(conn, sessionID, "queued prompt", nil, input, nil); err != nil {
 			return nil, err
 		}
-		notice := l10n.Msg("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", unmerged.Error())
+		// The conversation is told where the input went, never why: unmerged
+		// is a raw diagnostic, which the log and the reason keep.
+		notice := l10n.Msg("A queued prompt could not be added to your draft. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.")
 		recorded, err := insertSessionNotice(conn, sessionID, notice.English(), &notice)
 		if err != nil {
 			return nil, err
@@ -589,7 +615,7 @@ func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationI
 		if err != nil {
 			return err
 		}
-		inDraft = inDraft || (refusal != nil && refusal.Notice == nil)
+		inDraft = inDraft || (refusal != nil && refusal.InDraft)
 	}
 	if !inDraft {
 		return nil
