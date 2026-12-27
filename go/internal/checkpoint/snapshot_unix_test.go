@@ -829,6 +829,14 @@ func inPlaceRestoreCase(t *testing.T, repository, checkout, temp, name string) f
 			aKept()
 			gitLine(filepath.Join(moved, "lanes", "a"), "rev-parse", "--git-dir")
 		}
+	case "tracked link loop":
+		// A link to itself above A reaches nothing, and the checkout
+		// replaces it.
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		checkpointNoError(t, os.Symlink(".mj", filepath.Join(checkout, ".mj")))
+		commit(".mj")
+		return restored
 	case "foreign file behind a tracked link", "foreign folder behind a tracked link":
 		// The link leads to another repository's checkout at A's path: a
 		// .git is there, but not A's, so A's registration is stale.
@@ -901,7 +909,7 @@ func inPlaceRestoreCase(t *testing.T, repository, checkout, temp, name string) f
 }
 
 var inPlaceRestoreCases = []string{
-	"tracked file", "tracked link", "untracked link", "alias registration", "live behind a link",
+	"tracked file", "tracked link", "tracked link loop", "untracked link", "alias registration", "live behind a link",
 	"foreign file behind a tracked link", "foreign folder behind a tracked link",
 	"live behind a tracked link", "relative live behind a tracked link", "submodules below a tracked link",
 }

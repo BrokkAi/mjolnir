@@ -3051,9 +3051,11 @@ func registrationsNaming(common string, paths []string) ([]namedRegistration, er
 // ownsCheckout is whether the worktree registered in admin is at checkout:
 // its .git there is a file that names admin. Any other .git, such as another
 // repository's reached through a link above checkout, is not this worktree.
+// A path that leads nowhere, through a link loop too, reaches no worktree.
 func ownsCheckout(checkout string, admin string) (bool, error) {
+	unreachable := func(err error) bool { return missingWorktreePath(err) || isNonRegistrationLinkError(err) }
 	_, contents, err := openGitFile(filepath.Join(checkout, ".git"))
-	if missingWorktreePath(err) {
+	if unreachable(err) {
 		return false, nil
 	}
 	if err != nil || contents == nil {
@@ -3066,13 +3068,16 @@ func ownsCheckout(checkout string, admin string) (bool, error) {
 	if !gitPathIsAbsolute(named) {
 		// As the system resolves "..", through a link above checkout.
 		canonical, err := core.Canonicalize(checkout)
+		if unreachable(err) {
+			return false, nil
+		}
 		if err != nil {
 			return false, err
 		}
 		named = gitJoin(canonical, named)
 	}
 	same, err := sameDirectory(named, admin)
-	if missingWorktreePath(err) {
+	if unreachable(err) {
 		return false, nil
 	}
 	return same, err
