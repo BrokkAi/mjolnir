@@ -345,11 +345,14 @@ func MachineHostsPlacement(machine Machine, locatorHost *string, runtime *Target
 
 // sameSSHPlace reports whether two SSH connections certainly reach the same
 // place (compareSSHPlaces) with the same EC2 provisioning operation, or none
-// for both.
+// for both, so recorded settings may take how to connect from now. The host
+// must also be written the same way: a placement's locator names the
+// recorded host, and the refresh joins it with now's user, so `bob@box`
+// with user bob would log in as bob@bob.
 func sameSSHPlace(recorded, now SshConnection) bool {
 	recOp, recOK := Ec2OperationOf(recorded)
 	nowOp, nowOK := Ec2OperationOf(now)
-	return recOK == nowOK && recOp == nowOp && compareSSHPlaces(recorded, now) == sshPlaceSame
+	return recOK == nowOK && recOp == nowOp && recorded.Host == now.Host && compareSSHPlaces(recorded, now) == sshPlaceSame
 }
 
 // sshPlaceMatch is what two SSH connections' settings say about whether
@@ -416,8 +419,8 @@ func compareSSHValues(a, b string) sshPlaceMatch {
 // connects.
 type sshPlace struct {
 	// where is every argument, as written and in order, except flags
-	// without an operand, -i and the -o options in sshAccessOptions, which
-	// only say how to connect.
+	// without an operand, -i, -S, -c, -m, -E and the -o options in
+	// sshAccessOptions, which only say how to connect.
 	where []string
 	// read reports that every argument was read: where each flag's operand
 	// is, and every user and port value.
@@ -451,8 +454,8 @@ var sshAccessOptions = []string{
 }
 
 // readSSHPlace reads a connection's arguments one at a time as ssh's getopt
-// does: flags without an operand, alone or leading a cluster; -i; -l and
-// -p; and -o lines whose keyword ends at `=`, a space or a tab. A user, port
+// does: flags without an operand, alone or leading a cluster; -i, -S, -c,
+// -m and -E; -l and -p; and -o lines whose keyword ends at `=`, a space or a tab. A user, port
 // or -o line in another spelling is kept as written but not read. When it
 // cannot tell which argument is which (a word that is not a flag, an
 // unknown flag, a missing operand), it keeps the rest as written and stops.
@@ -488,7 +491,10 @@ func readSSHPlace(ssh SshConnection) sshPlace {
 				keyword, value = strings.ToLower(operand[:at]), operand[at+1:]
 			}
 		}
-		if keyword == "i" || slices.Contains(sshAccessOptions, keyword) && !strings.ContainsAny(value, "\r\n") {
+		// -i (key), -S (ControlPath), -c (ciphers), -m (MACs) and -E (log
+		// file) only say how to connect.
+		if flag != 'o' && strings.IndexByte("iScmE", flag) >= 0 ||
+			flag == 'o' && slices.Contains(sshAccessOptions, keyword) && !strings.ContainsAny(value, "\r\n") {
 			continue
 		}
 		place.where = append(place.where, unit...)

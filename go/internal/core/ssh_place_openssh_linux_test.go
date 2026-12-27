@@ -30,6 +30,7 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		{}, {"--"}, {"-v"}, {"-vvv"}, {"-i", "k1"}, {"-i", "-p"},
 		{"-o", "ServerAliveInterval=30"}, {"-o", "IdentityFile=k2"},
 		{"-o", "ServerAliveInterval  30"}, {"-o", "ServerAliveInterval\t60"},
+		{"-S", "/tmp/s1"}, {"-c", "aes128-ctr", "-p", "2222"},
 		{"-p", "22"}, {"-p", "2222"}, {"-p2222"}, {"-p", "02222"}, {"-p", "2200"},
 		{"-4p", "2222"}, {"-4p2222"}, {"-4p", "2222", "-p", "22"}, {"-p", "2222", "-p", "22"},
 		{"-i", "-p", "-p", "2222"}, {"-p", "ssh"},
@@ -55,6 +56,8 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		{
 			{}, {"-v"}, {"-vvv"}, {"-i", "k1"}, {"-o", "ServerAliveInterval=30"}, {"-o", "IdentityFile=k2"},
 			{"-o", "ServerAliveInterval  30", "-i", "k1"}, {"-o", "ServerAliveInterval\t60", "-i", "k2"},
+			{"-S", "/tmp/s1"}, {"-S/tmp/s2", "-i", "k1"}, {"-c", "aes128-ctr"}, {"-caes256-ctr", "-S", "/tmp/s1"},
+			{"-m", "hmac-sha2-256", "-E", "/tmp/log"},
 			// The options Mjolnir adds after a machine's arguments, with a
 			// rotated key, and an EC2 machine's options.
 			{"-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15", "-i", "k1"},

@@ -2985,6 +2985,25 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 // user `alice` are one login, and the recorded user with the machine's
 // arguments would log in as bob.
 func TestRefreshedSSHSettingsKeepTheLoginTheyWereComparedOn(t *testing.T) {
+	// A host that holds the user, now written as a user and a host, is the
+	// same login, but the refresh joins the recorded host with the machine's
+	// user, so it must not follow: bob@bob@box is another login.
+	bobAtBox := TargetRuntimeSettings{Kind: TargetTemplateSshBare{}.KindName(), Connection: TargetConnectionSsh{SSH: SshConnection{Host: "bob@box"}}}
+	bobUser := "bob"
+	split := SshConnection{Host: "box", User: &bobUser, ExtraArgs: []string{"-i", "k2"}}
+	splitSettings := TargetRuntimeSettings{Kind: bobAtBox.Kind, Connection: TargetConnectionSsh{SSH: split}}
+	for name, refreshed := range map[string]*TargetRuntimeSettings{
+		"FollowingMachine":      bobAtBox.FollowingMachine(MachineSsh{SSH: split}),
+		"WithCurrentSSHOptions": bobAtBox.WithCurrentSSHOptions(&splitSettings),
+	} {
+		if refreshed != nil {
+			connection := refreshed.Connection.(TargetConnectionSsh).SSH
+			if destination := sshDestination(&connection); destination != "bob@box" {
+				t.Errorf("%s refreshed bob@box to %s", name, destination)
+			}
+		}
+	}
+
 	bob, alice := "bob", "alice"
 	kind := TargetTemplateSshBare{}.KindName()
 	recorded := TargetRuntimeSettings{Kind: kind, Connection: TargetConnectionSsh{SSH: SshConnection{Host: "box", User: &bob, ExtraArgs: []string{"-l", "alice"}}}}
