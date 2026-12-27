@@ -796,6 +796,27 @@ func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
 	recoverFailedCrossHarnessParent(t, fixture)
 }
 
+func TestRecoveryOfFailedCrossHarnessWithoutCopy(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	const id = core.LatchRelaySession
+	record := fixture.Controller.State.Sessions.GetMut(id)
+	record.Checkpoint = nil
+	requireNoError(t, store.SaveSession(record))
+	requireNoError(t, os.RemoveAll(filepath.Join(fixture.WorkerRoot, "profile")))
+	// A relay seed that continues the source conversation pins its model.
+	projection := core.MaterializedSessionEmpty(id)
+	projection.Configuration.Values = map[string]any{"model": "source-model"}
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	seed := recoverFailedCrossHarnessParent(t, fixture)
+	if len(seed.AcceptedConfig) != 0 {
+		t.Fatalf("restored source configuration: %v", seed.AcceptedConfig)
+	}
+}
+
 func TestRecoveryOfFailedCrossHarnessWake(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
@@ -859,13 +880,13 @@ func recoverFailedCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) core
 		t.Fatalf("environment = %T", got)
 	}
 	_, err = c.recoverMissingParentData(ctx, id, false, executor, nil, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend}})
+	if err == nil || !strings.Contains(err.Error(), *recorder.FailPurpose) {
+		t.Fatalf("expected worker start, got %v", err)
+	}
 	var spec checkpoint.CheckpointRestoreSpec
 	requireNoError(t, json.Unmarshal(tbReadFile(t, specPath), &spec))
 	if spec.RestoreNative {
 		t.Fatal("attempted native restore after failed cross-harness reload")
-	}
-	if err == nil || !strings.Contains(err.Error(), *recorder.FailPurpose) {
-		t.Fatalf("expected worker start, got %v", err)
 	}
 	var launch core.WorkerLaunchConfig
 	requireNoError(t, json.Unmarshal(executor.settings, &launch))

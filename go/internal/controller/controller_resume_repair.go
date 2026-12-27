@@ -726,7 +726,14 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	if noSource && len(selection.Failures) != 0 {
 		return core.MaterializedSession{}, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
 	}
+	movedWithoutHistory, err := c.movedWithoutNativeHistory(&record)
+	if err != nil {
+		return core.MaterializedSession{}, err
+	}
 	if noSource {
+		if movedWithoutHistory {
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, false)
+		}
 		profile, err := c.Config.NamedProfile(record.LastProfile)
 		if err != nil {
 			return core.MaterializedSession{}, err
@@ -758,7 +765,6 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	var archive verifiedResumeArchive
 	var archivedNativeSessionID string
 	var archivedCanonical *core.CanonicalSessionSnapshot
-	var differentHarness bool
 	switch source := source.(type) {
 	case restoreSourceLegacyArchive:
 		archive, err = verifyResumeCheckpoint(sessionID, &source.value)
@@ -766,9 +772,15 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, err
 		}
 		archivedCanonical = archive.CanonicalSession
-		differentHarness = record.NativeSessionID == nil && archive.Manifest.Session.HarnessKind != record.HarnessKind
+		differentHarness := record.NativeSessionID == nil && archive.Manifest.Session.HarnessKind != record.HarnessKind
+		if movedWithoutHistory || differentHarness {
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, archivedCanonical, false)
+		}
 		archivedNativeSessionID = archive.Manifest.Session.NativeSessionID
 	case restoreSourceMirror:
+		if movedWithoutHistory {
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, false)
+		}
 		// Building the archive can take long, so it waits until this pass is
 		// the one that repairs. Its identity is known without it.
 		if _, _, err := c.mirrorRepairContents(&record, false, &selection); err != nil {
@@ -777,13 +789,6 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		archivedNativeSessionID = mirrorArchiveNativeSessionID(&record, selection.MirrorFields)
 	case restoreSourceNone:
 		panic("unreachable: the recovery source was checked above")
-	}
-	movedWithoutHistory, err := c.movedWithoutNativeHistory(&record)
-	if err != nil {
-		return core.MaterializedSession{}, err
-	}
-	if movedWithoutHistory || differentHarness {
-		return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, archivedCanonical, false)
 	}
 	if record.NativeSessionID != nil && *record.NativeSessionID != archivedNativeSessionID {
 		message := mismatchedCheckpointMessage(c, &record, &backend, archivedNativeSessionID)

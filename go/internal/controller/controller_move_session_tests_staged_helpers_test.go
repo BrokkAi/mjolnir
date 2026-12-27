@@ -64,6 +64,7 @@ func stagedIsolated(t *testing.T) bool {
 	case "TestRepairFindsCommittedLegacyMoveDuringCutover",
 		"TestRecoveryOfCrossHarnessParent",
 		"TestRecoveryOfFailedCrossHarnessMirror", "TestRecoveryOfFailedCrossHarnessWake",
+		"TestRecoveryOfFailedCrossHarnessWithoutCopy",
 		"TestRepairAppliesACommittedDestinationBeforeRestaging",
 		"TestRepairAppliesACommittedDestinationWithARecreatedStore",
 		"TestRepairOfACommittedMoveIgnoresAHeldSourceAccount",
