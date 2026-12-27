@@ -355,6 +355,9 @@ type RuntimeState struct {
 	fencedMoveRecovery async.Mutex[map[string]fencedMoveRecoveryState]
 	moveRetries        async.Mutex[map[string]moveRetryState]
 	loginTerminals     async.Mutex[map[string]loginInput]
+	// noticeDeliveries holds the one notice delivery owner of each session
+	// (daemon_notices.go).
+	noticeDeliveries async.Mutex[map[string]*noticeDeliveryRun]
 	// sessionTerminals is the input connections of the session terminals
 	// viewers are attached to (daemon_session_terminal.go).
 	sessionTerminals async.Mutex[map[string]*sessionTerminalLink]
