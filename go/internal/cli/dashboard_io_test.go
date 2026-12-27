@@ -907,6 +907,7 @@ func TestAPanickingCriticalJobReportsItsFailureAndReleasesQuit(t *testing.T) {
 	tracker, _ := client.NewCriticalOperationTracker()
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	task := spawnCriticalIO(
+		jobSaves,
 		tracker,
 		"writing the clipboard",
 		updates,
@@ -928,6 +929,7 @@ func TestAPanickingCancellableJobReportsItsFailureAndReleasesQuit(t *testing.T) 
 	tracker, _ := client.NewCriticalOperationTracker()
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	task := spawnCancellableIO(
+		jobSaves,
 		tracker,
 		"writing the clipboard",
 		updates,
@@ -1028,26 +1030,36 @@ func lifecycleSession(id, workspaceID string, state core.SessionState) core.Sess
 	}
 }
 
-// A failed save is logged at ERROR unless the daemon refused it; a failed
-// read saved nothing, so it is logged at WARN whatever the failure.
+// Every spawner logs a failure by one rule. A failed save is logged at ERROR
+// unless the daemon refused it; an attempt its caller tries again, and a
+// failed read, which saved nothing, are logged at WARN; a cancellation is
+// neither.
 func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 	unconfirmed := client.DeliveryUnconfirmedCode
 	internal := &client.HttpApiError{Status: http.StatusInternalServerError, Message: "internal failure"}
+	type outcome uint8
+	const (
+		refused outcome = iota
+		lost
+		cancelled
+	)
 	for _, test := range []struct {
-		failure   error
-		saveError bool
+		failure error
+		outcome outcome
 	}{
-		{core.RefusalPrecondition("open sessions"), false},
-		{&client.HttpApiError{Status: http.StatusConflict, Message: "open sessions"}, false},
-		{&client.HttpApiError{Status: http.StatusForbidden, Message: "not allowed"}, false},
-		{&client.HttpApiError{Status: http.StatusConflict, Code: &unconfirmed}, true},
-		{internal, true},
+		{core.RefusalPrecondition("open sessions"), refused},
+		{&client.HttpApiError{Status: http.StatusConflict, Message: "open sessions"}, refused},
+		{&client.HttpApiError{Status: http.StatusForbidden, Message: "not allowed"}, refused},
+		{&client.HttpApiError{Status: http.StatusConflict, Code: &unconfirmed}, lost},
+		{internal, lost},
 		// The SSH proxy lost the daemon after it sent the request.
-		{&client.HttpApiError{Status: http.StatusBadGateway, Message: "502 Bad Gateway"}, true},
-		{client.DaemonRefusal{Message: internal.Message}, true},
-		{fmt.Errorf("connection lost"), true},
+		{&client.HttpApiError{Status: http.StatusBadGateway, Message: "502 Bad Gateway"}, lost},
+		{client.DaemonRefusal{Message: internal.Message}, lost},
+		{fmt.Errorf("connection lost"), lost},
 		// No answer before the deadline.
-		{nil, true},
+		{nil, lost},
+		{core.OperationCancelled("machine request cancelled"), cancelled},
+		{fmt.Errorf("checking the directory: %w", context.Canceled), cancelled},
 	} {
 		failure := test.failure
 		work := func(ctx context.Context) (struct{}, error) {
@@ -1057,36 +1069,71 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 			}
 			return struct{}{}, failure
 		}
+		blocking := func() (struct{}, error) { return struct{}{}, failure }
 		answer := func(_ struct{}, err error) dashboardIoUpdate { return dashboardIoUpdateWorkspaceManagement{err: err} }
-		run := func(spawn func(*async.Unbounded[dashboardIoUpdate]) *dashboardTask) string {
+		tracker, _ := client.NewCriticalOperationTracker()
+		const (
+			save    = `level=ERROR msg="dashboard save was not confirmed"`
+			retried = `level=WARN msg="dashboard save was not confirmed; retrying"`
+			read    = `level=WARN msg="dashboard background operation failed"`
+		)
+		for _, spawner := range []struct {
+			name string
+			// logged is the one line at WARN or above a failure that is not
+			// a cancellation leaves; a refusal of a save leaves none.
+			logged string
+			// timed is whether the spawner has a deadline.
+			timed bool
+			spawn func(*async.Unbounded[dashboardIoUpdate]) *dashboardTask
+		}{
+			{"async save", save, true, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+				return spawnCriticalAsync(tracker, "workspace", updates, 50*time.Millisecond, work, answer)
+			}},
+			{"save attempt", retried, true, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+				return spawnSaveAttempt("workspace", updates, 50*time.Millisecond, work, answer)
+			}},
+			{"bounded read", read, true, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+				return spawnBoundedRead("workspace", updates, 50*time.Millisecond, work, answer)
+			}},
+			{"critical save", save, false, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+				return spawnCriticalIO(jobSaves, tracker, "workspace", updates, blocking, answer)
+			}},
+			{"cancellable save", save, false, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+				return spawnCancellableIO(jobSaves, tracker, "workspace", updates, func(*atomic.Bool) (struct{}, error) { return blocking() }, answer)
+			}},
+			{"cancellable read", read, false, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+				return spawnCancellableIO(jobReads, tracker, "workspace", updates, func(*atomic.Bool) (struct{}, error) { return blocking() }, answer)
+			}},
+		} {
+			if failure == nil && !spawner.timed {
+				continue
+			}
 			var output bytes.Buffer
 			original := slog.Default()
 			slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
 			updates := async.NewUnbounded[dashboardIoUpdate]()
-			err := spawn(updates).join(context.Background())
+			err := spawner.spawn(updates).join(context.Background())
 			slog.SetDefault(original)
 			if err != nil {
 				t.Fatal(err)
 			}
 			update, ok, _ := updates.TryRecv()
 			if !ok || update.(dashboardIoUpdateWorkspaceManagement).err == nil {
-				t.Fatalf("failure %v missing: %#v", failure, update)
+				t.Fatalf("%s: failure %v missing: %#v", spawner.name, failure, update)
 			}
-			return output.String()
-		}
-		tracker, _ := client.NewCriticalOperationTracker()
-		saved := run(func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-			return spawnCriticalAsync(tracker, "workspace", updates, 50*time.Millisecond, work, answer)
-		})
-		if got := strings.Contains(saved, `level=ERROR msg="dashboard save was not confirmed"`); got != test.saveError {
-			t.Fatalf("save of %v: error log = %v, want %v: %s", failure, got, test.saveError, saved)
-		}
-		read := run(func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-			return spawnBoundedRead("workspace", updates, 50*time.Millisecond, work, answer)
-		})
-		if !strings.Contains(read, `level=WARN msg="dashboard background operation failed"`) ||
-			strings.Contains(read, "level=ERROR") || strings.Contains(read, "save") {
-			t.Fatalf("read of %v was not logged once at WARN as a failed read: %s", failure, read)
+			want := spawner.logged
+			if test.outcome == cancelled || (test.outcome == refused && spawner.logged == save) {
+				want = ""
+			}
+			var got []string
+			for line := range strings.Lines(output.String()) {
+				if strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR") {
+					got = append(got, line)
+				}
+			}
+			if want == "" && len(got) != 0 || want != "" && (len(got) != 1 || !strings.Contains(got[0], want)) {
+				t.Fatalf("%s of %v logged %q, want only %q", spawner.name, failure, got, want)
+			}
 		}
 	}
 }

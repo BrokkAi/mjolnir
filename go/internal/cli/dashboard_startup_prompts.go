@@ -644,8 +644,8 @@ func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupP
 		retryAdmission(attempts, func(ctx context.Context) bool {
 			// One slot, so the toUpdate below never blocks (Rust's oneshot).
 			completed := make(chan bool, 1)
-			task := spawnAsyncSave(
-				nil,
+			// A failure that is not a definite answer is tried again.
+			task := spawnSaveAttempt(
 				label,
 				updates,
 				saveAckTimeout,

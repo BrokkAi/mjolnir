@@ -84,19 +84,53 @@ func report[T any](operation string, updates *async.Unbounded[T], update T) {
 	}
 }
 
-// blockingResult turns a finished blocking job into the answer the
-// dashboard shows. err is the job's own failure; joinErr is a panic in the
-// job, which arrives here as a join error and becomes a reported failure, so
-// the screen never waits forever on work that died.
-func blockingResult[T any](operation string, value T, err, joinErr error) (T, error) {
+// jobEffect is what a dashboard job changes. It decides the level the job's
+// failure is logged at (logJobFailure).
+type jobEffect uint8
+
+const (
+	// jobReads saves nothing.
+	jobReads jobEffect = iota
+	// jobSaves saves or changes something, and nothing tries it again.
+	jobSaves
+	// jobRetriedSave is one attempt of a save that its caller tries again
+	// after a failure.
+	jobRetriedSave
+)
+
+// logJobFailure is the one rule for the level of a dashboard job's failure
+// (AGENTS.md, Logging). A cancellation is expected, and a refused save has
+// its answer, which the user is shown: neither is a WARN or an ERROR. A
+// failed read, or a failed attempt that will be tried again, is a WARN. Any
+// other failed save leaves the change unconfirmed and nothing retries it, so
+// it is an ERROR.
+func logJobFailure(operation string, effect jobEffect, err error) {
+	switch {
+	case err == nil:
+	case errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled):
+		slog.Debug("dashboard background operation cancelled", "operation", operation, "error", err.Error())
+	case effect == jobReads:
+		slog.Warn("dashboard background operation failed", "operation", operation, "error", err.Error())
+	case effect == jobRetriedSave:
+		slog.Warn("dashboard save was not confirmed; retrying", "operation", operation, "error", err.Error())
+	case client.IsConfirmedRefusal(err):
+		slog.Debug("dashboard save was refused", "operation", operation, "error", err.Error())
+	default:
+		slog.Error("dashboard save was not confirmed", "operation", operation, "error", err.Error())
+	}
+}
+
+// blockingResult turns a finished job into the answer the dashboard shows
+// and logs its failure for effect. err is the job's own failure; joinErr is
+// a panic in the job, which arrives here as a join error and becomes a
+// reported failure, so the screen never waits forever on work that died.
+func blockingResult[T any](operation string, effect jobEffect, value T, err, joinErr error) (T, error) {
 	var zero T
 	if joinErr != nil {
-		failure := l10n.Errorf("%s task failed: %w", operation, joinErr)
-		slog.Warn("dashboard background operation panicked", "operation", operation, "error", failure.Error())
-		return zero, failure
+		err = l10n.Errorf("%s task failed: %w", operation, joinErr)
 	}
 	if err != nil {
-		slog.Warn("dashboard background operation failed", "operation", operation, "error", err.Error())
+		logJobFailure(operation, effect, err)
 		return zero, err
 	}
 	return value, nil
@@ -243,7 +277,7 @@ func spawnIO[T any](
 		if outcome.status == taskAborted {
 			return
 		}
-		value, err := blockingResult(operation, outcome.value, outcome.err, outcome.joinErr)
+		value, err := blockingResult(operation, jobReads, outcome.value, outcome.err, outcome.joinErr)
 		report(operation, updates, toUpdate(value, err))
 	})
 }
@@ -262,15 +296,16 @@ func spawnAsyncIO[T any](
 		if outcome.status == taskAborted {
 			return
 		}
-		value, err := blockingResult(operation, outcome.value, outcome.err, outcome.joinErr)
+		value, err := blockingResult(operation, jobReads, outcome.value, outcome.err, outcome.joinErr)
 		report(operation, updates, toUpdate(value, err))
 	})
 }
 
-// spawnCriticalIO runs a user-authored mutation off the event loop and
-// keeps dashboard exit pending until the mutation has reached its durable
-// boundary.
+// spawnCriticalIO runs blocking work off the event loop and keeps dashboard
+// exit pending until it has reached its durable boundary. effect says
+// whether the work saves, which decides how a failure is logged.
 func spawnCriticalIO[T any](
+	effect jobEffect,
 	tracker client.CriticalOperationTracker,
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
@@ -284,7 +319,7 @@ func spawnCriticalIO[T any](
 		if outcome.status == taskAborted {
 			return
 		}
-		value, err := blockingResult(label, outcome.value, outcome.err, outcome.joinErr)
+		value, err := blockingResult(label, effect, outcome.value, outcome.err, outcome.joinErr)
 		report(label, updates, toUpdate(value, err))
 	})
 }
@@ -298,6 +333,31 @@ func spawnCriticalIO[T any](
 // holds exit itself.
 func spawnAsyncSave[T any](
 	tracker *client.CriticalOperationTracker,
+	label string,
+	updates *async.Unbounded[dashboardIoUpdate],
+	timeout time.Duration,
+	work func(ctx context.Context) (T, error),
+	toUpdate func(T, error) dashboardIoUpdate,
+) *dashboardTask {
+	return runAsyncSave(tracker, jobSaves, label, updates, timeout, work, toUpdate)
+}
+
+// spawnSaveAttempt is spawnAsyncSave for one attempt of a save that its
+// caller tries again after a failure (retryAdmission), so a failure is
+// logged at WARN. The caller holds exit.
+func spawnSaveAttempt[T any](
+	label string,
+	updates *async.Unbounded[dashboardIoUpdate],
+	timeout time.Duration,
+	work func(ctx context.Context) (T, error),
+	toUpdate func(T, error) dashboardIoUpdate,
+) *dashboardTask {
+	return runAsyncSave(nil, jobRetriedSave, label, updates, timeout, work, toUpdate)
+}
+
+func runAsyncSave[T any](
+	tracker *client.CriticalOperationTracker,
+	effect jobEffect,
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	timeout time.Duration,
@@ -330,9 +390,7 @@ func spawnAsyncSave[T any](
 		default:
 			value, err = outcome.value, outcome.err
 		}
-		if err != nil && !client.IsConfirmedRefusal(err) {
-			slog.Error("dashboard save was not confirmed", "operation", label, "error", err.Error())
-		}
+		logJobFailure(label, effect, err)
 		report(label, updates, toUpdate(value, err))
 	})
 }
@@ -475,9 +533,9 @@ func spawnBoundedRead[T any](
 		switch outcome.status {
 		case taskTimedOut:
 			err = l10n.Errorf("the daemon did not answer within %d seconds", int64(timeout/time.Second))
-			slog.Warn("dashboard background operation failed", "operation", label, "error", err.Error())
+			logJobFailure(label, jobReads, err)
 		default:
-			value, err = blockingResult(label, outcome.value, outcome.err, outcome.joinErr)
+			value, err = blockingResult(label, jobReads, outcome.value, outcome.err, outcome.joinErr)
 		}
 		report(label, updates, answer(value, err))
 	})
@@ -727,17 +785,19 @@ const saveAckTimeout = 15 * time.Second
 // cancellation flag for work that can own a subprocess while the dashboard
 // is shutting down.
 func spawnCancellableIO[T any](
+	effect jobEffect,
 	tracker client.CriticalOperationTracker,
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	work func(cancelled *atomic.Bool) (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
 ) *dashboardTask {
-	_, task := spawnCancellableIOWithToken(tracker, label, updates, work, toUpdate)
+	_, task := spawnCancellableIOWithToken(effect, tracker, label, updates, work, toUpdate)
 	return task
 }
 
 func spawnCancellableIOWithToken[T any](
+	effect jobEffect,
 	tracker client.CriticalOperationTracker,
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
@@ -752,15 +812,15 @@ func spawnCancellableIOWithToken[T any](
 		if outcome.status == taskAborted {
 			return
 		}
-		value, err := blockingResult(label, outcome.value, outcome.err, outcome.joinErr)
+		value, err := blockingResult(label, effect, outcome.value, outcome.err, outcome.joinErr)
 		report(label, updates, toUpdate(value, err))
 	})
 	return cancelled, worker
 }
 
-// spawnCancellableHTTP runs HTTP work off the event loop, holding dashboard
-// exit as a cancellable operation; setting the returned flag abandons the
-// work and reports "operation cancelled".
+// spawnCancellableHTTP runs HTTP work that saves nothing off the event loop,
+// holding dashboard exit as a cancellable operation; setting the returned
+// flag abandons the work and reports "operation cancelled".
 func spawnCancellableHTTP[T any](
 	tracker client.CriticalOperationTracker,
 	label string,
@@ -797,7 +857,7 @@ func spawnCancellableHTTP[T any](
 			select {
 			case <-handle.Done():
 				answer, joinErr := handle.Join(context.Background())
-				value, err = blockingResult(label, answer.value, answer.err, joinErr)
+				value, err = blockingResult(label, jobReads, answer.value, answer.err, joinErr)
 				break wait
 			case <-ticker.C:
 			case <-ctx.Done():
@@ -814,6 +874,9 @@ func spawnCancellableHTTP[T any](
 func spawnFirstRunSetup(updates *async.Unbounded[dashboardIoUpdate], tracker client.CriticalOperationTracker) *dashboardTask {
 	progress := updates
 	return spawnCancellableIO(
+		// Logged as a read: setup stays due until its automatic
+		// configuration is saved, so the next launch tries again.
+		jobReads,
 		tracker,
 		l10n.T("first-run setup"),
 		updates,
@@ -924,6 +987,7 @@ func spawnSetupDiscovery(
 		label = l10n.T("detecting agent profiles")
 	}
 	return spawnCancellableIO(
+		jobReads,
 		tracker,
 		label,
 		updates,
@@ -1008,6 +1072,7 @@ func spawnSpinnerStyleSave(
 	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	return spawnCriticalIO(
+		jobSaves,
 		tracker,
 		l10n.T("saving spinner style"),
 		updates,
@@ -1035,6 +1100,7 @@ func spawnProjectSourceResolution(
 ) *dashboardTask {
 	reportedSessionID := sessionID
 	return spawnCancellableIO(
+		jobReads,
 		tracker,
 		l10n.F("resolving project for %s", sessionName),
 		updates,
@@ -2155,7 +2221,7 @@ func supervisedWikiTask[T any](
 		var zero T
 		return zero, ctx.Err()
 	}
-	return blockingResult(operation, outcome.value, outcome.err, outcome.joinErr)
+	return blockingResult(operation, jobReads, outcome.value, outcome.err, outcome.joinErr)
 }
 
 // sleepOrDone waits for delay, or reports false when ctx ends first.
@@ -2470,7 +2536,7 @@ func machineRequest[T any](
 		})
 		if err != nil && abandoned.Load() {
 			var zero T
-			return zero, l10n.Errorf("machine request cancelled")
+			return zero, core.OperationCancelled(l10n.T("machine request cancelled"))
 		}
 		return value, err
 	})

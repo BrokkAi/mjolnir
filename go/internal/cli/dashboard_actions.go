@@ -225,7 +225,10 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		c.cancelStartupSession()
 		c.dashboard.SetNotice(l10n.T("Preparing session…"))
 		config := c.controller.Config
-		spawnCriticalIO(c.criticalOperations, l10n.T("preparing fast-start session"), c.dashboardIoTx,
+		// Logged as a read: a failure is mostly the saved setup no longer
+		// matching the configuration, and the launch it prepares is the
+		// user's to repeat.
+		spawnCriticalIO(jobReads, c.criticalOperations, l10n.T("preparing fast-start session"), c.dashboardIoTx,
 			func() (core.GoRecipe, error) { return resolveGoRecipe(&config, launch.Directory, launch.Recipe) },
 			func(resolved core.GoRecipe, err error) dashboardIoUpdate {
 				return dashboardIoUpdateGoPrepared{launch: launch, recipe: resolved, err: err}
@@ -343,7 +346,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionResolveContainerPath:
 		inputContext := c.dashboard.PathInputContext()
 		targetID, source := action.TargetTemplateID, action.Source
-		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("resolving attached directory"), c.dashboardIoTx,
+		cancelled, _ := spawnCancellableIOWithToken(jobReads, c.criticalOperations, l10n.T("resolving attached directory"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (string, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (string, error) {
 					return api.ResolveContainerPath(ctx, targetID, source)
@@ -356,7 +359,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 	case tui.DashboardActionResolveSetupPath:
 		generation, draft, path, value, machine := action.Generation, action.Draft, action.Path, action.Value, action.Machine
 		requested := value
-		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("resolving setup path"), c.dashboardIoTx,
+		cancelled, _ := spawnCancellableIOWithToken(jobReads, c.criticalOperations, l10n.T("resolving setup path"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (string, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (string, error) {
 					return api.ResolveSetupPath(ctx, machine, requested)
@@ -370,7 +373,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		// A stale answer is dropped by its key, so the job is not tied to
 		// the path-input job that a later edit would cancel.
 		generation, key, machine := action.Generation, action.Key, action.Machine
-		spawnCancellableIOWithToken(c.criticalOperations, l10n.T("previewing the build cache"), c.dashboardIoTx,
+		spawnCancellableIOWithToken(jobReads, c.criticalOperations, l10n.T("previewing the build cache"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (client.BuildCacheAvailability, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.BuildCacheAvailability, error) {
 					return api.PreviewBuildCache(ctx, machine)
@@ -392,7 +395,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			return nil
 		}
 		generation, key, machineID, machine := action.Generation, action.Key, action.MachineID, action.Machine
-		spawnCancellableIOWithToken(c.criticalOperations, l10n.T("installing mbx"), c.dashboardIoTx,
+		spawnCancellableIOWithToken(jobSaves, c.criticalOperations, l10n.T("installing mbx"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (mbxInstallCompletion, error) {
 				var completion mbxInstallCompletion
 				installed, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (string, error) {
@@ -565,7 +568,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		for _, path := range action.Paths {
 			reported := path
 			label := l10n.F("checking project directory %s", path)
-			spawnCancellableIO(c.criticalOperations, label, c.dashboardIoTx,
+			spawnCancellableIO(jobReads, c.criticalOperations, label, c.dashboardIoTx,
 				func(cancelled *atomic.Bool) (*bool, error) {
 					checked, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) ([]wiretypes.DaemonPair[string, bool], error) {
 						return api.CheckProjectDirectories(ctx, []string{path})
@@ -589,7 +592,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			previous.cancelled.Store(true)
 		}
 		targetID := action.TargetID
-		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.F("testing target %s", targetID), c.dashboardIoTx,
+		cancelled, _ := spawnCancellableIOWithToken(jobReads, c.criticalOperations, l10n.F("testing target %s", targetID), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (client.TargetTestResult, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.TargetTestResult, error) {
 					return api.TestTarget(ctx, targetID)
@@ -784,7 +787,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		progress := progressNotice{c.dashboard.SetNotice(l10n.T("Checking attached directory…"))}
 		targetID, source := action.TargetTemplateID, action.Source
 		requested := source
-		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("validating attached directory"), c.dashboardIoTx,
+		cancelled, _ := spawnCancellableIOWithToken(jobReads, c.criticalOperations, l10n.T("validating attached directory"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (client.MountValidation, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.MountValidation, error) {
 					return api.ValidateMountSource(ctx, targetID, requested)
@@ -798,7 +801,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		progress := progressNotice{c.dashboard.SetNotice(l10n.T("Checking attached directories…"))}
 		generation := c.dashboard.SessionPreflightGeneration()
 		targetID, mounts, launch := action.TargetTemplateID, action.Mounts, action.Launch
-		spawnCancellableIO(c.criticalOperations, l10n.T("validating session directories"), c.dashboardIoTx,
+		spawnCancellableIO(jobReads, c.criticalOperations, l10n.T("validating session directories"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (client.SessionMountValidation, error) {
 				return machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.SessionMountValidation, error) {
 					return api.ValidateSessionMounts(ctx, targetID, mounts)
@@ -816,7 +819,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		submittedRepositoryID := action.RepositoryID
 		generation := c.dashboard.SessionPreflightGeneration()
 		sessionID, repositoryID, replacement, launch := action.SessionID, action.RepositoryID, action.Replacement, action.Launch
-		spawnCancellableIO(c.criticalOperations, l10n.F("updating repository for %s", c.sessionNoticeName(sessionID)), c.dashboardIoTx,
+		spawnCancellableIO(jobSaves, c.criticalOperations, l10n.F("updating repository for %s", c.sessionNoticeName(sessionID)), c.dashboardIoTx,
 			func(*atomic.Bool) (resumeRepositoryPreflightApply, error) {
 				ctx := context.Background()
 				preflight, err := actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.ResumeRepositorySourcePreflight, error) {
@@ -840,7 +843,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			options      core.ManagedWorktreeOptions
 			reviewNotice *string
 		}
-		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("validating project directory"), c.dashboardIoTx,
+		cancelled, _ := spawnCancellableIOWithToken(jobReads, c.criticalOperations, l10n.T("validating project directory"), c.dashboardIoTx,
 			func(cancelled *atomic.Bool) (projectValidation, error) {
 				preflight, err := machineRequest(cancelled, func(ctx context.Context, api *client.HttpDaemonClient) (client.PreflightNew, error) {
 					return api.ValidateProjectDirectory(ctx, targetID, requested)
@@ -883,7 +886,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			c.dashboard.BeginRemoteSessionPreflight(*generation)
 		}
 		bundleID, repairs, retry := action.BundleID, action.Repairs, action.Retry
-		cancelled, _ := spawnCancellableIOWithToken(c.criticalOperations, l10n.T("repairing Git tracking"), c.dashboardIoTx,
+		cancelled, _ := spawnCancellableIOWithToken(jobSaves, c.criticalOperations, l10n.T("repairing Git tracking"), c.dashboardIoTx,
 			func(*atomic.Bool) (struct{}, error) {
 				ctx := context.Background()
 				return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (struct{}, error) {
