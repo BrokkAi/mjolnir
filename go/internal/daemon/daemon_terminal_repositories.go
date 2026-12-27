@@ -128,6 +128,17 @@ func (r *RuntimeState) ResumeRepositoryPreflight(ctx context.Context, request cl
 		if err := refuseHeldContainerUpgrade(request.SessionID); err != nil {
 			return nil, err
 		}
+		projection, err := r.runtimePublication()
+		if err != nil {
+			return nil, err
+		}
+		decided, err := r.ResumeWithoutRestore(request.SessionID, request.ProfileID, request.TargetID, &projection)
+		if err != nil {
+			return nil, err
+		}
+		if decided != nil {
+			return core.ResumeRepositorySourcePreflightReady{Value: controller.AdvisoryResumeRepositoryReceipt(decided)}, nil
+		}
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
 			return nil, err

@@ -798,7 +798,7 @@ func TestRecoveryOfCrossHarnessMissingJournal(t *testing.T) {
 		return page.Apply(1, projection.AppliedEventDigest, strings.Repeat("1", 64), &core.MaterializedSessionMutation{Steering: core.SteeringEventQueued{Operation: steering}})
 	})
 	requireNoError(t, err)
-	seed := recoverCrossHarnessParent(t, &fixture)
+	seed, _ := recoverCrossHarnessParent(t, &fixture)
 	if tbLoadSession(t).LastProfile != InPlaceDestinationProfile || !tbLoadMove(t).InPlaceState.DestinationCommitted() {
 		t.Fatal("did not settle onto the destination")
 	}
@@ -845,7 +845,7 @@ func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
 	selection, err := selectRestoreSource(record, &fixture.Controller.Config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
 	requireMirrorSource(t, selection)
-	recoverCrossHarnessParent(t, fixture)
+	_, _ = recoverCrossHarnessParent(t, fixture)
 }
 
 func TestRecoveryOfFailedCrossHarnessWithoutCopy(t *testing.T) {
@@ -863,9 +863,67 @@ func TestRecoveryOfFailedCrossHarnessWithoutCopy(t *testing.T) {
 	projection := core.MaterializedSessionEmpty(id)
 	projection.Configuration.Values = map[string]any{"model": "source-model"}
 	requireNoError(t, store.SaveMaterializedSession(&projection))
-	seed := recoverCrossHarnessParent(t, fixture)
+	seed, _ := recoverCrossHarnessParent(t, fixture)
 	if len(seed.AcceptedConfig) != 0 {
 		t.Fatalf("restored source configuration: %v", seed.AcceptedConfig)
+	}
+}
+
+// A session that names no native conversation needs nothing native from a
+// recovery copy, so one that does not verify must not stop its recovery: the
+// relay is rebuilt from durable state, as for a session without a copy.
+func TestRecoveryOfFailedCrossHarnessWithUnverifiableCopy(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	breakRecoveryCopy(t, fixture)
+	_, notices := recoverCrossHarnessParent(t, fixture)
+	requireUnverifiedCopyNotice(t, notices)
+}
+
+func TestRecoveryWithoutNativeSessionAndUnverifiableCopy(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindCodex, core.HarnessKindCodex)
+	t.Cleanup(fixture.Drop)
+	record := fixture.Controller.State.Sessions.GetMut(core.LatchRelaySession)
+	record.NativeSessionID = nil
+	requireNoError(t, store.SaveSession(record))
+	tbSeedSessionError(t, &fixture, ctlStr("worker disappeared"))
+	// An earlier parent recovery stopped before its worker was ready.
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json"), []byte("{}"), 0600))
+	breakRecoveryCopy(t, &fixture)
+	_, notices := recoverCrossHarnessParent(t, &fixture)
+	requireUnverifiedCopyNotice(t, notices)
+}
+
+// breakRecoveryCopy makes the session's only recovery copy, its legacy
+// archive, fail verification.
+func breakRecoveryCopy(t *testing.T, fixture *InPlaceFixture) {
+	t.Helper()
+	record := fixture.Controller.State.Sessions.GetMut(core.LatchRelaySession)
+	broken := *record.Checkpoint
+	broken.Sha256 = strings.Repeat("0", 64)
+	record.Checkpoint = &broken
+	requireNoError(t, store.SaveSession(record))
+	selection, err := selectRestoreSource(record, &fixture.Controller.Config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	if _, none := selection.Source.(restoreSourceNone); !none || len(selection.Failures) == 0 {
+		t.Fatalf("recovery copy still verifies: %T", selection.Source)
+	}
+}
+
+func requireUnverifiedCopyNotice(t *testing.T, notices []string) {
+	t.Helper()
+	joined := strings.Join(notices, "\n")
+	// Once for the repair, not for the pass that only asked for preparation.
+	if strings.Count(joined, "No recovery copy verified") != 1 || strings.Contains(joined, "archive ") {
+		t.Fatalf("notices = %q", notices)
 	}
 }
 
@@ -889,7 +947,7 @@ func TestRecoveryOfFailedCrossHarnessWake(t *testing.T) {
 	projection := core.MaterializedSessionEmpty(id)
 	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: wake, QueuedAtMs: 1}}
 	requireNoError(t, store.SaveMaterializedSession(&projection))
-	seed := recoverCrossHarnessParent(t, fixture)
+	seed, _ := recoverCrossHarnessParent(t, fixture)
 	if !reflect.DeepEqual(seed.QueuedPrompts, input.CanonicalSession.QueuedPrompts) {
 		t.Fatalf("restored queue = %+v", seed.QueuedPrompts)
 	}
@@ -911,7 +969,7 @@ func failedCrossHarnessParent(t *testing.T) *InPlaceFixture {
 	return &fixture
 }
 
-func recoverCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) core.RestoredRelaySeed {
+func recoverCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) (core.RestoredRelaySeed, []string) {
 	t.Helper()
 	const id = core.LatchRelaySession
 	c := &fixture.Controller
@@ -933,7 +991,16 @@ func recoverCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) core.Resto
 		t.Fatalf("environment = %T", got)
 	}
 	record := tbLoadSession(t)
-	_, err = c.ResumeSessionWithConfirmedLoss(ctx, id, record.LastProfile, record.TargetTemplateID, store.SessionResumeOptions{}, nil, nil, executor, func() {}, nil, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend}}, nil)
+	resume := func(prep LifecycleWorker) error {
+		_, err := c.ResumeSessionWithConfirmedLoss(ctx, id, record.LastProfile, record.TargetTemplateID, store.SessionResumeOptions{}, nil, nil, executor, func() {}, nil, prep, nil)
+		return err
+	}
+	// Resume first asks for worker preparation, then repairs with it.
+	request := errors.New("prepare worker")
+	if err := resume(LifecycleWorker{Request: request}); !errors.Is(err, request) {
+		t.Fatalf("first repair pass: %v", err)
+	}
+	err = resume(LifecycleWorker{Prepared: &PreparedWorker{Backend: backend}})
 	if err == nil || !strings.Contains(err.Error(), *recorder.FailPurpose) {
 		t.Fatalf("expected worker start, got %v", err)
 	}
@@ -953,5 +1020,5 @@ func recoverCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) core.Resto
 	}
 	var seed core.RestoredRelaySeed
 	requireNoError(t, json.Unmarshal(data, &seed))
-	return seed
+	return seed, recorder.Notices()
 }

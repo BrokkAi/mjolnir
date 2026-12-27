@@ -1021,6 +1021,27 @@ func requestMoveCancellationFor(sessionID string, operationID *string) error {
 	return err
 }
 
+// PendingMoveClose reads the operation and its exact close intent together,
+// including when the destination has no target.
+func PendingMoveClose(sessionID string) (bool, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	var id, raw string
+	var closeID *string
+	err = connection.QueryRow("SELECT operation_id, operation_json, close_requested_operation_id FROM session_moves WHERE session_id=?1", sessionID).Scan(&id, &raw, &closeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	operation := decodeMoveOperation(connection, sessionID, raw)
+	return operation != nil && !operation.IsResolved() && exactMoveCloseIntent(operation.OperationID, id, closeID), nil
+}
+
 // MoveHasCloseRequest is whether this exact Move names the session's close
 // intent. One primary-key lookup, so a fenced-recovery check never scans or
 // decodes the Move table.

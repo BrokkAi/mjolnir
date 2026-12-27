@@ -107,7 +107,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 			}
 			request.ProfileID = profileID
 		}
-		host := server.NewSessionHost(request.TargetTemplateID, request.BundleID, request.ProjectDirectory, request.AdditionalMounts)
+		host := server.NewSessionHost(request.TargetTemplateID, request.BundleID, request.ProjectDirectory, request.AdditionalMounts, request.NoGithubCredentials)
 		if request.ProviderOfProfile != nil {
 			drawPolicy := copiedDrawPolicy(&config, request.Subagents)
 			selected, notice, err := server.ResolveCopiedSessionPlacement(ctx, backend, &config, *request.ProviderOfProfile, drawPolicy, host)
@@ -342,7 +342,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		if err != nil {
 			return core.SubagentRecord{}, err
 		}
-		selected, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{TargetTemplateID: targetID}, backend, parent.LastProfile, policy, core.SubagentTaskTypeOrchestrator)
+		selected, err := server.ResolveSubagentPolicySelection(ctx, server.CandidateHost{TargetTemplateID: targetID, NoGithubCredentials: parent.NoGithubCredentials || spawn.NoGithubCredentials}, backend, parent.LastProfile, policy, core.SubagentTaskTypeOrchestrator)
 		if err != nil {
 			return core.SubagentRecord{}, server.RefusalFromFailure(err, l10n.Message{})
 		}

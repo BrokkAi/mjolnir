@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -136,17 +135,27 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 	}
 
 	// A plain local session must not require the Git executable itself:
-	// not found on PATH, or a named program that is not there.
-	for _, notFound := range []error{
-		&exec.Error{Name: "git", Err: exec.ErrNotFound},
-		&fs.PathError{Op: "fork/exec", Path: "git", Err: fs.ErrNotExist},
-	} {
-		missingGit := fakeGitExecutor{execute: func(*CommandSpec) (CommandOutput, error) {
-			return CommandOutput{}, notFound
+	// not found on PATH, or a named program that is not there. The real
+	// executor starts it, so its mark is what reaches the resolution.
+	withoutGit := func(git string, args ...string) CommandExecutor {
+		return fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
+			if len(args) == 0 || slices.Contains(command.Args, args[0]) {
+				command.Program = git
+			}
+			return executor.Execute(command)
 		}}
-		if resolved, err := ResolveLocalDirectory(directory, missingGit); err != nil || resolved.Plain != PlainDirectoryGitUnavailable {
-			t.Fatalf("missing git (%v) = %#v, %v", notFound, resolved, err)
+	}
+	for _, git := range []string{"mj-test-no-such-git", filepath.Join(t.TempDir(), "git")} {
+		if resolved, err := ResolveLocalDirectory(directory, withoutGit(git)); err != nil || resolved.Plain != PlainDirectoryGitUnavailable {
+			t.Fatalf("missing git (%s) = %#v, %v", git, resolved, err)
 		}
+	}
+	// Another missing file met while starting Git is not missing Git.
+	missingDirectory := fakeGitExecutor{execute: func(*CommandSpec) (CommandOutput, error) {
+		return CommandOutput{}, &fs.PathError{Op: "chdir", Path: filepath.Join(directory, "gone"), Err: fs.ErrNotExist}
+	}}
+	if resolved, err := ResolveLocalDirectory(directory, missingDirectory); err == nil || IsProgramNotFound(err) {
+		t.Fatalf("missing working directory = %#v, %v", resolved, err)
 	}
 
 	// Only Git that cannot start is unavailable Git. A checkout that is gone
@@ -164,14 +173,14 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 	if resolved, err := ResolveLocalDirectory(committed, vanishedCheckout); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("vanished checkout = %#v, %v", resolved, err)
 	}
-	headWithoutGit := fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
-		if slices.Contains(command.Args, "--verify") {
-			return CommandOutput{}, &exec.Error{Name: "git", Err: exec.ErrNotFound}
-		}
-		return executor.Execute(command)
-	}}
-	if resolved, err := ResolveLocalDirectory(committed, headWithoutGit); err != nil || resolved.Plain != PlainDirectoryGitUnavailable {
+	missing := filepath.Join(t.TempDir(), "git")
+	if resolved, err := ResolveLocalDirectory(committed, withoutGit(missing, "--verify")); err != nil || resolved.Plain != PlainDirectoryGitUnavailable {
 		t.Fatalf("commit check without Git = %#v, %v", resolved, err)
+	}
+	// Only the first Git command and the commit check find out whether Git is
+	// there. Git that is gone by a later command is an error.
+	if resolved, err := ResolveLocalDirectory(committed, withoutGit(missing, "--git-common-dir")); err == nil || !IsProgramNotFound(err) {
+		t.Fatalf("Git gone mid-resolution = %#v, %v", resolved, err)
 	}
 
 	// A directory that is not there is still an error, not a project.

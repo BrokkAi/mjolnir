@@ -1,10 +1,7 @@
 package mjimport
 
 import (
-	"errors"
 	"fmt"
-	"io/fs"
-	"os/exec"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -98,7 +95,7 @@ func runGithubRepository(args []string, purpose, repository string, executor cor
 	command := githubCommand(args, purpose)
 	output, err := executor.Execute(&command)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+		if core.IsProgramNotFound(err) {
 			return "", core.RefusalPreconditionf("The GitHub CLI (gh) is not installed on the computer that runs Mjolnir. Install it, run gh auth login, and retry.").Wrap(err)
 		}
 		return "", core.RefusalPreconditionf("GitHub did not answer about %s in time, or the GitHub CLI (gh) could not run. Retry; a repository that was created is offered for use.", repository).Wrap(err)

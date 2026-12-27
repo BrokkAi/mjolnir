@@ -1046,6 +1046,19 @@ describe('new session wizard', () => {
       expect(multiRepositoryAlert()).not.toBeInTheDocument();
     });
 
+    // Withholding GitHub credentials changes which accounts Auto may choose (#3395).
+    it('redraws Auto when withholding GitHub credentials', async () => {
+      serve(false, undefined, request => request.no_github_credentials ? 'n1' : 'm1');
+      render(<NewSessionView workspaceId="w1" />);
+      fireEvent.click(await screen.findByRole('button', { name: 'Auto (Muse)' }));
+      await screen.findByRole('button', { name: 'Auto (Muse) → m1' });
+      expect(selects[0]).not.toHaveProperty('no_github_credentials');
+      fireEvent.click(screen.getByText('Advanced options'));
+      fireEvent.click(screen.getByLabelText('Withhold GitHub credentials'));
+      await screen.findByRole('button', { name: 'Auto (Muse) → n1' });
+      expect(selects[1]).toMatchObject({ profile_id: 'm1', no_github_credentials: true });
+    });
+
     it('redraws Auto as soon as a mount row is added and omits workspace fields on bare targets', async () => {
       serve();
       render(<NewSessionView workspaceId="w1" />);

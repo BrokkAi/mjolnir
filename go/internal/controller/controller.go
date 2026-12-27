@@ -393,17 +393,19 @@ func repositoryIdentityKey(identity core.RepositoryIdentity) string {
 
 // Remove a saved project from the config. Only the config entry goes: no
 // checkout, clone or file is touched. Refused while any session still uses
-// the project, checked against fresh state so a dashboard's stale view
-// cannot remove a project a new session just started with.
+// the project. The sessions are read under the config lock, which a launch
+// holds while it records its session (recordLaunch), so the check and the
+// removal are one decision: a launch either records its session first and
+// is seen here, or sees the removal and refuses.
 func RemoveBundle(bundleID string) (core.Config, error) {
-	state, err := store.LoadState()
-	if err != nil {
-		return core.Config{}, err
-	}
-	if refusal, ok := state.BundleRemovalRefusal(bundleID); ok {
-		return core.Config{}, refusal
-	}
 	config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		state, err := store.LoadState()
+		if err != nil {
+			return struct{}{}, err
+		}
+		if refusal, ok := state.BundleRemovalRefusal(bundleID); ok {
+			return struct{}{}, refusal
+		}
 		if _, ok := config.Bundles[bundleID]; !ok {
 			return struct{}{}, fmt.Errorf("project %s is no longer saved", core.RustDebugString(bundleID))
 		}
@@ -1372,11 +1374,6 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		if err != nil {
 			return SessionRegistration{}, err
 		}
-		canonical, err := store.StoreCatalogProject(bundleID, &snapshot, true)
-		if err != nil {
-			return SessionRegistration{}, err
-		}
-		bundleID = canonical
 		project = &snapshot
 	} else if options.ProjectDirectory != nil {
 		// A bare local session may run in any directory, including one
@@ -1494,7 +1491,7 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		Review:               storedReview,
 		NoProjectMemory:      options.NoProjectMemory,
 		NoGithubEvents:       options.NoGithubEvents,
-		NoGithubCredentials:  options.NoGithubCredentials || !c.Config.Github.SessionCredentials,
+		NoGithubCredentials:  c.Config.Github.WithholdsCredentials(options.NoGithubCredentials),
 		TargetTemplateID:     targetID,
 		ResourceAllocation:   options.ResourceAllocation,
 		AdditionalMounts:     slices.Clone(options.AdditionalMounts),
@@ -1518,11 +1515,13 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 	if options.RememberLaunchChoices {
 		preferenceKey = providerKey
 	}
-	saved, err := store.SaveNewSessionWithPreferences(&record, selectedContainerSize, store.NewSessionPreferences{
-		RememberLaunchChoices: options.RememberLaunchChoices,
-		RememberContainerSize: options.RememberContainerSize,
-		SubagentPolicy:        options.SubagentPreference,
-		PreferenceKey:         preferenceKey,
+	saved, err := recordLaunch(bundle, project, &record, func() (store.SavedLaunchPreferences, error) {
+		return store.SaveNewSessionWithPreferences(&record, selectedContainerSize, store.NewSessionPreferences{
+			RememberLaunchChoices: options.RememberLaunchChoices,
+			RememberContainerSize: options.RememberContainerSize,
+			SubagentPolicy:        options.SubagentPreference,
+			PreferenceKey:         preferenceKey,
+		})
 	})
 	if err != nil {
 		return SessionRegistration{}, err
@@ -1558,6 +1557,41 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 		ID:                       id,
 		ReviewNotice:             reviewNotice,
 	}, nil
+}
+
+// recordLaunch records a new session through save. A session on a
+// configured bundle also stores the bundle's catalog row, and both writes
+// happen under the config lock, after checking that the config still defines
+// record.BundleID as LaunchSnapshot read it. RemoveBundle reads the sessions
+// and hides the row under the same lock, so a removal or replacement that
+// committed while the launch did its Git work refuses the launch, and one
+// that comes later sees the session. The lock covers only the check and the
+// two writes. Lock order is config lock, then the SQLite writer, as in
+// RemoveBundle.
+func recordLaunch(bundle *core.ProjectBundle, project *core.ProjectBundleSnapshot, record *core.SessionRecord, save func() (store.SavedLaunchPreferences, error)) (store.SavedLaunchPreferences, error) {
+	if bundle == nil {
+		return save()
+	}
+	fresh, guard, err := core.ConfigLoadLocked()
+	if err != nil {
+		return store.SavedLaunchPreferences{}, err
+	}
+	defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+	current, ok := fresh.Bundles[record.BundleID]
+	if !ok {
+		return store.SavedLaunchPreferences{}, core.RefusalPreconditionf(
+			"Project %s was removed while the session was starting, so no session was created.", core.RustDebugString(record.BundleID))
+	}
+	if !current.SameRepositoryDefinition(*bundle) {
+		return store.SavedLaunchPreferences{}, core.RefusalPreconditionf(
+			"Project %s changed while the session was starting, so no session was created. Start the session again.", core.RustDebugString(record.BundleID))
+	}
+	canonical, err := store.StoreCatalogProject(record.BundleID, project, true)
+	if err != nil {
+		return store.SavedLaunchPreferences{}, err
+	}
+	record.BundleID = canonical
+	return save()
 }
 
 // asciiLower is `make_ascii_lowercase`: only A to Z change.

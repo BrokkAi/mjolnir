@@ -685,7 +685,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 			if name == "provider" {
 				req.Provider = provider
 			}
-			host := server.NewSessionHost(req.TargetTemplateID, req.BundleID, req.ProjectDirectory, req.AdditionalMounts)
+			host := server.NewSessionHost(req.TargetTemplateID, req.BundleID, req.ProjectDirectory, req.AdditionalMounts, req.NoGithubCredentials)
 			pool, err := backend.SessionProfileCandidates(t.Context(), host, nil)
 			if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != "muse-native" || len(pool.Unavailable) != 1 || pool.Unavailable[0].ProfileID != "muse" {
 				t.Fatalf("pool = %+v, %v", pool, err)
@@ -714,9 +714,9 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 		t.Fatalf("bare select = %q, %v", got, err)
 	}
 	for _, host := range []server.CandidateHost{
-		server.NewSessionHost("localhost", "project", &root, nil),
-		server.NewSessionHost("podman", "single", nil, nil),
-		server.NewSessionHost("nitro", "single", nil, session.AdditionalMounts),
+		server.NewSessionHost("localhost", "project", &root, nil, false),
+		server.NewSessionHost("podman", "single", nil, nil, false),
+		server.NewSessionHost("nitro", "single", nil, session.AdditionalMounts, false),
 	} {
 		pool, err := backend.SessionProfileCandidates(t.Context(), host, []core.HarnessKind{core.HarnessKindMuse})
 		if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != acp {
@@ -1092,16 +1092,16 @@ func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
 		slices.Sort(ids)
 		return ids
 	}
-	if got := offered(t, server.NewSessionHost("pos", "", nil, nil)); !slices.Equal(got, []string{"antigravity", "antigravity-2", "codex", "dsh"}) {
+	if got := offered(t, server.NewSessionHost("pos", "", nil, nil, false)); !slices.Equal(got, []string{"antigravity", "antigravity-2", "codex", "dsh"}) {
 		t.Errorf("POSIX pool offered %v", got)
 	}
-	if got := offered(t, server.NewSessionHost("win", "", nil, nil)); !slices.Equal(got, []string{"codex"}) {
+	if got := offered(t, server.NewSessionHost("win", "", nil, nil, false)); !slices.Equal(got, []string{"codex"}) {
 		t.Errorf("Windows pool offered %v", got)
 	}
 
 	// Each draw must leave Antigravity and DSH out, whatever the ranking
 	// picks.
-	win := server.NewSessionHost("win", "", nil, nil)
+	win := server.NewSessionHost("win", "", nil, nil, false)
 	antigravityKind, dshKind := core.HarnessKindAntigravity, core.HarnessKindDsh
 	several := []core.SubagentChoice{{Model: "available-model", Harness: &antigravityKind}, {Model: "available-model", Harness: &dshKind}, {Model: "available-model"}}
 	single := []core.SubagentChoice{{Model: "available-model"}}
@@ -1127,7 +1127,7 @@ func TestWindowsTargetSelectionLeavesOutHarnessesWithoutALaunch(t *testing.T) {
 		t.Errorf("draws for Windows = %v; want %v", drawn, want)
 	}
 	// A POSIX runtime still draws Antigravity when the choice names it.
-	selected, err := server.ResolvePrimarySessionSelection(t.Context(), server.NewSessionHost("pos", "", nil, nil), &backend, nil, several[:1], nil)
+	selected, err := server.ResolvePrimarySessionSelection(t.Context(), server.NewSessionHost("pos", "", nil, nil, false), &backend, nil, several[:1], nil)
 	if err != nil || !strings.HasPrefix(selected.ProfileID, "antigravity") {
 		t.Fatalf("Antigravity draw for POSIX = %q, %v", selected.ProfileID, err)
 	}

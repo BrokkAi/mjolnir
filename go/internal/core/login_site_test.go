@@ -51,14 +51,24 @@ func TestReadyAsksAPosixSiteToRenameAKeySpelledOnlyForWindows(t *testing.T) {
 }
 
 // The worker removes GH_TOKEN and GITHUB_TOKEN from every harness's
-// environment, so a custom provider that names one as its env_key would
-// start without its key. Readiness refuses it wherever the value comes from,
-// under the site's spelling rules.
+// environment, and the GitHub Enterprise variables from a session that
+// withholds GitHub credentials, so a custom provider that names one as its
+// env_key would start without its key. Readiness refuses it wherever the value
+// comes from, under the site's spelling rules. A session with GitHub
+// credentials keeps the Enterprise variables (#3378).
 func TestReadyRefusesAProviderKeyTheHarnessNeverReceives(t *testing.T) {
-	for _, name := range []string{"GH_TOKEN", "GITHUB_TOKEN", "gh_token", "Github_Token"} {
-		t.Setenv(strings.ToUpper(name), "")
+	for _, name := range GithubAuthenticationEnvironment {
+		t.Setenv(name, "")
 	}
 	win, pos := ProfileOnlySite(SshHostOsWindows), ProfileOnlySite(SshHostOsPosix)
+	posFree, winFree := LaunchSite{OS: pos.OS, NoGithubCredentials: true}, LaunchSite{OS: win.OS, NoGithubCredentials: true}
+	if posFree.Same(pos) || !posFree.Same(LaunchSite{OS: pos.OS, NoGithubCredentials: true}) {
+		t.Error("LaunchSite.Same must tell two sites apart by their GitHub credential policy")
+	}
+	targetEnvironment := func(site LaunchSite, key string) LaunchSite {
+		site.Environment = map[string]string{key: "ghp_secret"}
+		return site
+	}
 	for _, tc := range []struct {
 		envKey      string
 		environment map[string]string
@@ -74,6 +84,17 @@ func TestReadyRefusesAProviderKeyTheHarnessNeverReceives(t *testing.T) {
 		// Windows names variables without regard to case, POSIX does not.
 		{"Github_Token", map[string]string{"Github_Token": "ghp_secret"}, win, true},
 		{"github_token", map[string]string{"github_token": "key"}, pos, false},
+		// The Enterprise variables go only from a session without GitHub credentials.
+		{"GH_ENTERPRISE_TOKEN", map[string]string{"GH_ENTERPRISE_TOKEN": "ghp_secret"}, posFree, true},
+		{"GITHUB_ENTERPRISE_TOKEN", map[string]string{"GITHUB_ENTERPRISE_TOKEN": "ghp_secret"}, posFree, true},
+		{"GH_ENTERPRISE_TOKEN", nil, targetEnvironment(posFree, "GH_ENTERPRISE_TOKEN"), true},
+		{"GITHUB_ENTERPRISE_TOKEN", nil, targetEnvironment(winFree, "github_enterprise_token"), true},
+		{"Github_Enterprise_Token", map[string]string{"Github_Enterprise_Token": "ghp_secret"}, winFree, true},
+		{"github_enterprise_token", map[string]string{"github_enterprise_token": "key"}, posFree, false},
+		{"GH_ENTERPRISE_TOKEN", map[string]string{"GH_ENTERPRISE_TOKEN": "ghp_secret"}, pos, false},
+		{"GITHUB_ENTERPRISE_TOKEN", nil, targetEnvironment(win, "GITHUB_ENTERPRISE_TOKEN"), false},
+		// The ordinary tokens go from every session.
+		{"GH_TOKEN", map[string]string{"GH_TOKEN": "ghp_secret"}, posFree, true},
 	} {
 		profile := NewHarnessProfile(HarnessKindCodex, t.TempDir())
 		configTestWrite(t, filepath.Join(profile.Home, "config.toml"), "model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = '"+tc.envKey+"'\n")
@@ -84,7 +105,13 @@ func TestReadyRefusesAProviderKeyTheHarnessNeverReceives(t *testing.T) {
 			continue
 		}
 		if !refused {
+			if _, found := profile.CodexProviderAPIKey(tc.site); !found {
+				t.Errorf("env_key %s at %+v: the harness receives the key but readiness does not offer it", tc.envKey, tc.site)
+			}
 			continue
+		}
+		if enterprise := strings.Contains(strings.ToUpper(tc.envKey), "ENTERPRISE"); enterprise != strings.Contains(reason.Message(), "withholds GitHub credentials") {
+			t.Errorf("env_key %s: the refusal must say the session withholds GitHub credentials exactly for an Enterprise variable: %s", tc.envKey, reason.Message())
 		}
 		if !strings.Contains(reason.Message(), tc.envKey) || strings.Contains(reason.Message(), "ghp_secret") || strings.Contains(reason.Message(), profile.Home) {
 			t.Errorf("env_key %s: the refusal names the variable and neither the value nor the home: %s", tc.envKey, reason.Message())
@@ -97,5 +124,19 @@ func TestReadyRefusesAProviderKeyTheHarnessNeverReceives(t *testing.T) {
 		if _, found := profile.CodexProviderAPIKey(tc.site); found {
 			t.Errorf("env_key %s at %+v: a key the harness never receives is still offered to its readers", tc.envKey, tc.site)
 		}
+	}
+	// Sessions the configuration withholds GitHub credentials from are judged
+	// at sites that withhold them (Config.SessionSites).
+	proxy := NewHarnessProfile(HarnessKindCodex, t.TempDir())
+	configTestWrite(t, filepath.Join(proxy.Home, "config.toml"), "model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'GH_ENTERPRISE_TOKEN'\n")
+	proxy.Environment = EnvironmentFromMap(map[string]string{"GH_ENTERPRISE_TOKEN": "ghes_secret"})
+	config := DefaultConfig()
+	config.Targets = map[string]TargetTemplate{"box": TargetTemplateSshBare{SSH: SshConnection{Host: "posix", Os: SshHostOsPosix}}}
+	if err := config.EnsureProfileReady("proxy", proxy); err != nil {
+		t.Errorf("sessions with GitHub credentials refused an Enterprise key: %v", err)
+	}
+	config.Github.SessionCredentials = false
+	if err := config.EnsureProfileReady("proxy", proxy); err == nil || !strings.Contains(err.Error(), "withholds GitHub credentials") {
+		t.Errorf("sessions without GitHub credentials accepted an Enterprise key the worker removes: %v", err)
 	}
 }

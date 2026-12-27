@@ -1960,6 +1960,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "%[1]s uses %[2]s as the model provider's key, but this session withholds GitHub credentials, so Mjolnir does not give %[2]s to its harness. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "%d (default)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -8136,6 +8141,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "DSH in the profile's home is signed in to a DeepSeek account but holds no API key for %[1]s, and dsh-acp authenticates only with an API key; save one in DSH's Models settings, or export %[1]s and run `%[2]s`": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
     "DSH profile patch %s cannot be read; fix the file's permissions or contents": {
       "in": [
         "internal/core/config_harness.go"
@@ -8161,9 +8171,24 @@
         "internal/core/config_harness.go"
       ]
     },
+    "DSH refuses its credentials file %[2]s in the profile's home, which other users can read, so it gives no %[1]s; run `chmod 600 %[2]s` in that home": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
     "DSH sessions are not yet supported on Windows targets: its launcher prepares its home and checks its version": {
       "in": [
         "internal/core/harness_runtime.go"
+      ]
+    },
+    "DSH's %[2]s in the profile's home cannot be read, so it gives no %[1]s; run `%[3]s` to see why": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "DSH's credentials file %[2]s in the profile's home is not one DSH can load, so it gives no %[1]s; run `%[3]s` to see what to change": {
+      "in": [
+        "internal/core/config_secrets.go"
       ]
     },
     "Daemon": {
@@ -13161,6 +13186,11 @@
         "internal/tui/wizards_projects.go"
       ]
     },
+    "No recovery copy verified, so recovery continues without one: this session has no native conversation for a copy to restore. The daemon log records why each copy failed.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "No reviewers are configured; choose reviewers or press Autoconfigure in Settings › Code Review.": {
       "in": [
         "internal/daemon/review_host_selection.go"
@@ -14769,6 +14799,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Project %s changed while the session was starting, so no session was created. Start the session again.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Project %s is no longer configured.": {
       "in": [
         "internal/tui/availability.go",
@@ -14791,6 +14826,11 @@
       ]
     },
     "Project %s uses a different SSH login (%s). Select project %s to use that login, or configure a project with a different checkout folder for the other login.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "Project %s was removed while the session was starting, so no session was created.": {
       "in": [
         "internal/controller/controller.go"
       ]
@@ -16238,6 +16278,7 @@
     },
     "Retry Move to recover this session.": {
       "in": [
+        "internal/controller/controller_resume.go",
         "internal/tui/wizards_dashboard_begin.go"
       ]
     },
