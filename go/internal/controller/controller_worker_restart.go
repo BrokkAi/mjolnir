@@ -391,7 +391,7 @@ func (c *Controller) restartParentAfterCheckoutRecoveryAttempt(ctx context.Conte
 			}
 			// Keep the reservation connection through replacement; the
 			// launch owner releases swap admission after durable launch.
-			result, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerReserved{v0: swap, v1: stagedAwsProfile}, false, executor, rebindWorkspaceID, LifecycleWorker{})
+			result, err := c.repairExistingEnvironment(ctx, sessionID, retainedWorkerReserved{v0: swap, v1: stagedAwsProfile}, false, executor, rebindWorkspaceID, LifecycleWorker{}, nil)
 			if err != nil {
 				return false, core.MaterializedSession{}, err
 			}

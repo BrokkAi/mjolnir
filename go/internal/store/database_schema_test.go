@@ -6243,7 +6243,7 @@ func TestLostPlacementLossForwardMigration(t *testing.T) {
 		}
 	}
 	schemaTestExec(t, db, "UPDATE sessions SET last_error='the destruction did not finish' WHERE session_id='replaced'")
-	if state, changed, err := markSessionMissingWith(db, "removed", "Session target was removed from configuration", "2026-12-27T00:00:01Z", nil, core.SessionFailureHostRemoved, core.RemovedHostOutcome); err != nil || !changed || state != core.SessionStateLost {
+	if state, changed, err := markSessionMissingWith(db, "removed", "Session target was removed from configuration", "2026-12-27T00:00:01Z", nil, core.SessionFailureHostRemoved, core.RemovedHostOutcome, false); err != nil || !changed || state != core.SessionStateLost {
 		t.Fatalf("retiring the removed host = %v (changed %v): %v", state, changed, err)
 	}
 	// What a build before revision 236 stored.

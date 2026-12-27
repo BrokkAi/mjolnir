@@ -200,6 +200,7 @@ func TestRepairExistingEnvironmentKeepsTheMissingNativeHistoryInstruction(t *tes
 			missingNativeHistoryExecutor(),
 			nil,
 			LifecycleWorker{},
+			nil,
 		)
 		return err
 	})

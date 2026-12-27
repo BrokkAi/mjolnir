@@ -120,7 +120,8 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		executor := core.NewCancellableProcessExecutor(new(atomic.Bool))
 		defer executor.CancelOnDrop().Cancel()
 		replacement, err := blockingTask(ctx, "plan Move container replacement", func() (*core.ContainerUpgradePreview, error) {
-			return snapshot.MoveContainerReplacement(current.source, resolved, controller.MoveRetries(current.previous, current.source), executor)
+			// Preparation alone refuses a held account (#3078).
+			return snapshot.MoveContainerReplacement(current.source, resolved, controller.MoveRetries(current.previous, current.source), executor, nil)
 		})
 		if err != nil {
 			return "", err

@@ -3336,7 +3336,7 @@ func MarkParkedTargetMissingIfCurrent(sessionID, detail, updatedAt, observedUpda
 // watcher calls this, under the configuration lock.
 func MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt string) (core.SessionState, bool, error) {
 	return submitMarkedTarget("mark_removed_host_session_missing", func(connection *Connection) (core.SessionState, bool, error) {
-		return markSessionMissingWith(connection, sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionFailureHostRemoved, core.RemovedHostOutcome)
+		return markSessionMissingWith(connection, sessionID, detail, updatedAt, &observedUpdatedAt, core.SessionFailureHostRemoved, core.RemovedHostOutcome, false)
 	})
 }
 
@@ -3348,6 +3348,26 @@ func MarkResumeTargetMissingIfCurrent(session *core.SessionRecord, detail, updat
 		extraState = core.SessionStateError
 	}
 	return submitTargetMissing("mark_resume_target_missing_if_current", session.ID, detail, updatedAt, &session.UpdatedAt, extraState, kind)
+}
+
+// MarkErrorTargetMissingIfCurrent records that the managed target of a
+// session that had already failed was looked for and not found, while the
+// observed record is still current. It records only the placement loss, once:
+// the session keeps its state, its failure, its target and every recovery
+// copy, so Resume can still repair what survives. The bool is false when
+// nothing changed.
+func MarkErrorTargetMissingIfCurrent(sessionID, updatedAt, observedUpdatedAt string) (bool, error) {
+	_, changed, err := submitMarkedTarget("mark_error_target_missing", func(connection *Connection) (core.SessionState, bool, error) {
+		return markErrorTargetMissingWith(connection, sessionID, updatedAt, observedUpdatedAt)
+	})
+	return changed, err
+}
+
+func markErrorTargetMissingWith(connection *Connection, sessionID, updatedAt, observedUpdatedAt string) (core.SessionState, bool, error) {
+	return markSessionMissingWith(connection, sessionID, "", updatedAt, &observedUpdatedAt, core.SessionFailureTargetMissing,
+		func(state core.SessionState, _, _ bool) (core.SessionState, bool) {
+			return state, state == core.SessionStateError
+		}, true)
 }
 
 func submitTargetMissing(label, sessionID, detail, updatedAt string, observedUpdatedAt *string, extraState core.SessionState, kind core.SessionFailureKind) (core.SessionState, bool, error) {
@@ -3380,10 +3400,15 @@ func markSessionTargetMissingWith(connection *Connection, sessionID, detail, upd
 				return core.SessionStateError, true
 			}
 			return core.SessionStateLost, true
-		})
+		}, false)
 }
 
-func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, hasRecoveryCopy bool) (core.SessionState, bool)) (core.SessionState, bool, error) {
+// markSessionMissingWith records a placement found gone, as outcome decides.
+// onlyPlacement records just the loss of a session that already failed:
+// rewriting its failure would announce it again (#1444) and lose why it
+// failed, so its state, failure, fault history and the parent's report stay
+// as they are, and a loss already recorded is not recorded again.
+func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, hasRecoveryCopy bool) (core.SessionState, bool), onlyPlacement bool) (core.SessionState, bool, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
 		return "", false, err
@@ -3400,10 +3425,15 @@ func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt
 	// transition.
 	var stored string
 	var previousError *string
-	found, err := valuesOptional(tx.QueryRow(`SELECT state, last_error FROM sessions
-		WHERE session_id=?1 AND (?2 IS NULL OR updated_at=?2)`, sessionID, observedUpdatedAt).Scan(&stored, &previousError))
+	var placementLost, hasTarget bool
+	found, err := valuesOptional(tx.QueryRow(`SELECT state, last_error, placement_loss IS NOT NULL,
+		EXISTS (SELECT 1 FROM session_targets t WHERE t.session_id=sessions.session_id) FROM sessions
+		WHERE session_id=?1 AND (?2 IS NULL OR updated_at=?2)`, sessionID, observedUpdatedAt).Scan(&stored, &previousError, &placementLost, &hasTarget))
 	if err != nil || !found {
 		return "", false, err
+	}
+	if onlyPlacement && (placementLost || !hasTarget) {
+		return "", false, nil
 	}
 	previous := storedSessionState(stored)
 	relation, err := loadSubagentWith(tx, sessionID)
@@ -3423,6 +3453,16 @@ func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt
 		if err != nil || (move != nil && !move.IsResolved()) {
 			return "", false, err
 		}
+	}
+	if onlyPlacement {
+		if err := updateOneSession(tx, sessionID, "UPDATE sessions SET placement_loss=?2, updated_at=?3 WHERE session_id=?1",
+			sessionID, string(kind), updatedAt); err != nil {
+			return "", false, err
+		}
+		if err := tx.Commit(); err != nil {
+			return "", false, err
+		}
+		return state, true, nil
 	}
 	// A parked child already reported its finish. An Error child did when its
 	// report names this failure.
