@@ -894,10 +894,11 @@ func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (candidateChe
 	check := candidateCheck{config: placing.Config, bundle: placing.Bundle, attached: placing.Attached}
 	if host.SessionID == "" {
 		check.bundle, check.attached = host.Bundle(&check.config), host.HasAdditionalMounts
-	}
-	if host.SessionID == "" && host.TargetTemplateID == "" {
-		check.site = core.ProfileOnlySite(core.ThisMachineOS())
-		return check, nil
+		if host.TargetTemplateID == "" {
+			check.site = core.ProfileOnlySite(core.ThisMachineOS())
+			return check, nil
+		}
+		check.attached = core.AttachesDirectories(check.config.Targets[host.TargetTemplateID], host.HasAdditionalMounts)
 	}
 	site, err := resolveCandidateSite(host, placing.Session, placing.Found, &check.config)
 	if err != nil {

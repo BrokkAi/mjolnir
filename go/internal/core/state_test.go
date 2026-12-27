@@ -328,6 +328,54 @@ func stateSampleConfig() Config {
 	return config
 }
 
+// The directories a session's agent opens follow the environment the session
+// has, not a target definition edited or removed since: a live Nitro sandbox
+// opens none and a live container keeps its own.
+func TestAttachedDirectoriesFollowTheSessionsEnvironment(t *testing.T) {
+	mounts := []AdditionalMount{{Source: "/saved", Destination: "/saved", Access: MountAccessRo}}
+	nitro := TargetTemplateSshNitro{SSH: SshConnection{Host: "nitro"}}
+	podman := TargetTemplateLocalPodman{ContainerTemplate: ContainerTemplate{Image: "test"}}
+	configWith := func(target TargetTemplate) *Config {
+		config := DefaultConfig()
+		config.Targets = map[string]TargetTemplate{}
+		if target != nil {
+			config.Targets["target"] = target
+		}
+		return &config
+	}
+	live := func(locator TargetLocator, template TargetTemplate) SessionRecord {
+		settings := TargetRuntimeSettingsFromTemplate(template)
+		settings.ContainerSettings = &ContainerSettings{AdditionalMounts: mounts}
+		return SessionRecord{TargetTemplateID: "target", Target: locator, TargetRuntime: &settings, AdditionalMounts: mounts}
+	}
+	sandbox := TargetLocatorSshNitro{Host: "nitro", ContainerID: "sandbox"}
+	container := TargetLocatorLocalPodman{ContainerID: "container", WorkspaceStorage: PodmanWorkspaceLocatorContainerLayer{}}
+	recorded := func(template TargetTemplate) SessionRecord { return live(nil, template) }
+	for _, tc := range []struct {
+		name    string
+		session SessionRecord
+		config  *Config
+		opens   bool
+	}{
+		{"live Nitro", live(sandbox, nitro), configWith(nitro), false},
+		{"live Nitro whose target was removed", live(sandbox, nitro), configWith(nil), false},
+		{"live Nitro whose target is now Podman", live(sandbox, nitro), configWith(podman), false},
+		{"live Nitro without a configuration", live(sandbox, nitro), nil, false},
+		{"live container", live(container, podman), configWith(podman), true},
+		{"live container whose target is now Nitro", live(container, podman), configWith(nitro), true},
+		{"recorded Nitro access whose target is now Podman", recorded(nitro), configWith(podman), false},
+		{"recorded container access whose target is now Nitro", recorded(podman), configWith(nitro), true},
+		{"saved directories for a configured Nitro target", SessionRecord{TargetTemplateID: "target", AdditionalMounts: mounts}, configWith(nitro), false},
+		{"saved directories for a configured container target", SessionRecord{TargetTemplateID: "target", AdditionalMounts: mounts}, configWith(podman), true},
+		{"saved directories without a configuration", SessionRecord{TargetTemplateID: "target", AdditionalMounts: mounts}, nil, true},
+	} {
+		got := tc.session.AttachedDirectories(tc.config)
+		if opens := len(got) != 0; opens != tc.opens {
+			t.Errorf("%s: opens %v, want opens %v", tc.name, got, tc.opens)
+		}
+	}
+}
+
 func TestContainerCapacityCountsOwnersAndProvisioningButNotBorrowedChildren(t *testing.T) {
 	state := stateSampleState()
 	parent := *state.Sessions.Index("0123456789abcdef")

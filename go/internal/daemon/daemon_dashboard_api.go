@@ -153,11 +153,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			return "", err
 		}
 		var bundle *core.ProjectBundle
-		if !bare {
-			host.HasAdditionalMounts = len(resolved.Mounts) != 0
-			if keeps {
-				bundle = current.bundle
-			}
+		host.HasAdditionalMounts = resolved.AttachesDirectories
+		if !bare && keeps {
+			bundle = current.bundle
 		}
 		host.Placed = &server.PlacedHost{Config: config, Site: site, Bundle: bundle, Attached: host.HasAdditionalMounts}
 		profiles := make(map[string]core.HarnessProfile)

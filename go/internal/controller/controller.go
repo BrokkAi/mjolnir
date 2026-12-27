@@ -1382,7 +1382,8 @@ func (c *Controller) registerSessionWithExecutor(profileID string, bundleID stri
 			launchBase = &lowered
 		}
 	}
-	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, len(options.AdditionalMounts) != 0); refused {
+	attached := core.AttachesDirectories(template, len(options.AdditionalMounts) != 0)
+	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
 		return SessionRegistration{}, core.RefusalUnusableMsg(words)
 	}
 	var plainDirectory core.PlainDirectoryReason
