@@ -379,9 +379,14 @@ func WithdrawStartupPrompt(sessionID, commandID string) (bool, error) {
 
 // StartupRefusal is what became of a refused step's input.
 type StartupRefusal struct {
-	// Notice tells the person where the input is when it could not join the
-	// session's draft. It is nil when the draft holds the input.
+	// Notice is what the conversation is told: where the input went. It is
+	// nil when the step held no input to give back, and when a Move's return
+	// tells the conversation once for all its prompts.
 	Notice *SessionNotice
+	// inDraft: the input joined the session's draft, and the caller tells
+	// the conversation so in the same transaction.
+	inDraft   bool
+	sessionID string
 }
 
 // RefuseStartupPrompt ends an ungrouped prompt that no worker accepted, or a
@@ -393,8 +398,12 @@ type StartupRefusal struct {
 // draft. An error is therefore a failed write that changed nothing, and the
 // caller can ask again.
 //
-// reason is the English diagnostic that API clients and parent agents read;
-// words is the refusal as a person is told it, worded by each reader.
+// reason is the English diagnostic that API clients and parent agents read.
+// words is the refusal as a person is told it, worded by each reader: the
+// terminal that queued the prompt, and the conversation, whose notice of a
+// prompt returned to the draft is stored in the same transaction so no return
+// goes untold. words must therefore hold only what was written for people,
+// never the diagnostic.
 func RefuseStartupPrompt(commandID, reason string, words l10n.Message) (*StartupRefusal, error) {
 	return submitDatabaseWrite("refuse startup prompt", func(connection *Connection) (*StartupRefusal, error) {
 		tx, err := connection.Begin()
@@ -405,6 +414,14 @@ func RefuseStartupPrompt(commandID, reason string, words l10n.Message) (*Startup
 		refusal, err := refuseStartupPromptWith(tx, commandID, reason, words)
 		if err != nil {
 			return nil, err
+		}
+		if refusal != nil && refusal.inDraft {
+			notice := l10n.Msg("A queued prompt was refused and returned to your draft: %s", words)
+			recorded, err := insertSessionNotice(tx, refusal.sessionID, notice.English(), &notice)
+			if err != nil {
+				return nil, err
+			}
+			refusal.Notice = &recorded
 		}
 		return refusal, tx.Commit()
 	})
@@ -427,8 +444,8 @@ func refuseStartupPromptWith(conn Queryer, commandID, reason string, words l10n.
 		_, err := conn.Exec("DELETE FROM startup_steps WHERE command_id=?1", commandID)
 		return nil, err
 	}
-	refusal := &StartupRefusal{}
 	draft, input, unmerged := mergeRefusedStartupInput(existing, commandID, stepJSON)
+	refusal := &StartupRefusal{sessionID: sessionID, inDraft: unmerged == nil && input != ""}
 	if draft != existing {
 		if _, err := conn.Exec("UPDATE sessions SET draft_input=?2 WHERE session_id=?1", sessionID, draft); err != nil {
 			return nil, err
@@ -539,16 +556,22 @@ func refuseFailedMoveStartupPromptsWith(conn Queryer, sessionID string) error {
 	if operation.Phase != core.MovePhaseFailed && operation.Phase != core.MovePhaseCancelled {
 		return nil
 	}
-	// The Move's error is stored in English only.
-	detail := l10n.Msg("the destination was not ready")
+	// The Move's error is its raw diagnostic, kept in English for the
+	// reason. The person is told only what was written for them.
+	detail := "the destination was not ready"
 	if operation.Error != nil {
-		detail = l10n.Msg("%s", *operation.Error)
+		detail = *operation.Error
 	}
-	words := l10n.Msg("Move failed: %s", detail)
+	reason := "Move failed: " + detail
+	words := l10n.Msg("Move failed: %s", l10n.Msg("the destination was not ready"))
+	if operation.Refusal != nil && !operation.Refusal.Sentence.IsZero() {
+		words = l10n.Msg("Move failed: %s", operation.Refusal.Sentence)
+	}
 	if operation.Phase == core.MovePhaseCancelled {
-		words = l10n.Msg("Move was cancelled: %s", detail)
+		reason = "Move was cancelled: " + detail
+		words = l10n.Msg("Move was cancelled before destination delivery")
 	}
-	return refusePendingMoveStartupPromptsWith(conn, sessionID, operation.OperationID, words.English(), words)
+	return refusePendingMoveStartupPromptsWith(conn, sessionID, operation.OperationID, reason, words)
 }
 
 // refusePendingMoveStartupPromptsWith returns the Move's pending prompts to
@@ -565,8 +588,7 @@ func refuseFailedMoveStartupPromptsWith(conn Queryer, sessionID string) error {
 // skipped its insert while a row remains would leave a return made in that
 // window, or after a failed delete, untold.
 //
-// The notice names no reason. reason and words may hold the Move's raw
-// diagnostic, which only the terminal that queued the prompt reads; the
+// The notice names no reason: reason holds the Move's raw diagnostic, and the
 // conversation learns why a Move failed from the Move's own public notice.
 func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationID, reason string, words l10n.Message) error {
 	pending, err := valuesQueryMap(conn, "SELECT "+startupDeliveryColumns+" FROM startup_steps WHERE session_id=?1 AND group_id IS NULL AND phase='pending' ORDER BY sequence",
@@ -589,7 +611,7 @@ func refusePendingMoveStartupPromptsWith(conn Queryer, sessionID, moveOperationI
 		if err != nil {
 			return err
 		}
-		inDraft = inDraft || (refusal != nil && refusal.Notice == nil)
+		inDraft = inDraft || (refusal != nil && refusal.inDraft)
 	}
 	if !inDraft {
 		return nil

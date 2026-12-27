@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -547,6 +548,12 @@ func TestStartupImageRefusalRecoversCompleteDraftsAndInvalidMergesStayDurable(t 
 	if !refusedNotice {
 		t.Fatalf("no notice names the refused image prompt: %v", noticeTexts(state))
 	}
+	// The conversation records the same sentence; the image never reaches it.
+	recorded := startupTestRecvSubmit(t, manager, 10*time.Second, "the refused image prompt's notice")
+	if notice, isNotice := recorded.Command.(core.RelayCommandRecordNotice); !isNotice || !strings.Contains(notice.Text, "does not support image prompts") {
+		t.Fatalf("submitted %#v, want the refused image prompt's notice", recorded.Command)
+	}
+	startupTestAccept(recorded.Reply, 1)
 	if !manager.noRequestWithin(100 * time.Millisecond) {
 		t.Fatal("unsupported image reached the worker")
 	}
@@ -774,14 +781,38 @@ func TestStartupDeliveryReservationWaitDoesNotPreventMoveCancellation(t *testing
 		t.Fatalf("draft = %q, want it to hold the late destination draft", got)
 	}
 	// The ready source records the cancelled Move's notice about the prompt it
-	// returned, and nothing else.
-	submit := startupTestRecvSubmit(t, manager, 10*time.Second, "the cancelled Move's notice")
-	if notice, isNotice := submit.Command.(core.RelayCommandRecordNotice); !isNotice || notice.Text != "A Move did not deliver your queued prompts; they were returned to your draft." {
-		t.Fatalf("submitted %#v, want the cancelled Move's notice", submit.Command)
+	// returned and the drain's notice about the late one, and nothing else.
+	// Two delivery rounds can each submit a notice; the relay keeps one per
+	// command ID.
+	recorded := map[string]string{}
+	for len(recorded) < 2 {
+		submit := startupTestRecvSubmit(t, manager, 10*time.Second, "the notices of the returned prompts")
+		notice, isNotice := submit.Command.(core.RelayCommandRecordNotice)
+		if !isNotice {
+			t.Fatalf("submitted %#v, want a notice", submit.Command)
+		}
+		recorded[submit.CommandID] = notice.Text
+		startupTestAccept(submit.Reply, 1)
 	}
-	startupTestAccept(submit.Reply, 1)
-	if !manager.noRequestWithin(200 * time.Millisecond) {
-		t.Fatal("late cancelled-origin enqueue reached the ready source")
+	texts := slices.Sorted(maps.Values(recorded))
+	if want := []string{
+		"A Move did not deliver your queued prompts; they were returned to your draft.",
+		"A queued prompt was refused and returned to your draft: the prompt could not be delivered",
+	}; !slices.Equal(texts, want) {
+		t.Fatalf("recorded notices %q, want %q", texts, want)
+	}
+	for {
+		ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		request, ok := manager.requests.Recv(ctx)
+		cancel()
+		if !ok {
+			break
+		}
+		submit, isSubmit := request.(sessionruntime.RemoteSessionRequestSubmit)
+		if _, again := recorded[submit.CommandID]; !isSubmit || !again {
+			t.Fatalf("late cancelled-origin enqueue reached the ready source: %#v", request)
+		}
+		startupTestAccept(submit.Reply, 1)
 	}
 	startupTestCancelAndJoin(t, state)
 	startupTestPublish(t, manager, sessionID, client.ManagedSessionView{})
@@ -1138,7 +1169,7 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			}
 		}
 	})
-	for _, path := range []string{"wake", "Move", "saved failure"} {
+	for _, path := range []string{"wake", "wake diagnostic", "Move", "saved failure"} {
 		t.Run(path, func(t *testing.T) {
 			if !startupPromptTestStore(t) {
 				return
@@ -1151,7 +1182,7 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			record := saveTopLevel(t, id, core.SessionStateParked)
 			origin := "move-origin"
 			action := queuedPromptAction("question")
-			if path != "wake" {
+			if !strings.HasPrefix(path, "wake") {
 				action.MoveOperationID = &origin
 			}
 			payload, err := core.SerdeJSON(store.StartupStepPrompt{Text: action.Text, Prompt: action.Prompt, EncodedDraft: &action.EncodedDraft, MoveOperationID: action.MoveOperationID})
@@ -1164,11 +1195,18 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 				t.Fatal(err)
 			}
 			refusal := core.RefusalPreconditionf("session %s is closing; its worker was not started", id)
+			// told is the refusal as the person is told it.
+			told := refusal.Words()
 			var reason string
 			switch path {
-			case "wake":
-				// Join a wake whose result carries both diagnostic context and a refusal.
-				failure := lifecycleFailureOf(fmt.Errorf("wake: %w", refusal))
+			case "wake", "wake diagnostic":
+				// Join a wake whose result carries diagnostic context and, unless
+				// it is only a diagnostic, a refusal.
+				cause := error(refusal)
+				if path == "wake diagnostic" {
+					cause, told = errors.New(raw), startupPromptUndelivered
+				}
+				failure := lifecycleFailureOf(fmt.Errorf("wake: %w", cause))
 				reason = errorChainText(&startupWakeFailure{cause: lifecycleResultError(&failure)})
 				finish, result := async.NewWatch(&lifecycleResult{Err: &failure})
 				defer finish.Close()
@@ -1217,25 +1255,26 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			if err != nil || saved == nil || saved.Error == nil || *saved.Error != reason {
 				t.Fatalf("saved step = %+v (%v), want reason %q", saved, err, reason)
 			}
+			// Every reader of the conversation is told, once, and an attached
+			// terminal sees the same sentence at once; none of them sees the
+			// diagnostic.
 			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
 				l := l10n.For(lang)
-				words := refusal.Words().In(l)
-				switch path {
-				case "wake":
-					want := l.F("A queued prompt was refused and returned to your draft: %s", words)
-					if got := noticeTextsIn(state, l); !slices.Contains(got, want) || strings.Contains(want, refusal.Message()) {
-						t.Errorf("%s notices = %q, want %q", lang, got, want)
+				want := l.T("A Move did not deliver your queued prompts; they were returned to your draft.")
+				live := noticeTextsIn(state, l)
+				stored := storedNoticeTextsIn(t, id, l)
+				if strings.HasPrefix(path, "wake") {
+					want = l.F("A queued prompt was refused and returned to your draft: %s", told.In(l))
+					if !slices.Contains(live, want) {
+						t.Errorf("%s notices = %q, want %q", lang, live, want)
 					}
-				case "Move", "saved failure":
-					want := l.T("A Move did not deliver your queued prompts; they were returned to your draft.")
-					got := storedNoticeTextsIn(t, id, l)
-					if told := slices.Index(got, want); told < 0 || slices.Contains(got[told+1:], want) {
-						t.Errorf("%s stored notices = %q, want %q once", lang, got, want)
-					}
-					for _, text := range got {
-						if strings.Contains(text, "/var/lib/mjolnir") || strings.Contains(text, "prepare destination") {
-							t.Errorf("%s stored notice %q shows the raw diagnostic", lang, text)
-						}
+				}
+				if index := slices.Index(stored, want); index < 0 || slices.Contains(stored[index+1:], want) {
+					t.Errorf("%s stored notices = %q, want %q once", lang, stored, want)
+				}
+				for _, text := range append(live, stored...) {
+					if strings.Contains(text, "/var/lib/mjolnir") || strings.Contains(text, "prepare destination") || strings.Contains(text, refusal.Message()) {
+						t.Errorf("%s notice %q shows the raw diagnostic", lang, text)
 					}
 				}
 			}
@@ -1260,15 +1299,24 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 			}
 			for _, lang := range []l10n.Language{"fr", "es", "pt-BR"} {
 				l := l10n.For(lang)
-				want := refusal.Words().In(l)
+				got := refused.ReasonIn(l)
 				switch path {
 				case "Move":
-					want = l.F("Move failed before destination delivery: %s", want)
+					// The Move's published sentence, which names its reference.
+					if !strings.HasPrefix(got, l.F("%s: %s", lifecycleKindMove.failurePrefixWords().In(l), "")) || !strings.Contains(got, told.In(l)) {
+						t.Errorf("%s outcome reason = %q, want the Move's published sentence", lang, got)
+					}
 				case "saved failure":
-					want = l.F("Move failed: %s", raw)
+					if want := l.F("Move failed: %s", l.T("the destination was not ready")); got != want {
+						t.Errorf("%s outcome reason = %q, want %q", lang, got, want)
+					}
+				default:
+					if got != told.In(l) {
+						t.Errorf("%s outcome reason = %q, want %q", lang, got, told.In(l))
+					}
 				}
-				if got := refused.ReasonIn(l); got != want || (path != "saved failure" && strings.Contains(got, refusal.Message())) {
-					t.Errorf("%s outcome reason = %q, want %q", lang, got, want)
+				if strings.Contains(got, "/var/lib/mjolnir") || strings.Contains(got, "prepare destination") || strings.Contains(got, refusal.Message()) {
+					t.Errorf("%s outcome reason %q shows the raw diagnostic", lang, got)
 				}
 			}
 		})

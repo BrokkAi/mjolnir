@@ -1558,9 +1558,10 @@ func (t *lifecycleTask) run() {
 		words := l10n.Msg("Move was cancelled before destination delivery")
 		reason := words.English()
 		if failed {
+			// The detail is the raw diagnostic; the person is told the
+			// Move's published sentence instead.
 			reason = "Move failed before destination delivery: " + failure.detail
-			detail := refusalOrDetail(failure.refusal, failure.detail)
-			words = l10n.Msg("Move failed before destination delivery: %s", detail)
+			words = failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		}
 		// The store tells the conversation in the same transaction; the
 		// completion below publishes the draft and delivers that notice.

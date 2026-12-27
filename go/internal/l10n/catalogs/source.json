@@ -2563,7 +2563,6 @@
         "internal/server/server_viewer_types.go",
         "internal/sessionruntime/worker_client_exchange.go",
         "internal/sessiontypes/lib.go",
-        "internal/store/database_startup.go",
         "internal/worker/acp_instructions.go",
         "internal/worker/acp_session_config.go",
         "internal/worker/worker_runtime_harness_launch.go"
@@ -4517,7 +4516,7 @@
     },
     "A queued prompt was refused and returned to your draft: %s": {
       "in": [
-        "internal/daemon/daemon_state.go"
+        "internal/store/database_startup.go"
       ]
     },
     "A readiness probe is still pending": {
@@ -12325,11 +12324,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "Move failed before destination delivery: %s": {
-      "in": [
-        "internal/daemon/daemon_lifecycle.go"
-      ]
-    },
     "Move failed for %s (operation %s)": {
       "in": [
         "internal/cli/main.go"
@@ -12462,11 +12456,7 @@
     },
     "Move was cancelled before destination delivery": {
       "in": [
-        "internal/daemon/daemon_lifecycle.go"
-      ]
-    },
-    "Move was cancelled: %s": {
-      "in": [
+        "internal/daemon/daemon_lifecycle.go",
         "internal/store/database_startup.go"
       ]
     },
@@ -28568,11 +28558,6 @@
         "internal/daemon/daemon_state.go"
       ]
     },
-    "startup delivery gave up after %d attempts: %s": {
-      "in": [
-        "internal/daemon/daemon_state.go"
-      ]
-    },
     "startup request queue is unavailable: channel closed": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"
@@ -29516,6 +29501,11 @@
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
       "in": [
         "internal/core/local_git.go"
+      ]
+    },
+    "the prompt could not be delivered": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "the provider could not stop this background task": {
