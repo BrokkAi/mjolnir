@@ -374,15 +374,11 @@ type dashboardIoUpdateConfigRename struct {
 	err  error
 }
 
-// dashboardIoUpdateStoredMetadata is the stored metadata read again after a
-// confirmed change. containerSettings is the container settings save it
-// follows, which is reported once the read has ended.
-type dashboardIoUpdateStoredMetadata struct {
-	read              storedMetadataRead
-	containerSettings *savedContainerSettings
-}
-
-type savedContainerSettings struct {
+// dashboardIoUpdateContainerSettingsReloaded is the stored metadata read
+// again after the daemon saved container settings saveID; the save is
+// reported once the read has ended.
+type dashboardIoUpdateContainerSettingsReloaded struct {
+	read      storedMetadataRead
 	saveID    uint64
 	sessionID string
 }
@@ -849,7 +845,7 @@ func (dashboardIoUpdateProjectCatalog) isDashboardIoUpdate()                {}
 func (dashboardIoUpdateMountHistory) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateTargetTest) isDashboardIoUpdate()                    {}
 func (dashboardIoUpdateConfigRename) isDashboardIoUpdate()                  {}
-func (dashboardIoUpdateStoredMetadata) isDashboardIoUpdate()                {}
+func (dashboardIoUpdateContainerSettingsReloaded) isDashboardIoUpdate()     {}
 func (dashboardIoUpdateQuotaRefreshRequested) isDashboardIoUpdate()         {}
 func (dashboardIoUpdateCapacityRefreshRequested) isDashboardIoUpdate()      {}
 func (dashboardIoUpdateQuotaProbeRequested) isDashboardIoUpdate()           {}
@@ -1053,10 +1049,9 @@ type lifecycleReloaded struct {
 	read   storedMetadataRead
 }
 
-// storedMetadataRead is the answer to one read of the stored metadata, seq
-// its number (spawnStoredMetadataRead).
+// storedMetadataRead is the answer to one read of the stored metadata
+// (spawnStoredMetadataRead).
 type storedMetadataRead struct {
-	seq      uint64
 	metadata dashboardMetadata
 	err      error
 }
@@ -1216,23 +1211,18 @@ func (c *dashboardContext) sessionNoticeName(sessionID string) string {
 	return sessionNoticeName(&c.controller.State, sessionID)
 }
 
-// applyStoredMetadataRead is the one place a read of the stored metadata
-// replaces the dashboard's copy. Reads are numbered as they start, after the
-// change they follow was confirmed, so a read started later reflects every
-// change this dashboard confirmed before it started. A snapshot is applied
-// only when its read started after the read applied last. A failed read,
-// already logged where it ended, changes nothing, so neither a failure nor
-// a dropped answer can keep another read's snapshot out.
+// applyStoredMetadataRead replaces the dashboard's copy of the stored
+// metadata with a read's snapshot. A failed read, already logged where it
+// ended, changes nothing. Snapshots are applied in the order they arrive:
+// only the daemon knows the order in which it took them, and the read does
+// not say, so two overlapping reads can leave the older snapshot until the
+// next read.
 func (c *dashboardContext) applyStoredMetadataRead(read storedMetadataRead) {
-	switch {
-	case read.err != nil:
-	case read.seq <= c.storedMetadataApplied:
-		slog.Debug("skipped stored metadata from an older read", "seq", read.seq, "applied", c.storedMetadataApplied)
-	default:
-		c.storedMetadataApplied = read.seq
-		read.metadata.apply(&c.controller.State)
-		c.dashboard.SetState(c.controller.State)
+	if read.err != nil {
+		return
 	}
+	read.metadata.apply(&c.controller.State)
+	c.dashboard.SetState(c.controller.State)
 }
 
 // applyDashboardIoUpdate folds one finished background job into dashboard
@@ -1636,9 +1626,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		default:
 			// The editor waits for the read: saving again from it before
 			// then would send the history it opened with back to the store.
-			saved := &savedContainerSettings{saveID: update.saveID, sessionID: update.sessionID}
+			saveID, sessionID := update.saveID, update.sessionID
 			c.spawnStoredMetadataRead("reload stored metadata after saving container settings", func(read storedMetadataRead) dashboardIoUpdate {
-				return dashboardIoUpdateStoredMetadata{read: read, containerSettings: saved}
+				return dashboardIoUpdateContainerSettingsReloaded{read: read, saveID: saveID, sessionID: sessionID}
 			})
 		}
 	case dashboardIoUpdateProjectCatalog:
@@ -1691,27 +1681,25 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetNotice(l10n.F("Could not rename %s: %s", update.what, update.err.Error()))
 			return
 		}
+		// Mount history and container sizes are filed by host, not by
+		// profile or target, so a rename leaves the stored metadata as it was.
 		c.dashboard.SetConfig(c.controller.Config)
+		c.dashboard.SetState(c.controller.State)
 		c.refreshChatContext()
 		// The daemon renamed the profile, saw the profile set change and
 		// probes the new id once; nothing to ask here.
 		c.dashboard.SetNotice(l10n.F("Renamed %s.", update.what))
-		c.spawnStoredMetadataRead("reload stored metadata after a rename", func(read storedMetadataRead) dashboardIoUpdate {
-			return dashboardIoUpdateStoredMetadata{read: read}
-		})
-	case dashboardIoUpdateStoredMetadata:
+	case dashboardIoUpdateContainerSettingsReloaded:
 		c.applyStoredMetadataRead(update.read)
 		// The read does not decide the save's result: the daemon confirmed
-		// it, whether the read was applied, older or failed.
-		if saved := update.containerSettings; saved != nil {
-			c.dashboard.ContainerSettingsSaved(saved.saveID)
-			c.dashboard.SetConfig(c.controller.Config)
-			c.refreshChatContext()
-			c.dashboard.SetNotice(l10n.F(
-				"Container settings saved for %s; applies when it is next recreated.",
-				c.sessionNoticeName(saved.sessionID),
-			))
-		}
+		// it, whether the read succeeded or failed.
+		c.dashboard.ContainerSettingsSaved(update.saveID)
+		c.dashboard.SetConfig(c.controller.Config)
+		c.refreshChatContext()
+		c.dashboard.SetNotice(l10n.F(
+			"Container settings saved for %s; applies when it is next recreated.",
+			c.sessionNoticeName(update.sessionID),
+		))
 	case dashboardIoUpdateGitIdentityChecked:
 		c.dashboard.ApplyGitIdentityCheck(update.identity, update.err)
 	case dashboardIoUpdateGitIdentitySaved:

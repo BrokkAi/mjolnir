@@ -485,7 +485,7 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 				c.applyDashboardIoUpdate(test.answer(update))
 				if test.reread {
 					read, ok := c.dashboardIoTx.Recv(ctx)
-					if _, isRead := read.(dashboardIoUpdateStoredMetadata); !ok || !isRead {
+					if _, isRead := read.(dashboardIoUpdateContainerSettingsReloaded); !ok || !isRead {
 						t.Fatalf("the answer started no metadata read: %#v", read)
 					}
 					c.applyDashboardIoUpdate(read)

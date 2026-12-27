@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -29,9 +30,11 @@ import (
 )
 
 // A change the daemon confirmed is reported as made when a read after it
-// fails. For a failed read of the stored metadata, the dashboard keeps the
-// mount history and container sizes it had, the log has one WARN and no
-// unconfirmed save, and the container editor waits for the read (#3244).
+// fails. For a failed read of the stored metadata after a container
+// settings save, the dashboard keeps the mount history and container sizes
+// it had, the log has one WARN and no unconfirmed save, and the editor
+// waits for the read. A rename and a spinner style save read nothing after
+// them (#3244).
 func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_METADATA_RELOAD") {
 		return
@@ -40,7 +43,8 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 	for _, tc := range []struct {
 		name, mutation, response, want string
 		action                         tui.DashboardAction
-		// rereads is whether the stored metadata is read after the change.
+		// rereads is whether the stored metadata is read after the change;
+		// the stand-in refuses a read after any other.
 		rereads bool
 		// prefix is whether want starts the notice rather than being all of it.
 		prefix bool
@@ -58,7 +62,6 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 			response: "null",
 			want:     "Renamed target podman to local.",
 			action:   tui.DashboardActionRenameTarget{OldID: "podman", NewID: "local"},
-			rereads:  true,
 		},
 		{
 			name:     "profile rename",
@@ -66,7 +69,6 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 			response: "null",
 			want:     "Renamed profile codex-1 to codex-2.",
 			action:   tui.DashboardActionRenameProfile{OldID: "codex-1", NewID: "codex-2"},
-			rereads:  true,
 		},
 		{
 			// Saving the spinner style reads nothing after it.
@@ -81,6 +83,9 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			daemon.mutations = map[string]string{tc.mutation: tc.response}
+			// The cases after the first read nothing; a read one of them
+			// started anyway reaches the stand-in during it or a later one.
+			daemon.readsRefused.Store(!tc.rereads)
 			logs := captureLogs(t)
 			c := noticeOperations()
 			size := core.HostContainerSize{Cpus: 6, MemoryBytes: 12 << 30}
@@ -134,94 +139,46 @@ func TestAFailedMetadataReadStillReportsTheSavedChange(t *testing.T) {
 	}
 }
 
-// Reads of the stored metadata after changes and lifecycle operations can
-// answer in any order, fail, or follow a lifecycle result that a newer
-// operation replaced. The dashboard keeps the snapshot of the read that
-// started last among those that succeeded, and nothing else decides it.
-func TestStoredMetadataReadsApplyInTheOrderTheyStarted(t *testing.T) {
-	if rerunInIsolatedChild(t, "MJ_TEST_METADATA_RELOAD_ORDER") {
+// A lifecycle result that a newer operation on the session replaced is not
+// reported, but the metadata read after it is the dashboard's all the same.
+func TestAReplacedLifecycleResultStillAppliesItsMetadata(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_METADATA_RELOAD_REPLACED") {
 		return
 	}
 	daemon := newMetadataStandIn(t)
-	daemon.mutations = map[string]string{"POST /api/v1/setup/targets/rename": "null"}
-	// A step starts a read, replaces the lifecycle operation, or answers
-	// the read with its index: with snapshot n, or failed when n is 0.
-	type step struct {
-		start     string
-		supersede bool
-		answer    int
-		snapshot  int
+	c := noticeOperations()
+	c.controller.State.Sessions.Insert("session-1", core.SessionRecord{ID: "session-1", Title: "First"})
+	c.controller.State.MountHistory.Insert("project:local", []string{"/work/project"})
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	suspend := c.beginLifecycleOperation("session-1", tui.SessionOperationKindSuspending)
+	reload, current := c.takeLifecycleUpdate(dashboardLifecycleUpdate{
+		sessionID: "session-1",
+		operation: suspend.cancelled,
+		success:   daemonfeed.LifecycleSuccessClosed{},
+	})
+	if !current {
+		t.Fatal("the suspension's end was superseded")
 	}
-	rename := step{start: "rename"}
-	lifecycle := step{start: "lifecycle"}
-	supersede := step{supersede: true}
-	answer := func(read, snapshot int) step { return step{answer: read, snapshot: snapshot} }
-	const failed = 0
-	for _, tc := range []struct {
-		name  string
-		steps []step
-		// want is the snapshot the dashboard ends with; 0 for what it had.
-		want int
-	}{
-		{name: "an older read answering last", steps: []step{rename, rename, answer(2, 2), answer(1, 1)}, want: 2},
-		{name: "the newest read failing", steps: []step{rename, rename, answer(2, failed), answer(1, 1)}, want: 1},
-		{name: "a failure after an applied read", steps: []step{rename, answer(1, 1), rename, answer(2, failed)}, want: 1},
-		{name: "a replaced lifecycle answering first", steps: []step{rename, lifecycle, supersede, answer(2, 2), answer(1, 1)}, want: 2},
-		{name: "a replaced lifecycle answering last", steps: []step{rename, lifecycle, supersede, answer(1, 1), answer(2, 2)}, want: 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			c := noticeOperations()
-			c.lifecycle = daemonfeed.NewFeed(daemonfeed.NewUnboundedSource(c.lifecycleUpdatesTx))
-			c.controller.State.Sessions.Insert("session-1", core.SessionRecord{ID: "session-1", Title: "First"})
-			c.controller.State.MountHistory.Insert("project:local", []string{"/work/project"})
-			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-			defer cancel()
-			var reads []heldMetadataRead
-			for _, step := range tc.steps {
-				switch {
-				case step.start == "rename":
-					check(t, applyDashboardAction(ctx, c, tui.DashboardActionRenameTarget{OldID: "podman", NewID: "local"}))
-					c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
-					reads = append(reads, daemon.nextRead(ctx, t))
-				case step.start == "lifecycle":
-					suspend := c.beginLifecycleOperation("session-1", tui.SessionOperationKindSuspending)
-					reload, current := c.takeLifecycleUpdate(dashboardLifecycleUpdate{
-						sessionID: "session-1",
-						operation: suspend.cancelled,
-						success:   daemonfeed.LifecycleSuccessClosed{},
-					})
-					if !current {
-						t.Fatal("the suspension's end was superseded")
-					}
-					c.spawnLifecycleReload(reload)
-					reads = append(reads, daemon.nextRead(ctx, t))
-				case step.supersede:
-					c.beginLifecycleOperation("session-1", tui.SessionOperationKindDestroying)
-				default:
-					if step.snapshot == failed {
-						reads[step.answer-1].fail()
-					} else {
-						reads[step.answer-1].answer(t, metadataSnapshot(step.snapshot))
-					}
-					c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
-				}
-			}
-			wantPaths, wantSize := []string{"/work/project"}, core.HostContainerSize{}
-			if tc.want != 0 {
-				snapshot := metadataSnapshot(tc.want)
-				wantPaths, _ = snapshot.MountHistory.Get("project:local")
-				wantSize, _ = snapshot.ContainerSizes.Get("local")
-			}
-			if got, _ := c.controller.State.MountHistory.Get("project:local"); !slices.Equal(got, wantPaths) {
-				t.Errorf("mount history %v, want %v", got, wantPaths)
-			}
-			if got, _ := c.controller.State.ContainerSizes.Get("local"); got != wantSize {
-				t.Errorf("container size %v, want %v", got, wantSize)
-			}
-			if notice, _ := c.dashboard.Notice(); strings.Contains(notice, "Suspended") {
-				t.Errorf("a replaced lifecycle result was reported: %q", notice)
-			}
-		})
+	c.spawnLifecycleReload(reload)
+	read := daemon.nextRead(ctx, t)
+	c.beginLifecycleOperation("session-1", tui.SessionOperationKindDestroying)
+	snapshot := metadataSnapshot(1)
+	read.answer(t, snapshot)
+	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+	wantPaths, _ := snapshot.MountHistory.Get("project:local")
+	wantSize, _ := snapshot.ContainerSizes.Get("local")
+	if got, _ := c.controller.State.MountHistory.Get("project:local"); !slices.Equal(got, wantPaths) {
+		t.Errorf("mount history %v, want %v", got, wantPaths)
+	}
+	if got, _ := c.controller.State.ContainerSizes.Get("local"); got != wantSize {
+		t.Errorf("container size %v, want %v", got, wantSize)
+	}
+	if notice, _ := c.dashboard.Notice(); strings.Contains(notice, "Suspended") {
+		t.Errorf("the replaced suspension was reported: %q", notice)
+	}
+	if kind, ok := c.dashboard.SessionOperationKind("session-1"); !ok || kind != tui.SessionOperationKindDestroying {
+		t.Errorf("operation overlay %v (%t), want the newer Destroying", kind, ok)
 	}
 }
 
@@ -291,8 +248,9 @@ func (w writerFunc) Write(p []byte) (int, error) { return w(p) }
 // answers the changes in mutations, and holds each read of the stored
 // metadata until the test answers it.
 type metadataStandIn struct {
-	mutations map[string]string
-	reads     chan heldMetadataRead
+	mutations    map[string]string
+	readsRefused atomic.Bool
+	reads        chan heldMetadataRead
 }
 
 // heldMetadataRead is one read of the stored metadata waiting for its answer:
@@ -324,7 +282,7 @@ func newMetadataStandIn(t *testing.T) *metadataStandIn {
 			}
 			return
 		}
-		if request != "GET /api/v1/sessions/stored-metadata" {
+		if request != "GET /api/v1/sessions/stored-metadata" || daemon.readsRefused.Load() {
 			t.Errorf("unexpected %s", request)
 			http.NotFound(w, r)
 			return

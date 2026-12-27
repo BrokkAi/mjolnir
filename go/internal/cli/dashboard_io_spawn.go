@@ -1452,14 +1452,11 @@ func spawnConfigRename(
 }
 
 // spawnStoredMetadataRead reads the stored metadata again after a change
-// the daemon has confirmed. It is the only place such a read is numbered
-// and started; applyStoredMetadataRead is the only place its answer is
-// applied. The read is bounded on its own and decides no change's result.
+// the daemon has confirmed; applyStoredMetadataRead applies the answer. The
+// read is bounded on its own and decides no change's result.
 func (c *dashboardContext) spawnStoredMetadataRead(label string, answer func(storedMetadataRead) dashboardIoUpdate) {
-	c.storedMetadataStarted++
-	seq := c.storedMetadataStarted
 	spawnBoundedRead(label, c.dashboardIoTx, storedSessionMetadata, func(metadata dashboardMetadata, err error) dashboardIoUpdate {
-		return answer(storedMetadataRead{seq: seq, metadata: metadata, err: err})
+		return answer(storedMetadataRead{metadata: metadata, err: err})
 	})
 }
 
