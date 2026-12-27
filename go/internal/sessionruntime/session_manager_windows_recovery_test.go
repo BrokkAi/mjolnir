@@ -33,6 +33,7 @@ type observedRecoveryExecutor struct {
 	answers                     []string
 	probes, reads, publications int
 	denied                      bool
+	exit                        string
 }
 
 func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -66,7 +67,11 @@ func (e *observedRecoveryExecutor) Execute(command *core.CommandSpec) (core.Comm
 			if strings.Contains(args, "missing-control") {
 				return core.CommandOutput{Stdout: []byte("missing\n"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 			}
-			return core.CommandOutput{Stdout: []byte("null"), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
+			exit := "null"
+			if e.exit != "" {
+				exit = e.exit
+			}
+			return core.CommandOutput{Stdout: []byte(exit), Stderr: []byte("hel-run-start\n\nhel-run-exit: 0\n")}, nil
 		}
 	}
 	return e.unresponsiveRecoveryExecutor.Execute(command)
@@ -308,6 +313,56 @@ func TestWindowsRecoveryCurrentBinaryUsesPreparedDecision(t *testing.T) {
 	outcome, err := owned.run(false)
 	if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartedDead || !fixture.restarted || fixture.digestCalls != 1 || fixture.staged {
 		t.Fatalf("outcome=%+v fixture=%+v err=%v", outcome, fixture, err)
+	}
+}
+
+// A restart that waits for its backoff stages no replacement binary. Reading
+// the dead worker's exit still works when the host helper is missing: the
+// read asks for preparation, recovery prepares once and reads again.
+func TestWindowsDeferredRecoveryReadsExitWithoutStaging(t *testing.T) {
+	const marker = "MJ_TEST_WINDOWS_DEFERRED_RECOVERY"
+	if os.Getenv(marker) == "" {
+		targets.NewIsolatedTest(targets.TestName("session_manager::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	source := filepath.Join(t.TempDir(), "worker")
+	if err := os.WriteFile(source, []byte(core.WorkerBuildStamp()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MJ_WORKER_BINARY", source)
+	pinTestWindowsRecoverySource(t, source)
+	const id = "018f9dd2-a3b4-7c8d-9000-123456789abc"
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, Workspace: "workspace/" + id, SSH: &core.SshTarget{Destination: "windows", Os: core.SshHostOsWindows}}
+	refresh := sessiontypes.DeferredWorkerBinaryRefresh{Locator: locator, SessionID: id, InstalledDigest: core.NewCommandSpec("unused", nil).WithPurpose("test installed digest")}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: smRecoverySourceTarget(), WindowsProbeLocator: &locator, WindowsProbeRoot: "worker", BinaryRefresh: sessiontypes.WorkerBinaryRefreshDeferred{Refresh: refresh}, Restart: recoveryRestartPlan("restart", core.NewCommandSpec("unused", nil).WithPurpose("test restart"))}
+	fixture := &observedRecoveryExecutor{answers: []string{"dead", "dead", "dead"}, exit: `{"reason":"worker exited: out of memory\nACP bridge stderr: tail"}`}
+	owned := newOwnedRecoveryFixture(t, plan)
+	owned.deferRestart = true
+	owned.wrap = func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+		fixture.CancellableProcessExecutor = executor
+		return fixture
+	}
+	deferred := func(what string) {
+		t.Helper()
+		outcome, err := owned.run(false)
+		if err != nil || outcome.Kind != WorkerRecoveryOutcomeKindRestartDeferred || outcome.ExitCause != "worker exited: out of memory" || fixture.restarted || fixture.promoted {
+			t.Fatalf("%s: outcome=%+v fixture=%+v err=%v", what, outcome, fixture, err)
+		}
+	}
+	// The helper is missing: the first read fails, preparation runs once,
+	// and the second read finds the exit.
+	deferred("missing helper")
+	if fixture.publications != 1 || fixture.reads != 2 || fixture.probes != 3 {
+		t.Fatalf("missing helper: %+v", fixture)
+	}
+	// With the helper in place, a later probe in the same wait reads the
+	// exit and prepares nothing.
+	fixture.answers = append(fixture.answers, "dead", "dead")
+	digests, staged := fixture.digestCalls, fixture.staged
+	fixture.staged = false
+	deferred("helper present")
+	if fixture.publications != 1 || fixture.reads != 3 || fixture.digestCalls != digests || fixture.staged {
+		t.Fatalf("helper present: staged before %v, fixture %+v", staged, fixture)
 	}
 }
 

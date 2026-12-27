@@ -2392,13 +2392,168 @@ func TestSubmoduleStashRefusalNamesTheSubmodule(t *testing.T) {
 				{ID: "project", Path: r.checkout, KeepDir: &keep},
 			}}, fileGit{})
 			_, managed := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(temp, "managed"), anyConsent(), nil)
-			want := "in checkout " + test.checkout + ", refs/stash names " + tree + ", which is not a commit, and holds no stash; run `git update-ref -d refs/stash`"
-			for name, err := range map[string]error{"suspend preflight": preflight, "managed capture": managed} {
-				if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), temp) {
+			for name, capture := range map[string]struct {
+				err        error
+				repository string
+			}{"suspend preflight": {preflight, "project"}, "managed capture": {managed, "workspace"}} {
+				want := "in checkout " + test.checkout + " of repository " + capture.repository + ", refs/stash names " + tree + ", which is not a commit, and holds no stash; run `git update-ref -d refs/stash`"
+				if err := capture.err; err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), temp) {
 					t.Errorf("%s: %v\nwant it to hold %q", name, err, want)
 				}
 			}
 		})
+	}
+}
+
+// Each repository of a session has its own refs and its own working tree, so
+// an error from one names it in the layer that holds the cause: readers that
+// keep one layer of the chain (the dry-run estimate reason, a worker's last
+// "Caused by") must still say where to run the repair (#3438).
+func TestSessionRefusalNamesTheRepository(t *testing.T) {
+	t.Parallel()
+	temp := core.ShortTempDir(t)
+	frontend := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+	backend := newSnapRepoIn(temp, "sha1")
+	tree := snapGit(backend.checkout, "rev-parse", "HEAD^{tree}")
+	snapGit(backend.checkout, "update-ref", "refs/stash", tree)
+	want := "in repository backend, refs/stash names " + tree + ", which is not a commit, and holds no stash; run `git update-ref -d refs/stash`"
+	var inputs []RepositoryInput
+	var repos []core.WorkerPreflightRepo
+	for _, entry := range []struct {
+		id   string
+		repo *snapRepo
+	}{{"frontend", frontend}, {"backend", backend}} {
+		input := snapMust(ManagedCloneSnapshotInput(entry.id, entry.repo.checkout, nil, filepath.Join(entry.repo.temp, "snapshot.pack"), nil))
+		inputs = append(inputs, input)
+		repos = append(repos, core.WorkerPreflightRepo{ID: entry.id, Path: entry.repo.checkout, KeepDir: input.KeepDir})
+	}
+	_, preflight := SuspendPreflight(&core.WorkerSuspendPreflightSpec{Repositories: repos, DryRun: true}, fileGit{})
+	_, inventory := SessionInventory(fileGit{}, inputs)
+	_, resolve := ResolveSafeSuspendBlockers(fileGit{}, inputs)
+	consent := SessionCaptureConsent{Repositories: map[string]CaptureConsent{"frontend": anyConsent(), "backend": anyConsent()}}
+	_, capture := CaptureSessionSnapshot(fileGit{}, inputs, consent)
+	for name, err := range map[string]error{"suspend preflight": preflight, "session inventory": inventory, "resolve blockers": resolve, "session capture": capture} {
+		if err == nil || !strings.Contains(core.ErrorChain(err)[0], want) || strings.Contains(err.Error(), temp) {
+			t.Errorf("%s: %v\nwant its first layer to hold %q", name, err, want)
+		}
+	}
+}
+
+// failingGit fails the fail-th Git command it runs inside directory.
+type failingGit struct {
+	directories []string
+	fail        int64
+	calls       *atomic.Int64
+}
+
+var errInjectedGit = errors.New("injected Git failure")
+
+func (g failingGit) Run(path string, command *GitCommand) (GitOutput, error) {
+	for _, directory := range g.directories {
+		if _, ok := checkpointStripPrefix(path, directory); ok && g.calls.Add(1) == g.fail {
+			return GitOutput{}, errInjectedGit
+		}
+	}
+	return fileGit{}.Run(path, command)
+}
+
+// Whichever Git command fails in one repository of a session, and whichever
+// session operation runs it, the error names that repository in the layer
+// that holds the cause (#3438).
+func TestSessionErrorsNameTheRepositoryAtEveryGitFailure(t *testing.T) {
+	t.Parallel()
+	type fixture struct {
+		inputs []RepositoryInput
+		repos  []core.WorkerPreflightRepo
+	}
+	modes := map[string]func(id string, r *snapRepo) (RepositoryInput, core.WorkerPreflightRepo){
+		"managed": func(id string, r *snapRepo) (RepositoryInput, core.WorkerPreflightRepo) {
+			input := snapMust(ManagedCloneSnapshotInput(id, r.checkout, nil, filepath.Join(r.temp, "snapshot.pack"), nil))
+			return input, core.WorkerPreflightRepo{ID: id, Path: r.checkout, KeepDir: input.KeepDir}
+		},
+		"cutoff": func(id string, r *snapRepo) (RepositoryInput, core.WorkerPreflightRepo) {
+			base := []string{snapGit(r.checkout, "rev-parse", "HEAD")}
+			r.commit("after the cutoff\n")
+			input := snapMust(CutoffSnapshotInput(id, r.checkout, nil, base, filepath.Join(r.temp, "snapshot.pack")))
+			return input, core.WorkerPreflightRepo{ID: id, Path: r.checkout, ExcludeCommits: &base, KeepDir: input.KeepDir}
+		},
+		"raw": func(id string, r *snapRepo) (RepositoryInput, core.WorkerPreflightRepo) {
+			return RawSnapshotInput(id, r.checkout, nil, nil, filepath.Join(r.temp, "snapshot.pack")), core.WorkerPreflightRepo{ID: id, Path: r.checkout, Raw: true}
+		},
+		"raw in place": func(id string, r *snapRepo) (RepositoryInput, core.WorkerPreflightRepo) {
+			snapGit(r.checkout, "remote", "remove", "origin")
+			return RawSnapshotInput(id, r.checkout, nil, nil, filepath.Join(r.temp, "snapshot.pack")), core.WorkerPreflightRepo{ID: id, Path: r.checkout, Raw: true}
+		},
+	}
+	// An operation that changes neither repository runs every Git failure
+	// against the same fixture.
+	type operation struct {
+		readOnly bool
+		run      func(git GitCommandRunner, f fixture) error
+	}
+	operations := map[string]operation{
+		"capture": {false, func(git GitCommandRunner, f fixture) error {
+			_, err := CaptureSessionSnapshot(git, f.inputs, SessionCaptureConsent{Repositories: map[string]CaptureConsent{"frontend": anyConsent(), "backend": anyConsent()}})
+			return err
+		}},
+		"inventory": {true, func(git GitCommandRunner, f fixture) error {
+			_, err := SessionInventory(git, f.inputs)
+			return err
+		}},
+		"resolve blockers": {false, func(git GitCommandRunner, f fixture) error {
+			_, err := ResolveSafeSuspendBlockers(git, f.inputs)
+			return err
+		}},
+		"suspend preflight": {true, func(git GitCommandRunner, f fixture) error {
+			result, err := SuspendPreflight(&core.WorkerSuspendPreflightSpec{Repositories: f.repos, DryRun: true}, git)
+			if err == nil && result.DryRun.GitDeltaUnavailableReason != nil {
+				return errors.New(*result.DryRun.GitDeltaUnavailableReason)
+			}
+			return err
+		}},
+	}
+	for modeName, mode := range modes {
+		for operationName, operation := range operations {
+			t.Run(modeName+"/"+operationName, func(t *testing.T) {
+				t.Parallel()
+				var f fixture
+				var directories []string
+				for fail := int64(1); ; fail++ {
+					if fail == 1 || !operation.readOnly {
+						frontend := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+						backend := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+						f = fixture{}
+						for _, entry := range []struct {
+							id   string
+							repo *snapRepo
+						}{{"frontend", frontend}, {"backend", backend}} {
+							input, repo := mode(entry.id, entry.repo)
+							f.inputs = append(f.inputs, input)
+							f.repos = append(f.repos, repo)
+						}
+						directories = []string{backend.temp}
+						if resolved, err := filepath.EvalSymlinks(backend.temp); err == nil && resolved != backend.temp {
+							directories = append(directories, resolved)
+						}
+					}
+					calls := &atomic.Int64{}
+					err := operation.run(failingGit{directories: directories, fail: fail, calls: calls}, f)
+					if calls.Load() < fail {
+						if err != nil {
+							t.Fatalf("without a failure: %v", err)
+						}
+						return
+					}
+					if err == nil {
+						continue
+					}
+					first := core.ErrorChain(err)[0]
+					if !strings.Contains(first, "repository backend") || !strings.Contains(first, errInjectedGit.Error()) {
+						t.Errorf("Git command %d: %v\nwant its first layer to name repository backend and hold the cause", fail, err)
+					}
+				}
+			})
+		}
 	}
 }
 

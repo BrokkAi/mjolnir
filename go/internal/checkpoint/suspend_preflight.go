@@ -40,10 +40,11 @@ func SuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git GitCommandRunne
 			input, err = ManagedCloneSnapshotInput(repo.ID, repo.Path, &spec.SessionID, "", repo.OriginOverride)
 		}
 		if err != nil {
-			return core.WorkerSuspendPreflightResult{}, err
+			return core.WorkerSuspendPreflightResult{}, sessionError(repo.ID, err)
 		}
 		input.KeepDir = repo.KeepDir
 
+		// The inventory names the repository in its errors.
 		inventories, err := SessionInventoryWithAcceptedOrigin(git, []RepositoryInput{input}, repo.AcceptedOriginOverride)
 		if err != nil {
 			return core.WorkerSuspendPreflightResult{}, err
@@ -65,7 +66,9 @@ func SuspendPreflight(spec *core.WorkerSuspendPreflightSpec, git GitCommandRunne
 				gitDeltaUnavailable = &reason
 			} else if estimate, err := EstimateRepositoryDelta(git, input); err != nil {
 				gitDeltaTotal = nil
-				reason := "Git size estimate unavailable: " + core.ErrorChain(err)[0]
+				// The reason keeps one layer of the chain, which names the
+				// repository with the cause.
+				reason := "Git size estimate unavailable: " + core.ErrorChain(sessionError(repo.ID, err))[0]
 				gitDeltaUnavailable = &reason
 			} else if gitDeltaTotal != nil && estimate.TotalBytes != nil {
 				total := core.SaturatingAddUint64(*gitDeltaTotal, *estimate.TotalBytes)

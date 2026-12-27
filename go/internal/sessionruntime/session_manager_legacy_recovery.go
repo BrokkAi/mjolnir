@@ -85,5 +85,6 @@ func legacyDeadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, id st
 	if probe.Alive() || probe.Exit == nil {
 		return nil, nil
 	}
-	return reportDeadWorkerStartupFailure(probe.Exit, plan.Storage.Host, plan.Storage), nil
+	observeDeadWorkerNoSpace(probe.Exit, plan.Storage.Host, plan.Storage)
+	return probe.Exit.HarnessFailedToOpen(), nil
 }
