@@ -769,11 +769,12 @@ func confirmationForm(confirmation Confirmation) chat.Dialog[DialogControl] {
 	return form
 }
 
-func targetActionsForm(targetCount int, selected int, initial DialogControl) chat.Dialog[DialogControl] {
+func targetActionsForm(targetIDs []string, selected int, initial DialogControl) chat.Dialog[DialogControl] {
 	form := chat.NewDialog[DialogControl]()
 	form.Declare(DialogControlTargetList, chat.ControlKindChoiceList{
-		Len:      targetCount,
-		Selected: min(selected, max(targetCount-1, 0)),
+		Len:      len(targetIDs),
+		Selected: min(selected, max(len(targetIDs)-1, 0)),
+		Identity: chat.ListKeys(targetIDs...),
 	})
 	form.Declare(DialogControlTargetRename, chat.ControlKindButton{})
 	form.Declare(DialogControlTargetTest, chat.ControlKindButton{})
@@ -787,6 +788,7 @@ func syncTargetActionsForm(dialog *TargetActionsDialog) {
 	form.Declare(DialogControlTargetList, chat.ControlKindChoiceList{
 		Len:      len(dialog.targetIDs),
 		Selected: dialog.targetIndex,
+		Identity: chat.ListKeys(dialog.targetIDs...),
 	})
 	// Rename, Test and Settings wait for a running test: the dialog on screen
 	// is the only place its result can land, and the only place it can be
@@ -1094,11 +1096,10 @@ func (d *DashboardState) beginTargetActions() {
 			targetIndex = index
 		}
 	}
-	targetCount := len(targetIDs)
 	d.mode = ModeTargetActions{&TargetActionsDialog{
 		targetIDs:   targetIDs,
 		targetIndex: targetIndex,
-		form:        targetActionsForm(targetCount, targetIndex, DialogControlTargetList),
+		form:        targetActionsForm(targetIDs, targetIndex, DialogControlTargetList),
 	}}
 }
 
@@ -1644,6 +1645,13 @@ func (d *DashboardState) handleNoticeLogEvent(event tea.Msg, dialog NoticeLogDia
 func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog SessionCpuReportDialog) DashboardAction {
 	groups := reportGroups(d, dialog.metric)
 	groupIndex, hasGroup := reconcileSessionCpuReport(d, &dialog, groups)
+	if dialog.form.IsEnabled(DialogControlSessionCpuReportRows) {
+		var kind chat.ControlKindChoiceList
+		if hasGroup {
+			kind = groups[groupIndex].listKind(dialog.selectedRow)
+		}
+		dialog.form.DeclareWithEnabled(DialogControlSessionCpuReportRows, kind, hasGroup)
+	}
 	if press, ok := event.(tea.KeyPressMsg); ok {
 		code := chat.KeyPressCode(press)
 		tabStep := 0
@@ -2386,4 +2394,8 @@ func (d *DashboardState) showRestartQuestion(sessionID string, question Confirma
 	default:
 		d.SetFailureNotice(l10n.F("The restart of %s needs your confirmation. Choose Restart agent again.", name))
 	}
+}
+
+func (g *MachineReport) listKind(selected int) chat.ControlKindChoiceList {
+	return chat.ControlKindChoiceList{Len: len(g.sessionIDs), Selected: selected, Identity: chat.ListKeys(g.key, string(chat.ListKeys(g.sessionIDs...)))}
 }

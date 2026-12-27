@@ -107,7 +107,7 @@ func TestGoldenCenteredListViewport(t *testing.T) {
 		form.EndFrame(1)
 		terminal.draw(func(frame *Frame) {
 			form.BeginFrame()
-			ChoiceListRender(frame, frame.Area(), list, selected, &form, 1)
+			ChoiceListRender(frame, frame.Area(), list, selected, "", &form, 1)
 			form.EndFrame(1)
 		})
 		var styles []string

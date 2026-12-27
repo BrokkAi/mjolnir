@@ -912,9 +912,9 @@ type ChoiceList struct{}
 // choiceListRenderWindowed is the non-generic body of [ChoiceListRenderWindowed].
 //
 //go:noinline
-func choiceListRenderWindowed(frame *Frame, area uv.Rectangle, length int, selected int, row func(index int) Line, form *formCore, id any) {
+func choiceListRenderWindowed(frame *Frame, area uv.Rectangle, length int, selected int, identity ListIdentity, row func(index int) Line, form *formCore, id any) {
 	offset := CenteredUnitOffset(selected, length, area.Dy())
-	form.Register(id, ControlKindChoiceList{Len: length, Selected: selected}, area, true)
+	form.Register(id, ControlKindChoiceList{Len: length, Selected: selected, Identity: identity}, area, true)
 	form.setListOffset(id, offset)
 	items := make([]ListItem, 0, area.Dy())
 	for index := offset; index < min(length, saturatingAdd(offset, area.Dy())); index++ {
@@ -927,32 +927,25 @@ func choiceListRenderWindowed(frame *Frame, area uv.Rectangle, length int, selec
 
 // ChoiceListRenderWindowed draws only the visible rows of a large, uniformly
 // enabled list: row formats the line of one index, and is asked only for
-// the rows in the viewport.
-func ChoiceListRenderWindowed[K comparable](frame *Frame, area uv.Rectangle, length int, selected int, row func(index int) Line, form *Form[K], id K) {
-	choiceListRenderWindowed(frame, area, length, selected, row, &form.core, id)
+// the rows in the viewport. identity names the items drawn, as the host
+// declares them ([ControlKindChoiceList.Identity]).
+func ChoiceListRenderWindowed[K comparable](frame *Frame, area uv.Rectangle, length int, selected int, identity ListIdentity, row func(index int) Line, form *Form[K], id K) {
+	choiceListRenderWindowed(frame, area, length, selected, identity, row, &form.core, id)
 }
 
 // choiceListRender is the non-generic body of [ChoiceListRender].
 //
 //go:noinline
-func choiceListRender(frame *Frame, area uv.Rectangle, rows []Line, selected int, form *formCore, id any) {
-	choiceListRenderWithRows(frame, area, rows, selected, nil, nil, form, id)
+func choiceListRender(frame *Frame, area uv.Rectangle, rows []Line, selected int, identity ListIdentity, form *formCore, id any) {
+	choiceListRenderWithRows(frame, area, rows, selected, identity, nil, nil, form, id)
 }
 
 // ChoiceListRender draws and registers a list. The selected row remains
 // metadata in the form until the screen applies the emitted [Interaction].
-func ChoiceListRender[K comparable](frame *Frame, area uv.Rectangle, rows []Line, selected int, form *Form[K], id K) {
-	choiceListRender(frame, area, rows, selected, &form.core, id)
-}
-
-// lineContents is each line's text, the list contents a form compares to
-// tell lists apart.
-func lineContents(rows []Line) []string {
-	contents := make([]string, 0, len(rows))
-	for _, row := range rows {
-		contents = append(contents, row.String())
-	}
-	return contents
+// identity names the items drawn, as the host declares them
+// ([ControlKindChoiceList.Identity]).
+func ChoiceListRender[K comparable](frame *Frame, area uv.Rectangle, rows []Line, selected int, identity ListIdentity, form *Form[K], id K) {
+	choiceListRender(frame, area, rows, selected, identity, &form.core, id)
 }
 
 // choiceListRenderWrapped is the non-generic body of [ChoiceListRenderWrapped].
@@ -964,16 +957,22 @@ func choiceListRenderWrapped(
 	rows []Line,
 	rowMap []*int,
 	selected int,
+	identity ListIdentity,
 	scroll int,
 	form *formCore,
 	id any,
 ) {
 	var mapped []*int
+	// `len` counts items, not display rows, as the host declares the list.
+	items := map[int]bool{}
 	for index, line := range rows {
 		height := NewParagraph(TextFrom(line)).WithWrap(Wrap{Trim: false}).LineCount(area.Dx())
 		var item *int
 		if index < len(rowMap) {
 			item = rowMap[index]
+		}
+		if item != nil {
+			items[*item] = true
 		}
 		for range height {
 			mapped = append(mapped, item)
@@ -981,13 +980,12 @@ func choiceListRenderWrapped(
 	}
 	form.registerWithRows(
 		id,
-		ControlKindChoiceList{Len: len(mapped), Selected: selected},
+		ControlKindChoiceList{Len: len(items), Selected: selected, Identity: identity},
 		area,
 		true,
 		mapped,
 		nil,
 	)
-	form.SetListContents(id, lineContents(rows))
 	form.setListOffset(id, scroll)
 	frame.RenderWidget(
 		NewParagraph(TextFrom(rows...)).WithWrap(Wrap{Trim: false}).WithScroll(scroll, 0),
@@ -1003,11 +1001,12 @@ func ChoiceListRenderWrapped[K comparable](
 	rows []Line,
 	rowMap []*int,
 	selected int,
+	identity ListIdentity,
 	scroll int,
 	form *Form[K],
 	id K,
 ) {
-	choiceListRenderWrapped(frame, area, rows, rowMap, selected, scroll, &form.core, id)
+	choiceListRenderWrapped(frame, area, rows, rowMap, selected, identity, scroll, &form.core, id)
 }
 
 // choiceListRenderWithRows is the non-generic body of [ChoiceListRenderWithRows].
@@ -1018,6 +1017,7 @@ func choiceListRenderWithRows(
 	area uv.Rectangle,
 	rows []Line,
 	selected int,
+	identity ListIdentity,
 	rowMap []*int,
 	rowEnabled []bool,
 	form *formCore,
@@ -1049,13 +1049,12 @@ func choiceListRenderWithRows(
 	}
 	form.registerWithRows(
 		id,
-		ControlKindChoiceList{Len: items, Selected: selected},
+		ControlKindChoiceList{Len: items, Selected: selected, Identity: identity},
 		area,
 		true,
 		append([]*int(nil), mapped...),
 		append([]bool(nil), enabled...),
 	)
-	form.SetListContents(id, lineContents(rows))
 	listItems := make([]ListItem, 0, len(rows))
 	for index, row := range rows {
 		item := NewListItem(TextFrom(row))
@@ -1095,12 +1094,13 @@ func ChoiceListRenderWithRows[K comparable](
 	area uv.Rectangle,
 	rows []Line,
 	selected int,
+	identity ListIdentity,
 	rowMap []*int,
 	rowEnabled []bool,
 	form *Form[K],
 	id K,
 ) {
-	choiceListRenderWithRows(frame, area, rows, selected, rowMap, rowEnabled, &form.core, id)
+	choiceListRenderWithRows(frame, area, rows, selected, identity, rowMap, rowEnabled, &form.core, id)
 }
 
 // TabStrip is a horizontally navigable tab strip.

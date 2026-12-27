@@ -399,6 +399,10 @@ func (d *DashboardState) handleSessionUsageReportEvent(event tea.Msg, dialog Ses
 	hoursFocused := dialog.form.IsFocused(UsageControlHours)
 	rowsFocused := dialog.form.IsFocused(UsageControlRows)
 	providersFocused := dialog.form.IsFocused(UsageControlProviders)
+	if dialog.form.IsEnabled(UsageControlChanges) {
+		kind := dialog.changesKind()
+		dialog.form.DeclareWithEnabled(UsageControlChanges, kind, kind.Len > 0)
+	}
 	result := dialog.form.Handle(event)
 	d.lastEventConsumed = result.Consumed
 	action := dialog.combo.Route(result.Action)
@@ -1986,13 +1990,13 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			row := index
 			rowMap = append(rowMap, &row)
 		}
-		selected, _ := form.Selected(UsageControlChanges)
-		selected = min(selected, max(len(lines)-1, 0))
+		kind := dialog.changesKind()
 		chat.ChoiceListRenderWithRows(
 			frame,
 			uv.Rect(inner.Min.X, changesY+1, inner.Dx(), changesHeight-1),
 			lines,
-			selected,
+			kind.Selected,
+			kind.Identity,
 			rowMap,
 			nil,
 			&form.Form,
@@ -2007,6 +2011,12 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			uv.Rect(inner.Min.X, providerY, inner.Dx(), providerHeight),
 			providerLines,
 			selected,
+			chat.ListKeysOf(providerKeys, func(k *string) string {
+				if k == nil {
+					return ""
+				}
+				return "provider:" + *k
+			}),
 			providerMap,
 			nil,
 			&form.Form,
@@ -2194,7 +2204,7 @@ func renderUsageSessions(frame *chat.Frame, rowsArea uv.Rectangle, dialog *Sessi
 		key := dialog.rowKeys[selected]
 		dialog.selectedKey = &key
 	}
-	chat.ChoiceListRenderWithRows(frame, listArea, lines, selected, rowMap, nil, &form.Form, UsageControlRows)
+	chat.ChoiceListRenderWithRows(frame, listArea, lines, selected, chat.ListKeysOf(dialog.rowKeys, func(k UsageRow) string { return fmt.Sprintf("%#v", k) }), rowMap, nil, &form.Form, UsageControlRows)
 }
 
 // axisTopDollars is the graph's top value: the next 1, 2, or 5 times a
@@ -2387,4 +2397,19 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 		columns,
 		shown > 0,
 	)
+}
+
+func (d *SessionUsageDialog) changesKind() chat.ControlKindChoiceList {
+	if d.report == nil || d.report.Error != nil {
+		return chat.ControlKindChoiceList{}
+	}
+	changes := d.report.Report.RoleChanges
+	selected, _ := d.form.Selected(UsageControlChanges)
+	return chat.ControlKindChoiceList{
+		Len:      len(changes),
+		Selected: min(selected, max(len(changes)-1, 0)),
+		Identity: chat.ListKeysOf(changes, func(c core.RoleAssignmentChange) string {
+			return fmt.Sprintf("%d:%d", c.ID, c.ChangedAtMs)
+		}),
+	}
 }

@@ -175,7 +175,35 @@ func (b *keepBrowser) apply(page wiretypes.SessionListing, err error) {
 }
 
 func (b *keepBrowser) control() chat.ControlKindChoiceList {
-	return chat.ControlKindChoiceList{Len: b.rows(), Selected: b.current().selected}
+	return chat.ControlKindChoiceList{Len: b.rows(), Selected: b.current().selected, Identity: b.identity()}
+}
+
+// identity names the rows: the roots, or the level's entries and the row
+// after them that loads, retries, pages on or says the level is empty.
+func (b *keepBrowser) identity() chat.ListIdentity {
+	if len(b.levels) == 1 {
+		return chat.ListKeysOf(b.roots, func(r core.KeepDir) string { return r.Path })
+	}
+	l := b.current()
+	keys := make([]string, 0, len(l.entries)+2)
+	keys = append(keys, l.path)
+	for _, e := range l.entries {
+		keys = append(keys, cmp.Or(e.EncodedPath, core.EncodePath(e.Name)))
+	}
+	if b.rows() > len(l.entries) {
+		// NUL keeps the trailing row apart from any entry's path.
+		switch {
+		case b.pending != nil:
+			keys = append(keys, "\x00loading")
+		case l.failure != "":
+			keys = append(keys, "\x00retry")
+		case len(l.entries) == 0:
+			keys = append(keys, "\x00empty")
+		default:
+			keys = append(keys, "\x00more")
+		}
+	}
+	return chat.ListKeys(keys...)
 }
 
 func (b *keepBrowser) rows() int {
@@ -310,7 +338,7 @@ func (b *keepBrowser) render(frame *chat.Frame, area uv.Rectangle, form *chat.Di
 
 func (b *keepBrowser) renderList(frame *chat.Frame, list uv.Rectangle, form *chat.Dialog[DialogControl]) {
 	l := b.current()
-	chat.ChoiceListRenderWindowed(frame, list, b.rows(), l.selected, func(i int) chat.Line { return b.row(i, list.Dx()) }, &form.Form, DialogControlKeep)
+	chat.ChoiceListRenderWindowed(frame, list, b.rows(), l.selected, b.identity(), func(i int) chat.Line { return b.row(i, list.Dx()) }, &form.Form, DialogControlKeep)
 	form.SetListActivation(DialogControlKeep, chat.ListActivationSingleClick)
 	if l.failure == "" {
 		form.SetListKeepsPageKeys(DialogControlKeep)

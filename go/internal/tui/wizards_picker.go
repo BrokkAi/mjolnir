@@ -15,6 +15,7 @@ import (
 
 // PickerNavigation is how a picker step's list and buttons behave.
 type PickerNavigation struct {
+	identity chat.ListIdentity
 	// resources is nil when the step offers no resource fields.
 	resources ResourcePicker
 	hasBack   bool
@@ -324,6 +325,7 @@ func renderPicker(
 		listArea,
 		rows,
 		navigation.selected,
+		navigation.identity,
 		rowMap,
 		rowEnabled,
 		&form.Form,

@@ -169,6 +169,7 @@ type containerRowAccess struct {
 }
 
 type containerRowList struct {
+	identity chat.ListIdentity
 	id       ContainerEditFocus
 	lines    []chat.Line
 	selected int
@@ -203,7 +204,7 @@ func containerRowControl(row containerRow, editor *ContainerEditor) (ContainerEd
 	case containerRowAccess:
 		return ContainerEditFocusAccess, row.kind, true
 	case containerRowList:
-		return row.id, chat.ControlKindChoiceList{Len: len(row.lines), Selected: row.selected}, true
+		return row.id, chat.ControlKindChoiceList{Len: len(row.lines), Identity: row.identity, Selected: row.selected}, true
 	default:
 		return 0, nil, false
 	}
@@ -313,7 +314,7 @@ func (e *ContainerEditor) rows() []containerRow {
 			for _, mount := range e.mounts {
 				lines = append(lines, chat.RawLine(fmt.Sprintf("%s -> %s%s", mount.Source, mount.Destination, accessMarker(mount.Access))))
 			}
-			rows = append(rows, containerRowList{ContainerEditFocusMounts, lines, e.mountIndex})
+			rows = append(rows, containerRowList{mountIdentity(e.mounts), ContainerEditFocusMounts, lines, e.mountIndex})
 		}
 	}
 	if e.offersDirectories {
@@ -331,7 +332,7 @@ func (e *ContainerEditor) rows() []containerRow {
 			rows = append(rows,
 				containerRowText{chat.RawLine("")},
 				containerRowText{chat.RawLine(l10n.T("Remembered directories"))},
-				containerRowList{ContainerEditFocusSuggestions, lines, e.suggestionIndex},
+				containerRowList{chat.ListKeys(e.suggestions...), ContainerEditFocusSuggestions, lines, e.suggestionIndex},
 			)
 		}
 	} else if len(e.mounts) > 0 {
@@ -556,7 +557,7 @@ func renderContainerEditor(frame *chat.Frame, area uv.Rectangle, editor *Contain
 		case containerRowList:
 			// ChoiceList keeps the selected row visible within the supplied
 			// viewport.
-			chat.ChoiceListRender(frame, rect, row.lines, row.selected, &form.Form, row.id)
+			chat.ChoiceListRender(frame, rect, row.lines, row.selected, row.identity, &form.Form, row.id)
 		}
 		rowY += height
 	}

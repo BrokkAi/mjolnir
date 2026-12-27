@@ -31,6 +31,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 		form.DeclareWithEnabled(
 			WizardControlProfileList,
 			chat.ControlKindChoiceList{
+				Identity: wizard.ProfileIdentity(dashboard),
 				Len:      wizard.ProfileListLen(dashboard),
 				Selected: wizard.ProfileListSelected(dashboard),
 			},
@@ -42,7 +43,7 @@ func declareWizardControls(dashboard *DashboardState, wizard WizardDraft) {
 		offered := dashboard.offeredTargets()
 		form.DeclareWithEnabled(
 			WizardControlTargetList,
-			chat.ControlKindChoiceList{Len: len(offered), Selected: dashboard.targetRow(wizard.TargetID(dashboard))},
+			chat.ControlKindChoiceList{Len: len(offered), Identity: chat.ListKeys(offered...), Selected: dashboard.targetRow(wizard.TargetID(dashboard))},
 			true,
 		)
 		// Indexed by display row, so the table's heading comes first.
@@ -134,7 +135,7 @@ func declareMountControls(form *chat.Dialog[WizardControl], mounts *MountWizard,
 	if available := mounts.availableHistory(history); len(available) > 0 {
 		form.DeclareWithEnabled(
 			WizardControlMountHistory,
-			chat.ControlKindChoiceList{Len: len(available), Selected: mounts.historyIndex(available)},
+			chat.ControlKindChoiceList{Len: len(available), Identity: chat.ListKeys(available...), Selected: mounts.historyIndex(available)},
 			true,
 		)
 	}

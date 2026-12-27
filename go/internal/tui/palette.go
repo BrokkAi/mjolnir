@@ -18,6 +18,7 @@ import (
 	"cmp"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -124,7 +125,7 @@ func (p *CommandPalette) prepare() {
 	}
 	form.DeclareWithEnabled(
 		PaletteControlCommands,
-		chat.ControlKindChoiceList{Len: len(p.entries), Selected: p.selected},
+		chat.ControlKindChoiceList{Len: len(p.entries), Identity: p.identity(), Selected: p.selected},
 		len(p.entries) > 0,
 	)
 	if !p.sessionOnly {
@@ -1140,6 +1141,7 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 			listArea,
 			items,
 			palette.selected,
+			palette.identity(),
 			rowMap,
 			enabled,
 			&form.Form,
@@ -1182,4 +1184,8 @@ func renderPalette(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSta
 	}
 
 	frame.RenderWidget(describing, descriptionRow)
+}
+
+func (p *CommandPalette) identity() chat.ListIdentity {
+	return chat.ListKeysOf(p.entries, func(e PaletteEntry) string { return strconv.Itoa(int(e.id)) })
 }

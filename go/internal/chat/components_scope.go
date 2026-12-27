@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -270,6 +272,35 @@ type ControlKindChoiceList struct {
 	Len int
 	// Selected is the current row.
 	Selected int
+	// Identity names the items the rows stand for, in order (see
+	// [ListKeys]). The host passes the same value when it declares the list
+	// and when it draws it. A list declared with other rows than it was drawn
+	// with drops the drawn hitboxes until the next frame, and a gesture begun
+	// on other rows never selects or activates, so a click always resolves
+	// against the item the person saw under the pointer.
+	Identity ListIdentity
+}
+
+// ListIdentity names the items of a choice list in order. Two lists with the
+// same length and identity show the same item at every index.
+type ListIdentity string
+
+// ListKeys is the identity of a list whose items have these keys, in order.
+// Each key is length-prefixed, so no key can run into the next.
+func ListKeys(keys ...string) ListIdentity {
+	return ListKeysOf(keys, func(key string) string { return key })
+}
+
+// ListKeysOf is [ListKeys] of key(item) for each item.
+func ListKeysOf[T any](items []T, key func(T) string) ListIdentity {
+	var identity strings.Builder
+	for _, item := range items {
+		k := key(item)
+		identity.WriteString(strconv.Itoa(len(k)))
+		identity.WriteByte(':')
+		identity.WriteString(k)
+	}
+	return ListIdentity(identity.String())
 }
 
 // ControlKindComboBox is a scalar field with a popup list of choices.
@@ -424,9 +455,9 @@ type scopeControl struct {
 	popupArea   uv.Rectangle
 	popupRowMap []*int
 	activation  ListActivation
-	contents    []string
-	identity    string
-	revision    uint64
+	// revision advances whenever the list's rows change, so a gesture begun
+	// on the old rows does not complete on the new ones.
+	revision uint64
 	// visibility is what the last frame showed of the control, so a key or
 	// paste acts only on what is on screen or what it brings there.
 	visibility controlVisibility
@@ -1102,37 +1133,6 @@ func (f *formCore) SetActivates(id any, target any) {
 	}
 }
 
-// SetListContents identifies list contents independently of selection
-// styling and redraws. Changing the items invalidates any gesture begun
-// against the old items.
-//
-//go:noinline
-func (f *formCore) SetListContents(id any, contents []string) {
-	if control := f.controlMut(id); control != nil && !slices.Equal(control.contents, contents) {
-		control.revision++
-		control.contents = contents
-	}
-}
-
-// SetListIdentity identifies domain items when distinct items can have
-// identical visible labels.
-func (f *formCore) SetListIdentity(id any, identity string) {
-	f.SetSharedListIdentity(id, identity)
-}
-
-// SetSharedListIdentity is SetListIdentity for an identity the caller
-// computed elsewhere and shares with the control. Rust skips the text
-// comparison when it is the same Arc<str>; a Go string equal to itself
-// compares by pointer first, so the one method serves both.
-//
-//go:noinline
-func (f *formCore) SetSharedListIdentity(id any, identity string) {
-	if control := f.controlMut(id); control != nil && control.identity != identity {
-		control.revision++
-		control.identity = identity
-	}
-}
-
 // ControlArea returns the last registered hitbox area for id, if present.
 //
 //go:noinline
@@ -1183,6 +1183,9 @@ func (f *formCore) scrollsTo(id any) {
 func (f *formCore) registerControl(id any, kind ControlKind, area uv.Rectangle, enabled bool, apply func(control *scopeControl)) {
 	index := f.ensureControl(id, kind)
 	control := &f.controls[index]
+	if controlKindRowsChanged(control.kind, kind) {
+		control.revision++
+	}
 	control.area = area
 	switch {
 	case !area.Empty():
@@ -1317,6 +1320,9 @@ func (f *formCore) Declare(id any, kind ControlKind) {
 func (f *formCore) DeclareWithEnabled(id any, kind ControlKind, enabled bool) {
 	index := f.ensureControl(id, kind)
 	control := &f.controls[index]
+	if controlKindRowsChanged(control.kind, kind) {
+		control.revision++
+	}
 	if !sameControlKindVariant(control.kind, kind) || controlKindLengthChanged(control.kind, kind) {
 		control.area = uv.Rectangle{}
 		control.rowMap = nil
@@ -1340,12 +1346,13 @@ func (f *formCore) DeclareWithEnabled(id any, kind ControlKind, enabled bool) {
 }
 
 // controlKindLengthChanged reports a list, combobox, or path field that
-// now has a different number of rows, which reads as a different list.
+// now has a different number of rows, or a list whose rows stand for other
+// items, which reads as a different list.
 func controlKindLengthChanged(before, after ControlKind) bool {
 	switch before := before.(type) {
 	case ControlKindChoiceList:
 		after, ok := after.(ControlKindChoiceList)
-		return ok && before.Len != after.Len
+		return ok && (before.Len != after.Len || before.Identity != after.Identity)
 	case ControlKindComboBox:
 		after, ok := after.(ControlKindComboBox)
 		return ok && before.Len != after.Len
@@ -1355,6 +1362,14 @@ func controlKindLengthChanged(before, after ControlKind) bool {
 	default:
 		return false
 	}
+}
+
+// controlKindRowsChanged reports a choice list that now shows other rows than
+// before, so a gesture begun on the old rows must not complete on the new.
+func controlKindRowsChanged(before, after ControlKind) bool {
+	_, list := before.(ControlKindChoiceList)
+	_, stillList := after.(ControlKindChoiceList)
+	return list && (!stillList || controlKindLengthChanged(before, after))
 }
 
 // Clear removes all active controls while retaining their stable identities
@@ -1695,7 +1710,8 @@ func (f *formCore) SetSelected(id any, selected int) {
 	clamp := func(length int) int { return min(selected, max(length-1, 0)) }
 	switch kind := control.kind.(type) {
 	case ControlKindChoiceList:
-		control.kind = ControlKindChoiceList{Len: kind.Len, Selected: clamp(kind.Len)}
+		kind.Selected = clamp(kind.Len)
+		control.kind = kind
 	case ControlKindTabs:
 		control.kind = ControlKindTabs{Len: kind.Len, Selected: clamp(kind.Len)}
 	case ControlKindComboBox:
@@ -2618,8 +2634,6 @@ func (f *formCore) Clone() formCore {
 		cloned.popupArea = control.popupArea
 		cloned.popupRowMap = slices.Clone(control.popupRowMap)
 		cloned.activation = control.activation
-		cloned.contents = slices.Clone(control.contents)
-		cloned.identity = control.identity
 		cloned.revision = control.revision
 		clone.controls = append(clone.controls, cloned)
 	}
