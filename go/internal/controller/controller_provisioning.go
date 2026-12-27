@@ -1328,6 +1328,8 @@ func (c *Controller) markWorkerConnected(ctx context.Context, sessionID string, 
 		panic("session disappeared after its worker connection was saved")
 	}
 	session.State = core.SessionStateRunning
+	// The store's clear_placement_loss trigger cleared it with the state.
+	session.PlacementLoss = ""
 	session.StagedAwsProfile = stagedAwsProfile
 	if nativeSessionID != nil {
 		native := *nativeSessionID
