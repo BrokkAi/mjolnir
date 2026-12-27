@@ -429,7 +429,7 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 		}
 		return output, nil
 	}
-	_, branch, err := controller.SessionWorkingContext(id, host)
+	_, branch, _, err := controller.SessionWorkingContext(id, host)
 	requireNoError(t, err)
 	if branch != "main" {
 		t.Errorf("branch = %q", branch)
@@ -437,7 +437,7 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 	if trips := len(host.scriptsSnapshot()); trips != 1 {
 		t.Errorf("the working context took %d trips, want 1", trips)
 	}
-	status, err := controller.SessionGitStatus(id, host)
+	status, _, err := controller.SessionGitStatus(id, host)
 	requireNoError(t, err)
 	added, removed := status.Totals()
 	if got := status.RowText(); got != "⎇ main ↓3 ±1" || added != 2 || removed != 1 {
@@ -447,7 +447,7 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 		t.Errorf("the git status took %d trips, want 2", trips)
 	}
 
-	status, err = controller.SessionGitStatus(id, &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+	status, _, err = controller.SessionGitStatus(id, &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		line := command.Args[len(command.Args)-1]
 		if strings.Contains(line, `"windows-git"`) {
 			return core.CommandOutput{Status: 128, Stderr: []byte("hel-run-start\nfatal: failed\nhel-run-exit: 128\n")}, nil
@@ -465,7 +465,7 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 	// A host still being set up has no worker to ask, which is not an answer
 	// from git.
 	installed = false
-	if status, err := controller.SessionGitStatus(id, host); err == nil || !strings.Contains(err.Error(), "may not be installed yet") {
+	if status, _, err := controller.SessionGitStatus(id, host); err == nil || !strings.Contains(err.Error(), "may not be installed yet") {
 		t.Errorf("status = %#v, error = %v", status, err)
 	}
 }

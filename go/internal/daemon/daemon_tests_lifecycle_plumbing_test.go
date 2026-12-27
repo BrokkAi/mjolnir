@@ -265,7 +265,7 @@ func TestAFailedLifecyclePersistsItsConversationNotice(t *testing.T) {
 		t.Fatalf("notice session = %q", notices[0].SessionID)
 	}
 	// No worker is attached, so a delivery round must keep the row.
-	deliverPendingNoticesWith(ctx, state, "notice-session", 1)
+	deliverPendingNoticesWith(ctx, state, "notice-session", 1, nil)
 	notices, err = store.LoadSessionNotices("notice-session")
 	if err != nil {
 		t.Fatal(err)

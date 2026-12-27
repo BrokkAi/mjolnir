@@ -1,0 +1,92 @@
+//go:build !windows
+
+package daemon
+
+import (
+	"database/sql"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/accounts"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+func holdForVerification(state *RuntimeState, profile string) {
+	backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	state.installReportBackend(&backend)
+	reports := backend.quotaReports.Lock()
+	defer backend.quotaReports.Unlock()
+	report := quotaReport(profile, core.HarnessKindCodex, 60, 55)
+	failure, page := "account verification required", "https://accounts.google.com/v3/signin/continue"
+	report.Windows, report.Error, report.AccountVerificationURL = nil, &failure, &page
+	(*reports)[profile] = accounts.QuotaReportPublication{CacheIdentity: "held-identity", Report: &report}
+}
+
+// Resume checks the selected account before accepting a new launch.
+func TestResumeRefusesHeldProfile(t *testing.T) {
+	if !resumeInIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	repository := controller.CommittedRepository(t)
+	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		config.Targets["resume-local"] = core.TargetTemplateLocalBare{}
+		config.Bundles["project"] = store.LocalBundle(repository)
+		for _, id := range []string{"codex", "other"} {
+			home := t.TempDir()
+			seedCodexLogin(t, home)
+			config.Profiles[id] = core.NewHarnessProfile(core.HarnessKindCodex, home)
+		}
+		return struct{}{}, nil
+	})
+	resumeMust(t, err)
+	session := store.CheckpointTestSession("11111111111111111111111111111111")
+	session.State = core.SessionStateStopped
+	session.TargetTemplateID = "resume-local"
+	runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	session.TargetRuntime = &runtime
+	session.ProjectDirectory = &repository
+	input := controller.CheckpointArchiveInput(session.ID, 0, nil, nil)
+	cp := controller.WriteCheckpointArchiveInput(t.TempDir(), session.ID, input)
+	session.Checkpoint = &cp
+	resumeSaveSession(t, &session)
+	state := testRuntimeStateLoadingTheStore(t)
+	raw, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw&_pragma=busy_timeout(5000)")
+	resumeMust(t, err)
+	defer func() { resumeMust(t, raw.Close()) }()
+	// Fail at the first durable transition, before provisioning can launch a worker.
+	_, err = raw.Exec("CREATE TRIGGER forbid_resume BEFORE UPDATE OF state ON sessions WHEN OLD.state='stopped' AND NEW.state!='stopped' BEGIN SELECT RAISE(ABORT, 'Resume accepted a held account'); END;")
+	resumeMust(t, err)
+	for _, profile := range []string{session.LastProfile, "other"} {
+		holdForVerification(state, profile)
+		err := state.ResumeSession(t.Context(), resumeRequest(session.ID, session.WorkspaceID, profile, session.TargetTemplateID))
+		if hint := "mj quota --profile " + profile; err == nil || !strings.Contains(err.Error(), hint) {
+			t.Errorf("Resume with held profile %s: %v, want %q", profile, err, hint)
+		}
+		if got := resumeDurableRecord(t, session.ID); got.State != core.SessionStateStopped || got.Target != nil || got.LastProfile != session.LastProfile {
+			t.Fatalf("Resume left session %s with profile %s and target %+v", got.State, got.LastProfile, got.Target)
+		}
+	}
+	// A missing worker in a retained checkout also needs a fresh launch.
+	session.ID = "22222222222222222222222222222222"
+	root := filepath.Join(t.TempDir(), session.ID)
+	resumeMust(t, os.Mkdir(root, 0700))
+	// The launcher resolves symlinks, so keep the dispatcher beside its script.
+	worker := filepath.Join(root, "hel")
+	resumeMust(t, os.Link(core.FakeWorkerDispatcher(), worker))
+	resumeMust(t, os.WriteFile(worker+".script", []byte("echo 'unexpected repair with held profile:' \"$@\" >&2; exit 1\n"), 0600))
+	t.Setenv("MJ_WORKER_BINARY", worker)
+	session.State = core.SessionStateError
+	session.NativeSessionID, session.Checkpoint = nil, nil
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: root}
+	resumeSaveSession(t, &session)
+	holdForVerification(state, session.LastProfile)
+	err = state.ResumeSession(t.Context(), resumeRequest(session.ID, session.WorkspaceID, session.LastProfile, session.TargetTemplateID))
+	if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+		t.Errorf("repair with held profile: %v, want mj quota --profile codex, notices %v", err, resumeNoticeTexts(state))
+	}
+}

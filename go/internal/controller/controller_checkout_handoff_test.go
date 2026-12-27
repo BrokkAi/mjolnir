@@ -83,7 +83,7 @@ func testCheckoutHandoff(t *testing.T, restart bool) {
 		}
 		swap, err := core.UpgradeActivityUnlessDraining(checkoutSwapLabel)
 		if err == nil {
-			_, err = c.repairExistingEnvironment(ctx, id, retainedWorkerReserved{v0: swap}, false, executor, nil, LifecycleWorker{})
+			_, err = c.repairExistingEnvironment(ctx, id, retainedWorkerReserved{v0: swap}, false, executor, nil, LifecycleWorker{}, nil)
 		}
 		result <- err
 	}()
@@ -293,7 +293,7 @@ func TestResumeRepairDoesNotRetireRestartAfterHandoffCloses(t *testing.T) {
 		f.executor.operationID = f.owner.BootID()
 		requireNoError(t, store.AdvanceWorkerRestart(f.ctx, f.id, f.executor.operationID, store.WorkerRestartPhaseSwapping))
 		requireNoError(t, store.AdvanceWorkerRestart(f.ctx, f.id, f.executor.operationID, store.WorkerRestartPhaseAwaitingReadiness))
-		_, err = f.controller.repairExistingEnvironment(f.ctx, f.id, retainedWorkerLive{}, false, f.executor, nil, LifecycleWorker{})
+		_, err = f.controller.repairExistingEnvironment(f.ctx, f.id, retainedWorkerLive{}, false, f.executor, nil, LifecycleWorker{}, nil)
 		return err
 	})
 }

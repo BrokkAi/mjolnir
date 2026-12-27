@@ -54,6 +54,8 @@ func (e controllerAnswerExports) CheckoutRecord(sessionID string) (core.SessionR
 	return fakeCheckoutRecord(e.SessionRecord(sessionID))
 }
 
+func (controllerAnswerExports) ObserveFailedCheckoutRead(context.Context, string) bool { return false }
+
 func (e controllerAnswerExports) CheckpointForExport(context.Context, core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error) {
 	return core.SessionRecord{}, nil, e.err
 }

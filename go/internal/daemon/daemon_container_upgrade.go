@@ -78,7 +78,7 @@ func (r *RuntimeState) setContainerSettings(ctx context.Context, sessionID strin
 		if err != nil {
 			return prepared{err: err}
 		}
-		plan, replaces, err := loaded.PlanContainerSettingsReplacement(sessionID, "preview", &settings, executor)
+		plan, replaces, err := loaded.PlanContainerSettingsReplacement(sessionID, "preview", &settings, executor, r.accountHolds())
 		if err != nil {
 			return prepared{err: err}
 		}
@@ -156,7 +156,7 @@ func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID st
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
-		plan, err := loaded.PlanContainerUpgrade(sessionID, "preview", executor)
+		plan, err := loaded.PlanContainerUpgrade(sessionID, "preview", executor, r.accountHolds())
 		if err != nil {
 			return core.ContainerUpgradePreview{}, err
 		}
@@ -166,11 +166,12 @@ func (r *RuntimeState) PreviewContainerUpgrade(ctx context.Context, sessionID st
 
 // planConfirmedUpgrade plans the upgrade that selection confirmed, to a new
 // image or to new settings, and refuses when the container, its image or its
-// settings have changed since. It starts nothing.
-func planConfirmedUpgrade(loaded *controller.Controller, operationID string, selection *core.ContainerUpgradePreview, executor core.CommandExecutor) (targets.RetainedContainer, error) {
+// settings have changed since, or the session's account is held
+// (accountHolds). It starts nothing.
+func planConfirmedUpgrade(loaded *controller.Controller, operationID string, selection *core.ContainerUpgradePreview, executor core.CommandExecutor, accountHolds controller.AccountHolds) (targets.RetainedContainer, error) {
 	settings := selection.Settings
 	if settings == nil {
-		plan, err := loaded.PlanContainerUpgrade(selection.SessionID, operationID, executor)
+		plan, err := loaded.PlanContainerUpgrade(selection.SessionID, operationID, executor, accountHolds)
 		if err != nil {
 			return targets.RetainedContainer{}, err
 		}
@@ -179,7 +180,7 @@ func planConfirmedUpgrade(loaded *controller.Controller, operationID string, sel
 		}
 		return plan, nil
 	}
-	plan, replaces, err := loaded.PlanContainerSettingsReplacement(selection.SessionID, operationID, settings, executor)
+	plan, replaces, err := loaded.PlanContainerSettingsReplacement(selection.SessionID, operationID, settings, executor, accountHolds)
 	if err != nil {
 		return targets.RetainedContainer{}, err
 	}
@@ -299,7 +300,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 			if err != nil {
 				return struct{}{}, err
 			}
-			if _, err := planConfirmedUpgrade(&current, "preview", &request.Selection, executor); err != nil {
+			if _, err := planConfirmedUpgrade(&current, "preview", &request.Selection, executor, r.accountHolds()); err != nil {
 				return struct{}{}, err
 			}
 			// An ordinary wake would release a failed Move's hold on this
@@ -386,7 +387,7 @@ func (r *RuntimeState) UpgradeContainer(ctx context.Context, request core.Contai
 				if err != nil {
 					return store.SessionRestartIntent{}, err
 				}
-				plan, err := planConfirmedUpgrade(&current, operationID, &request.Selection, control.executor())
+				plan, err := planConfirmedUpgrade(&current, operationID, &request.Selection, control.executor(), state.accountHolds())
 				if err != nil {
 					return store.SessionRestartIntent{}, err
 				}

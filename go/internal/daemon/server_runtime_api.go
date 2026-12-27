@@ -194,6 +194,10 @@ type ExportRuntime interface {
 	// checkout (core.SessionRecord.HasLiveCheckout), decided under the
 	// configuration held in the same snapshot.
 	CheckoutRecord(sessionID string) (record core.SessionRecord, live, found bool)
+	// ObserveFailedCheckoutRead looks for a failed session's managed target
+	// after a read of its checkout failed, and reports whether it recorded the
+	// target as missing, so the session no longer has a live checkout.
+	ObserveFailedCheckoutRead(ctx context.Context, sessionID string) bool
 	// CandidatePlacement is what a candidate check for host reads, in one
 	// snapshot.
 	CandidatePlacement(host server.CandidateHost) (CandidatePlacing, error)
@@ -669,6 +673,13 @@ func (r *RuntimeState) RemoveProject2(ctx context.Context, id string) error {
 	return r.RemoveProject(ctx, id)
 }
 
+// How long the working context and git status probes, and the target check
+// after one of them fails, wait for their commands.
+const (
+	workingContextTimeout = 3 * time.Second
+	gitStatusTimeout      = 8 * time.Second
+)
+
 // Rust: `ExportRuntime::session_working_context`.
 func (r *RuntimeState) SessionWorkingContext(ctx context.Context, sessionID string) (client.SessionWorkingContext, bool, error) {
 	current := withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
@@ -678,18 +689,22 @@ func (r *RuntimeState) SessionWorkingContext(ctx context.Context, sessionID stri
 	type probed struct {
 		context client.SessionWorkingContext
 		found   bool
+		unread  bool
 	}
 	result, err := apiBlocking(ctx, "session_working_context probe", func() (probed, error) {
 		if !current.State.Sessions.ContainsKey(sessionID) {
 			return probed{}, nil
 		}
-		executor := core.CancellableProcessExecutorWithTimeout(3 * time.Second)
-		cwd, branch, err := current.SessionWorkingContext(sessionID, executor)
+		executor := core.CancellableProcessExecutorWithTimeout(workingContextTimeout)
+		cwd, branch, unread, err := current.SessionWorkingContext(sessionID, executor)
 		if err != nil {
 			return probed{}, err
 		}
-		return probed{client.SessionWorkingContext{Cwd: cwd, Branch: branch}, true}, nil
+		return probed{client.SessionWorkingContext{Cwd: cwd, Branch: branch}, true, unread}, nil
 	})
+	if checkoutReadFailed(ctx, err, result.unread) {
+		r.observeFailedCheckoutRead(ctx, sessionID, workingContextTimeout)
+	}
 	if err != nil {
 		return client.SessionWorkingContext{}, false, err
 	}
@@ -705,18 +720,22 @@ func (r *RuntimeState) SessionGitStatus(ctx context.Context, sessionID string) (
 	type probed struct {
 		status core.SessionGitStatus
 		found  bool
+		unread bool
 	}
 	result, err := apiBlocking(ctx, "session_git_status probe", func() (probed, error) {
 		if !current.State.Sessions.ContainsKey(sessionID) {
 			return probed{}, nil
 		}
-		executor := core.CancellableProcessExecutorWithTimeout(8 * time.Second)
-		status, err := current.SessionGitStatus(sessionID, executor)
+		executor := core.CancellableProcessExecutorWithTimeout(gitStatusTimeout)
+		status, unread, err := current.SessionGitStatus(sessionID, executor)
 		if err != nil {
 			return probed{}, err
 		}
-		return probed{status, true}, nil
+		return probed{status, true, unread}, nil
 	})
+	if checkoutReadFailed(ctx, err, result.unread) {
+		r.observeFailedCheckoutRead(ctx, sessionID, gitStatusTimeout)
+	}
 	if err != nil {
 		return core.SessionGitStatus{}, false, err
 	}
@@ -3508,6 +3527,25 @@ func liveTargetRefusal(ctx context.Context, exports liveTargetFacts, record *cor
 		return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", record.ID, record.ID)
 	}
 	return core.RefusalPreconditionf("session %s has no live target; resume it first", record.ID)
+}
+
+// lostCheckoutRefusal is what a failed read of a session's checkout returns:
+// the refusal of a session with no checkout when the failure found its
+// target gone (ExportRuntime.ObserveFailedCheckoutRead), else err.
+func (a *ApiBackend) lostCheckoutRefusal(ctx context.Context, sessionID string, err error) error {
+	if !a.checkoutLost(ctx, sessionID, err) {
+		return err
+	}
+	if refusal := requireLiveTarget(ctx, a.exports, sessionID); refusal != nil {
+		return refusal
+	}
+	return err
+}
+
+// checkoutLost is whether a failed read of a session's checkout found its
+// target gone (ExportRuntime.ObserveFailedCheckoutRead).
+func (a *ApiBackend) checkoutLost(ctx context.Context, sessionID string, err error) bool {
+	return checkoutReadFailed(ctx, err, false) && a.exports.ObserveFailedCheckoutRead(ctx, sessionID)
 }
 
 // Refuse a push while the agent is still working. A push mid-turn would
@@ -6663,7 +6701,7 @@ func (a *ApiBackend) diff(ctx context.Context, sessionID string, options server.
 	}
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
-		return "", err
+		return "", a.lostCheckoutRefusal(ctx, sessionID, err)
 	}
 	arguments, err := sessionDiffArguments(&layout, options)
 	if err != nil {
@@ -6671,7 +6709,7 @@ func (a *ApiBackend) diff(ctx context.Context, sessionID string, options server.
 	}
 	stdout, err := workerCommand(ctx, layout, sessionID, arguments, "session diff")
 	if err != nil {
-		return "", err
+		return "", a.lostCheckoutRefusal(ctx, sessionID, err)
 	}
 	if reason := rustUTF8Error(stdout); reason != "" {
 		return "", server.ExportErrorFailed{Err: fmt.Errorf("the session diff was not UTF-8: %s", reason)}
@@ -6686,6 +6724,15 @@ func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string, direct b
 }
 
 func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.ExportPatch, error) {
+	patch, err := a.exportPatchOnce(ctx, sessionID)
+	if a.checkoutLost(ctx, sessionID, err) {
+		// The session has no checkout now, so it exports its recovery copy.
+		return a.exportPatchOnce(ctx, sessionID)
+	}
+	return patch, err
+}
+
+func (a *ApiBackend) exportPatchOnce(ctx context.Context, sessionID string) (server.ExportPatch, error) {
 	record, live, found := a.exports.CheckoutRecord(sessionID)
 	if !found {
 		return server.ExportPatch{}, core.RefusalPreconditionf("unknown session %s", sessionID)
@@ -6729,7 +6776,11 @@ func (a *ApiBackend) readFile(ctx context.Context, sessionID string, path string
 	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return checkpoint.FetchedPath{}, err
 	}
-	return read(ctx, sessionID, path, mode)
+	fetched, err := read(ctx, sessionID, path, mode)
+	if err != nil {
+		return checkpoint.FetchedPath{}, a.lostCheckoutRefusal(ctx, sessionID, err)
+	}
+	return fetched, nil
 }
 
 // Rust: `SubagentBackend::read_context_file`.
@@ -6739,7 +6790,7 @@ func (a *ApiBackend) ReadContextFile(ctx context.Context, sessionID string, path
 	}
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, a.lostCheckoutRefusal(ctx, sessionID, err)
 	}
 	root, err := agentWorkingDirectory(&layout)
 	if err != nil {
@@ -6752,7 +6803,11 @@ func (a *ApiBackend) ReadContextFile(ctx context.Context, sessionID string, path
 		"--path",
 		strings.TrimLeft(targets.TargetJoin("", path), "/"),
 	}
-	return workerCommand(ctx, layout, sessionID, arguments, "sub-agent context file read")
+	bytes, err := workerCommand(ctx, layout, sessionID, arguments, "sub-agent context file read")
+	if err != nil {
+		return nil, a.lostCheckoutRefusal(ctx, sessionID, err)
+	}
+	return bytes, nil
 }
 
 // Rust: `SubagentBackend::write_file`.
@@ -6846,7 +6901,7 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 	// its target to receive a current token.
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
-		return server.PushedBranch{}, err
+		return server.PushedBranch{}, a.lostCheckoutRefusal(ctx, sessionID, err)
 	}
 	// Git decides whether this push is authorized. The GitHub token does not
 	// matter to a push over SSH or to a directory, and the App may not cover
@@ -6896,6 +6951,11 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 	}
 	stdout, err := workerCommandStaging(ctx, layout, sessionID, arguments, "session branch push", input, stager)
 	if err != nil {
+		if a.checkoutLost(ctx, sessionID, err) {
+			if refusal := requireLiveTarget(ctx, a.exports, sessionID); refusal != nil {
+				return server.PushedBranch{}, refusal
+			}
+		}
 		var failed server.ExportErrorFailed
 		if refreshErr != nil && errors.As(err, &failed) {
 			// %v: a refusal inside the refresh error is not this push's.
@@ -6920,6 +6980,15 @@ func (a *ApiBackend) Bundle(ctx context.Context, sessionID string, direct bool) 
 }
 
 func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.BundleExport, error) {
+	bundle, err := a.bundleOnce(ctx, sessionID)
+	if a.checkoutLost(ctx, sessionID, err) {
+		// The session has no checkout now, so it bundles its recovery copy.
+		return a.bundleOnce(ctx, sessionID)
+	}
+	return bundle, err
+}
+
+func (a *ApiBackend) bundleOnce(ctx context.Context, sessionID string) (server.BundleExport, error) {
 	record, live, found := a.exports.CheckoutRecord(sessionID)
 	if !found {
 		return server.BundleExport{}, core.RefusalPreconditionf("unknown session %s", sessionID)
