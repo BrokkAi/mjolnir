@@ -103,7 +103,7 @@ func TestDoctorCheckIDsStayDistinctWhenConfigurationIDsContainDots(t *testing.T)
 			return buildCacheChecks(configStatus{Value: &config}, alwaysFailingExecutor())
 		}},
 		{"an SSH Podman target named like another's host limits check", func() []DoctorCheck {
-			runtime, _ := sshPodmanCheck("x.limits", &ssh, "ubuntu:24.04", alwaysFailingExecutor(), false)
+			runtime, _ := sshPodmanCheck("x.limits", &ssh, "ubuntu:24.04", newSSHReachability(alwaysFailingExecutor()), alwaysFailingExecutor(), false)
 			return []DoctorCheck{runtime, sshPodmanLimitsCheck("x", &ssh, alwaysFailingExecutor())}
 		}},
 	} {

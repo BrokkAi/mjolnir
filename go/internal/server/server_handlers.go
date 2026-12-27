@@ -1108,6 +1108,7 @@ func createBundle(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if err != nil {
 		return nil, err
 	}
+	created.Notice = noticesIn(created.Notices, requestLocalizer(ctx))
 	return JSONResponse(http.StatusOK, created), nil
 }
 
@@ -1529,16 +1530,17 @@ func preflightUntilShutdown[T, E any](ctx context.Context, state *serverState, o
 // preflightResumeRequest is the body of the resume preflight. Rust:
 // deny_unknown_fields.
 type preflightResumeRequest struct {
-	SessionID string `json:"session_id"`
-	TargetID  string `json:"target_id"`
+	ProfileID *string `json:"profile_id,omitempty"`
+	SessionID string  `json:"session_id"`
+	TargetID  string  `json:"target_id"`
 }
 
 // preflightResume answers what resuming this session on this target would do
 // to its repository content, before the person commits to it.
 //
-// A resume that changes nothing answers `Ready` without touching the disk, so
-// the browser can ask about every destination it offers. Extractors:
-// Json<PreflightResumeRequest>.
+// A request that keeps the session's profile and target answers without
+// touching the disk. Changing the profile or target of a session with a
+// retained target (Error or Running) may probe its environment.
 func preflightResume(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	request, err := ExtractJSON[preflightResumeRequest](r, true)
 	if err != nil {
@@ -1554,7 +1556,7 @@ func preflightResume(ctx context.Context, state *serverState, r *http.Request) (
 		return nil, err
 	}
 	result, err := preflightUntilShutdown(ctx, state, func(ctx context.Context) (InnerResult[PreflightResume, PreflightFailure], error) {
-		return backend.PreflightResume(ctx, request.SessionID, request.TargetID)
+		return backend.PreflightResume(ctx, request.SessionID, request.ProfileID, request.TargetID)
 	})
 	if err != nil {
 		return nil, err

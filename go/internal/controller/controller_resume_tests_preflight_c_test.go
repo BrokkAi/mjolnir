@@ -58,87 +58,95 @@ func preflightLostHostSession(t *testing.T, checkout string) core.SessionRecord 
 	return session
 }
 
+func mirroredRawHost(t *testing.T) (*Controller, string, string, string, string) {
+	t.Helper()
+	installIsolatedWriter(t)
+	providePortableLinuxWorker(t)
+
+	checkout, _, remote := CheckoutWithNetworkRemote(t)
+	executor := &FixtureRemoteExecutor{remote: remote}
+	store.TestGit(checkout, []string{"checkout", "-b", "captured"})
+	requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested", "file.txt"), []byte("committed change\n"), 0o666))
+	store.TestGit(checkout, []string{"add", "nested/file.txt"})
+	store.TestGit(checkout, []string{"commit", "-m", "captured"})
+	expected := store.TestGit(checkout, []string{"rev-parse", "HEAD"})
+	requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested", "file.txt"), []byte("tracked edit\n"), 0o666))
+	session := preflightLostHostSession(t, checkout)
+	mirroredAt := int64(1)
+	session.PublishedMirrorAtMs = &mirroredAt
+	bundle := store.LocalBundle(checkout)
+	bundle.PrimaryRepo = "accepted"
+	bundle.Repositories[0].ID = "accepted"
+	bundle.Repositories[0].Destination = "destination"
+	project, err := mjimport.Snapshot(&bundle, executor, false)
+	requireNoError(t, err)
+	session.Project = &project
+	snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, checkout, filepath.Join(checkout, "snapshot.pack"), nil, nil)
+	requireNoError(t, err)
+	id := session.ID
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+	host := HostCheckoutRepository
+	files := MirrorGitParts(id, []string{host})
+	fileIndex := slices.IndexFunc(files, func(file checkpoint.ManifestFile) bool {
+		return strings.HasSuffix(file.Path, "metadata.json")
+	})
+	if fileIndex < 0 {
+		t.Fatal("no metadata.json part")
+	}
+	file := &files[fileIndex]
+	metadataBytes, err := core.SerdeJSON(snapshot.Metadata)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(root, file.Storage), metadataBytes, 0o666))
+	*file = wholeFileManifestEntry(file.Path, file.Storage, metadataBytes)
+	if snapshot.Pack != nil {
+		data, err := os.ReadFile(*snapshot.Pack)
+		requireNoError(t, err)
+		requireNoError(t, os.WriteFile(filepath.Join(root, "captured-pack"), data, 0o666))
+		files = append(files, wholeFileManifestEntry(fmt.Sprintf("git/%s/pack", host), "captured-pack", data))
+	}
+	ordinal := uint64(0)
+	manifest := checkpoint.Manifest{
+		Files:               files,
+		RepositoriesCovered: []string{host},
+		PrimaryRepository:   ctlStr(host),
+		WorkerFieldsOrdinal: 0,
+		Trigger:             "test",
+		Git:                 core.GitCaptureCaptured{},
+		GitOrdinal:          &ordinal,
+		GitOrdinals:         map[string]uint64{},
+		RetainedCheckouts:   map[string]string{},
+		GitCaptureTimes:     nil,
+		HistoryOnly:         false,
+		GitNotices:          []string{},
+	}
+	config := ResumeCompatibilityConfig()
+	config.Bundles[session.BundleID] = bundle
+	controller := preflightController(config, session)
+	requireNoError(t, store.SaveState(&controller.State))
+	input := CheckpointArchiveInput(id, 0, nil, nil)
+	projection, err := transcript.MaterializedSessionFromCanonical(id, &input.CanonicalSession)
+	requireNoError(t, err)
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	preflightPublishManifest(t, id, 1, "one", &manifest)
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	requireNoError(t, os.WriteFile(configPath, []byte("version = 1\n[machines.lost-host]\nkind = \"ssh\"\nhost = \"gone.example.test\"\n[targets.lost-host]\nkind = \"bare\"\nmachine = \"lost-host\"\n"), 0o666))
+	hostConfig, err := core.ConfigLoadFrom(configPath)
+	requireNoError(t, err)
+	controller.Config.Machines = hostConfig.Machines
+	for name, target := range hostConfig.Targets {
+		controller.Config.Targets[name] = target
+	}
+	return controller, id, checkout, remote, expected
+}
+
 func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T) {
 	if !preflightIsolatedRestoreSource(t) {
 		return
 	}
 	skipWhenUnported(t, func() {
-		installIsolatedWriter(t)
-		providePortableLinuxWorker(t)
+		controller, id, checkout, remote, expected := mirroredRawHost(t)
 		ctx := context.Background()
-		checkout, _, remote := CheckoutWithNetworkRemote(t)
 		executor := &FixtureRemoteExecutor{remote: remote}
-		store.TestGit(checkout, []string{"checkout", "-b", "captured"})
-		requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested", "file.txt"), []byte("committed change\n"), 0o666))
-		store.TestGit(checkout, []string{"add", "nested/file.txt"})
-		store.TestGit(checkout, []string{"commit", "-m", "captured"})
-		expected := store.TestGit(checkout, []string{"rev-parse", "HEAD"})
-		requireNoError(t, os.WriteFile(filepath.Join(checkout, "nested", "file.txt"), []byte("tracked edit\n"), 0o666))
-		session := preflightLostHostSession(t, checkout)
-		mirroredAt := int64(1)
-		session.PublishedMirrorAtMs = &mirroredAt
-		bundle := store.LocalBundle(checkout)
-		bundle.PrimaryRepo = "accepted"
-		bundle.Repositories[0].ID = "accepted"
-		bundle.Repositories[0].Destination = "destination"
-		project, err := mjimport.Snapshot(&bundle, executor, false)
-		requireNoError(t, err)
-		session.Project = &project
-		snapshot, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, checkout, filepath.Join(checkout, "snapshot.pack"), nil, nil)
-		requireNoError(t, err)
-		id := session.ID
-		root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
-		host := HostCheckoutRepository
-		files := MirrorGitParts(id, []string{host})
-		fileIndex := slices.IndexFunc(files, func(file checkpoint.ManifestFile) bool {
-			return strings.HasSuffix(file.Path, "metadata.json")
-		})
-		if fileIndex < 0 {
-			t.Fatal("no metadata.json part")
-		}
-		file := &files[fileIndex]
-		metadataBytes, err := core.SerdeJSON(snapshot.Metadata)
-		requireNoError(t, err)
-		requireNoError(t, os.WriteFile(filepath.Join(root, file.Storage), metadataBytes, 0o666))
-		*file = wholeFileManifestEntry(file.Path, file.Storage, metadataBytes)
-		if snapshot.Pack != nil {
-			data, err := os.ReadFile(*snapshot.Pack)
-			requireNoError(t, err)
-			requireNoError(t, os.WriteFile(filepath.Join(root, "captured-pack"), data, 0o666))
-			files = append(files, wholeFileManifestEntry(fmt.Sprintf("git/%s/pack", host), "captured-pack", data))
-		}
-		ordinal := uint64(0)
-		manifest := checkpoint.Manifest{
-			Files:               files,
-			RepositoriesCovered: []string{host},
-			PrimaryRepository:   ctlStr(host),
-			WorkerFieldsOrdinal: 0,
-			Trigger:             "test",
-			Git:                 core.GitCaptureCaptured{},
-			GitOrdinal:          &ordinal,
-			GitOrdinals:         map[string]uint64{},
-			RetainedCheckouts:   map[string]string{},
-			GitCaptureTimes:     nil,
-			HistoryOnly:         false,
-			GitNotices:          []string{},
-		}
-		config := ResumeCompatibilityConfig()
-		config.Bundles[session.BundleID] = bundle
-		controller := preflightController(config, session)
-		requireNoError(t, store.SaveState(&controller.State))
-		input := CheckpointArchiveInput(id, 0, nil, nil)
-		projection, err := transcript.MaterializedSessionFromCanonical(id, &input.CanonicalSession)
-		requireNoError(t, err)
-		requireNoError(t, store.SaveMaterializedSession(&projection))
-		preflightPublishManifest(t, id, 1, "one", &manifest)
-		configPath := filepath.Join(t.TempDir(), "config.toml")
-		requireNoError(t, os.WriteFile(configPath, []byte("version = 1\n[machines.lost-host]\nkind = \"ssh\"\nhost = \"gone.example.test\"\n[targets.lost-host]\nkind = \"bare\"\nmachine = \"lost-host\"\n"), 0o666))
-		hostConfig, err := core.ConfigLoadFrom(configPath)
-		requireNoError(t, err)
-		controller.Config.Machines = hostConfig.Machines
-		for name, target := range hostConfig.Targets {
-			controller.Config.Targets[name] = target
-		}
 		// A host that answers, or that SSH reports unreachable, is a reason
 		// with a next step; a probe that could not run is not. Restoring access
 		// to an unreachable host lets the same request succeed, so only that
@@ -148,7 +156,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 			want   string
 			final  bool
 		}{{0, "is reachable", true}, {255, "is unreachable and not confirmed gone", false}} {
-			_, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(probe.status))
+			_, err := controller.PreflightResumeRepositorySourcesWithToken(context.Background(), id, nil, "podman", nil, preflightProbe(probe.status))
 			if refusal, ok := core.RefusalOf(err); !ok || refusal.IsFinal() != probe.final || !strings.Contains(refusal.Message(), probe.want) {
 				t.Fatalf("status %d: %v", probe.status, err)
 			}
@@ -156,7 +164,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 		unrunnable := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
 			return core.CommandOutput{}, errors.New("injected executor failure")
 		}}
-		if _, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, unrunnable); err == nil {
+		if _, err := controller.PreflightResumeRepositorySourcesWithToken(context.Background(), id, nil, "podman", nil, unrunnable); err == nil {
 			t.Fatal("a probe that could not run succeeded")
 		} else if _, refused := core.RefusalOf(err); refused || !strings.Contains(err.Error(), "could not be checked") {
 			t.Fatalf("a probe that could not run answered %v", err)
@@ -175,7 +183,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 		controller.State.Sessions.Insert(id, withoutTarget)
 		reachable, err := ClassifyTargetLoss(controller, id, preflightProbe(0))
 		requireNoError(t, err)
-		_, err = controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(0))
+		_, err = controller.PreflightResumeRepositorySourcesWithToken(context.Background(), id, nil, "podman", nil, preflightProbe(0))
 		previewRefusal, _ := core.RefusalOf(err)
 		if previewRefusal.Message() != "The recorded SSH host gone.example.test is reachable. Resume this session there." {
 			t.Fatalf("preflight answered %v", err)
@@ -230,7 +238,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 				}
 			}
 		})
-		if _, err := controller.PreflightResumeRepositorySourcesWithToken(id, "lost-host", nil, preflightProbe(0)); err != nil {
+		if _, err := controller.PreflightResumeRepositorySourcesWithToken(context.Background(), id, nil, "lost-host", nil, preflightProbe(0)); err != nil {
 			t.Fatalf("preflight on the reachable host answered %v", err)
 		}
 		// Resuming there checks the checkout on the host, past the point where
@@ -248,7 +256,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 		controller.State.Sessions.Insert(id, suspended)
 		// In Error, the host decision still governs conversion, even if
 		// probing the retained worker would fail.
-		_, err = controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(0))
+		_, err = controller.PreflightResumeRepositorySourcesWithToken(context.Background(), id, nil, "podman", nil, preflightProbe(0))
 		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || refusal.Message() != previewRefusal.Message() {
 			t.Fatalf("Error preflight answered %v", err)
 		}
@@ -296,7 +304,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 			t.Helper()
 			var admitted atomic.Bool
 			err := resume(profile, target, reachable, workerProbe(false), &admitted)
-			if err == nil || err.Error() != "Resume repairs the existing environment; resume with its current profile and target, then use Move to change them" || admitted.Load() {
+			if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || refusal.Message() != fmt.Sprintf("Resume repairs the existing environment. Resume with profile %s on target %s, then use Move to change them.", suspended.LastProfile, suspended.TargetTemplateID) || admitted.Load() {
 				t.Errorf("Resume answered %v, accepted=%v", err, admitted.Load())
 			}
 		}
@@ -317,7 +325,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 		requireNoError(t, store.SaveSession(&suspended))
 		controller.State.Sessions.Insert(id, suspended)
 		controller.Config.Targets["lost-host"] = core.TargetTemplateLocalBare{}
-		_, err = controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, preflightProbe(0))
+		_, err = controller.PreflightResumeRepositorySourcesWithToken(context.Background(), id, nil, "podman", nil, preflightProbe(0))
 		if refusal, ok := core.RefusalOf(err); !ok || !strings.Contains(refusal.Message(), "differs from recorded kind") {
 			t.Fatalf("%v", err)
 		}
@@ -329,7 +337,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 		controller.Config.Machines = map[core.MachineID]core.Machine{}
 		delete(controller.Config.Targets, "lost-host")
 		requireNoError(t, os.RemoveAll(checkout))
-		result, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, executor)
+		result, err := controller.PreflightResumeRepositorySourcesWithToken(context.Background(), id, nil, "podman", nil, executor)
 		requireNoError(t, err)
 		converting, ok := result.(core.ResumeRepositorySourcePreflightConvertingRawCheckout)
 		if !ok {
@@ -340,8 +348,8 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 			t.Fatal("the removed host checkout is retained")
 		}
 		sessionToken := "session-token"
-		withoutNetwork, err := controller.PreflightResumeRepositorySourcesWithToken(
-			id, "podman", &sessionToken, &RefusingExecutor{Value: "unexpected network probe"})
+		withoutNetwork, err := controller.PreflightResumeRepositorySourcesWithToken(context.Background(),
+			id, nil, "podman", &sessionToken, &RefusingExecutor{Value: "unexpected network probe"})
 		requireNoError(t, err)
 		offline, ok := withoutNetwork.(core.ResumeRepositorySourcePreflightConvertingRawCheckout)
 		if !ok {
@@ -492,7 +500,7 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 		controller := preflightController(config, session)
 		requireNoError(t, store.SaveState(&controller.State))
 		requireNoError(t, os.RemoveAll(checkout))
-		result, err := controller.PreflightResumeRepositorySourcesWithToken(id, "podman", nil, executor)
+		result, err := controller.PreflightResumeRepositorySourcesWithToken(context.Background(), id, nil, "podman", nil, executor)
 		requireNoError(t, err)
 		converting, ok := result.(core.ResumeRepositorySourcePreflightConvertingRawCheckout)
 		if !ok {
@@ -626,7 +634,7 @@ func TestLostRawOriginDeltaArchiveGetsTheSameRefusalFromPreflightAndResume(t *te
 	requireNoError(t, os.RemoveAll(checkout))
 
 	const want = "This older checkpoint cannot restore a lost checkout."
-	_, err = controller.PreflightResumeRepositorySourcesWithToken(session.ID, "podman", nil, executor)
+	_, err = controller.PreflightResumeRepositorySourcesWithToken(context.Background(), session.ID, nil, "podman", nil, executor)
 	if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || refusal.Message() != want {
 		t.Fatalf("preflight = %v, want the final refusal %q", err, want)
 	}

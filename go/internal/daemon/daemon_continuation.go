@@ -205,23 +205,23 @@ func panickedQuotaAttempt(retries map[string]quotaRetry, id string, evidence quo
 	}
 }
 
+// evidenceOrdinal is the latest write to a user message or reply. The
+// transcript joins every fragment of a message ID into the item where it
+// began, so a reply that began earlier can be written after a later one; the
+// greatest Seq follows every write, wherever the item sits (#3205).
 func evidenceOrdinal(view *client.ManagedSessionView) (uint64, bool) {
 	if view.Snapshot == nil {
 		return 0, false
 	}
-	transcript := view.Snapshot.Materialized.Transcript
-	for i := len(transcript) - 1; i >= 0; i-- {
-		item := transcript[i]
+	latest, found := uint64(0), false
+	for _, item := range view.Snapshot.Materialized.Transcript {
 		switch item.Body.(type) {
 		case core.TranscriptBodyUser, core.TranscriptBodyAgent:
-			if item.LatestContentEventOrdinal != nil {
-				return *item.LatestContentEventOrdinal, true
-			}
-			return item.Position, true
+			latest, found = max(latest, item.Seq()), true
 		default:
 		}
 	}
-	return 0, false
+	return latest, found
 }
 
 // Workers from this protocol on record turns the harness ends on its own and
