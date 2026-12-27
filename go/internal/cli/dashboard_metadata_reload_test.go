@@ -116,14 +116,14 @@ func TestConfirmedChangesNeedNoMetadataReload(t *testing.T) {
 
 // A lifecycle result that a newer operation on the session replaced is
 // dropped with the metadata read after it. That read can predate a
-// snapshot the dashboard took since, here on opening the editor,
-// which it must not replace.
+// snapshot the dashboard took since, here on opening a wizard, which it
+// must not replace.
 func TestAReplacedLifecycleResultDropsItsMetadata(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_METADATA_RELOAD_REPLACED") {
 		return
 	}
 	daemon := newMetadataStandIn(t)
-	daemon.mutations = map[string]string{"PUT /api/v1/sessions/session-1/container-settings": `{"preview":null}`}
+	daemon.mutations = map[string]string{"POST /api/v1/projects": "{}"}
 	c := noticeOperations()
 	c.controller.State.MountHistory.Insert("project:local", []string{"/work/project"})
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -139,21 +139,19 @@ func TestAReplacedLifecycleResultDropsItsMetadata(t *testing.T) {
 	}
 	c.spawnLifecycleReload(reload)
 	lifecycleRead := daemon.nextRead(ctx, t)
-	// Open the editor while the suspension read is held.
-	check(t, applyDashboardAction(ctx, c, openMetadataEditor(c.dashboard)))
+	// A wizard opens and reads while the suspension's read is held.
 	newer := metadataSnapshot(2)
-	daemon.nextRead(ctx, t).answer(t, newer)
-	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+	openWizardWithMetadata(ctx, t, c, daemon, newer)
 	c.beginLifecycleOperation("session-1", tui.SessionOperationKindDestroying)
 	lifecycleRead.answer(t, metadataSnapshot(1))
 	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
 	wantPaths, _ := newer.MountHistory.Get("project:local")
 	wantSize, _ := newer.ContainerSizes.Get("local")
 	if got, _ := c.controller.State.MountHistory.Get("project:local"); !slices.Equal(got, wantPaths) {
-		t.Errorf("mount history %v, want the editor's %v", got, wantPaths)
+		t.Errorf("mount history %v, want the wizard's %v", got, wantPaths)
 	}
 	if got, _ := c.controller.State.ContainerSizes.Get("local"); got != wantSize {
-		t.Errorf("container size %v, want the editor's %v", got, wantSize)
+		t.Errorf("container size %v, want the wizard's %v", got, wantSize)
 	}
 	if notice, _ := c.dashboard.Notice(); strings.Contains(notice, "Suspended") {
 		t.Errorf("the replaced suspension was reported: %q", notice)
@@ -411,16 +409,7 @@ func TestContainerMetadataAfterChange(t *testing.T) {
 				daemon.nextRead(ctx, t).fail()
 				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
 				warnings++
-				c.dashboard.DispatchCommand(tui.CommandIdNewSessionWizard)
-				a, ok := c.dashboard.TakeMountHistoryRefresh()
-				if !ok {
-					t.Fatal("no wizard refresh")
-				}
-				check(t, applyDashboardAction(ctx, c, a))
-				daemon.nextRead(ctx, t).answer(t, metadataSnapshot(2))
-				u, _ := c.dashboardIoTx.Recv(ctx)
-				c.applyDashboardIoUpdate(u)
-				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+				openWizardWithMetadata(ctx, t, c, daemon, metadataSnapshot(2))
 				if size, _ := c.controller.State.ContainerSizes.Get("local"); size.Cpus != 2 {
 					t.Errorf("wizard size %v", size)
 				}
@@ -440,5 +429,78 @@ func TestContainerMetadataAfterChange(t *testing.T) {
 				t.Errorf("warnings want %d: %s", warnings, logs())
 			}
 		})
+	}
+}
+
+// openWizardWithMetadata opens the new session wizard and answers its read
+// of the stored metadata with metadata, then applies the read and the
+// project discovery that follows it.
+func openWizardWithMetadata(ctx context.Context, t *testing.T, c *dashboardContext, daemon *metadataStandIn, metadata client.StoredSessionMetadata) {
+	t.Helper()
+	c.dashboard.DispatchCommand(tui.CommandIdNewSessionWizard)
+	action, ok := c.dashboard.TakeMountHistoryRefresh()
+	if !ok {
+		t.Fatal("the wizard did not ask for the stored metadata")
+	}
+	check(t, applyDashboardAction(ctx, c, action))
+	daemon.nextRead(ctx, t).answer(t, metadata)
+	// The read is published before discovery starts, and nextUpdate
+	// skips it.
+	read, ok := c.dashboardIoTx.Recv(ctx)
+	if _, isRead := read.(dashboardIoUpdateMountHistory); !ok || !isRead {
+		t.Fatalf("got %#v, want the wizard's read", read)
+	}
+	c.applyDashboardIoUpdate(read)
+	catalog, ok := nextUpdate(ctx, t, c).(dashboardIoUpdateProjectCatalog)
+	if !ok {
+		t.Fatal("project discovery did not answer")
+	}
+	c.applyDashboardIoUpdate(catalog)
+}
+
+// The container editor's read, answered after the editor closed, changes
+// nothing the dashboard holds: a wizard opened since has read the stored
+// metadata and merged a discovered project into it, and the late answer
+// must not replace the history or the container sizes (#3247).
+func TestALateContainerEditorReadLeavesTheDashboardMetadataAlone(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_METADATA_LATE_EDITOR_READ") {
+		return
+	}
+	daemon := newMetadataStandIn(t)
+	discovered, err := json.Marshal(core.ProjectCatalogView{
+		Locations: []core.ProjectLocation{{
+			Host: "local", Directory: "/discovered", CheckoutRoot: "/discovered", RepositoryRoot: "/discovered",
+			Identity: core.RepositoryIdentityGithub{Owner: "acme", Repository: "app"}, SeenAt: "now",
+		}},
+		Status: core.ProjectCatalogStatus{State: core.ProjectCatalogStateReady},
+	})
+	check(t, err)
+	daemon.mutations = map[string]string{"POST /api/v1/projects": string(discovered)}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	c := noticeOperations()
+	c.controller.State.Sessions.Insert("session-1", core.SessionRecord{ID: "session-1", WorkspaceID: core.DefaultWorkspaceID, TargetTemplateID: "podman", State: core.SessionStateRunning})
+	check(t, applyDashboardAction(ctx, c, openMetadataEditor(c.dashboard)))
+	editorRead := daemon.nextRead(ctx, t)
+	c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if c.dashboard.ModalOpen() {
+		t.Fatal("Esc did not close the waiting container editor")
+	}
+	openWizardWithMetadata(ctx, t, c, daemon, metadataSnapshot(2))
+	wantProject := []string{"/snapshot/2", "/discovered"}
+	if got, _ := c.controller.State.MountHistory.Get("project:local"); !slices.Equal(got, wantProject) {
+		t.Fatalf("project history after the wizard %v, want %v", got, wantProject)
+	}
+	wantSize := core.HostContainerSize{Cpus: 2, MemoryBytes: 2 << 30}
+	editorRead.answer(t, metadataSnapshot(1))
+	c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+	if got, _ := c.controller.State.MountHistory.Get("project:local"); !slices.Equal(got, wantProject) {
+		t.Errorf("project history %v, want the wizard's %v", got, wantProject)
+	}
+	if got, _ := c.controller.State.MountHistory.Get("local"); !slices.Equal(got, []string{"/snapshot/2"}) {
+		t.Errorf("mount history %v, want the wizard's [/snapshot/2]", got)
+	}
+	if got, _ := c.controller.State.ContainerSizes.Get("local"); got != wantSize {
+		t.Errorf("container size %v, want the wizard's %v", got, wantSize)
 	}
 }

@@ -1212,8 +1212,9 @@ func (c *dashboardContext) sessionNoticeName(sessionID string) string {
 }
 
 // applyStoredMetadataRead applies snapshots in arrival order. A failed or
-// overlapping read can leave the copy stale. Surfaces read again on open,
-// and the container editor waits for its own answer before allowing a save.
+// overlapping read can leave the copy stale. Surfaces read again on open:
+// the wizards apply their read here, and the container editor takes its own
+// answer without changing the copy, and waits for it before it can save.
 func (c *dashboardContext) applyStoredMetadataRead(read storedMetadataRead) {
 	if read.err != nil {
 		return
@@ -1693,7 +1694,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		// probes the new id once; nothing to ask here.
 		c.dashboard.SetNotice(l10n.F("Renamed %s.", update.what))
 	case dashboardIoUpdateContainerHistory:
-		c.applyStoredMetadataRead(update.read)
+		// Only the editor that asked takes the answer. It may come after
+		// the editor closed and a wizard read the metadata and merged
+		// discovered projects into it, which it must not replace.
 		c.dashboard.ContainerHistoryLoaded(update.loadID, update.read.metadata.mountHistory, update.read.err)
 	case dashboardIoUpdateGitIdentityChecked:
 		c.dashboard.ApplyGitIdentityCheck(update.identity, update.err)
