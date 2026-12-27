@@ -1168,16 +1168,6 @@ func (a *ApiBackend) accountRefusal(profileID string) (l10n.Message, bool) {
 	return publication.VerificationRefusalWords(profileID)
 }
 
-// moveAccountRefusal refuses the account a Move's choice names when no launch
-// may use it (accountRefusal), as the draw that offers the choice would leave
-// it out. Preparation decides again whether the Move launches it.
-func (a *ApiBackend) moveAccountRefusal(profileID string) error {
-	if reason, refused := a.accountRefusal(profileID); refused {
-		return controller.HeldAccountRefusal(profileID, reason)
-	}
-	return nil
-}
-
 // accountHolds is the daemon's source of account holds for Move preparation,
 // nil before the report backend is installed, when none can be known.
 func (r *RuntimeState) accountHolds() controller.AccountHolds {

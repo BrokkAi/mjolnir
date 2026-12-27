@@ -270,9 +270,10 @@ func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 // would consider it. An account the provider holds until its owner verifies
 // it, or whose login the provider refused, fails at launch, so another account
 // of the provider is drawn instead, before a target is chosen and at one. A
-// Move that would launch such an account is refused with what to do when its
-// choice is checked, when it is prepared and when it is confirmed. A Move
-// that launches nothing is not refused for the account it keeps.
+// Move that would launch such an account is refused with what to do when it
+// is prepared and when it is confirmed. A Move that launches nothing is not
+// refused for the account it keeps, when its choice is checked, prepared or
+// confirmed.
 func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.T) {
 	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
 		return
@@ -357,12 +358,9 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 			if err != nil || got != want {
 				t.Errorf("target %v: selected %q, %v; want %s", target != nil, got, err, want)
 			}
-			got, err = runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}, ProfileID: &held, TargetTemplateID: target, MoveSessionID: &moved.ID})
-			if hint == "" && (err != nil || got != held) {
-				t.Errorf("Move, target %v: selected %q, %v; want %s", target != nil, got, err, held)
-			}
-			if hint != "" && (err == nil || !strings.Contains(err.Error(), hint)) {
-				t.Errorf("Move, target %v: selected %q, %v; want a refusal saying %q", target != nil, got, err, hint)
+			got, err = runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}, ProfileID: &held, TargetTemplateID: target, MoveSessionID: &kept.ID})
+			if err != nil || got != held {
+				t.Errorf("unchanged Move, target %v: selected %q, %v; want %s", target != nil, got, err, held)
 			}
 			_, err = prepareMove(core.MoveSelection{SessionID: moved.ID, ProfileID: &held, TargetTemplateID: target})
 			if hint == "" && err != nil {
@@ -392,6 +390,13 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 		t.Helper()
 		if _, err := runtime.MoveSession(t.Context(), core.MoveSessionRequest{Preparation: confirmed}); err == nil || !strings.Contains(err.Error(), hint) {
 			t.Errorf("Move confirmation: %v; want a refusal saying %q", err, hint)
+		}
+		unchanged, err := prepareMove(core.MoveSelection{SessionID: kept.ID, ProfileID: &held, TargetTemplateID: &localhost})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if outcome, err := runtime.MoveSession(t.Context(), core.MoveSessionRequest{Preparation: unchanged}); err != nil || outcome.Outcome != "unchanged" {
+			t.Errorf("unchanged Move confirmation: %+v, %v; want unchanged", outcome, err)
 		}
 	}
 	expect(held, "")
