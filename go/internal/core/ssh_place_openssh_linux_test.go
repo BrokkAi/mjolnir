@@ -38,6 +38,7 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		{"-l", "alice", "-l", "bob"}, {"-i", "-l", "-l", "bob"}, {"-l", "Alice"}, {"-l", "al@corp"},
 		{"-o", "User=alice"}, {"-o", "USER=bob", "-l", "alice"}, {"-o", `User="bob"`}, {"-o", "User=%r"},
 		{"-l", "alice", "-p", "2222"}, {"-o", "User=alice", "-p2222"},
+		{"-vvv4p2222"}, {"-vl", "alice"}, {"-o", "ForwardX11=no"}, {"-o", "ForwardX11=no", "-p", "2222"},
 		{"-o", "HostName=elsewhere"}, {"-o", "HostName=elsewhere", "-p", "2222"},
 		{"-J", "bastion"}, {"-J", "bastion", "-p", "2222"}, {"-F", "/dev/null"},
 		{"-p", "2222", "elsewhere"}, {"elsewhere"}, {"--", "elsewhere"}, {"-Z", "-p", "2222"},
@@ -56,8 +57,19 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		{
 			{"-p", "2222"}, {"-p2222"}, {"-p", "02222"}, {"-o", "Port=2222"}, {"-oPort=2222"},
 			{"-o", "port 2222"}, {"-p", "2222", "-p", "22"}, {"-i", "-p", "-p", "2222"},
+			{"-4p", "2222"}, {"-4p2222"}, {"-vvv4p2222"}, {"-4p", "2222", "-p", "22"},
 		},
-		{{"-l", "alice"}, {"-lalice"}, {"-o", "User=alice"}, {"-l", "alice", "-l", "bob"}, {"-o", "USER=alice", "-l", "bob"}},
+		{
+			{"-l", "alice"}, {"-lalice"}, {"-o", "User=alice"}, {"-l", "alice", "-l", "bob"},
+			{"-o", "USER=alice", "-l", "bob"}, {"-vlalice"}, {"-vl", "alice"}, {"-vlalice", "-l", "bob"},
+		},
+		// An unread option that stays the same does not stop a key from
+		// following the machine.
+		{{"-o", "ForwardX11=no"}, {"-o", "ForwardX11=no", "-i", "k1"}, {"-o", "ForwardX11=no", "-i", "k2"}},
+		{
+			{"-o", "ForwardX11=no", "-p", "2222"}, {"-o", "ForwardX11=no", "-p2222", "-i", "k2"},
+			{"-4p2222", "-o", "ForwardX11=no", "-i", "k1"}, {"-o", "ForwardX11=no", "-4p", "2222", "-i", "k2"},
+		},
 		{{"-l", "alice", "-p", "2222"}, {"-o", "User=alice", "-p2222"}},
 		{{"-o", "HostName=elsewhere", "-p", "2222"}, {"-o", "HostName=elsewhere", "-p2222"}},
 	}
@@ -68,7 +80,8 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		{{"-o", "HostName=elsewhere"}, {}},
 		{{"-J", "bastion"}, {}},
 		{{"-F", "/dev/null"}, {}},
-		{{"-4p", "2222"}, {"-p", "2222"}},
+		{{"-o", "Port= 2222"}, {"-p", "2222"}},
+		{{"-o", "ForwardX11=no"}, {}},
 		{{"-o", `Port="2222"`}, {"-p", "2222"}},
 		{{"-o", `User="bob"`}, {"-l", "bob"}},
 		{{}, {"-p", "22"}},

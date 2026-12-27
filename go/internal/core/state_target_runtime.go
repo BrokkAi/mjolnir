@@ -292,15 +292,24 @@ func (s *TargetRuntimeSettings) FollowingMachine(machine Machine) *TargetRuntime
 	if !ok {
 		return nil
 	}
-	recorded := recordedConnection.SSH
-	if !sameSSHPlace(recorded, ssh.SSH) {
+	if !sameSSHPlace(recordedConnection.SSH, ssh.SSH) {
 		return nil
 	}
+	return s.withSSHOptionsOf(recordedConnection.SSH, ssh.SSH)
+}
+
+// withSSHOptionsOf is these settings with recorded, the connection they
+// hold, taking how to connect from now, which reaches the same place. The
+// user comes from now too: the comparison read the login from the user and
+// the arguments together, so the recorded user with now's arguments could
+// log in as someone else.
+func (s *TargetRuntimeSettings) withSSHOptionsOf(recorded, now SshConnection) *TargetRuntimeSettings {
 	refreshed := *s
 	refreshed.Environment = maps.Clone(s.Environment)
 	connection := recorded
-	connection.IdentityFile = ssh.SSH.IdentityFile
-	connection.ExtraArgs = slices.Clone(ssh.SSH.ExtraArgs)
+	connection.User = cloneStringPtr(now.User)
+	connection.IdentityFile = cloneStringPtr(now.IdentityFile)
+	connection.ExtraArgs = slices.Clone(now.ExtraArgs)
 	refreshed.Connection = TargetConnectionSsh{SSH: connection}
 	return &refreshed
 }
@@ -431,13 +440,12 @@ var sshAccessOptions = []string{
 	"userknownhostsfile",
 }
 
-// readSSHPlace reads a connection's arguments one at a time: flags without
-// an operand, alone or clustered; -i; -l and -p; and -o lines spelled
-// `Keyword=value` or `Keyword value`. Any other flag and its operand are kept
-// in other. It returns false when it cannot tell which argument is which:
-// a word that is not a flag, an unknown flag, a cluster ending in a flag
-// that takes an operand, a missing operand, or an -o line, user or port
-// in another spelling.
+// readSSHPlace reads a connection's arguments one at a time as ssh's getopt
+// does: flags without an operand, alone or leading a cluster; -i; -l and
+// -p; and -o lines spelled `Keyword=value` or `Keyword value`. Any other
+// flag and its operand are kept in other. It returns false when it cannot
+// tell which argument is which: a word that is not a flag, an unknown flag,
+// a missing operand, or an -o line, user or port in another spelling.
 func readSSHPlace(ssh SshConnection) (sshPlace, bool) {
 	var place sshPlace
 	args := ssh.ExtraArgs
@@ -446,10 +454,12 @@ func readSSHPlace(ssh SshConnection) (sshPlace, bool) {
 		if len(arg) < 2 || arg[0] != '-' {
 			return sshPlace{}, false
 		}
-		if strings.Trim(arg[1:], sshFlagsWithoutOperand) == "" {
+		// Flags without an operand may lead a cluster (-4p2222).
+		rest := strings.TrimLeft(arg[1:], sshFlagsWithoutOperand)
+		if rest == "" {
 			continue
 		}
-		flag, operand := arg[1], arg[2:]
+		flag, operand := rest[0], rest[1:]
 		if strings.IndexByte(sshFlagsWithOperand, flag) < 0 {
 			return sshPlace{}, false
 		}
@@ -463,7 +473,7 @@ func readSSHPlace(ssh SshConnection) (sshPlace, bool) {
 		keyword, value := string(flag), operand
 		if flag == 'o' {
 			at := strings.IndexAny(operand, "= ")
-			if at <= 0 || strings.Trim(operand[:at], "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz") != "" {
+			if at <= 0 || strings.Trim(operand[:at], "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") != "" {
 				return sshPlace{}, false
 			}
 			keyword, value = strings.ToLower(operand[:at]), operand[at+1:]
@@ -528,13 +538,7 @@ func (s *TargetRuntimeSettings) WithCurrentSSHOptions(current *TargetRuntimeSett
 	if !sameSSHPlace(recorded, now) {
 		return nil
 	}
-	refreshed := *s
-	refreshed.Environment = maps.Clone(s.Environment)
-	connection := recorded
-	connection.IdentityFile = now.IdentityFile
-	connection.ExtraArgs = slices.Clone(now.ExtraArgs)
-	refreshed.Connection = TargetConnectionSsh{SSH: connection}
-	return &refreshed
+	return s.withSSHOptionsOf(recorded, now)
 }
 
 // TargetRuntimeSettingsFromTemplate is From<&TargetTemplate> for

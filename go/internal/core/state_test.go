@@ -2937,6 +2937,8 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 		{"another port", ssh(nil, nil, "-p", "2222"), ssh(nil, nil, "-p", "22"), true},
 		{"another port by -o", ssh(nil, nil, "-o", "Port=2222"), ssh(nil, nil, "-p22"), true},
 		{"another port after access options", ssh(nil, nil, "-vv", "-o", "ServerAliveInterval=30", "-p", "2222"), ssh(nil, nil, "-i", "-p", "-p", "22"), true},
+		{"another port behind a clustered flag", ssh(nil, nil, "-4p2222"), ssh(nil, nil, "-p", "22"), true},
+		{"another port after an option with digits", ssh(nil, nil, "-o", "ForwardX11=no", "-p", "2222"), ssh(nil, nil, "-o", "ForwardX11=no", "-p", "22"), true},
 		{"another port behind the same config file", ssh(nil, nil, "-F", "cfg", "-p", "2222"), ssh(nil, nil, "-F", "cfg", "-p", "22"), true},
 		{"renamed with the port written out", ssh(nil, nil), ssh(nil, nil, "-p", "22"), false},
 		{"renamed with another port only the machine states", ssh(nil, nil), ssh(nil, nil, "-p2222"), false},
@@ -2974,6 +2976,33 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 			if PlacementNoLongerConfigured(session.Target, session.MachineID, nil, &config) {
 				t.Error("a placement without recorded access settings proved removal from its host name")
 			}
+		}
+	}
+}
+
+// Refreshing recorded SSH settings from the machine takes the machine's user
+// with its arguments: a recorded `bob` with `-l alice` and a machine with
+// user `alice` are one login, and the recorded user with the machine's
+// arguments would log in as bob.
+func TestRefreshedSSHSettingsKeepTheLoginTheyWereComparedOn(t *testing.T) {
+	bob, alice := "bob", "alice"
+	kind := TargetTemplateSshBare{}.KindName()
+	recorded := TargetRuntimeSettings{Kind: kind, Connection: TargetConnectionSsh{SSH: SshConnection{Host: "box", User: &bob, ExtraArgs: []string{"-l", "alice"}}}}
+	now := SshConnection{Host: "box", User: &alice, ExtraArgs: []string{"-i", "k2"}}
+	current := TargetRuntimeSettings{Kind: kind, Connection: TargetConnectionSsh{SSH: now}}
+	for name, refreshed := range map[string]*TargetRuntimeSettings{
+		"FollowingMachine":      recorded.FollowingMachine(MachineSsh{SSH: now}),
+		"WithCurrentSSHOptions": recorded.WithCurrentSSHOptions(&current),
+	} {
+		if refreshed == nil {
+			t.Fatalf("%s did not follow the machine", name)
+		}
+		connection := refreshed.Connection.(TargetConnectionSsh).SSH
+		if connection.User == nil || *connection.User != "alice" || !slices.Equal(connection.ExtraArgs, now.ExtraArgs) {
+			t.Errorf("%s gave user %v with %q, want alice with %q", name, connection.User, connection.ExtraArgs, now.ExtraArgs)
+		}
+		if connection.User == now.User {
+			t.Errorf("%s shares the machine's user value", name)
 		}
 	}
 }
