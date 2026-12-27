@@ -700,9 +700,8 @@ func importDeltaBase(path string, fetchURL string) (base string, unverifiable er
 	if err != nil {
 		return "", nil, err
 	}
-	all := importLines(remotes)
 	var matching []string
-	for _, remote := range all {
+	for _, remote := range importLines(remotes) {
 		url, ok, err := gitOptionalText(path, "remote", "get-url", remote)
 		if err != nil {
 			return "", nil, err
@@ -726,10 +725,9 @@ func importDeltaBase(path string, fetchURL string) (base string, unverifiable er
 	if len(matching) == 0 {
 		return "", nil, fmt.Errorf("repository %s has no remote that fetches its selected network source; add one and fetch it first", path)
 	}
-	// A ref names its remote by the fetch refspecs that write it, not by its
-	// path: a remote's name can hold a slash, and a refspec can write into
-	// another remote's refs/remotes/<name>/.
-	filter, err := checkpoint.ReadTrackingRefFilter(checkpoint.SystemGit{}, path, all, matching)
+	// A ref is a selected remote's by the fetch refspecs that write it, not
+	// by its path: a refspec can write anywhere under refs/remotes/.
+	filter, err := checkpoint.ReadTrackingRefFilter(checkpoint.SystemGit{}, path, matching)
 	if err != nil {
 		return "", nil, err
 	}
@@ -870,7 +868,7 @@ func nearestRemoteTrackingBase(path string, filter checkpoint.TrackingRefFilter)
 		exclusions = append(exclusions, "^"+commit+"\n"...)
 	}
 	if newest == "" && contested {
-		return "", false, fmt.Errorf("repository %s cannot tell which remote-tracking refs come from its selected network source, because the fetch refspecs of its remotes write to the same refs; give each remote its own refs/remotes/<name>/ and fetch again", path), nil
+		return "", false, fmt.Errorf("repository %s cannot tell which remote-tracking refs come from its selected network source, because its fetch refspecs write branches or tags and other refs, such as pull requests, to the same refs; map them to separate refs under refs/remotes/ and fetch again", path), nil
 	}
 	if newest == "" {
 		return "", false, nil, nil

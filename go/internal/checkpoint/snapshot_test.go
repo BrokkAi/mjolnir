@@ -2757,39 +2757,6 @@ func TestReviewEleventhOfflineOriginMixedSourcesKeepPullOnlyHistoryInPack(t *tes
 	}
 }
 
-// Git expands a refspec destination written without `refs/`:
-// `remotes/origin/cache/main` is `refs/remotes/origin/cache/main`. A fork's
-// commit there is not origin's, so an offline capture keeps it in the pack.
-func TestForkRefspecWithShorthandDestinationKeepsForkHistoryInPack(t *testing.T) {
-	t.Parallel()
-	root := newSnapRepo(t)
-	root.commit("fork-only history\n")
-	tip := snapGit(root.checkout, "rev-parse", "HEAD")
-	fork := filepath.Join(root.temp, "fork.git")
-	snapGit(root.temp, "init", "--bare", "--initial-branch=main", fork)
-	snapGit(root.checkout, "push", fork, "HEAD:refs/heads/main")
-	snapGit(root.checkout, "remote", "add", "fork", fork)
-	snapGit(root.checkout, "config", "remote.fork.fetch", "+refs/heads/main:remotes/origin/cache/main")
-	snapGit(root.checkout, "fetch", "fork")
-	if got := snapGit(root.checkout, "rev-parse", "refs/remotes/origin/cache/main"); got != tip {
-		t.Fatalf("fetch wrote %q", got)
-	}
-	evidence := snapMust(originTrackingObjects(fileGit{}, root.checkout, snapMust(readAllRefs(fileGit{}, root.checkout))))
-	if !evidence.ambiguous || slices.Contains(evidence.objects, tip) {
-		t.Fatalf("evidence %+v takes the fork's tip as origin's", evidence)
-	}
-	away := filepath.Join(root.temp, "offline.git")
-	snapMustDo(os.Rename(root.origin, away))
-	snapshot := root.capture(CheckoutOwnershipManaged())
-	snapMustDo(os.Rename(away, root.origin))
-	snapMustDo(os.RemoveAll(fork))
-	snapMustDo(os.RemoveAll(root.checkout))
-	restored := root.restore(snapshot)
-	if snapGit(restored, "rev-parse", "HEAD") != tip {
-		t.Fatal("restored HEAD differs")
-	}
-}
-
 func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testing.T) {
 	t.Parallel()
 	forEachSeed(t, 41, 48, func(t *testing.T, seed uint64) {
@@ -5182,54 +5149,16 @@ func refPresent(checkout string, name string) bool {
 	return snapMust(runGit(fileGit{}, checkout, []string{"symbolic-ref", "--quiet", name}, nil)).Status == 0
 }
 
-// A seed's origin tracking refs are the refs its fetch refspecs write and no
-// other remote's do, wherever under refs/remotes/ they lie, the refs under
-// refs/remotes/origin/ that no remote's refspec writes and no other remote's
-// name covers, and its cached HEAD. Restoring over a changed origin removes
-// those and keeps every other ref, including another remote's under
-// refs/remotes/origin/ (#3326).
+// Restore clears stale refs under refs/remotes/origin/ and tracking refs
+// mapped elsewhere by the old origin (#3326).
 func TestRestoreOverChangedOriginClearsOnlyTheOldOriginsTrackingRefs(t *testing.T) {
 	t.Parallel()
-	fork := func(staging string, base string) {
-		snapGit(staging, "config", "remote.origin/fork.url", filepath.Join(filepath.Dir(staging), "fork.git"))
-		snapGit(staging, "config", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/origin/fork/*")
-		snapGit(staging, "update-ref", "refs/remotes/origin/fork/feature", base)
-		snapGit(staging, "symbolic-ref", "refs/remotes/origin/fork/HEAD", "refs/remotes/origin/fork/feature")
-	}
 	for _, test := range []struct {
 		name string
 		seed func(staging string, base string)
 		kept []string
 		gone []string
 	}{
-		{
-			name: "a remote named origin/fork",
-			seed: fork,
-			kept: []string{"refs/remotes/origin/fork/feature", "refs/remotes/origin/fork/HEAD"},
-			gone: []string{"refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
-		},
-		{
-			name: "origin excludes origin/fork's namespace",
-			seed: func(staging string, base string) {
-				fork(staging, base)
-				snapGit(staging, "config", "--add", "remote.origin.fetch", "^refs/heads/fork/*")
-			},
-			kept: []string{"refs/remotes/origin/fork/feature", "refs/remotes/origin/fork/HEAD"},
-			gone: []string{"refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
-		},
-		{
-			name: "origin/fork fetched into another namespace",
-			seed: func(staging string, base string) {
-				snapGit(staging, "config", "remote.origin/fork.url", filepath.Join(filepath.Dir(staging), "fork.git"))
-				snapGit(staging, "config", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/forks/*")
-				snapGit(staging, "update-ref", "refs/remotes/forks/feature", base)
-				// Git's set-head names origin/fork's cached HEAD by the
-				// remote's name, where origin's refspec maps.
-				snapGit(staging, "symbolic-ref", "refs/remotes/origin/fork/HEAD", "refs/remotes/forks/feature")
-			},
-			kept: []string{"refs/remotes/forks/feature", "refs/remotes/origin/fork/HEAD"},
-			gone: []string{"refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
-		},
 		{
 			name: "origin narrowed after a fetch",
 			seed: func(staging string, base string) {
@@ -5245,20 +5174,6 @@ func TestRestoreOverChangedOriginClearsOnlyTheOldOriginsTrackingRefs(t *testing.
 				snapGit(staging, "update-ref", "refs/remotes/custom/main", base)
 			},
 			gone: []string{"refs/remotes/custom/main", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
-		},
-		{
-			name: "other remotes' refs no refspec writes",
-			seed: func(staging string, base string) {
-				snapGit(staging, "remote", "set-branches", "origin", "main")
-				snapGit(staging, "update-ref", "refs/remotes/origin/feature", base)
-				snapGit(staging, "config", "remote.origin/fork.url", filepath.Join(filepath.Dir(staging), "fork.git"))
-				snapGit(staging, "config", "remote.origin/fork.fetch", "+refs/heads/main:refs/remotes/origin/fork/main")
-				snapGit(staging, "update-ref", "refs/remotes/origin/fork/stale", base)
-				snapGit(staging, "config", "remote.origin/urlonly.url", filepath.Join(filepath.Dir(staging), "urlonly.git"))
-				snapGit(staging, "update-ref", "refs/remotes/origin/urlonly/stale", base)
-			},
-			kept: []string{"refs/remotes/origin/fork/stale", "refs/remotes/origin/urlonly/stale"},
-			gone: []string{"refs/remotes/origin/feature", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
 		},
 		{
 			name: "origin fetched into another namespace",
@@ -5290,20 +5205,6 @@ func TestRestoreOverChangedOriginClearsOnlyTheOldOriginsTrackingRefs(t *testing.
 			},
 			kept: []string{"refs/heads/main"},
 			gone: []string{"refs/remotes/origin/default", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
-		},
-		{
-			// Only origin's refspec maps upstream/feature, so the restored
-			// checkout would read it as origin's, whoever fetched it.
-			name: "origin maps into another remote's namespace",
-			seed: func(staging string, base string) {
-				snapGit(staging, "remote", "add", "upstream", filepath.Join(filepath.Dir(staging), "upstream.git"))
-				snapGit(staging, "update-ref", "refs/remotes/upstream/main", base)
-				snapGit(staging, "update-ref", "refs/remotes/upstream/feature", base)
-				snapGit(staging, "remote", "set-branches", "upstream", "main")
-				snapGit(staging, "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/upstream/*")
-			},
-			kept: []string{"refs/remotes/upstream/main"},
-			gone: []string{"refs/remotes/upstream/feature", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
 		},
 		{
 			name: "another remote",

@@ -999,10 +999,8 @@ func HasOriginRefs(runner GitCommandRunner, repository string) (bool, error) {
 
 // originObjects are what origin has, as last fetched: the objects of the
 // remote-tracking refs that origin's fetch refspecs write from its branches
-// and tags and that no other mapping can fill (TrackingRefFilter.Classify).
-// The refspecs decide, not the path `refs/remotes/origin/`: a checkout can
-// fetch origin elsewhere under `refs/remotes/`, leaving stale refs at that
-// path, and a remote named, for example, origin/fork writes under it (#3013).
+// and tags alone (TrackingRefFilter.Classify). Origin can fetch elsewhere
+// under refs/remotes/, leaving stale refs at refs/remotes/origin/ (#3013).
 // Ref names, remote names and refspecs stay the bytes Git printed: none
 // needs to be UTF-8, and one that is not origin's must not stop the listing.
 func originObjects(runner GitCommandRunner, repository string) ([]string, error) {
