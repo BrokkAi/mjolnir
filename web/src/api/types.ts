@@ -1009,7 +1009,7 @@ export interface DecisionCard {
   headline: string; recommendation?: string; summary?: string; options: DecisionOption[];
   evidence?: DecisionEvidenceBlock[]; context_qa?: DecisionQA[];
   /** A review check-in cannot be dismissed. */
-  kind?: 'review_checkin'; review_root?: string; review_round?: number; review_id?: string;
+  kind?: 'review_checkin'; review_root?: string; review_root_name?: string; review_round?: number; review_id?: string;
   user_questions?: { question: string; asked_at_ms: number }[];
 }
 
@@ -1432,7 +1432,10 @@ export interface ViewerClientState {
 }
 
 export interface PromptHistory {
+  /** The matching prompts as written, which picking one puts back. */
   entries: string[];
+  /** Each of `entries` as a reader sees it, which the list shows. */
+  drawn: string[];
   truncated: boolean;
 }
 

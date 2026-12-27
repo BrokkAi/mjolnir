@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/history"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -536,14 +536,10 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}); err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}
-	notice := accepted.Notice
 	if stripped {
-		credentials := core.GitURLCredentialsRemoved
-		if notice != nil {
-			credentials = credentials + "\n" + *notice
-		}
-		notice = &credentials
+		accepted.Notices = append([]l10n.Message{core.GitURLCredentialsRemoved()}, accepted.Notices...)
 	}
+	notice := accepted.NoticeIn(requestLocalizer(ctx))
 	return JSONResponse(http.StatusCreated, StartSessionResponse{SessionID: sessionID, TurnID: nil, Notice: notice}), nil
 }
 
@@ -1148,8 +1144,12 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 			ResourceAllocation: resourceAllocation,
 		})
 		if err != nil {
-			slog.Warn("wiki restore failed", "wiki_id", wikiID, "error", err.Error())
-			return nil, ApiFailureUnavailablef("restore failed: %v", err)
+			// Answered as a create's failure is. A handoff refusal can come
+			// only from a draining admission, before the session is
+			// registered (this admission keeps the gate from closing), and
+			// the bundle found or created by then is found again, so the
+			// client's replay restores once.
+			return nil, err
 		}
 		if restored == nil {
 			return nil, ApiFailureNotFoundf("no indexed session %s", wikiID)

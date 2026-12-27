@@ -7,6 +7,7 @@ import (
 	"github.com/BrokkAi/acp-go/jsonvalue"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // sessionIDPrefixLength is how much of a session ID a summary keeps: the
@@ -185,9 +186,20 @@ func cutSessionID(id string) string {
 func mjolnirToolArg(tool core.MjolnirMCPTool, summary *ToolSummary) string {
 	projected := MjolnirSummaryArgs(tool, summary.Args)
 	var parts []string
+	isSend := tool.Server == core.SubagentMCPServer && tool.Tool == "send_message"
+	named := false
+	if isSend {
+		var names string
+		if names, named = sendMessageRecipientNames(summary); named {
+			parts = append(parts, names)
+		}
+	}
 	for _, spec := range mjolnirArgAllowlist[tool] {
 		value, ok := jsGet(projected, spec.key)
 		if !ok {
+			continue
+		}
+		if named && (spec.kind == argSessionID || spec.kind == argSessionIDs) {
 			continue
 		}
 		switch spec.kind {
@@ -235,7 +247,7 @@ func mjolnirToolArg(tool core.MjolnirMCPTool, summary *ToolSummary) string {
 			}
 		}
 	}
-	if tool.Server == core.SubagentMCPServer && tool.Tool == "send_message" {
+	if isSend {
 		if outcome, ok := sendMessageOutcome(summary); ok {
 			parts = append(parts, outcome)
 		}
@@ -245,12 +257,9 @@ func mjolnirToolArg(tool core.MjolnirMCPTool, summary *ToolSummary) string {
 
 // sendMessageOutcome is "<status> via <via>" from a successful send_message
 // result: the Outcome already extracted by the indexer when set, else
-// parsed from Output (the native adapters' path). The output is parsed
-// as JSON once; the candidates, in order, are the value itself, its
-// `structuredContent`, and the first text item's text parsed as JSON
-// (the items are the value itself when it is an array, else its `content`
-// array), then the same for its `result` object — the shapes the daemon
-// answer actually arrives in. The first
+// parsed from Output (the native adapters' path). The candidates are the
+// objects core.UnwrapMCPResultText finds — the shapes the daemon answer
+// actually arrives in. The first
 // candidate with a single-token top-level status wins; a per-recipient
 // result list (`session_ids`) has none and yields nothing.
 func sendMessageOutcome(summary *ToolSummary) (string, bool) {
@@ -269,46 +278,58 @@ func sendMessageOutcome(summary *ToolSummary) (string, bool) {
 // SendMessageOutcomeText is sendMessageOutcome over one result text: the
 // outcome a send_message result text carries, when it carries one.
 func SendMessageOutcomeText(output string) (string, bool) {
-	result, ok := jsParse(strings.TrimSpace(output))
-	if !ok {
-		return "", false
-	}
-	// The value itself and its `result` object (the Codex ACP rawOutput
-	// envelope) are examined the same way: each is a candidate with its
-	// own structuredContent and first content text item.
-	containers := []any{result}
-	if inner := jsIndex(result, "result"); inner != nil {
-		containers = append(containers, inner)
-	}
-	var candidates []any
-	for _, container := range containers {
-		candidates = append(candidates, container, jsIndex(container, "structuredContent"))
-		var items []any
-		if array, isArray := jsArray(container); isArray {
-			items = array
-		} else {
-			items, _ = jsArray(jsIndex(container, "content"))
-		}
-		for _, item := range items {
-			text, hasText := jsStr(jsIndex(item, "text"))
-			if !hasText {
-				continue
-			}
-			if parsed, ok := jsParse(strings.TrimSpace(text)); ok {
-				candidates = append(candidates, parsed)
-			}
-			break
-		}
-	}
-	for _, candidate := range candidates {
-		status, ok := identifierText(jsIndex(candidate, "status"))
+	for _, candidate := range core.UnwrapMCPResultText(output) {
+		status, ok := identifierText(candidate["status"])
 		if !ok {
 			continue
 		}
-		if via, ok := identifierText(jsIndex(candidate, "via")); ok {
+		if via, ok := identifierText(candidate["via"]); ok {
 			return status + " via " + via, true
 		}
 		return status, true
+	}
+	return "", false
+}
+
+// sendMessageRecipientNames is the recipients' session titles from a
+// successful send_message result: one `session_title`, or a `results` list
+// naming each recipient by title (its id prefix when untitled). It reports
+// false when no title is present, so the call's own ids render instead.
+func sendMessageRecipientNames(summary *ToolSummary) (string, bool) {
+	if summary.IsError == nil || *summary.IsError || summary.Output == nil {
+		return "", false
+	}
+	title := func(entry map[string]any) string {
+		text, _ := entry["session_title"].(string)
+		return transcript.SafeSessionTitle(text, primaryArgMax)
+	}
+	for _, candidate := range core.UnwrapMCPResultText(*summary.Output) {
+		if name := title(candidate); name != "" {
+			return name, true
+		}
+		results, _ := candidate["results"].([]any)
+		var names []string
+		titled := false
+		for _, item := range results {
+			entry, _ := item.(map[string]any)
+			name := title(entry)
+			if name != "" {
+				titled = true
+			} else {
+				for _, key := range []string{"recipient", "session_id", "child_session_id"} {
+					if id, _ := entry[key].(string); id != "" {
+						name = cutSessionID(id)
+						break
+					}
+				}
+			}
+			if name != "" {
+				names = append(names, name)
+			}
+		}
+		if titled {
+			return strings.Join(names, ", "), true
+		}
 	}
 	return "", false
 }

@@ -8,14 +8,17 @@ import (
 	"context"
 	"database/sql"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/review"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -387,7 +390,9 @@ func TestAReviewerCreateFailureSettlesItsOpenReview(t *testing.T) {
 // lifecycle entry (what a new daemon sees before it has re-admitted the
 // create, and what a waiter on the old daemon sees), it keeps waiting; it
 // ends when the record leaves the creating states and the intent settles,
-// with the real failure for `Error`.
+// with the real failure for `Error`. A launch refused finally answers as a
+// final refusal, read from the same record, so the dashboard advises no
+// retry; any other failure stays open to one.
 func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 	const child = "MJ_TEST_WAIT_CREATE_FROM_RECORD"
 	if _, isChild := os.LookupEnv(child); !isChild {
@@ -401,7 +406,7 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"wait-finishes", "wait-fails"} {
+	for _, id := range []string{"wait-finishes", "wait-fails", "wait-fails-finally"} {
 		creating := runtimeTestSession(id, workspace.ID, core.SessionStateProvisioning)
 		if err := store.SaveNewSession(&creating, nil, nil, false); err != nil {
 			t.Fatal(err)
@@ -418,16 +423,35 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 	if outcome := state.waitCreateOutcome(ctx, "wait-dropped"); outcome != (createWaitFinished{}) {
 		t.Fatalf("a finished session's wait = %#v", outcome)
 	}
-	if outcome, failed := state.waitCreateOutcome(ctx, "no-such-session").(createWaitFailed); !failed {
-		t.Fatalf("a missing session's wait = %#v", outcome)
+	removed, isRemoved := state.waitCreateOutcome(ctx, "no-such-session").(createWaitFailed)
+	if !isRemoved {
+		t.Fatalf("a missing session's wait = %#v", removed)
+	}
+	// A record that is gone says nothing about how the create ended (a
+	// failed create keeps its record), so neither the dashboard's route nor
+	// the phone's error carries a create code.
+	terminalAnswer := func(id string) *server.ApiFailure {
+		t.Helper()
+		err := state.TerminalWaitCreateSession(ctx, id)
+		if err == nil {
+			t.Fatalf("the dashboard's wait for %s answered success", id)
+		}
+		return server.ApiFailureFromError(ctx, err)
+	}
+	if answer := terminalAnswer("no-such-session"); answer.Code != nil || answer.Final {
+		t.Fatalf("a missing session's wait answers the dashboard %#v, want no create code", answer)
+	}
+	if answer := server.ApiFailureFromError(ctx, removed.value); answer.Code != nil {
+		t.Fatalf("a missing session's wait gives the phone the code %q", *answer.Code)
 	}
 	waiting := func(id string) *core.JoinHandle[createWait] {
 		return core.Spawn(func() createWait { return state.waitCreateOutcome(ctx, id) })
 	}
 	finishes := waiting("wait-finishes")
 	fails := waiting("wait-fails")
+	failsFinally := waiting("wait-fails-finally")
 	time.Sleep(200 * time.Millisecond)
-	for _, task := range []*core.JoinHandle[createWait]{finishes, fails} {
+	for _, task := range []*core.JoinHandle[createWait]{finishes, fails, failsFinally} {
 		select {
 		case <-task.Done():
 			t.Fatal("an unfinished create keeps its waiters waiting")
@@ -441,6 +465,12 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 	record = runtimeTestSession("wait-fails", workspace.ID, core.SessionStateError)
 	cloneRefused := "clone refused"
 	record.LastError = &cloneRefused
+	if err := store.SaveSession(&record); err != nil {
+		t.Fatal(err)
+	}
+	const finalRefusal = "worker bootstrap failed: Start a new session in the folder instead."
+	record = runtimeTestSession("wait-fails-finally", workspace.ID, core.SessionStateError)
+	record.SetLastFailure(core.SessionFailureFinalLaunch, finalRefusal)
 	if err := store.SaveSession(&record); err != nil {
 		t.Fatal(err)
 	}
@@ -462,5 +492,69 @@ func TestACreateWaitIsAnsweredFromTheIntentRowAndTheRecord(t *testing.T) {
 	}
 	if !strings.Contains(failed.value.Error(), "clone refused") {
 		t.Fatalf("%v", failed.value)
+	}
+	// What the HTTP route answers is what the dashboard reads.
+	if answer := server.ApiFailureFromError(ctx, failed.value); client.IsFinalRefusal(failed.value) || answer.Final || answer.Code != nil {
+		t.Fatalf("a failure that is not final answers the phone %#v (HTTP %#v)", failed.value, answer)
+	}
+	if answer := terminalAnswer("wait-fails"); answer.Code == nil || *answer.Code != core.CreateRecordKeptCode || answer.Final || !strings.Contains(answer.Message, "clone refused") {
+		t.Fatalf("a failed create with its record kept answers the dashboard %#v, want the kept record's code", answer)
+	}
+	finalWait, err := failsFinally.Join(ctx)
+	if err != nil {
+		t.Fatalf("the wait wakes on the daemon's change notification: %v", err)
+	}
+	finallyFailed, isFailed := finalWait.(createWaitFailed)
+	if !isFailed {
+		t.Fatalf("a finally refused create answers with its reason, got %#v", finalWait)
+	}
+	answer := server.ApiFailureFromError(ctx, finallyFailed.value)
+	if !client.IsFinalRefusal(finallyFailed.value) || !answer.Final || answer.Message != finalRefusal || answer.Code != nil {
+		t.Fatalf("a finally refused create answers %#v (HTTP %#v), want the final refusal %q", finallyFailed.value, answer, finalRefusal)
+	}
+	if answer := terminalAnswer("wait-fails-finally"); answer.Code == nil || *answer.Code != core.CreateRecordKeptCode || !answer.Final || answer.Message != finalRefusal {
+		t.Fatalf("a finally refused create answers the dashboard %#v, want the kept record's code and the final refusal", answer)
+	}
+
+	// The record says how the session stands, not how its create ended: only
+	// a create that failed before it launched (the row that offers to retry
+	// or remove it) answers the dashboard with the kept record's code. A
+	// session that launched and then was lost or failed answers its failure
+	// without the code.
+	nativeID := "native"
+	for _, settled := range []struct {
+		id    string
+		state core.SessionState
+		kind  core.SessionFailureKind
+		ran   bool
+	}{
+		{id: "cleanup-fails", state: core.SessionStateStartupCleanup},
+		{id: "cleanup-fails-finally", state: core.SessionStateStartupCleanup, kind: core.SessionFailureFinalLaunch},
+		{id: "ran-then-lost", state: core.SessionStateLost, kind: core.SessionFailureHostRemoved, ran: true},
+		{id: "ran-then-failed", state: core.SessionStateError, ran: true},
+	} {
+		record := runtimeTestSession(settled.id, workspace.ID, settled.state)
+		record.SetLastFailure(settled.kind, settled.id+" failure")
+		if settled.ran {
+			record.NativeSessionID = &nativeID
+			record.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), settled.id)}
+		}
+		if err := store.SaveSession(&record); err != nil {
+			t.Fatal(err)
+		}
+		answer := terminalAnswer(settled.id)
+		if !strings.Contains(answer.Message, settled.id+" failure") {
+			t.Fatalf("%s answers the dashboard %#v, want its failure", settled.id, answer)
+		}
+		if settled.ran {
+			if answer.Code != nil {
+				t.Fatalf("%s launched before it failed, yet answers the dashboard the code %q", settled.id, *answer.Code)
+			}
+			continue
+		}
+		final := settled.kind == core.SessionFailureFinalLaunch
+		if answer.Code == nil || *answer.Code != core.CreateRecordKeptCode || answer.Final != final {
+			t.Fatalf("%s answers the dashboard %#v, want the kept record's code with final %v", settled.id, answer, final)
+		}
 	}
 }

@@ -543,7 +543,7 @@ func wikiRestoreCreateRequest(ctx context.Context, request client.WikiRestoreReq
 		project = archived.ProjectDirectory
 	}
 	if project == nil {
-		return client.CreateSessionRequest{}, errors.New("name a project directory: the archived session's own project is no longer on this machine")
+		return client.CreateSessionRequest{}, core.RefusalUnusablef("name a project directory: the archived session's own project is no longer on this machine")
 	}
 	created, err := blocking(ctx, func() (controller.QuickBundleCreation, error) {
 		return controller.CreateBundleFromSources([]string{*project})
@@ -1519,14 +1519,8 @@ func (r *RuntimeState) startupConfigurationContext(sessionID string, key string,
 		}
 		var host *string
 		if record.Target != nil {
-			var projectDirectory *string
-			if checkout, err := ctrl.State.Checkout(sessionID); err == nil {
-				if directory, ok := checkout.ProjectDirectory(); ok {
-					projectDirectory = &directory
-				}
-			}
-			storage := core.SessionStoragePathsOf(record.Target, sessionID, projectDirectory)
-			host = &storage.Host
+			storageHost := core.SessionStorageHost(record.Target, sessionID)
+			host = &storageHost
 		}
 		text := l10n.Msg("target %s", record.TargetTemplateID)
 		if host != nil {

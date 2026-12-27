@@ -303,7 +303,9 @@ func (SensitiveCommandInput) String() string { return "<redacted>" } //l10n:igno
 // StreamReplyObserver receives a streamed command's stdout replies, after SSH
 // framing has been removed. A nil chunk is the Rust None: end of an accepted
 // stream, so input awaiting a reply can finish even when the remote command
-// exits early. Non-empty chunks only are reported otherwise.
+// exits early. Non-empty chunks only are reported otherwise. Cancellation
+// reports nil at once, before stdin closes, and output that was already on
+// its way can follow it.
 type StreamReplyObserver func(chunk []byte)
 
 // StreamReply wraps a StreamReplyObserver; two are equal only when they are
@@ -908,6 +910,15 @@ func (c CommandSpec) WithSensitiveStdin(input []byte) CommandSpec {
 	return c
 }
 
+// StreamReplyObserver is the observer WithStreamReply set, nil without one,
+// for executors and test fakes.
+func (c *CommandSpec) StreamReplyObserver() StreamReplyObserver {
+	if c.streamReply == nil {
+		return nil
+	}
+	return c.streamReply.observer
+}
+
 // SensitiveStdin is the command-owned input, for executors and test fakes.
 func (c *CommandSpec) SensitiveStdin() ([]byte, bool) {
 	if c.sensitiveStdin == nil {
@@ -1042,9 +1053,14 @@ type DeploymentCapacityTarget struct {
 	// its CPU and memory, and its storage is measured over
 	// LocalStoragePaths.
 	Probes []CommandSpec
+	// StorageProbes are alternative commands measuring an SSH host's free
+	// space, one per connection beside Probes. They run apart from Probes so
+	// a `df` that hangs costs the host only its storage reading. A fleet's
+	// probes measure storage themselves, and the local host has none.
+	StorageProbes []CommandSpec
 	// LocalStoragePaths are the paths on this machine whose filesystems
-	// local targets write to. Empty for every other host, whose probes carry
-	// their own paths.
+	// local targets write to. Empty for every other host, whose storage
+	// probes carry their own paths.
 	LocalStoragePaths []string
 	StorageWarning    *string
 	// ProbeError prevents a partial AWS fleet sample when one live instance
@@ -2484,6 +2500,9 @@ func streamCommandWithStdin(
 					terminateCancellableChild(child, false)
 				}
 				markChildDone()
+				// Nothing reads replies once cancelled: an input waiting for
+				// one ends now, so the writer can close stdin.
+				endReply()
 				if abortStdin != nil {
 					abortStdin()
 				}
@@ -2509,7 +2528,6 @@ func streamCommandWithStdin(
 						child.waitExit(min(remaining, 25*time.Millisecond))
 					}
 				}
-				endReply()
 				joinWriter()
 				return nil, fmt.Errorf("%w while %s", ErrOperationCancelled, command.Purpose)
 			}

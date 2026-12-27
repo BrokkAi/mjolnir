@@ -476,7 +476,7 @@ func (p *ProjectRepository) stripURLCredentials() {
 	}
 	if clean, owned, err := ProjectSource(*p.Github, ShorthandAllowed); err == nil && owned {
 		p.Github = &clean
-		slog.Warn(GitURLCredentialsRemoved)
+		slog.Warn("Git URL credentials removed", "detail", GitURLCredentialsRemoved().English())
 	}
 }
 
@@ -1909,6 +1909,14 @@ func OffersAttachedDirectories(template TargetTemplate) bool {
 	_, ok := MountHistoryHost(template)
 	_, nitro := template.(TargetTemplateSshNitro)
 	return ok && !nitro
+}
+
+// AttachesDirectories reports whether a launch on target that names attached
+// directories (named) opens them in its workspace. A Nitro sandbox and a bare
+// target attach none (OffersAttachedDirectories). A target not chosen yet (nil)
+// is taken to attach them; the launch decides again once it is chosen.
+func AttachesDirectories(target TargetTemplate, named bool) bool {
+	return named && (target == nil || OffersAttachedDirectories(target))
 }
 
 // RequestedContainerSettings is the size and directories a Resume or Move of an

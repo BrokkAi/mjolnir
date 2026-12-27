@@ -3600,7 +3600,7 @@ func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 		dashboard := openReview(t, "bare")
 		check, _ := dashboard.TakePrerequisiteCheck()
 		wzAction(t, check, DashboardActionValidateProjectDirectory{TargetTemplateID: "bare", Directory: "/work/fresh"})
-		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
+		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 		reviewed(t, dashboard, true)
 		newWizard(dashboard).form.Focus(WizardControlSubmit)
 		create, ok := readyKey(dashboard, key(tea.KeyEnter)).(DashboardActionCreateSession)
@@ -3650,7 +3650,7 @@ func TestDirectoriesATargetCannotAttachAreLeftOutAndNamed(t *testing.T) {
 		wizard.mounts.mounts = []core.AdditionalMount{cacheMount()}
 		typeSource(dashboard, "/work/fresh")
 		activateProjectControl(dashboard, WizardControlNext)
-		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
+		dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/fresh", "/work/fresh", core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 		if step := newWizard(dashboard).step; step != WizardStepReview {
 			t.Fatalf("step %v, want Review", step)
 		}
@@ -6944,7 +6944,7 @@ func newSessionSkipsTheTargetStepWhenOnlyOneTargetIsOffered(t *testing.T) {
 	// A folder without Git commits while review is on: the review page says
 	// the session will be created with review off.
 	dashboard.ApplyResolvedProjectDirectory(dashboard.PathInputContext(), "/work/project", "/work/project",
-		core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
+		core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 	if step := newWizard(dashboard).step; step != WizardStepReview {
 		t.Fatalf("step %v, want Review", step)
 	}
@@ -8290,7 +8290,7 @@ func TestCreatingARepositoryDropsAnEarlierFolderCheck(t *testing.T) {
 	check := DashboardActionValidateProjectDirectory{TargetTemplateID: target, Directory: directory}
 	wzAction(t, activateProjectControl(dashboard, WizardControlNext), check)
 	pending := dashboard.PathInputContext()
-	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
+	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 	newWizard(dashboard).step = WizardStepProjectDirectory
 	wzAction(t, activateProjectControl(dashboard, WizardControlNext), check)
 	pending = dashboard.PathInputContext()
@@ -8300,7 +8300,7 @@ func TestCreatingARepositoryDropsAnEarlierFolderCheck(t *testing.T) {
 		RequestID: awaitedProject(dashboard),
 		Request:   core.CreateProjectRequest{Repository: "fresh", TargetID: target, Directory: directory},
 	})
-	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository)), nil)
+	dashboard.ApplyResolvedProjectDirectory(pending, directory, directory, core.ManagedWorktreeOptions{}, new(core.PlainDirectoryReviewOff(core.PlainDirectoryNoRepository).English()), nil)
 	if step := newWizard(dashboard).step; step != WizardStepProjectDirectory {
 		t.Fatalf("the earlier check moved the draft to step %v", step)
 	}
@@ -8975,8 +8975,7 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		mounts := slices.Clone(session.AdditionalMounts)
 		resources := session.ResourceAllocation
 		// Container Settings saved for the next container differ from the
-		// container the session has. Preparation compares a sub-agent's
-		// request with the applied ones, so the Move starts from those.
+		// container the session has. Review shows the applied ones.
 		runtime := core.TargetRuntimeSettingsFromTemplate(standardLocalTargetsConfig().Targets["podman"])
 		runtime.ContainerSettings = &core.ContainerSettings{AdditionalMounts: slices.Clone(mounts), ResourceAllocation: resources}
 		session.TargetRuntime = &runtime
@@ -9022,14 +9021,11 @@ func TestBorrowedSubagentMoveKeepsTargetAndSkipsTargetEdits(t *testing.T) {
 		if move.ExpectedProvider != nil {
 			t.Fatal("named accounts must not carry an automatic provider expectation")
 		}
-		if !wzEqual(*move.AdditionalMounts, mounts) {
-			t.Fatalf("mounts %#v", *move.AdditionalMounts)
-		}
-		if !wzEqual(move.ResourceAllocation, resources) {
-			t.Fatalf("allocation %s", wzDebugAllocation(move.ResourceAllocation))
-		}
-		if move.ClearResourceAllocation {
-			t.Fatal("a sub-agent Move must keep its resources")
+		// The daemon keeps the environment of a Move that names none, and
+		// accepting a Move saves what it names over the saved settings.
+		if move.AdditionalMounts != nil || move.ResourceAllocation != nil || move.ClearResourceAllocation {
+			t.Fatalf("a sub-agent Move names settings: mounts %v, allocation %s, clear %v",
+				move.AdditionalMounts, wzDebugAllocation(move.ResourceAllocation), move.ClearResourceAllocation)
 		}
 		dashboard.takeSubagentDiscovery()
 		wizard := resumeWizard(dashboard)
@@ -9270,10 +9266,14 @@ func TestMoveReviewProviderDisappearsDuringDraw(t *testing.T) {
 				d.ShowLaunchFailure("failed", nil)
 				// A reviewer can only move to its own harness. The state update
 				// removes OpenAI without changing the draw's config revision.
+				// This one owns its environment, so the Move still names the
+				// directories it drew for.
 				state := *d.state.Get()
 				relation := wzWorkerRelation(&session, "parent")
 				relation.Kind = core.SubagentKindReviewer
+				relation.Orchestrator = true
 				state.Subagents.Insert(session.ID, relation)
+				state.EnvironmentOwners.Insert(session.ID, session.ID)
 				d.SetState(state)
 				if !w.drawCurrent(d, w.picker.profileSelectionRequest) || w.picker.providerOffered(d, redraw.Request.Provider) {
 					t.Fatal("expected current draw for missing provider")
@@ -9584,7 +9584,7 @@ func TestMoveDrawsProviderProfileForItsDestinationTarget(t *testing.T) {
 	}
 	pressBack(t, d)
 	draw = drawMoveProvider(t, d)
-	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "", errors.New("redraw refused")), DashboardActionNone{})
+	wzAction(t, d.ApplyProviderProfileSelection(draw.Generation, "", core.RefusalUnusable("redraw refused").WithCode(core.WorkspaceLaunchRefusedCode)), DashboardActionNone{})
 	if w.step != WizardStepReview || w.destinationProfile() != "" || w.preparing || w.preparation != nil {
 		t.Fatalf("failed redraw retained old account: step %v choice %+v", w.step, w.picker.profile)
 	}

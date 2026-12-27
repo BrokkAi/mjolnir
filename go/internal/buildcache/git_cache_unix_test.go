@@ -5,6 +5,7 @@
 package buildcache
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -216,20 +217,30 @@ exec "$REAL_GIT" "$@"
 			CacheRoot: cache, Key: "repository", Source: source, Snapshot: snapshot,
 			SourceID: "fixture-source", Engine: "podman", StaleCap: defaultStaleLockAttempts,
 		}
-		if token != "" {
-			operation.Token = &token
-		}
 		request, err := json.Marshal(gitCacheRequestFor(operation))
 		if err != nil {
 			t.Fatal(err)
 		}
+		var reply gitCacheTokenReply
+		if token != "" {
+			reply.Token = &token
+		}
+		answer, err := json.Marshal(reply)
+		if err != nil {
+			t.Fatal(err)
+		}
 		// The controller holds the helper's input open for as long as it
-		// wants the preparation.
+		// wants the preparation, and answers its token request there.
 		start := func() (*io.PipeWriter, <-chan error) {
 			t.Helper()
 			reader, writer := io.Pipe()
+			output := writerFunc(func(text []byte) {
+				if bytes.Contains(text, []byte(gitCacheTokenRequest)) {
+					_, _ = writer.Write(append(slices.Clone(answer), '\n'))
+				}
+			})
 			done := make(chan error, 1)
-			go func() { done <- RunGitCacheHelper(reader) }()
+			go func() { done <- runGitCacheHelper(reader, output) }()
 			if _, err := writer.Write(append(slices.Clone(request), '\n')); err != nil {
 				t.Fatal(err)
 			}
@@ -307,9 +318,146 @@ exec "$REAL_GIT" "$@"
 	}
 }
 
-// The clone cache runs Git on the controller or on a container target's SSH
-// host with the SSH command the controller decided, so the operator's
-// `GIT_SSH_COMMAND` governs it as it does every other Git command.
+// Two preparations of one source on an SSH host overlap: the first asks for
+// the token while the second has already started. The first one's refresh
+// satisfies the second, so the second must never consult its token source,
+// which fails here.
+func TestOverlappingSshCachePreparationsLookTheTokenUpOnlyForTheFetch(t *testing.T) {
+	fixture := newSSHCacheFixture(t)
+	if _, err := fixture.prepare(t, &sshCacheHelper{}, "earlier", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Every `ps` the helpers run is logged: the second preparation runs its
+	// first one at the mirror lock, after reading the generation it starts
+	// from.
+	bin := filepath.Join(fixture.home, "bin")
+	mkdirAll(t, bin)
+	log := filepath.Join(fixture.home, "ps.log")
+	writeExecutable(t, filepath.Join(bin, "ps"), "#!/bin/sh\necho called >> \"$PS_LOG\"\nexec \"$REAL_PS\" \"$@\"\n")
+	t.Setenv("REAL_PS", lookPath(t, "ps"))
+	t.Setenv("PS_LOG", log)
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	calls := func() int {
+		logged, _ := os.ReadFile(log)
+		return strings.Count(string(logged), "\n")
+	}
+
+	token := "github-token"
+	unavailable := errors.New("credentials unavailable")
+	type result struct {
+		lookups int
+		err     error
+	}
+	second := make(chan result, 1)
+	first := func() (*string, error) {
+		before := calls()
+		go func() {
+			lookups, err := fixture.prepare(t, &sshCacheHelper{}, "second", nil, func() (*string, error) { return nil, unavailable })
+			second <- result{lookups, err}
+		}()
+		for deadline := time.Now().Add(20 * time.Second); calls() == before; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Error("the second preparation never reached the mirror lock")
+				break
+			}
+		}
+		return &token, nil
+	}
+	lookups, err := fixture.prepare(t, &sshCacheHelper{}, "first", nil, first)
+	if err != nil || lookups != 1 {
+		t.Fatalf("first preparation: err=%v lookups=%d", err, lookups)
+	}
+	var overlapping result
+	select {
+	case overlapping = <-second:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the second preparation did not finish")
+	}
+	if overlapping.err != nil || overlapping.lookups != 0 {
+		t.Fatalf("second preparation: err=%v lookups=%d", overlapping.err, overlapping.lookups)
+	}
+	if !exists(filepath.Join(fixture.root, "sessions", "second", "app.git")) {
+		t.Fatal("the second preparation published no snapshot")
+	}
+}
+
+// Cancelling a preparation while the controller looks the token up closes
+// the helper's input at once: the helper stops on that EOF and releases its
+// lock well within the grace, without its SSH session being killed, and the
+// preparation returns without waiting for the lookup.
+func TestCancellingASlowTokenLookupLetsTheHelperReleaseItsLock(t *testing.T) {
+	if os.Getenv(gitCacheHelperProcess) != "" {
+		if err := RunGitCacheHelper(os.Stdin); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	fixture := newSSHCacheFixture(t)
+	bin := t.TempDir()
+	// The host is this computer, reached through a stand-in for ssh.
+	core.InstallScriptOnlyFake(bin, "ssh", "for last; do :; done\nexec sh -c \"$last\"\n")
+	core.InstallScriptOnlyFake(bin, "mj-worker", gitCacheHelperProcess+"=1 exec "+core.PosixQuote(os.Args[0])+" -test.run='^"+t.Name()+"$'\n")
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDisabled})
+	t.Cleanup(func() { core.SetSSHConnectionSharingForTest(nil) })
+	location := cacheLocation{host: CacheHost{SSH: &core.SshTarget{Destination: "user@cache", SSHArgs: []string{}}},
+		worker: filepath.Join(bin, "mj-worker")}
+
+	cancelled := new(atomic.Bool)
+	asked := make(chan time.Time, 1)
+	release := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	returned := make(chan struct{})
+	lookup := func() (*string, error) {
+		defer close(returned)
+		cancelled.Store(true)
+		asked <- time.Now()
+		<-release
+		token := "github-token"
+		return &token, nil
+	}
+	done := make(chan error, 1)
+	go func() {
+		snapshot := filepath.Join(fixture.root, "sessions", "cancelled", "app.git")
+		done <- prepareRepository(location, fixture.root, "podman", fixture.key, fixture.url, snapshot, nil, nil, lookup,
+			core.NewCancellableProcessExecutor(cancelled))
+	}()
+	var started time.Time
+	select {
+	case started = <-asked:
+		// No lookup outlives the test.
+		t.Cleanup(func() {
+			unblock()
+			<-returned
+		})
+	case err := <-done:
+		t.Fatalf("the helper never asked for the token: %v", err)
+	case <-time.After(20 * time.Second):
+		t.Fatal("the helper never asked for the token")
+	}
+	lock := filepath.Join(fixture.root, "locks", fixture.key)
+	bound := started.Add(4 * time.Second)
+	for exists(lock) {
+		if time.Now().After(bound) {
+			t.Fatal("the helper kept its lock while the token was looked up")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, core.ErrOperationCancelled) {
+			t.Fatalf("%v", err)
+		}
+	case <-time.After(time.Until(bound)):
+		t.Fatal("the preparation waited for the token lookup")
+	}
+	if mirrors, err := os.ReadDir(filepath.Join(fixture.root, "mirrors")); err != nil || len(mirrors) != 0 {
+		t.Fatalf("mirrors %v, %v", mirrors, err)
+	}
+}
+
 // Hard-won: #1466: the clone cache forced accept-new over the operator's GIT_SSH_COMMAND
 func TestTheCloneCacheReachesSshRemotesWithTheControllersSshCommand(t *testing.T) {
 	temporary := t.TempDir()
@@ -399,7 +547,7 @@ wait_for() {
     done
 }
 if { [ "$1" = clone ] && [ "$2" = --mirror ] && [ "$3" = -- ]; } ||
-   { [ "$1" = -C ] && [ "$3" = fetch ] && [ "$4" = --prune ]; }; then
+   { [ "${1#--git-dir=}" != "$1" ] && [ "$2" = fetch ] && [ "$3" = --prune ]; }; then
     echo refresh >> "$CACHE_TEST_ROOT/refreshes"
     : > "$CACHE_TEST_ROOT/refresh-started"
     wait_for "$CACHE_TEST_ROOT/release-refresh"
@@ -679,16 +827,6 @@ func environmentWith(environment map[string]string, extra map[string]string) map
 	return result
 }
 
-// unsetenv removes a variable of this process for the rest of the test.
-func unsetenv(t *testing.T, name string) {
-	t.Helper()
-	// Setenv restores the variable when the test ends.
-	t.Setenv(name, "")
-	if err := os.Unsetenv(name); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // cancellableGitExecutor runs commands as local processes with extra
 // environment and reports no Podman containers, stopping any in-flight command
 // once cancelled is set.
@@ -708,5 +846,104 @@ func cancellableGitExecutor(environment map[string]string, cancelled *atomic.Boo
 			return process.Execute(&copied)
 		},
 		cancelled: cancelled.Load,
+	}
+}
+
+func TestSSHCacheHelperUsesHostSSHSettings(t *testing.T) {
+	// included is a core.sshCommand that only the mirror gets, from an
+	// includeIf rule on condition, which the refresh reads in the mirror.
+	// relative names the fake SSH by a path that resolves from the helper's
+	// working directory.
+	for _, tc := range []struct {
+		name, config, condition, included, env, want string
+		relative                                     bool
+	}{
+		{name: "global", config: "ssh -i global", want: "-i global"},
+		{name: "environment", config: "ssh -i global", env: "ssh -i host", want: "-i host"},
+		{name: "default", want: "BatchMode=yes"},
+		{name: "gitdir", condition: "gitdir:<root>/", included: "ssh -i included", want: "-i included"},
+		{name: "hasconfig", condition: "hasconfig:remote.*.url:ssh://git.example.invalid/**", included: "ssh -i included", want: "-i included"},
+		{name: "relative", env: "./ssh -i relative", want: "-i relative", relative: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The controller's own command must not reach the host.
+			t.Setenv("GIT_SSH_COMMAND", "ssh -i controller")
+			unsetenv(t, "SSH_ASKPASS_REQUIRE")
+			f := newSSHCacheFixture(t)
+			f.url = "ssh://git.example.invalid/app.git"
+			f.key = repositoryCacheKey(f.url)
+			if tc.config != "" {
+				gitIn(t, f.home, "config", "--global", "core.sshCommand", tc.config)
+			}
+			if tc.included != "" {
+				included := filepath.Join(f.home, "cache.gitconfig")
+				gitIn(t, f.home, "config", "--file", included, "core.sshCommand", tc.included)
+				condition := strings.ReplaceAll(tc.condition, "<root>", f.root)
+				gitIn(t, f.home, "config", "--global", "includeIf."+condition+".path", included)
+			}
+			if tc.relative {
+				t.Chdir(f.home)
+			}
+			t.Setenv("PATH", f.home+":"+os.Getenv("PATH"))
+			writeExecutable(t, filepath.Join(f.home, "ssh"), `#!/bin/sh
+echo "$SSH_ASKPASS_REQUIRE $*" >> "$HOME/arguments"
+exec git-upload-pack "$HOME/source"
+`)
+			helper := &sshCacheHelper{hostSSHCommand: tc.env}
+			for _, session := range []string{"clone", "refresh"} {
+				log := filepath.Join(f.home, "arguments")
+				if _, err := f.prepare(t, helper, session, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				data, err := os.ReadFile(log)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defaulted := tc.config == "" && tc.included == "" && tc.env == ""
+				// The clone's own configuration is not read before it (#3168).
+				coldConditional := tc.included != "" && session == "clone"
+				if !strings.HasPrefix(string(data), "force ") || strings.Contains(string(data), "-i controller") {
+					t.Errorf("%s: want prompt guard and not the controller's command, got %s", session, data)
+				} else if !coldConditional && (!strings.Contains(string(data), tc.want) || defaulted != strings.Contains(string(data), "StrictHostKeyChecking=accept-new")) {
+					t.Errorf("%s: want %s, got %s", session, tc.want, data)
+				}
+				if err := os.Remove(log); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// A source in the other object format than the host's default: the mirror
+// takes the source's format, as `git clone` negotiates it.
+func TestColdCacheMirrorsASourceInEitherObjectFormat(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		t.Run(format, func(t *testing.T) {
+			temporary := t.TempDir()
+			source := filepath.Join(temporary, "source")
+			cacheRoot := filepath.Join(temporary, "cache")
+			snapshot := filepath.Join(cacheRoot, "sessions/session-12345678/repository.git")
+			gitIn(t, temporary, "init", "--quiet", "--object-format="+format, "--initial-branch=main", source)
+			gitIn(t, source, "-c", "user.name=Hel Test", "-c", "user.email=hel@example.test", "commit", "--quiet", "--allow-empty", "-m", "initial")
+			head := gitIn(t, source, "rev-parse", "HEAD")
+			// The host's default is the other format.
+			other := "sha256"
+			if format == "sha256" {
+				other = "sha1"
+			}
+			config := filepath.Join(temporary, "gitconfig")
+			gitIn(t, temporary, "config", "--file", config, "init.defaultObjectFormat", other)
+			executor := gitExecutor(map[string]string{"GIT_CONFIG_GLOBAL": config, "GIT_CONFIG_NOSYSTEM": "1"})
+			if err := prepareRepository(cacheLocation{}, cacheRoot, "podman", "repository", source, snapshot, nil, nil, nil, executor); err != nil {
+				t.Fatal(err)
+			}
+			if got := gitIn(t, snapshot, "rev-parse", "--show-object-format"); got != format {
+				t.Fatalf("snapshot object format = %s, want %s", got, format)
+			}
+			if got := gitIn(t, snapshot, "rev-parse", "--verify", "HEAD"); got != head {
+				t.Fatalf("snapshot HEAD = %s, want %s", got, head)
+			}
+		})
 	}
 }

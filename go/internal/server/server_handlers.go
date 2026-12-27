@@ -568,19 +568,27 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 		if err != nil {
 			return nil, err
 		}
-		if card := session.NotificationCard; card != nil && card.Form != nil &&
-			card.ItemDestination(sessionID, len(card.Entries)) == *expected.Holder &&
-			card.Form.RequestID == *expected.RequestID && card.Form.RaisedAtMs == *expected.RaisedAtMs {
-			return JSONResponse(http.StatusOK, map[string]string{"session_id": *expected.Holder, "text": card.Form.In(requestLocalizer(ctx)).Message}), nil
-		}
-		// Other live requests can share a session. History already carries
-		// its prompt and must never satisfy a live form selector.
-		for ref := range core.PriorityReferences(snapshot.PriorityNotifications, nil) {
-			if !ref.Historical && ref.SessionID == sessionID && ref.Form != nil && ref.Form.Holder == *expected.Holder && ref.Form.RequestID == *expected.RequestID && ref.Form.RaisedAtMs == *expected.RaisedAtMs {
-				return JSONResponse(http.StatusOK, map[string]string{"session_id": ref.Form.Holder, "text": ref.Form.In(requestLocalizer(ctx)).Message}), nil
+		l := requestLocalizer(ctx)
+		message, found := func() (string, bool) {
+			if card := session.NotificationCard; card != nil && card.Form != nil &&
+				card.ItemDestination(sessionID, len(card.Entries)) == *expected.Holder &&
+				card.Form.RequestID == *expected.RequestID && card.Form.RaisedAtMs == *expected.RaisedAtMs {
+				return card.Form.In(l).Message, true
 			}
+			// Other live requests can share a session. History already carries
+			// its prompt and must never satisfy a live form selector.
+			for ref := range core.PriorityReferences(snapshot.PriorityNotifications, nil) {
+				if !ref.Historical && ref.SessionID == sessionID && ref.Form != nil && ref.Form.Holder == *expected.Holder && ref.Form.RequestID == *expected.RequestID && ref.Form.RaisedAtMs == *expected.RaisedAtMs {
+					return ref.Form.In(l).Message, true
+				}
+			}
+			return "", false
+		}()
+		if !found {
+			return nil, apiErrorNotFoundf("notification form not found")
 		}
-		return nil, apiErrorNotFoundf("notification form not found")
+		// The web viewer draws this text as it is, as readNotificationMessage's does.
+		return JSONResponse(http.StatusOK, map[string]string{"session_id": *expected.Holder, "text": core.SanitizeTerminalText(message)}), nil
 	}
 	var entry *core.NotificationStackEntry
 	{
@@ -1029,8 +1037,10 @@ func action(ctx context.Context, state *serverState, r *http.Request) (*Response
 				autoPrimarySelection.ProfileID, model, err.Error()))
 		}
 	}
-	if _, created := decoded.(ControllerActionNew); created && accepted.Notice != nil {
-		return JSONResponse(http.StatusAccepted, map[string]string{"notice": *accepted.Notice}), nil
+	if _, created := decoded.(ControllerActionNew); created {
+		if notice := accepted.NoticeIn(requestLocalizer(ctx)); notice != nil {
+			return JSONResponse(http.StatusAccepted, map[string]string{"notice": *notice}), nil
+		}
 	}
 	return StatusResponse(http.StatusAccepted), nil
 }
@@ -1314,7 +1324,7 @@ func preflightNew(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, err
 	}
 	if !result.Failed {
-		return JSONResponse(http.StatusOK, result.Value), nil
+		return JSONResponse(http.StatusOK, result.Value.In(requestLocalizer(ctx))), nil
 	}
 	switch failure := result.Err.(type) {
 	case PreflightFailureTerminal:

@@ -12,15 +12,15 @@
       "recorded_at_ms": null,
       "lines": [
         "Mailbox events:",
-        "  - New PR #4623 Model Rust built-in macro values for CQ07",
-        "  - Comment on your PR #4623 by alice: Please check the ‹macro› case.",
-        "  - New issue #4624 Per-unit resolution summary: shared tables, driver and Go producer (Milestone 1)",
-        "  - Review on your PR #4623 by bob (changes requested): Could you revise the error path?",
-        "  - Review comment on your PR #4623 by carol: This assertion needs a case.",
-        "  - Your PR #4623 was merged by dana.",
-        "  - Your PR #4623 was closed without merging.",
-        "  - Your PR #4624 was merged.",
-        "  - Your PR #4623 was reopened.",
+        "  - New PR #4623 (Model Rust built-in macro values for CQ07)",
+        "  - Comment by alice on your PR #4623 (Model Rust built-in macro values for CQ07): Please check the ‹macro› case.",
+        "  - New issue #4624 (Per-unit resolution summary: shared tables, driver and Go producer (Milestone 1))",
+        "  - Review by bob (changes requested) on your PR #4623 (Model Rust built-in macro values for CQ07): Could you revise the error path?",
+        "  - Review comment by carol on your PR #4623 (Model Rust built-in macro values for CQ07): This assertion needs a case.",
+        "  - Your PR was merged by dana: #4623 (Model Rust built-in macro values for CQ07)",
+        "  - Your PR was closed without merging: #4623 (Model Rust built-in macro values for CQ07)",
+        "  - Your PR was merged: #4624 (PR without a known merger)",
+        "  - Your PR was reopened: #4623 (Model Rust built-in macro values for CQ07)",
         "  - External event: A plain event from the CLI.",
         "  - Child task Check parser finished: failed",
         "    Child's report:",
@@ -31,7 +31,7 @@
         "    State: failed",
         "    Failure: verification timed out",
         "    Report directory: /reports/child-1",
-        "  - PR #4623 was merged by dana.",
+        "  - PR was merged by dana: #4623 (Model Rust built-in macro values for CQ07)",
         "  - Child task Check parser finished: failed",
         "    支持 Unicode and <script>literal text</script>.",
         "    - A report bullet stays in this event."
@@ -39,55 +39,55 @@
       "disclosures": [
         {
           "summary": [
-            "New PR #4623 Model Rust built-in macro values for CQ07"
+            "New PR #4623 (Model Rust built-in macro values for CQ07)"
           ],
           "body": []
         },
         {
           "summary": [
-            "Comment on your PR #4623 by alice: Please check the ‹macro› case."
+            "Comment by alice on your PR #4623 (Model Rust built-in macro values for CQ07): Please check the ‹macro› case."
           ],
           "body": []
         },
         {
           "summary": [
-            "New issue #4624 Per-unit resolution summary: shared tables, driver and Go producer (Milestone 1)"
+            "New issue #4624 (Per-unit resolution summary: shared tables, driver and Go producer (Milestone 1))"
           ],
           "body": []
         },
         {
           "summary": [
-            "Review on your PR #4623 by bob (changes requested): Could you revise the error path?"
+            "Review by bob (changes requested) on your PR #4623 (Model Rust built-in macro values for CQ07): Could you revise the error path?"
           ],
           "body": []
         },
         {
           "summary": [
-            "Review comment on your PR #4623 by carol: This assertion needs a case."
+            "Review comment by carol on your PR #4623 (Model Rust built-in macro values for CQ07): This assertion needs a case."
           ],
           "body": []
         },
         {
           "summary": [
-            "Your PR #4623 was merged by dana."
+            "Your PR was merged by dana: #4623 (Model Rust built-in macro values for CQ07)"
           ],
           "body": []
         },
         {
           "summary": [
-            "Your PR #4623 was closed without merging."
+            "Your PR was closed without merging: #4623 (Model Rust built-in macro values for CQ07)"
           ],
           "body": []
         },
         {
           "summary": [
-            "Your PR #4624 was merged."
+            "Your PR was merged: #4624 (PR without a known merger)"
           ],
           "body": []
         },
         {
           "summary": [
-            "Your PR #4623 was reopened."
+            "Your PR was reopened: #4623 (Model Rust built-in macro values for CQ07)"
           ],
           "body": []
         },
@@ -114,7 +114,7 @@
         },
         {
           "summary": [
-            "PR #4623 was merged by dana."
+            "PR was merged by dana: #4623 (Model Rust built-in macro values for CQ07)"
           ],
           "body": []
         },

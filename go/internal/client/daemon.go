@@ -1570,6 +1570,8 @@ type DaemonRefusal struct {
 	Message string
 	// Code names the refusal's reason when the daemon gave one.
 	Code string
+	// Final marks a refusal that the same request cannot get past.
+	Final bool
 }
 
 func (e DaemonRefusal) Error() string { return e.Message }
@@ -1595,6 +1597,31 @@ func IsElicitationNotPending(err error) bool {
 	return errors.As(err, &failure) && failure.Code != nil && *failure.Code == ElicitationNotPendingCode
 }
 
+// IsWorkspaceLaunchRefusal reports whether the selected harness cannot open the workspace.
+func IsWorkspaceLaunchRefusal(err error) bool {
+	if refusal, ok := core.RefusalOf(err); ok {
+		code, _ := refusal.Code()
+		return code == core.WorkspaceLaunchRefusedCode
+	}
+	var failure *HttpApiError
+	var refused DaemonRefusal
+	return (errors.As(err, &failure) && failure.Code != nil && *failure.Code == core.WorkspaceLaunchRefusedCode) ||
+		(errors.As(err, &refused) && refused.Code == core.WorkspaceLaunchRefusedCode)
+}
+
+// IsFinalRefusal is whether err, from a daemon handle of either kind, is a
+// refusal that the same request cannot get past, so nothing offers to send it
+// again: the daemon's own handle returns the refusal, a client's the HTTP
+// answer that marks it final, as it is or read as a DaemonRefusal.
+func IsFinalRefusal(err error) bool {
+	if refusal, ok := core.RefusalOf(err); ok {
+		return refusal.IsFinal()
+	}
+	var failure *HttpApiError
+	var refused DaemonRefusal
+	return (errors.As(err, &failure) && failure.Final) || (errors.As(err, &refused) && refused.Final)
+}
+
 // FailureCodeOf is the code a daemon answer carries for err: the fact the
 // client decides by, so the answer's words are free to change.
 func FailureCodeOf(err error) *string {
@@ -1607,7 +1634,7 @@ func FailureCodeOf(err error) *string {
 
 // refusalOf is the refusal for a failed HTTP answer, with its code.
 func refusalOf(failure *HttpApiError) DaemonRefusal {
-	refusal := DaemonRefusal{Message: failure.Message}
+	refusal := DaemonRefusal{Message: failure.Message, Final: failure.Final}
 	if failure.Code != nil {
 		refusal.Code = *failure.Code
 	}
@@ -3454,8 +3481,21 @@ type PreflightNew struct {
 	RemoteRepositories   []PreflightRepository       `json:"remote_repositories" serde:"default"`
 	LocalChangesExcluded bool                        `json:"local_changes_excluded"`
 	// ReviewNotice is why creating this session turns its review off, when
-	// it will.
+	// it will, in the language of the request that asked.
 	ReviewNotice *string `json:"review_notice,omitempty" serde:"default"`
+	// ReviewNoticeWords is ReviewNotice in pieces. The daemon fills both,
+	// with ReviewNotice in English, and the route that answers words it
+	// for its reader (In).
+	ReviewNoticeWords *l10n.Message `json:"-"`
+}
+
+// In is the preflight as a reader of l's language reads it.
+func (v PreflightNew) In(l l10n.Localizer) PreflightNew {
+	if v.ReviewNoticeWords != nil {
+		worded := v.ReviewNoticeWords.In(l)
+		v.ReviewNotice = &worded
+	}
+	return v
 }
 
 func (v PreflightNew) MarshalJSON() ([]byte, error) {

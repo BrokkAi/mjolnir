@@ -1368,3 +1368,75 @@ func TestAReplyToAnInstallInFlightSurvivesTheTargetReturning(t *testing.T) {
 		t.Fatalf("the returning pass's entry stays its own: %#v", registry.Logins.DeliveryState("profile", "child"))
 	}
 }
+
+// A push tries its write directly and reports a refusal (#2783). A periodic
+// pass reports a current worker's refusal too, and skips only a worker too old
+// to know GitHub token sync (#3217).
+func TestGithubTokenRefusalOnPushAndPeriodicSync(t *testing.T) {
+	ctx := t.Context()
+	controller, worker := net.Pipe()
+	client := duplexRelayClient(controller, SessionID)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		defer worker.Close()
+		reader := bufio.NewReader(worker)
+		for _, want := range []string{"install_github_token", "remove_github_token", "github_token_state"} {
+			request, err := readRequestFrame(reader)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if method := core.RelayRequestMethodName(request.Request); method != want {
+				t.Errorf("request = %s, want %s", method, want)
+			}
+			if err := writeResponseFrame(worker, core.RelayResponseEnvelope{
+				RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion,
+				Body: core.RelayError(core.RelayErrorCodeInvalidRequest, "token operation refused", false, nil),
+			}); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	for _, token := range []*string{new("replacement"), nil} {
+		reply, response := async.NewOneshot[error]()
+		job := syncGithubTokenJob{sessionID: SessionID, token: token, reply: reply}
+		job.Run(ctx, client)
+		result, err := response.Recv(ctx)
+		if err != nil || result == nil || !strings.Contains(result.Error(), "token operation refused") {
+			t.Errorf("push job (remove=%v) returned %v, receive error %v, want worker refusal", token == nil, result, err)
+		}
+	}
+	target := core.CredentialSyncTarget{SessionID: SessionID, SyncGithubToken: true}
+	if action, err := ReconcileGithubToken(ctx, client, &target, new("replacement")); action != nil || err == nil || !strings.Contains(err.Error(), "token operation refused") {
+		t.Errorf("periodic sync = %v, %v, want the current worker's refusal", action, err)
+	}
+	client.Close()
+	<-done
+
+	// The same answer from a worker at protocol 5, which predates the method.
+	controller, worker = net.Pipe()
+	old := duplexRelayClientAt(controller, SessionID, 5)
+	done = make(chan struct{})
+	go func() {
+		defer close(done)
+		defer worker.Close()
+		request, err := readRequestFrame(bufio.NewReader(worker))
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := writeResponseFrame(worker, core.RelayResponseEnvelope{
+			RequestID: request.RequestID, ProtocolVersion: request.ProtocolVersion,
+			Body: core.RelayError(core.RelayErrorCodeInvalidRequest, "unsupported method", false, nil),
+		}); err != nil {
+			t.Error(err)
+		}
+	}()
+	if action, err := ReconcileGithubToken(ctx, old, &target, new("replacement")); action != nil || err != nil {
+		t.Errorf("periodic sync of an old worker = %v, %v, want skipped", action, err)
+	}
+	old.Close()
+	<-done
+}

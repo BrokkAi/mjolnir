@@ -1329,6 +1329,12 @@ func (t *lifecycleTask) run() {
 	case lifecycleKindPark, lifecycleKindStartupCleanup:
 		// One that finished anyway left nothing for the replacement.
 		handedOff = result.Err != nil && stoppedForShutdown()
+	case lifecycleKindMove:
+		// A Move that failed once shutdown stopped it left its durable row
+		// unsettled, and the next daemon's recovery resumes it. One that a
+		// person or a failure cancelled first failed on its own, even when
+		// shutdown then stopped its cleanup.
+		handedOff = result.Err != nil && stopped && !cancelled && !cancelledForFailure
 	case lifecycleKindUnpark:
 		// Unpark's last gate check is EndResumableWork("session unpark
 		// launch"), before BeginUnpark and StartWorkerDurably, so a handoff
@@ -1345,9 +1351,10 @@ func (t *lifecycleTask) run() {
 			(shutdownCancel && (failure.cancellationOnly || failure.wakeBootPending)))
 	default:
 	}
-	if handedOff && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup) {
-		// The replacement owns the retained locator. This is
-		// neither a teardown failure nor a caller refusal.
+	// The replacement owns the retained locator. This is
+	// neither a teardown failure nor a caller refusal.
+	replacementOwnsCleanup := handedOff && (kind == lifecycleKindCleanup || kind == lifecycleKindStartupCleanup)
+	if replacementOwnsCleanup {
 		result = lifecycleResult{Value: daemonLifecycleResultDone{}}
 	}
 	if handedOff && kind == lifecycleKindArchiveStopped && result.Err != nil {
@@ -1361,8 +1368,10 @@ func (t *lifecycleTask) run() {
 	if err := state.ReloadController(ctx); err != nil {
 		reloadError := fmt.Sprintf("reload daemon state after lifecycle operation for %s: %s", sessionID, errorChainText(err))
 		slog.Error("could not reload the controller after a lifecycle operation", "session_id", sessionID, "reference", t.operationReference, "error", reloadError)
-		if result.Err == nil {
-			// The caller learns that the daemon's state may be stale.
+		// The caller learns that the daemon's state may be stale. A
+		// cleanup that yielded stays done: its waiters read an error as a
+		// retry this daemon still owns, and the replacement owns it.
+		if result.Err == nil && !replacementOwnsCleanup {
 			result = failedLifecycleResult(lifecycleFailureInternal(reloadError))
 		}
 	}
@@ -1451,7 +1460,11 @@ func (t *lifecycleTask) run() {
 	_, deferredCleanup := result.Value.(daemonLifecycleResultDeferredCleanup)
 	deferredCleanup = deferredCleanup && result.Err == nil
 	if handedOff {
-		slog.Info("lifecycle operation yielded to the replacement daemon", "session_id", sessionID, "kind", kind.logLabel())
+		attrs := []any{"session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference}
+		if outcomeFailed {
+			attrs = append(attrs, "error", outcomeFailure.detail)
+		}
+		slog.Info("lifecycle operation yielded to the replacement daemon", attrs...)
 	} else if outcomeFailed {
 		switch {
 		case !lifecycleWasAccepted && outcomeFailure.refusal != nil && kind == lifecycleKindSuspend:
@@ -1520,19 +1533,13 @@ func (t *lifecycleTask) run() {
 			slog.Info("lifecycle operation cancelled", "session_id", sessionID, "kind", kind.logLabel(), "reference", t.operationReference, "move_operation_id", moved.value.OperationID, "cancel_cause", cancelCause, "error", detail)
 		}
 	}
+	// The retry owner reports the failure once across attempts.
 	var failureNotice *l10n.Message
-	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !handedOff && lifecycleWasAccepted && !unsavedWake {
+	if moved, isMove := result.Value.(daemonLifecycleResultMove); failed && !failure.retryScheduled && !handedOff && lifecycleWasAccepted && !unsavedWake {
 		notice := failure.publicWords(kind.failurePrefixWords(), t.operationReference)
 		failureNotice = &notice
-	} else if result.Err == nil && isMove && moved.value.Outcome == "failed" {
-		// The Move carries the sentence it published. A queued
-		// turn starting on the retained worker may have cleared
-		// the session's last_error since.
-		failureNotice = moved.value.PublicWords
-		if failureNotice == nil && moved.value.PublicError != nil {
-			verbatim := l10n.Msg("%s", *moved.value.PublicError)
-			failureNotice = &verbatim
-		}
+	} else if result.Err == nil && isMove {
+		failureNotice = publishedMoveFailure(moved.value)
 	}
 	// Serialize final Move refusal disposition against any late
 	// startup enqueue, including cancellation before source work.
@@ -1555,14 +1562,16 @@ func (t *lifecycleTask) run() {
 			detail := refusalOrDetail(failure.refusal, failure.detail)
 			words = l10n.Msg("Move failed before destination delivery: %s", detail)
 		}
+		// The store tells the conversation in the same transaction; the
+		// completion below publishes the draft and delivers that notice.
 		_, err := blocking(ctx, func() (struct{}, error) {
 			return struct{}{}, store.RefusePendingMoveStartupPrompts(sessionID, moveOrigin, reason, words)
 		})
-		if err == nil {
-			state.pushNoticef(sessionID, "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s", words)
-		} else if errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err) {
+		switch {
+		case err == nil:
+		case errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled) || core.IsRuntimeShuttingDown(err):
 			slog.Debug("Move prompt disposition remains saved", "session_id", sessionID, "error", errorChainText(err))
-		} else {
+		default:
 			slog.Warn("could not return the Move's queued prompts; startup delivery will", "session_id", sessionID, "error", errorChainText(err))
 		}
 	}

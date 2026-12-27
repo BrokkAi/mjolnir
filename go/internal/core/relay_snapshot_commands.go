@@ -763,16 +763,10 @@ func (s *RelaySnapshot) applyCommandQueued(commandID string, command RelayComman
 			return errors.New("dismissed question no longer matches the open request")
 		}
 		clearNotifications(snapshot, ordinal)
-		if snapshot.AssessmentContext != nil {
-			context := *snapshot.AssessmentContext
-			context.SetAsideReplies(false)
-			snapshot.AssessmentContext = &context
-		}
+		editAssessmentContext(snapshot, func(context *ContextHistory) { context.SetAsideReplies(false) })
 	case RelayCommandClearNotifications:
-		if snapshot.OpenRequest() != nil && snapshot.AssessmentContext != nil {
-			context := *snapshot.AssessmentContext
-			context.SetAsideReplies(false)
-			snapshot.AssessmentContext = &context
+		if snapshot.OpenRequest() != nil {
+			editAssessmentContext(snapshot, func(context *ContextHistory) { context.SetAsideReplies(false) })
 		}
 		clearNotifications(snapshot, ordinal)
 	case RelayCommandNotificationsRead:
@@ -1129,8 +1123,13 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 		if _, ok := outcome.(RelayCommandOutcomeConfigured); !ok {
 			return incompatible()
 		}
-		snapshot.Config[command.Key] = command.Value
-		AcceptedSessionConfigRecordCompleted(snapshot.Config, command.Key, command.Value, snapshot.ConfigOptions)
+		// The catalogue journaled before this completion decided the mode:
+		// the value the session uses, or none when it dropped the selector.
+		// The request's own spelling is not a report of either.
+		if !IsSessionModeKey(command.Key) {
+			snapshot.Config[command.Key] = command.Value
+			AcceptedSessionConfigRecordCompleted(snapshot.Config, command.Key, command.Value, snapshot.ConfigOptions)
+		}
 	case RelayCommandSetSessionMode:
 		if _, ok := outcome.(RelayCommandOutcomeSessionModeSet); !ok {
 			return incompatible()

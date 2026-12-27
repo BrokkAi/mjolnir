@@ -549,12 +549,16 @@ export function previewText(text: string, limit = 180): string {
   return `${plain.slice(0, Math.max(0, limit - 1)).trimEnd()}…`;
 }
 
-/** Split a title's "(Recommended)" marker into a badge, if present. */
+/**
+ * Split a title's "(Recommended)" marker into a badge, if present. A title
+ * that is only the marker keeps it as its label: the option's value is an
+ * answer, never drawn in its place (the daemon labels an untitled option with
+ * its value drawn, ElicitationRequest.Drawn).
+ */
 export function splitRecommended(title: string): { title: string; recommended: boolean } {
   const match = /\s*[([{]\s*recommended\s*[)\]}]/i.exec(title);
   if (!match) return { title, recommended: false };
-  return {
-    title: `${title.slice(0, match.index)}${title.slice(match.index + match[0].length)}`.trim(),
-    recommended: true,
-  };
+  const rest = `${title.slice(0, match.index)}${title.slice(match.index + match[0].length)}`.trim();
+  if (!rest) return { title: title.trim(), recommended: false };
+  return { title: rest, recommended: true };
 }

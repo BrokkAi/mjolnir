@@ -2543,7 +2543,6 @@
         "internal/core/state.go",
         "internal/core/transcript.go",
         "internal/daemon/daemon_create.go",
-        "internal/daemon/daemon_lifecycle.go",
         "internal/daemon/daemon_session_move.go",
         "internal/daemon/daemon_startup_followup.go",
         "internal/daemon/daemon_state.go",
@@ -3324,6 +3323,11 @@
     "%s is not UTF-8 text (line %d has the first byte that is not), but dsh-acp accepts only UTF-8 instructions. Save the file as UTF-8.": {
       "in": [
         "internal/core/config_harness.go"
+      ]
+    },
+    "%s is not a Git repository; choose another directory": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "%s is not a GitHub account or organization name. Write the repository as name or owner/name.": {
@@ -4432,6 +4436,11 @@
     "A Jev API key must use printable ASCII without spaces.": {
       "in": [
         "internal/core/jev_provider.go"
+      ]
+    },
+    "A Move did not deliver your queued prompts; they were returned to your draft.": {
+      "in": [
+        "internal/store/database_startup.go"
       ]
     },
     "A checkpoint does not preserve the whole environment.": {
@@ -6404,6 +6413,11 @@
         "internal/core/targets.go"
       ]
     },
+    "Cleanup after the failed launch did not finish. Mjolnir will retry it automatically.": {
+      "in": [
+        "internal/controller/controller_provisioning.go"
+      ]
+    },
     "Cleanup failures warn about remaining resources; the session is still removed.": {
       "in": [
         "internal/tui/dialogs_render.go"
@@ -6550,6 +6564,31 @@
       "in": [
         "internal/client/settings_schema.go",
         "internal/core/profile_capabilities.go"
+      ]
+    },
+    "Code review is off for this session: Mjolnir could not run Git (it is not installed or not on the daemon's PATH), and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
+    "Code review is off for this session: Mjolnir found no Git repository for its folder, and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
+    "Code review is off for this session: its folder has no Git commits, and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
+    "Code review is off for this session: its folder's .git file names a Git repository that is missing or damaged, and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
+      ]
+    },
+    "Code review is off for this session: its folder's checked-out Git branch has no commit yet, and review finds changes through Git history.": {
+      "in": [
+        "internal/core/review_settings.go"
       ]
     },
     "Code review reviewers were configured from your profiles: %s.": {
@@ -6864,11 +6903,6 @@
     "Container size and mounts apply to container targets only.": {
       "in": [
         "internal/tui/dialogs_container.go"
-      ]
-    },
-    "Container storage cleanup failed; the stopped session retains its target for retry.": {
-      "in": [
-        "internal/daemon/daemon_close.go"
       ]
     },
     "Container target whose configured image supplies the base": {
@@ -7198,6 +7232,11 @@
       ]
     },
     "Could not confirm daemon acceptance for %s; check session status before retrying": {
+      "in": [
+        "internal/cli/dashboard_io.go"
+      ]
+    },
+    "Could not confirm how the launch of %s ended: %s": {
       "in": [
         "internal/cli/dashboard_io.go"
       ]
@@ -7586,6 +7625,16 @@
     "Could not restart the Mjolnir daemon: %w": {
       "in": [
         "internal/cli/dashboard_actions.go"
+      ]
+    },
+    "Could not restore Plan mode because this session does not offer it. Continuing without Plan mode.": {
+      "in": [
+        "internal/worker/acp_session.go"
+      ]
+    },
+    "Could not restore Plan mode: %s. Continuing without Plan mode.": {
+      "in": [
+        "internal/worker/acp_session.go"
       ]
     },
     "Could not restore model %s after clear (%s). You can change the model while this worker is running.": {
@@ -8806,11 +8855,6 @@
         "internal/tui/wizards.go"
       ]
     },
-    "EC2 destination cleanup will retry automatically: %s": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
-      ]
-    },
     "EC2 directories stream as tar.gz through one SSH connection into the destination.": {
       "in": [
         "internal/tui/wizards_render.go"
@@ -9992,6 +10036,21 @@
     "Git source %s is reachable only from %s, and Move clones from the source. Keep the existing environment on %s for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.": {
       "in": [
         "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Git source %s is reachable only from the local container host, and Move clones from the source. Keep the existing environment on the local container host for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Git source %s is reachable only from the source host, and Move clones from the source. Keep the existing environment on the source host for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.": {
+      "in": [
+        "internal/controller/controller_move_session_admit.go"
+      ]
+    },
+    "Git source has no repository identity": {
+      "in": [
+        "internal/controller/controller.go"
       ]
     },
     "Git tracking needs repair": {
@@ -11219,11 +11278,6 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Legacy Move %s recovery failed: %s": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
-      ]
-    },
     "Lifecycle": {
       "in": [
         "internal/client/usage_format.go",
@@ -12245,11 +12299,6 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
-    "Move did not deliver queued input; unsent prompts remain saved for draft recovery: %s": {
-      "in": [
-        "internal/daemon/daemon_lifecycle.go"
-      ]
-    },
     "Move each value into %s as `%s = \"...\"` (mode 600) and refer to it as `%s = { from_secret = \"%s\" }`, or use `{ from_env = \"%s\" }` to read the daemon's environment.": {
       "in": [
         "internal/setup/doctor_harness.go"
@@ -12323,11 +12372,6 @@
     "Move queue admission is incomplete; retry Move first": {
       "in": [
         "internal/tui/actions.go"
-      ]
-    },
-    "Move recovery failed: %s": {
-      "in": [
-        "internal/daemon/daemon_session_move.go"
       ]
     },
     "Move recovery has no retained destination profile.": {
@@ -15418,6 +15462,11 @@
         "internal/cli/main.go"
       ]
     },
+    "Removed credentials from the Git URL. Configure Git credentials on the target.": {
+      "in": [
+        "internal/core/remote_git.go"
+      ]
+    },
     "Removed machine %s and its %d runtime %s.": {
       "in": [
         "internal/client/settings_edit.go"
@@ -16144,6 +16193,11 @@
     "Review id, as a verdict message names it. Defaults to the newest finished review for the session": {
       "in": [
         "internal/cli/api_commands.go"
+      ]
+    },
+    "Review is off for this session: no reviewers are configured. Choose reviewers in Settings › Code Review, or pass --reviewer.": {
+      "in": [
+        "internal/core/review_settings.go"
       ]
     },
     "Review permission requests using the local classifier and utility/ACP review path.": {
@@ -17167,6 +17221,26 @@
     "Session %s was lost, but its record could not be removed: %s": {
       "in": [
         "internal/daemon/daemon_resume.go"
+      ]
+    },
+    "Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+      "in": [
+        "internal/core/state.go"
+      ]
+    },
+    "Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "Session %s: %s": {
@@ -19526,6 +19600,11 @@
         "internal/client/settings_schema.go"
       ]
     },
+    "The harness accepted the %s change but no longer offers this setting": {
+      "in": [
+        "internal/worker/relay_commands.go"
+      ]
+    },
     "The harness refused %s.": {
       "in": [
         "internal/worker/acp_session_config.go"
@@ -19866,6 +19945,16 @@
     "The running daemon is build %s; this client is build %s. %s": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "The same settings cannot start this session. Dismiss, follow the guidance below, then select the failed session to remove it.": {
+      "in": [
+        "internal/tui/dialogs_render.go"
+      ]
+    },
+    "The same settings cannot start this session. Dismiss, then follow the guidance below.": {
+      "in": [
+        "internal/tui/dialogs_render.go"
       ]
     },
     "The session command queue could not accept the resend; try again": {
@@ -23183,6 +23272,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "cannot read the workspace of %s (session %s): %s. Nothing was changed. Run the command again once its peer.json can be read.": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "cannot resolve this daemon's ownership identity: %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -25187,6 +25281,11 @@
         "internal/cli/ec2_create.go"
       ]
     },
+    "local repository path %s does not exist": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "lock daemon exit waiter: %w": {
       "in": [
         "internal/cli/daemon.go"
@@ -25692,6 +25791,11 @@
     "name a destination with --target, --profile, or --cpus/--memory-gib; or pass --cancel to cancel a dormant Move": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "name a project directory: the archived session's own project is no longer on this machine": {
+      "in": [
+        "internal/daemon/daemon_state.go"
       ]
     },
     "name a task id or use --all": {
@@ -26393,7 +26497,17 @@
         "internal/server/server_api_github.go"
       ]
     },
+    "ownership marker unreadable; cannot be adopted": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
     "ownership verified": {
+      "in": [
+        "internal/cli/main.go"
+      ]
+    },
+    "ownership verified; workspace record unreadable; cannot be adopted": {
       "in": [
         "internal/cli/main.go"
       ]
@@ -26670,6 +26784,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "profile %s (%s) does not support Mjolnir sub-agent delegation": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "profile %s cannot launch on target %s: %s": {
       "in": [
         "internal/controller/controller_move_session_prepare.go",
@@ -26691,9 +26810,49 @@
         "internal/core/config_harness.go"
       ]
     },
+    "profile %s is failing at the provider until %s (%s)": {
+      "in": [
+        "internal/accounts/profile_health.go"
+      ]
+    },
+    "profile %s is not available for a new session": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
     "profile %s is not eligible for this Move": {
       "in": [
         "internal/daemon/daemon_dashboard_api.go"
+      ]
+    },
+    "profile %s is out of quota until %s (%s)": {
+      "in": [
+        "internal/accounts/profile_health.go"
+      ]
+    },
+    "profile %s is out of subscription quota for model %s": {
+      "in": [
+        "internal/accounts/profile_scheduler.go"
+      ]
+    },
+    "profile %s is out of subscription quota for model %s; enabling \"Load balancing may consume credits\" on the profile would let it use its paid credits": {
+      "in": [
+        "internal/accounts/profile_scheduler.go"
+      ]
+    },
+    "profile %s is rate-limited until %s (%s)": {
+      "in": [
+        "internal/accounts/profile_health.go"
+      ]
+    },
+    "profile %s is unavailable for reviewer use": {
+      "in": [
+        "internal/server/server_api_subagents.go"
+      ]
+    },
+    "profile %s is unavailable for sub-agent use from this session": {
+      "in": [
+        "internal/server/server_api_subagents.go"
       ]
     },
     "profile %s is unavailable: %s": {
@@ -27429,6 +27588,7 @@
     },
     "repository source cannot be empty": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_handlers.go"
       ]
     },
@@ -27520,11 +27680,6 @@
     "restore account login environment for the daemon: %w": {
       "in": [
         "internal/cli/daemon.go"
-      ]
-    },
-    "restore failed: %v": {
-      "in": [
-        "internal/server/server_api_sessions.go"
       ]
     },
     "restored %s into %s": {
@@ -28682,6 +28837,11 @@
         "internal/controller/controller_recovery_scan.go"
       ]
     },
+    "target %s: the workspace of %s (session %s) could not be read, so it cannot be adopted: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
     "target %s: worker %s records the unsafe workspace %q, which was ignored": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
@@ -29503,6 +29663,26 @@
       ]
     },
     "the worker's history no longer reaches its start, and it predates live-cut recovery, so it cannot be adopted. The agent's work continues on the worker, and its harness session files remain on the target. When you are done, run: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json could not be read": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json has trailing data": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json is not valid: %s": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
+      ]
+    },
+    "the worker's peer.json names session %q": {
       "in": [
         "internal/controller/controller_recovery_scan.go"
       ]
@@ -30483,6 +30663,7 @@
     },
     "use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host": {
       "in": [
+        "internal/controller/controller.go",
         "internal/server/server_handlers.go"
       ]
     },

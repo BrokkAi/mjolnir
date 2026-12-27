@@ -66,6 +66,7 @@ func (b UploadBody) IntoParts() (io.Reader, func()) { return b.reader, b.abort }
 // session's own roots (core.SessionRecord.WorkspaceRoots), which its
 // sub-agents, oracle and reviewers borrow. BundleID and HasAdditionalMounts
 // describe a new session's workspace; they are empty for every other host.
+// Only directories that the selected target attaches count as roots.
 // Placed, when set, is the launch site and workspace already resolved for a
 // Move, and the check reads it instead of looking anything up again.
 type CandidateHost struct {

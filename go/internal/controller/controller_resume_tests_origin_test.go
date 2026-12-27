@@ -426,7 +426,7 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 	requireNoError(t, json.Unmarshal(stored, &recovered))
 	canonical := resumeOriginClaudePriorSnapshot()
 	applyMoveSourceSnapshot(&canonical, &recovered)
-	seed, err := checkpoint.RelaySeedForRestore(&canonical, true, checkpoint.QueueRestorePolicyDefer)
+	seed, err := checkpoint.RelaySeedForRestore(&canonical, core.HarnessKindCodex, true, checkpoint.QueueRestorePolicyDefer)
 	requireNoError(t, err)
 	if !reflect.DeepEqual(seed.UncertainSteering, &steering) {
 		t.Fatalf("uncertain steering = %#v", seed.UncertainSteering)
@@ -485,11 +485,17 @@ func TestResumeOriginRepairOmitsCredentials(t *testing.T) {
 	c := &Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
 	c.State.Sessions.Insert(session.ID, session)
 	// Run Git in the replacement checkout, but stub the network probes.
+	// The preflight repository is real, so Git can read it in the
+	// checkout's configuration.
 	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
-		if slices.Contains(cmd.Args, "--get-url") {
+		inCheckout := len(cmd.Args) >= 2 && cmd.Args[0] == "-C" && cmd.Args[1] == dir
+		getURL := slices.Contains(cmd.Args, "--get-url")
+		switch {
+		case slices.Contains(cmd.Args, "fetch") || slices.Contains(cmd.Args, "ls-remote") && !getURL:
+			return core.CommandOutput{}, nil
+		case getURL && !inCheckout:
 			return core.CommandOutput{Stdout: []byte(cmd.Args[len(cmd.Args)-1])}, nil
-		}
-		if len(cmd.Args) >= 2 && cmd.Args[0] == "-C" && cmd.Args[1] == dir {
+		case inCheckout || slices.Contains(cmd.Args, "init"):
 			return core.ProcessExecutor{}.Execute(cmd)
 		}
 		return core.CommandOutput{}, nil

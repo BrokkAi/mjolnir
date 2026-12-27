@@ -112,7 +112,8 @@ func TestColocatedSendMessageAcceleratesToOwnChildWithNoDaemon(t *testing.T) {
 	}
 	payload := subagentsRefusalPayload(t, reply)
 	if payload["status"] != "accepted" || payload["via"] != "mailbox" ||
-		payload["event_key"] != "subagent-message-request-1" || payload["child_session_id"] != peerTestChildID {
+		payload["event_key"] != "subagent-message-request-1" || payload["child_session_id"] != peerTestChildID ||
+		payload["session_title"] != "task-"+peerTestChildID {
 		t.Fatalf("%v", payload)
 	}
 	if _, ok := payload["turn_id"]; ok {
@@ -161,6 +162,9 @@ func TestColocatedSendMessageAcceleratesToTheParentWithNoDaemon(t *testing.T) {
 	}
 	if _, ok := payload["child_session_id"]; ok {
 		t.Fatalf("%v", payload)
+	}
+	if _, ok := payload["session_title"]; ok {
+		t.Fatalf("parent peer has no task name, got session_title: %v", payload)
 	}
 	attempt := peer.nextAttempt(t)
 	want := core.MailboxEventBody(core.MailboxEventBodySessionMessage{

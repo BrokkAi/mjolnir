@@ -189,15 +189,15 @@ export default function MoveView({ workspaceId, sessionId }: MoveViewProps) {
       : undefined),
     [sizeEdit, targetId, destinationKind, clearAllocation, destinationTarget],
   );
-  const containerSettings = useMemo<MoveContainerSettings>(() => ({
-    // A sub-agent keeps its environment's size, except on a bare target, which takes none and may hold a saved EC2 size.
-    clear_resource_allocation: kept ? bareDestination : destinationKind !== 'container' || clearAllocation,
-    // Null keeps the session's saved directories, so an emptied list is sent as one.
-    additional_mounts: bareDestination ? null : mounts.map(serializeAdditionalMount),
-    // Null would also mean the saved size, which can differ from the size of the environment a sub-agent keeps.
-    resource_allocation: kept && !bareDestination ? (kept.resource_allocation ?? null)
-      : typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
-  }), [kept, bareDestination, destinationKind, clearAllocation, mounts, typedSize]);
+  const containerSettings = useMemo<MoveContainerSettings>(() => (kept
+    // A sub-agent names nothing: the daemon keeps the environment it runs in and leaves the settings saved for a later container.
+    ? { clear_resource_allocation: false, additional_mounts: null, resource_allocation: null }
+    : {
+      clear_resource_allocation: destinationKind !== 'container' || clearAllocation,
+      // Null keeps the session's saved directories, so an emptied list is sent as one.
+      additional_mounts: bareDestination ? null : mounts.map(serializeAdditionalMount),
+      resource_allocation: typedSize?.size ? { kind: 'container', ...typedSize.size } : null,
+    }), [kept, bareDestination, destinationKind, clearAllocation, mounts, typedSize]);
   const hasMounts = !bareDestination && mounts.length > 0;
   const picker = useProfilePicker(profiles, profileId, setProfileId, targetId, { sessionId, catalogRevision, containerSettings }, { hasMounts });
   const { profileOffered } = picker;

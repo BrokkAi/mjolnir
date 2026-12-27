@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // unitResult is the result of a write that returns nothing (Rust's `()`).
@@ -3422,8 +3423,16 @@ func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt
 		// the session failed.
 		recorded = *previousError + "\n" + detail
 	}
-	if err := updateOneSession(tx, sessionID, "UPDATE sessions SET state=?2, last_error=?3, updated_at=?4 WHERE session_id=?1",
-		sessionID, state.AsStr(), recorded, updatedAt); err != nil {
+	// Only a confirmed missing target is stored as a placement loss. A
+	// removed host is decided from configuration, and a reconfirmation of
+	// one must not erase a missing target recorded earlier.
+	var placementLoss *string
+	if validPlacementLoss(kind) {
+		loss := string(kind)
+		placementLoss = &loss
+	}
+	if err := updateOneSession(tx, sessionID, "UPDATE sessions SET state=?2, last_error=?3, updated_at=?4, placement_loss=COALESCE(?5, placement_loss) WHERE session_id=?1",
+		sessionID, state.AsStr(), recorded, updatedAt, placementLoss); err != nil {
 		return "", false, err
 	}
 	if state == core.SessionStateLost {
@@ -3456,6 +3465,12 @@ func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt
 		return "", false, err
 	}
 	return state, true, nil
+}
+
+// validPlacementLoss is whether kind is a loss the store keeps in
+// sessions.placement_loss: only a confirmed missing target.
+func validPlacementLoss(kind core.SessionFailureKind) bool {
+	return kind == core.SessionFailureTargetMissing
 }
 
 // toldOfError reports whether a child's stored report is the one for the
@@ -4261,7 +4276,7 @@ func saveLostIfNoCheckpointWith(connection *Connection, session *core.SessionRec
 
 // SaveStartupCleanupOutcome settles teardown and archives failed children in
 // the same owner transaction.
-func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool) error {
+func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool, notice *l10n.Message) error {
 	sessionCopy := *session
 	_, err := submitDatabaseWrite("save_startup_cleanup_outcome", func(*Connection) (unitResult, error) {
 		if err := validateSessionRecord(&sessionCopy); err != nil {
@@ -4279,6 +4294,11 @@ func SaveStartupCleanupOutcome(session *core.SessionRecord, archive bool) error 
 		defer tx.Rollback()
 		if err := updateLifecycleFields(tx, &sessionCopy); err != nil {
 			return unitResult{}, err
+		}
+		if notice != nil {
+			if _, err := insertSessionNotice(tx, sessionCopy.ID, notice.English(), notice); err != nil {
+				return unitResult{}, err
+			}
 		}
 		if archive {
 			if _, _, err := DiscardSessionDecisionsInTx(tx, sessionCopy.ID, core.EpochMillis()); err != nil {

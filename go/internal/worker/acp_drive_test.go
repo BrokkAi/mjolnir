@@ -10,10 +10,13 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/BrokkAi/acp-go/jsonvalue"
@@ -21,6 +24,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
@@ -478,4 +482,362 @@ func jsonEqual(a, b any) bool {
 // textPrompt is a prompt of one text block.
 func textPrompt(text string) []schema.ContentBlock {
 	return []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: text}}}
+}
+
+// capturedFrameInput is a bridge's stdout whose reader has already taken the
+// last frame the bridge wrote but has not yet returned it: the first Read
+// waits for deliver and then returns the frame, whatever closed meanwhile.
+// Later reads fail once the input is closed.
+type capturedFrameInput struct {
+	frame   []byte
+	deliver chan struct{}
+	closed  chan struct{}
+	once    sync.Once
+	taken   bool
+}
+
+func (c *capturedFrameInput) Read(data []byte) (int, error) {
+	if !c.taken {
+		<-c.deliver
+		c.taken = true
+		return copy(data, c.frame), nil
+	}
+	<-c.closed
+	return 0, io.ErrClosedPipe
+}
+
+func (c *capturedFrameInput) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return nil
+}
+
+// A notification the dead bridge sent before it ended is queued before the
+// driver returns, so before the worker reports the bridge retired and
+// restarts it (#3173). The driver returning first let the old bridge change
+// the session's mode after the restart.
+func TestDriverReturnsOnlyAfterTheDeadBridgesLastNotificationIsQueued(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame, err := json.Marshal(acpTestsUpdate("dead", map[string]any{
+			"sessionUpdate": "current_mode_update",
+			"currentModeId": "plan",
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := &capturedFrameInput{
+			frame:   append(frame, '\n'),
+			deliver: make(chan struct{}),
+			closed:  make(chan struct{}),
+		}
+		events := newRuntimeEventQueue(16)
+		spec := acpDriveSpec("dead-bridge", core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, "/workspace")
+		ctx, stop := context.WithCancel(t.Context())
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			_, _ = drive(ctx, NewByteStreams(responderOutput{}, input), spec, newCommandChannel(1), events,
+				NewShared[*OpenedSession](nil), false)
+			// What the worker queues once the driver returns: the retirement,
+			// then HarnessRestarting.
+			if err := RuntimeEventSenderFrom(events).Send(context.Background(),
+				core.RuntimeEventBridgeRetired{TerminalConnectionID: "retired"}); err != nil {
+				t.Error(err)
+			}
+		}()
+		synctest.Wait()
+		// The bridge is gone: the driver stops while its reader still holds
+		// the bridge's last frame.
+		stop()
+		synctest.Wait()
+		close(input.deliver)
+		<-returned
+		synctest.Wait()
+		retired, updated := false, false
+		for {
+			event, ok, _ := events.rx.TryRecv()
+			if !ok {
+				break
+			}
+			if _, ok := event.(core.RuntimeEventBridgeRetired); ok {
+				retired = true
+			}
+			if update, ok := event.(core.RuntimeEventSessionUpdate); ok {
+				updated = true
+				if retired {
+					t.Fatalf("the dead bridge's %s was queued after the bridge retired", string(update.Update))
+				}
+			}
+		}
+		if !retired || !updated {
+			t.Fatalf("retired %v, update queued %v: want both", retired, updated)
+		}
+	})
+}
+
+// Waiting for the reader never waits for the relay: a reader whose last
+// notification found the event queue full gives up when the bridge ends, and
+// the driver returns without anything draining the queue.
+func TestDriverReturnsWhileTheDeadBridgesReaderWaitsForAFullEventQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		frame, err := json.Marshal(acpTestsUpdate("dead", map[string]any{
+			"sessionUpdate": "current_mode_update",
+			"currentModeId": "plan",
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		input := &capturedFrameInput{
+			frame:   append(frame, '\n'),
+			deliver: make(chan struct{}),
+			closed:  make(chan struct{}),
+		}
+		events := newRuntimeEventQueue(1)
+		filler := core.RuntimeEventWarning{Message: "the relay is not reading"}
+		if err := RuntimeEventSenderFrom(events).TrySend(filler); err != nil {
+			t.Fatal(err)
+		}
+		spec := acpDriveSpec("dead-bridge", core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, "/workspace")
+		ctx, stop := context.WithCancel(t.Context())
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			_, _ = drive(ctx, NewByteStreams(responderOutput{}, input), spec, newCommandChannel(1), events,
+				NewShared[*OpenedSession](nil), false)
+		}()
+		synctest.Wait()
+		// The reader takes the bridge's last frame and waits for room.
+		close(input.deliver)
+		synctest.Wait()
+		stop()
+		synctest.Wait()
+		select {
+		case <-returned:
+		default:
+			t.Fatal("the driver waits for the relay to make room")
+		}
+		if queued := events.rx.Len(); queued != 1 {
+			t.Fatalf("%d events queued, want only the one already there", queued)
+		}
+	})
+}
+
+// delegatingChildDriver is a managed sub-agent's bridge driver with only what
+// its form elicitations need.
+func delegatingChildDriver(t *testing.T, bridgeCtx context.Context, events *RuntimeEventSender) *bridgeDriver {
+	t.Helper()
+	spec := acpDriveSpec("child", core.HarnessKindCodex, core.ExecutionPolicyConfiguredApprovals, t.TempDir())
+	spec.ManagedSubagent = true
+	pending := spec.OperatorAway.pendingForBridgeWithSource(spec.Verdict, spec.TurnContext)
+	return &bridgeDriver{
+		spec: &spec, events: events, bridgeCtx: bridgeCtx, taskCtx: context.WithoutCancel(bridgeCtx),
+		pending: &pending, bridgeElicitationID: "bridge", nativeAgents: NewShared(NativeAgentRouter{}),
+	}
+}
+
+var delegatedQuestionParams = json.RawMessage(`{"sessionId":"child-session","mode":"form","message":"Which file?",` +
+	`"requestedSchema":{"type":"object","properties":{"file":{"type":"string","title":"File"}}}}`)
+
+// drainRuntimeEvents takes every queued event, applying each.
+func drainRuntimeEvents(rx *runtimeEventReceiver) []core.RuntimeEvent {
+	var events []core.RuntimeEvent
+	for {
+		event, ok := rx.tryRecv()
+		if !ok {
+			return events
+		}
+		rx.applied()
+		events = append(events, event)
+	}
+}
+
+// A sub-agent question delegated to the parent is recorded as a question
+// shown and closed, or not at all (#3198). The question found room for its
+// first event only; the bridge then ended while it waited for room for the
+// second, and the relay kept a question card nothing would resolve.
+func TestDelegatedQuestionIsRecordedWholeOrNotAtAll(t *testing.T) {
+	var queued []core.RuntimeEvent
+	synctest.Test(t, func(t *testing.T) {
+		events, rx := newRuntimeEventChannel(2)
+		bridgeCtx, endBridge := context.WithCancel(t.Context())
+		d := delegatingChildDriver(t, bridgeCtx, events)
+		answer, err := d.extRequest(bridgeCtx, "elicitation/create", delegatedQuestionParams)
+		if err != nil || !reflect.DeepEqual(answer, jsonvalue.Object{{Key: "action", Value: "cancel"}}) {
+			t.Fatalf("delegated question answered %v, %v; want cancel", answer, err)
+		}
+		queued = drainRuntimeEvents(rx)
+		// One slot left, and the bridge ends while the next question waits for
+		// the relay to make more room.
+		if err := events.TrySend(core.RuntimeWarningOf(l10n.Msg("filler"))); err != nil {
+			t.Fatal(err)
+		}
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			_, _ = d.extRequest(bridgeCtx, "elicitation/create", delegatedQuestionParams)
+		}()
+		synctest.Wait()
+		endBridge()
+		<-returned
+		queued = append(queued, drainRuntimeEvents(rx)...)
+	})
+	durable, err := openRelay(t, t.TempDir(), "delegated-question", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	for _, event := range queued {
+		if _, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	open := RelayReadValue(relay, func(guard *DurableRelay) []string {
+		return slices.Collect(maps.Keys(guard.snapshot.PendingElicitations))
+	})
+	if len(open) != 0 {
+		t.Fatalf("questions %v were shown and never resolved", open)
+	}
+	// The live bridge's question reached the journal, shown and then closed.
+	var journal []core.RelayEvent
+	relay.Write(func(guard *DurableRelay) {
+		journal, err = guard.EventsAfter(0, core.RelayEventGenesisDigest)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var shown, closed bool
+	for _, event := range journal {
+		if requested, ok := event.Observation.(core.RelayObservationElicitationRequested); ok && requested.Request.ID == "elicitation-bridge-1" {
+			shown = true
+		}
+		if resolved, ok := event.Observation.(core.RelayObservationElicitationResolved); ok && resolved.ElicitationID == "elicitation-bridge-1" {
+			closed = shown && resolved.Action == "cancel"
+		}
+	}
+	if !shown || !closed {
+		t.Fatalf("the live question was journaled shown %v, then closed with cancel %v; want both", shown, closed)
+	}
+}
+
+// A request handler the dead bridge started can run after the worker retired
+// the bridge (#3198); the delegated question it records then would be the
+// next bridge's.
+func TestDelegatedQuestionFromARetiredBridgeIsNotRecorded(t *testing.T) {
+	events, rx := newRuntimeEventChannel(16)
+	bridgeCtx, endBridge := context.WithCancel(t.Context())
+	d := delegatingChildDriver(t, bridgeCtx, events.forBridge())
+	// What driveWithTerminals does on its way out, then what the worker
+	// queues once it returned.
+	endBridge()
+	d.pending.close()
+	retired := core.RuntimeEventBridgeRetired{TerminalConnectionID: "retired"}
+	if err := events.Send(t.Context(), retired); err != nil {
+		t.Fatal(err)
+	}
+	_, answerErr := d.extRequest(bridgeCtx, "elicitation/create", delegatedQuestionParams)
+	if queued := drainRuntimeEvents(rx); !reflect.DeepEqual(queued, []core.RuntimeEvent{retired}) {
+		t.Fatalf("queued %#v; want only BridgeRetired", queued)
+	}
+	if answerErr == nil {
+		t.Fatal("a retired bridge's question was answered")
+	}
+}
+
+// A plan review's ID names the bridge that raised it, as a form's does
+// (#3208). A dead bridge's request handler can report its review closed after
+// the worker has restarted the harness; if the next bridge's first review had
+// the same ID, that late answer would close the review the new bridge still
+// waits on.
+func TestARetiredBridgesLatePlanAnswerLeavesTheNextBridgesReviewOpen(t *testing.T) {
+	raw, err := json.Marshal(planPermission(t, "The approved plan", []string{"exit-plan-auto", "reject"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request schema.RequestPermissionRequest
+	if err := json.Unmarshal(raw, &request); err != nil {
+		t.Fatal(err)
+	}
+	plan := planPermissionRecognize(&request, core.HarnessKindClaude)
+	if plan == nil {
+		t.Fatal("not a plan permission request")
+	}
+	value, err := jsonvalue.Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Both bridges belong to one worker: one presence owner, one event queue.
+	spec := acpDriveSpec("plan-bridges", core.HarnessKindClaude, core.ExecutionPolicyUnconstrained, t.TempDir())
+	var deadRequested, deadResolved, liveRequested core.RuntimeEvent
+	synctest.Test(t, func(t *testing.T) {
+		events, rx := newRuntimeEventChannel(16)
+		// openReview starts a bridge and its first plan review, and returns
+		// what the worker does to the bridge on its way out.
+		openReview := func(bridgeID string) (core.RuntimeEvent, func() []core.RuntimeEvent) {
+			bridgeCtx, endBridge := context.WithCancel(t.Context())
+			pending := spec.OperatorAway.pendingForBridgeWithSource(spec.Verdict, spec.TurnContext)
+			d := &bridgeDriver{
+				spec: &spec, events: events.forBridge(), bridgeCtx: bridgeCtx, taskCtx: context.WithoutCancel(bridgeCtx),
+				pending: &pending, enforcement: sessionEnforcement(&spec), planSlot: &PlanImplementationSlot{},
+				bridgeElicitationID: bridgeID, permissionIDPrefix: core.ToolPermissionIDPrefix + bridgeID + "-",
+				nativeAgents: NewShared(NativeAgentRouter{}),
+			}
+			returned := make(chan struct{})
+			go func() {
+				defer close(returned)
+				_, _ = d.planReview(bridgeCtx, pending.approvalTurn(), &request, *plan, value)
+			}()
+			synctest.Wait()
+			queued := drainRuntimeEvents(rx)
+			if len(queued) != 1 {
+				t.Fatalf("bridge %s queued %#v; want its plan review", bridgeID, queued)
+			}
+			return queued[0], func() []core.RuntimeEvent {
+				endBridge()
+				pending.close()
+				<-returned
+				return drainRuntimeEvents(rx)
+			}
+		}
+		var retire func() []core.RuntimeEvent
+		deadRequested, retire = openReview("dead-bridge")
+		closed := retire()
+		if len(closed) != 1 {
+			t.Fatalf("the dead bridge queued %#v; want its review closed", closed)
+		}
+		deadResolved = closed[0]
+		liveRequested, retire = openReview("live-bridge")
+		retire()
+	})
+	durable, err := openRelay(t, t.TempDir(), "plan-bridges", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	relay := NewRelayCell(durable)
+	record := func(event core.RuntimeEvent) {
+		t.Helper()
+		if _, err := recordRuntimeEvent(relay, map[string]core.RelayCommand{}, event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The worker restarts the harness while the dead bridge's handler is
+	// still on its way to report the review closed.
+	record(deadRequested)
+	relay.Write(func(guard *DurableRelay) {
+		_, err = guard.RecordObservation(core.RelayObservationSessionRestarted{})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	record(liveRequested)
+	record(deadResolved)
+	live := liveRequested.(core.RuntimeEventElicitationRequested).Request.ID
+	if !core.IsPlanReviewID(live) {
+		t.Fatalf("%s is not a plan review ID", live)
+	}
+	open := RelayReadValue(relay, func(guard *DurableRelay) []string {
+		return slices.Collect(maps.Keys(guard.snapshot.PendingElicitations))
+	})
+	if !reflect.DeepEqual(open, []string{live}) {
+		t.Fatalf("open questions %v after the dead bridge closed %s; want the live bridge's %s",
+			open, deadResolved.(core.RuntimeEventElicitationResolved).ElicitationID, live)
+	}
 }

@@ -254,8 +254,8 @@ func TestGhLauncherReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.T) {
 	if err := writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{TokenFile: token}); err != nil {
 		t.Fatal(err)
 	}
-	invoke := func() string {
-		stdout, stderr, status := f.run(f.environment(), f.setup, launcherGh, "", "auth", "status")
+	invoke := func(mode string) string {
+		stdout, stderr, status := f.run(append(f.environment(), core.BranchPushGithubCredentialEnv+"="+mode), f.setup, launcherGh, "", "auth", "status")
 		if status != 0 {
 			t.Fatalf("gh failed (%d): %s", status, stderr)
 		}
@@ -273,15 +273,23 @@ func TestGhLauncherReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.T) {
 		} else if err := os.WriteFile(token, []byte(step.token+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if got := invoke(); got != step.want {
+		if got := invoke(""); got != step.want {
 			t.Fatalf("with token %q: got %q, want %q", step.token, got, step.want)
+		}
+	}
+	if err := os.WriteFile(token, []byte("old-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for mode, want := range map[string]string{"token": "stale-token|unset|unset", "target-login": "unset|unset|unset", "none": "unset|unset|" + filepath.Join(f.setup, "gh-without-credentials"), "unknown": "old-token|unset|unset"} {
+		if got := invoke(mode); got != want {
+			t.Errorf("%s: got %q, want %q", mode, got, want)
 		}
 	}
 	// A credential-free session has no token and its own empty configuration.
 	if err := writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{CredentialFree: true}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := invoke(), "unset|unset|"+filepath.Join(f.setup, "gh-without-credentials"); got != want {
+	if got, want := invoke("token"), "unset|unset|"+filepath.Join(f.setup, "gh-without-credentials"); got != want {
 		t.Fatalf("credential-free: got %q, want %q", got, want)
 	}
 }

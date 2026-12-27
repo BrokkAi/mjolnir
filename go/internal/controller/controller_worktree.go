@@ -35,14 +35,14 @@ import (
 // The notice a new session on template gets about the checkout it runs in:
 // the Windows one, or none. managedClone says whether this session will run in
 // a managed clone rather than the selected checkout.
-func directCheckoutNotice(template core.TargetTemplate, managedClone bool) (string, bool) {
+func directCheckoutNotice(template core.TargetTemplate, managedClone bool) (l10n.Message, bool) {
 	if !template.HostOS().IsWindows() {
-		return "", false
+		return l10n.Message{}, false
 	}
 	if managedClone && core.IsBareProjectTarget(template) {
-		return l10n.T("This Windows session runs in a managed clone, not in the selected checkout. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
+		return l10n.Msg("This Windows session runs in a managed clone, not in the selected checkout. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
 	}
-	return l10n.T("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
+	return l10n.Msg("This Windows session runs directly in the selected checkout, not in a managed clone. Mjolnir tools and project memory are available for supported harnesses. Codex receives mailbox messages at the end of a turn. The Git sandbox and gh approval rules are not yet available. Codex Git sandbox enforcement on Windows has not been verified."), true
 }
 
 // wantsManagedClone says whether a session in a committed checkout, on a
@@ -1112,16 +1112,37 @@ func sourceFetchLock(target core.ManagedWorktreeTarget, repository string) (*syn
 }
 
 // A Git command that contacts the remote, which must fail rather than wait
-// for credentials no one is present to give. Over SSH the far side has no
-// terminal, so Git cannot prompt there.
+// for credentials no one is present to give (unattendedOnManagedTarget).
 func managedNetworkGitCommand(executor core.CommandExecutor, class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) (core.CommandSpec, error) {
-	command := managedGitCommand(class, target, directory, args, purpose)
+	return unattendedOnManagedTarget(executor, target, managedGitCommand(class, target, directory, args, purpose))
+}
+
+// unattendedOnManagedTarget prepares command, Git that may reach a remote and
+// that targets.ManagedTargetCommand built for target, to run with no one
+// present: on this machine through core.UnattendedNetworkGit. Over SSH the
+// far side has no terminal, so Git cannot prompt there, and the command is
+// returned as built.
+func unattendedOnManagedTarget(executor core.CommandExecutor, target core.ManagedWorktreeTarget, command core.CommandSpec) (core.CommandSpec, error) {
 	if _, local := target.(core.ManagedWorktreeTargetLocal); local {
 		if err := core.UnattendedNetworkGit(&command, executor); err != nil {
 			return core.CommandSpec{}, err
 		}
 	}
 	return command, nil
+}
+
+// unattendedCloneOnManagedTarget is unattendedOnManagedTarget for a `git
+// clone`: on this machine SSH cannot ask a question
+// (core.UnattendedGitEnvironment), but the command gets no SSH command of
+// Mjolnir's. Git reads a clone's configuration in the repository the clone
+// creates, so a core.sshCommand that an includeIf.gitdir rule gives that
+// repository applies to the clone, and core.UnattendedNetworkGit's read before
+// the clone cannot see it.
+func unattendedCloneOnManagedTarget(target core.ManagedWorktreeTarget, command core.CommandSpec) core.CommandSpec {
+	if _, local := target.(core.ManagedWorktreeTargetLocal); local {
+		core.UnattendedGitEnvironment(&command)
+	}
+	return command
 }
 
 func managedGitCommand(class core.SshTrafficClass, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) core.CommandSpec {
@@ -2052,21 +2073,7 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 	for _, entry := range checkpoint.RunnerGitEnv {
 		environment = append(environment, entry)
 	}
-	// Git on this computer inherits an operator's command exactly; Git on
-	// a target receives it as text.
-	runsHere := local
-	if session, ok := e.location.(executorGitLocationSession); ok {
-		runsHere = session.backend.Kind == core.TargetsTargetLocatorLocalBare
-	}
-	if runsHere {
-		if sshCommand, ok := core.LocalGitSSHCommand(false); ok {
-			environment = append(environment, [2]string{"GIT_SSH_COMMAND", sshCommand})
-		}
-	} else {
-		sshCommand, err := core.RemoteGitSSHCommand()
-		if err != nil {
-			return checkpoint.GitOutput{}, err
-		}
+	if sshCommand, ok := core.LocalGitSSHCommand(false); ok {
 		environment = append(environment, [2]string{"GIT_SSH_COMMAND", sshCommand})
 	}
 	args := append([]string{"git", "-C", repository}, command.Arguments...)
@@ -2090,44 +2097,26 @@ func (e *executorGit[E]) Run(repository string, command *checkpoint.GitCommand) 
 			spec = spec.WithSensitiveStdin(slices.Clone(command.Stdin))
 		}
 	case executorGitLocationSession:
-		if location.backend.Kind == core.TargetsTargetLocatorLocalBare {
-			built, err := core.CommandOnLocator(
-				core.SshTrafficClassControl,
-				location.backend,
-				location.id,
-				args,
-				"inspect source checkout base",
-			)
-			if err != nil {
-				return checkpoint.GitOutput{}, err
-			}
-			if built.Env == nil {
-				built.Env = map[string]string{}
-			}
-			for _, entry := range environment {
-				built.Env[entry[0]] = entry[1]
-			}
-			spec = built
-		} else {
-			// Environment belongs to Git on the target, not to the local
-			// SSH/container transport process.
-			remote := []string{"env"}
-			for _, entry := range environment {
-				remote = append(remote, entry[0]+"="+entry[1])
-			}
-			remote = append(remote, args...)
-			built, err := core.CommandOnLocator(
-				core.SshTrafficClassControl,
-				location.backend,
-				location.id,
-				remote,
-				"inspect source checkout base",
-			)
-			if err != nil {
-				return checkpoint.GitOutput{}, err
-			}
-			spec = built
+		if location.backend.Kind != core.TargetsTargetLocatorLocalBare {
+			return checkpoint.GitOutput{}, errors.New("source checkout inspection requires a local bare session")
 		}
+		built, err := core.CommandOnLocator(
+			core.SshTrafficClassControl,
+			location.backend,
+			location.id,
+			args,
+			"inspect source checkout base",
+		)
+		if err != nil {
+			return checkpoint.GitOutput{}, err
+		}
+		if built.Env == nil {
+			built.Env = map[string]string{}
+		}
+		for _, entry := range environment {
+			built.Env[entry[0]] = entry[1]
+		}
+		spec = built
 	}
 	output, err := e.executor.Execute(&spec)
 	if err != nil {
@@ -3524,6 +3513,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 				"git",
 				[]string{"clone", "--no-checkout", "--", origin, staging},
 			).WithPurpose("seed independent managed clone from origin")
+			clone = unattendedCloneOnManagedTarget(checkout.Target, clone)
 			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
@@ -3547,7 +3537,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		}
 		published = true
 		if local {
-			if err := checkpoint.RepairWorkspaceSnapshot(git, *snapshot, checkout.WorktreeRoot); err != nil {
+			if err := checkpoint.RepairWorkspaceSnapshot(git, *snapshot, staging, checkout.WorktreeRoot); err != nil {
 				return nil, err
 			}
 		}
@@ -4005,6 +3995,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 				"git",
 				[]string{"clone", "--no-checkout", "--", origin, staging},
 			).WithPurpose("clone origin for legacy worktree resume")
+			clone = unattendedCloneOnManagedTarget(checkout.Target, clone)
 			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
 			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
 				return nil, err
@@ -4133,21 +4124,12 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 			return nil, err
 		}
 		movedToDestination = true
-		if len(repository.LinkedWorktrees) != 0 {
-			args := []string{"worktree", "repair"}
-			for _, nested := range repository.LinkedWorktrees {
-				args = append(args, core.Join(checkout.WorktreeRoot, nested.Metadata.Path))
-			}
-			repair := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				checkout.WorktreeRoot,
-				args,
-				"repair nested linked worktrees after publishing legacy managed clone",
-			)
-			if _, err := targets.ExecuteChecked(executor, repair); err != nil {
-				return nil, err
-			}
+		var paths []string
+		for _, nested := range repository.LinkedWorktrees {
+			paths = append(paths, nested.Metadata.Path)
+		}
+		if err := checkpoint.RelinkWorktrees(&git, checkout.WorktreeRoot, staging, checkout.WorktreeRoot, paths); err != nil {
+			return nil, err
 		}
 		return notices, nil
 	}

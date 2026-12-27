@@ -374,6 +374,9 @@ func TestRefusedStartupInputEndsItsStepAndIsNeverLost(t *testing.T) {
 	}
 }
 
+// Saving a failed or cancelled Move returns its prompts once and tells the
+// conversation once: a prompt that joined the draft gets the Move's notice, and
+// one saved as a detached draft gets only the detached draft's notice.
 func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 	const child = "MJ_TEST_STARTUP_MOVE_REFUSAL"
 	if _, ok := os.LookupEnv(child); !ok {
@@ -389,28 +392,94 @@ func TestAFailedMoveReturnsItsPromptsOnceBesideUnreadableSteps(t *testing.T) {
 	}
 	writer := InstallIsolatedTestWriter()
 	defer writer.Shutdown()
-	record := session("moving", "project")
-	record.DraftInput = core.ChatDraftPrefix + "broken"
-	dtOK(t, SaveSession(&record))
-	operation := moveTestOperation(&record)
-	origin, other := operation.OperationID, "another-move"
-	for _, step := range []struct{ id, json string }{
-		{"unreadable", `{"Prompt":{"text":"cut off`},
-		{"moved", string(dtMust(json.Marshal(StartupStepPrompt{Text: "for the destination", MoveOperationID: &origin})))},
-		{"other", string(dtMust(json.Marshal(StartupStepPrompt{Text: "for another Move", MoveOperationID: &other})))},
+	for _, test := range []struct {
+		id, draft string
+		phase     core.MovePhase
+		// notice is the one sentence the conversation is told, in French.
+		notice string
+	}{
+		{"failed", core.ChatDraftPrefix + "broken", core.MovePhaseFailed,
+			l10n.For("fr").F("A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.", "decode composer draft envelope: jsonvalue: not a JSON value serde_json accepts")},
+		{"cancelled", "", core.MovePhaseCancelled,
+			l10n.For("fr").T("A Move did not deliver your queued prompts; they were returned to your draft.")},
 	} {
-		dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: record.ID, CommandID: step.id, StepJSON: step.json}}))
-	}
-	operation.Phase = core.MovePhaseFailed
-	for range 2 {
-		dtOK(t, SaveMoveOperation(&operation))
-		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
-		saved := dtMust(ListAllDetachedDrafts())
-		if len(saved) != 1 || saved[0].Text != "for the destination" {
-			t.Fatalf("detached drafts = %+v, want the Move's prompt once", saved)
+		record := session(test.id, "project")
+		record.DraftInput = test.draft
+		dtOK(t, SaveSession(&record))
+		operation := moveTestOperation(&record)
+		operation.OperationID = "move-" + test.id
+		origin, other := operation.OperationID, "another-move"
+		for _, step := range []struct{ id, json string }{
+			{test.id + "-unreadable", `{"Prompt":{"text":"cut off`},
+			{test.id + "-moved", string(dtMust(json.Marshal(StartupStepPrompt{Text: "for the destination", MoveOperationID: &origin})))},
+			{test.id + "-other", string(dtMust(json.Marshal(StartupStepPrompt{Text: "for another Move", MoveOperationID: &other})))},
+		} {
+			dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: record.ID, CommandID: step.id, StepJSON: step.json}}))
 		}
+		operation.Phase = test.phase
+		// The Move's error is its raw diagnostic, which the conversation is
+		// never shown.
+		raw := "ssh: exit status 255: /var/lib/mjolnir/workers/" + test.id
+		operation.Error = &raw
+		for range 2 {
+			dtOK(t, SaveMoveOperation(&operation))
+			// Saving the failure already returned the prompt; nothing is left.
+			dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
+			var detached []string
+			for _, draft := range dtMust(ListAllDetachedDrafts()) {
+				if draft.SessionID != nil && *draft.SessionID == record.ID {
+					detached = append(detached, draft.Text)
+				}
+			}
+			saved := dtMust(LoadSessionRecord(record.ID))
+			if test.phase == core.MovePhaseFailed {
+				dtEqual(t, detached, []string{"for the destination"})
+			} else if len(detached) != 0 || !strings.Contains(saved.DraftInput, "for the destination") {
+				t.Fatalf("%s: detached drafts %q, draft %q, want the prompt in the draft", test.id, detached, saved.DraftInput)
+			}
+			var told []string
+			for _, notice := range dtMust(LoadSessionNotices(record.ID)) {
+				told = append(told, notice.Words.In(l10n.For("fr")))
+			}
+			dtEqual(t, told, []string{test.notice})
+		}
+		if test.phase != core.MovePhaseCancelled {
+			continue
+		}
+		first := dtMust(LoadSessionNotices(record.ID))
+		returnLate := func(id string) {
+			t.Helper()
+			step := string(dtMust(json.Marshal(StartupStepPrompt{Text: id, MoveOperationID: &origin})))
+			dtMust(EnqueueStartupDeliveries([]StartupDelivery{{SessionID: record.ID, CommandID: id, StepJSON: step}}))
+		}
+		// A prompt queued late for the same Move is returned by the lifecycle
+		// while the first line is still undelivered. It is its own return, told
+		// by its own line.
+		returnLate("late")
+		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
+		if saved := dtMust(LoadSessionRecord(record.ID)); !strings.Contains(saved.DraftInput, "late") {
+			t.Fatalf("draft %q, want the late prompt in it", saved.DraftInput)
+		}
+		both := dtMust(LoadSessionNotices(record.ID))
+		if len(both) != 2 || both[0].CommandID != first[0].CommandID || both[1].CommandID == first[0].CommandID || both[1].Words.In(l10n.For("fr")) != test.notice {
+			t.Fatalf("notices after the late return = %+v, want the first and one new %q", both, test.notice)
+		}
+		// Once those lines are recorded, a retry of the same Move that fails
+		// again is told again, under a new identity.
+		for _, notice := range both {
+			dtOK(t, DeleteSessionNotice(notice.CommandID))
+		}
+		returnLate("retry")
+		dtOK(t, SaveMoveOperation(&operation))
+		retold := dtMust(LoadSessionNotices(record.ID))
+		if len(retold) != 1 || retold[0].CommandID == both[0].CommandID || retold[0].CommandID == both[1].CommandID || retold[0].Words.In(l10n.For("fr")) != test.notice {
+			t.Fatalf("notices after the retry = %+v, want one new %q", retold, test.notice)
+		}
+		// A return with nothing left to return tells nothing.
+		dtOK(t, RefusePendingMoveStartupPrompts(record.ID, origin, "Move failed", l10n.Msg("%s", "Move failed")))
+		dtEqual(t, dtMust(LoadSessionNotices(record.ID)), retold)
 	}
-	dtEqual(t, startupTestRemaining(t), []string{"unreadable", "other"})
+	dtEqual(t, startupTestRemaining(t), []string{"failed-unreadable", "failed-other", "cancelled-unreadable", "cancelled-other"})
 }
 
 func TestMalformedSettledStepsDoNotStopStartupPruning(t *testing.T) {

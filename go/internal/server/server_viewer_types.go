@@ -135,6 +135,25 @@ func (r ViewerTurnReview) In(l l10n.Localizer) ViewerTurnReview {
 	return ViewerTurnReviewFromRuntime(&worded)
 }
 
+// drawn is the review as a browser draws it: SanitizeTerminalText removes
+// escape sequences and other draw controls from its status, its roles' labels
+// and its verdict's text, which a reviewing agent or its harness may have
+// written. IDs and states stay as received. r itself stays raw, because it
+// shares its roles and verdict with every reader.
+func (r ViewerTurnReview) drawn() ViewerTurnReview {
+	r.Status = core.SanitizeTerminalText(r.Status)
+	r.Roles = slices.Clone(r.Roles)
+	for i := range r.Roles {
+		r.Roles[i].Label = core.SanitizeTerminalText(r.Roles[i].Label)
+	}
+	if r.Verdict != nil {
+		verdict := *r.Verdict
+		verdict.Text = core.SanitizeTerminalText(verdict.Text)
+		r.Verdict = &verdict
+	}
+	return r
+}
+
 // ViewerReviewRole is one reviewing agent of a ViewerTurnReview. Rust:
 // deny_unknown_fields.
 type ViewerReviewRole struct {
@@ -364,6 +383,24 @@ type ViewerLaunchFailure struct {
 	Error *string `json:"error,omitempty" serde:"default"`
 }
 
+// launchFailuresDrawn is a copy of failures as a browser draws them: each
+// error, which a provisioning tool may have written, has its controls escaped
+// in place (core.VisibleReport). failures itself stays raw, because `mj wait`
+// reports the error as written. A nil list stays nil.
+func launchFailuresDrawn(failures []ViewerLaunchFailure) []ViewerLaunchFailure {
+	if failures == nil {
+		return nil
+	}
+	drawn := slices.Clone(failures)
+	for i := range drawn {
+		if text := drawn[i].Error; text != nil {
+			escaped := core.VisibleReport(*text)
+			drawn[i].Error = &escaped
+		}
+	}
+	return drawn
+}
+
 // ViewerKeptEnvironment is the size and attached directories of the
 // environment a sub-agent's Move keeps (ViewerSession.MoveKeepsTarget).
 type ViewerKeptEnvironment struct {
@@ -548,8 +585,11 @@ func ViewerSnapshotFromConfigRecords(
 			launchErrorWords = session.LastErrorWords()
 		}
 		var reviewUnavailable *string
+		var reviewUnavailableWords *l10n.Message
 		if reason, ok := session.ReviewUnavailable(); ok {
-			reviewUnavailable = &reason
+			english := reason.English()
+			reviewUnavailable = &english
+			reviewUnavailableWords = &reason
 		}
 		var executionEnforcement *core.ExecutionEnforcement
 		if enforcement, ok := session.ExecutionEnforcement(config); ok {
@@ -626,6 +666,7 @@ func ViewerSnapshotFromConfigRecords(
 			ReviewTrigger:             review.Trigger(),
 			ReviewCount:               len(review.Reviewers),
 			ReviewUnavailable:         reviewUnavailable,
+			ReviewUnavailableWords:    reviewUnavailableWords,
 			IncompatibleResumeTargets: internList(incompatibleIDs),
 			ResumeRefusals:            resumeRefusals,
 			CompatibleResumeTargets:   internList(compatibleIDs),
@@ -811,6 +852,10 @@ type ViewerSession struct {
 	// ReviewUnavailable is why review cannot run for this session, when it
 	// cannot.
 	ReviewUnavailable *string `json:"review_unavailable,omitempty" serde:"default"`
+	// ReviewUnavailableWords is ReviewUnavailable in pieces: each delivery
+	// words it in the language of the client it goes to (shownIn). Not on
+	// the wire.
+	ReviewUnavailableWords *l10n.Message `json:"-"`
 	// ContainerUpgradeSupported is the daemon's creation-settings comparison,
 	// also used by Restart itself.
 	ContainerUpgradeSupported bool `json:"container_upgrade_supported,omitempty" serde:"default"`
@@ -1565,38 +1610,64 @@ func clonePointer[T any](value *T) *T {
 }
 
 // shownIn is the session as a reader of l's language reads it: its pending
-// questions, its card's question, its review, its launch error and the failed
+// questions, its card's question, its review, why review is unavailable, its
+// launch error and the failed
 // Move's notice that repeats it when that error was made in pieces and, unless
 // summary, its preview are worded in l. A summary
 // row does not carry the preview, so it is not worded for one, and a row
 // that does not hold the entries Preview was made from has only Preview.
 // Every delivery of a row and every search over rows reads this one answer,
 // so a reader finds a session by the words they see.
+//
+// The browser draws that text as it is, and a browser shows an escape
+// sequence's payload and reorders text around a bidirectional control. So the
+// agent's text in the questions, the card's form and the review is drawn as
+// the terminal draws it (ElicitationRequest.Drawn, ViewerTurnReview.drawn),
+// and the launch error, a report whose exact characters matter, has its
+// controls escaped in place (core.VisibleReport); IDs and answers stay as
+// written.
 func (s *ViewerSession) shownIn(l l10n.Localizer, summary bool) ViewerSession {
 	shown := *s
-	shown.PendingElicitations = core.ElicitationsIn(s.PendingElicitations, l)
+	if requests := core.ElicitationsIn(s.PendingElicitations, l); requests != nil {
+		shown.PendingElicitations = make([]core.ElicitationRequest, len(requests))
+		for i := range requests {
+			shown.PendingElicitations[i] = requests[i].Drawn()
+		}
+	}
 	if !summary && s.PreviewEntries != nil {
 		shown.Preview = client.PreviewLines(s.PreviewEntries, l)
 	}
 	if card := s.NotificationCard; card != nil {
 		worded := card.In(l)
+		if worded.Form != nil {
+			// In copied the form, so its message is ours to replace.
+			worded.Form.Message = core.SanitizeTerminalText(worded.Form.Message)
+		}
 		shown.NotificationCard = &worded
 	}
 	if s.TurnReview != nil {
-		worded := s.TurnReview.In(l)
-		shown.TurnReview = &worded
+		drawn := s.TurnReview.In(l).drawn()
+		shown.TurnReview = &drawn
 	}
-	if s.LaunchError != nil && s.LaunchErrorWords != nil {
-		worded := s.LaunchErrorWords.In(l)
-		shown.LaunchError = &worded
+	if s.LaunchError != nil {
+		text := *s.LaunchError
+		if s.LaunchErrorWords != nil {
+			text = s.LaunchErrorWords.In(l)
+		}
+		drawn := core.VisibleReport(text)
+		shown.LaunchError = &drawn
+	}
+	if s.ReviewUnavailable != nil && s.ReviewUnavailableWords != nil {
+		worded := s.ReviewUnavailableWords.In(l)
+		shown.ReviewUnavailable = &worded
 	}
 	// The notice is the launch error the Move owns (WithPublicFailure), so
 	// the error's words word it. The recovery is copied: s is shared by
 	// every reader.
 	if recovery := s.MoveRecovery; recovery != nil && recovery.FailureNotice != nil {
 		copied := *recovery
-		worded := s.LaunchErrorWords.WordedAs(*recovery.FailureNotice, l)
-		copied.FailureNotice = &worded
+		drawn := core.VisibleReport(s.LaunchErrorWords.WordedAs(*recovery.FailureNotice, l))
+		copied.FailureNotice = &drawn
 		shown.MoveRecovery = &copied
 	}
 	return shown

@@ -556,9 +556,8 @@ func TestConcurrentReloadsNeverPublishAnotherConfigurationsCapacity(t *testing.T
 }
 
 // The poller measures a switched-off runtime's own storage only while a
-// session still runs there (#2949). It must see that session through the
-// daemon's own projection, which carries session records but no
-// environment-owner bindings.
+// session still runs there (#2949): the session brings its engine's storage
+// itself. It must see that session through the daemon's own projection.
 func TestASwitchedOffRuntimesStorageIsMeasuredOnlyWhileASessionRunsThere(t *testing.T) {
 	isolateTestStore(t)
 	config := capacityConfig(map[string]core.TargetTemplate{
@@ -586,6 +585,7 @@ func TestASwitchedOffRuntimesStorageIsMeasuredOnlyWhileASessionRunsThere(t *test
 		session.Target = core.TargetLocatorLocalDocker{ContainerID: "container"}
 		session.State = state
 		withOwner(fixture.state, func(owner *runtimeStateOwner) struct{} {
+			owner.controller().State.EnvironmentOwners.Insert(session.ID, session.ID)
 			owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
 				sessions.Insert(session.ID, session)
 				return nil

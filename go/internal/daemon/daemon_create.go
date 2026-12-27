@@ -157,7 +157,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		expectedHarness = core.CloneHarness(&primary.selected.SelectedHarness)
 	}
 	allowFallback := request.ProviderOfProfile != nil || (primary != nil && primary.selected.DelegationFallback)
-	registered, _, warning, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness, core.ContainerSizeOverride{})
+	registered, _, createNotices, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness, core.ContainerSizeOverride{})
 	if err != nil {
 		return client.RegisteredSession{}, err
 	}
@@ -176,11 +176,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 				registered.Session.LastProfile, primary.selected.Model, errorChainText(err)))
 		}
 	}
-	if warning != nil {
-		// The delegation and container-size warnings are still built as
-		// English sentences by the code that decides them.
-		placementNotices = append(placementNotices, l10n.Msg("%s", *warning))
-	}
+	placementNotices = append(placementNotices, createNotices...)
 	// A request for a worktree when available got none, because Mjolnir
 	// found no committed checkout. First, and short, so a one-line footer shows it.
 	if reason, plain := registered.Session.Project.PrimaryPlainDirectory(); request.ManagedWorktreeWhenAvailable && plain {
@@ -796,7 +792,7 @@ func (r *RuntimeState) startReviewerChild(ctx context.Context, child string) err
 	return err
 }
 
-func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind, allowFallback bool, sizeOverride core.ContainerSizeOverride) (client.RegisteredSession, *string, *string, error) {
+func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind, allowFallback bool, sizeOverride core.ContainerSizeOverride) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
 	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, allowFallback, expectedHarness, sizeOverride)
 }
 
@@ -814,10 +810,10 @@ type createLaunchInputs struct {
 // review and the oracle choice.
 type createRegistration struct {
 	registered   client.RegisteredSession
-	reviewNotice *string
+	reviewNotice *l10n.Message
 }
 
-func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride) (client.RegisteredSession, *string, *string, error) {
+func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
 	// Rust drops it with the failed future.
@@ -888,7 +884,7 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 	validation := profilecatalog.ValidateSessionSubagentPolicy(ctx, catalog, &config, request.ProfileID, &policy, request.OracleChoice)
 	validationTiming.End()
 	downgraded := false
-	var delegationNotice *string
+	var delegationNotice *l10n.Message
 	if validation != nil {
 		refusal, refused := core.RefusalOf(validation)
 		code, coded := refusal.Code()
@@ -901,9 +897,9 @@ func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request clie
 		if policy.IsNative() {
 			mode = "native"
 		}
-		notice := l10n.F("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal.Message())
+		notice := l10n.Msg("Mjolnir delegation is unavailable. Using sub-agent mode %s for this session. %s", mode, refusal)
 		if !kind.SupportsDelegationTools() {
-			notice = l10n.F("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
+			notice = l10n.Msg("Profile %s (%s) does not support Mjolnir delegation. Using sub-agent mode %s for this session.", request.ProfileID, kind.DisplayName(), mode)
 		}
 		// Where nobody set up Mjolnir delegation or asked for it, the
 		// harness's own mode is the ordinary default, and a notice would
@@ -1126,18 +1122,14 @@ prepareDestination:
 	registered := registration.registered
 	admissionTiming.SetSessionID(registered.Session.ID)
 	endAdmissionTiming()
-	var notices []string
-	for _, notice := range []*string{delegationNotice, containerAdmission.warning} {
+	var notices []l10n.Message
+	for _, notice := range []*l10n.Message{delegationNotice, containerAdmission.warning} {
 		if notice != nil {
 			notices = append(notices, *notice)
 		}
 	}
 	if !policy.UsesMjolnir() && (request.OracleChoice != nil || delegationNotice != nil) {
-		notices = append(notices, l10n.T("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."))
-	}
-	var warning *string
-	if joined := strings.Join(notices, "\n"); joined != "" {
-		warning = &joined
+		notices = append(notices, l10n.Msg("The oracle (ask_oracle) requires Mjolnir delegation and is inactive for this session."))
 	}
 	containerAdmission.Drop()
 	sessionID := registered.Session.ID
@@ -1158,7 +1150,7 @@ prepareDestination:
 	if err != nil {
 		return client.RegisteredSession{}, nil, nil, err
 	}
-	return registered, registration.reviewNotice, warning, nil
+	return registered, registration.reviewNotice, notices, nil
 }
 
 func recordedCreateIdentity(record *core.SessionRecord) (string, string) {
@@ -1830,7 +1822,16 @@ func (r *RuntimeState) waitCreateOutcome(ctx context.Context, sessionID string) 
 		case store.CreateEndFinished:
 			return createWaitFinished{}
 		case store.CreateEndFailed:
-			return createWaitFailed{value: errors.New(outcome.Message)}
+			var code string
+			if outcome.FailedLaunch {
+				code = core.CreateRecordKeptCode
+			}
+			if outcome.Final {
+				// The stored text is the refusal's, so a client offers no
+				// retry and says to follow it.
+				return createWaitFailed{value: core.RefusalPrecondition(outcome.Message).Final(), code: code}
+			}
+			return createWaitFailed{value: errors.New(outcome.Message), code: code}
 		case store.CreateEndUnfinished:
 		}
 		waitStarted := time.Now()
@@ -1891,6 +1892,12 @@ type createWaitFinished struct{}
 
 type createWaitFailed struct {
 	value error
+	// code is core.CreateRecordKeptCode when the session record is a create
+	// that failed before it launched; empty when the record is gone, shows a
+	// failure that came later, or could not be read.
+	// Only the terminal route answers it: the phone publishes a refusal's
+	// text, and a kept record's text is a raw error.
+	code string
 }
 
 func (createWaitFinished) isCreateWait() {}

@@ -39,7 +39,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 	if err := store.SaveSession(session); err != nil {
 		t.Fatal(err)
 	}
-	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: session.Target, LaunchRoot: root, LaunchLocator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}}
+	plan := sessiontypes.WorkerRecoveryPlan{SourceTarget: session.Target, Storage: core.SessionStoragePathsOf(session.Target, id, "", nil), LaunchRoot: root, LaunchLocator: core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare, WorkerRoot: root}}
 	ctx := context.Background()
 	tokenPath := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenPath, []byte("test-token"), 0600); err != nil {
@@ -94,7 +94,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				}()
 			}
 			if tc.full {
-				paths := core.SessionStoragePathsOf(plan.SourceTarget, id, nil)
+				paths := plan.Storage
 				targets.ObserveNoSpaceOn(paths.Host, paths.All(), "No space left on device", uint64(time.Now().Unix()-60))
 				defer targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(paths.Host, 40<<30, 40<<30)}, uint64(time.Now().Unix())+1)
 			}
@@ -203,7 +203,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				if installed {
 					t.Fatal("credentials installed while storage was full")
 				}
-				paths := core.SessionStoragePathsOf(plan.SourceTarget, id, nil)
+				paths := core.SessionStoragePathsOf(plan.SourceTarget, id, "", nil)
 				targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(paths.Host, 40<<30, 40<<30)}, uint64(time.Now().Unix())+1)
 				run(func(ctx context.Context) error {
 					outcome, err := resumeRecoveryLaunch(ctx, &plan, id, executor, tc.live, nil)

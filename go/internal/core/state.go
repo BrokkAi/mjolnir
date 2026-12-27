@@ -2893,6 +2893,27 @@ func (c *SessionBuildCache) MountedTargetRoot() (string, bool) {
 	return *c.TargetRoot, true
 }
 
+// NitroBuildCacheHostPrefix begins the Host of a cache a Nitro session keeps
+// on its guest's root disk, which no host directory backs.
+const NitroBuildCacheHostPrefix = "nitro:"
+
+// HostPaths is where the cache lives on its container host: the directory,
+// and the target root when it has a mount of its own. Empty for a Nitro
+// guest's cache.
+func (c *SessionBuildCache) HostPaths() []string {
+	if strings.HasPrefix(c.Host, NitroBuildCacheHostPrefix) {
+		return nil
+	}
+	paths := []string{}
+	if c.Directory != "" {
+		paths = append(paths, c.Directory)
+	}
+	if root, ok := c.MountedTargetRoot(); ok {
+		paths = append(paths, root)
+	}
+	return paths
+}
+
 // ArchiveSpacePreview is how much disk Mjolnir's own copies of sessions use,
 // and how much an archive_after_days value would free. Settings shows this
 // on the SessionWiki page so the effect of a value is visible before it is
@@ -3320,6 +3341,11 @@ type SessionRecord struct {
 	// FailureGeneration is the database-owned failure occurrence; omitted
 	// from portable session formats.
 	FailureGeneration uint64 `json:"-"`
+	// PlacementLoss records that the session's managed target was confirmed
+	// missing (SessionFailureTargetMissing), the only loss the store keeps.
+	// Database-owned and omitted from portable formats. The store clears it
+	// when the session releases that target or a worker returns.
+	PlacementLoss SessionFailureKind `json:"-"`
 	// DecisionsEpoch fences snapshots from before a decision discard.
 	DecisionsEpoch uint64 `json:"-"`
 	// DismissedFailure is the database-owned dismissal receipt.
@@ -3412,13 +3438,44 @@ func (r *SessionRecord) HasPollableTarget() bool {
 }
 
 // HasLiveCheckout reports whether the session's checkout can be read on its
-// target. A stopped session can keep its locator while cleanup of its target
-// is deferred, but its checkpoint is then the only copy of its work, so it has
-// no live checkout. Every reader of a session's checkout asks here: patch and
-// bundle exports of a session without one read its checkpoint, and diffs,
-// file reads and branch pushes are refused.
+// target. Only an active session has one, and not a failed one whose target
+// was confirmed missing: it keeps its locator for Resume repair and Destroy.
+// A stopped session can keep its locator while cleanup of its target is
+// deferred, and a lost one keeps the locator of a host that was removed or a
+// target that is gone; neither target holds a checkout this session may
+// still read. Every reader of a session's checkout asks here: patch and
+// bundle exports of a session without one read its checkpoint, unless the
+// target may still hold a checkout no verified recovery copy covers
+// (controller.Controller.StoppedCheckoutKept); diffs, file reads, branch
+// pushes, git status and the export layout are refused; the dashboard offers
+// and probes accordingly.
 func (r *SessionRecord) HasLiveCheckout() bool {
-	return r.Target != nil && r.State != SessionStateStopped
+	return r.Target != nil && r.State.IsActive() && r.PlacementLoss == ""
+}
+
+// KeptCheckoutRefusal is the refusal of an export or checkout read of a
+// stopped session whose target may still hold a checkout that no verified
+// recovery copy covers (controller.Controller.StoppedCheckoutKept). It names
+// the target, the remote host recorded for the checkout's storage and, for a
+// container or instance, the resource, so the person can copy the work out
+// before Destroy removes it, even when the target's configuration has
+// changed since. It names no paths, like every export refusal.
+func (r *SessionRecord) KeptCheckoutRefusal() Refusal {
+	resource := RecoveryResource(r.Target)
+	host := ""
+	if LocatorNeedsConnection(r.Target) {
+		host = SessionStorageHost(r.Target, r.ID)
+	}
+	switch {
+	case resource != "" && host != "":
+		return RefusalPreconditionf("Session %s's checkout in %s on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, host, r.TargetTemplateID)
+	case resource != "":
+		return RefusalPreconditionf("Session %s's checkout in %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, resource, r.TargetTemplateID)
+	case host != "":
+		return RefusalPreconditionf("Session %s's checkout on host %s, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, host, r.TargetTemplateID)
+	default:
+		return RefusalPreconditionf("Session %s's checkout, retained by its stopped target %s, may hold the only complete copy of its work, because no verified recovery copy covers it. Mjolnir cannot read, export or resume that checkout. Copy the work out of it on the target before you destroy the session, which can delete it.", r.ID, r.TargetTemplateID)
+	}
 }
 
 // BorrowedRecoveryRefusal is why a sub-agent that works in another session's
@@ -3986,6 +4043,11 @@ const (
 	// SessionFailureDeferredCleanup: a target cleanup that ran after the
 	// session quiesced failed. Not public: its text is a raw error.
 	SessionFailureDeferredCleanup SessionFailureKind = "deferred_cleanup"
+	// SessionFailureDeferredCleanupKeptCheckout: a deferred target cleanup
+	// kept the checkout because no verified recovery copy covers it. The
+	// cleanup is not retried at startup while that holds. Not public: its
+	// text is a raw error.
+	SessionFailureDeferredCleanupKeptCheckout SessionFailureKind = "deferred_cleanup_kept_checkout"
 	// Only physical loss permits automatic disposal of a retained remote target.
 	SessionFailureTargetMissing SessionFailureKind = "target_missing"
 	SessionFailureHostRemoved   SessionFailureKind = "host_removed"
@@ -4000,6 +4062,13 @@ const (
 	SessionFailureFinalLaunch SessionFailureKind = "final_launch"
 )
 
+// CreateRecordKeptCode is the code of a create wait's answer whose session
+// record, read in the same snapshot, is a create that failed before it
+// launched: the failed session is left, to retry or remove. An answer without
+// it says nothing about how the create ended: the session may be gone, or may
+// have launched and failed later.
+const CreateRecordKeptCode = "create_record_kept"
+
 // Public is whether the failure's text is a sentence the controller
 // composed for the person, safe to publish whatever state the session is in.
 func (k SessionFailureKind) Public() bool {
@@ -4007,7 +4076,7 @@ func (k SessionFailureKind) Public() bool {
 	case SessionFailureClose, SessionFailureRestart, SessionFailureMove,
 		SessionFailureContainerUpgrade, SessionFailureDestruction:
 		return true
-	case SessionFailureDeferredCleanup, SessionFailureTargetMissing, SessionFailureHostRemoved,
+	case SessionFailureDeferredCleanup, SessionFailureDeferredCleanupKeptCheckout, SessionFailureTargetMissing, SessionFailureHostRemoved,
 		SessionFailureArchiveRecovery, SessionFailureFinalLaunch:
 		return false
 	}
@@ -4027,7 +4096,7 @@ func (k SessionFailureKind) PrefixWords() l10n.Message {
 		return l10n.Msg(ContainerUpgradeFailurePrefix)
 	case SessionFailureDestruction:
 		return l10n.Msg(DestructionFailurePrefix)
-	case SessionFailureDeferredCleanup, SessionFailureTargetMissing, SessionFailureHostRemoved,
+	case SessionFailureDeferredCleanup, SessionFailureDeferredCleanupKeptCheckout, SessionFailureTargetMissing, SessionFailureHostRemoved,
 		SessionFailureArchiveRecovery, SessionFailureFinalLaunch:
 		// Not published: its text is a raw error, with no sentence to begin.
 		return l10n.Message{}
@@ -4193,12 +4262,13 @@ func (r *SessionRecord) IsCleanlyStopped() bool {
 }
 
 // ReviewUnavailable is why review cannot run for this session, when it
-// cannot: it was accepted without a committed Git checkout.
-func (r *SessionRecord) ReviewUnavailable() (string, bool) {
+// cannot: it was accepted without a committed Git checkout. The record
+// stores only the reason, so each reader words it in its own language.
+func (r *SessionRecord) ReviewUnavailable() (l10n.Message, bool) {
 	if reason, ok := r.Project.PrimaryPlainDirectory(); ok {
 		return PlainDirectoryReviewOff(reason), true
 	}
-	return "", false
+	return l10n.Message{}, false
 }
 
 // RecordCheckout is SessionRecord::checkout (renamed: the record has a
@@ -4586,6 +4656,40 @@ func (r *SessionRecord) ProjectBundle(config *Config) *ProjectBundle {
 	return nil
 }
 
+// AttachedDirectories returns the directories the session's agent opens.
+// A Nitro session keeps its saved directories on the record and in its applied
+// settings for a later Move, but its sandbox opens none. The environment the
+// session has decides, as for SessionContainerPlacement: its target, then its
+// recorded target access, and only then its configured target, which can have
+// been edited or removed since.
+func (r *SessionRecord) AttachedDirectories(config *Config) []AdditionalMount {
+	mounts := AppliedContainerSettingsOf(r).AdditionalMounts
+	if len(mounts) == 0 {
+		return nil
+	}
+	if r.Target != nil {
+		if _, nitro := r.Target.(TargetLocatorSshNitro); nitro {
+			return nil
+		}
+		return mounts
+	}
+	if runtime := r.TargetRuntime; runtime != nil && runtime.Kind != "" {
+		switch runtime.Kind {
+		case TargetTemplateSshNitro{}.KindName(), TargetTemplateLocalBare{}.KindName(), TargetTemplateSshBare{}.KindName():
+			return nil
+		}
+		return mounts
+	}
+	var target TargetTemplate
+	if config != nil {
+		target = config.Targets[r.TargetTemplateID]
+	}
+	if !AttachesDirectories(target, true) {
+		return nil
+	}
+	return mounts
+}
+
 // WorkspaceRoots is the workspace the session's agent opens, in the terms
 // WorkspaceLaunchRefusal reads: its bundle, nil when checkout works in a
 // folder, and whether directories are attached. A session that borrows
@@ -4596,7 +4700,7 @@ func (r *SessionRecord) WorkspaceRoots(checkout Checkout, config *Config) (*Proj
 	if borrowed, ok := checkout.(CheckoutBorrowed); ok && borrowed.OwnerRecord != nil {
 		owner = borrowed.OwnerRecord
 	}
-	return sessionWorkspaceBundle(owner, checkout, config), len(AppliedContainerSettingsOf(owner).AdditionalMounts) != 0
+	return sessionWorkspaceBundle(owner, checkout, config), len(owner.AttachedDirectories(config)) != 0
 }
 
 // CompareByCreation orders two sessions the way the session list's sequence
@@ -5234,6 +5338,19 @@ func (s *StateState) MoveKeepsTarget(sessionID string) bool {
 	return ok && !(child.Orchestrator && s.ownsEnvironmentKnown(sessionID))
 }
 
+// MoveInheritedSettings is what a Move of session keeps where its request
+// names no size or no attached directories. A session that must stay on its
+// target (MoveKeepsTarget) moves only in place, so it keeps the environment it
+// runs in; the settings its record saves are for a later container, and an
+// in-place Move leaves them saved. Any other session takes its saved
+// settings, which a Move that provisions applies.
+func (s *StateState) MoveInheritedSettings(session *SessionRecord) AppliedContainerSettings {
+	if s.MoveKeepsTarget(session.ID) {
+		return AppliedContainerSettingsOf(session)
+	}
+	return AppliedContainerSettings{ResourceAllocation: session.ResourceAllocation, AdditionalMounts: session.AdditionalMounts}
+}
+
 // ownsEnvironmentKnown is `owns_environment(id) == Some(true)`.
 func (s *StateState) ownsEnvironmentKnown(sessionID string) bool {
 	owns, known := s.OwnsEnvironment(sessionID)
@@ -5421,6 +5538,17 @@ func (s *StateState) ValidateSessionConfiguration(session *SessionRecord, config
 	return nil
 }
 
+// CopyEnvironmentOf copies into s sessionID's environment binding from source
+// and the record of the session that owns the environment, so Checkout
+// resolves for sessionID in s. It copies nothing for a session source has no
+// binding for.
+func (s *StateState) CopyEnvironmentOf(source *StateState, sessionID string) {
+	if ownerID, ok := source.EnvironmentOwnerID(sessionID); ok {
+		s.EnvironmentOwners.CopyEntry(source.EnvironmentOwners, sessionID, true)
+		s.Sessions.CopyEntry(source.Sessions, ownerID, true)
+	}
+}
+
 // WorkspaceOwner is the record holding the physical checkout and workspace
 // history.
 func (s *StateState) WorkspaceOwner(sessionID string) (*SessionRecord, error) {
@@ -5440,10 +5568,19 @@ func (s *StateState) WorkspaceOwner(sessionID string) (*SessionRecord, error) {
 // or its short id when it has no title or its record is gone (launch
 // findings B-3, R5-5 and R8-3).
 func (s *StateState) SessionNoticeName(sessionID string) string {
-	if session := s.Sessions.GetShared(sessionID); session != nil && !session.IsNamedByID() {
-		return session.ListedTitle()
+	if session := s.Sessions.GetShared(sessionID); session != nil {
+		return session.NoticeName()
 	}
 	return ShortID(sessionID)
+}
+
+// NoticeName is how a notice names the session: its title, or its short ID
+// while it is named by its ID.
+func (session *SessionRecord) NoticeName() string {
+	if session.IsNamedByID() {
+		return ShortID(session.ID)
+	}
+	return session.ListedTitle()
 }
 
 // ProjectIdentitySession uses the physical owner's project for display,
@@ -6029,16 +6166,16 @@ type RecoveryCandidate struct {
 	// IgnoredWorkspace is the workspace the worker's files record when it is
 	// not a safe one for this session. The scan turns it into a warning.
 	IgnoredWorkspace *string `json:"-"`
-	// OwnershipUnread is why the scan could not read the worker's ownership
-	// marker, nil when it read one or the target answered that there is none.
-	// A worker whose marker is unread is listed without it, with a warning,
-	// and cannot be adopted: the marker holds settings no flag replaces.
-	OwnershipUnread error `json:"-"`
+	// Unread is the record of the worker that the scan could not read, nil
+	// when it read every record adoption needs. Such a worker is listed with
+	// a warning and cannot be adopted (#3052, #3117, #3116). Ownership is nil
+	// when the record is the ownership marker, and set when it is peer.json.
+	Unread *RecoveryUnread `json:"unread,omitempty"`
 	// GuessedWorkspace is Locator's workspace when a bare SSH worker recorded
 	// no usable one and it was derived from its target's current
 	// workspace_prefix, else empty. That setting can differ from the one the
 	// session was created with, and closing the adopted session removes only
-	// the derived path.
+	// the derived path. Destroying the worker removes no files there.
 	GuessedWorkspace string `json:"guessed_workspace,omitempty"`
 	// OtherTargets is the other configured targets that reach the worker, when
 	// a full scan could not list it under the one that created it. Its marker
@@ -6046,6 +6183,31 @@ type RecoveryCandidate struct {
 	// only the first.
 	OtherTargets []string `json:"other_targets,omitempty"`
 }
+
+// RecoveryUnread is a worker record that a recovery scan could not read.
+type RecoveryUnread struct {
+	Record RecoveryRecord `json:"record"`
+	// Reason is Cause in the language of the reader of the daemon's answer,
+	// which OrphanScan.In words. Empty before that.
+	Reason string `json:"reason"`
+	// Cause is why the record could not be read or used.
+	Cause error `json:"-"`
+}
+
+// RecoveryRecord names a worker record that recovery reads.
+type RecoveryRecord string
+
+const (
+	// RecoveryRecordOwnership is the worker's ownership marker,
+	// ownership.json. It holds settings no flag replaces. The target
+	// answered neither that the worker has one nor that it has none.
+	RecoveryRecordOwnership RecoveryRecord = "ownership"
+	// RecoveryRecordWorkspace is a bare SSH worker's peer.json, which records
+	// its workspace. It is there but could not be read or used, so recovery
+	// does not replace the recorded workspace with a guess. The ownership
+	// marker was read.
+	RecoveryRecordWorkspace RecoveryRecord = "workspace"
+)
 
 // Resource is the name of the container, or the ID of the EC2 instance, that
 // the worker runs in. It tells a session's workers on one target apart. A bare

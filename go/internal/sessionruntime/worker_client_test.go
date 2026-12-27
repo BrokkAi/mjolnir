@@ -1173,18 +1173,32 @@ func TestSlopcopLoginSyncConvergesCurrentWorkersAndNeverAsksOlderOnes(t *testing
 	}
 }
 
-func TestAnUnsupportedMethodAnswerStillReadsAsMissingSkillsSync(t *testing.T) {
-	// Workers that predate skills sync answer the unknown method with an
-	// `InvalidRequest` rejection, and so does a current worker's structured
-	// unsupported-method response. Both must skip the session quietly.
-	response := core.UnsupportedRelayMethodResponse("relay-1", core.RelayProtocolVersion, "skills_state")
-	encoded, err := core.SerdeJSON(response)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = DecodeRelayResponse(string(encoded), "relay-1", core.RelayProtocolVersion)
-	if err == nil || !SyncMethodUnsupported(err) {
-		t.Fatalf("%v", err)
+func TestAnUnsupportedMethodAnswerReadsAsMissingSyncOnlyOnOlderWorkers(t *testing.T) {
+	// Workers that predate a sync method answer it with an `InvalidRequest`
+	// rejection, and so does a worker's failed read. Only the protocol version
+	// tells them apart (#3217).
+	for _, test := range []struct {
+		method    string
+		knownFrom uint32
+	}{
+		{"skills_state", skillsSyncKnownProtocol},
+		{"github_token_state", githubTokenSyncKnownProtocol},
+	} {
+		for _, version := range []uint32{test.knownFrom - 1, test.knownFrom, core.RelayProtocolVersion} {
+			response := core.UnsupportedRelayMethodResponse("relay-1", version, test.method)
+			encoded, err := core.SerdeJSON(response)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = DecodeRelayResponse(string(encoded), "relay-1", version)
+			if err == nil {
+				t.Fatalf("%s at protocol %d: no rejection", test.method, version)
+			}
+			relay := &RelayClient{protocolVersion: version}
+			if got, want := syncMethodUnsupported(relay, test.knownFrom, err), version < test.knownFrom; got != want {
+				t.Errorf("%s at protocol %d: unsupported = %v, want %v (%v)", test.method, version, got, want, err)
+			}
+		}
 	}
 }
 
@@ -6553,9 +6567,10 @@ func promptBlocksOf(image *core.AttachmentRef, file *core.FileAttachmentRef) (ac
 	return imageBlock, fileBlock
 }
 
-func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
-	// Short: the test dials the worker's control socket here by its full path.
-	root := core.ShortTempDir(t)
+// realWorkerClient starts a real worker over root and returns a relay client
+// connected to its control socket. The worker stops when the test ends.
+func realWorkerClient(t *testing.T, root string) *RelayClient {
+	t.Helper()
 	durable, err := worker.DurableRelayOpen(root, SessionID, "test")
 	if err != nil {
 		t.Fatal(err)
@@ -6581,14 +6596,14 @@ func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
 	daemon := make(chan error, 1)
 	go func() { daemon <- worker.RunDaemon(daemonCtx, root, config) }()
 	exited := false
-	defer func() {
+	t.Cleanup(func() {
 		stopDaemon()
 		if !exited {
 			if err := <-daemon; err != nil {
 				t.Errorf("real worker: %v", err)
 			}
 		}
-	}()
+	})
 	var stream net.Conn
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -6615,6 +6630,13 @@ func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
 	client.input = stream
 	client.output = bufio.NewReader(stream)
 	client.outputCloser = stream
+	t.Cleanup(client.Close)
+	return client
+}
+
+func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
+	// Short: the test dials the worker's control socket here by its full path.
+	client := realWorkerClient(t, core.ShortTempDir(t))
 	ctx := context.Background()
 	replies, err := client.CallMany(ctx, []core.RelayRequest{core.RelayRequestStatus{}, core.RelayRequestHistoryRequests{}})
 	if err != nil {
@@ -6634,7 +6656,6 @@ func TestCallManyReadsRealWorkerUnixServerInOrder(t *testing.T) {
 	if _, err := client.Status(ctx); err != nil {
 		t.Fatal(err)
 	}
-	client.Close()
 }
 
 func TestPipelineDrainsRepliesWhileFeedingMoreThanPipeCapacity(t *testing.T) {
@@ -7829,4 +7850,137 @@ func TestOrdinaryLiveSyncRendezvousBeforePublish(t *testing.T) {
 	}
 	projection.Close()
 	<-responder
+}
+
+// A sync pass that resolved the previous GitHub token must not deliver it
+// after a branch push resolved and delivered the new one (#2783): both take
+// the session's delivery turn, so the push resolves after the pass delivers.
+func TestCredentialSyncCannotOverwriteAPushWithAnOlderGithubToken(t *testing.T) {
+	const script = `
+import base64, hashlib, json, pathlib, sys, time
+session, directory, skills = sys.argv[1:]
+root = pathlib.Path(directory)
+copy = root / "github-token"
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request["request"]["method"]
+    (root / "ready").touch()
+    while not (root / "release").exists():
+        time.sleep(.005)
+    if method == "hello":
+        payload = {"type":"hello", "data":{"negotiated":1,"relay_version":"github-test","session_id":session}}
+    elif method == "skills_state":
+        payload = {"type":"skills_state","data":{"present":False,"fingerprint":skills}}
+    elif method in ("github_token_state", "install_github_token"):
+        if method == "install_github_token":
+            copy.write_bytes(base64.b64decode(request["request"]["params"]["data"]))
+        payload = {"type":"github_token_state","data":{"present":copy.exists(),
+            "fingerprint":hashlib.sha256(copy.read_bytes()).hexdigest() if copy.exists() else ""}}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({"request_id":request["request_id"], "protocol_version":1,
+                      "result":"ok","payload":payload}), flush=True)
+`
+	ctx := t.Context()
+	dir := t.TempDir()
+	var skills core.SkillsArchive
+	source := filepath.Join(dir, "source")
+	installed := filepath.Join(dir, "github-token")
+	mustWrite(t, source, "old")
+	github := core.DefaultGithubConfig()
+	github.SessionTokenPath = &source
+	targets := []core.CredentialSyncTarget{{
+		SessionID: SessionID, ProfileID: "codex", Harness: core.HarnessKindCodex,
+		ProfileHome: dir, SkillSources: core.SkillSourcesForHome(dir), SkillsScope: core.SkillsScopeIsolated,
+		SkipsLoginFileSync: true, SyncGithubToken: true, Github: github,
+		Spec: core.NewCommandSpec(core.TestPython(), []string{"-u", "-c", script, SessionID, dir, skills.Fingerprint()}).WithPurpose("GitHub delivery order test"),
+	}}
+	registry := &DeliveryRegistry{}
+	profile := NewProfileLogin(nil, registry)
+	pass := make(chan []core.CredentialSyncOutcome, 1)
+	go func() {
+		pass <- reconcileProfileObserved(ctx, directAccess(), passTargets{targets: targets, publication: core.TargetPublicationUnpublished(slices.Clone(targets))}, nil, unknownSlopcopLogin, syncLog{}, profile, nil)
+	}()
+	// The pass has resolved old by the time it contacts the worker.
+	poll := time.NewTicker(5 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "ready")); err == nil {
+			break
+		}
+		select {
+		case result := <-pass:
+			t.Fatalf("pass ended before reaching relay: %+v", result)
+		case <-poll.C:
+		}
+	}
+	replacement := filepath.Join(dir, "replacement")
+	mustWrite(t, replacement, "new")
+	var mu sync.Mutex
+	var sourceRead bool
+	readSource := func() (core.GithubConfig, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		sourceRead = true
+		return github, nil
+	}
+	var previous string
+	deliver := func(_ context.Context, token *string) error {
+		data, err := os.ReadFile(installed)
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		previous = string(data)
+		return os.WriteFile(installed, []byte(*token), 0600)
+	}
+	pushed := make(chan struct{})
+	var pushErr error
+	go func() {
+		defer close(pushed)
+		pushErr = registry.DeliverGithubToken(ctx, SessionID, readSource, deliver)
+	}()
+	// Release the pass only once the push has queued or bypassed its turn.
+waiting:
+	for {
+		registry.deliveries.mu.Lock()
+		lock := registry.deliveries.locks[SessionID]
+		queued := lock != nil && lock.refs == 2
+		registry.deliveries.mu.Unlock()
+		if queued {
+			break
+		}
+		select {
+		case <-pushed:
+			break waiting
+		case <-poll.C:
+		}
+	}
+	// Change only the settings while the push waits. The original file still contains old.
+	mu.Lock()
+	if sourceRead {
+		t.Error("push read the settings before the sync pass released its turn")
+	}
+	github.SessionTokenPath = &replacement
+	mu.Unlock()
+	mustWrite(t, filepath.Join(dir, "release"), "")
+	outcomes := <-pass
+	<-pushed
+	if pushErr != nil {
+		t.Error(pushErr)
+	}
+	if len(outcomes) != 1 {
+		t.Fatalf("pass outcomes: %+v", outcomes)
+	}
+	if outcomes[0].Failure != nil {
+		t.Error(*outcomes[0].Failure)
+	}
+	if failure, ok := outcomes[0].FailureText(); ok {
+		t.Error(failure)
+	}
+	if previous != "old" {
+		t.Errorf("push found %q, want sync to have delivered old", previous)
+	}
+	if got, err := os.ReadFile(installed); err != nil || string(got) != "new" {
+		t.Errorf("final session token = %q (%v), want new", got, err)
+	}
 }

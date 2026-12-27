@@ -39,20 +39,27 @@ func rustStrLines(text string) []string {
 	return lines
 }
 
-// networkGitRunners are the two ways Rust's `initialize_workspace` and
+// networkGitRunners are the ways Rust's `initialize_workspace` and
 // `verify_history_cutoff_workspace` run Git in one repository directory:
 // `git` returns the raw output, `checked` insists on status 0 and returns the
-// trimmed standard output.
-func networkGitRunners(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID string, directory string, class core.SshTrafficClass, purpose string) (func([]string) (core.CommandOutput, error), func([]string) (string, error)) {
-	git := func(arguments []string) (core.CommandOutput, error) {
+// trimmed standard output, and `network` is `checked` for a command that may
+// reach the remote. Git on this machine (a local bare session) runs that one
+// through core.UnattendedNetworkGit; on a target it has no terminal.
+func networkGitRunners(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID string, directory string, class core.SshTrafficClass, purpose string) (git func([]string) (core.CommandOutput, error), checked, network func([]string) (string, error)) {
+	run := func(arguments []string, reachesRemote bool) (core.CommandOutput, error) {
 		command, err := workspaceGitCommand(class, backend, sessionID, directory, gitArgv(directory, arguments), purpose)
 		if err != nil {
 			return core.CommandOutput{}, err
 		}
+		if reachesRemote && backend.Kind == core.TargetsTargetLocatorLocalBare {
+			if err := core.UnattendedNetworkGit(&command, executor); err != nil {
+				return core.CommandOutput{}, err
+			}
+		}
 		return executor.Execute(&command)
 	}
-	checked := func(arguments []string) (string, error) {
-		output, err := git(arguments)
+	runChecked := func(arguments []string, reachesRemote bool) (string, error) {
+		output, err := run(arguments, reachesRemote)
 		if err != nil {
 			return "", err
 		}
@@ -65,7 +72,10 @@ func networkGitRunners(executor core.CommandExecutor, backend *core.TargetsTarge
 		}
 		return strings.TrimSpace(stdout), nil
 	}
-	return git, checked
+	git = func(arguments []string) (core.CommandOutput, error) { return run(arguments, false) }
+	checked = func(arguments []string) (string, error) { return runChecked(arguments, false) }
+	network = func(arguments []string) (string, error) { return runChecked(arguments, true) }
+	return git, checked, network
 }
 
 // Restores and retained profile switches share the launch cutoff policy.
@@ -105,7 +115,7 @@ func (c *Controller) verifyHistoryCutoffWorkspace(sessionID string, backend *cor
 	if projectDirectory, ok := session.RecordCheckout().ProjectDirectory(); ok {
 		directory = projectDirectory
 	}
-	_, checked := networkGitRunners(executor, backend, sessionID, directory, core.SshTrafficClassControl, "verify workspace history cutoff")
+	_, checked, _ := networkGitRunners(executor, backend, sessionID, directory, core.SshTrafficClassControl, "verify workspace history cutoff")
 	base := cutoff.Head
 	if cutoff.Base != nil {
 		base = *cutoff.Base
@@ -198,7 +208,7 @@ func (c *Controller) initializeNetworkWorkspaces(ctx context.Context, sessionID 
 }
 
 func initializeWorkspace(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID string, directory string, launchBase *string, launchBranch *string, checkout *core.ExactCheckout) error {
-	git, checked := networkGitRunners(executor, backend, sessionID, directory, core.SshTrafficClassBulk, initializeFreshWorkspacePurpose)
+	git, checked, network := networkGitRunners(executor, backend, sessionID, directory, core.SshTrafficClassBulk, initializeFreshWorkspacePurpose)
 	// A named base must resolve in the clone; the clone holds only what the
 	// remote sent, so a host-only branch name is not there to resolve. Say so
 	// rather than repeat Git's "unknown revision".
@@ -210,7 +220,7 @@ func initializeWorkspace(executor core.CommandExecutor, backend *core.TargetsTar
 		return resolved, nil
 	}
 	if checkout != nil {
-		if err := prepareExactCheckout(git, checked, sessionID, checkout); err != nil {
+		if err := prepareExactCheckout(git, checked, network, sessionID, checkout); err != nil {
 			return err
 		}
 		base := checkout.Commit
@@ -667,7 +677,7 @@ func configureWorkspaceWithoutOrigin(checked func([]string) (string, error), lau
 	return nil
 }
 
-func prepareExactCheckout(git func([]string) (core.CommandOutput, error), checked func([]string) (string, error), sessionID string, checkout *core.ExactCheckout) error {
+func prepareExactCheckout(git func([]string) (core.CommandOutput, error), checked, network func([]string) (string, error), sessionID string, checkout *core.ExactCheckout) error {
 	if err := checkout.Validate(); err != nil {
 		return err
 	}
@@ -754,7 +764,7 @@ func prepareExactCheckout(git func([]string) (core.CommandOutput, error), checke
 		return fmt.Errorf("exact checkout commit %s is missing from the checkout without later history", checkout.Commit)
 	}
 	if object.Status != 0 {
-		if _, err := checked([]string{"fetch", "--no-tags", "origin", checkout.Commit}); err != nil {
+		if _, err := network([]string{"fetch", "--no-tags", "origin", checkout.Commit}); err != nil {
 			return fmt.Errorf("exact checkout commit %s is unavailable from origin: %w", checkout.Commit, err)
 		}
 	}

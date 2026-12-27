@@ -397,7 +397,7 @@ func replacementRepositorySourceBody(id string, replacement string) (core.Projec
 			return core.ProjectRepository{}, fmt.Errorf("origin must be a Git URL, GitHub owner/repository, or an absolute local repository path: %w", err)
 		}
 		if stripped {
-			slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved)
+			slog.Warn("Git URL credentials removed", "detail", core.GitURLCredentialsRemoved().English())
 		}
 		github = &source
 	}
@@ -446,8 +446,12 @@ func checkpointSourceMissingCommitBody(configured *core.ProjectRepository, accep
 	// The restore clone will obtain the reachable ancestry. This probe only
 	// needs to establish that the source still serves each boundary object, so
 	// stop at that object instead of downloading and walking its whole graph.
+	fetch, err := prepareSourceCommitFetch(executor, repository, configured, acceptedSource, githubToken)
+	if err != nil {
+		return "", false, err
+	}
 	for _, commit := range missing {
-		output, err := fetchSourceCommit(executor, repository, configured, acceptedSource, commit, githubToken)
+		output, err := fetchSourceCommit(executor, fetch, commit)
 		if err != nil {
 			return "", false, err
 		}

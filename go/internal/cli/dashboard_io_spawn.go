@@ -2067,18 +2067,18 @@ func spawnDashboardCreateSession(
 			report[dashboardIoUpdate]("creating session", updates, dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateFailed{
 				message:     err.Error(),
 				retryLaunch: retryLaunch,
+				final:       client.IsFinalRefusal(err),
 			}})
 			return struct{}{}
 		}
 		if registered == nil {
 			return struct{}{}
 		}
-		sessionID := registered.session.ID
 		report[dashboardIoUpdate]("creating session", updates, dashboardIoUpdateCreateSession{
 			update: dashboardCreateSessionUpdateRegistered{registered: registered},
 		})
 		guard.Release()
-		followDaemonCreation("creating session", sessionID, lifecycleUpdates, cancelled)
+		followDaemonCreation("creating session", registered, lifecycleUpdates)
 		return struct{}{}
 	})
 }
@@ -2091,21 +2091,35 @@ func spawnDashboardCreateSession(
 // calling this, so quitting never waits for a launch or its rollback.
 func followDaemonCreation(
 	operation string,
-	sessionID string,
+	registered *registeredDashboardSession,
 	lifecycleUpdates *async.Unbounded[dashboardLifecycleUpdate],
-	cancelled *atomic.Bool,
 ) {
 	success, err := blockOnResult(func(ctx context.Context) (daemonfeed.LifecycleSuccess, error) {
-		return awaitDaemonCreation(ctx, sessionID, cancelled)
+		return awaitDaemonCreation(ctx, registered.session.ID, registered.cancelled)
 	})
-	update := dashboardLifecycleUpdate{sessionID: sessionID, operation: cancelled}
-	if err != nil {
+	report(operation, lifecycleUpdates, launchEnded(registered, success, err))
+}
+
+// launchEnded is the lifecycle update that ends the launch registered with
+// the create wait's answer: success, or err when the wait failed. Only an
+// answer the daemon coded from the failed session's record says the launch
+// failed; any other error (a lost daemon, a failed read, a session destroyed
+// since) leaves its outcome unknown.
+func launchEnded(registered *registeredDashboardSession, success daemonfeed.LifecycleSuccess, err error) dashboardLifecycleUpdate {
+	update := dashboardLifecycleUpdate{sessionID: registered.session.ID, operation: registered.cancelled, launch: registered}
+	if err == nil {
+		update.success = success
+		return update
+	}
+	var refusal client.DaemonRefusal
+	if errors.As(err, &refusal) && refusal.Code == core.CreateRecordKeptCode {
 		failure := dashboardLifecycleFailureFrom(err)
 		update.failure = &failure
-	} else {
-		update.success = success
+		return update
 	}
-	report(operation, lifecycleUpdates, update)
+	slog.Warn("could not learn how a launch ended", "session_id", registered.session.ID, "error", err.Error())
+	update.failure = &dashboardLifecycleFailure{kind: dashboardLifecycleObservationUnavailable, message: err.Error()}
+	return update
 }
 
 // awaitDaemonCreation waits for the daemon to finish creating a session,
@@ -2454,20 +2468,21 @@ func spawnDashboardRestoreSession(
 			report[dashboardIoUpdate]("restoring archived session", updates, dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateFailed{
 				message:     err.Error(),
 				retryLaunch: retryLaunch,
+				final:       client.IsFinalRefusal(err),
 			}})
 			return struct{}{}
 		}
-		sessionID := registered.Session.ID
+		restored := &registeredDashboardSession{
+			retryLaunch:             retryLaunch,
+			session:                 registered.Session,
+			rememberedContainerSize: registered.RememberedContainerSize,
+			cancelled:               cancelled,
+		}
 		report[dashboardIoUpdate]("restoring archived session", updates, dashboardIoUpdateCreateSession{
-			update: dashboardCreateSessionUpdateRegistered{registered: &registeredDashboardSession{
-				retryLaunch:             retryLaunch,
-				session:                 registered.Session,
-				rememberedContainerSize: registered.RememberedContainerSize,
-				cancelled:               cancelled,
-			}},
+			update: dashboardCreateSessionUpdateRegistered{registered: restored},
 		})
 		guard.Release()
-		followDaemonCreation("restoring archived session", sessionID, lifecycleUpdates, cancelled)
+		followDaemonCreation("restoring archived session", restored, lifecycleUpdates)
 		return struct{}{}
 	})
 }

@@ -126,7 +126,7 @@ func TestResolveSessionTargetSendMessageFetchRespectsVisibility(t *testing.T) {
 	if err := json.Unmarshal([]byte(uniqueResult.result.Message), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response["session_id"] != unique || response["child_session_id"] != unique {
+	if response["session_id"] != unique || response["child_session_id"] != unique || response["session_title"] != "unique peer" {
 		t.Fatalf("response = %#v", response)
 	}
 	prepared, _, err = store.LoadDelegation(caller, "unique-prefix")
@@ -150,7 +150,7 @@ func TestResolveSessionTargetSendMessageFetchRespectsVisibility(t *testing.T) {
 		if err := json.Unmarshal([]byte(result.Message), &body); err != nil {
 			t.Fatal(err)
 		}
-		if body[spec.field] != spec.want {
+		if body[spec.field] != spec.want || (spec.want == own && body["session_title"] != "own helper") {
 			t.Fatalf("body = %#v", body)
 		}
 		rows, err := store.PendingMailboxEvents(10)

@@ -997,18 +997,414 @@ func TestAnOfflineHostsWaitEndsWhenItsInputsChangeOrSomeoneAsks(t *testing.T) {
 	}
 }
 
+// A path on a mount that stops answering hangs `df`, which only the probe's
+// deadline ends. The host's CPU and memory are measured apart from its free
+// space, so the hang costs the host its storage reading and nothing else.
+func TestAHangingStoragePathKeepsAnSSHHostsCPUAndMemory(t *testing.T) {
+	isolateTestStore(t)
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{
+		"build": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "build.example"}},
+	}
+	state := core.NewStateState()
+	probed := targets.DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+	index := slices.IndexFunc(probed, func(target core.DeploymentCapacityTarget) bool { return !target.Local })
+	if index < 0 {
+		t.Fatalf("no SSH host among %+v", probed)
+	}
+	host := probed[index]
+	synctest.Test(t, func(t *testing.T) {
+		// What the host prints: `df` waits on the unanswering mount until
+		// the probe is stopped, as runResourceCommand reports a deadline.
+		run := func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+			if strings.Contains(strings.Join(command.Args, " "), "df -Pk") {
+				<-ctx.Done()
+				return core.CommandOutput{}, fmt.Errorf("wait for %s: deadline has elapsed", command.Purpose)
+			}
+			return core.CommandOutput{Stdout: []byte("cpu.percent=30\nmemory.current=1000\nmemory.max=4000\nlogical.cores=8\n")}, nil
+		}
+		probes := newCapacityProbeState()
+		usage, found, err := probes.sampleTargetWith(context.Background(), host, run)
+		if err != nil || !found {
+			t.Fatalf("the host's CPU and memory were lost with its storage: found=%t err=%v", found, err)
+		}
+		if usage.CPUPercent == nil || *usage.CPUPercent != 30 || usage.MemoryTotalBytes != 4000 || usage.LogicalCores != 8 {
+			t.Fatalf("usage = %+v", usage)
+		}
+		if len(usage.Storage) != 0 {
+			t.Fatalf("a storage probe that did not answer measured %+v", usage.Storage)
+		}
+
+		// The same host's storage, when every path answers.
+		answering := func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+			if strings.Contains(strings.Join(command.Args, " "), "df -Pk") {
+				return core.CommandOutput{Stdout: []byte("home=/home/build\nstorage=500\t1000\t400\t/\t/home/build/.cache/mjolnir\n")}, nil
+			}
+			return run(ctx, command)
+		}
+		usage, found, err = probes.sampleTargetWith(context.Background(), host, answering)
+		if err != nil || !found || usage.CPUPercent == nil {
+			t.Fatalf("found=%t err=%v usage=%+v", found, err, usage)
+		}
+		if len(usage.Storage) != 1 || usage.Storage[0].Host != "build.example" || len(usage.Storage[0].Filesystems) != 1 {
+			t.Fatalf("storage = %+v", usage.Storage)
+		}
+	})
+}
+
 func TestAFailingLocalFreeSpaceProbeIsReportedOnce(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		f := newOutageFixture(t)
+		local := &core.DeploymentCapacityTarget{ID: core.LocalCapacityHostID, Host: "local", Local: true, Kind: core.DeploymentCapacityKindHost}
 		for range 3 {
-			f.probes.settleLocalStorage(errors.New("deadline has elapsed"))
+			f.probes.settleFreeSpace(local, errors.New("deadline has elapsed"), true)
 		}
-		f.expectLogs("failing", f.takeLogs(), `level=WARN msg="local free-space probe failed" error="deadline has elapsed"`)
-		f.probes.settleLocalStorage(nil)
-		f.probes.settleLocalStorage(nil)
-		f.expectLogs("recovery", f.takeLogs(), `level=INFO msg="local free-space probe answered again"`)
-		f.probes.settleLocalStorage(errors.New("deadline has elapsed"))
-		f.expectLogs("failing again", f.takeLogs(), `level=WARN msg="local free-space probe failed" error="deadline has elapsed"`)
+		f.expectLogs("failing", f.takeLogs(), `level=WARN msg="free-space probe failed" target_id=local error="deadline has elapsed"`)
+		f.probes.settleFreeSpace(local, nil, true)
+		f.probes.settleFreeSpace(local, nil, true)
+		f.expectLogs("recovery", f.takeLogs(), `level=INFO msg="free-space probe answered again" target_id=local`)
+		f.probes.settleFreeSpace(local, errors.New("deadline has elapsed"), true)
+		f.expectLogs("failing again", f.takeLogs(), `level=WARN msg="free-space probe failed" target_id=local error="deadline has elapsed"`)
+	})
+}
+
+// sshStorageFixture runs the poller over one SSH host through
+// sampleTargetWith, with a host whose free-space probe answers or hangs on a
+// mount that stopped answering, and records what the poller publishes as the
+// capacity service does.
+type sshStorageFixture struct {
+	t       *testing.T
+	probes  *capacityProbeState
+	targets *async.WatchSender[capacityProbeSet]
+	reports *targets.FullHostReports
+	states  *async.WatchReceiver[capacityReadings]
+	run     capacityResourceRunner
+	began   time.Time
+	// mu guards what the probes share with the test, including logs.
+	mu    sync.Mutex
+	hangs bool
+	// capacityFails is the capacity probe's error, empty when it answers.
+	capacityFails string
+	starts        map[string][]int
+	logs          bytes.Buffer
+}
+
+const sshStorageHost = "build.example"
+
+func newSSHStorageFixture(t *testing.T) *sshStorageFixture {
+	f := &sshStorageFixture{t: t, probes: newCapacityProbeState(), began: time.Now(), starts: map[string][]int{}}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(f, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	f.run = func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+		storage := strings.Contains(strings.Join(command.Args, " "), "df -Pk")
+		kind := "capacity"
+		if storage {
+			kind = "storage"
+		}
+		f.mu.Lock()
+		f.starts[kind] = append(f.starts[kind], int(time.Since(f.began)/time.Second))
+		hangs, capacityFails := f.hangs, f.capacityFails
+		f.mu.Unlock()
+		switch {
+		case !storage && capacityFails != "":
+			return core.CommandOutput{}, errors.New(capacityFails)
+		case !storage:
+			return core.CommandOutput{Stdout: []byte("cpu.percent=30\nmemory.current=1000\nmemory.max=4000\nlogical.cores=8\n")}, nil
+		case hangs:
+			<-ctx.Done()
+			return core.CommandOutput{}, ctx.Err()
+		default:
+			return core.CommandOutput{Stdout: []byte("home=/home/build\nstorage=500\t1000\t400\t/\t/home/build/.cache/mjolnir\n")}, nil
+		}
+	}
+	targetsTx, reports, updates := spawnCapacityPollerWithState(func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+		return f.probes.sampleTargetWith(ctx, target, f.run)
+	}, f.probes)
+	statesTx, statesRx := async.NewWatch(capacityReadings{})
+	f.targets, f.reports, f.states = targetsTx, reports, statesRx
+	detach := targets.AttachRefresh(reports)
+	ctx, stop := context.WithCancel(context.Background())
+	go func() {
+		for {
+			update, ok := updates.Recv(ctx)
+			if !ok {
+				return
+			}
+			recordCapacityUpdate(statesTx, &update)
+		}
+	}()
+	t.Cleanup(func() {
+		detach()
+		stop()
+		targetsTx.Close()
+		synctest.Wait()
+		slog.SetDefault(previous)
+	})
+	return f
+}
+
+// sshStorageTarget is the host as DeploymentCapacityTargets builds it,
+// measuring paths. A host no configured target reaches has no targets and
+// gets storage probes only.
+func sshStorageTarget(covered bool, paths ...string) core.DeploymentCapacityTarget {
+	ssh := core.SshTarget{Destination: sshStorageHost, SSHArgs: []string{}}
+	target := core.DeploymentCapacityTarget{
+		ID: core.SSHCapacityHostID(sshStorageHost), Host: sshStorageHost, Kind: core.DeploymentCapacityKindHost, TargetIDs: []string{},
+		StableIdentity: &core.HostCapacityIdentity{Connections: []core.HostCapacityConnection{{SSH: ssh}}, LocalTemplatePaths: []string{}},
+		Probes:         []core.CommandSpec{}, LocalStoragePaths: []string{},
+		StorageProbes: []core.CommandSpec{targets.SSHHostStorageCommand(&ssh, paths)},
+	}
+	if covered {
+		target.TargetIDs = []string{"build"}
+		target.Probes = []core.CommandSpec{targets.SSHHostCapacityCommand(&ssh)}
+	}
+	return target
+}
+
+func (f *sshStorageFixture) Write(line []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.logs.Write(line)
+}
+
+func (f *sshStorageFixture) takeLogs() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	defer f.logs.Reset()
+	return f.logs.String()
+}
+
+func (f *sshStorageFixture) hang(hangs bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.hangs = hangs
+}
+
+func (f *sshStorageFixture) failCapacity(text string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.capacityFails = text
+}
+
+func (f *sshStorageFixture) publish(generation uint64, target core.DeploymentCapacityTarget) {
+	f.targets.SendReplace(capacityProbeSet{targets: []core.DeploymentCapacityTarget{target}, refreshGeneration: generation})
+	synctest.Wait()
+}
+
+func (f *sshStorageFixture) at(second int) {
+	time.Sleep(time.Until(f.began.Add(time.Duration(second)*time.Second + time.Millisecond)))
+	synctest.Wait()
+}
+
+func (f *sshStorageFixture) expectStarts(when, kind string, want ...int) {
+	f.t.Helper()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if got := f.starts[kind]; !slices.Equal(got, want) {
+		f.t.Fatalf("%s: the %s probe ran at %v, want %v", when, kind, got, want)
+	}
+	f.starts[kind] = nil
+}
+
+func (f *sshStorageFixture) reading() core.TargetCapacityState {
+	return f.states.Borrow()[core.SSHCapacityHostID(sshStorageHost)].latest
+}
+
+func everyRound(from, to int) []int {
+	var rounds []int
+	for second := from; second <= to; second += 30 {
+		rounds = append(rounds, second)
+	}
+	return rounds
+}
+
+// A `df` that hangs on a mount that stopped answering can outlive the probe on
+// the host, so a failing free-space probe waits longer between timer rounds,
+// as an offline host does, while CPU and memory keep every round. A launch
+// reads CPU and memory without waiting on the storage at all.
+func TestAHungFreeSpaceProbeWaitsLongerWhileCPUAndMemoryKeepTheirRounds(t *testing.T) {
+	isolateTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		f := newSSHStorageFixture(t)
+		f.hang(true)
+		host := sshStorageTarget(true, ".cache/mjolnir")
+		f.publish(0, host)
+		f.at(450)
+		f.expectStarts("hung", "capacity", everyRound(0, 450)...)
+		f.expectStarts("hung", "storage", 0, 30, 90, 210, 450)
+		logs := f.takeLogs()
+		if !strings.Contains(logs, `level=WARN msg="free-space probe failed" target_id=ssh:build.example error="free-space probe timed out: deadline has elapsed" retry_in_ms=30000`) ||
+			strings.Count(logs, "level=WARN") != 1 || strings.Contains(logs, `msg="capacity probe failed"`) {
+			t.Fatalf("logs:\n%s", logs)
+		}
+		if reading := f.reading(); reading.ProbeError != nil || reading.Usage == nil || reading.Usage.CPUPercent == nil || *reading.Usage.CPUPercent != 30 {
+			t.Fatalf("the host's CPU and memory were not published: %+v", reading)
+		}
+
+		feed := capacityFeed{collect: func(ctx context.Context, target core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error) {
+			return f.probes.sampleTargetWith(ctx, target, f.run)
+		}}
+		usage, found, err := feed.sample(context.Background(), host)
+		if err != nil || !found || usage.MemoryTotalBytes != 4000 {
+			t.Fatalf("a launch's sample: found=%t err=%v usage=%+v", found, err, usage)
+		}
+		f.expectStarts("a launch", "storage")
+	})
+}
+
+func TestAHungFreeSpaceProbesWaitEndsWhenItsInputsChangeOrItAnswers(t *testing.T) {
+	// The probe from 210 hangs on storage until 225; a probe that runs at
+	// 240 hangs until 255.
+	for _, tc := range []struct {
+		name     string
+		at       int
+		act      func(f *sshStorageFixture)
+		storage  []int
+		capacity []int
+	}{
+		// The probe at 230 is still measuring at 240, so that round passes.
+		{"refresh", 230, func(f *sshStorageFixture) { f.publish(1, sshStorageTarget(true, ".cache/mjolnir")) },
+			[]int{230, 270, 330, 450}, append([]int{230}, everyRound(270, 450)...)},
+		{"disk full", 230, func(f *sshStorageFixture) {
+			f.reports.Add(sshStorageHost)
+			synctest.Wait()
+		}, []int{230, 270, 330, 450}, append([]int{230}, everyRound(270, 450)...)},
+		// A report the probe running at 220 cannot answer is answered when it
+		// ends, and the storage that answers ends the wait.
+		{"disk full while measuring", 220, func(f *sshStorageFixture) {
+			f.hang(false)
+			f.reports.Add(sshStorageHost)
+			synctest.Wait()
+		}, append([]int{225}, everyRound(240, 450)...), append([]int{225}, everyRound(240, 450)...)},
+		// A new session's directory is measured in the next round.
+		{"another path", 230, func(f *sshStorageFixture) {
+			f.publish(0, sshStorageTarget(true, ".cache/mjolnir", "/srv/ws/new"))
+		}, []int{240, 270, 330, 450}, everyRound(240, 450)},
+		{"answers", 230, func(f *sshStorageFixture) { f.hang(false) }, []int{450}, everyRound(240, 450)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTestStore(t)
+			synctest.Test(t, func(t *testing.T) {
+				f := newSSHStorageFixture(t)
+				f.hang(true)
+				f.publish(0, sshStorageTarget(true, ".cache/mjolnir"))
+				f.at(tc.at - 1)
+				time.Sleep(time.Second)
+				f.expectStarts("before", "storage", 0, 30, 90, 210)
+				f.expectStarts("before", "capacity", everyRound(0, 210)...)
+				f.takeLogs()
+				tc.act(f)
+				f.at(450)
+				f.expectStarts("after", "storage", tc.storage...)
+				f.expectStarts("after", "capacity", tc.capacity...)
+			})
+		})
+	}
+	t.Run("answers again", func(t *testing.T) {
+		isolateTestStore(t)
+		synctest.Test(t, func(t *testing.T) {
+			f := newSSHStorageFixture(t)
+			f.hang(true)
+			f.publish(0, sshStorageTarget(true, ".cache/mjolnir"))
+			f.at(219)
+			f.hang(false)
+			f.at(510)
+			f.expectStarts("recovery", "storage", 0, 30, 90, 210, 450, 480, 510)
+			if logs := f.takeLogs(); !strings.Contains(logs, `level=INFO msg="free-space probe answered again" target_id=ssh:build.example`) {
+				t.Fatalf("logs:\n%s", logs)
+			}
+			if view, known := targets.View(sshStorageHost); !known || view.FilesystemFor("/home/build/.cache/mjolnir") == nil {
+				t.Fatalf("the storage that answered was not recorded: %+v", view)
+			}
+			f.hang(true)
+			f.at(660)
+			f.expectStarts("a second outage", "storage", 540, 570, 630)
+		})
+	})
+}
+
+// A launch restarts the wait of a host whose CPU and memory fail, so every
+// round probes it again; its hung free-space probe keeps a wait of its own,
+// reported by the capacity probe's failure alone.
+func TestAHungFreeSpaceProbeKeepsItsWaitWhileCPUAndMemoryFail(t *testing.T) {
+	isolateTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		f := newSSHStorageFixture(t)
+		f.hang(true)
+		f.failCapacity("microvm engine info failed")
+		host := sshStorageTarget(true, ".cache/mjolnir")
+		f.publish(0, host)
+		for second := 16; second <= 226; second += 30 {
+			f.at(second)
+			f.probes.restartWait(host.ID)
+		}
+		f.at(229)
+		f.expectStarts("failing", "capacity", everyRound(0, 210)...)
+		f.expectStarts("failing", "storage", 0, 30, 90, 210)
+		logs := f.takeLogs()
+		if strings.Count(logs, `level=WARN msg="capacity probe failed" target_id=ssh:build.example error="microvm engine info failed"`) != 1 ||
+			strings.Contains(logs, `level=WARN msg="free-space probe failed"`) {
+			t.Fatalf("logs:\n%s", logs)
+		}
+
+		// Storage that answers after failures nobody was told of is not
+		// news either.
+		f.failCapacity("")
+		f.hang(false)
+		f.at(450)
+		f.expectStarts("recovered", "storage", 450)
+		if logs := f.takeLogs(); strings.Contains(logs, "free-space probe") || !strings.Contains(logs, `level=INFO msg="capacity probe answered again"`) {
+			t.Fatalf("logs:\n%s", logs)
+		}
+	})
+}
+
+// A host whose CPU and memory and storage both fail has two waits, and every
+// timer round counts against both, so neither waits out the other's rounds.
+// Storage that answers while CPU and memory still fail is measured by the
+// next probe the host's own wait admits.
+func TestTheFreeSpaceWaitOfAHostWhoseCPUAndMemoryFailCountsEveryRound(t *testing.T) {
+	isolateTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		f := newSSHStorageFixture(t)
+		f.hang(true)
+		f.failCapacity("microvm engine info failed")
+		f.publish(0, sshStorageTarget(true, ".cache/mjolnir"))
+		f.at(100)
+		f.hang(false)
+		f.at(211)
+		f.expectStarts("failing", "capacity", 0, 30, 90, 210)
+		f.expectStarts("failing", "storage", 0, 30, 90, 210)
+		if view, known := targets.View(sshStorageHost); !known || view.FilesystemFor("/home/build/.cache/mjolnir") == nil {
+			t.Fatalf("the storage that answered was not recorded: %+v", view)
+		}
+		if reading := f.reading(); reading.ProbeError == nil || *reading.ProbeError != "microvm engine info failed" {
+			t.Fatalf("reading = %+v", reading)
+		}
+		if logs := f.takeLogs(); strings.Contains(logs, `level=WARN msg="free-space probe failed"`) || strings.Contains(logs, "free-space probe answered again") {
+			t.Fatalf("logs:\n%s", logs)
+		}
+	})
+}
+
+// A host no configured target reaches is measured only for its storage, so a
+// free-space probe that hangs there is its probe failing, with an offline
+// host's wait, and no capacity probe runs on it.
+func TestAHostNoTargetReachesReportsItsHungFreeSpaceProbe(t *testing.T) {
+	isolateTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		f := newSSHStorageFixture(t)
+		f.hang(true)
+		f.publish(0, sshStorageTarget(false, "/srv/ws/a"))
+		f.at(210)
+		f.expectStarts("hung", "storage", 0, 30, 90, 210)
+		f.expectStarts("hung", "capacity")
+		if reading := f.reading(); reading.ProbeError == nil || *reading.ProbeError != "free-space probe timed out: deadline has elapsed" {
+			t.Fatalf("reading = %+v", reading)
+		}
+		if logs := f.takeLogs(); !strings.Contains(logs, `level=WARN msg="capacity probe failed" target_id=ssh:build.example error="free-space probe timed out: deadline has elapsed"`) {
+			t.Fatalf("logs:\n%s", logs)
+		}
 	})
 }
 
@@ -1178,7 +1574,7 @@ func TestAFullDiskReportNamesTheProbeOfEachTargetKind(t *testing.T) {
 		if len(probed[index].Probes) != 0 {
 			destination = probed[index].Probes[0].SSHDestination
 		}
-		for _, host := range []string{core.StorageHostOfDestination(destination), core.SessionStoragePathsOf(locator, instance.ID, nil).Host} {
+		for _, host := range []string{core.StorageHostOfDestination(destination), core.SessionStorageHost(locator, instance.ID)} {
 			targets.ObserveNoSpace(host, "No space left on device")
 			hosts := reports.Take()
 			var matched []string

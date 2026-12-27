@@ -148,6 +148,7 @@ func smControlPlan(command core.CommandSpec) targets.WorkerControlPlan {
 func smRecoveryPlan() *sessiontypes.WorkerRecoveryPlan {
 	return &sessiontypes.WorkerRecoveryPlan{
 		SourceTarget:  smRecoverySourceTarget(),
+		Storage:       core.SessionStoragePathsOf(smRecoverySourceTarget(), core.LeasedRelaySession, "", nil),
 		LivenessProbe: smControlPlan(core.NewCommandSpec("printf", []string{"dead\n"})),
 		Restart: targets.WorkerControlPlanFromCommandPlan(core.CommandPlan{
 			Description: "test restart",

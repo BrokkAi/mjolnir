@@ -59,9 +59,17 @@ type CreateEndUnfinished struct{}
 
 type CreateEndFinished struct{}
 
-// CreateEndFailed carries the failure the record shows.
+// CreateEndFailed is a settled create whose session is gone or shows a
+// failure, with that failure's text. The record says how the session stands
+// now, not how its create ended: a session can launch and then be lost or
+// fail. FailedLaunch is the record of a create that failed before it
+// launched (failedFirstLaunchRecord), the row that offers to retry or remove
+// it; Final is a launch refused finally (core.SessionFailureFinalLaunch), so
+// the same launch cannot succeed. Both are read from the same snapshot.
 type CreateEndFailed struct {
-	Message string
+	Message      string
+	Final        bool
+	FailedLaunch bool
 }
 
 func (CreateEndUnfinished) isCreateEnd() {}
@@ -102,7 +110,15 @@ func SessionCreateEnd(sessionID string) (CreateEnd, error) {
 		if record.LastError != nil {
 			message = *record.LastError
 		}
-		return CreateEndFailed{Message: message}, nil
+		isSubagent, movement, err := launchFactsWith(snapshot, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		return CreateEndFailed{
+			Message:      message,
+			Final:        record.FailureKind() == core.SessionFailureFinalLaunch,
+			FailedLaunch: failedFirstLaunchRecord(record, isSubagent, movement),
+		}, nil
 	default:
 		return CreateEndFinished{}, nil
 	}
@@ -217,8 +233,14 @@ func deleteWorkerRestartIntentWith(tx Queryer, sessionID string) error {
 // Resume may launch again. A launch that failed with a final refusal is not
 // one: the same request would be refused again.
 func FailedFirstLaunch(session *core.SessionRecord, isSubagent bool, movement *core.MoveOperation) bool {
+	return session.FailureKind() != core.SessionFailureFinalLaunch &&
+		failedFirstLaunchRecord(session, isSubagent, movement)
+}
+
+// failedFirstLaunchRecord is whether the record is a top-level create that
+// failed before it launched, whether or not it was refused finally.
+func failedFirstLaunchRecord(session *core.SessionRecord, isSubagent bool, movement *core.MoveOperation) bool {
 	return !isSubagent &&
-		session.FailureKind() != core.SessionFailureFinalLaunch &&
 		!core.IsViewID(session.ID) &&
 		!session.Archived &&
 		session.Checkpoint == nil &&
@@ -235,13 +257,7 @@ func failedLaunchRecordWith(connection Queryer, id string) (*core.SessionRecord,
 	if err != nil || record == nil {
 		return nil, err
 	}
-	var isSubagent bool
-	if err := connection.QueryRow(
-		"SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id = ?1)", id,
-	).Scan(&isSubagent); err != nil {
-		return nil, err
-	}
-	movement, err := loadMoveOperationWith(connection, id)
+	isSubagent, movement, err := launchFactsWith(connection, id)
 	if err != nil {
 		return nil, err
 	}
@@ -249,6 +265,22 @@ func failedLaunchRecordWith(connection Queryer, id string) (*core.SessionRecord,
 		return nil, nil
 	}
 	return record, nil
+}
+
+// launchFactsWith reads what FailedFirstLaunch needs besides the record:
+// whether the session is a sub-agent, and its move.
+func launchFactsWith(connection Queryer, id string) (bool, *core.MoveOperation, error) {
+	var isSubagent bool
+	if err := connection.QueryRow(
+		"SELECT EXISTS(SELECT 1 FROM subagent_sessions WHERE child_session_id = ?1)", id,
+	).Scan(&isSubagent); err != nil {
+		return false, nil, err
+	}
+	movement, err := loadMoveOperationWith(connection, id)
+	if err != nil {
+		return false, nil, err
+	}
+	return isSubagent, movement, nil
 }
 
 func ReadFailedLaunchRecord(id string) (*core.SessionRecord, error) {

@@ -6805,6 +6805,37 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible: `text` keeps the prompt as written, which recall puts back,
+	// so older readers read the same rows. A nullable `drawn_text` holds the
+	// prompt as drawn where that differs, and the search index now reads the
+	// VIRTUAL generated column `search_text`, COALESCE(drawn_text, text): a
+	// visible word with a colour code or a bidirectional mark inside it is
+	// found. An older build's insert lists its columns and leaves `drawn_text`
+	// NULL, so it is indexed as written, as before; its deletes and destroys
+	// fire the same triggers. Older builds read and write no other column and
+	// never name the index's column. `prompt_history` holds only top-level
+	// prompts, so reading it once to fill `drawn_text` and rebuilding the
+	// index, as revision 116 did, is short.
+	if version < promptHistoryDrawnRevision {
+		if err := migratePromptHistoryDrawn(connection); err != nil {
+			return err
+		}
+	}
+
+	// Compatible: older session writers name columns, preserving nullable
+	// placement_loss. Their worker state updates also fire the clearing trigger.
+	// An older daemon does not clear it when a save releases the target
+	// (replaceTargetsWithParent), so at worst the loss stays until the next
+	// Resume reaches a worker. Sessions that failed for a missing target
+	// before this revision stay NULL until Resume or a new observation
+	// (#3213): their fault history cannot tell a lost target from a worker's
+	// harness fault without reading their whole event history.
+	if version < placementLossRevision {
+		if err := migratePlacementLoss(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -6930,6 +6961,37 @@ func goneSessionRowsV188SQL(gone string) string {
 func goneSessionRowsV189SQL(gone string) string {
 	return goneSessionRowsV188SQL(gone) + ` DELETE FROM decision_card_appends WHERE session_id = ` + gone + `.session_id;
  DELETE FROM decision_cards WHERE session_id = ` + gone + `.session_id;`
+}
+
+// migratePlacementLoss is revision 236: sessions record a confirmed missing
+// target, and a worker state clears it.
+func migratePlacementLoss(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	present, err := tableHasColumn(tx, "sessions", "placement_loss")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err := tx.Exec("ALTER TABLE sessions ADD COLUMN placement_loss TEXT"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`CREATE TRIGGER IF NOT EXISTS clear_placement_loss
+        AFTER UPDATE OF state ON sessions
+        WHEN NEW.placement_loss IS NOT NULL AND NEW.state IN ('running', 'disconnected', 'checkpointing', 'parked')
+        BEGIN
+            UPDATE sessions SET placement_loss=NULL WHERE session_id=NEW.session_id;
+        END;
+        INSERT INTO schema_migrations(version, applied_at)
+            VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+        PRAGMA user_version=%[1]d;`, placementLossRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // migrateAdoptedWorkspaceGuess is revision 228: sessions keep the workspace
@@ -8095,4 +8157,116 @@ func redactBundleSources(data json.RawMessage) (json.RawMessage, bool, error) {
 	bundle["repositories"] = encoded
 	encoded, err = databaseMarshalJSON(bundle)
 	return encoded, true, err
+}
+
+// migratePromptHistoryDrawn fills `drawn_text` for stored prompts and
+// rebuilds the prompt search index over `search_text`.
+func migratePromptHistoryDrawn(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if present, err := tableHasColumn(tx, "prompt_history", "drawn_text"); err != nil {
+		return err
+	} else if !present {
+		if _, err := tx.Exec("ALTER TABLE prompt_history ADD COLUMN drawn_text TEXT"); err != nil {
+			return err
+		}
+	}
+	// pragma_table_info leaves generated columns out.
+	var generated bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('prompt_history') WHERE name = 'search_text')`).Scan(&generated); err != nil {
+		return err
+	}
+	if !generated {
+		if _, err := tx.Exec(`ALTER TABLE prompt_history ADD COLUMN search_text TEXT
+    GENERATED ALWAYS AS (COALESCE(drawn_text, text)) VIRTUAL`); err != nil {
+			return err
+		}
+	}
+	if err := backfillPromptDrawnText(tx, promptDrawnBackfillBatch); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`DROP TRIGGER IF EXISTS prompt_history_text_insert;
+DROP TRIGGER IF EXISTS prompt_history_text_delete;
+DROP TRIGGER IF EXISTS prompt_history_text_update;
+DROP TABLE IF EXISTS prompt_history_text;
+CREATE VIRTUAL TABLE prompt_history_text USING fts5(
+    search_text, content='prompt_history', content_rowid='history_id',
+    tokenize='trigram');
+CREATE TRIGGER prompt_history_text_insert AFTER INSERT ON prompt_history BEGIN
+    INSERT INTO prompt_history_text(rowid, search_text)
+        VALUES (new.history_id, new.search_text);
+END;
+CREATE TRIGGER prompt_history_text_delete AFTER DELETE ON prompt_history BEGIN
+    INSERT INTO prompt_history_text(prompt_history_text, rowid, search_text)
+        VALUES ('delete', old.history_id, old.search_text);
+END;
+CREATE TRIGGER prompt_history_text_update AFTER UPDATE OF text, drawn_text ON prompt_history BEGIN
+    INSERT INTO prompt_history_text(prompt_history_text, rowid, search_text)
+        VALUES ('delete', old.history_id, old.search_text);
+    INSERT INTO prompt_history_text(rowid, search_text)
+        VALUES (new.history_id, new.search_text);
+END;
+INSERT INTO prompt_history_text(prompt_history_text) VALUES ('rebuild');
+INSERT INTO schema_migrations(version, applied_at) VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+PRAGMA user_version=%[1]d;`, promptHistoryDrawnRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// promptDrawnBackfillBatch is how many prompts backfillPromptDrawnText reads
+// at a time, so the migration holds one batch of prompt text, not the whole
+// history.
+const promptDrawnBackfillBatch = 1000
+
+// backfillPromptDrawnText sets `drawn_text` on every stored prompt whose
+// drawn form differs, reading batch prompts at a time in history order. Each
+// batch's rows are closed before its updates run.
+func backfillPromptDrawnText(tx *Transaction, batch int) error {
+	type drawnPrompt struct {
+		id    int64
+		drawn string
+	}
+	var last int64
+	for first := true; ; first = false {
+		var rows *sql.Rows
+		var err error
+		if first {
+			rows, err = tx.Query(`SELECT history_id, text FROM prompt_history
+    WHERE drawn_text IS NULL ORDER BY history_id LIMIT ?1`, batch)
+		} else {
+			rows, err = tx.Query(`SELECT history_id, text FROM prompt_history
+    WHERE history_id > ?1 AND drawn_text IS NULL ORDER BY history_id LIMIT ?2`, last, batch)
+		}
+		if err != nil {
+			return err
+		}
+		scanned := 0
+		var changed []drawnPrompt
+		for rows.Next() {
+			var text string
+			if err := rows.Scan(&last, &text); err != nil {
+				rows.Close()
+				return err
+			}
+			scanned++
+			if drawn := promptDrawnText(text); drawn.Valid {
+				changed = append(changed, drawnPrompt{last, drawn.String})
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		for _, prompt := range changed {
+			if _, err := tx.Exec("UPDATE prompt_history SET drawn_text = ?2 WHERE history_id = ?1", prompt.id, prompt.drawn); err != nil {
+				return err
+			}
+		}
+		if scanned < batch {
+			return nil
+		}
+	}
 }

@@ -84,7 +84,9 @@ const startupRefusalWordsRevision int64 = archiveRecoveryFailureRevision + 1
 const unplacedWorkersIndexRevision int64 = startupRefusalWordsRevision + 1
 const projectOriginCredentialsRevision int64 = unplacedWorkersIndexRevision + 1
 const moveRefusalRevision int64 = projectOriginCredentialsRevision + 1
-const schemaVersion int64 = moveRefusalRevision
+const promptHistoryDrawnRevision int64 = moveRefusalRevision + 1
+const placementLossRevision int64 = promptHistoryDrawnRevision + 1
+const schemaVersion int64 = placementLossRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.

@@ -621,7 +621,7 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 		if previous.LastError != nil {
 			cause = *previous.LastError
 		}
-		cause, _, _ = strings.Cut(cause, "; startup cleanup failed:")
+		cause, _, found := strings.Cut(cause, "; startup cleanup failed:")
 		// The text still records the failed startup, so it keeps its kind.
 		kind := previous.FailureKind()
 		if outcome == nil {
@@ -647,7 +647,12 @@ func (c *Controller) CleanupFailedStartupControlled(ctx context.Context, session
 		if archive {
 			record.Archived = true
 		}
-		if err := store.SaveStartupCleanupOutcome(record, archive); err != nil {
+		var notice *l10n.Message
+		if outcome != nil && !found {
+			words := l10n.Msg("Cleanup after the failed launch did not finish. Mjolnir will retry it automatically.")
+			notice = &words
+		}
+		if err := store.SaveStartupCleanupOutcome(record, archive, notice); err != nil {
 			c.State.Sessions.Insert(sessionID, previous)
 			return struct{}{}, fmt.Errorf("record startup cleanup outcome: %w", err)
 		}
@@ -1323,6 +1328,8 @@ func (c *Controller) markWorkerConnected(ctx context.Context, sessionID string, 
 		panic("session disappeared after its worker connection was saved")
 	}
 	session.State = core.SessionStateRunning
+	// The store's clear_placement_loss trigger cleared it with the state.
+	session.PlacementLoss = ""
 	session.StagedAwsProfile = stagedAwsProfile
 	if nativeSessionID != nil {
 		native := *nativeSessionID

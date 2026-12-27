@@ -1595,21 +1595,35 @@ func bareMarkerHost(markers map[string]string, commands *[]string) *ctlTestExecu
 // presentMarker is what a POSIX target answers when it reads a worker's records.
 func presentMarker(records string) []byte { return []byte("present\n" + records) }
 
-// bareMarker is a worker's ownership marker and peer metadata. An empty
-// workspace leaves the metadata out, as the oldest builds did; "-" gives
-// metadata without a workspace, as later builds did.
+// bareMarker is what a worker's records read gives after its `present` line:
+// the ownership marker, then whether the worker has peer metadata and the
+// metadata. An empty workspace leaves the metadata out, as the oldest builds
+// did; "-" gives metadata without a workspace, as later builds did.
 func bareMarker(sessionID, targetID, instanceID, workspace string) string {
-	peer := ""
+	marker := ownershipMarker(sessionID, targetID, instanceID)
 	switch workspace {
 	case "":
+		return withoutPeer(marker)
 	case "-":
-		peer = fmt.Sprintf(`{"session_id":%q,"orchestrator":false,"oracle":false}`, sessionID)
+		return withPeer(marker, fmt.Sprintf(`{"session_id":%q,"orchestrator":false,"oracle":false}`, sessionID))
 	default:
-		peer = fmt.Sprintf(`{"session_id":%q,"orchestrator":false,"oracle":false,"workspace":%q}`, sessionID, workspace)
+		return withPeer(marker, fmt.Sprintf(`{"session_id":%q,"orchestrator":false,"oracle":false,"workspace":%q}`, sessionID, workspace))
 	}
-	return fmt.Sprintf(`{"version":3,"workspace_id":"default","session_id":%q,"profile_id":"codex","bundle_id":"project","target_template_id":%q,"instance_id":%q}%s`,
-		sessionID, targetID, instanceID, peer)
 }
+
+// ownershipMarker is a worker's ownership.json.
+func ownershipMarker(sessionID, targetID, instanceID string) string {
+	return fmt.Sprintf(`{"version":3,"workspace_id":"default","session_id":%q,"profile_id":"codex","bundle_id":"project","target_template_id":%q,"instance_id":%q}`,
+		sessionID, targetID, instanceID)
+}
+
+// withPeer is a marker followed by the answer that the worker has peer.json,
+// its bytes, and the answer that all of them were read.
+func withPeer(marker, peer string) string { return marker + "\n\"present\"\n" + peer + "\n\"ok\"\n" }
+
+// withoutPeer is a marker followed by the answer that the worker has no
+// peer.json.
+func withoutPeer(marker string) string { return marker + "\n\"absent\"\n" }
 
 // Recovery guessed the workspace of a bare SSH worker from the prefix as
 // configured now, and hid the worker when that prefix was refused (#2310).
@@ -1622,14 +1636,24 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 	requireNoError(t, store.SaveState(&state))
 	identity, err := store.OwnershipIdentity()
 	requireNoError(t, err)
-	const sessionID = "0123456789abcdef0123456789abcdef"
+	const sessionID, otherSession = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
 	mine := identity.String()
 	for name, test := range map[string]struct {
 		prefix       string
 		instance     string
 		markedTarget string
 		recorded     string
-		tracked      bool
+		// records replaces the worker's records that bareMarker gives.
+		records string
+		// other gives the worker to otherSession, so that a command for
+		// sessionID finds nothing and must not name it.
+		other bool
+		// all scans every instance's workers.
+		all     bool
+		tracked bool
+		// leftover is a session Mjolnir still tracks whose record no longer
+		// names the worker, so the worker can only be destroyed.
+		leftover bool
 		// want is the workspace of the listed worker, "" when none is listed.
 		want     string
 		warnings []string
@@ -1649,6 +1673,17 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 		"a refused prefix and an older marker":  {prefix: "./", instance: mine, warnings: []string{`target box: workspace_prefix "./" must name`}},
 		"a refused prefix and a tracked worker": {prefix: "./", instance: mine, tracked: true},
 		"a refused prefix elsewhere":            {prefix: "./", instance: "another", hidden: 1},
+		// The worker is left out for its workspace, and the scan also says
+		// that its records could not be read, which adoption needs (#3113).
+		"a refused prefix and an unreadable marker": {prefix: "./", records: "{not json\n", all: true,
+			warnings: []string{`target box: workspace_prefix "./" must name`, "the ownership marker of the worker (session " + sessionID + ") could not be read"}},
+		"a refused prefix and an unread marker hidden": {prefix: "./", records: "{not json\n", hidden: 1},
+		"a refused prefix and an unreadable peer.json": {prefix: "./", records: ownershipMarker(sessionID, "box", mine) + "\n\"unreadable\"\n",
+			warnings: []string{`target box: workspace_prefix "./" must name`, "the workspace of the worker (session " + sessionID + ") could not be read"}},
+		"a refused prefix and another session's unread worker": {prefix: "./", records: ownershipMarker(otherSession, "box", mine) + "\n\"unreadable\"\n", other: true,
+			warnings: []string{`target box: workspace_prefix "./" must name`, "the workspace of the worker (session " + otherSession + ") could not be read"}},
+		"a refused prefix and an unread leftover": {prefix: "./", records: ownershipMarker(sessionID, "box", mine) + "\n\"unreadable\"\n", leftover: true,
+			warnings: []string{`target box: workspace_prefix "./" must name`}},
 		"another session's directory": {prefix: "/srv", instance: mine, recorded: "/old/ffffffffffffffffffffffffffffffff", want: "/srv/" + sessionID, guessed: true,
 			warnings: []string{`records the unsafe workspace "/old/ffffffffffffffffffffffffffffffff"`}},
 		"a parent component": {prefix: "/srv", instance: mine, recorded: "/old/../" + sessionID, want: "/srv/" + sessionID, guessed: true,
@@ -1667,13 +1702,26 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 			record.TargetRuntime = &settings
 			controller.State.Sessions.Insert(sessionID, record)
 		}
+		if test.leftover {
+			record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID, nil)
+			record.State = core.SessionStateError
+			controller.State.Sessions.Insert(sessionID, record)
+		}
 		markedTarget := "box"
 		if test.markedTarget != "" {
 			markedTarget = test.markedTarget
 		}
-		host := bareMarkerHost(map[string]string{sessionID: bareMarker(sessionID, markedTarget, test.instance, test.recorded)}, nil)
+		records := bareMarker(sessionID, markedTarget, test.instance, test.recorded)
+		if test.records != "" {
+			records = test.records
+		}
+		worker := sessionID
+		if test.other {
+			worker = otherSession
+		}
+		host := bareMarkerHost(map[string]string{worker: records}, nil)
 
-		scan := controller.ScanOrphanWorkers(host, false)
+		scan := controller.ScanOrphanWorkers(host, test.all)
 
 		got := ""
 		for _, candidate := range scan.Candidates {
@@ -1694,12 +1742,119 @@ func TestABareSSHOrphanIsRecoveredAtTheWorkspaceItsWorkerRecords(t *testing.T) {
 				t.Errorf("%s: warning %q does not say %q", name, scan.Warnings[index], want)
 			}
 		}
-		if len(test.warnings) != 0 && test.want == "" {
-			err := controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, false, host)
-			if err == nil || !strings.Contains(err.Error(), test.warnings[0]) {
-				t.Errorf("%s: adoption does not say why it found nothing: %v", name, err)
+		if len(test.warnings) != 0 && test.want == "" && !test.leftover {
+			// An adoption or a destroy that finds nothing says why, but
+			// names no other session's worker.
+			adoption := controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, false, host)
+			named, err := controller.ScanOrphanWorkersOnTarget("box", host, true)
+			requireNoError(t, err)
+			_, destroy := controller.chooseOrphan(&named, sessionID, "box", nil, false, true, host)
+			for _, err := range []error{adoption, destroy} {
+				if err == nil || strings.Contains(err.Error(), otherSession) {
+					t.Errorf("%s: the command names another session: %v", name, err)
+					continue
+				}
+				for _, want := range test.warnings {
+					if !strings.Contains(want, otherSession) && !strings.Contains(err.Error(), want) {
+						t.Errorf("%s: the command does not say %q: %v", name, want, err)
+					}
+				}
 			}
 		}
+	}
+}
+
+// A bare SSH worker's peer metadata records its workspace. When it is there
+// but cannot be used, even when it is empty, the worker is listed under its
+// verified marker with a warning, is not adopted at a workspace guessed from
+// the prefix, and can still be destroyed without --all-instances (#3117).
+func TestABareSSHWorkerWhosePeerMetadataCannotBeReadIsNotAdoptedAtAGuess(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	state := core.NewStateState()
+	requireNoError(t, store.SaveState(&state))
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	config := core.DefaultConfig()
+	config.Targets["box"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/srv"}
+	controller := Controller{Config: config, State: state}
+	marker := ownershipMarker(sessionID, "box", identity.String())
+	for name, records := range map[string]string{
+		"torn":       withPeer(marker, `{"session_id":"`+sessionID+`","workspace":`),
+		"empty":      withPeer(marker, ""),
+		"unreadable": marker + "\n\"unreadable\"\n",
+	} {
+		host := bareMarkerHost(map[string]string{sessionID: records}, nil)
+
+		scan := controller.ScanOrphanWorkers(host, false)
+
+		if len(scan.Candidates) != 1 || scan.Candidates[0].Ownership == nil || scan.Candidates[0].Unread == nil ||
+			scan.Candidates[0].Unread.Record != core.RecoveryRecordWorkspace || len(scan.Warnings) != 1 || !strings.Contains(scan.Warnings[0].English(), "peer.json") {
+			t.Fatalf("%s: scan: %+v", name, scan)
+		}
+		err = controller.adoptOrphanWorker(context.Background(), sessionID, "box", nil, nil, false, host)
+		if err == nil || !strings.Contains(err.Error(), "cannot read the workspace") || !strings.Contains(err.Error(), "peer.json") {
+			t.Fatalf("%s: adoption: %v", name, err)
+		}
+		if _, tracked := controller.State.Sessions.Get(sessionID); tracked {
+			t.Fatalf("%s: the failed adoption recorded the session", name)
+		}
+		requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "box", nil, sessionID, false, host)
+			if err != nil {
+				return err
+			}
+			if kept := outcome.Retained; kept == nil || kept.Workspace != "" {
+				t.Errorf("%s: retained %+v, want no workspace", name, kept)
+			}
+			return nil
+		}))
+	}
+}
+
+// Only a bare SSH worker's peer metadata says anything recovery uses, so a
+// container worker whose peer.json is broken keeps its verified marker and
+// can be adopted (#3117).
+func TestAContainerWorkerKeepsItsOwnershipBesideBrokenPeerMetadata(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	const sessionID = "0123456789abcdef0123456789abcdef"
+	config := core.DefaultConfig()
+	config.Targets["local"] = core.TargetTemplateLocalPodman{ContainerTemplate: recoveryContainer(core.PodmanWorkspaceStoragePodmanVolume{})}
+	row := listedContainer(sessionID, resourceName(sessionID))
+	row["Labels"].(map[string]any)["dev.mj.instance"] = identity.String()
+	listing, err := json.Marshal([]any{row})
+	requireNoError(t, err)
+	controller := Controller{Config: config, State: core.NewStateState()}
+	executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		switch {
+		case command.Program == "podman" && len(command.Args) > 0 && command.Args[0] == "ps":
+			return core.CommandOutput{Stdout: listing}, nil
+		case command.Purpose == "read worker ownership marker":
+			return core.CommandOutput{Stdout: presentMarker(withPeer(ownershipMarker(sessionID, "local", identity.String()), `{"session_id":`))}, nil
+		}
+		t.Fatalf("unexpected command %s %q", command.Program, command.Args)
+		return core.CommandOutput{}, nil
+	}}
+
+	scan := controller.ScanOrphanWorkers(executor, false)
+
+	if len(scan.Candidates) != 1 || len(scan.Warnings) != 0 {
+		t.Fatalf("scan: %+v", scan)
+	}
+	candidate := scan.Candidates[0]
+	if candidate.Ownership == nil || candidate.Ownership.ProfileID != "codex" || candidate.Unread != nil {
+		t.Fatalf("candidate: %+v", candidate)
+	}
+	if err := unreadAdoptionRefusal(&scan, sessionID, nil, false); err != nil {
+		t.Fatalf("adoption refused: %v", err)
 	}
 }
 
@@ -1779,8 +1934,8 @@ func TestABareSSHWorkerAdoptedAfterAPrefixChangeClosesItsRealWorkspace(t *testin
 }
 
 // The environment row outlives a session this build cannot load. Destroying the
-// orphan retires that environment only when the scan names the same workspace;
-// otherwise it stops the worker and leaves the files.
+// orphan retires that environment only when the worker records the same
+// workspace; otherwise it stops the worker and leaves the files.
 func TestDestroyingABareSSHOrphanAfterAPrefixChangeRemovesItsEnvironment(t *testing.T) {
 	if !isolatedScan(t) {
 		return
@@ -1828,6 +1983,55 @@ func destroyOrphanAfterAPrefixChange(t *testing.T, sessionID, throughTarget stri
 	ran := strings.Join(commands, "\n")
 	if !strings.Contains(ran, "rm -rf") || !strings.Contains(ran, "/old/"+sessionID) || strings.Contains(ran, "/srv/") {
 		t.Fatalf("the session's workspace was not removed: %s", ran)
+	}
+}
+
+// A bare SSH worker that records no usable workspace is found at one derived
+// from the prefix as configured now. That guess does not say whose files are
+// there, so an environment of the session at the same path is left alone: the
+// worker is stopped and nothing is removed.
+func TestDestroyingABareSSHOrphanAtAGuessedWorkspaceKeepsTheEnvironmentThere(t *testing.T) {
+	if !isolatedScan(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	identity, err := store.OwnershipIdentity()
+	requireNoError(t, err)
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "box.test"}, WorkspacePrefix: "/srv"}
+	config := core.DefaultConfig()
+	config.Targets["box"] = template
+	for sessionID, records := range map[string]func(marker string) string{
+		"0123456789abcdef0123456789abcdef": withoutPeer,
+		"fedcba9876543210fedcba9876543210": func(marker string) string { return marker + "\n\"unreadable\"\n" },
+	} {
+		record := adoptedSessionRecord(sessionID, "box", "codex", core.HarnessKindCodex, "project", core.DefaultWorkspaceID,
+			core.TargetLocatorSshBare{Host: "box.test", Workspace: "/srv/" + sessionID})
+		settings := core.TargetRuntimeSettingsFromTemplate(template)
+		record.TargetRuntime = &settings
+		requireNoError(t, store.SaveSession(&record))
+		requireNoError(t, store.RetireTestHarness(sessionID))
+		controller := Controller{Config: config, State: core.NewStateState()}
+		var commands []string
+		host := bareMarkerHost(map[string]string{
+			sessionID: records(ownershipMarker(sessionID, "box", identity.String())),
+		}, &commands)
+
+		requireNoError(t, store.WorkerTestScope(context.Background(), sessionID, func(ctx context.Context) error {
+			outcome, err := controller.DestroyOrphanWorker(ctx, sessionID, "box", nil, sessionID, false, host)
+			if err == nil && (outcome.Retained == nil || outcome.Retained.Workspace != "") {
+				t.Errorf("%s: retained %+v, want the worker stopped and no workspace named", sessionID, outcome.Retained)
+			}
+			return err
+		}))
+
+		environments, err := store.WorkerEnvironments(sessionID)
+		requireNoError(t, err)
+		if len(environments) != 1 || environments[0].Phase == store.EnvironmentPhaseReclaimed {
+			t.Errorf("%s: environments = %+v, want the environment kept", sessionID, environments)
+		}
+		if ran := strings.Join(commands, "\n"); strings.Contains(ran, "rm -rf") || strings.Contains(ran, "/srv/"+sessionID) {
+			t.Errorf("%s: destroy touched the guessed workspace: %s", sessionID, ran)
+		}
 	}
 }
 
@@ -2587,22 +2791,40 @@ func TestRecoveryMarkerReadIsAnAnswerOnlyWhenTheTargetGaveOne(t *testing.T) {
 		"bare SSH":   {Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh},
 	}
 	marker := bareMarker(session, "t", "i", "")
+	own := ownershipMarker(session, "t", "i")
 	for name, test := range map[string]struct {
 		output  core.CommandOutput
 		err     error
 		present bool
-		fails   bool
+		// unread is what the reason peer.json was not used says.
+		unread string
+		fails  bool
 	}{
-		"absent":                    {output: core.CommandOutput{Stdout: []byte("absent\n")}},
-		"a marker":                  {output: core.CommandOutput{Stdout: presentMarker(marker)}, present: true},
-		"a marker that says absent": {output: core.CommandOutput{Stdout: presentMarker("absent\n")}, fails: true},
-		"an untagged marker":        {output: core.CommandOutput{Stdout: []byte(marker)}, fails: true},
-		"engine refuses exec":       {output: core.CommandOutput{Status: 1, Stderr: []byte("Error response from daemon: container is not running\n")}, fails: true},
-		"SSH transport fails":       {output: core.CommandOutput{Status: 255, Stderr: []byte("ssh: connect to host box.test port 22: Connection refused\n")}, fails: true},
-		"the executor fails":        {err: errors.New("ssh: executable file not found"), fails: true},
-		"no answer":                 {fails: true},
-		"a marker that is broken":   {output: core.CommandOutput{Stdout: presentMarker(`{"version":3,`)}, fails: true},
-		"another session's":         {output: core.CommandOutput{Stdout: presentMarker(bareMarker("fedcba9876543210fedcba9876543210", "t", "i", ""))}, fails: true},
+		"absent":                           {output: core.CommandOutput{Stdout: []byte("absent\n")}},
+		"a marker":                         {output: core.CommandOutput{Stdout: presentMarker(marker)}, present: true},
+		"a marker that says absent":        {output: core.CommandOutput{Stdout: presentMarker("absent\n")}, fails: true},
+		"an untagged marker":               {output: core.CommandOutput{Stdout: []byte(marker)}, fails: true},
+		"engine refuses exec":              {output: core.CommandOutput{Status: 1, Stderr: []byte("Error response from daemon: container is not running\n")}, fails: true},
+		"SSH transport fails":              {output: core.CommandOutput{Status: 255, Stderr: []byte("ssh: connect to host box.test port 22: Connection refused\n")}, fails: true},
+		"the executor fails":               {err: errors.New("ssh: executable file not found"), fails: true},
+		"no answer":                        {fails: true},
+		"a marker that is broken":          {output: core.CommandOutput{Stdout: presentMarker(`{"version":3,`)}, fails: true},
+		"another session's":                {output: core.CommandOutput{Stdout: presentMarker(bareMarker("fedcba9876543210fedcba9876543210", "t", "i", ""))}, fails: true},
+		"no answer about peer metadata":    {output: core.CommandOutput{Stdout: presentMarker(own)}, fails: true},
+		"another answer about it":          {output: core.CommandOutput{Stdout: presentMarker(own + `"maybe"`)}, fails: true},
+		"no peer metadata, then more":      {output: core.CommandOutput{Stdout: presentMarker(withoutPeer(own) + "{}")}, fails: true},
+		"unreadable, then more":            {output: core.CommandOutput{Stdout: presentMarker(own + "\n\"unreadable\"\n{}")}, fails: true},
+		"a marker and peer metadata":       {output: core.CommandOutput{Stdout: presentMarker(bareMarker(session, "t", "i", "/srv/"+session))}, present: true},
+		"peer metadata that is unreadable": {output: core.CommandOutput{Stdout: presentMarker(own + "\n\"unreadable\"\n")}, present: true, unread: "could not be read"},
+		"a cat that failed at once":        {output: core.CommandOutput{Stdout: presentMarker(own + "\n\"present\"\n\n\"unreadable\"\n")}, present: true, unread: "could not be read"},
+		"a cat that failed part way":       {output: core.CommandOutput{Stdout: presentMarker(own + "\n\"present\"\n{\"session_id\":\"" + session + "\"}\n\"unreadable\"\n")}, present: true, unread: "could not be read"},
+		"no last answer":                   {output: core.CommandOutput{Stdout: presentMarker(own + "\n\"present\"\n{\"session_id\":\"" + session + "\"}")}, present: true, unread: "trailing data"},
+		"empty peer metadata":              {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, ""))}, present: true, unread: "not valid"},
+		"blank peer metadata":              {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, " \n"))}, present: true, unread: "not valid"},
+		"null peer metadata":               {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, "null"))}, present: true, unread: "not valid"},
+		"torn peer metadata":               {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, `{"session_id":`))}, present: true, unread: "not valid"},
+		"peer metadata and more":           {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, `{"session_id":"`+session+`"}{}`))}, present: true, unread: "trailing data"},
+		"another session's peer metadata":  {output: core.CommandOutput{Stdout: presentMarker(withPeer(own, `{"session_id":"fedcba9876543210fedcba9876543210","workspace":"/srv/x"}`))}, present: true, unread: "names session"},
 	} {
 		for kind, backend := range backends {
 			executor := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
@@ -2611,7 +2833,7 @@ func TestRecoveryMarkerReadIsAnAnswerOnlyWhenTheTargetGaveOne(t *testing.T) {
 				}
 				return test.output, test.err
 			}}
-			_, _, present, err := readRecoveryMarker(&backend, ".local/share/hel/workers/"+session, session, executor)
+			got, workspace, present, err := readRecoveryMarker(&backend, ".local/share/hel/workers/"+session, session, executor)
 			if test.fails {
 				if err == nil {
 					t.Errorf("%s/%s: present %v, want an error", name, kind, present)
@@ -2619,8 +2841,11 @@ func TestRecoveryMarkerReadIsAnAnswerOnlyWhenTheTargetGaveOne(t *testing.T) {
 				continue
 			}
 			requireNoError(t, err)
-			if present != test.present {
-				t.Errorf("%s/%s: present %v, want %v", name, kind, present, test.present)
+			if present != test.present || present && got.SessionID != session {
+				t.Errorf("%s/%s: present %v, marker %+v", name, kind, present, got)
+			}
+			if (workspace.unread == nil) != (test.unread == "") || workspace.unread != nil && !strings.Contains(workspace.unread.Error(), test.unread) {
+				t.Errorf("%s/%s: peer.json unread %v, want %q", name, kind, workspace.unread, test.unread)
 			}
 		}
 	}

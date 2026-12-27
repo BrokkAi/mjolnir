@@ -670,3 +670,58 @@ func TestSubmoduleWithADanglingGitLinkIsNotCheckedOut(t *testing.T) {
 		t.Fatalf("dirty %v, error %v", inspection.Dirty, err)
 	}
 }
+
+func TestRelinkWorktreesRefusesFIFO(t *testing.T) {
+	r := newSnapRepo(t)
+	live, moved := filepath.Join(r.temp, "live"), filepath.Join(r.temp, "moved")
+	snapGit(r.checkout, "worktree", "add", "--detach", live)
+	backlink := filepath.Join(snapGit(live, "rev-parse", "--absolute-git-dir"), "gitdir")
+	snapMustDo(os.Remove(backlink))
+	snapMustDo(syscall.Mkfifo(backlink, 0600))
+	snapMustDo(os.Rename(live, moved))
+	dot := filepath.Join(moved, ".git")
+	before := string(snapMust(os.ReadFile(dot)))
+	done := make(chan error, 1)
+	go func() { done <- RelinkWorktrees(fileGit{}, r.checkout, live, moved, []string{""}) }()
+	select {
+	case err := <-done:
+		if err == nil || !strings.Contains(err.Error(), backlink) {
+			t.Fatalf("expected error naming %s, got %v", backlink, err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("blocked reading FIFO")
+	}
+	if string(snapMust(os.ReadFile(dot))) != before || snapMust(os.Lstat(backlink)).Mode()&os.ModeNamedPipe == 0 {
+		t.Fatal("changed worktree links")
+	}
+}
+
+func TestRelinkWorktreesSymlinkedRegistration(t *testing.T) {
+	r := newSnapRepo(t)
+	live, moved := filepath.Join(r.temp, "live"), filepath.Join(r.temp, "moved")
+	snapGit(r.checkout, "worktree", "add", "--detach", live)
+	admin := snapGit(live, "rev-parse", "--absolute-git-dir")
+	external := filepath.Join(r.temp, "external")
+	snapMustDo(os.Rename(admin, external))
+	snapMustDo(os.Symlink(external, admin))
+	snapMustDo(os.WriteFile(filepath.Join(admin, "commondir"), []byte(filepath.Dir(filepath.Dir(admin))+"\n"), 0644))
+	snapMustDo(os.Rename(live, moved))
+	for _, target := range []string{admin, external} {
+		snapMustDo(os.WriteFile(filepath.Join(moved, ".git"), []byte("gitdir: "+target+"\n"), 0644))
+		for range 2 {
+			snapMustDo(RelinkWorktrees(fileGit{}, r.checkout, live, moved, []string{""}))
+			snapGit(moved, "status", "--porcelain")
+		}
+	}
+}
+
+func TestRelinkWorktreesThroughSymlinkedParent(t *testing.T) {
+	r := newSnapRepo(t)
+	alias := filepath.Join(t.TempDir(), "alias")
+	snapMustDo(os.Symlink(r.temp, alias))
+	live, moved := filepath.Join(alias, "live"), filepath.Join(r.temp, "moved")
+	snapGit(r.checkout, "worktree", "add", "--detach", live)
+	snapMustDo(os.Rename(live, moved))
+	snapMustDo(RelinkWorktrees(fileGit{}, r.checkout, live, moved, []string{""}))
+	snapGit(moved, "status", "--porcelain")
+}

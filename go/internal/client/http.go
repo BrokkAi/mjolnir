@@ -193,9 +193,11 @@ var ErrMissingAPIEndpoint = errors.New(missingEndpoint)
 
 // HttpApiError is a non-success answer of the daemon's HTTP API.
 type HttpApiError struct {
-	Status        int
-	Code          *string
-	Message       string
+	Status  int
+	Code    *string
+	Message string
+	// Final marks a refusal that the same request cannot get past.
+	Final         bool
 	handoffHeader bool
 }
 
@@ -233,11 +235,13 @@ func httpApiErrorFromResponse(response *http.Response) (*HttpApiError, error) {
 	var decoded struct {
 		Error *string `json:"error"`
 		Code  *string `json:"code"`
+		Final bool    `json:"final"`
 	}
 	var message string
 	var code *string
+	var final bool
 	if err := json.Unmarshal(body, &decoded); err == nil && decoded.Error != nil {
-		message, code = *decoded.Error, decoded.Code
+		message, code, final = *decoded.Error, decoded.Code, decoded.Final
 	} else if strings.TrimSpace(string(body)) == "" {
 		message = httpStatusDisplay(response.StatusCode)
 	} else {
@@ -247,6 +251,7 @@ func httpApiErrorFromResponse(response *http.Response) (*HttpApiError, error) {
 		Status:        response.StatusCode,
 		Code:          code,
 		Message:       message,
+		Final:         final,
 		handoffHeader: handoffHeader,
 	}, nil
 }

@@ -283,8 +283,11 @@ type runtimeStateOwner struct {
 	backgroundPolicies map[string]backgroundPolicyState
 	pendingDiscards    members
 	// startupCleanups holds the retry of each session awaiting startup cleanup.
-	startupCleanups map[string]*startupCleanupRetry
-	completed       []struct {
+	startupCleanups map[string]*cleanupRetry
+	// moveCleanups holds the retry of each session awaiting EC2 Move
+	// destination cleanup.
+	moveCleanups map[string]*cleanupRetry
+	completed    []struct {
 		V0 string
 		V1 string
 	}
@@ -791,7 +794,8 @@ func newRuntimeStateOwner(controllerArg controller.Controller, reviewerEnded rev
 		indexes:               indexes,
 		relaySessions:         map[string]struct{}{},
 		backgroundPolicies:    map[string]backgroundPolicyState{},
-		startupCleanups:       map[string]*startupCleanupRetry{},
+		startupCleanups:       map[string]*cleanupRetry{},
+		moveCleanups:          map[string]*cleanupRetry{},
 		store:                 storeStateBootstrap{},
 		reviewerEnded:         reviewerEnded,
 		quotaReserveRefresh:   async.NewNotify(),
@@ -970,10 +974,7 @@ func (r *runtimeStateOwner) pollableWorkerInputs() *pollableWorkerInputs {
 	}
 	recorded := slices.Collect(records.Sessions.Keys())
 	for _, id := range recorded {
-		if ownerID, ok := state.EnvironmentOwnerID(id); ok {
-			records.EnvironmentOwners.CopyEntry(state.EnvironmentOwners, id, true)
-			records.Sessions.CopyEntry(state.Sessions, ownerID, true)
-		}
+		records.CopyEnvironmentOf(state, id)
 	}
 	inputs := &pollableWorkerInputs{ids: ids, config: r.controllerField.Config, records: records, moves: moves}
 	r.workerInputs = &workerInputsPublication{records: r.controllerField.State, moves: sourceMoves, inputs: inputs}

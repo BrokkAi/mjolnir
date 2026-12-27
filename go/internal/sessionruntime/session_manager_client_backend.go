@@ -152,8 +152,8 @@ func (h *ClientSessionHandle) StopBackgroundTask(ctx context.Context, background
 	return h.Handle.StopBackgroundTask(ctx, backgroundTaskID)
 }
 
-func (h *ClientSessionHandle) InstallGithubToken(ctx context.Context, token string) error {
-	return h.Handle.InstallGithubToken(ctx, token)
+func (h *ClientSessionHandle) SyncGithubToken(ctx context.Context, token *string) error {
+	return h.Handle.SyncGithubToken(ctx, token)
 }
 
 func (h *ClientSessionHandle) ClaimSubagentRequests(ctx context.Context, requestIDs []string) (client.SubagentRequestClaim, error) {

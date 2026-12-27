@@ -30,8 +30,8 @@ func (c *Controller) sessionCheckout(sessionID string) (backend core.TargetsTarg
 	if session == nil {
 		return backend, "", false, errors.New("session is missing")
 	}
-	if session.Target == nil {
-		return backend, "", false, errors.New("target is still starting")
+	if !session.HasLiveCheckout() {
+		return backend, "", false, errors.New("session has no live target")
 	}
 	backend, err = targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {

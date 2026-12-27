@@ -427,7 +427,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if held.warning == nil || strings.Contains(*held.warning, "CPU") || !strings.Contains(*held.warning, "more RAM") {
+		if held.warning == nil || strings.Contains(held.warning.English(), "CPU") || !strings.Contains(held.warning.English(), "more RAM") {
 			t.Fatalf("warning = %v", held.warning)
 		}
 		lastNotice := func() (string, int) {
@@ -435,7 +435,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 			defer state.notices.Unlock()
 			return (*notices)[len(*notices)-1].notice.Text, len(*notices)
 		}
-		if text, _ := lastNotice(); text != *held.warning {
+		if text, _ := lastNotice(); text != held.warning.English() {
 			t.Fatalf("the launch warning was not noticed: %q", text)
 		}
 		_, noticeCount := lastNotice()
@@ -497,7 +497,7 @@ func TestSharedAdmissionPreservesAppleRamAndWarnsForCgroupOvercommit(t *testing.
 		if err != nil {
 			t.Fatal(err)
 		}
-		if warned.warning == nil || !strings.Contains(*warned.warning, "no recorded size") {
+		if warned.warning == nil || !strings.Contains(warned.warning.English(), "no recorded size") {
 			t.Fatalf("warning = %v", warned.warning)
 		}
 		warned.Drop()
@@ -1174,7 +1174,7 @@ func TestCreateWithoutAFullSizeRecordsTheDefaultAdmissionResolved(t *testing.T) 
 	if want := container(2, 16<<30); admission.allocation != want {
 		t.Fatalf("size on the new host = %#v, want %#v", admission.allocation, want)
 	}
-	if admitted, _ := probes.admitRound(newHost.ID); !admitted {
+	if admitted, _, _ := probes.admitRound(&newHost); !admitted {
 		t.Fatal("a launch on a failing host left its wait in place")
 	}
 	// The host keeps its name but is reached another way, or runs another

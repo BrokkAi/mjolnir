@@ -155,6 +155,11 @@ func runNewPreflightWithExecutor(config core.Config, bundleID string, targetID s
 			PushURLs:      repository.PushURLs,
 		})
 	}
+	var reviewNotice *string
+	if result.ReviewNotice != nil {
+		english := result.ReviewNotice.English()
+		reviewNotice = &english
+	}
 	return client.PreflightNew{
 		ProjectDirectory:     result.ProjectDirectory,
 		ManagedWorktree:      result.ManagedWorktree,
@@ -162,7 +167,8 @@ func runNewPreflightWithExecutor(config core.Config, bundleID string, targetID s
 		DirtyRepositories:    []string{},
 		RemoteRepositories:   repositories,
 		LocalChangesExcluded: result.LocalChangesExcluded,
-		ReviewNotice:         result.ReviewNotice,
+		ReviewNotice:         reviewNotice,
+		ReviewNoticeWords:    result.ReviewNotice,
 	}, nil
 }
 

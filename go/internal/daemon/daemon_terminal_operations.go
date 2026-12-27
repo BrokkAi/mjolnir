@@ -16,6 +16,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -251,7 +252,10 @@ func (r *RuntimeState) TerminalWaitCreateSession(ctx context.Context, sessionID 
 	case createWaitFinished:
 		return nil
 	case createWaitFailed:
-		return outcome.value
+		if outcome.code == "" {
+			return outcome.value
+		}
+		return server.ApiFailureFromError(ctx, outcome.value).WithCode(&outcome.code)
 	default:
 		panic(fmt.Sprintf("unknown create wait %T", outcome))
 	}

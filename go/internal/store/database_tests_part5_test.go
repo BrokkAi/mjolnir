@@ -180,13 +180,18 @@ func TestAbandonedPromptDeduplicationUsesTheLatestRowAndKeepsDeliveredDedupe(t *
 	dtEqual(t, len(dtMust(sessionPromptsFrom(context.Background(), database, "session-2"))), 0)
 
 	// Recall puts a prompt back in the composer, so history keeps it as
-	// written, controls included, and skips one that draws nothing.
-	written := "rename \x1b[31mred\x1b[0m\rto \u05e9\u200f.txt"
+	// written, controls included, and skips one that draws nothing. Search
+	// reads the words a reader sees, so a colour change or a bidirectional
+	// mark inside a word does not hide it.
+	written := "rename nee\x1b[31mdle\x1b[0m\rto \u05e9\u200f.txt"
 	dtOK(t, recordUserPromptTo(database, "session-2", "cmd-3", written))
 	dtOK(t, recordUserPromptTo(database, "session-2", "cmd-4", "\x1b[0m\u202c"))
 	dtOK(t, recordPromptTextTo(database, "session-2", "project-1", nil, "\x1b]0;title\x07"))
 	dtEqual(t, dtPromptTexts(dtMust(sessionPromptsFrom(context.Background(), database, "session-2"))), []string{written})
-	dtEqual(t, dtPromptTexts(dtMust(searchPromptsFrom(database, "session-2", "project-1", core.HistoryScopeSession, "rename"))), []string{written})
+	for _, query := range []string{"rename", "needle", "\u05e9.txt"} {
+		dtEqual(t, dtPromptTexts(dtMust(searchPromptsFrom(database, "session-2", "project-1", core.HistoryScopeSession, query))), []string{written}, query)
+	}
+	dtEqual(t, len(dtMust(searchPromptsFrom(database, "session-2", "project-1", core.HistoryScopeSession, "[31m"))), 0)
 }
 
 func TestRebindingASessionMovesItsPromptHistoryToTheNewBundle(t *testing.T) {

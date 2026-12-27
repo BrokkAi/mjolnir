@@ -159,7 +159,7 @@ func (r *snapRepo) restoreWithBaseline(snapshot WorkspaceSnapshot) (string, map[
 	}
 	published := filepath.Join(r.temp, "restored")
 	snapMustDo(os.Rename(staging, published))
-	snapMustDo(RepairWorkspaceSnapshot(fileGit{}, snapshot, published))
+	snapMustDo(RepairWorkspaceSnapshot(fileGit{}, snapshot, staging, published))
 	return published, baseline
 }
 
@@ -1669,7 +1669,7 @@ func TestSeededGitRoundTripAfterSourceDeletionAndRawImmutability(t *testing.T) {
 		snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, staging))
 		restored := filepath.Join(r.temp, "published")
 		snapMustDo(os.Rename(staging, restored))
-		snapMustDo(RepairWorkspaceSnapshot(fileGit{}, snapshot, restored))
+		snapMustDo(RepairWorkspaceSnapshot(fileGit{}, snapshot, staging, restored))
 		if remotes := snapGit(restored, "remote"); remotes != "origin" {
 			t.Fatalf("seed %d: remotes %q", seed, remotes)
 		}
@@ -2632,7 +2632,7 @@ func TestLegacyGitRepairsNestedWorktreesAfterTheStagingRename(t *testing.T) {
 	snapMust(RestoreWorkspaceSnapshot(git231{}, snapshot, staging))
 	finalPath := filepath.Join(r.temp, "final")
 	snapMustDo(os.Rename(staging, finalPath))
-	snapMustDo(RepairWorkspaceSnapshot(git231{}, snapshot, finalPath))
+	snapMustDo(RepairWorkspaceSnapshot(git231{}, snapshot, staging, finalPath))
 	if snapMust(core.Canonicalize(snapGit(filepath.Join(finalPath, relative), "rev-parse", "--show-toplevel"))) != snapMust(core.Canonicalize(filepath.Join(finalPath, relative))) {
 		t.Fatal("nested worktree was not repaired")
 	}
@@ -4375,4 +4375,221 @@ func TestKeepDirScanDistinguishesFilesAndLinks(t *testing.T) {
 	check(false)
 	snapMustDo(os.WriteFile(filepath.Join(outside, "keep"), []byte("scratch"), 0o600))
 	check(true)
+}
+
+func worktreeFiles(root string) map[string]string {
+	result := map[string]string{}
+	snapMustDo(filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		name, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		raw, err := os.ReadFile(path)
+		result[name] = string(raw)
+		return err
+	}))
+	return result
+}
+
+func occupyRegistration(t *testing.T, repo, published, kind string) func() {
+	temp := t.TempDir()
+	other := filepath.Join(temp, "other")
+	occupied := filepath.Join(temp, "occupied")
+	snapGit(repo, "worktree", "add", "--detach", occupied)
+	snapMustDo(os.Rename(occupied, filepath.Join(temp, "moved")))
+	snapGit(temp, "clone", repo, other)
+	if kind == "linked" {
+		snapGit(other, "worktree", "add", "--detach", occupied)
+	} else {
+		snapGit(temp, "clone", other, occupied)
+	}
+	// Compare the whole registration and either the foreign .git file
+	// or the regular clone's entire .git directory.
+	dotGit := filepath.Join(occupied, ".git")
+	const registration = ".git/worktrees/occupied"
+	before, old := worktreeFiles(dotGit), worktreeFiles(filepath.Join(repo, registration))
+	admin := snapGit(occupied, "rev-parse", "--absolute-git-dir")
+	return func() {
+		if got := snapGit(occupied, "rev-parse", "--absolute-git-dir"); got != admin || !reflect.DeepEqual(worktreeFiles(dotGit), before) {
+			t.Error("recovery changed unrelated checkout")
+		}
+		if !reflect.DeepEqual(worktreeFiles(filepath.Join(published, registration)), old) {
+			t.Error("recovery changed unrelated registration")
+		}
+	}
+}
+
+func checkPublishedNested(t *testing.T, root string, trees []core.SnapshotWorktree) {
+	t.Helper()
+	list := snapGit(root, "worktree", "list", "--porcelain")
+	common := func(path string) string {
+		return snapGit(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	}
+	want := common(root)
+	paths := []string{root}
+	for _, tree := range trees {
+		paths = append(paths, filepath.Join(root, tree.RelativePath))
+	}
+	for _, path := range paths {
+		snapGit(path, "status", "--porcelain")
+		if !strings.Contains(list, "worktree "+filepath.ToSlash(snapMust(core.Canonicalize(path)))+"\n") {
+			t.Fatalf("missing %s in %s", path, list)
+		}
+		if !core.HostPathEqual(common(path), want) {
+			t.Fatalf("wrong common directory for %s", path)
+		}
+	}
+}
+
+func TestScopedWorktreePublication(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	for _, mode := range []string{"snapshot", "publication"} {
+		for _, kind := range []string{"linked", "clone"} {
+			t.Run(mode+"-"+kind, func(t *testing.T) {
+				r := newSnapRepo(t)
+				temp, repo := r.temp, r.checkout
+				staged, dest := repo, filepath.Join(temp, "published")
+				published := dest
+				if mode == "publication" {
+					staged = filepath.Join(temp, "staged")
+					snapGit(repo, "worktree", "add", "--detach", staged)
+					published = repo
+				}
+				var snapshot WorkspaceSnapshot
+				for _, rel := range []string{"nested", "deeper/two"} {
+					snapGit(staged, "worktree", "add", "--detach", rel)
+					snapshot.Metadata.Worktrees = append(snapshot.Metadata.Worktrees, core.SnapshotWorktree{RelativePath: rel})
+					// Shared modes that the rewritten links must keep.
+					snapMustDo(os.Chmod(filepath.Join(staged, rel, ".git"), 0o640))
+					snapMustDo(os.Chmod(filepath.Join(snapGit(filepath.Join(staged, rel), "rev-parse", "--absolute-git-dir"), "gitdir"), 0o664))
+				}
+				check := occupyRegistration(t, repo, published, kind)
+				git := fileGit{}
+				if mode == "publication" {
+					snapMustDo(PrepareCheckoutPublication(git, temp, staged))
+				}
+				snapMustDo(os.Rename(staged, dest))
+				for range 2 {
+					if mode == "publication" {
+						snapMustDo(FinishCheckoutPublication(git, temp, staged, dest))
+					} else {
+						snapMustDo(RepairWorkspaceSnapshot(git, snapshot, staged, dest))
+					}
+					check()
+					checkPublishedNested(t, dest, snapshot.Metadata.Worktrees)
+					if runtime.GOOS != "windows" {
+						for _, tree := range snapshot.Metadata.Worktrees {
+							nested := filepath.Join(dest, tree.RelativePath)
+							admin := snapGit(nested, "rev-parse", "--absolute-git-dir")
+							for file, want := range map[string]fs.FileMode{filepath.Join(nested, ".git"): 0o640, filepath.Join(admin, "gitdir"): 0o664} {
+								if got := snapMust(os.Stat(file)).Mode().Perm(); got != want {
+									t.Errorf("%s has mode %v, want %v", file, got, want)
+								}
+							}
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestRelinkWorktreesRefusesConflictingRegistrations(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	for _, tc := range []struct{ name, want string }{
+		{"live owner", "already claimed"},
+		{"foreign worktree", "not a registration of"},
+		{"missing foreign worktree", "not a registration of"},
+		{"foreign worktree with an unknown extension", "not a registration of"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSnapRepo(t)
+			live := filepath.Join(r.temp, "live")
+			snapGit(r.checkout, "worktree", "add", "--detach", live)
+			admin := snapGit(live, "rev-parse", "--absolute-git-dir")
+			moved := filepath.Join(t.TempDir(), "live")
+			if tc.name == "live owner" {
+				snapMustDo(os.Mkdir(moved, 0755))
+				live = moved // No move authorizes taking the live worktree’s registration.
+				snapMustDo(os.WriteFile(filepath.Join(moved, ".git"), []byte("gitdir: "+filepath.ToSlash(admin)+"\r\n"), 0644))
+			} else {
+				// A stale registration has the same basename as a valid foreign one.
+				snapMustDo(os.Rename(live, filepath.Join(r.temp, "old")))
+				other := newSnapRepo(t)
+				snapGit(other.checkout, "worktree", "add", "--detach", moved)
+				if tc.name == "missing foreign worktree" {
+					snapMustDo(os.RemoveAll(other.checkout))
+				} else if tc.name != "foreign worktree" {
+					// Git refuses to open this repository, but its worktree
+					// is still a Git directory and not stale.
+					snapGit(other.checkout, "config", "core.repositoryFormatVersion", "1")
+					snapGit(other.checkout, "config", "extensions.mjolnirUnknown", "true")
+				}
+			}
+			dotGit := filepath.Join(moved, ".git")
+			before, registration := worktreeFiles(dotGit), worktreeFiles(admin)
+			if err := RelinkWorktrees(fileGit{}, r.checkout, live, moved, []string{""}); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("expected %q, got %v", tc.want, err)
+			}
+			if !reflect.DeepEqual(before, worktreeFiles(dotGit)) || !reflect.DeepEqual(registration, worktreeFiles(admin)) {
+				t.Fatal("refusal changed worktree links")
+			}
+		})
+	}
+}
+
+// A relative .git pointer moved one level deeper can name a directory that
+// exists but is not a Git directory. Resolve the pointer in its original
+// location to identify the registration.
+func TestRelinkWorktreesInfersTheRegistrationWhenARelativePointerNamesAnotherDirectory(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	r := newSnapRepo(t)
+	live := filepath.Join(r.temp, "live")
+	snapGit(r.checkout, "worktree", "add", "--detach", live)
+	admin := snapGit(live, "rev-parse", "--absolute-git-dir")
+	pointer := snapMust(filepath.Rel(live, admin))
+	snapMustDo(os.WriteFile(filepath.Join(live, ".git"), []byte("gitdir: "+filepath.ToSlash(pointer)+"\n"), 0o644))
+	moved := filepath.Join(r.temp, "deeper", "live")
+	snapMustDo(os.MkdirAll(filepath.Dir(moved), 0o755))
+	snapMustDo(os.Rename(live, moved))
+	decoy := filepath.Join(moved, pointer)
+	snapMustDo(os.MkdirAll(decoy, 0o755))
+	snapMustDo(os.WriteFile(filepath.Join(decoy, "kept"), []byte("not Git\n"), 0o644))
+	before := worktreeFiles(decoy)
+	for range 2 {
+		snapMustDo(RelinkWorktrees(fileGit{}, r.checkout, live, moved, []string{""}))
+	}
+	if got := snapGit(moved, "rev-parse", "--absolute-git-dir"); !core.HostPathEqual(got, admin) {
+		t.Fatalf("Git reads %s, want %s", got, admin)
+	}
+	backlink := strings.TrimSpace(string(snapMust(os.ReadFile(filepath.Join(admin, "gitdir")))))
+	if want := filepath.ToSlash(filepath.Join(snapMust(core.Canonicalize(moved)), ".git")); backlink != want {
+		t.Fatalf("gitdir file names %s, want %s", backlink, want)
+	}
+	if !reflect.DeepEqual(before, worktreeFiles(decoy)) {
+		t.Fatal("relink changed the directory the old pointer named")
+	}
+}
+
+// A .git file can name a separate Git directory instead of a registration;
+// publishing such a checkout has no worktree link to repair.
+func TestFinishCheckoutPublicationLeavesASeparateGitDirectoryAlone(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	temp := t.TempDir()
+	staged, dest := filepath.Join(temp, "staged"), filepath.Join(temp, "published")
+	snapGit(temp, "init", "--separate-git-dir="+filepath.Join(temp, "separate.git"), staged)
+	snapGit(staged, "commit", "--allow-empty", "-m", "base")
+	snapMustDo(PrepareCheckoutPublication(fileGit{}, temp, staged))
+	before := snapMust(os.ReadFile(filepath.Join(staged, ".git")))
+	snapMustDo(os.Rename(staged, dest))
+	for range 2 {
+		snapMustDo(FinishCheckoutPublication(fileGit{}, temp, staged, dest))
+	}
+	if !bytes.Equal(before, snapMust(os.ReadFile(filepath.Join(dest, ".git")))) {
+		t.Fatal("publication rewrote the .git file")
+	}
+	snapGit(dest, "status", "--porcelain")
 }

@@ -639,14 +639,13 @@ func moveSessionOffer(verdict wiretypes.SessionVerdict) wiretypes.SessionOffer {
 	return verdict.MoveSession
 }
 
-// liveSession is a selected session whose target is running, which is what
-// reading its checkout needs.
+// liveSession asks whether the daemon can read the selected checkout.
 func liveSession(dashboard *DashboardState) Availability {
 	session := dashboard.commandSession()
 	if session == nil {
 		return AvailabilityHidden{}
 	}
-	if session.State.IsActive() && session.Target != nil {
+	if dashboard.verdict(session.ID).LiveCheckout {
 		return AvailabilityReady{}
 	}
 	return AvailabilityBlocked{Reason: l10n.T("the session's target is not running")}

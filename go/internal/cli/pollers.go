@@ -29,6 +29,11 @@ type dashboardLifecycleUpdate struct {
 	success   daemonfeed.LifecycleSuccess
 	failure   *dashboardLifecycleFailure
 	operation *atomic.Bool
+	// launch is the registration of the launch this update ends, for the
+	// create wait's answer; nil for every other operation. The answer can be
+	// applied before its registration, so the Launch failed dialog reads
+	// the launch from here, not from the local operation.
+	launch *registeredDashboardSession
 }
 
 type dashboardLifecycleFailureKind int
@@ -40,11 +45,13 @@ const (
 )
 
 // dashboardLifecycleFailure is why a dashboard lifecycle operation did not
-// report success; message is the error of a dashboardLifecycleFailed.
+// report success; message is the error of a dashboardLifecycleFailed, and
+// final is whether the daemon refused it finally (client.IsFinalRefusal).
 type dashboardLifecycleFailure struct {
 	kind    dashboardLifecycleFailureKind
 	message string
 	code    string
+	final   bool
 }
 
 // dashboardLifecycleFailureFrom is Rust's `From<anyhow::Error>`: an
@@ -63,7 +70,7 @@ func dashboardLifecycleFailureFrom(err error) dashboardLifecycleFailure {
 	}
 	var refusal client.DaemonRefusal
 	if errors.As(err, &refusal) {
-		return dashboardLifecycleFailure{kind: dashboardLifecycleFailed, message: err.Error(), code: refusal.Code}
+		return dashboardLifecycleFailure{kind: dashboardLifecycleFailed, message: err.Error(), code: refusal.Code, final: refusal.Final}
 	}
 	return dashboardLifecycleFailure{kind: dashboardLifecycleFailed, message: err.Error()}
 }

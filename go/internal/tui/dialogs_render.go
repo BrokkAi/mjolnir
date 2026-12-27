@@ -1555,9 +1555,16 @@ func (dashboard *DashboardState) confirmationBody(confirmation Confirmation, ses
 			chat.RawLine(l10n.T("Open settings to restore the named entries. The session and its history are retained.")),
 		)
 	case ConfirmationLaunchFailed:
-		resolve := l10n.T("Dismiss, resolve the problem below, then select the failed session to retry or remove it.")
-		if c.Retry != nil {
+		var resolve string
+		switch {
+		case c.Final && c.Kept:
+			resolve = l10n.T("The same settings cannot start this session. Dismiss, follow the guidance below, then select the failed session to remove it.")
+		case c.Final:
+			resolve = l10n.T("The same settings cannot start this session. Dismiss, then follow the guidance below.")
+		case c.Retry != nil:
 			resolve = l10n.T("Resolve the problem below, then Retry launch with the same settings.")
+		default:
+			resolve = l10n.T("Dismiss, resolve the problem below, then select the failed session to retry or remove it.")
 		}
 		lines := []chat.Line{
 			chat.RawLine(l10n.T("The session could not start. This message stays until you dismiss it.")),

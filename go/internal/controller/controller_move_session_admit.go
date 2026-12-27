@@ -499,24 +499,29 @@ func (c *Controller) validateMoveBundleSources(operation *core.MoveOperation, ma
 	if !found {
 		return nil
 	}
-	var host string
-	if operation.SourceTarget == nil {
-		host = "the source host"
-	} else if sourceHost := core.SessionStoragePathsOf(operation.SourceTarget, operation.Selection.SessionID, nil).Host; sourceHost != core.LocalStorageHost {
-		host = sourceHost
-	} else {
+	display := core.DisplayURL(origin)
+	// Without a name for the host, the refusal is a sentence of its own, so
+	// that each language words the unnamed host itself.
+	host := ""
+	unnamed := l10n.Msg("Git source %s is reachable only from the source host, and Move clones from the source. Keep the existing environment on the source host for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.", display)
+	switch {
+	case operation.SourceTarget == nil:
+	case core.LocatorNeedsConnection(operation.SourceTarget):
+		host = core.SessionStorageHost(operation.SourceTarget, operation.Selection.SessionID)
+	default:
 		// Read the name of the engine host, outside the source container.
 		command := core.NewCommandSpec("hostname", nil).WithPurpose("identify the source container host")
-		host = "the local container host"
+		unnamed = l10n.Msg("Git source %s is reachable only from the local container host, and Move clones from the source. Keep the existing environment on the local container host for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.", display)
 		if output, err := executor.Execute(&command); err == nil && output.Status == 0 && utf8.Valid(output.Stdout) {
-			if name := strings.TrimSpace(string(output.Stdout)); name != "" {
-				host = name
-			}
+			host = strings.TrimSpace(string(output.Stdout))
 		}
+	}
+	if host == "" {
+		return core.RefusalPreconditionMsg(unnamed)
 	}
 	return core.RefusalPreconditionf(
 		"Git source %s is reachable only from %s, and Move clones from the source. Keep the existing environment on %s for an in-place Move, or set the checkout's origin to a URL the destination can reach and retry.",
-		core.DisplayURL(origin), host, host)
+		display, host, host)
 }
 
 func (c *Controller) validateMoveGeneration(ctx context.Context, operation *core.MoveOperation, preparation *core.MovePreparation, manager *sessionruntime.SessionManagerControl, executor core.CommandExecutor) error {

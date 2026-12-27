@@ -546,6 +546,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	config.Subagents.Primary = []core.SubagentChoice{{Model: "available-model"}}
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "nitro"}, ContainerTemplate: core.ContainerTemplate{Image: "test"}}
+	config.Targets["reconfigured"] = config.Targets["nitro"]
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -559,6 +560,17 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	session.BundleID = "single"
 	session.AdditionalMounts = []core.AdditionalMount{{Source: root, Destination: "/extra", Access: core.MountAccessRo}}
 	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	// The template changed to Nitro while this Podman container was running.
+	live := session
+	live.ID = "selection-live"
+	live.TargetTemplateID = "reconfigured"
+	live.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("b", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	recorded := core.TargetRuntimeSettingsFromTemplate(config.Targets["podman"])
+	recorded.ContainerSettings = &core.ContainerSettings{AdditionalMounts: live.AdditionalMounts, ResourceAllocation: live.ResourceAllocation}
+	live.TargetRuntime = &recorded
+	if err := store.SaveSession(&live); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := controller.ControllerLoad()
@@ -621,6 +633,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	for _, host := range []server.CandidateHost{
 		server.NewSessionHost("localhost", "project", &root, nil),
 		server.NewSessionHost("podman", "single", nil, nil),
+		server.NewSessionHost("nitro", "single", nil, session.AdditionalMounts),
 	} {
 		pool, err := backend.SessionProfileCandidates(t.Context(), host, []core.HarnessKind{core.HarnessKindMuse})
 		if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != acp {
@@ -650,26 +663,75 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 		{name: "nitro", target: "nitro"},
 		{name: "localhost", target: "localhost"},
 		{name: "resize retaining directories", target: "podman", size: core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}},
+		{name: "reconfigured-podman", target: live.TargetTemplateID},
 	} {
 		t.Run("move-"+tc.name, func(t *testing.T) {
+			id := session.ID
+			if tc.target == live.TargetTemplateID {
+				id = live.ID
+			}
 			target := tc.target
-			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, ResourceAllocation: tc.size}
+			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &id, TargetTemplateID: &target, ResourceAllocation: tc.size}
 			if target != "localhost" {
-				if got, err := state.SelectProviderProfile(t.Context(), req); err != nil || got != "muse-native" {
+				if got, err := state.SelectProviderProfile(t.Context(), req); err != nil || (got != "muse-native" && !(target == "nitro" && got == acp)) {
 					t.Errorf("move draw = %q, %v", got, err)
 				}
 			}
 			req.ProfileID = &acp
 			got, err := state.SelectProviderProfile(t.Context(), req)
-			if target == "localhost" {
+			if target == "localhost" || target == "nitro" {
 				if err != nil || got != acp {
-					t.Fatalf("bare move = %q, %v", got, err)
+					t.Fatalf("single root move = %q, %v", got, err)
 				}
 			} else {
 				checkRefusal(t, err, 409)
 			}
 		})
 	}
+	target := "podman"
+	req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, HasAdditionalMounts: true}
+	// Only ACP refuses the workspace. Removing directories would not
+	// resolve the native account's verification failure.
+	report := quotaReport("muse-native", core.HarnessKindMuseNative, 60, 55)
+	page := "https://example.com/verify"
+	report.AccountVerificationURL = &page
+	reports := backend.quotaReports.Lock()
+	(*reports)["muse-native"] = accounts.QuotaReportPublication{Report: &report}
+	backend.quotaReports.Unlock()
+	_, err = state.SelectProviderProfile(t.Context(), req)
+	if err == nil {
+		t.Fatal("expected mixed refusal")
+	}
+	if failure := server.ApiFailureFromError(t.Context(), err); failure.Code != nil {
+		t.Errorf("mixed refusal: %+v", failure)
+	}
+
+	delete(config.Profiles, "muse-native")
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	catalog.SyncNow(t.Context(), &config)
+	for _, id := range []*string{nil, &acp} {
+		req.ProfileID = id
+		_, err := state.SelectProviderProfile(t.Context(), req)
+		if err == nil {
+			t.Fatal("expected workspace refusal")
+		}
+		failure := server.ApiFailureFromError(t.Context(), err)
+		if failure.Code == nil || *failure.Code != "workspace_launch_refused" {
+			t.Errorf("pinned %t: workspace refusal missing code: %+v", id != nil, failure)
+		}
+	}
+	req.ProfileID = nil
+	req.Provider = core.QuotaProviderOpenAI{}
+	_, err = state.SelectProviderProfile(t.Context(), req)
+	if err == nil {
+		t.Fatal("expected missing provider refusal")
+	}
+	if failure := server.ApiFailureFromError(t.Context(), err); failure.Status != 400 || failure.Code != nil {
+		t.Errorf("missing provider refusal: %+v", failure)
+	}
+
 }
 
 // A sub-agent, oracle or reviewer borrows its parent's workspace, so a draw
@@ -1088,7 +1150,7 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
 		return
 	}
-	for _, name := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "MY_KEY"} {
+	for _, name := range []string{"OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN", "MY_KEY", "SECOND_KEY"} {
 		t.Setenv(name, "")
 	}
 	root := core.CurrentDataLayout().Root()
@@ -1100,8 +1162,12 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n"), 0o600); err != nil {
-		t.Fatal(err)
+	second := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	for home, key := range map[string]string{proxy.Home: "MY_KEY", second.Home: "SECOND_KEY"} {
+		config := fmt.Sprintf("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = '%s'\n", key)
+		if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte(config), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	container := func(environment map[string]string) core.TargetTemplateLocalPodman {
 		return core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(environment)}}
@@ -1109,6 +1175,8 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	keyed := map[string]string{"MY_KEY": "key"}
 	config := core.DefaultConfig()
 	config.Profiles = map[string]core.HarnessProfile{"codex-windows": windowsOnly, "codex-proxy": proxy}
+	config.Profiles["second"] = second
+	config.Targets["second"] = container(map[string]string{"SECOND_KEY": "key"})
 	config.Targets["win"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "win", Os: core.SshHostOsWindows}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
 	config.Profiles["dsh"] = core.NewHarnessProfile(core.HarnessKindDsh, filepath.Join(root, "dsh"))
 	config.Targets["unix"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "unix"}, WorkspacePrefix: ".local/share/hel/workspaces", Permissions: core.PermissionModeGuardian}
@@ -1161,7 +1229,24 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
-	for _, session := range []*core.SessionRecord{&oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
+	// Both accounts work in the retained runtime of the first two sessions.
+	// The edited templates allow either no accounts or only the other one.
+	// The third session's retained runtime lacks the current account's key.
+	resize := func(id, target string, environment map[string]string) core.SessionRecord {
+		applied := core.TargetRuntimeSettingsFromTemplate(container(environment))
+		applied.ContainerSettings = &core.ContainerSettings{ResourceAllocation: size, AdditionalMounts: mounted}
+		session := parked(id, target, applied)
+		session.State, session.LastProfile = core.SessionStateRunning, "codex-proxy"
+		name, err := core.ResourceName(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		session.Target = core.TargetLocatorLocalPodman{ContainerID: name, WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: "workspace"}}
+		return session
+	}
+	both := map[string]string{"MY_KEY": "key", "SECOND_KEY": "key"}
+	lost, alternate, keyless := resize("lost-key", "box", both), resize("alternate", "second", both), resize("keyless-runtime", "second", map[string]string{"SECOND_KEY": "key"})
+	for _, session := range []*core.SessionRecord{&lost, &alternate, &keyless, &oldWindows, &onWindows, &running, &stopped, &turnedOff, &recordedKey, &templateKey} {
 		if err := store.SaveSession(session); err != nil {
 			t.Fatal(err)
 		}
@@ -1190,6 +1275,78 @@ func TestMoveDrawIsCheckedWhereTheMoveLaunches(t *testing.T) {
 	})
 	win, box, keyedID, other := "win", "box", "keyed", "other"
 	bigger := core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}
+	// The script dispatcher uses /bin/sh.
+	if os.PathSeparator == '/' {
+		dir := t.TempDir()
+		core.InstallScriptOnlyFake(dir, "podman", `#!/bin/sh
+case "$*" in
+ "container inspect "*)
+   if [ -n "$INSPECT_ERROR" ]; then echo "$INSPECT_ERROR" >&2; exit 1; fi
+   echo '[{"Id":"'"$3"'","Name":"'"$3"'","Image":"sha256:image","HostConfig":{},"Mounts":[{"Type":"volume","Name":"workspace","Source":"/volume","Destination":"/workspace","RW":true},{"Type":"bind","Source":"/data/a","Destination":"/data/a","RW":false}],"Config":{"Image":"example.test/dev:1","Cmd":["sleep","infinity"],"Labels":{"dev.mj.managed":"true","dev.mj.session":"'"$TEST_SESSION"'"}},"State":{"Running":true,"Status":"running"}}]' ;;
+ "image inspect "*) echo sha256:image ;;
+ *) echo "--one-file-system --unlink-first --strip-components --no-recursion --occurrence" ;;
+esac
+`)
+		t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+		for _, tc := range []struct {
+			name                         string
+			session                      *core.SessionRecord
+			provider, inspectError, want string
+			// The error a draw that returns no account reports.
+			failure string
+			// The request names the session's current account, as a client
+			// that revalidates a draw sends it.
+			pinned bool
+			// The current account has no quota headroom.
+			exhausted bool
+		}{
+			{"lost key", &lost, "codex-proxy", "", "codex-proxy", "", false, false},
+			{"another account", &alternate, "codex-proxy", "", "codex-proxy", "", false, false},
+			{"another provider", &alternate, "dsh", "", "", "", false, false},
+			{"query failure", &alternate, "codex-proxy", "connection refused", "", "connection refused", false, false},
+			// The replacement planner checks the current account where the
+			// replacement relaunches it, for a draw and a pinned request alike,
+			// and the draw does not fall back to another account.
+			{"current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "MY_KEY", false, false},
+			{"pinned current account unusable in the retained runtime", &keyless, "codex-proxy", "", "", "MY_KEY", true, false},
+			// The relaunch keeps the current account whatever its quota, as a
+			// pinned or named Move does.
+			{"current account without quota headroom", &lost, "codex-proxy", "", "codex-proxy", "", false, true},
+			{"missing container", &alternate, "codex-proxy", "no such container", "second", "", false, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Setenv("TEST_SESSION", tc.session.ID)
+				t.Setenv("INSPECT_ERROR", tc.inspectError)
+				if tc.exhausted {
+					health := accounts.ProfileHealthShared()
+					health.Lock()
+					health.Health.Record(tc.session.LastProfile, "available-model", accounts.ProfileFaultQuotaExhausted, &core.TurnDiagnostic{Message: "quota exhausted"}, time.Now())
+					health.Unlock()
+					t.Cleanup(func() { health.Lock(); health.Health = accounts.ProfileHealth{}; health.Unlock() })
+				}
+				request := client.ProviderProfileSelectionRequest{Provider: config.Profiles[tc.provider].QuotaProvider(), MoveSessionID: &tc.session.ID, ResourceAllocation: bigger}
+				if tc.pinned {
+					request.ProfileID = &tc.session.LastProfile
+				}
+				got, err := runtime.SelectProviderProfile(t.Context(), request)
+				switch {
+				case tc.provider == "dsh":
+					refusal, _ := core.RefusalOf(err)
+					if code, _ := refusal.Code(); code != "container-settings-with-profile-move" {
+						t.Fatalf("got %q, %v (code %q)", got, err, code)
+					}
+				case tc.want == "":
+					if err == nil || !strings.Contains(err.Error(), tc.failure) {
+						t.Fatalf("got %q, %v; want %s", got, err, tc.failure)
+					}
+				default:
+					if got != tc.want || err != nil {
+						t.Fatalf("got %q, %v; want %q", got, err, tc.want)
+					}
+				}
+			})
+		}
+	}
 	swapped := []core.AdditionalMount{{Source: "/data/b", Destination: "/data/b", Access: core.MountAccessRo}}
 	for _, tc := range []struct {
 		name    string
