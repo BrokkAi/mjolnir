@@ -617,13 +617,15 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 			}
 			for index := range target.StorageProbes {
 				probe := &target.StorageProbes[index]
-				// A connection is named by its destination, and by its `ssh`
-				// arguments where another connection shares the destination.
+				// A connection is named by its destination, and by the
+				// targets that use it where another connection shares the
+				// destination. Its `ssh` arguments stay out: they can hold
+				// secrets.
 				destination := destinations[index]
 				shared := slices.Contains(destinations[:index], destination) || slices.Contains(destinations[index+1:], destination)
 				if session := probe.SSHSession; shared && session != nil {
-					if args := core.SSHConfiguredArgs(&session.Target); len(args) != 0 {
-						destination = fmt.Sprintf("%s (%s)", destination, strings.Join(args, " "))
+					if ids := targets.ConnectionTargetIDs(&target, loaded, session.Target); len(ids) != 0 {
+						destination = fmt.Sprintf("%s (%s)", destination, strings.Join(ids, ", "))
 					}
 				}
 				output, err := executor.Execute(probe)

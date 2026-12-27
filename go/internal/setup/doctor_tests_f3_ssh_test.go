@@ -289,16 +289,19 @@ func TestStorageCheckReportsAFullDiskAndItsRootReserve(t *testing.T) {
 // its own is checked beside alice's paths, and on `/`, which both measure,
 // the login with less room describes it. A connection that fails, or whose
 // probe finds no filesystem, is named beside what the others measured, with
-// its `ssh` arguments when another connection shares its destination; one
-// that does not answer is left to its access check.
+// the targets that use it when another connection shares its destination
+// but never its `ssh` arguments, which can hold secrets; one that does not
+// answer is left to its access check.
 func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 	const (
-		alice     = "alice@example.test"
-		bob       = "bob@example.test"
-		alicePort = "alice@example.test (-p 2222)"
+		alice = "alice@example.test"
+		bob   = "bob@example.test"
+		// alicePort is the route alice-port configures to alice, as the
+		// executor tells it apart.
+		alicePort = "alice@example.test -p 2222"
 	)
 	bobTarget := targetEntry{"bob", core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("bob"), ExtraArgs: []string{}}}}
-	alicePortTarget := targetEntry{"alice-port", core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("alice"), ExtraArgs: []string{"-p", "2222"}}, Permissions: core.PermissionModeYolo}}
+	alicePortTarget := targetEntry{"alice-port", core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("alice"), ExtraArgs: []string{"-p", "2222", "-o", "SetEnv=SECRET_TOKEN=s3cr3t"}}, Permissions: core.PermissionModeYolo}}
 	roomy := output("home=/home/bob\nstorage=41943040\t100000000\t58056960\t/\t/tmp\n")
 	answers := map[string]core.CommandOutput{
 		alice: output("home=/home/alice\n" +
@@ -343,7 +346,10 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 			"/: 42.95 GB free. Could not measure free space through alice@example.test: The probe reported no filesystem.",
 			"Check that `df -Pk` runs on the host."},
 		{"a connection that shares a destination fails", &alicePortTarget, map[string]core.CommandOutput{alicePort: stale}, CheckStatusWarning,
-			"/: 42.95 GB free. Could not measure free space through alice@example.test (-p 2222): df: /srv: Stale file handle",
+			"/: 42.95 GB free. Could not measure free space through alice@example.test (alice-port): df: /srv: Stale file handle",
+			"Check that `df` runs on the host."},
+		{"the other connection that shares the destination fails", &alicePortTarget, map[string]core.CommandOutput{alice: stale}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through alice@example.test (alice): df: /srv: Stale file handle",
 			"Check that `df` runs on the host."},
 		{"no connection answers", nil, map[string]core.CommandOutput{alice: unreachable, bob: unreachable}, "", "", ""},
 	} {
@@ -359,8 +365,8 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 			var probed []string
 			executor := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
 				connection := *command.SSHDestination
-				if args := core.SSHConfiguredArgs(&command.SSHSession.Target); len(args) != 0 {
-					connection += " (" + strings.Join(args, " ") + ")"
+				if slices.Contains(command.SSHSession.Target.SSHArgs, "2222") {
+					connection += " -p 2222"
 				}
 				probed = append(probed, connection)
 				if reply, ok := c.replies[connection]; ok {
@@ -388,6 +394,11 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 			}
 			if check.ID != "storage:ssh:example.test" || check.Status != c.status || check.Detail != c.detail || remediation != c.remediation {
 				t.Fatalf("got  %s %s %q %q\nwant %s %q %q", check.ID, check.Status, check.Detail, remediation, c.status, c.detail, c.remediation)
+			}
+			for _, secret := range []string{"SetEnv", "s3cr3t"} {
+				if strings.Contains(check.Detail+check.Title+remediation, secret) {
+					t.Fatalf("%q in %+v", secret, check)
+				}
 			}
 		})
 	}
