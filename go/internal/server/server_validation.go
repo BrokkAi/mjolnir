@@ -190,6 +190,22 @@ func resumeRefusal(session *ViewerSession, targetID string) *apiError {
 	return apiErrorBadRequestf("this session cannot resume on target \"%s\"", targetID)
 }
 
+// requireResumeTarget is requireLaunchableTarget for a resume or move of
+// session. A configured target that takes no new work is not among the
+// snapshot's targets, but the session lists it as incompatible, so it is
+// refused with the session's reason; only an id nothing configures is an
+// unknown target.
+func requireResumeTarget(snapshot *ViewerSnapshot, session *ViewerSession, targetID string) error {
+	if _, err := requireTarget(snapshot, targetID); err != nil {
+		if slices.Contains(session.IncompatibleResumeTargets, targetID) {
+			return resumeRefusal(session, targetID)
+		}
+		return err
+	}
+	_, err := requireLaunchableTarget(snapshot, targetID)
+	return err
+}
+
 const (
 	maxMoveQueueItems = 256
 	maxMoveMounts     = 32
@@ -224,11 +240,11 @@ func validateMoveSelection(selection *core.MoveSelection, snapshot *ViewerSnapsh
 		if err := validatePublicID(targetID); err != nil {
 			return err
 		}
-		if _, err := requireLaunchableTarget(snapshot, targetID); err != nil {
-			return err
-		}
 		session, err := requireSessionRecord(snapshot, selection.SessionID)
 		if err != nil {
+			return err
+		}
+		if err := requireResumeTarget(snapshot, session, targetID); err != nil {
 			return err
 		}
 		if slices.Contains(session.IncompatibleResumeTargets, targetID) {
@@ -600,7 +616,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		if err := requireNamedProfile(snapshot, typed.ProfileID); err != nil {
 			return err
 		}
-		if _, err := requireLaunchableTarget(snapshot, typed.TargetID); err != nil {
+		if err := requireResumeTarget(snapshot, session, typed.TargetID); err != nil {
 			return err
 		}
 		if !session.FailedLaunchRetry && slices.Contains(session.IncompatibleResumeTargets, typed.TargetID) {
