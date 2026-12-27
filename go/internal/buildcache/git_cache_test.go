@@ -938,10 +938,11 @@ func TestGithubCutoffLaunchOnlyNeedsCredentialsOnCacheMiss(t *testing.T) {
 // banner and footer are what the host's shell prints before and after the
 // helper runs.
 type sshCacheHelper struct {
-	banner   string
-	footer   string
-	commands []core.CommandSpec
-	requests []gitCachePrepare
+	hostSSHCommand string
+	banner         string
+	footer         string
+	commands       []core.CommandSpec
+	requests       []gitCachePrepare
 	// asked counts the helper's token requests.
 	asked int
 }
@@ -974,6 +975,27 @@ func (h *sshCacheHelper) executor(t *testing.T) *funcExecutor {
 		// The controller keeps the helper's input open until it finishes.
 		open, keepOpen := io.Pipe()
 		defer keepOpen.Close()
+		// The helper runs on the host, whose environment is not the
+		// controller's: it sees hostSSHCommand, or no GIT_SSH_COMMAND.
+		controller, controllerSet := os.LookupEnv("GIT_SSH_COMMAND")
+		if h.hostSSHCommand != "" {
+			err = os.Setenv("GIT_SSH_COMMAND", h.hostSSHCommand)
+		} else {
+			err = os.Unsetenv("GIT_SSH_COMMAND")
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if controllerSet {
+				err = os.Setenv("GIT_SSH_COMMAND", controller)
+			} else {
+				err = os.Unsetenv("GIT_SSH_COMMAND")
+			}
+			if err != nil {
+				t.Error(err)
+			}
+		}()
 		err = runGitCacheHelper(io.MultiReader(bytes.NewReader(line), reader, open), writerFunc(write))
 		h.asked += strings.Count(stdout.String(), gitCacheTokenRequest)
 		write([]byte(h.footer))
@@ -1139,5 +1161,15 @@ func assertNoCacheLocks(t *testing.T, root string) {
 	}
 	if len(locks) != 0 {
 		t.Fatalf("the helper kept the lock %s", locks[0].Name())
+	}
+}
+
+// unsetenv removes a variable of this process for the rest of the test.
+func unsetenv(t *testing.T, name string) {
+	t.Helper()
+	// Setenv restores the variable when the test ends.
+	t.Setenv(name, "")
+	if err := os.Unsetenv(name); err != nil {
+		t.Fatal(err)
 	}
 }

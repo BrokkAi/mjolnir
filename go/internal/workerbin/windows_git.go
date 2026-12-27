@@ -42,13 +42,25 @@ func runGit(encoded string) int {
 		request.Args = []string{"-C", path, "rev-parse", "--verify", "HEAD"}
 	}
 	command := exec.Command("git", request.Args...)
-	command.Env = os.Environ()
-	for name, value := range request.Env {
+	if request.SkipWhenEnvSet != "" {
+		if err := core.ValidateInheritedEnvironmentName(request.SkipWhenEnvSet); err != nil {
+			return reportMainError(err)
+		}
+		if _, set := os.LookupEnv(request.SkipWhenEnvSet); set {
+			return 0
+		}
+	}
+	for name := range request.Env {
 		if err := core.ValidateInheritedEnvironmentName(name); err != nil {
 			return reportMainError(err)
 		}
-		command.Env = append(command.Env, name+"="+value)
 	}
+	for _, name := range request.EnvRemove {
+		if err := core.ValidateInheritedEnvironmentName(name); err != nil {
+			return reportMainError(err)
+		}
+	}
+	command.Env = core.ChildEnvironmentForTarget(os.Environ(), request.Env, request.EnvRemove, core.ThisMachineOS())
 	state, err := core.RunInherited(command)
 	if err != nil {
 		return reportMainError(err)
