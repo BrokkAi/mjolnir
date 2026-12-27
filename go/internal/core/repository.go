@@ -659,9 +659,11 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 		}
 		directory = path
 	}
+	// Each path is asked for alone: Git prints it as it is, followed by a
+	// line break, and a name may hold line breaks too (#3277).
 	command := NewCommandSpec("git", []string{
-		"-C", directory, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir",
-	}).WithPurpose("resolve project repository and checkout")
+		"-C", directory, "rev-parse", "--path-format=absolute", "--show-toplevel",
+	}).WithPurpose("resolve project checkout")
 	command.Env["LC_ALL"] = "C"
 	output, err := executor.Execute(&command)
 	if err != nil {
@@ -702,35 +704,30 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 		}
 		return directoryRoots{}, failure
 	}
-	text, err := decodeUTF8(output.Stdout, "decode project Git roots")
+	text, err := decodeUTF8(output.Stdout, "decode project checkout root")
 	if err != nil {
 		return directoryRoots{}, err
 	}
-	roots := rustLines(text)
-	if len(roots) == 0 {
-		return directoryRoots{}, errors.New("Git omitted the checkout root")
+	gitCheckoutRoot := gitOutputLine(text)
+	if !IsProjectAbsolute(gitCheckoutRoot) {
+		return directoryRoots{}, fmt.Errorf("Git returned a non-absolute checkout root: %s", debugString(text))
 	}
-	checkoutRoot := roots[0]
-	if !IsProjectAbsolute(checkoutRoot) {
-		return directoryRoots{}, fmt.Errorf("Git returned a non-absolute checkout root: %s", checkoutRoot)
-	}
+	checkoutRoot := gitCheckoutRoot
 	if host == nil {
 		checkoutRoot, err = CanonicalGitOutputPath(checkoutRoot)
 		if err != nil {
 			return directoryRoots{}, err
 		}
 	}
-	if len(roots) < 2 {
-		return directoryRoots{}, errors.New("Git omitted the shared repository directory")
-	}
-	common, err := ResolveGitPath(directory, roots[1])
+	commonText, err := gitText(directory, []string{"rev-parse", "--path-format=absolute", "--git-common-dir"}, executor, "resolve shared repository directory")
 	if err != nil {
 		return directoryRoots{}, err
 	}
-	if len(roots) > 2 {
-		return directoryRoots{}, fmt.Errorf("Git returned unexpected project roots: %s", debugString(text))
+	common, err := ResolveGitPath(directory, commonText)
+	if err != nil {
+		return directoryRoots{}, err
 	}
-	root, err := MainWorkingTree(roots[0], common, func(directory string, args []string) (string, error) {
+	root, err := MainWorkingTree(gitCheckoutRoot, common, func(directory string, args []string) (string, error) {
 		command := NewCommandSpec("git", append([]string{"-C", directory}, args...)).
 			WithPurpose("check whether the project repository is bare")
 		command.Env["LC_ALL"] = "C"

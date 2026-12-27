@@ -331,56 +331,59 @@ func TestUnavailableRemoteHistoryPreservesTransportAndAccessFailures(t *testing.
 	}
 }
 
-// gitRootsExecutor answers `rev-parse` with fixed roots, says the repository
-// is not bare, and answers every other Git command with empty success.
-func gitRootsExecutor(roots string) fakeGitExecutor {
+// gitRootsExecutor answers `rev-parse` with a fixed checkout root and
+// common Git directory, says the repository is not bare, and answers every
+// other Git command with empty success.
+func gitRootsExecutor(checkout, common string) fakeGitExecutor {
 	return fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
 		stdout := ""
 		switch {
 		case slices.Contains(command.Args, "--is-bare-repository"):
 			stdout = "false\n"
-		case slices.Contains(command.Args, "rev-parse"):
-			stdout = roots
+		case slices.Contains(command.Args, "--show-toplevel"):
+			stdout = checkout
+		case slices.Contains(command.Args, "--git-common-dir"):
+			stdout = common
 		}
 		return CommandOutput{Status: 0, Stdout: []byte(stdout)}, nil
 	}}
 }
 
 func TestRemoteDirectoryResolutionSupportsSubdirectoriesAndLinkedCheckouts(t *testing.T) {
-	for _, row := range [][4]string{
+	for _, row := range [][5]string{
 		// A repository at a drive root keeps the root.
-		{"D:/", "D:/\nD:/.git\n", "D:/", "D:/"},
-		{`D:\`, "D:/\nD:\\.git\n", "D:/", `D:\`},
-		{"D:/sub", "D:/\nD:/.git\n", "D:/", "D:/"},
+		{"D:/", "D:/\n", "D:/.git\n", "D:/", "D:/"},
+		{`D:\`, "D:/\n", "D:\\.git\n", "D:/", `D:\`},
+		{"D:/sub", "D:/\n", "D:/.git\n", "D:/", "D:/"},
 		// A Windows host's Git prints drive paths with `/`.
-		{`C:\work\repo\sub`, "C:/work/repo\nC:/work/repo/.git\n", "C:/work/repo", "C:/work/repo"},
-		{"/projects/app/subdir", "/projects/app\n/projects/app/.git\n", "/projects/app", "/projects/app"},
-		{"/worktrees/app-side", "/worktrees/app-side\n/projects/app/.git\n", "/worktrees/app-side", "/projects/app"},
+		{`C:\work\repo\sub`, "C:/work/repo\n", "C:/work/repo/.git\n", "C:/work/repo", "C:/work/repo"},
+		{"/projects/app/subdir", "/projects/app\n", "/projects/app/.git\n", "/projects/app", "/projects/app"},
+		{"/worktrees/app-side", "/worktrees/app-side\n", "/projects/app/.git\n", "/worktrees/app-side", "/projects/app"},
 	} {
 		host := "remote-host"
-		resolved, err := ResolveDirectory(row[0], &host, gitRootsExecutor(row[1]))
+		resolved, err := ResolveDirectory(row[0], &host, gitRootsExecutor(row[1], row[2]))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if comparePaths(resolved.CheckoutRoot, row[2]) != 0 || comparePaths(resolved.RepositoryRoot, row[3]) != 0 {
+		if comparePaths(resolved.CheckoutRoot, row[3]) != 0 || comparePaths(resolved.RepositoryRoot, row[4]) != 0 {
 			t.Fatalf("%s resolved to %#v", row[0], resolved)
 		}
-		if resolved.Identity != (RepositoryIdentityRemoteDirectory{Host: "remote-host", Root: row[3]}) {
+		if resolved.Identity != (RepositoryIdentityRemoteDirectory{Host: "remote-host", Root: row[4]}) {
 			t.Fatalf("identity = %#v", resolved.Identity)
 		}
 	}
 }
 
 func TestSuccessfulGitExitDoesNotAcceptInvalidProjectRoots(t *testing.T) {
-	for _, roots := range []string{
-		"--path-format=absolute\n/projects/app\n/projects/app/.git\n",
-		"/projects/app\n--path-format=absolute\n",
-		"/projects/app\n.git\nextra\n",
-		"/projects/app\n",
-		"\n.git\n",
+	// A Git without --path-format prints the option back before the path.
+	for _, roots := range [][2]string{
+		{"--path-format=absolute\n/projects/app\n", "/projects/app/.git\n"},
+		{"/projects/app\n", "--path-format=absolute\n.git\n"},
+		{"/projects/app\n", ""},
+		{"\n", ".git\n"},
 	} {
 		host := "host"
-		if _, err := ResolveDirectory("/projects/app", &host, gitRootsExecutor(roots)); err == nil {
+		if _, err := ResolveDirectory("/projects/app", &host, gitRootsExecutor(roots[0], roots[1])); err == nil {
 			t.Fatalf("accepted %q", roots)
 		}
 	}
