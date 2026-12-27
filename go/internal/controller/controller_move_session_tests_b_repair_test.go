@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
@@ -765,4 +766,117 @@ func testAwaitingReloadRefusal(t *testing.T, want resumeEnvironment, receipt *co
 		t.Errorf("session changed to %v: %q", after.State, stringOrEmpty(after.LastError))
 	}
 	return err
+}
+
+func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	const id = core.LatchRelaySession
+	files := MirrorGitParts(id, []string{HostCheckoutRepository})
+	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
+	fields := core.SyncWorkerFields{NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "claude-history", Usage: core.NativeSessionUseUnknown}}
+	data, err := core.SerdeJSON(fields)
+	requireNoError(t, err)
+	requireNoError(t, os.WriteFile(filepath.Join(root, "fixture-fields"), data, 0600))
+	files[len(files)-1] = wholeFileManifestEntry("fields.json", "fixture-fields", data)
+	history := []byte("{}\n")
+	requireNoError(t, os.WriteFile(filepath.Join(root, "history"), history, 0600))
+	files = append(files, wholeFileManifestEntry("native/projects/claude-history.jsonl", "history", history))
+	manifest := checkpoint.Manifest{Files: files, RepositoriesCovered: []string{HostCheckoutRepository}, Trigger: "test", Git: core.GitCaptureBorrowed{}}
+	publishTestGeneration(t, id, 1, "one", mustMarshalManifest(t, &manifest))
+	record := fixture.Controller.State.Sessions.GetMut(id)
+	record.Checkpoint = nil
+	requireNoError(t, store.SaveSession(record))
+	selection, err := selectRestoreSource(record, &fixture.Controller.Config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	requireMirrorSource(t, selection)
+	recoverFailedCrossHarnessParent(t, fixture)
+}
+
+func TestRecoveryOfFailedCrossHarnessWake(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	const id = core.LatchRelaySession
+	wake := core.GeneratedPromptMailboxWake.CommandID("01234567")
+	prompt := core.CanonicalQueuedPrompt{CommandID: wake, QueuedAtMs: 1, Content: []json.RawMessage{json.RawMessage(`{"text":"saved wake","type":"text"}`)}}
+	input := CheckpointArchiveInput(id, 0, nil, nil)
+	input.Session.HarnessKind = core.HarnessKindClaude
+	input.Session.ProfileID = InPlaceSourceProfile
+	input.CanonicalSession.QueuedPrompts = []core.CanonicalQueuedPrompt{prompt}
+	archive := WriteCheckpointArchiveInput(t.TempDir(), id, input)
+	record := fixture.Controller.State.Sessions.GetMut(id)
+	record.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(record))
+	projection := core.MaterializedSessionEmpty(id)
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: wake, QueuedAtMs: 1}}
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	seed := recoverFailedCrossHarnessParent(t, fixture)
+	if !reflect.DeepEqual(seed.QueuedPrompts, input.CanonicalSession.QueuedPrompts) {
+		t.Fatalf("restored queue = %+v", seed.QueuedPrompts)
+	}
+}
+
+func failedCrossHarnessParent(t *testing.T) *InPlaceFixture {
+	t.Helper()
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindCodex, core.HarnessKindClaude)
+	t.Cleanup(fixture.Drop)
+	op := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	op.InPlaceState.FenceDispatch("relay-store")
+	requireNoError(t, store.SaveMoveOperation(&op))
+	requireNoError(t, fixture.Controller.settleInPlaceReloadFailure(&op, committedReloadFailure{message: "startup failed"}))
+	if tbLoadMove(t).InPlaceState.DestinationCommitted() || tbLoadSession(t).LastProfile != InPlaceDestinationProfile {
+		t.Fatal("expected failed reload on destination with fence released")
+	}
+	return &fixture
+}
+
+func recoverFailedCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) core.RestoredRelaySeed {
+	t.Helper()
+	const id = core.LatchRelaySession
+	c := &fixture.Controller
+	specPath := filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json")
+	requireNoError(t, os.WriteFile(specPath, []byte("{}"), 0600))
+	recorder := stagedMoveExecutor()
+	// Stop before the stand-in relay reports a new native session.
+	recorder.FailPurpose = ctlStr("start detached Mjolnir worker")
+	executor := newFenceFixtureExecutor(t, recorder)
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	owner, err := store.WorkerPermitAcquire(context.Background(), id, &admission)
+	requireNoError(t, err)
+	defer owner.Release()
+	ctx := owner.Scope(context.Background())
+	backend, _, err := c.workerPlacement(ctx, id)
+	requireNoError(t, err)
+	if got := classifyResumeEnvironment(ctx, c, id, executor); reflect.TypeOf(got) != reflect.TypeOf(resumeEnvironmentParentDataMissing{}) {
+		t.Fatalf("environment = %T", got)
+	}
+	_, err = c.recoverMissingParentData(ctx, id, false, executor, nil, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend}})
+	var spec checkpoint.CheckpointRestoreSpec
+	requireNoError(t, json.Unmarshal(tbReadFile(t, specPath), &spec))
+	if spec.RestoreNative {
+		t.Fatal("attempted native restore after failed cross-harness reload")
+	}
+	if err == nil || !strings.Contains(err.Error(), *recorder.FailPurpose) {
+		t.Fatalf("expected worker start, got %v", err)
+	}
+	var launch core.WorkerLaunchConfig
+	requireNoError(t, json.Unmarshal(executor.settings, &launch))
+	data := tbReadFile(t, filepath.Join(fixture.WorkerRoot, "resume-parent-current-seed.json"))
+	if launch.NativeSessionID != nil || tbLoadSession(t).NativeSessionID != nil || strings.Contains(string(data), "claude-history") {
+		t.Fatal("source native history survived in launch, session or seed")
+	}
+	if _, err := os.Stat(filepath.Join(launch.HarnessHome, "projects", "claude-history.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("source history in destination: %v", err)
+	}
+	var seed core.RestoredRelaySeed
+	requireNoError(t, json.Unmarshal(data, &seed))
+	return seed
 }

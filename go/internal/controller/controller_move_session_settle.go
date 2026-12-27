@@ -49,6 +49,32 @@ func (c *Controller) cleanupSettledKeepS3(ctx context.Context, sessionID string,
 	}
 }
 
+func moveDestinationProfile(op *core.MoveOperation) string {
+	if op.Selection.ProfileID != nil {
+		return *op.Selection.ProfileID
+	}
+	return op.SourceProfileID
+}
+
+// movedWithoutNativeHistory reports whether the session is on the destination
+// of an in-place Move that did not carry its native conversation over, and has
+// named no conversation since. It reads only what the Move fixed when it was
+// accepted, because a reload that fails after its commit releases the fence.
+func (c *Controller) movedWithoutNativeHistory(record *core.SessionRecord) (bool, error) {
+	if record.NativeSessionID != nil {
+		return false, nil
+	}
+	op, err := store.LoadMoveOperation(record.ID)
+	if err != nil {
+		return false, err
+	}
+	if op == nil || !op.InPlace || record.LastProfile != moveDestinationProfile(op) {
+		return false, nil
+	}
+	continuity, err := c.moveNativeContinuity(op)
+	return !continuity, err
+}
+
 func (c *Controller) moveNativeContinuity(operation *core.MoveOperation) (bool, error) {
 	if preparation := operation.AcceptedPreparation; preparation != nil {
 		return !preparation.CrossHarness, nil
@@ -63,11 +89,7 @@ func (c *Controller) moveNativeContinuity(operation *core.MoveOperation) (bool, 
 	if profile, err := c.Config.NamedProfile(operation.SourceProfileID); err == nil {
 		sourceKind = profile.Kind
 	}
-	destinationProfileID := operation.SourceProfileID
-	if operation.Selection.ProfileID != nil {
-		destinationProfileID = *operation.Selection.ProfileID
-	}
-	return c.Config.NativeContinuity(sourceKind, operation.SourceProfileID, destinationProfileID)
+	return c.Config.NativeContinuity(sourceKind, operation.SourceProfileID, moveDestinationProfile(operation))
 }
 
 func (c *Controller) applyInPlaceDestination(operation *core.MoveOperation) error {
@@ -75,10 +97,7 @@ func (c *Controller) applyInPlaceDestination(operation *core.MoveOperation) erro
 	if err != nil {
 		return err
 	}
-	profileID := operation.SourceProfileID
-	if operation.Selection.ProfileID != nil {
-		profileID = *operation.Selection.ProfileID
-	}
+	profileID := moveDestinationProfile(operation)
 	profile, err := c.Config.NamedProfile(profileID)
 	if err != nil {
 		return err
