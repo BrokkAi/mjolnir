@@ -6047,6 +6047,13 @@ func RestoreWorkspaceSnapshot(runner GitCommandRunner, snapshot WorkspaceSnapsho
 // location, so the seed, restore fetch and later fetches resolve the same
 // repository.
 func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnapshot, destination string, originBase string) ([]string, error) {
+	return restoreWorkspaceSnapshotForSession(runner, snapshot, destination, originBase, nil)
+}
+
+// restoreWorkspaceSnapshotForSession is RestoreWorkspaceSnapshotAt for a
+// session's restore, which keeps the HEAD of a nested worktree's replaced
+// registration under the session's recovery refs.
+func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot WorkspaceSnapshot, destination string, originBase string, session *string) ([]string, error) {
 	metadata := snapshot.Metadata
 	var recorded RecordedOrigin
 	if metadata.OriginURL != nil {
@@ -6132,6 +6139,22 @@ func RestoreWorkspaceSnapshotAt(runner GitCommandRunner, snapshot WorkspaceSnaps
 			origin = recorded.URL()
 		}
 		return nil, fmt.Errorf("restore snapshot prerequisites from origin %s: %w", core.RustDebugString(origin), err)
+	}
+	// In one pass, before any ref or HEAD moves: a refusal for one leaves
+	// them all.
+	relatives := make([]string, 0, len(metadata.Worktrees))
+	for _, tree := range metadata.Worktrees {
+		if err := validateWorktreeRelativePath(tree.RelativePath); err != nil {
+			return nil, err
+		}
+		relatives = append(relatives, tree.RelativePath)
+	}
+	missing, err := missingWorktreePaths(destination, relatives)
+	if err != nil {
+		return nil, err
+	}
+	if err := forgetMissingWorktrees(runner, destination, session, missing); err != nil {
+		return nil, err
 	}
 	if err := removeSeedRefsInTheWay(runner, destination, metadata); err != nil {
 		return nil, err
