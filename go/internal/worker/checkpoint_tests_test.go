@@ -7,7 +7,9 @@ package worker
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -817,6 +819,104 @@ func TestCheckoutRecoveryRegistersALinkedWorktreeWithRelativeLinksAfterAnInterru
 	})
 	checkpointTestsMust(t, RestoreCheckoutFromSpecFile(specPath))
 	checkpointTestsExpectNestedWorktreesSurvivePrune(t, source, destination, nested)
+}
+
+// With relative links, the published root's `.git` file, read one directory
+// shallower than where it was written, can name another repository's
+// registration of the same name, and Git then reads that repository. The
+// publication must still be finished from the repository that holds this
+// recovery's record, leave the other repository alone, and stay finished on
+// a retry, also one interrupted before the record was removed. When the other
+// registration holds a publication record too, which repository the
+// checkout belongs to is unknown: finishing fails and keeps both records.
+func TestFinishCheckoutPublicationRepairsFromTheRecordedRepositoryWhenARelativeLinkNamesAnother(t *testing.T) {
+	for _, otherRecorded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("other repository recorded %t", otherRecorded), func(t *testing.T) {
+			temp, err := filepath.EvalSymlinks(t.TempDir())
+			checkpointTestsMust(t, err)
+			commit := []string{"-c", "user.name=Hel Test", "-c", "user.email=hel@example.test", "commit", "--quiet", "--allow-empty", "-m", "base"}
+			outer := filepath.Join(temp, "outer")
+			source := filepath.Join(outer, "source")
+			for _, repository := range []string{outer, source} {
+				checkpointTestsMust(t, os.Mkdir(repository, 0o755))
+				testSupportGit(repository, "init", "--quiet")
+				testSupportGit(repository, commit...)
+			}
+			testSupportGit(source, "config", "worktree.useRelativePaths", "true")
+			stage := filepath.Join(source, ".mj/worktrees", ".mj-resume-"+checkpointTestsSession+"-operation")
+			staged := filepath.Join(stage, checkpointTestsSession)
+			testSupportGit(source, "worktree", "add", "--quiet", "--detach", "--", staged)
+			nested := []string{".mj/lanes/a"}
+			for _, relative := range append([]string{""}, nested...) {
+				directory := filepath.Join(staged, relative)
+				if relative != "" {
+					testSupportGit(staged, "worktree", "add", "--quiet", "--detach", "--", directory)
+				}
+				pointer, err := filepath.Rel(directory, testSupportGit(directory, "rev-parse", "--absolute-git-dir"))
+				checkpointTestsMust(t, err)
+				checkpointTestsMust(t, os.WriteFile(filepath.Join(directory, ".git"), []byte("gitdir: "+filepath.ToSlash(pointer)+"\n"), 0o644))
+			}
+			// From the published path, the root's link leads to the outer
+			// repository's registration of a worktree of the same name.
+			other := filepath.Join(outer, "elsewhere", checkpointTestsSession)
+			testSupportGit(outer, "worktree", "add", "--quiet", "--detach", "--", other)
+			otherAdmin := testSupportGit(other, "rev-parse", "--absolute-git-dir")
+			otherGitFile, err := os.ReadFile(filepath.Join(other, ".git"))
+			checkpointTestsMust(t, err)
+			otherBacklink, err := os.ReadFile(filepath.Join(otherAdmin, "gitdir"))
+			checkpointTestsMust(t, err)
+			checkpointTestsMust(t, checkpoint.PrepareCheckoutPublication(checkpoint.SystemGit{}, stage, staged))
+			record := filepath.Join(testSupportGit(staged, "rev-parse", "--absolute-git-dir"), "mj-publication-worktrees")
+			recorded, err := os.ReadFile(record)
+			checkpointTestsMust(t, err)
+			otherRecord := filepath.Join(otherAdmin, "mj-publication-worktrees")
+			if otherRecorded {
+				checkpointTestsMust(t, os.WriteFile(otherRecord, nil, 0o644))
+			}
+			destination := filepath.Join(source, ".mj/worktrees", checkpointTestsSession)
+			checkpointTestsMust(t, os.Rename(staged, destination))
+			if found := testSupportGit(destination, "rev-parse", "--absolute-git-dir"); found != otherAdmin {
+				t.Fatalf("the published root's link leads to %s, not the other registration %s", found, otherAdmin)
+			}
+			publishedGitFile, err := os.ReadFile(filepath.Join(destination, ".git"))
+			checkpointTestsMust(t, err)
+
+			err = checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, stage, staged, destination)
+			for path, contents := range map[string][]byte{filepath.Join(other, ".git"): otherGitFile, filepath.Join(otherAdmin, "gitdir"): otherBacklink} {
+				if current, readErr := os.ReadFile(path); readErr != nil || !bytes.Equal(current, contents) {
+					t.Fatalf("the other repository's %s changed to %q: %v", path, current, readErr)
+				}
+			}
+			if otherRecorded {
+				if err == nil || !strings.Contains(err.Error(), "record the publication") {
+					t.Fatalf("finishing a checkout that two repositories record did not report both records: %v", err)
+				}
+				for _, path := range []string{record, otherRecord} {
+					if _, statErr := os.Lstat(path); statErr != nil {
+						t.Fatalf("publication record %s was not kept: %v", path, statErr)
+					}
+				}
+				if current, readErr := os.ReadFile(filepath.Join(destination, ".git")); readErr != nil || !bytes.Equal(current, publishedGitFile) {
+					t.Fatalf("the published root's link changed to %q: %v", current, readErr)
+				}
+				return
+			}
+			checkpointTestsMust(t, err)
+			if _, err := os.Lstat(record); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("publication record %s was not removed: %v", record, err)
+			}
+			checkpointTestsExpectNestedWorktreesSurvivePrune(t, source, destination, nested)
+			// A retry finds nothing left to repair, and one interrupted
+			// before the record was removed finishes the removal.
+			checkpointTestsMust(t, checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, stage, staged, destination))
+			checkpointTestsMust(t, os.WriteFile(record, recorded, 0o644))
+			checkpointTestsMust(t, checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, stage, staged, destination))
+			if _, err := os.Lstat(record); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("publication record %s was not removed on retry: %v", record, err)
+			}
+			checkpointTestsExpectNestedWorktreesSurvivePrune(t, source, destination, nested)
+		})
+	}
 }
 
 // Recovery publishes the missing checkouts of a bundle and leaves a

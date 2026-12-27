@@ -3261,23 +3261,9 @@ func PrepareCheckoutPublication(runner GitCommandRunner, stage, staged string) e
 // its repair is still completed. A project subdirectory is repaired only
 // with the enclosing clone's record and evidence that the rename succeeded.
 func FinishCheckoutPublication(runner GitCommandRunner, stage, staged, destination string) error {
-	repairFrom := destination
-	record, ok, err := publicationRecordPath(runner, destination)
+	record, repairFrom, ok, err := checkoutPublicationRecord(runner, staged, destination)
 	if err != nil {
-		// A relative `.git` file (worktree.useRelativePaths) names its Git
-		// directory from where it was written, so the rename broke it when
-		// that directory is outside the checkout, as a linked worktree's is.
-		// Read it from staged's old place: a publication record there makes
-		// it this recovery's, and Git repairs the links from that directory,
-		// which the rename did not move. Anything else is Git's error.
-		gitDir, moved, movedErr := movedGitDirectory(staged, destination)
-		if movedErr != nil {
-			return errors.Join(err, movedErr)
-		}
-		if !moved {
-			return err
-		}
-		record, ok, repairFrom = filepath.Join(gitDir, publicationRecordName), true, gitDir
+		return err
 	}
 	if !ok {
 		return finishProjectPublication(runner, stage, staged, destination)
@@ -3309,6 +3295,46 @@ func FinishCheckoutPublication(runner GitCommandRunner, stage, staged, destinati
 		return os.Remove(record)
 	}
 	return nil
+}
+
+// checkoutPublicationRecord finds destination's publication record and the
+// directory Git repairs destination's links from. False when destination
+// has no `.git`.
+//
+// A relative `.git` file (worktree.useRelativePaths) names its Git directory
+// from where it was written. The rename moves the file but not a linked
+// worktree's Git directory, so from destination the file can name nothing,
+// and Git fails, or by chance another repository's registration with the
+// same name, and Git reads that one (#3214). Read from staged's old place,
+// the file names this recovery's Git directory when a publication record is
+// there, and the repair starts from that directory, which the rename did
+// not move. If the directory Git reads is a different one that holds a
+// record too, two publications claim destination, which is an error. With
+// no record at staged's old place Git's answer stands: its error, or a
+// repair from destination of a publication by an older worker, which kept
+// no record.
+func checkoutPublicationRecord(runner GitCommandRunner, staged, destination string) (record, repairFrom string, ok bool, err error) {
+	record, ok, err = publicationRecordPath(runner, destination)
+	gitDir, moved, movedErr := movedGitDirectory(staged, destination)
+	if movedErr != nil {
+		return "", "", false, errors.Join(err, movedErr)
+	}
+	if !moved {
+		return record, destination, ok, err
+	}
+	if err == nil && ok {
+		if _, err := os.Lstat(record); err == nil {
+			if same, err := sameDirectory(filepath.Dir(record), gitDir); err != nil {
+				return "", "", false, err
+			} else if !same {
+				return "", "", false, fmt.Errorf("both %s and %s record the publication of %s", record, filepath.Join(gitDir, publicationRecordName), destination)
+			}
+			return record, destination, true, nil
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return "", "", false, err
+		}
+	}
+	return filepath.Join(gitDir, publicationRecordName), gitDir, true, nil
 }
 
 // stagedGitFile is the `.git` file of a staged nested worktree, or nothing
