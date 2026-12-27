@@ -802,6 +802,28 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		if reference, ok := cached.refs[branch]; ok {
 			return branch, reference, nil
 		}
+		if origin.Status == 0 && !core.FetchesBranch(cached.specs, "origin", branch) {
+			// Advice to fetch a branch origin does not have would leave a
+			// refspec that fails every later fetch.
+			advertised, err := originNetworkGitStdout(
+				core.SshTrafficClassControl,
+				executor,
+				target,
+				repository,
+				originURL,
+				githubToken,
+				[]string{"ls-remote", "origin", "refs/heads/" + branch},
+				"find selected branch on origin",
+			)
+			if err != nil {
+				return "", "", err
+			}
+			for _, line := range rustLines(advertised) {
+				if _, ref, ok := strings.Cut(line, "\t"); ok && ref == "refs/heads/"+branch {
+					return "", "", unfetchableOriginBranch(branch)
+				}
+			}
+		}
 		return "", "", fmt.Errorf("selected branch %s is unavailable in the source repository", core.RustDebugString(branch))
 	}
 	if cached.head != "" {
@@ -836,6 +858,11 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		}
 		reference, ok := cached.refs[branch]
 		if !ok {
+			if !core.FetchesBranch(cached.specs, "origin", branch) {
+				return "", "", unfetchableOriginBranch(branch)
+			}
+			// The fetch above brings it, so origin changed its default
+			// branch since.
 			return "", "", fmt.Errorf("origin default branch %s is not in the source repository; fetch it before starting a session", core.RustDebugString(branch))
 		}
 		return branch, reference, nil
@@ -851,6 +878,18 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		return "", "", fmt.Errorf("source checkout is detached; select a starting branch explicitly: %w", err)
 	}
 	return branch, "refs/heads/" + branch, nil
+}
+
+// unfetchableOriginBranch refuses to start from origin's branch, which origin
+// has but the source repository does not hold and no fetch from origin
+// brings into it, so advice to fetch would not help (#2997). Only the user
+// knows how origin's refspecs should change and which file sets each one, so
+// the refusal states the condition they must meet and how to list them, as
+// the refusals for a remote's URL do (resolveLocalRepositoryWithRemote in
+// core). Its command holds no branch name, so it needs no shell quoting.
+func unfetchableOriginBranch(branch string) error {
+	return core.RefusalPreconditionf("cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. `git config --show-origin --get-regexp '^remote[.].*[.]fetch$'` lists every remote's fetch refspecs and the file that sets each one. Change them so that a refspec of origin maps %[1]s, written in full, to a ref under refs/remotes/ that no other refspec or remote writes and that no ^ refspec excludes, then try again; or select a local branch to start from",
+		core.RustDebugString("refs/heads/"+branch))
 }
 
 // sourceOriginBranches are the refs of a user's checkout that hold origin's
@@ -872,6 +911,9 @@ type sourceOriginBranches struct {
 	// head is the branch origin's cached HEAD shows (core.CachedRemoteHead)
 	// when tracked holds its target and its name is UTF-8 text, or empty.
 	head string
+	// specs are every remote's fetch refspecs, which decide whether a
+	// fetch from origin can bring a branch refs lacks.
+	specs map[string][]string
 }
 
 type sourceOriginRef struct {
@@ -895,7 +937,7 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 		return sourceOriginBranches{}, err
 	}
 	if len(specs["origin"]) == 0 {
-		return sourceOriginBranches{}, nil
+		return sourceOriginBranches{specs: specs}, nil
 	}
 	// A broken symref is left out, with a warning on standard error.
 	listCommand := managedGitCommand(core.SshTrafficClassControl, target, repository,
@@ -908,7 +950,7 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 	if listed.Status != 0 {
 		return sourceOriginBranches{}, fmt.Errorf("read cached origin branches failed with status %d: %s", listed.Status, strings.TrimSpace(lossyText(listed.Stderr)))
 	}
-	branches := sourceOriginBranches{refs: map[string]string{}}
+	branches := sourceOriginBranches{refs: map[string]string{}, specs: specs}
 	for _, line := range strings.Split(string(listed.Stdout), "\n") {
 		fields := strings.Split(line, "\x00")
 		if len(fields) != 4 {

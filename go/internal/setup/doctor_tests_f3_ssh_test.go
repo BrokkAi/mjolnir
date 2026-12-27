@@ -434,6 +434,9 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 // and then drops during the storage probe is named, even when every
 // connection to the host drops. bob is a Podman target whose Podman check
 // fails while SSH works, which says nothing about whether the host answers.
+// No other check probes a connection whose access check failed either: each
+// one it would have probed says it was not checked and which access check
+// failed (#3245).
 func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 	const (
 		alice = "alice@example.test"
@@ -445,13 +448,19 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 	timedOut := core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte("ssh: connect to host example.test port 22: Connection timed out")}
 	dropped := core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte("Connection closed by 192.0.2.7 port 22")}
 	roomy := output("home=/home/bob\nstorage=41943040\t100000000\t58056960\t/\t/tmp\n")
-	config := "[machines.a]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"alice\"\n\n" +
+	config := "[machines.a]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"alice\"\nbuild_cache.remote = \"s3://example-cache\"\n\n" +
 		"[machines.b]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"bob\"\n\n" +
 		"[machines.w]\nkind = \"ssh\"\nhost = \"example.test\"\nuser = \"alice\"\nos = \"windows\"\n\n" +
 		"[targets.alice]\nmachine = \"a\"\nkind = \"bare\"\n\n" +
 		"[targets.alice-windows]\nmachine = \"w\"\nkind = \"bare\"\n\n" +
 		"[targets.alice-podman]\nmachine = \"a\"\nkind = \"podman\"\nimage = \"example.invalid/podman\"\n\n" +
-		"[targets.bob]\nmachine = \"b\"\nkind = \"podman\"\nimage = \"example.invalid/podman\"\n"
+		"[targets.alice-nitro]\nmachine = \"a\"\nkind = \"nitro\"\n\n" +
+		"[targets.bob]\nmachine = \"b\"\nkind = \"podman\"\nimage = \"example.invalid/podman\"\n\n" +
+		// The Nitro remote build cache check reads a bundle's namespace.
+		"[bundles.app]\nprimary_repo = \"app\"\n[[bundles.app.repositories]]\nid = \"app\"\ngithub = \"BrokkAi/mjolnir\"\ndestination = \"app\"\n"
+	// The checks that would probe alice's or bob's connection.
+	aliceProbed := []string{"build-cache.host:ssh:" + alice, "build-cache.remote:alice-nitro", "git.ssh-bare:alice", "sshd:alice", "sshd:alice-nitro", "sshd:alice-podman", "worker.target:alice"}
+	bobProbed := []string{"build-cache.host:ssh:" + bob, "sshd:bob"}
 	for _, c := range []struct {
 		name string
 		// unreachable are the connections whose access probe fails.
@@ -464,41 +473,47 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 		status      CheckStatus
 		detail      string
 		remediation string
+		// notChecked are the checks that say they probed nothing because
+		// an access check failed.
+		notChecked []string
 	}{
 		{"an unreachable connection is not probed again", []string{alice},
 			map[string]core.CommandOutput{alice: timedOut, bob: roomy}, []string{bob},
 			CheckStatusWarning,
 			"/: 42.95 GB free. Free space through alice@example.test was not measured because its SSH access check failed",
-			"Fix the failed SSH access check for this host first."},
+			"Fix the failed SSH access check for this host first.", aliceProbed},
 		{"a Windows login's failure is its own", []string{aliceWindows},
 			map[string]core.CommandOutput{alice: roomy, bob: roomy}, []string{alice, bob},
-			CheckStatusReady, "/: 42.95 GB free.", ""},
+			CheckStatusReady, "/: 42.95 GB free.", "", []string{"git.ssh-bare:alice-windows", "worker.target:alice-windows"}},
 		{"every connection drops after its access check", nil,
 			map[string]core.CommandOutput{alice: dropped, bob: dropped}, []string{alice, bob},
 			CheckStatusWarning,
 			"Could not measure free space through alice@example.test: Connection closed by 192.0.2.7 port 22; " +
 				"Could not measure free space through bob@example.test: Connection closed by 192.0.2.7 port 22",
-			"Check that the host is reachable and `df` runs on it."},
+			"Check that the host is reachable and `df` runs on it.", nil},
 		{"one connection drops after its access check", nil,
 			map[string]core.CommandOutput{alice: dropped, bob: roomy}, []string{alice, bob},
 			CheckStatusWarning,
 			"/: 42.95 GB free. Could not measure free space through alice@example.test: Connection closed by 192.0.2.7 port 22",
-			"Check that the host is reachable and `df` runs on it."},
+			"Check that the host is reachable and `df` runs on it.", nil},
 		{"no connection reaches the host", []string{alice, bob},
 			map[string]core.CommandOutput{alice: timedOut, bob: timedOut}, nil,
-			"", "", ""},
+			"", "", "", append(slices.Clone(aliceProbed), bobProbed...)},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
 			f2ConfigAt(t, config, path)
 			var lock sync.Mutex
-			var accessed, probed []string
+			var accessed, probed, unreachableProbes []string
 			executor := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
 				if command.SSHDestination == nil {
 					return failed(""), nil
 				}
 				destination := *command.SSHDestination
-				if strings.Contains(command.Args[len(command.Args)-1], "hostname") {
+				// A command built for a POSIX host quotes its remote
+				// arguments for the shell; one built for Windows does not.
+				posix := strings.HasPrefix(command.Args[len(command.Args)-1], "'")
+				if !posix {
 					destination = aliceWindows
 				}
 				lock.Lock()
@@ -514,6 +529,14 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 					probed = append(probed, destination)
 					return c.storage[destination], nil
 				}
+				if slices.Contains(c.unreachable, destination) {
+					unreachableProbes = append(unreachableProbes, command.Purpose+" through "+destination)
+				}
+				// A POSIX host says it is one, so the platform probe does
+				// not go on to ask whether it is Windows.
+				if command.Purpose == "detect target platform" && posix {
+					return output("Linux x86_64\n"), nil
+				}
 				return failed(""), nil
 			}}
 			checks := RunWithConfigPath(path, executor, targets.ApplePlatform{Kind: targets.ApplePlatformLinux}, DoctorOptions{})
@@ -523,12 +546,40 @@ func TestDoctorJudgesEachSSHConnectionsReachabilityOnce(t *testing.T) {
 			if slices.Sort(probed); !slices.Equal(probed, c.probed) {
 				t.Errorf("storage probes %v, want %v", probed, c.probed)
 			}
+			if len(unreachableProbes) > 0 {
+				t.Errorf("probed connections whose access check failed: %q", unreachableProbes)
+			}
+			statuses := map[string]CheckStatus{}
+			for _, check := range checks {
+				statuses[check.ID] = check.Status
+			}
+			notChecked := []string{}
+			for _, check := range checks {
+				if !strings.HasPrefix(check.Detail, "Not checked because") {
+					continue
+				}
+				notChecked = append(notChecked, check.ID)
+				// A check that probed nothing is not a pass, and every
+				// access check it names failed in this run.
+				named := strings.Split(check.Detail, "`")
+				if check.Status != CheckStatusUnsupported || len(named) < 3 {
+					t.Errorf("%s: %s %s", check.ID, check.Status, check.Detail)
+				}
+				for index := 1; index < len(named); index += 2 {
+					if statuses[named[index]] != CheckStatusFixable {
+						t.Errorf("%s names %s, which is %q", check.ID, named[index], statuses[named[index]])
+					}
+				}
+			}
+			if slices.Sort(notChecked); !slices.Equal(notChecked, slices.Sorted(slices.Values(c.notChecked))) {
+				t.Errorf("not checked %q, want %q", notChecked, slices.Sorted(slices.Values(c.notChecked)))
+			}
 			for _, check := range checks {
 				if !strings.HasPrefix(check.ID, "runtime.ssh-") {
 					continue
 				}
 				target := check.ID[strings.Index(check.ID, ":")+1:]
-				unreachable := slices.Contains(c.unreachable, map[string]string{"alice": alice, "alice-podman": alice, "alice-windows": aliceWindows, "bob": bob}[target])
+				unreachable := slices.Contains(c.unreachable, map[string]string{"alice": alice, "alice-nitro": alice, "alice-podman": alice, "alice-windows": aliceWindows, "bob": bob}[target])
 				if unreachable != strings.Contains(check.Detail, "Connection timed out") || check.Status == CheckStatusReady && target != "alice" && target != "alice-windows" {
 					t.Errorf("%s: %s %s", check.ID, check.Status, check.Detail)
 				}
