@@ -6,6 +6,7 @@ package chat
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -112,7 +113,7 @@ func newConfigPicker(title string, key *string, current *string, dialog bool, it
 	}
 	form := NewForm[configControl]()
 	form.Declare(configControlFilter, ControlKindTextField{})
-	form.Declare(configControlValues, ControlKindChoiceList{Len: len(items), Selected: selected})
+	form.Declare(configControlValues, valuesKind(filtered, selected))
 	form.SetListActivation(configControlValues, ListActivationSingleClick)
 	form.EndFrame(configControlValues)
 	return configPicker{
@@ -126,6 +127,16 @@ func newConfigPicker(title string, key *string, current *string, dialog bool, it
 		filtered: filtered,
 		area:     uv.Rectangle{},
 	}
+}
+
+// valuesKind is the value list showing the items at filtered, in order.
+func valuesKind(filtered []int, selected int) ControlKindChoiceList {
+	return ControlKindChoiceList{Len: len(filtered), Selected: selected, Identity: filteredIdentity(filtered)}
+}
+
+// filteredIdentity names the items at filtered, in order.
+func filteredIdentity(filtered []int) ListIdentity {
+	return ListKeysOf(filtered, strconv.Itoa)
 }
 
 func (p *configPicker) selected() int {
@@ -177,10 +188,7 @@ func (p *configPicker) refilter() {
 			selected = index
 		}
 	}
-	// Filtering invalidates old row hitboxes even if the match count is
-	// unchanged.
-	p.form.ResetGeometry()
-	p.form.Declare(configControlValues, ControlKindChoiceList{Len: len(p.filtered), Selected: selected})
+	p.form.Declare(configControlValues, valuesKind(p.filtered, selected))
 }
 
 func (p *configPicker) rows() []Line {
@@ -501,7 +509,7 @@ func renderConfigPicker(frame *Frame, area uv.Rectangle, chat *ChatState) (uv.Re
 	picker.form.BeginFrame()
 	picker.area = outer
 	picker.form.Declare(configControlFilter, ControlKindTextField{})
-	ChoiceListRender(frame, inner, rows, selected, &picker.form, configControlValues)
+	ChoiceListRender(frame, inner, rows, selected, filteredIdentity(picker.filtered), &picker.form, configControlValues)
 	if len(rows) == 0 {
 		frame.RenderWidget(NewParagraph(RawText(l10n.T("No matches"))).WithStyle(Muted()), inner)
 	}
@@ -523,7 +531,7 @@ func renderConfigDialog(frame *Frame, area uv.Rectangle, picker *configPicker, r
 
 	picker.form.BeginFrame()
 	picker.form.Declare(configControlFilter, ControlKindTextField{})
-	ChoiceListRender(frame, chunks[0], rows, picker.selected(), &picker.form, configControlValues)
+	ChoiceListRender(frame, chunks[0], rows, picker.selected(), filteredIdentity(picker.filtered), &picker.form, configControlValues)
 	if len(rows) == 0 {
 		frame.RenderWidget(NewParagraph(RawText(l10n.T("No matches"))).WithStyle(Muted()), chunks[0])
 	}
