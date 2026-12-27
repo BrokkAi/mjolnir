@@ -688,6 +688,50 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 			}
 		})
 	}
+	target := "podman"
+	req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, HasAdditionalMounts: true}
+	// Only ACP refuses the workspace. Removing directories would not
+	// resolve the native account's verification failure.
+	report := quotaReport("muse-native", core.HarnessKindMuseNative, 60, 55)
+	page := "https://example.com/verify"
+	report.AccountVerificationURL = &page
+	reports := backend.quotaReports.Lock()
+	(*reports)["muse-native"] = accounts.QuotaReportPublication{Report: &report}
+	backend.quotaReports.Unlock()
+	_, err = state.SelectProviderProfile(t.Context(), req)
+	if err == nil {
+		t.Fatal("expected mixed refusal")
+	}
+	if failure := server.ApiFailureFromError(t.Context(), err); failure.Code != nil {
+		t.Errorf("mixed refusal: %+v", failure)
+	}
+
+	delete(config.Profiles, "muse-native")
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	catalog.SyncNow(t.Context(), &config)
+	for _, id := range []*string{nil, &acp} {
+		req.ProfileID = id
+		_, err := state.SelectProviderProfile(t.Context(), req)
+		if err == nil {
+			t.Fatal("expected workspace refusal")
+		}
+		failure := server.ApiFailureFromError(t.Context(), err)
+		if failure.Code == nil || *failure.Code != "workspace_launch_refused" {
+			t.Errorf("pinned %t: workspace refusal missing code: %+v", id != nil, failure)
+		}
+	}
+	req.ProfileID = nil
+	req.Provider = core.QuotaProviderOpenAI{}
+	_, err = state.SelectProviderProfile(t.Context(), req)
+	if err == nil {
+		t.Fatal("expected missing provider refusal")
+	}
+	if failure := server.ApiFailureFromError(t.Context(), err); failure.Status != 400 || failure.Code != nil {
+		t.Errorf("missing provider refusal: %+v", failure)
+	}
+
 }
 
 // A sub-agent, oracle or reviewer borrows its parent's workspace, so a draw

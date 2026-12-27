@@ -15,14 +15,14 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
-const shellEnvironmentScript = `if [ -n "${MJ_ORIGINAL_BASH_ENV:-}" ] && [ "${MJ_ORIGINAL_BASH_ENV}" != "${BASH_ENV:-}" ] && [ -r "${MJ_ORIGINAL_BASH_ENV}" ]; then
+var shellEnvironmentScript = `if [ -n "${MJ_ORIGINAL_BASH_ENV:-}" ] && [ "${MJ_ORIGINAL_BASH_ENV}" != "${BASH_ENV:-}" ] && [ -r "${MJ_ORIGINAL_BASH_ENV}" ]; then
     . "${MJ_ORIGINAL_BASH_ENV}"
 fi
 if [ -n "${MJ_GITHUB_CLI_BIN:-}" ]; then
     if [ "${MJ_GITHUB_CREDENTIALS:-}" = disabled ]; then
         unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
         unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS GIT_SSH GIT_SSH_COMMAND
-        GH_CONFIG_DIR=$MJ_GITHUB_CLI_BIN/../gh-without-credentials
+        GH_CONFIG_DIR=` + shellGhConfigWithoutCredentials() + `
         GIT_CONFIG_GLOBAL=$MJ_GITHUB_CLI_BIN/../gitconfig
         GIT_CONFIG_NOSYSTEM=1
         GIT_TERMINAL_PROMPT=0
@@ -32,6 +32,15 @@ if [ -n "${MJ_GITHUB_CLI_BIN:-}" ]; then
 fi
 
 `
+
+// shellGhConfigWithoutCredentials is ghSharedConfigWithoutCredentials as
+// shellEnvironmentScript spells it.
+func shellGhConfigWithoutCredentials() string {
+	if sessionLaunchersArePrograms {
+		return "$MJ_GITHUB_CLI_BIN/../gh-without-credentials"
+	}
+	return ghConfigWithoutCredentials
+}
 
 const (
 	shellEnvironmentOwned     = "MJ_SESSION_BASH_ENV"

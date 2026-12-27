@@ -227,7 +227,7 @@ func TestProviderProfileSelectionReadsTheDaemonsProfileAndSurfacesFailure(t *tes
 	serverDone := httpTestServe(func() error {
 		for _, answer := range [][2]string{
 			{"200 OK", `"codex-2"`},
-			{"409 Conflict", `{"error":"provider unavailable"}`},
+			{"409 Conflict", `{"error":"provider unavailable","code":"workspace_launch_refused"}`},
 		} {
 			request, err := httpTestReadRequest(listener)
 			if err != nil {
@@ -262,7 +262,7 @@ func TestProviderProfileSelectionReadsTheDaemonsProfileAndSurfacesFailure(t *tes
 		t.Fatalf("profile %q", profile)
 	}
 	_, err = client.SelectProviderProfile(ctx, ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}})
-	if err == nil || !strings.Contains(err.Error(), "provider unavailable") {
+	if !IsWorkspaceLaunchRefusal(err) || !strings.Contains(err.Error(), "provider unavailable") {
 		t.Fatalf("error %v does not surface the daemon's failure", err)
 	}
 	httpTestWaitServer(t, ctx, serverDone)

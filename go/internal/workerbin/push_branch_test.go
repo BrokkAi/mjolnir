@@ -2,6 +2,8 @@ package workerbin
 
 import (
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,13 +94,18 @@ func TestBranchPushUsesTheSessionGitSetup(t *testing.T) {
 			hook := `#!/bin/sh
 printf 'protocol=https\nhost=github.com\n\n' | git credential fill > .git/filled 2>&1
 git config user.email > .git/email
+printf '%s' "${GH_CONFIG_DIR-}" > .git/gh-config-environment
 slopcop > .git/slopcop 2>&1
-gh auth status > .git/gh
+gh auth status > .git/gh &
+echo $! > .git/gh-pid
+wait $!
 exit 0
 `
 			if test.fail {
 				hook = "#!/bin/sh\nprintf 'GH_TOKEN=%s\\n' \"$GH_TOKEN\" >&2\nexit 1\n"
 			} else if credentialFree || test.credential == "none" {
+				// A login that one gh call writes must not reach the next.
+				hook = strings.Replace(hook, "gh auth status", "gh auth login --with-token </dev/null > .git/login-config\necho $? > .git/login\ngh auth status", 1)
 				hook = strings.TrimSuffix(hook, "exit 0\n") + "if gh auth token; then exit 1; fi\n"
 			}
 			if err := os.WriteFile(filepath.Join(repository, ".git", "hooks", "pre-push"), []byte(hook), 0o700); err != nil {
@@ -113,7 +120,14 @@ printf 'token=%s\n' "${SLOPCOP_TOKEN-unset}"
 			} else {
 				core.InstallFakeCommand(fakes, "gh", `#!/bin/sh
 if [ "${2-}" != git-credential ]; then
-    printf '%s|%s|%s|%s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${GH_CONFIG_DIR-}"
+    login=none
+    if [ -n "${GH_CONFIG_DIR-}" ] && [ -f "$GH_CONFIG_DIR/hosts.yml" ]; then login=stored; fi
+    if [ "${1-} ${2-}" = "auth login" ]; then
+        if printf 'github.com:\n    oauth_token: written-login\n' 2>/dev/null > "$GH_CONFIG_DIR/hosts.yml"; then wrote=yes; else wrote=no; fi
+        printf '%s|%s\n' "$GH_CONFIG_DIR" "$wrote"
+        exit 3
+    fi
+    printf '%s|%s|%s|%s|%s|%s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${GH_CONFIG_DIR-}" "$login" "$$"
     exit 0
 fi
 [ "${1-}" = auth ] && [ "${2-}" = git-credential ] || exit 1
@@ -237,18 +251,75 @@ fi
 			if !test.noGh {
 				got, err := os.ReadFile(filepath.Join(repository, ".git", "gh"))
 				token, config := test.password, ""
+				fields := strings.Split(strings.TrimSpace(string(got)), "|")
+				if len(fields) == 6 {
+					// The script launchers replace themselves with gh, so a
+					// signal sent to the PID the caller started reaches gh.
+					if runtime.GOOS != "windows" {
+						if started, err := os.ReadFile(filepath.Join(repository, ".git", "gh-pid")); err != nil || strings.TrimSpace(string(started)) != fields[5] {
+							t.Errorf("the hook started gh as PID %q (%v), but gh ran as PID %s", started, err, fields[5])
+						}
+					}
+					fields = fields[:5]
+				}
 				if credentialFree || test.credential == "none" {
-					token = "unset"
-					config = filepath.Join(root, string(setupName), "gh-without-credentials")
-					if entries, err := os.ReadDir(config); err != nil || len(entries) != 0 {
-						t.Fatalf("empty gh config: %v %v", entries, err)
+					token, config = "unset", "own"
+					parent := filepath.Join(root, string(setupName), "gh-without-credentials")
+					statusConfig := ""
+					if len(fields) == 5 {
+						statusConfig = filepath.Clean(fields[3])
+					}
+					login, err := os.ReadFile(filepath.Join(repository, ".git", "login-config"))
+					loginConfig, wrote, _ := strings.Cut(strings.TrimSpace(string(login)), "|")
+					loginConfig = filepath.Clean(loginConfig)
+					if runtime.GOOS == "windows" {
+						// The Windows launcher gives each call a directory of its
+						// own and removes it when gh exits.
+						if statusConfig != "" && filepath.Dir(statusConfig) == parent {
+							fields[3] = "own"
+						}
+						if err != nil || filepath.Dir(loginConfig) != parent || loginConfig == statusConfig || wrote != "yes" {
+							t.Errorf("gh auth login had configuration %q (%v), want a writable directory of its own in %s", login, err, parent)
+						}
+						if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
+							t.Errorf("gh calls left %v (%v) in %s", entries, err, parent)
+						}
+					} else {
+						// A script launcher names a directory in the kernel's
+						// descriptor directory, which holds no file and takes none,
+						// even from root; the setup has no directory for gh.
+						want := "/dev/fd/mj-gh-without-credentials"
+						if runtime.GOOS == "linux" {
+							want = "/proc/self/fd/mj-gh-without-credentials"
+						}
+						if statusConfig == want {
+							fields[3] = "own"
+						}
+						if err != nil || loginConfig != want || wrote != "no" {
+							t.Errorf("gh auth login had configuration %q (%v), want %s, unwritable", login, err, want)
+						}
+						for _, name := range []string{"hosts.yml", "config.yml"} {
+							if _, err := os.ReadFile(filepath.Join(want, name)); !errors.Is(err, fs.ErrNotExist) {
+								t.Errorf("reading %s in %s: %v, want it not to exist", name, want, err)
+							}
+						}
+						if err := os.MkdirAll(want, 0o755); err == nil {
+							t.Errorf("created %s", want)
+						}
+						if _, err := os.Lstat(parent); !errors.Is(err, fs.ErrNotExist) {
+							t.Errorf("the setup has %s (%v)", parent, err)
+						}
+						if credentialFree {
+							if ambient, err := os.ReadFile(filepath.Join(repository, ".git", "gh-config-environment")); err != nil || string(ambient) != want {
+								t.Errorf("the session's GH_CONFIG_DIR is %q (%v), want %s", ambient, err, want)
+							}
+						}
+					}
+					if status, err := os.ReadFile(filepath.Join(repository, ".git", "login")); err != nil || string(status) != "3\n" {
+						t.Errorf("the hook's gh auth login exited %q (%v), want gh's status 3", status, err)
 					}
 				}
-				want := "auth status|" + token + "|unset|" + config
-				fields := strings.Split(strings.TrimSpace(string(got)), "|")
-				if len(fields) == 4 && fields[3] != "" {
-					fields[3] = filepath.Clean(fields[3])
-				}
+				want := "auth status|" + token + "|unset|" + config + "|none"
 				if err != nil || strings.Join(fields, "|") != want {
 					t.Errorf("hook gh got %q (%v), want %.100q", got, err, want)
 				}
