@@ -3,6 +3,7 @@
 package targets
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 
@@ -37,6 +38,27 @@ func TestAFullDiskNamingNoPathHoldsOnlyTheLoginThatRanTheCommand(t *testing.T) {
 	other := host.Bare()
 	other.SSH = host.Other
 	storageMustHaveRoom(t, EnsureRoom(other, host.Home+"/x", 0, "write"))
+}
+
+// A command that was sent as JSON before it ran is charged to its connection
+// as well: the SSH session it carries is read back, and the executor leases it
+// before the command finishes.
+func TestAFullDiskFailureOfACommandReadFromJSONIsChargedToItsConnection(t *testing.T) {
+	host := NewFullDiskHost(t)
+	command := core.SSHCommandOwned(core.SshTrafficClassControl, host.SSH, []string{"sh", "-c", "LC_ALL=C cat > out"})
+	data, err := json.Marshal(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored core.CommandSpec
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	output, err := core.ProcessExecutor{}.Execute(&restored)
+	if err != nil || output.Status == 0 {
+		t.Fatalf("the write on the full disk did not fail: status %d, err %v", output.Status, err)
+	}
+	host.CheckHeld(t, WholeHost)
 }
 
 // `tar` translates the full disk too (#2599).

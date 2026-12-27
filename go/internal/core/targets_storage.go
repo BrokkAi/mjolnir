@@ -16,7 +16,6 @@ package core
 import (
 	"cmp"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -234,11 +233,12 @@ func (s ContainerStorage) Path() string {
 // storage.
 type SessionStoragePaths struct {
 	Host string
-	// Login is the SSH login (StorageLoginOf) the session's worker runs
-	// through: its relative paths are read against that login's home, and
-	// its disk is the one that login measures. Empty for this machine, and
-	// for a session whose connection cannot be resolved.
-	Login      string
+	// Connection is the SSH connection (StorageConnectionOf) the session's
+	// worker runs through: its relative paths are read against that
+	// connection's home, and its disk is the one that connection measures.
+	// Empty for this machine, and for a session whose connection cannot be
+	// resolved.
+	Connection string
 	WorkerRoot string
 	Others     []string
 	// BuildCache is where the mbx cache the session recorded lives on Host.
@@ -259,10 +259,10 @@ func (p *SessionStoragePaths) Measured() []string {
 	return append(p.All(), p.BuildCache...)
 }
 
-// ViewIn is the board's view of the session's login on its host, nil when
+// ViewIn is the board's view of the session's connection on its host, nil when
 // views has none (StorageViewFor).
 func (p *SessionStoragePaths) ViewIn(views []TargetStorageView) *TargetStorageView {
-	return StorageViewFor(views, p.Host, p.Login)
+	return StorageViewFor(views, p.Host, p.Connection)
 }
 
 // ProblemIn is the sentence for a full filesystem the worker or its harness
@@ -278,10 +278,10 @@ func (p *SessionStoragePaths) ProblemIn(views []TargetStorageView) (string, bool
 // SessionStorage is the storage paths of session, whose checkout is the one
 // its environment owner holds (a sub-agent works in its owner's). It fails when
 // the session recorded no target or this state has no binding for it, so a
-// caller never guesses from the record alone. The paths' login is the one the
+// caller never guesses from the record alone. The paths' connection is the one the
 // session's recorded connection resolves to under config; a record that
 // resolves to none (a legacy record with neither recorded runtime nor
-// template) keeps this machine's empty login and its paths.
+// template) keeps this machine's empty connection and its paths.
 func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (SessionStoragePaths, error) {
 	if session.Target == nil {
 		return SessionStoragePaths{}, fmt.Errorf("session %s has recorded no target", session.ID)
@@ -295,22 +295,22 @@ func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (Ses
 		projectDirectory = &directory
 	}
 	paths := SessionStoragePathsOf(session.Target, session.ID, session.HarnessKind, projectDirectory)
-	paths.Login = sessionStorageLogin(session, config)
+	paths.Connection = sessionStorageConnection(session, config)
 	if session.BuildCache != nil {
 		paths.BuildCache = session.BuildCache.HostPaths()
 	}
 	return paths, nil
 }
 
-// sessionStorageLogin is the login of the connection session's commands run
-// through under config, the composition targets.BackendLocator uses. It is
-// empty when the session runs on this machine or resolves to no connection.
-func sessionStorageLogin(session *SessionRecord, config *Config) string {
+// sessionStorageConnection is the connection session's commands run through
+// under config, the composition targets.BackendLocator uses. It is empty when
+// the session runs on this machine or resolves to no connection.
+func sessionStorageConnection(session *SessionRecord, config *Config) string {
 	locator, err := RecordedBackendLocator(session.Target, session.ID, session.TargetTemplateID, session.TargetRuntime, session.MachineID, config)
 	if err != nil {
 		return ""
 	}
-	return StorageLoginOf(locator.SSH)
+	return StorageConnectionOf(locator.SSH)
 }
 
 // SessionStoragePathsOf is SessionStoragePaths for a recorded target
@@ -444,9 +444,9 @@ func pathWithin(path, base string) bool {
 	return ok && strings.HasPrefix(rest, "/")
 }
 
-// NoSpaceObserver is told that a write failed on host through login because
-// its disk is full. path is where that write landed, when it is known.
-type NoSpaceObserver func(host, login string, path *string, detail string)
+// NoSpaceObserver is told that a write failed on host through connection
+// because its disk is full. path is where that write landed, when it is known.
+type NoSpaceObserver func(host, connection string, path *string, detail string)
 
 var (
 	noSpaceObserverOnce sync.Once
@@ -460,12 +460,12 @@ func SetNoSpaceObserver(observer NoSpaceObserver) {
 }
 
 // ReportIfNoSpace reports detail to the installed owner when it says the
-// disk on host is full for the login that ran the command. path is where the
+// disk on host is full for the connection that ran the command. path is where the
 // command writes; when it is empty, the path detail names is used, which is cut
 // short at a space unless it is quoted. foreignPaths says that detail names
 // paths of a container and not of host, so they are not used. Returns whether
 // detail says so.
-func ReportIfNoSpace(host, login, path, detail string, foreignPaths bool) bool {
+func ReportIfNoSpace(host, connection, path, detail string, foreignPaths bool) bool {
 	if !ReportsNoSpace(detail) {
 		return false
 	}
@@ -477,7 +477,7 @@ func ReportIfNoSpace(host, login, path, detail string, foreignPaths bool) bool {
 		if path != "" {
 			known = &path
 		}
-		observer(host, login, known, strings.TrimSpace(detail))
+		observer(host, connection, known, strings.TrimSpace(detail))
 	}
 	return true
 }
@@ -585,7 +585,7 @@ func TagPeerStderr(script string) string {
 // runs on.
 func (c CommandSpec) WithStderrPeer(peer *SshTarget) CommandSpec {
 	c.stderrPeer = peer.Destination
-	c.stderrPeerLogin = StorageLoginOf(peer)
+	c.stderrPeerConnection = StorageConnectionOf(peer)
 	return c
 }
 
@@ -624,32 +624,32 @@ func observeCommandOutput(command *CommandSpec, output *CommandOutput) {
 		return
 	}
 	stderr := targetsLossyText(output.Stderr)
-	host, login := StorageHostOfDestination(command.SSHDestination), command.StorageLogin()
+	host, connection := StorageHostOfDestination(command.SSHDestination), command.StorageConnection()
 	if command.writesLocally {
-		host, login = LocalStorageHost, ""
+		host, connection = LocalStorageHost, ""
 	}
 	if command.stderrPeer != "" {
 		own, peer := splitPeerStderr(stderr)
-		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), command.stderrPeerLogin, "", peer, command.peerErrorPaths.foreign(output.Status))
+		observeHostStderr(command, StorageHostOfDestination(&command.stderrPeer), command.stderrPeerConnection, "", peer, command.peerErrorPaths.foreign(output.Status))
 		stderr = own
 	}
-	observeHostStderr(command, host, login, command.writesPath, stderr, command.errorPaths.foreign(output.Status))
+	observeHostStderr(command, host, connection, command.writesPath, stderr, command.errorPaths.foreign(output.Status))
 }
 
 // sensitiveNoSpace is what is reported of a full disk that a command with
 // SensitiveOutput names: the fact, and no word of what it printed.
 const sensitiveNoSpace = "No space left on device"
 
-func observeHostStderr(command *CommandSpec, host, login, path, stderr string, foreignPaths bool) {
+func observeHostStderr(command *CommandSpec, host, connection, path, stderr string, foreignPaths bool) {
 	if command.SensitiveOutput {
 		if !ReportsNoSpace(stderr) {
 			return
 		}
 		stderr = sensitiveNoSpace
 	}
-	if ReportIfNoSpace(host, login, path, stderr, foreignPaths) {
+	if ReportIfNoSpace(host, connection, path, stderr, foreignPaths) {
 		slog.Warn("target command failed because the disk is full", "stderr", strings.TrimSpace(stderr),
-			"host", host, "login", login, "purpose", command.Purpose)
+			"host", host, "connection", connection, "purpose", command.Purpose)
 	}
 }
 
@@ -686,12 +686,13 @@ func (s FilesystemSpace) MarshalJSON() ([]byte, error) {
 // Mjolnir writes to there.
 type HostStorageSample struct {
 	Host string `json:"host"`
-	// Login is the SSH login that took the sample (StorageLoginOf), empty
-	// for this machine. An SSH host reached by several logins has one
-	// sample from each, and each replaces only its own login's earlier one
-	// on the storage board. The daemon does not publish it here: the
-	// board's views carry it (TargetStorageView.Login).
-	Login string `json:"-"`
+	// Connection is the SSH connection that took the sample
+	// (StorageConnectionOf), empty for this machine. An SSH host reached by
+	// several connections has one sample from each, and each replaces only
+	// its own connection's earlier one on the storage board. The daemon does
+	// not publish it here: the board's views carry it
+	// (TargetStorageView.Connection).
+	Connection string `json:"-"`
 	// Home is the probing user's home, against which relative paths are read.
 	Home        *string           `json:"home"`
 	Filesystems []FilesystemSpace `json:"filesystems"`
@@ -794,10 +795,10 @@ func (v *FilesystemView) UnmarshalJSON(data []byte) error {
 // TargetStorageView is the storage owner's published answer for one host.
 type TargetStorageView struct {
 	Host string `json:"host"`
-	// Login is the SSH login (StorageLoginOf) this view measures; empty for
-	// this machine and for an older daemon's host-wide view. The board has
-	// one view per host and login (StorageViewFor).
-	Login                 string           `json:"login,omitempty"`
+	// Connection is the SSH connection (StorageConnectionOf) this view
+	// measures; empty for this machine and for an older daemon's host-wide
+	// view. The board has one view per host and connection (StorageViewFor).
+	Connection            string           `json:"connection,omitempty"`
 	Home                  *string          `json:"home"`
 	Filesystems           []FilesystemView `json:"filesystems"`
 	SampledAtEpochSeconds *uint64          `json:"sampled_at_epoch_seconds"`
@@ -1053,21 +1054,21 @@ func CapacityStorageHosts(target *DeploymentCapacityTarget, usage *DeploymentCap
 }
 
 // StorageViewFor is the one rule that picks the view a write or a session's
-// disk verdict reads: the view of exactly (host, login); otherwise the host's
-// view that names no login (this machine, or an older daemon's host-wide
-// view); otherwise nil. A host measured only through other logins gives nil,
-// "not measured", and never another login's view.
-func StorageViewFor(views []TargetStorageView, host, login string) *TargetStorageView {
+// disk verdict reads: the view of exactly (host, connection); otherwise the
+// host's view that names no connection (this machine, or an older daemon's
+// host-wide view); otherwise nil. A host measured only through other
+// connections gives nil, "not measured", and never another connection's view.
+func StorageViewFor(views []TargetStorageView, host, connection string) *TargetStorageView {
 	var untagged *TargetStorageView
 	for index := range views {
 		view := &views[index]
 		if view.Host != host {
 			continue
 		}
-		if view.Login == login {
+		if view.Connection == connection {
 			return view
 		}
-		if view.Login == "" && untagged == nil {
+		if view.Connection == "" && untagged == nil {
 			untagged = view
 		}
 	}
@@ -1075,11 +1076,11 @@ func StorageViewFor(views []TargetStorageView, host, login string) *TargetStorag
 }
 
 // HostStorageViews are the views a row that stands for hosts shows: one per
-// host, the host's login views merged. Only a display reads it; a decision
-// asks StorageViewFor for one login's view.
+// host, the host's connection views merged. Only a display reads it; a
+// decision asks StorageViewFor for one connection's view.
 //
 // Per mount the merge keeps the reading with the worst condition, then less
-// room, then the quota-limited one on a tie, and carries a login's unattributed
+// room, then the quota-limited one on a tie, and carries a connection's unattributed
 // hold into the filesystem it made full so Explanation still names it.
 func HostStorageViews(views []TargetStorageView, hosts []string) []*TargetStorageView {
 	var order []string
@@ -1096,20 +1097,21 @@ func HostStorageViews(views []TargetStorageView, hosts []string) []*TargetStorag
 	}
 	out := make([]*TargetStorageView, 0, len(order))
 	for _, host := range order {
-		if logins := byHost[host]; len(logins) == 1 {
-			out = append(out, logins[0])
+		if connections := byHost[host]; len(connections) == 1 {
+			out = append(out, connections[0])
 		} else {
-			merged := mergeLoginViews(logins)
+			merged := mergeConnectionViews(connections)
 			out = append(out, &merged)
 		}
 	}
 	return out
 }
 
-// mergeLoginViews is HostStorageViews' merge of one host's login views.
-func mergeLoginViews(logins []*TargetStorageView) TargetStorageView {
-	merged := TargetStorageView{Host: logins[0].Host, Filesystems: []FilesystemView{}}
-	for _, view := range logins {
+// mergeConnectionViews is HostStorageViews' merge of one host's connection
+// views.
+func mergeConnectionViews(connections []*TargetStorageView) TargetStorageView {
+	merged := TargetStorageView{Host: connections[0].Host, Filesystems: []FilesystemView{}}
+	for _, view := range connections {
 		if merged.Home == nil {
 			merged.Home = view.Home
 		}
@@ -1312,82 +1314,50 @@ func quotaRoomBytes(row string, now *uint64) (string, uint64, bool) {
 	return mount, roomKiB * 1024, true
 }
 
-// StorageLoginOf names the account a storage probe or command reaches: the
-// same text however ssh is told it. The user is the one ssh would use, `-l` or
-// `-o User` (the first of them) before the destination's `user@`, and the key
-// reads `user@host`, or `host` where none is named. A `-p`/`-o Port` port
-// follows. A `-F` configuration file can select the account too, so the last
-// one follows as a short digest of its path: the key crosses the wire to
-// clients, which have no use for the path. Identity files and other options
-// do not count: they follow configuration while a session's recorded
-// connection keeps its account. Empty for this machine, which has one login.
-// It is canonical and holds neither NULs nor other arguments.
-func StorageLoginOf(ssh *SshTarget) string {
+// StorageConnectionOf names the SSH connection a storage probe or command
+// reaches: the hex SHA-256 of its connection key, the destination and every
+// `ssh` argument, so two targets that differ in any of them (a `-o HostName`,
+// a port, a configuration file) are different connections, each with its own
+// home, quota and disk. It is opaque: it holds none of the key's text, so it
+// can be logged and cross the wire. Empty for this machine, which has one.
+func StorageConnectionOf(ssh *SshTarget) string {
 	if ssh == nil {
 		return ""
 	}
-	login := SSHHostName(ssh.Destination)
-	user, hasUser := sshLocationOption(ssh.SSHArgs, 'l', "user")
-	if !hasUser || user == "" {
-		user = ""
-		if at := strings.LastIndexByte(ssh.Destination, '@'); at >= 0 {
-			user = ssh.Destination[:at]
-		}
-	}
-	if user != "" {
-		login = user + "@" + login
-	}
-	if port, ok := sshLocationOption(ssh.SSHArgs, 'p', "port"); ok {
-		login += " -p " + port
-	}
-	if configuration, ok := sshConfigurationFile(ssh.SSHArgs); ok {
-		digest := sha256.Sum256([]byte(configuration))
-		login += " -F " + hex.EncodeToString(digest[:6])
-	}
-	return login
+	digest := sha256.Sum256([]byte(connectionKey(ssh, SshTrafficClassControl)))
+	return LowerHex(digest[:])
 }
 
-// sshConfigurationFile is the `-F` file ssh reads: the last one given, as
-// `-F path` or `-Fpath`.
-func sshConfigurationFile(args []string) (string, bool) {
-	var file string
-	found := false
-	for index := 0; index < len(args); index++ {
-		argument := args[index]
-		switch {
-		case argument == "-F" && index+1 < len(args):
-			index++
-			file, found = args[index], true
-		case strings.HasPrefix(argument, "-F") && len(argument) > 2:
-			file, found = argument[2:], true
-		case len(argument) == 2 && argument[0] == '-' && strings.ContainsRune("bcDEeIiJLlmOopQRSWw", rune(argument[1])):
-			// An option with a value of its own: the value is not a flag.
-			index++
-		}
+// StorageConnection is the connection (StorageConnectionOf) this command's
+// storage failures are charged to, and the key of what is held per connection;
+// empty for a command run on this machine. A storage owner recorded on the
+// command (WithStorageOwner, or the identity captured when its SSH session was
+// leased) comes first, then the command's own SSH session.
+func (c *CommandSpec) StorageConnection() string {
+	if c.storageConnection != "" {
+		return c.storageConnection
 	}
-	return file, found
-}
-
-// SSHConnection identifies the SSH connection this command runs through: its
-// destination and `ssh` arguments, which can change the route as well as the
-// login. Empty for a command on this machine. It tells two connections of one
-// login apart, as a key to hold state per connection; it is not shown or sent.
-func (c *CommandSpec) SSHConnection() string {
-	if c.SSHSession == nil {
-		return ""
-	}
-	return connectionKey(&c.SSHSession.Target, SshTrafficClassControl)
-}
-
-// StorageLogin is the login this command connects through (StorageLoginOf),
-// empty for a command run on this machine. The executors lease the SSH
-// session and clear SSHSession before the command finishes, so a command
-// carries its login in a field of its own beside SSHDestination.
-func (c *CommandSpec) StorageLogin() string {
 	if c.SSHSession != nil {
-		return StorageLoginOf(&c.SSHSession.Target)
+		return StorageConnectionOf(&c.SSHSession.Target)
 	}
-	return c.storageLogin
+	return ""
+}
+
+// WithStorageOwner charges this command's storage failures to the connection
+// of owner, when the command reaches the host through a different spelling of
+// it, such as a copy of owner with an option added for transport.
+func (c CommandSpec) WithStorageOwner(owner *SshTarget) CommandSpec {
+	c.storageConnection = StorageConnectionOf(owner)
+	return c
+}
+
+// releaseSSHSession is the one place a leased command lets go of its SSH
+// session, keeping the connection it was charged to: the executors clear
+// SSHSession before the command finishes, and observeCommandOutput reads the
+// connection afterwards.
+func (c *CommandSpec) releaseSSHSession() {
+	c.storageConnection = c.StorageConnection()
+	c.SSHSession = nil
 }
 
 // placeMeasuredPath adds one measurement, a filesystem holding one path,

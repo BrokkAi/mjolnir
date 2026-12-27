@@ -451,7 +451,7 @@ func storageProblemInputs(views []core.TargetStorageView) iter.Seq[any] {
 			}
 			if !yield(storageProblemInput{
 				host:                view.Host,
-				login:               view.Login,
+				connection:          view.Connection,
 				home:                view.Home,
 				filesystems:         view.Filesystems,
 				unattributedNoSpace: view.UnattributedNoSpace,
@@ -465,7 +465,7 @@ func storageProblemInputs(views []core.TargetStorageView) iter.Seq[any] {
 // storageProblemInput is the tuple `storage_problem_inputs` yields.
 type storageProblemInput struct {
 	host                string
-	login               string
+	connection          string
 	home                *string
 	filesystems         []core.FilesystemView
 	unattributedNoSpace *string

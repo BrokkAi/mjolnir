@@ -298,54 +298,57 @@ func storageProbeShell(t *testing.T) string {
 	return shell
 }
 
-// The login text crosses the wire in the board's views, so its format is
-// pinned: the account ssh would use (`-l` or `-o User`, first of them, before
-// the destination's `user@`), the port, and a digest of the last `-F` file,
-// however ssh is told them, and nothing else.
-func TestStorageLoginNamesTheAccountHoweverItIsSpelled(t *testing.T) {
-	digest := func(path string) string {
-		sum := sha256.Sum256([]byte(path))
-		return " -F " + hex.EncodeToString(sum[:6])
+// The connection identity crosses the wire in the board's views, so it is the
+// opaque hash of the connection key: every difference in the destination or
+// the `ssh` arguments (an `-o HostName` that reroutes a destination, a port, a
+// configuration file) is a different connection, the same target is always the
+// same one, and none of the arguments' text is in it.
+func TestStorageConnectionIsTheOpaqueHashOfTheConnectionKey(t *testing.T) {
+	if got := StorageConnectionOf(nil); got != "" {
+		t.Errorf("this machine's connection is %q, want none", got)
 	}
-	for _, test := range []struct {
-		name string
-		ssh  *SshTarget
-		want string
-	}{
-		{"this machine", nil, ""},
-		{"a bare host", &SshTarget{Destination: "build"}, "build"},
-		{"a destination with its user", &SshTarget{Destination: "bob@build"}, "bob@build"},
-		{"the user flag", &SshTarget{Destination: "build", SSHArgs: []string{"-l", "bob"}}, "bob@build"},
-		{"the user option", &SshTarget{Destination: "build", SSHArgs: []string{"-o", "User=bob"}}, "bob@build"},
-		{"the user flag beats the destination's", &SshTarget{Destination: "ignored@build", SSHArgs: []string{"-l", "bob"}}, "bob@build"},
-		{"the first of -l and -o User", &SshTarget{Destination: "build", SSHArgs: []string{"-o", "User=carol", "-l", "bob"}}, "carol@build"},
-		{"options other than the account do not count", &SshTarget{Destination: "bob@build", SSHArgs: []string{"-i", "/k", "-o", "ServerAliveInterval=5"}}, "bob@build"},
-		{"the port, however it is spelled", &SshTarget{Destination: "build", SSHArgs: []string{"-l", "bob", "-oPort=2222", "-p", "3"}}, "bob@build -p 2222"},
-		{"a configuration file, by digest", &SshTarget{Destination: "bob@build", SSHArgs: []string{"-F", "/etc/a.conf"}}, "bob@build" + digest("/etc/a.conf")},
-		{"an inline configuration file", &SshTarget{Destination: "bob@build", SSHArgs: []string{"-F/etc/a.conf"}}, "bob@build" + digest("/etc/a.conf")},
-		{"the last configuration file wins", &SshTarget{Destination: "bob@build", SSHArgs: []string{"-F", "/etc/a.conf", "-F", "/etc/b.conf"}}, "bob@build" + digest("/etc/b.conf")},
-		{"a value that looks like -F is not one", &SshTarget{Destination: "bob@build", SSHArgs: []string{"-i", "-F"}}, "bob@build"},
-	} {
-		got := StorageLoginOf(test.ssh)
-		if got != test.want {
-			t.Errorf("%s: login %q, want %q", test.name, got, test.want)
+	targets := []*SshTarget{
+		{Destination: "build"},
+		{Destination: "bob@build"},
+		{Destination: "build", SSHArgs: []string{"-l", "bob"}},
+		{Destination: "build", SSHArgs: []string{"-p", "2222"}},
+		{Destination: "build", SSHArgs: []string{"-F", "/etc/secret-a.conf"}},
+		{Destination: "build", SSHArgs: []string{"-F", "/etc/secret-b.conf"}},
+		{Destination: "bob@build", SSHArgs: []string{"-o", "HostName=10.0.0.1"}},
+		{Destination: "bob@build", SSHArgs: []string{"-o", "HostName=10.0.0.2"}},
+	}
+	seen := map[string]int{}
+	for index, ssh := range targets {
+		id := StorageConnectionOf(ssh)
+		if other, ok := seen[id]; ok {
+			t.Errorf("targets %d and %d share the connection %q", other, index, id)
 		}
-		if strings.Contains(got, "/etc/") {
-			t.Errorf("%s: login %q holds a path", test.name, got)
+		seen[id] = index
+		if again := StorageConnectionOf(&SshTarget{Destination: ssh.Destination, SSHArgs: slices.Clone(ssh.SSHArgs)}); again != id {
+			t.Errorf("target %d is %q, then %q", index, id, again)
+		}
+		sum := sha256.Sum256([]byte(connectionKey(ssh, SshTrafficClassControl)))
+		if id != hex.EncodeToString(sum[:]) {
+			t.Errorf("target %d is %q, want the SHA-256 of its connection key", index, id)
+		}
+		for _, text := range append([]string{ssh.Destination}, ssh.SSHArgs...) {
+			if len(text) > 3 && strings.Contains(id, text) {
+				t.Errorf("target %d: connection %q holds %q", index, id, text)
+			}
 		}
 	}
 }
 
-// A host's logins show as one disk: per mount the worst reading, then the one
-// with less room, and a login's unattributed hold stays named on the
+// A host's connections show as one disk: per mount the worst reading, then the one
+// with less room, and a connection's unattributed hold stays named on the
 // filesystem it made full.
-func TestAHostsLoginViewsMergeForDisplayWithTheWorstReadingPerMount(t *testing.T) {
+func TestAHostsConnectionViewsMergeForDisplayWithTheWorstReadingPerMount(t *testing.T) {
 	space := func(free uint64, quota bool, paths ...string) []FilesystemSpace {
 		return []FilesystemSpace{{Mount: "/", AvailableBytes: free, TotalBytes: 100 << 30, Paths: paths, QuotaLimited: quota}}
 	}
-	evaluate := func(login string, filesystems []FilesystemSpace, held *string) TargetStorageView {
+	evaluate := func(connection string, filesystems []FilesystemSpace, held *string) TargetStorageView {
 		view := TargetStorageViewEvaluate("box", nil, filesystems, nil, func(*FilesystemSpace) *string { return nil }, held)
-		view.Login = login
+		view.Connection = connection
 		return view
 	}
 	hold := "write error"
@@ -366,6 +369,6 @@ func TestAHostsLoginViewsMergeForDisplayWithTheWorstReadingPerMount(t *testing.T
 		t.Errorf("merged paths %s, want %s", got, want)
 	}
 	if view := StorageViewFor(views, "box", "dave@box"); view != nil {
-		t.Errorf("a login the host was not measured as reads %+v, want none", view)
+		t.Errorf("a connection the host was not measured as reads %+v, want none", view)
 	}
 }

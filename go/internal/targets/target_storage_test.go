@@ -245,17 +245,17 @@ func TestABareSessionWritesToTheProfileDirectoryItsHarnessUses(t *testing.T) {
 	}
 }
 
-// A host two logins reach keeps what each measured. A login that does not
+// A host two connections reach keeps what each measured. A connection that does not
 // answer keeps its earlier reading, a failed write on its filesystem holds
-// until that login measures it again, and a login that leaves the host takes
+// until that connection measures it again, and a connection that leaves the host takes
 // its filesystems with it.
 func TestEachLoginToAHostKeepsItsOwnReading(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
-	const host = "two-logins"
-	alice, bob := "alice@"+host, "bob@"+host
-	logins := []string{alice, bob}
-	sample := func(login, home string, filesystems ...core.FilesystemSpace) core.HostStorageSample {
-		return core.HostStorageSample{Host: host, Login: login, Home: &home, Filesystems: filesystems}
+	const host = "two-connections"
+	alice, bob := core.StorageConnectionOf(&core.SshTarget{Destination: "alice@" + host}), core.StorageConnectionOf(&core.SshTarget{Destination: "bob@" + host})
+	connections := []string{alice, bob}
+	sample := func(connection, home string, filesystems ...core.FilesystemSpace) core.HostStorageSample {
+		return core.HostStorageSample{Host: host, Connection: connection, Home: &home, Filesystems: filesystems}
 	}
 	space := func(mount string, free uint64, paths ...string) core.FilesystemSpace {
 		return core.FilesystemSpace{Mount: mount, AvailableBytes: free, TotalBytes: 100 << 30, Paths: paths}
@@ -266,8 +266,8 @@ func TestEachLoginToAHostKeepsItsOwnReading(t *testing.T) {
 	bobReading := func(free uint64) core.HostStorageSample {
 		return sample(bob, "/home/bob", space("/", 30<<30, "/tmp"), space("/data", free, "/data/bob"))
 	}
-	board := func(login string) string {
-		view, ok := View(host, login)
+	board := func(connection string) string {
+		view, ok := View(host, connection)
 		if !ok {
 			return "not measured"
 		}
@@ -277,21 +277,21 @@ func TestEachLoginToAHostKeepsItsOwnReading(t *testing.T) {
 		}
 		return strings.Join(lines, "\n")
 	}
-	expect := func(when, login, want string) {
+	expect := func(when, connection, want string) {
 		t.Helper()
-		if got := board(login); got != want {
-			t.Fatalf("%s: the board holds for %s\n%s\nwant\n%s", when, login, got, want)
+		if got := board(connection); got != want {
+			t.Fatalf("%s: the board holds for %s\n%s\nwant\n%s", when, connection, got, want)
 		}
 	}
 
-	RecordSourceSamples(host, logins, []core.HostStorageSample{bobReading(20 << 30), aliceReading(40 << 30)}, 100)
+	RecordSourceSamples(host, connections, []core.HostStorageSample{bobReading(20 << 30), aliceReading(40 << 30)}, 100)
 	expect("both answered", alice, "home=/home/alice\n/ 40G ok /home/alice/.cache/mjolnir,/tmp")
 	expect("both answered", bob, "home=/home/bob\n/ 30G ok /tmp\n/data 20G ok /data/bob")
 
 	// bob stops answering; a write to its filesystem fails, and alice's
 	// newer readings do not clear it.
 	ObserveNoSpaceAt(host, bob, new("/data/bob/x"), "No space left on device", 110)
-	RecordSourceSamples(host, logins, []core.HostStorageSample{aliceReading(39 << 30)}, 130)
+	RecordSourceSamples(host, connections, []core.HostStorageSample{aliceReading(39 << 30)}, 130)
 	expect("alice answered alone", alice, "home=/home/alice\n/ 39G ok /home/alice/.cache/mjolnir,/tmp")
 	expect("alice answered alone", bob, "home=/home/bob\n/ 30G ok /tmp\n/data 20G full /data/bob")
 	// A report of that failure that arrives late is still news to bob's
@@ -302,7 +302,7 @@ func TestEachLoginToAHostKeepsItsOwnReading(t *testing.T) {
 	expect("late reports", alice, "home=/home/alice\n/ 39G ok /home/alice/.cache/mjolnir,/tmp")
 	expect("late reports", bob, "home=/home/bob\n/ 30G ok /tmp\n/data 20G full /data/bob")
 
-	RecordSourceSamples(host, logins, []core.HostStorageSample{bobReading(20 << 30)}, 150)
+	RecordSourceSamples(host, connections, []core.HostStorageSample{bobReading(20 << 30)}, 150)
 	expect("bob answered again", bob, "home=/home/bob\n/ 30G ok /tmp\n/data 20G ok /data/bob")
 
 	RecordSourceSamples(host, []string{alice}, []core.HostStorageSample{aliceReading(38 << 30)}, 180)
@@ -310,19 +310,19 @@ func TestEachLoginToAHostKeepsItsOwnReading(t *testing.T) {
 	expect("bob left the host", bob, "not measured")
 }
 
-// A login that leaves the host takes its readings with it even when no
-// remaining login answers: its old full disk must not keep refusing writes
-// until another login measures the host.
+// A connection that leaves the host takes its readings with it even when no
+// remaining connection answers: its old full disk must not keep refusing writes
+// until another connection measures the host.
 func TestARemovedLoginsFullDiskLeavesWhenNoOtherLoginAnswers(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	const host = "removed-login"
 	home := "/home/alice"
-	alice, bob := "alice@"+host, "bob@"+host
+	alice, bob := core.StorageConnectionOf(&core.SshTarget{Destination: "alice@" + host}), core.StorageConnectionOf(&core.SshTarget{Destination: "bob@" + host})
 	RecordSourceSamples(host, []string{alice, bob}, []core.HostStorageSample{{
-		Host: host, Login: alice, Home: &home,
+		Host: host, Connection: alice, Home: &home,
 		Filesystems: []core.FilesystemSpace{{Mount: "/data", AvailableBytes: 1 << 20, TotalBytes: 100 << 30, Paths: []string{"/data/alice"}}},
 	}}, 100)
-	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: alice}}
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "alice@" + host}}
 	if EnsureRoom(locator, "/data/alice/x", 0, "write") == nil {
 		t.Fatal("a write onto the full filesystem was allowed")
 	}
@@ -332,42 +332,44 @@ func TestARemovedLoginsFullDiskLeavesWhenNoOtherLoginAnswers(t *testing.T) {
 	select {
 	case <-changes:
 	default:
-		t.Fatal("dropping the removed login's reading did not change the board")
+		t.Fatal("dropping the removed connection's reading did not change the board")
 	}
 	if view, ok := View(host, alice); ok {
-		t.Fatalf("the removed login's filesystems stayed: %+v", view.Filesystems)
+		t.Fatalf("the removed connection's filesystems stayed: %+v", view.Filesystems)
 	}
 	storageMustHaveRoom(t, EnsureRoom(locator, "/data/alice/x", 0, "write"))
 }
 
-// sharedHostLogin is one login to a host that another login also reaches:
-// its locator and the storage login its probes and commands carry.
-type sharedHostLogin struct {
-	locator *core.TargetsTargetLocator
-	login   string
+// sharedHostConnection is one connection to a host that another connection also reaches:
+// its locator and the storage connection its probes and commands carry.
+type sharedHostConnection struct {
+	locator    *core.TargetsTargetLocator
+	connection string
 }
 
-func newSharedHostLogin(user, host string) sharedHostLogin {
-	ssh := core.SshTarget{Destination: user + "@" + host}
+func newSharedHostConnection(user, host string, extraArgs ...string) sharedHostConnection {
+	// As a configured connection resolves, defaults included: a session's
+	// recorded connection is the same connection.
+	ssh := core.SshTargetFromSshConnection(&core.SshConnection{Host: host, User: &user, ExtraArgs: extraArgs})
 	probe := core.NewCommandSpec("ssh", nil).WithSSHSession(&ssh, core.SshTrafficClassControl)
-	return sharedHostLogin{
-		locator: &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh, Workspace: "/srv/" + user + "/ws"},
-		login:   probe.StorageLogin(),
+	return sharedHostConnection{
+		locator:    &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &ssh, Workspace: "/srv/" + user + "/ws"},
+		connection: probe.StorageConnection(),
 	}
 }
 
-func sharedHostSample(host string, login sharedHostLogin, home string, filesystems ...core.FilesystemSpace) core.HostStorageSample {
-	return core.HostStorageSample{Host: host, Login: login.login, Home: &home, Filesystems: filesystems}
+func sharedHostSample(host string, connection sharedHostConnection, home string, filesystems ...core.FilesystemSpace) core.HostStorageSample {
+	return core.HostStorageSample{Host: host, Connection: connection.connection, Home: &home, Filesystems: filesystems}
 }
 
-// Two logins reach one host with different homes. Each login's home-relative
+// Two connections reach one host with different homes. Each connection's home-relative
 // paths are read against its own home, for a write and for a session's disk
 // verdict alike.
 func TestALoginsRelativePathsAreReadAgainstItsOwnHome(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	const host = "two-homes"
-	alice, bob := newSharedHostLogin("alice", host), newSharedHostLogin("bob", host)
-	RecordSourceSamples(host, []string{alice.login, bob.login}, []core.HostStorageSample{
+	alice, bob := newSharedHostConnection("alice", host), newSharedHostConnection("bob", host)
+	RecordSourceSamples(host, []string{alice.connection, bob.connection}, []core.HostStorageSample{
 		sharedHostSample(host, alice, "/home/alice",
 			core.FilesystemSpace{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 100 << 30, Paths: []string{"/home/alice/.local/share/hel/workers/a1", "/tmp"}}),
 		sharedHostSample(host, bob, "/srv/bob",
@@ -400,20 +402,20 @@ func TestALoginsRelativePathsAreReadAgainstItsOwnHome(t *testing.T) {
 	}
 }
 
-// Two logins share a filesystem, and one of them has used up its disk quota.
-// That login's writes are refused; the other's are not, and the other's later
+// Two connections share a filesystem, and one of them has used up its disk quota.
+// That connection's writes are refused; the other's are not, and the other's later
 // readings do not lift the quota.
 func TestALoginsDiskQuotaBindsOnlyThatLogin(t *testing.T) {
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	const host = "two-quotas"
-	alice, bob := newSharedHostLogin("alice", host), newSharedHostLogin("bob", host)
-	logins := []string{alice.login, bob.login}
+	alice, bob := newSharedHostConnection("alice", host), newSharedHostConnection("bob", host)
+	connections := []string{alice.connection, bob.connection}
 	aliceSample := sharedHostSample(host, alice, "/home/alice",
 		core.FilesystemSpace{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 100 << 30, Paths: []string{"/home/alice/.cache/mjolnir", "/tmp"}})
 	bobSample := sharedHostSample(host, bob, "/home/bob",
 		core.FilesystemSpace{Mount: "/", AvailableBytes: 0, TotalBytes: 100 << 30, Paths: []string{"/home/bob/.cache/mjolnir", "/tmp"}, QuotaLimited: true})
 	now := nowEpochSeconds()
-	RecordSourceSamples(host, logins, []core.HostStorageSample{aliceSample, bobSample}, now)
+	RecordSourceSamples(host, connections, []core.HostStorageSample{aliceSample, bobSample}, now)
 
 	check := func(when string) {
 		t.Helper()
@@ -428,25 +430,25 @@ func TestALoginsDiskQuotaBindsOnlyThatLogin(t *testing.T) {
 		}
 	}
 	check("both answered")
-	RecordSourceSamples(host, logins, []core.HostStorageSample{aliceSample}, now+60)
+	RecordSourceSamples(host, connections, []core.HostStorageSample{aliceSample}, now+60)
 	check("alice answered alone")
 }
 
-// A write over one login fails without naming a path. That login is held full
-// until its own connection measures the host again; another login is neither
+// A write over one connection fails without naming a path. That connection is held full
+// until its own connection measures the host again; another connection is neither
 // held nor able to clear the hold.
 func TestAnUnplacedFailedWriteHoldsOnlyItsLoginUntilThatLoginIsMeasured(t *testing.T) {
 	InstallNoSpaceObserver()
 	t.Setenv("MJ_DATA_DIR", t.TempDir())
 	const host = "two-holds"
-	alice, bob := newSharedHostLogin("alice", host), newSharedHostLogin("bob", host)
-	logins := []string{alice.login, bob.login}
-	sample := func(login sharedHostLogin, user string) core.HostStorageSample {
-		return sharedHostSample(host, login, "/home/"+user,
+	alice, bob := newSharedHostConnection("alice", host), newSharedHostConnection("bob", host)
+	connections := []string{alice.connection, bob.connection}
+	sample := func(connection sharedHostConnection, user string) core.HostStorageSample {
+		return sharedHostSample(host, connection, "/home/"+user,
 			core.FilesystemSpace{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 100 << 30, Paths: []string{"/home/" + user, "/tmp"}})
 	}
 	now := nowEpochSeconds()
-	RecordSourceSamples(host, logins, []core.HostStorageSample{sample(alice, "alice"), sample(bob, "bob")}, now)
+	RecordSourceSamples(host, connections, []core.HostStorageSample{sample(alice, "alice"), sample(bob, "bob")}, now)
 
 	pull := core.NewCommandSpec("ssh", []string{"podman", "pull", "image"}).WithSSHSession(bob.locator.SSH, core.SshTrafficClassControl)
 	core.FinishedCommand(&pull, time.Now(), 125, nil, []byte("Error response from daemon: ENOSPC: no space left on device"))
@@ -458,10 +460,51 @@ func TestAnUnplacedFailedWriteHoldsOnlyItsLoginUntilThatLoginIsMeasured(t *testi
 	}
 
 	later := now + noSpaceHoldSeconds + 5
-	RecordSourceSamples(host, logins, []core.HostStorageSample{sample(alice, "alice")}, later)
+	RecordSourceSamples(host, connections, []core.HostStorageSample{sample(alice, "alice")}, later)
 	if EnsureRoom(bob.locator, "/tmp/upload", 0, "upload") == nil {
 		t.Error("alice's reading cleared bob's hold before bob's connection measured the host")
 	}
-	RecordSourceSamples(host, logins, []core.HostStorageSample{sample(bob, "bob")}, later)
+	RecordSourceSamples(host, connections, []core.HostStorageSample{sample(bob, "bob")}, later)
 	storageMustHaveRoom(t, EnsureRoom(bob.locator, "/tmp/upload", 0, "upload"))
+}
+
+// Two targets with one destination and one user that differ only in the
+// address `-o HostName` sends them to are two machines, whatever they are
+// called: each keeps its own reading, its own disk quota and its own holds.
+func TestTargetsThatDifferOnlyInTheirHostNameAreSeparateConnections(t *testing.T) {
+	InstallNoSpaceObserver()
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	const host = "same-name"
+	first := newSharedHostConnection("alice", host, "-o", "HostName=10.0.0.1")
+	second := newSharedHostConnection("alice", host, "-o", "HostName=10.0.0.2")
+	if first.connection == second.connection {
+		t.Fatalf("two routes to %s share the connection %q", host, first.connection)
+	}
+	sample := func(connection sharedHostConnection, free uint64, quota bool) core.HostStorageSample {
+		return sharedHostSample(host, connection, "/home/alice",
+			core.FilesystemSpace{Mount: "/", AvailableBytes: free, TotalBytes: 100 << 30, Paths: []string{"/home/alice", "/tmp"}, QuotaLimited: quota})
+	}
+	connections := []string{first.connection, second.connection}
+	now := nowEpochSeconds()
+	RecordSourceSamples(host, connections, []core.HostStorageSample{sample(first, 40<<30, false), sample(second, 0, true)}, now)
+	if err := EnsureRoom(first.locator, "/tmp/upload", 0, "upload"); err != nil {
+		t.Errorf("the second route's quota refused a write through the first: %v", err)
+	}
+	if err := EnsureRoom(second.locator, "/tmp/upload", 0, "upload"); err == nil || !strings.Contains(err.Error(), "within its disk quota") {
+		t.Errorf("the second route's quota did not bind it: %v", err)
+	}
+
+	// A failure through the first route holds it alone, until it is measured.
+	pull := core.NewCommandSpec("ssh", []string{"podman", "pull", "image"}).WithSSHSession(first.locator.SSH, core.SshTrafficClassControl)
+	core.FinishedCommand(&pull, time.Now(), 125, nil, []byte("Error response from daemon: ENOSPC: no space left on device"))
+	if EnsureRoom(first.locator, "/tmp/upload", 0, "upload") == nil {
+		t.Fatal("the first route was not held after its write failed for lack of space")
+	}
+	later := now + noSpaceHoldSeconds + 5
+	RecordSourceSamples(host, connections, []core.HostStorageSample{sample(second, 0, true)}, later)
+	if EnsureRoom(first.locator, "/tmp/upload", 0, "upload") == nil {
+		t.Error("the second route's reading cleared the first route's hold")
+	}
+	RecordSourceSamples(host, connections, []core.HostStorageSample{sample(first, 40<<30, false), sample(second, 0, true)}, later)
+	storageMustHaveRoom(t, EnsureRoom(first.locator, "/tmp/upload", 0, "upload"))
 }

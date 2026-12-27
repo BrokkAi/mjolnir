@@ -418,11 +418,12 @@ type CommandSpec struct {
 	// to, when it does. Tagged commands retry a server refusal before
 	// authentication rather than reporting it as a command failure.
 	SSHDestination *string
-	// storageLogin is the SSH place (StorageLoginOf) this command connects
-	// to, kept beside SSHDestination because the executors lease the SSH
-	// session and clear SSHSession before the command finishes (see
-	// StorageLogin). Executor-local, never persisted in command plans.
-	storageLogin string
+	// storageConnection is the SSH connection (StorageConnectionOf) this
+	// command's storage failures are charged to: set by WithStorageOwner, or
+	// captured when the SSH session is leased, because the executors clear
+	// SSHSession before the command finishes (see StorageConnection).
+	// Executor-local, never persisted in command plans.
+	storageConnection string
 	// writesLocally: this command's own writes land on this machine although
 	// it connects to SSHDestination (SCPDownload), so a full disk it reports
 	// is this machine's. Executor-local, never persisted in command plans.
@@ -436,10 +437,10 @@ type CommandSpec struct {
 	errorPaths errorPaths
 	// stderrPeer is the SSH destination of the second host this command
 	// drives, whose error lines TagPeerStderr marked; empty means none.
-	// stderrPeerLogin is that host's login (StorageLoginOf).
+	// stderrPeerConnection is that host's connection (StorageConnectionOf).
 	// Executor-local, never persisted in command plans.
-	stderrPeer      string
-	stderrPeerLogin string
+	stderrPeer           string
+	stderrPeerConnection string
 	// peerErrorPaths is errorPaths for the second host's errors.
 	peerErrorPaths errorPaths
 	// SSHSession is the shared SSH connection this command runs on as one
@@ -645,7 +646,6 @@ func (c *CommandSpec) TransportRetry() ([]CommandSpec, bool) {
 // value (Rust: CommandSpec::ssh_destination).
 func (c CommandSpec) WithSSHDestination(destination string) CommandSpec {
 	c.SSHDestination = &destination
-	c.storageLogin = StorageLoginOf(&SshTarget{Destination: destination})
 	return c
 }
 
@@ -657,7 +657,6 @@ func (c CommandSpec) WithSSHSession(ssh *SshTarget, class SshTrafficClass) Comma
 	destination := ssh.Destination
 	c.SSHDestination = &destination
 	c.SSHSession = &SshSessionRequest{Target: ssh.Clone(), Class: class}
-	c.storageLogin = StorageLoginOf(ssh)
 	return c
 }
 
@@ -793,7 +792,7 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 	}
 	if c.unsharedSSH {
 		command := c.Clone()
-		command.SSHSession = nil
+		command.releaseSSHSession()
 		command.unsharedSSH = false
 		return &SessionCommand{command: &command}, nil
 	}
@@ -814,7 +813,7 @@ func (c *CommandSpec) leaseSSHSession(executor CommandExecutor, walk *SshWalk, m
 		}
 	}
 	command := *c
-	command.SSHSession = nil
+	command.releaseSSHSession()
 	command.SSHSessionProbe = false
 	command.Args = SessionCommandArgs(c.Program, c.Args, ssh, lease)
 	if c.KeepStdinOpen && c.Program == "ssh" {
@@ -1025,20 +1024,21 @@ func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
 // periodic, manual and disk-full samples.
 type HostCapacityIdentity struct {
 	Connections []HostCapacityConnection
-	// StorageLogins are the logins (StorageLoginOf) the host's storage probes
-	// measure as, configured ones then those only a live session uses. A
-	// reading of the host's storage describes the same logins or none.
-	StorageLogins      []string
+	// StorageConnections are the connections (StorageConnectionOf) the host's
+	// storage probes measure through, configured ones then those only a live
+	// session uses. A reading of the host's storage describes the same
+	// connections or none.
+	StorageConnections []string
 	LocalTemplatePaths []string
 }
 
 // Equal reports whether both identities hold the same connections, storage
-// logins and paths. The logins are part of the schedule's identity so that a
-// round measuring one set of them cannot report after another login joined and
-// prune what that login measured.
+// connections and paths. The storage connections are part of the schedule's
+// identity so that a round measuring one set of them cannot report after
+// another connection joined and prune what that connection measured.
 func (i HostCapacityIdentity) Equal(other HostCapacityIdentity) bool {
 	return slices.EqualFunc(i.Connections, other.Connections, HostCapacityConnection.equal) &&
-		slices.Equal(i.StorageLogins, other.StorageLogins) &&
+		slices.Equal(i.StorageConnections, other.StorageConnections) &&
 		slices.Equal(i.LocalTemplatePaths, other.LocalTemplatePaths)
 }
 
@@ -5263,7 +5263,6 @@ func CommandOverSSH(class SshTrafficClass, command CommandSpec, ssh *SshTarget) 
 	// placed on a shared connection like any other.
 	command.SSHDestination = wrapped.SSHDestination
 	command.SSHSession = wrapped.SSHSession
-	command.storageLogin = wrapped.storageLogin
 	return command
 }
 

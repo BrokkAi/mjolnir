@@ -1150,7 +1150,7 @@ func announceFullHosts(state *RuntimeState, announced map[string]struct{}) {
 	for index := range views {
 		hosts = append(hosts, views[index].Host)
 	}
-	// A host's logins are one disk to the person, so each full filesystem is
+	// A host's connections are one disk to the person, so each full filesystem is
 	// announced once.
 	for _, view := range core.HostStorageViews(views, hosts) {
 		for index := range view.Filesystems {

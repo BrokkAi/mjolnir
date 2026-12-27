@@ -25,8 +25,8 @@ const FullDiskSession = "0123456789abcdef0123456789abcdef"
 type FullDiskHost struct {
 	Home string
 	SSH  *core.SshTarget
-	// Other is another login to the same host. The board measures it too, so
-	// a failure over SSH must hold only the login that ran it.
+	// Other is another connection to the same host. The board measures it too, so
+	// a failure over SSH must hold only the connection that ran it.
 	Other *core.SshTarget
 	// room is a file that exists while the disk has room.
 	room string
@@ -118,7 +118,7 @@ exec /bin/mv "$@"
 	var samples []core.HostStorageSample
 	for _, ssh := range []*core.SshTarget{host.SSH, host.Other} {
 		samples = append(samples, core.HostStorageSample{
-			Host: "build", Login: core.StorageLoginOf(ssh), Home: &host.Home, Filesystems: []core.FilesystemSpace{
+			Host: "build", Connection: core.StorageConnectionOf(ssh), Home: &host.Home, Filesystems: []core.FilesystemSpace{
 				space("/", core.TemporaryDirectory, "/var"),
 				space(EngineStorageMount, core.Join(host.Home, core.ContainerStoragePodman.Path())),
 				space(host.Home, host.Home),
@@ -173,7 +173,7 @@ func (h *FullDiskHost) CheckRecorded(t testing.TB, uploadErr error, full string)
 // failed, and returns the host's view.
 func (h *FullDiskHost) CheckHeld(t testing.TB, full string) core.TargetStorageView {
 	t.Helper()
-	view, found := View("build", core.StorageLoginOf(h.SSH))
+	view, found := View("build", core.StorageConnectionOf(h.SSH))
 	if !found {
 		t.Fatal("the storage board has no record of the host")
 	}
@@ -192,9 +192,9 @@ func (h *FullDiskHost) CheckHeld(t testing.TB, full string) core.TargetStorageVi
 			t.Errorf("%s is %s, want %s", filesystem.Mount, filesystem.Condition, want)
 		}
 	}
-	if other, found := View("build", core.StorageLoginOf(h.Other)); !found || other.UnattributedNoSpace != nil ||
+	if other, found := View("build", core.StorageConnectionOf(h.Other)); !found || other.UnattributedNoSpace != nil ||
 		slices.ContainsFunc(other.Filesystems, func(f core.FilesystemView) bool { return f.Condition != core.StorageConditionOk }) {
-		t.Errorf("a failure over %s held another login of the host: %+v", h.SSH.Destination, other)
+		t.Errorf("a failure over %s held another connection of the host: %+v", h.SSH.Destination, other)
 	}
 	return view
 }

@@ -422,10 +422,10 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 	}
 }
 
-// Two targets reach alice through different connections (identity keys), and
-// both measure alice's whole path set. The connection that fails is named as
-// unmeasured, and alice is still measured through the one that works.
-func TestStorageCheckMeasuresALoginThroughItsWorkingConnection(t *testing.T) {
+// Two targets reach alice through different connections (identity keys), each
+// probed on its own. The connection that fails is named as unmeasured, and the
+// host is still measured through the one that works.
+func TestStorageCheckMeasuresAHostThroughItsWorkingConnection(t *testing.T) {
 	config := configWith(
 		targetEntry{"alice-first", core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("alice"), ExtraArgs: []string{"-i", "/keys/first"}}, Permissions: core.PermissionModeYolo}},
 		targetEntry{"alice-second", core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("alice"), ExtraArgs: []string{"-i", "/keys/second"}}, Permissions: core.PermissionModeYolo}},
