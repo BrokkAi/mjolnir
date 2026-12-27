@@ -263,32 +263,57 @@ func (r *RuntimeState) ec2OperationTerminated(selected, targetID string, unreada
 			}
 		}
 	}
-	// Only the caller that turns the marker into the dead mark wakes
-	// replacement, and a marker cleared by a swap is not made again.
-	if act && r.settleUnreadableEc2Operation(selected, true) {
-		if svc := r.ec2Replacement.Load(); svc != nil {
-			svc.wakes.wake(unreadable.TargetName, false)
+	if act {
+		if machine, changed := r.settleUnreadableEc2Operation(selected, *unreadable, true); changed && machine != "" {
+			if svc := r.ec2Replacement.Load(); svc != nil {
+				svc.wakes.wake(machine, false)
+			}
 		}
 	}
 	return true, nil
 }
 
-// settleUnreadableEc2Operation ends identity's unreadable marker: dead marks
-// the host dead, otherwise the marker is removed. It reports whether the
-// marker was still unreadable, so a stale read never undoes a dead mark.
-func (r *RuntimeState) settleUnreadableEc2Operation(identity string, dead bool) bool {
-	return withOwner(r, func(o *runtimeStateOwner) bool {
-		info, ok := o.deadConfiguredEc2Operations[identity]
-		if !ok || !info.Unreadable {
-			return false
-		}
-		if dead {
-			o.deadConfiguredEc2Operations[identity] = deadEc2OperationInfo{TargetName: info.TargetName, OldOperation: info.OldOperation, Reason: "confirmed terminated"}
-		} else {
+// settleUnreadableEc2Operation ends identity's unreadable marker after its
+// record was read again, and reports whether it changed anything. A live
+// read removes only a marker that is still unreadable, so it never undoes a
+// dead mark. A termination, already stored, marks the host dead under the
+// machine that names identity now, which it returns for the replacement
+// wake. It also marks a host whose marker a concurrent live read just
+// removed, as long as a machine still names identity; with none, a swap has
+// moved the machine on or nothing uses the host, and the stored termination
+// alone refuses admissions.
+func (r *RuntimeState) settleUnreadableEc2Operation(identity string, unreadable deadEc2OperationInfo, dead bool) (string, bool) {
+	type settled struct {
+		machine string
+		changed bool
+	}
+	result := withOwner(r, func(o *runtimeStateOwner) settled {
+		existing, ok := o.deadConfiguredEc2Operations[identity]
+		if !dead {
+			if !ok || !existing.Unreadable {
+				return settled{}
+			}
 			delete(o.deadConfiguredEc2Operations, identity)
+			return settled{changed: true}
 		}
-		return true
+		if ok && !existing.Unreadable {
+			return settled{}
+		}
+		machine, configured := ec2MachineWithIdentity(o.controllerField.Config.Machines, identity, unreadable.TargetName)
+		mark := deadEc2OperationInfo{TargetName: machine, OldOperation: unreadable.OldOperation, Reason: "confirmed terminated"}
+		switch {
+		case ok && !configured:
+			mark.TargetName = existing.TargetName
+		case !ok && !configured:
+			return settled{}
+		}
+		if ok {
+			mark.OldOperation = existing.OldOperation
+		}
+		o.deadConfiguredEc2Operations[identity] = mark
+		return settled{machine: machine, changed: true}
 	})
+	return result.machine, result.changed
 }
 
 // recheckUnreadableEc2Operations reads again each record that startup could
@@ -298,23 +323,17 @@ func (r *RuntimeState) settleUnreadableEc2Operation(identity string, dead bool) 
 // other failure per record, which is logged once.
 func (r *RuntimeState) recheckUnreadableEc2Operations(ctx context.Context, warned map[string]string) bool {
 	type unreadable struct {
-		identity   string
-		info       deadEc2OperationInfo
-		configured bool
+		identity string
+		info     deadEc2OperationInfo
 	}
+	// Every marker is read again, whether or not a machine names it now:
+	// sessions reach a host through their recorded placement too.
 	pending := withOwner(r, func(o *runtimeStateOwner) []unreadable {
 		var pending []unreadable
 		for identity, info := range o.deadConfiguredEc2Operations {
-			if !info.Unreadable {
-				continue
+			if info.Unreadable {
+				pending = append(pending, unreadable{identity, info})
 			}
-			// The machine may have been renamed since startup marked it;
-			// info then carries its current name.
-			machine, configured := ec2MachineWithIdentity(o.controllerField.Config.Machines, identity, info.TargetName)
-			if configured {
-				info.TargetName = machine
-			}
-			pending = append(pending, unreadable{identity, info, configured})
 		}
 		return pending
 	})
@@ -322,12 +341,6 @@ func (r *RuntimeState) recheckUnreadableEc2Operations(ctx context.Context, warne
 	for _, u := range pending {
 		if ctx.Err() != nil {
 			return true
-		}
-		if !u.configured {
-			// Startup would not mark a host the configuration no longer names.
-			r.settleUnreadableEc2Operation(u.identity, false)
-			delete(warned, u.identity)
-			continue
 		}
 		terminated, err := r.ec2OperationTerminated(u.identity, u.info.TargetName, &u.info, true)
 		if err != nil {
@@ -344,7 +357,7 @@ func (r *RuntimeState) recheckUnreadableEc2Operations(ctx context.Context, warne
 		delete(warned, u.identity)
 		if terminated {
 			slog.Info("EC2 host record read again; host terminated", "target_id", u.info.TargetName, "operation", u.info.OldOperation)
-		} else if r.settleUnreadableEc2Operation(u.identity, false) {
+		} else if _, changed := r.settleUnreadableEc2Operation(u.identity, u.info, false); changed {
 			slog.Info("EC2 host record read again; target unblocked", "target_id", u.info.TargetName, "operation", u.info.OldOperation)
 			if r.ec2ImdsReconcile != nil {
 				r.ec2ImdsReconcile.NotifyOne()

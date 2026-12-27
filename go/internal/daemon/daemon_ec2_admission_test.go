@@ -878,31 +878,167 @@ func TestRepairedTerminatedEc2RecordIsReadAgainWithoutAnAdmission(t *testing.T) 
 	d.expectOneRecoveryWake(t, "ec2")
 }
 
+// setMachines replaces the daemon's machines, as a configuration reload
+// that renames or removes the "ec2" machine would.
+func (d *unreadableEc2Destination) setMachines(edit func(map[core.MachineID]core.Machine)) {
+	withOwner(d.r, func(o *runtimeStateOwner) struct{} {
+		cfg := o.controllerField.Config
+		cfg.Machines = maps.Clone(cfg.Machines)
+		edit(cfg.Machines)
+		o.controllerField.Config = cfg
+		return struct{}{}
+	})
+}
+
+func (d *unreadableEc2Destination) renameMachine(name string) {
+	d.setMachines(func(machines map[core.MachineID]core.Machine) {
+		machines[core.MachineID(name)] = machines["ec2"]
+		delete(machines, "ec2")
+	})
+}
+
+func (d *unreadableEc2Destination) deadMark() (deadEc2OperationInfo, bool) {
+	return withOwner(d.r, func(o *runtimeStateOwner) deadEc2OperationInfo {
+			return o.deadConfiguredEc2Operations[canonicalEc2Identity(d.identity)]
+		}), !d.unreadable() && withOwner(d.r, func(o *runtimeStateOwner) bool {
+			_, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(d.identity)]
+			return ok
+		})
+}
+
 // A machine renamed while its record is unreadable still names the same
-// host: the target stays blocked, and the repaired termination wakes the
+// host: the target stays blocked, and the repaired termination, whether the
+// background recheck or a real admission finds it first, wakes the
 // replacement of the machine under its new name.
 func TestRenamedMachineKeepsItsUnreadableEc2RecordBlocked(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
+	expectRenamedMachineWoken(t, true)
+}
+
+func TestAdmissionOfARenamedMachineWakesItUnderItsNewName(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	expectRenamedMachineWoken(t, false)
+}
+
+func expectRenamedMachineWoken(t *testing.T, byRecheck bool) {
+	t.Helper()
 	d := newUnreadableEc2Destination(t)
-	withOwner(d.r, func(o *runtimeStateOwner) struct{} {
-		cfg := o.controllerField.Config
-		cfg.Machines = maps.Clone(cfg.Machines)
-		cfg.Machines["renamed"] = cfg.Machines["ec2"]
-		delete(cfg.Machines, "ec2")
-		o.controllerField.Config = cfg
-		return struct{}{}
-	})
+	d.renameMachine("renamed")
+	if byRecheck {
+		d.s.startStartupRecovery()
+		time.Sleep(50 * time.Millisecond)
+		if !d.unreadable() {
+			t.Fatal("renaming the machine unblocked its unreadable host")
+		}
+		d.repair(t, true)
+		eventually(t, "the termination is recorded", func() bool { return d.recorded(t) && !d.unreadable() })
+	} else {
+		d.repair(t, true)
+		var refusal *ec2AdmissionError
+		if _, err := d.r.acquireEc2AdmissionGuard(&d.cfg, "ec2"); !errors.As(err, &refusal) {
+			t.Fatalf("admission error %v, want an EC2 admission refusal", err)
+		}
+	}
+	if mark, dead := d.deadMark(); !dead || mark.TargetName != "renamed" {
+		t.Errorf("dead mark %+v (dead %v), want one for the renamed machine", mark, dead)
+	}
+	d.expectOneRecoveryWake(t, "renamed")
+}
+
+// A host no machine names any more still has sessions recorded on it, so
+// its unreadable marker keeps blocking their admissions until the record
+// is read; the termination found then wakes no machine.
+func TestUnreadableEc2RecordOfARemovedMachineKeepsBlockingRecordedPlacements(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	d := newUnreadableEc2Destination(t)
+	d.setMachines(func(machines map[core.MachineID]core.Machine) { delete(machines, "ec2") })
 	d.s.startStartupRecovery()
 	time.Sleep(50 * time.Millisecond)
 	if !d.unreadable() {
-		t.Fatal("renaming the machine unblocked its unreadable host")
+		t.Fatal("removing the machine dropped its unreadable marker")
+	}
+	var refusal *ec2AdmissionError
+	if _, err := d.r.acquireRecordedEc2AdmissionGuard(d.identity, "ec2"); !errors.As(err, &refusal) {
+		t.Fatalf("recorded admission error %v, want an EC2 admission refusal", err)
 	}
 	d.repair(t, true)
 
 	eventually(t, "the termination is recorded", func() bool { return d.recorded(t) && !d.unreadable() })
-	d.expectOneRecoveryWake(t, "renamed")
+	if _, dead := d.deadMark(); !dead {
+		t.Error("the terminated host is not marked dead")
+	}
+	select {
+	case wake := <-d.woken:
+		t.Errorf("a host no machine names woke replacement: %+v", wake)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// A live read that removes the marker while another read of the same
+// record finds it terminated must not leave the host unmarked and without
+// a replacement wake; once a swap has moved the machine to another host,
+// the old host is not marked again.
+func TestEc2TerminationFoundAfterALiveReadRemovedTheMarker(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	expectTerminationAfterLiveRead(t, false)
+}
+
+func TestEc2TerminationFoundAfterASwapDoesNotMarkTheOldHostAgain(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	expectTerminationAfterLiveRead(t, true)
+}
+
+func expectTerminationAfterLiveRead(t *testing.T, swapped bool) {
+	t.Helper()
+	d := newUnreadableEc2Destination(t)
+	identity := canonicalEc2Identity(d.identity)
+	info := withOwner(d.r, func(o *runtimeStateOwner) deadEc2OperationInfo { return o.deadConfiguredEc2Operations[identity] })
+	if _, changed := d.r.settleUnreadableEc2Operation(identity, info, false); !changed {
+		t.Fatal("the live read did not remove the marker")
+	}
+	if swapped {
+		d.setMachines(func(machines map[core.MachineID]core.Machine) {
+			other := filepath.Join(d.root, strings.Repeat("f", 32), "id_ed25519")
+			ssh := machines["ec2"].(core.MachineSsh)
+			ssh.SSH.IdentityFile = &other
+			machines["ec2"] = ssh
+		})
+	}
+	d.repair(t, true)
+
+	terminated, err := d.r.ec2OperationTerminated(identity, "ec2", &info, true)
+	if err != nil || !terminated {
+		t.Fatalf("terminated %v, error %v", terminated, err)
+	}
+	if !d.recorded(t) {
+		t.Error("the termination was not recorded")
+	}
+	_, dead := d.deadMark()
+	if swapped {
+		if dead {
+			t.Error("the old host was marked dead again after the swap")
+		}
+		select {
+		case wake := <-d.woken:
+			t.Errorf("the old host woke replacement after the swap: %+v", wake)
+		case <-time.After(100 * time.Millisecond):
+		}
+		return
+	}
+	if !dead {
+		t.Error("the terminated host is not marked dead")
+	}
+	d.expectOneRecoveryWake(t, "ec2")
 }
 
 // A record that is still broken, then missing, keeps the target blocked;
