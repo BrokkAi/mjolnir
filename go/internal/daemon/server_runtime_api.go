@@ -6730,7 +6730,7 @@ func (a *ApiBackend) diff(ctx context.Context, sessionID string, options server.
 	}
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
-		return "", err
+		return "", a.lostCheckoutRefusal(ctx, sessionID, err)
 	}
 	arguments, err := sessionDiffArguments(&layout, options)
 	if err != nil {
@@ -6753,6 +6753,15 @@ func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string, direct b
 }
 
 func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.ExportPatch, error) {
+	patch, err := a.exportPatchOnce(ctx, sessionID)
+	if a.checkoutLost(ctx, sessionID, err) {
+		// The session has no checkout now, so it exports its recovery copy.
+		return a.exportPatchOnce(ctx, sessionID)
+	}
+	return patch, err
+}
+
+func (a *ApiBackend) exportPatchOnce(ctx context.Context, sessionID string) (server.ExportPatch, error) {
 	record, live, found := a.exports.CheckoutRecord(sessionID)
 	if !found {
 		return server.ExportPatch{}, core.RefusalPreconditionf("unknown session %s", sessionID)
@@ -6768,10 +6777,6 @@ func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.
 		}
 		arguments = append(arguments, "--patch")
 		bytes, err := workerCommand(ctx, layout, sessionID, arguments, "session diff")
-		if a.checkoutLost(ctx, sessionID, err) {
-			// The session has no checkout now, so it exports its recovery copy.
-			return a.exportPatch(ctx, sessionID)
-		}
 		if err != nil {
 			return server.ExportPatch{}, err
 		}
@@ -6814,7 +6819,7 @@ func (a *ApiBackend) ReadContextFile(ctx context.Context, sessionID string, path
 	}
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
-		return nil, err
+		return nil, a.lostCheckoutRefusal(ctx, sessionID, err)
 	}
 	root, err := agentWorkingDirectory(&layout)
 	if err != nil {
@@ -6925,7 +6930,7 @@ func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch st
 	// its target to receive a current token.
 	layout, err := exportLayout(ctx, sessionID)
 	if err != nil {
-		return server.PushedBranch{}, err
+		return server.PushedBranch{}, a.lostCheckoutRefusal(ctx, sessionID, err)
 	}
 	// Git decides whether this push is authorized. The GitHub token does not
 	// matter to a push over SSH or to a directory, and the App may not cover
@@ -7004,6 +7009,15 @@ func (a *ApiBackend) Bundle(ctx context.Context, sessionID string, direct bool) 
 }
 
 func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.BundleExport, error) {
+	bundle, err := a.bundleOnce(ctx, sessionID)
+	if a.checkoutLost(ctx, sessionID, err) {
+		// The session has no checkout now, so it bundles its recovery copy.
+		return a.bundleOnce(ctx, sessionID)
+	}
+	return bundle, err
+}
+
+func (a *ApiBackend) bundleOnce(ctx context.Context, sessionID string) (server.BundleExport, error) {
 	record, live, found := a.exports.CheckoutRecord(sessionID)
 	if !found {
 		return server.BundleExport{}, core.RefusalPreconditionf("unknown session %s", sessionID)
@@ -7037,10 +7051,6 @@ func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.Bundl
 	arguments := []string{"bundle", "--repository", workingDirectory}
 	arguments = append(arguments, sessionBaseArguments(&layout, nil)...)
 	bytes, err := workerCommand(ctx, layout, sessionID, arguments, "session bundle")
-	if a.checkoutLost(ctx, sessionID, err) {
-		// The session has no checkout now, so it bundles its recovery copy.
-		return a.bundle(ctx, sessionID)
-	}
 	if err != nil {
 		return server.BundleExport{}, err
 	}

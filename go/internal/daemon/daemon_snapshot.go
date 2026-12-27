@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -239,6 +240,25 @@ func (r *RuntimeState) ObserveFailedCheckoutRead(ctx context.Context, sessionID 
 // timeout, since that read's caller is waiting for it. It reports whether it
 // recorded the loss and the daemon's sessions now show it.
 func (r *RuntimeState) observeFailedCheckoutRead(ctx context.Context, sessionID string, timeout time.Duration) bool {
+	confirm := func(ctx context.Context, loaded *controller.Controller) (bool, error) {
+		executor := core.CancellableProcessExecutorWithTimeout(timeout).WithCancellation(ctx)
+		return loaded.ConfirmedTargetMissing(ctx, sessionID, &executor)
+	}
+	return r.observeTargetWith(ctx, sessionID, confirm, store.MarkErrorTargetMissingIfCurrent)
+}
+
+// observeTargetWith is observeFailedCheckoutRead with the check of the target
+// and the store write it records the loss with.
+//
+// The session's foreground admission belongs to the one task that checks and
+// writes, and that task releases it after the write returns, so a Resume never
+// starts while a write is still queued, even when the caller leaves first.
+// The check holds no upgrade admission: a handoff need not wait for a host
+// that does not answer, and the next read checks again. Only the write does,
+// and none starts once a handoff drains.
+func (r *RuntimeState) observeTargetWith(ctx context.Context, sessionID string,
+	confirm func(context.Context, *controller.Controller) (bool, error),
+	mark func(sessionID, updatedAt, observedUpdatedAt string) (bool, error)) bool {
 	type candidate struct {
 		loaded    controller.Controller
 		updatedAt string
@@ -266,27 +286,48 @@ func (r *RuntimeState) observeFailedCheckoutRead(ctx context.Context, sessionID 
 	if refusal != nil {
 		return false
 	}
-	defer admission.Release()
 	found := eligible()
 	if found == nil {
+		admission.Release()
 		return false
 	}
-	marked, err := blocking(ctx, func() (bool, error) {
-		executor := core.CancellableProcessExecutorWithTimeout(timeout).WithCancellation(ctx)
-		missing, err := found.loaded.ConfirmedTargetMissing(ctx, sessionID, &executor)
-		if err != nil || !missing {
-			return false, err
+	// Whichever side claims the admission first releases it: the task, which
+	// then holds it through its write, or this call when the task never ran.
+	var claimed atomic.Bool
+	marked, err := core.SpawnBlockingIn(ctx, func() bool {
+		if !claimed.CompareAndSwap(false, true) {
+			return false
 		}
-		return store.MarkErrorTargetMissingIfCurrent(sessionID, time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z"), found.updatedAt)
-	})
+		defer admission.Release()
+		missing, err := confirm(ctx, &found.loaded)
+		if err != nil {
+			slog.Debug("could not observe the target of a failed session", "session_id", sessionID, "error", err)
+			return false
+		}
+		if !missing || ctx.Err() != nil {
+			return false
+		}
+		activity, err := core.UpgradeActivityUnlessDraining("missing target observation")
+		if err != nil {
+			return false
+		}
+		defer activity.Release()
+		written, err := mark(sessionID, time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z"), found.updatedAt)
+		if err != nil {
+			slog.Warn("could not record the missing target of a failed session; the next failed read checks again", "session_id", sessionID, "error", err)
+			return false
+		}
+		return written
+	}).Join(ctx)
 	if err != nil {
-		slog.Debug("could not observe the target of a failed session", "session_id", sessionID, "error", err)
+		if claimed.CompareAndSwap(false, true) {
+			admission.Release()
+		}
 		return false
 	}
 	if !marked {
 		return false
 	}
-	admission.Release()
 	slog.Info("recorded the missing target of a failed session", "session_id", sessionID)
 	if err := r.ReloadController(ctx); err != nil {
 		// The next reload shows the loss. Until then the sessions held here

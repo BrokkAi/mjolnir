@@ -3,11 +3,14 @@
 package daemon
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
@@ -195,5 +198,192 @@ esac
 	record, _, _ := state.CheckoutRecord("diff-session")
 	if record.PlacementLoss != core.SessionFailureTargetMissing || record.State != core.SessionStateError {
 		t.Fatalf("diff-session after the diff: state=%s loss=%q", record.State, record.PlacementLoss)
+	}
+}
+
+// The check of a failed session's target holds no upgrade admission, so a
+// handoff never waits for a host that does not answer; only the write does.
+// The session's admission stays with the task through the write, so a
+// Resume cannot start while that write is still queued, even after the
+// read that asked has gone.
+func TestMissingTargetObservationHoldsTheSessionThroughItsWriteButNotTheHandoff(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	config := runtimeTestConfig()
+	config.Bundles["project"] = store.LocalBundle(t.TempDir())
+	const id = "observed-session"
+	target, template := upgradeTestTarget(t, id)
+	config.Targets["local"] = template
+	resumeMust(t, config.Save())
+	session := store.TestSession(id, "project")
+	session.Target = target
+	session.State = core.SessionStateError
+	resumeMust(t, store.SaveSession(&session))
+	state := testRuntimeStateLoadingTheStore(t)
+
+	const label = "missing target observation"
+	admitted := func() bool {
+		for _, active := range core.UpgradeGate().ActiveLabels() {
+			if strings.HasPrefix(active, label) {
+				return true
+			}
+		}
+		return false
+	}
+	sessionFree := func() bool {
+		admission, refusal := state.sessionGateField.TryEnterForeground(id, "test", core.LifecycleOriginAutomatic)
+		if refusal != nil {
+			return false
+		}
+		admission.Release()
+		return true
+	}
+	checking, checked := make(chan struct{}), make(chan struct{})
+	writing, written, wrote := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	confirm := func(context.Context, *controller.Controller) (bool, error) {
+		close(checking)
+		<-checked
+		return true, nil
+	}
+	mark := func(sessionID, updatedAt, observed string) (bool, error) {
+		close(writing)
+		<-written
+		defer close(wrote)
+		return store.MarkErrorTargetMissingIfCurrent(sessionID, updatedAt, observed)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	returned := make(chan bool, 1)
+	go func() { returned <- state.observeTargetWith(ctx, id, confirm, mark) }()
+
+	<-checking
+	if admitted() {
+		t.Error("the target check holds upgrade admission, so a handoff would wait for it")
+	}
+	if sessionFree() {
+		t.Error("the session is free while its target is checked")
+	}
+	close(checked)
+	<-writing
+	if !admitted() {
+		t.Error("the missing-target write holds no upgrade admission")
+	}
+	cancel()
+	if <-returned {
+		t.Error("a read that left reports a recorded loss")
+	}
+	if sessionFree() {
+		t.Fatal("the session was released while its missing-target write was still queued")
+	}
+	close(written)
+	<-wrote
+	deadline := time.Now().Add(10 * time.Second)
+	for !sessionFree() {
+		if time.Now().After(deadline) {
+			t.Fatal("the session stayed held after the write finished")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if admitted() {
+		t.Error("the write kept its upgrade admission")
+	}
+	stored, err := store.ReadDurableSessionRecord(id)
+	resumeMust(t, err)
+	if stored == nil || stored.PlacementLoss != core.SessionFailureTargetMissing || stored.State != core.SessionStateError {
+		t.Fatal("after the write the session is not an Error with its target recorded missing")
+	}
+}
+
+// Resolving the export layout can fail before any worker command runs. That
+// failure looks for the target too: patch and bundle exports of a session
+// whose container is gone fall back to its recovery copy, and the checkout
+// reads get the refusal of a session without a checkout.
+func TestALayoutFailureFindsAMissingTarget(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// The engine answers and lists no container: every container is gone.
+	core.InstallScriptOnlyFake(dir, "podman", `#!/bin/sh
+case "$1 $2" in
+"container ls") ;;
+*) exit 125 ;;
+esac
+`)
+	config := runtimeTestConfig()
+	config.Bundles["project"] = store.LocalBundle(dir)
+	_, config.Targets["local"] = upgradeTestTarget(t, "layout-failure")
+	resumeMust(t, config.Save())
+	workspace, err := store.CreateWorkspace("layout failure")
+	resumeMust(t, err)
+	ctx := t.Context()
+	requests := []struct {
+		name    string
+		exports bool
+		run     func(ApiBackend, string) error
+	}{
+		{"patch export", true, func(backend ApiBackend, id string) error {
+			patch, err := backend.exportPatch(ctx, id)
+			if err == nil && !strings.Contains(string(patch.Bytes), "+++ b/kept.txt") {
+				return fmt.Errorf("the patch lacks the recovery copy's work:\n%s", patch.Bytes)
+			}
+			return err
+		}},
+		{"bundle export", true, func(backend ApiBackend, id string) error {
+			bundle, err := backend.bundle(ctx, id)
+			if err == nil && !strings.HasPrefix(string(bundle.Bytes), "# v2 git bundle") {
+				return fmt.Errorf("the bundle is not the recovery copy's: %d bytes", len(bundle.Bytes))
+			}
+			return err
+		}},
+		{"diff", false, func(backend ApiBackend, id string) error {
+			_, err := backend.diff(ctx, id, server.DiffOptions{})
+			return err
+		}},
+		{"context file read", false, func(backend ApiBackend, id string) error {
+			_, err := backend.ReadContextFile(ctx, id, "AGENTS.md")
+			return err
+		}},
+		{"branch push", false, func(backend ApiBackend, id string) error {
+			_, err := backend.pushBranch(ctx, id, "topic", &stagingCounter{controlStager: controlStager{staged: new(atomic.Int64)}})
+			return err
+		}},
+	}
+	for i, request := range requests {
+		id := fmt.Sprintf("%032x", i+0x3213)
+		session := store.CheckpointTestSession(id)
+		session.WorkspaceID = workspace.ID
+		session.State = core.SessionStateError
+		session.NoGithubCredentials = true
+		// A project directory with no parent: the layout cannot be resolved.
+		root := "/"
+		session.ProjectDirectory = &root
+		session.Project = &core.ProjectBundleSnapshot{
+			Bundle:           store.LocalBundle(root),
+			Identities:       map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityLocal{Root: root}},
+			PlainDirectories: []string{},
+		}
+		session.Target, _ = upgradeTestTarget(t, id)
+		session.TargetTemplateID = "local"
+		archive := localGitCheckpointArchive(t, id)
+		session.Checkpoint = &archive
+		resumeMust(t, store.SaveSession(&session))
+		if _, err := exportLayout(ctx, id); err == nil || !strings.Contains(err.Error(), "no parent") {
+			t.Fatalf("the layout of a project directory with no parent: %v", err)
+		}
+		backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, delegationExports{testRuntimeStateLoadingTheStore(t)})
+		err := request.run(backend, id)
+		switch {
+		case request.exports && err != nil:
+			t.Errorf("%s of a session whose container is gone: %v, want its recovery copy", request.name, err)
+		case !request.exports && (err == nil || !strings.Contains(err.Error(), "has no live target")):
+			t.Errorf("%s of a session whose container is gone: %v, want the no-live-target refusal", request.name, err)
+		}
+		stored, err := store.ReadDurableSessionRecord(id)
+		resumeMust(t, err)
+		if stored == nil || stored.PlacementLoss != core.SessionFailureTargetMissing || stored.State != core.SessionStateError {
+			t.Errorf("%s: the session after the request is not an Error with its target recorded missing: %v", request.name, stored != nil && stored.State == core.SessionStateError)
+		}
 	}
 }
