@@ -455,18 +455,21 @@ func TestLegacyRestartFallbackRefusedForGoodIsNotReplayedOnTheNextStart(t *testi
 		"session-cleanup":  core.SessionStateStartupCleanup,
 	}
 	containers := map[string]string{}
-	inspect := "for argument in \"$@\"; do name=$argument; done\ncase \"$name\" in\n"
+	listing := ""
+	fake := "for argument in \"$@\"; do name=$argument; done\ncase \"$name\" in\n"
 	for id := range keptStates {
 		name, err := core.ResourceName(id)
 		if err != nil {
 			t.Fatal(err)
 		}
 		containers[id] = name
-		inspect += fmt.Sprintf("  %s) id=%s;;\n", name, id)
+		listing += fmt.Sprintf("%064x %s|exited\n", len(containers), name)
+		fake += fmt.Sprintf("  %s) id=%s;;\n", name, id)
 	}
-	inspect += "  *) exit 1;;\nesac\n" + fmt.Sprintf("printf '[{\"Config\":{\"Labels\":{\"%s\":\"true\",\"%s\":\"%%s\"}},\"State\":{\"Status\":\"exited\"}}]' \"$id\"\n", core.ManagedLabel, core.SessionLabel)
+	fake = "if [ \"$1 $2\" = \"container ls\" ]; then printf '%s' '" + listing + "'; exit 0; fi\n" +
+		fake + "  *) exit 1;;\nesac\n" + fmt.Sprintf("printf '[{\"Config\":{\"Labels\":{\"%s\":\"true\",\"%s\":\"%%s\"}},\"State\":{\"Status\":\"exited\"}}]' \"$id\"\n", core.ManagedLabel, core.SessionLabel)
 	bin := t.TempDir()
-	core.InstallFakeCommand(bin, "docker", inspect)
+	core.InstallFakeCommand(bin, "docker", fake)
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	for _, id := range []string{"session-gone", "session-kept", "session-there", "session-offline", "session-starting", "session-lost", "session-cleanup"} {
 		state, keptContainer := keptStates[id]

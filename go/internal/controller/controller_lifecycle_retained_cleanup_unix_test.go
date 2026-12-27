@@ -83,13 +83,19 @@ func TestRetainedDockerCleanup(t *testing.T) {
 for arg do remote=$arg; done
 exec sh -c "$remote"
 `)
+	// The owned container exists while the file $OWNED_PRESENT exists, so
+	// inspection and listing agree before and after its removal.
 	core.InstallFakeCommand(bin, "docker", `#!/bin/sh
 echo "$*" >> "$DOCKER_LOG"
 case "$1 $2" in
  "container inspect")
-    [ "$5" = "$OWNED" ] && [ "$PRESENT" = true ] || exit 1
+    [ "$5" = "$OWNED" ] && [ -e "$OWNED_PRESENT" ] || exit 1
     case "$4" in *Running*) echo false ;; *) echo "true|$SESSION_ID" ;; esac ;;
- "info "|"volume ls"|"rm --force") exit 0 ;;
+ "container ls")
+    [ ! -e "$OWNED_PRESENT" ] || echo "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef $OWNED|exited" ;;
+ "rm --force")
+    [ "$3" != "$OWNED" ] || rm -f "$OWNED_PRESENT" ;;
+ "info "|"volume ls") exit 0 ;;
  "volume inspect") exit 1 ;;
  *) exit 2 ;;
 esac
@@ -111,7 +117,11 @@ esac
 			t.Setenv("DOCKER_LOG", log)
 			t.Setenv("OWNED", name)
 			t.Setenv("SESSION_ID", id)
-			t.Setenv("PRESENT", fmt.Sprint(tc.present))
+			present := filepath.Join(t.TempDir(), "present")
+			if tc.present {
+				requireNoError(t, os.WriteFile(present, nil, 0o600))
+			}
+			t.Setenv("OWNED_PRESENT", present)
 			c := StoppedPodmanCleanupController(id)
 			s := c.State.Sessions.IndexMut(id)
 			s.TargetTemplateID = "docker"
