@@ -347,9 +347,7 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 			// Ask its frozen control before considering a potentially large upload.
 			output, err := workerstaging.ProbeWorkerLiveness(probeExecutor, windowsLocator, "", plan.WindowsProbeRoot)
 			probeFailed := err != nil
-			// A deferred restart launches nothing, so a dead worker needs no
-			// replacement binary yet.
-			if probeFailed || (allowRestart && strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead") {
+			if probeFailed || strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead" {
 				var outcome WorkerRecoveryOutcome
 				var blocked bool
 				outcome, blocked, err = prepare(executor, true)
