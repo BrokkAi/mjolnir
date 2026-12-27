@@ -723,8 +723,16 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		return core.MaterializedSession{}, err
 	}
 	_, noSource := source.(restoreSourceNone)
+	// Why each copy failed, reported once the relay is rebuilt without one.
+	var unverified string
 	if noSource && len(selection.Failures) != 0 {
-		return core.MaterializedSession{}, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+		// Only a native conversation the session names needs a copy. A
+		// session that names none, including one an in-place Move left
+		// without native history, recovers as if it had no copy.
+		if record.NativeSessionID != nil {
+			return core.MaterializedSession{}, fmt.Errorf("no recovery copy verifies: %s", selection.Failures.text())
+		}
+		unverified = selection.Failures.text()
 	}
 	movedWithoutHistory, err := c.movedWithoutNativeHistory(&record)
 	if err != nil {
@@ -732,7 +740,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	}
 	if noSource {
 		if movedWithoutHistory {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, false)
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, false, unverified)
 		}
 		profile, err := c.Config.NamedProfile(record.LastProfile)
 		if err != nil {
@@ -744,7 +752,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, err
 		}
 		if available {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, true)
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, true, unverified)
 		}
 		message := withoutCheckpointMessage(c, &record, &backend)
 		refusal, err := c.persistMissingNativeHistory(sessionID, message)
@@ -774,12 +782,12 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		archivedCanonical = archive.CanonicalSession
 		differentHarness := record.NativeSessionID == nil && archive.Manifest.Session.HarnessKind != record.HarnessKind
 		if movedWithoutHistory || differentHarness {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, archivedCanonical, false)
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, archivedCanonical, false, "")
 		}
 		archivedNativeSessionID = archive.Manifest.Session.NativeSessionID
 	case restoreSourceMirror:
 		if movedWithoutHistory {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, false)
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, false, "")
 		}
 		// Building the archive can take long, so it waits until this pass is
 		// the one that repairs. Its identity is known without it.
@@ -2045,7 +2053,7 @@ func reportLostWakes(executor core.CommandExecutor, sessionID string, lost []str
 	executor.NotifyNotice(lostWakesNotice(len(lost), "recovered", "only the stopped worker held their prompts"))
 }
 
-func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker, archived *core.CanonicalSessionSnapshot, nativeContinuity bool) (core.MaterializedSession, error) {
+func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker, archived *core.CanonicalSessionSnapshot, nativeContinuity bool, unverified string) (core.MaterializedSession, error) {
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -2167,6 +2175,11 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 		return core.MaterializedSession{}, err
 	}
 	reportLostWakes(executor, sessionID, lostWakes)
+	if unverified != "" {
+		slog.Warn("no recovery copy verifies; rebuilt a parent that names no native conversation without one",
+			"session_id", sessionID, "error", unverified)
+		executor.NotifyNotice(l10n.Msg("No recovery copy verified, so recovery continues without one: this session has no native conversation for a copy to restore. The daemon log records why each copy failed.").English())
+	}
 	if err := executor.EndResumableWork("start reconstructed parent runtime"); err != nil {
 		return core.MaterializedSession{}, err
 	}

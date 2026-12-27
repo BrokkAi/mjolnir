@@ -268,3 +268,33 @@ func TestAStartedResumeFailureForMissingNativeHistoryIsNotWrappedAsRetryable(t *
 		t.Fatalf("stored session = %+v, want last error %q", stored, message)
 	}
 }
+
+// A session that names a native conversation still needs it from a recovery
+// copy, so a copy that does not verify refuses its recovery before anything
+// on the target changes.
+func TestAnUnverifiableRecoveryCopyIsRefusedWhenTheSessionNamesANativeConversation(t *testing.T) {
+	if !inMissingNativeHistoryChild(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	sessionID := "0123456789abcdef0123456789abcdef"
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, sessionID)
+	archive := WriteCheckpointGateArchive(directory, sessionID, 3)
+	archive.Sha256 = strings.Repeat("0", 64)
+	session.Checkpoint = &archive
+	requireNoError(t, store.SaveSession(&session))
+	controller := missingNativeHistoryController(directory, session)
+
+	_, err := controller.recoverMissingParentData(
+		context.Background(),
+		sessionID,
+		false,
+		&RefusingExecutor{Value: "an unverifiable copy must not touch the target"},
+		nil,
+		LifecycleWorker{},
+	)
+	if err == nil || !strings.Contains(err.Error(), "no recovery copy verifies") {
+		t.Fatalf("recovery with an unverifiable copy: %v", err)
+	}
+}
