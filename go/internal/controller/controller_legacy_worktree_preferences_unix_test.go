@@ -236,19 +236,21 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 		}
 	})
 
-	// A configured origin with credentials is not taken in place of the
-	// recorded one, which would put them on a command line and in the clone.
-	t.Run("configured origin with credentials", func(t *testing.T) {
+	// So is one whose configured spelling holds credentials, which stay off
+	// every command line and out of the clone, which records the recorded
+	// origin.
+	t.Run("chained rules from a configured origin with credentials", func(t *testing.T) {
 		secret := filepath.Join(temp, "secret")
 		store.TestGit(temp, []string{"init", "-b", "main", secret})
 		store.TestGit(secret, []string{"config", "url.ssh://example.invalid" + temp + "/.insteadOf", "ssh://git:SECRET@alias.invalid" + temp + "/"})
+		store.TestGit(secret, []string{"config", "url.ssh://mirror.invalid" + temp + "/mirror/.insteadOf", "ssh://example.invalid" + temp + "/"})
 		store.TestGit(secret, []string{"config", "core.sshCommand", ssh})
 		store.TestGit(secret, []string{"remote", "add", "origin", "ssh://git:SECRET@alias.invalid" + temp + "/origin.git"})
 		recorded := core.RedactOriginCredentials(store.TestGit(secret, []string{"remote", "get-url", "origin"}))
 		if recorded != "ssh://example.invalid"+origin {
 			t.Fatalf("recorded origin = %q, want %q", recorded, "ssh://example.invalid"+origin)
 		}
-		_, executor := resume(t, "configured-origin-with-credentials", legacy, secret, recorded, recorded, snapshot)
+		_, executor := resume(t, "chained-rules-with-credentials", legacy, secret, recorded, recorded, snapshot)
 		for _, command := range executor.commands {
 			if command.Purpose == "preserve Git identity and local preferences" {
 				continue

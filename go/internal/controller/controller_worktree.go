@@ -4309,13 +4309,18 @@ func readLegacyCheckoutConfiguration(executor core.CommandExecutor, checkout *co
 // line would show to other users of the host.
 const legacyOriginAlias = "mj-legacy-origin:"
 
+// legacyOriginRemote is the remote whose URL, given in the environment, a
+// legacy resume resolves under the checkout's rules.
+const legacyOriginRemote = "mj-legacy-origin"
+
 // cloneLegacyWorktreeOrigin clones origin into staging under the url.*,
 // credential.* and core.sshCommand settings of the checkout's configuration,
 // nil when there is none. They reach Git in the environment, not on its
-// command line. The clone records origin as given, except that an origin
-// recorded as the checkout's rules rewrote its configured one is recorded and
-// rewritten from that configured spelling: applying the rules again to a URL
-// they produced could lead elsewhere.
+// command line. An origin recorded as the checkout's rules rewrote its
+// configured one is cloned from that rewriting, because applying the rules
+// again to a URL they produced could lead elsewhere, and the clone records the
+// configured spelling unless it holds credentials. Otherwise the clone
+// records origin as given.
 func cloneLegacyWorktreeOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, origin string, staging string, configuration *legacyCheckoutConfiguration) error {
 	var reach []gitConfigEntry
 	if configuration != nil {
@@ -4325,39 +4330,46 @@ func cloneLegacyWorktreeOrigin(executor core.CommandExecutor, checkout *core.Man
 			}
 		}
 	}
-	// resolve is the URL Git fetches url from under the rules. `/` holds no
-	// repository whose rules would join them.
+	// resolve is the URL Git fetches url from under the rules. url, which
+	// can hold credentials, is a remote's URL in the environment. `/` holds
+	// no repository whose rules would join the rules.
 	resolve := func(url string) (string, error) {
 		command := withGitConfigEnvironment(targets.ManagedTargetCommand(
 			core.SshTrafficClassControl,
 			checkout.Target,
 			"git",
-			[]string{"-C", "/", "ls-remote", "--get-url", "--", url},
-		).WithPurpose("resolve origin under the checkout's rules"), reach)
+			[]string{"-C", "/", "ls-remote", "--get-url", legacyOriginRemote},
+		).WithPurpose("resolve origin under the checkout's rules"), append(slices.Clone(reach), gitConfigEntry{key: "remote." + legacyOriginRemote + ".url", value: url}))
 		output, err := targets.ExecuteChecked(executor, command)
 		return strings.TrimSuffix(string(output.Stdout), "\n"), err
 	}
 	source, record := origin, origin
 	if len(reach) != 0 {
 		var rewritten string
-		// A configured URL with credentials stays off the command line and
-		// out of the clone's configuration.
-		if configured := configuration.origin; configured != "" && configured != origin && core.RedactOriginCredentials(configured) == configured {
+		matched := false
+		if configured := configuration.origin; configured != "" && configured != origin {
 			effective, err := resolve(configured)
 			if err != nil {
 				return err
 			}
 			if effective != configured && core.RedactOriginCredentials(effective) == origin {
-				rewritten, record = effective, configured
+				rewritten, matched = effective, true
+				// A configured URL with credentials stays out of the
+				// clone's configuration, which keeps the recorded one.
+				if core.RedactOriginCredentials(configured) == configured {
+					record = configured
+				}
 			}
 		}
-		if record == origin {
+		if !matched {
 			var err error
 			if rewritten, err = resolve(origin); err != nil {
 				return err
 			}
 		}
-		if rewritten != record {
+		// A matched origin is cloned from its rewritten URL even when that
+		// is the recorded one, which the rules would rewrite again.
+		if matched || rewritten != record {
 			reach = append(reach, gitConfigEntry{key: "url." + rewritten + ".insteadof", value: legacyOriginAlias})
 			source = legacyOriginAlias
 		}
