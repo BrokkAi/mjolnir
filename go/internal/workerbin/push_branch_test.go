@@ -93,14 +93,16 @@ func TestBranchPushUsesTheSessionGitSetup(t *testing.T) {
 printf 'protocol=https\nhost=github.com\n\n' | git credential fill > .git/filled 2>&1
 git config user.email > .git/email
 slopcop > .git/slopcop 2>&1
-gh auth status > .git/gh
+gh auth status > .git/gh &
+echo $! > .git/gh-pid
+wait $!
 exit 0
 `
 			if test.fail {
 				hook = "#!/bin/sh\nprintf 'GH_TOKEN=%s\\n' \"$GH_TOKEN\" >&2\nexit 1\n"
 			} else if credentialFree || test.credential == "none" {
 				// A login that one gh call writes must not reach the next.
-				hook = strings.Replace(hook, "gh auth status", "gh auth login --with-token </dev/null\necho $? > .git/login\ngh auth status", 1)
+				hook = strings.Replace(hook, "gh auth status", "gh auth login --with-token </dev/null > .git/login-config\necho $? > .git/login\ngh auth status", 1)
 				hook = strings.TrimSuffix(hook, "exit 0\n") + "if gh auth token; then exit 1; fi\n"
 			}
 			if err := os.WriteFile(filepath.Join(repository, ".git", "hooks", "pre-push"), []byte(hook), 0o700); err != nil {
@@ -119,9 +121,10 @@ if [ "${2-}" != git-credential ]; then
     if [ -n "${GH_CONFIG_DIR-}" ] && [ -f "$GH_CONFIG_DIR/hosts.yml" ]; then login=stored; fi
     if [ "${1-} ${2-}" = "auth login" ]; then
         printf 'github.com:\n    oauth_token: written-login\n' > "$GH_CONFIG_DIR/hosts.yml"
+        printf '%s\n' "$GH_CONFIG_DIR"
         exit 3
     fi
-    printf '%s|%s|%s|%s|%s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${GH_CONFIG_DIR-}" "$login"
+    printf '%s|%s|%s|%s|%s|%s\n' "$*" "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${GH_CONFIG_DIR-}" "$login" "$$"
     exit 0
 fi
 [ "${1-}" = auth ] && [ "${2-}" = git-credential ] || exit 1
@@ -246,16 +249,38 @@ fi
 				got, err := os.ReadFile(filepath.Join(repository, ".git", "gh"))
 				token, config := test.password, ""
 				fields := strings.Split(strings.TrimSpace(string(got)), "|")
+				if len(fields) == 6 {
+					// The script launchers replace themselves with gh, so a
+					// signal sent to the PID the caller started reaches gh.
+					if runtime.GOOS != "windows" {
+						if started, err := os.ReadFile(filepath.Join(repository, ".git", "gh-pid")); err != nil || strings.TrimSpace(string(started)) != fields[5] {
+							t.Errorf("the hook started gh as PID %q (%v), but gh ran as PID %s", started, err, fields[5])
+						}
+					}
+					fields = fields[:5]
+				}
 				if credentialFree || test.credential == "none" {
 					token, config = "unset", "fresh"
-					// Each gh call had a configuration directory of its own,
-					// gone when the call ended.
+					// Each gh call had a configuration directory of its own.
 					parent := filepath.Join(root, string(setupName), "gh-without-credentials")
-					if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
-						t.Errorf("gh calls left %v (%v) in %s", entries, err, parent)
+					statusConfig := ""
+					if len(fields) == 5 {
+						statusConfig = filepath.Clean(fields[3])
+						if filepath.Dir(statusConfig) == parent {
+							fields[3] = "fresh"
+						}
 					}
-					if len(fields) == 5 && filepath.Dir(filepath.Clean(fields[3])) == parent {
-						fields[3] = "fresh"
+					login, err := os.ReadFile(filepath.Join(repository, ".git", "login-config"))
+					loginConfig := filepath.Clean(strings.TrimSpace(string(login)))
+					if err != nil || filepath.Dir(loginConfig) != parent || loginConfig == statusConfig {
+						t.Errorf("gh auth login had configuration directory %q (%v), want one of its own in %s", login, err, parent)
+					}
+					// The Windows launcher waits for gh and removes the
+					// directory; a script launcher leaves it with the setup.
+					if runtime.GOOS == "windows" {
+						if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
+							t.Errorf("gh calls left %v (%v) in %s", entries, err, parent)
+						}
 					}
 					if status, err := os.ReadFile(filepath.Join(repository, ".git", "login")); err != nil || string(status) != "3\n" {
 						t.Errorf("the hook's gh auth login exited %q (%v), want gh's status 3", status, err)

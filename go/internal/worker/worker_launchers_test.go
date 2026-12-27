@@ -251,10 +251,9 @@ func TestGhLauncherReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.T) {
 	if err := installLaunchers(f.bin, launcherGh); err != nil {
 		t.Fatal(err)
 	}
+	// A setup written before #3200 for a session with credentials has no
+	// gh-without-credentials; the launcher makes it.
 	config := filepath.Join(f.setup, "gh-without-credentials")
-	if err := os.Mkdir(config, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	// gh auth login writes a login into gh's configuration directory and
 	// fails; every other command prints what gh would authenticate with.
 	core.InstallFakeCommand(f.fakes, "gh", `#!/bin/sh
