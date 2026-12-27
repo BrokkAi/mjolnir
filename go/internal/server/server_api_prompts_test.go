@@ -180,6 +180,89 @@ func TestPromptsAndUserMessagesWaitForLifecycleWorkToFinish(t *testing.T) {
 	})
 }
 
+// Hard-won: 403d7eaa31: a prompt sent right after Resume finished, before the
+// daemon's relay first read the worker, was refused as "cannot take a prompt
+// right now".
+func TestAPromptWaitsForTheRelayToReadAResumedWorker(t *testing.T) {
+	relay := func(state RelayState) func(*ViewerSnapshot) {
+		return func(snapshot *ViewerSnapshot) { firstSession(snapshot).RelayState = &state }
+	}
+	cases := []struct {
+		name string
+		// arrival is the relay state the prompt arrives at; then are the
+		// states published while it waits.
+		arrival RelayState
+		then    []RelayState
+		// answer is when the prompt is answered: 0 is at once.
+		answer time.Duration
+		status int
+		body   []string
+	}{
+		// The relay retries a worker it could not reach yet, so the prompt
+		// waits through the failure and reaches the worker once it reports.
+		{"recovers", RelayStateConnecting, []RelayState{RelayStateUnreachable, RelayStateConnected}, 0, http.StatusAccepted, nil},
+		{"stays unreachable", RelayStateUnreachable, nil, promptReadinessWait, http.StatusConflict,
+			[]string{"did not report within 60 seconds", "relay state unreachable", "mj --instance=prompt-test sessions --session session-1"}},
+	}
+	// The refusal names the daemon's instance in the command it suggests.
+	t.Setenv(core.InstanceEnv, "prompt-test")
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				view := liveView(t, "flash", []string{"high"})
+				backend := &FakeBackend{liveView: &view}
+				app, server := apiApp(t, backend, func(snapshot *ViewerSnapshot) {
+					session := firstSession(snapshot)
+					session.State = core.SessionStateRunning.AsStr()
+					session.Lifecycle = sessionruntime.ViewerLifecycleCategoryLive
+					session.Operation = nil
+					session.Transitioning = false
+					session.HasError = false
+					session.Capabilities.Prompt = false
+					relay(testCase.arrival)(snapshot)
+				})
+				started := time.Now()
+				response := startViewerRequest(app, http.MethodPost, "/api/v1/sessions/session-1/prompt",
+					promptHeaders(), `{"text":"keep this input","command_id":"resumed-prompt"}`)
+				for _, state := range testCase.then {
+					synctest.Wait()
+					select {
+					case answered := <-response:
+						t.Fatalf("the prompt answered while the relay was retrying: %d %s", answered.Code, answered.Body.String())
+					default:
+					}
+					server.snapshotTx.SendModify(func(snapshot *ViewerSnapshot) {
+						relay(state)(snapshot)
+						firstSession(snapshot).Capabilities.Prompt = state == RelayStateConnected
+					})
+				}
+				answered := <-response
+				if waited := time.Since(started); waited != testCase.answer {
+					t.Fatalf("answered after %v, want %v", waited, testCase.answer)
+				}
+				if answered.Code != testCase.status {
+					t.Fatalf("status = %d, want %d: %s", answered.Code, testCase.status, answered.Body.String())
+				}
+				for _, want := range testCase.body {
+					if !strings.Contains(answered.Body.String(), want) {
+						t.Fatalf("%q is missing from %s", want, answered.Body.String())
+					}
+				}
+				want := []fakeSubmission{}
+				if testCase.status == http.StatusAccepted {
+					want = append(want, fakeSubmission{
+						CommandID: "resumed-prompt",
+						Command:   core.RelayCommandPrompt{Prompt: promptBlock("keep this input")},
+					})
+				}
+				if got := backend.submissions.All(); len(got) != len(want) || (len(want) > 0 && !reflect.DeepEqual(got, want)) {
+					t.Fatalf("submissions = %+v, want %+v", got, want)
+				}
+			})
+		})
+	}
+}
+
 func TestPublicPromptReturnsTheWorkerQueueRefusalAsConflict(t *testing.T) {
 	message := "The session queue is full. Wait for queued prompts to run or remove queued input, then try again."
 	refusal := core.RefusalPrecondition(message)
