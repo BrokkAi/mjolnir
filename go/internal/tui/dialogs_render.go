@@ -114,6 +114,10 @@ func confirmationButtons(confirmation Confirmation) []string {
 		return []string{l10n.T("Cancel"), l10n.T("Interrupt all")}
 	case ConfirmationRecoverFailed:
 		switch {
+		case c.DestroyOnly:
+			return []string{l10n.T("Cancel"), l10n.T("Open transcript"), l10n.T("Destroy session")}
+		case c.RetryUpgrade:
+			return []string{l10n.T("Cancel"), l10n.T("Open transcript"), l10n.T("Retry upgrade")}
 		case c.RetryLaunch:
 			return []string{l10n.T("Cancel"), l10n.T("Open transcript"), l10n.T("Retry launch")}
 		case c.Recoverable:

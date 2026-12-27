@@ -5,14 +5,17 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // committedTestWriter starts a writer on path for one test, without
@@ -1280,4 +1283,75 @@ func TestNativeArrivalRecordedWhenReusedInOneBatch(t *testing.T) {
 	if got := loadArrivals(seqLegacy, seqLegacyReused); len(got) != 1 || got[0].Message != "reused" {
 		t.Fatalf("legacy reused arrival: %+v", got)
 	}
+}
+
+func TestCommittedContainerUpgrades(t *testing.T) {
+	const marker = "MJ_TEST_COMMITTED_UPGRADES"
+	if _, ok := os.LookupEnv(marker); !ok {
+		targets.NewIsolatedTest(targets.TestName("mj_store::database::committed::tests", t.Name())).Env(marker, "1").IsolatedStore(t.TempDir()).Run(t)
+		return
+	}
+	w := InstallIsolatedTestWriter()
+	defer w.Shutdown()
+	const id, op = "owner-id", "upgrade"
+	record := session(id, "project")
+	record.State = core.SessionStateError
+	dtOK(t, SaveSession(&record))
+	check := func() {
+		t.Helper()
+		intent, held, err := ContainerUpgradeHold(id)
+		dtOK(t, err)
+		want := core.ContainerUpgradeDispositionNone
+		if held {
+			want = core.ContainerUpgradeDispositionHeld
+		} else if intent.IsCommittedContainerUpgrade() {
+			want = core.ContainerUpgradeDispositionCommitted
+		}
+		got, ok := committedSnapshot(t, w.writer).ContainerUpgrades.Get(id)
+		if ok != (intent != nil && intent.ContainerUpgrade != nil) || got != want {
+			t.Fatalf("published %q (present %t), want %q (intent %t)", got, ok, want, intent != nil)
+		}
+	}
+	begin := func() {
+		dtMust(BeginContainerUpgrade(id, op, new(atomic.Bool), targets.ContainerUpgradeTestPlan(id), nil))
+		check()
+	}
+	commit := func() {
+		begin()
+		if !dtMust(TryCommitContainerUpgrade(id, op, nil)).IsCommitted() {
+			t.Fatal("upgrade did not commit")
+		}
+		check()
+	}
+	begin()
+	dtOK(t, RequestSessionRestartCancel(id, op))
+	check()
+	dtOK(t, CancelSessionRestart(id))
+	check()
+	commit()
+	dtOK(t, AdvanceSessionRestart(id, op, SessionRestartPhaseRestoringInPlace))
+	check()
+	dtOK(t, FinishSessionRestart(id, op))
+	check()
+	commit()
+	env := dtMust(SessionEnvironment(id))
+	for _, query := range []string{"DELETE FROM environment_bindings WHERE session_id='owner-id'", "INSERT INTO environment_bindings(session_id,environment_id) SELECT 'owner-id',environment_id FROM environments WHERE owner_session_id='owner-id'"} {
+		dtOK(t, committedExecute(w.writer, "change binding", func(c *Connection) error { _, err := c.Exec(query); return err }))
+		check()
+	}
+	_, _, err := BeginEnvironmentRetirement(env.ID)
+	dtOK(t, err)
+	check()
+	dtOK(t, FinishEnvironmentRetirement(env.ID))
+	check()
+	dtMust(BeginSessionDestroy(id))
+	check()
+	c := dtMust(openReadOnlyConnection(DatabasePath()))
+	defer c.Close()
+	boot := dtMust(committedStateBootstrap(c, configuredSessionsRoot()))
+	if d, _ := boot.ContainerUpgrades.Get(id); d != core.ContainerUpgradeDispositionHeld {
+		t.Fatalf("bootstrap = %q", d)
+	}
+	dtOK(t, DeleteSession(id))
+	check()
 }
