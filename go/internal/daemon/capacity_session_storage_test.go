@@ -90,6 +90,10 @@ func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
 		locator  core.TargetLocator
 		hostID   string
 		wantPath []string
+		// mounts are the session's attached directories; unwritten are
+		// paths the session does not write to, which must not be measured.
+		mounts    []core.AdditionalMount
+		unwritten []string
 	}{
 		{
 			name:    "local bare",
@@ -116,6 +120,41 @@ func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
 			locator:  core.TargetLocatorSshPodman{Host: "box.test", ContainerID: "live", WorkspaceStorage: hostPath},
 			hostID:   "ssh:box.test",
 			wantPath: []string{hostPath.Path},
+		},
+		{
+			// A read-write attachment writes to its host directory; a
+			// read-only one is not written, and a copy-on-write one writes
+			// to an overlay in the engine's storage (#3210).
+			name:      "local podman, attached directories",
+			config:    capacityConfig(map[string]core.TargetTemplate{"here": core.TargetTemplateLocalPodman{}}),
+			locator:   core.TargetLocatorLocalPodman{ContainerID: "live"},
+			hostID:    core.LocalCapacityHostID,
+			mounts:    attachments(),
+			wantPath:  []string{"/srv/attached/rw"},
+			unwritten: []string{"/srv/attached/ro", "/srv/attached/cow"},
+		},
+		{
+			name: "ssh docker, attached directories",
+			config: capacityConfig(map[string]core.TargetTemplate{
+				"here": core.TargetTemplateSshDocker{SSH: core.SshConnection{Host: "box.test"}},
+			}),
+			locator:   core.TargetLocatorSshDocker{Host: "box.test", ContainerID: "live"},
+			hostID:    "ssh:box.test",
+			mounts:    attachments(),
+			wantPath:  []string{"/srv/attached/rw"},
+			unwritten: []string{"/srv/attached/ro", "/srv/attached/cow"},
+		},
+		{
+			// A Nitro sandbox attaches no directory, though its record keeps
+			// the saved ones for a later Move.
+			name: "ssh nitro, saved directories",
+			config: capacityConfig(map[string]core.TargetTemplate{
+				"here": core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "box.test"}},
+			}),
+			locator:   core.TargetLocatorSshNitro{Host: "box.test", ContainerID: "live"},
+			hostID:    "ssh:box.test",
+			mounts:    attachments(),
+			unwritten: []string{"/srv/attached/rw", "/srv/attached/ro", "/srv/attached/cow"},
 		},
 		{
 			name: "aws ec2",
@@ -146,6 +185,7 @@ func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
 			if test.kind != "" {
 				session.HarnessKind = test.kind
 			}
+			session.AdditionalMounts = test.mounts
 			records.Sessions.Insert(session.ID, session)
 			records.EnvironmentOwners.Insert(session.ID, session.ID)
 
@@ -168,7 +208,21 @@ func TestCapacityPollerMeasuresLiveSessionDirectories(t *testing.T) {
 						path, summary(projected))
 				}
 			}
+			for _, path := range test.unwritten {
+				if measuredAnywhere(projected, path) {
+					t.Errorf("the daemon's capacity projection measures %s, which the session does not write to:\n\t%s",
+						path, summary(projected))
+				}
+			}
 		})
+	}
+}
+
+func attachments() []core.AdditionalMount {
+	return []core.AdditionalMount{
+		{Source: "/srv/attached/rw", Destination: "/data/rw", Access: core.MountAccessRw},
+		{Source: "/srv/attached/ro", Destination: "/data/ro", Access: core.MountAccessRo},
+		{Source: "/srv/attached/cow", Destination: "/data/cow", Access: core.MountAccessCow},
 	}
 }
 

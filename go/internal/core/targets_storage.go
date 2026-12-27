@@ -232,7 +232,7 @@ func (s ContainerStorage) Path() string {
 // SessionStoragePaths are the filesystems one session writes to: its worker
 // root, workspace (the project directory or managed clone), staged profile
 // home and `/tmp`; a container session writes them all inside its engine's
-// storage.
+// storage, and also writes to the host directories it attaches read-write.
 type SessionStoragePaths struct {
 	Host string
 	// Connection is the SSH connection (StorageConnectionOf) the session's
@@ -298,6 +298,13 @@ func (s *StateState) SessionStorage(session *SessionRecord, config *Config) (Ses
 	}
 	paths := SessionStoragePathsOf(session.Target, session.ID, session.HarnessKind, projectDirectory)
 	paths.Connection = sessionStorageConnection(session, config)
+	// A read-only attachment is not written, and a copy-on-write one writes
+	// to an overlay in the engine's storage.
+	for _, mount := range session.AttachedDirectories(config) {
+		if mount.Access == MountAccessRw {
+			paths.Others = append(paths.Others, mount.Source)
+		}
+	}
 	if session.BuildCache != nil {
 		paths.BuildCache = session.BuildCache.HostPaths()
 	}
