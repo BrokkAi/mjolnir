@@ -1386,32 +1386,51 @@ func RestoreSingleRepositoryIntoCheckout(archivePath string, repositoryPath stri
 	return notices, nil
 }
 
-// RestoreSingleRepositoryIntoClone restores a legacy single-repository
-// archive into a fresh managed clone. It checks out the saved commit on the
-// saved branch name, or as a detached HEAD (with a resume notice) if that
-// branch name already exists pointing at a different commit.
-func RestoreSingleRepositoryIntoClone(archivePath string, repositoryPath string, git GitCommandRunner, cancel ArchivePurgeCancel) ([]string, error) {
-	if !checkpointIsDir(repositoryPath) {
-		return nil, errors.New("restore checkout is missing")
-	}
+// LegacyCloneArchive is a legacy single-repository archive, read to restore
+// its repository into a fresh managed clone.
+type LegacyCloneArchive struct {
+	snapshot RepositorySnapshot
+	session  string
+}
+
+// ReadLegacyCloneArchive reads the repository a legacy single-repository
+// archive restores into a fresh managed clone.
+func ReadLegacyCloneArchive(archivePath string, cancel ArchivePurgeCancel) (LegacyCloneArchive, error) {
 	archive, err := readArchiveRepositoriesUnless(archivePath, cancel)
 	if err != nil {
-		return nil, err
+		return LegacyCloneArchive{}, err
 	}
 	if len(archive.Manifest.Repositories) != 1 {
-		return nil, errors.New("an isolated clone requires exactly one archived repository")
+		return LegacyCloneArchive{}, errors.New("an isolated clone requires exactly one archived repository")
 	}
 	repository := &archive.Manifest.Repositories[0]
 	if repository.Metadata.PlainDirectory {
-		return nil, errors.New("this session's project is a directory without a committed Git checkout, so it cannot be restored into one")
+		return LegacyCloneArchive{}, errors.New("this session's project is a directory without a committed Git checkout, so it cannot be restored into one")
 	}
 	snapshot, err := archivedRepositorySnapshot(&archive, repository)
 	if err != nil {
-		return nil, err
+		return LegacyCloneArchive{}, err
 	}
 	snapshot.Metadata.RemoteWorkspace = false
-	session := archive.Manifest.Session.ID
-	notices, err := restoreGitSnapshotForSessionWithOptions(git, repositoryPath, &snapshot, &session, true,
+	return LegacyCloneArchive{snapshot: snapshot, session: archive.Manifest.Session.ID}, nil
+}
+
+// RequiredCommits are the commits from outside the archive that restoring it
+// needs (LegacyCloneRequiredCommits).
+func (a *LegacyCloneArchive) RequiredCommits() ([]string, bool) {
+	return LegacyCloneRequiredCommits(&a.snapshot.Metadata, a.snapshot.CommittedBundle)
+}
+
+// RestoreInto restores the archive into repositoryPath, a fresh managed
+// clone. It checks out the saved commit on the saved branch name, or as a
+// detached HEAD (with a resume notice) if that branch name already exists
+// pointing at a different commit.
+func (a *LegacyCloneArchive) RestoreInto(repositoryPath string, git GitCommandRunner) ([]string, error) {
+	if !checkpointIsDir(repositoryPath) {
+		return nil, errors.New("restore checkout is missing")
+	}
+	snapshot := a.snapshot
+	notices, err := restoreGitSnapshotForSessionWithOptions(git, repositoryPath, &snapshot, &a.session, true,
 		LegacyRestoreOptions{DetachOnBranchCollision: true})
 	if err != nil {
 		return nil, fmt.Errorf("restore legacy archive into fresh managed clone: %w", err)

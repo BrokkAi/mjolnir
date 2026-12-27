@@ -5,6 +5,7 @@ package controller
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
@@ -66,8 +67,18 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 	})
 	requireNoError(t, err)
 	snapshot.Metadata.BaseCommit = base
-	archive := func(name string, origin string) (string, *core.ArchiveManifest) {
-		snapshot := snapshot
+	// A session delta names no base; its bundle needs origin's history.
+	sessionDelta, err := checkpoint.CollectGitSnapshot(checkpoint.SystemGit{}, legacyWT, &checkpoint.GitCollectionSpec{
+		ID:                  "repo",
+		RelativeDestination: "repo",
+		History:             checkpoint.GitHistoryModeSessionDelta{},
+		OriginOverride:      &alias,
+	})
+	requireNoError(t, err)
+	if sessionDelta.Metadata.BaseCommit != "" {
+		t.Fatalf("session delta base = %q, want none", sessionDelta.Metadata.BaseCommit)
+	}
+	archive := func(name string, origin string, snapshot checkpoint.RepositorySnapshot) (string, *core.ArchiveManifest) {
 		snapshot.Metadata.Origin = origin
 		path := filepath.Join(temp, name+".hel.zip")
 		input := worktreeTestsArchiveInput(
@@ -112,10 +123,17 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 
 	// `git remote get-url` records the URL the rule makes; an older build
 	// recorded the alias.
-	for name, recorded := range map[string]string{"alias": alias, "rewritten": "ssh://example.invalid" + origin} {
+	for name, seed := range map[string]struct {
+		recorded string
+		snapshot checkpoint.RepositorySnapshot
+	}{
+		"alias":         {alias, snapshot},
+		"rewritten":     {"ssh://example.invalid" + origin, snapshot},
+		"session delta": {alias, sessionDelta},
+	} {
 		t.Run(name, func(t *testing.T) {
-			path, manifest := archive(name, recorded)
-			clone := upgradeLegacyWorktreeToClone(&legacy, "legacy-"+name)
+			path, manifest := archive(strings.ReplaceAll(name, " ", "-"), seed.recorded, seed.snapshot)
+			clone := upgradeLegacyWorktreeToClone(&legacy, "legacy-"+strings.ReplaceAll(name, " ", "-"))
 			_, err := restoreLegacyWorktreeAsManagedClone(core.ProcessExecutor{}, &clone, path, manifest, nil)
 			requireNoError(t, err)
 			restored(t, clone.WorktreeRoot)
@@ -138,20 +156,38 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 		})
 	}
 
-	// A checkout that is gone, that no longer holds the base commit, or that
-	// is now a plain directory inside a repository holding it leaves the clone
-	// to the recorded origin.
+	// A checkout that is gone, that lacks a commit the archive needs, that is
+	// now a plain directory inside a repository holding them, or that this
+	// Git cannot open leaves the clone to the recorded origin.
 	other := filepath.Join(temp, "other")
 	store.TestGit(temp, []string{"init", "-b", "main", other})
 	store.TestGit(other, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "unrelated"})
+	// A base only the checkout holds still comes from it.
+	baseOnlyThere := snapshot
+	baseOnlyThere.Metadata.BaseCommit = store.TestGit(other, []string{"rev-parse", "HEAD"})
 	plain := filepath.Join(source, "plain")
 	requireNoError(t, os.Mkdir(plain, 0o777))
-	for name, checkout := range map[string]string{"no checkout": filepath.Join(temp, "moved"), "checkout without base": other, "plain directory": plain} {
+	unopenable := filepath.Join(temp, "unopenable")
+	store.TestGit(temp, []string{"clone", "--no-local", source, unopenable})
+	store.TestGit(unopenable, []string{"config", "core.repositoryformatversion", "1"})
+	store.TestGit(unopenable, []string{"config", "extensions.mjUnknown", "true"})
+	for name, fallback := range map[string]struct {
+		checkout string
+		snapshot checkpoint.RepositorySnapshot
+	}{
+		"no checkout":                   {filepath.Join(temp, "moved"), snapshot},
+		"checkout without base":         {other, snapshot},
+		"session delta without history": {other, sessionDelta},
+		"base only in the checkout":     {other, baseOnlyThere},
+		"plain directory":               {plain, snapshot},
+		"unopenable checkout":           {unopenable, snapshot},
+	} {
 		t.Run(name, func(t *testing.T) {
-			path, manifest := archive(filepath.Base(checkout), origin)
-			clone := upgradeLegacyWorktreeToClone(&legacy, "legacy-"+filepath.Base(checkout))
-			clone.SourceRepository = checkout
-			clone.WorktreeRoot = filepath.Join(temp, "elsewhere", ".mj/clones", filepath.Base(checkout))
+			id := strings.ReplaceAll(name, " ", "-")
+			path, manifest := archive(id, origin, fallback.snapshot)
+			clone := upgradeLegacyWorktreeToClone(&legacy, "legacy-"+id)
+			clone.SourceRepository = fallback.checkout
+			clone.WorktreeRoot = filepath.Join(temp, "elsewhere", ".mj/clones", id)
 			_, err := restoreLegacyWorktreeAsManagedClone(core.ProcessExecutor{}, &clone, path, manifest, nil)
 			requireNoError(t, err)
 			restored(t, clone.WorktreeRoot)
