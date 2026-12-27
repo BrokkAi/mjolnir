@@ -992,8 +992,8 @@ func HasOriginRefs(runner GitCommandRunner, repository string) (bool, error) {
 // The refspecs decide, not the path `refs/remotes/origin/`: a checkout can
 // fetch origin elsewhere under `refs/remotes/`, leaving stale refs at that
 // path, and a remote named, for example, origin/fork writes under it (#3013).
-// Ref names stay the bytes Git listed: a name need not be UTF-8, and one that
-// is not origin's must not stop the listing.
+// Ref names, remote names and refspecs stay the bytes Git printed: none
+// needs to be UTF-8, and one that is not origin's must not stop the listing.
 func originObjects(runner GitCommandRunner, repository string) ([]string, error) {
 	listed, err := gitBytes(runner, repository,
 		[]string{"for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "refs/remotes/"},
@@ -1021,6 +1021,16 @@ func originObjects(runner GitCommandRunner, repository string) ([]string, error)
 		return nil, fmt.Errorf("list origin refs: %w", err)
 	}
 	return tracking.objects, nil
+}
+
+// ReadFetchRefspecs is every remote's fetch refspecs (core.ParseFetchRefspecs),
+// as bytes.
+func ReadFetchRefspecs(runner GitCommandRunner, checkout string) (map[string][]string, error) {
+	output, err := runGit(runner, checkout, core.FetchRefspecsArgs(), nil)
+	if err != nil {
+		return nil, err
+	}
+	return core.ParseFetchRefspecs((*core.CommandOutput)(&output))
 }
 
 // worktreeReviewScopes is where linked worktrees scoped their review state,

@@ -546,11 +546,7 @@ type branchRef struct {
 }
 
 func readOriginBranches(runner checkpoint.GitCommandRunner, root string) (originBranches, error) {
-	output, err := captureRun(runner, root, core.FetchRefspecsArgs())
-	if err != nil {
-		return originBranches{}, err
-	}
-	specs, err := core.ParseFetchRefspecs(&core.CommandOutput{Status: output.Status, Stdout: output.Stdout, Stderr: output.Stderr})
+	specs, err := checkpoint.ReadFetchRefspecs(runner, root)
 	if err != nil {
 		return originBranches{}, err
 	}

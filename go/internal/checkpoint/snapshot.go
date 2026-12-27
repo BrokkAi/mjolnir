@@ -2782,30 +2782,28 @@ type TrackingRefFilter struct {
 	othersUnmapped   []string
 }
 
-// ReadTrackingRefFilter reads the fetch refspecs of selected and of every
-// other remote in remotes once.
+// ReadTrackingRefFilter reads every remote's fetch refspecs once
+// (ReadFetchRefspecs). Every remote with a fetch refspec that is not selected
+// is another; remotes names the remotes without one that Owns must know of.
 func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []string, selected []string) (TrackingRefFilter, error) {
+	specs, err := ReadFetchRefspecs(runner, checkout)
+	if err != nil {
+		return TrackingRefFilter{}, err
+	}
 	var filter TrackingRefFilter
 	for _, remote := range selected {
-		specs, err := configValues(runner, checkout, "remote."+remote+".fetch")
-		if err != nil {
-			return TrackingRefFilter{}, err
-		}
-		filter.selected = append(filter.selected, specs)
-		if len(specs) == 0 {
+		filter.selected = append(filter.selected, specs[remote])
+		if len(specs[remote]) == 0 {
 			filter.selectedUnmapped = append(filter.selectedUnmapped, remote)
 		}
 	}
+	for _, remote := range slices.Sorted(maps.Keys(specs)) {
+		if !slices.Contains(selected, remote) {
+			filter.others = append(filter.others, specs[remote])
+		}
+	}
 	for _, remote := range remotes {
-		if slices.Contains(selected, remote) {
-			continue
-		}
-		specs, err := configValues(runner, checkout, "remote."+remote+".fetch")
-		if err != nil {
-			return TrackingRefFilter{}, err
-		}
-		filter.others = append(filter.others, specs)
-		if len(specs) == 0 {
+		if len(specs[remote]) == 0 && !slices.Contains(selected, remote) {
 			filter.othersUnmapped = append(filter.othersUnmapped, remote)
 		}
 	}
@@ -2880,11 +2878,8 @@ func (f TrackingRefFilter) Owns(destination string) bool {
 }
 
 func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {
-	remotes, err := gitText(runner, checkout, []string{"remote"})
-	if err != nil {
-		return originTracking{}, err
-	}
-	filter, err := ReadTrackingRefFilter(runner, checkout, gitLines(remotes), []string{"origin"})
+	// Classify needs no remote without a fetch refspec.
+	filter, err := ReadTrackingRefFilter(runner, checkout, nil, []string{"origin"})
 	if err != nil {
 		return originTracking{}, err
 	}
