@@ -11437,6 +11437,21 @@
         "internal/tui/palette.go"
       ]
     },
+    "Like the copied session, the new session gets no GitHub credentials.": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
+    "Like the copied session, the new session receives no GitHub events.": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
+    "Like the copied session, the new session starts with no project memory.": {
+      "in": [
+        "internal/tui/lib.go"
+      ]
+    },
     "List every model the harness advertises, ignoring the profile's `models` allow-list. Use it to find the exact values to put there": {
       "in": [
         "internal/cli/api_commands.go"

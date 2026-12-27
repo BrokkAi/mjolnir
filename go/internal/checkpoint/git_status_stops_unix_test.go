@@ -59,7 +59,13 @@ func TestGitStatusNamesTheSubmodulesGitCannotRead(t *testing.T) {
 		// A submodule's own failure is not a submodule Git cannot read (#3292).
 		{state: "status setting Git refuses in a submodule", setup: refusedStatusSetting("sub")},
 		{state: "status setting Git refuses in a submodule above an unreadable .git file", unreadable: []string{"sub/inner/.git"}, setup: refusedStatusSetting("sub")},
-		{state: "ignore setting Git refuses for a submodule above an unreadable .git file", unreadable: []string{"sub/inner/.git"}, setup: func(t *testing.T, checkout string) { snapGit(checkout, "config", "submodule.sub.ignore", "bogus") }},
+		{state: "ignore setting Git refuses for a submodule above an unreadable .git file", unreadable: []string{"sub/inner/.git"}, setup: refusedIgnoreSetting(".", "sub")},
+		// Git reads a submodule's ignore setting before its Git directory and
+		// the status it starts there (#3394).
+		{state: "unreadable index of a submodule", unreadable: []string{".git/modules/sub/index"}, want: []string{"sub"}},
+		{state: "unreadable index of a submodule whose ignore setting Git refuses", unreadable: []string{".git/modules/sub/index"}, setup: refusedIgnoreSetting(".", "sub")},
+		{state: "unreadable HEAD of a submodule whose ignore setting Git refuses", unreadable: []string{".git/modules/sub/HEAD"}, setup: refusedIgnoreSetting(".", "sub")},
+		{state: "unreadable index of a nested submodule whose ignore setting Git refuses", unreadable: []string{".git/modules/sub/modules/inner/index"}, setup: refusedIgnoreSetting("sub", "inner")},
 		{state: "repository in place of a file in a submodule", unreadable: []string{"sub/f/.git/packed-refs"}, setup: repositoryInPlaceOfAFile("sub", "f"), want: []string{"sub/f"}},
 	} {
 		t.Run(test.state, func(t *testing.T) {
@@ -122,6 +128,14 @@ func failingCleanFilter(path string) func(t *testing.T, checkout string) {
 func refusedStatusSetting(path string) func(t *testing.T, checkout string) {
 	return func(t *testing.T, checkout string) {
 		snapGit(filepath.Join(checkout, path), "config", "status.showUntrackedFiles", "bogus")
+	}
+}
+
+// refusedIgnoreSetting makes Git stop with its own error where the
+// repository at path in the checkout compares its submodule name.
+func refusedIgnoreSetting(path string, name string) func(t *testing.T, checkout string) {
+	return func(t *testing.T, checkout string) {
+		snapGit(filepath.Join(checkout, path), "config", "submodule."+name+".ignore", "bogus")
 	}
 }
 

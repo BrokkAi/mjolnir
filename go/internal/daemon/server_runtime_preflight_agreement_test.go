@@ -357,6 +357,57 @@ func TestResumePreflightsAgreeWithResumeForAFailedFirstLaunch(t *testing.T) {
 	})
 }
 
+// Retry Launch compares the target's access settings with the ones the failed
+// launch recorded before it contacts a host
+// (controller.ValidateProvisioningTargetAccess, through
+// prepareRecoveringCreateHosts), and refuses when they changed (#3401). The
+// preflights must give the same refusal instead of offering a Retry that is
+// refused, and must still offer the retry while the settings are unchanged.
+func TestResumePreflightsAgreeWithResumeForAFailedFirstLaunchWhoseTargetAccessChanged(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	const sshTarget = "ssh-bare"
+	recordedOn := func(id string) core.SessionRecord {
+		session := agreementSession(id, core.SessionStateError)
+		session.TargetTemplateID = sshTarget
+		session.Target = nil
+		recorded := core.TargetRuntimeSettingsFromTemplate(controller.ResumeCompatibilityConfig().Targets[sshTarget])
+		session.TargetRuntime = &recorded
+		return session
+	}
+	changed := recordedOn("a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a1")
+	unchanged := recordedOn("a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a2")
+	// The same template with another SSH user: what the changed launch
+	// recorded no longer matches it.
+	changedUser := "ops"
+	changedRuntime := core.TargetRuntimeSettingsFromTemplate(controller.ResumeCompatibilityConfig().Targets[sshTarget])
+	ssh := changedRuntime.Connection.(core.TargetConnectionSsh)
+	ssh.SSH.User = &changedUser
+	changedRuntime.Connection = ssh
+	changed.TargetRuntime = &changedRuntime
+	saveAgreementSessions(t, changed, unchanged)
+	f := startAgreementRuntime(t)
+	const accessChanged = "Target access settings changed before provisioning. Destroy the session and create it again."
+
+	t.Run("changed access settings", func(t *testing.T) {
+		f.t = t
+		profile := changed.LastProfile
+		wantRefusal(t, "Resume", f.resume(request(changed, changed.LastProfile, sshTarget)), accessChanged)
+		wantRefusal(t, "web preflight", f.web(changed.ID, &profile, sshTarget), accessChanged)
+		wantRefusal(t, "terminal preflight", f.tui(changed.ID, &profile, sshTarget), accessChanged)
+	})
+	// Control: settings that still match are not refused.
+	t.Run("unchanged access settings", func(t *testing.T) {
+		f.t = t
+		profile := unchanged.LastProfile
+		wantReady(t, "web preflight", f.web(unchanged.ID, &profile, sshTarget))
+		tui := f.tui(unchanged.ID, &profile, sshTarget)
+		wantReady(t, "terminal preflight", tui)
+		wantAdvisoryReceipt(t, "terminal preflight", tui, unchanged.ID)
+	})
+}
+
 // An unfinished cross-target Move that holds the source environment makes
 // Resume refuse whatever the request says (controller_resume_session.go), and
 // the published verdict says so. Resume wakes a parked session without

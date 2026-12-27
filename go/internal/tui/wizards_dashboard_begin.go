@@ -119,6 +119,12 @@ func (d *DashboardState) beginNew() DashboardAction {
 }
 
 func (d *DashboardState) beginNewWizard() DashboardAction {
+	return d.beginNewWizardCarrying(CarriedLaunchSettings{})
+}
+
+// beginNewWizardCarrying opens the new-session wizard with settings copied
+// from another session, which it launches with and draws accounts for.
+func (d *DashboardState) beginNewWizardCarrying(carried CarriedLaunchSettings) DashboardAction {
 	// Opening a picker is when what is there matters; the answer arrives in
 	// the background and changes the list only if it differs. It is asked
 	// for even when nothing is offered now, so a stale answer is replaced.
@@ -174,6 +180,7 @@ func (d *DashboardState) beginNewWizard() DashboardAction {
 	picker := defaultProjectPicker()
 	d.invalidateSessionPreflight()
 	d.mode = ModeNew{&NewWizard{
+		carried:          carried,
 		subagents:        &delegation,
 		workspaceID:      workspaceID,
 		step:             WizardStepProfile,
