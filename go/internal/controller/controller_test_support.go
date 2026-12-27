@@ -468,7 +468,7 @@ func managedCheckoutSession(repository string, sessionID string, kind core.Manag
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &baseCommit,
 	}
-	fixturePanic(createManagedWorktree(&core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+	fixturePanic(createManagedWorktree(&core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean, nil))
 	session := store.CheckpointTestSession(sessionID)
 	session.State = core.SessionStateStopped
 	session.BundleID = "remote-project-abcdef"

@@ -183,7 +183,7 @@ func selectProviderProfile(ctx context.Context, state *serverState, r *http.Requ
 	}
 	if request.MoveSessionID != nil && !loopbackAuthenticated(state, r.Header) {
 		snapshot := state.snapshotRx.Borrow()
-		if err := validateMoveSession(*request.MoveSessionID, &snapshot); err != nil {
+		if _, err := decideOnView(state, &snapshot, func(view *ViewerSnapshot) error { return validateMoveSession(*request.MoveSessionID, view) }); err != nil {
 			return nil, err
 		}
 	}
