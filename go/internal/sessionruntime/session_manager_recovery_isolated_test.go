@@ -441,13 +441,22 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 			a.lastRecoveryProbe = now.Add(-sinceProbe)
 		}
 	}
+	// handshake makes the next failed connects a handshake the worker did
+	// not serve, which allows restarting a live worker.
+	handshake := false
+	connect := func() {
+		a.connection = minimalConnection(&RelayClient{protocolVersion: core.RelayProtocolVersion}, core.RelayOperationalState{})
+		a.connection.connectionGeneration = nextConnectionGeneration()
+	}
 	// crash is one more failed connect to the worker. It returns the view's
 	// message and whether the actor restarted the worker.
 	crash := func(what string) (string, bool) {
 		t.Helper()
 		before := a.restartedAt
 		a.failures = unreachableFailureThreshold - 1
-		if a.tickFailed(NewRelayTransportDead("relay proxy exited")) {
+		failure := NewRelayTransportDead("relay proxy exited")
+		failure.HandshakeFailed = handshake
+		if a.tickFailed(failure) {
 			t.Fatal("the actor stopped")
 		}
 		text := message()
@@ -509,6 +518,20 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	expect("probe finds the worker alive", false, []string{"still alive"}, "it stopped")
 	clock(2*workerRestartCooldown-time.Second, time.Second)
 	expect("failed connect after an alive probe", false, []string{"relay proxy exited"}, "it stopped", "cause-2")
+	// The restart of a worker that is alive but serves no handshake waits as
+	// well, and says why. Once the worker answers again that cause is out of
+	// date, though the streak waits for uptime.
+	handshake = true
+	clock(2*workerRestartCooldown-time.Second, workerRestartCooldown)
+	expect("probe finds the worker not serving handshakes", false, []string{"it stopped after 2 automatic restarts in a row without staying up (last cause: the relay worker stopped serving handshakes)"})
+	handshake = false
+	connect()
+	a.tickSucceeded(tickSync{})
+	if a.lastExit != nil || a.restartStreak != 2 {
+		t.Fatalf("after the worker answered: cause %v, streak %d", a.lastExit, a.restartStreak)
+	}
+	clock(2*workerRestartCooldown-time.Second, time.Second)
+	expect("failed connect after the worker answered", false, []string{"relay proxy exited"}, "it stopped", "handshakes")
 	plan.LivenessProbe = dead
 	clock(2*workerRestartCooldown, time.Second)
 	expect("restart 3", true, []string{"automatic restart 3 in a row (last cause: worker exited: cause-2)", "comes 4 minutes after this one"})
@@ -517,10 +540,6 @@ func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
 	// only a sync on the same connection a whole wait later ends the streak.
 	// A connection lost without a failed tick (an event sync that fails
 	// drops it through dropConnectionAfter) takes its clock with it.
-	connect := func() {
-		a.connection = minimalConnection(&RelayClient{protocolVersion: core.RelayProtocolVersion}, core.RelayOperationalState{})
-		a.connection.connectionGeneration = nextConnectionGeneration()
-	}
 	keeps := func(what string) {
 		t.Helper()
 		if a.restartStreak != 3 {

@@ -1575,6 +1575,9 @@ func (a *sessionActor) tickSucceeded(tick tickSync) {
 	a.recoverAfterParkRefusal = false
 	a.failures = 0
 	a.recoveryWaiting = nil
+	// The worker answers, so whatever a probe found about a stopped launch
+	// is out of date. The streak waits for uptime below.
+	a.lastExit = nil
 	// The worker has answered on one connection for the whole wait its last
 	// restart earned, so it stays up. The first sync on a connection, or one
 	// inside that wait, proves nothing: a worker that connects and then dies
@@ -1995,6 +1998,9 @@ func (a *sessionActor) recoverWorker(cause error) {
 		offer, _ = a.updates.DeadWorkerPark.Get()
 	}
 	outcome, err := RecoverWorkerForSession(a.ctx, a.updates.SessionGate, plan, restartUnresponsive, a.restartDue(), &id, offer)
+	// Only a probe that defers a restart says the current launch stopped;
+	// any other answer withdraws an earlier one.
+	a.lastExit = nil
 	if err != nil {
 		slog.Debug("automatic relay worker recovery failed safely", "session_id", id, "error", err.Error())
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; could not confirm the relay worker was dead, so it was not restarted: %v", cause, err)))
@@ -2008,15 +2014,17 @@ func (a *sessionActor) recoverWorker(cause error) {
 		a.recoverAfterParkRefusal = outcome.park(a.ctx)
 		a.lastRecoveryProbe = time.Time{}
 		a.schedule.after(a.reconnectDelayBase())
-	case WorkerRecoveryOutcomeKindRestartedDead, WorkerRecoveryOutcomeKindRestartedUnresponsive:
+	case WorkerRecoveryOutcomeKindRestartedDead, WorkerRecoveryOutcomeKindRestartedUnresponsive, WorkerRecoveryOutcomeKindRedispatchedPending:
 		a.recoverAfterParkRefusal = false
 		a.failures = 0
 		a.restartStreak = saturatingAddU32(a.restartStreak, 1)
 		// The replacement has not stopped yet: nothing is known about it.
-		a.restartedAt, a.lastExit = time.Now(), nil
+		a.restartedAt = time.Now()
 		recovery := "confirmed the relay worker was dead and restarted it"
 		if outcome.Kind == WorkerRecoveryOutcomeKindRestartedUnresponsive {
 			recovery = "the relay worker was alive but not serving handshakes, so it was restarted"
+		} else if outcome.Kind == WorkerRecoveryOutcomeKindRedispatchedPending {
+			recovery = "the worker had not accepted its launch, so it was started again"
 		}
 		if a.restartStreak > 1 {
 			recovery += fmt.Sprintf("; automatic restart %d in a row (%s); if it stops again, the next automatic restart comes %s after this one",
@@ -2041,17 +2049,14 @@ func (a *sessionActor) recoverWorker(cause error) {
 		a.storageWait = &host
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindAlive:
-		a.lastExit = nil
 		slog.Debug("relay transport failed but the worker is alive; leaving it running", "session_id", id)
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; relay worker is still alive, so it was not restarted", cause)))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindStarting:
-		a.lastExit = nil
 		slog.Debug("relay worker is still starting; leaving it running", "session_id", id)
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; relay worker is still recovering its durable state, so it was not restarted", cause)))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindMoveOwnsBoot:
-		a.lastExit = nil
 		slog.Debug("Move recovery owns the pending worker start; leaving it", "session_id", id)
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; the session's Move is still starting the worker, so it was not restarted", cause)))
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))

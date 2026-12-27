@@ -69,12 +69,16 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 		interruptedReset    bool
 		full                bool
 		badPlacement        bool
+		// deferred runs recovery with the restart backoff not yet ended.
+		deferred bool
 	}{
 		{name: "placement changed", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), badPlacement: true, wantIntent: true},
 		{name: "full disk waits", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), full: true, wantKind: kindPtr(WorkerRecoveryOutcomeKindStorageFull), wantIntent: true},
-		{name: "pending redispatch", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
+		{name: "pending redispatch", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindRedispatchedPending), wantIntent: true},
+		{name: "pending redispatch waits for the restart backoff", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), deferred: true, wantIntent: true},
 		{name: "interrupted reset", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), interruptedReset: true},
-		{name: "pending starting redispatch", state: worker.LaunchPending, live: "starting", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
+		{name: "pending starting redispatch", state: worker.LaunchPending, live: "starting", build: core.WorkerBuildID(), wantStart: 1, wantKind: kindPtr(WorkerRecoveryOutcomeKindRedispatchedPending), wantIntent: true},
+		{name: "pending starting waits for the restart backoff", state: worker.LaunchPending, live: "starting", build: core.WorkerBuildID(), deferred: true, wantIntent: true},
 		{name: "admission refuses", state: worker.LaunchPending, live: "dead", build: core.WorkerBuildID(), revoke: string(worker.LaunchDidRevoke), refuse: true},
 		{name: "pending occupied", state: worker.LaunchPending, live: "alive", build: core.WorkerBuildID(), wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
 		{name: "accepted occupied", state: worker.LaunchAccepted, live: "alive", wantKind: kindPtr(WorkerRecoveryOutcomeKindStarting), wantIntent: true},
@@ -175,7 +179,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				if tc.badPlacement {
 					selectedPlan.LaunchLocator.WorkerRoot = filepath.Join(root, "other")
 				}
-				outcome, err := resumeRecoveryLaunch(ctx, &selectedPlan, id, executor, tc.live, nil)
+				outcome, err := resumeRecoveryLaunch(ctx, &selectedPlan, id, executor, tc.live, !tc.deferred, nil)
 				if tc.badPlacement {
 					if err == nil {
 						return fmt.Errorf("expected placement refusal")
@@ -199,6 +203,9 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 			if starts != tc.wantStart {
 				t.Fatalf("starts = %d, want %d", starts, tc.wantStart)
 			}
+			if tc.deferred && installed {
+				t.Fatal("credentials installed for a launch the restart backoff deferred")
+			}
 			if tc.full {
 				if installed {
 					t.Fatal("credentials installed while storage was full")
@@ -206,11 +213,11 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 				paths := core.SessionStoragePathsOf(plan.SourceTarget, id, "", nil)
 				targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(paths.Host, 40<<30, 40<<30)}, uint64(time.Now().Unix())+1)
 				run(func(ctx context.Context) error {
-					outcome, err := resumeRecoveryLaunch(ctx, &plan, id, executor, tc.live, nil)
+					outcome, err := resumeRecoveryLaunch(ctx, &plan, id, executor, tc.live, true, nil)
 					if err != nil {
 						return err
 					}
-					if outcome == nil || outcome.Kind != WorkerRecoveryOutcomeKindStarting || starts != 1 || !installed {
+					if outcome == nil || outcome.Kind != WorkerRecoveryOutcomeKindRedispatchedPending || starts != 1 || !installed {
 						return fmt.Errorf("recovery after storage returned: outcome=%+v starts=%d installed=%v", outcome, starts, installed)
 					}
 					return nil
@@ -218,7 +225,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 			}
 			if tc.wantStart == 1 {
 				run(func(ctx context.Context) error {
-					_, err := resumeRecoveryLaunch(ctx, &plan, id, executor, "alive", nil)
+					_, err := resumeRecoveryLaunch(ctx, &plan, id, executor, "alive", true, nil)
 					return err
 				})
 				if starts != 1 {

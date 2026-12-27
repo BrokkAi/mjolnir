@@ -61,11 +61,18 @@ const (
 	// did not allow a restart yet. Its exit evidence was read as for a
 	// restart, so a marked startup failure or a full disk is not delayed.
 	WorkerRecoveryOutcomeKindRestartDeferred
+	// WorkerRecoveryOutcomeKindRedispatchedPending: the launch recovery had
+	// dispatched was never accepted and its worker is not running, so the
+	// same launch was started again. It counts as a restart.
+	WorkerRecoveryOutcomeKindRedispatchedPending
 )
 
 // unresponsiveWorkerCause is the ExitCause of a worker that was alive but not
 // serving handshakes.
 const unresponsiveWorkerCause = "the relay worker stopped serving handshakes"
+
+// pendingLaunchCause is the ExitCause of a launch the worker never accepted.
+const pendingLaunchCause = "the relay worker had not accepted its launch"
 
 // DeadWorkerPark returns a park to attempt after recovery releases its
 // admission, or nil to continue launching the replacement. The park answers
@@ -536,7 +543,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 	output := outputs[len(outputs)-1]
 	liveness := strings.TrimSpace(core.LossyUTF8(output.Stdout))
 	if sessionID != nil {
-		outcome, err := resumeRecoveryLaunch(ctx, &plan, *sessionID, executor, liveness, staged)
+		outcome, err := resumeRecoveryLaunch(ctx, &plan, *sessionID, executor, liveness, allowRestart, staged)
 		if err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
@@ -638,7 +645,11 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 
 // resumeRecoveryLaunch continues a dispatch whose acknowledgement was lost
 // with the daemon. The target record, not the new permit's ID, owns the boot.
-func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, liveness string, staged *workerstaging.PreparedWorkerBinary) (*WorkerRecoveryOutcome, error) {
+//
+// Starting the pending launch again is a restart: with allowRestart false it
+// returns nil instead, and recovery classifies the worker as it would any
+// other (a dead one reads its exit evidence and defers).
+func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecoveryPlan, sessionID string, executor core.CommandExecutor, liveness string, allowRestart bool, staged *workerstaging.PreparedWorkerBinary) (*WorkerRecoveryOutcome, error) {
 	intent, err := store.LoadWorkerRestart(sessionID)
 	if err != nil || intent == nil || !reflect.DeepEqual(intent.Target, plan.SourceTarget) {
 		return nil, err
@@ -736,6 +747,9 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 					return nil, fmt.Errorf("worker launch revocation: %s", result)
 				}
 			}
+			if !allowRestart {
+				return nil, nil
+			}
 			if record.BootInputs == "" {
 				return nil, errors.New("pending recovery launch has no boot inputs")
 			}
@@ -775,7 +789,7 @@ func resumeRecoveryLaunch(ctx context.Context, plan *sessiontypes.WorkerRecovery
 			if _, err := targets.ExecuteChecked(executor, command); err != nil {
 				return nil, err
 			}
-			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindStarting}, nil
+			return &WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRedispatchedPending, ExitCause: pendingLaunchCause}, nil
 		case worker.LaunchAccepted:
 			if liveness == "dead" {
 				result, err := workerstaging.RevokeLaunchFence(ctx, owner, executor, &plan.LaunchLocator, plan.LaunchRoot, executable, record)
