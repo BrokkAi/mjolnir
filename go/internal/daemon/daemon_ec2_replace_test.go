@@ -3,8 +3,10 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -601,7 +603,7 @@ func TestEc2ReplacementServiceStopsRetryAfterHealthyVerdict(t *testing.T) {
 		return idle
 	})
 	s.mu.Lock()
-	attempts := s.retryAttempts["spot"]
+	attempts := s.retries["spot"].attempts
 	s.mu.Unlock()
 	if attempts != 0 {
 		t.Fatalf("retry attempts not reset: %d", attempts)
@@ -614,4 +616,92 @@ func TestEc2ReplacementServiceStopsRetryAfterHealthyVerdict(t *testing.T) {
 	if err != nil || row != nil {
 		t.Fatalf("unexpected row %+v %v", row, err)
 	}
+}
+
+// A retried replacement that keeps failing the same way logs its failure and
+// its retry once per episode; each new error, and each new episode after the
+// target's retry state resets, is reported again.
+func TestEc2ReplacementRetryLogsUnchangedFailureOnce(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	var logs lockedBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	root := core.Ec2RecordsDir()
+	cfg := core.DefaultConfig()
+	records := map[string]controller.Ec2Record{}
+	for i, name := range []string{"spot", "other"} {
+		op := strings.Repeat(string(rune('a'+i)), 32)
+		key := filepath.Join(root, op, "id_ed25519")
+		id := "i-" + name
+		ssh := core.SshConnection{Host: name, IdentityFile: &key}
+		cfg.Machines[core.MachineID(name)] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+		cfg.Targets[name] = core.TargetTemplateSshPodman{SSH: ssh, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+		// Automatic replacement is off, so a readable record ends the claim
+		// without AWS.
+		records[name] = controller.Ec2Record{Operation: op, Target: name, Region: "region", Account: "123", InstanceID: &id, Spot: true, State: controller.Ec2RecordStateActive}
+	}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	save := func(name string) {
+		rec := records[name]
+		if err := rec.Save(root); err != nil {
+			t.Fatal(err)
+		}
+	}
+	corrupt := func(path string) {
+		if err := os.WriteFile(path, []byte("{not valid"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	corruptRecord := func(name string) {
+		save(name)
+		corrupt(filepath.Join(root, records[name].Operation, "resources.json"))
+	}
+	corruptRecord("spot")
+	save("other")
+	r := testRuntimeStateWith(t, controller.Controller{Config: cfg, State: core.NewStateState()})
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{retryBaseBackoff: time.Hour, retryMaxBackoff: time.Hour, isAttached: func(context.Context, string) (bool, error) { return false, nil }})
+	defer s.stop()
+	line := regexp.MustCompile(`level=(\w+) msg="EC2 replacement (failed|retry scheduled)" target_id=(\w+)`)
+	run := func(ctx context.Context, name string) string {
+		start := len(logs.String())
+		s.runTarget(ctx, name, false)
+		var got []string
+		for _, m := range line.FindAllStringSubmatch(logs.String()[start:], -1) {
+			if m[3] == name {
+				got = append(got, m[1]+" "+m[2])
+			}
+		}
+		return strings.Join(got, ", ")
+	}
+	const loud, quiet = "WARN failed, INFO retry scheduled", "DEBUG failed, DEBUG retry scheduled"
+	step := func(what string, ctx context.Context, name, want string) {
+		t.Helper()
+		if got := run(ctx, name); got != want {
+			t.Fatalf("%s: logged %q, want %q\n%s", what, got, want, logs.String())
+		}
+	}
+	step("first failure", t.Context(), "spot", loud)
+	step("same failure", t.Context(), "spot", quiet)
+	corrupt(core.ConfigPath())
+	step("changed failure", t.Context(), "spot", loud)
+	step("same failure on another target", t.Context(), "other", loud)
+	step("changed failure repeated", t.Context(), "spot", quiet)
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	step("earlier failure again", t.Context(), "spot", loud)
+	save("spot")
+	step("claim settles", t.Context(), "spot", "")
+	corruptRecord("spot")
+	step("failure after the retry state reset", t.Context(), "spot", loud)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	step("cancelled", cancelled, "spot", "")
 }
