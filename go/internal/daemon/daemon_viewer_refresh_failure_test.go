@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -117,27 +118,65 @@ func TestBundleMutationsSucceedWhenTheViewerRefreshFails(t *testing.T) {
 	}
 }
 
-// The browser follower reports a capture failure by returning it, so the
-// daemon's owner of the follower sees it; it does not drop the error and wait
-// for the next revision. A cancelled context ends it with the context's error.
-func TestFollowBrowserViewsReturnsACaptureFailure(t *testing.T) {
+// A failed capture in the browser follower is logged with its cause and does
+// not end the follower, which would end the API server: the next revision
+// refreshes the browser watch. A cancelled context ends it with the context's
+// error.
+func TestFollowBrowserViewsLogsACaptureFailureAndKeepsFollowing(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
 	}
+	logs := &syncBuffer{}
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
 	state := testRuntimeStateLoadingTheStore(t)
-	follow := func(ctx context.Context) <-chan error {
-		done := make(chan error, 1)
-		revisions := state.revisions.subscribe()
-		go func() {
-			defer revisions.Close()
-			done <- state.followBrowserViews(ctx, revisions)
-		}()
-		return done
+	watch, err := state.subscribeBrowserViews()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer watch.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	revisions := state.revisions.subscribe()
+	defer revisions.Close()
+	done := make(chan error, 1)
+	go func() { done <- state.followBrowserViews(ctx, revisions) }()
+
+	restore := failViewerCapture(t, state)
+	state.publishRevision()
+	var logged string
+	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(logged, "could not refresh the browser view"); {
+		if time.Now().After(deadline) {
+			t.Fatalf("no capture failure was logged:\n%s", logged)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("the follower stopped after a failed capture: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+		logged += logs.take()
+	}
+	if !strings.Contains(logged, "level=WARN") || !strings.Contains(logged, viewerRefreshFailureText) {
+		t.Errorf("the capture failure was not logged at WARN with its cause:\n%s", logged)
 	}
 
-	cancelled, cancel := context.WithCancel(t.Context())
-	done := follow(cancelled)
+	restore()
+	before := watch.BorrowAndUpdate().Revision
 	state.publishRevision()
+	changed, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	for watch.BorrowAndUpdate().Revision == before {
+		if err := watch.Changed(changed); err != nil {
+			t.Fatalf("the next revision did not refresh the browser watch: %v", err)
+		}
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the follower stopped: %v", err)
+	default:
+	}
+
 	cancel()
 	select {
 	case err := <-done:
@@ -146,17 +185,5 @@ func TestFollowBrowserViewsReturnsACaptureFailure(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("the follower did not return after its context was cancelled")
-	}
-
-	failViewerCapture(t, state)
-	done = follow(t.Context())
-	state.publishRevision()
-	select {
-	case err := <-done:
-		if err == nil || !strings.Contains(err.Error(), viewerRefreshFailureText) {
-			t.Errorf("the follower returned %v, want an error carrying the capture failure", err)
-		}
-	case <-time.After(10 * time.Second):
-		t.Fatal("follower dropped the capture error: it kept running after a failed capture")
 	}
 }
