@@ -1610,12 +1610,16 @@ func headOID(runner GitCommandRunner, checkout string) (string, error) {
 		return trimOutput(output.Stdout, "decode the HEAD commit id")
 	case 1:
 		// Git answers the same for a branch whose ref is damaged, but refuses
-		// to name that branch.
-		name, err := gitText(runner, checkout, []string{"symbolic-ref", "HEAD"})
-		if err == nil && !strings.HasPrefix(name, "refs/heads/") {
-			err = fmt.Errorf("HEAD names %s, which does not exist and is not a branch", name)
+		// to name that branch. The name stays bytes: it need not be UTF-8,
+		// and a caller that records it refuses it by name (#3418).
+		output, err := gitBytesOwned(runner, checkout, []string{"symbolic-ref", "HEAD"}, "read symbolic HEAD")
+		if err != nil {
+			return "", err
 		}
-		return "", err
+		if name := core.GitOutputLine(string(output)); !strings.HasPrefix(name, "refs/heads/") {
+			return "", fmt.Errorf("HEAD names %s, which does not exist and is not a branch", core.RustOsStrDebug(name))
+		}
+		return "", nil
 	}
 	return "", gitFailure("read HEAD", &output)
 }
