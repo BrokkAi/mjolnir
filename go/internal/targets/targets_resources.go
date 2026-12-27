@@ -109,16 +109,17 @@ func SSHHostStorageCommand(ssh *core.SshTarget, storagePaths []string) core.Comm
 // Sandbox memory comes from the pool reserved at boot, so the pool is the
 // sandboxes' budget for admission. The driver's counters are host-wide and
 // readable by every user, so every login reports the same pool, whatever it
-// runs and whether or not the engine is installed. A host without the driver
-// reports physical memory alone; a driver whose counters cannot be read
-// fails the sample, rather than passing physical memory off as the pool.
+// runs and whether or not the engine is installed. A host without the
+// driver's memory pool reports physical memory alone; a memory pool whose
+// counters cannot be read fails the sample, rather than passing physical
+// memory off as the pool.
 func SSHNitroHostCapacityCommand(ssh *core.SshTarget) core.CommandSpec {
 	command := SSHHostCapacityCommand(ssh)
 	if len(command.Args) == 0 {
 		panic("an SSH command ends with the remote command line")
 	}
 	last := len(command.Args) - 1
-	command.Args[last] = fmt.Sprintf(`%[1]s && if [ -d %[2]s ]; then total=$(cat %[2]s/mem_pool/total) && free=$(cat %[2]s/mem_pool/free) || exit 1; printf 'memory.pool.total=%%s\nmemory.pool.free=%%s\n' "$total" "$free"; fi`,
+	command.Args[last] = fmt.Sprintf(`%[1]s && if [ -d %[2]s/mem_pool ]; then total=$(cat %[2]s/mem_pool/total) && free=$(cat %[2]s/mem_pool/free) || exit 1; printf 'memory.pool.total=%%s\nmemory.pool.free=%%s\n' "$total" "$free"; fi`,
 		command.Args[last], core.NitroEnclavesSysfs)
 	return command
 }

@@ -1972,13 +1972,22 @@ func TestHostCapacityProbeMeasuresStorageBesideCPUAndMemory(t *testing.T) {
 		}
 		return output
 	}
-	// No driver: physical memory alone.
-	if output := runNitro(); output.Status != 0 {
-		t.Fatalf("%d: %s", output.Status, output.Stderr)
-	} else if usage, err := ParseHostCapacity(output.Stdout); err != nil || usage.MemoryPool || usage.MemoryTotalBytes == 0 {
-		t.Fatalf("a host without the driver: %+v %v", usage, err)
+	// No driver, or a driver without the sandbox memory pool: physical
+	// memory alone, so the host's other containers keep their budget.
+	physicalOnly := func(what string) {
+		t.Helper()
+		output := runNitro()
+		if output.Status != 0 {
+			t.Fatalf("%s: %d: %s", what, output.Status, output.Stderr)
+		}
+		if usage, err := ParseHostCapacity(output.Stdout); err != nil || usage.MemoryPool || usage.PhysicalMemory != nil || usage.MemoryTotalBytes == 0 {
+			t.Fatalf("%s: %+v %v", what, usage, err)
+		}
 	}
-	// A driver whose counters cannot be read fails the sample.
+	physicalOnly("a host without the driver")
+	mkdirAll(t, sysfs)
+	physicalOnly("a driver without the memory pool")
+	// A memory pool whose counters cannot be read fails the sample.
 	mkdirAll(t, filepath.Join(sysfs, "mem_pool"))
 	writeFile(t, filepath.Join(sysfs, "mem_pool", "total"), "51539607552\n")
 	if output := runNitro(); output.Status == 0 {
