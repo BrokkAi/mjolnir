@@ -331,11 +331,7 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 			return nil, err
 		}
 	}
-	view, err := currentViewerSnapshot(state)
-	if err != nil {
-		return nil, err
-	}
-	profileHint, targetID, err := resolveLaunch(ctx, state, view, &request)
+	profileHint, targetID, err := resolveLaunch(ctx, state, &request)
 	if err != nil {
 		return nil, err
 	}
@@ -419,6 +415,13 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	bare := false
 	{
+		// Profile and model discovery can take seconds, and a settings save
+		// meanwhile can remove the target or make it bare. Read the target
+		// again here, where it decides whether a project bundle is saved.
+		view, err := currentViewerSnapshot(state)
+		if err != nil {
+			return nil, err
+		}
 		target, err := requireLaunchableTarget(view, targetID)
 		if err != nil {
 			return nil, err
@@ -608,7 +611,11 @@ func (r *StartSessionRequest) UnmarshalJSON(data []byte) error {
 // A saved default can name something the user has since deleted. That is
 // worth its own sentence: the caller named nothing, so "unknown profile" alone
 // would read as though it had.
-func resolveLaunch(ctx context.Context, state *serverState, snapshot *ViewerSnapshot, request *StartSessionRequest) (profile *string, target string, err error) {
+func resolveLaunch(ctx context.Context, state *serverState, request *StartSessionRequest) (profile *string, target string, err error) {
+	snapshot, err := currentViewerSnapshot(state)
+	if err != nil {
+		return nil, "", err
+	}
 	saved := savedDefault(state.preferencesPath)
 	modelFirst := request.ProfileID == nil && request.Model != nil
 	autoPrimary := request.ProfileID == nil && request.Model == nil && request.Effort == nil && snapshot.PrimaryConfigured

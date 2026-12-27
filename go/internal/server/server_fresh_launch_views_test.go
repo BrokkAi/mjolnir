@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -187,6 +189,84 @@ func TestLaunchRoutesReadTheCurrentViewNotTheCachedSnapshot(t *testing.T) {
 			}
 			if text := logs.String(); !strings.Contains(text, "level=ERROR") || !strings.Contains(text, "could not read browser view") || !strings.Contains(text, failure) {
 				t.Errorf("the failure was not logged at ERROR with its cause:\n%s", text)
+			}
+		})
+	}
+}
+
+// Profile and model discovery can take seconds between launch resolution and
+// the target check that decides whether a project directory becomes a saved
+// bundle. That check reads the daemon's newest view again, so a target a
+// settings save removed or made bare meanwhile never saves a bundle.
+func TestDirectoryStartRechecksTheTargetBeforeSavingAProject(t *testing.T) {
+	repository := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		command := core.NewCommandSpec("git", args)
+		command.Cwd = &repository
+		result, err := core.ProcessExecutor{}.Execute(&command)
+		if err != nil || result.Status != 0 {
+			t.Fatalf("git %v: status %d: %v: %s", args, result.Status, err, result.Stderr)
+		}
+	}
+	git("init", "--quiet")
+	git("remote", "add", "origin", "https://gitlab.example/team/hel.git")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	body, err := core.SerdeJSON(map[string]any{"profile_id": "codex-1", "target_id": "podman", "project_directory": repository})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name   string
+		change func(*ViewerSnapshot)
+		status int
+	}{
+		{"removed", func(view *ViewerSnapshot) {
+			view.Targets = slices.DeleteFunc(slices.Clone(view.Targets), func(target ViewerTarget) bool { return target.ID == "podman" })
+		}, http.StatusBadRequest},
+		{"made bare", func(view *ViewerSnapshot) {
+			view.Targets = slices.Clone(view.Targets)
+			for i := range view.Targets {
+				if view.Targets[i].ID == "podman" {
+					view.Targets[i].RequiresProjectDirectory = true
+				}
+			}
+		}, http.StatusCreated},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, server := apiApp(t, &FakeBackend{}, nil)
+			resolved := server.options.SnapshotRx.Borrow()
+			changed := sampleSnapshot()
+			test.change(&changed)
+			reads := 0
+			server.options.browser.Views = func(*wiretypes.RuntimeCursor) (BrowserViews, error) {
+				reads++
+				if reads == 1 {
+					return BrowserViews{Current: &resolved}, nil
+				}
+				return BrowserViews{Current: &changed}, nil
+			}
+			app := serve(server.options)
+			response := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(app, string(body)) })
+			deadline := time.Now().Add(within)
+			for !response.Finished() {
+				if !noCall(server.bundles) {
+					t.Fatal("the launch saved a project for a target the newest view no longer offers as a container")
+				}
+				if forwarded, ok, _ := server.actions.TryRecv(); ok {
+					action := requireNewAction(t, forwarded)
+					if action.ProjectDirectory == nil {
+						t.Error("the launch did not keep the directory for the bare target")
+					}
+					forwarded.Reply.Send(ActionOutcomeAccepted{ID: ptr("s1")})
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the launch did not answer")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if got := response.value.Code; got != test.status {
+				t.Fatalf("status = %d, want %d: %s", got, test.status, response.value.Body.String())
 			}
 		})
 	}
