@@ -7,7 +7,6 @@ package checkpoint
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -242,62 +241,51 @@ func TestCaptureRefusesSavedRefNamesThatAreNotUTF8(t *testing.T) {
 	})
 }
 
-// The commands a refused capture prints keep every stash commit whatever the
-// layout: a commit repeated in the entry below or further down, two refused
-// entries for one commit, or a tip that Git does not list (#3396). The layouts
-// are newest first; a message ending in \xff is not UTF-8.
-func TestRefusedStashRepairsKeepEveryCommit(t *testing.T) {
+// A refused stash entry is named by the selector Git lists it under, which
+// skips a reflog entry that names no commit, and by its commit, which can
+// repeat (#3396). The layouts are oldest first.
+func TestCaptureNamesRefusedStashEntriesByGitSelector(t *testing.T) {
 	t.Parallel()
 	for _, layout := range []struct {
-		name     string
-		entries  []string
-		unlisted string
-		left     int
+		name    string
+		entries []string
+		refused []string
+		kept    []string
 	}{
-		{"repeated below", []string{"A \xff", "A ok", "C \xff"}, "", 2},
-		{"refused twice", []string{"A \xff", "A \xff", "B ok"}, "", 2},
-		{"repeated further down", []string{"A \xff", "B ok", "A \xff", "C \xff"}, "", 3},
-		{"unlisted tip", []string{"A \xff", "B ok"}, "T", 3},
+		{"entry without a commit", []string{"B \xff", "tree", "A ok"}, []string{"stash@{2} B"}, []string{"stash@{1}", "stash@{0} "}},
+		{"repeated commit", []string{"A \xff", "A ok", "A \xff"}, []string{"stash@{0} A", "stash@{2} A"}, []string{"stash@{1}"}},
 	} {
 		t.Run(layout.name, func(t *testing.T) {
 			t.Parallel()
 			r := newSnapRepo(t)
 			commits := map[string]string{}
-			for _, key := range []string{"A", "B", "C", "T"} {
+			for _, key := range []string{"A", "B"} {
 				snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte(key+"\n"), 0o644))
 				commits[key] = snapGit(r.checkout, "stash", "create")
 			}
 			snapGit(r.checkout, "reset", "--hard", "--quiet")
-			for index := len(layout.entries) - 1; index >= 0; index-- {
-				key, _, _ := strings.Cut(layout.entries[index], " ")
-				snapMustDo(storeStash(fileGit{}, r.checkout, commits[key], layout.entries[index]))
-			}
-			if layout.unlisted != "" {
-				snapMustDo(storeStash(fileGit{}, r.checkout, commits[layout.unlisted], "unlisted"))
-				snapGit(r.checkout, "reflog", "delete", "refs/stash@{0}")
-			}
-			distinct := func(entries []SnapshotStashEntry) []string {
-				var keep []string
-				for _, entry := range entries {
-					keep = append(keep, entry.Commit)
+			for _, message := range layout.entries {
+				if message == "tree" {
+					snapGit(r.checkout, "update-ref", "-m", message, "refs/stash", "HEAD^{tree}")
+					continue
 				}
-				slices.Sort(keep)
-				return slices.Compact(keep)
+				key, _, _ := strings.Cut(message, " ")
+				snapMustDo(storeStash(fileGit{}, r.checkout, commits[key], message))
 			}
-			var before []SnapshotStashEntry
-			for _, entry := range snapMust(namedStash(fileGit{}, r.checkout)) {
-				before = append(before, entry.entry)
-			}
-			_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "refused"), anyConsent(), nil)
+			_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
 			if err == nil {
 				t.Fatal("capture was not refused")
 			}
-			repaired := runStashRepairs(r.checkout, err)
-			if len(repaired) != layout.left || !slices.Equal(distinct(repaired), distinct(before)) {
-				t.Fatalf("repaired stash %+v from %+v after %v", repaired, before, err)
+			for _, refused := range layout.refused {
+				selector, key, _ := strings.Cut(refused, " ")
+				if !strings.Contains(err.Error(), selector+" "+commits[key]+" ") {
+					t.Fatalf("capture error does not name %s: %v", refused, err)
+				}
 			}
-			if got := snapMust(readStash(fileGit{}, r.restore(r.capture(CheckoutOwnershipManaged())))); !reflect.DeepEqual(got, repaired) {
-				t.Fatalf("restored stash %+v != %+v", got, repaired)
+			for _, kept := range layout.kept {
+				if strings.Contains(err.Error(), kept) {
+					t.Fatalf("capture error names %q: %v", kept, err)
+				}
 			}
 		})
 	}

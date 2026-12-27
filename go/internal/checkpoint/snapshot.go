@@ -1429,8 +1429,8 @@ func trackedStash(runner GitCommandRunner, checkout string, entry SnapshotStashE
 
 // readStash is the stash a snapshot records, newest first. A snapshot
 // records each message as JSON text, which cannot hold one that is not
-// UTF-8, so readStash refuses such entries by name, with the commands that
-// keep them.
+// UTF-8, so readStash refuses such entries and names each by the selector
+// Git lists it under and its commit.
 func readStash(runner GitCommandRunner, checkout string) ([]SnapshotStashEntry, error) {
 	named, err := namedStash(runner, checkout)
 	if err != nil {
@@ -1440,51 +1440,15 @@ func readStash(runner GitCommandRunner, checkout string) ([]SnapshotStashEntry, 
 	var invalid []string
 	for _, entry := range named {
 		if !utf8.ValidString(entry.entry.Message) {
-			invalid = append(invalid, entry.name+" "+core.RustOsStrDebug(entry.entry.Message))
+			invalid = append(invalid, entry.name+" "+entry.entry.Commit+" "+core.RustOsStrDebug(entry.entry.Message))
 		}
 		entries = append(entries, entry.entry)
 	}
 	if len(invalid) > 0 {
-		return nil, fmt.Errorf("a snapshot cannot record stash messages that are not UTF-8: %s; to keep each stash under a new message, run in order %s",
-			strings.Join(invalid, ", "), strings.Join(stashRepairs(named), "; "))
+		return nil, fmt.Errorf("a snapshot cannot record stash messages that are not UTF-8: %s; "+
+			"drop those stash entries or store their commits again under UTF-8 messages", strings.Join(invalid, ", "))
 	}
 	return entries, nil
-}
-
-// stashRepairs are the commands that give every entry of named a UTF-8
-// message and keep every commit. They follow the stack as each one leaves it,
-// so each names the selector its entry has when it runs. `git stash drop`
-// moves refs/stash to the newest entry left; update-ref then stores the commit
-// again on top, but records nothing when refs/stash already names the commit,
-// which is then kept already.
-func stashRepairs(named []namedStashEntry) []string {
-	var commands []string
-	stack := make([]string, 0, len(named))
-	for _, entry := range named {
-		stack = append(stack, entry.entry.Commit)
-	}
-	if named[0].name == "refs/stash" {
-		// Git does not list the tip, so a drop would move refs/stash off it.
-		// Moving the ref to the next commit and back lists the tip, then
-		// dropping the extra entry leaves each entry's selector at its index.
-		commands = append(commands,
-			"`git update-ref -m <message> refs/stash "+stack[1]+"`",
-			"`git update-ref -m <message> refs/stash "+stack[0]+"`",
-			"`git stash drop stash@{1}`")
-	}
-	for index, entry := range named {
-		if utf8.ValidString(entry.entry.Message) {
-			continue
-		}
-		selector := index - (len(named) - len(stack))
-		stack = slices.Delete(stack, selector, selector+1)
-		commands = append(commands, fmt.Sprintf("`git stash drop stash@{%d}`", selector))
-		if len(stack) == 0 || stack[0] != entry.entry.Commit {
-			commands = append(commands, "`git update-ref --create-reflog -m <message> refs/stash "+entry.entry.Commit+"`")
-			stack = slices.Insert(stack, 0, entry.entry.Commit)
-		}
-	}
-	return commands
 }
 
 type namedStashEntry struct {

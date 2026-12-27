@@ -1790,33 +1790,9 @@ func snapCommitWithMessage(checkout string, message string) string {
 	return strings.TrimSpace(string(output.Stdout))
 }
 
-// runStashRepairs runs the commands in a refused capture's error, in order,
-// giving each stored entry a message of its own, and returns the stash they
-// leave. Each update-ref must move refs/stash: one that does not records no
-// entry.
-func runStashRepairs(checkout string, refusal error) []SnapshotStashEntry {
-	parts := strings.Split(refusal.Error(), "`")
-	if len(parts) < 3 {
-		panic(fmt.Sprintf("no repair commands in %v", refusal))
-	}
-	tip := func() string {
-		output := snapMust(fileGit{}.Run(checkout, &GitCommand{Arguments: []string{"rev-parse", "--verify", "--quiet", "refs/stash"}}))
-		return strings.TrimSpace(string(output.Stdout))
-	}
-	for index := 1; index < len(parts); index += 2 {
-		fields := strings.Fields(strings.ReplaceAll(parts[index], "<message>", fmt.Sprintf("renamed-%d", index)))
-		before := tip()
-		snapGit(checkout, fields[1:]...)
-		if fields[1] == "update-ref" && tip() == before {
-			panic(fmt.Sprintf("%s left refs/stash at %s", parts[index], before))
-		}
-	}
-	return snapMust(readStash(fileGit{}, checkout))
-}
-
 // A snapshot records stash messages as JSON text, which cannot hold one that
-// is not UTF-8, so capture refuses such an entry by name with the commands
-// that keep it, and leaves it out of a launch record. A refs/stash that Git
+// is not UTF-8, so capture refuses such an entry by name, and a launch
+// record leaves it out. Dropping it lets capture go on. A refs/stash that Git
 // does not list has no message of its own and is saved under its commit's
 // subject (#3396).
 func TestCaptureRefusesStashMessagesThatAreNotUTF8(t *testing.T) {
@@ -1841,16 +1817,19 @@ func TestCaptureRefusesStashMessagesThatAreNotUTF8(t *testing.T) {
 		snapGit(r.checkout, "stash", "push", "-m", "valid café")
 		newer := latin1Stash(r, "newer")
 		_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
-		if err == nil || !strings.Contains(err.Error(), "stash@{0} ") || !strings.Contains(err.Error(), "stash@{2} ") ||
-			strings.Contains(err.Error(), "stash@{1}") || strings.Contains(err.Error(), "stash@{3}") {
-			t.Fatalf("capture error %v", err)
+		for _, refused := range []string{"stash@{0} " + newer, "stash@{2} " + older} {
+			if err == nil || !strings.Contains(err.Error(), refused) {
+				t.Fatalf("capture error %v", err)
+			}
 		}
-		repaired := runStashRepairs(r.checkout, err)
-		if len(repaired) != 4 || repaired[0].Commit != older || repaired[1].Commit != newer {
-			t.Fatalf("repaired stash %+v", repaired)
+		if strings.Contains(err.Error(), "stash@{1}") || strings.Contains(err.Error(), "stash@{3}") {
+			t.Fatalf("capture error names a UTF-8 entry: %v", err)
 		}
-		if got := snapMust(readStash(fileGit{}, r.restore(r.capture(CheckoutOwnershipManaged())))); !reflect.DeepEqual(got, repaired) {
-			t.Fatalf("restored stash %+v != %+v", got, repaired)
+		snapGit(r.checkout, "stash", "drop", "stash@{2}")
+		snapGit(r.checkout, "stash", "drop", "stash@{0}")
+		kept := snapMust(readStash(fileGit{}, r.checkout))
+		if got := snapMust(readStash(fileGit{}, r.restore(r.capture(CheckoutOwnershipManaged())))); len(kept) != 2 || !reflect.DeepEqual(got, kept) {
+			t.Fatalf("restored stash %+v != %+v", got, kept)
 		}
 	})
 	t.Run("raw launch", func(t *testing.T) {
@@ -1863,7 +1842,7 @@ func TestCaptureRefusesStashMessagesThatAreNotUTF8(t *testing.T) {
 			t.Fatalf("launch record holds %+v", launch.Stash)
 		}
 		_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(launch), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
-		if err == nil || !strings.Contains(err.Error(), "refs/stash "+commit) {
+		if err == nil || !strings.Contains(err.Error(), "stash@{0} "+commit) {
 			t.Fatalf("capture error %v", err)
 		}
 	})
