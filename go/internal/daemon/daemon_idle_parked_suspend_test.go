@@ -692,6 +692,10 @@ func (e autoSuspendTargetExports) ChildParkSnapshot(id string) (core.SessionReco
 	return record, core.ChildLifeAutoSuspended, false, found
 }
 
+func (e autoSuspendTargetExports) CheckoutRecord(sessionID string) (core.SessionRecord, bool, bool) {
+	return fakeCheckoutRecord(e.SessionRecord(sessionID))
+}
+
 func TestAutoSuspendLiveTargetGuidance(t *testing.T) {
 	exports := autoSuspendTargetExports{newParkingTestExports(core.SessionStateStopped, nil, true)}
 	exports.mu.Lock()
