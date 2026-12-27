@@ -3,6 +3,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -174,7 +175,11 @@ func TestGitStatusNamesTheSubmodulesGitCannotRead(t *testing.T) {
 		folder string
 		// What else the checkout has.
 		setup func(t *testing.T, checkout string)
-		want  string
+		// The checkout's folder name, when not "checkout".
+		name string
+		// Whether the commands after the status fail to run.
+		unreachable bool
+		want        string
 	}{
 		{state: "unreadable .git file", unreadable: []string{"sub/.git"}, want: `unavailable: Git cannot read submodule "sub"`},
 		{state: "unreadable packed-refs holding the branch", unreadable: []string{".git/modules/sub/packed-refs"}, want: `unavailable: Git cannot read submodule "sub"`},
@@ -185,7 +190,12 @@ func TestGitStatusNamesTheSubmodulesGitCannotRead(t *testing.T) {
 		// Git's own stops, which a submodule's would hide.
 		{state: "unreadable index", unreadable: []string{".git/index", "sub/.git"}, want: "unavailable: fatal: .git/index: index file open failed: Permission denied"},
 		{state: "unreadable packed-refs of the checkout", unreadable: []string{".git/packed-refs", "sub/.git"}, want: "unavailable: fatal: couldn't read "},
-		{state: "failing clean filter on a tracked file", unreadable: []string{"sub/.git"}, setup: failingCleanFilter, want: "unavailable: error: external filter "},
+		{state: "unreadable .git file in a checkout whose name ends in a newline", unreadable: []string{"sub/.git"}, name: "checkout\n", want: `unavailable: Git cannot read submodule "sub"`},
+		{state: "failing clean filter on a tracked file", unreadable: []string{"sub/.git"}, setup: failingCleanFilter("."), want: "unavailable: error: external filter "},
+		{state: "failing clean filter in a readable submodule", setup: failingCleanFilter("sub"), want: "unavailable: error: external filter "},
+		{state: "failing clean filter in a submodule beside an unreadable .git file", unreadable: []string{"sub/inner/.git"}, setup: failingCleanFilter("sub"), want: "unavailable: error: external filter "},
+		// Asking where Git stopped only refines its message.
+		{state: "unreadable .git file and a target that stops answering", unreadable: []string{"sub/.git"}, unreachable: true, want: "unavailable: fatal: error opening 'sub/.git': Permission denied"},
 	} {
 		t.Run(test.state, func(t *testing.T) {
 			checkout := filepath.Join(t.TempDir(), "checkout")
@@ -203,6 +213,12 @@ func TestGitStatusNamesTheSubmodulesGitCannotRead(t *testing.T) {
 			if test.setup != nil {
 				test.setup(t, checkout)
 			}
+			if test.name != "" {
+				// Git's submodule command takes no such folder; Git reads one.
+				renamed := filepath.Join(filepath.Dir(checkout), test.name)
+				requireNoError(t, os.Rename(checkout, renamed))
+				checkout = renamed
+			}
 			for _, path := range test.unreadable {
 				path = filepath.Join(checkout, path)
 				requireNoError(t, os.Chmod(path, 0))
@@ -218,7 +234,14 @@ func TestGitStatusNamesTheSubmodulesGitCannotRead(t *testing.T) {
 			config := ResumeCompatibilityConfig()
 			config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
 			config.Targets["podman"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder.test"}}
-			status, err := worktreeTestsController(config, session).SessionGitStatus(id, localRemoteShell{})
+			calls := 0
+			status, err := worktreeTestsController(config, session).SessionGitStatus(id, &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+				calls++
+				if test.unreachable && calls > 1 {
+					return core.CommandOutput{}, context.DeadlineExceeded
+				}
+				return localRemoteShell{}.Execute(command)
+			}})
 			requireNoError(t, err)
 			if status.Branch != test.want && !(strings.HasSuffix(test.want, " ") && strings.HasPrefix(status.Branch, test.want)) {
 				t.Errorf("branch %q, want %q", status.Branch, test.want)
@@ -227,16 +250,22 @@ func TestGitStatusNamesTheSubmodulesGitCannotRead(t *testing.T) {
 	}
 }
 
-// failingCleanFilter makes Git stop with its own error at the checkout's
-// tracked file, which it compares before any submodule: the file keeps its
-// size and gets an older time, so Git must filter it to compare it.
-func failingCleanFilter(t *testing.T, checkout string) {
-	t.Helper()
-	requireNoError(t, os.WriteFile(filepath.Join(checkout, ".git", "info", "attributes"), []byte("/file filter=broken\n"), 0o644))
-	store.TestGit(checkout, []string{"config", "filter.broken.clean", "false"})
-	store.TestGit(checkout, []string{"config", "filter.broken.required", "true"})
-	path := filepath.Join(checkout, "file")
-	requireNoError(t, os.WriteFile(path, []byte("two\n"), 0o644))
-	old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
-	requireNoError(t, os.Chtimes(path, old, old))
+// failingCleanFilter makes Git stop with its own error at the tracked file
+// of the repository at path in the checkout, which it compares before any
+// submodule there: the file keeps its size and gets an older time, so Git
+// must filter it to compare it.
+func failingCleanFilter(path string) func(t *testing.T, checkout string) {
+	return func(t *testing.T, checkout string) {
+		t.Helper()
+		repository := filepath.Join(checkout, path)
+		attributes := filepath.Join(t.TempDir(), "attributes")
+		requireNoError(t, os.WriteFile(attributes, []byte("/file filter=broken\n"), 0o644))
+		store.TestGit(repository, []string{"config", "core.attributesFile", attributes})
+		store.TestGit(repository, []string{"config", "filter.broken.clean", "false"})
+		store.TestGit(repository, []string{"config", "filter.broken.required", "true"})
+		file := filepath.Join(repository, "file")
+		requireNoError(t, os.WriteFile(file, []byte("two\n"), 0o644))
+		old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+		requireNoError(t, os.Chtimes(file, old, old))
+	}
 }
