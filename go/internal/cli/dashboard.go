@@ -553,7 +553,7 @@ type dashboardContext struct {
 	// so a slow target is asked once rather than once per tick.
 	gitProbesInFlight map[string]struct{}
 	// sessionReadFailures is the failure of the last periodic read of each
-	// session's checkout that failed (logSessionReadFailure).
+	// session's checkout that failed (rememberSessionReadFailure).
 	sessionReadFailures  map[sessionRead]string
 	goSelectionRequested *string
 	goSelectionInFlight  bool

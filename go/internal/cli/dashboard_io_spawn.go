@@ -420,19 +420,28 @@ func awaitSaveAttempt[T any](
 // attempts one after another and keeps lastFailure with them, so it needs no
 // lock.
 func logAttemptFailure(label string, effect jobEffect, lastFailure *string, err error, attrs ...slog.Attr) {
-	if err == nil {
-		*lastFailure = ""
-		return
-	}
+	before := *lastFailure
+	*lastFailure = attemptFailure(err)
 	switch {
-	case err.Error() != *lastFailure:
+	case err == nil:
+		return
+	case before == "" || err.Error() != before:
 	case effect == jobReads:
 		effect = jobRepeatedRead
 	default:
 		effect = jobRepeatedSave
 	}
-	*lastFailure = err.Error()
 	logJobFailure(label, effect, err, attrs...)
+}
+
+// attemptFailure is the failure that logAttemptFailure logs the attempt
+// after one that answered err against: err's text, or empty after a
+// success.
+func attemptFailure(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // saveResult is the answer of a save that was not aborted: its own, or the
@@ -579,23 +588,25 @@ func spawnBoundedRead[T any](
 	answer func(T, error) dashboardIoUpdate,
 	attrs ...slog.Attr,
 ) *dashboardTask {
-	return spawnRetriedRead(label, updates, timeout, work, func(value T, err error) dashboardIoUpdate {
-		logJobFailure(label, jobReads, err, attrs...)
-		return answer(value, err)
-	})
+	return spawnRetriedRead(label, updates, timeout, "", work, answer, attrs...)
 }
 
 // spawnRetriedRead is spawnBoundedRead for one attempt of a read that its
-// caller tries again after a failure. answer gets the failure unlogged: the
-// caller keeps the failure of the attempt before and logs it once, with
-// logAttemptFailure. A zero timeout waits for work as long as it runs, for
-// a read whose daemon bounds its own commands.
+// caller tries again after a failure. lastFailure is the failure of the
+// attempt before, which the caller keeps from that attempt's answer
+// (attemptFailure) and runs one attempt at a time against. The failure is
+// logged against it (logAttemptFailure) before answer gets it, so a failure
+// that a stopped dashboard never takes is logged all the same. A zero
+// timeout waits for work as long as it runs, for a read whose daemon bounds
+// its own commands.
 func spawnRetriedRead[T any](
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	timeout time.Duration,
+	lastFailure string,
 	work func(ctx context.Context) (T, error),
 	answer func(T, error) dashboardIoUpdate,
+	attrs ...slog.Attr,
 ) *dashboardTask {
 	var deadline *time.Duration
 	if timeout > 0 {
@@ -616,6 +627,7 @@ func spawnRetriedRead[T any](
 		default:
 			value, err = jobResult(label, outcome.value, outcome.err, outcome.joinErr)
 		}
+		logAttemptFailure(label, jobReads, &lastFailure, err, attrs...)
 		report(label, updates, answer(value, err))
 	})
 }
@@ -1171,13 +1183,10 @@ func spawnSpinnerStyleSave(
 // spawnProjectSourceResolution resolves one raw checkout's Git origin off
 // the event loop. Each session is independent, so callers can launch these
 // concurrently and redraw as the answers arrive. A session left unresolved
-// is resolved again on the next lifecycle change, so a failure is logged
+// is resolved again on the next lifecycle change, so its failure is logged
 // against lastFailure, the failure of the attempt before
-// (logAttemptFailure). It is logged here, before the answer is sent, so a
-// failure the dashboard never takes, because it has stopped, is not lost;
-// the answer carries the failure to remember for the next attempt. The
-// dashboard runs one attempt per session at a time, so lastFailure is the
-// answer of the attempt before this one.
+// (spawnRetriedRead). The dashboard runs one attempt per session at a time
+// (projectSourcesInFlight).
 func spawnProjectSourceResolution(
 	sessionID string,
 	lastFailure string,
@@ -1188,16 +1197,16 @@ func spawnProjectSourceResolution(
 		projectSourceLabel,
 		updates,
 		0,
+		lastFailure,
 		func(ctx context.Context) (core.ProjectSourceIdentity, error) {
 			return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.ProjectSourceIdentity, error) {
 				return daemonClient.SessionProjectSource(ctx, sessionID)
 			})
 		},
 		func(source core.ProjectSourceIdentity, err error) dashboardIoUpdate {
-			failure := lastFailure
-			logAttemptFailure(projectSourceLabel, jobReads, &failure, err, slog.String("session_id", reportedSessionID))
-			return dashboardIoUpdateProjectSource{sessionID: reportedSessionID, source: source, err: err, lastFailure: failure}
+			return dashboardIoUpdateProjectSource{sessionID: reportedSessionID, source: source, err: err}
 		},
+		slog.String("session_id", reportedSessionID),
 	)
 }
 
