@@ -334,3 +334,7 @@ func pushTree(dashboard *DashboardState, session *core.SessionRecord, listed map
 		pushTree(dashboard, child, listed, depth+1, report)
 	}
 }
+
+func cpuTabIdentity(groups []MachineReport) chat.ListIdentity {
+	return chat.ListKeysOf(groups, func(group MachineReport) string { return group.key })
+}

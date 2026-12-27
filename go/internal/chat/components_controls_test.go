@@ -213,7 +213,7 @@ func TestScrollingTabsHitTheDrawnLabelAndIgnoreSeparator(t *testing.T) {
 	terminal := newComponentTerminal(10, 1)
 	terminal.draw(func(frame *Frame) {
 		form.BeginFrame()
-		TabStripRender(frame, uv.Rect(0, 0, 10, 1), []string{"Long first", "界", "Last"}, 2, &form, 1)
+		TabStripRender(frame, uv.Rect(0, 0, 10, 1), []string{"Long first", "界", "Last"}, 2, "", &form, 1)
 		form.EndFrame(1)
 	})
 	if got := terminal.symbol(3, 0); got != "界" {
@@ -296,6 +296,7 @@ func comboboxGoldenBuffer(
 			value,
 			options,
 			selected,
+			"",
 			expanded,
 			true,
 			" choices ",

@@ -340,10 +340,10 @@ func TestEffortChoicesFollowTheSelectedModel(t *testing.T) {
 	dialog.updateChoices(&config, &catalog, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
 	dialog.review.Reviewers = reviewTestSuggested(t, dialog)
 	dialog.updateChoices(&config, &catalog, map[string]struct{}{}, core.DaemonCapabilityKeys(&config))
-	if values, _ := dialog.choices(ReviewSettingsFocusEffort(0)); !slices.Equal(values, []string{"Default", "xhigh"}) {
+	if values, _, _ := dialog.choices(ReviewSettingsFocusEffort(0)); !slices.Equal(values, []string{"Default", "xhigh"}) {
 		t.Fatalf("first reviewer efforts = %v", values)
 	}
-	if values, _ := dialog.choices(ReviewSettingsFocusEffort(1)); !slices.Equal(values, []string{"Default", "medium"}) {
+	if values, _, _ := dialog.choices(ReviewSettingsFocusEffort(1)); !slices.Equal(values, []string{"Default", "medium"}) {
 		t.Fatalf("second reviewer efforts = %v", values)
 	}
 }

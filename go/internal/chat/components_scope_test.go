@@ -76,6 +76,7 @@ func TestDifferentRowsExpiredClicksAndNavigationDoNotActivate(t *testing.T) {
 }
 
 func TestReplacedRowsIgnoreClicksUntilTheyAreDrawn(t *testing.T) {
+	checkReplacedControlItems(t, false)
 	replacement := ListKeys("delta", "epsilon", "zeta")
 	now := time.Now()
 	for _, gesture := range []struct {
@@ -117,6 +118,7 @@ func TestReplacedRowsIgnoreClicksUntilTheyAreDrawn(t *testing.T) {
 }
 
 func TestAGestureBegunOnOtherRowsNeverCompletesOnTheRedrawnOnes(t *testing.T) {
+	checkReplacedControlItems(t, true)
 	replacement := ListKeys("delta", "epsilon", "zeta")
 	now := time.Now()
 	// A press on the old rows, released after a frame that draws new ones
@@ -852,6 +854,61 @@ func TestEnterWaitsForADisabledButtonOnlyUntilFocusMoves(t *testing.T) {
 			}
 			draw(&form, true)
 			requireAction(t, enter(&form), test.want)
+		})
+	}
+}
+
+// checkReplacedControlItems exercises the same replacement gestures on buttons,
+// tab spans and both kinds of popup, with or without a redraw during the press.
+func checkReplacedControlItems(t *testing.T, redrawDuringPress bool) {
+	t.Helper()
+	for _, tc := range []struct {
+		name string
+		kind func(ListIdentity) ControlKind
+	}{
+		{"Button", func(id ListIdentity) ControlKind { return ControlKindButton{Identity: id} }},
+		{"Tabs", func(id ListIdentity) ControlKind { return ControlKindTabs{Len: 2, Identity: id} }},
+		{"ComboBox", func(id ListIdentity) ControlKind { return ControlKindComboBox{Len: 2, Expanded: true, Identity: id} }},
+		{"PathField", func(id ListIdentity) ControlKind { return ControlKindPathField{Len: 2, Expanded: true, Identity: id} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			form := NewForm[uint8]()
+			draw := func(id ListIdentity) {
+				form.BeginFrame()
+				kind := tc.kind(id)
+				switch kind.(type) {
+				case ControlKindComboBox:
+					form.core.registerCombobox(uint8(1), kind, uv.Rect(0, 0, 2, 1), true, uv.Rect(0, 1, 2, 2), []*int{intPtr(1), intPtr(0)})
+				case ControlKindPathField:
+					form.core.registerWithCursorMap(uint8(1), kind, uv.Rect(0, 0, 2, 1), true, nil)
+					form.core.registerPopup(uint8(1), uv.Rect(0, 1, 2, 2), []*int{intPtr(1), intPtr(0)})
+				case ControlKindTabs:
+					form.RegisterColumns(1, uv.Rect(0, 1, 2, 1), 0, id, [][2]int{{0, 1}, {1, 2}}, true)
+				default:
+					form.Register(1, kind, uv.Rect(0, 1, 2, 1), true)
+				}
+				form.EndFrame(1)
+			}
+			now := time.Now()
+			draw(ListKeys("a", "b"))
+			next := ListKeys("b", "a")
+			if redrawDuringPress {
+				form.HandleAt(formMouseDown(1, 1), now)
+				draw(next)
+				requireAction(t, form.HandleAt(formMouseUp(1, 1), now).Action, nil)
+			} else {
+				form.BeginUpdate()
+				form.Declare(1, tc.kind(next))
+				form.EndFrame(1)
+				if form.Contains(1, 1) {
+					t.Fatal("old hitbox survived replacement")
+				}
+				requireAction(t, clickAt(&form, 1, now), nil)
+				draw(next)
+			}
+			if clickAt(&form, 1, now.Add(time.Second)) == nil {
+				t.Fatal("redrawn item did not respond")
+			}
 		})
 	}
 }

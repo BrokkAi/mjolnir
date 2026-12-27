@@ -242,6 +242,11 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		text := client.FailureText(err)
 		result = &SessionUsageResult{Error: &text}
 	} else {
+		if usageHourIdentity(dialog.hours) != usageHourIdentity(report.Hours) {
+			dialog.hourGeometry = uv.Rectangle{}
+			dialog.hourPress = nil
+			dialog.hourDragPreview = nil
+		}
 		dialog.hours = slices.Clone(report.Hours)
 		graphHours := map[int64]struct{}{}
 		for _, hour := range report.Hours {
@@ -265,7 +270,14 @@ func (d *DashboardState) ApplySessionUsageResult(generation uint64, report core.
 		if cursor < 0 {
 			cursor = max(len(visibleHours)-1, 0)
 		}
-		dialog.form.SetSelected(UsageControlHours, cursor)
+		// Declare the chart only while the last frame drew it, so a refresh
+		// never brings back a chart the compact layout leaves out.
+		if dialog.form.IsEnabled(UsageControlHours) {
+			kind := chat.ControlKindTabs{Len: len(visibleHours), Selected: cursor, Identity: usageHourIdentity(visibleHours)}
+			dialog.form.DeclareWithEnabled(UsageControlHours, kind, len(visibleHours) > 0)
+		} else {
+			dialog.form.SetSelected(UsageControlHours, cursor)
+		}
 		profiles := map[string]struct{}{}
 		for _, profile := range report.Profiles {
 			profiles[profile] = struct{}{}
@@ -1870,6 +1882,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 		value := dialog.filterValue(filter.control)
 		selected := dialog.combo.Selection(filter.control, usageFilterIndex(options, value))
 		form.Declare(filter.control, chat.ControlKindComboBox{
+			Identity: chat.ListKeys(options...),
 			Len:      len(options),
 			Selected: selected,
 			Expanded: expanded,
@@ -2062,6 +2075,7 @@ func sessionUsageReportRender(frame *chat.Frame, area uv.Rectangle, dialog *Sess
 			filter.value,
 			options,
 			filter.selected,
+			chat.ListKeys(filter.options...),
 			filter.expanded,
 			true,
 			filter.label,
@@ -2266,6 +2280,10 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 	pitch := max(available/max(len(dialog.hours), 1), 1)
 	shown := min(len(dialog.hours), available/pitch)
 	hidden := len(dialog.hours) - shown
+	if hidden != dialog.hiddenHours {
+		dialog.hourPress = nil
+		dialog.hourDragPreview = nil
+	}
 	dialog.hiddenHours = hidden
 	hours := dialog.hours[hidden:]
 	highlighted := dialog.hourDragPreview
@@ -2394,6 +2412,7 @@ func renderHourChart(frame *chat.Frame, area uv.Rectangle, dialog *SessionUsageD
 		UsageControlHours,
 		uv.Rect(area.Min.X+gutter, area.Min.Y, shown*pitch, area.Dy()),
 		cursor,
+		usageHourIdentity(hours),
 		columns,
 		shown > 0,
 	)
@@ -2412,4 +2431,8 @@ func (d *SessionUsageDialog) changesKind() chat.ControlKindChoiceList {
 			return fmt.Sprintf("%d:%d", c.ID, c.ChangedAtMs)
 		}),
 	}
+}
+
+func usageHourIdentity(hours []core.HourlyUsage) chat.ListIdentity {
+	return chat.ListKeysOf(hours, func(h core.HourlyUsage) string { return strconv.FormatInt(h.StartMs, 10) })
 }

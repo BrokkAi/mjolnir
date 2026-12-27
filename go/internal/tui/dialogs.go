@@ -1645,6 +1645,7 @@ func (d *DashboardState) handleNoticeLogEvent(event tea.Msg, dialog NoticeLogDia
 func (d *DashboardState) handleSessionCpuReportEvent(event tea.Msg, dialog SessionCpuReportDialog) DashboardAction {
 	groups := reportGroups(d, dialog.metric)
 	groupIndex, hasGroup := reconcileSessionCpuReport(d, &dialog, groups)
+	dialog.form.DeclareWithEnabled(DialogControlSessionCpuReportTabs, chat.ControlKindTabs{Len: len(groups), Selected: groupIndex, Identity: cpuTabIdentity(groups)}, hasGroup)
 	if dialog.form.IsEnabled(DialogControlSessionCpuReportRows) {
 		var kind chat.ControlKindChoiceList
 		if hasGroup {

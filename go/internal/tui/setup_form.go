@@ -299,6 +299,7 @@ func (d *SetupDialog) prepare() {
 				kind = chat.ControlKindCheckbox{}
 			case SettingKindChoices:
 				kind = chat.ControlKindComboBox{
+					Identity: settingKind.identity(control.path),
 					Len:      len(settingKind.values),
 					Selected: d.combo.Selection(control.id, d.choicePosition(control.path, settingKind.values)),
 					Expanded: d.combo.IsOpen(control.id),
@@ -642,4 +643,8 @@ func fieldInput(path []string, text string) EditorInput {
 
 func (s *SearchState) identity() chat.ListIdentity {
 	return chat.ListKeysOf(s.matches, func(i int) string { return fmt.Sprint(i) })
+}
+
+func (choices SettingKindChoices) identity(path []string) chat.ListIdentity {
+	return chat.ListKeys(string(chat.ListKeys(path...)), string(chat.ListKeysOf(choices.values, func(value any) string { return fmt.Sprintf("%#v", value) })))
 }
