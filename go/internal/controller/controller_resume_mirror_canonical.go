@@ -258,7 +258,11 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 	// its settlement counts even when the projection stood at the cut; a
 	// shell command's does not. Where the store counts every event through
 	// its frontier (a page committed before revision 239), the frontier this
-	// restore computed bounds it, as it did before.
+	// restore computed bounds it, as it did before. A prompt the worker had
+	// started at the cut counts too: a live worker claims it and sends it to
+	// the harness without journaling the claim, so no event after the cut
+	// need show it. A checkpoint-only worker, which can prove its prompt was
+	// never sent, captures it as the head of the queue instead.
 	harnessTouch := cut.harnessTouch
 	if observation != nil {
 		settlements = append(settlements, observation)
@@ -270,7 +274,7 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		}
 		projection, harnessTouch = settled, touch
 	}
-	evidenceDowngraded := min(harnessTouch, originalFrontier) > fields.Ordinal
+	evidenceDowngraded := fields.ActivePromptID != nil || min(harnessTouch, originalFrontier) > fields.Ordinal
 	canonical, err := transcript.CanonicalSessionFromMaterializedOwned(projection)
 	if err != nil {
 		return MirrorCanonical{}, err
