@@ -273,6 +273,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     return latest;
   }, [options, seenActivity, sessions]);
 
+  // Projects this form created, as the daemon saved them. A catalog read
+  // that started before a create answers without it, so they are kept apart.
+  const [createdProjects, setCreatedProjects] = useState<SavedProject[]>([]);
+
   const bundleChoices = useMemo<BundleChoice[]>(() => {
     const choices = new Map<string, BundleChoice>();
     for (const bundle of options?.bundles ?? []) {
@@ -283,7 +287,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         search: [bundle.primary_repository, ...bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
       });
     }
-    for (const project of projects?.projects ?? []) {
+    for (const project of [...createdProjects, ...(projects?.projects ?? [])]) {
       const existing = choices.get(project.bundle_id);
       choices.set(project.bundle_id, {
         id: project.bundle_id,
@@ -300,7 +304,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       rank(a.id) - rank(b.id) ||
       (bundleActivity.get(b.id) ?? 0) - (bundleActivity.get(a.id) ?? 0) ||
       a.label.localeCompare(b.label));
-  }, [options, projects, bundleActivity]);
+  }, [options, projects, createdProjects, bundleActivity]);
   const selectedBundle = bundleChoices.find(bundle => bundle.id === bundleId);
 
   const picker = useProfilePicker(options?.profiles ?? EMPTY_PROFILES, profileId, setProfileId, targetId,
@@ -636,50 +640,21 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   /* Project actions                                                         */
   /* ---------------------------------------------------------------------- */
 
-  // Advances when this form changes the project lists or starts a refresh.
-  // A refresh applies its answer only while it is still the latest change:
-  // an earlier one read the lists without the later change.
-  const catalogVersion = useRef(0);
-  // The version of the refresh still waiting for its answer, or 0.
-  const activeRefreshVersion = useRef(0);
-
-  useEffect(() => () => {
-    catalogVersion.current += 1;
-    activeRefreshVersion.current = 0;
-  }, []);
-
   const refreshCatalogs = useCallback(async () => {
-    const version = ++catalogVersion.current;
-    activeRefreshVersion.current = version;
     try {
       const [launch, catalog] = await Promise.all([getLaunchOptions(), getProjects()]);
-      if (catalogVersion.current !== version) return;
-      activeRefreshVersion.current = 0;
       setOptions(launch);
       setProjects(catalog);
-      setProjectError('');
     } catch (error) {
-      if (catalogVersion.current !== version) return;
-      activeRefreshVersion.current = 0;
       setProjectError(describe(error));
     }
   }, []);
-
-  // Records a change this form made to the project lists. A refresh still
-  // waiting read the lists without it, so a new one replaces it: the person
-  // asked for a refresh, and the store already holds the change.
-  const invalidateCatalog = useCallback(() => {
-    const refreshSuperseded = activeRefreshVersion.current !== 0 && activeRefreshVersion.current === catalogVersion.current;
-    catalogVersion.current += 1;
-    if (refreshSuperseded) void refreshCatalogs();
-  }, [refreshCatalogs]);
 
   const handleDeleteBundle = useCallback(
     async (id: string) => {
       setProjectError('');
       try {
         await deleteBundle(id);
-        invalidateCatalog();
         setOptions(current =>
           current ? { ...current, bundles: current.bundles.filter(bundle => bundle.id !== id) } : current,
         );
@@ -688,25 +663,18 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
             ? { ...current, projects: current.projects.filter(project => project.bundle_id !== id) }
             : current,
         );
+        setCreatedProjects(current => current.filter(project => project.bundle_id !== id));
         if (bundleId === id) setBundleId('');
       } catch (error) {
         setProjectError(describe(error));
       }
     },
-    [bundleId, invalidateCatalog],
+    [bundleId],
   );
 
-  const addSavedProject = useCallback((saved: SavedProject) => {
-    invalidateCatalog();
-    setProjects(current =>
-      current
-        ? {
-            ...current,
-            projects: [saved, ...current.projects.filter(project => project.bundle_id !== saved.bundle_id)],
-          }
-        : current,
-    );
-  }, [invalidateCatalog]);
+  const addCreatedProject = useCallback((created: SavedProject) => {
+    setCreatedProjects(current => [...current.filter(project => project.bundle_id !== created.bundle_id), created]);
+  }, []);
 
   // The choices that decide where the repository goes are locked until GitHub
   // answers, so the answer always fits them.
@@ -717,7 +685,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       const created = await createProject(request);
       setNewRepositoryOpen(false);
       if (created.project) {
-        addSavedProject(created.project);
+        addCreatedProject(created.project);
         setBundleId(created.project.bundle_id);
       } else if (created.directory) {
         // What was found out about the folder was about an empty one.
@@ -738,7 +706,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     } finally {
       setCreatingProject(false);
     }
-  }, [addSavedProject, pushToast, runPreflight, setDirectory]);
+  }, [addCreatedProject, pushToast, runPreflight, setDirectory]);
 
   const handleCreateBundle = useCallback(async () => {
     const sources = newSource
@@ -757,7 +725,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       const request: CreateBundleRequest = sources.length === 1 ? { source: sources[0] } : { sources };
       const result = await createBundle(request);
       if (result.notice) pushToast('info', result.notice);
-      addSavedProject(result.project);
+      addCreatedProject(result.project);
       setBundleId(result.bundle_id);
       setNewSource('');
     } catch (error) {
@@ -765,7 +733,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     } finally {
       setCreatingBundle(false);
     }
-  }, [newSource, addSavedProject, pushToast]);
+  }, [newSource, addCreatedProject, pushToast]);
 
   const runDiscovery = useCallback(async (path: string) => {
     const directory = path.trim();
