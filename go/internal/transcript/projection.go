@@ -501,6 +501,10 @@ func ProjectRelayEventIndexed(current *core.MaterializedSession, index *Projecti
 		// list, and its title, until the agent does more than answer.
 		mutation.LastActivityAtMs, mutation.LastMessageAtMs, mutation.SessionTitle = nil, nil, nil
 	}
+	mutation.OutsideHarness = outsideHarness(event.Observation)
+	if started, ok := event.Observation.(core.RelayObservationCommandStarted); ok {
+		mutation.StartedCommandID = started.CommandID
+	}
 	mutation.APIEvents = apiEventsDerive(current, index, event, &mutation)
 	for _, apiEvent := range mutation.APIEvents {
 		if ended, ok := apiEvent.(core.ApiEventDataCommandEnded); ok && ended.Result.AcceptedOrdinal != nil {
@@ -510,6 +514,74 @@ func ProjectRelayEventIndexed(current *core.MaterializedSession, index *Projecti
 		}
 	}
 	return ProjectedRelayEvent{Mutation: mutation}, nil
+}
+
+// outsideHarness is whether an event reports only work that runs outside the
+// harness, so it cannot have reached the native session: a user shell
+// command's lifecycle. Every other event may have, or comes from the harness
+// itself, and a mirror restore that finds one after its cut cannot trust the
+// cut's evidence that the native session was never used. When unsure, the
+// answer is false.
+func outsideHarness(observation core.RelayObservation) bool {
+	switch observation := observation.(type) {
+	case core.RelayObservationCommandQueued:
+		return core.RelayCommandKindRunsOutsideHarness(core.RelayCommandKindOf(observation.Command))
+	case core.RelayObservationCommandStarted:
+		// The event names no kind: the projection page looks up the kind
+		// the command was accepted with (StartedCommandID).
+		return false
+	case core.RelayObservationUserShellOutput:
+		return true
+	case core.RelayObservationCommandCompleted:
+		switch observation.Outcome.(type) {
+		case core.RelayCommandOutcomeUserShell, core.RelayCommandOutcomeUserShellCancelled:
+			return true
+		default:
+			return false
+		}
+	case core.RelayObservationCommandRejected:
+		return core.RelayCommandKindRunsOutsideHarness(observation.Command)
+	case core.RelayObservationCommandInterrupted:
+		return core.RelayCommandKindRunsOutsideHarness(observation.Command)
+	case core.RelayObservationQuestionTargetUpdated,
+		core.RelayObservationQuestionLocatorFinished,
+		core.RelayObservationManagedSubagentConfigured,
+		core.RelayObservationWorkLivenessChanged,
+		core.RelayObservationHandbackCheckStarted,
+		core.RelayObservationTurnAssessmentUpdated,
+		core.RelayObservationSteeringUnconfirmed,
+		core.RelayObservationNativeAgent,
+		core.RelayObservationAgentInitialized,
+		core.RelayObservationSessionOpened,
+		core.RelayObservationSessionConfigured,
+		core.RelayObservationSessionModesConfigured,
+		core.RelayObservationSessionUpdate,
+		core.RelayObservationPermissionAutoApproved,
+		core.RelayObservationElicitationRequested,
+		core.RelayObservationGuardianReviewed,
+		core.RelayObservationElicitationResolved,
+		core.RelayObservationElicitationsCleared,
+		core.RelayObservationRetryAssessmentStarted,
+		core.RelayObservationRetryAssessmentResolved,
+		core.RelayObservationConfigurationRetired,
+		core.RelayObservationConfigurationUpdated,
+		core.RelayObservationCheckpointReady,
+		core.RelayObservationSessionFault,
+		core.RelayObservationWarning,
+		core.RelayObservationSessionRestarted,
+		core.RelayObservationTerminalOutput,
+		core.RelayObservationNotice,
+		core.RelayObservationMailboxHookLeaseCreated,
+		core.RelayObservationMailboxHookLeaseReturned,
+		core.RelayObservationMailboxEventsDelivered,
+		core.RelayObservationFinishedKeysRetired,
+		core.RelayObservationHarnessTurnStarted,
+		core.RelayObservationHarnessTurnSettled,
+		core.RelayObservationClosing,
+		core.RelayObservationClosed:
+		return false
+	}
+	return false
 }
 
 // ApplyCommittedProjectionEvent applies a mutation to the actor's sole

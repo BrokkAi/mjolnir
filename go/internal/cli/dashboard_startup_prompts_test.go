@@ -10,9 +10,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -23,8 +24,10 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -654,6 +657,7 @@ func TestTransportBeforeAdmissionRetriesTheSamePayloadBeforeRecallCanRun(t *test
 // A startup prompt whose admission keeps failing is tried again without end,
 // so a failure is logged at WARN only when it differs from the attempt
 // before it; a repeat is logged at DEBUG. Each prompt keeps its own record.
+// A daemon handoff, which is expected, is never logged above DEBUG.
 func TestARetriedStartupPromptWarnsOnlyWhenItsFailureChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var output bytes.Buffer
@@ -677,8 +681,11 @@ func TestARetriedStartupPromptWarnsOnlyWhenItsFailureChanges(t *testing.T) {
 				t.Fatalf("%s: %d attempts, want %d", id, attempt, len(failures)+1)
 			}
 		}
+		handoffCode := "daemon_handoff"
+		handoff := &client.HttpApiError{Status: http.StatusServiceUnavailable, Code: &handoffCode, Message: "the daemon is being replaced"}
 		admit("first", refused, refused, restarting, refused)
 		admit("second", refused)
+		admit("third", handoff, handoff, refused)
 		var got []string
 		for line := range strings.Lines(output.String()) {
 			_, logged, _ := strings.Cut(line, "level=")
@@ -690,6 +697,9 @@ func TestARetriedStartupPromptWarnsOnlyWhenItsFailureChanges(t *testing.T) {
 			`WARN msg="dashboard save was not confirmed; retrying" operation=first error="daemon restarting"`,
 			`WARN msg="dashboard save was not confirmed; retrying" operation=first error="connection refused"`,
 			`WARN msg="dashboard save was not confirmed; retrying" operation=second error="connection refused"`,
+			`DEBUG msg="dashboard operation was refused during a daemon handoff" operation=third error="HTTP 503 Service Unavailable: the daemon is being replaced"`,
+			`DEBUG msg="dashboard operation was refused during a daemon handoff" operation=third error="HTTP 503 Service Unavailable: the daemon is being replaced"`,
+			`WARN msg="dashboard save was not confirmed; retrying" operation=third error="connection refused"`,
 		}
 		if !slices.Equal(got, want) {
 			t.Fatalf("logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -698,19 +708,69 @@ func TestARetriedStartupPromptWarnsOnlyWhenItsFailureChanges(t *testing.T) {
 }
 
 // A session's startup prompt outcomes are checked again after every failed
-// check, without end, so each failed check is logged once, by the dashboard
-// that keeps the session's previous failure: at WARN when it differs from
-// the check before it in that session, and at DEBUG when it repeats it. A
-// success makes the next failure warn again. A cancellation, a refusal and a
-// daemon handoff are levelled as logJobFailure levels any read.
+// check, without end, so each failed check is logged once, with its
+// session, by its job, against the session's previous failure, which the
+// dashboard keeps: at WARN when it differs from the check before it in that
+// session, and at DEBUG when it repeats it. A success makes the next
+// failure warn again. A check is logged before the dashboard takes its
+// answer, so one whose answer a stopped dashboard never takes is logged
+// too.
 func TestAFailedStartupPromptOutcomeCheckWarnsOnlyWhenItsFailureChanges(t *testing.T) {
-	if rerunWithoutDaemon(t, "MJ_TEST_OUTCOME_CHECK_CHILD") {
+	if rerunInIsolatedChild(t, "MJ_TEST_OUTCOME_CHECK_CHILD") {
 		return
 	}
-	var output bytes.Buffer
+	// Checks log from their own goroutines, so the buffer has a lock.
+	var (
+		logMu  sync.Mutex
+		output bytes.Buffer
+	)
+	logged := func() string {
+		logMu.Lock()
+		defer logMu.Unlock()
+		return output.String()
+	}
 	original := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	slog.SetDefault(slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+		logMu.Lock()
+		defer logMu.Unlock()
+		return output.Write(p)
+	}), &slog.HandlerOptions{Level: slog.LevelDebug})))
 	defer slog.SetDefault(original)
+
+	guard, err := controller.ControllerStoreGuardAcquire()
+	check(t, err)
+	t.Cleanup(guard.Drop)
+	for _, id := range []string{"first", "second"} {
+		session := store.CheckpointTestSession(id)
+		check(t, store.SaveSessionTo(store.DatabasePath(), &session))
+	}
+	// The stand-in answers each check with the answer the step queued for
+	// it: a failure by name, an unknown session, or a success.
+	var (
+		mu      sync.Mutex
+		answers = map[string]string{}
+	)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		answer, ok := answers[r.URL.Path]
+		delete(answers, r.URL.Path)
+		mu.Unlock()
+		switch {
+		case !ok:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		case answer == "ok":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{}`))
+		case answer == "missing":
+			http.Error(w, "unknown session", http.StatusNotFound)
+		default:
+			http.Error(w, "failure "+answer, http.StatusConflict)
+		}
+	}))
+	t.Cleanup(api.Close)
+	serveMetadataControl(t, api.Listener)
+
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	c := dashboardContext{dashboard: actionsPopulatedDashboard(), dashboardIoTx: updates}
 	defer c.startupPrompts.release()
@@ -719,91 +779,92 @@ func TestAFailedStartupPromptOutcomeCheckWarnsOnlyWhenItsFailureChanges(t *testi
 		c.startupPrompts.insertPending(sessionID, "prompt", &trackedPromptWaiting{prompt: chat.StartupPrompt{CommandID: "prompt"}})
 		c.startupPrompts.polls[sessionID] = newOutcomePoll()
 	}
-	// check runs every session's query against the daemon that cannot be
-	// reached, as the dashboard's drain does once a query is due, and
-	// applies the answers in session order.
-	var unreachable error
-	check := func() {
-		for _, poll := range c.startupPrompts.polls {
-			poll.next = time.Time{}
+	// start runs session's check, and only that one, as the dashboard's
+	// drain does once it is due, with the daemon giving answer, and returns
+	// the check's update.
+	start := func(session, answer string) dashboardIoUpdate {
+		t.Helper()
+		mu.Lock()
+		answers["/api/v1/sessions/"+session+"/startup-prompts/outcomes"] = answer
+		mu.Unlock()
+		for id, poll := range c.startupPrompts.polls {
+			poll.next = time.Now().Add(time.Hour)
+			if id == session {
+				poll.next = time.Time{}
+			}
 		}
 		c.startupPrompts.poll(updates)
-		var answers []dashboardIoUpdateStartupPromptOutcomes
-		for range 2 {
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-			update, ok := updates.Recv(ctx)
-			cancel()
-			if !ok {
-				t.Fatalf("an outcome query did not answer: %s", output.String())
-			}
-			answer := update.(dashboardIoUpdateStartupPromptOutcomes)
-			if answer.err == nil || (unreachable != nil && answer.err.Error() != unreachable.Error()) {
-				t.Fatalf("an unreachable daemon answered %v, want %v", answer.err, unreachable)
-			}
-			unreachable = answer.err
-			answers = append(answers, answer)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		update, ok := updates.Recv(ctx)
+		if !ok {
+			t.Fatalf("the check of %s did not answer: %s", session, logged())
 		}
-		slices.SortFunc(answers, func(a, b dashboardIoUpdateStartupPromptOutcomes) int {
-			return strings.Compare(a.sessionID, b.sessionID)
-		})
-		for _, answer := range answers {
-			c.applyDashboardIoUpdate(answer)
-		}
+		return update
 	}
-	answer := func(sessionID string, err error) {
-		c.applyDashboardIoUpdate(dashboardIoUpdateStartupPromptOutcomes{sessionID: sessionID, err: err})
+	read := func(session, answer string) {
+		t.Helper()
+		c.applyDashboardIoUpdate(start(session, answer))
 	}
-	handoff := "daemon_handoff"
-	restarting := errors.New("daemon restarting")
 
-	check()
-	check()
-	answer("first", restarting)
-	answer("first", unreachable)
-	answer("first", unreachable)
-	answer("first", nil)
-	answer("first", unreachable)
-	answer("second", unreachable)
-	answer("first", core.OperationCancelled("outcome query cancelled"))
-	answer("first", unreachable)
-	answer("first", &client.HttpApiError{Status: http.StatusNotFound, Message: "unknown session"})
-	answer("first", &client.HttpApiError{Status: http.StatusNotFound, Message: "unknown session"})
-	answer("first", &client.HttpApiError{Status: http.StatusServiceUnavailable, Code: &handoff, Message: "the daemon is being replaced"})
-	answer("first", &client.HttpApiError{Status: http.StatusServiceUnavailable, Code: &handoff, Message: "the daemon is being replaced"})
+	read("first", "a")
+	read("second", "a")
+	read("first", "a")
+	read("second", "a")
+	read("first", "b")
+	read("first", "a")
+	read("first", "a")
+	read("first", "ok")
+	read("first", "a")
+	read("second", "a")
+	read("first", "missing")
+	read("first", "missing")
+	read("first", "a")
+	// The dashboard stops before it takes the answer of this check.
+	start("second", "b")
 
+	// Each logged line, shortened to its level, message, session and
+	// failure.
 	var got []string
-	for line := range strings.Lines(output.String()) {
-		if !strings.Contains(line, `operation="checking queued prompt outcomes"`) && !strings.Contains(line, "startup prompt outcomes") {
+	log := logged()
+	for line := range strings.Lines(log) {
+		if !strings.Contains(line, `operation="checking queued prompt outcomes"`) {
 			continue
 		}
-		_, logged, _ := strings.Cut(line, "level=")
-		logged = strings.ReplaceAll(logged, strconv.Quote(unreachable.Error()), "unreachable")
-		logged = strings.ReplaceAll(logged, unreachable.Error(), "unreachable")
-		got = append(got, strings.TrimSpace(logged))
+		level, _, _ := strings.Cut(strings.TrimPrefix(line[strings.Index(line, "level="):], "level="), " ")
+		_, message, _ := strings.Cut(line, `msg="`)
+		message, _, _ = strings.Cut(message, `"`)
+		_, session, _ := strings.Cut(line, "session_id=")
+		session, _, _ = strings.Cut(session, " ")
+		failure := "?"
+		for text, name := range map[string]string{"failure a": "a", "failure b": "b", "unknown session": "missing"} {
+			if strings.Contains(line, text) {
+				failure = name
+			}
+		}
+		got = append(got, fmt.Sprintf("%s %s: %s %s", level, message, session, failure))
 	}
 	const (
-		failed = `WARN msg="dashboard background operation failed" session_id=%s operation="checking queued prompt outcomes" error=%s`
-		again  = `DEBUG msg="dashboard background operation failed again; retrying" session_id=%s operation="checking queued prompt outcomes" error=%s`
+		failed = "WARN dashboard background operation failed: "
+		again  = "DEBUG dashboard background operation failed again; retrying: "
 	)
 	want := []string{
-		fmt.Sprintf(failed, "first", "unreachable"),
-		fmt.Sprintf(failed, "second", "unreachable"),
-		fmt.Sprintf(again, "first", "unreachable"),
-		fmt.Sprintf(again, "second", "unreachable"),
-		fmt.Sprintf(failed, "first", `"daemon restarting"`),
-		fmt.Sprintf(failed, "first", "unreachable"),
-		fmt.Sprintf(again, "first", "unreachable"),
-		fmt.Sprintf(failed, "first", "unreachable"),
-		fmt.Sprintf(again, "second", "unreachable"),
-		`DEBUG msg="dashboard background operation cancelled" session_id=first operation="checking queued prompt outcomes" error="outcome query cancelled"`,
-		fmt.Sprintf(failed, "first", "unreachable"),
-		fmt.Sprintf(failed, "first", `"HTTP 404 Not Found: unknown session"`),
-		fmt.Sprintf(again, "first", `"HTTP 404 Not Found: unknown session"`),
-		fmt.Sprintf(failed, "first", `"HTTP 503 Service Unavailable: the daemon is being replaced"`),
-		fmt.Sprintf(again, "first", `"HTTP 503 Service Unavailable: the daemon is being replaced"`),
+		failed + "first a",
+		failed + "second a",
+		again + "first a",
+		again + "second a",
+		failed + "first b",
+		failed + "first a",
+		again + "first a",
+		failed + "first a",
+		again + "second a",
+		failed + "first missing",
+		again + "first missing",
+		failed + "first a",
+		failed + "second b",
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		t.Fatalf("logged\n%s\nwant\n%s\nlog:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"), log)
 	}
 }
 

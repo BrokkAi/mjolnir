@@ -1590,15 +1590,14 @@ func TestMouseWheelScrollsTheHoveredPaneWithoutChangingFocus(t *testing.T) {
 	}
 }
 
-func sessionRowArea(t *testing.T, dashboard *DashboardState, index int) uv.Rectangle {
+// drawnRowArea is the hitbox of the session row drawn at position in the
+// last frame, whichever session it showed.
+func drawnRowArea(t *testing.T, dashboard *DashboardState, position int) uv.Rectangle {
 	t.Helper()
-	for _, row := range dashboard.sessionRowAreas {
-		if row.First == index {
-			return row.Second
-		}
+	if position >= len(dashboard.sessionRowAreas) {
+		t.Fatalf("row %d has a recorded hitbox", position)
 	}
-	t.Fatalf("row %d has a recorded hitbox", index)
-	return uv.Rectangle{}
+	return dashboard.sessionRowAreas[position].Second
 }
 
 func TestClicksOnDifferentRowsDoNotCountAsADoubleClick(t *testing.T) {
@@ -1607,8 +1606,8 @@ func TestClicksOnDifferentRowsDoNotCountAsADoubleClick(t *testing.T) {
 	terminal := newRatatuiTestTerminal(120, 40)
 	terminal.draw(func(frame *chat.Frame) { renderDashboardForTest(frame, dashboard) })
 
-	firstRow := sessionRowArea(t, dashboard, 0)
-	secondRow := sessionRowArea(t, dashboard, 1)
+	firstRow := drawnRowArea(t, dashboard, 0)
+	secondRow := drawnRowArea(t, dashboard, 1)
 
 	requireDashboardAction(t, dashboard.HandleMouse(mouseAtRow(leftButtonDown, firstRow, 0)), DashboardActionNone{})
 
@@ -1617,6 +1616,179 @@ func TestClicksOnDifferentRowsDoNotCountAsADoubleClick(t *testing.T) {
 	requireDashboardAction(t, dashboard.HandleMouse(mouseAtRow(leftButtonDown, secondRow, 0)), DashboardActionNone{})
 	if index := selectedVisibleIndexOr(dashboard, 0); index != 1 {
 		t.Fatalf("the second click's row is selected: %d", index)
+	}
+}
+
+// listedSessionIDs is the Sessions list's order now.
+func listedSessionIDs(dashboard *DashboardState) []string {
+	var ids []string
+	for _, session := range dashboard.orderedSessions() {
+		ids = append(ids, session.ID)
+	}
+	return ids
+}
+
+// updateSessions publishes a state update the way the daemon does: the
+// records, then the verdicts that list them.
+func updateSessions(dashboard *DashboardState, update func(state *core.StateState)) {
+	refreshed := *dashboard.state.Get()
+	update(&refreshed)
+	dashboard.SetState(refreshed)
+	publishFixtureVerdicts(dashboard)
+}
+
+// earlierSession is a running session created before every
+// liveSessionsState session, so the list puts it above them.
+func earlierSession(id string) core.SessionRecord {
+	session := stoppedSession()
+	session.ID = id
+	session.State = core.SessionStateRunning
+	session.CreatedAt = "2026-08-08T00:00:00Z"
+	return session
+}
+
+// A click acts on the session whose row was drawn under the pointer, even
+// when an update between that frame and the click moved the rows.
+func TestARowClickSelectsTheSessionDrawnUnderThePointer(t *testing.T) {
+	updates := []struct {
+		name   string
+		update func(state *core.StateState)
+	}{
+		{"a session inserted above", func(state *core.StateState) {
+			session := earlierSession("inserted")
+			state.Sessions.Insert(session.ID, session)
+		}},
+		{"the row above removed", func(state *core.StateState) {
+			state.Sessions.Remove("session-0")
+		}},
+		{"the list reordered", func(state *core.StateState) {
+			session, _ := state.Sessions.Get("session-2")
+			session.CreatedAt = "2026-08-08T00:00:00Z"
+			state.Sessions.Insert(session.ID, session)
+		}},
+	}
+	for _, test := range updates {
+		t.Run(test.name, func(t *testing.T) {
+			dashboard := dashboardWithConversations(3)
+			stopClickClock(dashboard)
+			dashboard.SelectActiveSession("session-0")
+			terminal := newRatatuiTestTerminal(120, 40)
+			terminal.draw(func(frame *chat.Frame) { renderDashboardForTest(frame, dashboard) })
+			drawnIDs := listedSessionIDs(dashboard)
+			clicked := drawnIDs[1]
+			row := drawnRowArea(t, dashboard, 1)
+
+			updateSessions(dashboard, test.update)
+			if now := listedSessionIDs(dashboard); slices.Index(now, clicked) == 1 {
+				t.Fatalf("the update left %s in row 1: %v", clicked, now)
+			}
+
+			requireDashboardAction(t, dashboard.HandleMouse(mouseAtRow(leftButtonDown, row, 0)), DashboardActionNone{})
+			if selected, _ := dashboard.SelectedSessionID(); selected != clicked {
+				t.Fatalf("selected %q, want the clicked %q (drawn %v, now %v)", selected, clicked, drawnIDs, listedSessionIDs(dashboard))
+			}
+		})
+	}
+}
+
+// A click on the row of a session that left the list since the frame
+// selects nothing, and a second click there is not a double click.
+func TestAClickOnARemovedSessionsRowSelectsNothing(t *testing.T) {
+	dashboard := dashboardWithConversations(3)
+	stopClickClock(dashboard)
+	dashboard.SelectActiveSession("session-2")
+	terminal := newRatatuiTestTerminal(120, 40)
+	terminal.draw(func(frame *chat.Frame) { renderDashboardForTest(frame, dashboard) })
+	row := drawnRowArea(t, dashboard, 0)
+	if drawn := listedSessionIDs(dashboard)[0]; drawn != "session-0" {
+		t.Fatalf("row 0 shows %q", drawn)
+	}
+
+	updateSessions(dashboard, func(state *core.StateState) { state.Sessions.Remove("session-0") })
+
+	for click := range 2 {
+		requireDashboardAction(t, dashboard.HandleMouse(mouseAtRow(leftButtonDown, row, 0)), DashboardActionNone{}, "click", click)
+		if selected, _ := dashboard.SelectedSessionID(); selected != "session-2" {
+			t.Fatalf("click %d selected %q, want the selection kept on session-2", click, selected)
+		}
+	}
+}
+
+// A double click needs both clicks on the same session, wherever its row is
+// when the second click lands.
+func TestADoubleClickOpensOnlyASessionClickedTwice(t *testing.T) {
+	cases := []struct {
+		name string
+		// update runs between the clicks.
+		update func(state *core.StateState)
+		// redraw draws a frame after the update, so the second click hits
+		// the row now in the first click's place.
+		redraw bool
+		// opens is the session the second click opens; empty for none.
+		opens string
+	}{
+		{name: "the first session removed, second click before a frame", update: func(state *core.StateState) {
+			state.Sessions.Remove("session-0")
+		}},
+		{name: "the first session removed, second click after a frame", redraw: true, update: func(state *core.StateState) {
+			state.Sessions.Remove("session-0")
+		}},
+		{name: "a session inserted above, second click before a frame", opens: "session-0", update: func(state *core.StateState) {
+			session := earlierSession("inserted")
+			state.Sessions.Insert(session.ID, session)
+		}},
+		{name: "a session inserted above, second click after a frame", redraw: true, update: func(state *core.StateState) {
+			session := earlierSession("inserted")
+			state.Sessions.Insert(session.ID, session)
+		}},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			dashboard := dashboardWithConversations(3)
+			stopClickClock(dashboard)
+			terminal := newRatatuiTestTerminal(120, 40)
+			terminal.draw(func(frame *chat.Frame) { renderDashboardForTest(frame, dashboard) })
+			if drawn := listedSessionIDs(dashboard)[0]; drawn != "session-0" {
+				t.Fatalf("row 0 shows %q", drawn)
+			}
+			requireDashboardAction(t, dashboard.HandleMouse(mouseAtRow(leftButtonDown, drawnRowArea(t, dashboard, 0), 0)), DashboardActionNone{})
+
+			updateSessions(dashboard, test.update)
+			if test.redraw {
+				terminal.draw(func(frame *chat.Frame) { renderDashboardForTest(frame, dashboard) })
+			}
+
+			action := dashboard.HandleMouse(mouseAtRow(leftButtonDown, drawnRowArea(t, dashboard, 0), 0))
+			if test.opens == "" {
+				requireDashboardAction(t, action, DashboardActionNone{}, "a second click on another session's row opened it")
+				return
+			}
+			requireDashboardAction(t, action, DashboardAction(DashboardActionOpen{SessionID: test.opens}))
+		})
+	}
+}
+
+// A press on one row's menu button, then a frame that draws another session
+// under the pointer, must not open that session's menu on release.
+func TestARowMenuReleaseAfterTheRowsMovedOpensNoOtherSessionsMenu(t *testing.T) {
+	dashboard := dashboardWithConversations(3)
+	surfaceControlsDraw(dashboard, 120, 40)
+	row := drawnRowArea(t, dashboard, 0)
+	button := uv.Pos(row.Max.X-2, row.Min.Y)
+	dashboard.HandleMouse(mouseAt(surfaceControlsLeftDown, button))
+
+	updateSessions(dashboard, func(state *core.StateState) {
+		session := earlierSession("inserted")
+		state.Sessions.Insert(session.ID, session)
+	})
+	surfaceControlsDraw(dashboard, 120, 40)
+	if listedSessionIDs(dashboard)[0] != "inserted" {
+		t.Fatalf("row 0 shows %v", listedSessionIDs(dashboard))
+	}
+
+	dashboard.HandleMouse(mouseAt(surfaceControlsLeftUp, button))
+	if _, ok := dashboard.mode.(ModePalette); ok {
+		t.Fatal("a release over the inserted session's button opened a session menu")
 	}
 }
 

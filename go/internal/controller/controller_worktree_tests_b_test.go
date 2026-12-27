@@ -708,6 +708,47 @@ func hiddenNestedSubmoduleWorkIsNotClean(t *testing.T, target core.ManagedWorktr
 	}
 }
 
+// A managed worktree is inside its source repository, so Git run in a plain
+// folder in its place answers for the source repository. Neither the dirty check
+// nor removal may take that answer for the checkout's: the user's files in the
+// folder are neither counted as clean nor deleted (#3360).
+func TestAFolderInPlaceOfAManagedWorktreeIsNeitherCleanNorRemoved(t *testing.T) {
+	for _, state := range []string{"clean source", "dirty source", "bare repository in the folder"} {
+		t.Run(state, func(t *testing.T) {
+			repository := CommittedRepository(t)
+			worktree := core.ManagedWorktree{
+				Kind:                   core.ManagedCheckoutKindWorktree,
+				SourceProjectDirectory: repository,
+				SourceRepository:       repository,
+				WorktreeRoot:           filepath.Join(repository, ".mj/worktrees/replaced"),
+				Branch:                 "mj/replaced",
+				Target:                 core.ManagedWorktreeTargetLocal{},
+			}
+			requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+			requireNoError(t, os.RemoveAll(worktree.WorktreeRoot))
+			requireNoError(t, os.Mkdir(worktree.WorktreeRoot, 0o777))
+			userFile := filepath.Join(worktree.WorktreeRoot, "notes.txt")
+			requireNoError(t, os.WriteFile(userFile, []byte("mine\n"), 0o666))
+			switch state {
+			case "dirty source":
+				requireNoError(t, os.WriteFile(filepath.Join(repository, "unsaved.txt"), []byte("unsaved\n"), 0o666))
+			case "bare repository in the folder":
+				store.TestGit(worktree.WorktreeRoot, []string{"init", "--quiet"})
+				store.TestGit(worktree.WorktreeRoot, []string{"config", "core.bare", "true"})
+			}
+			if dirty, err := managedWorktreeCheckoutIsDirty(core.ProcessExecutor{}, &worktree); err == nil {
+				t.Fatalf("dirty = %t, want an error", dirty)
+			}
+			if _, err := removeManagedWorktreeCheckout(core.ProcessExecutor{}, &worktree); err == nil {
+				t.Fatal("removal succeeded, want an error")
+			}
+			if contents, err := os.ReadFile(userFile); err != nil || string(contents) != "mine\n" {
+				t.Fatalf("the user's file = %q, %v", contents, err)
+			}
+		})
+	}
+}
+
 func TestAManagedWorktreeWhoseSubmoduleHoldsTheOnlyCopyOfWorkIsNotClean(t *testing.T) {
 	onlyCopyInASubmoduleIsNotClean(t, core.ManagedWorktreeTargetLocal{})
 }

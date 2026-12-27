@@ -1017,3 +1017,35 @@ func TestMuseNitroWorkspaceRoots(t *testing.T) {
 		t.Errorf("second repository: %v", err)
 	}
 }
+
+// The worker removes GH_TOKEN and GITHUB_TOKEN from every harness, so the
+// daemon must not send either to a provider's catalog on the harness's
+// behalf, whether the profile or the target supplies it.
+func TestStagingNeverSendsAWithheldGithubTokenToTheProviderCatalog(t *testing.T) {
+	for _, envKey := range []string{"GITHUB_TOKEN", "GH_TOKEN"} {
+		for _, site := range []struct {
+			profile map[string]string
+			target  map[string]string
+		}{
+			{profile: map[string]string{envKey: "ghp_secret"}},
+			{target: map[string]string{envKey: "ghp_secret"}},
+		} {
+			home := t.TempDir()
+			writeFixture(t, filepath.Join(home, "config.toml"), []byte(strings.Replace(zaiConfig, "ZAI_API_KEY", envKey, 1)))
+			profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+			profile.Environment = core.EnvironmentFromMap(site.profile)
+			launch := core.LaunchSite{OS: core.ThisMachineOS(), Environment: site.target}
+			var sent []string
+			err := StageCodexCatalog("github-models", &profile, t.TempDir(), launch, func(url, apiKey string) ([]byte, error) {
+				sent = append(sent, apiKey)
+				return []byte(zaiCatalog), nil
+			}, newIsolatedCatalogCache())
+			if len(sent) != 0 {
+				t.Errorf("env_key %s from %+v: staging sent the withheld token to /models", envKey, site)
+			}
+			if err == nil {
+				t.Errorf("env_key %s from %+v: staging succeeded without the provider's key", envKey, site)
+			}
+		}
+	}
+}

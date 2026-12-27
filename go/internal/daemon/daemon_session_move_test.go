@@ -876,7 +876,7 @@ func TestStuckCancelledInPlaceMove(t *testing.T) {
 		owners, err := state.recoverMoves(ctx, operations, closeOperations, map[string]struct{}{})
 		admissionUnwrap(t, err)
 		if movesContains(owners.closes, core.LatchRelaySession) {
-			admissionUnwrap(t, state.recoverSuspension(ctx, core.LatchRelaySession))
+			admissionUnwrap(t, state.recoverSuspension(ctx, core.LatchRelaySession, nil))
 		}
 		expectedState := core.SessionStateStopped
 		if scenario == "none" {

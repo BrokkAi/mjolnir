@@ -47,5 +47,6 @@ func supervisorEnvironment(spec *AcpSupervisorSpec, inherited map[string]string)
 	for _, name := range spec.ExcludedEnvironment {
 		removeEnvKey(environment, name)
 	}
+	core.RemoveHarnessWithheldEnvironment(environment)
 	return environment
 }

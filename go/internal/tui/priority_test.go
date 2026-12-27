@@ -340,7 +340,7 @@ func TestThePriorityRowIsPinnedFirstAndSwitchesTheViewport(t *testing.T) {
 	}
 	rowsOf()
 	for _, area := range dashboard.sessionRowAreas {
-		if dashboard.orderedSessions()[area.First].ID == "session-2" {
+		if area.First == "session-2" {
 			paneControlsClick(dashboard, uv.Pos(area.Second.Min.X+2, area.Second.Min.Y))
 		}
 	}

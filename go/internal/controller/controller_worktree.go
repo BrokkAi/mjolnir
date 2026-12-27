@@ -2902,6 +2902,12 @@ func managedWorktreeCheckoutIsDirty(executor core.CommandExecutor, worktree *cor
 	// The repositories of the worktree's submodules are in the worktree's own
 	// Git directory, which goes with it (#2548). Its own commits and stashes are
 	// in the source repository, which stays.
+	//
+	// Git looks for these in parent directories too, and the checkout is inside
+	// the source repository. It finds none there: the status above names the
+	// checkout's own `.git` and fails without one, or when it is bare (#3360).
+	// Looking it up again here keeps Git's safe.directory check, which a named
+	// Git directory skips.
 	var gitDirs [2]string
 	for i, which := range []string{"--git-dir", "--git-common-dir"} {
 		gitDirs[i], err = managedGitStdout(
@@ -3989,9 +3995,14 @@ func cloneLocalPreference(key string) bool {
 }
 
 // sourceRepositoryHoldsGit is whether `source_repository` exists on the
-// target and is a Git repository: the question that decides whether the
-// clone exclusion can still be written there. A failing probe command
-// answers no, as Rust's `is_ok_and` does.
+// target and is the top level of a Git working tree: the question that
+// decides whether the clone exclusion can still be written there, with
+// `git -C <source>` commands that need a working tree. `--git-dir` alone also
+// answers for a repository in a parent directory (#3331);
+// `--resolve-git-dir .git` accepts only a Git directory or a gitfile in the
+// source repository itself, and `--is-inside-work-tree` prints false when
+// that repository is configured bare. A failing probe command answers no, as
+// Rust's `is_ok_and` does.
 func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
 	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
 	if err != nil || !exists {
@@ -4001,11 +4012,17 @@ func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.Mana
 		core.SshTrafficClassControl,
 		worktree.Target,
 		worktree.SourceRepository,
-		[]string{"rev-parse", "--git-dir"},
+		[]string{"rev-parse", "--resolve-git-dir", ".git", "--is-inside-work-tree"},
 		"check whether source repository is a Git repository",
 	)
 	output, err := executor.Execute(&command)
-	return err == nil && output.Status == 0, nil
+	if err != nil || output.Status != 0 {
+		return false, nil
+	}
+	// The last line answers `--is-inside-work-tree`; the Git directory
+	// printed before it may itself contain a newline.
+	stdout := bytes.TrimRight(output.Stdout, "\r\n")
+	return string(stdout[bytes.LastIndexByte(stdout, '\n')+1:]) == "true", nil
 }
 
 // Recreate a retired checkout from the session branch. Returns whether this

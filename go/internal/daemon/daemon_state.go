@@ -1097,33 +1097,25 @@ func (r *RuntimeState) RemoveProject(ctx context.Context, bundleID string) error
 // and install the exact config the persisted mutation returned. The
 // controller helpers also take the cross-process config lock, so a TUI
 // transaction cannot race this one while the daemon's other config writers
-// are excluded by this mutex. The viewer projection is brought up to date
-// after the lock is released and before returning, so the next request
-// (GET /api/v1/options, a launch that checks the bundle ID) sees the change.
+// are excluded by this mutex. The requests that decide from the saved
+// bundles (GET /api/v1/options, preflight, a launch that checks the bundle
+// ID) read the daemon's newest view, so the answer here is the save's alone.
 func (r *RuntimeState) updateBundles(persist func() (core.Config, error)) error {
-	if err := func() error {
-		mutation := r.configMutation.Lock()
-		defer r.configMutation.Unlock()
-		config, err := persist()
-		if err != nil {
-			return err
-		}
-		r.configureInactivity(mutation, config.Advanced.AutoAfkMinutes)
-		withOwner(r, func(owner *runtimeStateOwner) struct{} {
-			owner.installConfig(config)
-			return struct{}{}
-		})
-		held := r.reviewConfig.Lock()
-		*held = config.Review
-		r.reviewConfig.Unlock()
-		r.publishRevision()
-		return nil
-	}(); err != nil {
+	mutation := r.configMutation.Lock()
+	defer r.configMutation.Unlock()
+	config, err := persist()
+	if err != nil {
 		return err
 	}
-	if _, err := r.browserViews(nil); err != nil {
-		return fmt.Errorf("bundle configuration saved but viewer refresh failed: %w", err)
-	}
+	r.configureInactivity(mutation, config.Advanced.AutoAfkMinutes)
+	withOwner(r, func(owner *runtimeStateOwner) struct{} {
+		owner.installConfig(config)
+		return struct{}{}
+	})
+	held := r.reviewConfig.Lock()
+	*held = config.Review
+	r.reviewConfig.Unlock()
+	r.publishRevision()
 	return nil
 }
 

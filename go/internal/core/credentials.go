@@ -2604,6 +2604,32 @@ func Enqueue(queue *[]SyncTrigger, trigger SyncTrigger) {
 	*queue = append(*queue, trigger)
 }
 
+// HarnessWithheldGithubEnvironment is the GitHub token variables the worker
+// removes from every harness's environment, whichever layer sets them and
+// whatever the session's GitHub credential policy: in a session, GitHub
+// credentials reach only the session's own `gh` and Git launchers. A
+// credential-free session also removes the rest of
+// GithubAuthenticationEnvironment.
+var HarnessWithheldGithubEnvironment = [2]string{"GH_TOKEN", "GITHUB_TOKEN"}
+
+// HarnessWithholds reports whether name is one of
+// HarnessWithheldGithubEnvironment under target's rules for variable names:
+// exact on POSIX, without regard to case on Windows, as
+// RemoveEnvironmentForTarget matches them.
+func HarnessWithholds(name string, target SshHostOs) bool {
+	return slices.ContainsFunc(HarnessWithheldGithubEnvironment[:], func(withheld string) bool {
+		return name == withheld || target.IsWindows() && strings.EqualFold(name, withheld)
+	})
+}
+
+// RemoveHarnessWithheldEnvironment removes HarnessWithheldGithubEnvironment
+// from a harness's environment on this machine.
+func RemoveHarnessWithheldEnvironment(environment map[string]string) {
+	for _, name := range HarnessWithheldGithubEnvironment {
+		RemoveEnvironmentForTarget(environment, name, ThisMachineOS())
+	}
+}
+
 // GithubAuthenticationEnvironment is the authentication variables understood
 // by GitHub CLI on github.com and enterprise hosts.
 var GithubAuthenticationEnvironment = [4]string{
