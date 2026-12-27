@@ -2269,7 +2269,7 @@ func configureStdinLifetime(args *[]string) {
 			retained += string(option)
 			// ssh(1) short options that take a value. An attached value
 			// consumes the rest of this argument, including any n, f or t.
-			if strings.ContainsRune("BbcDEeFIiJLlmOoPpQRSWw", option) {
+			if strings.ContainsRune(sshFlagsWithOperand, option) {
 				value := options[at+utf8.RuneLen(option):]
 				retained += value
 				result = append(result, retained)

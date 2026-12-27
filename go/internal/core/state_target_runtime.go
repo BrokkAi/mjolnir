@@ -373,8 +373,8 @@ func sshPlacesDiffer(recorded, now SshConnection) bool {
 // precede it), so when the arguments set or may set the user, the User field
 // is not consulted.
 func sshKnownUser(ssh SshConnection) (string, bool) {
-	if user, stated, known := sshKnownOption(ssh.ExtraArgs, 'l', "user"); stated {
-		return user, known && bareSSHUser(user)
+	if user := readSSHArgs(ssh.ExtraArgs).user; user.stated {
+		return user.value, user.known && bareSSHUser(user.value)
 	}
 	if ssh.User != nil && bareSSHUser(*ssh.User) {
 		return *ssh.User, true
@@ -392,15 +392,13 @@ func bareSSHUser(user string) bool {
 // sshKnownPort is the port the arguments certainly give a connection: a
 // decimal number, compared by value as ssh reads it (022 is 22).
 func sshKnownPort(ssh SshConnection) (uint64, bool) {
-	value, _, known := sshKnownOption(ssh.ExtraArgs, 'p', "port")
-	if !known || value == "" || strings.Trim(value, "0123456789") != "" {
+	value := readSSHArgs(ssh.ExtraArgs).port
+	if !value.known || value.value == "" || strings.Trim(value.value, "0123456789") != "" {
 		return 0, false
 	}
-	port, err := strconv.ParseUint(value, 10, 16)
+	port, err := strconv.ParseUint(value.value, 10, 16)
 	return port, err == nil && port != 0
 }
-
-func asciiLetter(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
 
 // ssh(1)'s short flags, from OpenSSH's getopt string, split by whether
 // they take an operand.
@@ -409,68 +407,144 @@ const (
 	sshFlagsWithoutOperand = "1246afgknqstvxyACGKMNTVXY"
 )
 
-// sshKnownOption is the first value ssh arguments give an option that has
-// a short flag and an -o spelling, read for proof rather than routing:
-// stated reports that an argument sets the option or may set it, and known
-// that its value was read without doubt. Any argument the scan cannot read
-// with certainty (a short flag clustered with one that takes an operand, an
-// unknown flag, a stray operand, or an -o line naming the option in an
-// unusual form) makes the option stated but unknown, so a later argument is
-// never taken in its place. Unlike sshLocationOption, which routing uses,
-// this never guesses.
-func sshKnownOption(args []string, flag byte, keyword string) (value string, stated, known bool) {
+// sshArgsPlace is what ssh arguments that precede the destination say about
+// where ssh connects: the login user and port they give.
+type sshArgsPlace struct {
+	user, port sshArgValue
+	// certain reports that every argument was read without doubt. An
+	// argument read with doubt may give the user or port, or name another
+	// host.
+	certain bool
+}
+
+// sshArgValue is an option as ssh arguments give it: stated reports that
+// they set the option or may set it, and known that value is exactly what
+// ssh stores for it.
+type sshArgValue struct {
+	value         string
+	stated, known bool
+}
+
+// readSSHArgs reads ssh arguments that precede the destination the way
+// ssh's getopt does. Flags may be clustered (-4p2222, -vl alice); a flag
+// that takes an operand takes the rest of its argument, or else the next
+// argument whatever it holds (-i -p); and an option keeps the first value
+// its flag or an -o line gives it. Reading stops at the first argument it
+// cannot read with certainty: an unknown flag, a missing operand, an
+// operand where ssh expects a flag (ssh takes it as the host), anything
+// after --, or an -o line ssh may read another way. An option not given
+// before that point is then stated but unknown, so a later argument is
+// never taken in its place.
+//
+// Routing (SameLocation) and removal proof (sshPlacesDiffer) both read
+// arguments here and differ only in what they make of doubt.
+func readSSHArgs(args []string) sshArgsPlace {
+	var place sshArgsPlace
+	give := func(option *sshArgValue, value string, known bool) {
+		if !option.stated {
+			*option = sshArgValue{value: value, stated: true, known: known}
+		}
+	}
+	doubt := func() sshArgsPlace {
+		give(&place.user, "", false)
+		give(&place.port, "", false)
+		return place
+	}
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
 		if arg == "--" {
+			// ssh takes the argument after -- as the host, so only a
+			// final -- leaves the destination as the host.
+			if index+1 < len(args) {
+				return doubt()
+			}
 			break
 		}
 		if len(arg) < 2 || arg[0] != '-' {
-			return "", true, false
+			return doubt()
 		}
-		name, rest := arg[1], arg[2:]
-		switch {
-		case strings.IndexByte(sshFlagsWithOperand, name) >= 0:
-			operand := rest
+		for at := 1; at < len(arg); at++ {
+			name := arg[at]
+			if strings.IndexByte(sshFlagsWithoutOperand, name) >= 0 {
+				continue
+			}
+			if strings.IndexByte(sshFlagsWithOperand, name) < 0 {
+				return doubt()
+			}
+			operand := arg[at+1:]
 			if operand == "" {
 				if index+1 == len(args) {
-					return "", true, false
+					return doubt()
 				}
 				index++
 				operand = args[index]
 			}
-			if name == flag {
-				return operand, true, true
-			}
-			if name != 'o' {
-				continue
-			}
-			// Only a line that starts with a plain keyword and a separator
-			// is read, and the option's own only as `Keyword=value`. ssh
-			// skips leading line breaks and unquotes keywords, so any other
-			// line may set the option in a way this does not follow.
-			at := 0
-			for at < len(operand) && (asciiLetter(operand[at]) || (at > 0 && '0' <= operand[at] && operand[at] <= '9')) {
-				at++
-			}
-			key := operand[:at]
-			if key == "" || at == len(operand) || strings.IndexByte("= \t", operand[at]) < 0 || strings.ContainsAny(operand, "\r\n") {
-				return "", true, false
-			}
-			if strings.EqualFold(key, keyword) {
-				if operand[at] != '=' {
-					return "", true, false
+			switch name {
+			case 'l':
+				give(&place.user, operand, true)
+			case 'p':
+				give(&place.port, operand, true)
+			case 'o':
+				keyword, value, ok := sshOptionLine(operand)
+				var option *sshArgValue
+				switch {
+				case strings.EqualFold(keyword, "user"):
+					option = &place.user
+				case strings.EqualFold(keyword, "port"):
+					option = &place.port
 				}
-				return operand[at+1:], true, true
+				if !ok || option != nil && !sshLiteralWord(value) {
+					return doubt()
+				}
+				if option != nil {
+					give(option, value, true)
+				}
 			}
-		case strings.IndexByte(sshFlagsWithoutOperand, name) >= 0:
-			if strings.Trim(rest, sshFlagsWithoutOperand) != "" {
-				return "", true, false
-			}
-		default:
-			return "", true, false
+			// The operand ends the argument.
+			break
 		}
 	}
-	return "", false, false
+	place.certain = true
+	return place
+}
+
+// sshOptionLine reads an -o line as ssh reads a configuration line, as far
+// as it can with certainty: leading whitespace, a keyword of ASCII letters
+// and digits, a separator of spaces or tabs with at most one `=` among
+// them, and the value. An empty line or a comment gives no keyword. ok is
+// false for a line ssh may read another way, such as a quoted keyword or a
+// line break after the leading whitespace.
+func sshOptionLine(line string) (keyword, value string, ok bool) {
+	line = strings.TrimLeft(line, " \t\r\n")
+	if line == "" || line[0] == '#' {
+		return "", "", true
+	}
+	if strings.ContainsAny(line, "\r\n") {
+		return "", "", false
+	}
+	at := 0
+	for at < len(line) && ('a' <= line[at] && line[at] <= 'z' || 'A' <= line[at] && line[at] <= 'Z' || at > 0 && '0' <= line[at] && line[at] <= '9') {
+		at++
+	}
+	rest := line[at:]
+	value = strings.TrimLeft(rest, " \t")
+	if after, equals := strings.CutPrefix(value, "="); equals {
+		value = strings.TrimLeft(after, " \t")
+	}
+	if at == 0 || len(value) == len(rest) {
+		return "", "", false
+	}
+	return line[:at], value, true
+}
+
+// sshLiteralWord is whether ssh stores an -o value exactly as written, as
+// it stores a -l or -p operand: a non-empty word without whitespace,
+// control characters, quotes, a backslash, `#` or `=`, which ssh's
+// argument splitting may split, unquote, unescape or end.
+func sshLiteralWord(word string) bool {
+	return word != "" && !strings.ContainsFunc(word, func(c rune) bool {
+		return c <= ' ' || c == 0x7f || strings.ContainsRune(`"'\#=`, c)
+	})
 }
 
 // WithCurrentSSHOptions is these recorded settings with the SSH options

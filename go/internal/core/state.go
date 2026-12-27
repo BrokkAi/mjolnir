@@ -2403,13 +2403,21 @@ func (v TargetLocatorSshNitro) validate(id string, hostOS SshHostOs) error {
 type ManagedWorktreeTarget interface {
 	isManagedWorktreeTarget()
 	// SameLocation reports whether other reaches the same checkout: the same
-	// kind and, over SSH, the same destination, port, and login user.
+	// kind and, over SSH, the same destination, port, and login user, as ssh
+	// reads them from the arguments. Arguments ssh may read another way
+	// reach another place unless they are the same arguments.
 	//
 	// The other ssh options (keys, ControlPath, keepalives, host-key policy)
 	// say how to connect, not where the worktree lives, so they follow the
 	// machine's current configuration and never make a suspended session
 	// unable to resume.
 	SameLocation(other ManagedWorktreeTarget) bool
+	// MayShareLocation reports whether other may reach the same checkout:
+	// the same kind and, over SSH, not certainly another host, login user
+	// or port (sshPlacesDiffer). It is SameLocation with the opposite
+	// doubt, for a caller that must not treat a checkout as another one,
+	// such as one about to remove it. SameLocation implies it.
+	MayShareLocation(other ManagedWorktreeTarget) bool
 }
 
 type ManagedWorktreeTargetLocal struct{}
@@ -2433,11 +2441,36 @@ func (v ManagedWorktreeTargetSsh) SameLocation(other ManagedWorktreeTarget) bool
 	if !ok || v.Destination != o.Destination {
 		return false
 	}
-	port, hasPort := sshLocationOption(v.SSHArgs, 'p', "port")
-	otherPort, otherHasPort := sshLocationOption(o.SSHArgs, 'p', "port")
-	user, hasUser := sshLocationOption(v.SSHArgs, 'l', "user")
-	otherUser, otherHasUser := sshLocationOption(o.SSHArgs, 'l', "user")
-	return port == otherPort && hasPort == otherHasPort && user == otherUser && hasUser == otherHasUser
+	// The same arguments reach the same place however ssh reads them.
+	// Otherwise both must be read without doubt (readSSHArgs): a spelling
+	// read with doubt may give another port or login, or name another host.
+	if slices.Equal(v.SSHArgs, o.SSHArgs) {
+		return true
+	}
+	mine, theirs := readSSHArgs(v.SSHArgs), readSSHArgs(o.SSHArgs)
+	return mine.certain && theirs.certain && mine.port == theirs.port && mine.user == theirs.user
+}
+
+func (ManagedWorktreeTargetLocal) MayShareLocation(other ManagedWorktreeTarget) bool {
+	_, ok := other.(ManagedWorktreeTargetLocal)
+	return ok
+}
+
+func (v ManagedWorktreeTargetSsh) MayShareLocation(other ManagedWorktreeTarget) bool {
+	o, ok := other.(ManagedWorktreeTargetSsh)
+	return ok && !sshPlacesDiffer(v.connection(), o.connection())
+}
+
+// connection is the SSH connection this target's destination and arguments
+// describe. The user is what precedes the last `@`, as ssh splits a
+// destination, so a user name that holds `@` stays whole.
+func (v ManagedWorktreeTargetSsh) connection() SshConnection {
+	connection := SshConnection{Host: v.Destination, ExtraArgs: v.SSHArgs}
+	if at := strings.LastIndexByte(v.Destination, '@'); at >= 0 {
+		user := v.Destination[:at]
+		connection.User, connection.Host = &user, v.Destination[at+1:]
+	}
+	return connection
 }
 
 func (ManagedWorktreeTargetLocal) MarshalJSON() ([]byte, error) {
@@ -2461,48 +2494,6 @@ func unmarshalManagedWorktreeTarget(data []byte) (ManagedWorktreeTarget, error) 
 		return stateVariant[ManagedWorktreeTargetSsh, ManagedWorktreeTarget](data)
 	}
 	return nil, fmt.Errorf("unknown variant `%s`", tag)
-}
-
-// sshLocationOption is the value ssh would use for an option that has both
-// a short flag (-p 22, -p22) and an -o spelling (-o Port=22, -oPort 22).
-// OpenSSH keeps the first value it sees.
-func sshLocationOption(args []string, flag rune, option string) (string, bool) {
-	for index := 0; index < len(args); index++ {
-		rest, ok := strings.CutPrefix(args[index], "-")
-		if !ok || rest == "" {
-			continue
-		}
-		name, size := utf8.DecodeRuneInString(rest)
-		if name != flag && name != 'o' {
-			continue
-		}
-		inline := rest[size:]
-		var value string
-		hasValue := true
-		if inline == "" {
-			if index+1 < len(args) {
-				index++
-				value = args[index]
-			} else {
-				hasValue = false
-			}
-		} else {
-			value = inline
-		}
-		if name == flag {
-			return value, hasValue
-		}
-		if hasValue {
-			key, found := value, ""
-			if at := strings.IndexAny(value, "= \t"); at >= 0 {
-				key, found = value[:at], value[at+1:]
-			}
-			if strings.EqualFold(strings.TrimSpace(key), option) {
-				return strings.TrimSpace(found), true
-			}
-		}
-	}
-	return "", false
 }
 
 // ManagedWorktreeOptions reports whether a selected project can create a

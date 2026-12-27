@@ -488,9 +488,12 @@ func (c *Controller) SettleSupersededMoveForClose(ctx context.Context, sessionAd
 		if provisionalDestination != nil {
 			sourceWorktree := sourceEnvironment.Placement.ManagedWorktree
 			destinationWorktree := provisionalDestination.Placement.ManagedWorktree
+			// A destination that may be the source checkout is never
+			// removed: a spelling of its SSH arguments read with doubt
+			// keeps the checkout rather than proving it another one.
 			if sourceWorktree != nil && destinationWorktree != nil &&
-				!(sourceWorktree.WorktreeRoot != destinationWorktree.WorktreeRoot ||
-					!sourceWorktree.Target.SameLocation(destinationWorktree.Target)) {
+				sourceWorktree.WorktreeRoot == destinationWorktree.WorktreeRoot &&
+				sourceWorktree.Target.MayShareLocation(destinationWorktree.Target) {
 				return false, errors.New("provisional Move destination still names the source checkout")
 			}
 			if _, _, err := retireOwnedEnvironment(ctx, *provisionalDestination, &c.Config, executor, BranchDispositionKeep, CheckoutDispositionRemove); err != nil {
