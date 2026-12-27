@@ -2957,8 +2957,7 @@ func forgetMissingWorktrees(runner GitCommandRunner, repository string, session 
 	if err != nil {
 		return err
 	}
-	// One that cannot be read is not one Git lists or prunes either.
-	registrations, _, err := readWorktreeRegistrations(common)
+	matched, err := registrationsNaming(common, paths)
 	if err != nil {
 		return err
 	}
@@ -2966,19 +2965,9 @@ func forgetMissingWorktrees(runner GitCommandRunner, repository string, session 
 	// leaves them all.
 	type replacedRegistration struct{ admin, checkout, head string }
 	var forget []replacedRegistration
-	for _, registration := range registrations {
-		if registration.missing {
-			continue
-		}
-		base, err := core.Canonicalize(registration.admin)
-		if err != nil {
-			return err
-		}
-		checkout, err := registration.recordedCheckout(base)
-		if err != nil || !slices.ContainsFunc(paths, func(path string) bool { return core.HostPathEqual(path, checkout) }) {
-			continue
-		}
-		if _, err := os.Lstat(filepath.Join(checkout, ".git")); !missingWorktreePath(err) {
+	for _, registration := range matched {
+		checkout := registration.checkout
+		if live, err := ownsCheckout(checkout, registration.admin); err != nil || live {
 			if err != nil {
 				return err
 			}
@@ -3023,6 +3012,93 @@ func forgetMissingWorktrees(runner GitCommandRunner, repository string, session 
 			"registration", registration.admin, "recovery_ref", kept)
 	}
 	return nil
+}
+
+// namedRegistration is a registration with the checkout its gitdir file
+// names.
+type namedRegistration struct {
+	worktreeRegistration
+	checkout string
+}
+
+// registrationsNaming returns the registrations in the common Git directory
+// whose gitdir file names a worktree at one of paths as written
+// (recordedCheckout). One that cannot be read is not one Git lists or prunes
+// either.
+func registrationsNaming(common string, paths []string) ([]namedRegistration, error) {
+	registrations, _, err := readWorktreeRegistrations(common)
+	if err != nil {
+		return nil, err
+	}
+	var named []namedRegistration
+	for _, registration := range registrations {
+		if registration.missing {
+			continue
+		}
+		base, err := core.Canonicalize(registration.admin)
+		if err != nil {
+			return nil, err
+		}
+		checkout, err := registration.recordedCheckout(base)
+		if err != nil || !slices.ContainsFunc(paths, func(path string) bool { return core.HostPathEqual(path, checkout) }) {
+			continue
+		}
+		named = append(named, namedRegistration{worktreeRegistration: registration, checkout: checkout})
+	}
+	return named, nil
+}
+
+// ownsCheckout is whether the worktree registered in admin is at checkout:
+// its .git there is a file that names admin. Any other .git, such as another
+// repository's reached through a link above checkout, is not this worktree.
+func ownsCheckout(checkout string, admin string) (bool, error) {
+	_, contents, err := openGitFile(filepath.Join(checkout, ".git"))
+	if missingWorktreePath(err) {
+		return false, nil
+	}
+	if err != nil || contents == nil {
+		return false, err
+	}
+	named, ok, err := gitFilePointer(contents)
+	if err != nil || !ok || named == "" {
+		return false, err
+	}
+	if !gitPathIsAbsolute(named) {
+		// As the system resolves "..", through a link above checkout.
+		canonical, err := core.Canonicalize(checkout)
+		if err != nil {
+			return false, err
+		}
+		named = gitJoin(canonical, named)
+	}
+	same, err := sameDirectory(named, admin)
+	if missingWorktreePath(err) {
+		return false, nil
+	}
+	return same, err
+}
+
+// refuseRegisteredWorktreePath refuses to add a worktree at relative in
+// checkout while a registration still names that path, such as that of a
+// worktree that was there through a link the restore replaced. Git would
+// refuse the path, or, when the folder above it is missing, register it a
+// second time, and `git worktree prune` then removes one of the two, often
+// the live one (#3264).
+func refuseRegisteredWorktreePath(runner GitCommandRunner, checkout string, relative string) error {
+	paths, err := nestedWorktreePaths(checkout, []string{relative})
+	if err != nil {
+		return err
+	}
+	_, common, err := gitDirectories(runner, checkout)
+	if err != nil {
+		return err
+	}
+	claimed, err := registrationsNaming(common, paths)
+	if err != nil || len(claimed) == 0 {
+		return err
+	}
+	return fmt.Errorf("the worktree %s is still registered in %s, so it cannot be added there again; if you still need that worktree, move it back to %s, otherwise remove %s, then resume again",
+		claimed[0].checkout, claimed[0].admin, claimed[0].checkout, claimed[0].admin)
 }
 
 // RelinkWorktrees repairs only the named worktrees after a rename.
@@ -4816,15 +4892,25 @@ func forgetMissingNestedWorktrees(runner GitCommandRunner, checkout string, sess
 	if len(relatives) == 0 {
 		return nil
 	}
+	paths, err := nestedWorktreePaths(checkout, relatives)
+	if err != nil {
+		return err
+	}
+	return forgetMissingWorktrees(runner, checkout, session, paths)
+}
+
+// nestedWorktreePaths names the worktrees at relatives in checkout: only the
+// checkout itself is resolved.
+func nestedWorktreePaths(checkout string, relatives []string) ([]string, error) {
 	root, err := core.Canonicalize(checkout)
 	if err != nil {
-		return fmt.Errorf("resolve %s: %w", checkout, err)
+		return nil, fmt.Errorf("resolve %s: %w", checkout, err)
 	}
 	paths := make([]string, 0, len(relatives))
 	for _, relative := range relatives {
 		paths = append(paths, gitJoin(root, relative))
 	}
-	return forgetMissingWorktrees(runner, checkout, session, paths)
+	return paths, nil
 }
 
 // listedWorktree is one entry of `git worktree list --porcelain`.
@@ -4983,6 +5069,9 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		arguments = append(arguments, branchArguments...)
 	default:
 		arguments = append(arguments, metadata.HeadCommit)
+	}
+	if err := refuseRegisteredWorktreePath(runner, repository, metadata.Path); err != nil {
+		return nil, err
 	}
 	if _, err := gitSuccess(runner, repository, &GitCommand{Arguments: arguments}, "add the linked worktree"); err != nil {
 		return nil, err

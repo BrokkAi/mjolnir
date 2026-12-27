@@ -6225,6 +6225,9 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 		if err := ensureNoSymlinkAncestors(destination, tree.RelativePath); err != nil {
 			return nil, err
 		}
+		if err := refuseRegisteredWorktreePath(runner, destination, tree.RelativePath); err != nil {
+			return nil, err
+		}
 		output, err := runner.Run(destination, &GitCommand{Arguments: []string{"worktree", "add", "--detach", "--", path, start}})
 		if err != nil {
 			return nil, err

@@ -829,6 +829,53 @@ func inPlaceRestoreCase(t *testing.T, repository, checkout, temp, name string) f
 			aKept()
 			gitLine(filepath.Join(moved, "lanes", "a"), "rev-parse", "--git-dir")
 		}
+	case "foreign file behind a tracked link", "foreign folder behind a tracked link":
+		// The link leads to another repository's checkout at A's path: a
+		// .git is there, but not A's, so A's registration is stale.
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, ".mj")))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		foreign := filepath.Join(outside, "lanes", "a")
+		if name == "foreign folder behind a tracked link" {
+			checkpointMkdirAll(t, foreign)
+			gitLine(foreign, "init", "-q")
+		} else {
+			other := filepath.Join(temp, "other")
+			checkpointMkdirAll(t, other)
+			gitLine(other, "init", "-q")
+			gitLine(other, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "other")
+			gitLine(other, "worktree", "add", "-q", "--detach", foreign)
+		}
+		checkpointNoError(t, os.Symlink(outside, filepath.Join(checkout, ".mj")))
+		commit(".mj")
+		return func(err error) {
+			restored(err)
+			if got := registrationsAt(t, checkout, a); len(got) != 1 {
+				t.Fatalf("registrations at %s = %q", a, got)
+			}
+			gitLine(foreign, "rev-parse", "--git-dir")
+		}
+	case "live behind a tracked link", "relative live behind a tracked link":
+		// A is still there, reached only through a tracked link that the
+		// checkout replaces: its registration stays, and A is not added
+		// again beside it.
+		moved := filepath.Join(temp, "moved")
+		checkpointNoError(t, os.Rename(filepath.Join(checkout, ".mj"), moved))
+		checkpointNoError(t, os.RemoveAll(filepath.Join(checkout, "sub")))
+		if name == "relative live behind a tracked link" {
+			// Relative to where A now is, as the system resolves it.
+			from := checkpointMust(filepath.EvalSymlinks(filepath.Join(moved, "lanes", "a")))(t)
+			to := checkpointMust(filepath.EvalSymlinks(aAdmin))(t)
+			pointer := checkpointMust(filepath.Rel(from, to))(t)
+			checkpointWriteFile(t, filepath.Join(from, ".git"), []byte("gitdir: "+pointer+"\n"))
+		}
+		checkpointNoError(t, os.Symlink(moved, filepath.Join(checkout, ".mj")))
+		commit(".mj")
+		aKept := kept(aAdmin)
+		return func(err error) {
+			refused(err, "is still registered")
+			aKept()
+			gitLine(filepath.Join(moved, "lanes", "a"), "rev-parse", "--git-dir")
+		}
 	case "submodules below a tracked link":
 		// B's registration holds submodule repositories: the restore refuses
 		// before it changes anything, A's registration and the checkout's
@@ -853,7 +900,11 @@ func inPlaceRestoreCase(t *testing.T, repository, checkout, temp, name string) f
 	return nil
 }
 
-var inPlaceRestoreCases = []string{"tracked file", "tracked link", "untracked link", "alias registration", "live behind a link", "submodules below a tracked link"}
+var inPlaceRestoreCases = []string{
+	"tracked file", "tracked link", "untracked link", "alias registration", "live behind a link",
+	"foreign file behind a tracked link", "foreign folder behind a tracked link",
+	"live behind a tracked link", "relative live behind a tracked link", "submodules below a tracked link",
+}
 
 // The stale registrations are removed before the checkout is restored, when
 // what stands above a nested worktree's path may still be what the checkout
