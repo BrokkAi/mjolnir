@@ -2166,9 +2166,7 @@ func applyWorkingState(runner GitCommandRunner, checkout string, state string) e
 	return writeRawWorktreeFiles(runner, checkout, nil, state+"^1", state+"^2", state)
 }
 
-// RelativeLocalRemote is whether Git reads remote as a path relative to the
-// repository that uses it.
-func RelativeLocalRemote(remote string) bool {
+func relativeLocalRemote(remote string) bool {
 	// A colon before the first slash denotes Git's scp or transport syntax.
 	// Native drive letters are handled first by Path::is_absolute.
 	if snapshotIsAbsolute(remote) {
@@ -2251,7 +2249,7 @@ func redactSnapshotURL(value string) (string, error) {
 }
 
 func resolveRemotePath(checkout string, remote string) (string, error) {
-	if !snapshotIsAbsolute(remote) && !RelativeLocalRemote(remote) {
+	if !snapshotIsAbsolute(remote) && !relativeLocalRemote(remote) {
 		return remote, nil
 	}
 	absolute, err := core.AbsolutePath(gitJoin(checkout, remote))
@@ -2273,7 +2271,7 @@ func resolveRemotePath(checkout string, remote string) (string, error) {
 }
 
 func absoluteConfigURL(checkout string, value string) (string, error) {
-	if value == "" || !RelativeLocalRemote(value) {
+	if value == "" || !relativeLocalRemote(value) {
 		return value, nil
 	}
 	// Preserve URL text for prefix rewrites; filesystem canonicalization can
@@ -2305,7 +2303,7 @@ func recordedOrigin(checkout string, value string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if value != "" && (snapshotIsAbsolute(value) || RelativeLocalRemote(value)) &&
+	if value != "" && (snapshotIsAbsolute(value) || relativeLocalRemote(value)) &&
 		slices.ContainsFunc(checkpointComponents(resolved), func(component checkpointComponent) bool {
 			return component.kind == checkpointComponentParentDir
 		}) {
@@ -2391,7 +2389,7 @@ func ResolveRecordedOrigin(origin string, checkout string) (RecordedOrigin, erro
 	if core.IsAbsoluteOnHostOrTarget(origin) {
 		return RecordedOriginLocal{Origin: LocalRecordedOrigin{URL: origin, Path: origin}}, nil
 	}
-	if RelativeLocalRemote(origin) {
+	if relativeLocalRemote(origin) {
 		// Generations published before absolute recording stored a path
 		// relative to the checkout. The checkout does not exist yet while a
 		// staging clone is restored, so anchor it lexically at the final
@@ -5057,7 +5055,7 @@ func localOriginRoute(repository string, text string) (string, bool, error) {
 		}
 		return route, true, nil
 	}
-	if snapshotIsAbsolute(address) || RelativeLocalRemote(address) {
+	if snapshotIsAbsolute(address) || relativeLocalRemote(address) {
 		return gitJoin(repository, address), true, nil
 	}
 	return "", false, nil

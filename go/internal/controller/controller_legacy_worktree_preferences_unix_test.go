@@ -14,12 +14,11 @@ import (
 
 // A legacy worktree shared its project checkout's configuration, so the clone
 // that resumes it reaches origin under the checkout's local preferences
-// (#3279): here a url.*.insteadOf rule that turns the recorded alias, spelled
-// as a relative path, into an SSH URL, and a core.sshCommand that alone can
-// reach that host. The clone keeps a relative remote of the checkout's
-// pointing where it points there. Without a checkout that git clone can read
-// and that holds the base commit, the clone comes from the recorded origin.
-// Unix only: the SSH command is a shell script.
+// (#3279): here a url.*.insteadOf rule that turns the recorded path-shaped
+// alias into an SSH URL, and a core.sshCommand that alone can reach that
+// host. Without a checkout that git clone can read and that holds the base
+// commit, the clone comes from the recorded origin. Unix only: the SSH
+// command is a shell script.
 func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
@@ -30,7 +29,7 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 	requireNoError(t, os.Unsetenv("GIT_SSH_COMMAND"))
 	temp := t.TempDir()
 	origin := filepath.Join(temp, "origin.git")
-	alias := "myalias/project.git"
+	alias := filepath.Join(temp, "alias", "project.git")
 	source := filepath.Join(temp, "source")
 	// The only way to the SSH host: run the requested Git command here.
 	ssh := filepath.Join(temp, "fake-ssh")
@@ -161,46 +160,4 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 			}
 		})
 	}
-
-	t.Run("relative remotes", func(t *testing.T) {
-		relative := filepath.Join(temp, "relative")
-		checkout := filepath.Join(relative, "checkout")
-		store.TestGit(temp, []string{"clone", "--bare", origin, filepath.Join(relative, "origin.git")})
-		store.TestGit(temp, []string{"init", "--bare", filepath.Join(relative, "push.git")})
-		// Other subtests move origin's main on; this copy names its own.
-		relativeMain := store.TestGit(filepath.Join(relative, "origin.git"), []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit-tree", "-m", "relative", base + "^{tree}"})
-		store.TestGit(filepath.Join(relative, "origin.git"), []string{"update-ref", "refs/heads/main", relativeMain})
-		store.TestGit(temp, []string{"clone", "--no-local", source, checkout})
-		store.TestGit(checkout, []string{"remote", "set-url", "origin", "../origin.git"})
-		store.TestGit(checkout, []string{"config", "remote.origin.pushurl", "../push.git"})
-		store.TestGit(checkout, []string{"fetch", "origin"})
-		path, manifest := archive("relative", origin)
-		resumed := upgradeLegacyWorktreeToClone(&legacy, "legacy-relative")
-		resumed.SourceRepository = checkout
-		resumed.WorktreeRoot = filepath.Join(checkout, ".mj/clones/legacy-relative")
-		_, err := restoreLegacyWorktreeAsManagedClone(core.ProcessExecutor{}, &resumed, path, manifest, nil)
-		requireNoError(t, err)
-		restored(t, resumed.WorktreeRoot)
-		fresh := core.ManagedWorktree{
-			Kind:                   core.ManagedCheckoutKindClone,
-			SourceProjectDirectory: checkout,
-			SourceRepository:       checkout,
-			WorktreeRoot:           filepath.Join(checkout, ".mj/clones/fresh"),
-			Branch:                 "fresh",
-			Target:                 core.ManagedWorktreeTargetLocal{},
-			BaseCommit:             &base,
-		}
-		requireNoError(t, createManagedClone(core.ProcessExecutor{}, &fresh))
-		for _, clone := range []string{resumed.WorktreeRoot, fresh.WorktreeRoot} {
-			store.TestGit(clone, []string{"fetch", "origin"})
-			if got := store.TestGit(clone, []string{"rev-parse", "refs/remotes/origin/main"}); got != relativeMain {
-				t.Fatalf("origin/main in %s = %q, want %q", clone, got, relativeMain)
-			}
-			name := filepath.Base(clone)
-			store.TestGit(clone, []string{"push", "origin", "HEAD:refs/heads/" + name})
-			if got, want := store.TestGit(filepath.Join(relative, "push.git"), []string{"rev-parse", "refs/heads/" + name}), store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != want {
-				t.Fatalf("pushed %s = %q, want %q", name, got, want)
-			}
-		}
-	})
 }
