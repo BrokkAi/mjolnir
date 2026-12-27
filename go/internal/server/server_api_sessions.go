@@ -89,7 +89,7 @@ func stopBackgroundTask(ctx context.Context, state *serverState, r *http.Request
 	// the viewer's task list. The actor validates those and stale task IDs.
 	if !loopbackAuthenticated(state, r.Header) {
 		snapshot := state.snapshotRx.Borrow()
-		session, err := requireSessionRecord(&snapshot, sessionID)
+		_, session, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -137,7 +137,12 @@ func listSessions(ctx context.Context, state *serverState, r *http.Request) (*Re
 			return nil, ApiFailureFromError(ctx, err)
 		}
 	}
-	snapshot := state.snapshotRx.Borrow()
+	// A list has no session to miss, so it reads the daemon's newest view: a
+	// session created a moment ago is listed before the watch catches up.
+	snapshot, err := currentViewerSnapshot(state)
+	if err != nil {
+		return nil, err
+	}
 	sessions := make([]ApiSession, 0, snapshot.Sessions.Len())
 	for record := range snapshot.Sessions.Iter() {
 		if !query.All && record.isSubagentSession {
@@ -163,7 +168,7 @@ func getSession(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	var enforcement *core.ExecutionEnforcement
 	{
 		snapshot := state.snapshotRx.Borrow()
-		record, err := requireSessionRecord(&snapshot, sessionID)
+		_, record, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -410,8 +415,14 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	bare := false
 	{
-		snapshot := state.snapshotRx.Borrow()
-		target, err := requireLaunchableTarget(&snapshot, targetID)
+		// Profile and model discovery can take seconds, and a settings save
+		// meanwhile can remove the target or make it bare. Read the target
+		// again here, where it decides whether a project bundle is saved.
+		view, err := currentViewerSnapshot(state)
+		if err != nil {
+			return nil, err
+		}
+		target, err := requireLaunchableTarget(view, targetID)
 		if err != nil {
 			return nil, err
 		}
@@ -601,7 +612,10 @@ func (r *StartSessionRequest) UnmarshalJSON(data []byte) error {
 // worth its own sentence: the caller named nothing, so "unknown profile" alone
 // would read as though it had.
 func resolveLaunch(ctx context.Context, state *serverState, request *StartSessionRequest) (profile *string, target string, err error) {
-	snapshot := state.snapshotRx.Borrow()
+	snapshot, err := currentViewerSnapshot(state)
+	if err != nil {
+		return nil, "", err
+	}
 	saved := savedDefault(state.preferencesPath)
 	modelFirst := request.ProfileID == nil && request.Model != nil
 	autoPrimary := request.ProfileID == nil && request.Model == nil && request.Effort == nil && snapshot.PrimaryConfigured
@@ -628,9 +642,9 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 	if !modelFirst && profileID != nil {
 		var refusal error
 		if request.ProfileID != nil {
-			refusal = requireNamedProfile(&snapshot, *profileID)
+			refusal = requireNamedProfile(snapshot, *profileID)
 		} else {
-			_, refusal = requireProfile(&snapshot, *profileID)
+			_, refusal = requireProfile(snapshot, *profileID)
 		}
 		if refusal != nil {
 			if request.ProfileID != nil {
@@ -640,7 +654,7 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 				"the saved default names an unknown profile \"%s\"; name a `profile_id`", *profileID)
 		}
 	}
-	if _, refusal := requireTarget(&snapshot, targetID); refusal != nil {
+	if _, refusal := requireTarget(snapshot, targetID); refusal != nil {
 		// A configured runtime that takes no work is refused with its own
 		// reason, which names it, wherever the id came from.
 		if _, configured := snapshot.TargetRefusals[targetID]; request.TargetID != nil || configured {
@@ -651,7 +665,7 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 	}
 	// A target whose runtime is not on this host is refused by name, with
 	// the reason, whether the caller named it or took it from the default.
-	if _, err := requireLaunchableTarget(&snapshot, targetID); err != nil {
+	if _, err := requireLaunchableTarget(snapshot, targetID); err != nil {
 		return nil, "", err
 	}
 	return profileID, targetID, nil
@@ -684,7 +698,7 @@ func resume(ctx context.Context, state *serverState, r *http.Request) (*Response
 	var response ResumeSessionResponse
 	{
 		snapshot := state.snapshotRx.Borrow()
-		session, err := requireSessionRecord(&snapshot, sessionID)
+		_, session, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -1125,14 +1139,17 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 	}
 	resourceAllocation := request.ResourceAllocation
 	if !includeRegistration {
-		snapshot := state.snapshotRx.Borrow()
-		if err := requireNamedProfile(&snapshot, request.ProfileID); err != nil {
+		view, err := currentViewerSnapshot(state)
+		if err != nil {
+			return nil, err
+		}
+		if err := requireNamedProfile(view, request.ProfileID); err != nil {
 			return nil, err
 		}
 		// Refuse an unknown or unrunnable target here, before the daemon
 		// can find or create the archived project's bundle (writing
 		// bundle config) for a launch that will only fail.
-		if _, err := requireLaunchableTarget(&snapshot, request.TargetID); err != nil {
+		if _, err := requireLaunchableTarget(view, request.TargetID); err != nil {
 			return nil, err
 		}
 		// An omitted allocation stays omitted: the daemon resolves the

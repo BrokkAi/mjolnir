@@ -76,7 +76,7 @@ func TestLocalNetworkGitUnattended(t *testing.T) {
 				case "checkpoint":
 					err = validateSnapshotOriginOf(snapshotOriginConfigured{value: origin}, nil, &checkout, checkout.Target, executor)
 				case "snapshot":
-					_, err = createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeRemoteSnapshot{objectFormat: "sha1", originURL: &origin})
+					_, err = createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeRemoteSnapshot{objectFormat: "sha1", originURL: &origin}, nil)
 				case "legacy":
 					manifest := core.ArchiveManifest{Repositories: []core.RepositoryManifest{{Metadata: core.RepositoryMetadata{Origin: origin}}}}
 					_, err = restoreLegacyWorktreeAsManagedClone(executor, &checkout, "", &manifest, nil)
