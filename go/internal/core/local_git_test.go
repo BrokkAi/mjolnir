@@ -641,6 +641,104 @@ func TestResolverRejectsLocalPathsAndIgnoresDirtyOrUnpublishedState(t *testing.T
 	}
 }
 
+// Integration: Git prints a remote's URLs as they are set, including an empty
+// one or one holding a space, and uses them unchanged. Such a URL, and a
+// default branch that tracks a missing remote or one off the network, are
+// the caller's to fix, so each reader is refused with the setting to change
+// and never the URL. A URL that is not UTF-8 is a failure to read it.
+func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
+	const network = "https://github.com/acme/app.git"
+	resolve := func(path string) error { _, err := ResolveLocalRepository(path, ProcessExecutor{}); return err }
+	discover := func(path string) error { _, _, err := DiscoverProjectSource(path, ProcessExecutor{}); return err }
+	identify := func(path string) error { _, err := IdentityFetchURL(path, ProcessExecutor{}); return err }
+	// The default branch is main, read from the cached origin/HEAD, so no
+	// remote is asked.
+	defaultBranch := [][]string{{"remote", "add", "origin", network}, {"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"}}
+	for _, test := range []struct {
+		name    string
+		setup   [][]string
+		read    map[string]func(string) error
+		setting string
+	}{
+		{
+			name:    "a fetch URL with a space",
+			setup:   [][]string{{"remote", "add", "origin", "../upstream copy.git"}},
+			read:    map[string]func(string) error{"resolve": resolve, "discover": discover},
+			setting: "remote.origin.url",
+		},
+		{
+			name:    "an empty fetch URL",
+			setup:   [][]string{{"config", "remote.origin.url", ""}},
+			read:    map[string]func(string) error{"resolve": resolve, "discover": discover},
+			setting: "remote.origin.url",
+		},
+		{
+			name:    "a push URL with a space",
+			setup:   [][]string{{"remote", "add", "origin", network}, {"remote", "set-url", "--push", "origin", "../push copy.git"}},
+			read:    map[string]func(string) error{"resolve": resolve},
+			setting: "remote.origin.pushurl",
+		},
+		{
+			name:    "an empty push URL",
+			setup:   [][]string{{"remote", "add", "origin", network}, {"config", "remote.origin.pushurl", ""}},
+			read:    map[string]func(string) error{"resolve": resolve},
+			setting: "remote.origin.pushurl",
+		},
+		{
+			name:    "a default branch that tracks a missing remote",
+			setup:   append(slices.Clone(defaultBranch), []string{"config", "branch.main.remote", "gone"}),
+			read:    map[string]func(string) error{"identify": identify},
+			setting: "branch.main.remote",
+		},
+		{
+			name:    "a default branch that tracks a local remote",
+			setup:   append(slices.Clone(defaultBranch), []string{"remote", "add", "mirror", "../private-mirror.git"}, []string{"config", "branch.main.remote", "mirror"}),
+			read:    map[string]func(string) error{"identify": identify},
+			setting: "remote.mirror.url",
+		},
+	} {
+		for name, read := range test.read {
+			t.Run(test.name+"/"+name, func(t *testing.T) {
+				path := initializedTestRepository(t)
+				for _, args := range test.setup {
+					runTestGit(t, path, args...)
+				}
+				err := read(path)
+				refusal, ok := RefusalOf(err)
+				if !ok || refusal.Kind() != RefusalKindUnusable {
+					t.Fatalf("not refused: %v", err)
+				}
+				if message := refusal.Message(); !strings.Contains(message, test.setting) || strings.Contains(message, "copy") || strings.Contains(message, "private") {
+					t.Fatalf("refusal = %q", message)
+				}
+			})
+		}
+	}
+	t.Run("a URL that is not UTF-8", func(t *testing.T) {
+		path := initializedTestRepository(t)
+		// Written as bytes: Windows would turn the byte into U+FFFD in a
+		// Git argument.
+		config, err := os.OpenFile(filepath.Join(path, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = config.WriteString("[remote \"origin\"]\n\turl = https://github.com/acme/\xff.git\n")
+		if closeErr := config.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, read := range map[string]func(string) error{"resolve": resolve, "discover": discover} {
+			if err := read(path); err == nil || !strings.Contains(err.Error(), "utf-8") {
+				t.Errorf("%s: error = %v", name, err)
+			} else if _, refused := RefusalOf(err); refused {
+				t.Errorf("%s: a URL Git printed that could not be read was refused: %v", name, err)
+			}
+		}
+	})
+}
+
 func TestResolverReportsMissingAndAmbiguousRemoteSelection(t *testing.T) {
 	noRemote := initializedTestRepository(t)
 	_, err := ResolveLocalRepository(noRemote, ProcessExecutor{})

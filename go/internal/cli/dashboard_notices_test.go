@@ -296,7 +296,8 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 		d.SetSessionVerdicts(verdicts)
 		d.FocusSessions()
 		d.SelectActiveSession("session-1")
-		d.DispatchCommand(tui.CommandIdContainerSettings)
+		load := d.DispatchCommand(tui.CommandIdContainerSettings).(tui.DashboardActionLoadContainerHistory)
+		d.ContainerHistoryLoaded(load.LoadID, core.NewSnapshotMap[string, []string](), nil)
 		action := d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 		if save, ok := action.(tui.DashboardActionSaveContainerSettings); !ok || save.SaveID != 1 {
 			t.Fatalf("the editor saved %#v", action)
