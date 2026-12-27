@@ -858,23 +858,45 @@ func TestRepeatedSuspendKeepsTheOriginsItsFirstAcceptanceRecorded(t *testing.T) 
 		id       string
 		accepted map[string]core.AcceptedOrigin
 		repeated map[string]core.AcceptedOrigin
+		state    core.SessionState
+		moving   bool
+		entered  bool
 	}{
-		{"origins recorded, repeat records none", "repeat-none", first, map[string]core.AcceptedOrigin{}},
-		{"origins recorded, repeat passes others", "repeat-others", first, other},
-		{"no origins recorded, repeat passes some", "unrecorded", map[string]core.AcceptedOrigin{}, other},
+		{"origins recorded, repeat records none", "repeat-none", first, map[string]core.AcceptedOrigin{}, core.SessionStateRunning, false, true},
+		{"origins recorded, repeat passes others", "repeat-others", first, other, core.SessionStateRunning, false, true},
+		{"no origins recorded, repeat passes some", "unrecorded", map[string]core.AcceptedOrigin{}, other, core.SessionStateRunning, false, true},
+		{"parked owner", "parked", first, other, core.SessionStateParked, false, true},
+		{"failed owner", "failed", first, nil, core.SessionStateError, false, false},
+		{"lost owner", "lost", first, nil, core.SessionStateLost, false, false},
+		{"failed owner with unresolved move", "moving", first, other, core.SessionStateError, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := session(tc.id, "project")
-			record.State = core.SessionStateRunning
+			record.State = tc.state
 			dtOK(t, SaveSession(&record))
+			if tc.moving {
+				move := moveTestOperation(&record)
+				dtOK(t, SaveMoveOperation(&move))
+			}
 			consent := &core.SuspendConsent{}
-			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, tc.accepted, false, nil, core.CloseKindSuspend))
+			save := func(origins map[string]core.AcceptedOrigin) SuspensionIntent {
+				return dtMust(SaveSuspensionIntentWithOriginsWithCommit(&record, nil, consent, origins, false, nil, core.CloseKindSuspend, nil))
+			}
+			intent := save(tc.accepted)
+			dtEqual(t, intent.Previous.State, tc.state)
+			dtEqual(t, intent.EnteredClosing, tc.entered)
+			if !tc.entered {
+				dtEqual(t, loadedSession(LoadSessionRecord(record.ID)).State, tc.state)
+				dtEqual(t, dtMust(LoadClosingAcceptedOrigins(record.ID)), tc.accepted)
+				return
+			}
 			dtEqual(t, loadedSession(LoadSessionRecord(record.ID)).State, core.SessionStateClosing)
-			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, tc.repeated, false, nil, core.CloseKindSuspend))
+			dtEqual(t, save(tc.repeated).EnteredClosing, false)
 			if got := dtMust(LoadClosingAcceptedOrigins(record.ID)); !reflect.DeepEqual(got, tc.accepted) {
 				t.Fatalf("accepted origins after a repeated Suspend %+v, want the first acceptance's %+v", got, tc.accepted)
 			}
-			dtOK(t, RollbackSuspensionAcceptance(&record, false))
+			dtOK(t, RollbackSuspensionAcceptance(&intent.Previous, false))
+			dtEqual(t, loadedSession(LoadSessionRecord(record.ID)).State, tc.state)
 			dtOK(t, SaveSuspensionIntentWithOrigins(&record, nil, consent, other, false, nil, core.CloseKindSuspend))
 			if got := dtMust(LoadClosingAcceptedOrigins(record.ID)); !reflect.DeepEqual(got, other) {
 				t.Fatalf("accepted origins after a fresh acceptance %+v, want %+v", got, other)

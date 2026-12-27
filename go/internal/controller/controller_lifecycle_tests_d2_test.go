@@ -905,7 +905,7 @@ func TestSuspendStartsStoppedErrorTargetBeforeAcceptance(t *testing.T) {
 				}
 				return
 			}
-			requireNoError(t, ctl.RecordOriginDeltaSuspendAcceptance(id, &core.SuspendConsent{HistoryOnly: historyOnly}, executor))
+			requireNoError(t, ctl.RecordOriginDeltaSuspendAcceptance(id, tc.state, &core.SuspendConsent{HistoryOnly: historyOnly}, executor))
 			if _, ok := wire.files.get(core.WorkerSuspendAccepted); !ok || probed == historyOnly {
 				t.Fatal("missing checkout was not probed and accepted")
 			}

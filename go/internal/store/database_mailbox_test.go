@@ -3008,14 +3008,14 @@ func TestAutoSuspendAtomicEligibilityAndRollback(t *testing.T) {
 		}
 	}
 	mailboxTestExec(t, conn, `UPDATE sessions SET state='stopped' WHERE session_id='borrower'`)
-	previous, err := SaveIdleParkedSuspensionIntentWithCommit(&child, nil, nil, episode, func() error { return nil })
+	intent, err := SaveIdleParkedSuspensionIntentWithCommit(&child, nil, nil, episode, func() error { return nil })
 	mailboxTestMust(t, err)
 	snap, err := ActorSubmissionCheck(child.ID, nil)
 	mailboxTestMust(t, err)
 	if !snap.AutoSuspended || snap.State == nil || *snap.State != core.SessionStateClosing {
 		t.Fatalf("intent: %+v", snap)
 	}
-	mailboxTestMust(t, RollbackAutoSuspendedClosing(&previous))
+	mailboxTestMust(t, RollbackAutoSuspendedClosing(&intent.Previous))
 	snap, err = ActorSubmissionCheck(child.ID, nil)
 	mailboxTestMust(t, err)
 	if snap.AutoSuspended || snap.State == nil || *snap.State != core.SessionStateParked {

@@ -742,7 +742,7 @@ func TestMoveConfirmationRefusesFailedInventoryOnOneTerminalLine(t *testing.T) {
 		catalog := profilecatalog.NewProfileCatalogWithProbe(profilecatalog.CountingProbe(new(atomic.Int64)))
 		_, err = controller.MoveSessionManagedControlledWithAdmission(context.Background(), &admission, catalog, core.MoveSessionRequest{
 			Preparation: preparation, AcknowledgeInterruption: true,
-		}, nil, executor, nil, func() { t.Error("a Move without an inventory was accepted") }, LifecycleWorker{})
+		}, nil, executor, nil, func() { t.Error("a Move without an inventory was accepted") }, LifecycleWorker{}, nil)
 		admission.Release()
 		if err == nil || err.Error() != tc.want {
 			t.Errorf("refusal for %q = %v, want %q", tc.failure, err, tc.want)

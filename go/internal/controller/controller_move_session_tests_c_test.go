@@ -1079,14 +1079,14 @@ func TestRetryingAnInterruptedInPlaceMoveFinishesItsQueue(t *testing.T) {
 		requireNoError(t, store.SaveLifecycleSession(session))
 		elsewhere := operation.Selection
 		elsewhere.ProfileID = ctlStr(InPlaceSourceProfile)
-		if _, err := fixture.Controller.PrepareMoveSessionControlled(ctx, catalog, elsewhere, core.ProcessExecutor{}, nil); err == nil ||
+		if _, err := fixture.Controller.PrepareMoveSessionControlled(ctx, catalog, elsewhere, core.ProcessExecutor{}, nil, nil); err == nil ||
 			!strings.Contains(err.Error(), "must be retried with the selection") {
 			t.Fatalf("%s: another destination: %v", state, err)
 		}
 		// `mj move` asks for consent, so its repeated command line leaves it out.
 		repeated := operation.Selection
 		repeated.Consent = core.SuspendConsent{}
-		prepared, err := fixture.Controller.PrepareMoveSessionControlled(ctx, catalog, repeated, core.ProcessExecutor{}, nil)
+		prepared, err := fixture.Controller.PrepareMoveSessionControlled(ctx, catalog, repeated, core.ProcessExecutor{}, nil, nil)
 		requireNoError(t, err)
 		if !prepared.InPlace || prepared.OperationID != operation.OperationID || prepared.Selection.Consent != operation.Selection.Consent ||
 			prepared.LockedQueue == nil || *prepared.LockedQueue != operation.Queue {
