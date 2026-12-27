@@ -3587,6 +3587,21 @@ func seedManagedCloneFromSource(executor core.CommandExecutor, checkout *core.Ma
 		return false, err
 	}
 	if hasOrigin {
+		pushURLs, err := sourcePushURLs(executor, checkout)
+		if err != nil {
+			return false, err
+		}
+		// The origin URL also names the push destination when no push URL
+		// does, so it keeps its spelling when a pushInsteadOf rule rewrites
+		// it.
+		rewriteArgs := []string{"remote", "get-url", "origin"}
+		if len(pushURLs) == 0 {
+			rewriteArgs = []string{"remote", "get-url", "--push", "origin"}
+		}
+		originURL, err = cloneRemoteURL(executor, checkout, originURL, rewriteArgs)
+		if err != nil {
+			return false, err
+		}
 		// One URL: restore compares a seed's single origin with the saved
 		// one (#2810).
 		addOrigin := managedGitCommand(
@@ -3599,8 +3614,22 @@ func seedManagedCloneFromSource(executor core.CommandExecutor, checkout *core.Ma
 		if _, err := targets.ExecuteChecked(executor, addOrigin); err != nil {
 			return false, err
 		}
-		if err := copyClonePushConfiguration(executor, checkout, staging); err != nil {
-			return false, err
+		for _, url := range pushURLs {
+			// pushInsteadOf does not rewrite an explicit push URL.
+			url, err := cloneRemoteURL(executor, checkout, url, []string{"ls-remote", "--get-url", "--", url})
+			if err != nil {
+				return false, err
+			}
+			setURL := managedGitCommand(
+				core.SshTrafficClassControl,
+				checkout.Target,
+				staging,
+				[]string{"remote", "set-url", "--push", "--add", "origin", url},
+				"preserve clone push destination",
+			)
+			if _, err := targets.ExecuteChecked(executor, setURL); err != nil {
+				return false, err
+			}
 		}
 	}
 	if err := seedCloneFromSource(executor, checkout, staging, hasOrigin, start); err != nil {
@@ -3612,6 +3641,34 @@ func seedManagedCloneFromSource(executor core.CommandExecutor, checkout *core.Ma
 	return hasOrigin, nil
 }
 
+// sourceIsCloneable is whether `git clone` reads source itself as a
+// repository: a working tree with its own `.git`, which a linked worktree's
+// file names, or a bare repository or Git directory. Git's discovery would
+// also answer from a repository around source, which clone does not read.
+func sourceIsCloneable(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string) (bool, error) {
+	exists, err := targets.PathExistsOnManagedTarget(executor, target, source)
+	if err != nil || !exists {
+		return false, err
+	}
+	for _, gitDirectory := range []string{".git", "."} {
+		command := managedGitCommand(
+			core.SshTrafficClassControl,
+			target,
+			source,
+			[]string{"rev-parse", "--resolve-git-dir", gitDirectory},
+			"check whether source repository can seed a clone",
+		)
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return false, err
+		}
+		if output.Status == 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // snapshotCloneSeedsFromSource is whether the clone that restores a snapshot
 // of objectFormat is seeded from source, the project's checkout on target, and
 // so takes the checkout's local Git preferences (cloneLocalPreferences). The
@@ -3619,8 +3676,8 @@ func seedManagedCloneFromSource(executor core.CommandExecutor, checkout *core.Ma
 // restore will apply. A checkout that is missing, of another object format or
 // that Git cannot read does not seed: the clone then comes from origin.
 func snapshotCloneSeedsFromSource(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, objectFormat string) (bool, error) {
-	exists, err := targets.PathExistsOnManagedTarget(executor, target, source)
-	if err != nil || !exists {
+	cloneable, err := sourceIsCloneable(executor, target, source)
+	if err != nil || !cloneable {
 		return false, err
 	}
 	formatCommand := managedGitCommand(
@@ -3693,7 +3750,8 @@ func firstActiveRemoteURL(values []byte) ([]byte, bool) {
 	return configured[first], true
 }
 
-func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
+// sourcePushURLs are the push URLs the source configures for origin.
+func sourcePushURLs(executor core.CommandExecutor, checkout *core.ManagedWorktree) ([]string, error) {
 	command := managedGitCommand(
 		core.SshTrafficClassControl,
 		checkout.Target,
@@ -3703,34 +3761,51 @@ func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.Ma
 	)
 	output, err := executor.Execute(&command)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	switch output.Status {
 	case 0:
 		text, err := stringFromUTF8(output.Stdout)
 		if err != nil {
-			return err
+			return nil, err
 		}
+		var urls []string
 		for _, url := range rustLines(text) {
-			if url == "" {
-				continue
-			}
-			setURL := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				staging,
-				[]string{"remote", "set-url", "--push", "--add", "origin", url},
-				"preserve clone push destination",
-			)
-			if _, err := targets.ExecuteChecked(executor, setURL); err != nil {
-				return err
+			if url != "" {
+				urls = append(urls, url)
 			}
 		}
+		return urls, nil
 	case 1:
+		return nil, nil
 	default:
-		return fmt.Errorf("read source push destinations failed with status %d", output.Status)
+		return nil, fmt.Errorf("read source push destinations failed with status %d", output.Status)
 	}
-	return nil
+}
+
+// cloneRemoteURL is how a clone of the source spells url, a remote URL the
+// source configures. Git reads a relative local path from the repository that
+// uses it, so the clone gets that path anchored at the source. A URL that a
+// url.* rule rewrites in the source, as rewriteArgs ask Git there, keeps its
+// spelling: the clone has the same rules, which then rewrite it the same way.
+func cloneRemoteURL(executor core.CommandExecutor, checkout *core.ManagedWorktree, url string, rewriteArgs []string) (string, error) {
+	if absoluteOnManagedTarget(checkout.Target, url) || !checkpoint.RelativeLocalRemote(url) {
+		return url, nil
+	}
+	rewritten, err := managedGitStdout(executor, checkout.Target, checkout.SourceRepository, rewriteArgs, "check whether the source rewrites a relative remote URL")
+	if err != nil {
+		return "", err
+	}
+	if rewritten != url {
+		return url, nil
+	}
+	switch target := checkout.Target.(type) {
+	case core.ManagedWorktreeTargetLocal:
+		return core.Join(checkout.SourceRepository, url), nil
+	case core.ManagedWorktreeTargetSsh:
+		return core.JoinForSSH(target.Os, checkout.SourceRepository, url), nil
+	}
+	panic(fmt.Sprintf("unknown managed worktree target %T", checkout.Target))
 }
 
 // seedCloneFromSource fetches from the source into the clone the commit the
@@ -4075,7 +4150,11 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 	// not resolve there.
 	git := executorGitLocal(executor)
 	baseCommit := strings.TrimSpace(repository.Metadata.BaseCommit)
-	seeds := holdsGit
+	cloneable, err := sourceIsCloneable(executor, checkout.Target, checkout.SourceRepository)
+	if err != nil {
+		return nil, err
+	}
+	seeds := cloneable
 	if seeds && baseCommit != "" {
 		if seeds, err = checkpoint.ManagedBaseIsAvailable(&git, checkout.SourceRepository, baseCommit); err != nil {
 			return nil, err
@@ -4092,7 +4171,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 		} else {
 			origin := strings.TrimSpace(repository.Metadata.Origin)
 			switch {
-			case origin == "" && holdsGit:
+			case origin == "" && cloneable:
 				return nil, fmt.Errorf("archive base commit %s is missing from source repository %s", baseCommit, checkout.SourceRepository)
 			case origin == "":
 				return nil, fmt.Errorf("managed worktree source repository is unavailable: %s", checkout.SourceRepository)
@@ -4125,7 +4204,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 					return nil, err
 				}
 				if output.Status != 0 {
-					if holdsGit {
+					if cloneable {
 						return nil, fmt.Errorf("archive base commit %s is missing from origin and from source repository %s", baseCommit, checkout.SourceRepository)
 					}
 					return nil, fmt.Errorf("archive base commit %s is missing from origin and source repository %s is unavailable", baseCommit, checkout.SourceRepository)
