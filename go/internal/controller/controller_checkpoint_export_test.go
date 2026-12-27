@@ -639,6 +639,24 @@ func TestMirrorOnlyCheckpointExportsAFetchableGitBundle(t *testing.T) {
 	if !bytes.Equal(restoredLatin, originalLatin) {
 		t.Fatalf("latin.txt = %q, want %q", restoredLatin, originalLatin)
 	}
+	// A generation captured under a harness this build no longer knows still
+	// serves checkout repair and export, which carry no native history; only
+	// a restore of its native history refuses it.
+	retired := record
+	retired.HarnessKind = core.HarnessKind("retired-harness")
+	requireNoError(t, store.SaveSession(&retired))
+	_, err = store.PublishTestGeneration(exportSession, 2, 0, "build", string(manifestJSON), false)
+	requireNoError(t, err)
+	requireNoError(t, store.SaveSession(&record))
+	selected, err = selectRestoreSource(&record, &controller.Config, restoreScopeFullRestore, nil)
+	requireNoError(t, err)
+	if _, err := controller.prepareMirrorArchive(&record, &selected, false, nil, guard, false); err == nil || !strings.Contains(err.Error(), "retired-harness") {
+		t.Fatalf("a native restore of the retired harness's mirror: %v", err)
+	}
+	generation := requireMirrorSource(t, selected)
+	repair, err := controller.mirrorRepairArchiveSelected(&record, &generation, true, &selected)
+	requireNoError(t, err)
+	requireNoError(t, repair.Close())
 	// Export only consumes Git and must tolerate corrupt worker fields.
 	requireNoError(t, os.WriteFile(filepath.Join(dir, "fields"), []byte("corrupt"), 0o666))
 	exported, archive, err := controller.CheckpointForExport(&record, guard)
