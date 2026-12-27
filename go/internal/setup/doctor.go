@@ -234,14 +234,17 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 	results = append(results, docker...)
 	results = append(results, localBareGithubChecks(runtimes, executor)...)
 	results = append(results, sshdChecks(runtimes, executor)...)
-	results = append(results, sshBareChecks(runtimes, executor)...)
-	results = append(results, sshPodmanChecks(runtimes, executor, options.Smoke)...)
-	results = append(results, sshDockerChecks(runtimes, executor, options.Smoke)...)
-	results = append(results, sshAppleContainerChecks(runtimes, executor, options.Smoke)...)
-	results = append(results, sshNitroChecks(runtimes, executor, options.Smoke)...)
+	// The access checks decide whether each SSH connection reaches its host,
+	// and the storage check reads their answers.
+	reachability := newSSHReachability(executor)
+	results = append(results, sshBareChecks(runtimes, reachability, executor)...)
+	results = append(results, sshPodmanChecks(runtimes, reachability, executor, options.Smoke)...)
+	results = append(results, sshDockerChecks(runtimes, reachability, executor, options.Smoke)...)
+	results = append(results, sshAppleContainerChecks(runtimes, reachability, executor, options.Smoke)...)
+	results = append(results, sshNitroChecks(runtimes, reachability, executor, options.Smoke)...)
 	results = append(results, remoteBuildCacheChecks(runtimes, executor)...)
 	results = append(results, machineRuntimeChecks(config, executor)...)
-	results = append(results, storageChecks(stored, executor)...)
+	results = append(results, storageChecks(stored, reachability, executor)...)
 	results = append(results, buildCacheChecks(offered, executor)...)
 	if check, ok := buildCacheReleaseCheck(buildcache.RecentReleaseFailures()); ok {
 		results = append(results, check)

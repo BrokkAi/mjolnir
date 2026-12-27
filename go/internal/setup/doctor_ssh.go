@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
@@ -66,6 +67,69 @@ func SSHConnectivity(ssh *core.SshTarget, executor core.CommandExecutor) SshConn
 		}
 	}
 	return SshConnectivityReachable{}
+}
+
+// sshReachability is the one owner, for one doctor run, of whether each SSH
+// connection reaches its host (#3240). The access checks ask it, and the
+// first question about a connection runs SSHConnectivity; every later one,
+// from another target on the same connection or from the storage check, gets
+// that answer. Connections are told apart as the capacity planner tells them
+// apart (targets.SSHTargetsEqual), not by target or check.
+type sshReachability struct {
+	executor core.CommandExecutor
+	lock     sync.Mutex
+	asked    []*sshConnectionAnswer
+}
+
+type sshConnectionAnswer struct {
+	ssh    core.SshTarget
+	once   sync.Once
+	answer SshConnectivity
+}
+
+func newSSHReachability(executor core.CommandExecutor) *sshReachability {
+	return &sshReachability{executor: executor}
+}
+
+// connectivity is whether ssh reaches its host, probed on the first question.
+func (r *sshReachability) connectivity(ssh *core.SshTarget) SshConnectivity {
+	r.lock.Lock()
+	entry := r.find(*ssh)
+	if entry == nil {
+		entry = &sshConnectionAnswer{ssh: *ssh}
+		r.asked = append(r.asked, entry)
+	}
+	r.lock.Unlock()
+	return entry.get(r.executor)
+}
+
+// reportedUnreachable is whether an access check found that ssh does not
+// reach its host. A connection no check asked about has not been reported.
+func (r *sshReachability) reportedUnreachable(ssh core.SshTarget) bool {
+	r.lock.Lock()
+	entry := r.find(ssh)
+	r.lock.Unlock()
+	if entry == nil {
+		return false
+	}
+	_, failed := entry.get(r.executor).(SshConnectivityFailed)
+	return failed
+}
+
+// find is the entry for ssh, or nil. The caller holds r.lock.
+func (r *sshReachability) find(ssh core.SshTarget) *sshConnectionAnswer {
+	index := slices.IndexFunc(r.asked, func(entry *sshConnectionAnswer) bool { return targets.SSHTargetsEqual(entry.ssh, ssh) })
+	if index < 0 {
+		return nil
+	}
+	return r.asked[index]
+}
+
+// get is the connection's answer. Whoever asks first probes; anyone asking
+// meanwhile waits for that probe.
+func (a *sshConnectionAnswer) get(executor core.CommandExecutor) SshConnectivity {
+	a.once.Do(func() { a.answer = SSHConnectivity(&a.ssh, executor) })
+	return a.answer
 }
 
 const sshMissingRemediation l10n.Text = "Install an OpenSSH client and put `ssh` on PATH: `sudo apt update && sudo apt install -y openssh-client` (Debian/Ubuntu) or `sudo dnf install -y openssh-clients` (Fedora)."
@@ -176,7 +240,7 @@ func sshIdentityFile(ssh *core.SshTarget) (string, bool) {
 // One check per `ssh-bare` target: can Hel reach the host noninteractively?
 // A reachable host also gets its GitHub access check; an unreachable one has
 // one problem, not two.
-func sshBareChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
+func sshBareChecks(config configStatus, reachability *sshReachability, executor core.CommandExecutor) []DoctorCheck {
 	loaded, ok := readableConfig(config)
 	if !ok {
 		return []DoctorCheck{}
@@ -188,7 +252,7 @@ func sshBareChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 			continue
 		}
 		ssh := core.SshTargetFromSshConnection(&bare.SSH)
-		check, reachable := sshBareCheck(id, &ssh, executor)
+		check, reachable := sshBareCheck(id, &ssh, reachability)
 		found = append(found, check)
 		// A Windows session has no `gh` rules to check.
 		if reachable && !ssh.Os.IsWindows() {
@@ -227,10 +291,10 @@ func localBareGithubChecks(config configStatus, executor core.CommandExecutor) [
 }
 
 // The SSH access check, and whether the host answered.
-func sshBareCheck(id string, ssh *core.SshTarget, executor core.CommandExecutor) (DoctorCheck, bool) {
+func sshBareCheck(id string, ssh *core.SshTarget, reachability *sshReachability) (DoctorCheck, bool) {
 	checkID := doctorCheckID("runtime.ssh-bare", id)
 	title := l10n.F("SSH access for target %s", id)
-	switch connectivity := SSHConnectivity(ssh, executor).(type) {
+	switch connectivity := reachability.connectivity(ssh).(type) {
 	case SshConnectivityReachable:
 		return doctorCheckReady(
 			checkID,
@@ -262,7 +326,7 @@ func SSHDockerFailureRemediation(destination string) string {
 
 // Two checks per `ssh-podman` target: the same Podman probes run over SSH,
 // then the host limits that only bite under provisioning load.
-func sshPodmanChecks(config configStatus, executor core.CommandExecutor, smoke bool) []DoctorCheck {
+func sshPodmanChecks(config configStatus, reachability *sshReachability, executor core.CommandExecutor, smoke bool) []DoctorCheck {
 	loaded, ok := readableConfig(config)
 	if !ok {
 		return []DoctorCheck{}
@@ -274,7 +338,7 @@ func sshPodmanChecks(config configStatus, executor core.CommandExecutor, smoke b
 			continue
 		}
 		ssh := core.SshTargetFromSshConnection(&podman.SSH)
-		check, reachable := sshPodmanCheck(id, &ssh, podman.ContainerTemplate.Image, executor, smoke)
+		check, reachable := sshPodmanCheck(id, &ssh, podman.ContainerTemplate.Image, reachability, executor, smoke)
 		probeLimits := reachable && check.Status != CheckStatusUnsupported
 		found = append(found, check)
 		if probeLimits {
@@ -286,12 +350,12 @@ func sshPodmanChecks(config configStatus, executor core.CommandExecutor, smoke b
 
 // The Podman check for one target, paired with whether the host answered SSH
 // at all: the caller skips its follow-up probes when it did not.
-func sshPodmanCheck(id string, ssh *core.SshTarget, image string, executor core.CommandExecutor, smoke bool) (DoctorCheck, bool) {
+func sshPodmanCheck(id string, ssh *core.SshTarget, image string, reachability *sshReachability, executor core.CommandExecutor, smoke bool) (DoctorCheck, bool) {
 	checkID := doctorCheckID("runtime.ssh-podman", id)
 	title := l10n.F("Remote Podman for target %s", id)
 	// Connectivity first: a remote Podman probe on an unreachable host reports
 	// a Podman problem the user does not have.
-	if failed, ok := SSHConnectivity(ssh, executor).(SshConnectivityFailed); ok {
+	if failed, ok := reachability.connectivity(ssh).(SshConnectivityFailed); ok {
 		return DoctorCheckFixable(checkID, title, failed.Detail, failed.Remediation), false
 	}
 	return sshPodmanRuntimeCheck(checkID, title, ssh, image, executor, smoke), true
@@ -578,15 +642,17 @@ func sshPodmanLimitsCheck(id string, ssh *core.SshTarget, executor core.CommandE
 // writes to there have room? The measurement is the daemon capacity
 // service's own, through every connection that reaches the host, merged the
 // way the daemon merges them, and the verdict is the storage owner's rule,
-// so doctor and the daemon judge a disk the same way.
-func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
+// so doctor and the daemon judge a disk the same way. A connection the
+// access checks found unreachable (reachability) is already reported, so it
+// is not probed again.
+func storageChecks(config configStatus, reachability *sshReachability, executor core.CommandExecutor) []DoctorCheck {
 	loaded, ok := readableConfig(config)
 	if !ok {
 		return []DoctorCheck{}
 	}
 	state := core.StateState{}
 	// measure is one host's check, or false when the host is left to its
-	// access check.
+	// access checks.
 	measure := func(target core.DeploymentCapacityTarget) (DoctorCheck, bool) {
 		checkID := doctorCheckID("storage", target.ID)
 		title := l10n.F("Free space on %s", target.Host)
@@ -608,32 +674,36 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 			}
 			home, readings = measuredHome, append(readings, measured)
 		} else {
-			// Every connection's probe runs at once, as the daemon runs
-			// them, so one whose `df` hangs costs the others nothing; the
-			// answers are read in probe order.
+			// The host has one storage probe per connection, in the order
+			// of its connections (targets.DeploymentCapacityTargets). The
+			// access checks already reported each connection that does not
+			// reach the host; probing it would report it twice and wait out
+			// another deadline. A host none of whose connections reaches it
+			// is left to those checks.
+			connections := target.StableIdentity.Connections
+			var probed []int
+			for index := range target.StorageProbes {
+				if !reachability.reportedUnreachable(connections[index].SSH) {
+					probed = append(probed, index)
+				}
+			}
+			if len(probed) == 0 {
+				return DoctorCheck{}, false
+			}
+			// Every probe runs at once, as the daemon runs them, so one
+			// whose `df` hangs costs the others nothing; the answers are
+			// read in probe order.
 			type answer struct {
 				output core.CommandOutput
 				err    error
 			}
-			handles := make([]scopedJoinHandle[answer], len(target.StorageProbes))
-			for index := range target.StorageProbes {
+			handles := make([]scopedJoinHandle[answer], len(probed))
+			for slot, index := range probed {
 				probe := &target.StorageProbes[index]
-				handles[index] = spawnScoped(func() answer {
+				handles[slot] = spawnScoped(func() answer {
 					output, err := executor.Execute(probe)
 					return answer{output, err}
 				})
-			}
-			answers := make([]answer, len(handles))
-			unanswered := 0
-			for index, handle := range handles {
-				answers[index] = join(handle)
-				if answers[index].err == nil && target.StorageProbes[index].SSHDestination != nil && answers[index].output.Status == core.SSHTransportExitStatus {
-					unanswered++
-				}
-			}
-			// A host no connection answers is reported by its access checks.
-			if unanswered == len(answers) {
-				return DoctorCheck{}, false
 			}
 			destinations := make([]string, len(target.StorageProbes))
 			for index := range target.StorageProbes {
@@ -642,7 +712,7 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 					destinations[index] = *destination
 				}
 			}
-			for index := range target.StorageProbes {
+			for slot, index := range probed {
 				probe := &target.StorageProbes[index]
 				// A connection is named by its destination, and by the
 				// targets that use it where another connection shares the
@@ -650,12 +720,13 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 				// secrets.
 				destination := destinations[index]
 				shared := slices.Contains(destinations[:index], destination) || slices.Contains(destinations[index+1:], destination)
-				if session := probe.SSHSession; shared && session != nil {
-					if ids := targets.ConnectionTargetIDs(&target, loaded, session.Target); len(ids) != 0 {
+				if shared {
+					if ids := targets.ConnectionTargetIDs(&target, loaded, connections[index].SSH); len(ids) != 0 {
 						destination = fmt.Sprintf("%s (%s)", destination, strings.Join(ids, ", "))
 					}
 				}
-				output, err := answers[index].output, answers[index].err
+				answer := join(handles[slot])
+				output, err := answer.output, answer.err
 				switch {
 				case err != nil:
 					fail(destination, alternate(err), l10n.T("Check that the host is reachable and `df` runs on it."))
@@ -677,8 +748,8 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 						detail = l10n.F("the probe exited with status %d", output.Status)
 					}
 					remediation := l10n.T("Check that `df` runs on the host.")
-					// Another connection reached the host, so this one's paths go
-					// unmeasured even if its access check passed.
+					// `ssh` itself failed after the connection's access
+					// check passed: it dropped since.
 					if probe.SSHDestination != nil && output.Status == core.SSHTransportExitStatus {
 						remediation = l10n.T("Check that the host is reachable and `df` runs on it.")
 					}
@@ -840,7 +911,7 @@ func machineRuntimeCheck(probe *MachineProbe) DoctorCheck {
 
 // One check per `ssh-docker` target: Docker daemon, image, and optional
 // remote OverlayFS smoke test, all executed on the SSH host.
-func sshDockerChecks(config configStatus, executor core.CommandExecutor, smoke bool) []DoctorCheck {
+func sshDockerChecks(config configStatus, reachability *sshReachability, executor core.CommandExecutor, smoke bool) []DoctorCheck {
 	loaded, ok := readableConfig(config)
 	if !ok {
 		return []DoctorCheck{}
@@ -852,16 +923,16 @@ func sshDockerChecks(config configStatus, executor core.CommandExecutor, smoke b
 			continue
 		}
 		ssh := core.SshTargetFromSshConnection(&docker.SSH)
-		found = append(found, sshDockerCheck(id, &ssh, docker.ContainerTemplate.Image, executor, smoke))
+		found = append(found, sshDockerCheck(id, &ssh, docker.ContainerTemplate.Image, reachability, executor, smoke))
 	}
 	return found
 }
 
-func sshDockerCheck(id string, ssh *core.SshTarget, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
+func sshDockerCheck(id string, ssh *core.SshTarget, image string, reachability *sshReachability, executor core.CommandExecutor, smoke bool) DoctorCheck {
 	checkID := doctorCheckID("runtime.ssh-docker", id)
 	title := l10n.F("Remote Docker for target %s", id)
 	destination := ssh.Destination
-	if failed, ok := SSHConnectivity(ssh, executor).(SshConnectivityFailed); ok {
+	if failed, ok := reachability.connectivity(ssh).(SshConnectivityFailed); ok {
 		return DoctorCheckFixable(checkID, title, failed.Detail, failed.Remediation)
 	}
 
@@ -934,7 +1005,7 @@ func sshDockerCheck(id string, ssh *core.SshTarget, image string, executor core.
 // One check per `ssh-apple-container` target: the same platform and daemon
 // probes the local runtime runs, executed on the SSH host, then the target's
 // image and the disposable smoke test.
-func sshAppleContainerChecks(config configStatus, executor core.CommandExecutor, smoke bool) []DoctorCheck {
+func sshAppleContainerChecks(config configStatus, reachability *sshReachability, executor core.CommandExecutor, smoke bool) []DoctorCheck {
 	loaded, ok := readableConfig(config)
 	if !ok {
 		return []DoctorCheck{}
@@ -946,16 +1017,16 @@ func sshAppleContainerChecks(config configStatus, executor core.CommandExecutor,
 			continue
 		}
 		ssh := core.SshTargetFromSshConnection(&apple.SSH)
-		found = append(found, sshAppleContainerCheck(id, &ssh, apple.ContainerTemplate.Image, executor, smoke))
+		found = append(found, sshAppleContainerCheck(id, &ssh, apple.ContainerTemplate.Image, reachability, executor, smoke))
 	}
 	return found
 }
 
-func sshAppleContainerCheck(id string, ssh *core.SshTarget, image string, executor core.CommandExecutor, smoke bool) DoctorCheck {
+func sshAppleContainerCheck(id string, ssh *core.SshTarget, image string, reachability *sshReachability, executor core.CommandExecutor, smoke bool) DoctorCheck {
 	checkID := doctorCheckID("runtime.ssh-apple-container", id)
 	title := l10n.F("Remote Apple container for target %s", id)
 	destination := ssh.Destination
-	if failed, ok := SSHConnectivity(ssh, executor).(SshConnectivityFailed); ok {
+	if failed, ok := reachability.connectivity(ssh).(SshConnectivityFailed); ok {
 		return DoctorCheckFixable(checkID, title, failed.Detail, failed.Remediation)
 	}
 
@@ -1021,7 +1092,7 @@ func sshAppleContainerCheck(id string, ssh *core.SshTarget, image string, execut
 //
 // Doctor only reads. An engine that is not installed yet is not a fault: the
 // first launch (or the Targets pane's Test action) installs it.
-func sshNitroChecks(config configStatus, executor core.CommandExecutor, smoke bool) []DoctorCheck {
+func sshNitroChecks(config configStatus, reachability *sshReachability, executor core.CommandExecutor, smoke bool) []DoctorCheck {
 	loaded, ok := readableConfig(config)
 	if !ok {
 		return []DoctorCheck{}
@@ -1033,16 +1104,16 @@ func sshNitroChecks(config configStatus, executor core.CommandExecutor, smoke bo
 			continue
 		}
 		ssh := core.SshTargetFromSshConnection(&nitro.SSH)
-		found = append(found, sshNitroCheck(loaded, id, &ssh, executor, smoke))
+		found = append(found, sshNitroCheck(loaded, id, &ssh, reachability, executor, smoke))
 	}
 	return found
 }
 
-func sshNitroCheck(config *core.Config, id string, ssh *core.SshTarget, executor core.CommandExecutor, smoke bool) DoctorCheck {
+func sshNitroCheck(config *core.Config, id string, ssh *core.SshTarget, reachability *sshReachability, executor core.CommandExecutor, smoke bool) DoctorCheck {
 	checkID := doctorCheckID("runtime.ssh-nitro", id)
 	title := l10n.F("Nitro sandboxes for target %s", id)
 	destination := ssh.Destination
-	if failed, ok := SSHConnectivity(ssh, executor).(SshConnectivityFailed); ok {
+	if failed, ok := reachability.connectivity(ssh).(SshConnectivityFailed); ok {
 		return DoctorCheckFixable(checkID, title, failed.Detail, failed.Remediation)
 	}
 	preflight, err := targets.VerifySSHNitro(ssh, executor)
