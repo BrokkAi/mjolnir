@@ -992,10 +992,29 @@ func HasOriginRefs(runner GitCommandRunner, repository string) (bool, error) {
 // The refspecs decide, not the path `refs/remotes/origin/`: a checkout can
 // fetch origin elsewhere under `refs/remotes/`, leaving stale refs at that
 // path, and a remote named, for example, origin/fork writes under it (#3013).
+// Ref names stay the bytes Git listed: a name need not be UTF-8, and one that
+// is not origin's must not stop the listing.
 func originObjects(runner GitCommandRunner, repository string) ([]string, error) {
-	refs, err := readAllRefs(runner, repository)
+	listed, err := gitBytes(runner, repository,
+		[]string{"for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)", "refs/remotes/"},
+		nil, "list origin refs")
 	if err != nil {
-		return nil, fmt.Errorf("list origin refs: %w", err)
+		return nil, err
+	}
+	refs := map[string]string{}
+	for _, line := range bytes.Split(listed, []byte{'\n'}) {
+		if len(line) == 0 {
+			continue
+		}
+		fields := bytes.Split(line, []byte{0})
+		if len(fields) != 3 {
+			return nil, errors.New("list origin refs: malformed Git ref listing")
+		}
+		// A symbolic ref, such as a remote's cached HEAD, holds no object of
+		// its own.
+		if len(fields[2]) == 0 {
+			refs[string(fields[0])] = string(fields[1])
+		}
 	}
 	tracking, err := originTrackingObjects(runner, repository, refs)
 	if err != nil {
