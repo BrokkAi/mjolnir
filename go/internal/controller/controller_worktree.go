@@ -1838,7 +1838,7 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 				return rawToWorkspaceConversion{}, err
 			}
 			if exists {
-				holdsGit, err := holdsOwnGitCheckout(executor, worktree.Target, worktree.WorktreeRoot)
+				holdsGit, _, err := holdsOwnGitCheckout(executor, worktree.Target, worktree.WorktreeRoot)
 				if err != nil {
 					return rawToWorkspaceConversion{}, err
 				}
@@ -4365,17 +4365,18 @@ func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.Mana
 	if err != nil || !exists {
 		return false, err
 	}
-	return holdsOwnGitCheckout(executor, worktree.Target, worktree.SourceRepository)
+	holdsGit, _, err := holdsOwnGitCheckout(executor, worktree.Target, worktree.SourceRepository)
+	return holdsGit, err
 }
 
-// holdsOwnGitCheckout is whether `directory`, which exists on the target, is
-// the top level of its own Git working tree. `--git-dir` alone also answers
-// for a repository in a parent directory (#3331), and a managed checkout sits
-// inside its source repository (#3369); `--resolve-git-dir .git` accepts only
-// a Git directory or a gitfile in `directory` itself, and
-// `--is-inside-work-tree` prints false when that repository is configured
-// bare, so Git that fails there answers no.
-func holdsOwnGitCheckout(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string) (bool, error) {
+// holdsOwnGitCheckout is whether `directory` is the top level of its own Git
+// working tree on the target. `--git-dir` alone also answers for a repository
+// in a parent directory (#3331), and a managed checkout sits inside its source
+// repository (#3369); `--resolve-git-dir .git` accepts only a Git directory or
+// a gitfile in `directory` itself, and `--is-inside-work-tree` prints false
+// when that repository is configured bare, so Git that fails there answers no.
+// The output is Git's, for a caller that reports why Git did not answer yes.
+func holdsOwnGitCheckout(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string) (bool, core.CommandOutput, error) {
 	command := managedGitCommand(
 		core.SshTrafficClassControl,
 		target,
@@ -4385,12 +4386,12 @@ func holdsOwnGitCheckout(executor core.CommandExecutor, target core.ManagedWorkt
 	)
 	output, err := executor.Execute(&command)
 	if err != nil || output.Status != 0 {
-		return false, err
+		return false, output, err
 	}
 	// The last line answers `--is-inside-work-tree`; the Git directory
 	// printed before it may itself contain a newline.
 	stdout := bytes.TrimRight(output.Stdout, "\r\n")
-	return string(stdout[bytes.LastIndexByte(stdout, '\n')+1:]) == "true", nil
+	return string(stdout[bytes.LastIndexByte(stdout, '\n')+1:]) == "true", output, nil
 }
 
 // Recreate a retired checkout from the session branch. Returns whether this
