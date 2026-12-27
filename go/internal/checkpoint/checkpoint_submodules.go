@@ -1014,7 +1014,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			// branch with no commit too; the refusal names that one as well.
 			inspection.unborn = append(inspection.unborn, named)
 			if err := inspectSnapshotCheckout(runner, directory, named, nil, managed, inspection); err != nil {
-				return err
+				return inNestedCheckout(path, err)
 			}
 			continue
 		}
@@ -1029,14 +1029,14 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 		if managed {
 			hidden, err := HiddenTrackedPaths(runner, directory)
 			if err != nil {
-				return err
+				return inNestedCheckout(path, err)
 			}
 			for _, file := range hidden {
 				inspection.hiddenTrackedEdits = append(inspection.hiddenTrackedEdits, gitJoin(named, file))
 			}
 			intent, err := intentToAddPaths(runner, directory)
 			if err != nil {
-				return err
+				return inNestedCheckout(path, err)
 			}
 			for _, file := range intent {
 				inspection.intentToAdd = append(inspection.intentToAdd, [2]string{named, file})
@@ -1054,7 +1054,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			tips = append(tips, head)
 			delta, stale, err := submoduleSelectionHasDelta(runner, directory, tips)
 			if err != nil {
-				return err
+				return inNestedCheckout(path, err)
 			}
 			inspection.remoteRefsStale = inspection.remoteRefsStale || stale
 			if dirty || delta {
@@ -1062,7 +1062,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			}
 		}
 		if err := inspectSnapshotCheckout(runner, directory, named, nil, managed, inspection); err != nil {
-			return err
+			return inNestedCheckout(path, err)
 		}
 	}
 	return nil
