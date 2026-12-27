@@ -42,15 +42,19 @@ type sessionTerminalLink struct {
 }
 
 // sessionTerminalRelay opens a relay connection to the session's worker for
-// the terminal, refusing a worker too old to host one.
+// the terminal, refusing a session with no live target, as a checkout read
+// is refused, and a worker too old to host one.
 func (r *RuntimeState) sessionTerminalRelay(ctx context.Context, sessionID string) (*sessionruntime.RelayClient, error) {
+	if _, found := r.SessionRecord(sessionID); !found {
+		return nil, server.ApiFailureNotFoundf("no session %s", sessionID)
+	}
+	if err := requireLiveTarget(ctx, r, sessionID); err != nil {
+		return nil, err
+	}
 	current := withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
 		held := owner.controller()
 		return controller.Controller{Config: held.Config, State: held.State}
 	})
-	if !current.State.Sessions.ContainsKey(sessionID) {
-		return nil, server.ApiFailureNotFoundf("no session %s", sessionID)
-	}
 	spec, err := current.ReconnectCommand(sessionID)
 	if err != nil {
 		return nil, server.ApiFailureConflictf("this session has no running worker to open a terminal in: %s", errorChainText(err))

@@ -3449,20 +3449,29 @@ func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string, co
 	return a.exports.ParkSubagent(ctx, childSessionID, completedOrdinal)
 }
 
-// Refuse a request that needs the session's checkout when the session has
-// none to read (core.SessionRecord.HasLiveCheckout), rather than run a command
-// on a target that no longer holds its work or cannot be addressed at all. A
+// liveTargetFacts is what requireLiveTarget reads: ExportRuntime's, and the
+// runtime's own for the session terminal.
+type liveTargetFacts interface {
+	SessionRecord(sessionID string) (core.SessionRecord, bool)
+	StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error)
+	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool)
+}
+
+// Refuse a request that needs the session's checkout or its worker when the
+// session has no checkout to read (core.SessionRecord.HasLiveCheckout),
+// rather than run a command on a target that no longer holds its work or
+// cannot be addressed at all, or reach a resource that now has its name. A
 // stopped session whose target may still hold a checkout no verified recovery
 // copy covers (controller.Controller.StoppedCheckoutKept) is told where that
 // checkout is, since Resume runs the same refused cleanup first.
-func (a *ApiBackend) requireLiveTarget(ctx context.Context, sessionID string) error {
-	record, found := a.exports.SessionRecord(sessionID)
+func requireLiveTarget(ctx context.Context, exports liveTargetFacts, sessionID string) error {
+	record, found := exports.SessionRecord(sessionID)
 	if !found {
 		return core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
 	if !record.HasLiveCheckout() {
 		if record.State == core.SessionStateStopped && record.Target != nil {
-			kept, err := a.exports.StoppedCheckoutKept(ctx, sessionID)
+			kept, err := exports.StoppedCheckoutKept(ctx, sessionID)
 			if err != nil {
 				return err
 			}
@@ -3470,7 +3479,7 @@ func (a *ApiBackend) requireLiveTarget(ctx context.Context, sessionID string) er
 				return record.KeptCheckoutRefusal()
 			}
 		}
-		if _, life, _, found := a.exports.ChildParkSnapshot(sessionID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
+		if _, life, _, found := exports.ChildParkSnapshot(sessionID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
 			return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", sessionID, sessionID)
 		}
 		return core.RefusalPreconditionf("session %s has no live target; resume it first", sessionID)
@@ -6660,7 +6669,7 @@ func (a *ApiBackend) Diff(ctx context.Context, sessionID string, options server.
 }
 
 func (a *ApiBackend) diff(ctx context.Context, sessionID string, options server.DiffOptions) (string, error) {
-	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return "", err
 	}
 	layout, err := exportLayout(ctx, sessionID)
@@ -6728,7 +6737,7 @@ func (a *ApiBackend) ReadFile(ctx context.Context, sessionID string, path string
 }
 
 func (a *ApiBackend) readFile(ctx context.Context, sessionID string, path string, mode checkpoint.FetchMode) (checkpoint.FetchedPath, error) {
-	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return checkpoint.FetchedPath{}, err
 	}
 	return read(ctx, sessionID, path, mode)
@@ -6736,7 +6745,7 @@ func (a *ApiBackend) readFile(ctx context.Context, sessionID string, path string
 
 // Rust: `SubagentBackend::read_context_file`.
 func (a *ApiBackend) ReadContextFile(ctx context.Context, sessionID string, path string) ([]byte, error) {
-	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return nil, err
 	}
 	layout, err := exportLayout(ctx, sessionID)
@@ -6837,7 +6846,7 @@ func (a *ApiBackend) PushBranch(ctx context.Context, sessionID string, branch st
 // pushBranch is PushBranch with the stager that installs the current build's
 // worker when the root's own cannot serve the push.
 func (a *ApiBackend) pushBranch(ctx context.Context, sessionID string, branch string, stager targets.ControlWorkerStager) (server.PushedBranch, error) {
-	if err := a.requireLiveTarget(ctx, sessionID); err != nil {
+	if err := requireLiveTarget(ctx, a.exports, sessionID); err != nil {
 		return server.PushedBranch{}, err
 	}
 	if err := a.requireIdleTurn(ctx, sessionID); err != nil {
