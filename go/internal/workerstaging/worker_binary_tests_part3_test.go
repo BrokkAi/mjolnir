@@ -401,7 +401,7 @@ func TestStagingACodexProfileOverlayLayersItOverTheBaseConfiguration(t *testing.
 	missing := "missing"
 	profile.CodexProfile = &missing
 	err := profile.EnsureReadyAt("codex-missing", core.ProfileOnlySite(core.ThisMachineOS()))
-	requireErrorContains(t, err, "Codex configuration in config.toml layered with missing.config.toml cannot be read")
+	requireErrorContains(t, err, "Codex configuration in config.toml + missing.config.toml cannot be used")
 	if strings.Contains(err.Error(), home) {
 		t.Fatalf("the words name the home: %v", err)
 	}
@@ -879,7 +879,7 @@ func TestDshReadinessNamesInheritedInstructions(t *testing.T) {
 	path := filepath.Join(home, ".dsh", "AGENTS.md")
 	writeFixture(t, path, []byte{0xff})
 	err := profile.EnsureReadyAt("dsh", core.ProfileOnlySite(core.ThisMachineOS()))
-	if err == nil || !strings.Contains(err.Error(), "AGENTS.md is not UTF-8 text") || strings.Contains(err.Error(), path) {
+	if err == nil || !strings.Contains(err.Error(), "the AGENTS.md inherited from the default DSH home is not UTF-8 text") || strings.Contains(err.Error(), path) {
 		t.Fatalf("expected a refusal naming AGENTS.md without its path, got %v", err)
 	}
 	if cause := strings.Join(core.ErrorChain(err), ": "); !strings.Contains(cause, path) {

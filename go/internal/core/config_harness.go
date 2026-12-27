@@ -3296,12 +3296,14 @@ var (
 
 func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
 	if missing := h.Environment.missingValues(site.OS, h.EnvironmentAt(site)); len(missing) > 0 {
-		return missingValuesRefusal(id, missing), true
+		return missingValuesRefusal(missing), true
 	}
 	provider, err := h.CodexProvider()
 	if err != nil {
 		// A syntax error quotes the line it stopped at, which can hold a key.
-		return RefusalPreconditionf("Codex configuration in %s cannot be read; fix the file in the profile's home", h.DescribeCodexConfigName()).withCause(err), true
+		// The error can be a missing or unreadable file or a setting Codex
+		// cannot use; `mj doctor` prints which.
+		return RefusalPreconditionf("Codex configuration in %s cannot be used; run `%s` to see what to change", h.DescribeCodexConfigName(), MjCommand("doctor")).withCause(err), true
 	}
 	var source, sourceDetail, envKey string
 	needsKey := false
@@ -3421,15 +3423,23 @@ func (h HarnessProfile) EnsureStagedInstructionsDeliverable(id, staged string) e
 // ensureInstructionsDeliverable: dsh-acp limits each instruction file it reads
 // (UndeliverableDshInstructions); every other harness owns its
 // instruction-file validation. The words name the file as the harness does
-// (AGENTS.md); where it is, and the staged copy checked, are in the cause.
+// (AGENTS.md) and whose it is; where it is, and the staged copy checked, are
+// in the cause.
 func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) (Refusal, bool) {
 	if h.Kind != HarnessKindDsh {
 		return Refusal{}, false
 	}
 	name := h.Kind.AgentInstructionsFile()
 	own, _, err := h.Kind.InheritedProfileEntry(h.Home, name, CanonicalSkillSources(h.Kind).HarnessHome)
+	// The profile can inherit the file from DSH's default home, so the words
+	// say whose file it is; the cause says where it is.
+	file := l10n.Msg("the profile's %s", name)
+	if own != filepath.Join(h.Home, name) {
+		file = l10n.Msg("the %s inherited from the default DSH home", name)
+	}
 	if err != nil {
-		return RefusalPreconditionf("DSH's %s cannot be read; fix the file's permissions or contents", name).withCause(err), true
+		return RefusalPreconditionf("%s cannot be read; fix the file's permissions or contents", file).
+			withCause(fmt.Errorf("read %s: %w", own, err)), true
 	}
 	checked := own
 	where := fmt.Sprintf("DSH instructions %s", own)
@@ -3439,17 +3449,17 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) (Refusal, 
 	}
 	problem, err := FindUndeliverableDshInstructions(checked)
 	if err != nil {
-		return RefusalPreconditionf("DSH's %s cannot be read; fix the file's permissions or contents", name).
+		return RefusalPreconditionf("%s cannot be read; fix the file's permissions or contents", file).
 			withCause(fmt.Errorf("read %s: %w", checked, err)), true
 	}
 	switch problem := problem.(type) {
 	case nil:
 		return Refusal{}, false
 	case UndeliverableDshInstructionsNotRegularFile:
-		return RefusalPreconditionf("%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.", name).
+		return RefusalPreconditionf("%s is not a regular file, but dsh-acp accepts instructions only from a regular AGENTS.md. Replace it with a regular file.", file).
 			withCause(errors.New(where)), true
 	case UndeliverableDshInstructionsNotUtf8:
-		return RefusalPreconditionf("%s is not UTF-8 text (line %d has the first byte that is not), but dsh-acp accepts only UTF-8 instructions. Save the file as UTF-8.", name, problem.Line).
+		return RefusalPreconditionf("%s is not UTF-8 text (line %d has the first byte that is not), but dsh-acp accepts only UTF-8 instructions. Save the file as UTF-8.", file, problem.Line).
 			withCause(errors.New(where)), true
 	case UndeliverableDshInstructionsTooLong:
 		limit := uint64(DshACPInstructionsLimit)
@@ -3457,10 +3467,10 @@ func (h HarnessProfile) ensureInstructionsDeliverable(staged *string) (Refusal, 
 		if info, err := os.Stat(own); err == nil {
 			ownBytes = uint64(info.Size())
 		}
-		size := l10n.Msg("%s is %d bytes", name, problem.Bytes)
+		size := l10n.Msg("%s is %d bytes", file, problem.Bytes)
 		if problem.Bytes > ownBytes {
 			size = l10n.Msg("%s is %d bytes, and with the %d bytes Mjolnir adds to describe this session's environment, DSH's instructions would be %d bytes",
-				name, ownBytes, problem.Bytes-ownBytes, problem.Bytes)
+				file, ownBytes, problem.Bytes-ownBytes, problem.Bytes)
 		}
 		over := int(problem.Bytes - limit)
 		excess := l10n.CountMsg(over, "%d byte", "%d bytes", over)

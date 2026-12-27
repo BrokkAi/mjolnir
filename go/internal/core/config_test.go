@@ -926,7 +926,7 @@ func TestAMissingSecretIsNamedInOneLineWhereItsProfileIsUsed(t *testing.T) {
 		t.Fatalf("refusal kind %v", refusal.Kind())
 	}
 	message := err.Error()
-	if message != "profile \"codex\": FAKE_TOKEN needs the secret FAKE_TOKEN; add it to secrets.toml, or run `"+MjCommand("doctor")+"` if that file cannot be read" {
+	if message != "profile \"codex\": FAKE_TOKEN needs the secret FAKE_TOKEN, which secrets.toml does not supply; run `"+MjCommand("doctor")+"` to see why" {
 		t.Fatal(message)
 	}
 	// The entry and the file it needs are the cause, not the words.

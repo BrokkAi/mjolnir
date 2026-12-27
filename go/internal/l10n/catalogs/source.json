@@ -3008,6 +3008,11 @@
         "internal/setup/doctor.go"
       ]
     },
+    "%s cannot be read; fix the file's permissions or contents": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "%s cannot reach GitHub noninteractively. SSH: %s. HTTPS: %s.": {
       "in": [
         "internal/setup/doctor_github.go"
@@ -3524,7 +3529,7 @@
         "internal/cli/main.go"
       ]
     },
-    "%s needs the secret %s; add it to secrets.toml, or run `%s` if that file cannot be read": {
+    "%s needs the secret %s, which secrets.toml does not supply; run `%s` to see why": {
       "in": [
         "internal/core/config_secrets.go"
       ]
@@ -6658,7 +6663,7 @@
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
-    "Codex configuration in %s cannot be read; fix the file in the profile's home": {
+    "Codex configuration in %s cannot be used; run `%s` to see what to change": {
       "in": [
         "internal/core/config_harness.go"
       ]
@@ -8144,11 +8149,6 @@
     "DSH sessions are not yet supported on Windows targets: its launcher prepares its home and checks its version": {
       "in": [
         "internal/core/harness_runtime.go"
-      ]
-    },
-    "DSH's %s cannot be read; fix the file's permissions or contents": {
-      "in": [
-        "internal/core/config_harness.go"
       ]
     },
     "Daemon": {
@@ -29214,6 +29214,11 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "the %s inherited from the default DSH home": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "the 1..9 range form is only valid for keys.switch_workspace": {
       "in": [
         "internal/core/config_keys.go"
@@ -29686,6 +29691,11 @@
         "internal/cli/daemon_container.go"
       ]
     },
+    "the profile's %s": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
       "in": [
         "internal/core/local_git.go"
@@ -29819,11 +29829,6 @@
     "the session's worker did not answer: %s": {
       "in": [
         "internal/daemon/daemon_session_terminal.go"
-      ]
-    },
-    "the stored sign-in key for %s cannot be used; run `%s` to sign in again": {
-      "in": [
-        "internal/core/config_secrets.go"
       ]
     },
     "the stored value for %s cannot be used; run `%s` to see why": {

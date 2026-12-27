@@ -374,8 +374,8 @@ func (e Environment) ensureResolved(target SshHostOs, effective map[string]strin
 	return missingValueReasons(missing)
 }
 
-// missingValue is a key ensureResolved finds no value for, why, and the fact
-// that says what the person can do about it.
+// missingValue is a key ensureResolved finds no value for, why, and the facts
+// that say what the person can do about it.
 type missingValue struct {
 	key string
 	// reason names hosts, files and secrets stores, so it is only a cause.
@@ -389,24 +389,37 @@ type missingValue struct {
 }
 
 // missingValues is the keys ensureResolved finds no value for, in key order.
+// A key can be missing for more than one reason, such as an entry that did
+// not resolve and a harness store that holds no key: it keeps every reason
+// and every fact.
 func (e Environment) missingValues(target SshHostOs, effective map[string]string) []missingValue {
-	missing := map[string]missingValue{}
+	missing := map[string]*missingValue{}
+	note := func(key string, reason error) *missingValue {
+		value, ok := missing[key]
+		if !ok {
+			value = &missingValue{key: key, reason: reason}
+			missing[key] = value
+		} else {
+			value.reason = joinedReasons([]error{value.reason, reason})
+		}
+		return value
+	}
 	for key, reason := range e.unresolved {
 		if _, _, settled := LookupEnvironmentKeyForTarget(e.supplied, key, target); !settled {
-			missing[key] = missingValue{key: key, reason: reason, source: e.sources[key]}
+			note(key, reason).source = e.sources[key]
 		}
 	}
 	for key, reason := range e.unsupplied {
 		if value, _ := LookupEnvironmentForTarget(effective, key, target); strings.TrimSpace(value) == "" {
-			missing[key] = missingValue{key: key, reason: reason}
+			note(key, reason)
 		}
 	}
 	for key, reason := range e.refused {
-		missing[key] = missingValue{key: key, reason: reason, refused: true}
+		note(key, reason).refused = true
 	}
 	values := make([]missingValue, 0, len(missing))
 	for _, key := range sortedKeys(missing) {
-		values = append(values, missing[key])
+		values = append(values, *missing[key])
 	}
 	return values
 }
@@ -422,33 +435,32 @@ func missingValueReasons(missing []missingValue) error {
 }
 
 // missingValuesRefusal is the reason a launch is refused for the values
-// missingValues found, for the profile id ("" for a target). A lifecycle
-// failure notice publishes the words to every reader of the conversation, so
-// each key gets what to do from facts the table holds (the entry's variable
-// or secret name, a refused sign-in key), and the cause keeps the reasons,
-// which name files and secrets stores.
-func missingValuesRefusal(id string, missing []missingValue) Refusal {
+// missingValues found. A lifecycle failure notice publishes the words to
+// every reader of the conversation, so they name each key and what to do, and
+// the cause keeps the reasons, which name files and secrets stores.
+func missingValuesRefusal(missing []missingValue) Refusal {
 	clauses := make([]any, len(missing))
 	for i, value := range missing {
-		clauses[i] = missingValueWords(id, value)
+		clauses[i] = missingValueWords(value)
 	}
 	return RefusalPreconditionf("%s", listWords("%s; %s", clauses)).withCause(missingValueReasons(missing))
 }
 
-func missingValueWords(id string, value missingValue) l10n.Message {
+// missingValueWords is what to do about value: a step that settles every case
+// that reaches it, or what is wrong and `mj doctor`, which prints the cause.
+func missingValueWords(value missingValue) l10n.Message {
 	doctor := MjCommand("doctor")
-	switch {
-	case value.refused && id != "":
-		// Only a Vibe profile's stored sign-in key is refused.
-		return l10n.Msg("the stored sign-in key for %s cannot be used; run `%s` to sign in again", value.key, MjCommand("login --profile "+id))
-	case value.refused:
+	if value.refused {
+		// A stored key that cannot be used can be a file that is unreadable,
+		// not a regular file or not a key, and signing in again does not
+		// replace some of them.
 		return l10n.Msg("the stored value for %s cannot be used; run `%s` to see why", value.key, doctor)
 	}
 	switch source := value.source.(type) {
 	case EnvironmentValueFromEnv:
 		return l10n.Msg("%s needs %s set in the environment Mjolnir starts with; set it and run `%s`", value.key, source.Value, MjCommand("daemon restart"))
 	case EnvironmentValueFromSecret:
-		return l10n.Msg("%s needs the secret %s; add it to secrets.toml, or run `%s` if that file cannot be read", value.key, source.Value, doctor)
+		return l10n.Msg("%s needs the secret %s, which secrets.toml does not supply; run `%s` to see why", value.key, source.Value, doctor)
 	case EnvironmentValueLiteral, nil:
 	}
 	return l10n.Msg("no value is available for %s; run `%s` to see why", value.key, doctor)

@@ -1382,7 +1382,7 @@ func targetTemplateEnsureReady(t TargetTemplate, id string) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	reason := missingValuesRefusal("", missing)
+	reason := missingValuesRefusal(missing)
 	return RefusalPreconditionf("target %s: %s", debugString(id), reason.Words()).Wrap(reason.Unwrap())
 }
 

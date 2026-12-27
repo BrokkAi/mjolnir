@@ -15,6 +15,12 @@ import (
 // included, stays in the error chain for the daemon log and `mj trace`.
 func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 	dir := t.TempDir()
+	// DSH profiles inherit AGENTS.md from DSH's default home, so it is the
+	// test's own, empty until the inherited case writes it.
+	userHome := filepath.Join(dir, "user-home")
+	t.Setenv("HOME", userHome)
+	t.Setenv("USERPROFILE", userHome)
+	t.Setenv("XDG_CONFIG_HOME", "")
 	site := ProfileOnlySite(SshHostOsPosix)
 	write := func(path, text string) {
 		t.Helper()
@@ -52,13 +58,32 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 		return profile
 	})
 
+	// Signed in to a DeepSeek account, which is no key, and the entry for the
+	// key names a secret that is not defined: the words name the secret.
+	grantHome := filepath.Join(dir, "grant-home")
+	write(filepath.Join(grantHome, dshCredentialsFile), "version: 1\nrecords:\n  deepseek-account-platform/default:\n    kind: grant\n    payload:\n      version: 1\n      token: account-token\n      issuer: https://platform.deepseek.com\n")
+	grant := WithSecretResolver(SecretResolverFixed(map[string]string{}, nil), func() HarnessProfile {
+		profile := NewHarnessProfile(HarnessKindDsh, grantHome)
+		environment, err := readEnvironmentTOML("DEEPSEEK_API_KEY = { from_secret = \"DEEPSEEK_API_KEY\" }")
+		if err != nil {
+			t.Fatal(err)
+		}
+		profile.Environment = environment
+		profile.InheritProviderKey()
+		return profile
+	})
+
 	// A syntax error quotes the line it stopped at, which holds a key.
 	codexHome := filepath.Join(dir, "codex-home")
 	write(filepath.Join(codexHome, "config.toml"), "model_provider = 'proxy'\n[model_providers.proxy]\nexperimental_bearer_token = \"sk-test\n")
 	codex := NewHarnessProfile(HarnessKindCodex, codexHome)
+	// A configuration that reads but names a provider without a base URL.
+	providerHome := filepath.Join(dir, "provider-home")
+	write(filepath.Join(providerHome, "config.toml"), "model_provider = 'proxy'\n[model_providers.proxy]\nname = 'proxy'\n")
+	provider := NewHarnessProfile(HarnessKindCodex, providerHome)
 
 	// Each value Mjolnir finds no value for says what to do from what the
-	// table knows of it: the variable, the secret, the stored sign-in key.
+	// table knows of it: the variable or the secret, or `mj doctor`.
 	fromEnv := WithSecretResolver(SecretResolverFixed(map[string]string{}, nil), func() HarnessProfile {
 		profile := NewHarnessProfile(HarnessKindClaude, filepath.Join(dir, "claude-home"))
 		environment, err := readEnvironmentTOML("TOKEN = { from_env = \"ABSENT_VARIABLE\" }")
@@ -120,25 +145,37 @@ func TestTargetAndProfileRefusalsKeepHostDetailInTheirCause(t *testing.T) {
 	renamed.Environment = EnvironmentFromMap(map[string]string{"deepseek_api_key": "sk-dummy"})
 	unsignedCodex := NewHarnessProfile(HarnessKindCodex, filepath.Join(dir, "unsigned-codex"))
 
-	for _, test := range []struct {
+	type row struct {
 		name string
 		err  error
 		// absent are in the cause and not in the words; words are in the words.
 		absent, words []string
-	}{
-		{"target secret", target.EnsureReady("box"), []string{secrets, "from_secret"}, []string{"TOKEN needs the secret ABSENT; add it to secrets.toml, or run `" + MjCommand("doctor") + "` if that file cannot be read"}},
+	}
+	tests := []row{
+		{"target secret", target.EnsureReady("box"), []string{secrets, "from_secret"}, []string{"TOKEN needs the secret ABSENT, which secrets.toml does not supply; run `" + MjCommand("doctor") + "` to see why"}},
 		{"from_env", profileRefusal(fromEnv), []string{"from_env"}, []string{"TOKEN needs ABSENT_VARIABLE set in the environment Mjolnir starts with; set it and run `" + MjCommand("daemon restart") + "`"}},
-		{"refused sign-in key", profileRefusal(vibe), []string{vibeHome}, []string{"the stored sign-in key for MISTRAL_API_KEY cannot be used; run `" + MjCommand("login --profile p") + "` to sign in again"}},
+		// Signing in again cannot replace a directory in the stored key's place.
+		{"refused sign-in key", profileRefusal(vibe), []string{vibeHome}, []string{"the stored value for MISTRAL_API_KEY cannot be used; run `" + MjCommand("doctor") + "` to see why"}},
 		{"unsupplied dsh key", profileRefusal(unreadableDsh), []string{unreadableDshHome}, []string{"no value is available for DEEPSEEK_API_KEY; run `" + MjCommand("doctor") + "` to see why"}},
+		{"signed in and an undefined secret", profileRefusal(grant), []string{grantHome, "signed in to a DeepSeek account"}, []string{"DEEPSEEK_API_KEY needs the secret DEEPSEEK_API_KEY, which secrets.toml does not supply; run `" + MjCommand("doctor") + "` to see why"}},
 		{"dsh key", profileRefusal(dsh), []string{dshHome}, []string{"DSH authenticates with DEEPSEEK_API_KEY, which is found neither in DSH's own credentials (.credentials.yaml)"}},
-		{"codex config", profileRefusal(codex), []string{codexHome, "sk-test"}, []string{"Codex configuration in config.toml cannot be read"}},
+		{"codex config", profileRefusal(codex), []string{codexHome, "sk-test"}, []string{"Codex configuration in config.toml cannot be used; run `" + MjCommand("doctor") + "` to see what to change"}},
+		{"codex provider", profileRefusal(provider), []string{providerHome, "base_url"}, []string{"Codex configuration in config.toml cannot be used; run `" + MjCommand("doctor") + "` to see what to change"}},
 		{"dsh patch", profileRefusal(patched), []string{patchPath}, []string{"DSH profile patch profiles/sdk/cordis.patch.yml is not valid YAML at line 2, column"}},
 		{"dsh patch alias", profileRefusal(aliased), []string{aliasPath, "secret_alias"}, []string{"DSH profile patch profiles/sdk/cordis.patch.yml is not valid YAML at line 2, column"}},
 		{"legacy dsh patch", profileRefusal(legacy), []string{legacyPath}, []string{"DSH profile patch dsh-home/profiles/sdk/cordis.patch.yml is not valid YAML at line 2, column"}},
-		{"dsh instructions", profileRefusal(tooLong), []string{instructions}, []string{"AGENTS.md is 1048577 bytes", "Shorten the file by at least 1 byte"}},
+		{"dsh instructions", profileRefusal(tooLong), []string{instructions}, []string{"the profile's AGENTS.md is 1048577 bytes", "Shorten the file by at least 1 byte"}},
 		{"renamed key", profileRefusal(renamed), nil, []string{"In [profiles.p.environment], rename deepseek_api_key to DEEPSEEK_API_KEY so the harness can read it"}},
 		{"missing login", profileRefusal(unsignedCodex), nil, []string{"Codex login file auth.json is missing; run `" + MjCommand("login --profile p") + "`"}},
-	} {
+	}
+	// The profile has no AGENTS.md and inherits DSH's own, which is too long:
+	// the words say it is not the profile's file.
+	inheritedPath := filepath.Join(userHome, HarnessKindDsh.DefaultHomeLeaf(), "AGENTS.md")
+	write(inheritedPath, strings.Repeat("x", DshACPInstructionsLimit+1))
+	inheriting := NewHarnessProfile(HarnessKindDsh, filepath.Join(dir, "inheriting-home"))
+	inheriting.Environment = EnvironmentFromMap(map[string]string{"DEEPSEEK_API_KEY": "sk-dummy"})
+	tests = append(tests, row{"inherited dsh instructions", profileRefusal(inheriting), []string{inheritedPath}, []string{"the AGENTS.md inherited from the default DSH home is 1048577 bytes"}})
+	for _, test := range tests {
 		refusal, ok := RefusalOf(test.err)
 		if !ok {
 			t.Fatalf("%s: not a refusal: %v", test.name, test.err)

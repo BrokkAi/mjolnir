@@ -341,20 +341,21 @@ func OverlayNames(home string) []string {
 // DescribeConfig is how the configuration of home with overlay is named in
 // messages.
 func DescribeConfig(home string, overlay *string) string { //l10n:ignore names configuration files in errors and logs
-	return describeConfigFile(filepath.Join(home, "config.toml"), overlay)
-}
-
-// DescribeConfigName is DescribeConfig without the home, for words a client
-// reads: the files are named, not where they are.
-func DescribeConfigName(overlay *string) string { //l10n:ignore names configuration files in errors and logs
-	return describeConfigFile("config.toml", overlay)
-}
-
-func describeConfigFile(base string, overlay *string) string {
+	base := filepath.Join(home, "config.toml")
 	if overlay == nil {
 		return base
 	}
 	return fmt.Sprintf("%s layered with %s%s", base, *overlay, OverlaySuffix)
+}
+
+// DescribeConfigName is DescribeConfig without the home, for words a client
+// reads in any language: the files are named, not where they are, and joined
+// with a sign rather than English words.
+func DescribeConfigName(overlay *string) string { //l10n:ignore names configuration files in words for clients
+	if overlay == nil {
+		return "config.toml"
+	}
+	return fmt.Sprintf("config.toml + %s%s", *overlay, OverlaySuffix)
 }
 
 // ConfigFiles is the raw files a Codex configuration is layered from, as
