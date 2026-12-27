@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useReducer } from 'react';
 import { ChevronDown, ChevronRight, Columns2, Plus, Search } from 'lucide-react';
-import type { SessionRow, SnapshotMetadata } from '@/api/types';
+import { isStoppedCatalogRow, type SessionRow, type SnapshotMetadata } from '@/api/types';
 import { selectSessionRow, serverNow, useSessionStore, visiblePriorityNotificationItems } from '@/stores/useSessionStore';
 import { useUiStore } from '@/stores/useUiStore';
 import { t, tc, tf, tn } from '@/l10n';
@@ -23,16 +23,6 @@ interface Group {
   label: string;
   note?: string;
   rows: SessionRow[];
-}
-
-function isStoppedCatalogRow(row: SessionRow): boolean {
-  return (
-    !row.subagent_parent_id &&
-    (row.lifecycle === 'suspended' ||
-      row.capabilities.resume === true ||
-      row.state === 'lost' ||
-      row.state === 'destroyed-with-data-loss')
-  );
 }
 
 function inStoppedGroup(row: SessionRow, r: number): boolean {

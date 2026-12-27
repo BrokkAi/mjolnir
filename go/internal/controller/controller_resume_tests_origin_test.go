@@ -473,7 +473,8 @@ func TestDirectMovePersistedHoldReachesDeferredRestoreSeed(t *testing.T) {
 }
 
 func TestResumeOriginRepairOmitsCredentials(t *testing.T) {
-	dir := t.TempDir()
+	dir, err := core.Canonicalize(t.TempDir())
+	requireNoError(t, err)
 	const origin = "https://user:secret@example.com/org/repo.git"
 	resumeOriginGit(t, dir, "init", "-q")
 	resumeOriginGit(t, dir, "remote", "add", "origin", origin)

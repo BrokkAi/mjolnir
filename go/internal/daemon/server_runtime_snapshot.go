@@ -210,16 +210,17 @@ func viewerCapabilities(session *server.ViewerSession, operational *core.RelayOp
 			!session.Transitioning &&
 			session.Lifecycle == sessionruntime.ViewerLifecycleCategoryLive,
 		// Settled by the caller, which holds the state that defines it.
-		ReadHistory:         false,
-		Prompt:              acceptsInput,
-		RunShell:            acceptsInput,
-		InterruptTurn:       verdict.Interrupt,
-		CancelOperation:     operation != nil && operation.Cancellable,
-		Suspend:             verdict.Stop.Offered(),
-		Destroy:             destroy,
-		DismissNotification: session.NotificationDismissal != nil,
-		Rename:              !session.Transitioning,
-		Resume:              !parked && verdict.Resume.Offered(),
+		ReadHistory:           false,
+		Prompt:                acceptsInput,
+		RunShell:              acceptsInput,
+		InterruptTurn:         verdict.Interrupt,
+		CancelOperation:       operation != nil && operation.Cancellable,
+		Suspend:               verdict.Stop.Offered(),
+		Destroy:               destroy,
+		DismissNotification:   session.NotificationDismissal != nil,
+		Rename:                !session.Transitioning,
+		RetryContainerUpgrade: !parked && verdict.ContainerUpgradeRetry.Offered(),
+		Resume:                !parked && verdict.Resume.Offered(),
 		// A retry finishes the Move that a new one would be refused for.
 		MoveSession: verdict.MoveSession.Offered() || verdict.MoveRetry,
 		SetConfig:   live && attached && facts != nil && !mutationBusy,
@@ -610,6 +611,10 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		session.Verdict = wiretypes.SessionVerdict{}
 		if verdict := verdicts.GetShared(session.ID); verdict != nil {
 			session.Verdict = *verdict
+			session.ResumeSource = verdict.RecoveryAvailable
+			if verdict.ContainerUpgrade != core.ContainerUpgradeDispositionNone {
+				session.FailedLaunchRetry = false
+			}
 		}
 		session.Transitioning = session.Verdict.Transition != nil
 		if session.State == string(core.SessionStateDisconnected) && session.Operation != nil &&

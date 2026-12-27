@@ -7,7 +7,6 @@ package controller
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -23,13 +22,6 @@ import (
 func stagedMoveExecutor() *RecordingProcessExecutor {
 	return NewRecordingProcessExecutor(WorkerCheckpoint{
 		Restore: worker.RestoreFromSpecFile,
-		Export: func(input io.Reader) ([]byte, error) {
-			exported, err := worker.ExportFromSpecReader(input)
-			if err != nil {
-				return nil, err
-			}
-			return core.SerdeJSON(exported)
-		},
 	})
 }
 

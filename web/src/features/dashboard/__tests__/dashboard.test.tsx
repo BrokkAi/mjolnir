@@ -368,6 +368,46 @@ describe('Workspaces dashboard', () => {
     expect(actionCalls(fetchMock.calls)[0]).toEqual({ action: 'restart', session_id: 's1' });
   });
 
+  it.each([
+    ['held', /Only Destroy can go on/, false, undefined],
+    ['committed', /Retry the upgrade or destroy the session/, true, null],
+    ['committed', /A container upgrade is in progress/, false, 'moving'],
+  ] as const)('explains a %s container upgrade on the card and offers the retry only when published', (disposition, text, retry, transition) => {
+    const base = liveRow('s1', { title: 'Upgrading', workspace_id: 'w1', lifecycle: 'failed' });
+    hydrate([
+      liveRow('s1', {
+        title: 'Upgrading',
+        workspace_id: 'w1',
+        lifecycle: 'failed',
+        verdict: { ...base.verdict, container_upgrade: disposition, transition },
+        capabilities: {
+          ...base.capabilities,
+          open: false,
+          resume: false,
+          destroy: true,
+          read_history: false,
+          retry_container_upgrade: retry || undefined,
+        },
+      }),
+    ]);
+    mockFetch({});
+    render(<DashboardView workspaceId="w1" />);
+
+    expect(screen.getByTestId('container-upgrade-hold')).toHaveTextContent(text);
+    fireEvent.click(screen.getByText('Upgrading'));
+    expect(useUiStore.getState().route).toEqual({ name: 'resume', workspaceId: 'w1', sessionId: 's1' });
+    fireEvent.click(screen.getByRole('button', { name: /Actions for Upgrading/ }));
+    expect(screen.queryByRole('menuitem', { name: 'Resume session' })).toBeNull();
+    expect(screen.getByRole('menuitem', { name: 'Destroy…' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: transition ? 'Details' : 'Recovery options' })).toBeInTheDocument();
+    const retryItem = screen.queryByRole('menuitem', { name: 'Retry container upgrade…' });
+    expect(Boolean(retryItem)).toBe(retry);
+    if (retryItem) {
+      fireEvent.click(retryItem);
+      expect(useLifecycleModal.getState().modal).toEqual({ kind: 'retry-container-upgrade', sessionId: 's1' });
+    }
+  });
+
   it('shows and dismisses runtime notices and launch failures', () => {
     hydrate([liveRow('s1', { title: 'A session', workspace_id: 'w1' })], {
       notices: [{ id: 1, session_id: 's1', text: 'Disk is almost full.' }],

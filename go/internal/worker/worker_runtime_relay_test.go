@@ -11136,36 +11136,6 @@ func TestCheckpointSnapshotFenceWaitsForDisconnectedDeliveryApply(t *testing.T) 
 	launch.ProjectMemory = &memory
 	runtimeRelayMust(t, launch.Write(filepath.Join(relayRoot, "launch.json")))
 	reports := []string{}
-	capture := checkpoint.CheckpointCaptureSpec{
-		ProtocolVersion: checkpoint.CheckpointStagingProtocolVersion,
-		Session: core.SessionManifest{
-			ID:              runtimeRelayTestsSessionID,
-			Title:           "test",
-			HarnessKind:     core.HarnessKindCodex,
-			ProfileID:       "test",
-			NativeSessionID: "native-session",
-			CreatedAt:       "2026-11-27T00:00:00Z",
-			CheckpointedAt:  "2026-11-27T00:00:00Z",
-			HelVersion:      "test",
-			RelayVersion:    "test",
-			AdapterVersion:  "test",
-		},
-		Target:        core.TargetManifest{TemplateID: "local", TargetKind: "local", Details: map[string]string{}},
-		Bundle:        core.BundleManifest{ID: "bundle", PrimaryRepository: "app"},
-		RelayRoot:     relayRoot,
-		HarnessHome:   home,
-		WorkspaceRoot: workspace,
-		Repositories: []checkpoint.CheckpointRepositorySpec{{
-			ID:                  "app",
-			RelativeDestination: "app",
-			Capture:             checkpoint.CheckpointRepositoryCapture{Mode: checkpoint.CheckpointRepositoryCapturePlainDirectory},
-			OriginOverride:      nil,
-		}},
-		ReportDirectories: &reports,
-		AllowEmptyNative:  true,
-		StagePath:         filepath.Join(relayRoot, "checkpoint-stage"),
-		RefreshExisting:   false,
-	}
 	endpoint := newProjectMemoryEndpoint(&memory)
 	// Rust's std mpsc sender never blocks.
 	release := make(chan error, 8)
@@ -11259,28 +11229,14 @@ func TestCheckpointSnapshotFenceWaitsForDisconnectedDeliveryApply(t *testing.T) 
 		default:
 			return fenced{err: fmt.Errorf("unexpected fence: %#v", response.Body)}
 		}
-		captured, err := checkpoint.CaptureCheckpoint(&capture, checkpoint.SystemGit{})
+		artifacts, _, err := checkpoint.CollectCheckpointSupplementalArtifacts(relayRoot, home, workspace, &reports)
 		if err != nil {
-			return fenced{err: err}
-		}
-		stage := captured.StagePath
-		manifestBytes, err := os.ReadFile(filepath.Join(stage, "stage.json"))
-		if err != nil {
-			return fenced{err: err}
-		}
-		var manifest struct {
-			NativeArtifacts []struct {
-				RelativePath string `json:"relative_path"`
-				BodyPath     string `json:"body_path"`
-			} `json:"native_artifacts"`
-		}
-		if err := json.Unmarshal(manifestBytes, &manifest); err != nil {
 			return fenced{err: err}
 		}
 		capturedFile := func(name string) ([]byte, error) {
-			for _, artifact := range manifest.NativeArtifacts {
+			for _, artifact := range artifacts {
 				if artifact.RelativePath == name {
-					return os.ReadFile(filepath.Join(stage, artifact.BodyPath))
+					return core.NativeArtifactDataBytesOf(artifact.Data)
 				}
 			}
 			return nil, fmt.Errorf("%s was not captured", name)
