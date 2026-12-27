@@ -302,7 +302,7 @@ func (s *teSourceStop) reconcile() {
 		t.Fatalf("state = %v, want Closing", got)
 	}
 	catalog := profilecatalog.NewProfileCatalog(context.Background())
-	_, refusal := controller.PrepareMoveSessionControlled(ctx, catalog, operation.Selection, executor, nil)
+	_, refusal := controller.PrepareMoveSessionControlled(ctx, catalog, operation.Selection, executor, nil, nil)
 	if refusal == nil {
 		t.Fatal("a Move was prepared while the source stop is reconciled")
 	}
@@ -407,7 +407,7 @@ func (s *teSourceStop) reconcile() {
 	controller.Config.Profiles["destination"] = core.NewHarnessProfile(core.HarnessKindCodex, destinationHome)
 	requireNoError(t, os.WriteFile(filepath.Join(destinationHome, "auth.json"), []byte("{}"), 0o600))
 	controller.Config.Targets["local-bare"] = core.TargetTemplateLocalBare{}
-	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, saved.Selection, executor, nil); err != nil {
+	if _, err := controller.PrepareMoveSessionControlled(ctx, catalog, saved.Selection, executor, nil, nil); err != nil {
 		t.Fatalf("the restored source must admit an ordinary Move: %s", alternateErrorText(err))
 	}
 }

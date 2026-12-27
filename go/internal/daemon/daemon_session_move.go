@@ -389,7 +389,7 @@ func (r *RuntimeState) prepareMoveSessionFor(ctx context.Context, selection core
 		}
 		defer release()
 		limits := r.containerHostLimits(&loaded.Config, destinationTarget)
-		return loaded.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, limits)
+		return loaded.PrepareMoveSessionControlled(ctx, catalog, selection, core.ProcessExecutor{}, limits, r.accountHolds())
 	})
 	if err != nil {
 		return core.MovePreparation{}, err
@@ -686,6 +686,7 @@ func (r *RuntimeState) admitMoveSession(ctx context.Context, request core.MoveSe
 						manager,
 						func() { accepted.SendReplace(&async.Result[struct{}]{}) },
 						worker,
+						state.accountHolds(),
 					)
 					// The pass that settles this Move gives the guard back.
 					keepGuard = errors.Is(err, worker.Request)

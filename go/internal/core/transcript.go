@@ -2023,9 +2023,10 @@ func MaterializedChunksText(chunks []json.RawMessage) string {
 
 // MaterializedReplyText is the text of the stored text chunks alone, joined
 // as the agent wrote them: images, audio and resources add nothing. It is
-// what the worker judges when it names a turn's reply (replyChunkDraws),
-// which sees text chunks only and carries an open escape sequence from one
-// to the next.
+// what the worker judges when it names a turn's reply (replyChunkDraws) and
+// keeps in its assessment history, which see text chunks only and carry an
+// open escape sequence from one to the next, so the daemon's rebuilt
+// evidence reads it too.
 func MaterializedReplyText(chunks []json.RawMessage) string {
 	return materializedChunksText(chunks, func(content *acp.ContentBlock) (string, bool) {
 		if content.Text == nil {
