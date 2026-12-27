@@ -11419,7 +11419,8 @@ func TestWizardDaemonFailureText(t *testing.T) {
 // carries, so it must keep them: its account draw and its launch withhold
 // GitHub credentials as the copied session did, and the notice says what
 // carries over. Holding the wizard for the Git identity check must not lose
-// them, and the next plain wizard starts without them.
+// them or launch the copy instead, and the next plain wizard starts without
+// them.
 func TestNewSessionLikeWizardFallbackKeepsCarriedSettings(t *testing.T) {
 	for _, gitCheck := range []bool{false, true} {
 		source := runningSession()
@@ -11431,8 +11432,19 @@ func TestNewSessionLikeWizardFallbackKeepsCarriedSettings(t *testing.T) {
 		if gitCheck {
 			dashboard.RequireGitIdentityCheck()
 			wzAction(t, dashboard.beginNewSessionLike(source.ID), DashboardActionCheckGitIdentity{})
+			// The copy becomes possible while the check runs, as when the
+			// availability refresh it asked for reports the runtime back. The
+			// person was told they would choose new settings, so the wizard
+			// still opens.
+			bundles := dashboard.config.Mut().Bundles
+			bundles[source.BundleID] = bundles["hel"]
+			if _, err := dashboard.newSessionLikeRequest(&source); err != nil {
+				t.Fatalf("the copy can be built now: %v", err)
+			}
 			dashboard.ApplyGitIdentityCheck(client.GitIdentity{Name: wzPtr("Ada"), Email: wzPtr("ada@example.test")}, nil)
-			dashboard.TakeGitIdentityFollowup()
+			if followup, launched := dashboard.TakeGitIdentityFollowup().(DashboardActionCreateSession); launched {
+				t.Fatalf("the check launched %+v instead of opening the wizard", followup)
+			}
 		} else {
 			dashboard.beginNewSessionLike(source.ID)
 		}

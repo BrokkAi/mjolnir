@@ -81,16 +81,17 @@ type GitIdentityResumeLaunch struct {
 	Launch DashboardAction
 }
 
-// GitIdentityResumeNewSessionLike is "New session with these settings" on
-// SourceID, held when the copy could not be built and the wizard it opens
-// instead waits for the check.
-type GitIdentityResumeNewSessionLike struct {
-	SourceID string
+// GitIdentityResumeNewSessionWizard is the wizard "New session with these
+// settings" opens when the copy cannot be built, held for the check: it
+// keeps the copied settings and the reason the copy could not be built.
+type GitIdentityResumeNewSessionWizard struct {
+	Carried CarriedLaunchSettings
+	Reason  string
 }
 
-func (GitIdentityResumeBeginNew) isGitIdentityResume()       {}
-func (GitIdentityResumeLaunch) isGitIdentityResume()         {}
-func (GitIdentityResumeNewSessionLike) isGitIdentityResume() {}
+func (GitIdentityResumeBeginNew) isGitIdentityResume()         {}
+func (GitIdentityResumeLaunch) isGitIdentityResume()           {}
+func (GitIdentityResumeNewSessionWizard) isGitIdentityResume() {}
 
 // GitIdentityControl is a control of the Git identity dialog.
 type GitIdentityControl int
@@ -303,11 +304,11 @@ func (d *DashboardState) resumeAfterGitIdentity(resume GitIdentityResume) {
 			return
 		}
 		action = d.beginNew()
-	case GitIdentityResumeNewSessionLike:
+	case GitIdentityResumeNewSessionWizard:
 		if !d.newSessionFlowCanResume() {
 			return
 		}
-		action = d.beginNewSessionLike(resume.SourceID)
+		action = d.beginNewSessionWizard(resume)
 	case GitIdentityResumeLaunch:
 		action = resume.Launch
 	}
