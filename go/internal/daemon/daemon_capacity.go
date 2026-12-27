@@ -21,6 +21,7 @@ import (
 	"math/bits"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -1141,6 +1142,14 @@ func publishProbePlan(targetsTx *async.WatchSender[capacityProbeSet], probeTarge
 	return publish
 }
 
+// storageConnectionTargetIDs are the configured targets that connect through
+// the storage connection, sorted.
+func (r *RuntimeState) storageConnectionTargetIDs(connection string) []string {
+	return withOwner(r, func(owner *runtimeStateOwner) []string {
+		return targets.StorageConnectionTargetIDs(&owner.controller().Config, connection)
+	})
+}
+
 func targetsMatchScheduleIdentity(left []core.DeploymentCapacityTarget, right []core.DeploymentCapacityTarget) bool {
 	if len(left) != len(right) {
 		return false
@@ -1153,28 +1162,35 @@ func targetsMatchScheduleIdentity(left []core.DeploymentCapacityTarget, right []
 	return true
 }
 
-// Tell every surface once when a filesystem on a host becomes full.
+// Tell every surface once when a filesystem becomes full. A disk with no room
+// left is every connection's, announced once for the host. A full quota, or a
+// write that failed with room left, is one connection's: each is announced,
+// naming the targets that connect that way.
 func announceFullHosts(state *RuntimeState, announced map[string]struct{}) {
 	full := map[string]struct{}{}
-	views := targets.Views()
-	hosts := make([]string, 0, len(views))
-	for index := range views {
-		hosts = append(hosts, views[index].Host)
-	}
-	// A host's connections are one disk to the person, so each full filesystem is
-	// announced once.
-	for _, view := range core.HostStorageViews(views, hosts) {
+	// One view per host and connection, ordered by host then connection.
+	for _, view := range targets.Views() {
 		for index := range view.Filesystems {
 			filesystem := &view.Filesystems[index]
 			if filesystem.Condition != core.StorageConditionFull {
 				continue
 			}
+			own := view.Connection != "" && (filesystem.QuotaLimited || filesystem.AvailableBytes >= core.WriteReserveBytes)
 			key := view.Host + "\n" + filesystem.Mount
+			if own {
+				key = view.Host + "\n" + view.Connection + "\n" + filesystem.Mount
+			}
 			if _, known := announced[key]; !known {
 				announced[key] = struct{}{}
+				explanation := view.Explanation(filesystem)
+				if own {
+					if ids := state.storageConnectionTargetIDs(view.Connection); len(ids) != 0 {
+						explanation = strings.Join(ids, ", ") + ": " + explanation
+					}
+				}
 				state.pushNoticef("",
 					"Disk full: %s. Sessions that write there wait instead of retrying; free space to continue.",
-					view.Explanation(filesystem),
+					explanation,
 				)
 			}
 			full[key] = struct{}{}

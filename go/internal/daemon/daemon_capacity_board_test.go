@@ -234,3 +234,55 @@ func TestAnAWSFleetWithNoInstancesLeftRetiresItsBoardEntries(t *testing.T) {
 		})
 	}
 }
+
+// A full quota is one login's: each login that runs out on a shared mount is
+// announced, naming its targets. A disk with no room left is every login's,
+// announced once for the host.
+func TestAFullQuotaIsAnnouncedForEachLoginAndAFullDiskOnceForTheHost(t *testing.T) {
+	isolateTestStore(t)
+	const a, b = "ssh:alice@build", "ssh:bob@build"
+	f := newCapacityConfigFixture(t, capacityConfig(map[string]core.TargetTemplate{
+		"target-a": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "alice@build"}},
+		"target-b": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "bob@build"}},
+	}), nil)
+	connections := map[string]string{a: f.connectionOf(a), b: f.connectionOf(b)}
+	home := func(connection string, quota bool) core.HostStorageSample {
+		return core.HostStorageSample{Host: "build", Connection: connection, Filesystems: []core.FilesystemSpace{
+			{Mount: "/home", AvailableBytes: 0, TotalBytes: 100 << 30, Paths: []string{"/home"}, QuotaLimited: quota},
+		}}
+	}
+	announced := map[string]struct{}{}
+	notices := func() []string {
+		t.Helper()
+		guard := f.state.notices.Lock()
+		defer f.state.notices.Unlock()
+		texts := []string{}
+		for _, entry := range *guard {
+			if strings.HasPrefix(entry.notice.Text, "Disk full") {
+				texts = append(texts, entry.notice.Text)
+			}
+		}
+		return texts
+	}
+	targets.RecordSamples([]core.HostStorageSample{home(connections[a], true)}, 100)
+	announceFullHosts(f.state, announced)
+	targets.RecordSamples([]core.HostStorageSample{home(connections[b], true)}, 200)
+	announceFullHosts(f.state, announced)
+	got := notices()
+	if len(got) != 2 || !strings.Contains(got[0], "target-a: ") || !strings.Contains(got[1], "target-b: ") {
+		t.Fatalf("quota notices = %q, want one naming target-a, then one naming target-b", got)
+	}
+	for _, text := range got {
+		for _, connection := range connections {
+			if strings.Contains(text, connection) {
+				t.Errorf("notice %q shows the connection digest", text)
+			}
+		}
+	}
+
+	targets.RecordSamples([]core.HostStorageSample{home(connections[a], false), home(connections[b], false)}, 300)
+	announceFullHosts(f.state, announced)
+	if got := notices()[2:]; len(got) != 1 || strings.Contains(got[0], "target-") {
+		t.Errorf("full shared disk notices = %q, want one for the host", got)
+	}
+}

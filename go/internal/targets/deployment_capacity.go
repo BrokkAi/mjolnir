@@ -109,6 +109,22 @@ func ConnectionTargetIDs(host *core.DeploymentCapacityTarget, config *core.Confi
 	return ids
 }
 
+// StorageConnectionTargetIDs are the configured targets whose SSH connection
+// is connection (core.StorageConnectionOf), sorted.
+func StorageConnectionTargetIDs(config *core.Config, connection string) []string {
+	ids := []string{}
+	for _, targetID := range sortedKeys(config.Targets) {
+		template := config.Targets[targetID]
+		if template.SSHConnection() == nil {
+			continue
+		}
+		if ssh := templateConnection(template); core.StorageConnectionOf(&ssh) == connection {
+			ids = append(ids, targetID)
+		}
+	}
+	return ids
+}
+
 // templateConnection is the SSH connection template reaches its host
 // through.
 func templateConnection(template core.TargetTemplate) core.SshTarget {
