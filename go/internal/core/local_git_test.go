@@ -645,18 +645,41 @@ func TestResolverRejectsLocalPathsAndIgnoresDirtyOrUnpublishedState(t *testing.T
 // one or one holding a space, and uses them unchanged. Such a URL, and a
 // default branch that tracks a missing remote or one off the network, are
 // the caller's to fix, so each reader is refused with the setting to change
-// and never the URL. A URL that is not UTF-8 is a failure to read it.
+// and never the URL. So is a remote name holding ASCII whitespace, which
+// Git lists from a hand-written section but refuses to create, and one
+// holding other Unicode whitespace, which Git allows but other readers of
+// remote names trim; the refusal does not repeat the name. A URL that is
+// not UTF-8 is a failure to read it.
 func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 	const network = "https://github.com/acme/app.git"
 	resolve := func(path string) error { _, err := ResolveLocalRepository(path, ProcessExecutor{}); return err }
 	discover := func(path string) error { _, _, err := DiscoverProjectSource(path, ProcessExecutor{}); return err }
 	identify := func(path string) error { _, err := IdentityFetchURL(path, ProcessExecutor{}); return err }
+	origin := func(path string) error { _, err := ResolveRepositoryOrigin(path, ProcessExecutor{}); return err }
+	everyReader := map[string]func(string) error{"resolve": resolve, "discover": discover, "identify": identify, "origin": origin}
+	// Written as bytes: Windows passes Git arguments as UTF-16, which can
+	// change them.
+	appendConfig := func(t *testing.T, path, text string) {
+		t.Helper()
+		config, err := os.OpenFile(filepath.Join(path, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = config.WriteString(text)
+		if closeErr := config.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	// The default branch is main, read from the cached origin/HEAD, so no
 	// remote is asked.
 	defaultBranch := [][]string{{"remote", "add", "origin", network}, {"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"}}
 	for _, test := range []struct {
 		name    string
 		setup   [][]string
+		config  string
 		read    map[string]func(string) error
 		setting string
 	}{
@@ -696,12 +719,58 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 			read:    map[string]func(string) error{"identify": identify},
 			setting: "remote.mirror.url",
 		},
+		{
+			name:    "a remote name with a space",
+			setup:   [][]string{{"config", "remote.private copy.url", network}},
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a remote name that is only whitespace",
+			setup:   [][]string{{"config", "remote. .url", network}},
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a remote name that starts with a no-break space",
+			config:  "[remote \"\u00a0copy\"]\n\turl = " + network + "\n",
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a remote name with a no-break space inside",
+			config:  "[remote \"private\u00a0copy\"]\n\turl = " + network + "\n",
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a remote name that ends in a no-break space",
+			config:  "[remote \"copy\u00a0\"]\n\turl = " + network + "\n",
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a default branch that tracks a remote name with a no-break space",
+			setup:   defaultBranch,
+			config:  "[branch \"main\"]\n\tremote = origin\u00a0\n",
+			read:    map[string]func(string) error{"resolve": resolve, "identify": identify},
+			setting: "branch.main.remote",
+		},
+		{
+			name:    "a remote name that ends in a carriage return",
+			config:  "[remote \"copy\r\"]\n\turl = " + network + "\n",
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
 	} {
 		for name, read := range test.read {
 			t.Run(test.name+"/"+name, func(t *testing.T) {
 				path := initializedTestRepository(t)
 				for _, args := range test.setup {
 					runTestGit(t, path, args...)
+				}
+				if test.config != "" {
+					appendConfig(t, path, test.config)
 				}
 				err := read(path)
 				refusal, ok := RefusalOf(err)
@@ -716,19 +785,7 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 	}
 	t.Run("a URL that is not UTF-8", func(t *testing.T) {
 		path := initializedTestRepository(t)
-		// Written as bytes: Windows would turn the byte into U+FFFD in a
-		// Git argument.
-		config, err := os.OpenFile(filepath.Join(path, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = config.WriteString("[remote \"origin\"]\n\turl = https://github.com/acme/\xff.git\n")
-		if closeErr := config.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
+		appendConfig(t, path, "[remote \"origin\"]\n\turl = https://github.com/acme/\xff.git\n")
 		for name, read := range map[string]func(string) error{"resolve": resolve, "discover": discover} {
 			if err := read(path); err == nil || !strings.Contains(err.Error(), "utf-8") {
 				t.Errorf("%s: error = %v", name, err)

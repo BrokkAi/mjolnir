@@ -326,7 +326,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		if failure != nil {
 			c.dashboard.FinishWorkspaceManagement(action.Generation, nil, errors.New(*failure), false)
 		} else {
-			spawnWorkspaceDraftRecovery(action.Generation, action.DraftID, c.dashboardIoTx, c.criticalOperations)
+			spawnWorkspaceDraftRecovery(action.Generation, action.DraftID, c.dashboardIoTx)
 		}
 	case tui.DashboardActionDiscardWorkspaceDrafts:
 		spawnWorkspaceDraftDiscard(action.Generation, action.WorkspaceID, action.DraftID, c.dashboardIoTx, c.criticalOperations)
@@ -399,7 +399,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 					return api.InstallMbx(ctx, machine)
 				})
 				if err != nil {
-					failure := l10n.F("mbx installation interrupted — run Install again: %s", err)
+					failure := l10n.F("mbx installation interrupted — run Install again: %s", client.FailureText(err))
 					completion.installError = &failure
 				} else {
 					completion.install = installed
@@ -408,7 +408,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 					return api.PreviewBuildCache(ctx, machine)
 				})
 				if err != nil {
-					failure := err.Error()
+					failure := client.FailureText(err)
 					completion.previewError = &failure
 				} else {
 					completion.preview = availability.First
@@ -482,7 +482,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		spawnDaemonRestart(c)
 	case tui.DashboardActionDraftProfileCapabilities:
 		encoded, generation := action.Config, action.Generation
-		spawnBackgroundAsync("starting profile capability hydration", c.dashboardIoTx, 30*time.Second,
+		spawnBoundedRead("starting profile capability hydration", c.dashboardIoTx, 30*time.Second,
 			func(ctx context.Context) (client.DraftProfileCapabilitiesResponse, error) {
 				return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (client.DraftProfileCapabilitiesResponse, error) {
 					return api.DraftProfileCapabilities(ctx, json.RawMessage(encoded))
@@ -522,7 +522,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			pickerContext = &picker
 		}
 		historyContext := pickerContext
-		spawnAsyncJob(nil, "refreshing projects", c.dashboardIoTx, 125*time.Second,
+		spawnBoundedRead("refreshing projects", c.dashboardIoTx, 125*time.Second,
 			func(ctx context.Context) (core.ProjectCatalogView, error) {
 				metadata, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.StoredSessionMetadata, error) {
 					return api.StoredSessionMetadata(ctx)
@@ -746,11 +746,11 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			resourceAllocation = &allocation
 		}
 		spawnDashboardContainerSettings(progress, containerSettingsRequest{
-			saveID:             action.SaveID,
-			sessionID:          action.SessionID,
-			resourceAllocation: resourceAllocation,
-			additionalMounts:   action.AdditionalMounts,
-			mountHistory:       action.MountHistory,
+			saveID:                action.SaveID,
+			sessionID:             action.SessionID,
+			resourceAllocation:    resourceAllocation,
+			additionalMounts:      action.AdditionalMounts,
+			forgottenMountSources: action.ForgottenMountSources,
 		}, sessionName, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionDiscoverProjects:
 		job := &pathInputJob{draft: action.Context}
@@ -1404,7 +1404,8 @@ func startCreateSessionPreflight(c *dashboardContext, launch tui.DashboardAction
 // running.
 func failCreateSessionPreflight(c *dashboardContext, failure string) {
 	generation := c.dashboard.SessionPreflightGeneration()
-	c.dashboard.ApplyRemoteSessionPreflight(generation, nil, errors.New(failure))
+	worded := tui.PrerequisiteFailure(errors.New(failure))
+	c.dashboard.ApplyRemoteSessionPreflight(generation, nil, &worded)
 	c.dashboard.SetFailureNotice(failure)
 }
 
@@ -1672,7 +1673,7 @@ func spawnWebRequest(c *dashboardContext, action tui.DashboardAction) {
 		if err == nil {
 			return struct{}{}
 		}
-		message := l10n.F("Could not complete the web viewer request: %s", err)
+		message := l10n.F("Could not complete the web viewer request: %s", client.FailureText(err))
 		slog.Warn("web viewer request failed", "error", err)
 		var update dashboardIoUpdate = dashboardIoUpdateWebAccessError{generation: generation, message: message}
 		if inspecting {
@@ -1697,7 +1698,7 @@ func spawnNotificationDismissal(c *dashboardContext, action tui.DashboardAction)
 	}
 	tracker := c.criticalOperations
 	sessionID, target := dismissal.SessionID, dismissal.Target
-	spawnAsyncJob(&tracker, l10n.T("notification dismissal"), c.dashboardIoTx, 30*time.Second,
+	spawnAsyncSave(&tracker, l10n.T("notification dismissal"), c.dashboardIoTx, 30*time.Second,
 		func(ctx context.Context) (uint64, error) { return requestNotificationDismissal(ctx, sessionID, target) },
 		func(ordinal uint64, err error) dashboardIoUpdate {
 			return dashboardIoUpdateNotificationDismissed{sessionID: sessionID, target: target, ordinal: ordinal, err: err}
@@ -1717,7 +1718,7 @@ func spawnPriorityAction(c *dashboardContext, action tui.DashboardActionPriority
 	if req.Action == core.PriorityActionAcknowledgeWork {
 		label = l10n.T("work completion acknowledgement")
 	}
-	spawnAsyncJob(&tracker, label, c.dashboardIoTx, 30*time.Second,
+	spawnAsyncSave(&tracker, label, c.dashboardIoTx, 30*time.Second,
 		func(ctx context.Context) (core.PriorityActionResult, error) {
 			return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (core.PriorityActionResult, error) {
 				return api.PriorityAction(ctx, req)

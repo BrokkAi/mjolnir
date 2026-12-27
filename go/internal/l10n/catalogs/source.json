@@ -4459,6 +4459,16 @@
         "internal/controller/controller_worktree.go"
       ]
     },
+    "A disk on %s has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space there to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "A disk on the computer that runs Mjolnir has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space on it to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "A file attachment failed; remove its marker or attach it again": {
       "in": [
         "internal/chat/chat_input_state.go"
@@ -4516,7 +4526,17 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "A queued prompt could not be added to your draft. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
     "A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
+    "A queued prompt was refused and returned to your draft.": {
       "in": [
         "internal/store/database_startup.go"
       ]
@@ -4531,6 +4551,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "A remote of the project's Git repository has a name that contains whitespace. `git remote` lists the names. Rename that remote, for example `git remote rename \"<name>\" <new-name>`.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "A startup file may be waiting for input, exiting early, or taking longer than the probe allows. Fix that file, then rerun `mj doctor`; an explicit [profiles.<id>.environment] PATH cannot be used until the probe succeeds.": {
       "in": [
         "internal/setup/doctor.go"
@@ -4539,6 +4564,16 @@
     "A turn is currently running; suspend will ask before interrupting.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "A write on %s failed for lack of space. Free space there to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "A write on the computer that runs Mjolnir failed for lack of space. Free space on it to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
       ]
     },
     "ACP authentication method id. Sign-in normally picks an interactive method itself; use this to choose one when a bridge offers several": {
@@ -12408,7 +12443,7 @@
     },
     "Move preparation failed: %s": {
       "in": [
-        "internal/tui/wizards_render.go"
+        "internal/tui/wizards_dashboard_resume.go"
       ]
     },
     "Move profile %s is no longer configured.": {
@@ -14315,7 +14350,7 @@
     },
     "Prerequisite check failed: %s": {
       "in": [
-        "internal/tui/wizards_render.go"
+        "internal/tui/wizards_dashboard_resume.go"
       ]
     },
     "Press %s ? for every key and %s : for every command.": {
@@ -19648,6 +19683,16 @@
         "internal/mjimport/project_picker.go"
       ]
     },
+    "The disk quota on %s has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space within the quota, or raise it, to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "The disk quota on the computer that runs Mjolnir has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space within the quota, or raise it, to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "The drafts were discarded, but the list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -20164,6 +20209,11 @@
     "The target is confirmed absent and this session has no checkpoint to restore. Run `mj destroy --session %s` to clean up its remaining resources.": {
       "in": [
         "internal/controller/controller_resume_session.go"
+      ]
+    },
+    "The target was lost before the command finished; it was not replayed": {
+      "in": [
+        "internal/controller/controller_resume_mirror_canonical.go"
       ]
     },
     "The target's connection settings changed since the session was suspended; restore them to resume, or destroy the session": {
@@ -29363,6 +29413,11 @@
     "the daemon connection ended while the Move was running, usually a daemon upgrade or restart; an accepted Move continues under the next daemon, so do not start another one: watch the session, and run `mj move` again with the same options only if it stays disconnected: %w": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "the daemon did not answer within %d seconds": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "the daemon did not publish its loopback HTTP API endpoint; restart the daemon": {

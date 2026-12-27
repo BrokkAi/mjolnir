@@ -1,7 +1,6 @@
 package tui
 
 import (
-	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -42,7 +41,7 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 	origin := func(dashboard *DashboardState) {
 		dashboard.ShowRepositoryOriginDialog("session-1", "bifrost", "b41dc78", "https://github.com/a/b.git", "a/b", launch)
 	}
-	unavailable := errors.New("remote unavailable")
+	unavailable := "remote unavailable"
 	var context string
 	capacity := func(dashboard *DashboardState, known bool) {
 		setLocalContainerCapacity(dashboard, core.HostContainerSize{Cpus: 12, MemoryBytes: 64 << 30},
@@ -53,7 +52,7 @@ func TestAnAnswerUnderDialogsReachesItsScreen(t *testing.T) {
 			d.ApplyRemoteSessionPreflight(d.SessionPreflightGeneration(), wzRemoteHel(), nil)
 		}},
 		"new: repositories failed": {checking("new session"), func(d *DashboardState) {
-			d.ApplyRemoteSessionPreflight(d.SessionPreflightGeneration(), nil, unavailable)
+			d.ApplyRemoteSessionPreflight(d.SessionPreflightGeneration(), nil, &unavailable)
 		}},
 		"new: repositories asked": {attached("new session"), func(d *DashboardState) {
 			d.BeginRemoteSessionPreflight(d.SessionPreflightGeneration())

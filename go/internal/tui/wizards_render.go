@@ -1025,11 +1025,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		} else if view.preparationError != nil {
 			lines = append(lines, blank)
 			switch issue := view.preparationError.(type) {
-			case PreparationIssueFailed:
-				lines = append(lines, dialogsMessageLines(l10n.F("Move preparation failed: %s", string(issue)), errorStyle)...)
-			case PreparationIssueRecoveryHint:
-				lines = append(lines, dialogsMessageLines(string(issue), errorStyle)...)
-			case PreparationIssueInventory:
+			case PreparationIssueFailed, PreparationIssueRecoveryHint, PreparationIssueInventory:
 				lines = append(lines, dialogsMessageLines(issue.Text(), errorStyle)...)
 			case PreparationIssueBlocked:
 				lines = append(lines, chat.StyledLine(l10n.T("Blockers:"), errorStyle))
@@ -1079,7 +1075,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		lines = append(lines, blank, chat.StyledLine(l10n.T("Checking prerequisites…"), mutedForeground))
 	case view.remotePreflightError != nil:
 		lines = append(lines, blank)
-		lines = append(lines, dialogsMessageLines(l10n.F("Prerequisite check failed: %s", *view.remotePreflightError), errorStyle)...)
+		lines = append(lines, dialogsMessageLines(*view.remotePreflightError, errorStyle)...)
 	case view.remoteRepositories != nil:
 		plan := l10n.T("Network clone plan:")
 		if view.localChangesExcluded {

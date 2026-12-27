@@ -1162,6 +1162,7 @@ func TestSSHContainerScriptReusesVerifiedPinsHealsCorruptionAndCleansFailedCopie
 	storeMust(t, os.Remove(filepath.Join(root, "fail-cp")))
 	storeMust(t, os.Link(destination, filepath.Join(store, digest, "hel")))
 	sample := targets.TestStorageSample(targets.StorageHost(&locator), 0, 0)
+	sample.Connection = core.StorageConnectionOf(locator.SSH)
 	sample.Filesystems = sample.Filesystems[:1]
 	sample.Filesystems[0].Paths = []string{core.NormalizeTargetPath(core.ContainerStoragePodman.Path(), sample.Home)}
 	targets.RecordSamples([]core.HostStorageSample{sample}, 1)

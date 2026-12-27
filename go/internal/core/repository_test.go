@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -134,12 +135,43 @@ func TestALocalFolderThatIsNotARepositoryIsAPlainProject(t *testing.T) {
 		t.Fatalf("orphan branch = %#v, %v", resolved, err)
 	}
 
-	// A plain local session must not require the Git executable itself.
-	missingGit := fakeGitExecutor{execute: func(*CommandSpec) (CommandOutput, error) {
-		return CommandOutput{}, &fs.PathError{Op: "exec", Path: "git", Err: fs.ErrNotExist}
+	// A plain local session must not require the Git executable itself:
+	// not found on PATH, or a named program that is not there.
+	for _, notFound := range []error{
+		&exec.Error{Name: "git", Err: exec.ErrNotFound},
+		&fs.PathError{Op: "fork/exec", Path: "git", Err: fs.ErrNotExist},
+	} {
+		missingGit := fakeGitExecutor{execute: func(*CommandSpec) (CommandOutput, error) {
+			return CommandOutput{}, notFound
+		}}
+		if resolved, err := ResolveLocalDirectory(directory, missingGit); err != nil || resolved.Plain != PlainDirectoryGitUnavailable {
+			t.Fatalf("missing git (%v) = %#v, %v", notFound, resolved, err)
+		}
+	}
+
+	// Only Git that cannot start is unavailable Git. A checkout that is gone
+	// by the time Git has named it is a missing path, and an error (#3298).
+	committed := t.TempDir()
+	runTestGit(t, committed, "init", "-q")
+	runTestGit(t, committed, "-c", "user.name=Repository Test", "-c", "user.email=repository@example.invalid", "commit", "--allow-empty", "-qm", "initial")
+	vanished := filepath.Join(t.TempDir(), "vanished")
+	vanishedCheckout := fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
+		if slices.Contains(command.Args, "--show-toplevel") {
+			return CommandOutput{Stdout: []byte(vanished + "\n")}, nil
+		}
+		return executor.Execute(command)
 	}}
-	if resolved, err := ResolveLocalDirectory(directory, missingGit); err != nil || resolved.Plain != PlainDirectoryGitUnavailable {
-		t.Fatalf("missing git = %#v, %v", resolved, err)
+	if resolved, err := ResolveLocalDirectory(committed, vanishedCheckout); err == nil || !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("vanished checkout = %#v, %v", resolved, err)
+	}
+	headWithoutGit := fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
+		if slices.Contains(command.Args, "--verify") {
+			return CommandOutput{}, &exec.Error{Name: "git", Err: exec.ErrNotFound}
+		}
+		return executor.Execute(command)
+	}}
+	if resolved, err := ResolveLocalDirectory(committed, headWithoutGit); err != nil || resolved.Plain != PlainDirectoryGitUnavailable {
+		t.Fatalf("commit check without Git = %#v, %v", resolved, err)
 	}
 
 	// A directory that is not there is still an error, not a project.
@@ -331,56 +363,59 @@ func TestUnavailableRemoteHistoryPreservesTransportAndAccessFailures(t *testing.
 	}
 }
 
-// gitRootsExecutor answers `rev-parse` with fixed roots, says the repository
-// is not bare, and answers every other Git command with empty success.
-func gitRootsExecutor(roots string) fakeGitExecutor {
+// gitRootsExecutor answers `rev-parse` with a fixed checkout root and
+// common Git directory, says the repository is not bare, and answers every
+// other Git command with empty success.
+func gitRootsExecutor(checkout, common string) fakeGitExecutor {
 	return fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
 		stdout := ""
 		switch {
 		case slices.Contains(command.Args, "--is-bare-repository"):
 			stdout = "false\n"
-		case slices.Contains(command.Args, "rev-parse"):
-			stdout = roots
+		case slices.Contains(command.Args, "--show-toplevel"):
+			stdout = checkout
+		case slices.Contains(command.Args, "--git-common-dir"):
+			stdout = common
 		}
 		return CommandOutput{Status: 0, Stdout: []byte(stdout)}, nil
 	}}
 }
 
 func TestRemoteDirectoryResolutionSupportsSubdirectoriesAndLinkedCheckouts(t *testing.T) {
-	for _, row := range [][4]string{
+	for _, row := range [][5]string{
 		// A repository at a drive root keeps the root.
-		{"D:/", "D:/\nD:/.git\n", "D:/", "D:/"},
-		{`D:\`, "D:/\nD:\\.git\n", "D:/", `D:\`},
-		{"D:/sub", "D:/\nD:/.git\n", "D:/", "D:/"},
+		{"D:/", "D:/\n", "D:/.git\n", "D:/", "D:/"},
+		{`D:\`, "D:/\n", "D:\\.git\n", "D:/", `D:\`},
+		{"D:/sub", "D:/\n", "D:/.git\n", "D:/", "D:/"},
 		// A Windows host's Git prints drive paths with `/`.
-		{`C:\work\repo\sub`, "C:/work/repo\nC:/work/repo/.git\n", "C:/work/repo", "C:/work/repo"},
-		{"/projects/app/subdir", "/projects/app\n/projects/app/.git\n", "/projects/app", "/projects/app"},
-		{"/worktrees/app-side", "/worktrees/app-side\n/projects/app/.git\n", "/worktrees/app-side", "/projects/app"},
+		{`C:\work\repo\sub`, "C:/work/repo\n", "C:/work/repo/.git\n", "C:/work/repo", "C:/work/repo"},
+		{"/projects/app/subdir", "/projects/app\n", "/projects/app/.git\n", "/projects/app", "/projects/app"},
+		{"/worktrees/app-side", "/worktrees/app-side\n", "/projects/app/.git\n", "/worktrees/app-side", "/projects/app"},
 	} {
 		host := "remote-host"
-		resolved, err := ResolveDirectory(row[0], &host, gitRootsExecutor(row[1]))
+		resolved, err := ResolveDirectory(row[0], &host, gitRootsExecutor(row[1], row[2]))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if comparePaths(resolved.CheckoutRoot, row[2]) != 0 || comparePaths(resolved.RepositoryRoot, row[3]) != 0 {
+		if comparePaths(resolved.CheckoutRoot, row[3]) != 0 || comparePaths(resolved.RepositoryRoot, row[4]) != 0 {
 			t.Fatalf("%s resolved to %#v", row[0], resolved)
 		}
-		if resolved.Identity != (RepositoryIdentityRemoteDirectory{Host: "remote-host", Root: row[3]}) {
+		if resolved.Identity != (RepositoryIdentityRemoteDirectory{Host: "remote-host", Root: row[4]}) {
 			t.Fatalf("identity = %#v", resolved.Identity)
 		}
 	}
 }
 
 func TestSuccessfulGitExitDoesNotAcceptInvalidProjectRoots(t *testing.T) {
-	for _, roots := range []string{
-		"--path-format=absolute\n/projects/app\n/projects/app/.git\n",
-		"/projects/app\n--path-format=absolute\n",
-		"/projects/app\n.git\nextra\n",
-		"/projects/app\n",
-		"\n.git\n",
+	// A Git without --path-format prints the option back before the path.
+	for _, roots := range [][2]string{
+		{"--path-format=absolute\n/projects/app\n", "/projects/app/.git\n"},
+		{"/projects/app\n", "--path-format=absolute\n.git\n"},
+		{"/projects/app\n", ""},
+		{"\n", ".git\n"},
 	} {
 		host := "host"
-		if _, err := ResolveDirectory("/projects/app", &host, gitRootsExecutor(roots)); err == nil {
+		if _, err := ResolveDirectory("/projects/app", &host, gitRootsExecutor(roots[0], roots[1])); err == nil {
 			t.Fatalf("accepted %q", roots)
 		}
 	}

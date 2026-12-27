@@ -634,7 +634,7 @@ func TestContainerEditWaitsForCurrentHistoryBeforeSaving(t *testing.T) {
 	d.HandleKey(key(tea.KeyDelete))
 	containerEditor(t, d).form.Focus(ContainerEditFocusSave)
 	save := d.HandleKey(key(tea.KeyEnter)).(DashboardActionSaveContainerSettings)
-	if !slices.Equal(save.MountHistory, []string{"/keep"}) || containerEditor(t, d).cpus.Value() != "4" {
+	if !slices.Equal(save.ForgottenMountSources, []string{"/remove"}) || containerEditor(t, d).cpus.Value() != "4" {
 		t.Fatalf("save after retry %#v", save)
 	}
 }

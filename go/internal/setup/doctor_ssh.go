@@ -688,8 +688,9 @@ func sshPodmanLimitsCheck(id string, ssh *core.SshTarget, executor core.CommandE
 
 // One check per host Mjolnir writes to: does the tightest filesystem it
 // writes to there have room? The measurement is the daemon capacity
-// service's own, through every connection that reaches the host, merged the
-// way the daemon merges them, and the verdict is the storage owner's rule,
+// service's own, through every connection that reaches the host, each read
+// against its own home and merged for display the way the daemon merges
+// them (core.HostStorageViews), and the verdict is the storage owner's rule,
 // so doctor and the daemon judge a disk the same way. A connection the
 // access checks found unreachable (reachability) is already reported, so it
 // is not probed again; the check names it as unmeasured.
@@ -704,8 +705,14 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 	measure := func(target core.DeploymentCapacityTarget) (DoctorCheck, bool) {
 		checkID := doctorCheckID("storage", target.ID)
 		title := l10n.F("Free space on %s", target.Host)
-		var home *string
-		readings := [][]core.FilesystemSpace{}
+		// views are one per connection that answered, each judged against
+		// that connection's own home, as on the daemon's board.
+		views := []core.TargetStorageView{}
+		evaluate := func(connection string, home *string, measured []core.FilesystemSpace) {
+			view := core.TargetStorageViewEvaluate(target.Host, home, measured, nil, func(*core.FilesystemSpace) *string { return nil }, nil)
+			view.Connection = connection
+			views = append(views, view)
+		}
 		// failures name each connection that did not measure its paths,
 		// and remediations say what to check.
 		var failures, remediations []string
@@ -723,20 +730,19 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 			if err != nil {
 				return doctorCheckWarning(checkID, title, l10n.F("Could not measure free space: %s", alternate(err)), l10n.T("Check that `df` runs here.")), true
 			}
-			home, readings = measuredHome, append(readings, measured)
+			evaluate("", measuredHome, measured)
 		} else {
-			// The host has one storage probe per connection, in the order
-			// of its connections (targets.DeploymentCapacityTargets). The
-			// access checks already reported each connection that does not
-			// reach the host; probing it would repeat their error and wait
-			// out another deadline. Its paths still go unmeasured, which
-			// the check says. A host none of whose connections reaches it
-			// is left to those checks.
-			connections := target.StableIdentity.Connections
+			// The host has a storage probe per connection, each measuring the
+			// paths that connection reads (targets.DeploymentCapacityTargets).
+			// The access checks already reported each connection that does
+			// not reach the host; probing it would repeat their error and
+			// wait out another deadline. Its paths still go unmeasured,
+			// which the check says. A host none of whose connections
+			// reaches it is left to those checks.
 			skipped := make([]bool, len(target.StorageProbes))
 			probed := 0
 			for index := range target.StorageProbes {
-				skipped[index] = reachability.reportedUnreachable(connections[index].SSH)
+				skipped[index] = reachability.reportedUnreachable(target.StorageProbes[index].SSHSession.Target)
 				if !skipped[index] {
 					probed++
 				}
@@ -778,7 +784,7 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 				destination := destinations[index]
 				shared := slices.Contains(destinations[:index], destination) || slices.Contains(destinations[index+1:], destination)
 				if shared {
-					if ids := targets.ConnectionTargetIDs(&target, loaded, connections[index].SSH); len(ids) != 0 {
+					if ids := targets.ConnectionTargetIDs(&target, loaded, probe.SSHSession.Target); len(ids) != 0 {
 						destination = fmt.Sprintf("%s (%s)", destination, strings.Join(ids, ", "))
 					}
 				}
@@ -792,17 +798,14 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 				case err != nil:
 					fail(destination, alternate(err), l10n.T("Check that the host is reachable and `df` runs on it."))
 				case output.Status == 0:
-					// The first login that names its home names the host's, as
-					// on the daemon's storage board.
+					// Each connection's paths are read against its own home,
+					// as on the daemon's storage board.
 					measuredHome, measured := core.ParseStorageLines(output.Stdout)
 					if len(measured) == 0 {
 						fail(destination, l10n.T("The probe reported no filesystem."), l10n.T("Check that `df -Pk` runs on the host."))
 						break
 					}
-					if home == nil {
-						home = measuredHome
-					}
-					readings = append(readings, measured)
+					evaluate(probe.StorageConnection(), measuredHome, measured)
 				default:
 					detail := strings.TrimSpace(core.LossyUTF8(output.Stderr))
 					if detail == "" {
@@ -818,13 +821,13 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 				}
 			}
 		}
-		if len(readings) == 0 {
+		if len(views) == 0 {
 			if len(failures) == 0 {
 				return DoctorCheck{}, false
 			}
 			return doctorCheckWarning(checkID, title, joinClauses(failures), strings.Join(remediations, " ")), true
 		}
-		check := storageVerdict(checkID, title, target.Host, core.TargetStorageViewEvaluate(target.Host, home, core.MergeFilesystems(readings), nil, func(*core.FilesystemSpace) *string { return nil }, nil))
+		check := storageVerdict(checkID, title, target.Host, *core.HostStorageViews(views, []string{target.Host})[0])
 		// The paths the others measured still count, and the connections
 		// that failed are named beside them.
 		if len(failures) != 0 {

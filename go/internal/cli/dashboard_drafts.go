@@ -11,6 +11,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -109,12 +110,12 @@ func chatDaemonRequests(bridges map[string]chat.ChatDaemonSender, sessionID stri
 			if err != nil && refusalSession != nil {
 				report("persisting chat state", refusals, dashboardIoUpdate(dashboardIoUpdateReviewRefused{
 					sessionID: *refusalSession,
-					message:   err.Error(),
+					message:   client.FailureText(err),
 				}))
 			}
 			if err != nil {
 				slog.Warn("could not persist chat state through the daemon", "error", err.Error())
-				notices.SetFailure(l10n.F("Could not persist Prompt state: %v", err))
+				notices.SetFailure(l10n.F("Could not persist Prompt state: %v", client.FailureText(err)))
 			}
 		}
 	})
@@ -156,7 +157,7 @@ type pendingDraftRecovery struct {
 // reload, if any.
 func (r pendingDraftRecovery) finish(dashboard *tui.DashboardState, err error) *uint64 {
 	if err != nil {
-		reportRecoveryError(dashboard, r.generation, l10n.F("Could not save recovered draft for %s: %s", r.name, err))
+		reportRecoveryError(dashboard, r.generation, l10n.F("Could not save recovered draft for %s: %s", r.name, client.FailureText(err)))
 		return nil
 	}
 	dashboard.WorkspaceDraftNotice(r.generation, l10n.F("Recovered draft into %s.", r.name))

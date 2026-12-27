@@ -245,6 +245,7 @@ func TestOverlappingContainerSettingsSavesRefuseTheSaveThatValidatedAStaleRecord
 		// stale record without recording an intent or touching the
 		// suggestions.
 		host, _ := core.MountHistoryHost(config.Targets[tc.target])
+		requireNoError(t, store.RememberMountSources(host, []core.AdditionalMount{{Source: "/srv/edited"}}))
 		suggestions := func() []string {
 			t.Helper()
 			state, err := store.LoadState()
@@ -256,7 +257,7 @@ func TestOverlappingContainerSettingsSavesRefuseTheSaveThatValidatedAStaleRecord
 		upgrade := func(baseline store.ContainerSettingsBaseline) error {
 			_, err := store.BeginContainerUpgrade(session.ID, "upgrade-test", new(atomic.Bool), targets.ContainerUpgradeTestPlan(session.ID),
 				&store.ValidatedContainerSettings{
-					Change:           core.ContainerSettingsChange{ResourceAllocation: size, Mounts: saved, MountHistory: &[]string{"/srv/edited"}},
+					Change:           core.ContainerSettingsChange{ResourceAllocation: size, Mounts: saved, ForgottenMountSources: []string{"/srv/edited"}},
 					Baseline:         baseline,
 					MountHistoryHost: &host,
 				})
@@ -290,7 +291,7 @@ func TestOverlappingContainerSettingsSavesRefuseTheSaveThatValidatedAStaleRecord
 		state, err = store.LoadState()
 		requireNoError(t, err)
 		requireNoError(t, upgrade(store.ContainerSettingsBaselineOf(state.Sessions.Index(session.ID))))
-		if after := suggestions(); !slices.Equal(after, []string{source, "/srv/edited"}) {
+		if after := suggestions(); !slices.Equal(after, []string{source}) {
 			t.Fatalf("%s: the accepted upgrade left the suggestions %v", tc.target, after)
 		}
 	}

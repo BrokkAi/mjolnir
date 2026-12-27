@@ -436,8 +436,10 @@ func (e rawRegistrationExecutor) ExecuteCleanupWithTimeout(command *core.Command
 func (rawRegistrationExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
 	var stdout string
 	switch command.Purpose {
-	case "resolve project repository and checkout":
-		stdout = "/srv/project\n/srv/project/.git\n"
+	case "resolve project checkout":
+		stdout = "/srv/project\n"
+	case "resolve shared repository directory":
+		stdout = "/srv/project/.git\n"
 	case "list project remotes":
 		stdout = ""
 	default:

@@ -579,13 +579,13 @@ func (d *DashboardState) ApplyPriorityActionResult(
 	if err != nil {
 		delete(d.notifications.priorityActionFlights, key)
 		if request.Action == core.PriorityActionAcknowledgeWork {
-			d.SetFailureNotice(l10n.F("Could not acknowledge work complete for %s: %s", d.sessionNoticeName(request.SessionID), err.Error()))
+			d.SetFailureNotice(l10n.F("Could not acknowledge work complete for %s: %s", d.sessionNoticeName(request.SessionID), client.FailureText(err)))
 		} else {
 			if d.notifications.priorityActionErrors == nil {
 				d.notifications.priorityActionErrors = map[string]string{}
 			}
-			d.notifications.priorityActionErrors[request.ItemID] = err.Error()
-			d.SetFailureNotice(l10n.F("Could not dismiss notification for %s: %s", d.sessionNoticeName(request.SessionID), err.Error()))
+			d.notifications.priorityActionErrors[request.ItemID] = client.FailureText(err)
+			d.SetFailureNotice(l10n.F("Could not dismiss notification for %s: %s", d.sessionNoticeName(request.SessionID), client.FailureText(err)))
 		}
 		return true
 	}

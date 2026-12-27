@@ -4721,3 +4721,93 @@ func TestFinishCheckoutPublicationLeavesASeparateGitDirectoryAlone(t *testing.T)
 	}
 	snapGit(dest, "status", "--porcelain")
 }
+
+// An origin-delta restore in place adds each nested worktree at a path whose
+// old registration can still be there. Git refuses a path it still lists,
+// and when the folder above it is gone too, adds a second registration that
+// `git worktree prune` then takes for the live one's duplicate (#3264). All
+// are removed before the first is added, so a refusal for one leaves them all.
+func TestAnInPlaceSnapshotRestoreReplacesTheStaleRegistrationsAtItsNestedWorktreePaths(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"parent present", "missing parent", "locked", "live worktree", "submodules"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			root := filepath.Join(r.temp, "root")
+			snapGit(r.checkout, "worktree", "add", "-b", "managed", root)
+			lane := filepath.Join(root, ".mj", "lanes", "a")
+			snapGit(root, "worktree", "add", "-b", "lane", lane)
+			snapMustDo(os.WriteFile(filepath.Join(lane, "file"), []byte("lane work\n"), 0o644))
+			second := filepath.Join(root, ".mj", "lanes", "b")
+			snapGit(root, "worktree", "add", "--detach", second)
+			snapshot := snapMust(CaptureWorkspaceSnapshot(fileGit{}, root, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil))
+			if len(snapshot.Metadata.Worktrees) != 2 {
+				t.Fatalf("captured worktrees = %d", len(snapshot.Metadata.Worktrees))
+			}
+			head := snapGit(lane, "rev-parse", "HEAD")
+			admins := registrationsAt(t, root, lane)
+			if len(admins) != 1 {
+				t.Fatalf("registrations at %s = %q", lane, admins)
+			}
+			admin := admins[0]
+			secondAdmin := registrationsAt(t, root, second)[0]
+			modules := filepath.Join(secondAdmin, "modules")
+			switch name {
+			case "locked":
+				snapGit(root, "worktree", "lock", "--reason", "kept", lane)
+			case "submodules":
+				snapMustDo(os.Mkdir(modules, 0o755))
+			}
+			switch name {
+			case "parent present":
+				snapMustDo(os.RemoveAll(lane))
+				snapMustDo(os.RemoveAll(second))
+			case "live worktree":
+			default:
+				snapMustDo(os.RemoveAll(filepath.Join(root, ".mj")))
+			}
+
+			_, err := RestoreWorkspaceSnapshot(fileGit{}, snapshot, root)
+			switch name {
+			case "live worktree":
+				if err == nil {
+					t.Fatal("expected the restore to refuse the live worktree")
+				}
+			case "submodules":
+				if err == nil || !strings.Contains(err.Error(), modules) {
+					t.Fatalf("expected an error naming %s, got %v", modules, err)
+				}
+				if got := registrationsAt(t, root, second); !slices.Equal(got, []string{secondAdmin}) || !checkpointExists(modules) || checkpointExists(lane) {
+					t.Fatalf("the refusal changed a worktree: registrations at %s = %q", second, got)
+				}
+			default:
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got := registrationsAt(t, root, lane); len(got) != 1 {
+				t.Fatalf("registrations at %s = %q", lane, got)
+			} else if (name == "live worktree" || name == "submodules") && got[0] != admin {
+				t.Fatalf("the registration %s was replaced by %s", admin, got[0])
+			}
+			if name == "live worktree" || name == "submodules" {
+				return
+			}
+			ref := "refs/mj/recovery/restore/" + head
+			if got := snapGit(root, "for-each-ref", "--format=%(objectname)", ref); got != head {
+				t.Fatalf("%s = %q, want %s", ref, got, head)
+			}
+			snapGit(root, "worktree", "prune")
+			if got := snapGit(lane, "branch", "--show-current"); got != "lane" {
+				t.Fatalf("restored branch = %q", got)
+			}
+			if got := snapMust(os.ReadFile(filepath.Join(lane, "file"))); string(got) != "lane work\n" {
+				t.Fatalf("restored file = %q", got)
+			}
+			if got := registrationsAt(t, root, second); len(got) != 1 {
+				t.Fatalf("registrations at %s = %q", second, got)
+			}
+			snapGit(second, "rev-parse", "--git-dir")
+		})
+	}
+}

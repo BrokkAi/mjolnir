@@ -644,7 +644,8 @@ func (p *startupPrompts) enqueueInner(session namedSession, prompt chat.StartupP
 		retryAdmission(attempts, func(ctx context.Context) bool {
 			// One slot, so the toUpdate below never blocks (Rust's oneshot).
 			completed := make(chan bool, 1)
-			task := spawnBackgroundAsync(
+			task := spawnAsyncSave(
+				nil,
 				label,
 				updates,
 				saveAckTimeout,
@@ -756,7 +757,8 @@ func (p *startupPrompts) withdraw(session namedSession, prompt chat.StartupPromp
 	mailbox := p.mailbox(sessionID)
 	if err := mailbox.admit(func(worker context.Context) {
 		defer guard.Release()
-		job := spawnBackgroundAsync(
+		job := spawnAsyncSave(
+			nil,
 			label,
 			updates,
 			saveAckTimeout,
@@ -851,7 +853,7 @@ func (p *startupPrompts) poll(updates *async.Unbounded[dashboardIoUpdate]) {
 		}
 		poll.offset = (poll.offset + len(commandIDs)) % len(ids)
 		querySession := sessionID
-		task := spawnBackgroundAsync(
+		task := spawnBoundedRead(
 			"checking queued prompt outcomes",
 			updates,
 			saveAckTimeout,

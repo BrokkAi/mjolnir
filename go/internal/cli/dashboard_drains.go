@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
@@ -839,7 +840,7 @@ func (c *dashboardContext) drainImportTasks() {
 			if update.err != nil {
 				c.dashboard.FinishImport()
 				slog.Info("Session import failed", "error", update.err.Error())
-				c.dashboard.ShowImportFailure(update.err.Error())
+				c.dashboard.ShowImportFailure(client.FailureText(update.err))
 				continue
 			}
 			switch result := update.result.(type) {
