@@ -1541,6 +1541,13 @@ func (s SessionState) AdmitsRestart() bool {
 	return s.HasRelayActor() || s == SessionStateParked
 }
 
+// HeldContainerUpgradeRefusal is the answer to every action on a session whose
+// teardown began under a kept container upgrade (store.HeldContainerUpgrade):
+// only Destroy can go on.
+func HeldContainerUpgradeRefusal(sessionID string) Refusal {
+	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", sessionID).Final()
+}
+
 // RestartRefusal is why a session whose state does not admit a Restart cannot
 // take one, and what to do instead. failedLaunch is whether the session is a
 // failed first launch, which Resume runs again; hasResumeSource is

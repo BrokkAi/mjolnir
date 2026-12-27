@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -542,7 +543,7 @@ func requireWorkerSource(ctx context.Context, state *serverState, action Control
 // Restart only for a state that does not admit it. A session changing state, or
 // one whose environment a Move keeps, is not told to resume; one that is
 // starting or resuming is told to wait for that.
-func restartRefusal(session *ViewerSession) *apiError {
+func restartRefusal(session *ViewerSession) error {
 	state := core.SessionState(session.State)
 	transition := session.Verdict.Transition
 	starting := state == core.SessionStateProvisioning && transition != nil &&
@@ -550,6 +551,15 @@ func restartRefusal(session *ViewerSession) *apiError {
 	retained := session.MoveRecovery != nil && session.MoveRecovery.EnvironmentRetained
 	if session.Verdict.Restart != wiretypes.SessionOfferHidden || (session.Transitioning && !starting) || retained {
 		return apiErrorBadRequestf("this session cannot be restarted now")
+	}
+	// A teardown that began under a kept container upgrade leaves only Destroy,
+	// although the session still has a resume source.
+	held, err := store.HeldContainerUpgrade(session.ID)
+	if err != nil {
+		return fmt.Errorf("check the session for a held container upgrade: %w", err)
+	}
+	if held {
+		return apiErrorWording(http.StatusBadRequest, core.HeldContainerUpgradeRefusal(session.ID))
 	}
 	if session.State == "suspended" {
 		state = core.SessionStateStopped

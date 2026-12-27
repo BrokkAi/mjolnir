@@ -9,11 +9,14 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -46,6 +49,16 @@ func newAction(targetID, bundleID string, projectDirectory *string, allocation c
 }
 
 func TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities(t *testing.T) {
+	// Refusing a Restart asks the store whether a container upgrade is held.
+	if !inIsolatedStore(t, "TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
 	snapshot := sampleSnapshot()
 	for _, id := range []string{"workspace-1", "workspace-2"} {
 		snapshot.Workspaces = append(snapshot.Workspaces, ViewerWorkspace{ID: id, Name: id})
@@ -150,6 +163,48 @@ func TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities(t *test
 	refusal = validationRefusal(t, validateAction(ControllerActionRestart{SessionID: "not-managed"}, &snapshot))
 	if refusal.status != http.StatusNotFound {
 		t.Fatalf("unknown session status = %d, want 404", refusal.status)
+	}
+}
+
+// A teardown that began under a kept container upgrade leaves only Destroy. The
+// session still has a resume source, so the capability alone would send the
+// person to Resume, which refuses them.
+func TestRestartOfASessionWhoseTeardownBeganUnderAnUpgradeIsToldToDestroy(t *testing.T) {
+	if !inIsolatedStore(t, "TestRestartOfASessionWhoseTeardownBeganUnderAnUpgradeIsToldToDestroy") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+	const id = "session-1"
+	plan := targets.ContainerUpgradeTestPlan(id)
+	session := store.CheckpointTestSession(id)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginContainerUpgrade(id, plan.OperationID, new(atomic.Bool), plan, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginSessionDestroy(id); err != nil {
+		t.Fatal(err)
+	}
+	session.State = core.SessionStateError
+	if err := store.SaveLifecycleSession(&session); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := sampleSnapshot()
+	row := snapshot.Sessions.Rows.GetMut(id)
+	row.State, row.HasCheckpoint, row.ResumeSource, row.Transitioning, row.MoveRecovery = "error", false, true, false, nil
+	row.Verdict.Restart = wiretypes.SessionOfferHidden
+	refusal := validationRefusal(t, validateAction(ControllerActionRestart{SessionID: id}, &snapshot))
+	if refusal.status != http.StatusBadRequest || strings.Contains(refusal.message, "mj resume") ||
+		!strings.Contains(refusal.message, "`mj destroy --session session-1`") {
+		t.Fatalf("restart of a held session = %d %q, want 400 naming Destroy and not Resume", refusal.status, refusal.message)
 	}
 }
 

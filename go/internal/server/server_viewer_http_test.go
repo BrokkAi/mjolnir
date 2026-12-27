@@ -19,6 +19,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -457,6 +458,16 @@ func TestElicitationAnswerForAnUnknownRequestIsRefusedWithoutReachingTheControll
 // capability is false is refused at the boundary, so a forged request gets the
 // same answer a well-behaved viewer would never ask for.
 func TestActionsAreRefusedWhenTheirCapabilityIsFalse(t *testing.T) {
+	// Refusing a Restart asks the store whether a container upgrade is held.
+	if !inIsolatedStore(t, "TestActionsAreRefusedWhenTheirCapabilityIsFalse") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
 	for _, test := range []struct{ body, capability string }{
 		{`{"action":"destroy","session_id":"session-1"}`, "typed destroy route"},
 		{`{"action":"interrupt-turn","session_id":"session-1"}`, "cancel_turn"},

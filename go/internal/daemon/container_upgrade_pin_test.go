@@ -18,8 +18,10 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -447,7 +449,7 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 		intents, err := store.LoadSessionRestarts()
 		resumeMust(t, err)
 		state := testRuntimeStateLoadingTheStore(t)
-		replay, destroys, err := state.partitionRestarts(t.Context(), saved.Sessions.Values(), saved.CloseKinds, intents)
+		replay, destroys, err := state.partitionRestarts(t.Context(), saved.Sessions.Values(), intents)
 		resumeMust(t, err)
 		notices := strings.Join(resumeNoticeTexts(state), "\n")
 		for _, tc := range cases {
@@ -493,6 +495,7 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 	core.InstallScriptOnlyFake(engine, "podman", "#!/bin/sh\nprintf '%s\\n' \"$*\" >>\"${0%/*}/log\"\nexit 1\n")
 	t.Setenv("PATH", engine+":"+os.Getenv("PATH"))
 	state := testRuntimeStateLoadingTheStore(t)
+	state.profileCatalog.Set(profilecatalog.NewProfileCatalog(t.Context()))
 	for _, tc := range cases {
 		if !tc.want.hold {
 			continue
@@ -512,11 +515,44 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 					t.Fatalf("%s error = %v, want a final refusal that offers Destroy", operation, err)
 				}
 			}
+			// Every other action on the session is refused the same way: with
+			// the one sentence that names Destroy, and before anything is
+			// written. A different selection gets it too.
+			environment, err := store.SessionEnvironment(tc.id)
+			resumeMust(t, err)
+			held := map[string]error{"preview": previewErr, "retry": upgradeErr}
+			held["other selection"] = state.UpgradeContainer(t.Context(), core.ContainerUpgradeRequest{
+				Selection:                    core.ContainerUpgradePreview{SessionID: tc.id, Available: true},
+				AcknowledgeWritableLayerLoss: true,
+			})
+			if tc.id != "targetless" {
+				// A session without a target is a failed first launch. Resume
+				// retries it as a create and checks the target template
+				// before it asks for admission, where the refusal is made.
+				held["resume"] = state.ResumeSession(t.Context(), client.ResumeSessionRequest{
+					SessionID: tc.id, WorkspaceID: before.WorkspaceID, ProfileID: before.LastProfile, TargetTemplateID: before.TargetTemplateID,
+				})
+			}
+			held["restart"] = state.RestartSession(t.Context(), tc.id, false)
+			_, held["move"] = state.PrepareMoveSession(t.Context(), core.MoveSelection{SessionID: tc.id})
+			for operation, err := range held {
+				refusal, refused := core.RefusalOf(err)
+				if !refused || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(refusal.Message(), "`mj destroy --session "+tc.id+"`") {
+					t.Errorf("%s error = %v, want a final precondition refusal that offers Destroy", operation, err)
+					continue
+				}
+				if refusal.Message() != held["retry"].Error() {
+					t.Errorf("%s refusal = %q, want the one wording %q", operation, refusal.Message(), held["retry"].Error())
+				}
+			}
 			if after := resumeDurableRecord(t, tc.id); !reflect.DeepEqual(before, after) {
 				t.Errorf("the refusal changed the record\nbefore %+v\n after %+v", before, after)
 			}
 			if kept, err := store.LoadSessionRestart(tc.id); err != nil || !reflect.DeepEqual(kept, intent) {
 				t.Errorf("the refusal changed the upgrade intent to %+v, error %v", kept, err)
+			}
+			if kept, err := store.SessionEnvironment(tc.id); err != nil || !reflect.DeepEqual(kept, environment) {
+				t.Errorf("the refusal changed the environment to %+v, error %v", kept, err)
 			}
 			if _, err := os.Stat(filepath.Join(engine, "log")); err == nil {
 				t.Error("the refused retry contacted the container engine")
@@ -573,6 +609,30 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(engine, "log")); err == nil {
 				t.Error("the refused retry contacted the container engine")
+			}
+		})
+	}
+	// A committed upgrade that no teardown holds keeps the session's source and
+	// storage: Resume and Restart are refused for good with the way forward,
+	// which is to retry that upgrade or to destroy the session.
+	for _, id := range []string{"test-refused", "test-running"} {
+		t.Run("kept-"+id, func(t *testing.T) {
+			before := resumeDurableRecord(t, id)
+			errs := map[string]error{
+				"resume": state.ResumeSession(t.Context(), client.ResumeSessionRequest{
+					SessionID: id, WorkspaceID: before.WorkspaceID, ProfileID: before.LastProfile, TargetTemplateID: before.TargetTemplateID,
+				}),
+				"restart": state.RestartSession(t.Context(), id, false),
+			}
+			for operation, err := range errs {
+				refusal, refused := core.RefusalOf(err)
+				if !refused || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition ||
+					!strings.Contains(refusal.Message(), "`mj destroy --session "+id+"`") || !strings.Contains(refusal.Message(), "Retry the upgrade") {
+					t.Errorf("%s error = %v, want a final precondition refusal that offers a retry and Destroy", operation, err)
+				}
+			}
+			if after := resumeDurableRecord(t, id); !reflect.DeepEqual(before, after) {
+				t.Errorf("the refusal changed the record\nbefore %+v\n after %+v", before, after)
 			}
 		})
 	}
