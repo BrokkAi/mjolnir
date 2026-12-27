@@ -707,6 +707,23 @@ func (c *Controller) persistMissingNativeHistory(sessionID string, message strin
 	return newMissingNativeHistoryError(message), nil
 }
 
+// foreignNativeHistory reports whether a recovery copy's native history,
+// captured under harness and profile, is not the session's to continue: an
+// in-place Move left the session without native history, or the session names
+// no conversation and its profile does not continue the capturing one (the
+// rule Resume applies). Repair then rebuilds the relay from durable state
+// instead of restoring that history into the session's home.
+func (c *Controller) foreignNativeHistory(record *core.SessionRecord, movedWithoutHistory bool, harness core.HarnessKind, profile string) (bool, error) {
+	if movedWithoutHistory {
+		return true, nil
+	}
+	if record.NativeSessionID != nil {
+		return false, nil
+	}
+	continues, err := c.Config.NativeContinuity(harness, profile, record.LastProfile)
+	return !continues, err
+}
+
 func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker) (core.MaterializedSession, error) {
 	record := *c.State.Sessions.Index(sessionID)
 	backend, _, err := c.workerPlacement(ctx, sessionID)
@@ -780,20 +797,24 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, err
 		}
 		archivedCanonical = archive.CanonicalSession
-		differentHarness := record.NativeSessionID == nil && archive.Manifest.Session.HarnessKind != record.HarnessKind
-		if movedWithoutHistory || differentHarness {
+		foreign, err := c.foreignNativeHistory(&record, movedWithoutHistory, archive.Manifest.Session.HarnessKind, archive.Manifest.Session.ProfileID)
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
+		if foreign {
 			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, archivedCanonical, false, "")
 		}
 		archivedNativeSessionID = archive.Manifest.Session.NativeSessionID
 	case restoreSourceMirror:
-		// The mirror's native history is another harness's when the session
-		// changed harness after the mirror was captured, as for an archive.
-		capturedHarness, _, err := source.value.capturedBy(&record)
+		capturedHarness, capturedProfile, err := source.value.capturedBy(&record)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
-		differentHarness := record.NativeSessionID == nil && capturedHarness != record.HarnessKind
-		if movedWithoutHistory || differentHarness {
+		foreign, err := c.foreignNativeHistory(&record, movedWithoutHistory, capturedHarness, capturedProfile)
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
+		if foreign {
 			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, false, "")
 		}
 		// Building the archive can take long, so it waits until this pass is
