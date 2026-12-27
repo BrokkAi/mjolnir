@@ -10683,6 +10683,11 @@
         "internal/cli/import.go"
       ]
     },
+    "Imported %s session %s, but could not open it: %s. Open it from Sessions.": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Imported %s session %s.": {
       "in": [
         "internal/cli/import.go"
@@ -13647,6 +13652,11 @@
         "internal/tui/setup_results.go"
       ]
     },
+    "Opening imported session…": {
+      "in": [
+        "internal/cli/dashboard_drains.go"
+      ]
+    },
     "Opening session": {
       "in": [
         "internal/tui/combined.go",
@@ -16076,6 +16086,11 @@
         "internal/controller/controller.go"
       ]
     },
+    "Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s, but could not open it: %s. Open it from Sessions. Unchecked repositories: %s.": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
     "Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s; unchecked repositories: %s.": {
       "in": [
         "internal/cli/import.go"
@@ -16798,7 +16813,6 @@
     },
     "Saving imported session…": {
       "in": [
-        "internal/cli/dashboard_drains.go",
         "internal/cli/import_dashboard.go"
       ]
     },
@@ -24795,8 +24809,7 @@
     },
     "imported session disappeared": {
       "in": [
-        "internal/cli/dashboard_io_spawn.go",
-        "internal/cli/import_dashboard.go"
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "in %.1fs": {
@@ -27961,11 +27974,6 @@
       ]
     },
     "saving draft for %s": {
-      "in": [
-        "internal/cli/dashboard_io_spawn.go"
-      ]
-    },
-    "saving imported session": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
       ]

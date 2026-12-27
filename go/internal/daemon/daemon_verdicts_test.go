@@ -6,6 +6,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -1360,5 +1361,42 @@ func TestDescendantsIdleBlockedTracksNonWorkingDescendantBlockers(t *testing.T) 
 	}
 	if v = verdictOf(t, &capture, "parent"); v.OwnIdle || v.SubtreeIdle || !v.DescendantsIdleBlocked {
 		t.Fatalf("disconnected parent with busy child verdict = %+v, want Idle=false SubtreeIdle=false DescendantsIdleBlocked=true", v)
+	}
+}
+
+// The dashboard offers and probes a session's checkout by its verdict.
+// Removing the machine of a failed session that keeps its locator, or adding
+// it back, changes no record and no runtime, and the verdict follows the
+// configuration alone (#3152).
+func TestAFailedSessionsLiveCheckoutVerdictFollowsItsMachine(t *testing.T) {
+	machine, err := core.NewMachineID("builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configured := func(present bool) core.SharedSnapshot[core.Config] {
+		config := runtimeTestConfig()
+		config.Machines = maps.Clone(config.Machines)
+		if present {
+			config.Machines[machine] = core.MachineSsh{SSH: core.SshConnection{Host: "host.test"}}
+		}
+		return core.NewSharedSnapshot(config)
+	}
+	record := runtimeTestSession("failed", "default", core.SessionStateError)
+	record.MachineID = &machine
+	record.Target = core.TargetLocatorSshBare{Host: "host.test", Workspace: ".local/share/hel/workspaces/failed"}
+	var capture wiretypes.RuntimeProjection
+	capture.Metadata.Config = configured(true)
+	capture.Records.Insert("failed", record)
+	verdProject(&capture, &wiretypes.RuntimeProjection{}, nil, nil)
+	if !verdictOf(t, &capture, "failed").LiveCheckout {
+		t.Fatal("a failed session on a configured machine has no live checkout")
+	}
+	for _, present := range []bool{false, true} {
+		before := capture
+		capture.Metadata.Config = configured(present)
+		verdProject(&capture, &before, nil, nil)
+		if got := verdictOf(t, &capture, "failed").LiveCheckout; got != present {
+			t.Errorf("machine configured %v: live checkout = %v", present, got)
+		}
 	}
 }

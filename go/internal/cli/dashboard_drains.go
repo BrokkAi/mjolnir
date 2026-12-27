@@ -859,8 +859,8 @@ func (c *dashboardContext) drainImportTasks() {
 				c.pendingImport = &pending
 			case dashboardImportTaskResultImported:
 				c.dashboard.FinishImport()
-				c.dashboard.SetNotice(l10n.T("Saving imported session…"))
-				spawnImportedSessionApply(*result.success, update.pending, c.dashboardIoTx, c.criticalOperations)
+				c.dashboard.SetNotice(l10n.T("Opening imported session…"))
+				spawnImportedSessionApply(*result.success, update.pending, c.dashboardIoTx)
 			case dashboardImportTaskResultCancelled:
 				c.dashboard.FinishImport()
 				c.dashboard.SetNotice(l10n.T("Import cancelled; no Mjolnir files were changed."))
