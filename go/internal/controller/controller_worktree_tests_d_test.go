@@ -870,3 +870,81 @@ func checkLegacyNested(t *testing.T, root string) {
 		t.Fatal("wrong common directory")
 	}
 }
+
+// Both source-repository checks ask about the source repository itself, not
+// a repository in a parent directory (#3331). The origin override is what
+// Git's local transport opens for the path, so it agrees with `git ls-remote`
+// and accepts a bare repository and a sibling `<path>.git`; the clone
+// exclusion is written with `git -C <path>` in a working tree, so only a
+// working-tree top level holds one.
+func TestSourceRepositoryChecksIgnoreTheRepositoryAroundIt(t *testing.T) {
+	outer := CommittedRepository(t)
+	checkout := filepath.Join(outer, "nested checkout")
+	store.TestGit(outer, []string{"init", checkout})
+	linked := filepath.Join(outer, "linked worktree")
+	store.TestGit(outer, []string{"worktree", "add", "--detach", linked})
+	bare := filepath.Join(outer, "bare repository")
+	store.TestGit(outer, []string{"init", "--bare", bare})
+	plain := filepath.Join(outer, "plain directory")
+	requireNoError(t, os.Mkdir(plain, 0o777))
+	sibling := filepath.Join(outer, "sibling")
+	requireNoError(t, os.Mkdir(sibling, 0o777))
+	store.TestGit(outer, []string{"init", "--bare", sibling + ".git"})
+	broken := filepath.Join(outer, "broken gitfile")
+	requireNoError(t, os.Mkdir(broken, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: "+filepath.Join(outer, "missing")+"\n"), 0o666))
+
+	targetShell, err := core.POSIXShell()
+	requireNoError(t, err)
+	sshShim := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program != "ssh" || len(command.Args) == 0 {
+			t.Fatalf("expected an ssh command: %+v", command)
+		}
+		shell := core.NewCommandSpec(targetShell, []string{"-c", command.Args[len(command.Args)-1]})
+		return core.ProcessExecutor{}.Execute(&shell)
+	}}
+	clone := CommittedRepository(t)
+	for _, c := range []struct {
+		source   string
+		override bool
+		holdsGit bool
+	}{
+		{checkout, true, true},
+		{linked, true, true},
+		{bare, true, false},
+		{sibling, true, false},
+		{plain, false, false},
+		{filepath.Join(outer, "nested"), false, false},
+		{broken, false, false},
+		{filepath.Join(outer, "removed"), false, false},
+	} {
+		worktree := core.ManagedWorktree{
+			Kind:             core.ManagedCheckoutKindClone,
+			SourceRepository: c.source,
+			WorktreeRoot:     clone,
+			Target:           core.ManagedWorktreeTargetLocal{},
+		}
+		override, overridden := managedOriginOverride(&worktree)
+		if overridden != c.override || (overridden && override != c.source) {
+			t.Errorf("origin override for %s = %q, %v; want %v", c.source, override, overridden, c.override)
+		}
+		lsRemote := core.NewCommandSpec("git", []string{"ls-remote", "--", c.source})
+		answer, err := core.ProcessExecutor{}.Execute(&lsRemote)
+		requireNoError(t, err)
+		if (answer.Status == 0) != c.override {
+			t.Errorf("git ls-remote %s exited with status %d, but the origin override is %v", c.source, answer.Status, c.override)
+		}
+		holdsGit, err := sourceRepositoryHoldsGit(core.ProcessExecutor{}, &worktree)
+		requireNoError(t, err)
+		if holdsGit != c.holdsGit {
+			t.Errorf("source repository %s holds Git = %v, want %v", c.source, holdsGit, c.holdsGit)
+		}
+		worktree.SourceRepository = filepath.ToSlash(c.source)
+		worktree.Target = core.ManagedWorktreeTargetSsh{Destination: "remote-box", SSHArgs: []string{}}
+		holdsGit, err = sourceRepositoryHoldsGit(sshShim, &worktree)
+		requireNoError(t, err)
+		if holdsGit != c.holdsGit {
+			t.Errorf("source repository %s on an SSH target holds Git = %v, want %v", c.source, holdsGit, c.holdsGit)
+		}
+	}
+}

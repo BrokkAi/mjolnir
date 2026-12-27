@@ -3989,9 +3989,13 @@ func cloneLocalPreference(key string) bool {
 }
 
 // sourceRepositoryHoldsGit is whether `source_repository` exists on the
-// target and is a Git repository: the question that decides whether the
-// clone exclusion can still be written there. A failing probe command
-// answers no, as Rust's `is_ok_and` does.
+// target and is the top level of a Git working tree: the question that
+// decides whether the clone exclusion can still be written there, with
+// `git -C <source>` commands that need a working tree. `--git-dir` alone also
+// answers for a repository in a parent directory (#3331);
+// `--resolve-git-dir .git` accepts only a Git directory or a gitfile in the
+// source repository itself. A failing probe command answers no, as Rust's
+// `is_ok_and` does.
 func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
 	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
 	if err != nil || !exists {
@@ -4001,7 +4005,7 @@ func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.Mana
 		core.SshTrafficClassControl,
 		worktree.Target,
 		worktree.SourceRepository,
-		[]string{"rev-parse", "--git-dir"},
+		[]string{"rev-parse", "--resolve-git-dir", ".git", "--git-dir"},
 		"check whether source repository is a Git repository",
 	)
 	output, err := executor.Execute(&command)
