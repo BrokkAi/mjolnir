@@ -4938,6 +4938,28 @@ func TestRestoreOverChangedOriginClearsOnlyTheOldOriginsTrackingRefs(t *testing.
 			gone: []string{"refs/remotes/origin/tags/v1", "refs/remotes/origin/pr/1", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
 		},
 		{
+			name: "a symbolic alias under refs/remotes/origin/",
+			seed: func(staging string, base string) {
+				snapGit(staging, "symbolic-ref", "refs/remotes/origin/default", "refs/heads/main")
+			},
+			kept: []string{"refs/heads/main"},
+			gone: []string{"refs/remotes/origin/default", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
+		},
+		{
+			// Only origin's refspec maps upstream/feature, so the restored
+			// checkout would read it as origin's, whoever fetched it.
+			name: "origin maps into another remote's namespace",
+			seed: func(staging string, base string) {
+				snapGit(staging, "remote", "add", "upstream", filepath.Join(filepath.Dir(staging), "upstream.git"))
+				snapGit(staging, "update-ref", "refs/remotes/upstream/main", base)
+				snapGit(staging, "update-ref", "refs/remotes/upstream/feature", base)
+				snapGit(staging, "remote", "set-branches", "upstream", "main")
+				snapGit(staging, "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/upstream/*")
+			},
+			kept: []string{"refs/remotes/upstream/main"},
+			gone: []string{"refs/remotes/upstream/feature", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
+		},
+		{
 			name: "another remote",
 			seed: func(staging string, base string) {
 				snapGit(staging, "remote", "add", "upstream", filepath.Join(filepath.Dir(staging), "upstream.git"))
@@ -4960,6 +4982,9 @@ func TestRestoreOverChangedOriginClearsOnlyTheOldOriginsTrackingRefs(t *testing.
 				if refPresent(restored, name) {
 					t.Errorf("%s survived", name)
 				}
+			}
+			if snapMust(HasOriginRefs(fileGit{}, restored)) {
+				t.Error("a ref survived that the restored checkout reads as origin's")
 			}
 		})
 	}

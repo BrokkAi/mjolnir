@@ -2943,28 +2943,17 @@ func (f TrackingRefFilter) Owns(destination string) bool {
 	return slices.ContainsFunc(f.selectedUnmapped, named) && !slices.ContainsFunc(f.othersUnmapped, named)
 }
 
-// OnlySelectedWrite tells whether destination, a ref under `refs/remotes/`,
-// is one that only the selected remotes fetch into: a fetch refspec of a
-// selected remote maps it, from any source, and none of another remote's
-// does. Classify and Owns tell whether a ref shows what a remote has; this
-// tells whether a fetch of anything else could have written it, which is what
-// removing a remote's refs must know.
-func (f TrackingRefFilter) OnlySelectedWrite(destination string) bool {
+// Mapped tells whether a fetch refspec of a selected remote, and whether one
+// of another remote, maps destination, a ref under `refs/remotes/`, from any
+// source. Classify and Owns tell whether a ref shows what a remote has; this
+// tells which remotes' fetches could write it, which is what removing a
+// remote's refs must know.
+func (f TrackingRefFilter) Mapped(destination string) (selected bool, others bool) {
 	if !strings.HasPrefix(destination, "refs/remotes/") {
-		return false
+		return false, false
 	}
 	maps := func(specs []string) bool { return len(core.FetchRefspecSources(specs, destination)) > 0 }
-	return slices.ContainsFunc(f.selected, maps) && !slices.ContainsFunc(f.others, maps)
-}
-
-// MappedByNone tells whether no fetch refspec of any remote, selected or
-// not, maps destination, a ref under `refs/remotes/`.
-func (f TrackingRefFilter) MappedByNone(destination string) bool {
-	if !strings.HasPrefix(destination, "refs/remotes/") {
-		return false
-	}
-	maps := func(specs []string) bool { return len(core.FetchRefspecSources(specs, destination)) > 0 }
-	return !slices.ContainsFunc(f.selected, maps) && !slices.ContainsFunc(f.others, maps)
+	return slices.ContainsFunc(f.selected, maps), slices.ContainsFunc(f.others, maps)
 }
 
 func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {
@@ -6459,19 +6448,20 @@ func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadat
 }
 
 // seedOriginTrackingRefs is an `update-ref --stdin` transaction that deletes
-// the seed origin's tracking refs. The refspecs decide first, not the path
-// `refs/remotes/origin/`: origin can fetch elsewhere, and a remote named, for
-// example, origin/fork writes under that path (#3326). So these go:
+// the seed origin's tracking refs: the refs the restored checkout, whose
+// configuration differs only in origin's URLs, would read as origin's. No ref
+// that another remote's fetch refspec maps goes (TrackingRefFilter.Mapped);
+// of the rest, these go (#3326):
 //
-//   - the refs under `refs/remotes/` that only origin's fetch refspecs write
-//     (TrackingRefFilter.OnlySelectedWrite);
-//   - the refs under `refs/remotes/origin/` that no remote's refspec writes
-//     (TrackingRefFilter.MappedByNone), left by a mapping origin no longer
-//     has, unless they lie under another remote's name, as
-//     `refs/remotes/origin/fork/` does for a remote origin/fork;
+//   - a ref under `refs/remotes/origin/` that is not under another configured
+//     remote's name, as `refs/remotes/origin/fork/` is for a remote
+//     origin/fork, symbolic or not, and whether or not origin's refspecs
+//     still map it;
+//   - elsewhere under `refs/remotes/`, a ref that origin's refspecs map, unless
+//     it is symbolic: a fetch writes no symbolic ref;
 //   - origin's cached HEAD, the symbolic ref that Git's clone and set-head
 //     write at `refs/remotes/origin/HEAD` by the remote's name, even when it
-//     dangles.
+//     dangles, which for-each-ref does not list.
 //
 // Ref and remote names stay the bytes Git printed, as none needs to be UTF-8.
 func seedOriginTrackingRefs(runner GitCommandRunner, destination string) ([]byte, error) {
@@ -6491,13 +6481,11 @@ func seedOriginTrackingRefs(runner GitCommandRunner, destination string) ([]byte
 			return remote != "origin" && strings.HasPrefix(name, "refs/remotes/"+remote+"/")
 		})
 	}
-	stale := func(name string) bool {
-		if filter.OnlySelectedWrite(name) {
-			return true
-		}
-		return strings.HasPrefix(name, "refs/remotes/origin/") && filter.MappedByNone(name) && !namedForAnother(name)
+	stale := func(name string, symbolic bool) bool {
+		origin, others := filter.Mapped(name)
+		originPath := strings.HasPrefix(name, "refs/remotes/origin/") && !namedForAnother(name)
+		return !others && (originPath || (!symbolic && origin))
 	}
-	// for-each-ref leaves out a symbolic ref whose target is missing.
 	head, err := runGit(runner, destination, []string{"symbolic-ref", "--quiet", cachedHead}, nil)
 	if err != nil {
 		return nil, err
@@ -6515,13 +6503,13 @@ func seedOriginTrackingRefs(runner GitCommandRunner, destination string) ([]byte
 		return nil, err
 	}
 	for line := range bytes.Lines(listed) {
-		// A fetch writes no symbolic ref, so a refspec cannot make one, such
-		// as another remote's cached HEAD, origin's.
 		symref, name, ok := bytes.Cut(bytes.TrimSuffix(line, []byte("\n")), []byte{0})
-		if !ok || len(symref) != 0 {
+		// The cached HEAD is in the transaction already; a transaction
+		// refuses two updates of one ref.
+		if !ok || (string(name) == cachedHead && head.Status == 0) {
 			continue
 		}
-		if stale(string(name)) {
+		if stale(string(name), len(symref) != 0) {
 			transaction = fmt.Appendf(transaction, "delete %s\n", name)
 		}
 	}
