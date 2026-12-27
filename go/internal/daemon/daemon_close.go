@@ -503,8 +503,10 @@ func permanentChildCloseConsent() core.SuspendConsent {
 	return core.SuspendConsent{Interrupt: true}
 }
 
+var errNoPendingSuspension = errors.New("no pending suspension to recover")
+
 // recoverSuspension resumes an interrupted close from its durable Closing
-// record. It returns true if admission found nothing to recover.
+// record. It returns true if preparation or admission found nothing to recover.
 // startupHold is the startup admission the caller holds, or nil. It
 // is given up once the suspend's lifecycle has registered, because from then
 // on the lifecycle owns its own admission: it gives that up for resumable
@@ -516,6 +518,9 @@ func permanentChildCloseConsent() core.SuspendConsent {
 func (r *RuntimeState) recoverSuspension(ctx context.Context, sessionID string, startupHold *core.UpgradeWork) (bool, error) {
 	started, err := r.startSuspendSessionOrigin(ctx, sessionID, core.SuspendConsent{}, NewLifecycleControl(), suspendInvocationRecovery)
 	if err != nil {
+		if errors.Is(err, errNoPendingSuspension) {
+			return true, nil
+		}
 		if isUpgradeHandoffRefusal(err) {
 			return false, err
 		}
@@ -596,7 +601,7 @@ func loadSuspensionRecovery(record *core.SessionRecord) (*suspensionRecovery, er
 		return nil, nil
 	}
 	sessionID := record.ID
-	if !IsInterruptedClose(record) {
+	if record.State != core.SessionStateClosing && record.State != core.SessionStateDestroying {
 		pending, err := store.PendingMoveClose(sessionID)
 		if err != nil || !pending {
 			return nil, err
@@ -631,38 +636,39 @@ func (r *RuntimeState) startSuspendSessionOriginEpisode(ctx context.Context, ses
 	if err != nil {
 		return startedLifecycle{}, err
 	}
-	if invocation == suspendInvocationIdleParked && !idleParkedPlacementEligible(loaded.State.Sessions.GetShared(sessionID), &loaded.Config) {
+	record := loaded.State.Sessions.GetShared(sessionID)
+	if invocation == suspendInvocationIdleParked && !idleParkedPlacementEligible(record, &loaded.Config) {
 		return startedLifecycle{}, store.ErrIdleParkedNotEligible
 	}
 	var recovery *suspensionRecovery
 	if invocation == suspendInvocationRecovery {
-		recovery, err = blocking(ctx, func() (*suspensionRecovery, error) {
-			return loadSuspensionRecovery(loaded.State.Sessions.GetShared(sessionID))
-		})
+		recovery, err = blocking(ctx, func() (*suspensionRecovery, error) { return loadSuspensionRecovery(record) })
 		if err != nil {
 			return startedLifecycle{}, err
 		}
-		if recovery != nil {
-			consent = recovery.consent
+		if recovery == nil {
+			return startedLifecycle{}, errNoPendingSuspension
 		}
+		consent = recovery.consent
 	}
-	// Recovery validates preparation only after admission confirms a pending close.
-	if invocation != suspendInvocationRecovery && suspendNeedsPreparation(&loaded, sessionID) {
+	if recovery != nil && recovery.autoSuspended {
+		if err := idleParkedSupportRefusal(&loaded, record); err != nil {
+			return startedLifecycle{}, err
+		}
+	} else if suspendNeedsPreparation(&loaded, sessionID) {
 		if err := loaded.EnsureSupportedOnWindowsTarget(sessionID, nil, "suspend"); err != nil {
 			return startedLifecycle{}, err
 		}
 	}
 	cascadeOwned := invocation == suspendInvocationStandalone || invocation == suspendInvocationPermanentClose || (recovery != nil && !recovery.autoSuspended)
 	prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
-	// A settled snapshot needs no host contact. Still admit the lifecycle:
-	// only its fresh read can decide whether to skip recovery.
-	if invocation != suspendInvocationParent && (invocation != suspendInvocationRecovery || recovery != nil) {
+	if invocation != suspendInvocationParent {
 		prepared, err = prepareWindowsSuspendTree(ctx, sessionID, cascadeOwned, &control, &windowsPreparationCache{})
 		if err != nil {
 			return startedLifecycle{}, err
 		}
 	}
-	if prepared != nil && invocation != suspendInvocationRecovery {
+	if prepared != nil {
 		entry, err := checkPreparedSuspendParticipant(ctx, prepared, sessionID)
 		if err != nil {
 			if errors.Is(err, errWindowsCreateDestinationChanged) {
@@ -808,10 +814,6 @@ func (r *RuntimeState) suspendOriginWork(ctx context.Context, sessionID string, 
 		if recovery == nil {
 			accepted.SendReplace(&async.Result[struct{}]{})
 			return daemonLifecycleResultDone{idleSkipped: true}, nil
-		}
-		prepared, _ := ctx.Value(suspendPreparationKey{}).(suspendPreparation)
-		if err := prepared[sessionID].err; err != nil {
-			return nil, err
 		}
 		consent = recovery.consent
 		recovered, err := blocking(ctx, func() (map[string]core.AcceptedOrigin, error) { return store.LoadClosingAcceptedOrigins(sessionID) })

@@ -549,7 +549,6 @@ func TestIdleParkedRecoveryDoesNotCascade(t *testing.T) {
 	if err := store.SaveLifecycleSession(&child); err != nil {
 		t.Fatal(err)
 	}
-	seedTargetlessMoveClose(t, &child)
 	borrower.State = core.SessionStateRunning
 	if err := store.SaveSession(&borrower); err != nil {
 		t.Fatal(err)

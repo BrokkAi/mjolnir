@@ -1761,7 +1761,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 
 // recoverInterruptedSuspend resumes an interrupted suspend found at startup.
 // It answers false when the durable Closing record is left for the next
-// daemon or admission finds no pending close, and otherwise the outcome to report.
+// daemon or recovery finds no pending close, and otherwise the outcome to report.
 //
 // A handoff refusal made no mutation. The gate decides what follows: once it
 // closes, the next daemon recovers the record; if the drain lapses, this
@@ -1781,7 +1781,7 @@ func (r *RuntimeState) recoverInterruptedSuspend(ctx, shutdown context.Context, 
 	for {
 		skipped, recovered := r.recoverSuspension(recoverCtx, sessionID, startupHold)
 		if skipped {
-			slog.Debug("startup recovery found no pending close under session admission", "session_id", sessionID)
+			slog.Debug("startup recovery found no pending close", "session_id", sessionID)
 			return false, nil
 		}
 		if recovered != nil && shutdown.Err() != nil && recoverCtx.Err() != nil {

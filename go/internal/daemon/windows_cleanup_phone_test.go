@@ -377,6 +377,9 @@ esac
 	parent := runtimeTestSession(parentID, workspace.ID, core.SessionStateRunning)
 	resumeSaveSession(t, &parent)
 	child := runtimeTestSession(childID, workspace.ID, core.SessionStateParked)
+	child.TargetTemplateID = "wake"
+	localRuntime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+	child.TargetRuntime = &localRuntime
 	child.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), childID)}
 
 	child.UpdatedAt = core.FormatChronoRFC3339(time.Now().Add(-25 * time.Hour))
@@ -407,6 +410,28 @@ esac
 		t.Fatalf("initial intent: %+v, %v", before, err)
 	}
 	return windowsRecoveryFixture{state: state, childID: childID, entered: marker, exited: exited, pidPath: pidPath, before: before}
+}
+
+func TestIdleParkedRecoveryRefusesChangedWakeTargetBeforeWindowsPreparation(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	fixture := newWindowsRecoveryFixture(t)
+	child, err := store.LoadSubagent(fixture.childID)
+	resumeMust(t, err)
+	if child == nil || child.ParkedAt == nil {
+		t.Fatal("missing park episode")
+	}
+	switchWakeTargetToWindows(t)
+	resumeMust(t, os.WriteFile(os.Getenv("MJ_TEST_CLOSE_RELEASE"), nil, 0600))
+	_, err = fixture.state.recoverSuspension(t.Context(), fixture.childID, nil)
+	if err == nil || !strings.Contains(errorChainText(err), "#1957") {
+		t.Fatalf("recovery refusal = %v, want cross-OS wake refusal", err)
+	}
+	requireIdleParkedRecoveryRollback(t, fixture.childID, *child.ParkedAt)
+	if _, err := os.Stat(fixture.entered); !os.IsNotExist(err) {
+		t.Fatalf("expected no Windows preparation, marker stat: %v", err)
+	}
 }
 
 func TestIdleParkedRecoveryYieldsToHandoffDuringWindowsPreparation(t *testing.T) {
