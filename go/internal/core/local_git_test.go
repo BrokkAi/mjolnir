@@ -716,7 +716,19 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 	}
 	t.Run("a URL that is not UTF-8", func(t *testing.T) {
 		path := initializedTestRepository(t)
-		runTestGit(t, path, "config", "remote.origin.url", "https://github.com/acme/\xff.git")
+		// Written as bytes: Windows would turn the byte into U+FFFD in a
+		// Git argument.
+		config, err := os.OpenFile(filepath.Join(path, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = config.WriteString("[remote \"origin\"]\n\turl = https://github.com/acme/\xff.git\n")
+		if closeErr := config.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
 		for name, read := range map[string]func(string) error{"resolve": resolve, "discover": discover} {
 			if err := read(path); err == nil || !strings.Contains(err.Error(), "utf-8") {
 				t.Errorf("%s: error = %v", name, err)
