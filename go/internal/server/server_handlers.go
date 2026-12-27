@@ -1417,8 +1417,11 @@ func completePath(ctx context.Context, state *serverState, r *http.Request) (*Re
 		host = core.CompletionHostMachine{Machine: request.Machine}
 	case request.TargetID != nil:
 		if !direct {
-			snapshot := state.snapshotRx.Borrow()
-			if _, err := requireTarget(&snapshot, *request.TargetID); err != nil {
+			view, err := currentViewerSnapshot(state)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := requireTarget(view, *request.TargetID); err != nil {
 				return nil, err
 			}
 		}
@@ -1545,9 +1548,11 @@ func preflightResume(ctx context.Context, state *serverState, r *http.Request) (
 		return nil, err
 	}
 	recordRequestSession(ctx, request.SessionID)
-	snapshot := state.snapshotRx.Borrow()
-	view, _, err := sessionView(state, &snapshot, request.SessionID)
+	view, err := currentViewerSnapshot(state)
 	if err != nil {
+		return nil, err
+	}
+	if _, err := requireSessionRecord(view, request.SessionID); err != nil {
 		return nil, err
 	}
 	// The Resume action refuses its placement before the daemon decides
@@ -1604,8 +1609,11 @@ func prepareMove(ctx context.Context, state *serverState, r *http.Request) (*Res
 	}
 	direct := loopbackAuthenticated(state, r.Header)
 	if !direct {
-		snapshot := state.snapshotRx.Borrow()
-		if _, err := decideOnView(state, &snapshot, func(view *ViewerSnapshot) error { return validateMoveSelection(&selection, view) }); err != nil {
+		view, err := currentViewerSnapshot(state)
+		if err != nil {
+			return nil, err
+		}
+		if err := validateMoveSelection(&selection, view); err != nil {
 			return nil, err
 		}
 	}

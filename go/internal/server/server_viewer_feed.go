@@ -52,8 +52,8 @@ type BrowserSource struct {
 }
 
 // currentViewerSnapshot asks the daemon for its newest view. A decision that
-// must see what the daemon has just committed (a saved or removed bundle, a
-// registered session) reads this, not state.snapshotRx: the watch follows
+// must see newly saved profiles, targets, bundles or registered sessions
+// reads this instead of state.snapshotRx. The watch follows
 // the daemon asynchronously, so a writer would otherwise have to refresh it
 // before answering. A failed capture logs the cause and answers a fixed 503.
 func currentViewerSnapshot(state *serverState) (*ViewerSnapshot, error) {
