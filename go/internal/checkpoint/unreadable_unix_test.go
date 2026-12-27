@@ -3162,9 +3162,11 @@ func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 		lock string
 		// flag is the index flag of the tracked file.
 		flag string
-		// broken has Git refuse the checkout's diff configuration, which
-		// stops every comparison, not just the one at the repository.
-		broken bool
+		// broken is a setting Git refuses, which stops comparisons before
+		// they reach the repository: "diff" configuration in the top
+		// checkout stops every comparison, and "status" configuration in
+		// the checkout that tracks the file stops only status.
+		broken string
 		// stops is whether Git stops at the repository.
 		stops bool
 	}{
@@ -3177,8 +3179,10 @@ func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 		{name: "skip-worktree file whose repository's packed-refs holding HEAD cannot be read", paths: []string{"f"}, kind: "file", lock: "packed-refs", flag: "skip-worktree"},
 		{name: "assume-unchanged file whose repository's packed-refs holding HEAD cannot be read", paths: []string{"f"}, kind: "file", lock: "packed-refs", flag: "assume-unchanged"},
 		{name: "file whose repository Git can read", paths: []string{"f"}, kind: "file"},
-		{name: "file whose repository's packed-refs holding HEAD cannot be read with diff configuration Git refuses", paths: []string{"f"}, kind: "file", lock: "packed-refs", broken: true},
-		{name: "file in a submodule whose repository's packed-refs holding HEAD cannot be read with diff configuration Git refuses", paths: []string{"sub/f"}, kind: "file", lock: "packed-refs", broken: true},
+		{name: "file whose repository's packed-refs holding HEAD cannot be read with diff configuration Git refuses", paths: []string{"f"}, kind: "file", lock: "packed-refs", broken: "diff"},
+		{name: "file in a submodule whose repository's packed-refs holding HEAD cannot be read with diff configuration Git refuses", paths: []string{"sub/f"}, kind: "file", lock: "packed-refs", broken: "diff"},
+		{name: "file whose repository's packed-refs holding HEAD cannot be read with status configuration Git refuses", paths: []string{"f"}, kind: "file", lock: "packed-refs", broken: "status", stops: true},
+		{name: "file in a submodule whose repository's packed-refs holding HEAD cannot be read with status configuration Git refuses there", paths: []string{"sub/f"}, kind: "file", lock: "packed-refs", broken: "status", stops: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSnapRepo(t)
@@ -3243,16 +3247,21 @@ func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 			}
 			base := snapGit(r.checkout, "rev-parse", "HEAD")
 			snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("edited\n"), 0o644))
-			if tc.broken {
+			switch tc.broken {
+			case "diff":
 				snapGit(r.checkout, "config", "diff.renameLimit", "abc")
+			case "status":
+				snapGit(checkout, "config", "status.showUntrackedFiles", "bogus")
 			}
-			check := func(surface string, err error, want []string) {
+			// failing is whether Git fails at the setting it refuses before
+			// it reaches the repository, which the surface must report.
+			check := func(surface string, err error, want []string, failing bool) {
 				t.Helper()
 				problem, refused := errors.AsType[*unreadableCheckoutError](err)
 				switch {
-				case tc.broken && (refused || err == nil):
+				case failing && (refused || err == nil):
 					t.Errorf("%s: error %v, want Git's failure", surface, err)
-				case tc.broken:
+				case failing:
 				case want == nil && err != nil:
 					t.Errorf("%s: %v", surface, err)
 				case want != nil && (!refused || !slices.Equal(problem.Folders, want)):
@@ -3268,10 +3277,10 @@ func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 				}
 			}
 			_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
-			check("scan", err, compared)
+			check("scan", err, compared, tc.broken == "diff")
 			_, err = statusDirty(fileGit{}, r.checkout, []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}, false, "status")
-			check("status", err, statused)
-			if tc.broken {
+			check("status", err, statused, tc.broken != "")
+			if tc.broken == "diff" {
 				return
 			}
 			var unreadable []string
@@ -3283,13 +3292,13 @@ func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 					}
 				}
 			}
-			if err != nil || !slices.Equal(unreadable, statused) {
+			if tc.broken == "" && (err != nil || !slices.Equal(unreadable, statused)) {
 				t.Errorf("inventory unreadable blockers %q (error %v), want %q", unreadable, err, statused)
 			}
 			// edit is how a diff shows the edit to file.
 			diffed := func(surface string, diff string, edit string, err error, want []string) {
 				t.Helper()
-				check(surface, err, want)
+				check(surface, err, want, false)
 				if _, refused := err.(SessionExportErrorRefused); want != nil && !refused {
 					t.Errorf("%s: error %T, want a refusal", surface, err)
 				}

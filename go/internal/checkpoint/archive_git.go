@@ -5147,7 +5147,7 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 		return trackedScan{}, err
 	}
 	scan, err := scanTrackedFiles(runner, checkout, command, action)
-	return scan, stoppedInPlaceOfFiles(runner, []string{checkout}, command.Env, nil, action, scan.Status, err)
+	return scan, stoppedInPlaceOfFiles(runner, []string{checkout}, command.Env, nil, command.Arguments, action, scan.Status, err)
 }
 
 // scanTrackedFiles is gitScanTracked once the submodules that would stop Git
@@ -5373,7 +5373,7 @@ func statusDirty(runner GitCommandRunner, checkout string, arguments []string, u
 	if scan.Status == 128 {
 		looked = walked
 	}
-	err = stoppedInPlaceOfFiles(runner, walked, nil, nil, action, scan.Status, err)
+	err = stoppedInPlaceOfFiles(runner, walked, nil, nil, arguments, action, scan.Status, err)
 	if _, refused := errors.AsType[*unreadableCheckoutError](err); refused {
 		return dirty, unreadableTrackedFolders(runner, checkout, looked, err, action)
 	}
@@ -7087,26 +7087,26 @@ func sessionPatchBytes(runner GitCommandRunner, repository string, base string, 
 	if _, err := unreadableGitFiles(runner, repository, nil, paths, action, false); err != nil {
 		return nil, err
 	}
-	var arguments []string
-	if paths != nil {
-		arguments = append(arguments, "--literal-pathspecs")
-	}
-	arguments = append(arguments, "diff-index", "-p", "--binary", "--no-ext-diff", "--ignore-submodules=dirty", "-M", base, "--")
-	arguments = append(arguments, paths...)
-	return sessionComparison(runner, repository, arguments, paths, action)
+	comparison := []string{"diff-index", "-p", "--binary", "--no-ext-diff", "--ignore-submodules=dirty", "-M", base}
+	return sessionComparison(runner, repository, comparison, paths, action)
 }
 
-// sessionComparison is the output of a comparison of the working tree of
-// repository, limited to paths when not nil, that Git runs with arguments,
-// and when Git stops at a repository in place of a file, the refusal that
-// names it (stoppedInPlaceOfFiles).
-func sessionComparison(runner GitCommandRunner, repository string, arguments []string, paths []string, action string) ([]byte, error) {
+// sessionComparison is the output of comparison, Git's arguments for a
+// comparison of the working tree of repository, the checkout's top level,
+// without a pathspec. It is limited to paths when not nil, and otherwise
+// covers the whole checkout. When Git stops at a repository in place of a
+// file, it is the refusal that names it (stoppedInPlaceOfFiles).
+func sessionComparison(runner GitCommandRunner, repository string, comparison []string, paths []string, action string) ([]byte, error) {
+	arguments := slices.Concat(comparison, []string{"--", ":/"})
+	if paths != nil {
+		arguments = slices.Concat([]string{"--literal-pathspecs"}, comparison, []string{"--"}, paths)
+	}
 	output, err := runner.Run(repository, &GitCommand{Arguments: arguments})
 	if err != nil {
 		return nil, err
 	}
 	if output.Status != 0 {
-		return nil, stoppedInPlaceOfFiles(runner, []string{repository}, nil, paths, action, output.Status, gitFailure(action, &output))
+		return nil, stoppedInPlaceOfFiles(runner, []string{repository}, nil, paths, comparison, action, output.Status, gitFailure(action, &output))
 	}
 	return output.Stdout, nil
 }
@@ -7136,9 +7136,9 @@ func summarizeSessionDiff(runner GitCommandRunner, repository string, base strin
 	// name its own row and each row a single literal path.
 	// Textconv can write cached conversions into the object store.
 	diff := func(flags []string, action string) ([]byte, error) {
-		arguments := slices.Concat(sessionDiffConfig[:], []string{"diff"}, flags,
-			[]string{"--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", "--no-renames", base, "--", ":/"})
-		return sessionComparison(runner, repository, arguments, nil, action)
+		comparison := slices.Concat(sessionDiffConfig[:], []string{"diff"}, flags,
+			[]string{"--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", "--no-renames", base})
+		return sessionComparison(runner, repository, comparison, nil, action)
 	}
 	stat, err := diff([]string{"--stat"}, "summarize tracked session changes")
 	if err != nil {

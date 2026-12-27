@@ -9,6 +9,7 @@ package checkpoint
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -337,31 +338,29 @@ func unreadableGitFilesVisited(runner GitCommandRunner, checkout string, env [][
 // looking it up, so a failure the comparison of .git, which names no entry,
 // shares is not the entry's: the scan then runs and reports it.
 func gitStopsAt(runner GitCommandRunner, checkout string, env [][2]string, path string) (string, bool, error) {
+	compare := func(path string) (GitOutput, error) {
+		arguments := []string{"-c", "core.fsmonitor=false", "--literal-pathspecs", "diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--", path}
+		return runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env})
+	}
 	// Git stops with 128; another status, such as a signal's, is not a
 	// stop at the entry.
-	output, err := gitCompareEntry(runner, checkout, env, path)
+	output, err := compare(path)
 	if err != nil || output.Status != 128 {
 		return "", false, err
 	}
-	control, err := gitCompareEntry(runner, checkout, env, ".git")
+	control, err := compare(".git")
 	if err != nil || control.Status != 0 {
 		return "", false, err
 	}
 	return scanWarning(output.Stderr), true, nil
 }
 
-// gitCompareEntry compares the index entry path, which env selects, with the
-// disk in checkout, as Git's scans do, and nothing else. ".git" names no
-// entry.
-func gitCompareEntry(runner GitCommandRunner, checkout string, env [][2]string, path string) (GitOutput, error) {
-	arguments := []string{"-c", "core.fsmonitor=false", "--literal-pathspecs", "diff-files", "--raw", "-z", "--no-renames", "--ignore-submodules=all", "--", path}
-	return runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env})
-}
-
-// stoppedInPlaceOfFiles is failure, Git's failure with status to compare the
-// index that env selects with the disk in checkouts[0], limited to paths
-// when not nil, or, when Git stopped at repositories that stand where the
-// index holds a file, the refusal that names each one from checkouts[0].
+// stoppedInPlaceOfFiles is failure, Git's failure with status to run
+// comparison, which compares the index that env selects with the disk in
+// checkouts[0], limited to paths when not nil, or, when Git stopped at
+// repositories that stand where the index holds a file, the refusal that
+// names each one from checkouts[0]. comparison is the command's arguments
+// without its pathspec.
 //
 // Git resolves the HEAD of a repository in place of a file, as of a
 // submodule, and stops where it cannot open the repository's .git file or
@@ -372,22 +371,28 @@ func gitCompareEntry(runner GitCommandRunner, checkout string, env [][2]string, 
 // stage, and that is now a folder holding .git, where Git finds a
 // repository, is refused when Git stops at it (gitStopsAt). The rest of
 // checkouts are the submodules below checkouts[0] that a status comparing
-// submodules runs another status in; env and paths do not apply to them,
-// and a comparison of no entry in checkouts[0] must not stop either, or the
-// failure may be checkouts[0]'s own. With no such repository, or where Git
-// cannot list an index, failure is returned.
-func stoppedInPlaceOfFiles(runner GitCommandRunner, checkouts []string, env [][2]string, paths []string, action string, status int, failure error) error {
+// submodules runs another status in; env and paths do not apply to them.
+//
+// Git reads the configuration and options of comparison before it compares
+// any entry, and can stop there on a setting the probe does not read, such
+// as one for status only. So comparison limited to .git, which names no
+// entry, must not stop in checkouts[0], nor in a submodule before one of its
+// entries is asked about, or failure is returned. With no such repository,
+// or where Git cannot list an index, failure is returned as well.
+func stoppedInPlaceOfFiles(runner GitCommandRunner, checkouts []string, env [][2]string, paths []string, comparison []string, action string, status int, failure error) error {
 	if status != 128 {
 		return failure
 	}
-	if len(checkouts) > 1 {
-		control, err := gitCompareEntry(runner, checkouts[0], env, ".git")
-		if err != nil {
-			return err
-		}
-		if control.Status != 0 {
-			return failure
-		}
+	// stopsBeforeEntries is whether comparison stops in checkout before it
+	// compares any entry. Only the pathspec differs from the scans', and
+	// core.fsmonitor=false as they run.
+	stopsBeforeEntries := func(checkout string, env [][2]string) (bool, error) {
+		arguments := slices.Concat([]string{"--literal-pathspecs", "-c", "core.fsmonitor=false"}, comparison, []string{"--", ".git"})
+		control, err := runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env})
+		return err == nil && control.Status != 0, err
+	}
+	if stops, err := stopsBeforeEntries(checkouts[0], env); err != nil || stops {
+		return cmp.Or(err, failure)
 	}
 	var unreadable *unreadableCheckoutError
 	for index, checkout := range checkouts {
@@ -423,6 +428,11 @@ func stoppedInPlaceOfFiles(runner GitCommandRunner, checkouts []string, env [][2
 		})
 		if err != nil {
 			return err
+		}
+		if index > 0 && len(candidates) != 0 {
+			if stops, err := stopsBeforeEntries(checkout, nil); err != nil || stops {
+				return cmp.Or(err, failure)
+			}
 		}
 		var folders, problems []string
 		for _, path := range candidates {
