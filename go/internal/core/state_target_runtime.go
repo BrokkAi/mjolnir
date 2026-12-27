@@ -509,13 +509,14 @@ func readSSHArgs(args []string) sshArgsPlace {
 }
 
 // sshOptionLine reads an -o line as ssh reads a configuration line, as far
-// as it can with certainty: leading whitespace, a keyword of ASCII letters
-// and digits, a separator of spaces or tabs with at most one `=` among
-// them, and the value. An empty line or a comment gives no keyword. ok is
-// false for a line ssh may read another way, such as a quoted keyword or a
-// line break after the leading whitespace.
+// as it can with certainty: whitespace around the line, a keyword of ASCII
+// letters and digits, a separator of spaces or tabs with at most one `=`
+// among them, and the value. An empty line or a comment gives no keyword.
+// ok is false for a line ssh may read another way, such as a quoted keyword
+// or a line break inside the line.
 func sshOptionLine(line string) (keyword, value string, ok bool) {
-	line = strings.TrimLeft(line, " \t\r\n")
+	// ssh's whitespace (WHITESPACE in OpenSSH's misc.h).
+	line = strings.Trim(line, " \t\r\n")
 	if line == "" || line[0] == '#' {
 		return "", "", true
 	}

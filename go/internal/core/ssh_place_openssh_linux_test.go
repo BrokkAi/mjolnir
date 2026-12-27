@@ -22,6 +22,9 @@ import (
 // -p or -l, or an operand that starts with a dash, must also be read:
 // routing calls them the same place as the plain spelling.
 func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
+	if _, err := exec.LookPath("ssh"); err != nil {
+		return // no ssh client on this machine
+	}
 	spellings := [][]string{
 		{},
 		{"--"},
@@ -52,7 +55,10 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		{"-o", `"Port"=2222`},
 		{"-o", "ServerAliveInterval=30", "-p", "2222"},
 		{"-C", "-p", "2222"},
-		{"-P", "tag", "-p", "2222"},
+		{"-c", "aes128-ctr", "-p", "2222"},
+		{"-o", "Port=2222 "},
+		{"-o", "Port=2222\t"},
+		{"-o", "Port=2222\n"},
 		{"-i", "-p"},
 		{"-i", "-p", "-p", "2222"},
 		{"-l", "alice"},
@@ -88,7 +94,8 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 			{"-oPort=2222"}, {"-4oPort=2222"}, {"-4o", "Port=2222"}, {"-o", "Port 2222"},
 			{"-o", "Port= 2222"}, {"-o", "PORT = 2222"}, {"-o", "\nPort=2222"},
 			{"-o", "ServerAliveInterval=30", "-p", "2222"}, {"-C", "-p", "2222"},
-			{"-P", "tag", "-p", "2222"}, {"-i", "-p", "-p", "2222"},
+			{"-c", "aes128-ctr", "-p", "2222"}, {"-i", "-p", "-p", "2222"},
+			{"-o", "Port=2222 "}, {"-o", "Port=2222\t"}, {"-o", "Port=2222\r"}, {"-o", "Port=2222\n"},
 		},
 		{
 			{"-l", "alice"}, {"-lalice"}, {"-vlalice"}, {"-vl", "alice"},
