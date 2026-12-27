@@ -362,7 +362,7 @@ func TestStartupSelectsEveryRecordThatIsOnlyATombstone(t *testing.T) {
 	remote.Target = core.TargetLocatorSshBare{Host: "removed.example.test", Workspace: "/workspace"}
 	state.Sessions.Insert(remote.ID, remote)
 	remote.ID = "confirmed"
-	remote.SetLastFailure(core.SessionFailureTargetMissing, "gone")
+	remote.PlacementLoss = core.SessionFailureTargetMissing
 	state.Sessions.Insert(remote.ID, remote)
 	state.Subagents.Insert("running", core.SubagentMetadata{ChildSessionID: "running", ParentSessionID: "lost"})
 	loaded := controller.Controller{Config: core.DefaultConfig(), State: state}
@@ -371,6 +371,51 @@ func TestStartupSelectsEveryRecordThatIsOnlyATombstone(t *testing.T) {
 	slices.Sort(got)
 	want := []string{"confirmed", "data-loss"}
 	if !slices.Equal(got, want) {
+		t.Fatalf("tombstones = %v, want %v", got, want)
+	}
+}
+
+// A discard that fails records its own failure over the one that confirmed
+// the target missing. The store's record of that loss, not the current
+// failure text, still says the remote record is only a tombstone. A loss
+// decided from configuration and a record with a recovery copy stay.
+func TestConfirmedMissingTargetStaysATombstoneAfterALaterFailure(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	for _, id := range []string{"confirmed", "recoverable", "removed-host"} {
+		session := runtimeTestSession(id, core.DefaultWorkspaceID, core.SessionStateRunning)
+		session.Target = core.TargetLocatorSshBare{Host: "gone.example.test", Workspace: "/workspace/" + id}
+		if id == "removed-host" {
+			session.State = core.SessionStateLost
+			session.SetLastFailure(core.SessionFailureHostRemoved, "Session target was removed from configuration")
+		}
+		resumeSaveSession(t, &session)
+	}
+	for _, id := range []string{"confirmed", "recoverable"} {
+		state, changed, err := store.MarkSessionTargetMissing(id, "managed target is missing", "2026-12-27T00:00:01Z")
+		resumeMust(t, err)
+		if !changed || state != core.SessionStateLost {
+			t.Fatalf("marking %s missing = %v (changed %v), want Lost", id, state, changed)
+		}
+	}
+	_, err := store.PublishGeneration("recoverable", 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
+	resumeMust(t, err)
+	loaded, err := controller.ControllerLoad()
+	resumeMust(t, err)
+	for _, id := range []string{"confirmed", "recoverable", "removed-host"} {
+		if _, err := loaded.RecordFailedClose(id, core.SessionFailureDestruction, core.SessionFailureDestruction.PrefixWords(), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, err = controller.ControllerLoad()
+	resumeMust(t, err)
+	if confirmed := loaded.State.Sessions.GetShared("confirmed"); confirmed.State != core.SessionStateLost || confirmed.FailureKind() != core.SessionFailureDestruction {
+		t.Fatalf("after the failed discard: state %s, failure %q", confirmed.State, confirmed.FailureKind())
+	}
+	got := tombstoneSessionIDs(&loaded)
+	slices.Sort(got)
+	if want := []string{"confirmed"}; !slices.Equal(got, want) {
 		t.Fatalf("tombstones = %v, want %v", got, want)
 	}
 }

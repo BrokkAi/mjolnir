@@ -235,8 +235,28 @@ func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, st
 	return resetAtMs, retryAtMs, notice
 }
 
-// message is the text the ended turn's reset may be stated in: the reply that
-// last drew in the turn, with the provider's diagnostic.
+// messageReset is the reset the ended turn's text states. The provider's
+// diagnostic is read first and on its own, so a reply that mentions "reset"
+// or is too long to read does not hide it (#3236); otherwise the reply.
+func messageReset(snapshot *core.ManagedSessionSnapshot, observedMs int64) *accounts.StatedReset {
+	turn, found := continuationEndedTurn(snapshot)
+	if !found {
+		return nil
+	}
+	if turn.Diagnostic != nil {
+		// The reset is parsed from the sentence a person reads, so escape
+		// sequences and controls go first.
+		if stated := accounts.MessageReset(core.SanitizeTerminalText(turn.Diagnostic.Message), observedMs); stated != nil {
+			return stated
+		}
+	}
+	if text, ok := endedTurnReply(snapshot, turn); ok {
+		return accounts.MessageReset(text, observedMs)
+	}
+	return nil
+}
+
+// endedTurnReply is the text of the reply that last drew in the ended turn.
 //
 // The transcript joins every fragment of a message ID into the item where it
 // began, so a reply that began earlier can draw after a later one, and an
@@ -246,17 +266,13 @@ func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, st
 // or when the worker does not know (an older worker, an unnamed reply), the
 // newest reply to begin in the turn is read, blank or not, as before #3205. When it knows no reply drew, no
 // reply is read.
-func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
-	turn, found := continuationEndedTurn(snapshot)
-	if !found {
-		return "", false
-	}
+func endedTurnReply(snapshot *core.ManagedSessionSnapshot, turn endedTurn) (string, bool) {
 	start := uint64(0)
 	if turn.StartPosition != nil {
 		start = *turn.StartPosition
 	}
 	named, known := liveReplyForCompletion(snapshot.Operational.Get(), start, turn.CompletedOrdinal)
-	reply := ""
+	text := ""
 	if named != "" || !known {
 		// Read every item: an item upserted after it left the trimmed window
 		// is appended out of position order.
@@ -278,15 +294,11 @@ func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
 			}
 		}
 		if drewLast != nil {
-			reply = core.MaterializedChunksText(drewLast.Body.(core.TranscriptBodyAgent).Chunks)
+			text = core.MaterializedChunksText(drewLast.Body.(core.TranscriptBodyAgent).Chunks)
 		}
-		if core.VisibleTextBlank(reply) && newest != nil && newest != drewLast {
-			reply = core.MaterializedChunksText(newest.Body.(core.TranscriptBodyAgent).Chunks)
+		if core.VisibleTextBlank(text) && newest != nil && newest != drewLast {
+			text = core.MaterializedChunksText(newest.Body.(core.TranscriptBodyAgent).Chunks)
 		}
-	}
-	text := reply
-	if turn.Diagnostic != nil {
-		text = fmt.Sprintf("%s\nProvider error: %s", reply, turn.Diagnostic.Message)
 	}
 	// The transcript keeps the reply as written, but the reset is parsed from
 	// the sentence a person reads, so escape sequences and controls go first.
@@ -527,9 +539,7 @@ func prepare(ctx context.Context, state *RuntimeState, id string, view *client.M
 		}
 	}
 	if stated == nil {
-		if text, ok := message(snapshot); ok {
-			stated = accounts.MessageReset(text, completedAtMs)
-		}
+		stated = messageReset(snapshot, completedAtMs)
 	}
 	operational := snapshot.Operational.Get()
 	c := &operational.Continuation
