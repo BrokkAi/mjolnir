@@ -208,6 +208,9 @@ type dashboardIoUpdateProjectSource struct {
 	sessionID string
 	source    core.ProjectSourceIdentity
 	err       error
+	// lastFailure is the failure the next attempt is logged against, empty
+	// after a success. The job has logged err.
+	lastFailure string
 }
 
 type dashboardIoUpdateChatOpened struct {
@@ -1461,7 +1464,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.finishStartupSummary(update.sessionID)
 	case dashboardIoUpdateProjectSource:
 		delete(c.projectSourcesInFlight, update.sessionID)
-		c.logSessionReadFailure(projectSourceLabel, update.sessionID, update.err)
+		c.rememberSessionReadFailure(sessionRead{operation: projectSourceLabel, sessionID: update.sessionID}, update.lastFailure)
 		if update.err == nil {
 			c.dashboard.SetProjectSource(update.sessionID, update.source)
 		}

@@ -236,8 +236,8 @@ func TestAFailedSessionCheckoutReadWarnsOnlyWhenItsFailureChanges(t *testing.T) 
 // a DEBUG. Project source resolution runs again on each lifecycle change while
 // a session stays unresolved, so it follows the checkout reads' rule: a repeat
 // of the failure before it is a DEBUG, and a success or a cleared record makes
-// the next failure warn again. A retried read whose answer arrives after the
-// dashboard has shut down is logged by its job at DEBUG, not lost.
+// the next failure warn again. Its job logs the failure before the answer is
+// sent, so an answer that a stopped dashboard never takes is not lost.
 func TestADashboardOneShotReadFailureIsLoggedOnce(t *testing.T) {
 	if rerunInIsolatedChild(t, "MJ_TEST_DASHBOARD_ONE_SHOT") {
 		return
@@ -361,12 +361,13 @@ func TestADashboardOneShotReadFailureIsLoggedOnce(t *testing.T) {
 		apply()
 		want = append(want, "WARN open the account verification page")
 	}
-	// After the dashboard has shut down, a retried read's failure is still
-	// logged, by the job, since no handler takes it.
-	updates.Close()
-	succeed.Store(false)
-	check(t, spawnProjectSourceResolution(id, updates).join(t.Context()))
-	want = append(want, "DEBUG session-1 resolving project source dropped")
+	// A dashboard that has stopped never takes these answers, so project
+	// source resolution logs in its job, against the failure the dashboard
+	// passed it, before the answer is sent: nothing here applies them.
+	previous := c.sessionReadFailures[sessionRead{operation: projectSourceLabel, sessionID: id}]
+	check(t, spawnProjectSourceResolution(id, previous, updates).join(t.Context()))
+	check(t, spawnProjectSourceResolution(id, "", updates).join(t.Context()))
+	want = append(want, "DEBUG session-1 resolving project source", "WARN session-1 resolving project source")
 	mu.Lock()
 	defer mu.Unlock()
 	var got []string
@@ -385,9 +386,6 @@ func TestADashboardOneShotReadFailureIsLoggedOnce(t *testing.T) {
 		}
 		if record.Session != "" {
 			label = record.Session + " " + label
-		}
-		if strings.Contains(record.Msg, "dropped") {
-			label += " dropped"
 		}
 		got = append(got, record.Level+" "+label)
 	}

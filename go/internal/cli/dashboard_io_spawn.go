@@ -115,7 +115,10 @@ const (
 // name what the operation acts on, such as its session.
 func logJobFailure(operation string, effect jobEffect, err error, attrs ...slog.Attr) {
 	cancelled := errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)
-	logger := attrLogger(attrs)
+	logger := slog.Default()
+	if len(attrs) > 0 {
+		logger = slog.New(logger.Handler().WithAttrs(attrs))
+	}
 	// A daemon handing off to its replacement says it did not admit the
 	// request, as a refusal does; any other 503 leaves the outcome unknown.
 	var answer *client.HttpApiError
@@ -138,14 +141,6 @@ func logJobFailure(operation string, effect jobEffect, err error, attrs ...slog.
 	default:
 		logger.Error("dashboard save was not confirmed", "operation", operation, "error", err.Error())
 	}
-}
-
-// attrLogger is the default logger with attrs on every line.
-func attrLogger(attrs []slog.Attr) *slog.Logger {
-	if len(attrs) == 0 {
-		return slog.Default()
-	}
-	return slog.New(slog.Default().Handler().WithAttrs(attrs))
 }
 
 // blockingResult turns a finished job into the answer the dashboard shows
@@ -582,47 +577,23 @@ func spawnBoundedRead[T any](
 	answer func(T, error) dashboardIoUpdate,
 	attrs ...slog.Attr,
 ) *dashboardTask {
-	return spawnRead(label, timeout, work, func(value T, err error) {
+	return spawnRetriedRead(label, updates, timeout, work, func(value T, err error) dashboardIoUpdate {
 		logJobFailure(label, jobReads, err, attrs...)
-		report(label, updates, answer(value, err))
+		return answer(value, err)
 	})
 }
 
 // spawnRetriedRead is spawnBoundedRead for one attempt of a read that its
 // caller tries again after a failure. answer gets the failure unlogged: the
 // caller keeps the failure of the attempt before and logs it once, with
-// logAttemptFailure. An answer the dashboard no longer takes, because it
-// has shut down, is not lost: its failure is logged here at DEBUG, with
-// attrs. A zero timeout waits for work as long as it runs, for a read whose
-// daemon bounds its own commands.
+// logAttemptFailure. A zero timeout waits for work as long as it runs, for
+// a read whose daemon bounds its own commands.
 func spawnRetriedRead[T any](
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	timeout time.Duration,
 	work func(ctx context.Context) (T, error),
 	answer func(T, error) dashboardIoUpdate,
-	attrs ...slog.Attr,
-) *dashboardTask {
-	return spawnRead(label, timeout, work, func(value T, err error) {
-		if err == nil {
-			report(label, updates, answer(value, err))
-			return
-		}
-		if sendErr := updates.Send(answer(value, err)); sendErr != nil {
-			attrLogger(attrs).Debug("dashboard background result dropped after shutdown",
-				"operation", label, "error", err.Error(), "send_error", sendErr.Error())
-		}
-	})
-}
-
-// spawnRead runs one read bounded by timeout and gives deliver its answer,
-// or the failure its deadline or a panic in it leaves. An aborted read
-// delivers nothing.
-func spawnRead[T any](
-	label string,
-	timeout time.Duration,
-	work func(ctx context.Context) (T, error),
-	deliver func(T, error),
 ) *dashboardTask {
 	var deadline *time.Duration
 	if timeout > 0 {
@@ -643,7 +614,7 @@ func spawnRead[T any](
 		default:
 			value, err = jobResult(label, outcome.value, outcome.err, outcome.joinErr)
 		}
-		deliver(value, err)
+		report(label, updates, answer(value, err))
 	})
 }
 
@@ -1198,10 +1169,16 @@ func spawnSpinnerStyleSave(
 // spawnProjectSourceResolution resolves one raw checkout's Git origin off
 // the event loop. Each session is independent, so callers can launch these
 // concurrently and redraw as the answers arrive. A session left unresolved
-// is resolved again on the next lifecycle change, so the dashboard logs a
-// failure against the one before it (logSessionReadFailure).
+// is resolved again on the next lifecycle change, so a failure is logged
+// against lastFailure, the failure of the attempt before
+// (logAttemptFailure). It is logged here, before the answer is sent, so a
+// failure the dashboard never takes, because it has stopped, is not lost;
+// the answer carries the failure to remember for the next attempt. The
+// dashboard runs one attempt per session at a time, so lastFailure is the
+// answer of the attempt before this one.
 func spawnProjectSourceResolution(
 	sessionID string,
+	lastFailure string,
 	updates *async.Unbounded[dashboardIoUpdate],
 ) *dashboardTask {
 	reportedSessionID := sessionID
@@ -1215,9 +1192,10 @@ func spawnProjectSourceResolution(
 			})
 		},
 		func(source core.ProjectSourceIdentity, err error) dashboardIoUpdate {
-			return dashboardIoUpdateProjectSource{sessionID: reportedSessionID, source: source, err: err}
+			failure := lastFailure
+			logAttemptFailure(projectSourceLabel, jobReads, &failure, err, slog.String("session_id", reportedSessionID))
+			return dashboardIoUpdateProjectSource{sessionID: reportedSessionID, source: source, err: err, lastFailure: failure}
 		},
-		slog.String("session_id", reportedSessionID),
 	)
 }
 
