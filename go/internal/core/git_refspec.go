@@ -15,43 +15,32 @@ import (
 func FetchRefspecSources(specs []string, destination string) []string {
 	sources := map[string]bool{}
 	for _, spec := range specs {
-		if source, ok := fetchRefspecSource(spec, destination); ok && !negatesSource(specs, source) {
+		if strings.HasPrefix(spec, "^") {
+			continue
+		}
+		source, pattern, ok := strings.Cut(strings.TrimLeft(spec, "+"), ":")
+		if !ok {
+			continue
+		}
+		suffix, ok := refspecSuffix(fetchDestination(pattern), destination)
+		if !ok {
+			continue
+		}
+		source = strings.Replace(source, "*", suffix, 1)
+		negated := false
+		for _, negative := range specs {
+			if pattern, ok := strings.CutPrefix(negative, "^"); ok {
+				if _, matches := refspecSuffix(pattern, source); matches {
+					negated = true
+					break
+				}
+			}
+		}
+		if !negated {
 			sources[source] = true
 		}
 	}
 	return slices.Sorted(maps.Keys(sources))
-}
-
-// fetchRefspecSource is the source ref that spec, one fetch refspec, writes
-// into destination, a full ref name. A negative refspec writes nothing.
-func fetchRefspecSource(spec string, destination string) (string, bool) {
-	if strings.HasPrefix(spec, "^") {
-		return "", false
-	}
-	source, pattern, ok := strings.Cut(strings.TrimLeft(spec, "+"), ":")
-	if !ok {
-		return "", false
-	}
-	suffix, ok := refspecSuffix(fetchDestination(pattern), destination)
-	if !ok {
-		return "", false
-	}
-	return strings.Replace(source, "*", suffix, 1), true
-}
-
-// negatesSource reports whether one of specs' negative refspecs excludes
-// source.
-func negatesSource(specs []string, source string) bool {
-	return slices.ContainsFunc(specs, func(spec string) bool { return negatesRef(spec, source) })
-}
-
-func negatesRef(spec string, source string) bool {
-	pattern, ok := strings.CutPrefix(spec, "^")
-	if !ok {
-		return false
-	}
-	_, matches := refspecSuffix(pattern, source)
-	return matches
 }
 
 // TrackedBranch is the branch of remote that destination, a full ref name,
@@ -113,37 +102,6 @@ func FetchesBranch(specs map[string][]string, remote string, branch string) bool
 		}
 	}
 	return false
-}
-
-// RemoteRefspec is one `remote.<Remote>.fetch` value.
-type RemoteRefspec struct {
-	Remote, Spec string
-}
-
-// BlockingFetchRefspecs are the fetch refspecs that would still keep
-// TrackedBranch from reading `refs/remotes/<remote>/<branch>` as branch once
-// remote also has Git's own refspec for it,
-// `+refs/heads/<branch>:refs/remotes/<remote>/<branch>`, which
-// `git remote set-branches --add` writes: remote's negative refspecs that
-// exclude the branch, remote's refspecs that write the ref from another
-// source (such as the shorthand `main`), and other remotes' refspecs that
-// write it, each once. Without them that refspec gives remote's fetch the
-// branch.
-func BlockingFetchRefspecs(specs map[string][]string, remote string, branch string) []RemoteRefspec {
-	source := "refs/heads/" + branch
-	destination := "refs/remotes/" + remote + "/" + branch
-	var blocking []RemoteRefspec
-	for _, name := range slices.Sorted(maps.Keys(specs)) {
-		for _, spec := range specs[name] {
-			written, writes := fetchRefspecSource(spec, destination)
-			blocks := writes && !negatesSource(specs[name], written) && (name != remote || written != source)
-			entry := RemoteRefspec{Remote: name, Spec: spec}
-			if (blocks || (name == remote && negatesRef(spec, source))) && !slices.Contains(blocking, entry) {
-				blocking = append(blocking, entry)
-			}
-		}
-	}
-	return blocking
 }
 
 // CachedRemoteHead is the branch that target, the ref remote's cached HEAD

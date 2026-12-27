@@ -23297,12 +23297,7 @@
         "internal/controller/controller_worker_restart.go"
       ]
     },
-    "cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. Remove the refspecs that stand in the way (%[3]s), run `git remote set-branches --add origin %[2]s`, then fetch; or select a local branch to start from": {
-      "in": [
-        "internal/controller/controller_worktree.go"
-      ]
-    },
-    "cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. Run `git remote set-branches --add origin %[2]s`, then fetch; or select a local branch to start from": {
+    "cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. `git config --show-origin --get-regexp '^remote[.].*[.]fetch$'` lists every remote's fetch refspecs and the file that sets each one. Change them so that a refspec of origin maps %[1]s, written in full, to a ref under refs/remotes/ that no other refspec or remote writes and that no ^ refspec excludes, then try again; or select a local branch to start from": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]

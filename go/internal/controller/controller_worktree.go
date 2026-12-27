@@ -820,7 +820,7 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 			}
 			for _, line := range rustLines(advertised) {
 				if _, ref, ok := strings.Cut(line, "\t"); ok && ref == "refs/heads/"+branch {
-					return "", "", unfetchableOriginBranch(cached.specs, branch)
+					return "", "", unfetchableOriginBranch(branch)
 				}
 			}
 		}
@@ -859,7 +859,7 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		reference, ok := cached.refs[branch]
 		if !ok {
 			if !core.FetchesBranch(cached.specs, "origin", branch) {
-				return "", "", unfetchableOriginBranch(cached.specs, branch)
+				return "", "", unfetchableOriginBranch(branch)
 			}
 			// The fetch above brings it, so origin changed its default
 			// branch since.
@@ -882,25 +882,14 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 
 // unfetchableOriginBranch refuses to start from origin's branch, which origin
 // has but the source repository does not hold and no fetch from origin
-// brings into it (specs are every remote's fetch refspecs), so advice to
-// fetch would not help (#2997). The commands it gives are quoted, as a
-// remote names its branches.
-func unfetchableOriginBranch(specs map[string][]string, branch string) error {
-	quote := func(value string) string {
-		word, _ := core.ShellQuoteVisible(value)
-		return word
-	}
-	blocking := core.BlockingFetchRefspecs(specs, "origin", branch)
-	if len(blocking) == 0 {
-		return core.RefusalPreconditionf("cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. Run `git remote set-branches --add origin %[2]s`, then fetch; or select a local branch to start from",
-			core.RustDebugString(branch), quote(branch))
-	}
-	removals := make([]string, 0, len(blocking))
-	for _, refspec := range blocking {
-		removals = append(removals, "`git config --fixed-value --unset-all "+quote("remote."+refspec.Remote+".fetch")+" "+quote(refspec.Spec)+"`")
-	}
-	return core.RefusalPreconditionf("cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. Remove the refspecs that stand in the way (%[3]s), run `git remote set-branches --add origin %[2]s`, then fetch; or select a local branch to start from",
-		core.RustDebugString(branch), quote(branch), strings.Join(removals, ", "))
+// brings into it, so advice to fetch would not help (#2997). Only the user
+// knows how origin's refspecs should change and which file sets each one, so
+// the refusal states the condition they must meet and how to list them, as
+// the refusals for a remote's URL do (resolveLocalRepositoryWithRemote in
+// core). Its command holds no branch name, so it needs no shell quoting.
+func unfetchableOriginBranch(branch string) error {
+	return core.RefusalPreconditionf("cannot start from origin's branch %[1]s: no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. `git config --show-origin --get-regexp '^remote[.].*[.]fetch$'` lists every remote's fetch refspecs and the file that sets each one. Change them so that a refspec of origin maps %[1]s, written in full, to a ref under refs/remotes/ that no other refspec or remote writes and that no ^ refspec excludes, then try again; or select a local branch to start from",
+		core.RustDebugString("refs/heads/"+branch))
 }
 
 // sourceOriginBranches are the refs of a user's checkout that hold origin's

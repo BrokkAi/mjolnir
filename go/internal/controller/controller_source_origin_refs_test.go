@@ -99,15 +99,10 @@ func (e beforePurposeExecutor) Execute(command *core.CommandSpec) (core.CommandO
 }
 
 // unfetchableRefusal is the refusal for branch, which origin has and no
-// fetch from origin brings into the source repository, with blocking the
-// commands that remove the refspecs in the way (#2997).
-func unfetchableRefusal(branch string, blocking []string) string {
-	start := "cannot start from origin's branch \"" + branch + "\": no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. "
-	add := "`git remote set-branches --add origin '" + branch + "'`"
-	if len(blocking) == 0 {
-		return start + "Run " + add + ", then fetch; or select a local branch to start from"
-	}
-	return start + "Remove the refspecs that stand in the way (" + strings.Join(blocking, ", ") + "), run " + add + ", then fetch; or select a local branch to start from"
+// fetch from origin brings into the source repository (#2997).
+func unfetchableRefusal(branch string) string {
+	ref := "\"refs/heads/" + branch + "\""
+	return "cannot start from origin's branch " + ref + ": no fetch refspec of origin writes it to a remote-tracking ref that holds only that branch, so fetching will not bring it. `git config --show-origin --get-regexp '^remote[.].*[.]fetch$'` lists every remote's fetch refspecs and the file that sets each one. Change them so that a refspec of origin maps " + ref + ", written in full, to a ref under refs/remotes/ that no other refspec or remote writes and that no ^ refspec excludes, then try again; or select a local branch to start from"
 }
 
 func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing.T) {
@@ -123,10 +118,10 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 		held    string
 		refusal string
 		// unfetchable is a branch origin has that no fetch from origin
-		// brings, and blocking the refspecs the refusal names; following
-		// the refusal's advice then starts the session from origin's branch.
+		// brings. After repair, a change of refspecs the refusal asks for,
+		// the session starts from origin's branch.
 		unfetchable string
-		blocking    []core.RemoteRefspec
+		repair      [][]string
 		// upstreamBranches are more branches origin has for this case.
 		upstreamBranches []string
 		// movedDefault is a new branch origin makes its default after the
@@ -169,12 +164,14 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 			name:        "a namespace outside refs/remotes",
 			setup:       outsideRemotesOnly,
 			unfetchable: "master",
+			repair:      [][]string{{"config", "--add", "remote.origin.fetch", "+refs/heads/master:refs/remotes/origin/master"}},
 		},
 		{
 			name:        "a selected branch in a namespace outside refs/remotes",
 			setup:       outsideRemotesOnly,
 			selected:    ctlStr("feature"),
 			unfetchable: "feature",
+			repair:      [][]string{{"config", "--add", "remote.origin.fetch", "+refs/heads/feature:refs/remotes/origin/feature"}},
 		},
 		{
 			// A commit can move a local branch past origin's.
@@ -186,6 +183,7 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 				{"config", "--add", "remote.origin.fetch", "+refs/heads/master:refs/heads/upstream"},
 			},
 			unfetchable: "master",
+			repair:      [][]string{{"config", "--add", "remote.origin.fetch", "+refs/heads/master:refs/remotes/origin/master"}},
 		},
 		{
 			// A refspec added later keeps an older ref of branch gone,
@@ -215,20 +213,21 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 			upstreamBranches: []string{"fork/master"},
 			selected:         ctlStr("fork/master"),
 			unfetchable:      "fork/master",
-			blocking:         []core.RemoteRefspec{{Remote: "origin/fork", Spec: "+refs/heads/*:refs/remotes/origin/fork/*"}},
+			repair:           [][]string{{"config", "--add", "remote.origin.fetch", "+refs/heads/fork/master:refs/remotes/upstream-fork/master"}},
 		},
 		{
 			name:        "a selected branch a negative refspec excludes",
 			setup:       [][]string{{"config", "--add", "remote.origin.fetch", "^refs/heads/feature"}},
 			selected:    ctlStr("feature"),
 			unfetchable: "feature",
-			blocking:    []core.RemoteRefspec{{Remote: "origin", Spec: "^refs/heads/feature"}},
+			repair:      [][]string{{"config", "--fixed-value", "--unset", "remote.origin.fetch", "^refs/heads/feature"}},
 		},
 		{
 			// The clone's refspec names feature only.
 			name:        "origin's default branch in a single-branch clone of another",
 			clone:       []string{"--single-branch", "--branch", "feature"},
 			unfetchable: "master",
+			repair:      [][]string{{"config", "--add", "remote.origin.fetch", "+refs/heads/master:refs/remotes/origin/master"}},
 		},
 		{
 			name:        "a hand-made ref of a branch a single-branch clone leaves out",
@@ -236,21 +235,23 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 			setup:       [][]string{{"update-ref", "refs/remotes/origin/feature", "HEAD"}},
 			selected:    ctlStr("feature"),
 			unfetchable: "feature",
+			repair:      [][]string{{"config", "--add", "remote.origin.fetch", "+refs/heads/feature:refs/remotes/origin/feature"}},
 		},
 		{
-			// The advice to add a refspec for it would fail every fetch.
+			// No refspec can bring a branch origin lacks.
 			name:     "a selected branch origin does not have in a single-branch clone",
 			clone:    []string{"--single-branch"},
 			selected: ctlStr("featurr"),
 			refusal:  "selected branch \"featurr\" is unavailable in the source repository",
 		},
 		{
-			// The remote names its branches; the shell must not run them.
+			// The refusal names it only as data, never inside its command.
 			name:             "a branch name a shell would substitute",
 			clone:            []string{"--single-branch"},
 			upstreamBranches: []string{"a$(id)"},
 			selected:         ctlStr("a$(id)"),
 			unfetchable:      "a$(id)",
+			repair:           [][]string{{"config", "--add", "remote.origin.fetch", "+refs/heads/a$(id):refs/remotes/origin/a$(id)"}},
 		},
 		{
 			name:     "a local branch of a branch a single-branch clone leaves out",
@@ -268,7 +269,7 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 				{"config", "--replace-all", "remote.origin.fetch", "+master:refs/remotes/origin/master"},
 			},
 			unfetchable: "master",
-			blocking:    []core.RemoteRefspec{{Remote: "origin", Spec: "+master:refs/remotes/origin/master"}},
+			repair:      [][]string{{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/master:refs/remotes/origin/master"}},
 		},
 		{
 			name: "a shorthand fetch refspec under heads/",
@@ -277,7 +278,7 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 				{"config", "--replace-all", "remote.origin.fetch", "heads/master:refs/remotes/origin/master"},
 			},
 			unfetchable: "master",
-			blocking:    []core.RemoteRefspec{{Remote: "origin", Spec: "heads/master:refs/remotes/origin/master"}},
+			repair:      [][]string{{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/master:refs/remotes/origin/master"}},
 		},
 		{
 			name:     "a selected branch origin does not have",
@@ -315,16 +316,14 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 				return
 			}
 			if test.unfetchable != "" {
-				var removals []string
-				for _, refspec := range test.blocking {
-					removals = append(removals, "`git config --fixed-value --unset-all 'remote."+refspec.Remote+".fetch' '"+refspec.Spec+"'`")
+				requireErrorContains(t, err, unfetchableRefusal(test.unfetchable))
+				if len(test.repair) == 0 {
+					t.Fatal("no repair to follow the refusal with")
 				}
-				requireErrorContains(t, err, unfetchableRefusal(test.unfetchable, removals))
-				for _, refspec := range test.blocking {
-					store.TestGit(source, []string{"config", "--fixed-value", "--unset-all", "remote." + refspec.Remote + ".fetch", refspec.Spec})
+				// The start fetches origin again.
+				for _, args := range test.repair {
+					store.TestGit(source, args)
 				}
-				store.TestGit(source, []string{"remote", "set-branches", "--add", "origin", test.unfetchable})
-				store.TestGit(source, []string{"fetch", "-q", "origin"})
 				test.branch = test.unfetchable
 				branch, commit, err = managedCloneStartingCommit(source, test.selected)
 			}
