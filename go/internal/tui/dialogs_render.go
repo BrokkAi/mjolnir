@@ -579,6 +579,7 @@ func renderSessionCpuReport(frame *chat.Frame, area uv.Rectangle, dashboard *Das
 			listArea,
 			group.lines,
 			dialog.selectedRow,
+			group.listKind(dialog.selectedRow).Identity,
 			group.rowMap,
 			nil,
 			&form.Form,
@@ -809,7 +810,7 @@ func renderTargetActions(frame *chat.Frame, area uv.Rectangle, dashboard *Dashbo
 			uv.Rect(inner.Min.X, inner.Max.Y-2, inner.Dx(), 1),
 		)
 	}
-	chat.ChoiceListRender(frame, listArea, listRows, dialog.targetIndex, &form.Form, DialogControlTargetList)
+	chat.ChoiceListRender(frame, listArea, listRows, dialog.targetIndex, chat.ListKeys(dialog.targetIDs...), &form.Form, DialogControlTargetList)
 	form.RenderActions(frame, footer, []chat.ButtonSpec[DialogControl]{
 		{ID: DialogControlTargetRename, Label: l10n.T("Rename"), Enabled: dialog.testing == nil},
 		{ID: DialogControlTargetTest, Label: l10n.T("Test"), Enabled: dialog.testing == nil},

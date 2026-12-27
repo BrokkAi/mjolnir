@@ -152,6 +152,7 @@ type WizardDraft interface {
 	// ProfileCount is how many rows the profile picker shows.
 	ProfileCount(dashboard *DashboardState) int
 	ReconcileProfilePicker(dashboard *DashboardState)
+	ProfileIdentity(dashboard *DashboardState) chat.ListIdentity
 	ProfileListLen(dashboard *DashboardState) int
 	ProfileListSelected(dashboard *DashboardState) int
 	ProfileAdvanceEnabled(dashboard *DashboardState) bool
@@ -215,7 +216,7 @@ func declareReviewAttachments(form *chat.Dialog[WizardControl], mounts *MountWiz
 	if len(mounts.mounts) > 0 {
 		form.DeclareWithEnabled(
 			WizardControlReviewAttachments,
-			chat.ControlKindChoiceList{Len: len(mounts.mounts), Selected: mounts.selectedMount},
+			chat.ControlKindChoiceList{Len: len(mounts.mounts), Identity: mountIdentity(mounts.mounts), Selected: mounts.selectedMount},
 			true,
 		)
 	}
@@ -748,7 +749,7 @@ func (w *NewWizard) DeclareExtraStep(dashboard *DashboardState, form *chat.Dialo
 	case WizardStepBundle:
 		form.DeclareWithEnabled(
 			WizardControlBundleList,
-			chat.ControlKindChoiceList{Len: len(bundles), Selected: w.bundleRow(dashboard)},
+			chat.ControlKindChoiceList{Len: len(bundles), Identity: chat.ListKeys(bundleIDsByRecentCreation(dashboard.config.Get(), dashboard.launchRecency)...), Selected: w.bundleRow(dashboard)},
 			len(bundles) > 0,
 		)
 		form.DeclareWithEnabled(WizardControlAdd, chat.ControlKindButton{}, true)
@@ -1255,4 +1256,31 @@ func (d *DashboardState) keep(wizard WizardDraft) DashboardAction {
 		d.newWizardExpandedProviders = maps.Clone(mode.expandedProviders)
 	}
 	return DashboardActionNone{}
+}
+
+func (w *profilePicker) ProfileIdentity(d *DashboardState) chat.ListIdentity {
+	return chat.ListKeysOf(w.items(d, w.effectiveExpandedProviders(d)), func(item ProfilePickerItem) string {
+		switch v := item.(type) {
+		case ProfilePickerItemAuto:
+			return "auto"
+		case ProfilePickerItemProvider:
+			return fmt.Sprintf("provider:%#v", v.Provider)
+		case ProfilePickerItemProfile:
+			return "profile:" + v.ID
+		}
+		panic("unknown profile picker item")
+	})
+}
+
+func (w *ResumeWizard) ProfileIdentity(d *DashboardState) chat.ListIdentity {
+	if w.moving {
+		return w.picker.ProfileIdentity(d)
+	}
+	return chat.ListKeysOf(d.resumeWizardProfiles(w), func(p CompatibleProfile) string { return p.ID })
+}
+
+func mountIdentity(mounts []core.AdditionalMount) chat.ListIdentity {
+	return chat.ListKeysOf(mounts, func(m core.AdditionalMount) string {
+		return string(chat.ListKeys(m.Source, m.Destination, string(m.Access)))
+	})
 }
