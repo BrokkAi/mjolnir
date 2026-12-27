@@ -1579,6 +1579,7 @@ func TestAFullDiskReportNamesTheProbeOfEachTargetKind(t *testing.T) {
 	runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets["fleet"])
 	instance.TargetRuntime = &runtime
 	state.Sessions.Insert(instance.ID, instance)
+	state.EnvironmentOwners.Insert(instance.ID, instance.ID)
 	probed := targets.DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
 	if len(probed) != len(locators) {
 		t.Fatalf("probed targets = %+v", probed)
