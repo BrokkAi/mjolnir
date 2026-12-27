@@ -196,23 +196,45 @@ func TestRestartOfASessionWhoseTeardownBeganUnderAnUpgradeIsToldToDestroy(t *tes
 	} else if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); !ok {
 		t.Fatalf("commit = %#v", outcome)
 	}
-	if _, err := store.BeginSessionDestroy(id); err != nil {
-		t.Fatal(err)
-	}
-
-	refusesWithDestroy := func(view string, transitioning bool) {
-		t.Helper()
+	heldView := func(view string, transitioning bool) ViewerSnapshot {
 		snapshot := sampleSnapshot()
 		row := snapshot.Sessions.Rows.GetMut(id)
 		row.State, row.HasCheckpoint, row.ResumeSource, row.Transitioning, row.MoveRecovery = view, false, true, transitioning, nil
 		row.Verdict.Restart = wiretypes.SessionOfferHidden
 		row.Capabilities.Restart = false
+		return snapshot
+	}
+	upgrade := func(acknowledged bool) ControllerAction {
+		return ControllerActionUpgradeContainer{Request: core.ContainerUpgradeRequest{
+			Selection:                    core.ContainerUpgradePreview{SessionID: id, Available: true},
+			AcknowledgeWritableLayerLoss: acknowledged,
+		}}
+	}
+
+	// Before any teardown, a failed session's committed upgrade may be
+	// retried although it has no worker to restart; the daemon decides
+	// whether the selection matches. The acknowledgment is still required.
+	session.State = core.SessionStateError
+	if err := store.SaveLifecycleSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := heldView("error", false)
+	if err := validateAction(upgrade(true), &snapshot); err != nil {
+		t.Fatalf("retry of a committed upgrade = %v, want it passed to the daemon", err)
+	}
+	if refusal := validationRefusal(t, validateAction(upgrade(false), &snapshot)); refusal.status != http.StatusBadRequest {
+		t.Fatalf("unacknowledged retry of a committed upgrade = %d %q, want 400", refusal.status, refusal.message)
+	}
+
+	if _, err := store.BeginSessionDestroy(id); err != nil {
+		t.Fatal(err)
+	}
+	refusesWithDestroy := func(view string, transitioning bool) {
+		t.Helper()
+		snapshot := heldView(view, transitioning)
 		actions := map[string]ControllerAction{
 			"restart": ControllerActionRestart{SessionID: id},
-			"upgrade": ControllerActionUpgradeContainer{Request: core.ContainerUpgradeRequest{
-				Selection:                    core.ContainerUpgradePreview{SessionID: id, Available: true},
-				AcknowledgeWritableLayerLoss: true,
-			}},
+			"upgrade": upgrade(true),
 		}
 		for name, action := range actions {
 			refusal := validationRefusal(t, validateAction(action, &snapshot))

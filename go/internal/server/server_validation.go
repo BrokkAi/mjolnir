@@ -724,10 +724,26 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		settingsReplacement := typed.Request.Selection.Settings != nil && session.ContainerUpgradeSupported
+		// A committed upgrade that no teardown holds may be retried even when
+		// the session has no worker to restart. The daemon compares the
+		// selection with the recorded one and checks again under the
+		// lifecycle owner.
+		committedRetry := false
 		if session.Verdict.Restart == wiretypes.SessionOfferHidden && !settingsReplacement {
-			return restartRefusal(session)
+			intent, held, err := store.ContainerUpgradeHold(session.ID)
+			if err != nil {
+				return fmt.Errorf("check the session for a recorded container upgrade: %w", err)
+			}
+			switch {
+			case held:
+				return apiErrorWording(http.StatusBadRequest, core.HeldContainerUpgradeRefusal(session.ID))
+			case intent.IsCommittedContainerUpgrade():
+				committedRetry = true
+			default:
+				return restartRefusal(session)
+			}
 		}
-		if !(session.Capabilities.Restart || settingsReplacement) || !typed.Request.AcknowledgeWritableLayerLoss {
+		if !(session.Capabilities.Restart || settingsReplacement || committedRetry) || !typed.Request.AcknowledgeWritableLayerLoss {
 			return apiErrorBadRequestf("container upgrade is unavailable or writable-layer loss has not been acknowledged")
 		}
 		return nil

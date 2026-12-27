@@ -22,6 +22,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
@@ -532,6 +533,16 @@ func TestStartupContainerUpgradePartition(t *testing.T) {
 				SessionID: tc.id, WorkspaceID: before.WorkspaceID, ProfileID: before.LastProfile, TargetTemplateID: before.TargetTemplateID,
 			})
 			held["restart"] = state.RestartSession(t.Context(), tc.id, false)
+			// Both Resume checks say so too, before any host is probed.
+			_, held["repository preflight"] = state.ResumeRepositoryPreflight(t.Context(), client.ResumeRepositoryPreflightRequest{
+				SessionID: tc.id, TargetID: before.TargetTemplateID,
+			})
+			backend := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+			preflight, err := backend.PreflightResume(t.Context(), tc.id, nil, before.TargetTemplateID)
+			if unavailable, ok := preflight.Value.(server.PreflightResumeUnavailable); err != nil || preflight.Failed || !ok ||
+				unavailable.Detail != held["retry"].Error() {
+				t.Errorf("resume preflight = %+v, error %v, want unavailable with %q", preflight, err, held["retry"].Error())
+			}
 			_, held["move"] = state.PrepareMoveSession(t.Context(), core.MoveSelection{SessionID: tc.id})
 			for operation, err := range held {
 				refusal, refused := core.RefusalOf(err)
