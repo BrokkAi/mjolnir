@@ -8,6 +8,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // mirrorNativeUseProjectUnreadable projects the tombstone of an event the
@@ -35,10 +36,51 @@ func mirrorNativeUseProjectUnreadable(t *testing.T, id string) {
 	requireNoError(t, err)
 }
 
+// mirrorNativeUseProjectPage projects observations as one relay page, as the
+// session manager does when the worker delivers them together.
+func mirrorNativeUseProjectPage(t *testing.T, id string, observations []core.RelayObservation) {
+	t.Helper()
+	loaded, generation, err := store.LoadMaterializedSessionWithGeneration(id)
+	requireNoError(t, err)
+	projection := *loaded
+	index := transcript.NewProjectionIndex(&projection)
+	type prepared struct {
+		event    core.RelayEvent
+		mutation core.MaterializedSessionMutation
+	}
+	var page []prepared
+	for _, observation := range observations {
+		event := core.RelayEvent{
+			Format: core.RelayEventFormatV1, Ordinal: projection.AppliedEventOrdinal + 1,
+			PreviousDigest: projection.AppliedEventDigest, RecordedAtMs: 100, Observation: observation,
+		}
+		event.Digest, err = core.RelayEventDigest(&event)
+		requireNoError(t, err)
+		projected, err := transcript.ProjectRelayEventIndexed(&projection, index, &event)
+		requireNoError(t, err)
+		page = append(page, prepared{event, projected.Mutation})
+		requireNoError(t, transcript.ApplyCommittedProjectionEventIndexed(&projection, index, &event, projected.Mutation))
+	}
+	_, err = store.ApplyProjectionPage(id, generation, func(committed *store.ProjectionPage) (struct{}, error) {
+		for _, next := range page {
+			mutation := next.mutation
+			outcome, err := committed.Apply(next.event.Ordinal, next.event.PreviousDigest, next.event.Digest, &mutation)
+			if err == nil && outcome != core.ProjectionApplyOutcomeApplied {
+				err = fmt.Errorf("event %d: %v", next.event.Ordinal, outcome)
+			}
+			if err != nil {
+				return struct{}{}, err
+			}
+		}
+		return struct{}{}, nil
+	})
+	requireNoError(t, err)
+}
+
 // A mirror restore keeps a native session it captured as unused only while
 // nothing after the capture could have reached the harness. A user shell
-// command runs outside the harness, whether it finished after the capture or
-// the restore itself settles it. A prompt, a steer, a /clear or an event the
+// command runs outside the harness, whether it finished or was cancelled
+// after the capture or the restore itself settles it. A prompt, a steer, a /clear or an event the
 // projection could not read may have reached it. A retry, which finds the
 // restore's settlement page already committed, decides the same.
 func TestMirrorRestoreNativeUseFollowsWhatCouldReachTheHarness(t *testing.T) {
@@ -52,19 +94,32 @@ func TestMirrorRestoreNativeUseFollowsWhatCouldReachTheHarness(t *testing.T) {
 	finishShell := core.RelayObservationCommandCompleted{CommandID: "shell", Outcome: core.RelayCommandOutcomeUserShell{Result: core.UserShellResult{
 		Command: "ls", Status: core.UserShellStatusExited, Stdout: "a\n", DurationMs: 3,
 	}}}
+	queueCancel := core.RelayObservationCommandQueued{CommandID: "cancel", Command: core.RelayCommandCancelUserShell{ShellCommandID: "shell"}, CreatedAtMs: 100}
+	cancelShell := []core.RelayObservation{
+		core.RelayObservationCommandStarted{CommandID: "cancel", StartedAtMs: 102},
+		core.RelayObservationCommandCompleted{CommandID: "cancel", Outcome: core.RelayCommandOutcomeUserShellCancelled{}},
+		core.RelayObservationCommandCompleted{CommandID: "shell", Outcome: core.RelayCommandOutcomeUserShell{Result: core.UserShellResult{
+			Command: "ls", Status: core.UserShellStatusCancelled, DurationMs: 3,
+		}}},
+	}
 	queuePrompt := core.RelayObservationCommandQueued{CommandID: "prompt", Command: core.RelayCommandPrompt{Prompt: textPrompt("work")}, CreatedAtMs: 100}
 	startPrompt := core.RelayObservationCommandStarted{CommandID: "prompt", StartedAtMs: 101}
 	for _, tc := range []struct {
 		name string
 		// atCut is projected at or before the capture, after the harness
-		// session opened; afterCut after it.
-		atCut, afterCut []core.RelayObservation
-		unreadable      bool
-		wantUnknown     bool
+		// session opened; afterCut after it, one event a page, then
+		// afterCutPage as one page.
+		atCut, afterCut, afterCutPage []core.RelayObservation
+		unreadable                    bool
+		wantUnknown                   bool
 	}{
 		{name: "finished-shell-after-the-cut", afterCut: []core.RelayObservation{queueShell, startShell, shellOutput, finishShell}},
 		{name: "open-shell-at-the-cut", atCut: []core.RelayObservation{queueShell, startShell}},
 		{name: "open-shell-after-the-cut", afterCut: []core.RelayObservation{queueShell, startShell, shellOutput}},
+		{name: "shell-cancelled-after-the-cut-in-one-page", atCut: []core.RelayObservation{queueShell, startShell},
+			afterCutPage: append([]core.RelayObservation{queueCancel}, cancelShell...)},
+		{name: "shell-cancelled-after-the-cut-across-pages", atCut: []core.RelayObservation{queueShell, startShell},
+			afterCut: []core.RelayObservation{queueCancel}, afterCutPage: cancelShell},
 		{name: "prompt-after-the-cut", afterCut: []core.RelayObservation{queuePrompt}, wantUnknown: true},
 		{name: "started-prompt-after-the-cut", afterCut: []core.RelayObservation{queuePrompt, startPrompt}, wantUnknown: true},
 		{name: "steer-at-the-cut", atCut: []core.RelayObservation{
@@ -91,6 +146,9 @@ func TestMirrorRestoreNativeUseFollowsWhatCouldReachTheHarness(t *testing.T) {
 			}
 			for _, observation := range tc.afterCut {
 				mirrorCanonicalProject(t, id, observation)
+			}
+			if len(tc.afterCutPage) != 0 {
+				mirrorNativeUseProjectPage(t, id, tc.afterCutPage)
 			}
 			if tc.unreadable {
 				mirrorNativeUseProjectUnreadable(t, id)

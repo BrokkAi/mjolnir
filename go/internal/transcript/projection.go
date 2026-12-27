@@ -501,7 +501,10 @@ func ProjectRelayEventIndexed(current *core.MaterializedSession, index *Projecti
 		// list, and its title, until the agent does more than answer.
 		mutation.LastActivityAtMs, mutation.LastMessageAtMs, mutation.SessionTitle = nil, nil, nil
 	}
-	mutation.OutsideHarness = outsideHarness(index, event.Observation)
+	mutation.OutsideHarness = outsideHarness(event.Observation)
+	if started, ok := event.Observation.(core.RelayObservationCommandStarted); ok {
+		mutation.StartedCommandID = started.CommandID
+	}
 	mutation.APIEvents = apiEventsDerive(current, index, event, &mutation)
 	for _, apiEvent := range mutation.APIEvents {
 		if ended, ok := apiEvent.(core.ApiEventDataCommandEnded); ok && ended.Result.AcceptedOrdinal != nil {
@@ -519,15 +522,14 @@ func ProjectRelayEventIndexed(current *core.MaterializedSession, index *Projecti
 // itself, and a mirror restore that finds one after its cut cannot trust the
 // cut's evidence that the native session was never used. When unsure, the
 // answer is false.
-func outsideHarness(index *ProjectionIndex, observation core.RelayObservation) bool {
+func outsideHarness(observation core.RelayObservation) bool {
 	switch observation := observation.(type) {
 	case core.RelayObservationCommandQueued:
 		return core.RelayCommandKindRunsOutsideHarness(core.RelayCommandKindOf(observation.Command))
 	case core.RelayObservationCommandStarted:
-		// The event names no kind. Only a shell command's acceptance keeps
-		// a transcript row keyed by its ID. Any other start may have reached
-		// the harness, so a command that cancels a shell command counts too.
-		return index.get(userShellItemID(observation.CommandID)) != nil
+		// The event names no kind: the projection page looks up the kind
+		// the command was accepted with (StartedCommandID).
+		return false
 	case core.RelayObservationUserShellOutput:
 		return true
 	case core.RelayObservationCommandCompleted:

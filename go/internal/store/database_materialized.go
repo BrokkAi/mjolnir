@@ -3637,9 +3637,17 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 		}
 		p.pendingEvents = append(p.pendingEvents, pendingAPIEvent{recordedAtMs: recordedAtMs, event: event})
 	}
+	outsideHarness := mutation.OutsideHarness
+	if mutation.StartedCommandID != "" {
+		kind, err := p.acceptedCommandKind(mutation.StartedCommandID)
+		if err != nil {
+			return 0, err
+		}
+		outsideHarness = core.RelayCommandKindRunsOutsideHarness(kind)
+	}
 	p.appliedOrdinal = eventOrdinal
 	p.appliedDigest = eventDigest
-	if !mutation.OutsideHarness {
+	if !outsideHarness {
 		p.harnessTouchOrdinal = max(p.harnessTouchOrdinal, eventOrdinal)
 	}
 	// After the queue update, so a queue removal in the same event resolves
@@ -3681,6 +3689,27 @@ func (p *ProjectionPage) applySteering(transition core.SteeringEvent) {
 		p.steering = core.SteeringEventApply(transition, p.steering)
 	}
 	p.steering = core.SteeringEventFinalize(p.steering, p.queuedCommandIDs)
+}
+
+// acceptedCommandKind is the kind the page's session accepted a command
+// with: this page's latest acceptance of it, else its stored row. It is empty
+// when the kind is not known, as for a row written before revision 238.
+func (p *ProjectionPage) acceptedCommandKind(commandID string) (core.RelayCommandKind, error) {
+	for _, accepted := range slices.Backward(p.pending.AcceptedCommands) {
+		if accepted.CommandID == commandID {
+			return accepted.Kind, nil
+		}
+	}
+	var kind sql.NullString
+	err := p.transaction.QueryRow("SELECT command_kind FROM materialized_accepted_commands WHERE session_id = ?1 AND command_id = ?2 AND discarded = 0",
+		p.sessionID, commandID).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return core.RelayCommandKind(kind.String), nil
 }
 
 // HarnessTouchOrdinal is the ordinal of the last event, committed or applied

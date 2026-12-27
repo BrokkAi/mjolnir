@@ -339,6 +339,11 @@ type MaterializedSessionMutation struct {
 	// without it as materialized_sessions.harness_touch_ordinal. The zero
 	// value, which every mutation built elsewhere has, counts as reaching it.
 	OutsideHarness bool
+	// StartedCommandID names the command a CommandStarted event starts. The
+	// event carries no kind, so the projection page decides from the kind it
+	// accepted the command with whether the start may have reached the
+	// harness; an unknown kind counts as reaching it.
+	StartedCommandID string
 }
 
 // ClientSessionState is one viewer's stored state for one session.
