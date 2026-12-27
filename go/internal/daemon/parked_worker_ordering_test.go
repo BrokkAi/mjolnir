@@ -321,7 +321,12 @@ fi
 		}
 		select {
 		case err := <-done:
-			if err == nil || (mode == "resume-refused" && !strings.Contains(err.Error(), "current profile")) || len(read("upload")) != 0 {
+			if mode == "resume-refused" {
+				if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "profile claude-source on target remote") {
+					t.Fatalf("expected final repair refusal, got %v", err)
+				}
+			}
+			if err == nil || len(read("upload")) != 0 {
 				t.Fatalf("unexpected repair result %v, uploads %q", err, read("upload"))
 			}
 		case <-time.After(daemonTestWait):

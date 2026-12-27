@@ -3532,6 +3532,7 @@
     "Resume goal": "Retomar o objetivo",
     "Resume needs a profile and a target template.": "Retomar requer um perfil e um modelo de destino.",
     "Resume previous settings": "Retomar com as configurações anteriores",
+    "Resume repairs the existing environment. Resume with profile %s on target %s, then use Move to change them.": "Retomar repara o ambiente existente. Retome a sessão com o perfil %s no destino %s e depois use Mover para alterá-los.",
     "Resume the existing goal with its remaining budget, or keep it paused.": "Retome o objetivo existente com o orçamento restante ou mantenha-o em pausa.",
     "Resume the session with `mj resume` using its current profile and target, then try again, or run `mj destroy --session <id>` to discard the session.": "Retome a sessão com `mj resume` usando o perfil e o destino atuais e tente novamente, ou execute `mj destroy --session <id>` para descartar a sessão.",
     "Resume this goal?": "Retomar este objetivo?",
