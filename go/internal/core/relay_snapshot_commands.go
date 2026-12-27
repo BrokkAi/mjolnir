@@ -1123,12 +1123,14 @@ func (s *RelaySnapshot) ApplyCommandCompleted(commandID string, observedKind *Re
 		if _, ok := outcome.(RelayCommandOutcomeConfigured); !ok {
 			return incompatible()
 		}
-		// The catalogue journaled before this completion decided the mode:
-		// the value the session uses, or none when it dropped the selector.
-		// The request's own spelling is not a report of either.
+		// The worker journals what the harness applied before this
+		// completion, and the request's own spelling is not a report of it.
+		// For a mode, the catalogue the reply carried decided the value: the
+		// one the session uses, or none when it dropped the selector. Any
+		// other key holds the applied value the worker journaled ahead of
+		// that catalogue; fold it again against the catalogue.
 		if !IsSessionModeKey(command.Key) {
-			snapshot.Config[command.Key] = command.Value
-			AcceptedSessionConfigRecordCompleted(snapshot.Config, command.Key, command.Value, snapshot.ConfigOptions)
+			AcceptedSessionConfigRecordReply(snapshot.Config, command.Key, snapshot.ConfigOptions)
 		}
 	case RelayCommandSetSessionMode:
 		if _, ok := outcome.(RelayCommandOutcomeSessionModeSet); !ok {

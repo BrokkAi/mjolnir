@@ -1586,23 +1586,30 @@ func AcceptedSessionConfigFromArchivedValues(harness HarnessKind, values map[str
 	return accepted
 }
 
-func (c *AcceptedSessionConfig) Remember(key, value string, options []schema.SessionConfigOption) bool {
-	isSelector := func(canonical string) bool {
+// acceptedSelector is the accepted selector, "model" or "effort", that key
+// names in options, or "" for any other key.
+func acceptedSelector(key string, options []schema.SessionConfigOption) string {
+	for _, canonical := range []string{"model", "effort"} {
 		if key == canonical {
-			return true
+			return canonical
 		}
-		option := FindSessionConfigOption(options, canonical)
-		return option != nil && string(option.ID) == key
+		if option := FindSessionConfigOption(options, canonical); option != nil && string(option.ID) == key {
+			return canonical
+		}
 	}
+	return ""
+}
+
+func (c *AcceptedSessionConfig) Remember(key, value string, options []schema.SessionConfigOption) bool {
 	current := func(canonical string) *string {
 		return ConfigCurrentValue(options, canonical)
 	}
-	switch {
-	case isSelector("model"):
+	switch acceptedSelector(key, options) {
+	case "model":
 		c.Model = &value
 		// A model change can reset effort or remove that selector.
 		c.Effort = current("effort")
-	case isSelector("effort"):
+	case "effort":
 		c.Effort = &value
 		// An effort response may describe the running model by its
 		// transcript ID rather than the selectable alias we accepted.
@@ -1636,6 +1643,24 @@ func AcceptedSessionConfigRecordCompleted(values map[string]string, key, value s
 	}
 	if accepted.Effort != nil {
 		values["effort"] = *accepted.Effort
+	}
+}
+
+// AcceptedSessionConfigRecordReply folds the value already accepted for key
+// again against options, the catalogue the harness replied with after
+// applying it, as the live bridge remembers the pair: a model change takes
+// the effort that catalogue reports.
+func AcceptedSessionConfigRecordReply(values map[string]string, key string, options []schema.SessionConfigOption) {
+	accepted := AcceptedSessionConfigFromConfiguration(values, options)
+	var applied *string
+	switch acceptedSelector(key, options) {
+	case "model":
+		applied = accepted.Model
+	case "effort":
+		applied = accepted.Effort
+	}
+	if applied != nil {
+		AcceptedSessionConfigRecordCompleted(values, key, *applied, options)
 	}
 }
 

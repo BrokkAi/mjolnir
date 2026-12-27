@@ -402,8 +402,10 @@ type ControllerActionTurnControl struct {
 
 // ControllerActionNew creates a session.
 type ControllerActionNew struct {
-	DelegationFallback bool              `json:"-"`
-	ExpectedHarness    *core.HarnessKind `json:"-"`
+	// GitURLCredentialsRemoved records removal during project discovery.
+	GitURLCredentialsRemoved bool              `json:"-"`
+	DelegationFallback       bool              `json:"-"`
+	ExpectedHarness          *core.HarnessKind `json:"-"`
 	// ContainerSizeOverride is the CPU count or memory limit an API caller
 	// named without the other; the default size supplies the rest. Never set
 	// together with ResourceAllocation.

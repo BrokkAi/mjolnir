@@ -15,11 +15,22 @@ import (
 )
 
 // interleaveStep is one user prompt or agent update: a text chunk of reply id ("" for a
-// reply without a name), an image chunk of it when image is set, or a tool
-// call, thought or plan, each of which ends every open reply.
+// reply without a name), a chunk of it with media's content when media is
+// set, or a tool call, thought or plan, each of which ends every open reply.
 type interleaveStep struct {
-	id, text                         string
-	tool, user, image, thought, plan bool
+	id, text                  string
+	media                     *schema.ContentBlock
+	tool, user, thought, plan bool
+}
+
+// interleaveMedia is one content block of each kind other than text.
+var interleaveMedia = []schema.ContentBlock{
+	{Kind: schema.ContentBlockKindImage, Image: &schema.ImageContent{Data: "YQ==", MimeType: "image/png"}},
+	{Kind: schema.ContentBlockKindAudio, Audio: &schema.AudioContent{Data: "YQ==", MimeType: "audio/wav"}},
+	{Kind: schema.ContentBlockKindResourceLink, ResourceLink: &schema.ResourceLink{Name: "log", URI: "https://example.com/log"}},
+	{Kind: schema.ContentBlockKindResource, Resource: &schema.EmbeddedResource{Resource: schema.EmbeddedResourceResource{
+		TextResourceContents: &schema.TextResourceContents{Text: "Resource text.", URI: "file:///log"},
+	}}},
 }
 
 type interleaveResult struct {
@@ -83,8 +94,8 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 				id = &step.id
 			}
 			update.AgentMessageChunk = projectionChunk(step.text, id)
-			if step.image {
-				update.AgentMessageChunk.Content = schema.ContentBlock{Kind: schema.ContentBlockKindImage, Image: &schema.ImageContent{Data: "YQ==", MimeType: "image/png"}}
+			if step.media != nil {
+				update.AgentMessageChunk.Content = *step.media
 			}
 		}
 		ordinal := session.AppliedEventOrdinal + 1
@@ -106,7 +117,7 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 		if !rated && len(s.PendingRatings) != 0 {
 			t.Fatalf("step %d: a session without a classifier rates %d replies", i, len(s.PendingRatings))
 		}
-		if update.AgentMessageChunk != nil && !step.image {
+		if update.AgentMessageChunk != nil && step.media == nil {
 			if worker, daemon := interleaveItemID(h.LastReplyID), interleaveItemOf(session, ordinal); worker != daemon {
 				t.Fatalf("step %d: the worker gives the text to %s, the daemon to %s", i, worker, daemon)
 			}
@@ -222,42 +233,50 @@ func checkExchanges(t *testing.T, r interleaveResult) {
 	}
 }
 
+// With media set, some text chunks are chunks of another kind instead,
+// chosen without drawing from rng so each seed keeps its other steps.
 func TestLiveHistoryRandomInterleavings(t *testing.T) {
 	for _, rated := range []bool{true, false} {
 		for _, seed := range []int64{3072, 3147, 3149} {
-			t.Run(fmt.Sprintf("rated %v seed %d", rated, seed), func(t *testing.T) {
-				rng := rand.New(rand.NewSource(seed))
-				var steps []interleaveStep
-				for exchange := range 5 {
-					if exchange > 0 {
-						steps = append(steps, interleaveStep{user: true})
-					}
-					for i := range 12 + rng.Intn(20) {
-						id := fmt.Sprintf("%d-%c", exchange, 'A'+rng.Intn(4))
-						if i > 0 && rng.Intn(6) == 0 {
-							id = ""
+			for _, media := range []bool{false, true} {
+				t.Run(fmt.Sprintf("rated %v seed %d media %v", rated, seed, media), func(t *testing.T) {
+					rng := rand.New(rand.NewSource(seed))
+					var steps []interleaveStep
+					for exchange := range 5 {
+						if exchange > 0 {
+							steps = append(steps, interleaveStep{user: true})
 						}
-						text := fmt.Sprint(i)
-						if i > 0 && rng.Intn(4) == 0 {
-							text = "\x1b[0m"
-						}
-						step := interleaveStep{id: id, text: text}
-						if i > 0 {
-							switch rng.Intn(16) {
-							case 0:
-								step = interleaveStep{tool: true}
-							case 1:
-								step = interleaveStep{thought: true}
-							case 2:
-								step = interleaveStep{plan: true}
-							default:
+						for i := range 12 + rng.Intn(20) {
+							id := fmt.Sprintf("%d-%c", exchange, 'A'+rng.Intn(4))
+							if i > 0 && rng.Intn(6) == 0 {
+								id = ""
 							}
+							text := fmt.Sprint(i)
+							if i > 0 && rng.Intn(4) == 0 {
+								text = "\x1b[0m"
+							}
+							step := interleaveStep{id: id, text: text}
+							if i > 0 {
+								switch rng.Intn(16) {
+								case 0:
+									step = interleaveStep{tool: true}
+								case 1:
+									step = interleaveStep{thought: true}
+								case 2:
+									step = interleaveStep{plan: true}
+								case 3, 4:
+									if media {
+										step.media = &interleaveMedia[i%len(interleaveMedia)]
+									}
+								default:
+								}
+							}
+							steps = append(steps, step)
 						}
-						steps = append(steps, step)
 					}
-				}
-				checkExchanges(t, replayInterleaved(t, rated, steps))
-			})
+					checkExchanges(t, replayInterleaved(t, rated, steps))
+				})
+			}
 		}
 	}
 }
@@ -270,6 +289,8 @@ func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
 		"two blank starts":                      {{id: "A", text: "\x1b]0;a"}, {id: "B", text: "\x1b]0;b"}, {id: "C", text: "Third."}, {id: "B", text: "\x07Second."}, {id: "A", text: "\x07First."}},
 		"resumed across a tool call":            {{id: "A", text: "Hello "}, {id: "B", text: "Other."}, {tool: true}, {id: "A", text: "world."}},
 		"visible reply ends inside an escape":   {{id: "A", text: "Hi\x1b]0;t"}, {id: "B", text: "Other."}, {id: "A", text: "\x07"}},
+		"reply of an image alone":               {{id: "A", text: "One."}, {id: "B", media: &interleaveMedia[0]}},
+		"image between an escape's chunks":      {{id: "A", text: "\x1b]0;t"}, {id: "A", media: &interleaveMedia[0]}, {id: "A", text: "\x07Done."}},
 	}
 	// Without a classifier, text that names no reply continues the reply
 	// that wrote last, with that reply's open escape, until a tool call,
@@ -299,12 +320,15 @@ func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
 	}
 }
 
-// Text that names no reply continues a reply begun with an image, on both
-// sides, rated or not (#3147). The worker's history holds no images, so only
-// the items are compared.
-func TestTextAfterAReplyBegunWithAnImageJoinsIt(t *testing.T) {
+// Text that names no reply continues a reply begun with an image, or with
+// content of another kind, on both sides, rated or not (#3147). Neither
+// side's evidence holds that content: B is "Two." in both (#3250).
+func TestTextAfterAReplyBegunWithMediaJoinsIt(t *testing.T) {
 	for _, rated := range []bool{true, false} {
-		replayInterleaved(t, rated, []interleaveStep{{id: "A", text: "One."}, {id: "B", image: true}, {text: "Two."}})
+		for i := range interleaveMedia {
+			r := replayInterleaved(t, rated, []interleaveStep{{id: "A", text: "One."}, {id: "B", media: &interleaveMedia[i]}, {text: "Two."}})
+			checkSame(t, r)
+		}
 	}
 }
 

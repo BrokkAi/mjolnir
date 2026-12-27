@@ -877,7 +877,7 @@ func (c *dashboardContext) drainLifecycleUpdates() {
 		}
 		c.controllerChanged = true
 		if reload, current := c.takeLifecycleUpdate(update); current {
-			spawnLifecycleReload(reload, c.dashboardIoTx)
+			c.spawnLifecycleReload(reload)
 		}
 	}
 }
