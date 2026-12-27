@@ -1296,7 +1296,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.OperatorAwayRequestFinished(update.away, update.revision, update.err)
 	case dashboardIoUpdateRuntimeConfirmationMissing:
 		c.dashboard.ReleaseProjectRequest(update.projectRequestID)
-		c.dashboard.SetFailureNotice(update.message)
+		// The change was saved; a late feed is not a failure.
+		c.dashboard.SetNotice(update.message)
 	case dashboardIoUpdateMoveCancellationRequested:
 		name := c.sessionNoticeName(update.sessionID)
 		if update.err == nil {

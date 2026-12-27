@@ -1195,3 +1195,35 @@ func TestAProjectChangeTheFeedConfirmsLateIsNotReportedAsFailed(t *testing.T) {
 		})
 	}
 }
+
+// A saved change the runtime feed has not confirmed in time is not a failure
+// (#3268): Recent messages logs it as a plain notice, and a failure still in
+// its protected display time stays on the bar without counting it.
+func TestAnExpiredRuntimeWaitIsNotCountedAsAFailure(t *testing.T) {
+	launch := dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateRegistered{registered: &registeredDashboardSession{
+		retryLaunch: tui.DashboardActionNone{},
+		session:     lifecycleSession("created", "workspace", core.SessionStateProvisioning),
+		cancelled:   new(atomic.Bool),
+	}}}
+	for name, update := range map[string]dashboardIoUpdate{
+		"session launch":  launch,
+		"project created": dashboardIoUpdateCreatedBundle{requestID: 7, created: createdBundleUpdate{bundleID: "fresh"}},
+		"project removed": dashboardIoUpdateRemovedBundle{requestID: 7, bundleID: "hel"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := noticeOperations()
+			notices := chat.NewNotices()
+			c.dashboard.ShareNotices(notices)
+			const failure = "Could not save the layout."
+			c.dashboard.SetFailureNotice(failure)
+			c.applyDashboardIoUpdate(runtimeWaitExpired(update))
+			if notice, _ := c.dashboard.Notice(); notice != failure {
+				t.Errorf("bar %q, want the earlier failure %q", notice, failure)
+			}
+			history := notices.History()
+			if len(history) == 0 || history[0].Text != runtimeConfirmationMissing || history[0].Failure {
+				t.Errorf("Recent messages %+v, want the expiry newest and not a failure", history)
+			}
+		})
+	}
+}
