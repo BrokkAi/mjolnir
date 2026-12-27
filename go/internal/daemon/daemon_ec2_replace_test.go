@@ -157,6 +157,14 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	attentionSSH := core.SshConnection{Host: "attention.example", IdentityFile: &attentionKey}
 	config.Machines["attention"] = core.MachineSsh{SSH: attentionSSH, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
 	config.Targets["attention"] = core.TargetTemplateSshPodman{SSH: attentionSSH, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	// A failed replacement whose template the operator disabled still
+	// surfaces its saved error: the machine still holds the key.
+	disabledOp := "77777777777777777777777777777777"
+	disabledKey := filepath.Join(root, disabledOp, "id_ed25519")
+	disabledSSH := core.SshConnection{Host: "disabled.example", IdentityFile: &disabledKey}
+	config.Machines["disabled"] = core.MachineSsh{SSH: disabledSSH, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
+	config.Targets["disabled"] = core.TargetTemplateSshPodman{SSH: disabledSSH, ContainerTemplate: core.ContainerTemplate{Image: "example/image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	config.DisabledTargets = map[string]struct{}{"disabled": {}}
 	staleKey := filepath.Join(root, "22222222222222222222222222222222", "id_ed25519")
 	config.Machines["stale"] = core.MachineSsh{SSH: core.SshConnection{Host: "example", IdentityFile: &staleKey}, WorkspacePrefix: ".local/share/mjolnir/workspaces"}
 	for name, op := range map[string]string{"destroyed": strings.Repeat("5", 32), "missing": strings.Repeat("6", 32)} {
@@ -195,7 +203,7 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	if _, ok, err := store.UpdateEc2HostReplacementCAS("other", "replacement", row.Phase, func(r *core.Ec2HostReplacementRecord) error { r.CurrentAttemptOperation = &attemptOp; return nil }); err != nil || !ok {
 		t.Fatalf("attempt: %v", err)
 	}
-	for _, a := range []struct{ target, op, message string }{{"attention", attentionOp, "visible attention"}, {"stale", "11111111111111111111111111111111", "stale attention"}} {
+	for _, a := range []struct{ target, op, message string }{{"attention", attentionOp, "visible attention"}, {"disabled", disabledOp, "disabled template attention"}, {"stale", "11111111111111111111111111111111", "stale attention"}} {
 		row := core.Ec2HostReplacementRecord{TargetName: a.target, ReplacementID: "r", OldOperation: a.op, Phase: core.Ec2ReplacementPhaseFencing, StartedAt: "2026-01-01T00:00:00Z", UpdatedAt: "2026-01-01T00:00:00Z"}
 		if _, ok, err := store.ClaimEc2HostReplacement(row); err != nil || !ok {
 			t.Fatalf("attention claim: %v", err)
@@ -253,7 +261,7 @@ func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 		t.Fatalf("wakes: %v", got)
 	}
 	joined := strings.Join(notices, "\n")
-	if len(notices) != 3 || !strings.Contains(joined, warning) || strings.Contains(joined, "mj ec2 destroy "+completedOld) || !strings.Contains(joined, "mj ec2 destroy "+orphanOp+" --region region") || !strings.Contains(joined, "visible attention") || strings.Contains(joined, "stale attention") {
+	if len(notices) != 4 || !strings.Contains(joined, warning) || strings.Contains(joined, "mj ec2 destroy "+completedOld) || !strings.Contains(joined, "mj ec2 destroy "+orphanOp+" --region region") || !strings.Contains(joined, "visible attention") || !strings.Contains(joined, "disabled template attention") || strings.Contains(joined, "stale attention") {
 		t.Fatalf("notices: %v", notices)
 	}
 	notices = nil

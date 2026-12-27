@@ -467,7 +467,12 @@ func ec2ConfiguredOperations(cfg core.Config, recordsRoot string) map[string]str
 		if !ok || ssh.SSH.IdentityFile == nil {
 			continue
 		}
-		if op, ok := core.Ec2IdentityOperation(*ssh.SSH.IdentityFile, recordsRoot); ok {
+		op, ok := core.Ec2IdentityOperation(*ssh.SSH.IdentityFile, recordsRoot)
+		if !ok {
+			continue
+		}
+		// Only a key whose directory can hold a record names an operation.
+		if _, err := (&controller.Ec2Record{Operation: op}).Directory(recordsRoot); err == nil {
 			configured[op] = struct{}{}
 		}
 	}
@@ -561,13 +566,16 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		}
 	}
 	surfacedOps := map[string]struct{}{}
+	// A saved failure is surfaced while some machine still holds the key,
+	// whether or not its template is still enabled.
+	isConfigured := func(op string) bool { _, ok := configured[op]; return ok }
 	attention, err := store.ListAttentionEc2HostReplacements()
 	if err != nil {
 		return err
 	}
 	for _, row := range attention {
 		if activeRecords[row.OldOperation] && row.PausedBeforeFencing() {
-			wake := ec2BoundToOperation(cfg, s.cfg.recordsRoot, row.TargetName, row.OldOperation)
+			wake := isConfigured(row.OldOperation)
 			if !wake {
 				terminated, e := store.IsEc2OperationTerminated(row.OldOperation)
 				if e != nil {
@@ -582,7 +590,7 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 		if row.LastError == nil || *row.LastError == "" {
 			continue
 		}
-		if ec2BoundToOperation(cfg, s.cfg.recordsRoot, row.TargetName, row.OldOperation) {
+		if isConfigured(row.OldOperation) {
 			s.emitNotice(*row.LastError)
 			if row.CurrentAttemptOperation != nil && strings.Contains(*row.LastError, *row.CurrentAttemptOperation) {
 				surfacedOps[*row.CurrentAttemptOperation] = struct{}{}
@@ -590,7 +598,7 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 			if row.CompletedNewOperation != nil && strings.Contains(*row.LastError, *row.CompletedNewOperation) {
 				surfacedOps[*row.CompletedNewOperation] = struct{}{}
 			}
-		} else if row.Phase == core.Ec2ReplacementPhaseCompleted && row.CompletedNewOperation != nil && ec2BoundToOperation(cfg, s.cfg.recordsRoot, row.TargetName, *row.CompletedNewOperation) {
+		} else if row.Phase == core.Ec2ReplacementPhaseCompleted && row.CompletedNewOperation != nil && isConfigured(*row.CompletedNewOperation) {
 			if _, active := activeRecords[row.OldOperation]; active {
 				s.emitNotice(*row.LastError)
 				surfacedOps[row.OldOperation] = struct{}{}

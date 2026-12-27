@@ -1428,6 +1428,40 @@ func TestEc2ReplacementImdsMonitorsDifferentlyNamedRuntime(t *testing.T) {
 	}
 }
 
+// A key under the records root whose directory is no operation ID names no
+// record, so reconciliation starts no watcher for it; one would retry its
+// unreadable record forever.
+func TestEc2ImdsReconcileSkipsAKeyOutsideAnOperationDirectory(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newImdsRound2Fixture(t)
+	cfg, err := core.ConfigLoadFrom(core.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	malformedKey := filepath.Join(f.root, "not-an-operation", "id_ed25519")
+	malformed := core.SshConnection{Host: "malformed.example", IdentityFile: &malformedKey}
+	cfg.Machines["malformed"] = core.MachineSsh{SSH: malformed, WorkspacePrefix: "work"}
+	cfg.Targets["malformed"] = core.TargetTemplateSshPodman{SSH: malformed, ContainerTemplate: core.ContainerTemplate{Image: "image", PullPolicy: core.ImagePullPolicyAuto, WorkspaceStorage: core.PodmanWorkspaceStoragePodmanVolume{}}}
+	if err := cfg.Save(); err != nil {
+		t.Fatal(err)
+	}
+	r := testRuntimeStateFollowingStore(t)
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), f.config())
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+
+	s.reconcileImdsWatchers(t.Context())
+	s.mu.Lock()
+	_, malformedWatched := s.imdsWatchers["not-an-operation"]
+	_, hostWatched := s.imdsWatchers[f.newOp]
+	s.mu.Unlock()
+	if malformedWatched || !hostWatched {
+		t.Fatalf("watchers: malformed %v, managed host %v; want only the managed host", malformedWatched, hostWatched)
+	}
+}
+
 func TestEc2ImdsOtherActionsOnlyFlush(t *testing.T) {
 	for _, action := range []string{"stop", "hibernate"} {
 		t.Run(action, func(t *testing.T) {
