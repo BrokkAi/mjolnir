@@ -13,6 +13,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -668,4 +669,149 @@ func TestEc2StartupOwnerWarningPushesNotice(t *testing.T) {
 			t.Fatalf("missing startup ownership notice for %q in %+v", firstDB, got)
 		}
 	})
+}
+
+// unreadableEc2Destination is a daemon over an isolated store whose "ec2"
+// target's host record could not be read at startup, with a stopped local
+// session to move and a replacement service that reports its wakes.
+type unreadableEc2Destination struct {
+	r         *RuntimeState
+	s         *ec2ReplacementService
+	cfg       core.Config
+	root      string
+	operation string
+	identity  string
+	session   core.SessionRecord
+	woken     chan string
+}
+
+func newUnreadableEc2Destination(t *testing.T) *unreadableEc2Destination {
+	t.Helper()
+	ctx := t.Context()
+	d := &unreadableEc2Destination{root: core.Ec2RecordsDir(), operation: strings.Repeat("e", 32), woken: make(chan string, 1)}
+	d.identity = filepath.Join(d.root, d.operation, "id_ed25519")
+	ssh := core.SshConnection{Host: "ec2.test", IdentityFile: &d.identity, ExtraArgs: []string{}}
+	d.cfg = core.DefaultConfig()
+	d.cfg.Machines["ec2"] = core.MachineSsh{SSH: ssh, WorkspacePrefix: "work"}
+	d.cfg.Targets["ec2"] = core.TargetTemplateSshBare{SSH: ssh, Permissions: core.PermissionModeYolo, WorkspacePrefix: "work"}
+	resumeMust(t, d.cfg.Save())
+	resumeMust(t, os.MkdirAll(filepath.Join(d.root, d.operation), 0700))
+	resumeMust(t, os.WriteFile(filepath.Join(d.root, d.operation, "resources.json"), []byte("bad json"), 0600))
+	d.session = runtimeTestSession(strings.Repeat("1", 32), core.DefaultWorkspaceID, core.SessionStateStopped)
+	resumeMust(t, store.SaveSession(&d.session))
+	d.r = testRuntimeStateLoadingTheStore(t)
+	if !d.r.profileCatalog.Set(profilecatalog.NewProfileCatalog(ctx)) {
+		t.Fatal("the profile catalog was already installed")
+	}
+	resumeMust(t, d.r.hydrateDeadConfiguredEc2Operations(ctx))
+	d.s = newEc2ReplacementServiceWithConfig(d.r, ctx, ec2ReplacementServiceConfig{})
+	d.s.wakes.stop()
+	d.s.wakes = newEc2ReplacementWakes(d.s.ctx, time.Second, func(_ context.Context, name string, _ bool) { d.woken <- name })
+	d.r.setEc2ReplacementService(d.s)
+	t.Cleanup(func() { d.r.setEc2ReplacementService(nil); d.s.stop() })
+	return d
+}
+
+func (d *unreadableEc2Destination) repair(t *testing.T, terminated bool) {
+	t.Helper()
+	record := controller.Ec2Record{Operation: d.operation, Target: "ec2", Region: "region", State: controller.Ec2RecordStateActive, InstanceTerminated: terminated}
+	resumeMust(t, record.Save(d.root))
+}
+
+func (d *unreadableEc2Destination) unreadable() bool {
+	return withOwner(d.r, func(o *runtimeStateOwner) bool {
+		info, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(d.identity)]
+		return ok && info.Unreadable
+	})
+}
+
+func (d *unreadableEc2Destination) wakeScheduled() bool {
+	d.s.wakes.mu.Lock()
+	defer d.s.wakes.mu.Unlock()
+	return d.s.wakes.targets["ec2"] != nil
+}
+
+func (d *unreadableEc2Destination) recorded(t *testing.T) bool {
+	t.Helper()
+	terminated, err := store.IsEc2OperationTerminated(d.operation)
+	resumeMust(t, err)
+	return terminated
+}
+
+// A real admission records the termination, marks the host dead and wakes
+// replacement.
+func (d *unreadableEc2Destination) expectAdmissionActsOnTermination(t *testing.T) {
+	t.Helper()
+	var refusal *ec2AdmissionError
+	if _, err := d.r.acquireEc2AdmissionGuard(&d.cfg, "ec2"); !errors.As(err, &refusal) {
+		t.Fatalf("admission error %v, want an EC2 admission refusal", err)
+	}
+	if !d.recorded(t) {
+		t.Error("admission did not record the EC2 termination")
+	}
+	if d.unreadable() {
+		t.Error("admission did not mark the operation dead")
+	}
+	select {
+	case name := <-d.woken:
+		if name != "ec2" {
+			t.Fatalf("wake %s", name)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("admission did not wake EC2 replacement")
+	}
+}
+
+// A Move preview must not act on termination evidence that only its own
+// recheck of an unreadable record found; the next real admission does.
+func TestMovePrepareRefusesRepairedTerminatedEc2RecordWithoutRecordingIt(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	d := newUnreadableEc2Destination(t)
+	d.repair(t, true)
+
+	destination := "ec2"
+	_, err := d.r.PrepareMoveSession(t.Context(), core.MoveSelection{SessionID: d.session.ID, TargetTemplateID: &destination})
+	var refusal *ec2AdmissionError
+	if !errors.As(err, &refusal) {
+		t.Fatalf("prepare error %v, want an EC2 admission refusal", err)
+	}
+	if d.recorded(t) {
+		t.Error("prepare recorded the EC2 termination")
+	}
+	if !d.unreadable() {
+		t.Error("prepare marked the unreadable operation dead")
+	}
+	if d.wakeScheduled() {
+		t.Error("prepare woke EC2 replacement")
+	}
+
+	d.expectAdmissionActsOnTermination(t)
+}
+
+// A preview that finds the repaired record live admits but keeps the
+// unreadable marker, so a real admission still rechecks the record after it
+// later reports termination.
+func TestEc2PreviewOfRepairedLiveRecordKeepsTheUnreadableMarker(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	d := newUnreadableEc2Destination(t)
+	d.repair(t, false)
+
+	release, err := d.r.acquireEc2PreviewGuard(&d.cfg, "ec2")
+	if err != nil {
+		t.Fatalf("preview of a live record: %v", err)
+	}
+	if !d.r.hasPreSwapAdmissionsForEc2Identity(d.identity) {
+		t.Error("preview does not hold the swap exclusion")
+	}
+	release()
+	if !d.unreadable() {
+		t.Fatal("preview removed the unreadable marker")
+	}
+
+	d.repair(t, true)
+	d.expectAdmissionActsOnTermination(t)
 }
