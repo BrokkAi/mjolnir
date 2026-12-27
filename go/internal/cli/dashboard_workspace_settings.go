@@ -37,6 +37,18 @@ type settingSnapshot[T any] struct {
 	baseline  map[string]T
 }
 
+// workspaceSettingSaveError is a failed save of one workspace's setting.
+// It reads as the save's error, so the log keeps the HTTP status, and names
+// the workspace for finishShutdownSave's report.
+type workspaceSettingSaveError struct {
+	workspaceID string
+	err         error
+}
+
+func (e *workspaceSettingSaveError) Error() string { return e.err.Error() }
+
+func (e *workspaceSettingSaveError) Unwrap() error { return e.err }
+
 // workspaceSettingPersistence saves the latest requested value of each
 // workspace in order, one save at a time.
 //
@@ -81,6 +93,7 @@ func copyByValue[T any](value T) T { return value }
 func startSidebarSizePersistence(initial core.PaneSize, notices chat.Notices) *workspaceSettingPersistence[core.PaneSize] {
 	return newWorkspaceSettingPersistence(
 		"sidebar size",
+		false,
 		map[string]core.PaneSize{"global": initial},
 		notices,
 		copyByValue[core.PaneSize],
@@ -101,6 +114,7 @@ func startSidebarSizePersistence(initial core.PaneSize, notices chat.Notices) *w
 func startPaneSizesPersistence(initial map[string]core.PaneSizes, notices chat.Notices) *workspaceSettingPersistence[core.PaneSizes] {
 	return newWorkspaceSettingPersistence(
 		workspaceSettingsPaneSizes,
+		true,
 		initial,
 		notices,
 		copyByValue[core.PaneSizes],
@@ -121,6 +135,7 @@ func startPaneSizesPersistence(initial map[string]core.PaneSizes, notices chat.N
 func startLayoutsPersistence(initial map[string]core.ConversationLayout, notices chat.Notices) *workspaceSettingPersistence[core.ConversationLayout] {
 	return newWorkspaceSettingPersistence(
 		workspaceSettingsLayout,
+		true,
 		initial,
 		notices,
 		cloneConversationLayout,
@@ -149,9 +164,12 @@ func cloneSettingMap[T any](source map[string]T, clone func(T) T) map[string]T {
 // save task, which calls save for each workspace whose latest requested
 // value differs from what was last saved, or whose last save failed. save
 // runs under the task's context, which ends when the task is aborted, so a
-// stalled save is dropped as Rust drops its future.
+// stalled save is dropped as Rust drops its future. perWorkspace says
+// whether the keys are workspaces, so a failure at exit names its
+// workspace; the sidebar size has one shared key.
 func newWorkspaceSettingPersistence[T any](
 	settingName l10n.Text,
+	perWorkspace bool,
 	initial map[string]T,
 	notices chat.Notices,
 	clone func(T) T,
@@ -235,7 +253,11 @@ func newWorkspaceSettingPersistence[T any](
 		// Rust's into_values().next(): the failure of the first workspace,
 		// as the save returned it. It was reported above; the caller words
 		// it for the person.
-		return failures[slices.Sorted(maps.Keys(failures))[0]]
+		workspaceID := slices.Sorted(maps.Keys(failures))[0]
+		if !perWorkspace {
+			return failures[workspaceID]
+		}
+		return &workspaceSettingSaveError{workspaceID: workspaceID, err: failures[workspaceID]}
 	})
 	return &workspaceSettingPersistence[T]{
 		settingName: settingName,

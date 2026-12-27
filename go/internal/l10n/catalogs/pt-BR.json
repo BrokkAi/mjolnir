@@ -1856,6 +1856,7 @@
     "Could not run `git --version`: %s": "Não foi possível executar `git --version`: %s",
     "Could not run `ssh %s true`: %s": "Não foi possível executar `ssh %s true`: %s",
     "Could not save %s before exit: %s": "Não foi possível salvar antes de sair (%s): %s",
+    "Could not save %s for %s before exit: %s": "Não foi possível salvar (%s) para %s antes de sair: %s",
     "Could not save %s for %s: %v": "Não foi possível salvar (%s) para %s: %v",
     "Could not save %s: background saver stopped": "Não foi possível salvar (%s): o salvamento em segundo plano parou",
     "Could not save Settings: %s": "Não foi possível salvar as configurações: %s",

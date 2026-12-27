@@ -464,7 +464,8 @@ func TestShutdownPersistenceBoundsASilentAcknowledgement(t *testing.T) {
 
 // A refused final save reads on stderr in the daemon's words, while the log
 // keeps the HTTP status; a daemon failure that is not a refusal keeps it on
-// both. A workspace setting's save reads the same way, in one sentence.
+// both. A workspace setting's save reads the same way, in one sentence that
+// names the workspace when the setting is per workspace.
 func TestShutdownSaveFailureKeepsHTTPStatusForTheLogOnly(t *testing.T) {
 	lastWorkspace := func(answer error) func(context.Context) error {
 		return func(context.Context) error { return answer }
@@ -472,6 +473,7 @@ func TestShutdownSaveFailureKeepsHTTPStatusForTheLogOnly(t *testing.T) {
 	sidebarSize := func(answer error) func(context.Context) error {
 		persistence := newWorkspaceSettingPersistence(
 			"sidebar size",
+			false,
 			map[string]core.PaneSize{"global": core.PaneSizeStandard},
 			chat.NewNotices(),
 			copyByValue[core.PaneSize],
@@ -482,6 +484,20 @@ func TestShutdownSaveFailureKeepsHTTPStatusForTheLogOnly(t *testing.T) {
 		persistence.update("global", core.PaneSizeMinimized)
 		return func(context.Context) error { return persistence.finish() }
 	}
+	paneSizes := func(answer error) func(context.Context) error {
+		persistence := newWorkspaceSettingPersistence(
+			workspaceSettingsPaneSizes,
+			true,
+			workspaceSettingsInitial("ws-1"),
+			chat.NewNotices(),
+			copyByValue[core.PaneSizes],
+			core.NewPaneSizes,
+			paneSizesEqual,
+			func(context.Context, string, core.PaneSizes) error { return answer },
+		)
+		persistence.update("ws-1", workspaceSettingsLayoutOf(core.PaneSizeMinimized))
+		return func(context.Context) error { return persistence.finish() }
+	}
 	refusal := &client.HttpApiError{Status: http.StatusConflict, Message: "workspace ws-1 no longer exists"}
 	failure := &client.HttpApiError{Status: http.StatusInternalServerError, Message: "database is locked"}
 	for _, test := range []struct {
@@ -490,11 +506,14 @@ func TestShutdownSaveFailureKeepsHTTPStatusForTheLogOnly(t *testing.T) {
 		save   func(answer error) func(context.Context) error
 		answer error
 		stderr string
+		// logged is the shutdown line's attributes before its error.
+		logged string
 		status string
 	}{
 		{
 			name:   "refusal",
 			label:  "last workspace",
+			logged: `save="last workspace"`,
 			save:   lastWorkspace,
 			answer: refusal,
 			stderr: "Could not save last workspace before exit: workspace ws-1 no longer exists\n",
@@ -503,6 +522,7 @@ func TestShutdownSaveFailureKeepsHTTPStatusForTheLogOnly(t *testing.T) {
 		{
 			name:   "daemon failure",
 			label:  "last workspace",
+			logged: `save="last workspace"`,
 			save:   lastWorkspace,
 			answer: failure,
 			stderr: "Could not save last workspace before exit: HTTP 500 Internal Server Error: database is locked\n",
@@ -511,6 +531,7 @@ func TestShutdownSaveFailureKeepsHTTPStatusForTheLogOnly(t *testing.T) {
 		{
 			name:   "workspace setting refusal",
 			label:  "sidebar size",
+			logged: `save="sidebar size"`,
 			save:   sidebarSize,
 			answer: refusal,
 			stderr: "Could not save sidebar size before exit: workspace ws-1 no longer exists\n",
@@ -519,9 +540,28 @@ func TestShutdownSaveFailureKeepsHTTPStatusForTheLogOnly(t *testing.T) {
 		{
 			name:   "workspace setting daemon failure",
 			label:  "sidebar size",
+			logged: `save="sidebar size"`,
 			save:   sidebarSize,
 			answer: failure,
 			stderr: "Could not save sidebar size before exit: HTTP 500 Internal Server Error: database is locked\n",
+			status: "HTTP 500 Internal Server Error: database is locked",
+		},
+		{
+			name:   "per-workspace setting refusal",
+			label:  "workspace pane sizes",
+			logged: `save="workspace pane sizes" workspace_id=ws-1`,
+			save:   paneSizes,
+			answer: refusal,
+			stderr: "Could not save workspace pane sizes for ws-1 before exit: workspace ws-1 no longer exists\n",
+			status: "HTTP 409 Conflict: workspace ws-1 no longer exists",
+		},
+		{
+			name:   "per-workspace setting daemon failure",
+			label:  "workspace pane sizes",
+			logged: `save="workspace pane sizes" workspace_id=ws-1`,
+			save:   paneSizes,
+			answer: failure,
+			stderr: "Could not save workspace pane sizes for ws-1 before exit: HTTP 500 Internal Server Error: database is locked\n",
 			status: "HTTP 500 Internal Server Error: database is locked",
 		},
 	} {
@@ -539,7 +579,7 @@ func TestShutdownSaveFailureKeepsHTTPStatusForTheLogOnly(t *testing.T) {
 				t.Errorf("stderr = %q, want %q", stderr.String(), test.stderr)
 			}
 			logged := logs()
-			if want := fmt.Sprintf("save=%q error=%q", test.label, test.status); !strings.Contains(logged, want) {
+			if want := fmt.Sprintf("%s error=%q", test.logged, test.status); !strings.Contains(logged, want) {
 				t.Errorf("log = %q, want %s", logged, want)
 			}
 			// Every line that reports the failure keeps the HTTP status.

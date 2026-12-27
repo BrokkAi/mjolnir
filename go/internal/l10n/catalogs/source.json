@@ -7743,6 +7743,11 @@
         "internal/cli/dashboard.go"
       ]
     },
+    "Could not save %s for %s before exit: %s": {
+      "in": [
+        "internal/cli/dashboard.go"
+      ]
+    },
     "Could not save %s for %s: %v": {
       "in": [
         "internal/cli/dashboard_workspace_settings.go"
