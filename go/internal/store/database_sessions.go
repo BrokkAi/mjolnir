@@ -2164,25 +2164,34 @@ func SaveSuspensionIntentWithOrigins(session *core.SessionRecord, readyMove *cor
 	return err
 }
 
+// SuspensionIntent is what saving a Suspend's intent did.
+type SuspensionIntent struct {
+	// Previous is the session as it was before the intent.
+	Previous core.SessionRecord
+	// EnteredClosing reports whether this intent moved the session to Closing.
+	// Only then can the daemon record target acceptance before the close,
+	// because rollback requires a Closing row.
+	EnteredClosing bool
+}
+
 // SaveSuspensionIntentWithOriginsWithCommit is SaveSuspensionIntentWithOrigins
 // that runs commit inside the admission transaction when a parked session
-// without its own environment is destroyed, and returns the session as it was
-// before the intent.
-func SaveSuspensionIntentWithOriginsWithCommit(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool, closeKind core.CloseKind, commit func() error) (core.SessionRecord, error) {
+// without its own environment is destroyed, and returns what the intent did.
+func SaveSuspensionIntentWithOriginsWithCommit(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool, closeKind core.CloseKind, commit func() error) (SuspensionIntent, error) {
 	return saveSuspensionIntent(session, readyMove, consent, acceptedOrigins, requireIdleQueues, resumeWithParent, closeKind, commit, nil, nil)
 }
 
 // SaveSuspensionIntentWithOriginsWithCommitPromoted reports whether the prior
 // durable state was already permanently closed, under the same writer lock.
-func SaveSuspensionIntentWithOriginsWithCommitPromoted(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool, closeKind core.CloseKind, commit func() error) (core.SessionRecord, bool, error) {
+func SaveSuspensionIntentWithOriginsWithCommitPromoted(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool, closeKind core.CloseKind, commit func() error) (SuspensionIntent, bool, error) {
 	var already bool
-	previous, err := saveSuspensionIntent(session, readyMove, consent, acceptedOrigins, requireIdleQueues, resumeWithParent, closeKind, commit, nil, &already)
-	return previous, already, err
+	intent, err := saveSuspensionIntent(session, readyMove, consent, acceptedOrigins, requireIdleQueues, resumeWithParent, closeKind, commit, nil, &already)
+	return intent, already, err
 }
 
 var ErrIdleParkedNotEligible = errors.New("parked sub-agent is not eligible for idle auto-suspend")
 
-func SaveIdleParkedSuspensionIntentWithCommit(session *core.SessionRecord, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, expectedEpisode string, commit func() error) (core.SessionRecord, error) {
+func SaveIdleParkedSuspensionIntentWithCommit(session *core.SessionRecord, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, expectedEpisode string, commit func() error) (SuspensionIntent, error) {
 	return saveSuspensionIntent(session, nil, consent, acceptedOrigins, false, nil, core.CloseKindSuspend, commit, &expectedEpisode, nil)
 }
 func verifyIdleParkedEpisodeWith(tx Queryer, sessionID, episode string, expectedParent *string) (bool, error) {
@@ -2217,9 +2226,9 @@ func verifyIdleParkedEpisodeWith(tx Queryer, sessionID, episode string, expected
 	return eligible, err
 }
 
-func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool, closeKind core.CloseKind, commit func() error, episode *string, alreadyClosed *bool) (core.SessionRecord, error) {
+func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOperation, consent *core.SuspendConsent, acceptedOrigins map[string]core.AcceptedOrigin, requireIdleQueues bool, resumeWithParent *bool, closeKind core.CloseKind, commit func() error, episode *string, alreadyClosed *bool) (SuspensionIntent, error) {
 	if closeKind == core.CloseKindRestart {
-		return core.SessionRecord{}, errors.New("restart is not a durable close kind")
+		return SuspensionIntent{}, errors.New("restart is not a durable close kind")
 	}
 	sessionID := session.ID
 	var readyCopy *core.MoveOperation
@@ -2233,47 +2242,47 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 	}
 	if consent != nil {
 		if err := consent.Validate(); err != nil {
-			return core.SessionRecord{}, err
+			return SuspensionIntent{}, err
 		}
 	}
-	return submitDatabaseWrite("save suspension intent", func(connection *Connection) (core.SessionRecord, error) {
+	return submitDatabaseWrite("save suspension intent", func(connection *Connection) (SuspensionIntent, error) {
 		tx, err := connection.BeginWith(TransactionImmediate)
 		if err != nil {
-			return core.SessionRecord{}, err
+			return SuspensionIntent{}, err
 		}
 		defer tx.Rollback()
 		if requireIdleQueues {
 			pending, err := hasPendingStartupDeliveryWith(tx, sessionID)
 			if err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 			if pending {
-				return core.SessionRecord{}, core.InterruptSuspendRefusalf("cannot suspend: session has queued startup prompts; retry later or pass --interrupt")
+				return SuspensionIntent{}, core.InterruptSuspendRefusalf("cannot suspend: session has queued startup prompts; retry later or pass --interrupt")
 			}
 			undelivered, err := sessionHasUndeliveredMailboxEventsWith(tx, sessionID)
 			if err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 			if undelivered {
-				return core.SessionRecord{}, core.InterruptSuspendRefusalf("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt")
+				return SuspensionIntent{}, core.InterruptSuspendRefusalf("cannot suspend: session has undelivered mailbox events; retry later or pass --interrupt")
 			}
 		}
 		loaded, err := loadSessionWith(tx, sessionID, configuredSessionsRoot())
 		if err != nil {
-			return core.SessionRecord{}, err
+			return SuspensionIntent{}, err
 		}
 		if loaded == nil {
 			if episode != nil {
-				return core.SessionRecord{}, ErrIdleParkedNotEligible
+				return SuspensionIntent{}, ErrIdleParkedNotEligible
 			}
-			return core.SessionRecord{}, fmt.Errorf("unknown session %s", sessionID)
+			return SuspensionIntent{}, fmt.Errorf("unknown session %s", sessionID)
 		}
 		record := *loaded
 		previous := record
 		if alreadyClosed != nil {
 			var kind *string
 			if err := tx.QueryRow("SELECT close_kind FROM sessions WHERE session_id=?1", sessionID).Scan(&kind); err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 			var parsedKind *core.CloseKind
 			if kind != nil {
@@ -2283,68 +2292,68 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 			}
 			var autoFlag bool
 			if err := tx.QueryRow(`SELECT COALESCE((SELECT json_extract(record_json,'$.auto_suspended') FROM subagent_sessions WHERE child_session_id=?1),0)`, sessionID).Scan(&autoFlag); err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 			*alreadyClosed = record.State == core.SessionStateStopped && !core.IsAutoSuspendedChild(&record, parsedKind, autoFlag)
 		}
 		if episode != nil {
 			eligible, err := verifyIdleParkedEpisodeWith(tx, sessionID, *episode, nil)
 			if err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 			if !eligible {
-				return core.SessionRecord{}, ErrIdleParkedNotEligible
+				return SuspensionIntent{}, ErrIdleParkedNotEligible
 			}
 			activeMove, err := loadMoveOperationWith(tx, sessionID)
 			if err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 			if activeMove != nil && !activeMove.IsResolved() {
-				return core.SessionRecord{}, ErrIdleParkedNotEligible
+				return SuspensionIntent{}, ErrIdleParkedNotEligible
 			}
 			rows, err := tx.Query(`SELECT s.session_id, s.state FROM environment_bindings owner JOIN environments e ON e.environment_id=owner.environment_id JOIN environment_bindings b ON b.environment_id=e.environment_id JOIN sessions s ON s.session_id=b.session_id WHERE owner.session_id=?1 AND e.owner_session_id=?1 AND e.phase='active' AND b.session_id<>?1`, sessionID)
 			if err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 			var borrowers []string
 			for rows.Next() {
 				var id, state string
 				if err := rows.Scan(&id, &state); err != nil {
 					rows.Close()
-					return core.SessionRecord{}, err
+					return SuspensionIntent{}, err
 				}
 				parsed, ok := core.SessionStateFromStored(state)
 				if !ok || parsed.IsActive() {
 					rows.Close()
-					return core.SessionRecord{}, ErrIdleParkedNotEligible
+					return SuspensionIntent{}, ErrIdleParkedNotEligible
 				}
 				borrowers = append(borrowers, id)
 			}
 			err = rows.Err()
 			rows.Close()
 			if err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 			for _, id := range append(borrowers, sessionID) {
 				pending, err := hasPendingStartupDeliveryWith(tx, id)
 				if err != nil {
-					return core.SessionRecord{}, err
+					return SuspensionIntent{}, err
 				}
 				mail, err := sessionHasUndeliveredMailboxEventsWith(tx, id)
 				if err != nil {
-					return core.SessionRecord{}, err
+					return SuspensionIntent{}, err
 				}
 				if pending || mail {
-					return core.SessionRecord{}, ErrIdleParkedNotEligible
+					return SuspensionIntent{}, ErrIdleParkedNotEligible
 				}
 			}
 			if commit != nil {
 				if err := commit(); err != nil {
-					return core.SessionRecord{}, err
+					return SuspensionIntent{}, err
 				}
 			}
 			if _, err := tx.Exec("UPDATE subagent_sessions SET record_json=json_set(json_remove(record_json, '$.resume_with_parent'), '$.auto_suspended', json('true'), '$.parked_at', ?2) WHERE child_session_id=?1", sessionID, *episode); err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 			allowOwnerClosing = true
 		}
@@ -2355,7 +2364,7 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 			record.UpdatedAt = core.FormatChronoRFC3339(time.Now())
 		case core.SessionStateParked:
 			if err := transitionParkedForCloseWith(tx, &record, allowOwnerClosing, commit); err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 		case core.SessionStateProvisioning, core.SessionStateStartupCleanup, core.SessionStateClosing,
 			core.SessionStateDestroying, core.SessionStateStopped, core.SessionStateLost,
@@ -2366,12 +2375,12 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 		}
 		operation, err := loadMoveOperationWith(tx, record.ID)
 		if err != nil {
-			return core.SessionRecord{}, err
+			return SuspensionIntent{}, err
 		}
 		if operation != nil {
 			if operation.IsResolved() {
 				if _, err := tx.Exec("UPDATE session_moves SET close_requested_operation_id=NULL WHERE session_id=?1", record.ID); err != nil {
-					return core.SessionRecord{}, err
+					return SuspensionIntent{}, err
 				}
 			} else {
 				if readyCopy != nil && readyCopy.OperationID == operation.OperationID {
@@ -2379,7 +2388,7 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 					operation.DestinationNativeSessionID = readyCopy.DestinationNativeSessionID
 					operation.UpdatedAt = record.UpdatedAt
 					if err := saveMoveOperationWith(tx, operation); err != nil {
-						return core.SessionRecord{}, err
+						return SuspensionIntent{}, err
 					}
 				}
 				// Only this accepted request grants close authority. A Move's
@@ -2390,39 +2399,39 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 				}
 				if _, err := tx.Exec("UPDATE session_moves SET close_requested_operation_id=?2 WHERE session_id=?1 AND operation_id=?2",
 					record.ID, operation.OperationID); err != nil {
-					return core.SessionRecord{}, err
+					return SuspensionIntent{}, err
 				}
 			}
 		}
 		if err := validateSessionRecord(&record); err != nil {
-			return core.SessionRecord{}, err
+			return SuspensionIntent{}, err
 		}
 		effective := closeKind
 		if persistsCloseKind(record.State) {
 			if effective, err = combineCloseKind(tx, record.ID, closeKind); err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 		}
 		if effective == core.CloseKindClose {
 			if err := clearSubagentAutoSuspendAndParkedAt(tx, sessionID); err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 		}
 		if resumeWithParent != nil {
 			if err := setSubagentResumeWithParentWith(tx, record.ID, *resumeWithParent && effective != core.CloseKindClose); err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 		} else if effective == core.CloseKindClose {
 			if err := clearSubagentResumeWithParent(tx, sessionID); err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 		}
 		if err := updateLifecycleFields(tx, &record); err != nil {
-			return core.SessionRecord{}, err
+			return SuspensionIntent{}, err
 		}
 		if persistsCloseKind(record.State) {
 			if err := settleRecipientKeep(tx, record.ID); err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 		}
 		var consentJSON any
@@ -2433,7 +2442,7 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 			if previous.State == core.SessionStateClosing {
 				stored, err := loadClosingConsentRecordWith(tx, record.ID)
 				if err != nil {
-					return core.SessionRecord{}, err
+					return SuspensionIntent{}, err
 				}
 				origins = nil
 				if stored != nil {
@@ -2442,17 +2451,20 @@ func saveSuspensionIntent(session *core.SessionRecord, readyMove *core.MoveOpera
 			}
 			encoded, err := databaseMarshalJSON(closingConsentRecord{Consent: *consent, AcceptedOrigins: origins})
 			if err != nil {
-				return core.SessionRecord{}, err
+				return SuspensionIntent{}, err
 			}
 			consentJSON = string(encoded)
 		}
 		if _, err := tx.Exec("UPDATE sessions SET closing_consent = ?2 WHERE session_id = ?1", record.ID, consentJSON); err != nil {
-			return core.SessionRecord{}, err
+			return SuspensionIntent{}, err
 		}
 		if err := tx.Commit(); err != nil {
-			return core.SessionRecord{}, err
+			return SuspensionIntent{}, err
 		}
-		return previous, nil
+		return SuspensionIntent{
+			Previous:       previous,
+			EnteredClosing: record.State == core.SessionStateClosing && previous.State != core.SessionStateClosing,
+		}, nil
 	})
 }
 
