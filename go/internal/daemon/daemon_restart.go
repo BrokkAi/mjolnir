@@ -620,7 +620,7 @@ func (r *RuntimeState) upgradeContainerAdmitted(ctx context.Context, sessionAdmi
 				return nil, err
 			}
 			if saved == nil || saved.OperationID != operationID || saved.ContainerUpgrade == nil {
-				return nil, errors.New("container upgrade changed during worker preparation")
+				return nil, core.RefusalPreconditionf("The container upgrade changed while this request waited. Retry the upgrade.")
 			}
 			current, err := reloadAcceptedController(loaded)
 			if err != nil {

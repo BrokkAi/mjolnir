@@ -58,7 +58,7 @@ func TestLogoutBlocksDelayedRenewalAndRejectsPreviouslyRenewedCookies(t *testing
 	if !strings.Contains(logout.Header().Get("Set-Cookie"), "Max-Age=0") {
 		t.Fatalf("set-cookie = %q, want one that clears the cookie", logout.Header().Get("Set-Cookie"))
 	}
-	bundle.Reply.Send(InnerErr[CreateBundleResponse, BundleFailure](BundleFailureInvalidSource{}))
+	bundle.Reply.Send(InnerErr[CreateBundleResponse, BundleFailure](BundleFailureRefused{Refusal: core.RefusalUnusable("unusable source")}))
 	late := awaitResponse(t, pending)
 	if late.Header().Get("Set-Cookie") != "" {
 		t.Fatal("a delayed response must not renew after logout")

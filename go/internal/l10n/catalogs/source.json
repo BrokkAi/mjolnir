@@ -3327,7 +3327,8 @@
     },
     "%s is not a Git repository; choose another directory": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/controller/controller.go",
+        "internal/server/server_api_sessions.go"
       ]
     },
     "%s is not a GitHub account or organization name. Write the repository as name or owner/name.": {
@@ -4448,6 +4449,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "A container upgrade needs your acknowledgment that state in the container's writable layer may be lost.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "A directory project without a committed Git checkout cannot move to an isolated target.": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -5119,6 +5125,11 @@
     "An image upload was interrupted. Re-paste the failed attachment to retry.": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Another Restart or upgrade already owns this environment.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
       ]
     },
     "Another operation on this workspace is in progress. Wait for it to finish, then delete the workspace.": {
@@ -6433,9 +6444,9 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
-    "Cleanup of this session has begun, so its container upgrade cannot be retried. Finish removing the session with `mj destroy --session %s`.": {
+    "Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.": {
       "in": [
-        "internal/daemon/daemon_container_upgrade.go"
+        "internal/core/state.go"
       ]
     },
     "Clear a configured GPU index to allow automatic WebGPU selection. DirectML uses the default adapter. Takes effect when the background server next starts.": {
@@ -10079,6 +10090,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Git will not use this repository because of who owns it (dubious ownership); choose a checkout you own, or add its repository to Git's safe.directory setting": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "GitHub CLI (gh) could not run. Check its installation and the network connection, then retry.": {
       "in": [
         "internal/mjimport/project_picker.go"
@@ -13410,6 +13426,11 @@
     "One or more settings to stage, each as PATH=VALUE": {
       "in": [
         "internal/cli/ui_command.go"
+      ]
+    },
+    "Only active sessions can move. Run `mj resume` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session.": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
       ]
     },
     "Only entries of a list can be removed.": {
@@ -19442,6 +19463,7 @@
     },
     "The container already uses the selected image.": {
       "in": [
+        "internal/daemon/daemon_container_upgrade.go",
         "internal/tui/dialogs.go"
       ]
     },
@@ -19480,14 +19502,30 @@
         "internal/cli/main.go"
       ]
     },
+    "The container or image selection changed since you confirmed it. Refresh the upgrade preview.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container or its settings changed since you confirmed them. Review the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "The container settings of %s were not saved: they need the container recreated. Choose Container settings again.": {
       "in": [
         "internal/tui/dialogs.go"
       ]
     },
-    "The container upgrade changed while this request waited. Retry the upgrade.": {
+    "The container settings or their preservation check changed since you confirmed them. Review the settings again.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container upgrade changed while this request waited. Retry the upgrade.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go",
+        "internal/daemon/daemon_restart.go"
       ]
     },
     "The container upgrade of %s needs your confirmation. Choose Upgrade container again.": {
@@ -20664,6 +20702,11 @@
         "internal/tui/wizards_dashboard_begin.go"
       ]
     },
+    "This session is moving. Change its container settings after the Move finishes.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "This session is no longer available.": {
       "in": [
         "internal/daemon/server_runtime_preflight.go",
@@ -20792,6 +20835,11 @@
     "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work.": {
       "in": [
         "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.": {
+      "in": [
+        "internal/daemon/daemon_lifecycle.go"
       ]
     },
     "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.": {
@@ -22986,6 +23034,11 @@
         "internal/core/move_workspace.go"
       ]
     },
+    "at least one repository source is required": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "at most 32 attached directories are allowed": {
       "in": [
         "internal/server/server_validation.go"
@@ -24322,6 +24375,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "duplicate repository source %s": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "duplicate usage parameter %s": {
       "in": [
         "internal/server/server_api_turns.go"
@@ -25326,7 +25384,8 @@
     },
     "local repository path %s does not exist": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/controller/controller.go",
+        "internal/server/server_api_sessions.go"
       ]
     },
     "lock daemon exit waiter: %w": {
@@ -29381,6 +29440,11 @@
         "internal/core/state.go"
       ]
     },
+    "the directory is a bare Git repository or a Git directory, not a checkout; choose the directory of a checkout": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "the downloaded %s does not match the checksum in the release; it was not installed": {
       "in": [
         "internal/cli/app_command.go"
@@ -29544,6 +29608,11 @@
     "the release's update manifest has no checksum for %s": {
       "in": [
         "internal/cli/app_command.go"
+      ]
+    },
+    "the repository has multiple Git remotes and none is named origin; name one origin or select the project by its URL": {
+      "in": [
+        "internal/core/local_git.go"
       ]
     },
     "the request body is larger than this request accepts (%d bytes)": {
@@ -30707,8 +30776,7 @@
     },
     "use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host": {
       "in": [
-        "internal/controller/controller.go",
-        "internal/server/server_handlers.go"
+        "internal/controller/controller.go"
       ]
     },
     "v1 resource; profile and bundle unknown": {
