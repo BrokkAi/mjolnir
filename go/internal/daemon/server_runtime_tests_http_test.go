@@ -606,3 +606,41 @@ func TestBundleCredentialNoticeHTTP(t *testing.T) {
 		t.Errorf("notice = %v, want %q", got, want)
 	}
 }
+
+func TestBundleHTTPMutationsImmediatelyUpdateOptions(t *testing.T) {
+	const child = "MJ_TEST_BUNDLE_OPTIONS_CHILD"
+	if os.Getenv(child) == "" {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(serverRuntimeTestsModule, t.Name())).Env(child, "1").IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	state := testRuntimeStateLoadingTheStore(t)
+	// Neither background consumer can capture the runtime on a revision.
+	http := startTestHTTPAPIWithRevisions(t, state, newRuntimeRevisions(0)).HTTP
+	ctx := t.Context()
+	check := func(id string, want bool) {
+		t.Helper()
+		options, err := client.HttpGetJSON[server.LaunchOptions](ctx, http, "/api/v1/options")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(options.Bundles, func(b server.LaunchBundle) bool { return b.ID == id }) != want {
+			t.Errorf("options bundles = %v, want %q present = %t", options.Bundles, id, want)
+		}
+	}
+	for _, body := range []map[string]any{{"source": "https://github.com/example/quick"}, {"sources": []string{"https://github.com/example/picked"}}} {
+		created, err := client.HttpPostJSON[server.CreateBundleResponse](ctx, http, "/api/v1/bundles", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(created.BundleID, true)
+		// Seed the removal check independently of the creation result.
+		if _, err := state.browserViews(nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := http.RemoveProject(ctx, created.BundleID); err != nil {
+			t.Fatal(err)
+		}
+		check(created.BundleID, false)
+	}
+}

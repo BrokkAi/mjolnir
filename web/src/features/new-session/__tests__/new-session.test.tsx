@@ -166,7 +166,123 @@ describe('new session wizard', () => {
     await waitFor(() => expect(useUiStore.getState().toasts.at(-1)?.text).toBe(notice));
   });
 
-  it('shows a bundle created over a saved project with the source the daemon saved', async () => {
+  const failedCatalog = { ...PROJECT_CATALOG, status: { state: 'failed', errors: ['Catalog scan failed'] } };
+
+  // Retry only read the failed catalog without restarting discovery.
+  it('posts a catalog retry and polls until discovery finishes', async () => {
+    let reads = 0;
+    const { calls } = mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/projects': () => jsonResponse([
+        failedCatalog, { ...PROJECT_CATALOG, status: { state: 'refreshing' } }, PROJECT_CATALOG,
+      ][reads++]),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry project catalog' }));
+    expect(calls.find(call => call.url === '/api/v1/projects?retry=true')?.init?.method).toBe('POST');
+    await waitFor(() => expect(reads).toBe(3));
+    expect(screen.queryByText('Catalog scan failed')).not.toBeInTheDocument();
+  });
+
+  // A second click while a retry polled aborted it and queued another scan.
+  it('shows a catalog retry as busy and ignores clicks until it finishes', async () => {
+    let release!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { release = resolve; });
+    let reads = 0;
+    const { calls } = mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/projects': () => [
+        jsonResponse(failedCatalog), jsonResponse({ ...PROJECT_CATALOG, status: { state: 'refreshing' } }), pending,
+      ][reads++],
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    const retry = await screen.findByRole('button', { name: 'Retry project catalog' });
+    fireEvent.click(retry);
+    expect(retry).toBeDisabled();
+    expect(retry).toHaveAttribute('aria-busy', 'true');
+    await waitFor(() => expect(reads).toBe(3));
+    fireEvent.click(retry);
+    expect(calls.filter(call => call.url === '/api/v1/projects?retry=true')).toHaveLength(1);
+    await act(async () => release(jsonResponse(PROJECT_CATALOG)));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Retry project catalog' })).toBeNull());
+  });
+
+  // A failed retry request was sent again when a bundle changed meanwhile.
+  it('sends a catalog retry once and shows its failure when a bundle changes meanwhile', async () => {
+    let release!: (response: Response) => void;
+    const retried = new Promise<Response>(resolve => { release = resolve; });
+    let reads = 0;
+    const { calls } = mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/projects': () => reads++ ? retried : jsonResponse(failedCatalog),
+      '/api/v1/bundles/b1': () => new Response(null, { status: 204 }),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    const retry = await screen.findByRole('button', { name: 'Retry project catalog' });
+    fireEvent.click(retry);
+    fireEvent.click(screen.getByRole('option', { name: /b1/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete bundle b1' }));
+    await waitFor(() => expect(screen.queryByRole('option', { name: /b1/ })).toBeNull());
+    await act(async () => release(jsonResponse({ error: 'Retry failed' }, { status: 500 })));
+    await screen.findByText('Retry failed');
+    expect(calls.filter(call => call.url === '/api/v1/projects?retry=true')).toHaveLength(1);
+    expect(retry).toBeEnabled();
+  });
+
+  // A late options read brought a deleted bundle back.
+  it('discards launch options read before a bundle deletion', async () => {
+    let release!: (response: Response) => void;
+    const stale = new Promise<Response>(resolve => { release = resolve; });
+    let reads = 0;
+    let initial = true;
+    mockFetch({
+      '/api/v1/options': () => [jsonResponse(LAUNCH_OPTIONS), stale, jsonResponse({ ...LAUNCH_OPTIONS, bundles: [] })][reads++],
+      '/api/v1/projects': () => {
+        const catalog = initial ? failedCatalog : { ...PROJECT_CATALOG, projects: [] };
+        initial = false;
+        return jsonResponse(catalog);
+      },
+      '/api/v1/bundles/b1': () => new Response(null, { status: 204 }),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry project catalog' }));
+    await waitFor(() => expect(reads).toBe(2));
+    fireEvent.click(screen.getByRole('option', { name: /b1/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete bundle b1' }));
+    await waitFor(() => expect(screen.queryByRole('option', { name: /b1/ })).toBeNull());
+    await act(async () => release(jsonResponse(LAUNCH_OPTIONS)));
+    expect(screen.queryByRole('option', { name: /b1/ })).toBeNull();
+    expect(reads).toBe(3);
+  });
+
+  // A failed retry replaced the delete error.
+  it('keeps catalog retry errors separate from bundle errors', async () => {
+    let reads = 0;
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/projects': () => reads++ ? jsonResponse({ error: 'Retry failed' }, { status: 500 }) : jsonResponse(failedCatalog),
+      '/api/v1/bundles/b1': () => jsonResponse({ error: 'In use' }, { status: 409 }),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('option', { name: /b1/ }));
+    const remove = screen.getByRole('button', { name: 'Delete bundle b1' });
+    fireEvent.click(remove);
+    await screen.findByText('In use');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry project catalog' }));
+    await screen.findByText('Retry failed');
+    expect(screen.getByText('In use')).toBeInTheDocument();
+    fireEvent.click(remove);
+    await screen.findByText('In use');
+    expect(screen.getByText('Retry failed')).toBeInTheDocument();
+  });
+
+  // A late retry restored the previous source for the same ID.
+  it('keeps the saved source when a catalog retry predates a bundle replacement', async () => {
     // The daemon keeps the project ID b1 and replaces its source.
     const saved = {
       bundle_id: 'b1',
@@ -176,18 +292,25 @@ describe('new session wizard', () => {
         identities: {},
       },
     };
+    let release!: (response: Response) => void;
+    const stale = new Promise<Response>(resolve => { release = resolve; });
+    let reads = 0;
     mockFetch({
       '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
-      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/projects': () => [jsonResponse(failedCatalog), stale, jsonResponse({ ...PROJECT_CATALOG, projects: [saved] })][reads++],
       '/api/v1/bundles': () => jsonResponse({ bundle_id: 'b1', project: saved }),
       '/api/v1/preflight/new': () => jsonResponse(preflight()),
     });
     render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry project catalog' }));
     fireEvent.click(await screen.findByRole('button', { name: '+ Create bundle from repository' }));
     fireEvent.change(screen.getByLabelText('Repository source'), { target: { value: 'git@github.com:owner/app.git' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create bundle' }));
     const list = screen.getByRole('listbox', { name: 'Project bundles' });
     await waitFor(() => expect(within(list).getByRole('option', { selected: true })).toHaveTextContent('App b1 · git@github.com:owner/app.git'));
+    release(jsonResponse(PROJECT_CATALOG));
+    await waitFor(() => expect(screen.queryByText('Catalog scan failed')).toBeNull());
+    expect(within(list).getByRole('option', { selected: true })).toHaveTextContent('git@github.com:owner/app.git');
     expect(within(list).getAllByRole('option')).toHaveLength(1);
   });
 
@@ -200,6 +323,7 @@ describe('new session wizard', () => {
     const catalogs = [
       () => jsonResponse({ ...PROJECT_CATALOG, status: { state: 'failed', errors: ['Catalog scan failed'] } }),
       () => stale,
+      () => jsonResponse(PROJECT_CATALOG),
     ];
     let catalogReads = 0;
     mockFetch({
@@ -224,7 +348,7 @@ describe('new session wizard', () => {
     expect(await screen.findByText('Bundle b1 is in use')).toBeInTheDocument();
     releaseStale(jsonResponse(PROJECT_CATALOG));
     await waitFor(() => expect(screen.queryByText('Catalog scan failed')).not.toBeInTheDocument());
-    expect(catalogReads).toBe(2);
+    expect(catalogReads).toBe(3);
     expect(bodies).toEqual([{ sources: ['org/repo', 'https://user:secret@github.com/org/tools.git'], include_project: true }]);
     expect(within(list).getByRole('option', { name: /org-repo/ })).toHaveTextContent(
       'Repo org-repo · https://github.com/org/repo.git · https://github.com/org/tools.git',

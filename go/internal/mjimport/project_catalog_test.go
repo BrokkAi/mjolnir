@@ -691,3 +691,176 @@ func TestLaunchSnapshotOmitsOriginCredentials(t *testing.T) {
 		})
 	}
 }
+
+// Requests racing the refresh loop must leave a finished status once they
+// stop: a Refreshing written after the refresh that served it would keep
+// every poller waiting.
+func TestCatalogSettlesAfterRequestsRaceTheRefreshLoop(t *testing.T) {
+	const child = "MJ_PROJECT_CATALOG_TEST_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("project_catalog::tests", "TestCatalogSettlesAfterRequestsRaceTheRefreshLoop")).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()).
+			Run(t)
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	ctx, cancel := context.WithCancel(t.Context())
+	catalog := new(Catalog)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		catalog.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	// One refresh is bounded by projectDiscoveryDeadline, so a status still
+	// Refreshing after that is stuck.
+	settled := func() core.ProjectCatalogStatus {
+		t.Helper()
+		deadline := time.Now().Add(projectDiscoveryDeadline)
+		for time.Now().Before(deadline) {
+			catalog.mu.Lock()
+			status := catalog.status
+			catalog.mu.Unlock()
+			if status.State != core.ProjectCatalogStateRefreshing {
+				return status
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("the catalog stayed Refreshing after requests stopped")
+		return core.ProjectCatalogStatus{}
+	}
+	for round := range 20 {
+		done := make(chan struct{})
+		for worker := range 4 {
+			go func() {
+				defer func() { done <- struct{}{} }()
+				for range 50 {
+					catalog.Request((round+worker)%2 == 0)
+					runtime.Gosched()
+				}
+			}()
+		}
+		for range 4 {
+			<-done
+		}
+		if status := settled(); status.State != core.ProjectCatalogStateReady {
+			t.Fatalf("round %d settled as %+v, want Ready", round, status)
+		}
+	}
+}
+
+// A refresh reads the config when it starts and writes each configured
+// bundle's row later. A delete or a replacement that commits in between
+// must win: the stale scan may neither show the deleted bundle again nor
+// put the old definition back over the new one.
+func TestStaleRefreshLeavesARemovedOrReplacedBundleAlone(t *testing.T) {
+	const child = "MJ_STALE_REFRESH_TEST_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("project_catalog::tests", "TestStaleRefreshLeavesARemovedOrReplacedBundleAlone")).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()).
+			Run(t)
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() { _ = writer.Shutdown() }()
+	root := t.TempDir()
+	repository := func(name string) core.ProjectBundle {
+		directory := filepath.Join(root, name)
+		if err := os.Mkdir(directory, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{
+			{"init", "-q"},
+			{"-c", "user.name=Catalog Test", "-c", "user.email=catalog@example.invalid", "commit", "--allow-empty", "-qm", "initial"},
+		} {
+			catalogGit(t, directory, "initialize stale refresh repository", args...)
+		}
+		return store.LocalBundle(directory)
+	}
+	executor := core.CancellableProcessExecutorWithTimeout(30 * time.Second)
+	visible := func(id string) (core.ProjectBundleSnapshot, bool) {
+		t.Helper()
+		catalog, err := store.ReadProjectCatalog()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, saved := range catalog.Projects {
+			if saved.BundleID == id {
+				return saved.Project, true
+			}
+		}
+		return core.ProjectBundleSnapshot{}, false
+	}
+	// save configures id and stores its row in one config transaction, as
+	// controller.PersistProjectSources does.
+	save := func(id string, bundle core.ProjectBundle) {
+		t.Helper()
+		if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+			config.ReplaceBundle(id, bundle)
+			project, err := Snapshot(&bundle, &executor, false)
+			if err != nil {
+				return struct{}{}, err
+			}
+			_, err = store.StoreCatalogProject(id, &project, true)
+			return struct{}{}, err
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		clear(config.Profiles)
+		return struct{}{}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	original, replacement := repository("original"), repository("replacement")
+	save("removed", repository("removed"))
+	save("replaced", original)
+	stale, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The delete and the replacement commit after the scan read the config.
+	// The delete is controller.RemoveBundle's transaction.
+	if _, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		delete(config.Bundles, "removed")
+		delete(config.Images.Bundles, "removed")
+		return struct{}{}, store.HideCatalogProject("removed")
+	}); err != nil {
+		t.Fatal(err)
+	}
+	save("replaced", replacement)
+
+	var failures []string
+	if err := reconcileConfig(&stale, &executor, &failures); err != nil {
+		t.Fatal(err)
+	}
+	if len(failures) != 0 {
+		t.Fatalf("reconcile failures: %v", failures)
+	}
+	if project, shown := visible("removed"); shown {
+		t.Errorf("the stale scan showed the removed bundle again: %+v", project.Bundle)
+	}
+	project, shown := visible("replaced")
+	if !shown {
+		catalog, err := store.ReadProjectCatalog()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, saved := range catalog.Projects {
+			ids = append(ids, saved.BundleID)
+		}
+		t.Fatalf("the stale scan retired the replaced bundle; the catalog shows %v", ids)
+	}
+	if !project.Bundle.SameRepositoryDefinition(replacement) {
+		t.Errorf("the stale scan put the old definition back: catalog has %+v, config has %+v", project.Bundle.Repositories, replacement.Repositories)
+	}
+}

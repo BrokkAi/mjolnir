@@ -894,7 +894,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 	delegationServices, delegationTask = delegationSpawn(state, managerControl, *delegationUpdates, cancellation)
 	historyBackend = delegationServices.Backend
 	close(historyReady)
-	apiOptions, apiTask, err := startAPI(ctx, apiListener, apiEndpoint.Token, cancellation, managerControl, state, delegationServices)
+	apiOptions, apiTask, err := startAPI(ctx, apiListener, apiEndpoint.Token, cancellation, managerControl, state, delegationServices, state.revisions)
 	if err != nil {
 		return startupFailed(err)
 	}

@@ -3462,7 +3462,7 @@ func (r *SessionRecord) HasPollableTarget() bool {
 // refused; the dashboard offers and probes accordingly.
 func (r *SessionRecord) HasLiveCheckout(config *Config) bool {
 	return r.Target != nil && r.State.IsActive() && r.PlacementLoss == "" &&
-		!PlacementNoLongerConfigured(r.Target, r.MachineID, config)
+		!PlacementNoLongerConfigured(r.Target, r.MachineID, r.TargetRuntime, config)
 }
 
 // KeptCheckoutRefusal is the refusal of an export or checkout read of a

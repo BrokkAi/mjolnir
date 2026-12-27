@@ -545,8 +545,11 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 		if err != nil {
 			return preparedManagedCheckout{}, false, err
 		}
+		// Git exits 0 and prints `false` where there is no work tree: in a
+		// folder whose `.git` is a bare repository, below it, or inside a
+		// Git directory. Only `true` is a checkout.
 		command, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, session.ID,
-			[]string{"sh", "-c", "if command -v git >/dev/null 2>&1 && git -C \"$1\" rev-parse --is-inside-work-tree >/dev/null 2>&1; then exit 0; else exit 1; fi", "mj-project-check", core.Text(selected)},
+			[]string{"sh", "-c", "if command -v git >/dev/null 2>&1 && out=$(git -C \"$1\" rev-parse --is-inside-work-tree 2>/dev/null) && [ \"$out\" = true ]; then exit 0; else exit 1; fi", "mj-project-check", core.Text(selected)},
 			"check whether retained project is a Git checkout")
 		if err != nil {
 			return preparedManagedCheckout{}, false, err

@@ -1012,8 +1012,9 @@ func MachinesEqual(a, b map[MachineID]Machine) bool {
 // PlacementNoLongerConfigured is the configuration's evidence that a recorded
 // remote placement's machine was removed. It is read from the configuration
 // each time, never stored, so adding the machine back undoes it. A legacy
-// placement without a machine identity cannot prove removal.
-func PlacementNoLongerConfigured(locator TargetLocator, machineID *MachineID, config *Config) bool {
+// placement without a machine identity cannot prove removal. runtime is the
+// placement's recorded access settings, nil when it recorded none.
+func PlacementNoLongerConfigured(locator TargetLocator, machineID *MachineID, runtime *TargetRuntimeSettings, config *Config) bool {
 	if machineID == nil || machineID.IsLocal() {
 		return false
 	}
@@ -1024,8 +1025,17 @@ func PlacementNoLongerConfigured(locator TargetLocator, machineID *MachineID, co
 	if _, configured := config.Machines[machine]; configured {
 		return false
 	}
-	// SSH locators retain the host, but not the connection's user or port.
-	// A matching host may be a renamed machine, so do not infer its loss.
+	// SSH locators retain the host, but not the connection's user or port;
+	// the recorded access settings hold those. A machine on the same host
+	// may be this machine renamed unless its user or port certainly differ
+	// (sshPlacesDiffer). Without recorded SSH settings only the host is
+	// known, so a matching host never proves loss.
+	var recorded *SshConnection
+	if runtime != nil {
+		if connection, ok := runtime.Connection.(TargetConnectionSsh); ok {
+			recorded = &connection.SSH
+		}
+	}
 	var host string
 	hasHost := true
 	switch locator := locator.(type) {
@@ -1048,7 +1058,8 @@ func PlacementNoLongerConfigured(locator TargetLocator, machineID *MachineID, co
 		return true
 	}
 	for _, candidate := range config.Machines {
-		if ssh, ok := candidate.(MachineSsh); ok && ssh.SSH.Host == host {
+		ssh, ok := candidate.(MachineSsh)
+		if ok && ssh.SSH.Host == host && (recorded == nil || !sshPlacesDiffer(*recorded, ssh.SSH)) {
 			return false
 		}
 	}

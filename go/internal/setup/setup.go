@@ -288,7 +288,7 @@ func HarnessCLIInstalled(kind core.HarnessKind, executor core.CommandExecutor) (
 	if err == nil {
 		return output.Status == 0, true
 	}
-	if targets.IsMissingCommand(err) {
+	if core.IsProgramNotFound(err) {
 		return false, true
 	}
 	slog.Debug("installation probe unavailable", "error", alternate(err), "harness", kind.ID())
