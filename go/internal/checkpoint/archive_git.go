@@ -5004,40 +5004,22 @@ func nestedWorktreePaths(checkout string, relatives []string) ([]string, error) 
 	return paths, nil
 }
 
-// listedWorktree is one entry of `git worktree list --porcelain`.
-type listedWorktree struct {
-	path   string
-	branch *string
-}
-
-func listWorktrees(runner GitCommandRunner, repository string) ([]listedWorktree, error) {
+// worktreeBranches is the branches the worktrees of repository have
+// checked out, named by the bytes Git prints: a branch name need not be UTF-8,
+// and one that is not cannot be a saved worktree's (#3421).
+func worktreeBranches(runner GitCommandRunner, repository string) (map[string]bool, error) {
 	listed, err := gitBytes(runner, repository, []string{"worktree", "list", "--porcelain"}, nil, "list restore worktrees")
 	if err != nil {
 		return nil, err
 	}
-	var worktrees []listedWorktree
+	branches := map[string]bool{}
 	for _, line := range bytes.Split(listed, []byte("\n")) {
-		if raw, ok := bytes.CutPrefix(line, []byte("worktree ")); ok {
-			path, err := core.FromGitBytes(raw)
-			if err != nil {
-				return nil, err
-			}
-			worktrees = append(worktrees, listedWorktree{path: path})
-			continue
-		}
-		if len(worktrees) == 0 {
-			continue
-		}
-		worktree := &worktrees[len(worktrees)-1]
+		line = bytes.TrimSuffix(line, []byte("\r"))
 		if branch, ok := bytes.CutPrefix(line, []byte("branch refs/heads/")); ok {
-			name, err := gitDecodeUTF8(branch)
-			if err != nil {
-				return nil, fmt.Errorf("decode a worktree branch name: %w", err)
-			}
-			worktree.branch = &name
+			branches[string(branch)] = true
 		}
 	}
-	return worktrees, nil
+	return branches, nil
 }
 
 func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree *LinkedWorktreeSnapshot) ([]string, error) {
@@ -5084,7 +5066,7 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 	// The restore removed the registration of the worktree that was here
 	// (forgetMissingLinkedWorktrees), with any rebase or bisect it was in and
 	// the branch it held.
-	listed, err := listWorktrees(runner, repository)
+	checkedOut, err := worktreeBranches(runner, repository)
 	if err != nil {
 		return nil, err
 	}
@@ -5127,9 +5109,7 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		if err != nil {
 			return nil, err
 		}
-		heldElsewhere := len(operations) > 0 || slices.ContainsFunc(listed, func(entry listedWorktree) bool {
-			return entry.branch != nil && *entry.branch == branch
-		})
+		heldElsewhere := len(operations) > 0 || checkedOut[branch]
 		switch {
 		case heldElsewhere:
 			fallback = "the branch is checked out in another worktree"
