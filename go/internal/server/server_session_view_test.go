@@ -19,7 +19,8 @@ func (*childListBackend) ListSubagents(context.Context, string) ([]core.Subagent
 
 // Every route that looks up one session answers from the daemon's newest view
 // when the cached watch does not list the session yet (#3367): exactly as it
-// answers when the watch lists it, without reading the newest view on a hit.
+// answers when the watch lists it. Only configuration checks read the newest
+// view even on a hit (#3379).
 // A failed read of that view is a 503 with a fixed text, never "unknown
 // session", and a session neither view lists is unknown. The fake does not
 // advance the watch, so a route that re-reads the watch after the lookup
@@ -119,7 +120,9 @@ func TestASessionMissingFromTheCachedViewIsLookedUpInTheDaemonsNewestView(t *tes
 				server.options.browser.Views = func(*wiretypes.RuntimeCursor) (BrowserViews, error) {
 					switch mode {
 					case "control":
-						t.Error("read on cache hit")
+						if route.path != s+"/resume" && route.path != "/preflight/resume" && route.path != "/moves/prepare" {
+							t.Error("read on cache hit")
+						}
 					case "failed":
 						return BrowserViews{}, errors.New("private cause")
 					case "absent":
