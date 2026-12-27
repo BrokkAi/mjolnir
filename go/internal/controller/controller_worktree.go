@@ -802,6 +802,9 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		if reference, ok := cached.refs[branch]; ok {
 			return branch, reference, nil
 		}
+		if origin.Status == 0 && !core.FetchesBranch(cached.specs, "origin", branch) {
+			return "", "", unfetchableOriginBranch(branch)
+		}
 		return "", "", fmt.Errorf("selected branch %s is unavailable in the source repository", core.RustDebugString(branch))
 	}
 	if cached.head != "" {
@@ -836,6 +839,11 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		}
 		reference, ok := cached.refs[branch]
 		if !ok {
+			if !core.FetchesBranch(cached.specs, "origin", branch) {
+				return "", "", unfetchableOriginBranch(branch)
+			}
+			// The fetch above brings it, so origin changed its default
+			// branch since.
 			return "", "", fmt.Errorf("origin default branch %s is not in the source repository; fetch it before starting a session", core.RustDebugString(branch))
 		}
 		return branch, reference, nil
@@ -851,6 +859,14 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 		return "", "", fmt.Errorf("source checkout is detached; select a starting branch explicitly: %w", err)
 	}
 	return branch, "refs/heads/" + branch, nil
+}
+
+// unfetchableOriginBranch refuses to start from origin's branch, which the
+// source repository does not hold and which no fetch from origin brings into
+// it, so advice to fetch would not help (#2997).
+func unfetchableOriginBranch(branch string) error {
+	return core.RefusalPreconditionf("cannot start from origin's branch %[1]s: no fetch refspec of origin maps refs/heads/%[2]s, spelled in full, to a remote-tracking ref that no other remote writes, so fetching will not bring it. Run `git remote set-branches --add origin %[2]s` and remove any refspec that names %[2]s without refs/heads/, then fetch; or select a local branch to start from",
+		core.RustDebugString(branch), branch)
 }
 
 // sourceOriginBranches are the refs of a user's checkout that hold origin's
@@ -872,6 +888,9 @@ type sourceOriginBranches struct {
 	// head is the branch origin's cached HEAD shows (core.CachedRemoteHead)
 	// when tracked holds its target and its name is UTF-8 text, or empty.
 	head string
+	// specs are every remote's fetch refspecs, which decide whether a
+	// fetch from origin can bring a branch refs lacks.
+	specs map[string][]string
 }
 
 type sourceOriginRef struct {
@@ -895,7 +914,7 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 		return sourceOriginBranches{}, err
 	}
 	if len(specs["origin"]) == 0 {
-		return sourceOriginBranches{}, nil
+		return sourceOriginBranches{specs: specs}, nil
 	}
 	// A broken symref is left out, with a warning on standard error.
 	listCommand := managedGitCommand(core.SshTrafficClassControl, target, repository,
@@ -908,7 +927,7 @@ func readSourceOriginBranches(executor core.CommandExecutor, target core.Managed
 	if listed.Status != 0 {
 		return sourceOriginBranches{}, fmt.Errorf("read cached origin branches failed with status %d: %s", listed.Status, strings.TrimSpace(lossyText(listed.Stderr)))
 	}
-	branches := sourceOriginBranches{refs: map[string]string{}}
+	branches := sourceOriginBranches{refs: map[string]string{}, specs: specs}
 	for _, line := range strings.Split(string(listed.Stdout), "\n") {
 		fields := strings.Split(line, "\x00")
 		if len(fields) != 4 {

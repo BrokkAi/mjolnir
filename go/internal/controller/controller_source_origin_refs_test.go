@@ -73,11 +73,35 @@ var (
 )
 
 func managedCloneStartingCommit(repository string, selected *string) (string, string, error) {
-	branch, start, err := managedCloneStartingBranch(core.ProcessExecutor{}, core.ManagedWorktreeTargetLocal{}, repository, selected, core.FixedGithubToken(nil))
+	return managedCloneStartingCommitWith(core.ProcessExecutor{}, repository, selected)
+}
+
+func managedCloneStartingCommitWith(executor core.CommandExecutor, repository string, selected *string) (string, string, error) {
+	branch, start, err := managedCloneStartingBranch(executor, core.ManagedWorktreeTargetLocal{}, repository, selected, core.FixedGithubToken(nil))
 	if err != nil {
 		return "", "", err
 	}
 	return branch, store.TestGit(repository, []string{"rev-parse", "--verify", start + "^{commit}"}), nil
+}
+
+// beforePurposeExecutor runs before just ahead of the command with purpose.
+type beforePurposeExecutor struct {
+	core.ProcessExecutor
+	purpose string
+	before  func()
+}
+
+func (e beforePurposeExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if command.Purpose == e.purpose {
+		e.before()
+	}
+	return e.ProcessExecutor.Execute(command)
+}
+
+// unfetchable is the start of the refusal for a branch that no fetch from
+// origin brings into the source repository (#2997).
+func unfetchable(branch string) string {
+	return "cannot start from origin's branch \"" + branch + "\": no fetch refspec of origin maps refs/heads/" + branch + ", spelled in full,"
 }
 
 func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing.T) {
@@ -92,6 +116,9 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 		// longer has the branch.
 		held    string
 		refusal string
+		// movedDefault is a new branch origin makes its default after the
+		// session fetched and before it asks origin for its default.
+		movedDefault string
 	}{
 		{
 			// Git points origin/HEAD at refs/remotes/custom/master.
@@ -128,13 +155,13 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 		{
 			name:    "a namespace outside refs/remotes",
 			setup:   outsideRemotesOnly,
-			refusal: "origin default branch \"master\" is not in the source repository",
+			refusal: unfetchable("master"),
 		},
 		{
 			name:     "a selected branch in a namespace outside refs/remotes",
 			setup:    outsideRemotesOnly,
 			selected: ctlStr("feature"),
-			refusal:  "selected branch \"feature\" is unavailable in the source repository",
+			refusal:  unfetchable("feature"),
 		},
 		{
 			// A commit can move a local branch past origin's.
@@ -145,7 +172,7 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 				{"config", "--replace-all", "remote.origin.fetch", "+refs/heads/feature:refs/remotes/origin/feature"},
 				{"config", "--add", "remote.origin.fetch", "+refs/heads/master:refs/heads/upstream"},
 			},
-			refusal: "origin default branch \"master\" is not in the source repository",
+			refusal: unfetchable("master"),
 		},
 		{
 			// A refspec added later keeps an older ref of branch gone,
@@ -166,7 +193,57 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 			name:     "a selected branch of a remote named origin/fork",
 			setup:    forkUnderOrigin,
 			selected: ctlStr("fork/master"),
-			refusal:  "selected branch \"fork/master\" is unavailable in the source repository",
+			refusal:  unfetchable("fork/master"),
+		},
+		{
+			// The clone's refspec names feature only.
+			name:    "origin's default branch in a single-branch clone of another",
+			clone:   []string{"--single-branch", "--branch", "feature"},
+			refusal: unfetchable("master"),
+		},
+		{
+			name:     "a hand-made ref of a branch a single-branch clone leaves out",
+			clone:    []string{"--single-branch"},
+			setup:    [][]string{{"update-ref", "refs/remotes/origin/feature", "HEAD"}},
+			selected: ctlStr("feature"),
+			refusal:  unfetchable("feature"),
+		},
+		{
+			name:     "a local branch of a branch a single-branch clone leaves out",
+			clone:    []string{"--single-branch"},
+			setup:    [][]string{{"branch", "feature"}},
+			selected: ctlStr("feature"),
+			branch:   "feature",
+			held:     "refs/heads/feature",
+		},
+		{
+			// Git may fetch tag master into it.
+			name: "a shorthand fetch refspec",
+			setup: [][]string{
+				{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"},
+				{"config", "--replace-all", "remote.origin.fetch", "+master:refs/remotes/origin/master"},
+			},
+			refusal: unfetchable("master"),
+		},
+		{
+			name: "a shorthand fetch refspec under heads/",
+			setup: [][]string{
+				{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"},
+				{"config", "--replace-all", "remote.origin.fetch", "heads/master:refs/remotes/origin/master"},
+			},
+			refusal: unfetchable("master"),
+		},
+		{
+			name:     "a selected branch origin does not have",
+			selected: ctlStr("missing"),
+			refusal:  "selected branch \"missing\" is unavailable in the source repository",
+		},
+		{
+			// Fetching again brings it.
+			name:         "origin's default branch moved after the fetch",
+			setup:        [][]string{{"symbolic-ref", "--delete", "refs/remotes/origin/HEAD"}},
+			movedDefault: "moved",
+			refusal:      "origin default branch \"moved\" is not in the source repository; fetch it before starting a session",
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -174,7 +251,15 @@ func TestManagedCloneStartsFromOriginsBranchWhereOriginsRefspecsPutIt(t *testing
 			// The starting commit is origin's, fetched as the session starts.
 			store.TestGit(upstream, append(sourceOriginIdentity, "commit", "-q", "--allow-empty", "-m", "later"))
 			store.TestGit(upstream, []string{"update-ref", "refs/heads/feature", "HEAD"})
-			branch, commit, err := managedCloneStartingCommit(source, test.selected)
+			var executor core.CommandExecutor = core.ProcessExecutor{}
+			if test.movedDefault != "" {
+				executor = beforePurposeExecutor{purpose: "resolve remote default branch", before: func() {
+					store.TestGit(upstream, []string{"branch", test.movedDefault})
+					store.TestGit(upstream, []string{"symbolic-ref", "HEAD", "refs/heads/" + test.movedDefault})
+				}}
+				t.Cleanup(func() { store.TestGit(upstream, []string{"symbolic-ref", "HEAD", "refs/heads/master"}) })
+			}
+			branch, commit, err := managedCloneStartingCommitWith(executor, source, test.selected)
 			if test.refusal != "" {
 				requireErrorContains(t, err, test.refusal)
 				return

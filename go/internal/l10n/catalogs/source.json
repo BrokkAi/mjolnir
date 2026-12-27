@@ -23297,6 +23297,11 @@
         "internal/controller/controller_worker_restart.go"
       ]
     },
+    "cannot start from origin's branch %[1]s: no fetch refspec of origin maps refs/heads/%[2]s, spelled in full, to a remote-tracking ref that no other remote writes, so fetching will not bring it. Run `git remote set-branches --add origin %[2]s` and remove any refspec that names %[2]s without refs/heads/, then fetch; or select a local branch to start from": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "cannot suspend atomically: worker predates atomic suspend refusal; restart or upgrade the worker, or pass --interrupt": {
       "in": [
         "internal/sessionruntime/session_manager_actor.go"
