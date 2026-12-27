@@ -952,8 +952,19 @@ func (v *TargetStorageView) FullFor(paths []string) *FilesystemView {
 	return nil
 }
 
+// failedWriteDetail is the raw error of the write that failed for lack of space
+// on filesystem, or the connection's unattributed one. It is command output
+// with host paths, so only the daemon log and `mj trace` show it.
+func (v *TargetStorageView) failedWriteDetail(filesystem *FilesystemView) *string {
+	if filesystem != nil && filesystem.NoSpaceDetail != nil {
+		return filesystem.NoSpaceDetail
+	}
+	return v.UnattributedNoSpace
+}
+
 // Explanation reads "precision-3260 has 0 B free on /home (the filesystem
-// reserves 24.69 GB more for root)".
+// reserves 24.69 GB more for root)". A full filesystem with room left says a
+// write there failed for lack of space, without the write's raw error.
 func (v *TargetStorageView) Explanation(filesystem *FilesystemView) string {
 	text := fmt.Sprintf("%s has %s free on %s", v.Host, FormatBytes(filesystem.AvailableBytes), filesystem.Mount)
 	if filesystem.QuotaLimited {
@@ -962,14 +973,8 @@ func (v *TargetStorageView) Explanation(filesystem *FilesystemView) string {
 	if filesystem.ReservedBytes >= WriteReserveBytes {
 		text += fmt.Sprintf(" (the filesystem reserves %s more for root)", FormatBytes(filesystem.ReservedBytes))
 	}
-	if filesystem.Condition == StorageConditionFull && filesystem.AvailableBytes >= WriteReserveBytes {
-		detail := filesystem.NoSpaceDetail
-		if detail == nil {
-			detail = v.UnattributedNoSpace
-		}
-		if detail != nil {
-			text += "; a write failed: " + *detail
-		}
+	if filesystem.Condition == StorageConditionFull && filesystem.AvailableBytes >= WriteReserveBytes && v.failedWriteDetail(filesystem) != nil {
+		text += "; a write there failed for lack of space"
 	}
 	return text
 }
@@ -1036,7 +1041,7 @@ func (v *TargetStorageView) unattributedExplanation() (string, bool) {
 	if v.UnattributedNoSpace == nil {
 		return "", false
 	}
-	return v.Host + " ran out of disk space: " + *v.UnattributedNoSpace, true
+	return v.Host + " ran out of disk space: a write failed for lack of space", true
 }
 
 // RefuseWrite is the refusal for a write of bytes (zero when the size is
@@ -1048,9 +1053,8 @@ func (v *TargetStorageView) unattributedExplanation() (string, bool) {
 // failed write, whose error is raw command output with host paths. They name no
 // amount to free: the check is an estimate (a write of unknown size counts as
 // none, an archive is checked without what it unpacks), so no amount it gives
-// is sure to be enough. The wrapped
-// cause says all of it (what, the mount, the root reserve, the failed write)
-// for the daemon log and `mj trace`.
+// is sure to be enough. The wrapped cause includes the operation, mount,
+// root reserve and raw failed write for the daemon log and `mj trace`.
 func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) (Refusal, bool) {
 	needed := bytes + WriteReserveBytes
 	if needed < bytes {
@@ -1059,7 +1063,8 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 	var explanation string
 	var words l10n.Message
 	local := v.onDaemonHost()
-	if filesystem := v.FilesystemFor(path); filesystem != nil {
+	filesystem := v.FilesystemFor(path)
+	if filesystem != nil {
 		if filesystem.Condition != StorageConditionFull && filesystem.AvailableBytes >= needed {
 			return Refusal{}, false
 		}
@@ -1089,6 +1094,9 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 	size := ""
 	if bytes > 0 {
 		size = fmt.Sprintf(" (%s)", FormatBytes(bytes))
+	}
+	if raw := v.failedWriteDetail(filesystem); raw != nil {
+		explanation += "; the write that failed: " + *raw
 	}
 	detail := fmt.Errorf("cannot %s%s: %s; Mjolnir keeps %s free for running sessions", what, size, explanation, FormatBytes(WriteReserveBytes))
 	refusal := RefusalPreconditionMsg(words)
@@ -1149,7 +1157,7 @@ func StorageViewFor(views []TargetStorageView, host, connection string) *TargetS
 //
 // Per mount the merge keeps the reading with the worst condition, then less
 // room, then the quota-limited one on a tie, and carries a connection's unattributed
-// hold into the filesystem it made full so Explanation still names it.
+// hold into the filesystem it made full so Explanation can report the failure.
 func HostStorageViews(views []TargetStorageView, hosts []string) []*TargetStorageView {
 	var order []string
 	byHost := map[string][]*TargetStorageView{}

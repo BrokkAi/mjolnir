@@ -180,7 +180,7 @@ func TestAStorageRefusalSaysWhyWithoutAnAmountToFree(t *testing.T) {
 // it is.
 func TestALocalStorageRefusalNamesTheComputerThatRunsMjolnir(t *testing.T) {
 	sampled := uint64(1)
-	failed := "write failed: No space left on device"
+	failed := `scp: write remote "/home/alice/Projects/app/.mj/clones/abc/x": No space left on device`
 	for _, c := range []struct {
 		name         string
 		space        FilesystemSpace
@@ -199,6 +199,18 @@ func TestALocalStorageRefusalNamesTheComputerThatRunsMjolnir(t *testing.T) {
 			refusal, refused := view.RefuseWrite("/tmp/upload", 0, "upload")
 			if !refused {
 				t.Fatalf("%s through %q: the write was allowed", c.name, connection)
+			}
+			if c.noSpace != nil || c.unattributed != nil {
+				paths := SessionStoragePaths{Host: view.Host, Connection: connection, WorkerRoot: "/tmp/upload"}
+				problem, _ := paths.ProblemIn([]TargetStorageView{view})
+				for _, text := range []string{view.Explanation(&view.Filesystems[0]), problem} {
+					if !strings.Contains(text, "failed for lack of space") || strings.Contains(text, "/home/alice") || strings.Contains(text, "scp:") {
+						t.Errorf("%s: unsafe or missing write explanation %q", c.name, text)
+					}
+				}
+				if cause := refusal.Unwrap(); cause == nil || !strings.Contains(cause.Error(), failed) {
+					t.Errorf("%s: missing failed write in cause %v", c.name, cause)
+				}
 			}
 			words := strings.ToLower(refusal.Sentence().English())
 			daemon := strings.Contains(words, "the computer that runs mjolnir")
