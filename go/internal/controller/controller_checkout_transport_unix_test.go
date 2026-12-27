@@ -217,3 +217,19 @@ func TestWorkspacePublicationReadsIdentityAndRefsFromOneConfiguration(t *testing
 		})
 	}
 }
+
+// An upload-pack that the checkout's SSH command runs on this machine reads
+// its own repository's settings and the user's, as without the copy of the
+// checkout's configuration the check reads (#3190), and not the
+// checkout's: a rule there that hides every branch from clients must not
+// hide the published commit.
+func TestWorkspacePublicationLeavesTheCheckoutsSettingsOutOfALocalUploadPack(t *testing.T) {
+	checkout, accepted, head, _ := transportOnlyCheckout(t, "local")
+	store.TestGit(checkout, []string{"config", "uploadpack.hideRefs", "refs/heads"})
+	project := core.ProjectBundleSnapshot{
+		Bundle:         core.ProjectBundle{Repositories: []core.ProjectRepository{{ID: "app", Local: &checkout}}},
+		NetworkSources: map[string]core.NetworkGitSource{"app": {FetchURL: accepted}},
+	}
+	evidence := map[string][]publicationEvidence{"app": {{origin: accepted, heads: []string{head}}}}
+	requireNoError(t, checkWorkspacePublication(core.ProcessExecutor{}, &project, evidence))
+}

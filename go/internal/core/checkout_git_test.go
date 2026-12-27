@@ -16,7 +16,9 @@ import (
 // setting without a value and an empty one that resets a list, but not the
 // checkout's settings that Git takes only from protected configuration. A
 // command run with the source reads only the copy, so editing a file Git
-// read changes nothing it sees, and the remote still resolves where it did.
+// read changes nothing it sees, and the remote still resolves where it did;
+// a setting on its command line still wins, and Mjolnir still finds the
+// checkout's SSH command.
 func TestReadCheckoutSourceFreezesTheConfigurationGitReads(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -59,7 +61,6 @@ func TestReadCheckoutSourceFreezesTheConfigurationGitReads(t *testing.T) {
 		}
 	}
 	write(global, "[include]\n\tpath = global.inc\n"+
-		"[includeIf \"onbranch:**\"]\n\tpath = "+slash+"/branch.inc\n"+
 		"[http]\n\tsslVerify\n"+
 		"[credential]\n\thelper = a\n\thelper =\n\thelper = \"b \\\"quoted\\\" \\\\ back\"\n")
 	write(filepath.Join(root, "global.inc"), "[url \"fakehost:"+slash+"/\"]\n\tinsteadOf = fakehost:\n"+
@@ -68,16 +69,25 @@ func TestReadCheckoutSourceFreezesTheConfigurationGitReads(t *testing.T) {
 	write(filepath.Join(root, "command.inc"), "[core]\n\taskPass = from-command-scope\n")
 	local := filepath.Join(main, ".git", "config")
 	appendTo(local, "[remote \"origin\"]\n\turl = fakehost:remote.git\n"+
+		"[includeIf \"onbranch:**\"]\n\tpath = "+slash+"/branch.inc\n"+
+		"[mj]\n\tprecedence = checkout\n"+
 		"[trace2]\n\teventTarget = "+slash+"/trace\n"+
 		"[safe]\n\tdirectory = *\n"+
 		"[x \"sub \\\"q\\\" \\\\ .dots\"]\n\tvalue = \"line\\none\\ttab\r cr \xff  end \"\n")
 
+	// Each setting the copy should hold, in Git's order, after the scope Git
+	// reads it in from the copy: the system's and the user's as the user's,
+	// the others as the environment's.
 	settings := func(entries []configEntry) []string {
 		var kept []string
 		for _, entry := range entries {
 			if !strings.HasPrefix(entry.setting, "include.") && !strings.HasPrefix(entry.setting, "includeif.") &&
 				(!strings.HasPrefix(entry.setting, "trace2.") && !strings.HasPrefix(entry.setting, "safe.") || entry.scope != "local") {
-				kept = append(kept, entry.setting)
+				scope := "command"
+				if entry.scope == "system" || entry.scope == "global" {
+					scope = "global"
+				}
+				kept = append(kept, scope+"\x00"+entry.setting)
 			}
 		}
 		return kept
@@ -91,12 +101,13 @@ func TestReadCheckoutSourceFreezesTheConfigurationGitReads(t *testing.T) {
 	// copy, which Git reads as the user's configuration.
 	for _, setting := range []string{"trace2.eventtarget\n" + slash + "/trace", "safe.directory\n*"} {
 		read := slices.ContainsFunc(live, func(entry configEntry) bool { return entry.scope == "local" && entry.setting == setting })
-		if !read || slices.Contains(want, setting) {
+		if !read || slices.Contains(want, "command\x00"+setting) {
 			t.Fatalf("the checkout's %q: read %v, kept %v", setting, live, want)
 		}
 	}
-	for _, setting := range []string{"http.sslverify", "credential.helper\n", "core.sshcommand\nssh -i .git/key", "core.askpass\nfrom-command-scope",
-		"count.value\nfrom the environment", "x.sub \"q\" \\ .dots.value\nline\none\ttab\r cr \xff  end "} {
+	for _, setting := range []string{"global\x00http.sslverify", "global\x00credential.helper\n", "command\x00core.sshcommand\nssh -i .git/key",
+		"command\x00core.askpass\nfrom-command-scope", "command\x00count.value\nfrom the environment",
+		"command\x00x.sub \"q\" \\ .dots.value\nline\none\ttab\r cr \xff  end "} {
 		if !slices.Contains(want, setting) {
 			t.Fatalf("the fixture's configuration lacks %q: %q", setting, want)
 		}
@@ -106,8 +117,8 @@ func TestReadCheckoutSourceFreezesTheConfigurationGitReads(t *testing.T) {
 	if err != nil || source.Address != "origin" {
 		t.Fatalf("ReadCheckoutSource = %+v, %v; want the remote origin", source, err)
 	}
-	// Each setting the copy holds, in Git's order, and that Git read it from
-	// the copy alone.
+	// Each setting the copy holds, in Git's order, after the scope Git read
+	// it in; Git read it from the copy alone.
 	frozen := func() []string {
 		t.Helper()
 		command := source.Git("config", "--list", "--show-scope", "--show-origin", "-z")
@@ -118,15 +129,29 @@ func TestReadCheckoutSourceFreezesTheConfigurationGitReads(t *testing.T) {
 		fields := strings.Split(string(output.Stdout), "\x00")
 		var kept []string
 		for index := 0; index+3 < len(fields); index += 3 {
-			if fields[index] != "global" || filepath.Base(filepath.FromSlash(fields[index+1])) != "frozen.gitconfig" {
+			if fields[index] == "command" && fields[index+1] == "command line:" && fields[index+2] == "include.path\n"+source.Env["GIT_CONFIG_VALUE_0"] {
+				continue
+			}
+			file := map[string]string{"global": "global.gitconfig", "command": "checkout.gitconfig"}[fields[index]]
+			if file == "" || filepath.Base(filepath.FromSlash(fields[index+1])) != file {
 				t.Fatalf("frozen Git read %q in %s scope from %s", fields[index+2], fields[index], fields[index+1])
 			}
-			kept = append(kept, fields[index+2])
+			kept = append(kept, fields[index]+"\x00"+fields[index+2])
 		}
 		return kept
 	}
 	if got := frozen(); !slices.Equal(got, want) {
 		t.Fatalf("frozen settings:\n%q\nwant the checkout's:\n%q", got, want)
+	}
+	// A setting on the command line still wins over the checkout's, and
+	// Mjolnir still finds the checkout's SSH command.
+	precedence := source.Git("-c", "mj.precedence=command line", "config", "--get", "mj.precedence")
+	if output, err := (ProcessExecutor{}).Execute(&precedence); err != nil || strings.TrimSpace(string(output.Stdout)) != "command line" {
+		t.Fatalf("-c mj.precedence: %v %q %s", err, output.Stdout, output.Stderr)
+	}
+	lookup := source.Git("ls-remote", "--", source.Address)
+	if configured, err := gitSSHCommandConfigured(&lookup, ProcessExecutor{}.Execute); err != nil || !configured {
+		t.Fatalf("the checkout's core.sshCommand: configured %v, %v", configured, err)
 	}
 	resolve := func() string {
 		t.Helper()

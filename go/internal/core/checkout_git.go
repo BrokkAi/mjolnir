@@ -58,7 +58,7 @@ func (source CheckoutSource) Git(args ...string) CommandSpec {
 // have to agree, such as a check of where Git sends the source and the
 // listing that trusts that check, could read two versions of a file that
 // is edited in between (#3190). The source is therefore frozen: Git reads
-// the configuration once, into a file in dir, a private directory Mjolnir
+// the configuration once, into files in dir, a private directory Mjolnir
 // owns and the caller removes, in place of any copy an earlier call left
 // there. Every Git process a command run with the source starts, and every
 // helper Git runs, reads that copy alone. The copy can hold credentials.
@@ -66,17 +66,24 @@ func (source CheckoutSource) Git(args ...string) CommandSpec {
 // The copy holds every setting `git config --list` reads, in Git's order,
 // without include directives: Git lists the settings of each file it
 // includes after it has tested the file's includeIf condition in the
-// checkout. The settings Git takes from its environment are in the copy
-// too, so the commands do not take them again. Git reads the copy as the
-// user's configuration and dir as its repository, which it is not, so Git
-// reads no repository's configuration and runs as it does outside a
-// repository, in the worktree root as before. Git never takes some
-// settings from a repository (protectedGitConfig: trace2.*, safe.* and
-// uploadpack.packObjectsHook), so the copy leaves the checkout's out. A
-// remote that only a file under .git/remotes or .git/branches defines is
-// not in the copy, so Git cannot reach it by name. The remote is chosen
-// before the configuration is read; a command that depends on where Git
-// sends the source asks Git with the frozen source.
+// checkout. The system's and the user's settings are one file that Git
+// reads as the user's configuration. The checkout's settings, and those Git
+// takes from its environment, are another that the environment includes, so
+// the commands do not take the environment's settings again and Git reads
+// them in the same order. Git leaves the environment's settings out when it
+// starts the other side of a transport, so an upload-pack that runs on this
+// machine reads the user's configuration and its own, as it does without
+// the copy, and not the checkout's, such as an uploadpack.hideRefs rule.
+// Git reads dir as its repository, which it is not, so it reads no
+// repository's configuration and runs as it does outside a repository, in
+// the worktree root as before. Git never takes some settings from a
+// repository (protectedGitConfig: trace2.*, safe.* and
+// uploadpack.packObjectsHook), and the environment's settings are protected
+// as the user's are, so the copy leaves the checkout's out. A remote that
+// only a file under .git/remotes or .git/branches defines is not in the
+// copy, so Git cannot reach it by name. The remote is chosen before the
+// configuration is read; a command that depends on where Git sends the
+// source asks Git with the frozen source.
 func ReadCheckoutSource(executor CommandExecutor, path, fetchURL, dir string) (CheckoutSource, error) {
 	source, err := liveCheckoutSource(executor, path, fetchURL)
 	if err != nil {
@@ -92,13 +99,24 @@ func ReadCheckoutSource(executor CommandExecutor, path, fetchURL, dir string) (C
 	if err != nil {
 		return CheckoutSource{}, err
 	}
-	file := filepath.Join(dir, "frozen.gitconfig")
-	if err := os.WriteFile(file, frozenGitConfig(entries), 0o600); err != nil {
+	// Git reads an include from the environment only by an absolute path.
+	if dir, err = filepath.Abs(dir); err != nil {
+		return CheckoutSource{}, err
+	}
+	user, checkout := filepath.Join(dir, "global.gitconfig"), filepath.Join(dir, "checkout.gitconfig")
+	users := func(entry configEntry) bool { return entry.scope == "system" || entry.scope == "global" }
+	if err := os.WriteFile(user, frozenGitConfig(slices.DeleteFunc(slices.Clone(entries), func(entry configEntry) bool { return !users(entry) })), 0o600); err != nil {
+		return CheckoutSource{}, err
+	}
+	if err := os.WriteFile(checkout, frozenGitConfig(slices.DeleteFunc(entries, users)), 0o600); err != nil {
 		return CheckoutSource{}, err
 	}
 	source.Args = frozen
-	source.Env = map[string]string{"GIT_CONFIG_GLOBAL": file, "GIT_CONFIG_NOSYSTEM": "1"}
-	source.EnvRemove = []string{"GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"}
+	source.Env = map[string]string{
+		"GIT_CONFIG_GLOBAL": user, "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "include.path", "GIT_CONFIG_VALUE_0": filepath.ToSlash(checkout),
+	}
+	source.EnvRemove = []string{"GIT_CONFIG", "GIT_CONFIG_PARAMETERS"}
 	return source, nil
 }
 
