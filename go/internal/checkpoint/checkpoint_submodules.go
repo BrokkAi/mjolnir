@@ -368,7 +368,9 @@ func (s *repositoryStops) refusal(checkout string, paths []string, comparison []
 // ignore setting and .gitmodules before it starts nested there, so the
 // limited comparison must also show, in its trace (failedInSubmodule), that
 // it stopped because nested failed. A submodule whose metadata Git cannot
-// read is not asked: any stop of its limited comparison is taken as its.
+// read is not asked: any stop of its limited comparison is taken as its,
+// even one at its ignore setting when Git refuses only metadata that the
+// status it would start there reads, such as the index (#3394).
 func (s *repositoryStops) at(checkout string, paths []string, comparison []string) (*unreadableCheckoutError, error) {
 	if s.nested != nil {
 		canonical, err := core.Canonicalize(checkout)
@@ -496,9 +498,13 @@ func (s *repositoryStops) at(checkout string, paths []string, comparison []strin
 // GIT_TRACE2_EVENT=1, shows that the status itself, not a command it ran,
 // started a command in the folder link, as it starts the status of a
 // submodule, and that the command failed. The status writes its first event
-// before it starts any. A path Git's trace does not give as it is matches
-// nothing.
+// before it starts any. Git writes the folder's bytes as they are, and the
+// JSON decoder replaces each byte that is not UTF-8 with U+FFFD, as a
+// conversion to runes does, so link is compared in that form. Two folders
+// can then look alike, but a status limited to one gitlink starts a command
+// in that one only.
 func failedInSubmodule(stderr []byte, link string) bool {
+	traced := string([]rune(link))
 	var top string
 	started := map[int]bool{}
 	for line := range bytes.SplitSeq(stderr, []byte("\n")) {
@@ -520,7 +526,7 @@ func failedInSubmodule(stderr []byte, link string) bool {
 		}
 		switch event.Event {
 		case "child_start":
-			started[*event.ChildID] = event.Cd == link
+			started[*event.ChildID] = event.Cd == traced
 		case "child_exit":
 			if started[*event.ChildID] && event.Code != 0 {
 				return true
