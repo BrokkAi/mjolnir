@@ -801,7 +801,7 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		return nil, err
 	}
 	initialURL := *found
-	trackingCommand := gitCommand(path, []string{"config", "--get-regexp", `^branch\..*\.remote$`}).
+	trackingCommand := gitCommand(path, []string{"config", "--null", "--get-regexp", `^branch\..*\.remote$`}).
 		WithPurpose("read project branch remotes")
 	tracking, err := executor.Execute(&trackingCommand)
 	if err != nil {
@@ -816,9 +816,11 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 	}
 	// Avoid a network probe when every possible branch selects the same
 	// remote. This also makes ordinary directory discovery work offline.
+	// Each entry is `key\nvalue\0`, and the value is the remote name as
+	// set, so a name holding Unicode whitespace is compared whole.
 	divergent := false
-	for _, line := range rustLines(trackingText) {
-		if fields := strings.Fields(line); len(fields) > 1 && fields[1] != initial {
+	for _, entry := range strings.Split(strings.TrimSuffix(trackingText, "\x00"), "\x00") {
+		if _, value, ok := strings.Cut(entry, "\n"); ok && value != initial {
 			divergent = true
 			break
 		}
@@ -1500,8 +1502,9 @@ func gitConfig(path string, key string, executor CommandExecutor) (*string, erro
 		if err != nil {
 			return nil, err
 		}
-		// Only ASCII whitespace: a remote name can end in a no-break space.
-		value := strings.Trim(text, asciiWhitespace)
+		// Only Git's line end: ensureRemoteName refuses a remote name that
+		// holds whitespace instead of reading a trimmed one.
+		value := strings.TrimSuffix(text, "\n")
 		return &value, nil
 	case 1:
 		return nil, nil
@@ -1535,16 +1538,20 @@ func fetchRefspecsByRemote(path string, executor CommandExecutor) (map[string][]
 const asciiWhitespace = " \t\n\v\f\r"
 
 // remoteNames reads the output of `git remote`, which prints each name as
-// its config section spells it. Git refuses to create a name that holds
-// ASCII whitespace but lists one from a hand-written section, and a trimmed
-// name would be another remote. The refusal does not repeat the name, which
-// cannot be shown on one line or pasted into a command unquoted.
+// its config section spells it, one per line. Git refuses to create a name
+// that holds ASCII whitespace, a carriage return included, but lists one
+// from a hand-written section, and a trimmed name would be another remote.
+// The refusal does not repeat the name, which cannot be shown on one line
+// or pasted into a command unquoted.
 func remoteNames(output []byte) ([]string, error) {
 	text, err := decodeUTF8(output, "decode Git remote names")
 	if err != nil {
 		return nil, err
 	}
-	names := rustLines(text)
+	if text == "" {
+		return nil, nil
+	}
+	names := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	for _, name := range names {
 		if strings.ContainsAny(name, asciiWhitespace) {
 			return nil, RefusalUnusablef("A remote of the project's Git repository has a name that contains whitespace, which Git does not accept for a new remote. `git remote` lists the names. Rename that remote, for example `git remote rename \"<name>\" <new-name>`.").

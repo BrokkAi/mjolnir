@@ -657,12 +657,29 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 	identify := func(path string) error { _, err := IdentityFetchURL(path, ProcessExecutor{}); return err }
 	origin := func(path string) error { _, err := ResolveRepositoryOrigin(path, ProcessExecutor{}); return err }
 	everyReader := map[string]func(string) error{"resolve": resolve, "discover": discover, "identify": identify, "origin": origin}
+	// Written as bytes: Windows passes Git arguments as UTF-16, which can
+	// change them.
+	appendConfig := func(t *testing.T, path, text string) {
+		t.Helper()
+		config, err := os.OpenFile(filepath.Join(path, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = config.WriteString(text)
+		if closeErr := config.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	// The default branch is main, read from the cached origin/HEAD, so no
 	// remote is asked.
 	defaultBranch := [][]string{{"remote", "add", "origin", network}, {"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"}}
 	for _, test := range []struct {
 		name    string
 		setup   [][]string
+		config  string
 		read    map[string]func(string) error
 		setting string
 	}{
@@ -706,13 +723,19 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 			name:    "a remote name with a space",
 			setup:   [][]string{{"config", "remote.private copy.url", network}},
 			read:    everyReader,
-			setting: "git remote rename",
+			setting: "contains whitespace",
 		},
 		{
 			name:    "a remote name that is only whitespace",
 			setup:   [][]string{{"config", "remote. .url", network}},
 			read:    everyReader,
-			setting: "git remote rename",
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a remote name that ends in a carriage return",
+			config:  "[remote \"copy\r\"]\n\turl = " + network + "\n",
+			read:    everyReader,
+			setting: "contains whitespace",
 		},
 	} {
 		for name, read := range test.read {
@@ -720,6 +743,9 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 				path := initializedTestRepository(t)
 				for _, args := range test.setup {
 					runTestGit(t, path, args...)
+				}
+				if test.config != "" {
+					appendConfig(t, path, test.config)
 				}
 				err := read(path)
 				refusal, ok := RefusalOf(err)
@@ -732,38 +758,33 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 			})
 		}
 	}
-	// Written as bytes: Windows passes Git arguments as UTF-16, which can
-	// change them.
-	appendConfig := func(t *testing.T, path, text string) {
-		t.Helper()
-		config, err := os.OpenFile(filepath.Join(path, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = config.WriteString(text)
-		if closeErr := config.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
+	// Each name is a remote of its own, and every reader takes it whole.
+	for _, mirror := range []string{"origin\u00a0", "origin\u00a0copy"} {
+		t.Run(fmt.Sprintf("a remote named %q", mirror), func(t *testing.T) {
+			const mirrorURL = "https://github.com/acme/mirror.git"
+			path := initializedTestRepository(t)
+			for _, args := range defaultBranch {
+				runTestGit(t, path, args...)
+			}
+			appendConfig(t, path, "[remote \""+mirror+"\"]\n\turl = "+mirrorURL+"\n")
+			if source, err := ResolveRepositoryOrigin(path, ProcessExecutor{}); err != nil || source.FetchURL != network {
+				t.Fatalf("origin: %+v, %v", source, err)
+			}
+			if source, err := ResolveLocalRepository(path, ProcessExecutor{}); err != nil || source.Remote != "origin" {
+				t.Fatalf("resolve: %+v, %v", source, err)
+			}
+			if url, err := IdentityFetchURL(path, ProcessExecutor{}); err != nil || url == nil || *url != network {
+				t.Fatalf("identify: %v, %v", url, err)
+			}
+			appendConfig(t, path, "[branch \"main\"]\n\tremote = "+mirror+"\n")
+			if source, err := ResolveLocalRepository(path, ProcessExecutor{}); err != nil || source.Remote != mirror || source.Network.FetchURL != mirrorURL {
+				t.Fatalf("resolve tracking: %+v, %v", source, err)
+			}
+			if url, err := IdentityFetchURL(path, ProcessExecutor{}); err != nil || url == nil || *url != mirrorURL {
+				t.Fatalf("identify tracking: %v, %v", url, err)
+			}
+		})
 	}
-	t.Run("a remote name with a no-break space", func(t *testing.T) {
-		const mirror, mirrorURL = "mirror\u00a0", "https://github.com/acme/mirror.git"
-		path := initializedTestRepository(t)
-		runTestGit(t, path, "remote", "add", "origin", network)
-		appendConfig(t, path, "[remote \""+mirror+"\"]\n\turl = "+mirrorURL+"\n")
-		if source, err := ResolveRepositoryOrigin(path, ProcessExecutor{}); err != nil || source.FetchURL != network {
-			t.Fatalf("origin: %+v, %v", source, err)
-		}
-		if source, err := ResolveLocalRepository(path, ProcessExecutor{}); err != nil || source.Remote != "origin" {
-			t.Fatalf("resolve: %+v, %v", source, err)
-		}
-		appendConfig(t, path, "[branch \"main\"]\n\tremote = "+mirror+"\n")
-		if source, err := ResolveLocalRepository(path, ProcessExecutor{}); err != nil || source.Remote != mirror || source.Network.FetchURL != mirrorURL {
-			t.Fatalf("resolve tracking %q: %+v, %v", mirror, source, err)
-		}
-	})
 	t.Run("a URL that is not UTF-8", func(t *testing.T) {
 		path := initializedTestRepository(t)
 		appendConfig(t, path, "[remote \"origin\"]\n\turl = https://github.com/acme/\xff.git\n")
