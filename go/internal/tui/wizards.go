@@ -304,6 +304,7 @@ type profileSelectionNotice struct {
 // ProviderProfileSelectionRequest: the provider and optional ids.
 func providerSelectionRequestsEqual(a, b *client.ProviderProfileSelectionRequest) bool {
 	return a.BundleID == b.BundleID && drawSettingsOf(a).equal(drawSettingsOf(b)) && a.Provider == b.Provider &&
+		a.NoGithubCredentials == b.NoGithubCredentials &&
 		wizardOptionalStringsEqual(a.ProfileID, b.ProfileID) &&
 		wizardOptionalStringsEqual(a.TargetTemplateID, b.TargetTemplateID) &&
 		wizardOptionalStringsEqual(a.MoveSessionID, b.MoveSessionID)

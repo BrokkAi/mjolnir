@@ -416,11 +416,11 @@ func validateAction(action ControllerAction, snapshot *ViewerSnapshot) error {
 // The controller snapshot is republished asynchronously, so it still lists the
 // previous model's choices for a few seconds after a model change. Validating
 // a dependent selector against it refuses an effort the new model does offer.
-func liveSessionConfigOptions(ctx context.Context, state *serverState, sessionID string, harness core.HarnessKind) (options []ViewerConfigOption, policyKeys []string, ok bool) {
+func liveSessionConfigOptions(ctx context.Context, state *serverState, session *ViewerSession, harness core.HarnessKind) (options []ViewerConfigOption, policyKeys []string, ok bool) {
 	if state.subagent == nil {
 		return nil, nil, false
 	}
-	handle, err := state.subagent.SessionHandle(ctx, sessionID)
+	handle, err := state.subagent.SessionHandle(ctx, session.ID)
 	if err != nil || handle == nil {
 		return nil, nil, false
 	}
@@ -433,7 +433,7 @@ func liveSessionConfigOptions(ctx context.Context, state *serverState, sessionID
 	// An empty list is the absence of an answer, not an agent that offers
 	// nothing, so it must not become the authority the request is refused by.
 	owned := []string{}
-	if session := state.snapshotRx.Borrow().Sessions.Rows.GetShared(sessionID); session != nil && session.ExecutionEnforcement != nil {
+	if session.ExecutionEnforcement != nil {
 		owned = session.ExecutionEnforcement.OwnedConfigKeys(operational.ConfigOptions)
 	}
 	if len(options) == 0 {
@@ -450,55 +450,52 @@ const policyOwnedSetting = "The target's permission policy sets this setting. Us
 // matters.
 //
 // Only SetConfig depends on choices the session can change mid-flight, so only
-// it pays for the extra lookup; everything else validates against the
-// snapshot exactly as before. A New validates against the daemon's newest
+// it pays for the extra lookup. A New validates against the daemon's newest
 // view, because it can name a bundle the daemon saved just before (a project
-// directory becomes a bundle in startSession); the other actions keep the
-// watch, so a failed capture cannot refuse a Destroy or a Suspend.
+// directory becomes a bundle in startSession). The other actions validate
+// against the watch and read the newest view only for a session the watch
+// does not list yet (decideOnView), so a failed capture refuses only those.
 func validateActionLive(ctx context.Context, state *serverState, action ControllerAction) error {
-	var snapshot *ViewerSnapshot
+	decide := func(snapshot *ViewerSnapshot) error {
+		var live []ViewerConfigOption
+		if setConfig, ok := action.(ControllerActionSetConfig); ok {
+			if session := snapshot.Sessions.Rows.GetShared(setConfig.SessionID); session != nil {
+				if harness, err := core.ParseHarnessKind(session.HarnessKind); err == nil {
+					var owned []string
+					var answered bool
+					live, owned, answered = liveSessionConfigOptions(ctx, state, session, harness)
+					if answered && slices.Contains(owned, setConfig.Key) {
+						return apiErrorBadRequestf(policyOwnedSetting)
+					}
+				}
+			}
+		}
+		if err := validateActionAgainst(action, snapshot, live); err != nil {
+			return err
+		}
+		switch typed := action.(type) {
+		case ControllerActionResume:
+			if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
+				return err
+			}
+		case ControllerActionChangeWorkspace:
+			if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
+				return err
+			}
+		default:
+		}
+		return requireWorkerSource(ctx, state, snapshot, action)
+	}
 	if _, ok := action.(ControllerActionNew); ok {
 		current, err := currentViewerSnapshot(state)
 		if err != nil {
 			return err
 		}
-		snapshot = current
-	} else {
-		borrowed := state.snapshotRx.Borrow()
-		snapshot = &borrowed
+		return decide(current)
 	}
-	var live []ViewerConfigOption
-	if setConfig, ok := action.(ControllerActionSetConfig); ok {
-		var harness *core.HarnessKind
-		if session := snapshot.Sessions.Rows.GetShared(setConfig.SessionID); session != nil {
-			if parsed, err := core.ParseHarnessKind(session.HarnessKind); err == nil {
-				harness = &parsed
-			}
-		}
-		if harness != nil {
-			var owned []string
-			var answered bool
-			live, owned, answered = liveSessionConfigOptions(ctx, state, setConfig.SessionID, *harness)
-			if answered && slices.Contains(owned, setConfig.Key) {
-				return apiErrorBadRequestf(policyOwnedSetting)
-			}
-		}
-	}
-	if err := validateActionAgainst(action, snapshot, live); err != nil {
-		return err
-	}
-	switch typed := action.(type) {
-	case ControllerActionResume:
-		if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
-			return err
-		}
-	case ControllerActionChangeWorkspace:
-		if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
-			return err
-		}
-	default:
-	}
-	return requireWorkerSource(ctx, state, snapshot, action)
+	snapshot := state.snapshotRx.Borrow()
+	_, err := decideOnView(state, &snapshot, decide)
+	return err
 }
 
 // validationLaunchTarget (Rust `launch_target`, renamed: options.rs owns that name) is the target a launch, resume or move would put a session on.
@@ -621,18 +618,8 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		if err != nil {
 			return err
 		}
-		if session.FailedLaunchRetry &&
-			(typed.ProfileID != session.ProfileID || typed.TargetID != session.TargetID || typed.WorkspaceID != session.WorkspaceID) {
-			return newApiErrorf(http.StatusConflict, "Retry launch uses the session's stored launch request. Retry without changing its settings.")
-		}
-		if err := requireNamedProfile(snapshot, typed.ProfileID); err != nil {
+		if err := validateResumeOnto(snapshot, session, typed.WorkspaceID, typed.ProfileID, typed.TargetID); err != nil {
 			return err
-		}
-		if err := requireResumeTarget(snapshot, session, typed.TargetID); err != nil {
-			return err
-		}
-		if !session.FailedLaunchRetry && slices.Contains(session.IncompatibleResumeTargets, typed.TargetID) {
-			return resumeRefusal(session, typed.TargetID)
 		}
 		return validateResumeSettings(typed.AdditionalMounts, typed.ResourceAllocation)
 	case ControllerActionMove:
@@ -928,6 +915,26 @@ func newActionHTTPError(err error) error {
 	return apiErrorBadRequest(strings.Join(core.ErrorChain(err), ": "))
 }
 
+// validateResumeOnto is where the Resume action refuses a session's
+// workspace, profile and target before the daemon decides anything. The
+// resume preflight asks it too (ValidateResumePreflight).
+func validateResumeOnto(snapshot *ViewerSnapshot, session *ViewerSession, workspaceID, profileID, targetID string) error {
+	if session.FailedLaunchRetry &&
+		(profileID != session.ProfileID || targetID != session.TargetID || workspaceID != session.WorkspaceID) {
+		return newApiErrorf(http.StatusConflict, "Retry launch uses the session's stored launch request. Retry without changing its settings.")
+	}
+	if err := requireNamedProfile(snapshot, profileID); err != nil {
+		return err
+	}
+	if err := requireResumeTarget(snapshot, session, targetID); err != nil {
+		return err
+	}
+	if !session.FailedLaunchRetry && slices.Contains(session.IncompatibleResumeTargets, targetID) {
+		return resumeRefusal(session, targetID)
+	}
+	return nil
+}
+
 func validateNewAction(action ControllerActionNew, snapshot *ViewerSnapshot) error {
 	if action.Review != nil {
 		var reviewers []core.SubagentChoice
@@ -1158,11 +1165,17 @@ func validateTitle(title string) error {
 	return nil
 }
 
+// unknownSessionError is requireSessionRecord's refusal. decideOnView checks
+// the daemon's newest view before answering this 404.
+type unknownSessionError struct{ *apiError }
+
+func (e unknownSessionError) Unwrap() error { return e.apiError }
+
 func requireSessionRecord(snapshot *ViewerSnapshot, id string) (*ViewerSession, error) {
 	if session := snapshot.Sessions.Rows.GetShared(id); session != nil {
 		return session, nil
 	}
-	return nil, apiErrorNotFoundf("unknown session")
+	return nil, unknownSessionError{apiErrorNotFoundf("unknown session")}
 }
 
 // requireListedWorkspace refuses a workspace the store does not list.

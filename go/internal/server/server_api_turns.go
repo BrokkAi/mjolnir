@@ -50,7 +50,7 @@ func transcriptHistory(ctx context.Context, state *serverState, r *http.Request)
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -112,7 +112,7 @@ func nativeAgentHistory(ctx context.Context, state *serverState, r *http.Request
 		}
 	} else {
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, owner); err != nil {
+		if _, _, err := sessionView(state, &snapshot, owner); err != nil {
 			return nil, err
 		}
 	}
@@ -263,7 +263,7 @@ func toolCallDetail(ctx context.Context, state *serverState, r *http.Request) (*
 	sessionID, stableID := r.PathValue("session_id"), r.PathValue("stable_id")
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -285,7 +285,7 @@ func nativeAgentToolCallDetail(ctx context.Context, state *serverState, r *http.
 	owner, child, stableID := r.PathValue("session_id"), r.PathValue("child_id"), r.PathValue("stable_id")
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, owner); err != nil {
+		if _, _, err := sessionView(state, &snapshot, owner); err != nil {
 			return nil, err
 		}
 	}
@@ -364,10 +364,15 @@ func submitPrompt(ctx context.Context, state *serverState, sessionID, text strin
 		ready, wake := false, false
 		{
 			snapshot := snapshotRx.BorrowAndUpdate()
-			if err := validateAction(action, &snapshot); err != nil {
-				return 0, err
-			}
-			session, err := requireSessionRecord(&snapshot, sessionID)
+			var session *ViewerSession
+			_, err := decideOnView(state, &snapshot, func(view *ViewerSnapshot) error {
+				if err := validateAction(action, view); err != nil {
+					return err
+				}
+				var err error
+				session, err = requireSessionRecord(view, sessionID)
+				return err
+			})
 			if err != nil {
 				return 0, err
 			}
@@ -919,7 +924,7 @@ func suspendPreflight(ctx context.Context, state *serverState, r *http.Request) 
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -967,12 +972,12 @@ func suspend(ctx context.Context, state *serverState, r *http.Request) (*Respons
 	var owningChildrenToSuspend int
 	{
 		snapshot := state.snapshotRx.Borrow()
-		session, err := requireSessionRecord(&snapshot, sessionID)
+		view, session, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}
 		for _, id := range session.SubagentSessionIDs {
-			if child, found := snapshot.Sessions.Get(id); found && child.Lifecycle.IsDashboardVisible() {
+			if child, found := view.Sessions.Get(id); found && child.Lifecycle.IsDashboardVisible() {
 				activeChildren = append(activeChildren, id)
 			}
 		}
@@ -1108,13 +1113,17 @@ func interruptTurn(ctx context.Context, state *serverState, r *http.Request) (*R
 	sessionID := r.PathValue("session_id")
 	// A prompt held until its session is ready has no turn to stop, so
 	// interrupting the session withdraws it. Only a session that also has a
-	// turn of its own goes on to the daemon.
-	if state.heldPrompts.withdraw(sessionID) > 0 {
-		snapshot := state.snapshotRx.Borrow()
-		session, found := snapshot.Sessions.Get(sessionID)
-		if !found || !session.Capabilities.InterruptTurn {
-			return StatusResponse(http.StatusAccepted), nil
-		}
+	// turn of its own goes on to the daemon. The session is looked up before
+	// anything is withdrawn: when the view cannot be read, the answer changes
+	// nothing, so the caller can ask again.
+	snapshot := state.snapshotRx.Borrow()
+	_, session, err := sessionView(state, &snapshot, sessionID)
+	var unknown unknownSessionError
+	if err != nil && !errors.As(err, &unknown) {
+		return nil, err
+	}
+	if state.heldPrompts.withdraw(sessionID) > 0 && (err != nil || !session.Capabilities.InterruptTurn) {
+		return StatusResponse(http.StatusAccepted), nil
 	}
 	return sendAction(ctx, state, ControllerActionInterruptTurn{SessionID: sessionID})
 }
@@ -1137,7 +1146,7 @@ func startReview(ctx context.Context, state *serverState, r *http.Request) (*Res
 func reviewStatus(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	sessionID := r.PathValue("session_id")
 	snapshot := state.snapshotRx.Borrow()
-	session, err := requireSessionRecord(&snapshot, sessionID)
+	_, session, err := sessionView(state, &snapshot, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1162,7 +1171,7 @@ func finishedReview(ctx context.Context, state *serverState, r *http.Request) (*
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -1226,7 +1235,7 @@ func clearQueue(ctx context.Context, state *serverState, r *http.Request) (*Resp
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}
@@ -1271,7 +1280,7 @@ func containerUpgradePreview(ctx context.Context, state *serverState, r *http.Re
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}

@@ -561,7 +561,7 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 	}
 	if selector == byForm {
 		snapshot := state.snapshotRx.Borrow()
-		session, err := requireSessionRecord(&snapshot, sessionID)
+		view, session, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -574,7 +574,7 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 			}
 			// Other live requests can share a session. History already carries
 			// its prompt and must never satisfy a live form selector.
-			for ref := range core.PriorityReferences(snapshot.PriorityNotifications, nil) {
+			for ref := range core.PriorityReferences(view.PriorityNotifications, nil) {
 				if !ref.Historical && ref.SessionID == sessionID && ref.Form != nil && ref.Form.Holder == *expected.Holder && ref.Form.RequestID == *expected.RequestID && ref.Form.RaisedAtMs == *expected.RaisedAtMs {
 					return ref.Form.In(l).Message, true
 				}
@@ -590,7 +590,7 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 	var entry *core.NotificationStackEntry
 	{
 		snapshot := state.snapshotRx.Borrow()
-		session, err := requireSessionRecord(&snapshot, sessionID)
+		view, session, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -604,7 +604,7 @@ func notificationMessage(ctx context.Context, state *serverState, r *http.Reques
 		// Check Priority references before the live notification card so a
 		// normalized Activity through_ordinal lookup still resolves while the
 		// live card entry for that completion is still EntryMessageLocating.
-		for ref := range core.PriorityReferences(snapshot.PriorityNotifications, snapshot.PriorityActivity) {
+		for ref := range core.PriorityReferences(view.PriorityNotifications, view.PriorityActivity) {
 			if ref.SessionID != sessionID || ref.Message == nil {
 				continue
 			}
@@ -742,7 +742,7 @@ func uploadAttachment(ctx context.Context, state *serverState, r *http.Request) 
 	// the viewer projection can advertise the harness's image capability.
 	if !loopbackAuthenticated(state, r.Header) {
 		snapshot := state.snapshotRx.Borrow()
-		session, err := requireSessionRecord(&snapshot, sessionID)
+		_, session, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -1182,7 +1182,7 @@ func conversation(ctx context.Context, state *serverState, r *http.Request) (*Re
 		return nil, err
 	}
 	snapshot := state.snapshotRx.Borrow()
-	session, err := requireSessionRecord(&snapshot, sessionID)
+	_, session, err := sessionView(state, &snapshot, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1256,7 +1256,7 @@ func markConversationRead(ctx context.Context, state *serverState, r *http.Reque
 		return nil, err
 	}
 	snapshot := state.snapshotRx.Borrow()
-	session, err := requireSessionRecord(&snapshot, sessionID)
+	_, session, err := sessionView(state, &snapshot, sessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -1546,8 +1546,23 @@ func preflightResume(ctx context.Context, state *serverState, r *http.Request) (
 	}
 	recordRequestSession(ctx, request.SessionID)
 	snapshot := state.snapshotRx.Borrow()
-	if _, known := snapshot.Sessions.Get(request.SessionID); !known {
-		return nil, apiErrorNotFoundf("unknown session")
+	view, _, err := sessionView(state, &snapshot, request.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	// The Resume action refuses its placement before the daemon decides
+	// anything (validateActionLive), so the preflight answers that refusal
+	// first. The daemon's preflight then answers for what the daemon does.
+	if err := ValidateResumePreflight(request.SessionID, request.ProfileID, request.TargetID, view); err != nil {
+		var refused *apiError
+		if !errors.As(err, &refused) || refused.status >= http.StatusInternalServerError {
+			return nil, err
+		}
+		detail := refused.message
+		if !refused.words.IsZero() {
+			detail = refused.words.In(requestLocalizer(ctx))
+		}
+		return JSONResponse(http.StatusOK, PreflightResumeUnavailable{Detail: detail, Words: refused.words}), nil
 	}
 	backend, err := viewerBackend(state)
 	if err != nil {
@@ -1590,7 +1605,7 @@ func prepareMove(ctx context.Context, state *serverState, r *http.Request) (*Res
 	direct := loopbackAuthenticated(state, r.Header)
 	if !direct {
 		snapshot := state.snapshotRx.Borrow()
-		if err := validateMoveSelection(&selection, &snapshot); err != nil {
+		if _, err := decideOnView(state, &snapshot, func(view *ViewerSnapshot) error { return validateMoveSelection(&selection, view) }); err != nil {
 			return nil, err
 		}
 	}
@@ -1656,7 +1671,7 @@ func clientState(ctx context.Context, state *serverState, r *http.Request) (*Res
 		return nil, err
 	}
 	snapshot := state.snapshotRx.Borrow()
-	if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+	if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 		return nil, err
 	}
 	clientID := viewerClientID(state, r.Header)
@@ -1695,7 +1710,7 @@ func saveDraft(ctx context.Context, state *serverState, r *http.Request) (*Respo
 		return nil, err
 	}
 	snapshot := state.snapshotRx.Borrow()
-	if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+	if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 		return nil, err
 	}
 	if len(request.Draft) > maxDraftBytes {
@@ -1766,7 +1781,7 @@ func promptHistory(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, err
 	}
 	snapshot := state.snapshotRx.Borrow()
-	if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+	if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 		return nil, err
 	}
 	if utf8.RuneCountInString(query.Q) > maxTitleChars {
@@ -2087,6 +2102,23 @@ func askSuspendPreflight(ctx context.Context, state *serverState, sessionID stri
 		return core.SuspendPreflight{}, newApiErrorf(http.StatusServiceUnavailable, "the controller could not check this session")
 	}
 	return result.Value, nil
+}
+
+// ValidateResumePreflight validates a resume preflight request against a
+// snapshot, as the Resume action itself would (validateResumeOnto), with the
+// session's recorded workspace and, when the request names none, its recorded
+// profile. The preflight carries no workspace, mounts or size, so only the
+// placement is checked.
+func ValidateResumePreflight(sessionID string, profileID *string, targetID string, snapshot *ViewerSnapshot) error {
+	session, err := requireSessionRecord(snapshot, sessionID)
+	if err != nil {
+		return err
+	}
+	profile := session.ProfileID
+	if profileID != nil && strings.TrimSpace(*profileID) != "" {
+		profile = *profileID
+	}
+	return validateResumeOnto(snapshot, session, session.WorkspaceID, profile, targetID)
 }
 
 // ValidateNewPreflight validates a new-session preflight request against a

@@ -106,6 +106,8 @@ type ExportRuntime interface {
 	SubmitHumanPrompt(ctx context.Context, handle *client.SessionHandle, commandID string, prompt []schema.ContentBlock, historyText *string) (uint64, error)
 	// (Rust provides a default body.)
 	CheckpointForExport(ctx context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error)
+	// ResumeWithoutRestore is RuntimeState.ResumeWithoutRestore.
+	ResumeWithoutRestore(sessionID string, profileID *string, targetID string, projection *wiretypes.RuntimeProjection) (*core.SessionRecord, error)
 	// StoppedCheckoutKept is controller.Controller.StoppedCheckoutKept for
 	// the session's current record.
 	StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error)
@@ -5602,7 +5604,11 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, prof
 		if err := refuseHeldContainerUpgrade(sessionID); err != nil {
 			return resumePreflightFailure(sessionID, err)
 		}
-		return runResumePreflight(config, state, sessionID, profileID, targetID, cancelled)
+		decided, err := a.exports.ResumeWithoutRestore(sessionID, profileID, targetID, &publication)
+		if err != nil {
+			return resumePreflightFailure(sessionID, err)
+		}
+		return runResumePreflight(config, state, sessionID, profileID, targetID, decided != nil, cancelled)
 	})
 	if err != nil {
 		if ctx.Err() != nil {

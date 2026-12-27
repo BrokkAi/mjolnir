@@ -549,7 +549,7 @@ func deadBorrowerSuspendCase(t *testing.T, name string, initial core.SessionStat
 	var result error
 	switch {
 	case recovery:
-		result = state.recoverSuspension(ctx, id, nil)
+		_, result = state.recoverSuspension(ctx, id, nil)
 	case name == "suspend_dead_error_owner":
 		result = state.SuspendSessionWithConsent(ctx, id, core.SuspendConsent{WithoutCheckpoint: true, ConfirmNoCheckpoint: true})
 	default:
@@ -678,7 +678,7 @@ func TestCloseRecoveryWithPublishedGenerationPreservesPendingMail(t *testing.T) 
 		}
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	if err := state.recoverSuspension(ctx, id, nil); err != nil {
+	if _, err := state.recoverSuspension(ctx, id, nil); err != nil {
 		t.Fatal(errorChainText(err))
 	}
 	if got, found := resumeDurableState(t, id); !found || got != core.SessionStateStopped {
@@ -730,10 +730,10 @@ func TestInterruptedParentSuspendRecoveryCascadesToOwnedChildrenAndKeepsResumeFl
 	resumeSaveLifecycleSession(t, &parent)
 
 	state := testRuntimeStateLoadingTheStore(t)
-	if err := state.recoverSuspension(ctx, closingChildID, nil); err != nil {
+	if _, err := state.recoverSuspension(ctx, closingChildID, nil); err != nil {
 		t.Fatal(errorChainText(err))
 	}
-	if err := state.recoverSuspension(ctx, parentID, nil); err != nil {
+	if _, err := state.recoverSuspension(ctx, parentID, nil); err != nil {
 		t.Fatal(errorChainText(err))
 	}
 
