@@ -723,7 +723,10 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 		if !core.PathStartsWith(retained.owner.V1, retained.checkout) {
 			return noRemote
 		}
-		command := managedGitCommand(core.SshTrafficClassControl, destination, retained.checkout, []string{"rev-parse", "--git-dir"}, "check retained checkout")
+		// `--git-dir` alone also answers for a repository in a parent
+		// directory (#3319); `--resolve-git-dir .git` accepts only a Git
+		// directory or a gitfile in the checkout itself.
+		command := managedGitCommand(core.SshTrafficClassControl, destination, retained.checkout, []string{"rev-parse", "--resolve-git-dir", ".git", "--git-dir"}, "check retained checkout")
 		output, err := executor.Execute(&command)
 		if err != nil {
 			return fmt.Errorf("retained checkout host is unreachable: %w", err)
