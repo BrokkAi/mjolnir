@@ -71,6 +71,23 @@ func TestResumeRefusesHeldProfile(t *testing.T) {
 			t.Fatalf("Resume left session %s with profile %s and target %+v", got.State, got.LastProfile, got.Target)
 		}
 	}
+	// Retry must leave the failed create available for a later attempt.
+	retry := session
+	retry.ID = "33333333333333333333333333333333"
+	retry.State, retry.NativeSessionID, retry.Checkpoint = core.SessionStateError, nil, nil
+	resumeSaveSession(t, &retry)
+	_, err = raw.Exec("CREATE TRIGGER forbid_retry BEFORE UPDATE OF state ON sessions WHEN OLD.state='error' AND NEW.state='provisioning' BEGIN SELECT RAISE(ABORT, 'Retry accepted a held account'); END;")
+	resumeMust(t, err)
+	holdForVerification(state, retry.LastProfile)
+	err = state.ResumeSession(t.Context(), resumeRequest(retry.ID, retry.WorkspaceID, retry.LastProfile, retry.TargetTemplateID))
+	if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+		t.Errorf("Retry with held profile: %v, want mj quota --profile codex", err)
+	}
+	failed, err := store.ReadFailedLaunchRecord(retry.ID)
+	resumeMust(t, err)
+	if failed == nil {
+		t.Fatal("lost failed launch record")
+	}
 	// A missing worker in a retained checkout also needs a fresh launch.
 	session.ID = "22222222222222222222222222222222"
 	root := filepath.Join(t.TempDir(), session.ID)

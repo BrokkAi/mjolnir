@@ -404,6 +404,11 @@ func (r *RuntimeState) startResumeSession(ctx context.Context, request client.Re
 		if !keepsPlacement(request, parked) {
 			return startedLifecycle{}, core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.").Final()
 		}
+		// The wake starts the parked target before it holds the session, so
+		// a held account is refused here, before anything starts.
+		if err := r.refuseHeldAccount(ctx, parked.LastProfile); err != nil {
+			return startedLifecycle{}, err
+		}
 		return r.admitLifecycleMode(ctx, request.SessionID, lifecycleKindUnpark, lifecycleStart{
 			origin:  core.LifecycleOriginAutomatic,
 			control: &control,
@@ -411,6 +416,16 @@ func (r *RuntimeState) startResumeSession(ctx context.Context, request client.Re
 		}, nil, admissionModeReplay, false, unparkWork)
 	}
 	return r.startResumeSessionWithParent(ctx, request, control, false)
+}
+
+// refuseHeldAccount refuses a request that would launch profileID while its
+// account is held (controller.AccountHolds). Only a request a person makes
+// asks: recovery of accepted work and automatic wakes do not come here.
+func (r *RuntimeState) refuseHeldAccount(ctx context.Context, profileID string) error {
+	_, err := blocking(ctx, func() (struct{}, error) {
+		return struct{}{}, r.accountHolds().Refusal(profileID)
+	})
+	return err
 }
 
 // keepsPlacement is whether the request leaves the session where record has it.
@@ -450,6 +465,11 @@ func (r *RuntimeState) startResumeSessionOrigin(ctx context.Context, request cli
 		var hosts *windowsCreateHostInventory
 		if failed != nil {
 			if err := validateFailedLaunchRequest(request, failed); err != nil {
+				return startedLifecycle{}, err
+			}
+			// Retry relaunches the stored profile, which acceptance checks
+			// is unchanged (store.BeginFailedLaunchRetry).
+			if err := r.refuseHeldAccount(ctx, failed.LastProfile); err != nil {
 				return startedLifecycle{}, err
 			}
 			inventory, err := windowsCreateHosts(ctx, request.SessionID)

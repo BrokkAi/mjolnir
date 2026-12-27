@@ -82,6 +82,25 @@ esac
 		}
 	}
 	state := moveTestRuntime(t, ctl, channels.Control)
+	if mode == "restart-held" || mode == "restart-recovered" {
+		holdForVerification(state, "codex")
+	}
+	if mode == "restart-held" {
+		write("upload.release", "")
+		write("promote.release", "")
+		err := state.RestartSession(ctx, id, false)
+		if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+			t.Errorf("Restart: %v, want mj quota --profile codex", err)
+		}
+		intent, err := store.LoadSessionRestart(id)
+		must(err)
+		worker, err := store.LoadWorkerRestart(id)
+		must(err)
+		if intent != nil || worker != nil || len(read("stopped")) != 0 || len(read("started")) != 0 {
+			t.Errorf("restart intent %+v, worker intent %+v, stopped %q, started %q", intent, worker, read("stopped"), read("started"))
+		}
+		return
+	}
 	claim := func() {
 		t.Helper()
 		plan := targets.ContainerUpgradeTestPlan(id)

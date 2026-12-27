@@ -32,8 +32,10 @@ func TestParkedWorkerUpload(t *testing.T) {
 
 // Hard-won: #1991: Restart held foreground admission and the worker permit during upload.
 // A Restart recovered over a failed session is refused before it prepares (#2378).
+// A Restart of a held account is refused before it stops the worker, but the
+// recovery of a recorded Restart still finishes.
 func TestRestartWorkerUpload(t *testing.T) {
-	checkWorkerUploads(t, []string{"restart-live", "restart-settings", "restart-corrected", "restart-ssh", "restart-failed", "restart-unbuildable", "restart-broken", "restart-cancel", "restart-handoff", "restart-owned", "restart-lost", "restart-taken", "restart-recovered", "restart-recovered-lost", "restart-recovered-error"})
+	checkWorkerUploads(t, []string{"restart-held", "restart-live", "restart-settings", "restart-corrected", "restart-ssh", "restart-failed", "restart-unbuildable", "restart-broken", "restart-cancel", "restart-handoff", "restart-owned", "restart-lost", "restart-taken", "restart-recovered", "restart-recovered-lost", "restart-recovered-error"})
 }
 
 // Hard-won: #1991: Resume uploaded a retained worker under foreground admission.
