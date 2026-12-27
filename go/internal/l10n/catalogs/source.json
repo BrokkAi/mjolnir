@@ -30751,8 +30751,6 @@
         "internal/daemon/daemon_close.go",
         "internal/daemon/daemon_views.go",
         "internal/daemon/server_runtime_api.go",
-        "internal/server/server_api_wait.go",
-        "internal/server/server_handlers.go",
         "internal/server/server_validation.go"
       ]
     },
