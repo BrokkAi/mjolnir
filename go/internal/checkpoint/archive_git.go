@@ -5147,7 +5147,7 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 		return trackedScan{}, err
 	}
 	scan, err := scanTrackedFiles(runner, checkout, command, action)
-	return scan, stoppedInPlaceOfFiles(runner, []string{checkout}, command.Env, nil, command.Arguments, action, scan.Status, err)
+	return scan, stoppedInPlaceOfFiles(runner, checkout, command.Env, nil, command.Arguments, action, scan.Status, err)
 }
 
 // scanTrackedFiles is gitScanTracked once the submodules that would stop Git
@@ -5357,9 +5357,9 @@ var submoduleStatus = []string{
 // (unreadableTrackedFolders). That refusal names every folder there that
 // hides a tracked path Git looks up, and nothing below a submodule whose
 // .git Git cannot read. A change checkout's own scan found is returned with
-// it; no other change in that tree is reported. Where status stops at a
-// repository in place of a file in any of them (stoppedInPlaceOfFiles), the
-// tracked paths of each are looked up too.
+// it; no other change in that tree is reported. Where status stops only at
+// repositories in place of a file in checkout (stoppedInPlaceOfFiles), the
+// tracked paths of each checkout it reached are looked up too.
 func statusDirty(runner GitCommandRunner, checkout string, arguments []string, untracked bool, action string) (bool, error) {
 	walked, err := unreadableGitFiles(runner, checkout, nil, nil, action, true)
 	if err != nil {
@@ -5373,7 +5373,7 @@ func statusDirty(runner GitCommandRunner, checkout string, arguments []string, u
 	if scan.Status == 128 {
 		looked = walked
 	}
-	err = stoppedInPlaceOfFiles(runner, walked, nil, nil, arguments, action, scan.Status, err)
+	err = stoppedInPlaceOfFiles(runner, checkout, nil, nil, arguments, action, scan.Status, err)
 	if _, refused := errors.AsType[*unreadableCheckoutError](err); refused {
 		return dirty, unreadableTrackedFolders(runner, checkout, looked, err, action)
 	}
@@ -7093,12 +7093,12 @@ func sessionPatchBytes(runner GitCommandRunner, repository string, base string, 
 
 // sessionComparison is the output of comparison, Git's arguments for a
 // comparison of the working tree of repository, the checkout's top level,
-// without a pathspec. It is limited to paths when not nil, and otherwise
+// without a pathspec. It is limited to paths when there are any, and otherwise
 // covers the whole checkout. When Git stops at a repository in place of a
 // file, it is the refusal that names it (stoppedInPlaceOfFiles).
 func sessionComparison(runner GitCommandRunner, repository string, comparison []string, paths []string, action string) ([]byte, error) {
 	arguments := slices.Concat(comparison, []string{"--", ":/"})
-	if paths != nil {
+	if len(paths) != 0 {
 		arguments = slices.Concat([]string{"--literal-pathspecs"}, comparison, []string{"--"}, paths)
 	}
 	output, err := runner.Run(repository, &GitCommand{Arguments: arguments})
@@ -7106,7 +7106,7 @@ func sessionComparison(runner GitCommandRunner, repository string, comparison []
 		return nil, err
 	}
 	if output.Status != 0 {
-		return nil, stoppedInPlaceOfFiles(runner, []string{repository}, nil, paths, comparison, action, output.Status, gitFailure(action, &output))
+		return nil, stoppedInPlaceOfFiles(runner, repository, nil, paths, comparison, action, output.Status, gitFailure(action, &output))
 	}
 	return output.Stdout, nil
 }

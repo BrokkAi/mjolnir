@@ -353,157 +353,92 @@ func gitStopsAtGitlink(runner GitCommandRunner, checkout string, env [][2]string
 
 // stoppedInPlaceOfFiles is failure, Git's failure with status to run
 // comparison, which compares the index that env selects with the disk in
-// checkouts[0], limited to paths when not nil, or, when Git stopped at
-// repositories that stand where the index holds a file, the refusal that
-// names each one from checkouts[0]. comparison is the command's arguments
-// without its pathspec. The rest of checkouts are the submodules below
-// checkouts[0] that a status comparing submodules runs another status in.
+// checkout, limited to paths when there are any, or, when Git stopped only
+// at repositories that stand where the index holds a file, the refusal that
+// names each one. comparison is the command's arguments without its
+// pathspec.
 //
 // Git resolves the HEAD of a repository in place of a file, as of a
 // submodule, and stops where it cannot open the repository's .git file or
 // reads HEAD from a packed-refs it cannot read (#3170). Any tracked file can
 // be one, and looking up every tracked path before each scan would cost as
 // much as the scan, so only a comparison that stopped, with 128, is asked
-// about, in the order Git compares (inPlaceWalk).
-func stoppedInPlaceOfFiles(runner GitCommandRunner, checkouts []string, env [][2]string, paths []string, comparison []string, action string, status int, failure error) error {
+// about. Git stops at a tracked file that is now a folder holding .git when
+// the comparison limited to it stops. Git can also stop at a setting, a
+// filter, a submodule or anything else, in an order that depends on the
+// command, so those repositories are named only when the comparison of
+// everything else finishes; otherwise Git's failure stands. A status runs
+// another status in each submodule, where no path can be left out, so a
+// repository in a submodule is named only by that submodule's own status.
+func stoppedInPlaceOfFiles(runner GitCommandRunner, checkout string, env [][2]string, paths []string, comparison []string, action string, status int, failure error) error {
 	if status != 128 {
 		return failure
 	}
-	walk := inPlaceWalk{runner: runner, comparison: comparison, action: action, root: checkouts[0], submodules: map[string]bool{}}
-	for _, submodule := range checkouts[1:] {
-		walk.submodules[submodule] = true
+	var listing []string
+	if len(paths) != 0 {
+		listing = append(listing, "--literal-pathspecs")
 	}
-	if _, err := walk.checkout(checkouts[0], env, paths); err != nil {
+	listing = append(append(listing, "-c", "core.fsmonitor=false", "ls-files", "-v", "--stage", "-z", "--"), paths...)
+	listed, err := runner.Run(checkout, &GitCommand{Arguments: listing, Env: env})
+	if err != nil {
 		return err
 	}
-	if walk.unreadable == nil {
+	if listed.Status != 0 {
 		return failure
 	}
-	return walk.unreadable
-}
-
-// inPlaceWalk asks Git where a comparison that stopped stops, entry by
-// entry in the order Git compares them: the index order of each checkout,
-// and inside a submodule where status runs another status in it. Each
-// question is the comparison itself limited to one entry, so it reads
-// everything the comparison reads. The walk names each repository in place
-// of a file the comparison stops at, and ends at the first place Git cannot
-// get past that it cannot name: there, Git stops before it would reach any
-// later entry, so a later repository is not why it stopped.
-type inPlaceWalk struct {
-	runner     GitCommandRunner
-	comparison []string
-	action     string
-	// root is the checkout the comparison ran in, from which unreadable
-	// names each repository.
-	root string
-	// submodules are the checkouts below root that the comparison runs
-	// another status in.
-	submodules map[string]bool
-	unreadable *unreadableCheckoutError
-}
-
-// compare runs the comparison in checkout, limited to path. ".git" names
-// no entry.
-func (w *inPlaceWalk) compare(checkout string, env [][2]string, path string) (GitOutput, error) {
-	arguments := slices.Concat([]string{"--literal-pathspecs", "-c", "core.fsmonitor=false"}, w.comparison, []string{"--", path})
-	return w.runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env})
-}
-
-// checkout walks the entries of checkout, in the index that env selects,
-// limited to paths when not nil, and reports whether Git gets past each one
-// or stops at a repository the walk named. Git reads the configuration and
-// options of the comparison before it compares any entry, so the
-// comparison of no entry comes first. Git compares only an entry it looks
-// up, not one marked skip-worktree or assume-unchanged, and it can stop
-// only at a gitlink or at a repository in place of a file: an entry that is
-// now a folder holding .git, where Git finds a repository. A gitlink Git
-// stops at is walked when Git runs another status in it, and explained when
-// that walk named a repository and got past the rest.
-func (w *inPlaceWalk) checkout(checkout string, env [][2]string, paths []string) (bool, error) {
-	if control, err := w.compare(checkout, env, ".git"); err != nil || control.Status != 0 {
-		return false, err
-	}
-	var arguments []string
-	if paths != nil {
-		arguments = append(arguments, "--literal-pathspecs")
-	}
-	arguments = append(append(arguments, "-c", "core.fsmonitor=false", "ls-files", "-v", "--stage", "-z", "--"), paths...)
-	listed, err := w.runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env})
-	if err != nil || listed.Status != 0 {
-		return false, err
-	}
-	entries, err := scannedIndexEntries(listed.Stdout, w.action)
+	entries, err := scannedIndexEntries(listed.Stdout, action)
 	if err != nil {
-		return false, err
+		return err
 	}
-	entries = slices.DeleteFunc(entries, func(entry *indexEntry) bool { return entry.hidden })
-	repositories := map[string]bool{}
-	_, err = lookUpIndexEntries(checkout, entries, func(entry *indexEntry, path string, metadata fs.FileInfo) {
-		if entry.gitlink || metadata == nil || !metadata.IsDir() {
+	// Git looks up no entry marked skip-worktree or assume-unchanged.
+	entries = slices.DeleteFunc(entries, func(entry *indexEntry) bool { return entry.hidden || entry.gitlink })
+	var candidates []string
+	_, err = lookUpIndexEntries(checkout, entries, func(_ *indexEntry, path string, metadata fs.FileInfo) {
+		if metadata == nil || !metadata.IsDir() {
 			return
 		}
 		// Git finds no repository where it cannot look up .git.
 		if _, err := os.Lstat(gitJoin(gitJoin(checkout, path), ".git")); err == nil {
-			repositories[path] = true
+			candidates = append(candidates, path)
 		}
 	})
 	if err != nil {
-		return false, err
-	}
-	for _, entry := range entries {
-		path, err := core.FromGitBytes(entry.raw)
-		if err != nil {
-			return false, err
-		}
-		if !entry.gitlink && !repositories[path] {
-			continue
-		}
-		output, err := w.compare(checkout, env, path)
-		switch {
-		case err != nil:
-			return false, err
-		case output.Status == 0:
-			continue
-		case output.Status != 128:
-			// Another status, such as a signal's, is not a stop at the
-			// entry.
-			return false, nil
-		case !entry.gitlink:
-			if err := w.name(checkout, path, scanWarning(output.Stderr)); err != nil {
-				return false, err
-			}
-			continue
-		}
-		submodule := gitJoin(checkout, path)
-		if !w.submodules[submodule] {
-			return false, nil
-		}
-		named := w.named()
-		passed, err := w.checkout(submodule, nil, nil)
-		if err != nil || !passed || w.named() == named {
-			return false, err
-		}
-	}
-	return true, nil
-}
-
-// name adds the repository at path in checkout, with what Git said.
-func (w *inPlaceWalk) name(checkout string, path string, problem string) error {
-	found, err := (&unreadableCheckoutError{Checkout: checkout, Folders: []string{path}, Problems: problem}).from(w.root)
-	if err != nil {
 		return err
 	}
-	w.unreadable, err = unreadableTogether(w.root, w.unreadable, found)
-	return err
-}
-
-// named is how many repositories the walk has named.
-func (w *inPlaceWalk) named() int {
-	if w.unreadable == nil {
-		return 0
+	var unreadable *unreadableCheckoutError
+	var excluded []string
+	for _, path := range candidates {
+		arguments := slices.Concat([]string{"--literal-pathspecs", "-c", "core.fsmonitor=false"}, comparison, []string{"--", path})
+		output, err := runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env})
+		if err != nil {
+			return err
+		}
+		if output.Status != 128 {
+			continue
+		}
+		found := &unreadableCheckoutError{Checkout: checkout, Folders: []string{path}, Problems: scanWarning(output.Stderr)}
+		if unreadable, err = unreadableTogether(checkout, unreadable, found); err != nil {
+			return err
+		}
+		excluded = append(excluded, ":(exclude,literal)"+path)
 	}
-	return len(w.unreadable.Folders)
+	if unreadable == nil {
+		return failure
+	}
+	selection := []string{":/"}
+	if len(paths) != 0 {
+		selection = make([]string, 0, len(paths))
+		for _, path := range paths {
+			selection = append(selection, ":(literal)"+path)
+		}
+	}
+	// Pathspec magic leaves the repositories out, so this command reads no
+	// --literal-pathspecs. A command line too long to start is not proof.
+	arguments := slices.Concat([]string{"-c", "core.fsmonitor=false"}, comparison, []string{"--"}, selection, excluded)
+	if rest, err := runner.Run(checkout, &GitCommand{Arguments: arguments, Env: env}); err != nil || rest.Status != 0 {
+		return failure
+	}
+	return unreadable
 }
 
 // gitlinks are the gitlink paths in the checkout's index, sorted and

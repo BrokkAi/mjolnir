@@ -3142,7 +3142,10 @@ func TestSessionDiffsRefuseTheUnreadableSubmodulesTheyCompare(t *testing.T) {
 // cannot open that repository's .git file or reads its HEAD from a
 // packed-refs it cannot read (#3170). The scans, the status checks, the
 // inventory and the session diffs refuse each such repository they reach,
-// named from the checkout, and compare one Git does not stop at as before.
+// named from the checkout, when nothing else stops Git, and compare one Git
+// does not stop at as before. A status runs another in each submodule, so
+// a repository in a submodule is named by that submodule's own status, as
+// the inventory runs it.
 func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
@@ -3162,10 +3165,11 @@ func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 		lock string
 		// flag is the index flag of the tracked file.
 		flag string
-		// broken is a setting Git refuses, which stops comparisons before
-		// they reach the repository: "diff" configuration in the top
-		// checkout stops every comparison, and "status" configuration in
-		// the checkout that tracks the file stops only status.
+		// broken is something else that stops comparisons: "diff"
+		// configuration in the top checkout stops every comparison,
+		// "status" configuration in the checkout that tracks the file stops
+		// only status, and a required clean "filter" that fails on file,
+		// edited to the same size, stops status and the session diffs.
 		broken string
 		// stops is whether Git stops at the repository.
 		stops bool
@@ -3183,6 +3187,7 @@ func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 		{name: "file in a submodule whose repository's packed-refs holding HEAD cannot be read with diff configuration Git refuses", paths: []string{"sub/f"}, kind: "file", lock: "packed-refs", broken: "diff"},
 		{name: "file whose repository's packed-refs holding HEAD cannot be read with status configuration Git refuses", paths: []string{"f"}, kind: "file", lock: "packed-refs", broken: "status", stops: true},
 		{name: "file in a submodule whose repository's packed-refs holding HEAD cannot be read with status configuration Git refuses there", paths: []string{"sub/f"}, kind: "file", lock: "packed-refs", broken: "status", stops: true},
+		{name: "file whose repository's packed-refs holding HEAD cannot be read with a clean filter that fails", paths: []string{"f"}, kind: "file", lock: "packed-refs", broken: "filter", stops: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newSnapRepo(t)
@@ -3246,7 +3251,23 @@ func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 				}
 			}
 			base := snapGit(r.checkout, "rev-parse", "HEAD")
-			snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("edited\n"), 0o644))
+			edit := "edited\n"
+			switch tc.broken {
+			case "filter":
+				// Status compares the content of a changed file of the same
+				// size, so it runs the filter too.
+				edit = "first\nsecond\nTHIRD\n"
+				snapMustDo(os.WriteFile(filepath.Join(r.checkout, ".git", "info", "attributes"), []byte("file filter=x\n"), 0o644))
+				snapGit(r.checkout, "config", "filter.x.clean", "false")
+				snapGit(r.checkout, "config", "filter.x.required", "true")
+			}
+			snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte(edit), 0o644))
+			if tc.broken == "filter" {
+				// An old time differs from the index's without making file
+				// racily clean, so diff-files does not compare its content.
+				old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+				snapMustDo(os.Chtimes(filepath.Join(r.checkout, "file"), old, old))
+			}
 			switch tc.broken {
 			case "diff":
 				snapGit(r.checkout, "config", "diff.renameLimit", "abc")
@@ -3268,18 +3289,20 @@ func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 					t.Errorf("%s: error %T %v, want a refusal naming %q", surface, err, err, want)
 				}
 			}
-			// Only a status runs another in each submodule.
+			// No comparison from the top checkout names a repository in a
+			// submodule: a diff does not compare it, and a status runs
+			// another there, where no path can be left out.
 			var compared, statused []string
+			if tc.stops && !inSubmodule {
+				compared = tc.paths
+			}
 			if tc.stops {
 				statused = tc.paths
-				if !inSubmodule {
-					compared = statused
-				}
 			}
 			_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
 			check("scan", err, compared, tc.broken == "diff")
 			_, err = statusDirty(fileGit{}, r.checkout, []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}, false, "status")
-			check("status", err, statused, tc.broken != "")
+			check("status", err, compared, tc.broken != "" || inSubmodule && tc.stops)
 			if tc.broken == "diff" {
 				return
 			}
@@ -3295,39 +3318,42 @@ func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 			if tc.broken == "" && (err != nil || !slices.Equal(unreadable, statused)) {
 				t.Errorf("inventory unreadable blockers %q (error %v), want %q", unreadable, err, statused)
 			}
-			// edit is how a diff shows the edit to file.
-			diffed := func(surface string, diff string, edit string, err error, want []string) {
+			// edit is how a diff shows the edit to file, and failing is
+			// whether the diff compares file, whose filter fails.
+			filtered := tc.broken == "filter"
+			diffed := func(surface string, diff string, edit string, err error, want []string, failing bool) {
 				t.Helper()
-				check(surface, err, want, false)
-				if _, refused := err.(SessionExportErrorRefused); want != nil && !refused {
+				check(surface, err, want, failing)
+				if _, refused := err.(SessionExportErrorRefused); want != nil && !failing && !refused {
 					t.Errorf("%s: error %T, want a refusal", surface, err)
 				}
-				if want == nil && !strings.Contains(diff, edit) {
+				if want == nil && !failing && !strings.Contains(diff, edit) {
 					t.Errorf("%s: diff %q, want the edit to file", surface, diff)
 				}
 			}
 			summary, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, nil)
-			diffed("summary", summary.Diff, " file | ", err, compared)
+			diffed("summary", summary.Diff, " file | ", err, compared, filtered)
 			patch, err := SessionDiffPatch(fileGit{}, r.checkout, &base, nil)
-			diffed("patch", patch, "+edited", err, compared)
+			diffed("patch", patch, "+edited", err, compared, filtered)
 			patchBytes, err := SessionDiffPatchBytes(fileGit{}, r.checkout, &base, nil)
-			diffed("patch bytes", string(patchBytes), "+edited", err, compared)
+			diffed("patch bytes", string(patchBytes), "+edited", err, compared, filtered)
 			others, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, []string{"file"})
-			diffed("selection of another file", others.Diff, "+edited", err, nil)
+			diffed("selection of another file", others.Diff, "+edited", err, nil, filtered)
 			if compared != nil {
 				_, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, []string{"file", tc.paths[0]})
-				diffed("selection of one repository", "", "", err, tc.paths[:1])
+				diffed("selection of one repository", "", "", err, tc.paths[:1], filtered)
+				_, err = SessionDiffDetails(fileGit{}, r.checkout, &base, nil, tc.paths[:1])
+				diffed("selection of the repository alone", "", "", err, tc.paths[:1], false)
 			}
 		})
 	}
 }
 
-// A status that compares submodules stops at the first place Git cannot get
-// past, in index order and inside each submodule it runs another status in.
-// A repository in place of a file is named only where Git reaches it: one
-// before a submodule whose status setting Git refuses is named, and one
-// after it, or below it, is not, so Git's failure stands (#3170).
-func TestStatusNamesARepositoryInPlaceOfAFileOnlyWhereGitReachesIt(t *testing.T) {
+// A status that compares submodules can also stop in one, where no path
+// can be left out, so a repository in place of a file is named only when
+// the status of everything else finishes. Otherwise Git's failure stands,
+// whichever of the two Git reached first (#3170).
+func TestStatusNamesARepositoryInPlaceOfAFileOnlyWhenNothingElseStopsIt(t *testing.T) {
 	if rerunUnprivileged(t) {
 		return
 	}
@@ -3345,10 +3371,11 @@ func TestStatusNamesARepositoryInPlaceOfAFileOnlyWhereGitReachesIt(t *testing.T)
 		// want are the repositories named, or nil for Git's failure.
 		want []string
 	}{
-		{name: "repository before a submodule whose status setting Git refuses and that holds another", inPlace: []string{"f", "sub/f"}, broken: "sub", want: []string{"f"}},
-		{name: "submodule whose status setting Git refuses above a repository in its own submodule", nested: true, inPlace: []string{"sub/nested/f"}, broken: "sub"},
+		{name: "repositories around a submodule", nested: true, inPlace: []string{"f", "z"}, want: []string{"f", "z"}},
+		{name: "repository before a submodule whose status setting Git refuses", inPlace: []string{"f"}, broken: "sub"},
 		{name: "submodule whose status setting Git refuses before a repository", inPlace: []string{"z"}, broken: "sub"},
-		{name: "repositories around and in nested submodules", nested: true, inPlace: []string{"f", "sub/f", "sub/nested/f", "z"}, want: []string{"f", "sub/f", "sub/nested/f", "z"}},
+		{name: "repository beside a submodule that holds another", inPlace: []string{"f", "sub/f"}},
+		{name: "submodule whose status setting Git refuses above a repository in its own submodule", nested: true, inPlace: []string{"sub/nested/f"}, broken: "sub"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			u := unreadableSubmodules{modules: []string{"sub"}}
