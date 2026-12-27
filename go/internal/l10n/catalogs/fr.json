@@ -2314,6 +2314,10 @@
     "Git URL is empty": "l'URL Git est vide",
     "Git URL or GitHub owner/repository": "URL Git ou propriétaire/dépôt GitHub",
     "Git URL, GitHub owner/repo, or local path. HTTP credentials are removed.": "URL Git, propriétaire/dépôt GitHub ou chemin local. Les identifiants HTTP sont retirés.",
+    "Git cannot read %s in the checkout, so it cannot compare the session's changes; make it readable to the session and retry": {
+      "one": "Git ne peut pas lire %s dans la copie de travail et ne peut donc pas comparer les modifications de la session ; rendez-le lisible par la session et réessayez",
+      "other": "Git ne peut pas lire %s dans la copie de travail et ne peut donc pas comparer les modifications de la session ; rendez-les lisibles par la session et réessayez"
+    },
     "Git checkouts are clean.": "Les copies de travail Git sont propres.",
     "Git identity checked; start the new session again.": "Identité Git vérifiée ; relancez la nouvelle session.",
     "Git identity saved: %s <%s>": "Identité Git enregistrée : %s <%s>",

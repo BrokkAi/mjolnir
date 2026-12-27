@@ -126,6 +126,21 @@ afterEach(() => {
 });
 
 describe('new session wizard', () => {
+  it('shows the notice from creating a bundle', async () => {
+    const notice = 'Credentials removed';
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/bundles': () => jsonResponse({ bundle_id: 'fresh', notice }),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ Create bundle from repository' }));
+    fireEvent.change(screen.getByLabelText('Repository source'), { target: { value: 'owner/fresh' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create bundle' }));
+    await waitFor(() => expect(useUiStore.getState().toasts.at(-1)?.text).toBe(notice));
+  });
+
   it('orders and filters bundles and resolves provider auto for the current target', async () => {
     const calls: Record<string, unknown>[] = [];
     const preflights: Record<string, unknown>[] = [];
