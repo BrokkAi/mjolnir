@@ -826,7 +826,9 @@ func TestCheckoutRecoveryRegistersALinkedWorktreeWithRelativeLinksAfterAnInterru
 // registration of the same name, and Git then reads that repository. The
 // publication must still be finished from the repository that holds this
 // recovery's record, leave the other repository alone, and stay finished on
-// a retry, also one interrupted before the record was removed. When the other
+// a retry, also one interrupted before the record was removed, and also when
+// the relinked pointer, read from staged's old place, leads to a registration
+// of a third checkout with a pending publication of its own. When the other
 // registration holds a publication record too, which repository the
 // checkout belongs to is unknown: finishing fails and keeps both records.
 func TestFinishCheckoutPublicationRepairsFromTheRecordedRepositoryWhenARelativeLinkNamesAnother(t *testing.T) {
@@ -906,6 +908,24 @@ func TestFinishCheckoutPublicationRepairsFromTheRecordedRepositoryWhenARelativeL
 				t.Fatalf("publication record %s was not removed: %v", record, err)
 			}
 			checkpointTestsExpectNestedWorktreesSurvivePrune(t, source, destination, nested)
+			// The relinked root's pointer, read from staged's old place, now
+			// leads to a registration of another checkout whose publication
+			// is still pending.
+			relinked, err := os.ReadFile(filepath.Join(destination, ".git"))
+			checkpointTestsMust(t, err)
+			pointer, found := strings.CutPrefix(strings.TrimSpace(string(relinked)), "gitdir: ")
+			pending := filepath.Join(source, ".mj")
+			pendingAdmin := filepath.Join(pending, ".git/worktrees", checkpointTestsSession)
+			if !found || filepath.Join(staged, filepath.FromSlash(pointer)) != pendingAdmin {
+				t.Fatalf("the relinked root's link %q does not lead to %s from staged's old place", relinked, pendingAdmin)
+			}
+			testSupportGit(pending, "init", "--quiet")
+			testSupportGit(pending, commit...)
+			testSupportGit(pending, "worktree", "add", "--quiet", "--detach", "--", filepath.Join(temp, "pending", checkpointTestsSession))
+			pendingRecord := filepath.Join(pendingAdmin, "mj-publication-worktrees")
+			checkpointTestsMust(t, os.WriteFile(pendingRecord, nil, 0o644))
+			pendingBacklink, err := os.ReadFile(filepath.Join(pendingAdmin, "gitdir"))
+			checkpointTestsMust(t, err)
 			// A retry finds nothing left to repair, and one interrupted
 			// before the record was removed finishes the removal.
 			checkpointTestsMust(t, checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, stage, staged, destination))
@@ -915,6 +935,12 @@ func TestFinishCheckoutPublicationRepairsFromTheRecordedRepositoryWhenARelativeL
 				t.Fatalf("publication record %s was not removed on retry: %v", record, err)
 			}
 			checkpointTestsExpectNestedWorktreesSurvivePrune(t, source, destination, nested)
+			if _, err := os.Lstat(pendingRecord); err != nil {
+				t.Fatalf("the pending publication's record %s was not kept: %v", pendingRecord, err)
+			}
+			if current, err := os.ReadFile(filepath.Join(pendingAdmin, "gitdir")); err != nil || !bytes.Equal(current, pendingBacklink) {
+				t.Fatalf("the pending registration's backlink changed to %q: %v", current, err)
+			}
 		})
 	}
 }

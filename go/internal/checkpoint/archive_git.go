@@ -3410,9 +3410,12 @@ func readProjectPublicationRecord(record string) ([]projectPublicationLink, bool
 }
 
 // movedGitDirectory is the Git directory that destination's relative `.git`
-// file named when the file was in staged, and whether that directory holds
-// a publication record. False while staged is still there: the rename did
-// not happen, and destination is someone else's.
+// file named when the file was in staged, and whether that directory is a
+// registration of staged or destination that holds a publication record.
+// False while staged is still there: the rename did not happen, and
+// destination is someone else's. A record in a registration of another
+// checkout is that checkout's: read from staged's old place, a pointer
+// already relinked for destination can name it by chance.
 func movedGitDirectory(staged string, destination string) (string, bool, error) {
 	if _, err := os.Lstat(staged); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return "", false, err
@@ -3444,7 +3447,28 @@ func movedGitDirectory(staged string, destination string) (string, bool, error) 
 	if info, err := os.Lstat(filepath.Join(gitDir, publicationRecordName)); err != nil || !info.Mode().IsRegular() {
 		return "", false, nil
 	}
-	return gitDir, true, nil
+	reg, err := readWorktreeRegistration(gitDir)
+	if err != nil || reg.admin == "" || reg.missing {
+		return "", false, err
+	}
+	base, err := core.Canonicalize(gitDir)
+	if err != nil {
+		return "", false, err
+	}
+	named, err := reg.checkout(base)
+	if err != nil {
+		return "", false, err
+	}
+	for _, checkout := range []string{staged, destination} {
+		physical, err := physicalPath(checkout)
+		if err != nil {
+			return "", false, err
+		}
+		if core.HostPathEqual(named, physical) {
+			return gitDir, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // worktreeScope scopes discovery to a checkout or includes its unlocked
