@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -1545,5 +1546,224 @@ func TestWindowsGitPushUsesConfiguredDrivePathReceipt(t *testing.T) {
 	result := hookTestPush(t, root, true, "HEAD:refs/heads/feature")
 	if result.Status != 0 {
 		t.Fatalf("Git push rejected the capture receipt: %s", result.Stderr)
+	}
+}
+
+// hookTestForkRemote adds a remote named origin/fork, which Git fetches into
+// refs/remotes/origin/fork/, inside the path of origin's own refs.
+func hookTestForkRemote(t *testing.T, temp, root string) {
+	t.Helper()
+	fork := filepath.Join(temp, "fork.git")
+	if err := os.Mkdir(fork, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(fork, "init", "--bare", "-q", "-b", "main")
+	testsGit(root, "remote", "add", "origin/fork", fork)
+}
+
+// hookTestPushUngated pushes ref to remote with the gate off.
+func hookTestPushUngated(t *testing.T, root, remote, ref string) {
+	t.Helper()
+	output, err := checkpoint.SystemGit{}.Run(root, &checkpoint.GitCommand{
+		Arguments: []string{"push", "-q", remote, ref},
+		Env:       [][2]string{{"MJ_REVIEW_GATE", "0"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if output.Status != 0 {
+		t.Fatalf("push %s %s: %s", remote, ref, output.Stderr)
+	}
+}
+
+func TestHookTakesOnlyRefsThatTheRemotesRefspecsFetchAsPublished(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	hookTestForkRemote(t, temp, root)
+	testsGit(root, "checkout", "-qb", "feature")
+	hookTestCommitFile(t, root, "feature.txt", []byte("unreviewed\n"))
+	hookTestPushUngated(t, root, "origin/fork", "HEAD:refs/heads/feature")
+	testsGit(root, "fetch", "-q", "origin/fork")
+	// refs/remotes/origin/fork/feature holds the commit, but origin does not.
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	// Nor is that commit published history for a new branch's documentation.
+	hookTestCommitFile(t, root, "docs/guide.md", []byte("guide\n"))
+	hookTestRejectedAsUnreviewed(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	// The fork leaves origin's own published history as it was.
+	hookTestPushUngated(t, root, "origin", "HEAD~1:refs/heads/published")
+	published := hookTestPush(t, root, true, "HEAD~1:refs/heads/copy")
+	if published.Status != 0 || !strings.Contains(string(published.Stderr), "already published on origin;") {
+		t.Fatalf("status %d: %s", published.Status, published.Stderr)
+	}
+	// Once origin's refspecs leave the fork's refs to it, the fork's own
+	// published history is the fork's.
+	testsGit(root, "config", "--add", "remote.origin.fetch", "^refs/heads/fork/*")
+	hookTestPushUngated(t, root, "origin/fork", "HEAD~1:refs/heads/main")
+	testsGit(root, "fetch", "-q", "origin/fork")
+	testsGit(root, "remote", "set-head", "origin/fork", "main")
+	testsGit(root, "reset", "-q", "--hard", "HEAD~1")
+	published = hookTestPushRemote(t, root, "origin/fork", "HEAD:refs/heads/copy")
+	if published.Status != 0 || !strings.Contains(string(published.Stderr), "already published on origin/fork") {
+		t.Fatalf("status %d: %s", published.Status, published.Stderr)
+	}
+}
+
+func TestHookFollowsACustomFetchNamespace(t *testing.T) {
+	temp := pushTestRepository(t)
+	root := filepath.Join(temp, "checkout")
+	hookTestInstall(t, root)
+	testsGit(root, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+	testsGit(root, "config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/upstream/*")
+	testsGit(root, "checkout", "-qb", "feature")
+	hookTestCommitFile(t, root, "feature.txt", []byte("published\n"))
+	hookTestPushUngated(t, root, "origin", "HEAD:refs/heads/feature")
+	testsGit(root, "fetch", "-q", "origin")
+	testsGit(root, "update-ref", "-d", "refs/remotes/origin/feature")
+	published := hookTestPush(t, root, true, "HEAD:refs/heads/copy")
+	if published.Status != 0 || !strings.Contains(string(published.Stderr), "already published on origin") {
+		t.Fatalf("status %d: %s", published.Status, published.Stderr)
+	}
+}
+
+func TestHookRefusesARemoteHeadThatNamesAnotherRemotesRef(t *testing.T) {
+	temp, root, reviewed := hookTestReviewedFeature(t)
+	hookTestForkRemote(t, temp, root)
+	branch := testsGit(root, "branch", "--show-current")
+	testsGit(root, "checkout", "-qb", "side", reviewed+"~2")
+	hookTestCommitFile(t, root, "upstream.txt", []byte("unreviewed\n"))
+	hookTestPushUngated(t, root, "origin/fork", "HEAD:refs/heads/main")
+	testsGit(root, "checkout", "-q", branch)
+	testsGit(root, "fetch", "-q", "origin/fork")
+	// origin's HEAD now names a ref that origin/fork's fetch writes.
+	testsGit(root, "remote", "set-head", "origin", "fork/main")
+	testsGit(root, "merge", "-q", "--no-edit", "refs/remotes/origin/fork/main")
+	rejected := hookTestPush(t, root, true, "HEAD:refs/heads/main")
+	hookTestRejectedAsUnreviewed(t, rejected)
+	rejected = hookTestPush(t, root, true, "HEAD:refs/heads/feature")
+	hookTestRejectedAsUnreviewed(t, rejected)
+	if !strings.Contains(string(rejected.Stderr), "git remote set-head origin --auto") {
+		t.Fatal(string(rejected.Stderr))
+	}
+}
+
+// The hook and core.TrackedBranch must read the same refspecs the same way.
+func TestHookRemoteBranchesAgreeWithTrackedBranch(t *testing.T) {
+	start := strings.Index(script, "# Every remote's fetch refspecs")
+	end := strings.Index(script, "# The branch the remote's last fetch recorded")
+	if start < 0 || end <= start {
+		t.Fatal("the refspec helpers are missing from the hook")
+	}
+	temp := t.TempDir()
+	program := filepath.Join(temp, "branches.sh")
+	if err := os.WriteFile(program, []byte(script[start:end]+"tmp=$MJ_TEST_TMP\nfetch_refspecs \"$1\" > \"$tmp.specs\" || exit 1\nremote_branches\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(temp, "checkout")
+	if err := os.Mkdir(root, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	testsGit(root, "init", "-q")
+	remotes := []struct {
+		name  string
+		specs []string
+	}{
+		{"origin", []string{
+			"+refs/heads/*:refs/remotes/origin/*", "^refs/heads/fork/*",
+			"+refs/heads/main:refs/remotes/mirror/main", "refs/pull/*/head:refs/remotes/origin/pr/*",
+			"+refs/tags/*:refs/remotes/origin/tags/*", "main:remotes/origin/short",
+			"trunk:refs/remotes/abbreviated", "refs/heads/no-destination",
+		}},
+		{"origin/fork", []string{"+refs/heads/*:refs/remotes/origin/fork/*", "^refs/heads/*-wip"}},
+		{"o[r]i*g?n", []string{"+refs/heads/*:refs/remotes/glob/*", "+refs/heads/*:glob/*"}},
+		{"dots.in.name", []string{
+			"+refs/heads/*/x:refs/remotes/dots/*/x", "++refs/heads/same-a:refs/remotes/dots/same",
+			"+refs/heads/same-b:refs/remotes/dots/same", "+refs/heads/twice:refs/remotes/dots/twice",
+			"+refs/heads/twice:refs/remotes/dots/twice", "+refs/heads/:refs/remotes/dots/empty",
+		}},
+		{`we ird\%s$x`, []string{"+refs/heads/*:refs/remotes/weird/*", "^refs/heads/tmp/*"}},
+	}
+	refs := []string{
+		"refs/remotes/origin/main", "refs/remotes/origin/fork/main", "refs/remotes/origin/fork/x-wip",
+		"refs/remotes/origin/forked", "refs/remotes/mirror/main", "refs/remotes/origin/pr/1",
+		"refs/remotes/origin/tags/v1", "refs/remotes/origin/short", "refs/remotes/abbreviated",
+		"refs/remotes/glob/a", "refs/remotes/dots/a/x", "refs/remotes/dots/a/y", "refs/remotes/dots/same",
+		"refs/remotes/dots/twice", "refs/remotes/dots/empty", "refs/remotes/weird/tmp/a",
+		"refs/remotes/weird/b", "refs/remotes/nofetch/main", "refs/heads/main", "refs/remotes/origin/",
+		"refs/remotes/origin/HEAD",
+	}
+	// Windows passes arguments as UTF-16, which cannot hold these bytes.
+	if runtime.GOOS != "windows" {
+		remotes = append(remotes, struct {
+			name  string
+			specs []string
+		}{"caf\xe9", []string{"+refs/heads/*:refs/remotes/caf\xe9/*", "+refs/heads/\xff*:refs/remotes/origin/\xfe*"}})
+		refs = append(refs, "refs/remotes/caf\xe9/main", "refs/remotes/origin/\xfex", "refs/remotes/origin/\xff")
+	}
+	testsGit(root, "config", "remote.nofetch.url", "unused")
+	for _, remote := range remotes {
+		for _, spec := range remote.specs {
+			testsGit(root, "config", "--add", "remote."+remote.name+".fetch", spec)
+		}
+	}
+	listed, err := checkpoint.SystemGit{}.Run(root, &checkpoint.GitCommand{Arguments: core.FetchRefspecsArgs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs, err := core.ParseFetchRefspecs(&core.CommandOutput{Status: listed.Status, Stdout: listed.Stdout, Stderr: listed.Stderr})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shells := []string{hookTestShell(t)}
+	if runtime.GOOS != "windows" {
+		if bash, err := exec.LookPath("bash"); err == nil {
+			shells = append(shells, bash)
+		}
+	}
+	var names, data strings.Builder
+	for _, ref := range refs {
+		names.WriteString(ref + "\n")
+		data.WriteString(ref + "\t\t" + ref + "\n")
+	}
+	// A symref holds no branch, whatever its name.
+	data.WriteString("refs/remotes/origin/main\trefs/remotes/origin/main\tsymref\n")
+	selected := []string{"nofetch", "absent"}
+	for _, remote := range remotes {
+		selected = append(selected, remote.name)
+	}
+	held := 0
+	for _, shell := range shells {
+		for _, remote := range selected {
+			var branches, holders []string
+			for _, ref := range refs {
+				if branch, ok := core.TrackedBranch(specs, remote, ref); ok {
+					branches = append(branches, branch)
+					holders = append(holders, ref)
+				}
+			}
+			held += len(holders)
+			run := func(input string) []string {
+				command := exec.Command(shell, program, remote)
+				command.Dir = root
+				command.Env = append(os.Environ(), "MJ_TEST_TMP="+filepath.ToSlash(filepath.Join(temp, "hook")))
+				output, err := core.RunWithInput(command, []byte(input))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !output.Status.Success() {
+					t.Fatalf("%s %q: %s", shell, remote, output.Stderr)
+				}
+				return strings.Fields(string(output.Stdout))
+			}
+			if got := run(names.String()); !slices.Equal(got, branches) {
+				t.Errorf("%s %q: hook branches %q, core.TrackedBranch %q", shell, remote, got, branches)
+			}
+			if got := run(data.String()); !slices.Equal(got, holders) {
+				t.Errorf("%s %q: hook refs %q, core.TrackedBranch %q", shell, remote, got, holders)
+			}
+		}
+	}
+	if held == 0 {
+		t.Fatal("no ref holds a branch")
 	}
 }

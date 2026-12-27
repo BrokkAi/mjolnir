@@ -28,7 +28,7 @@ const script = `#!/bin/sh
 git() { command git -c ` + checkpoint.HostGitLongPathsConfig + ` "$@"; }
 hooks_dir=$(dirname "$0")
 tmp=$(mktemp "${TMPDIR:-/tmp}/mj-review-gate.XXXXXXXXXX") || exit 1
-trap 'rm -f "$tmp" "$tmp.bases" "$tmp.diff"' 0
+trap 'rm -f "$tmp" "$tmp.bases" "$tmp.diff" "$tmp.remotes" "$tmp.specs"' 0
 trap 'exit 1' HUP INT TERM
 cat > "$tmp" || exit 1
 is_non_relative_remote_url() {
@@ -161,8 +161,9 @@ documentation_only_push() {
             printf '%s\n' "$doc_default" >> "$tmp.bases"
           fi
         elif non_relative_remote_destination "$4"; then
-          git for-each-ref --merged="$1" --format='%(objectname)' \
-            "refs/remotes/$3/" >> "$tmp.bases" || return 1
+          git for-each-ref --merged="$1" --format='%(refname)%09%(symref)%09%(objectname)' \
+            refs/remotes/ > "$tmp.diff" || return 1
+          remote_branches < "$tmp.diff" >> "$tmp.bases" || return 1
         fi
       fi
       ;;
@@ -179,20 +180,126 @@ documentation_only_push() {
   empty_tree=$(git hash-object -t tree --stdin < /dev/null) || return 1
   documentation_only "$empty_tree" "$1"
 }
+# Every remote's fetch refspecs, one "<number><tab><refspec>" line each:
+# number 0 is remote $1's, and each other remote has its own. Config keys
+# hold no newline, and the C locale lets ".*" match any remote name.
+fetch_refspecs() {
+  fr_number=0
+  fetch_refspecs_of "$1" || return 1
+  (export LC_ALL=C; git config --name-only --get-regexp '^remote\..*\.fetch$') > "$tmp.remotes"
+  case $? in 0|1) ;; *) return 1 ;; esac
+  # A remote's keys repeat once per value, in any order across config files.
+  LC_ALL=C awk '!seen[$0]++' "$tmp.remotes" > "$tmp.bases" || return 1
+  mv "$tmp.bases" "$tmp.remotes" || return 1
+  while IFS= read -r fr_key; do
+    fr_name=${fr_key#remote.}
+    fr_name=${fr_name%.fetch}
+    [ "$fr_name" = "$1" ] && continue
+    fr_number=$((fr_number + 1))
+    fetch_refspecs_of "$fr_name" || return 1
+  done < "$tmp.remotes"
+}
+fetch_refspecs_of() {
+  fr_specs=$(git config --get-all "remote.$1.fetch")
+  case $? in 0) ;; 1) return 0 ;; *) return 1 ;; esac
+  printf '%s\n' "$fr_specs" | awk -v number="$fr_number" '{ print number "\t" $0 }'
+}
+# Git fetches a remote-tracking ref through the refspecs, never by its path:
+# refs/remotes/<remote>/ can hold another remote's refs, as it does for a
+# remote named origin/fork, and a remote can fetch elsewhere.
+# Each input line is a ref name, alone or followed by a tab, its symref and
+# a tab and data. For each ref that holds a branch of the pushed remote, by
+# the fetch refspecs in "$tmp.specs" as core.TrackedBranch reads them, this
+# prints the branch for a name alone and the data otherwise. A ref holds one
+# when it is under refs/remotes/, is no symref, the pushed remote's refspecs
+# write it from exactly one source, refs/heads/<branch>, after negative
+# refspecs, and no other remote's refspecs can write it.
+remote_branches() {
+  LC_ALL=C awk '
+    function matches(pattern, name,   star, head, tail) {
+      star = index(pattern, "*")
+      if (!star) { captured = ""; return (pattern "") == (name "") }
+      head = substr(pattern, 1, star - 1)
+      tail = substr(pattern, star + 1)
+      if (length(name) < length(head) + length(tail)) return 0
+      if (substr(name, 1, length(head)) != head) return 0
+      if (substr(name, length(name) - length(tail) + 1) != tail) return 0
+      captured = substr(name, length(head) + 1, length(name) - length(head) - length(tail))
+      return 1
+    }
+    # Git expands a destination without a wildcard outside refs/; of those,
+    # only remotes/<name> becomes a remote-tracking ref.
+    function destination(pattern) {
+      if (substr(pattern, 1, 8) == "remotes/" && !index(pattern, "*")) return "refs/" pattern
+      return pattern
+    }
+    # The number of sources that remote can write name from; the last in only.
+    function writers(remote, name,   i, j, source, star, negated, count) {
+      split("", found)
+      count = 0
+      for (i = 1; i <= mappings[remote]; i++) {
+        if (!matches(destinations[remote, i], name)) continue
+        source = sources[remote, i]
+        star = index(source, "*")
+        if (star) source = substr(source, 1, star - 1) captured substr(source, star + 1)
+        negated = 0
+        for (j = 1; j <= negations[remote]; j++) {
+          if (matches(negatives[remote, j], source)) { negated = 1; break }
+        }
+        if (!negated && !(source in found)) { found[source] = 1; count++; only = source }
+      }
+      return count
+    }
+    FILENAME == ARGV[1] {
+      tab = index($0, "\t")
+      remote = substr($0, 1, tab - 1) + 0
+      spec = substr($0, tab + 1)
+      if (remote > remotes) remotes = remote
+      if (substr(spec, 1, 1) == "^") { negatives[remote, ++negations[remote]] = substr(spec, 2); next }
+      while (substr(spec, 1, 1) == "+") spec = substr(spec, 2)
+      colon = index(spec, ":")
+      if (!colon) next
+      sources[remote, ++mappings[remote]] = substr(spec, 1, colon - 1)
+      destinations[remote, mappings[remote]] = destination(substr(spec, colon + 1))
+      next
+    }
+    {
+      name = $0
+      data = ""
+      tab = index($0, "\t")
+      if (tab) {
+        name = substr($0, 1, tab - 1)
+        data = substr($0, tab + 1)
+        tab = index(data, "\t")
+        if (tab != 1) next
+        data = substr(data, 2)
+      }
+      if (substr(name, 1, 13) != "refs/remotes/") next
+      for (other = 1; other <= remotes; other++) if (writers(other, name)) next
+      if (writers(0, name) != 1 || substr(only, 1, 11) != "refs/heads/" || length(only) == 11) next
+      if (tab) print data
+      else print substr(only, 12)
+    }
+  ' "$tmp.specs" -
+}
 # The branch the remote's last fetch recorded as its default; never a local branch.
 remote_default_branch() {
   if valid_remote_head "$1"; then
     git rev-parse --verify --quiet "$default_target^{commit}" 2>/dev/null && return 0
   fi
-  for cm_candidate in "refs/remotes/$1/main" "refs/remotes/$1/master"; do
-    git rev-parse --verify --quiet "$cm_candidate^{commit}" 2>/dev/null && return 0
+  for cm_branch in main master; do
+    [ "$(printf 'refs/remotes/%s/%s\n' "$1" "$cm_branch" | remote_branches)" = "$cm_branch" ] || continue
+    git rev-parse --verify --quiet "refs/remotes/$1/$cm_branch^{commit}" 2>/dev/null && return 0
   done
   return 1
 }
 # Treat conventional and configured default branch names as protected.
+# The cached HEAD must name the branch that its own path names
+# (core.CachedRemoteHead).
 valid_remote_head() {
   default_target=$(git symbolic-ref -q "refs/remotes/$1/HEAD" 2>/dev/null) || return 1
-  case "$default_target" in "refs/remotes/$1/"*) ;; *) return 1 ;; esac
+  default_branch=$(printf '%s\n' "$default_target" | remote_branches) || return 1
+  [ -n "$default_branch" ] && [ "$default_target" = "refs/remotes/$1/$default_branch" ] || return 1
   git rev-parse --verify --quiet "$default_target^{commit}" >/dev/null 2>&1
 }
 is_default_remote_ref() {
@@ -232,8 +339,9 @@ is_published_upstream() {
     git merge-base --is-ancestor "$1" "$pu_default" 2>/dev/null
   else
     # An empty remote ref set must not make every commit appear published.
-    git for-each-ref --format='%(objecttype) %(objectname) %(*objecttype) %(*objectname)' \
-      "refs/remotes/$3/" > "$tmp.bases" || return 1
+    git for-each-ref --format='%(refname)%09%(symref)%09%(objecttype) %(objectname) %(*objecttype) %(*objectname)' \
+      refs/remotes/ > "$tmp.diff" || return 1
+    remote_branches < "$tmp.diff" > "$tmp.bases" || return 1
     awk '$1 == "commit" {print "^" $2} $3 == "commit" {print "^" $4}' "$tmp.bases" > "$tmp.diff" || return 1
     mv "$tmp.diff" "$tmp.bases" || return 1
     [ -s "$tmp.bases" ] || return 1
@@ -302,6 +410,7 @@ clean_upstream_merge_push() {
   done
 }
 if [ "${MJ_REVIEW_GATE:-}" = "1" ]; then
+  fetch_refspecs "$1" > "$tmp.specs" || exit 1
   while read -r local_ref local_sha remote_ref remote_sha; do
     case "$local_sha" in
       *[!0]*|'') ;;
