@@ -474,10 +474,10 @@ func reviewSettingsDialogValidationError(snapshot *ReviewSettingsValidation, rev
 	return "", false
 }
 
-// choices is a selector's values and the selected index. An effort
+// choices is a selector's values, selected index and identity. An effort
 // selector's first value leaves the effort unset and is drawn as
 // reviewSettingsDefaultEffort.
-func (d *ReviewSettingsDialog) choices(id ReviewSettingsFocus) ([]string, int) {
+func (d *ReviewSettingsDialog) choices(id ReviewSettingsFocus) ([]string, int, chat.ListIdentity) {
 	switch id := id.(type) {
 	case ReviewSettingsFocusModel:
 		choices, selected := d.reviewerModelChoices(int(id))
@@ -485,9 +485,10 @@ func (d *ReviewSettingsDialog) choices(id ReviewSettingsFocus) ([]string, int) {
 		for i, choice := range choices {
 			values[i] = choice.label
 		}
-		return values, selected
+		return values, selected, chat.ListKeysOf(choices, func(c reviewModelChoice) string { return modelKey(c.harness, c.model) })
 	case ReviewSettingsFocusEffort:
-		current := d.review.Reviewers[id].Effort
+		r := d.review.Reviewers[id]
+		current := r.Effort
 		values := []string{string(reviewSettingsDefaultEffort)}
 		if int(id) < len(d.efforts) {
 			for _, choice := range d.efforts[id] {
@@ -501,9 +502,10 @@ func (d *ReviewSettingsDialog) choices(id ReviewSettingsFocus) ([]string, int) {
 		if current != nil {
 			selected = max(slices.Index(values, *current), 0)
 		}
-		return values, selected
+		// Index zero always means unset, independent of its label.
+		return values, selected, chat.ListKeys(modelKey(r.Harness, r.Model), string(chat.ListKeys(values[1:]...)))
 	default:
-		return []string{}, 0
+		return []string{}, 0, ""
 	}
 }
 
@@ -537,14 +539,15 @@ func (d *ReviewSettingsDialog) prepare() {
 	form.BeginUpdate()
 	editable := !d.saving && d.pendingAutoconfigure == nil
 	for _, selector := range d.selectors() {
-		values, selected := d.choices(selector.id)
+		values, selected, identity := d.choices(selector.id)
 		form.DeclareWithEnabled(selector.id, chat.ControlKindComboBox{
+			Identity: identity,
 			Len:      len(values),
 			Selected: d.combo.Selection(selector.id, selected),
 			Expanded: d.combo.IsOpen(selector.id),
 		}, editable)
 		if effort, ok := selector.id.(ReviewSettingsFocusEffort); ok {
-			form.DeclareWithEnabled(ReviewSettingsFocusRemove(effort), chat.ControlKindButton{}, editable)
+			form.DeclareWithEnabled(ReviewSettingsFocusRemove(effort), chat.ControlKindButton{Identity: reviewerIdentity(d.review.Reviewers[effort])}, editable)
 		}
 	}
 	form.DeclareWithEnabled(ReviewSettingsFocusAdd{}, chat.ControlKindButton{},
@@ -608,7 +611,7 @@ func (d *ReviewSettingsDialog) handleEvent(dashboard *DashboardState, config *co
 				}
 			}
 		case ReviewSettingsFocusEffort:
-			if values, _ := d.choices(id); interaction.Index >= 0 && interaction.Index < len(values) {
+			if values, _, _ := d.choices(id); interaction.Index >= 0 && interaction.Index < len(values) {
 				d.review.Reviewers[id].Effort = nil
 				if interaction.Index != 0 {
 					value := values[interaction.Index]
@@ -667,10 +670,10 @@ func (d *ReviewSettingsDialog) handleEvent(dashboard *DashboardState, config *co
 				refresh(&updated)
 			}
 		case ReviewSettingsFocusModel:
-			_, selected := d.choices(id)
+			_, selected, _ := d.choices(id)
 			d.combo.Open(id, selected)
 		case ReviewSettingsFocusEffort:
-			_, selected := d.choices(id)
+			_, selected, _ := d.choices(id)
 			d.combo.Open(id, selected)
 		case ReviewSettingsFocusCancel:
 			d.review = cloneReviewConfig(d.originalReview)
@@ -777,6 +780,7 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 	row := func(index int) uv.Rectangle { return viewport.Row(index, 1) }
 	type expandedCombo struct {
 		id       ReviewSettingsFocus
+		identity chat.ListIdentity
 		field    uv.Rectangle
 		value    string
 		options  []chat.Line
@@ -822,7 +826,7 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 			frame.RenderWidget(chat.RawLine(label), uv.Rect(area.Min.X, area.Min.Y, labelWidth, area.Dy()))
 			field = uv.Rect(area.Min.X+labelWidth, area.Min.Y, area.Dx()-labelWidth, area.Dy())
 		}
-		values, selected := dialog.choices(id)
+		values, selected, identity := dialog.choices(id)
 		selected = dialog.combo.Selection(id, selected)
 		value := ""
 		if selected >= 0 && selected < len(values) {
@@ -846,6 +850,7 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 			value,
 			options,
 			selected,
+			identity,
 			false,
 			!dialog.saving,
 			comboTitle,
@@ -855,7 +860,7 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 			id,
 		)
 		if dialog.combo.IsOpen(id) {
-			expanded = &expandedCombo{id: id, field: field, value: value, options: options, selected: selected}
+			expanded = &expandedCombo{identity: identity, id: id, field: field, value: value, options: options, selected: selected}
 		}
 		if effort, ok := id.(ReviewSettingsFocusEffort); ok {
 			i := int(effort)
@@ -866,7 +871,7 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 				label = removeLabel
 			}
 			form.RenderActions(frame, removeArea, []chat.ButtonSpec[ReviewSettingsFocus]{
-				{ID: ReviewSettingsFocusRemove(i), Label: label, Enabled: !dialog.saving},
+				{Identity: reviewerIdentity(dialog.review.Reviewers[i]), ID: ReviewSettingsFocusRemove(i), Label: label, Enabled: !dialog.saving},
 			})
 			renderViewportText(frame, viewport, problems[i], reviewerRow[i]+controlRows, problemRows[i])
 		}
@@ -902,6 +907,7 @@ func renderReviewSettings(frame *chat.Frame, popup uv.Rectangle, dialog *ReviewS
 			expanded.value,
 			expanded.options,
 			expanded.selected,
+			expanded.identity,
 			true,
 			!dialog.saving,
 			comboTitle,
@@ -954,4 +960,19 @@ func reviewModelsOffer(options []core.ModelOption, choice core.SubagentChoice) b
 		}
 	}
 	return false
+}
+
+func modelKey(harness *core.HarnessKind, model string) string {
+	if harness == nil {
+		return string(chat.ListKeys(model))
+	}
+	return string(chat.ListKeys(string(*harness), model))
+}
+
+func reviewerIdentity(r core.SubagentChoice) chat.ListIdentity {
+	key := modelKey(r.Harness, r.Model)
+	if r.Effort == nil {
+		return chat.ListKeys(key)
+	}
+	return chat.ListKeys(key, *r.Effort)
 }

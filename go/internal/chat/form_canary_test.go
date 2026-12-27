@@ -92,8 +92,8 @@ func TestFormAndDialogCoresStayInChat(t *testing.T) {
 	var cores []string
 	for _, method := range []string{
 		"BeginUpdate", "BeginFrame", "Viewport", "RevealFocused", "SetFieldUsesVerticalKeys",
-		"SetDefaultAction", "IsDefaultAction", "SetListActivation", "SetListKeepsPageKeys", "SetListContents",
-		"SetSharedListIdentity", "ControlArea", "Register", "RegisterDismiss", "RegisterColumns",
+		"SetDefaultAction", "IsDefaultAction", "SetListActivation", "SetListKeepsPageKeys",
+		"ControlArea", "Register", "RegisterDismiss", "RegisterColumns",
 		"Declare", "DeclareWithEnabled", "Clear", "SetRowEnabled", "ResetGeometry", "EndFrame",
 		"Focused", "Focus", "Contains", "Handle", "HandleAt", "CapturesPointer", "CancelPointer",
 		"IsEnabled", "IsFocused", "IsArmed", "DismissIsArmed", "Selected", "ListOffset",

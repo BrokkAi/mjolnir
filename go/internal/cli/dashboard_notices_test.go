@@ -1580,6 +1580,7 @@ func TestDashboardDaemonFailureText(t *testing.T) {
 			{dashboardIoUpdateDecisionResponse{err: tc.err}, "Could not answer a decision card: "},
 			{dashboardIoUpdateContainerUpgradeQueued{err: tc.err}, "Container upgrade was not accepted: "},
 			{dashboardIoUpdateBlockerPromptSent{err: tc.err}, "Could not send cleanup request: "},
+			{dashboardIoUpdateActivityRead{err: tc.err}, "Could not save read status for Activity: "},
 			{dashboardIoUpdateGoPrepared{launch: tui.DashboardActionGoLaunch{WorkspaceID: workspace}, err: tc.err}, ""},
 			{dashboardIoUpdateRepositoryRemotesRepaired{err: tc.err, retry: tui.DashboardActionPreflightCreateSession{}}, ""},
 		} {
@@ -1601,10 +1602,11 @@ func TestDashboardDaemonFailureText(t *testing.T) {
 	}
 }
 
-// A create or archive restore the daemon refuses reaches the Launch failed
-// dialog as the daemon wrote it, without the HTTP status.
-func TestARefusedCreateOrRestoreShowsTheRefusalAsWritten(t *testing.T) {
-	if rerunInIsolatedChild(t, "MJ_TEST_REFUSED_CREATE_TEXT") {
+// A create, an archive restore, a checkpoint archive size read and the
+// prerequisite check after first-run setup that the daemon refuses show the
+// refusal as the daemon wrote it, without the HTTP status.
+func TestARefusedBackgroundRequestShowsTheRefusalAsWritten(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_REFUSED_BACKGROUND_TEXT") {
 		return
 	}
 	guard, err := controller.ControllerStoreGuardAcquire()
@@ -1613,22 +1615,41 @@ func TestARefusedCreateOrRestoreShowsTheRefusalAsWritten(t *testing.T) {
 	// ConnectOrStart checks the recorded daemon against a current store.
 	existing := store.CheckpointTestSession("session-1")
 	check(t, store.SaveSessionTo(store.DatabasePath(), &existing))
+	const refusal = "Choose another target."
 	requests := make(chan string, 16)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests <- r.Method + " " + r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusConflict)
-		if _, err := w.Write([]byte(`{"error":"Choose another target."}`)); err != nil {
+		// First-run setup is due and succeeds, so its prerequisite check runs.
+		body := `{"error":"` + refusal + `"}`
+		switch r.URL.Path {
+		case "/api/v1/setup/first-run/due":
+			body = `true`
+		case "/api/v1/setup/first-run":
+			body = `{"agents":[],"repository":null}`
+		default:
+			w.WriteHeader(http.StatusConflict)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
 			t.Error(err)
 		}
 	}))
 	t.Cleanup(api.Close)
 	serveMetadataControl(t, api.Listener)
 
+	launchFailed := func(update dashboardIoUpdate) bool {
+		created, _ := update.(dashboardIoUpdateCreateSession)
+		failed, ok := created.update.(dashboardCreateSessionUpdateFailed)
+		return ok && failed.message == refusal
+	}
 	for _, test := range []struct {
-		name    string
-		spawn   func(c *dashboardContext)
-		request string
+		name     string
+		spawn    func(c *dashboardContext)
+		requests []string
+		// final says whether update is the last one the case waits for;
+		// shown whether that update shows the refusal as written.
+		final func(update dashboardIoUpdate) bool
+		shown func(update dashboardIoUpdate) bool
 	}{
 		{"create", func(c *dashboardContext) {
 			// A project directory skips the remote preflight, so the
@@ -1636,16 +1657,37 @@ func TestARefusedCreateOrRestoreShowsTheRefusalAsWritten(t *testing.T) {
 			directory := "/work/project"
 			create := tui.DashboardActionCreateSession{WorkspaceID: "w", ProfileID: "codex", BundleID: "hel", TargetTemplateID: "podman", ProjectDirectory: &directory}
 			spawnDashboardCreateSession(create, nil, 0, c.dashboardIoTx, c.lifecycleUpdatesTx, c.criticalOperations)
-		}, "POST /api/v1/sessions/create"},
+		}, []string{"POST /api/v1/sessions/create"}, nil, launchFailed},
 		{"restore", func(c *dashboardContext) {
 			restore := tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1", ProfileID: "codex", TargetTemplateID: "podman"}
 			spawnDashboardRestoreSession(archiveRestoreRequest(restore), restore, c.dashboardIoTx, c.lifecycleUpdatesTx, c.criticalOperations)
-		}, "POST /api/v1/wiki/sessions/wiki-1/restore"},
+		}, []string{"POST /api/v1/wiki/sessions/wiki-1/restore"}, nil, launchFailed},
+		{"archive sizes", func(c *dashboardContext) {
+			spawnCheckpointArchiveSizeRefresh(1, map[string]string{"session-1": "/archives/session-1"}, c.dashboardIoTx)
+		}, []string{"POST /api/v1/archives/sizes"}, nil, func(update dashboardIoUpdate) bool {
+			read, _ := update.(dashboardIoUpdateCheckpointArchiveSizes)
+			failure := read.sizes["session-1"].Err
+			return failure != nil && *failure == refusal
+		}},
+		{"first-run check", func(c *dashboardContext) { spawnFirstRunSetup(c.dashboardIoTx, c.criticalOperations) },
+			[]string{"GET /api/v1/setup/first-run/due", "POST /api/v1/setup/first-run", "POST /api/v1/setup/doctor"},
+			// Setup reports its start and its saved configuration first.
+			func(update dashboardIoUpdate) bool {
+				_, checked := update.(dashboardIoUpdateFirstRunChecked)
+				return checked
+			},
+			func(update dashboardIoUpdate) bool {
+				checked, _ := update.(dashboardIoUpdateFirstRunChecked)
+				return checked.err == nil && slices.Equal(checked.problems, []string{"Could not check prerequisites: " + refusal + ". Run `mj doctor` to check them."})
+			}},
 	} {
 		c := noticeOperations()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		test.spawn(c)
 		update := nextUpdate(ctx, t, c)
+		for test.final != nil && !test.final(update) {
+			update = nextUpdate(ctx, t, c)
+		}
 		cancel()
 		var received []string
 		for drained := false; !drained; {
@@ -1656,11 +1698,10 @@ func TestARefusedCreateOrRestoreShowsTheRefusalAsWritten(t *testing.T) {
 				drained = true
 			}
 		}
-		if !slices.Equal(received, []string{test.request}) {
-			t.Errorf("%s: the daemon received %q, want only %q", test.name, received, test.request)
+		if !slices.Equal(received, test.requests) {
+			t.Errorf("%s: the daemon received %q, want %q", test.name, received, test.requests)
 		}
-		created, _ := update.(dashboardIoUpdateCreateSession)
-		if failed, ok := created.update.(dashboardCreateSessionUpdateFailed); !ok || failed.message != "Choose another target." {
+		if !test.shown(update) {
 			t.Errorf("%s: update %#v, want the refusal as written", test.name, update)
 		}
 	}

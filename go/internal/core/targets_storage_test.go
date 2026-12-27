@@ -180,7 +180,7 @@ func TestAStorageRefusalSaysWhyWithoutAnAmountToFree(t *testing.T) {
 // it is.
 func TestALocalStorageRefusalNamesTheComputerThatRunsMjolnir(t *testing.T) {
 	sampled := uint64(1)
-	failed := "write failed: No space left on device"
+	failed := `scp: write remote "/home/alice/Projects/app/.mj/clones/abc/x": No space left on device`
 	for _, c := range []struct {
 		name         string
 		space        FilesystemSpace
@@ -199,6 +199,25 @@ func TestALocalStorageRefusalNamesTheComputerThatRunsMjolnir(t *testing.T) {
 			refusal, refused := view.RefuseWrite("/tmp/upload", 0, "upload")
 			if !refused {
 				t.Fatalf("%s through %q: the write was allowed", c.name, connection)
+			}
+			if c.noSpace != nil || c.unattributed != nil {
+				paths := SessionStoragePaths{Host: view.Host, Connection: connection, WorkerRoot: "/tmp/upload"}
+				problem, _ := paths.ProblemIn([]TargetStorageView{view})
+				for _, text := range []string{view.Explanation(&view.Filesystems[0]), problem} {
+					if !strings.Contains(text, "failed for lack of space") || strings.Contains(text, "/home/alice") || strings.Contains(text, "scp:") {
+						t.Errorf("%s: unsafe or missing write explanation %q", c.name, text)
+					}
+				}
+				// Only a failure placed on the filesystem is said to be there.
+				explanation := view.Explanation(&view.Filesystems[0])
+				there, onHost := strings.Contains(explanation, "; a write there failed for lack of space"),
+					strings.Contains(explanation, "; a write on local failed for lack of space")
+				if there != (c.noSpace != nil) || onHost != (c.noSpace == nil) {
+					t.Errorf("%s: explanation %q places the failed write wrongly", c.name, explanation)
+				}
+				if cause := refusal.Unwrap(); cause == nil || !strings.Contains(cause.Error(), failed) {
+					t.Errorf("%s: missing failed write in cause %v", c.name, cause)
+				}
 			}
 			words := strings.ToLower(refusal.Sentence().English())
 			daemon := strings.Contains(words, "the computer that runs mjolnir")
@@ -406,8 +425,8 @@ func TestStorageConnectionIsTheOpaqueHashOfTheConnectionKey(t *testing.T) {
 }
 
 // A host's connections show as one disk: per mount the worst reading, then the one
-// with less room, and a connection's unattributed hold stays named on the
-// filesystem it made full.
+// with less room, and a connection's unattributed hold stays the host's, never
+// said to be on the mount.
 func TestAHostsConnectionViewsMergeForDisplayWithTheWorstReadingPerMount(t *testing.T) {
 	space := func(free uint64, quota bool, paths ...string) []FilesystemSpace {
 		return []FilesystemSpace{{Mount: "/", AvailableBytes: free, TotalBytes: 100 << 30, Paths: paths, QuotaLimited: quota}}
@@ -428,8 +447,11 @@ func TestAHostsConnectionViewsMergeForDisplayWithTheWorstReadingPerMount(t *test
 		t.Fatalf("merged views = %+v", merged)
 	}
 	filesystem := &merged[0].Filesystems[0]
-	if filesystem.Condition != StorageConditionFull || filesystem.NoSpaceDetail == nil || *filesystem.NoSpaceDetail != hold {
-		t.Errorf("the merged filesystem is %+v, want full with bob's hold named", filesystem)
+	if filesystem.Condition != StorageConditionFull || merged[0].UnattributedNoSpace == nil || *merged[0].UnattributedNoSpace != hold {
+		t.Errorf("the merged view is %+v, want its filesystem full with bob's hold kept", merged[0])
+	}
+	if explanation := merged[0].Explanation(filesystem); !strings.Contains(explanation, "; a write on box failed for lack of space") {
+		t.Errorf("merged explanation %q, want the failed write on the host", explanation)
 	}
 	if got, want := strings.Join(filesystem.Paths, ","), "/home/alice,/home/bob,/home/carol"; got != want {
 		t.Errorf("merged paths %s, want %s", got, want)
@@ -453,5 +475,35 @@ func TestASessionOnAnSSHHostNamedLocalDoesNotReadThisMachinesDisk(t *testing.T) 
 	paths := SessionStoragePaths{Host: LocalStorageHost, Connection: connection, WorkerRoot: "/srv/mj/worker"}
 	if problem, full := paths.ProblemIn(views); full {
 		t.Errorf("a session on user@local is disk-full from this machine's reading: %s", problem)
+	}
+}
+
+// A sub-agent borrows its owner's container and writes to the directories the
+// owner's container attaches now: not to the ones its own record copied when
+// it was registered, nor to the ones the owner saved for its next container
+// (#3210).
+func TestABorrowedSessionWritesToItsOwnersAttachedDirectories(t *testing.T) {
+	locator := TargetLocatorLocalPodman{ContainerID: "shared"}
+	rw := func(source string) []AdditionalMount {
+		return []AdditionalMount{{Source: source, Destination: "/data", Access: MountAccessRw}}
+	}
+	owner := SessionRecord{ID: "owner", State: SessionStateRunning, Target: locator,
+		AdditionalMounts: rw("/srv/attached/saved"),
+		TargetRuntime:    &TargetRuntimeSettings{ContainerSettings: &ContainerSettings{AdditionalMounts: rw("/srv/attached/applied")}}}
+	child := SessionRecord{ID: "child", State: SessionStateRunning, Target: locator, AdditionalMounts: rw("/srv/attached/stale")}
+	state := NewStateState()
+	state.Sessions.Insert(owner.ID, owner)
+	state.Sessions.Insert(child.ID, child)
+	state.EnvironmentOwners.Insert(owner.ID, owner.ID)
+	state.EnvironmentOwners.Insert(child.ID, owner.ID)
+	config := DefaultConfig()
+
+	paths, err := state.SessionStorage(&child, &config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached := slices.DeleteFunc(paths.All(), func(path string) bool { return !strings.HasPrefix(path, "/srv/attached/") })
+	if !slices.Equal(attached, []string{"/srv/attached/applied"}) {
+		t.Errorf("the borrowed session writes to attached directories %v, want only its owner's applied /srv/attached/applied", attached)
 	}
 }

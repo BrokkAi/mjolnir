@@ -537,7 +537,7 @@ func (r *RuntimeState) WikiSession(ctx context.Context, wikiID string) (client.W
 // Its project is the one the request names, or else the one the archived
 // session ran in, as a bundle. Only a bare target also works in the directory
 // itself; admission refuses a directory for any other.
-func wikiRestoreCreateRequest(ctx context.Context, request client.WikiRestoreRequest, archived *history.ArchivedSession) (client.CreateSessionRequest, error) {
+func (r *RuntimeState) wikiRestoreCreateRequest(ctx context.Context, request client.WikiRestoreRequest, archived *history.ArchivedSession) (client.CreateSessionRequest, error) {
 	project := request.ProjectDirectory
 	if project == nil {
 		project = archived.ProjectDirectory
@@ -546,7 +546,7 @@ func wikiRestoreCreateRequest(ctx context.Context, request client.WikiRestoreReq
 		return client.CreateSessionRequest{}, core.RefusalUnusablef("name a project directory: the archived session's own project is no longer on this machine")
 	}
 	created, err := blocking(ctx, func() (controller.QuickBundleCreation, error) {
-		return controller.CreateBundleFromSources([]string{*project})
+		return r.CreateBundleFromSources(ctx, []string{*project}, false)
 	})
 	if err != nil {
 		return client.CreateSessionRequest{}, fmt.Errorf("find or create a bundle for the restored session's project: %w", err)
@@ -589,7 +589,7 @@ func (r *RuntimeState) RestoreWikiSession(ctx context.Context, request client.Wi
 	if archived == nil {
 		return client.RegisteredSession{}, false, nil
 	}
-	create, err := wikiRestoreCreateRequest(ctx, request, archived)
+	create, err := r.wikiRestoreCreateRequest(ctx, request, archived)
 	if err != nil {
 		return client.RegisteredSession{}, false, err
 	}
@@ -1073,62 +1073,57 @@ func (r *RuntimeState) WithController(read func(*controller.Controller) any) any
 	return withOwner(r, func(owner *runtimeStateOwner) any { return read(owner.controller()) })
 }
 
-// Create a bundle under the daemon's config-mutation coordinator. The
-// controller helper also takes the cross-process config lock, so a TUI
-// transaction cannot race this one while the daemon's other config
-// writers are excluded by this mutex.
 func (r *RuntimeState) CreateQuickBundle(ctx context.Context, source string) (controller.QuickBundleCreation, error) {
-	mutation := r.configMutation.Lock()
-	defer r.configMutation.Unlock()
-	created, err := controller.CreateQuickBundle(source)
-	if err != nil {
-		return controller.QuickBundleCreation{}, err
-	}
-	r.configureInactivity(mutation, created.Config.Advanced.AutoAfkMinutes)
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
-		owner.installConfig(created.Config)
-		return struct{}{}
-	})
-	r.publishRevision()
-	return created, nil
+	return r.CreateBundleFromSources(ctx, []string{source}, false)
 }
 
-// Persist exactly the picker-selected repository set under the same
-// config-mutation coordinator as legacy quick-bundle creation.
 func (r *RuntimeState) CreateBundleFromSources(ctx context.Context, sources []string, discovered bool) (controller.QuickBundleCreation, error) {
-	mutation := r.configMutation.Lock()
-	defer r.configMutation.Unlock()
-	created, err := controller.PersistProjectSources(sources, discovered)
-	if err != nil {
-		return controller.QuickBundleCreation{}, err
-	}
-	r.configureInactivity(mutation, created.Config.Advanced.AutoAfkMinutes)
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
-		owner.installConfig(created.Config)
-		return struct{}{}
+	var created controller.QuickBundleCreation
+	err := r.updateBundles(func() (core.Config, error) {
+		var err error
+		created, err = controller.PersistProjectSources(sources, discovered)
+		return created.Config, err
 	})
-	r.publishRevision()
-	return created, nil
+	return created, err
 }
 
-// Remove a saved project under the daemon's config-mutation coordinator,
-// then publish the exact config returned by the persisted mutation.
 func (r *RuntimeState) RemoveProject(ctx context.Context, bundleID string) error {
-	inactivity := r.configMutation.Lock()
-	defer r.configMutation.Unlock()
-	config, err := controller.RemoveBundle(bundleID)
-	if err != nil {
+	return r.updateBundles(func() (core.Config, error) {
+		return controller.RemoveBundle(bundleID)
+	})
+}
+
+// Change the saved bundles under the daemon's config-mutation coordinator
+// and install the exact config the persisted mutation returned. The
+// controller helpers also take the cross-process config lock, so a TUI
+// transaction cannot race this one while the daemon's other config writers
+// are excluded by this mutex. The viewer projection is brought up to date
+// after the lock is released and before returning, so the next request
+// (GET /api/v1/options, a launch that checks the bundle ID) sees the change.
+func (r *RuntimeState) updateBundles(persist func() (core.Config, error)) error {
+	if err := func() error {
+		mutation := r.configMutation.Lock()
+		defer r.configMutation.Unlock()
+		config, err := persist()
+		if err != nil {
+			return err
+		}
+		r.configureInactivity(mutation, config.Advanced.AutoAfkMinutes)
+		withOwner(r, func(owner *runtimeStateOwner) struct{} {
+			owner.installConfig(config)
+			return struct{}{}
+		})
+		held := r.reviewConfig.Lock()
+		*held = config.Review
+		r.reviewConfig.Unlock()
+		r.publishRevision()
+		return nil
+	}(); err != nil {
 		return err
 	}
-	r.configureInactivity(inactivity, config.Advanced.AutoAfkMinutes)
-	withOwner(r, func(owner *runtimeStateOwner) struct{} {
-		owner.installConfig(config)
-		return struct{}{}
-	})
-	held := r.reviewConfig.Lock()
-	*held = config.Review
-	r.reviewConfig.Unlock()
-	r.publishRevision()
+	if _, err := r.browserViews(nil); err != nil {
+		return fmt.Errorf("bundle configuration saved but viewer refresh failed: %w", err)
+	}
 	return nil
 }
 

@@ -12,6 +12,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -545,8 +547,11 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 		if err != nil {
 			return preparedManagedCheckout{}, false, err
 		}
+		// Git exits 0 and prints `false` where there is no work tree: in a
+		// folder whose `.git` is a bare repository, below it, or inside a
+		// Git directory. Only `true` is a checkout.
 		command, err := core.CommandOnLocator(core.SshTrafficClassControl, &backend, session.ID,
-			[]string{"sh", "-c", "if command -v git >/dev/null 2>&1 && git -C \"$1\" rev-parse --is-inside-work-tree >/dev/null 2>&1; then exit 0; else exit 1; fi", "mj-project-check", core.Text(selected)},
+			[]string{"sh", "-c", "if command -v git >/dev/null 2>&1 && out=$(git -C \"$1\" rev-parse --is-inside-work-tree 2>/dev/null) && [ \"$out\" = true ]; then exit 0; else exit 1; fi", "mj-project-check", core.Text(selected)},
 			"check whether retained project is a Git checkout")
 		if err != nil {
 			return preparedManagedCheckout{}, false, err
@@ -3457,17 +3462,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if hasOrigin {
 				// One URL: restore compares a seed's single origin with
 				// the saved one (#2810).
-				addOrigin := managedGitCommand(
-					core.SshTrafficClassControl,
-					checkout.Target,
-					staging,
-					[]string{"remote", "add", "origin", originURL},
-					"set clone fetch and push remote",
-				)
-				if _, err := targets.ExecuteChecked(executor, addOrigin); err != nil {
-					return nil, err
-				}
-				if err := copyClonePushConfiguration(executor, checkout, staging); err != nil {
+				if err := writeCloneOrigin(executor, checkout, staging, originURL); err != nil {
 					return nil, err
 				}
 			}
@@ -3598,6 +3593,34 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 	return notices, nil
 }
 
+// sourceIsCloneable is whether `git clone` reads source itself as a
+// repository: a working tree with its own `.git`, which a linked worktree's
+// file names, or a bare repository or Git directory. Git's discovery would
+// also answer from a repository around source, which clone does not read.
+func sourceIsCloneable(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string) (bool, error) {
+	exists, err := targets.PathExistsOnManagedTarget(executor, target, source)
+	if err != nil || !exists {
+		return false, err
+	}
+	for _, gitDirectory := range []string{".git", "."} {
+		command := managedGitCommand(
+			core.SshTrafficClassControl,
+			target,
+			source,
+			[]string{"rev-parse", "--resolve-git-dir", gitDirectory},
+			"check whether source repository can seed a clone",
+		)
+		output, err := executor.Execute(&command)
+		if err != nil {
+			return false, err
+		}
+		if output.Status == 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // snapshotCloneSeedsFromSource is whether the clone that restores a snapshot
 // of objectFormat is seeded from source, the project's checkout on target, and
 // so takes the checkout's local Git preferences (cloneLocalPreferences). The
@@ -3605,8 +3628,8 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 // restore will apply. A checkout that is missing, of another object format or
 // that Git cannot read does not seed: the clone then comes from origin.
 func snapshotCloneSeedsFromSource(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, objectFormat string) (bool, error) {
-	exists, err := targets.PathExistsOnManagedTarget(executor, target, source)
-	if err != nil || !exists {
+	cloneable, err := sourceIsCloneable(executor, target, source)
+	if err != nil || !cloneable {
 		return false, err
 	}
 	formatCommand := managedGitCommand(
@@ -3679,12 +3702,13 @@ func firstActiveRemoteURL(values []byte) ([]byte, bool) {
 	return configured[first], true
 }
 
-func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
+func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, originURL string) error {
+	entries := []gitConfigEntry{{key: "remote.origin.url", value: originURL}, {key: "remote.origin.fetch", value: "+refs/heads/*:refs/remotes/origin/*"}}
 	command := managedGitCommand(
 		core.SshTrafficClassControl,
 		checkout.Target,
 		checkout.SourceRepository,
-		[]string{"config", "--local", "--get-all", "remote.origin.pushurl"},
+		[]string{"config", "--local", "--null", "--get-all", "remote.origin.pushurl"},
 		"read source push destinations",
 	)
 	output, err := executor.Execute(&command)
@@ -3697,26 +3721,16 @@ func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.Ma
 		if err != nil {
 			return err
 		}
-		for _, url := range rustLines(text) {
-			if url == "" {
-				continue
-			}
-			setURL := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				staging,
-				[]string{"remote", "set-url", "--push", "--add", "origin", url},
-				"preserve clone push destination",
-			)
-			if _, err := targets.ExecuteChecked(executor, setURL); err != nil {
-				return err
+		for url := range strings.SplitSeq(text, "\x00") {
+			if url != "" {
+				entries = append(entries, gitConfigEntry{key: "remote.origin.pushurl", value: url})
 			}
 		}
 	case 1:
 	default:
 		return fmt.Errorf("read source push destinations failed with status %d", output.Status)
 	}
-	return nil
+	return appendCloneGitConfig(executor, checkout.Target, staging, entries)
 }
 
 // seedCloneFromSource fetches from the source into the clone the commit the
@@ -3800,8 +3814,74 @@ func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWo
 // gitConfigEntry is one value of a Git configuration variable. key is spelled
 // as `git config --list` prints it: section and variable in lower case.
 type gitConfigEntry struct {
-	key   string
-	value string
+	key       string
+	value     string
+	valueless bool
+}
+
+var cloneConfigKey = regexp.MustCompile(`^([a-zA-Z0-9-]+)(?:\.([^\n\x00]*))?\.([a-zA-Z][a-zA-Z0-9-]*)$`)
+
+// appendCloneGitConfig appends entries, in order, to the configuration file of
+// repository, a staging clone no one else uses yet. Keys and values can hold
+// credentials, so they never reach a command line: this machine writes the
+// file itself, and an SSH host receives the text on standard input. Entries
+// are spelled as Git's own writer spells them (config.c, write_pair), with
+// every value quoted.
+func appendCloneGitConfig(executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, entries []gitConfigEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	subsection := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	value := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`, "\b", `\b`)
+	var text bytes.Buffer
+	text.WriteByte('\n')
+	var previous string
+	for _, entry := range entries {
+		parts := cloneConfigKey.FindStringSubmatch(entry.key)
+		if parts == nil || strings.ContainsRune(entry.value, 0) {
+			return errors.New("invalid Git configuration entry")
+		}
+		section, sub, name := parts[1], parts[2], parts[3]
+		header := entry.key[:len(entry.key)-len(name)-1]
+		if header != previous {
+			text.WriteString("[" + section)
+			if header != section {
+				text.WriteString(` "` + subsection.Replace(sub) + `"`)
+			}
+			text.WriteString("]\n")
+			previous = header
+		}
+		text.WriteString("\t" + name)
+		if !entry.valueless {
+			// Quoted, Git keeps whitespace, CR, `;` and `#` as written.
+			text.WriteString(` = "` + value.Replace(entry.value) + `"`)
+		}
+		text.WriteByte('\n')
+	}
+	// The file becomes private to its owner before any entry reaches it, as
+	// the checkout's credentials may have been; Git keeps the mode when it
+	// rewrites the file later.
+	path := joinOnManagedTarget(target, repository, ".git/config")
+	if targets.ManagedTargetSSH(target) != nil {
+		command := targets.ManagedTargetCommand(core.SshTrafficClassControl, target, "sh", []string{"-c", `chmod -- go-rwx "$1" && cat >> "$1"`, "mj-append-git-config", path}).WithSensitiveStdin(text.Bytes()).WithPurpose("append clone Git configuration")
+		_, err := targets.ExecuteChecked(executor, targets.WritesPathOnManagedTarget(command, target, path))
+		return err
+	}
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return err
+	}
+	if runtime.GOOS != "windows" {
+		info, err := file.Stat()
+		if err == nil {
+			err = file.Chmod(info.Mode().Perm() &^ 0o077)
+		}
+		if err != nil {
+			return errors.Join(err, file.Close())
+		}
+	}
+	_, err = file.Write(text.Bytes())
+	return errors.Join(err, file.Close())
 }
 
 // cloneLocalPreferences lists, in order, the entries of source's own
@@ -3823,22 +3903,19 @@ func cloneLocalPreferences(executor core.CommandExecutor, target core.ManagedWor
 	}
 	var entries []gitConfigEntry
 	for _, entry := range splitNonEmptyNUL(config.Stdout) {
-		split := slices.Index(entry, '\n')
-		if split < 0 {
-			return nil, errors.New("source Git configuration contains a malformed entry")
-		}
-		key, err := stringFromUTF8(entry[:split])
+		rawKey, rawValue, valued := bytes.Cut(entry, []byte("\n"))
+		key, err := stringFromUTF8(rawKey)
 		if err != nil {
 			return nil, err
 		}
 		if !cloneLocalPreference(key) {
 			continue
 		}
-		value, err := stringFromUTF8(entry[split+1:])
+		value, err := stringFromUTF8(rawValue)
 		if err != nil {
 			return nil, err
 		}
-		entries = append(entries, gitConfigEntry{key: key, value: value})
+		entries = append(entries, gitConfigEntry{key: key, value: value, valueless: !valued})
 	}
 	return entries, nil
 }
@@ -3848,17 +3925,15 @@ func copyCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.
 	if err != nil {
 		return err
 	}
-	for _, entry := range entries {
-		add := managedGitCommand(
-			core.SshTrafficClassControl,
-			checkout.Target,
-			staging,
-			[]string{"config", "--local", "--add", entry.key, entry.value},
-			"preserve Git identity and local preferences",
-		)
-		if _, err := targets.ExecuteChecked(executor, add); err != nil {
-			return err
-		}
+	return writeCloneLocalGitPreferences(executor, checkout, staging, entries)
+}
+
+// writeCloneLocalGitPreferences gives the clone in staging entries, which
+// cloneLocalPreferences read from the checkout, and the checkout's Git
+// exclusions.
+func writeCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, entries []gitConfigEntry) error {
+	if err := appendCloneGitConfig(executor, checkout.Target, staging, entries); err != nil {
+		return err
 	}
 	sourceExcludeOutput, err := managedGitStdout(
 		executor,
@@ -3914,9 +3989,14 @@ func cloneLocalPreference(key string) bool {
 }
 
 // sourceRepositoryHoldsGit is whether `source_repository` exists on the
-// target and is a Git repository: the question that decides whether the
-// clone exclusion can still be written there. A failing probe command
-// answers no, as Rust's `is_ok_and` does.
+// target and is the top level of a Git working tree: the question that
+// decides whether the clone exclusion can still be written there, with
+// `git -C <source>` commands that need a working tree. `--git-dir` alone also
+// answers for a repository in a parent directory (#3331);
+// `--resolve-git-dir .git` accepts only a Git directory or a gitfile in the
+// source repository itself, and `--is-inside-work-tree` prints false when
+// that repository is configured bare. A failing probe command answers no, as
+// Rust's `is_ok_and` does.
 func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
 	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
 	if err != nil || !exists {
@@ -3926,11 +4006,17 @@ func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.Mana
 		core.SshTrafficClassControl,
 		worktree.Target,
 		worktree.SourceRepository,
-		[]string{"rev-parse", "--git-dir"},
+		[]string{"rev-parse", "--resolve-git-dir", ".git", "--is-inside-work-tree"},
 		"check whether source repository is a Git repository",
 	)
 	output, err := executor.Execute(&command)
-	return err == nil && output.Status == 0, nil
+	if err != nil || output.Status != 0 {
+		return false, nil
+	}
+	// The last line answers `--is-inside-work-tree`; the Git directory
+	// printed before it may itself contain a newline.
+	stdout := bytes.TrimRight(output.Stdout, "\r\n")
+	return string(stdout[bytes.LastIndexByte(stdout, '\n')+1:]) == "true", nil
 }
 
 // Recreate a retired checkout from the session branch. Returns whether this
@@ -4066,6 +4152,13 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 		output, err := executor.Execute(&command)
 		return err == nil && output.Status == 0
 	}
+	// The legacy worktree shared the checkout's configuration, so the clone
+	// reaches origin under the checkout's local preferences, and keeps them
+	// (#3279). A checkout that is gone or that Git cannot read gives none.
+	configuration, err := readLegacyCheckoutConfiguration(executor, checkout)
+	if err != nil {
+		return nil, err
+	}
 	movedToDestination := false
 	create := func() ([]string, error) {
 		origin := strings.TrimSpace(repository.Metadata.Origin)
@@ -4074,15 +4167,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 			if err != nil {
 				return nil, err
 			}
-			clone := targets.ManagedTargetCommand(
-				core.SshTrafficClassBulk,
-				checkout.Target,
-				"git",
-				[]string{"clone", "--no-checkout", "--", origin, staging},
-			).WithPurpose("clone origin for legacy worktree resume")
-			clone = unattendedCloneOnManagedTarget(checkout.Target, clone)
-			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
-			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
+			if err := cloneLegacyWorktreeOrigin(executor, checkout, origin, staging, configuration); err != nil {
 				return nil, err
 			}
 		} else {
@@ -4199,6 +4284,13 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 				}
 			}
 		}
+		// After the fetches from the checkout, which its url.* rules must
+		// not redirect.
+		if configuration != nil {
+			if err := writeCloneLocalGitPreferences(executor, checkout, staging, configuration.preferences); err != nil {
+				return nil, err
+			}
+		}
 
 		git := executorGitLocal(executor)
 		notices, err := checkpoint.RestoreSingleRepositoryIntoClone(archive, staging, &git, cancel)
@@ -4230,6 +4322,150 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 		return nil, createErr
 	}
 	return notices, nil
+}
+
+// legacyCheckoutConfiguration is what a legacy resume takes from the checkout
+// the worktree belonged to, read once before the clone so that every step
+// uses the same answer.
+type legacyCheckoutConfiguration struct {
+	// preferences are its local preferences (cloneLocalPreferences).
+	preferences []gitConfigEntry
+	// origin is its origin URL as configured, before rewriting, or "".
+	origin string
+}
+
+// readLegacyCheckoutConfiguration is nil when the checkout is gone, is not a
+// repository `git clone` reads, or Git cannot read its configuration.
+func readLegacyCheckoutConfiguration(executor core.CommandExecutor, checkout *core.ManagedWorktree) (*legacyCheckoutConfiguration, error) {
+	cloneable, err := sourceIsCloneable(executor, checkout.Target, checkout.SourceRepository)
+	if err != nil || !cloneable {
+		return nil, err
+	}
+	preferences, err := cloneLocalPreferences(executor, checkout.Target, checkout.SourceRepository)
+	var origin string
+	if err == nil {
+		origin, _, err = configuredOriginURL(executor, checkout.Target, checkout.SourceRepository)
+	}
+	if err != nil {
+		slog.Warn("reading the checkout's Git configuration failed; resuming the legacy worktree without its preferences", "path", checkout.SourceRepository, "error", err)
+		return nil, nil
+	}
+	return &legacyCheckoutConfiguration{preferences: preferences, origin: origin}, nil
+}
+
+// legacyOriginAlias names origin in a legacy resume's clone command, which a
+// url.*.insteadOf rule given in the environment turns into the URL Git
+// fetches from. `git clone` takes a URL without a `:` as a path, which it does
+// not rewrite, and the rewritten URL can hold credentials, which the command
+// line would show to other users of the host.
+const legacyOriginAlias = "mj-legacy-origin:"
+
+// legacyOriginRemote is the remote whose URL, given in the environment, a
+// legacy resume resolves under the checkout's rules.
+const legacyOriginRemote = "mj-legacy-origin"
+
+// cloneLegacyWorktreeOrigin clones origin into staging under the url.*,
+// credential.* and core.sshCommand settings of the checkout's configuration,
+// nil when there is none. They reach Git in the environment, not on its
+// command line. An origin recorded as the checkout's rules rewrote its
+// configured one is cloned from that rewriting, because applying the rules
+// again to a URL they produced could lead elsewhere, and the clone records the
+// configured spelling, including any credentials. Otherwise the clone
+// records origin as given.
+func cloneLegacyWorktreeOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, origin string, staging string, configuration *legacyCheckoutConfiguration) error {
+	var reach []gitConfigEntry
+	if configuration != nil {
+		for _, entry := range configuration.preferences {
+			if strings.HasPrefix(entry.key, "url.") || strings.HasPrefix(entry.key, "credential.") || entry.key == "core.sshcommand" {
+				reach = append(reach, entry)
+			}
+		}
+	}
+	// resolve is the URL Git fetches url from under the rules. url, which
+	// can hold credentials, is a remote's URL in the environment. `/` holds
+	// no repository whose rules would join the rules.
+	resolve := func(url string) (string, error) {
+		command := withGitConfigEnvironment(targets.ManagedTargetCommand(
+			core.SshTrafficClassControl,
+			checkout.Target,
+			"git",
+			[]string{"-C", "/", "ls-remote", "--get-url", legacyOriginRemote},
+		).WithPurpose("resolve origin under the checkout's rules"), append(slices.Clone(reach), gitConfigEntry{key: "remote." + legacyOriginRemote + ".url", value: url}))
+		output, err := targets.ExecuteChecked(executor, command)
+		return strings.TrimSuffix(string(output.Stdout), "\n"), err
+	}
+	source, record := origin, origin
+	if len(reach) != 0 {
+		var rewritten string
+		matched := false
+		if configured := configuration.origin; configured != "" && configured != origin {
+			effective, err := resolve(configured)
+			if err != nil {
+				return err
+			}
+			if effective != configured && core.RedactOriginCredentials(effective) == origin {
+				rewritten, matched = effective, true
+				record = configured
+			}
+		}
+		if !matched {
+			var err error
+			if rewritten, err = resolve(origin); err != nil {
+				return err
+			}
+		}
+		// A matched origin is cloned from its rewritten URL even when that
+		// is the recorded one, which the rules would rewrite again.
+		if matched || rewritten != record {
+			reach = append(reach, gitConfigEntry{key: "url." + rewritten + ".insteadof", value: legacyOriginAlias})
+			source = legacyOriginAlias
+		}
+	}
+	clone := targets.ManagedTargetCommand(
+		core.SshTrafficClassBulk,
+		checkout.Target,
+		"git",
+		[]string{"clone", "--no-checkout", "--", source, staging},
+	).WithPurpose("clone origin for legacy worktree resume")
+	clone = withGitConfigEnvironment(clone, reach)
+	clone = unattendedCloneOnManagedTarget(checkout.Target, clone)
+	clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
+	if _, err := targets.ExecuteChecked(executor, clone); err != nil {
+		return err
+	}
+	if source == record {
+		return nil
+	}
+	unset := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging, []string{"config", "--local", "--unset-all", "remote.origin.url"}, "remove temporary legacy clone origin")
+	if _, err := targets.ExecuteChecked(executor, unset); err != nil {
+		return err
+	}
+	return appendCloneGitConfig(executor, checkout.Target, staging, []gitConfigEntry{{key: "remote.origin.url", value: record}})
+}
+
+// withGitConfigEnvironment gives command, Git run on this machine, entries as
+// configuration of its own, after any that this process's environment gives
+// Git. They are kept out of the command line and of logs.
+func withGitConfigEnvironment(command core.CommandSpec, entries []gitConfigEntry) core.CommandSpec {
+	if len(entries) == 0 {
+		return command
+	}
+	first, err := strconv.Atoi(os.Getenv("GIT_CONFIG_COUNT"))
+	if err != nil || first < 0 {
+		first = 0
+	}
+	for index, entry := range entries {
+		n := strconv.Itoa(first + index)
+		value := entry.value
+		// GIT_CONFIG_VALUE cannot leave a value out. Git reads a valueless
+		// key as boolean true, and refuses one for any other kind of key.
+		if entry.valueless {
+			value = "true"
+		}
+		command = command.WithSensitiveEnv("GIT_CONFIG_KEY_"+n, []byte(entry.key))
+		command = command.WithSensitiveEnv("GIT_CONFIG_VALUE_"+n, []byte(value))
+	}
+	return command.WithSensitiveEnv("GIT_CONFIG_COUNT", []byte(strconv.Itoa(first+len(entries))))
 }
 
 func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.ManagedWorktree) (string, bool, error) {

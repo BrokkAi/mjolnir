@@ -1964,15 +1964,55 @@ func (a *sessionActor) recoverWorker(cause error) {
 	case WorkerRecoveryOutcomeKindTargetMissing, WorkerRecoveryOutcomeKindWorkspaceMissing:
 		detail := outcome.TargetMissing
 		if outcome.Kind == WorkerRecoveryOutcomeKindWorkspaceMissing {
-			detail = fmt.Sprintf("the worker working directory %s is missing; resume this session from its recovery archive to restore it", outcome.WorkspaceMissing)
+			// Every viewer reads the detail, so it names no path; this line
+			// keeps the path in the daemon log, which the trace it points to
+			// shows.
+			slog.Warn("worker working directory is missing", "session_id", id, "path", outcome.WorkspaceMissing)
+			detail = WorkspaceMissingDetail(id)
 		}
 		for _, pending := range a.finalPending {
 			pending.reply.Send(async.Result[FinalSyncReceipt]{Err: fmt.Errorf("the session's target is missing; %s", detail)})
 		}
 		a.finalPending = nil
 		a.livePending = nil
-		a.publishFailure(&wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: detail})
+		failure := &wiretypes.ViewError{Kind: wiretypes.ViewErrorKindTargetMissing, Message: detail}
+		if outcome.Kind == WorkerRecoveryOutcomeKindWorkspaceMissing {
+			snapshot := a.viewTx.Borrow().Snapshot
+			PublishView(id, client.ManagedSessionView{Snapshot: snapshot, Error: failure, WorkspaceMissing: true}, a.viewTx, a.updates)
+		} else {
+			a.publishFailure(failure)
+		}
 	}
+}
+
+// WorkspaceMissingDetail is what the actor reports when its worker's working
+// directory is missing. Whether Resume can rebuild the directory depends on a
+// recovery copy, which the daemon learns only when it records the loss, so
+// this names no remedy; RecordedWorkspaceMissingDetail does. Every viewer
+// reads it, so it names no path; the trace shows the daemon log's warning,
+// which does.
+func WorkspaceMissingDetail(sessionID string) string {
+	return fmt.Sprintf("the worker working directory is missing; run `%s` on the computer that runs Mjolnir to see which directory is missing", core.MjCommand("trace --session "+sessionID))
+}
+
+// RecordedWorkspaceMissingDetail is the session's error for a missing working
+// directory, worded from whether the session has a recovery copy and whether
+// Resume may restore the session from it (core.RestoresFromRecoveryCopy). The
+// store words it in the transaction that reads both facts and chooses Error
+// or Lost from the first (store.MarkSessionWorkspaceMissingIfCurrent). Resume
+// rebuilds a checkout Mjolnir manages when the copy holds its files, and
+// refuses to recreate a directory the person attached. A sub-agent that works
+// in its parent's checkout is never restored from a copy of its own
+// (core.BorrowedRecoveryRefusal).
+func RecordedWorkspaceMissingDetail(sessionID string, hasRecoveryCopy, restoresFromIt bool) string {
+	trace := core.MjCommand("trace --session " + sessionID)
+	if hasRecoveryCopy && !restoresFromIt {
+		return fmt.Sprintf("the worker working directory is missing; this sub-agent works in its parent's checkout, so Resume cannot rebuild the directory from the sub-agent's own recovery copy; restore the parent's checkout before you resume this sub-agent, or ask the parent session to start a new sub-agent to continue its work; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
+	}
+	if hasRecoveryCopy {
+		return fmt.Sprintf("the worker working directory is missing; the session has a recovery copy, so Resume can try to rebuild the directory from it; if you attached the directory yourself, restore it at its original path before you resume; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
+	}
+	return fmt.Sprintf("the worker working directory is missing, and the session has no recovery copy to rebuild it from; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
 }
 
 // isClearContext is whether command asks to clear the conversation, as a

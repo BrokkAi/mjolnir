@@ -19,6 +19,7 @@ import (
 
 // CapacityTableRow is one host or fleet in the Targets table.
 type CapacityTableRow struct {
+	id      string
 	host    string
 	targets chat.Line
 	cpu     chat.Line
@@ -68,6 +69,7 @@ func capacityTableRows(dashboard *DashboardState, nowEpochSeconds uint64) []Capa
 		staleness, stale := detail.Reading.Staleness(nowEpochSeconds)
 		cpu, memory := capacityCPUAndMemory(detail, stale)
 		row := CapacityTableRow{
+			id:      detail.Reading.ID,
 			host:    detail.Reading.Host,
 			targets: capacityTargetLabels(detail.Reading.TargetIDs, dashboard),
 			cpu:     cpu,
@@ -330,13 +332,11 @@ func renderCapacity(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	// instead of costing the readings their line.
 	viewport := max(area.Dy()-sessionTableChromeHeight, 0)
 	rowHeights := make([]int, len(rows))
-	disksButtons := make([]int, len(rows))
 	notices := make([]string, len(rows))
 	tableRows := make([]TableRow, len(rows))
 	for i := range rows {
 		row := &rows[i]
 		rowHeights[i] = min(row.height(), max(viewport, 1))
-		disksButtons[i] = row.disksButtonWidth()
 		if rowHeights[i] > 1 && row.staleness != nil {
 			notices[i] = *row.staleness
 		}
@@ -380,7 +380,7 @@ func renderCapacity(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 	// they belong to.
 	columns := capacityColumns(area, columnWidths)
 	renderAddMachineButton(frame, &columns, dashboard)
-	registerDisksButtons(dashboard, &columns, disksButtons, rowHeights, state.Offset())
+	registerDisksButtons(dashboard, &columns, rows, rowHeights, state.Offset())
 	renderCapacityNotices(frame, &columns, notices, rowHeights, state.Offset())
 	if len(dashboard.capacityDetails) == 0 {
 		message := l10n.T("Waiting for target readings.")
@@ -497,22 +497,19 @@ func renderAddMachineButton(frame *chat.Frame, columns *CapacityColumns, dashboa
 
 // registerDisksButtons registers each visible row's Disks summary as the
 // button that opens its filesystem dropdown.
-func registerDisksButtons(dashboard *DashboardState, columns *CapacityColumns, buttons []int, rowHeights []int, offset int) {
+func registerDisksButtons(dashboard *DashboardState, columns *CapacityColumns, rows []CapacityTableRow, rowHeights []int, offset int) {
 	disks := columns.disks()
 	y := columns.inner.Min.Y + 1
-	areas := make([]*uv.Rectangle, len(buttons))
-	for index := offset; index < min(len(buttons), len(rowHeights)); index++ {
+	for index := offset; index < min(len(rows), len(rowHeights)); index++ {
 		if y >= columns.inner.Max.Y {
 			break
 		}
-		if width := min(buttons[index], disks.Dx()); width > 0 {
+		if width := min(rows[index].disksButtonWidth(), disks.Dx()); width > 0 {
 			buttonArea := uv.Rect(disks.Min.X, y, width, 1)
-			dashboard.surfaceForm.Register(SurfaceControlCapacityDisks(index), chat.ControlKindButton{}, buttonArea, true)
-			areas[index] = &buttonArea
+			dashboard.surfaceForm.Register(SurfaceControlCapacityDisks(rows[index].id), chat.ControlKindButton{}, buttonArea, true)
 		}
 		y += min(rowHeights[index], math.MaxUint16)
 	}
-	dashboard.capacityDisksAreas = areas
 }
 
 // headroomColor is the colour the quota bar gives a percentage of headroom

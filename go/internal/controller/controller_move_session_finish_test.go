@@ -32,7 +32,8 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 	// One of the raw-to-workspace refusals, over the Git failure it explains.
 	refusal := core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it")
 	refused := refusal.Wrap(errors.New("git rev-parse: /srv/origin/.git: not a git repository"))
-	missing := (&Controller{}).missingCheckoutRefusal("move-missing", "/gone", true)
+	missingErr := (&Controller{}).missingCheckoutRefusal("move-missing", &missingDirectory{path: "/gone"}, true, nil)
+	missing, _ := core.RefusalOf(missingErr)
 	internal := fmt.Errorf("verify destination: %w", errors.New("git: /srv/secret/host-path: permission denied"))
 	for _, test := range []struct {
 		name, id string
@@ -70,8 +71,9 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 			name:      "missing checkout",
 			id:        "missing",
 			source:    core.SessionStateStopped,
-			err:       &missingMoveSource{refusal: missing},
+			err:       &missingMoveSource{refusal: missingErr},
 			published: []string{missing.Message()},
+			hidden:    []string{"/gone"},
 			rewrite:   rewriteMissingArchive,
 			rewritten: []string{missing.Message()},
 		},

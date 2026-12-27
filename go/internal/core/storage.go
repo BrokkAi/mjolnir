@@ -333,6 +333,17 @@ type MaterializedSessionMutation struct {
 	// whenever it applies the mutation, so the projected steering state
 	// cannot fall behind the event frontier.
 	Steering SteeringEvent
+	// OutsideHarness is set for an event that reports only work outside the
+	// harness (transcript.outsideHarness), so it cannot have reached the
+	// native session. A projection page records the ordinal of the last event
+	// without it as materialized_sessions.harness_touch_ordinal. The zero
+	// value, which every mutation built elsewhere has, counts as reaching it.
+	OutsideHarness bool
+	// StartedCommandID names the command a CommandStarted event starts. The
+	// event carries no kind, so the projection page decides from the kind it
+	// accepted the command with whether the start may have reached the
+	// harness; an unknown kind counts as reaching it.
+	StartedCommandID string
 }
 
 // ClientSessionState is one viewer's stored state for one session.

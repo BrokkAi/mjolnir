@@ -1390,6 +1390,11 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					if err := capacity.validateDestination(&loaded.Config, record.TargetTemplateID); err != nil {
 						return retryBegun{}, err
 					}
+					// The request asked too, but a hold may have been published
+					// while it prepared hosts or waited for capacity.
+					if err := state.accountHolds().Refusal(record.LastProfile); err != nil {
+						return retryBegun{}, err
+					}
 					operationID, err := store.BeginFailedLaunchRetry(record)
 					return retryBegun{operationID: operationID, firstPromptUnsent: firstPromptUnsent}, err
 				})

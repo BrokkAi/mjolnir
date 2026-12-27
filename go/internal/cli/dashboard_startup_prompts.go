@@ -298,7 +298,13 @@ type outcomePoll struct {
 	next    time.Time
 	backoff time.Duration
 	offset  int
+	// lastFailure is the failure of the query before, which the next one's
+	// is logged against (logAttemptFailure); empty after a success.
+	lastFailure string
 }
+
+// outcomeCheckLabel names the outcome query in the log.
+const outcomeCheckLabel = "checking queued prompt outcomes"
 
 // newOutcomePoll is Rust's Default: due now, with a one-second backoff.
 func newOutcomePoll() *outcomePoll {
@@ -845,8 +851,8 @@ func (p *startupPrompts) poll(updates *async.Unbounded[dashboardIoUpdate]) {
 		}
 		poll.offset = (poll.offset + len(commandIDs)) % len(ids)
 		querySession := sessionID
-		task := spawnBoundedRead(
-			"checking queued prompt outcomes",
+		task := spawnRetriedRead(
+			outcomeCheckLabel,
 			updates,
 			saveAckTimeout,
 			func(ctx context.Context) (map[string]wiretypes.StartupPromptOutcome, error) {
@@ -865,16 +871,20 @@ func (p *startupPrompts) poll(updates *async.Unbounded[dashboardIoUpdate]) {
 	}
 }
 
-func (p *startupPrompts) outcomes(sessionID string, succeeded bool) {
+// outcomes takes the answer of the session's outcome query: it logs the
+// query's failure, the one place that does, and schedules the next query,
+// backing off after a failure.
+func (p *startupPrompts) outcomes(sessionID string, err error) {
 	poll := p.polls[sessionID]
 	if poll == nil {
 		return
 	}
+	logAttemptFailure(outcomeCheckLabel, jobReads, &poll.lastFailure, err, slog.String("session_id", sessionID))
 	if poll.task != nil {
 		poll.task()
 	}
 	poll.task = nil
-	if succeeded {
+	if err == nil {
 		poll.backoff = time.Second
 	} else {
 		poll.backoff = min(poll.backoff*2, 30*time.Second)

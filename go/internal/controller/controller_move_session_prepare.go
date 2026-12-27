@@ -375,8 +375,14 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	// probe belongs to the best-effort inventory below, not a refusal.
 	captureSource := !keepsWorkspace && core.CrossTargetMoveCapturesSource(source.State) && source.Target != nil
 	if captureSource && !retry {
-		if missing := c.missingCheckout(source.ID, executor); missing != "" {
-			return none, core.RefusalPreconditionf("Cannot move the session because %s no longer exists. Restore the working directory and retry Move.", missing)
+		// The words reach the client, so they name the SSH host but no path;
+		// the trace they point to has it.
+		if missing := c.missingCheckout(source.ID, executor); missing != nil {
+			trace := missing.traceCommand(source.ID)
+			if missing.sshHost != "" {
+				return none, core.RefusalPreconditionf("Cannot move the session because its working directory on %s no longer exists. Restore the working directory and retry Move. Run `%s` on the computer that runs Mjolnir to see which directory that is.", missing.sshHost, trace)
+			}
+			return none, core.RefusalPreconditionf("Cannot move the session because its working directory no longer exists. Restore the working directory and retry Move. Run `%s` on the computer that runs Mjolnir to see which directory that is.", trace)
 		}
 	}
 	var plannedConversion *rawToWorkspaceConversion
@@ -896,8 +902,8 @@ func (c *Controller) launchRefusal(source *core.SessionRecord, profileID string,
 	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, site.OS); refused {
 		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, refusal)
 	}
-	if err := profile.RefusalAt(profileID, site); err != nil {
-		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, err)
+	if reason, refused := profile.RefusalAt(profileID, site); refused {
+		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, reason.Words()).Wrap(reason.Unwrap())
 	}
 	return nil
 }

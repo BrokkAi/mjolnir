@@ -148,10 +148,11 @@ func runStandInContainerWorker(args []string) (int, error) {
 
 // runStandInDocker carries out one `docker` invocation and returns its exit
 // status. It runs `exec`, and answers `container inspect` and the listing by
-// which a Windows host learns whether a container exists (Test-MjResource in
-// core/assets/host-steps.ps1) for the running container of the fixtures'
-// session. It refuses any other use of the engine, so a test that reaches the
-// container some other way fails naming the command.
+// which a host learns whether a container exists (resource_exists in
+// targets/targets_cleanup.go, Test-MjResource in core/assets/host-steps.ps1)
+// for the running container of the fixtures' session. It refuses any other
+// use of the engine, so a test that reaches the container some other way
+// fails naming the command.
 func runStandInDocker(args []string) (int, error) {
 	root, shell := os.Getenv(standInContainerRootKey), os.Getenv(standInContainerShellKey)
 	if root == "" || shell == "" {
@@ -162,12 +163,12 @@ func runStandInDocker(args []string) (int, error) {
 			core.ManagedLabel, core.SessionLabel, core.LatchRelaySession)
 		return 0, nil
 	}
-	if slices.Equal(args, []string{"container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}"}) {
+	if slices.Equal(args, []string{"container", "ls", "--all", "--no-trunc", "--format", "{{.ID}} {{.Names}}|{{.State}}"}) {
 		container, err := core.ResourceName(core.LatchRelaySession)
 		if err != nil {
 			return 125, err
 		}
-		fmt.Printf("%064d %s\n", 1, container)
+		fmt.Printf("%064d %s|running\n", 1, container)
 		return 0, nil
 	}
 	if len(args) == 0 || args[0] != "exec" {

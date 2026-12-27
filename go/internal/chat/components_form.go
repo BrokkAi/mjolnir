@@ -200,27 +200,6 @@ func (f *Form[K]) SetListKeepsPageKeys(id K) {
 	f.core.SetListKeepsPageKeys(id)
 }
 
-// SetListContents identifies list contents independently of selection
-// styling and redraws. Changing the items invalidates any gesture begun
-// against the old items.
-func (f *Form[K]) SetListContents(id K, contents []string) {
-	f.core.SetListContents(id, contents)
-}
-
-// SetListIdentity identifies domain items when distinct items can have
-// identical visible labels.
-func (f *Form[K]) SetListIdentity(id K, identity string) {
-	f.core.SetSharedListIdentity(id, identity)
-}
-
-// SetSharedListIdentity is SetListIdentity for an identity the caller
-// computed elsewhere and shares with the control. Rust skips the text
-// comparison when it is the same Arc<str>; a Go string equal to itself
-// compares by pointer first, so the one method serves both.
-func (f *Form[K]) SetSharedListIdentity(id K, identity string) {
-	f.core.SetSharedListIdentity(id, identity)
-}
-
 // Shows reports whether the last frame showed id; a control with no frame yet
 // counts as shown. A dialog that acts on a control itself rather than through
 // the form's routing asks this first: unlike the focused control, which the
@@ -259,8 +238,8 @@ func (f *Form[K]) RegisterDismiss(area uv.Rectangle, enabled bool) {
 // inside area, such as the bars of a chart. A click anywhere in area over a
 // column's [start, end) screen span selects it, and the left and right
 // arrows move the selection, the way they move a tab strip's.
-func (f *Form[K]) RegisterColumns(id K, area uv.Rectangle, selected int, columns [][2]int, enabled bool) {
-	f.core.RegisterColumns(id, area, selected, columns, enabled)
+func (f *Form[K]) RegisterColumns(id K, area uv.Rectangle, selected int, identity ListIdentity, columns [][2]int, enabled bool) {
+	f.core.RegisterColumns(id, area, selected, identity, columns, enabled)
 }
 
 // Declare declares a control for event handling before its first render.

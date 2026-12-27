@@ -10,6 +10,8 @@ import {
   getProjects,
   getSubagentOptions,
   preflightNew,
+  refreshProjects,
+  sleep,
 } from '../../api/client';
 import {
   GITHUB_REPOSITORY_EXISTS,
@@ -640,13 +642,47 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   /* Project actions                                                         */
   /* ---------------------------------------------------------------------- */
 
+  const [catalogError, setCatalogError] = useState('');
+  const catalogEpoch = useRef(0);
+  const activeRefresh = useRef<AbortController | null>(null);
+  useEffect(() => () => activeRefresh.current?.abort(), []);
+
+  const [catalogRetrying, setCatalogRetrying] = useState(false);
+
   const refreshCatalogs = useCallback(async () => {
+    // One retry at a time: another POST would queue a second scan.
+    if (activeRefresh.current) return;
+    const controller = new AbortController();
+    activeRefresh.current = controller;
+    const { signal } = controller;
+    setCatalogError('');
+    setCatalogRetrying(true);
     try {
-      const [launch, catalog] = await Promise.all([getLaunchOptions(), getProjects()]);
-      setOptions(launch);
-      setProjects(catalog);
+      // The scan is requested once, here; everything after only reads. A
+      // bundle change decides whether a read's data is applied, but an error
+      // is never stale: it is this retry's result.
+      let epoch = catalogEpoch.current;
+      let catalog = await refreshProjects(true, signal);
+      while (!signal.aborted) {
+        if (epoch === catalogEpoch.current && catalog.status.state !== 'refreshing') {
+          const launch = await getLaunchOptions(signal);
+          if (epoch === catalogEpoch.current) {
+            setOptions(launch);
+            setProjects(catalog);
+            return;
+          }
+        } else if (catalog.status.state === 'refreshing') {
+          // Match the terminal dashboard in go/internal/cli/dashboard_actions.go.
+          await sleep(250, signal);
+        }
+        epoch = catalogEpoch.current;
+        catalog = await getProjects(signal);
+      }
     } catch (error) {
-      setProjectError(describe(error));
+      if (!signal.aborted) setCatalogError(describe(error));
+    } finally {
+      activeRefresh.current = null;
+      setCatalogRetrying(false);
     }
   }, []);
 
@@ -655,6 +691,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       setProjectError('');
       try {
         await deleteBundle(id);
+        catalogEpoch.current++;
         setOptions(current =>
           current ? { ...current, bundles: current.bundles.filter(bundle => bundle.id !== id) } : current,
         );
@@ -675,6 +712,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // A create can save over a project the catalog already holds, under the
   // same ID, so the answer also replaces that catalog entry.
   const addCreatedProject = useCallback((created: SavedProject) => {
+    catalogEpoch.current++;
     setCreatedProjects(current => [...current.filter(project => project.bundle_id !== created.bundle_id), created]);
     setProjects(current =>
       current
@@ -990,12 +1028,17 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       {projectStatus?.state === 'failed' && (
         <div className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-sm text-danger" role="alert">
           <p>{projectStatus.errors.join('; ')}</p>
+          {catalogError && <p>{catalogError}</p>}
           <button
             type="button"
             onClick={() => void refreshCatalogs()}
-            className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md border border-danger/40 px-2.5 text-xs"
+            disabled={catalogRetrying}
+            aria-busy={catalogRetrying}
+            className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md border border-danger/40 px-2.5 text-xs disabled:opacity-60"
           >
-            <RefreshCw className="size-3.5" aria-hidden />
+            {catalogRetrying
+              ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden />
+              : <RefreshCw className="size-3.5" aria-hidden />}
             {t('Retry project catalog')}
           </button>
         </div>

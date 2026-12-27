@@ -202,17 +202,17 @@ func TestPointerReleaseOutsideOrAfterDisablingNeverCreatesASession(t *testing.T)
 	}
 }
 
-// surfaceControlsRowArea is the row index and area of the session row that
-// shows sessionID.
-func surfaceControlsRowArea(t *testing.T, dashboard *DashboardState, sessionID string) (int, uv.Rectangle) {
+// surfaceControlsRowArea is the area of the session row that shows
+// sessionID.
+func surfaceControlsRowArea(t *testing.T, dashboard *DashboardState, sessionID string) uv.Rectangle {
 	t.Helper()
 	for _, entry := range dashboard.sessionRowAreas {
-		if dashboard.sessionMenuIDs[entry.First] == sessionID {
-			return entry.First, entry.Second
+		if entry.First == sessionID {
+			return entry.Second
 		}
 	}
 	t.Fatalf("no row for %s", sessionID)
-	return 0, uv.Rectangle{}
+	return uv.Rectangle{}
 }
 
 // Hard-won: 213602c916: opening a row menu switched the visible conversation.
@@ -232,7 +232,7 @@ func TestSessionActionsTargetTheClickedRowWithoutSwitchingConversations(t *testi
 	dashboard.FocusPane(pinned)
 	dashboard.focus = FocusPrompt
 	surfaceControlsDraw(dashboard, 120, 40)
-	index, row := surfaceControlsRowArea(t, dashboard, "another-session")
+	row := surfaceControlsRowArea(t, dashboard, "another-session")
 	menu := uv.Pos(row.Max.X-2, row.Min.Y)
 	surfaceControlsClick(t, dashboard, menu)
 	surfaceControlsAssertSelection := func(stage string) {
@@ -268,8 +268,8 @@ func TestSessionActionsTargetTheClickedRowWithoutSwitchingConversations(t *testi
 
 	// A different pointer position clears the modal click transition.
 	surfaceControlsDraw(dashboard, 120, 40)
-	otherIndex, otherRow := surfaceControlsRowArea(t, dashboard, "session-1")
-	if index == otherIndex {
+	otherRow := surfaceControlsRowArea(t, dashboard, "session-1")
+	if row == otherRow {
 		t.Fatal("the two sessions have different rows")
 	}
 	otherMenu := uv.Pos(otherRow.Max.X-2, otherRow.Min.Y)

@@ -8,9 +8,9 @@
 // update.
 //
 // Rust's `Result<T, String>` payloads are a value field and an `err error`
-// (nil for Ok) here, which is what the tui setters take; GoContext and
-// GitStatus keep a client.DaemonResult because tui.DashboardState's
-// SetGoContext and SetGitStatus store one. Rust's Box around a payload is
+// (nil for Ok) here, which is what the tui setters take; the GoContext and
+// GitStatus handlers make the client.DaemonResult that tui.DashboardState's
+// SetGoContext and SetGitStatus store. Rust's Box around a payload is
 // dropped: Go values need no boxing.
 
 package cli
@@ -208,6 +208,9 @@ type dashboardIoUpdateProjectSource struct {
 	sessionID string
 	source    core.ProjectSourceIdentity
 	err       error
+	// lastFailure is the failure the next attempt is logged against, empty
+	// after a success. The job has logged err.
+	lastFailure string
 }
 
 type dashboardIoUpdateChatOpened struct {
@@ -260,16 +263,21 @@ type dashboardIoUpdateDaemonRestarted struct {
 
 type dashboardIoUpdateGoSelectionSaved struct{ err error }
 
-// dashboardIoUpdateGoContext carries Rust's `Result<(PathBuf, String),
-// String>` as tui.DashboardState.SetGoContext takes it.
+// dashboardIoUpdateGoContext is the answer of a read of a session's
+// checkout directory and branch: the pair, or the read's failure, which the
+// handler logs.
 type dashboardIoUpdateGoContext struct {
 	sessionID string
-	result    client.DaemonResult[wiretypes.DaemonPair[string, string]]
+	working   wiretypes.DaemonPair[string, string]
+	err       error
 }
 
+// dashboardIoUpdateGitStatus is the answer of a read of a session's git
+// status, or the read's failure, which the handler logs.
 type dashboardIoUpdateGitStatus struct {
 	sessionID string
-	result    client.DaemonResult[core.SessionGitStatus]
+	status    core.SessionGitStatus
+	err       error
 }
 
 type dashboardIoUpdateGoPrepared struct {
@@ -360,10 +368,12 @@ type dashboardIoUpdateProjectCatalog struct {
 	err     error
 }
 
+// dashboardIoUpdateMountHistory is a project refresh's read of the recent
+// project directories. Only a read that succeeded is sent: a failed one ends
+// the refresh with its failure (dashboardIoUpdateProjectCatalog).
 type dashboardIoUpdateMountHistory struct {
 	context *string
 	history map[string][]string
-	err     error
 }
 
 type dashboardIoUpdateTargetTest struct {
@@ -1450,18 +1460,15 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		if update.err == nil {
 			c.dashboard.ApplyPreparedMaterializedSessionSummary(update.summary)
-		} else {
-			slog.Warn("could not restore stored session summary", "error", update.err, "session_id", update.sessionID)
 		}
 		// Either way this session has answered, so the startup pick is one
 		// summary closer to being able to choose.
 		c.finishStartupSummary(update.sessionID)
 	case dashboardIoUpdateProjectSource:
 		delete(c.projectSourcesInFlight, update.sessionID)
+		c.rememberSessionReadFailure(sessionRead{operation: projectSourceLabel, sessionID: update.sessionID}, update.lastFailure)
 		if update.err == nil {
 			c.dashboard.SetProjectSource(update.sessionID, update.source)
-		} else {
-			slog.Warn("could not resolve canonical project source", "error", update.err, "session_id", update.sessionID)
 		}
 	case dashboardIoUpdateChatOpened:
 		c.applyChatOpened(update)
@@ -1478,10 +1485,12 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateGitStatus:
 		delete(c.gitProbesInFlight, update.sessionID)
-		c.dashboard.SetGitStatus(update.sessionID, update.result)
+		c.logSessionReadFailure(gitStatusLabel, update.sessionID, update.err)
+		c.dashboard.SetGitStatus(update.sessionID, daemonResult(update.status, update.err))
 	case dashboardIoUpdateGoContext:
 		c.goContextInFlight = false
-		c.dashboard.SetGoContext(update.sessionID, update.result)
+		c.logSessionReadFailure(goContextLabel, update.sessionID, update.err)
+		c.dashboard.SetGoContext(update.sessionID, daemonResult(update.working, update.err))
 	case dashboardIoUpdateGoPrepared:
 		launch := update.launch
 		if update.err == nil {
@@ -1560,9 +1569,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetStandbyMoveOrigin(update.sessionID, origin)
 		}
 	case dashboardIoUpdateStartupPromptOutcomes:
-		c.startupPrompts.outcomes(update.sessionID, update.err == nil)
+		c.startupPrompts.outcomes(update.sessionID, update.err)
 		if update.err != nil {
-			slog.Warn("could not check startup prompt outcomes; retrying with backoff", "session_id", update.sessionID, "error", update.err.Error())
 			return
 		}
 		c.startupPrompts.applyOutcomes(update.sessionID, update.outcomes, c.dashboard, c.chats)
@@ -1686,10 +1694,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetNotice(l10n.T("Recent projects refreshed."))
 		}
 	case dashboardIoUpdateMountHistory:
-		if update.err != nil {
-			slog.Warn("could not refresh recent project directories", "error", update.err.Error())
-			return
-		}
 		// The controller copy is what later SetState calls publish, so it
 		// has to carry the fresh history too.
 		history := core.SnapshotMap[string, []string]{}
@@ -1882,7 +1886,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.SetupDiscovered(update.generation, update.detection, update.err)
 	case dashboardIoUpdateProfileLoginStatuses:
 		if update.err != nil {
-			slog.Warn("could not read profile sign-in status", "error", update.err.Error())
 			return
 		}
 		c.dashboard.SetProfileLoginStatuses(update.generation, update.statuses)
@@ -1945,7 +1948,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if update.err == nil {
 			return
 		}
-		slog.Warn("could not open the account verification page; copying its link instead", "error", update.err.Error())
 		if err := c.copyText(update.url, copiedVerificationLinkNotice()); err != nil {
 			slog.Warn("copying the account verification link failed", "error", err.Error())
 		}
@@ -2136,11 +2138,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		startMovePreparation(c, action)
 	case dashboardIoUpdateSessionMountValidation:
 		if !c.dashboard.LaunchCheckCurrent(update.generation) {
-			if errors.Is(update.err, context.Canceled) {
-				slog.Debug("cancelled mount preflight", "error", update.err)
-			} else if update.err != nil {
-				slog.Warn("cancelled mount preflight failed", "error", update.err)
-			}
+			// The check was replaced or abandoned. The job that ran it has
+			// logged any failure.
 			return
 		}
 		switch {
@@ -2175,11 +2174,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateResumeRepositoryPreflight:
 		if !c.dashboard.LaunchCheckCurrent(update.generation) {
-			if errors.Is(update.err, context.Canceled) {
-				slog.Debug("cancelled repository preflight", "error", update.err)
-			} else if update.err != nil {
-				slog.Warn("cancelled repository preflight failed", "error", update.err)
-			}
+			// The check was replaced or abandoned. The job that ran it has
+			// logged any failure.
 			return
 		}
 		if update.err != nil {

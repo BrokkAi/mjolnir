@@ -849,7 +849,7 @@ func TestLaunchPreflightChecksOnlyReachabilityForSSHContainerTargets(t *testing.
 func noDockerExecutor() *ctlTestExecutor {
 	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Program == "docker" {
-			return core.CommandOutput{}, fmt.Errorf("run docker for check Docker daemon: %w", fs.ErrNotExist)
+			return core.CommandOutput{}, fmt.Errorf("run docker for check Docker daemon: %w", core.ProgramNotFoundError{Err: fs.ErrNotExist})
 		}
 		return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte("engine stopped")}, nil
 	}}
@@ -1020,7 +1020,7 @@ func TestDeploymentCapacityTargetsIgnoreBareSessionChurn(t *testing.T) {
 			}
 			if !local {
 				changed := cloneCapacityTarget(active[0])
-				changed.StableIdentity.Connections[0].Nitro = !changed.StableIdentity.Connections[0].Nitro
+				changed.StableIdentity.NitroPool = !changed.StableIdentity.NitroPool
 				if active[0].SameScheduleIdentity(&changed) {
 					t.Fatal("a Nitro flip kept the schedule identity")
 				}

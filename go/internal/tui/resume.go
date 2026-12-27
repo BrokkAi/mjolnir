@@ -614,7 +614,7 @@ func (d *ResumeDialog) prepare(rows []ResumeRow, identity string) {
 	form.DeclareWithEnabled(ResumeFocusSort, chat.ControlKindButton{}, d.sortEnabled())
 	form.DeclareWithEnabled(
 		ResumeFocusSessions,
-		chat.ControlKindChoiceList{Len: len(rows), Selected: d.rowIndex},
+		chat.ControlKindChoiceList{Len: len(rows), Identity: chat.ListIdentity(identity), Selected: d.rowIndex},
 		len(rows) > 0,
 	)
 	hitCount := 0
@@ -636,7 +636,6 @@ func (d *ResumeDialog) prepare(rows []ResumeRow, identity string) {
 		form.DeclareWithEnabled(ResumeFocusDestroy, chat.ControlKindButton{}, d.canDestroy(rows))
 	}
 	form.DeclareWithEnabled(ResumeFocusOpen, chat.ControlKindButton{}, d.canOpen(rows))
-	form.SetSharedListIdentity(ResumeFocusSessions, identity)
 	form.EndFrame(ResumeFocusSessions)
 }
 
@@ -3161,7 +3160,7 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		renderViewportText(frame, viewport, dialogsParagraph(failures), 0, len(failures))
 	}
 	tabLabels := resumeTabLabels(dashboard, dialog)
-	chat.TabStripRender(frame, rows[0], tabLabels, dialog.tab.index(), &form.Form, ResumeFocusTabs)
+	chat.TabStripRender(frame, rows[0], tabLabels, dialog.tab.index(), "", &form.Form, ResumeFocusTabs)
 	searchFocused := form.IsFocused(ResumeFocusSearch)
 	searchArea := uv.Rect(rows[1].Min.X, rows[1].Min.Y, rows[1].Dx(), min(rows[1].Dy(), 1))
 	searchLabel := l10n.T("Search: ")
@@ -3248,7 +3247,7 @@ func renderResumeDialog(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		frame.RenderWidget(chat.RawLine(message), listArea)
 		form.Register(ResumeFocusSessions, chat.ControlKindChoiceList{Len: 0, Selected: 0}, listArea, false)
 	} else {
-		chat.ChoiceListRenderWindowed(frame, listArea, len(listRows), dialog.rowIndex, func(index int) chat.Line {
+		chat.ChoiceListRenderWindowed(frame, listArea, len(listRows), dialog.rowIndex, chat.ListIdentity(dashboard.resumeRowsIdentity), func(index int) chat.Line {
 			return resumeRowLine(&listRows[index], &layout, now)
 		}, &form.Form, ResumeFocusSessions)
 		// Tab away from the list to page through scan failures.

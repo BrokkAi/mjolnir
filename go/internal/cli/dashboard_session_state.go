@@ -323,9 +323,10 @@ func (c *dashboardContext) refreshGoContext() {
 	c.goContextInFlight = true
 	c.goContextRefresh = &goContextRefresh{sessionID: sessionID, at: time.Now()}
 	reportID := sessionID
-	spawnAsyncIO(
-		"reading session working context",
+	spawnRetriedRead(
+		goContextLabel,
 		c.dashboardIoTx,
+		0,
 		func(ctx context.Context) (wiretypes.DaemonPair[string, string], error) {
 			return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (wiretypes.DaemonPair[string, string], error) {
 				working, err := api.SessionWorkingContext(ctx, sessionID)
@@ -336,10 +337,7 @@ func (c *dashboardContext) refreshGoContext() {
 			})
 		},
 		func(working wiretypes.DaemonPair[string, string], err error) dashboardIoUpdate {
-			if err != nil {
-				return dashboardIoUpdateGoContext{sessionID: reportID, result: client.DaemonErr[wiretypes.DaemonPair[string, string]](client.FailureText(err))}
-			}
-			return dashboardIoUpdateGoContext{sessionID: reportID, result: client.DaemonOk(working)}
+			return dashboardIoUpdateGoContext{sessionID: reportID, working: working, err: err}
 		},
 	)
 }
@@ -362,21 +360,78 @@ func (c *dashboardContext) spawnGitProbe(sessionID string) {
 	}
 	c.gitProbesInFlight[sessionID] = struct{}{}
 	reportID := sessionID
-	spawnAsyncIO(
-		"reading session git status",
+	spawnRetriedRead(
+		gitStatusLabel,
 		c.dashboardIoTx,
+		0,
 		func(ctx context.Context) (core.SessionGitStatus, error) {
 			return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (core.SessionGitStatus, error) {
 				return api.SessionGitStatus(ctx, sessionID)
 			})
 		},
 		func(status core.SessionGitStatus, err error) dashboardIoUpdate {
-			if err != nil {
-				return dashboardIoUpdateGitStatus{sessionID: reportID, result: client.DaemonErr[core.SessionGitStatus](client.FailureText(err))}
-			}
-			return dashboardIoUpdateGitStatus{sessionID: reportID, result: client.DaemonOk(status)}
+			return dashboardIoUpdateGitStatus{sessionID: reportID, status: status, err: err}
 		},
 	)
+}
+
+// The reads of a session's checkout that run again while they fail, by the
+// operation their failures are logged under.
+const (
+	goContextLabel     = "reading session working context"
+	gitStatusLabel     = "reading session git status"
+	projectSourceLabel = "resolving project source"
+)
+
+// sessionRead is one read of one session that runs again while it fails:
+// its operation and the session it reads.
+type sessionRead struct {
+	operation string
+	sessionID string
+}
+
+// logSessionReadFailure logs err, the answer of a periodic read of
+// sessionID's checkout, the one place that does. The read runs again on
+// the next tick for as long as it fails, so it is logged against the
+// failure of the read before it (logAttemptFailure): each session and each
+// operation keep their own (rememberSessionReadFailure).
+func (c *dashboardContext) logSessionReadFailure(operation, sessionID string, err error) {
+	read := sessionRead{operation: operation, sessionID: sessionID}
+	lastFailure := c.sessionReadFailures[read]
+	logAttemptFailure(operation, jobReads, &lastFailure, err, slog.String("session_id", sessionID))
+	c.rememberSessionReadFailure(read, lastFailure)
+}
+
+// rememberSessionReadFailure keeps lastFailure, the failure the next
+// attempt of read is logged against. A success, an empty lastFailure,
+// removes the record, so only reads that are failing hold one, and so does
+// the session's removal (clearSessionReadFailures). An answer that arrives
+// after the session was removed leaves no record, since no read follows it.
+func (c *dashboardContext) rememberSessionReadFailure(read sessionRead, lastFailure string) {
+	if lastFailure == "" || !c.controller.State.Sessions.ContainsKey(read.sessionID) {
+		delete(c.sessionReadFailures, read)
+		return
+	}
+	if c.sessionReadFailures == nil {
+		c.sessionReadFailures = map[sessionRead]string{}
+	}
+	c.sessionReadFailures[read] = lastFailure
+}
+
+// clearSessionReadFailures forgets the failures of a removed session's
+// reads, which will not run again.
+func (c *dashboardContext) clearSessionReadFailures(sessionID string) {
+	delete(c.sessionReadFailures, sessionRead{operation: goContextLabel, sessionID: sessionID})
+	delete(c.sessionReadFailures, sessionRead{operation: gitStatusLabel, sessionID: sessionID})
+	delete(c.sessionReadFailures, sessionRead{operation: projectSourceLabel, sessionID: sessionID})
+}
+
+// daemonResult is a read's answer as the dashboard state stores it.
+func daemonResult[T any](value T, err error) client.DaemonResult[T] {
+	if err != nil {
+		return client.DaemonErr[T](client.FailureText(err))
+	}
+	return client.DaemonOk(value)
 }
 
 func (c *dashboardContext) rememberGoSelection() {
@@ -504,8 +559,8 @@ func (c *dashboardContext) resolveProjectSources() {
 	}
 	for _, sessionID := range sessionIDs {
 		c.projectSourcesInFlight[sessionID] = struct{}{}
-		sessionName := c.sessionNoticeName(sessionID)
-		spawnProjectSourceResolution(sessionID, sessionName, c.dashboardIoTx, c.criticalOperations)
+		lastFailure := c.sessionReadFailures[sessionRead{operation: projectSourceLabel, sessionID: sessionID}]
+		spawnProjectSourceResolution(sessionID, lastFailure, c.dashboardIoTx)
 	}
 }
 

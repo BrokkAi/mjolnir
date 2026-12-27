@@ -41,12 +41,14 @@ import (
 // plans after the wake makes the upgrade's validated settings stale, so the
 // upgrade is refused and leaves that save's settings and suggestions (#3097).
 // An account hold blocks both preview and confirmation before the wake. A
-// hold that appears once the upgrade is recorded does not stop it.
+// hold that appears once the upgrade is recorded does not stop it. A Resume
+// or Restart of a parked session whose account is held is refused before the
+// container starts.
 func TestParkedContainerUpgrade(t *testing.T) {
 	for _, mode := range []string{"parked-running", "parked-stopped", "parked-broken", "parked-stale", "parked-stalled", "parked-fenced", "parked-launching", "parked-moving", "parked-uncached", "parked-borrowed",
 		"parked-settings", "parked-settings-late", "parked-settings-replaced", "parked-settings-gone", "parked-settings-oversized", "parked-settings-moving",
 		"parked-settings-missing", "parked-settings-removed", "parked-settings-overlapped",
-		"parked-held", "parked-settings-held", "parked-confirm-held", "parked-settings-confirm-held", "parked-held-after-recording"} {
+		"parked-resume-held", "parked-restart-held", "parked-held", "parked-settings-held", "parked-confirm-held", "parked-settings-confirm-held", "parked-held-after-recording"} {
 		t.Run(mode, func(t *testing.T) { checkParkedContainerUpgrade(t, mode) })
 	}
 }
@@ -124,6 +126,26 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			t.Logf("%s", log)
 		}
 	}()
+	if mode == "parked-resume-held" || mode == "parked-restart-held" {
+		record, err := store.ReadDurableSessionRecord(id)
+		must(err)
+		holdForVerification(state, record.LastProfile)
+		write("continue", "")
+		if mode == "parked-restart-held" {
+			err = state.RestartSession(ctx, id, false)
+		} else {
+			err = state.ResumeSession(ctx, resumeRequest(id, record.WorkspaceID, record.LastProfile, record.TargetTemplateID))
+		}
+		if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+			t.Errorf("parked request: %v, want mj quota --profile codex", err)
+		}
+		record, err = store.ReadDurableSessionRecord(id)
+		must(err)
+		if record.State != core.SessionStateParked || exists("started") || exists("start") {
+			t.Errorf("session %s, container started %v, worker launched %v", record.State, exists("started"), exists("start"))
+		}
+		return
+	}
 	noUpgrade := func() {
 		t.Helper()
 		saved, err := store.LoadSessionRestart(id)

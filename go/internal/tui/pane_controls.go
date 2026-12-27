@@ -5,6 +5,7 @@
 package tui
 
 import (
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -96,7 +97,7 @@ type PaneMenu struct {
 
 func (d *DashboardState) showPaneMenu(title string, entries []paneMenuEntry) {
 	form := chat.NewDialog[int]()
-	form.Declare(0, chat.ControlKindChoiceList{Len: len(entries), Selected: 0})
+	form.Declare(0, chat.ControlKindChoiceList{Len: len(entries), Identity: paneIdentity(entries), Selected: 0})
 	form.SetMenu(true)
 	form.SetListActivation(0, chat.ListActivationSingleClick)
 	form.EndFrame(0)
@@ -143,17 +144,15 @@ func (d *DashboardState) beginWorkspaceDropdown() {
 // beginCapacityDisksMenu opens the selected capacity row's filesystem
 // details beneath its Disks cell, using the rendered button geometry as the
 // anchor.
-func (d *DashboardState) beginCapacityDisksMenu(index int) {
-	if index < 0 || index >= len(d.capacityDisksAreas) || d.capacityDisksAreas[index] == nil {
+func (d *DashboardState) beginCapacityDisksMenu(targetID string) {
+	anchor, ok := d.surfaceForm.ControlArea(SurfaceControlCapacityDisks(targetID))
+	if !ok || !d.surfaceForm.IsEnabled(SurfaceControlCapacityDisks(targetID)) {
 		return
 	}
-	anchor := *d.capacityDisksAreas[index]
-	ids := slices.Sorted(maps.Keys(d.capacityDetails))
-	if index >= len(ids) {
+	detail, ok := d.capacityDetails[targetID]
+	if !ok {
 		return
 	}
-	detail := d.capacityDetails[ids[index]]
-	targetID := detail.Reading.ID
 	rows := capacityDisksMenuLines(&detail)
 	if len(rows) == 0 {
 		return
@@ -170,7 +169,7 @@ func (d *DashboardState) beginCapacityDisksMenu(index int) {
 	}
 	d.focus = FocusTargets
 	d.setSessionActionFocus(nil)
-	d.capacityIndex = index
+	d.capacityIndex = slices.Index(slices.Sorted(maps.Keys(d.capacityDetails)), targetID)
 }
 
 func (d *DashboardState) capacityDisksMenuOpen(targetID string) bool {
@@ -525,7 +524,7 @@ func renderPaneMenu(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		for index := range enabled {
 			enabled[index] = true
 		}
-		chat.ChoiceListRenderWithRows(frame, inner, items, selected, rowMap, enabled, &form.Form, 0)
+		chat.ChoiceListRenderWithRows(frame, inner, items, selected, paneIdentity(menu.entries), rowMap, enabled, &form.Form, 0)
 		form.SetMenu(true)
 		form.SetListActivation(0, chat.ListActivationDoubleClick)
 		offset := form.ListOffset(0)
@@ -546,9 +545,13 @@ func renderPaneMenu(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		for _, entry := range menu.entries {
 			enabled = append(enabled, dashboard.paneOperationEnabled(entry.operation))
 		}
-		chat.ChoiceListRenderWithRows(frame, inner, items, selected, rowMap, enabled, &form.Form, 0)
+		chat.ChoiceListRenderWithRows(frame, inner, items, selected, paneIdentity(menu.entries), rowMap, enabled, &form.Form, 0)
 		form.SetMenu(true)
 		form.SetListActivation(0, chat.ListActivationSingleClick)
 	}
 	form.EndFrame(0)
+}
+
+func paneIdentity(entries []paneMenuEntry) chat.ListIdentity {
+	return chat.ListKeysOf(entries, func(e paneMenuEntry) string { return fmt.Sprintf("%#v", e.operation) })
 }

@@ -13,7 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -251,7 +250,7 @@ func reportLoginChange(profileID string, profile *core.HarnessProfile, before *s
 // loginSpawnError says which program is missing and how to get it, rather
 // than the bare "No such file or directory" the operating system reports.
 func loginSpawnError(err error, program string, kind core.HarnessKind, profileID string) error {
-	if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, exec.ErrNotFound) {
+	if !core.IsProgramNotFound(err) {
 		return err
 	}
 	return fmt.Errorf(
@@ -286,10 +285,7 @@ func storeClaudeSetupToken(ctx context.Context, out io.Writer, profileID string,
 	command := loginCommand(program, []string{"setup-token"}, loginInheritedEnvironment(core.HarnessKindClaude, environment, nil))
 	output, err := core.RunCapturingStdoutCancellable(ctx, command)
 	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
-			return loginSpawnError(fs.ErrNotExist, program, core.HarnessKindClaude, profileID)
-		}
-		return err
+		return loginSpawnError(err, program, core.HarnessKindClaude, profileID)
 	}
 	if !output.Status.Success() {
 		return fmt.Errorf("`claude setup-token` exited with %s for profile %s", loginExitStatus(output.Status), profileID)

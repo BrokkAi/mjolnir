@@ -466,7 +466,7 @@ func (m *WorkspaceManager) syncForm() {
 	case WorkspaceManagerViewList:
 		form.DeclareWithEnabled(
 			WorkspaceControlList,
-			chat.ControlKindChoiceList{Len: len(m.entries), Selected: m.selected},
+			chat.ControlKindChoiceList{Len: len(m.entries), Identity: m.workspaceIdentity(), Selected: m.selected},
 			len(m.entries) > 0,
 		)
 		if len(m.entries) == 0 {
@@ -482,10 +482,9 @@ func (m *WorkspaceManager) syncForm() {
 	default:
 		form.DeclareWithEnabled(
 			WorkspaceControlDraftList,
-			chat.ControlKindChoiceList{Len: draftLen, Selected: m.selectedDraft},
+			chat.ControlKindChoiceList{Len: draftLen, Identity: m.draftIdentity(), Selected: m.selectedDraft},
 			draftLen > 0,
 		)
-		form.SetListIdentity(WorkspaceControlDraftList, m.view.GoString())
 		initial = WorkspaceControlDraftList
 	}
 	declared := make([]chat.DialogAction[WorkspaceControl], 0, len(actions))
@@ -1829,7 +1828,7 @@ func renderManagerList(frame *chat.Frame, body uv.Rectangle, dialog *WorkspaceMa
 		frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.T("No workspaces."))), body)
 		form.Register(WorkspaceControlList, chat.ControlKindChoiceList{Len: 0, Selected: 0}, body, false)
 	} else {
-		chat.ChoiceListRender(frame, body, items, dialog.selected, &form.Form, WorkspaceControlList)
+		chat.ChoiceListRender(frame, body, items, dialog.selected, dialog.workspaceIdentity(), &form.Form, WorkspaceControlList)
 	}
 }
 
@@ -1876,7 +1875,7 @@ func renderManagerDrafts(frame *chat.Frame, body uv.Rectangle, dialog *Workspace
 		frame.RenderWidget(chat.NewParagraph(chat.RawText(l10n.T("No detached drafts."))), body)
 		form.Register(WorkspaceControlDraftList, chat.ControlKindChoiceList{Len: 0, Selected: 0}, body, false)
 	} else {
-		chat.ChoiceListRender(frame, list, drafts, dialog.selectedDraft, &form.Form, WorkspaceControlDraftList)
+		chat.ChoiceListRender(frame, list, drafts, dialog.selectedDraft, dialog.draftIdentity(), &form.Form, WorkspaceControlDraftList)
 	}
 	if preview > 0 && dialog.selectedDraft >= 0 && dialog.selectedDraft < len(entries) {
 		draft := &entries[dialog.selectedDraft]
@@ -1893,4 +1892,16 @@ func renderManagerDrafts(frame *chat.Frame, body uv.Rectangle, dialog *Workspace
 			area,
 		)
 	}
+}
+
+func (m *WorkspaceManager) workspaceIdentity() chat.ListIdentity {
+	return chat.ListKeysOf(m.entries, func(e WorkspaceManagementEntry) string { return e.Workspace.ID })
+}
+
+func (m *WorkspaceManager) draftIdentity() chat.ListIdentity {
+	e := m.viewedEntry()
+	if e == nil || len(e.Drafts) == 0 {
+		return ""
+	}
+	return chat.ListKeys(e.Workspace.ID, string(chat.ListKeysOf(e.Drafts, func(d WorkspaceDraftEntry) string { return d.ID })))
 }

@@ -82,6 +82,25 @@ esac
 		}
 	}
 	state := moveTestRuntime(t, ctl, channels.Control)
+	if mode == "restart-held" || mode == "restart-recovered" {
+		holdForVerification(state, "codex")
+	}
+	if mode == "restart-held" {
+		write("upload.release", "")
+		write("promote.release", "")
+		err := state.RestartSession(ctx, id, false)
+		if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+			t.Errorf("Restart: %v, want mj quota --profile codex", err)
+		}
+		intent, err := store.LoadSessionRestart(id)
+		must(err)
+		worker, err := store.LoadWorkerRestart(id)
+		must(err)
+		if intent != nil || worker != nil || len(read("stopped")) != 0 || len(read("started")) != 0 {
+			t.Errorf("restart intent %+v, worker intent %+v, stopped %q, started %q", intent, worker, read("stopped"), read("started"))
+		}
+		return
+	}
 	claim := func() {
 		t.Helper()
 		plan := targets.ContainerUpgradeTestPlan(id)
@@ -201,6 +220,9 @@ esac
 			must(store.SaveSession(record))
 		case "restart-taken":
 			claim()
+		case "restart-held-late":
+			// The request was not held; its admission must ask again.
+			holdForVerification(state, "codex")
 		case "restart-cancel":
 			must(state.CancelLifecycleWithIntent(ctx, id))
 		case "restart-handoff":
@@ -252,6 +274,13 @@ esac
 	case mode == "restart-cancel":
 		if err == nil {
 			t.Fatal("cancelled Restart succeeded")
+		}
+	case mode == "restart-held-late":
+		if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+			t.Fatalf("late hold: %v, want mj quota --profile codex", err)
+		}
+		if intent, err := store.LoadSessionRestart(id); err != nil || intent != nil {
+			t.Fatalf("restart intent after late hold: %+v %v", intent, err)
 		}
 	}
 	if acceptance != nil {

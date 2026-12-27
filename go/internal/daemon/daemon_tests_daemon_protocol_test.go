@@ -216,6 +216,91 @@ func TestMissingTargetRetryCompletesACommittedTransition(t *testing.T) {
 	}
 }
 
+// A missing workspace's notice is the error the store words from the session's
+// recovery copy, not the actor's text without a remedy.
+func TestMissingWorkspaceNoticeIsTheRecordedError(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("Missing workspace notice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := runtimeTestSession("missing", workspace.ID, core.SessionStateRunning)
+	session.Checkpoint = &core.CheckpointMetadata{
+		ArchivePath:   "/isolated/recovery.zip",
+		Sha256:        strings.Repeat("a", 64),
+		CreatedAt:     "2026-12-27T00:00:00Z",
+		EventFrontier: 1,
+	}
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(remote.Shutdown.Close)
+	recovery := remote.Control.SessionGate
+	upgrades := WorkerUpgradeCoordinatorSpawn(remote.Control, recovery)
+	loaded, err := controller.ControllerLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := runtimeStateNewWithControllerLoader(remote.Control, loaded, recovery, upgrades.Observer(), nil, controller.ControllerLoad)
+
+	state.persistMissingWorkspace(t.Context(), session.ID, session.UpdatedAt)
+
+	stored := withOwner(state, func(owner *runtimeStateOwner) core.SessionRecord {
+		return *owner.controller().State.Sessions.GetShared(session.ID)
+	})
+	want := sessionruntime.RecordedWorkspaceMissingDetail(session.ID, true, true)
+	if stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != want {
+		t.Fatalf("session = (%v, %v), want (Error, %q)", stored.State, stored.LastError, want)
+	}
+	notices := state.notices.Lock()
+	defer state.notices.Unlock()
+	if len(*notices) != 1 || (*notices)[0].notice.Text != want {
+		t.Fatalf("notices = %+v, want one that says %q", *notices, want)
+	}
+}
+
+// A sub-agent that works in its parent's checkout cannot be restored from a
+// recovery copy of its own, so the error recorded when that checkout is
+// missing must not offer one, even when the sub-agent has one (#3350).
+func TestMissingWorkspaceOfABorrowedSubagentPointsToItsParentsCheckout(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	parent := runtimeTestSession("parent", core.DefaultWorkspaceID, core.SessionStateRunning)
+	resumeSaveSession(t, &parent)
+	child := runtimeTestSession("borrower", parent.WorkspaceID, core.SessionStateRunning)
+	resumeRegisterSubagent(t, &child, runtimeTestSubagent(child.ID, parent.ID), false)
+	_, err := store.PublishGeneration(child.ID, 1, 1, "build", store.MirrorManifestSHA256([]byte("{}")), false)
+	resumeMust(t, err)
+	if owner, err := store.SessionEnvironmentOwner(child.ID); err != nil || owner == nil || *owner != parent.ID {
+		t.Fatalf("environment owner = %v, %v; want %s", owner, err, parent.ID)
+	}
+	state, _ := resumeStoreRuntimeWithManager(t)
+	saved := resumeDurableRecord(t, child.ID)
+
+	state.persistMissingWorkspace(t.Context(), child.ID, saved.UpdatedAt)
+
+	// Error keeps the sub-agent for Resume to repair in place once the
+	// parent's checkout is back.
+	stored := resumeDurableRecord(t, child.ID)
+	want := sessionruntime.RecordedWorkspaceMissingDetail(child.ID, true, false)
+	if stored.State != core.SessionStateError || stored.LastError == nil || *stored.LastError != want {
+		t.Fatalf("session = (%v, %v), want (Error, %q)", stored.State, stored.LastError, want)
+	}
+	if strings.Contains(want, "Resume can try to rebuild") || !strings.Contains(want, "parent's checkout") || !strings.Contains(want, core.MjCommand("trace --session "+child.ID)) {
+		t.Fatalf("borrowed sub-agent is told %q", want)
+	}
+	if notices := resumeNoticeTexts(state); len(notices) != 1 || notices[0] != want {
+		t.Fatalf("notices = %q, want one that says %q", notices, want)
+	}
+}
+
 func TestLateRuntimeRevisionPublicationCannotMoveCursorBackwards(t *testing.T) {
 	revisions := newRuntimeRevisions(40)
 	subscriber := revisions.subscribe()

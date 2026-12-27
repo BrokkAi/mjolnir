@@ -447,6 +447,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 	}
 	var stepHelp []chat.Line
 	var title string
+	var identity chat.ListIdentity
 	var choices []PickerChoice
 	var selected int
 	var control WizardControl
@@ -456,6 +457,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		choices = newWizardProfileRows(dashboard, &wizard.profilePicker)
 		selected = wizard.ProfileListSelected(dashboard)
 		control = WizardControlProfileList
+		identity = wizard.ProfileIdentity(dashboard)
 	case WizardStepBundle:
 		title = l10n.F(" New session · %s choose a project ", stepCounter(3, 4, targetHidden, wizard))
 		ids := bundleIDsByRecentCreation(config, dashboard.launchRecency)
@@ -481,12 +483,14 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		}
 		selected = wizard.bundleRow(dashboard)
 		control = WizardControlBundleList
+		identity = chat.ListKeys(ids...)
 	case WizardStepTarget:
 		var rows []PickerChoice
 		rows, stepHelp, selected = targetStepChoices(dashboard, wizard, wizard.sizingError)
 		title = l10n.F(" New session · %s target ", stepCounter(2, 4, targetHidden, wizard))
 		choices = rows
 		control = WizardControlTargetList
+		identity = chat.ListKeys(dashboard.offeredTargets()...)
 	default:
 		panic("the review, mount, bundle and project directory steps were rendered above")
 	}
@@ -541,6 +545,7 @@ func renderNewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardS
 		choices,
 		help,
 		PickerNavigation{
+			identity:    identity,
 			resources:   targetResources(dashboard, wizard),
 			hasBack:     wizard.HasBack(),
 			selected:    selected,
@@ -694,7 +699,7 @@ func renderNewWizardProjectDirectory(
 		frame.RenderWidget(dialogsParagraph([]chat.Line{line}), viewport.Row(detailsRow+index, 1))
 	}
 	for _, row := range recentRows {
-		form.Register(WizardControlRecentProject(row.index), chat.ControlKindButton{}, viewport.Row(row.start, row.height), true)
+		form.Register(WizardControlRecentProject(row.index), chat.ControlKindButton{Identity: chat.ListKeys(wizard.projectHistory[row.index])}, viewport.Row(row.start, row.height), true)
 	}
 	row := func(start int) uv.Rectangle { return viewport.Row(start, 1) }
 	chat.CheckboxRender(frame, row(choiceRow), l10n.T("Create a new GitHub repository here"), wizard.newRepository.enabled, ready, &form.Form, WizardControlNewRepository)
@@ -1215,7 +1220,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		if view.attachmentsFixed {
 			frame.RenderWidget(dialogsParagraph(rows), listArea)
 		} else {
-			chat.ChoiceListRender(frame, listArea, rows, mounts.selectedMount, &form.Form, WizardControlReviewAttachments)
+			chat.ChoiceListRender(frame, listArea, rows, mounts.selectedMount, mountIdentity(mounts.mounts), &form.Form, WizardControlReviewAttachments)
 		}
 	}
 	if queue := view.queue; queue != nil {
@@ -1335,6 +1340,7 @@ func accessDescription(access core.MountAccess) string {
 // accessComboKind is the form control kind for an access-mode combobox.
 func accessComboKind[K comparable](combo *chat.ComboBoxState[K], choices []core.MountAccess, access core.MountAccess, id K) chat.ControlKind {
 	return chat.ControlKindComboBox{
+		Identity: accessIdentity(choices),
 		Len:      len(choices),
 		Selected: combo.Selection(id, accessIndex(choices, access)),
 		Expanded: combo.IsOpen(id),
@@ -1364,7 +1370,7 @@ func renderAccessCombo[K comparable](frame *chat.Frame, bounds uv.Rectangle, fie
 	for _, choice := range choices {
 		options = append(options, chat.RawLine(accessDescription(choice)))
 	}
-	chat.ComboBoxRender(frame, bounds, field, value, options, selected, expanded, true, l10n.T(" Access "),
+	chat.ComboBoxRender(frame, bounds, field, value, options, selected, accessIdentity(choices), expanded, true, l10n.T(" Access "),
 		chat.PopupSideBelow, chat.ComboBoxDefaultMaxVisibleRows, form, id)
 }
 
@@ -1494,7 +1500,7 @@ func renderMountWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboar
 			rows = append(rows, chat.RawLine(path))
 		}
 		list := viewport.Row(infoHeight+7, min(len(rows), 5))
-		chat.ChoiceListRender(frame, list, rows, mounts.historyIndex(history), &form.Form, WizardControlMountHistory)
+		chat.ChoiceListRender(frame, list, rows, mounts.historyIndex(history), chat.ListKeys(history...), &form.Form, WizardControlMountHistory)
 	}
 	form.RenderActions(frame, layout.Actions, []chat.ButtonSpec[WizardControl]{
 		{ID: WizardControlCancel, Label: l10n.T("Cancel"), Enabled: true},
@@ -1551,6 +1557,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 	}
 	targetHidden := targetStepHidden(dashboard, wizard)
 	var title string
+	var identity chat.ListIdentity
 	var choices []PickerChoice
 	var selected int
 	var help []chat.Line
@@ -1600,11 +1607,13 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 			selected = wizard.ProfileListSelected(dashboard)
 		}
 		control = WizardControlProfileList
+		identity = wizard.ProfileIdentity(dashboard)
 	case WizardStepTarget:
 		choices, help, selected = targetStepChoices(dashboard, wizard, wizard.sizingError)
 		step := l10n.F("%s new target", stepCounter(2, 3, targetHidden, wizard))
 		title = resumeWizardTitle(wizard, step, step)
 		control = WizardControlTargetList
+		identity = chat.ListKeys(dashboard.offeredTargets()...)
 	default:
 		panic("resume picker step has a list control")
 	}
@@ -1626,6 +1635,7 @@ func renderResumeWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		choices,
 		help,
 		PickerNavigation{
+			identity:    identity,
 			resources:   targetResources(dashboard, wizard),
 			hasBack:     wizard.HasBack(),
 			selected:    selected,
@@ -1789,4 +1799,8 @@ func sourceRecoveryOf(preparation *core.MovePreparation) *core.MoveRecoveryNotic
 		return nil
 	}
 	return preparation.SourceRecovery
+}
+
+func accessIdentity(choices []core.MountAccess) chat.ListIdentity {
+	return chat.ListKeysOf(choices, func(mode core.MountAccess) string { return string(mode) })
 }

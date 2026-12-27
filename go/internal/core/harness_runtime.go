@@ -646,20 +646,26 @@ var dshSdkPatchSources = [2]string{DshSdkPatchFile, DshHomeDirectory + "/" + Dsh
 // DSH's own holds no file or an empty list: DSH generates a file with an empty
 // list when it first runs the `sdk` profile.
 func DshSdkPatchSource(home string) string {
+	return filepath.Join(home, dshSdkPatchPlace(home))
+}
+
+// dshSdkPatchPlace is DshSdkPatchSource relative to home, with `/` between
+// its parts: one of dshSdkPatchSources, which words for a client may name.
+func dshSdkPatchPlace(home string) string {
 	own, earlier := filepath.Join(home, dshSdkPatchSources[0]), filepath.Join(home, dshSdkPatchSources[1])
 	if _, err := os.Stat(earlier); errors.Is(err, fs.ErrNotExist) {
-		return own
+		return dshSdkPatchSources[0]
 	}
 	kind, text, err := ReadRegularFile(own)
 	if err != nil || kind == RegularFileNotRegular {
-		return own
+		return dshSdkPatchSources[0]
 	}
 	if kind == RegularFileBytes {
 		if entries, err := dshPatchEntries(text); err != nil || len(entries) > 0 {
-			return own
+			return dshSdkPatchSources[0]
 		}
 	}
-	return earlier
+	return dshSdkPatchSources[1]
 }
 
 var errDshPatchNotAList = errors.New("not one YAML list of mappings")
