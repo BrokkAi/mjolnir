@@ -77,7 +77,10 @@ type dashboardIoUpdateProviderProfileSelection struct {
 	err        error
 }
 
-type dashboardIoUpdateRuntimeConfirmationMissing struct{ message string }
+type dashboardIoUpdateRuntimeConfirmationMissing struct {
+	projectRequestID uint64 // Zero for a session launch.
+	message          string
+}
 
 // dashboardIoUpdateMoveCancellationRequested is a dormant in-place Move
 // cancellation the dashboard asked the daemon to start or settle.
@@ -1136,8 +1139,8 @@ type pendingRuntimeUpdate struct {
 	deadline time.Time
 }
 
-// runtimeConfirmationMissing is the failure a reference-dependent result
-// reports when the runtime feed has not confirmed it by its deadline.
+// runtimeConfirmationMissing is the notice when a wait expires and the
+// reason an imported session could not be opened.
 const runtimeConfirmationMissing = "The operation was saved, but the runtime feed has not confirmed it. Reconnect to refresh the view before retrying"
 
 // awaitingRuntime is Rust's `DashboardIoUpdate::awaiting_runtime`: whether
@@ -1193,18 +1196,15 @@ func optionalStringEqual(a, b *string) bool {
 	return *a == *b
 }
 
-// runtimeWaitExpired is Rust's `DashboardIoUpdate::runtime_wait_expired`:
-// the failure that replaces a reference-dependent result whose objects did
-// not arrive in time.
+// runtimeWaitExpired reports a saved change the feed has yet to confirm.
 func runtimeWaitExpired(update dashboardIoUpdate) dashboardIoUpdate {
-	err := l10n.Errorf(runtimeConfirmationMissing)
 	switch update := update.(type) {
 	case dashboardIoUpdateCreatedBundle:
-		return dashboardIoUpdateCreatedBundle{requestID: update.requestID, err: err}
+		return dashboardIoUpdateRuntimeConfirmationMissing{projectRequestID: update.requestID, message: l10n.T(runtimeConfirmationMissing)}
 	case dashboardIoUpdateRemovedBundle:
-		return dashboardIoUpdateRemovedBundle{requestID: update.requestID, bundleID: update.bundleID, err: err}
+		return dashboardIoUpdateRuntimeConfirmationMissing{projectRequestID: update.requestID, message: l10n.T(runtimeConfirmationMissing)}
 	case dashboardIoUpdateImportedSessionApplied:
-		return dashboardIoUpdateImportedSessionApplied{applied: update.applied, err: err}
+		return dashboardIoUpdateImportedSessionApplied{applied: update.applied, err: l10n.Errorf(runtimeConfirmationMissing)}
 	case dashboardIoUpdateCreateSession:
 		return dashboardIoUpdateRuntimeConfirmationMissing{message: l10n.T(runtimeConfirmationMissing)}
 	default:
@@ -1295,7 +1295,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateOperatorAway:
 		c.dashboard.OperatorAwayRequestFinished(update.away, update.revision, update.err)
 	case dashboardIoUpdateRuntimeConfirmationMissing:
-		c.dashboard.SetFailureNotice(update.message)
+		c.dashboard.ReleaseProjectRequest(update.projectRequestID)
+		// The change was saved; a late feed is not a failure.
+		c.dashboard.SetNotice(update.message)
 	case dashboardIoUpdateMoveCancellationRequested:
 		name := c.sessionNoticeName(update.sessionID)
 		if update.err == nil {
