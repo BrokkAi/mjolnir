@@ -880,9 +880,11 @@ session_credentials = false
 
 Changing this default does not change existing sessions. Opted-out workers
 receive no GitHub token environment or token file, refuse token refreshes,
-and use separate unauthenticated `gh` and Git configurations. Git author
+and use a separate unauthenticated Git configuration. Their `gh` refuses
+every command, because the GitHub CLI reads and replaces the account's own
+login in the system keyring whatever its configuration says. Git author
 name and email remain available. Public repositories and API data can still be
-read anonymously. A bare target shares the Unix account's readable files; this
+read anonymously with Git or plain HTTP. A bare target shares the Unix account's readable files; this
 setting does not isolate the filesystem or prevent deliberate use of other
 credentials on that account. A child also shares its parent's filesystem.
 The daemon may still authenticate its own repository provisioning without

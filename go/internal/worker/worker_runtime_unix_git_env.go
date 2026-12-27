@@ -380,7 +380,7 @@ exec slopcop "$@"
 // githubCLITokenWrapper is the `gh` wrapper body of a session with GitHub
 // credentials, after the line that sets token_file: it exports the
 // session's latest token. Inside a branch push it uses the push's credential
-// instead (core.BranchPushGithubCredentialEnv); with none, it runs as the
+// instead (core.BranchPushGithubCredentialEnv); with none, it refuses as the
 // credential-free wrapper does.
 var githubCLITokenWrapper = `case "${` + core.BranchPushGithubCredentialEnv + `-}" in
     none) ;;
@@ -399,49 +399,37 @@ esac
 ` + githubCLICredentialFreeWrapper
 
 // githubCLICredentialFreeWrapper is the `gh` wrapper body of a session
-// without GitHub credentials.
+// without GitHub credentials: it refuses every command and does not run gh.
 //
-// gh's configuration directory is ghConfigWithoutCredentials, where nothing
-// can be written, so a login that one call writes, such as with `gh auth
-// login`, fails and reaches no later call (#3216). runGh is the rule for the
-// Windows launcher.
-//
-// An empty configuration directory is not enough: `gh auth token` and `gh auth
-// git-credential` read the operating system's keyring (Windows Credential
-// Manager, the macOS Keychain, the Secret Service) whatever the directory
-// holds, and print the host's login. The wrapper refuses both (#1994);
-// ghCommandReadsStoredLogin is the same rule for the Windows launcher.
-var githubCLICredentialFreeWrapper = `case "${1-} ${2-}" in
-    "auth token"|"auth git-credential")
-        echo "mj: gh $1 $2 is not available: this session has no GitHub credentials" >&2
-        exit 1 ;;
-esac
-unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
-if [ ! -d ` + ghDescriptorDirectory + ` ]; then
-    echo "mj: gh: ` + ghDescriptorDirectory + ` is unavailable" >&2
-    exit 1
-fi
-GH_CONFIG_DIR=` + ghConfigWithoutCredentials + `
-GH_PROMPT_DISABLED=1
-export GH_CONFIG_DIR GH_PROMPT_DISABLED
-exec gh "$@"
+// gh reaches the operating system's keyring (Windows Credential Manager, the
+// macOS Keychain, the Secret Service) whatever its configuration directory
+// holds and whichever token variables are unset: `gh auth token` and `gh auth
+// git-credential` print the host's login (#1994), `gh auth login` replaces it
+// before it writes its configuration (#3235), GH_HOST makes every command
+// fall back to it, and newer commands such as `gh release download` read it
+// without checking for a login. gh finds its command after skipping flags,
+// so no test of the arguments can tell these apart either. runGh is the same
+// rule for the Windows launcher.
+var githubCLICredentialFreeWrapper = `echo "` + ghWithoutCredentialsRefusal + `" >&2
+exit 1
 `
 
-// ghDescriptorDirectory is the kernel's directory of the calling process's
-// open file descriptors, and ghConfigWithoutCredentials a name in it that is
-// not a number. Looking that name up fails with ENOENT, which gh reads as an
-// empty configuration, and the directory refuses to create anything in it,
-// even for root (Linux fs/proc/fd.c, XNU devfs), so gh cannot store a login
-// or any setting. Nothing is created per call, and the wrapper still
-// replaces itself with gh, so a signal sent to the PID its caller started
-// reaches gh. A Windows session's launcher uses a directory of the call's
-// own instead (runGh).
-var ghDescriptorDirectory, ghConfigWithoutCredentials = func() (string, string) {
+// ghWithoutCredentialsRefusal is what a credential-free `gh` says instead of
+// running gh.
+const ghWithoutCredentialsRefusal = "mj: gh is not available: this session has no GitHub credentials"
+
+// ghConfigWithoutCredentials is a name that is not a number in the kernel's
+// directory of the calling process's open file descriptors. Looking it up
+// fails with ENOENT, which gh reads as an empty configuration, and the
+// directory refuses to create anything in it, even for root (Linux
+// fs/proc/fd.c, XNU devfs), so a gh that a credential-free session runs
+// without the launcher cannot store a login or any setting (#3216).
+var ghConfigWithoutCredentials = func() string {
 	directory := "/dev/fd"
 	if runtime.GOOS == "linux" {
 		directory = "/proc/self/fd"
 	}
-	return directory, directory + "/mj-gh-without-credentials"
+	return directory + "/mj-gh-without-credentials"
 }()
 
 // ghSharedConfigWithoutCredentials is the GH_CONFIG_DIR a credential-free
