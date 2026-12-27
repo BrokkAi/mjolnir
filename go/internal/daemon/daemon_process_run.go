@@ -1761,7 +1761,7 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 
 // recoverInterruptedSuspend resumes an interrupted suspend found at startup.
 // It answers false when the durable Closing record is left for the next
-// daemon, and otherwise the outcome to report.
+// daemon or admission finds no pending close, and otherwise the outcome to report.
 //
 // A handoff refusal made no mutation. The gate decides what follows: once it
 // closes, the next daemon recovers the record; if the drain lapses, this
@@ -1772,15 +1772,6 @@ func (r *RuntimeState) recoverInterruptedSuspend(ctx, shutdown context.Context, 
 	recoverCtx, stopRecovering := context.WithCancel(ctx)
 	defer stopRecovering()
 	defer context.AfterFunc(shutdown, stopRecovering)()
-	// A refusal makes no mutation, so a record that no longer has this state
-	// after a drain means someone else acted on the session.
-	initial, err := r.storedSessionState(recoverCtx, sessionID)
-	if err != nil {
-		return recoverCtx.Err() == nil, err
-	}
-	if initial == "" {
-		return false, nil
-	}
 	// A deferred recovery holds no startup admission, so it starts once
 	// startup recovery has ended. Its Windows preparation stops on a drain
 	// itself (prepareWindowsBeforeAdmission) and answers with the refusal.
@@ -1788,7 +1779,11 @@ func (r *RuntimeState) recoverInterruptedSuspend(ctx, shutdown context.Context, 
 		return false, nil
 	}
 	for {
-		recovered := r.recoverSuspension(recoverCtx, sessionID, startupHold)
+		skipped, recovered := r.recoverSuspension(recoverCtx, sessionID, startupHold)
+		if skipped {
+			slog.Debug("startup recovery found no pending close under session admission", "session_id", sessionID)
+			return false, nil
+		}
 		if recovered != nil && shutdown.Err() != nil && recoverCtx.Err() != nil {
 			return false, nil
 		}
@@ -1803,25 +1798,5 @@ func (r *RuntimeState) recoverInterruptedSuspend(ctx, shutdown context.Context, 
 		if !core.UpgradeGate().WaitAfterDraining(recoverCtx) || recoverCtx.Err() != nil {
 			return false, nil
 		}
-		// The owner that changed the record settles the session.
-		current, err := r.storedSessionState(recoverCtx, sessionID)
-		if err != nil {
-			return recoverCtx.Err() == nil, err
-		}
-		if current != initial {
-			slog.Debug("interrupted close changed while its recovery waited for a handoff", "session_id", sessionID)
-			return false, nil
-		}
 	}
-}
-
-// storedSessionState is the session's stored state, or "" without a record.
-func (r *RuntimeState) storedSessionState(ctx context.Context, sessionID string) (core.SessionState, error) {
-	return blocking(ctx, func() (core.SessionState, error) {
-		record, err := store.ReadDurableSessionRecord(sessionID)
-		if err != nil || record == nil {
-			return "", err
-		}
-		return record.State, nil
-	})
 }

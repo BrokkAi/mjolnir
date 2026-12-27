@@ -549,7 +549,7 @@ func deadBorrowerSuspendCase(t *testing.T, name string, initial core.SessionStat
 	var result error
 	switch {
 	case recovery:
-		result = state.recoverSuspension(ctx, id, nil)
+		_, result = state.recoverSuspension(ctx, id, nil)
 	case name == "suspend_dead_error_owner":
 		result = state.SuspendSessionWithConsent(ctx, id, core.SuspendConsent{WithoutCheckpoint: true, ConfirmNoCheckpoint: true})
 	default:
@@ -636,6 +636,16 @@ func TestSuspendDeadErrorOwner(t *testing.T) {
 	deadBorrowerSuspendCase(t, "suspend_dead_error_owner", core.SessionStateError, false)
 }
 
+// A close interrupted before a Move installs its target is recovered
+// through the exact request persisted with the operation.
+func seedTargetlessMoveClose(t *testing.T, session *core.SessionRecord) {
+	t.Helper()
+	op := retainedStartupTestMove(session)
+	op.OperationID = "move-" + session.ID
+	parkedMust(t, store.SaveMoveOperation(&op))
+	parkedMust(t, store.SaveSuspensionIntent(session, nil, &core.SuspendConsent{}))
+}
+
 // Hard-won: #1765: mail queued after the suspend cut must survive recovery.
 func TestCloseRecoveryWithPublishedGenerationPreservesPendingMail(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
@@ -652,6 +662,7 @@ func TestCloseRecoveryWithPublishedGenerationPreservesPendingMail(t *testing.T) 
 	session := runtimeTestSession(id, workspace.ID, core.SessionStateClosing)
 	session.Target = nil
 	resumeSaveSession(t, &session)
+	seedTargetlessMoveClose(t, &session)
 	connection, err := sql.Open("sqlite", "file:"+store.DatabasePath()+"?mode=rw")
 	if err != nil {
 		t.Fatal(err)
@@ -661,15 +672,10 @@ func TestCloseRecoveryWithPublishedGenerationPreservesPendingMail(t *testing.T) 
 			t.Errorf("close the store database: %v", err)
 		}
 	}()
-	consent, err := core.SerdeJSON(core.SuspendConsent{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	for _, statement := range []struct {
 		query string
 		args  []any
 	}{
-		{"UPDATE sessions SET closing_consent=?1 WHERE session_id=?2", []any{string(consent), id}},
 		{"INSERT INTO session_suspend_generations(session_id,generation) VALUES (?1,1)", []any{id}},
 		{"INSERT INTO mailbox_outbox(event_key,target_session_id,event_json,wake,created_at) VALUES ('pending',?1,'{}',0,'now')", []any{id}},
 	} {
@@ -678,7 +684,7 @@ func TestCloseRecoveryWithPublishedGenerationPreservesPendingMail(t *testing.T) 
 		}
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	if err := state.recoverSuspension(ctx, id, nil); err != nil {
+	if _, err := state.recoverSuspension(ctx, id, nil); err != nil {
 		t.Fatal(errorChainText(err))
 	}
 	if got, found := resumeDurableState(t, id); !found || got != core.SessionStateStopped {
@@ -725,15 +731,19 @@ func TestInterruptedParentSuspendRecoveryCascadesToOwnedChildrenAndKeepsResumeFl
 		relation := runtimeTestSubagent(entry.id, parentID)
 		relation.ResumeWithParent = entry.resumeFlag
 		resumeRegisterSubagent(t, &child, relation, true)
+		if entry.id == closingChildID {
+			seedTargetlessMoveClose(t, &child)
+		}
 	}
 	parent.State = core.SessionStateClosing
 	resumeSaveLifecycleSession(t, &parent)
+	seedTargetlessMoveClose(t, &parent)
 
 	state := testRuntimeStateLoadingTheStore(t)
-	if err := state.recoverSuspension(ctx, closingChildID, nil); err != nil {
+	if _, err := state.recoverSuspension(ctx, closingChildID, nil); err != nil {
 		t.Fatal(errorChainText(err))
 	}
-	if err := state.recoverSuspension(ctx, parentID, nil); err != nil {
+	if _, err := state.recoverSuspension(ctx, parentID, nil); err != nil {
 		t.Fatal(errorChainText(err))
 	}
 

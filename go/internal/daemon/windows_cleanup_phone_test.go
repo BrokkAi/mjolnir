@@ -416,7 +416,7 @@ func TestIdleParkedRecoveryYieldsToHandoffDuringWindowsPreparation(t *testing.T)
 	fixture := newWindowsRecoveryFixture(t)
 	state, childID, marker, before := fixture.state, fixture.childID, fixture.entered, fixture.before
 	done := make(chan error, 1)
-	go func() { done <- state.recoverSuspension(t.Context(), childID, nil) }()
+	go func() { _, err := state.recoverSuspension(t.Context(), childID, nil); done <- err }()
 	pollDaemonTest(t, daemonTestWait, "recovery preparation", func() bool { _, err := os.Stat(marker); return err == nil })
 	core.UpgradeGate().BeginDraining()
 	defer core.UpgradeGate().ExpireDrainForTest()

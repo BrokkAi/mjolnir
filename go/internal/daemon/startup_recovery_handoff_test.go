@@ -27,6 +27,7 @@ func TestStartupSuspendRecoveryLetsAHandoffClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
 	defer cancel()
 	state := runningPhoneSession(t, ctx)
+	parkedMust(t, state.recordSuspensionIntent(ctx, core.LatchRelaySession))
 	reached, resume, remove := hookPair(&suspendAfterAcceptanceTestHook)
 	defer remove()
 	defer close(resume)
@@ -39,7 +40,8 @@ func TestStartupSuspendRecoveryLetsAHandoffClose(t *testing.T) {
 	recovered := make(chan error, 1)
 	go func() {
 		defer hold.Release()
-		recovered <- state.recoverSuspension(ctx, core.LatchRelaySession, hold)
+		_, err := state.recoverSuspension(ctx, core.LatchRelaySession, hold)
+		recovered <- err
 	}()
 	waitHook(t, reached, "recovered Suspend acceptance")
 	g := core.UpgradeGate()
@@ -134,6 +136,8 @@ func TestStartupSuspendRecoveryRetriesAfterAHandoffDrainLapses(t *testing.T) {
 	fixture := newWindowsRecoveryFixture(t)
 	done := startStartupSuspendRecovery(fixture, t.Context(), windowsRecoveryDeferred(t, fixture), nil)
 	drainDuringWindowsPreparation(t, fixture)
+	_, renameErr := fixture.state.SetSessionTitle(t.Context(), fixture.childID, "renamed during recovery")
+	parkedMust(t, renameErr)
 	core.UpgradeGate().ExpireDrainForTest()
 	deadline := time.After(daemonTestWait)
 	for retried := false; !retried; {
@@ -239,5 +243,47 @@ func TestStartupSuspendRecoveryWaitingForADrainEndsOnShutdown(t *testing.T) {
 		}
 	case <-time.After(daemonTestWait):
 		t.Fatal("recovery kept waiting for the drain after shutdown")
+	}
+}
+
+func TestStartupSuspendRecoverySkipsSessionResumedBeforeAdmission(t *testing.T) {
+	if !startupPromptTestStore(t) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	state := runningPhoneSession(t, ctx)
+	const id = core.LatchRelaySession
+	original, err := store.ReadDurableSessionRecord(id)
+	parkedMust(t, err)
+	parkedMust(t, state.recordSuspensionIntent(ctx, id))
+	reached, resume, remove := hookPair(&suspendPreparedTestHook)
+	defer remove()
+	defer close(resume)
+	done := make(chan startupSuspendRecovery, 1)
+	go func() {
+		report, err := state.recoverInterruptedSuspend(ctx, ctx, id, false, nil)
+		done <- startupSuspendRecovery{report, err}
+	}()
+	waitHook(t, reached, "startup preparation")
+	stopped := *original
+	stopped.State = core.SessionStateStopped
+	parkedMust(t, store.SaveSuspendedSession(&stopped))
+	parkedMust(t, store.SaveResumedSession(original, nil))
+	resume <- struct{}{}
+	select {
+	case outcome := <-done:
+		if outcome.report || outcome.err != nil {
+			t.Fatalf("recovery = %+v", outcome)
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	snapshot, err := store.ActorSubmissionCheck(id, nil)
+	parkedMust(t, err)
+	consent, err := store.LoadClosingConsent(id)
+	parkedMust(t, err)
+	if snapshot.State == nil || *snapshot.State != core.SessionStateRunning || snapshot.CloseKind != nil || consent != nil {
+		t.Fatalf("resumed session = %+v, consent = %+v", snapshot, consent)
 	}
 }
