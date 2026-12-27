@@ -645,11 +645,11 @@ func TestResolverRejectsLocalPathsAndIgnoresDirtyOrUnpublishedState(t *testing.T
 // one or one holding a space, and uses them unchanged. Such a URL, and a
 // default branch that tracks a missing remote or one off the network, are
 // the caller's to fix, so each reader is refused with the setting to change
-// and never the URL. So is a remote name holding whitespace, which Git lists
-// from a hand-written section but refuses to create; the refusal does not
-// repeat the name. Git does allow other Unicode whitespace in a name, and
-// such a remote is read as named. A URL that is not UTF-8 is a failure to
-// read it.
+// and never the URL. So is a remote name holding ASCII whitespace, which
+// Git lists from a hand-written section but refuses to create, and one
+// holding other Unicode whitespace, which Git allows but other readers of
+// remote names trim; the refusal does not repeat the name. A URL that is
+// not UTF-8 is a failure to read it.
 func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 	const network = "https://github.com/acme/app.git"
 	resolve := func(path string) error { _, err := ResolveLocalRepository(path, ProcessExecutor{}); return err }
@@ -732,6 +732,31 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 			setting: "contains whitespace",
 		},
 		{
+			name:    "a remote name that starts with a no-break space",
+			config:  "[remote \"\u00a0copy\"]\n\turl = " + network + "\n",
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a remote name with a no-break space inside",
+			config:  "[remote \"private\u00a0copy\"]\n\turl = " + network + "\n",
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a remote name that ends in a no-break space",
+			config:  "[remote \"copy\u00a0\"]\n\turl = " + network + "\n",
+			read:    everyReader,
+			setting: "contains whitespace",
+		},
+		{
+			name:    "a default branch that tracks a remote name with a no-break space",
+			setup:   defaultBranch,
+			config:  "[branch \"main\"]\n\tremote = origin\u00a0\n",
+			read:    map[string]func(string) error{"resolve": resolve, "identify": identify},
+			setting: "branch.main.remote",
+		},
+		{
 			name:    "a remote name that ends in a carriage return",
 			config:  "[remote \"copy\r\"]\n\turl = " + network + "\n",
 			read:    everyReader,
@@ -757,33 +782,6 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 				}
 			})
 		}
-	}
-	// Each name is a remote of its own, and every reader takes it whole.
-	for _, mirror := range []string{"origin\u00a0", "origin\u00a0copy"} {
-		t.Run(fmt.Sprintf("a remote named %q", mirror), func(t *testing.T) {
-			const mirrorURL = "https://github.com/acme/mirror.git"
-			path := initializedTestRepository(t)
-			for _, args := range defaultBranch {
-				runTestGit(t, path, args...)
-			}
-			appendConfig(t, path, "[remote \""+mirror+"\"]\n\turl = "+mirrorURL+"\n")
-			if source, err := ResolveRepositoryOrigin(path, ProcessExecutor{}); err != nil || source.FetchURL != network {
-				t.Fatalf("origin: %+v, %v", source, err)
-			}
-			if source, err := ResolveLocalRepository(path, ProcessExecutor{}); err != nil || source.Remote != "origin" {
-				t.Fatalf("resolve: %+v, %v", source, err)
-			}
-			if url, err := IdentityFetchURL(path, ProcessExecutor{}); err != nil || url == nil || *url != network {
-				t.Fatalf("identify: %v, %v", url, err)
-			}
-			appendConfig(t, path, "[branch \"main\"]\n\tremote = "+mirror+"\n")
-			if source, err := ResolveLocalRepository(path, ProcessExecutor{}); err != nil || source.Remote != mirror || source.Network.FetchURL != mirrorURL {
-				t.Fatalf("resolve tracking: %+v, %v", source, err)
-			}
-			if url, err := IdentityFetchURL(path, ProcessExecutor{}); err != nil || url == nil || *url != mirrorURL {
-				t.Fatalf("identify tracking: %v, %v", url, err)
-			}
-		})
 	}
 	t.Run("a URL that is not UTF-8", func(t *testing.T) {
 		path := initializedTestRepository(t)

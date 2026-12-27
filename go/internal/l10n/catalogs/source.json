@@ -4531,7 +4531,7 @@
         "internal/cli/daemon.go"
       ]
     },
-    "A remote of the project's Git repository has a name that contains whitespace, which Git does not accept for a new remote. `git remote` lists the names. Rename that remote, for example `git remote rename \"<name>\" <new-name>`.": {
+    "A remote of the project's Git repository has a name that contains whitespace. `git remote` lists the names. Rename that remote, for example `git remote rename \"<name>\" <new-name>`.": {
       "in": [
         "internal/core/local_git.go"
       ]
