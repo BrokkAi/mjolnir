@@ -604,6 +604,10 @@ type dashboardContext struct {
 	lifecycle           *daemonfeed.Feed[dashboardLifecycleUpdate]
 	lifecycleOperations map[string]*activeLifecycleOperation
 
+	// storedMetadataReloadSeq numbers the reads of the stored metadata the
+	// dashboard starts; only the answer to the newest one is applied.
+	storedMetadataReloadSeq uint64
+
 	importUpdatesTx   chan<- importProfileUpdate
 	importProfiles    *daemonfeed.Feed[importProfileUpdate]
 	importTaskTx      chan<- dashboardImportUpdate

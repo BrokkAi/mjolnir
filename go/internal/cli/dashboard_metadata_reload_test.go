@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -201,4 +202,104 @@ func serveMetadataControl(t *testing.T, api net.Listener) {
 			})
 		}
 	})
+}
+
+// Reloads of the stored metadata after two changes can answer out of order.
+// The snapshot read first must not replace the one read after the second
+// change when it arrives last.
+func TestAnOlderMetadataReloadDoesNotReplaceANewerOne(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_METADATA_RELOAD_ORDER") {
+		return
+	}
+	guard, err := controller.ControllerStoreGuardAcquire()
+	check(t, err)
+	defer guard.Drop()
+	// ConnectOrStart checks the recorded daemon against a current store.
+	session := store.CheckpointTestSession("session-1")
+	check(t, store.SaveSessionTo(store.DatabasePath(), &session))
+	snapshot := func(path string) []byte {
+		metadata := client.StoredSessionMetadata{MountHistory: core.NewSnapshotMap[string, []string](), ContainerSizes: core.NewSnapshotMap[string, core.HostContainerSize]()}
+		metadata.MountHistory.Insert("project:local", []string{path})
+		encoded, err := json.Marshal(metadata)
+		check(t, err)
+		return encoded
+	}
+	older, newer := snapshot("/older"), snapshot("/newer")
+	firstRead := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var reads atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch request := r.Method + " " + r.URL.Path; request {
+		case "POST /api/v1/setup/targets/rename":
+			w.Header().Set("Content-Type", "application/json")
+			if _, err := io.WriteString(w, "null"); err != nil {
+				t.Error(err)
+			}
+		case "GET /api/v1/sessions/stored-metadata":
+			body := newer
+			if reads.Add(1) == 1 {
+				close(firstRead)
+				select {
+				case <-releaseFirst:
+				case <-r.Context().Done():
+					return
+				}
+				body = older
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if _, err := w.Write(body); err != nil {
+				t.Error(err)
+			}
+		default:
+			t.Errorf("unexpected %s", request)
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	defer func() {
+		select {
+		case <-releaseFirst:
+		default:
+			close(releaseFirst)
+		}
+	}()
+	serveMetadataControl(t, api.Listener)
+	c := noticeOperations()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	deliver := func() dashboardIoUpdate {
+		t.Helper()
+		for {
+			update, ok := c.dashboardIoTx.Recv(ctx)
+			if !ok {
+				t.Fatal("the dashboard received no update")
+			}
+			if _, skip := update.(dashboardIoUpdateMountHistory); skip {
+				continue
+			}
+			c.applyDashboardIoUpdate(update)
+			return update
+		}
+	}
+	rename := func(oldID, newID string) {
+		t.Helper()
+		check(t, applyDashboardAction(ctx, c, tui.DashboardActionRenameTarget{OldID: oldID, NewID: newID}))
+		if update, ok := deliver().(dashboardIoUpdateConfigRename); !ok || update.err != nil {
+			t.Fatalf("rename answered %#v", update)
+		}
+	}
+	rename("podman", "local")
+	select {
+	case <-firstRead:
+	case <-ctx.Done():
+		t.Fatal("the first rename read no metadata")
+	}
+	rename("local", "remote")
+	// The second read answers first; then the first one.
+	deliver()
+	close(releaseFirst)
+	deliver()
+	if got, _ := c.controller.State.MountHistory.Get("project:local"); !slices.Equal(got, []string{"/newer"}) {
+		t.Fatalf("mount history %v, want the newer snapshot", got)
+	}
 }

@@ -1329,14 +1329,15 @@ func spawnStoredSessionSummary(
 	})
 }
 
-func spawnLifecycleReload(reload lifecycleReload, updates *async.Unbounded[dashboardIoUpdate]) {
+func (c *dashboardContext) spawnLifecycleReload(reload lifecycleReload) {
+	seq := c.beginStoredMetadataReload()
 	spawnBackgroundAsync(
 		"reload lifecycle state",
-		updates,
+		c.dashboardIoTx,
 		saveAckTimeout,
 		storedSessionMetadata,
 		func(metadata dashboardMetadata, err error) dashboardIoUpdate {
-			return dashboardIoUpdateLifecycleReloaded{reloaded: &lifecycleReloaded{reload: reload, metadata: metadata, err: err}}
+			return dashboardIoUpdateLifecycleReloaded{reloaded: &lifecycleReloaded{reload: reload, seq: seq, metadata: metadata, err: err}}
 		},
 	)
 }
@@ -1446,16 +1447,32 @@ func spawnConfigRename(
 // spawnStoredMetadataReload reads the stored metadata again after a change
 // the daemon has confirmed and the dashboard has reported. The read is
 // bounded separately from the change and does not decide its result.
-func spawnStoredMetadataReload(after string, updates *async.Unbounded[dashboardIoUpdate]) {
+func (c *dashboardContext) spawnStoredMetadataReload(after string) {
+	seq := c.beginStoredMetadataReload()
 	spawnBackgroundAsync(
 		"reload stored metadata",
-		updates,
+		c.dashboardIoTx,
 		saveAckTimeout,
 		storedSessionMetadata,
 		func(metadata dashboardMetadata, err error) dashboardIoUpdate {
-			return dashboardIoUpdateStoredMetadata{after: after, metadata: metadata, err: err}
+			return dashboardIoUpdateStoredMetadata{after: after, seq: seq, metadata: metadata, err: err}
 		},
 	)
+}
+
+// beginStoredMetadataReload numbers a read of the stored metadata the
+// dashboard is about to start. Reads can answer in any order; a snapshot is
+// applied only while its number is the newest (storedMetadataReloadIsNewest),
+// so one read before another can never replace that one's newer snapshot.
+func (c *dashboardContext) beginStoredMetadataReload() uint64 {
+	c.storedMetadataReloadSeq++
+	return c.storedMetadataReloadSeq
+}
+
+// storedMetadataReloadIsNewest is whether read seq is the newest the
+// dashboard started.
+func (c *dashboardContext) storedMetadataReloadIsNewest(seq uint64) bool {
+	return seq == c.storedMetadataReloadSeq
 }
 
 // spawnQuotaRefreshRequest asks the daemon, the only process that probes

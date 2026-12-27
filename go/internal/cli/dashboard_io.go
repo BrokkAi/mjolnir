@@ -377,7 +377,9 @@ type dashboardIoUpdateConfigRename struct {
 // dashboardIoUpdateStoredMetadata is the stored metadata read again after a
 // confirmed change, named by after for the log.
 type dashboardIoUpdateStoredMetadata struct {
-	after    string
+	after string
+	// seq numbers the read (beginStoredMetadataReload).
+	seq      uint64
 	metadata dashboardMetadata
 	err      error
 }
@@ -1044,7 +1046,9 @@ type lifecycleReload struct {
 }
 
 type lifecycleReloaded struct {
-	reload   lifecycleReload
+	reload lifecycleReload
+	// seq numbers the read (beginStoredMetadataReload).
+	seq      uint64
 	metadata dashboardMetadata
 	err      error
 }
@@ -1614,7 +1618,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 				"Container settings saved for %s; applies when it is next recreated.",
 				c.sessionNoticeName(update.sessionID),
 			))
-			spawnStoredMetadataReload("saving container settings", c.dashboardIoTx)
+			c.spawnStoredMetadataReload("saving container settings")
 		}
 	case dashboardIoUpdateProjectCatalog:
 		if update.err != nil {
@@ -1671,10 +1675,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		// The daemon renamed the profile, saw the profile set change and
 		// probes the new id once; nothing to ask here.
 		c.dashboard.SetNotice(l10n.F("Renamed %s.", update.what))
-		spawnStoredMetadataReload("renaming a profile or target", c.dashboardIoTx)
+		c.spawnStoredMetadataReload("renaming a profile or target")
 	case dashboardIoUpdateStoredMetadata:
 		// The change was reported when the daemon confirmed it. A failed
 		// read keeps the metadata the dashboard has.
+		if !c.storedMetadataReloadIsNewest(update.seq) {
+			slog.Debug("skipped stored metadata from an older read", "after", update.after)
+			return
+		}
 		if update.err != nil {
 			slog.Warn("could not reload stored metadata after a change", "after", update.after, "error", update.err.Error())
 			return
@@ -2502,11 +2510,15 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 // result, so when it fails the dashboard keeps the metadata it has, the log
 // says why, and the caller still reports the result.
 func (c *dashboardContext) applyReloadedMetadata(reloaded *lifecycleReloaded, sessionID string) {
-	if reloaded.err != nil {
+	switch {
+	case !c.storedMetadataReloadIsNewest(reloaded.seq):
+		slog.Debug("skipped stored metadata from an older read", "session_id", sessionID)
+	case reloaded.err != nil:
 		slog.Warn("could not reload stored metadata after a lifecycle operation", "session_id", sessionID, "error", reloaded.err.Error())
 		return
+	default:
+		c.applyControllerMetadata(reloaded.metadata)
 	}
-	c.applyControllerMetadata(reloaded.metadata)
 	c.dashboard.SetState(c.controller.State)
 	c.resolveProjectSources()
 }
