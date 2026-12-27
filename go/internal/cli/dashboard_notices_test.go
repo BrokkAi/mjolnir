@@ -1613,7 +1613,9 @@ func TestARefusedCreateOrRestoreShowsTheRefusalAsWritten(t *testing.T) {
 	// ConnectOrStart checks the recorded daemon against a current store.
 	existing := store.CheckpointTestSession("session-1")
 	check(t, store.SaveSessionTo(store.DatabasePath(), &existing))
+	requests := make(chan string, 16)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests <- r.Method + " " + r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
 		if _, err := w.Write([]byte(`{"error":"Choose another target."}`)); err != nil {
@@ -1623,24 +1625,43 @@ func TestARefusedCreateOrRestoreShowsTheRefusalAsWritten(t *testing.T) {
 	t.Cleanup(api.Close)
 	serveMetadataControl(t, api.Listener)
 
-	for name, spawn := range map[string]func(c *dashboardContext){
-		"create": func(c *dashboardContext) {
-			create := tui.DashboardActionCreateSession{WorkspaceID: "w", ProfileID: "codex", BundleID: "hel", TargetTemplateID: "podman"}
+	for _, test := range []struct {
+		name    string
+		spawn   func(c *dashboardContext)
+		request string
+	}{
+		{"create", func(c *dashboardContext) {
+			// A project directory skips the remote preflight, so the
+			// refusal is the create's own.
+			directory := "/work/project"
+			create := tui.DashboardActionCreateSession{WorkspaceID: "w", ProfileID: "codex", BundleID: "hel", TargetTemplateID: "podman", ProjectDirectory: &directory}
 			spawnDashboardCreateSession(create, nil, 0, c.dashboardIoTx, c.lifecycleUpdatesTx, c.criticalOperations)
-		},
-		"restore": func(c *dashboardContext) {
+		}, "POST /api/v1/sessions/create"},
+		{"restore", func(c *dashboardContext) {
 			restore := tui.DashboardActionRestoreArchivedSession{WikiID: "wiki-1", ProfileID: "codex", TargetTemplateID: "podman"}
 			spawnDashboardRestoreSession(archiveRestoreRequest(restore), restore, c.dashboardIoTx, c.lifecycleUpdatesTx, c.criticalOperations)
-		},
+		}, "POST /api/v1/wiki/sessions/wiki-1/restore"},
 	} {
 		c := noticeOperations()
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-		spawn(c)
+		test.spawn(c)
 		update := nextUpdate(ctx, t, c)
 		cancel()
+		var received []string
+		for drained := false; !drained; {
+			select {
+			case request := <-requests:
+				received = append(received, request)
+			default:
+				drained = true
+			}
+		}
+		if !slices.Equal(received, []string{test.request}) {
+			t.Errorf("%s: the daemon received %q, want only %q", test.name, received, test.request)
+		}
 		created, _ := update.(dashboardIoUpdateCreateSession)
 		if failed, ok := created.update.(dashboardCreateSessionUpdateFailed); !ok || failed.message != "Choose another target." {
-			t.Errorf("%s: update %#v, want the refusal as written", name, update)
+			t.Errorf("%s: update %#v, want the refusal as written", test.name, update)
 		}
 	}
 }
