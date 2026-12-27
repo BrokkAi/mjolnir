@@ -1447,6 +1447,9 @@ func TestEc2ImdsReconcileSkipsAKeyOutsideAnOperationDirectory(t *testing.T) {
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
+	if err := store.SaveSession(&f.session); err != nil {
+		t.Fatal(err)
+	}
 	r := testRuntimeStateFollowingStore(t)
 	s := newEc2ReplacementServiceWithConfig(r, t.Context(), f.config())
 	r.setEc2ReplacementService(s)
