@@ -324,7 +324,7 @@ exit 0
 		requireNoError(t, err)
 	}
 	if generationMode == "matching" {
-		requireNoError(t, restoreArchiveProjection(ctx, sessionID, verified.CanonicalSession, nil, false, false, nil))
+		requireNoError(t, restoreArchiveProjection(ctx, sessionID, verified.CanonicalSession, nil, false, false, nil, mirrorProjectedResults{}))
 		rebuilt, err := store.LoadMaterializedSession(sessionID)
 		requireNoError(t, err)
 		if rebuilt == nil {

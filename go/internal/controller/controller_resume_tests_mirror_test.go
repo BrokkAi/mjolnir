@@ -86,7 +86,7 @@ func TestMirrorHandoffFailureKeepsReceiptsUntilProjectionRestoreCommits(t *testi
 		V0 core.CanonicalMailbox
 		V1 uint64
 	}{V1: 20}
-	requireNoError(t, restoreArchiveProjection(context.Background(), id, &canonical, build, false, false, mailbox))
+	requireNoError(t, restoreArchiveProjection(context.Background(), id, &canonical, build, false, false, mailbox, mirrorProjectedResults{}))
 	if got, err := store.ReadProjectionGeneration(id); err != nil || got != generation+1 {
 		t.Fatalf("projection generation = %d, %v; want %d", got, err, generation+1)
 	}

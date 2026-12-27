@@ -313,7 +313,7 @@ func deferredMailCommandsFromMailboxBody(mailbox *core.CanonicalMailbox) []struc
 func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonicalSession *core.CanonicalSessionSnapshot, projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]], discardQueuedPrompts bool, preserveMoveQueue bool, mirrorMailbox *struct {
 	V0 core.CanonicalMailbox
 	V1 uint64
-}) error {
+}, mirrorResults mirrorProjectedResults) error {
 	var mirror *store.MirrorMailboxSeed
 	if mirrorMailbox != nil {
 		mirror = &store.MirrorMailboxSeed{Mailbox: &mirrorMailbox.V0, Ordinal: mirrorMailbox.V1}
@@ -342,6 +342,9 @@ func restoreArchiveProjectionBody(ctx context.Context, sessionID string, canonic
 		if !advanced {
 			build = core.SpawnBlocking(func() async.Result[core.MaterializedSession] {
 				materialized, err := transcript.MaterializedSessionFromCanonical(sessionID, canonicalSession)
+				if err == nil {
+					mirrorResults.applyTo(&materialized)
+				}
 				return async.Result[core.MaterializedSession]{Value: materialized, Err: err}
 			})
 		}

@@ -23,9 +23,10 @@ func TestValidationParityRefusedBodiesNeverReachTheBackend(t *testing.T) {
 		method, path, body string
 		status             int
 	}{
-		// mount_history is a Vec: serde refuses a null, accepts [].
-		{"PUT", "/sessions/session-1/container-settings", `{"resource_allocation":null,"mounts":[],"mount_history":null}`, 422},
-		{"PUT", "/sessions/session-1/container-settings", `{"resource_allocation":null,"mounts":null,"mount_history":[]}`, 422},
+		// forgotten_mount_sources is a Vec: serde refuses a null, accepts [].
+		{"PUT", "/sessions/session-1/container-settings", `{"resource_allocation":null,"mounts":[],"forgotten_mount_sources":null}`, 422},
+		{"PUT", "/sessions/session-1/container-settings", `{"mounts":[],"forgotten_mount_sources":[],"mount_history":[]}`, 422},
+		{"PUT", "/sessions/session-1/container-settings", `{"resource_allocation":null,"mounts":null,"forgotten_mount_sources":[]}`, 422},
 		{"PUT", "/sessions/session-1/container-settings", `{"resource_allocation":null,"mounts":[]}`, 422},
 		// MoveSessionRequest requires preparation and acknowledge_interruption.
 		{"POST", "/sessions/session-1/lifecycle/move", `{}`, 422},

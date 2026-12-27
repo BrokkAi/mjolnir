@@ -305,7 +305,7 @@ func newMetadataStandIn(t *testing.T) *metadataStandIn {
 		if response, ok := daemon.mutations[request]; ok {
 			if r.Method == "PUT" {
 				var body struct {
-					History []string `json:"mount_history"`
+					History []string `json:"forgotten_mount_sources"`
 				}
 				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 					t.Error(err)
@@ -404,8 +404,8 @@ func serveMetadataControl(t *testing.T, api net.Listener) {
 	})
 }
 
-// The container editor sends the history the daemon holds when it is
-// opened, not the dashboard's copy, after a container settings save and
+// The container editor lists, and so can forget, the history the daemon
+// holds when it is opened, not the dashboard's copy, after a container settings save and
 // after a lifecycle operation whose metadata read failed, and each failed
 // read logs one WARN (#3247).
 func TestContainerMetadataAfterChange(t *testing.T) {
@@ -431,6 +431,13 @@ func TestContainerMetadataAfterChange(t *testing.T) {
 				check(t, applyDashboardAction(ctx, c, openMetadataEditor(c.dashboard)))
 				daemon.nextRead(ctx, t).answer(t, metadataSnapshot(n))
 				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
+				// Tab past CPU, memory, source, destination and access to forget the suggestion.
+				for range 5 {
+					c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab})
+				}
+				c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyDelete})
+				// Removing the last suggestion focuses Source. Return to Memory to save.
+				c.dashboard.HandleKey(tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift})
 				check(t, applyDashboardAction(ctx, c, saveMetadataEditor(t, c.dashboard)))
 				c.applyDashboardIoUpdate(nextUpdate(ctx, t, c))
 				reloaded(daemon.nextRead(ctx, t))
@@ -457,7 +464,7 @@ func TestContainerMetadataAfterChange(t *testing.T) {
 				}
 			}
 			if got := save(3, func(read heldMetadataRead) { read.answer(t, metadataSnapshot(3)) }); !slices.Equal(got, []string{"/snapshot/3"}) {
-				t.Errorf("PUT mount_history %v, want /snapshot/3", got)
+				t.Errorf("PUT forgotten_mount_sources %v, want /snapshot/3", got)
 			}
 			if got := strings.Count(logs(), "level=WARN"); got != warnings {
 				t.Errorf("%d warnings, want %d: %s", got, warnings, logs())

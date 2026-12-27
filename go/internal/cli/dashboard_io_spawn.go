@@ -289,11 +289,14 @@ func spawnCriticalIO[T any](
 	})
 }
 
-// spawnAsyncJob: network waits must not hold a blocking-pool thread:
-// connecting to the daemon itself needs a blocking metadata read. Bound
-// acknowledgement waits so a silent daemon cannot indefinitely prevent
-// dashboard exit. tracker is nil for a job that does not hold exit.
-func spawnAsyncJob[T any](
+// spawnAsyncSave runs a job that saves or changes something. A failure the
+// daemon did not refuse leaves the change unconfirmed, so it is logged at
+// ERROR; a job that saves nothing uses spawnBoundedRead. Network waits must
+// not hold a blocking-pool thread: connecting to the daemon itself needs a
+// blocking metadata read. Bound acknowledgement waits so a silent daemon
+// cannot indefinitely prevent dashboard exit. tracker is nil when the caller
+// holds exit itself.
+func spawnAsyncSave[T any](
 	tracker *client.CriticalOperationTracker,
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
@@ -342,17 +345,7 @@ func spawnCriticalAsync[T any](
 	work func(ctx context.Context) (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
 ) *dashboardTask {
-	return spawnAsyncJob(&tracker, label, updates, timeout, work, toUpdate)
-}
-
-func spawnBackgroundAsync[T any](
-	label string,
-	updates *async.Unbounded[dashboardIoUpdate],
-	timeout time.Duration,
-	work func(ctx context.Context) (T, error),
-	toUpdate func(T, error) dashboardIoUpdate,
-) *dashboardTask {
-	return spawnAsyncJob(nil, label, updates, timeout, work, toUpdate)
+	return spawnAsyncSave(&tracker, label, updates, timeout, work, toUpdate)
 }
 
 // loadWorkspaceManagementEntries loads the manager's complete view from the
@@ -413,22 +406,12 @@ func fillWorkspaceManagementDrafts(ctx context.Context, daemonClient *client.Htt
 	return nil
 }
 
-// spawnWorkspaceManagementOperation: tracker is nil for an operation that
-// does not hold dashboard exit.
-func spawnWorkspaceManagementOperation(
-	generation uint64,
-	label string,
-	updates *async.Unbounded[dashboardIoUpdate],
-	tracker *client.CriticalOperationTracker,
-	work func(ctx context.Context) (workspaceManagementResult, error),
-) *dashboardTask {
-	toUpdate := func(result workspaceManagementResult, err error) dashboardIoUpdate {
+// workspaceManagementAnswer is how the workspace manager's job for generation
+// reports its outcome.
+func workspaceManagementAnswer(generation uint64) func(workspaceManagementResult, error) dashboardIoUpdate {
+	return func(result workspaceManagementResult, err error) dashboardIoUpdate {
 		return dashboardIoUpdateWorkspaceManagement{generation: generation, result: result, err: err}
 	}
-	if tracker != nil {
-		return spawnCriticalAsync(*tracker, label, updates, saveAckTimeout, work, toUpdate)
-	}
-	return spawnBackgroundAsync(label, updates, saveAckTimeout, work, toUpdate)
 }
 
 func spawnWorkspaceMutation(
@@ -452,7 +435,7 @@ func spawnWorkspaceRefresh(
 	after tui.WorkspaceMutation,
 	updates *async.Unbounded[dashboardIoUpdate],
 ) *dashboardTask {
-	return spawnBoundedRead("refreshing workspaces", updates,
+	return spawnBoundedRead("refreshing workspaces", updates, saveAckTimeout,
 		func(ctx context.Context) ([]tui.WorkspaceManagementEntry, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) ([]tui.WorkspaceManagementEntry, error) {
 				return loadWorkspaceManagementEntries(ctx, api)
@@ -469,16 +452,18 @@ func spawnWorkspaceRefresh(
 		})
 }
 
-// spawnBoundedRead runs a read-only job bounded by saveAckTimeout. No quit
-// waits for it, and a failure is logged once at WARN before answer gets it.
+// spawnBoundedRead runs a job that saves nothing, a read or a request the
+// daemon may repeat, bounded by timeout. No quit waits for it, and a failure
+// is logged once at WARN before answer gets it; a job that saves uses
+// spawnAsyncSave.
 func spawnBoundedRead[T any](
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
+	timeout time.Duration,
 	work func(ctx context.Context) (T, error),
 	answer func(T, error) dashboardIoUpdate,
 ) *dashboardTask {
 	return spawnDashboardTask(func(ctx context.Context) {
-		timeout := saveAckTimeout
 		outcome := awaitTask(ctx, &timeout, work)
 		if outcome.status == taskAborted {
 			return
@@ -489,7 +474,7 @@ func spawnBoundedRead[T any](
 		)
 		switch outcome.status {
 		case taskTimedOut:
-			err = context.DeadlineExceeded
+			err = l10n.Errorf("the daemon did not answer within %d seconds", int64(timeout/time.Second))
 			slog.Warn("dashboard background operation failed", "operation", label, "error", err.Error())
 		default:
 			value, err = blockingResult(label, outcome.value, outcome.err, outcome.joinErr)
@@ -500,11 +485,10 @@ func spawnBoundedRead[T any](
 
 func spawnWorkspaceManagementLoad(generation uint64, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	namesUpdates := updates
-	return spawnWorkspaceManagementOperation(
-		generation,
+	return spawnBoundedRead(
 		"loading workspaces",
 		updates,
-		nil,
+		saveAckTimeout,
 		func(ctx context.Context) (workspaceManagementResult, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(daemonClient *client.HttpDaemonClient) (workspaceManagementResult, error) {
 				entries, err := workspaceManagementListings(ctx, daemonClient)
@@ -525,6 +509,7 @@ func spawnWorkspaceManagementLoad(generation uint64, updates *async.Unbounded[da
 				return workspaceManagementResult{entries: &entries}, nil
 			})
 		},
+		workspaceManagementAnswer(generation),
 	)
 }
 
@@ -533,7 +518,7 @@ func spawnWorkspaceManagementLoad(generation uint64, updates *async.Unbounded[da
 // runtime snapshot so a late result cannot overwrite a pane size the local
 // client already edited.
 func spawnWorkspacePaneSizesLoad(workspaceIDs []string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnBackgroundAsync(
+	return spawnBoundedRead(
 		"load workspace pane sizes",
 		updates,
 		saveAckTimeout,
@@ -556,7 +541,7 @@ func spawnWorkspacePaneSizesLoad(workspaceIDs []string, updates *async.Unbounded
 // discovered after the dashboard opened, for the same reason pane sizes are
 // read separately.
 func spawnWorkspaceLayoutsLoad(workspaceIDs []string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnBackgroundAsync(
+	return spawnBoundedRead(
 		"load workspace layouts",
 		updates,
 		saveAckTimeout,
@@ -653,13 +638,11 @@ func spawnWorkspaceDraftRecovery(
 	generation uint64,
 	draftID string,
 	updates *async.Unbounded[dashboardIoUpdate],
-	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
-	return spawnWorkspaceManagementOperation(
-		generation,
+	return spawnBoundedRead(
 		l10n.T("reading workspace draft"),
 		updates,
-		&tracker,
+		saveAckTimeout,
 		func(ctx context.Context) (workspaceManagementResult, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (workspaceManagementResult, error) {
 				recovered, err := api.RecoverDraft(ctx, draftID)
@@ -673,15 +656,15 @@ func spawnWorkspaceDraftRecovery(
 				}}, nil
 			})
 		},
+		workspaceManagementAnswer(generation),
 	)
 }
 
 func spawnWorkspaceDraftsReload(generation uint64, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnWorkspaceManagementOperation(
-		generation,
+	return spawnBoundedRead(
 		"refreshing workspace drafts",
 		updates,
-		nil,
+		saveAckTimeout,
 		func(ctx context.Context) (workspaceManagementResult, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (workspaceManagementResult, error) {
 				entries, err := loadWorkspaceManagementEntries(ctx, api)
@@ -691,6 +674,7 @@ func spawnWorkspaceDraftsReload(generation uint64, updates *async.Unbounded[dash
 				return workspaceManagementResult{entries: &entries}, nil
 			})
 		},
+		workspaceManagementAnswer(generation),
 	)
 }
 
@@ -896,7 +880,7 @@ func spawnFirstRunSetup(updates *async.Unbounded[dashboardIoUpdate], tracker cli
 // spawnAvailabilityCheck asks the daemon to check launch availability.
 // Results arrive on the feed.
 func spawnAvailabilityCheck(updates *async.Unbounded[dashboardIoUpdate]) {
-	spawnBackgroundAsync(
+	spawnBoundedRead(
 		"asking the daemon to check availability",
 		updates,
 		saveAckTimeout,
@@ -1199,7 +1183,7 @@ func spawnMaterializedSessionProjection(
 // loop.
 func spawnStoppedSubagentTranscript(sessionID string, updates *async.Unbounded[dashboardIoUpdate]) {
 	reportedSessionID := sessionID
-	spawnBackgroundAsync(
+	spawnBoundedRead(
 		"load a stopped sub-agent's transcript",
 		updates,
 		saveAckTimeout,
@@ -1238,7 +1222,7 @@ func spawnNotificationMessageRead(
 			return
 		}
 		defer func() { <-permits }()
-		task := spawnBackgroundAsync(
+		task := spawnBoundedRead(
 			"read notification message",
 			updates,
 			saveAckTimeout,
@@ -1300,7 +1284,7 @@ func spawnStoredSessionSummary(
 			return
 		}
 		defer func() { <-permits }()
-		task := spawnBackgroundAsync(
+		task := spawnBoundedRead(
 			"load stored session summary",
 			updates,
 			saveAckTimeout,
@@ -1445,7 +1429,7 @@ func spawnConfigRename(
 // the daemon has confirmed; applyStoredMetadataRead applies the answer. The
 // read is bounded on its own and decides no change's result.
 func (c *dashboardContext) spawnStoredMetadataRead(label string, answer func(storedMetadataRead) dashboardIoUpdate) {
-	spawnBoundedRead(label, c.dashboardIoTx, storedSessionMetadata, func(metadata dashboardMetadata, err error) dashboardIoUpdate {
+	spawnBoundedRead(label, c.dashboardIoTx, saveAckTimeout, storedSessionMetadata, func(metadata dashboardMetadata, err error) dashboardIoUpdate {
 		return answer(storedMetadataRead{metadata: metadata, err: err})
 	})
 }
@@ -1479,7 +1463,7 @@ func spawnCapacityRefreshRequest(updates *async.Unbounded[dashboardIoUpdate]) {
 // deadline and its own answer. The deadline holds even while connecting
 // blocks without watching the context, and its expiry counts as no answer
 // (daemonAnswered). The daemon's answer is a value, not the task's failure,
-// so a daemon that could not be reached is not logged as a failed save; the
+// so a daemon that could not be reached is not logged as a failed read; the
 // dashboard decides what it means (logRefreshFailure).
 func spawnRefreshRequest[T any](
 	label string,
@@ -1491,7 +1475,7 @@ func spawnRefreshRequest[T any](
 		value T
 		err   error
 	}
-	spawnBackgroundAsync(label, updates, saveAckTimeout,
+	spawnBoundedRead(label, updates, saveAckTimeout,
 		// The answer's error is the daemon's answer, a value; the second fails the task.
 		func(ctx context.Context) (answer, error) {
 			value, err := actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (T, error) {
@@ -1549,11 +1533,11 @@ func spawnQuotaProbeRequest(progress progressNotice, profileID string, request *
 // containerSettingsRequest is what the container editor asks the
 // controller to persist.
 type containerSettingsRequest struct {
-	saveID             uint64
-	sessionID          string
-	resourceAllocation *core.SessionResourceAllocation
-	additionalMounts   []core.AdditionalMount
-	mountHistory       []string
+	saveID                uint64
+	sessionID             string
+	resourceAllocation    *core.SessionResourceAllocation
+	additionalMounts      []core.AdditionalMount
+	forgottenMountSources []string
 }
 
 func spawnDashboardContainerSettings(
@@ -1575,7 +1559,7 @@ func spawnDashboardContainerSettings(
 				allocation = *request.resourceAllocation
 			}
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (*core.ContainerUpgradePreview, error) {
-				return api.SetSessionContainerSettings(ctx, request.sessionID, allocation, request.additionalMounts, request.mountHistory)
+				return api.SetSessionContainerSettings(ctx, request.sessionID, allocation, request.additionalMounts, request.forgottenMountSources)
 			})
 		},
 		func(upgradePreview *core.ContainerUpgradePreview, err error) dashboardIoUpdate {
@@ -1702,7 +1686,7 @@ func spawnCreateBundle(
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
-	spawnAsyncJob(
+	spawnAsyncSave(
 		&tracker,
 		l10n.T("creating project"),
 		updates,
@@ -1733,7 +1717,7 @@ func spawnCreateProject(
 	updates *async.Unbounded[dashboardIoUpdate],
 	tracker client.CriticalOperationTracker,
 ) {
-	spawnAsyncJob(
+	spawnAsyncSave(
 		&tracker,
 		l10n.T("creating project"),
 		updates,
@@ -1798,6 +1782,7 @@ func spawnImportedSessionApply(
 	spawnBoundedRead(
 		"read imported session",
 		updates,
+		saveAckTimeout,
 		func(ctx context.Context) (importedDashboardSessionApply, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (importedDashboardSessionApply, error) {
 				published, err := api.SessionRecordWithVerdict(ctx, imported.sessionID)
@@ -1832,7 +1817,7 @@ func spawnImportedSessionApply(
 // spawnResumeCandidates loads the stopped sessions the resume dialog lists.
 // The runtime feed carries only live sessions.
 func spawnResumeCandidates(discoveryID uint64, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnBackgroundAsync(
+	return spawnBoundedRead(
 		"load suspended sessions",
 		updates,
 		saveAckTimeout,
@@ -1851,7 +1836,7 @@ func spawnResumeCandidates(discoveryID uint64, updates *async.Unbounded[dashboar
 // resume dialog.
 func spawnResumeRecord(sessionID string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 	requested := sessionID
-	return spawnBackgroundAsync(
+	return spawnBoundedRead(
 		"load session to resume",
 		updates,
 		saveAckTimeout,
