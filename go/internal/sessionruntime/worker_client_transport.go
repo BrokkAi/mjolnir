@@ -311,9 +311,13 @@ func ClipCatchUpPage(page RelayEventPage, previous *core.RelayCursor, frontier *
 			// page that is one such group keeps it, so catch-up always
 			// advances; it is whole, because an event (at most
 			// core.RelayEventByteBudget) and its restatements always fit in a
-			// core.RelayReplayByteBudget page.
+			// core.RelayReplayByteBudget page. An event has at most
+			// len(core.SessionModeKeys) restatements (core.ModeRestatements,
+			// checked by stageModeRestatements), so the scan back stops there
+			// even in a run of mode values the worker stated one by one.
 			last := len(events) - 1
-			for last > 0 && core.RelayEventFollowsItsPredecessor(&events[last]) {
+			floor := max(0, last-len(core.SessionModeKeys))
+			for last > floor && core.RelayEventFollowsItsPredecessor(&events[last]) {
 				last--
 			}
 			if last > 0 {

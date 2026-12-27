@@ -1354,4 +1354,52 @@ func TestProjectionNeverHoldsAnEventWithoutItsModeRestatement(t *testing.T) {
 		t.Fatal(err)
 	}
 	durablePlan("at the frontier")
+
+	// Mode values the worker stated one by one, each its own commit. An event
+	// has at most len(core.SessionModeKeys) restatements, so neither cut may
+	// grow by more than that across such a run.
+	run := 2 * projectionTransactionEventBudget
+	for range run {
+		record(restated)
+	}
+	record(core.RelayObservationWarning{Message: "after the run"})
+	events, err = relay.EventsAfter(0, core.RelayEventGenesisDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frontier = cursor(&events[len(events)-1])
+	runStart := session.Materialized.AppliedEventOrdinal
+	previous = core.RelayCursor{Ordinal: runStart, Digest: session.Materialized.AppliedEventDigest}
+	cut := runStart + 50
+	page, err = ClipCatchUpPage(RelayEventPage{Events: events[runStart:cut],
+		ThroughOrdinal: cut, ThroughDigest: events[cut-1].Digest}, &previous, &frontier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := cut - page.ThroughOrdinal; held != uint64(1+len(core.SessionModeKeys)) {
+		t.Errorf("a page inside a run of stated modes held back %d events", held)
+	}
+	if _, err := session.ApplyEventPage(t.Context(), page); err != nil {
+		t.Fatal(err)
+	}
+	// A page inside the run that fails after its first transaction: that
+	// transaction stays durable and ends within the bound.
+	start := session.Materialized.AppliedEventOrdinal
+	skip := start + uint64(projectionTransactionEventBudget) + 10
+	broken := RelayEventPage{
+		Events:         append(slices.Clone(events[start:skip]), events[skip+1]),
+		ThroughOrdinal: events[skip+1].Ordinal,
+		ThroughDigest:  events[skip+1].Digest,
+	}
+	if _, err := session.ApplyEventPage(t.Context(), broken); err == nil {
+		t.Fatal("a page that skips an event applied")
+	}
+	stored, err := store.LoadMaterializedSession(core.LeasedRelaySession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := start + uint64(projectionTransactionEventBudget+len(core.SessionModeKeys)); stored.AppliedEventOrdinal != want {
+		t.Errorf("the first transaction inside a run of stated modes ended at %d, not %d", stored.AppliedEventOrdinal, want)
+	}
+	durablePlan("inside a run of stated modes")
 }
