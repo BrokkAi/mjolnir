@@ -13186,6 +13186,11 @@
         "internal/tui/wizards_projects.go"
       ]
     },
+    "No recovery copy verified, so recovery continues without one: this session has no native conversation for a copy to restore. The daemon log records why each copy failed.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "No reviewers are configured; choose reviewers or press Autoconfigure in Settings › Code Review.": {
       "in": [
         "internal/daemon/review_host_selection.go"

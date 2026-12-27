@@ -42,3 +42,29 @@ func TestPosixLayoutProbeDistinguishesMissingAndInvalidRoots(t *testing.T) {
 	}
 	probe(filepath.Join(file, "nested"), 2)
 }
+
+// Only a worker that is not there is a missing worker. A local command that
+// could not enter its working directory fails with the same "no such file or
+// directory", but the installed worker is still there.
+func TestALocalStartFailureMeansNoWorkerOnlyWhenTheWorkerIsMissing(t *testing.T) {
+	locator := core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorLocalBare}
+	run := func(root string, cwd *string) (bool, error) {
+		t.Helper()
+		command := Command(&locator, InstalledWorker(&locator, root), "read-launch", "--root", root)
+		command.Cwd = cwd
+		output, err := core.ProcessExecutor{}.Execute(&command)
+		return InstalledUnavailable(core.ProcessExecutor{}, &locator, root, output, err)
+	}
+	empty := t.TempDir()
+	if unavailable, err := run(empty, nil); !unavailable || err != nil {
+		t.Fatalf("no worker: unavailable=%v err=%v", unavailable, err)
+	}
+	installed := t.TempDir()
+	if err := os.WriteFile(filepath.Join(installed, "hel"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gone := filepath.Join(t.TempDir(), "gone")
+	if unavailable, err := run(installed, &gone); unavailable || err == nil {
+		t.Fatalf("a worker that could not enter %s: unavailable=%v err=%v", gone, unavailable, err)
+	}
+}

@@ -67,8 +67,8 @@ func (e ProgramNotFoundError) Unwrap() error { return e.Err }
 
 // IsProgramNotFound reports whether err, at any depth of its wrapped chain,
 // is a command that could not start because its program does not exist. Only
-// SpawnChild and SpawnChildInDirectory say so; other errors, such as one that
-// merely wraps fs.ErrNotExist, are not evidence.
+// SpawnChild, SpawnChildInDirectory and CaptureUntilOwnerExits say so; other
+// errors, such as one that merely wraps fs.ErrNotExist, are not evidence.
 func IsProgramNotFound(err error) bool {
 	var missing ProgramNotFoundError
 	return errors.As(err, &missing)

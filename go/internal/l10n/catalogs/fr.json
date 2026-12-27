@@ -2966,6 +2966,7 @@
     "No progress for %ds; the filesystem may be stalled.": "Aucune progression depuis %d s ; le système de fichiers est peut-être bloqué.",
     "No projects found.": "Aucun projet trouvé.",
     "No recent projects yet. Choose GitHub or URL or path above to get started.": "Aucun projet récent pour l'instant. Choisissez GitHub ou URL ou chemin ci-dessus pour commencer.",
+    "No recovery copy verified, so recovery continues without one: this session has no native conversation for a copy to restore. The daemon log records why each copy failed.": "Aucune copie de récupération n'a été vérifiée, la récupération continue donc sans copie : cette session n'a aucune conversation native qu'une copie devrait restaurer. Le journal du démon consigne la raison de l'échec de chaque copie.",
     "No reviewers are configured; choose reviewers or press Autoconfigure in Settings › Code Review.": "Aucun relecteur n'est configuré ; choisissez des relecteurs ou cliquez sur Configurer automatiquement dans Paramètres › Relecture de code.",
     "No runtime": "Aucun environnement d'exécution",
     "No runtime is available here.": "Aucun environnement d'exécution n'est disponible ici.",
