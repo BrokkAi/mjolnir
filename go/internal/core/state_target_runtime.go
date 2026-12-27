@@ -431,13 +431,13 @@ type sshArgValue struct {
 // ssh's getopt does. Flags may be clustered (-4p2222, -vl alice); a flag
 // that takes an operand takes the rest of its argument, or else the next
 // argument whatever it holds (-i -p); and an option keeps the first value
-// its flag or an -o line gives it. An -o User or Port value that is not a
-// literal word gives its option an unknown value and reading continues,
-// since ssh either sets the option from that line or refuses to run.
-// Reading stops at the first argument whose structure it cannot read: an
-// unknown flag, a missing operand, an operand where ssh expects a flag
-// (ssh takes it as the host), anything after --, or an -o line whose
-// keyword it cannot read. An option not given before that point is then
+// its flag or an -o line gives it. -o lines are read as ssh reads them
+// (sshOptionLine); a User or Port value that is not a literal word gives
+// its option an unknown value and reading continues, since ssh either sets
+// the option from that line or refuses to run. Reading stops at the first
+// argument whose structure it cannot read: an unknown flag, a missing
+// operand, an operand where ssh expects a flag (ssh takes it as the host),
+// or anything after --. An option not given before that point is then
 // stated but unknown, so a later argument is never taken in its place.
 //
 // Routing (SameLocation) and removal proof (sshPlacesDiffer) both read
@@ -489,19 +489,12 @@ func readSSHArgs(args []string) sshArgsPlace {
 			case 'p':
 				give(&place.port, operand, true)
 			case 'o':
-				keyword, value, ok := sshOptionLine(operand)
-				var option *sshArgValue
-				switch {
-				case strings.EqualFold(keyword, "user"):
-					option = &place.user
-				case strings.EqualFold(keyword, "port"):
-					option = &place.port
-				}
-				if !ok {
-					return doubt()
-				}
-				if option != nil {
-					give(option, value, sshLiteralWord(value))
+				// ssh lowercases the keyword in ASCII.
+				switch keyword, value := sshOptionLine(operand); {
+				case sshEqualFoldASCII(keyword, "user"):
+					give(&place.user, value, sshLiteralWord(value))
+				case sshEqualFoldASCII(keyword, "port"):
+					give(&place.port, value, sshLiteralWord(value))
 				}
 			}
 			// The operand ends the argument.
@@ -512,34 +505,63 @@ func readSSHArgs(args []string) sshArgsPlace {
 	return place
 }
 
-// sshOptionLine reads an -o line as ssh reads a configuration line, as far
-// as it can with certainty: whitespace around the line, a keyword of ASCII
-// letters and digits, a separator of spaces or tabs with at most one `=`
-// among them, and the value. An empty line or a comment gives no keyword.
-// ok is false for a line ssh may read another way, such as a quoted keyword
-// or a line break inside the line.
-func sshOptionLine(line string) (keyword, value string, ok bool) {
-	// ssh's whitespace (WHITESPACE in OpenSSH's misc.h).
-	line = strings.Trim(line, " \t\r\n")
-	if line == "" || line[0] == '#' {
-		return "", "", true
+// sshWhitespace is OpenSSH's WHITESPACE (misc.h).
+const sshWhitespace = " \t\r\n"
+
+// sshOptionLine is the keyword and value of an -o line as ssh reads a
+// configuration line (process_config_line_depth in OpenSSH's readconf.c):
+// trailing whitespace and form feeds go, except the first byte; the
+// keyword is the first token, or the second when the first is empty; and
+// a line without a keyword, or whose keyword starts with `#`, sets
+// nothing and gives an empty keyword. The value is still to be split by
+// ssh, so it counts as known only when sshLiteralWord holds.
+func sshOptionLine(line string) (keyword, value string) {
+	end := len(line)
+	for end > 1 && strings.IndexByte(sshWhitespace+"\f", line[end-1]) >= 0 {
+		end--
 	}
-	if strings.ContainsAny(line, "\r\n") {
-		return "", "", false
+	if line = line[:end]; line == "" {
+		return "", ""
 	}
-	at := 0
-	for at < len(line) && ('a' <= line[at] && line[at] <= 'z' || 'A' <= line[at] && line[at] <= 'Z' || at > 0 && '0' <= line[at] && line[at] <= '9') {
-		at++
+	keyword, rest, more, ok := sshConfigToken(line)
+	if ok && keyword == "" && more {
+		keyword, rest, more, ok = sshConfigToken(rest)
 	}
-	rest := line[at:]
-	value = strings.TrimLeft(rest, " \t")
-	if after, equals := strings.CutPrefix(value, "="); equals {
-		value = strings.TrimLeft(after, " \t")
+	if !ok || keyword == "" || keyword[0] == '\n' || keyword[0] == '#' {
+		return "", ""
 	}
-	if at == 0 || len(value) == len(rest) {
-		return "", "", false
+	if !more {
+		rest = ""
 	}
-	return line[:at], value, true
+	return keyword, strings.TrimLeft(rest, sshWhitespace)
+}
+
+// sshConfigToken is OpenSSH's strdelim (misc.c): the first token of s and
+// what follows it. A token ends at whitespace, `=` or `"`. A `"` joins the
+// text up to the next `"` to the token, and only whitespace after that
+// quote is skipped; after another delimiter, whitespace and at most one
+// `=` in all are. more is false when no delimiter follows the token (ssh's
+// NULL), and ok is false for an unmatched quote.
+func sshConfigToken(s string) (token, rest string, more, ok bool) {
+	at := strings.IndexAny(s, sshWhitespace+`"=`)
+	if at < 0 {
+		return s, "", false, true
+	}
+	if s[at] == '"' {
+		quoted := s[at+1:]
+		end := strings.IndexByte(quoted, '"')
+		if end < 0 {
+			return "", "", false, false
+		}
+		return s[:at] + quoted[:end], strings.TrimLeft(quoted[end+1:], sshWhitespace), true, true
+	}
+	rest = strings.TrimLeft(s[at+1:], sshWhitespace)
+	if s[at] != '=' {
+		if after, equals := strings.CutPrefix(rest, "="); equals {
+			rest = strings.TrimLeft(after, sshWhitespace)
+		}
+	}
+	return s[:at], rest, true, true
 }
 
 // sshLiteralWord is whether ssh stores an -o value exactly as written, as

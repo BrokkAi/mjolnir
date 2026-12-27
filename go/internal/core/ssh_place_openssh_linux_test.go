@@ -18,7 +18,8 @@ import (
 // routing may call two places the same only when ssh resolves them alike,
 // removal proof may call them different only when ssh resolves them apart,
 // and MayShareLocation must hold whenever routing or ssh calls them one
-// place. Spellings ssh reads one certain way, such as a flag clustered with
+// place. Arguments ssh refuses connect nowhere and give no evidence.
+// Spellings ssh reads one certain way, such as a flag clustered with
 // -p or -l, or an operand that starts with a dash, must also be read:
 // routing calls them the same place as the plain spelling.
 func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
@@ -96,9 +97,36 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		{"-Z", "-p", "2222"},
 		{"-4Z", "-p", "2222"},
 	}
+	// -o lines in spellings ssh reads in surprising ways (quoted, partly
+	// quoted or empty keywords, line breaks, a leading `=`, form feeds) or
+	// refuses. Each is tried alone and before -p and -l with two values, so
+	// a line the reader takes for Port or User and ssh does not, or the
+	// reverse, makes some pair disagree with ssh.
+	lines := []string{
+		`"ServerAliveInterval" 30`, `"ServerAliveInterval"=30`, `"UserKnownHostsFile" /x`,
+		`"Port" 2222`, `"Port"=2222`, `"Port" = 2222`, `"port" 2222`, `"Po"rt 2222`,
+		`Po"rt" 2222`, `"Port"2222`, `""Port 2222`, ` ""Port 2222`, `"Port 2222`,
+		`'Port' 2222`, `\Port 2222`, `P\ort 2222`, `"P""ort" 2222`, `" Port" 2222`,
+		"Port\n2222", "Port\r\n2222", "\fPort 2222", "Port\f2222", "Port=2222\f",
+		"=Port 2222", "==Port 2222", "= Port 2222", "Port\t=\t2222", "Port =2222",
+		"#Port 2222", " #Port 2222", "Port 2222 #c", "Port 2222 extra", "Port",
+		`"User" bob`, `"User"=bob`, `"User" "bob"`, "User\nbob", "USER=bob", `Us"er" bob`,
+	}
+	var generated [][]string
+	for _, line := range lines {
+		generated = append(generated,
+			[]string{"-o", line},
+			[]string{"-o", line, "-p", "22"}, []string{"-o", line, "-p", "2200"},
+			[]string{"-o", line, "-l", "alice"}, []string{"-o", line, "-l", "bob"},
+		)
+	}
 	// Spellings ssh reads one certain way, grouped by the place they reach.
 	readable := [][][]string{
-		{{}, {"--"}, {"-v"}, {"-i", "-p"}, {"-i", "-l"}, {"-o", ""}, {"-o", "#Port=2222"}},
+		{
+			{}, {"--"}, {"-v"}, {"-i", "-p"}, {"-i", "-l"}, {"-o", ""}, {"-o", "#Port=2222"},
+			{"-o", `"ServerAliveInterval" 30`}, {"-o", `"UserKnownHostsFile" /x`},
+			{"-o", ` ""Port 2222`}, {"-o", `"Port 2222`}, {"-o", "==Port 2222"},
+		},
 		{
 			{"-p", "2222"}, {"-p2222"}, {"-4p", "2222"}, {"-4p2222"}, {"-vvv4p2222"},
 			{"-4p", "2222", "-p", "22"}, {"-p", "2222", "--"}, {"-o", "Port=2222"},
@@ -107,12 +135,15 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 			{"-o", "ServerAliveInterval=30", "-p", "2222"}, {"-C", "-p", "2222"},
 			{"-c", "aes128-ctr", "-p", "2222"}, {"-i", "-p", "-p", "2222"},
 			{"-o", "Port=2222 "}, {"-o", "Port=2222\t"}, {"-o", "Port=2222\r"}, {"-o", "Port=2222\n"},
+			{"-o", `"Port" 2222`}, {"-o", `Po"rt" 2222`}, {"-o", `"Port"2222`}, {"-o", `""Port 2222`},
+			{"-o", "Port\n2222"}, {"-o", "=Port 2222"}, {"-o", "Port=2222\f"},
+			{"-o", `"Port" 2222`, "-p", "22"},
 		},
 		{
 			{"-l", "alice"}, {"-lalice"}, {"-vlalice"}, {"-vl", "alice"},
 			{"-vlalice", "-l", "bob"}, {"-o", "User=alice"}, {"-4o", "User=alice"},
 		},
-		{{"-l", "bob"}, {"-i", "-l", "-l", "bob"}},
+		{{"-l", "bob"}, {"-i", "-l", "-l", "bob"}, {"-o", `"User" bob`}, {"-o", "User\nbob"}},
 		// A value ssh unquotes is read as its spelling, so it stays one place
 		// when only other options or the key change.
 		{
@@ -128,6 +159,7 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		destination string
 		args        []string
 	}
+	const refused = "ssh refuses the arguments"
 	resolved := map[string]string{}
 	resolve := func(spelled spelling) string {
 		key := fmt.Sprintf("%q %q", spelled.destination, spelled.args)
@@ -139,7 +171,7 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		if err != nil {
 			t.Fatalf("run ssh -G %s: %v", key, err)
 		}
-		place := "ssh refuses the arguments"
+		place := refused
 		if output.Status.Success() {
 			fields := map[string]string{}
 			lines := bufio.NewScanner(bytes.NewReader(output.Stdout))
@@ -166,9 +198,17 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 			all = append(all, spelling{destination, args})
 		}
 	}
+	for _, args := range generated {
+		all = append(all, spelling{"dest", args})
+	}
 	for i, a := range all {
 		for _, b := range all[i+1:] {
 			placeA, placeB := resolve(a), resolve(b)
+			// ssh connects nowhere with arguments it refuses, so they give
+			// no evidence of a place.
+			if placeA == refused || placeB == refused {
+				continue
+			}
 			same := location(a).SameLocation(location(b))
 			if same && placeA != placeB {
 				t.Errorf("routing reads %q %q and %q %q as one place; ssh reaches %s and %s", a.destination, a.args, b.destination, b.args, placeA, placeB)
@@ -192,7 +232,7 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		for _, a := range group {
 			for _, b := range group {
 				a, b := spelling{"dest", a}, spelling{"dest", b}
-				if placeA, placeB := resolve(a), resolve(b); placeA != placeB {
+				if placeA, placeB := resolve(a), resolve(b); placeA != placeB || placeA == refused {
 					t.Fatalf("the readable group holds %q at %s and %q at %s", a.args, placeA, b.args, placeB)
 				}
 				if !location(a).SameLocation(location(b)) {
