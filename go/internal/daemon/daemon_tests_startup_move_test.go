@@ -1147,7 +1147,7 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := state.drainStartupStep(t.Context(), id, t.Context(), &steps[0], &startupRetry{}); err != nil {
+		if err := state.drainStartupStep(t.Context(), id, "", t.Context(), &steps[0], &startupRetry{}); err != nil {
 			t.Fatal(err)
 		}
 		saved, err := store.LoadStartupDelivery(commandID)
@@ -1214,7 +1214,7 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 					owner.lifecycle[id] = &activeLifecycle{kind: lifecycleKindUnpark, phase: lifecyclePhaseExecuting{}, control: NewLifecycleControl(), result: result, acceptance: acceptance}
 					return struct{}{}
 				})
-				if err := state.drainStartupStep(t.Context(), id, t.Context(), &steps[0], &startupRetry{}); err != nil {
+				if err := state.drainStartupStep(t.Context(), id, "", t.Context(), &steps[0], &startupRetry{}); err != nil {
 					t.Fatal(err)
 				}
 			case "Move", "saved failure":

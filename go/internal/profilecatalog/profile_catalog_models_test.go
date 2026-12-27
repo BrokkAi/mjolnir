@@ -7,6 +7,7 @@ package profilecatalog
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 	"testing"
@@ -245,4 +246,108 @@ func TestAPendingDiscoveryUsesTheCurrentModelsSetting(t *testing.T) {
 			t.Fatalf("models %v", got)
 		}
 	})
+}
+
+func TestRecheckProbesTheDefaultEntryBeforeItsStillOfferedModels(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		disabled, fail bool
+	}{
+		{name: "overlapping requests share one refresh"},
+		{name: "failed default leaves models alone", fail: true},
+		{name: "disabled profile skips all probes", disabled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			catalogTest(t, func(t *testing.T, ctx context.Context) {
+				hold := newGate(false)
+				defaults := newCalls()
+				// Record attempts when claimed, so serial probe execution can't hide
+				// model refreshes queued behind a blocked default.
+				var models []string
+				catalog := build(ctx, func(profile string) ProbeRun {
+					first := defaults.Add(1) == 1
+					return func(ctx context.Context) (core.ProfileConfig, error) {
+						choices := TestChoices(profile)
+						choices.Model = nil
+						choices.Models = []core.SessionConfigChoice{choice("a"), choice("b")}
+						if !first {
+							if err := hold.waitOpen(ctx); err != nil {
+								return core.ProfileConfig{}, err
+							}
+							if tc.fail {
+								return core.ProfileConfig{}, errors.New("default unavailable")
+							}
+							choices.Models = choices.Models[:1]
+						}
+						return choices, nil
+					}
+				}, func(profile, model string) ProbeRun {
+					models = append(models, model)
+					effort := "low"
+					if defaults.Load() > 1 {
+						effort = "high"
+					}
+					return func(context.Context) (core.ProfileConfig, error) {
+						choices := TestChoices(profile)
+						choices.Model = &model
+						choices.Models = []core.SessionConfigChoice{choice(model)}
+						choices.Efforts = []core.SessionConfigChoice{choice(effort)}
+						return choices, nil
+					}
+				})
+				config := TestConfig([]ProfileCandidate{{ID: "p", Kind: core.HarnessKindCodex}})
+				if tc.disabled {
+					profile := config.Profiles["p"]
+					profile.Enabled = false
+					config.Profiles["p"] = profile
+				}
+				catalog.SyncNow(ctx, &config)
+				if _, err := catalog.Capabilities(ctx, []string{"p"}); err != nil {
+					t.Fatal(err)
+				}
+				for _, model := range []string{"a", "b"} {
+					if _, err := catalog.ModelCapabilities(ctx, "p", model); err != nil {
+						t.Fatal(err)
+					}
+				}
+				synctest.Wait()
+				if !slices.Equal(models, []string{"a", "b"}) {
+					t.Fatalf("initial probes %v", models)
+				}
+				models = nil
+				checkEffort := func(want string) {
+					t.Helper()
+					if got, ok := catalog.CachedModelEfforts("p", "a"); !ok || !slices.Equal(choiceValues(got), []string{want}) {
+						t.Fatalf("cached efforts %v, ready %v, want %s", got, ok, want)
+					}
+				}
+				catalog.Recheck("p")
+				synctest.Wait()
+				catalog.Recheck("p")
+				synctest.Wait()
+				if len(models) != 0 {
+					t.Fatalf("premature model probes %v", models)
+				}
+				checkEffort("low")
+				if tc.disabled {
+					expectCalls(t, defaults, 1, "disabled profile")
+					return
+				}
+				expectCalls(t, defaults, 2, "one shared default refresh")
+				hold.send(true)
+				synctest.Wait()
+				if tc.fail {
+					if len(models) != 0 {
+						t.Fatalf("model probes after failed default %v", models)
+					}
+					checkEffort("low")
+					return
+				}
+				if !slices.Equal(models, []string{"a"}) {
+					t.Fatalf("model refreshes %v, want only a once", models)
+				}
+				checkEffort("high")
+			})
+		})
+	}
 }
