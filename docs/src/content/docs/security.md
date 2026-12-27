@@ -551,14 +551,15 @@ a file at the end of the configuration it belongs to: yours, the checkout's or
 the worktree's. If a later setting there changes what one of the file's
 settings decides, such as another value for the same variable or any
 `credential` or `remote` setting, Git cannot read the file where the checkout
-reads it. The fetch then reads only the checkout's own configuration files,
-without the files that `includeIf` rules add, and Mjolnir logs a warning that
-names the checkout. Your commit identity (`user`, `author` and `committer`),
-which a fetch does not read, does not count. If the temporary repository reads
-a file that the checkout does not, the fetch runs without the checkout's
-configuration, as it does when none of the checkout's remotes leads to the
-source. The command runs as given, without the default's options, so a host
-key it has never seen is refused unless your own SSH settings accept it.
+reads it; your commit identity (`user`, `author` and `committer`), which a
+fetch does not read, does not count. Mjolnir then logs a warning that names the
+checkout, and the fetch reads the checkout's own configuration files as it did
+before #3189: Git tests their `includeIf` rules against the temporary
+repository, with that repository's own `HEAD`, so a setting such a rule adds
+can be missing, or can apply where the checkout overrides it. When none of the
+checkout's remotes leads to the source, the fetch runs without the checkout's
+configuration. The command runs as given, without the default's options, so a
+host key it has never seen is refused unless your own SSH settings accept it.
 
 No one is present to answer SSH for these commands, so Mjolnir runs them
 with `SSH_ASKPASS_REQUIRE=force` and `SSH_ASKPASS=false`, and on Linux and

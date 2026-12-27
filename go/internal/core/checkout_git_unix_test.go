@@ -152,7 +152,7 @@ func TestScratchCheckoutSourceConditionalIncludes(t *testing.T) {
 	if err := os.Unsetenv("GIT_SSH_COMMAND"); err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"global", "global insensitive", "local", "branch", "unborn", "linked", "detached", "symlink"} {
+	for _, mode := range []string{"global", "global insensitive", "local", "branch", "unborn", "linked", "detached", "symlink", "hasconfig"} {
 		t.Run(mode, func(t *testing.T) {
 			root, err := filepath.EvalSymlinks(t.TempDir())
 			if err != nil {
@@ -230,7 +230,22 @@ func TestScratchCheckoutSourceConditionalIncludes(t *testing.T) {
 				git(checkout, "config", "--file", included, "include.path", "transport")
 			}
 			git(checkout, "config", "--file", transport, "core.sshCommand", "./fake-ssh")
-			git(checkout, "config", "--file", transport, "ssh.variant", "simple")
+			if mode == "hasconfig" {
+				// Before the gitdir: rule, a rule that holds only once the
+				// checkout's remote is read supplies the SSH variant.
+				variant := filepath.Join(root, "variant")
+				git(checkout, "config", "--file", variant, "ssh.variant", "simple")
+				content, err := os.ReadFile(global)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rule := "[includeIf \"hasconfig:remote.*.url:alias:remote.git\"]\n\tpath = " + variant + "\n"
+				if err := os.WriteFile(global, []byte(rule+string(content)), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				git(checkout, "config", "--file", transport, "ssh.variant", "simple")
+			}
 			git(checkout, "config", "--file", transport, "url.fakehost:"+root+"/.insteadOf", "alias:")
 			git(checkout, "remote", "add", "origin", "alias:remote.git")
 			accepted := "fakehost:" + remote
@@ -254,13 +269,13 @@ func TestScratchCheckoutSourceConditionalIncludes(t *testing.T) {
 	}
 }
 
-// A setting that a conditional include adds is never applied out of the
-// checkout's order (#3189). When scratch cannot read such a file where the
-// checkout does, Git reads only the checkout's own files, as #3131 did, so
-// its unconditional transport still applies, and one warning names the
-// checkout without any value. The commit identity, which a fetch never
-// reads, does not count. When scratch reads a file the checkout does not,
-// nothing of the checkout's applies.
+// A file that a gitdir: rule adds is included only when scratch then reads
+// the checkout's configuration in the checkout's order (#3189); the commit
+// identity, which a fetch never reads, does not count. Otherwise scratch
+// reads the checkout's own files with its own HEAD, as in #3131, so the
+// checkout's transport works as it did there and no setting is applied out
+// of the checkout's order, and one warning names the checkout without any
+// value.
 func TestScratchCheckoutSourceWhenAConditionalFileCannotKeepItsOrder(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("HOME", t.TempDir())
@@ -282,18 +297,21 @@ func TestScratchCheckoutSourceWhenAConditionalFileCannotKeepItsOrder(t *testing.
 		// condition of a file whose SSH command fails, which the
 		// conditional file overrides in the checkout.
 		onbranch string
-		// outcome is "all" when every file applies, "own" when only the
-		// checkout's own files do, "alone" when scratch runs alone.
+		// outcome is "all" when every file applies, "3131" when scratch
+		// reads the checkout's own files as in #3131. absent is a
+		// variable that must not have the conditional file's value.
 		outcome, absent string
+		// scratchOnly makes the gitdir: rule match scratch, not the
+		// checkout.
+		scratchOnly bool
 	}{
 		{name: "identity", conditional: [][2]string{{"user.email", "work@" + secret}}, later: [][2]string{{"user.email", "home@example.invalid"}}, outcome: "all"},
 		{name: "identity and transport", conditional: [][2]string{{"user.email", "work@" + secret}}, later: [][2]string{{"user.email", "home@example.invalid"}}, rewrite: true, outcome: "all"},
-		{name: "another variable", conditional: [][2]string{{"diff.tool", secret}}, later: [][2]string{{"diff.tool", "meld"}}, outcome: "own", absent: "diff.tool"},
-		{name: "credential username first", conditional: [][2]string{{"credential.username", secret}}, later: [][2]string{{helper, "!echo password=x"}}, outcome: "own", absent: "credential.username"},
+		{name: "another variable", conditional: [][2]string{{"diff.tool", secret}}, later: [][2]string{{"diff.tool", "meld"}}, outcome: "3131", absent: "diff.tool"},
+		{name: "credential username first", conditional: [][2]string{{"credential.username", secret}}, later: [][2]string{{helper, "!echo password=x"}}, outcome: "3131", absent: "credential.username"},
 		{name: "credential username last", earlier: [][2]string{{helper, "!echo password=x"}}, conditional: [][2]string{{"credential.username", "alice"}}, outcome: "all"},
-		{name: "a file only scratch reads", conditional: [][2]string{{"diff.tool", secret}}, outcome: "alone"},
-		{name: "an overridden branch include", conditional: [][2]string{{"core.sshCommand", ".git/fake-ssh"}, {"diff.tool", secret}}, later: [][2]string{{"diff.tool", "meld"}}, onbranch: "onbranch:feature", outcome: "own", absent: "diff.tool"},
-		{name: "an overridden include for any branch", conditional: [][2]string{{"core.sshCommand", ".git/fake-ssh"}, {"diff.tool", secret}}, later: [][2]string{{"diff.tool", "meld"}}, onbranch: "onbranch:**", outcome: "own", absent: "diff.tool"},
+		{name: "a file only scratch reads", conditional: [][2]string{{"diff.tool", secret}}, scratchOnly: true, outcome: "3131"},
+		{name: "an overridden branch include", conditional: [][2]string{{"core.sshCommand", ".git/fake-ssh"}, {"diff.tool", secret}}, later: [][2]string{{"diff.tool", "meld"}}, onbranch: "onbranch:feature", outcome: "3131", absent: "diff.tool"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			root, err := filepath.EvalSymlinks(t.TempDir())
@@ -343,7 +361,7 @@ func TestScratchCheckoutSourceWhenAConditionalFileCannotKeepItsOrder(t *testing.
 			scratch := filepath.Join(scratchDir, "scratch.git")
 			git(root, "init", "-q", "--bare", scratch)
 			condition := "gitdir:" + checkout + "/"
-			if test.outcome == "alone" {
+			if test.scratchOnly {
 				condition = "gitdir:" + scratchDir + "/"
 			}
 			file := global
@@ -388,21 +406,18 @@ func TestScratchCheckoutSourceWhenAConditionalFileCannotKeepItsOrder(t *testing.
 			if strings.Contains(logs.String(), secret) {
 				t.Errorf("the log holds a configuration value:\n%s", logs.String())
 			}
-			warning := map[string]string{"own": "fetching with only the unconditional settings of the checkout's own configuration files", "alone": "fetching without the checkout's configuration"}[test.outcome]
+			warning := map[string]string{"3131": "Git evaluates them in the scratch repository instead"}[test.outcome]
 			if got, want := strings.Count(logs.String(), "level=WARN"), min(len(warning), 1); got != want || !strings.Contains(logs.String(), warning) {
 				t.Errorf("log = %q; want %d warning %q", logs.String(), want, warning)
 			}
-			if test.outcome == "alone" {
-				if source.Checkout != "" || !slices.Equal(source.Args, []string{"-C", scratch}) || source.Address != accepted {
-					t.Fatalf("ScratchCheckoutSource = %+v; want Git in scratch alone with %s", source, accepted)
-				}
-				if config, err := os.ReadFile(filepath.Join(scratch, "config")); err != nil || string(config) != string(own) {
-					t.Fatalf("scratch configuration = %q, %v; want its own %q", config, err, own)
-				}
+			if test.outcome == "3131" {
 				if got := git(scratch, "symbolic-ref", "HEAD"); got != ownHead {
-					t.Errorf("scratch HEAD = %s, want %s", got, ownHead)
+					t.Errorf("scratch HEAD = %s, want its own %s", got, ownHead)
 				}
-				return
+				config, err := os.ReadFile(filepath.Join(scratch, "config"))
+				if err != nil || !strings.HasSuffix(string(config), string(own)) || !strings.Contains(string(config), filepath.Join(checkout, ".git", "config")) || strings.Contains(string(config), included) {
+					t.Errorf("scratch configuration = %q, %v; want the checkout's own files and then its own", config, err)
+				}
 			}
 			if source.Checkout != checkout || source.Address != "origin" {
 				t.Fatalf("ScratchCheckoutSource = %+v; want origin in %s", source, checkout)

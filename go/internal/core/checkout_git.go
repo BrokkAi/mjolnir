@@ -55,38 +55,37 @@ func ReadCheckoutSource(executor CommandExecutor, path, fetchURL string) (Checko
 }
 
 // detachedScratchHead is the HEAD of a scratch repository for a checkout
-// whose HEAD is detached, and for one that reads only the checkout's
-// unconditional settings. Git applies an onbranch: rule only while HEAD
-// names a ref under refs/heads/, so none applies.
+// whose HEAD is detached. Git applies an onbranch: rule only while HEAD
+// names a ref under refs/heads/, so, as in the checkout, none applies.
 const detachedScratchHead = "refs/mjolnir/detached"
 
 // ScratchCheckoutSource is CheckoutSource for a command that writes, such as
 // a shallow or filtered fetch, which must never write into the checkout at
 // path. It prepares scratch, a repository Mjolnir owns, once: its
-// configuration starts by including the files Git reads in the checkout, so
-// scratch's own settings such as core.bare still win, and the command runs
-// in the checkout's root with scratch as its repository.
+// configuration starts by including the checkout's own config and
+// config.worktree, so scratch's own settings such as core.bare still win,
+// and the command runs in the checkout's root with scratch as its
+// repository.
 //
 // Git evaluates includeIf conditions against scratch (#3189). Its HEAD
 // therefore names the checkout's branch, so onbranch: rules hold as they do
-// in the checkout. A gitdir: rule cannot hold for scratch, so every file Git
-// reads in the checkout and not in scratch, starting with the checkout's own
-// config and config.worktree, is included directly, where the configuration
-// of its scope ends: the user's and the system's first, then the
-// checkout's, then the worktree's. Each path is the one Git printed.
+// in the checkout, and the checkout's remotes are there for hasconfig:
+// rules. A gitdir: rule cannot hold for scratch, so each file such a rule
+// adds in the checkout is included directly, where the configuration of its
+// scope ends: the user's and the system's first, then the checkout's, then
+// the worktree's. Each path is the one Git printed.
 //
-// The checkout's configuration applies only when scratch then reads what
-// the checkout reads, in an order that decides the same values for a fetch
+// That configuration applies when scratch then reads what the checkout
+// reads, in an order that decides the same values for a fetch
 // (sameFetchConfiguration), and one of the checkout's remotes, read in
-// scratch, resolves to fetchURL. When the order differs, a setting a
-// conditional include supplies would decide differently, so scratch reads
-// only the unconditional settings of the checkout's own config and
-// config.worktree, and a warning says so; when scratch reads a file the checkout does not,
-// nothing of the checkout's applies. Otherwise, as with no checkout,
-// scratch keeps its own configuration and HEAD and the command runs in
-// scratch alone, as it did before #3131: a rule that only the checkout's
-// configuration supplies must not send the URL somewhere other than where
-// Git would send it without the checkout.
+// scratch, resolves to fetchURL. When the order differs, a warning says so
+// and scratch reads the checkout's config and config.worktree with its own
+// HEAD, as it did in #3131, evaluating their conditions against scratch.
+// When no remote resolves to fetchURL, as with no checkout, scratch keeps
+// its own configuration and HEAD and the command runs in scratch alone, as
+// it did before #3131: a rule that only the checkout's configuration
+// supplies must not send the URL somewhere other than where Git would send
+// it without the checkout.
 func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL string) (CheckoutSource, error) {
 	alone := CheckoutSource{Args: []string{"-C", scratch}, Address: fetchURL}
 	root, err := findCheckout(executor, path)
@@ -105,6 +104,10 @@ func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL str
 	if err != nil {
 		return CheckoutSource{}, err
 	}
+	setHead := func(ref string) error {
+		_, err := checkoutGit(executor, pointScratchHead, []string{"--git-dir=" + scratch, "symbolic-ref", "HEAD", ref})
+		return err
+	}
 	branch, err := checkoutGitOutput(executor, []string{"-C", root, "branch", "--show-current"})
 	if err != nil {
 		return CheckoutSource{}, err
@@ -113,7 +116,7 @@ func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL str
 	if branch != "" {
 		head = "refs/heads/" + branch
 	}
-	if _, err := checkoutGit(executor, pointScratchHead, []string{"--git-dir=" + scratch, "symbolic-ref", "HEAD", head}); err != nil {
+	if err := setHead(head); err != nil {
 		return CheckoutSource{}, err
 	}
 	args := []string{"-C", root, "--git-dir=" + scratch}
@@ -121,89 +124,82 @@ func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL str
 	if err != nil {
 		return CheckoutSource{}, err
 	}
+	// The checkout's own files are the first Git reads in their scopes.
+	firstFile := func(scope string) []string {
+		if index := slices.IndexFunc(want, func(entry configEntry) bool { return entry.scope == scope }); index >= 0 {
+			return []string{want[index].file}
+		}
+		return nil
+	}
+	var global []string
+	local, worktree := firstFile("local"), firstFile("worktree")
+	checkoutFiles := slices.Concat(local, worktree)
 	// Each round includes the first file the checkout reads and scratch does
-	// not, until there is none: a file such a file includes without a
-	// condition arrives with it, and one it includes under a condition is
-	// found in a later round. The first round reads scratch alone, whose
-	// own file is the one its local settings are in, as Git spells it.
-	var global, local, worktree, files []string
+	// not, until there is none, if a gitdir: rule adds it: a file such a
+	// file includes without a condition arrives with it, and one it
+	// includes under a condition is found in a later round. A file another
+	// condition adds is not included; it is unread because the order
+	// differs, which the check below finds.
 	slot := map[string]*[]string{"system": &global, "global": &global, "local": &local, "worktree": &worktree}
+	files := slices.Concat(global, local, worktree)
 	ownFile := ""
 	var got []configEntry
 	for {
+		if err := writeScratchIncludes(config, own, files); err != nil {
+			return CheckoutSource{}, err
+		}
 		if got, err = listCheckoutConfig(executor, root, args); err != nil {
 			return CheckoutSource{}, err
 		}
 		if ownFile == "" {
+			// Scratch's own file holds the include of the checkout's
+			// config, which Git lists before any other local setting.
 			index := slices.IndexFunc(got, func(entry configEntry) bool { return entry.scope == "local" })
 			if index < 0 {
 				return CheckoutSource{}, errors.New("read the scratch repository's Git configuration: Git read no setting of its own")
 			}
 			ownFile = got[index].file
 		}
-		lost, ok := firstUnreadConfigFile(want, got)
-		if !ok {
+		index := firstUnreadConfigFile(want, got)
+		if index < 0 {
 			break
 		}
-		// A file still unread once included, or one in the configuration
-		// of a command, cannot be read where the checkout reads it.
+		lost := want[index]
 		into := slot[lost.scope]
-		if into == nil || slices.Contains(files, lost.file) {
+		if index == 0 || !gitdirInclude(want[index-1]) || into == nil || slices.Contains(files, lost.file) {
 			break
 		}
 		*into = append(*into, lost.file)
 		files = slices.Concat(global, local, worktree)
-		if err := writeScratchIncludes(config, own, files); err != nil {
+	}
+	if !sameFetchConfiguration(want, got, ownFile) {
+		slog.Warn("a scratch fetch cannot read the checkout's conditional Git includes in the checkout's order; Git evaluates them in the scratch repository instead", "repository", root)
+		if err := writeScratchIncludes(config, own, checkoutFiles); err != nil {
+			return CheckoutSource{}, err
+		}
+		if err := setHead(ownHead); err != nil {
 			return CheckoutSource{}, err
 		}
 	}
-	same := sameFetchConfiguration(want, got, ownFile)
-	baseline := false
-	if !same {
-		// Unless scratch reads a file the checkout does not, it reads
-		// only the unconditional settings of the checkout's own config
-		// and config.worktree: the first file Git reads in each of those
-		// scopes, with a HEAD no onbranch: rule matches, because a file
-		// the order check left out may override what such a rule adds.
-		others := slices.DeleteFunc(slices.Clone(got), func(entry configEntry) bool { return entry.file == ownFile })
-		if _, extra := firstUnreadConfigFile(others, want); !extra {
-			baseline = true
-			var files []string
-			for _, scope := range []string{"local", "worktree"} {
-				if index := slices.IndexFunc(want, func(entry configEntry) bool { return entry.scope == scope }); index >= 0 {
-					files = append(files, want[index].file)
-				}
-			}
-			if err := writeScratchIncludes(config, own, files); err != nil {
-				return CheckoutSource{}, err
-			}
-			if _, err := checkoutGit(executor, pointScratchHead, []string{"--git-dir=" + scratch, "symbolic-ref", "HEAD", detachedScratchHead}); err != nil {
-				return CheckoutSource{}, err
-			}
-		}
-	}
-	if same || baseline {
-		source, matched, err := checkoutSourceIn(executor, root, args, branch, fetchURL)
-		if err != nil {
-			return CheckoutSource{}, err
-		}
-		if matched {
-			if baseline {
-				slog.Warn("a scratch fetch cannot read the checkout's conditional Git configuration in the checkout's order; fetching with only the unconditional settings of the checkout's own configuration files", "repository", root)
-			}
-			return source, nil
-		}
-	}
-	if !same {
-		slog.Warn("a scratch fetch cannot read the checkout's conditional Git configuration in the checkout's order; fetching without the checkout's configuration", "repository", root)
+	source, matched, err := checkoutSourceIn(executor, root, args, branch, fetchURL)
+	if err != nil || matched {
+		return source, err
 	}
 	if err := os.WriteFile(config, own, 0o600); err != nil {
 		return CheckoutSource{}, err
 	}
-	if _, err := checkoutGit(executor, pointScratchHead, []string{"--git-dir=" + scratch, "symbolic-ref", "HEAD", ownHead}); err != nil {
+	if err := setHead(ownHead); err != nil {
 		return CheckoutSource{}, err
 	}
 	return alone, nil
+}
+
+// gitdirInclude reports whether entry is the directive of an includeIf rule
+// that tests gitdir: or gitdir/i:. Git lists the directive just before the
+// settings of the file it adds.
+func gitdirInclude(entry configEntry) bool {
+	key, _, _ := strings.Cut(entry.setting, "\n")
+	return strings.HasSuffix(key, ".path") && (strings.HasPrefix(key, "includeif.gitdir:") || strings.HasPrefix(key, "includeif.gitdir/i:"))
 }
 
 // writeScratchIncludes writes scratch's configuration file: an include of
@@ -256,19 +252,15 @@ func listCheckoutConfig(executor CommandExecutor, dir string, args []string) ([]
 	return entries, nil
 }
 
-// firstUnreadConfigFile returns the first setting of want, in Git's order,
-// that is in a file no setting of got is in.
-func firstUnreadConfigFile(want, got []configEntry) (configEntry, bool) {
+// firstUnreadConfigFile returns the index of the first setting of want, in
+// Git's order, that is in a file no setting of got is in; -1 when there is
+// none.
+func firstUnreadConfigFile(want, got []configEntry) int {
 	read := make(map[string]bool)
 	for _, entry := range got {
 		read[entry.file] = true
 	}
-	for _, entry := range want {
-		if entry.file != "" && !read[entry.file] {
-			return entry, true
-		}
-	}
-	return configEntry{}, false
+	return slices.IndexFunc(want, func(entry configEntry) bool { return entry.file != "" && !read[entry.file] })
 }
 
 // sameFetchConfiguration reports whether got, without the settings in the
