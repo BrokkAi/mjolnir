@@ -472,7 +472,7 @@ func podmanInspection(status string, sessionID string, managed string) core.Comm
 func missingProgramExecutor() *testExecutor {
 	return &testExecutor{
 		execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
-			return core.CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, fs.ErrNotExist)
+			return core.CommandOutput{}, fmt.Errorf("run %s for %s: %w", command.Program, command.Purpose, core.ProgramNotFoundError{Err: fs.ErrNotExist})
 		},
 	}
 }
@@ -502,6 +502,26 @@ func TestAMissingPodmanIsReportedAsACommandThatCouldNotRun(t *testing.T) {
 	}
 	if !strings.Contains(message, "`podman` is not installed or not on PATH") {
 		t.Fatal(message)
+	}
+}
+
+// A Podman check on a remote host starts `ssh`, so with no `ssh` on PATH it is
+// `ssh` that is not installed, and the report must not say Podman is not.
+func TestAMissingProgramNamesTheProgramThatDidNotStart(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	executor := core.ProcessExecutor{}
+	remote := podmanHost{ssh: &core.SshTarget{Destination: "example.invalid", Os: core.SshHostOsPosix}}
+	for name, test := range map[string]struct {
+		host         podmanHost
+		want, refuse string
+	}{
+		"local":  {host: podmanHost{}, want: "`podman` is not installed or not on PATH", refuse: "`ssh`"},
+		"remote": {host: remote, want: "`ssh` is not installed or not on PATH", refuse: "`podman` is not installed"},
+	} {
+		_, err := executePodmanProbe(executor, test.host, PodmanProbeVersion)
+		if err == nil || !strings.Contains(err.Error(), test.want) || strings.Contains(err.Error(), test.refuse) {
+			t.Errorf("%s: %v, want it to say %q and not %q", name, err, test.want, test.refuse)
+		}
 	}
 }
 

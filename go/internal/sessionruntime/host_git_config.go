@@ -15,7 +15,6 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
-	"github.com/BrokkAi/mjolnir/go/internal/targets"
 )
 
 // inheritedGitSettings are the Git settings a session inherits from the
@@ -113,7 +112,7 @@ func readGitConfigScope(git *exec.Cmd, scope string) (gitConfigEntries, error) {
 	git.Args = append(git.Args, "config", scope, "--includes", "--null", "--get-regexp", ".")
 	output, err := core.RunWithInput(git, []byte{})
 	if err != nil {
-		if targets.IsMissingCommand(err) {
+		if core.IsProgramNotFound(err) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("read controller Git configuration: %w", err)
