@@ -701,7 +701,7 @@ func TestSubmoduleChecksReportAnUnsearchableSubmoduleFolder(t *testing.T) {
 				t.Logf("submodule inspection: dirty %q", inspection.Dirty)
 			}
 			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
-			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, nil, true)
+			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, CheckoutKey{}, nil, true)
 			unreadable("snapshot submodule inspection", err)
 			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
 			if err != nil {
@@ -1907,7 +1907,7 @@ func TestASubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			_, err := InspectSubmodules(fileGit{}, r.checkout)
 			unreadable("submodule inspection", err)
 			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
-			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, nil, true)
+			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, CheckoutKey{}, nil, true)
 			unreadable("snapshot submodule inspection", err)
 			unreadableBlockers := func() []string {
 				t.Helper()
@@ -2169,7 +2169,7 @@ func TestADeeplyNestedSubmoduleWhoseGitCannotBeReadIsUnreadable(t *testing.T) {
 			_, err := InspectSubmodules(fileGit{}, r.checkout)
 			unreadable("submodule inspection", err)
 			unreadable("dirty submodule check", rejectDirtySubmodules(fileGit{}, r.checkout))
-			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, nil, true)
+			_, err = inspectSnapshotSubmodules(fileGit{}, r.checkout, CheckoutKey{}, nil, true)
 			unreadable("snapshot submodule inspection", err)
 			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
 			if err != nil {

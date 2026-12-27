@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -232,5 +233,103 @@ func TestABranchWithNoCommitStaysSoBesideASimilarBranchOfTheClone(t *testing.T) 
 				}
 			})
 		}
+	}
+}
+
+// A snapshot records a submodule only as the commit it is on, so every
+// capture refuses one whose own branch has no commit and names it, at any
+// depth and in a linked worktree. A branch whose ref is damaged has no commit
+// to read either, and must not be taken for one with none.
+func TestASubmoduleWhoseBranchHasNoCommitIsRefusedByName(t *testing.T) {
+	t.Parallel()
+	orphan := func(sub string) { snapGit(sub, "switch", "--orphan", "pages") }
+	for _, test := range []struct {
+		name    string
+		prepare func(r *snapRepo, module *snapRepo, sub string)
+		// named names the refused submodules after the repository ID a
+		// capture gives them; it is empty when HEAD cannot be read.
+		named string
+	}{
+		{name: "no files", named: "submodule %ssub is",
+			prepare: func(_, _ *snapRepo, sub string) { orphan(sub) }},
+		{name: "staged and untracked files", named: "submodule %ssub is",
+			prepare: func(_, _ *snapRepo, sub string) {
+				orphan(sub)
+				for _, name := range []string{"staged", "loose"} {
+					snapMustDo(os.WriteFile(filepath.Join(sub, name), []byte(name+"\n"), 0o644))
+				}
+				snapGit(sub, "add", "staged")
+			}},
+		{name: "two submodules", named: "submodules %[1]sother, %[1]ssub are",
+			prepare: func(r, module *snapRepo, sub string) {
+				snapGit(r.checkout, "submodule", "add", module.origin, "other")
+				snapGit(r.checkout, "commit", "-m", "another")
+				orphan(sub)
+				orphan(filepath.Join(r.checkout, "other"))
+			}},
+		{name: "nested submodule", named: "submodule %ssub/inner is",
+			prepare: func(r, module *snapRepo, sub string) {
+				inner := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+				snapGit(module.checkout, "submodule", "add", inner.origin, "inner")
+				snapGit(module.checkout, "commit", "-m", "inner")
+				snapGit(module.checkout, "push", "origin", "main")
+				snapGit(sub, "pull", "origin", "main")
+				snapGit(r.checkout, "commit", "-am", "next")
+				snapGit(r.checkout, "submodule", "update", "--init", "--recursive")
+				orphan(filepath.Join(sub, "inner"))
+			}},
+		{name: "linked worktree", named: "submodule %slane:sub is",
+			prepare: func(r, _ *snapRepo, _ string) {
+				snapGit(r.checkout, "worktree", "add", "--detach", "lane")
+				lane := filepath.Join(r.checkout, "lane")
+				snapGit(lane, "submodule", "update", "--init")
+				orphan(filepath.Join(lane, "sub"))
+			}},
+		{name: "zero-length branch", prepare: func(_, _ *snapRepo, sub string) {
+			gitDir := snapGit(sub, "rev-parse", "--absolute-git-dir")
+			snapMustDo(os.WriteFile(filepath.Join(gitDir, "refs", "heads", "main"), nil, 0o644))
+		}},
+		{name: "damaged HEAD", prepare: func(_, _ *snapRepo, sub string) {
+			gitDir := snapGit(sub, "rev-parse", "--absolute-git-dir")
+			snapMustDo(os.WriteFile(filepath.Join(gitDir, "HEAD"), []byte("damaged\n"), 0o644))
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			// Short, for the Git directories of the submodules on Windows.
+			temp := core.ShortTempDir(t)
+			r := newSnapRepoIn(temp, "sha1")
+			module := newSnapRepoIn(core.ShortTempDir(t), "sha1")
+			test.prepare(r, module, addSubmodule(r, module))
+			keep := CheckoutKeepDir(r.checkout)
+			_, preflight := SuspendPreflight(&core.WorkerSuspendPreflightSpec{Repositories: []core.WorkerPreflightRepo{
+				{ID: "project", Path: r.checkout, KeepDir: &keep},
+			}}, fileGit{})
+			_, managed := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(temp, "managed"), anyConsent(), nil)
+			_, raw := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(nil), filepath.Join(temp, "raw"), anyConsent(), nil)
+			_, live := CaptureLiveWorkspaceSnapshotWithCutoff(fileGit{}, r.checkout, filepath.Join(temp, "live"), nil, nil, nil, false, true)
+			// A live capture names a submodule from its checkout.
+			for _, capture := range []struct {
+				name, repository string
+				err              error
+			}{
+				{"suspend preflight", "project:", preflight},
+				{"managed capture", "workspace:", managed},
+				{"raw capture", "workspace:", raw},
+				{"live capture", "", live},
+			} {
+				named := fmt.Sprintf(test.named, capture.repository)
+				switch message := fmt.Sprint(capture.err); {
+				case capture.err == nil:
+					t.Errorf("%s: captured a submodule with no commit to record", capture.name)
+				case test.named == "" && strings.Contains(message, "no commit"):
+					t.Errorf("%s took a damaged branch for one with no commit: %s", capture.name, message)
+				case test.named != "" && !strings.Contains(message, named+" on "):
+					t.Errorf("%s: %s\nwant it to name %q", capture.name, message, named)
+				case test.named != "" && strings.Contains(message, temp):
+					t.Errorf("%s names a host path: %s", capture.name, message)
+				}
+			}
+		})
 	}
 }

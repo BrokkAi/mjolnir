@@ -4076,7 +4076,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	inspectSubmodules := managed && !historyCutoff
 	var modules snapshotSubmoduleInspection
 	if inspectSubmodules {
-		if modules, err = inspectSnapshotSubmodules(runner, checkout, nil, false); err != nil {
+		if modules, err = inspectSnapshotSubmodules(runner, checkout, CheckoutKey{}, nil, false); err != nil {
 			return WorkspaceSnapshot{}, err
 		}
 	}
@@ -4120,7 +4120,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 		var treeModules snapshotSubmoduleInspection
 		if inspectSubmodules {
-			if treeModules, err = inspectSnapshotSubmodules(runner, directory, nil, false); err != nil {
+			if treeModules, err = inspectSnapshotSubmodules(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath}, nil, false); err != nil {
 				return WorkspaceSnapshot{}, err
 			}
 		}
@@ -5473,7 +5473,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		return WorkspaceInventory{}, err
 	}
 	// Keep inventorying independent scans even when one blocks capture.
-	submodules, err := inspectSnapshotSubmodules(runner, checkout, originOverride, !raw && !historyCutoff)
+	submodules, err := inspectSnapshotSubmodules(runner, checkout, key, originOverride, !raw && !historyCutoff)
 	if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -6709,7 +6709,7 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 			checkouts = append(checkouts, checkoutInventory{nested.Inventory.sourceDirectory, nested.Inventory})
 		}
 		for _, checkout := range checkouts {
-			modules, err := inspectSnapshotSubmodules(runner, checkout.path, nil, false)
+			modules, err := inspectSnapshotSubmodules(runner, checkout.path, checkout.inventory.Checkout, nil, false)
 			if err != nil {
 				return SafeBlockerResolution{}, err
 			}
