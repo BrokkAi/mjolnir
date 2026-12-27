@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -682,13 +683,18 @@ type unreadableEc2Destination struct {
 	operation string
 	identity  string
 	session   core.SessionRecord
-	woken     chan string
+	woken     chan ec2TestWake
+}
+
+type ec2TestWake struct {
+	name string
+	hint bool
 }
 
 func newUnreadableEc2Destination(t *testing.T) *unreadableEc2Destination {
 	t.Helper()
 	ctx := t.Context()
-	d := &unreadableEc2Destination{root: core.Ec2RecordsDir(), operation: strings.Repeat("e", 32), woken: make(chan string, 1)}
+	d := &unreadableEc2Destination{root: core.Ec2RecordsDir(), operation: strings.Repeat("e", 32), woken: make(chan ec2TestWake, 8)}
 	d.identity = filepath.Join(d.root, d.operation, "id_ed25519")
 	ssh := core.SshConnection{Host: "ec2.test", IdentityFile: &d.identity, ExtraArgs: []string{}}
 	d.cfg = core.DefaultConfig()
@@ -704,9 +710,15 @@ func newUnreadableEc2Destination(t *testing.T) *unreadableEc2Destination {
 		t.Fatal("the profile catalog was already installed")
 	}
 	resumeMust(t, d.r.hydrateDeadConfiguredEc2Operations(ctx))
-	d.s = newEc2ReplacementServiceWithConfig(d.r, ctx, ec2ReplacementServiceConfig{})
+	d.s = newEc2ReplacementServiceWithConfig(d.r, ctx, ec2ReplacementServiceConfig{retryBaseBackoff: 10 * time.Millisecond, retryMaxBackoff: 40 * time.Millisecond})
 	d.s.wakes.stop()
-	d.s.wakes = newEc2ReplacementWakes(d.s.ctx, time.Second, func(_ context.Context, name string, _ bool) { d.woken <- name })
+	d.s.wakes = newEc2ReplacementWakes(d.s.ctx, time.Second, func(_ context.Context, name string, hint bool) {
+		select {
+		case d.woken <- ec2TestWake{name, hint}:
+		default:
+			t.Errorf("unexpected extra wake of %s", name)
+		}
+	})
 	d.r.setEc2ReplacementService(d.s)
 	t.Cleanup(func() { d.r.setEc2ReplacementService(nil); d.s.stop() })
 	return d
@@ -752,13 +764,37 @@ func (d *unreadableEc2Destination) expectAdmissionActsOnTermination(t *testing.T
 	if d.unreadable() {
 		t.Error("admission did not mark the operation dead")
 	}
+	d.expectOneRecoveryWake(t, "ec2")
+}
+
+// expectOneRecoveryWake waits for the replacement wake that follows recorded
+// termination evidence: a recovery wake, not a Spot hint, and only one.
+func (d *unreadableEc2Destination) expectOneRecoveryWake(t *testing.T, machine string) {
+	t.Helper()
 	select {
-	case name := <-d.woken:
-		if name != "ec2" {
-			t.Fatalf("wake %s", name)
+	case wake := <-d.woken:
+		if wake != (ec2TestWake{name: machine}) {
+			t.Fatalf("wake %+v, want a recovery wake of %s", wake, machine)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("admission did not wake EC2 replacement")
+		t.Fatal("EC2 replacement was not woken")
+	}
+	select {
+	case wake := <-d.woken:
+		t.Fatalf("second wake %+v", wake)
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+// eventually waits for cond, which the background recheck makes true.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting until %s", what)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -814,4 +850,90 @@ func TestEc2PreviewOfRepairedLiveRecordKeepsTheUnreadableMarker(t *testing.T) {
 
 	d.repair(t, true)
 	d.expectAdmissionActsOnTermination(t)
+}
+
+// A record startup could not read and that is repaired to show a terminated
+// host is acted on by the daemon itself, as a restart would act on it, with
+// no admission, preview or configuration change on that target.
+func TestRepairedTerminatedEc2RecordIsReadAgainWithoutAnAdmission(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	d := newUnreadableEc2Destination(t)
+	d.s.startStartupRecovery()
+	// Let passes over the still broken record run first.
+	time.Sleep(50 * time.Millisecond)
+	if !d.unreadable() || d.recorded(t) {
+		t.Fatal("a pass over the broken record changed the marker or the store")
+	}
+	d.repair(t, true)
+
+	eventually(t, "the termination is recorded and the host marked dead", func() bool {
+		dead := withOwner(d.r, func(o *runtimeStateOwner) bool {
+			info, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(d.identity)]
+			return ok && !info.Unreadable
+		})
+		return dead && d.recorded(t)
+	})
+	d.expectOneRecoveryWake(t, "ec2")
+}
+
+// A machine renamed while its record is unreadable still names the same
+// host: the target stays blocked, and the repaired termination wakes the
+// replacement of the machine under its new name.
+func TestRenamedMachineKeepsItsUnreadableEc2RecordBlocked(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	d := newUnreadableEc2Destination(t)
+	withOwner(d.r, func(o *runtimeStateOwner) struct{} {
+		cfg := o.controllerField.Config
+		cfg.Machines = maps.Clone(cfg.Machines)
+		cfg.Machines["renamed"] = cfg.Machines["ec2"]
+		delete(cfg.Machines, "ec2")
+		o.controllerField.Config = cfg
+		return struct{}{}
+	})
+	d.s.startStartupRecovery()
+	time.Sleep(50 * time.Millisecond)
+	if !d.unreadable() {
+		t.Fatal("renaming the machine unblocked its unreadable host")
+	}
+	d.repair(t, true)
+
+	eventually(t, "the termination is recorded", func() bool { return d.recorded(t) && !d.unreadable() })
+	d.expectOneRecoveryWake(t, "renamed")
+}
+
+// A record that is still broken, then missing, keeps the target blocked;
+// once it is restored and live, the daemon unblocks the target without an
+// admission and wakes no replacement.
+func TestRepairedLiveEc2RecordUnblocksTheTargetWithoutAnAdmission(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	d := newUnreadableEc2Destination(t)
+	d.s.startStartupRecovery()
+	time.Sleep(50 * time.Millisecond)
+	resumeMust(t, os.Remove(filepath.Join(d.root, d.operation, "resources.json")))
+	time.Sleep(50 * time.Millisecond)
+	if !d.unreadable() {
+		t.Fatal("a missing record unblocked the target")
+	}
+	d.repair(t, false)
+
+	eventually(t, "the unreadable marker is cleared", func() bool {
+		return withOwner(d.r, func(o *runtimeStateOwner) bool {
+			_, ok := o.deadConfiguredEc2Operations[canonicalEc2Identity(d.identity)]
+			return !ok
+		})
+	})
+	if d.recorded(t) {
+		t.Error("a live record was recorded as terminated")
+	}
+	select {
+	case wake := <-d.woken:
+		t.Errorf("a live repair woke replacement: %+v", wake)
+	case <-time.After(100 * time.Millisecond):
+	}
 }

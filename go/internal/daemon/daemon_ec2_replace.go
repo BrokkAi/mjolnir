@@ -52,6 +52,7 @@ type ec2ReplacementService struct {
 	wg                     sync.WaitGroup
 	mu                     sync.Mutex
 	deadHostRetirementWake *async.Notify
+	unreadableRecheckWake  *async.Notify
 	pendingDeadHosts       map[string]map[string]struct{}
 	suppressed             map[string]struct{}
 	retryAttempts          map[string]int
@@ -136,6 +137,15 @@ func newEc2ReplacementServiceWithConfig(r *RuntimeState, parent context.Context,
 			for r.ec2ImdsReconcile.Notified(s.ctx) == nil {
 				s.reconcileImdsWatchers(s.ctx)
 			}
+		}()
+	}
+	s.unreadableRecheckWake = async.NewNotify()
+	if r != nil {
+		s.wg.Add(1)
+		go func() {
+			defer s.wg.Done()
+			warned := map[string]string{}
+			s.runEc2Cleanup(s.unreadableRecheckWake, func(ctx context.Context) bool { return r.recheckUnreadableEc2Operations(ctx, warned) })
 		}()
 	}
 	if r != nil && r.keepS3CleanupWake != nil {
@@ -370,6 +380,8 @@ func (s *ec2ReplacementService) logError(ctx context.Context, n string, err erro
 }
 func (s *ec2ReplacementService) startStartupRecovery() {
 	s.state.wakeKeepS3Cleanup()
+	// Startup hydration is the only source of unreadable markers.
+	s.unreadableRecheckWake.NotifyOne()
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
