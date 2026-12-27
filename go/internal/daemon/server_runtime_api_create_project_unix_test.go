@@ -45,6 +45,8 @@ func TestCreatedRepositoryWhoseSaveFailsIsRefusedWithoutTheSaveError(t *testing.
 	}
 	t.Setenv("PATH", programs+string(os.PathListSeparator)+os.Getenv("PATH"))
 	secret := "/secret/host/path/config.toml"
+	// As the config save fails: each step names its file in a layer of its
+	// own, because the log's error chain shows an OS error without its path.
 	saveErr := fmt.Errorf("lock config %s: %w", secret, &fs.PathError{Op: "open", Path: secret, Err: syscall.EACCES})
 	cases := []struct {
 		name string
