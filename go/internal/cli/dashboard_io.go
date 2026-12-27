@@ -1450,23 +1450,23 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetNotice(l10n.F("Could not read notification message: %s", client.FailureText(update.err)))
 		}
 	case dashboardIoUpdateStoredSessionSummary:
+		// Logged before the generation check, so a failure that a newer read
+		// has already replaced is logged too.
+		logJobFailure(storedSummaryLabel, jobReads, update.err, slog.String("session_id", update.sessionID))
 		if !c.summaryReads.finish(update.sessionID, update.generation) {
 			return
 		}
 		if update.err == nil {
 			c.dashboard.ApplyPreparedMaterializedSessionSummary(update.summary)
-		} else {
-			slog.Warn("could not restore stored session summary", "error", update.err, "session_id", update.sessionID)
 		}
 		// Either way this session has answered, so the startup pick is one
 		// summary closer to being able to choose.
 		c.finishStartupSummary(update.sessionID)
 	case dashboardIoUpdateProjectSource:
 		delete(c.projectSourcesInFlight, update.sessionID)
+		c.logSessionReadFailure(projectSourceLabel, update.sessionID, update.err)
 		if update.err == nil {
 			c.dashboard.SetProjectSource(update.sessionID, update.source)
-		} else {
-			slog.Warn("could not resolve canonical project source", "error", update.err, "session_id", update.sessionID)
 		}
 	case dashboardIoUpdateChatOpened:
 		c.applyChatOpened(update)
@@ -1888,7 +1888,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.SetupDiscovered(update.generation, update.detection, update.err)
 	case dashboardIoUpdateProfileLoginStatuses:
 		if update.err != nil {
-			slog.Warn("could not read profile sign-in status", "error", update.err.Error())
 			return
 		}
 		c.dashboard.SetProfileLoginStatuses(update.generation, update.statuses)
@@ -2142,11 +2141,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		startMovePreparation(c, action)
 	case dashboardIoUpdateSessionMountValidation:
 		if !c.dashboard.LaunchCheckCurrent(update.generation) {
-			if errors.Is(update.err, context.Canceled) {
-				slog.Debug("cancelled mount preflight", "error", update.err)
-			} else if update.err != nil {
-				slog.Warn("cancelled mount preflight failed", "error", update.err)
-			}
+			// The check was replaced or abandoned. The job that ran it has
+			// logged any failure.
 			return
 		}
 		switch {
@@ -2181,11 +2177,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateResumeRepositoryPreflight:
 		if !c.dashboard.LaunchCheckCurrent(update.generation) {
-			if errors.Is(update.err, context.Canceled) {
-				slog.Debug("cancelled repository preflight", "error", update.err)
-			} else if update.err != nil {
-				slog.Warn("cancelled repository preflight failed", "error", update.err)
-			}
+			// The check was replaced or abandoned. The job that ran it has
+			// logged any failure.
 			return
 		}
 		if update.err != nil {

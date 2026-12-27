@@ -567,8 +567,8 @@ func spawnWorkspaceRefresh(
 // spawnBoundedRead runs a job that saves nothing, a read or a request the
 // daemon may repeat, bounded by timeout. No quit waits for it, and a failure
 // is logged once at WARN before answer gets it; a job that saves uses
-// spawnAsyncSave, and a read that its caller tries again after a failure
-// uses spawnRetriedRead.
+// spawnAsyncSave, and a read whose caller logs its failure uses
+// spawnUnloggedRead.
 func spawnBoundedRead[T any](
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
@@ -576,18 +576,20 @@ func spawnBoundedRead[T any](
 	work func(ctx context.Context) (T, error),
 	answer func(T, error) dashboardIoUpdate,
 ) *dashboardTask {
-	return spawnRetriedRead(label, updates, timeout, work, func(value T, err error) dashboardIoUpdate {
+	return spawnUnloggedRead(label, updates, timeout, work, func(value T, err error) dashboardIoUpdate {
 		logJobFailure(label, jobReads, err)
 		return answer(value, err)
 	})
 }
 
-// spawnRetriedRead is spawnBoundedRead for one attempt of a read that its
-// caller tries again after a failure. answer gets the failure unlogged: the
-// caller keeps the failure of the attempt before and logs it once, with
-// logAttemptFailure. A zero timeout waits for work as long as it runs, for
+// spawnUnloggedRead is spawnBoundedRead for a read whose caller logs its
+// failure, the one place that does, because the caller knows what the log
+// line needs: the session the read was for, what the dashboard does
+// instead, or, for a read it tries again after a failure, the failure of
+// the attempt before, which logAttemptFailure compares. answer gets the
+// failure unlogged. A zero timeout waits for work as long as it runs, for
 // a read whose daemon bounds its own commands.
-func spawnRetriedRead[T any](
+func spawnUnloggedRead[T any](
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	timeout time.Duration,
@@ -1167,24 +1169,21 @@ func spawnSpinnerStyleSave(
 
 // spawnProjectSourceResolution resolves one raw checkout's Git origin off
 // the event loop. Each session is independent, so callers can launch these
-// concurrently and redraw as the answers arrive.
+// concurrently and redraw as the answers arrive. A session left unresolved
+// is resolved again on the next lifecycle change, so the dashboard logs a
+// failure against the one before it (logSessionReadFailure).
 func spawnProjectSourceResolution(
 	sessionID string,
-	sessionName string,
 	updates *async.Unbounded[dashboardIoUpdate],
-	tracker client.CriticalOperationTracker,
 ) *dashboardTask {
 	reportedSessionID := sessionID
-	return spawnCancellableIO(
-		jobReads,
-		tracker,
-		l10n.F("resolving project for %s", sessionName),
+	return spawnUnloggedRead(
+		projectSourceLabel,
 		updates,
-		func(_ *atomic.Bool) (core.ProjectSourceIdentity, error) {
-			return blockOnResult(func(ctx context.Context) (core.ProjectSourceIdentity, error) {
-				return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.ProjectSourceIdentity, error) {
-					return daemonClient.SessionProjectSource(ctx, sessionID)
-				})
+		0,
+		func(ctx context.Context) (core.ProjectSourceIdentity, error) {
+			return actionDaemonRequest(ctx, ConnectOrStart, func(daemonClient *client.DaemonClient) (core.ProjectSourceIdentity, error) {
+				return daemonClient.SessionProjectSource(ctx, sessionID)
 			})
 		},
 		func(source core.ProjectSourceIdentity, err error) dashboardIoUpdate {
@@ -1413,6 +1412,10 @@ func superviseSpawned(ctx context.Context, task *dashboardTask, failure string) 
 	}
 }
 
+// storedSummaryLabel is the operation a failed stored session summary read
+// is logged under, by the dashboard when it takes the answer.
+const storedSummaryLabel = "load stored session summary"
+
 func spawnStoredSessionSummary(
 	sessionID string,
 	viewedThroughEventOrdinal uint64,
@@ -1426,8 +1429,8 @@ func spawnStoredSessionSummary(
 			return
 		}
 		defer func() { <-permits }()
-		task := spawnBoundedRead(
-			"load stored session summary",
+		task := spawnUnloggedRead(
+			storedSummaryLabel,
 			updates,
 			saveAckTimeout,
 			func(ctx context.Context) (tui.PreparedMaterializedSessionSummary, error) {
@@ -1811,10 +1814,12 @@ func spawnClipboardWrite(text string, updates *async.Unbounded[dashboardIoUpdate
 // spawnOpenVerification opens an account verification page off the render
 // loop: the launcher can wait on the browser process.
 func spawnOpenVerification(url string, updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-	return spawnIO(
+	// The dashboard logs a failure, with the link copy it falls back to.
+	return spawnUnloggedRead(
 		"open the account verification page",
 		updates,
-		func() (struct{}, error) { return unit(browser.OpenURL(url)) },
+		0,
+		func(context.Context) (struct{}, error) { return unit(browser.OpenURL(url)) },
 		func(_ struct{}, err error) dashboardIoUpdate {
 			return dashboardIoUpdateVerificationOpened{url: url, err: err}
 		},

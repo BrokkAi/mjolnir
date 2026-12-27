@@ -5,12 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -224,5 +227,161 @@ func TestAFailedSessionCheckoutReadWarnsOnlyWhenItsFailureChanges(t *testing.T) 
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("logged\n%s\nwant\n%s\nlog:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"), log)
+	}
+}
+
+// A failed dashboard read is logged in one place, either by the job that ran
+// it or by the dashboard when it takes the answer, never by both. A check the
+// person has moved on from is logged by its job alone, and a cancelled one is
+// a DEBUG. Project source resolution runs again on each lifecycle change while
+// a session stays unresolved, so it follows the checkout reads' rule: a repeat
+// of the failure before it is a DEBUG, and a success or a cleared record makes
+// the next failure warn again.
+func TestADashboardOneShotReadFailureIsLoggedOnce(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_DASHBOARD_ONE_SHOT") {
+		return
+	}
+	guard, err := controller.ControllerStoreGuardAcquire()
+	check(t, err)
+	t.Cleanup(guard.Drop)
+	const id = "session-1"
+	session := store.CheckpointTestSession(id)
+	check(t, store.SaveSessionTo(store.DatabasePath(), &session))
+	tracker, _ := client.NewCriticalOperationTracker()
+	var succeed, cancelMount atomic.Bool
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if cancelMount.Load() {
+			// Read the POST body so the server can observe the client disconnect.
+			if _, err := io.Copy(io.Discard, r.Body); err != nil {
+				t.Error(err)
+			}
+			tracker.CancelAll()
+			select {
+			case <-r.Context().Done():
+			case <-t.Context().Done():
+			}
+			return
+		}
+		if succeed.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(core.ProjectSourceIdentity{Key: "repo", Short: "repo", Full: "repo"}); err != nil {
+				t.Error(err)
+			}
+			return
+		}
+		http.Error(w, "test read failed", http.StatusConflict)
+	}))
+	t.Cleanup(api.Close)
+	serveMetadataControl(t, api.Listener)
+	updates := async.NewUnbounded[dashboardIoUpdate]()
+
+	c := dashboardContext{
+		dashboardIoTx:          updates,
+		criticalOperations:     tracker,
+		summaryReads:           newSummaryReads(),
+		projectSourcesInFlight: map[string]struct{}{},
+	}
+	c.controller.State = core.NewStateState()
+	live := restLiveSession(id, "2026-08-14T00:00:00Z")
+	path := t.TempDir()
+	live.ProjectDirectory = &path
+	c.controller.State.Sessions.Insert(id, live)
+	c.controller.State.EnvironmentOwners.Insert(id, id)
+	c.dashboard = tui.NewDashboardState(core.DefaultConfig(), c.controller.State, nil)
+
+	var mu sync.Mutex
+	var output bytes.Buffer
+	original := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return output.Write(p)
+	}), &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(original)
+	// Take each answer through the event loop before starting the next job.
+	apply := func() {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		update, ok := updates.Recv(ctx)
+		if !ok {
+			t.Fatal("dashboard read did not answer")
+		}
+		c.applyDashboardIoUpdate(update)
+	}
+	c.summaryReads.reconcile(map[string]uint64{id: 0}, nil, updates)
+	apply()
+	spawnProfileLoginStatuses(1, updates)
+	apply()
+	// Outside a launch wizard both preflight answers are stale.
+	mount := tui.DashboardActionValidateSessionMounts{TargetTemplateID: "podman"}
+	check(t, applyDashboardAction(t.Context(), &c, mount))
+	apply()
+	// machineRequest translates cancellation to core.ErrOperationCancelled.
+	cancelMount.Store(true)
+	check(t, applyDashboardAction(t.Context(), &c, mount))
+	apply()
+	cancelMount.Store(false)
+	check(t, startResumeRepositoryPreflight(&c, tui.DashboardActionResumeSession{SessionID: id}))
+	apply()
+
+	c.resolveProjectSources()
+	apply()
+	c.resolveProjectSources()
+	apply()
+	succeed.Store(true)
+	c.resolveProjectSources()
+	apply()
+	// A fresh dashboard has no resolved source. Keep the failure history.
+	c.dashboard = tui.NewDashboardState(core.DefaultConfig(), c.controller.State, nil)
+	succeed.Store(false)
+	c.resolveProjectSources()
+	apply()
+	c.clearSessionReadFailures(id)
+	c.resolveProjectSources()
+	apply()
+	want := []string{
+		"WARN session-1 load stored session summary",
+		"WARN reading profile sign-in status",
+		"WARN validating session directories",
+		"DEBUG validating session directories",
+		"WARN checking checkpoint repositories",
+		"WARN session-1 resolving project source",
+		"DEBUG session-1 resolving project source",
+		"WARN session-1 resolving project source",
+		"WARN session-1 resolving project source",
+	}
+	// cli/browser uses PATH here. Windows uses ShellExecute directly.
+	if runtime.GOOS == "linux" || runtime.GOOS == "darwin" {
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("SSH_TTY", "test")
+		c.terminal = &terminalGuard{console: stubBatchConsole{}}
+		spawnOpenVerification("https://example.invalid", updates)
+		apply()
+		want = append(want, "WARN could not open the account verification page; copying its link instead")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	var got []string
+	for line := range strings.Lines(output.String()) {
+		var record struct {
+			Level, Msg, Operation, Error string
+			Session                      string `json:"session_id"`
+		}
+		check(t, json.Unmarshal([]byte(line), &record))
+		if record.Error == "" {
+			continue
+		}
+		label := record.Operation
+		if label == "" {
+			label = record.Msg
+		}
+		if record.Session != "" {
+			label = record.Session + " " + label
+		}
+		got = append(got, record.Level+" "+label)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

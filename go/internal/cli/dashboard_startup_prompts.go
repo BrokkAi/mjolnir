@@ -851,7 +851,7 @@ func (p *startupPrompts) poll(updates *async.Unbounded[dashboardIoUpdate]) {
 		}
 		poll.offset = (poll.offset + len(commandIDs)) % len(ids)
 		querySession := sessionID
-		task := spawnRetriedRead(
+		task := spawnUnloggedRead(
 			outcomeCheckLabel,
 			updates,
 			saveAckTimeout,
