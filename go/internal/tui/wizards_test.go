@@ -13,6 +13,8 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -29,6 +31,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -584,6 +587,63 @@ func TestIsolatedCreationRunsOneCheckAtATimeAndRetriesAfterFailure(t *testing.T)
 	retried, ok := dashboard.TakePrerequisiteCheck()
 	if !ok || !wzEqual(retried, originalCheck) {
 		t.Fatalf("Retry starts the same check again: %s", wzDebug(retried))
+	}
+}
+
+// The review and the launch screen show the daemon's refusal of the creation
+// check as the daemon wrote it, without its HTTP status, and say
+// "Prerequisite check failed:" once, only in front of a check that failed or
+// was not answered.
+func TestACreationCheckTheDaemonRefusedIsShownAsTheDaemonWroteIt(t *testing.T) {
+	unconfirmed := client.DeliveryUnconfirmedCode
+	encoded := func(err error) *server.Response { return server.ErrorResponse(t.Context(), err) }
+	precondition := core.RefusalPreconditionf("Profile %s is disabled; enable it in Settings or choose another profile.", "codex")
+	for _, test := range []struct {
+		name    string
+		answer  *server.Response
+		refused string
+	}{
+		{name: "unusable request", answer: encoded(core.RefusalUnusable("no enabled profile is configured")), refused: "no enabled profile is configured"},
+		{name: "refused", answer: encoded(precondition), refused: precondition.Error()},
+		{name: "check failed", answer: server.NewApiFailure(http.StatusServiceUnavailable, "the controller could not check this project").IntoResponse()},
+		{name: "delivery unconfirmed", answer: server.NewApiFailure(http.StatusConflict, "the daemon could not confirm delivery").WithCode(&unconfirmed).IntoResponse()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { test.answer.Send(w) }))
+			defer daemon.Close()
+			api, err := client.NewHttpDaemonClient(daemon.URL, "refusal-test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, answered := api.PreflightNewSession(t.Context(), &client.NewSessionPreflightRequest{})
+			if answered == nil {
+				t.Fatal("the daemon's failure reached the client as a success")
+			}
+			want := test.refused
+			if want == "" {
+				want = "Prerequisite check failed: " + answered.Error()
+			}
+
+			dashboard := wzNewDashboard(config(), core.NewStateState())
+			readyOpenNewWizard(dashboard)
+			for range 3 {
+				readyKey(dashboard, key(tea.KeyEnter))
+			}
+			if check, ok := dashboard.TakePrerequisiteCheck(); !ok || !isPreflightCreateSession(check) {
+				t.Fatalf("the review did not ask for its creation check: %s", wzDebug(check))
+			}
+			dashboard.ApplyRemoteSessionPreflight(dashboard.SessionPreflightGeneration(), nil, answered)
+			terminal := newWizardsTerminal(200, 30)
+			terminal.draw(dashboard)
+			review := wzModalText(terminal.lines(), "New session")
+			wzContains(t, review, want)
+			if strings.Count(review, "Prerequisite check failed") > 1 || (test.refused != "" && strings.Contains(review, "Prerequisite check failed")) {
+				t.Errorf("daemon answer %q: review says\n%s", answered.Error(), review)
+			}
+			if launch, _ := newWizard(dashboard).LaunchError(); launch != want {
+				t.Errorf("daemon answer %q: launch screen %q, want %q", answered.Error(), launch, want)
+			}
+		})
 	}
 }
 
@@ -3064,6 +3124,31 @@ func rawConversionPreview() core.RawConversionPreview {
 		UntrackedBytes:       2_621_440,
 		HostCheckoutRetained: true,
 	}
+}
+
+// wzModalText is the body of the modal whose title contains title, its rows
+// joined and their whitespace runs collapsed to single spaces, so a sentence
+// the modal wraps reads as one.
+func wzModalText(lines []string, title string) string {
+	var body []string
+	left, right := -1, -1
+	for _, line := range lines {
+		cells := []rune(line)
+		if left < 0 {
+			at := strings.Index(line, title)
+			if at < 0 {
+				continue
+			}
+			left = len([]rune(line[:strings.LastIndex(line[:at], "╭")]))
+			right = left + slices.Index(cells[left:], '╮')
+			continue
+		}
+		if right >= len(cells) || cells[left] == '╰' {
+			break
+		}
+		body = append(body, string(cells[left+1:right]))
+	}
+	return wzSpacedText(body)
 }
 
 // wzSpacedText is the lines joined and their whitespace runs collapsed to

@@ -1079,7 +1079,7 @@ func renderReviewWizard(frame *chat.Frame, area uv.Rectangle, dashboard *Dashboa
 		lines = append(lines, blank, chat.StyledLine(l10n.T("Checking prerequisites…"), mutedForeground))
 	case view.remotePreflightError != nil:
 		lines = append(lines, blank)
-		lines = append(lines, dialogsMessageLines(l10n.F("Prerequisite check failed: %s", *view.remotePreflightError), errorStyle)...)
+		lines = append(lines, dialogsMessageLines(*view.remotePreflightError, errorStyle)...)
 	case view.remoteRepositories != nil:
 		plan := l10n.T("Network clone plan:")
 		if view.localChangesExcluded {

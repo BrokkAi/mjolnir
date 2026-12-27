@@ -778,7 +778,7 @@ func (wizard *NewWizard) applyRemotePreflight(repositories []RemoteRepositoryPre
 	wizard.remotePreflightInFlight = false
 	if err != nil {
 		wizard.remoteRepositories = nil
-		failure := err.Error()
+		failure := prerequisiteFailure(err)
 		wizard.remotePreflightError = &failure
 	} else {
 		checked := repositories
@@ -786,4 +786,14 @@ func (wizard *NewWizard) applyRemotePreflight(repositories []RemoteRepositoryPre
 		wizard.remotePreflightError = nil
 	}
 	wizard.form.Focus(WizardControlSubmit)
+}
+
+// prerequisiteFailure is what the new-session wizard says about a check
+// before the launch that err ended: the daemon's refusal as it wrote it,
+// which tells the person what to change, or the check that failed.
+func prerequisiteFailure(err error) string {
+	if refusal, refused := client.RefusalText(err); refused {
+		return refusal
+	}
+	return l10n.F("Prerequisite check failed: %s", err.Error())
 }
