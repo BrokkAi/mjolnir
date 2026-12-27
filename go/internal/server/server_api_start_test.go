@@ -894,6 +894,8 @@ func TestDirectoryStartRefusesOnlyADirectoryTheCallerCanChange(t *testing.T) {
 		{"no remote", directory("unpublished", []string{"init", "--quiet"})},
 		{"local remote", directory("mirror", []string{"init", "--quiet"}, []string{"remote", "add", "origin", filepath.Join(root, "upstream.git")})},
 		{"bare repository", directory("bare.git", []string{"init", "--quiet", "--bare"}, []string{"remote", "add", "origin", "https://github.com/o/bare.git"})},
+		{"remote URL with a space", directory("spaced", []string{"init", "--quiet"}, []string{"remote", "add", "origin", "../upstream copy.git"})},
+		{"empty remote URL", directory("emptied", []string{"init", "--quiet"}, []string{"config", "remote.origin.url", ""})},
 	} {
 		if response := start(refused.directory); response.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400: %s", refused.name, response.Code, response.Body.String())
