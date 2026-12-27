@@ -368,21 +368,21 @@ const (
 
 // compareSSHPlaces compares where two SSH connections reach: the host, the
 // login user and the port. It reads only plain settings and does not try to
-// copy ssh's own reading, which depends on ~/.ssh/config. The same
-// settings are one place however ssh reads them. Otherwise the arguments
-// this does not read must be the same on both sides, and then the user and
-// port decide. Routing acts only on sshPlaceSame; removing a checkout or a
-// machine needs sshPlaceDifferent.
+// copy ssh's own reading, which depends on ~/.ssh/config. Settings that
+// differ only in options that say how to connect are one place, whatever
+// the other arguments mean. Otherwise every argument must be read, the
+// arguments not read as a user or port must be the same on both sides, and
+// then the user and port decide. Routing acts only on sshPlaceSame;
+// removing a checkout or a machine needs sshPlaceDifferent.
 func compareSSHPlaces(a, b SshConnection) sshPlaceMatch {
 	if a.Host != b.Host {
 		return sshPlaceDifferent
 	}
-	if equalStringPtr(a.User, b.User) && slices.Equal(a.ExtraArgs, b.ExtraArgs) {
+	placeA, placeB := readSSHPlace(a), readSSHPlace(b)
+	if equalStringPtr(a.User, b.User) && slices.Equal(placeA.where, placeB.where) {
 		return sshPlaceSame
 	}
-	placeA, readA := readSSHPlace(a)
-	placeB, readB := readSSHPlace(b)
-	if !readA || !readB || !slices.Equal(placeA.other, placeB.other) {
+	if !placeA.read || !placeB.read || !slices.Equal(placeA.other, placeB.other) {
 		return sshPlaceUnknown
 	}
 	user, port := compareSSHValues(placeA.user, placeB.user), compareSSHValues(placeA.port, placeB.port)
@@ -411,12 +411,18 @@ func compareSSHValues(a, b string) sshPlaceMatch {
 // sshPlace is what a connection's settings plainly say about where ssh
 // connects.
 type sshPlace struct {
+	// where is every argument, as written and in order, except flags
+	// without an operand, -i and the -o options in sshAccessOptions, which
+	// only say how to connect.
+	where []string
+	// read reports that every argument was read: where each flag's operand
+	// is, and every user and port value.
+	read bool
 	// user and port are the first values -l, -p, -o User= and -o Port=
 	// give, ssh's precedence, or "". The user falls back to the
 	// destination's user@.
 	user, port string
-	// other is every argument that is not read here and is not one of the
-	// options that only say how to connect (sshAccessOptions), in order.
+	// other is where without the user and port options.
 	other []string
 }
 
@@ -442,68 +448,71 @@ var sshAccessOptions = []string{
 
 // readSSHPlace reads a connection's arguments one at a time as ssh's getopt
 // does: flags without an operand, alone or leading a cluster; -i; -l and
-// -p; and -o lines spelled `Keyword=value` or `Keyword value`. Any other
-// flag and its operand are kept in other. It returns false when it cannot
-// tell which argument is which: a word that is not a flag, an unknown flag,
-// a missing operand, or an -o line, user or port in another spelling.
-func readSSHPlace(ssh SshConnection) (sshPlace, bool) {
-	var place sshPlace
+// -p; and -o lines spelled `Keyword=value` or `Keyword value`. A user, port
+// or -o line in another spelling is kept as written but not read. When it
+// cannot tell which argument is which (a word that is not a flag, an
+// unknown flag, a missing operand), it keeps the rest as written and stops.
+func readSSHPlace(ssh SshConnection) sshPlace {
+	place := sshPlace{read: true}
 	args := ssh.ExtraArgs
 	for index := 0; index < len(args); index++ {
 		first, arg := index, args[index]
-		if len(arg) < 2 || arg[0] != '-' {
-			return sshPlace{}, false
+		rest := ""
+		if len(arg) >= 2 && arg[0] == '-' {
+			// Flags without an operand may lead a cluster (-4p2222).
+			if rest = strings.TrimLeft(arg[1:], sshFlagsWithoutOperand); rest == "" {
+				continue
+			}
 		}
-		// Flags without an operand may lead a cluster (-4p2222).
-		rest := strings.TrimLeft(arg[1:], sshFlagsWithoutOperand)
-		if rest == "" {
-			continue
+		if rest == "" || strings.IndexByte(sshFlagsWithOperand, rest[0]) < 0 || rest[1:] == "" && index+1 == len(args) {
+			place.where = append(place.where, args[first:]...)
+			place.read = false
+			break
 		}
 		flag, operand := rest[0], rest[1:]
-		if strings.IndexByte(sshFlagsWithOperand, flag) < 0 {
-			return sshPlace{}, false
-		}
 		if operand == "" {
-			if index+1 == len(args) {
-				return sshPlace{}, false
-			}
 			index++
 			operand = args[index]
 		}
+		unit := args[first : index+1]
 		keyword, value := string(flag), operand
 		if flag == 'o' {
 			at := strings.IndexAny(operand, "= ")
 			if at <= 0 || strings.Trim(operand[:at], "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") != "" {
-				return sshPlace{}, false
+				keyword = ""
+			} else {
+				keyword, value = strings.ToLower(operand[:at]), operand[at+1:]
 			}
-			keyword, value = strings.ToLower(operand[:at]), operand[at+1:]
 		}
+		if keyword == "i" || slices.Contains(sshAccessOptions, keyword) && !strings.ContainsAny(value, "\r\n") {
+			continue
+		}
+		place.where = append(place.where, unit...)
 		switch {
-		case keyword == "i" || slices.Contains(sshAccessOptions, keyword):
 		case keyword == "l" || keyword == "user":
 			// ssh splits an -o line into words, but takes -l as written.
 			if value == "" || keyword == "user" && !plainSSHWord(value) {
-				return sshPlace{}, false
-			}
-			if place.user == "" {
+				place.read = false
+			} else if place.user == "" {
 				place.user = value
 			}
 		case keyword == "p" || keyword == "port":
 			port, err := strconv.ParseUint(value, 10, 16)
 			if err != nil || port == 0 {
-				return sshPlace{}, false
-			}
-			if place.port == "" {
+				place.read = false
+			} else if place.port == "" {
 				place.port = strconv.FormatUint(port, 10)
 			}
+		case keyword == "":
+			place.read = false
 		default:
-			place.other = append(place.other, args[first:index+1]...)
+			place.other = append(place.other, unit...)
 		}
 	}
 	if place.user == "" && ssh.User != nil {
 		place.user = *ssh.User
 	}
-	return place, true
+	return place
 }
 
 // plainSSHWord is whether ssh uses a user name or port exactly as written:

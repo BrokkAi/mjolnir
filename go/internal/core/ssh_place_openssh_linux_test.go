@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -40,6 +41,10 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 		{"-l", "alice", "-p", "2222"}, {"-o", "User=alice", "-p2222"},
 		{"-vvv4p2222"}, {"-vl", "alice"}, {"-o", "ForwardX11=no"}, {"-o", "ForwardX11=no", "-p", "2222"},
 		{"-o", "HostName=elsewhere"}, {"-o", "HostName=elsewhere", "-p", "2222"},
+		// A value this does not read shadows a later one, as ssh keeps the
+		// first value it sees.
+		{"-o", `Port="2222"`, "-p", "22"}, {"-o", `Port="2222"`, "-p", "2200"}, {"-p", "22", "-o", `Port="2222"`},
+		{"-o", `"User" bob`}, {"-o", `"User" bob`, "-l", "alice"}, {"-o", "IdentityFile=k\nPort=2222"},
 		{"-J", "bastion"}, {"-J", "bastion", "-p", "2222"}, {"-F", "/dev/null"},
 		{"-p", "2222", "elsewhere"}, {"elsewhere"}, {"--", "elsewhere"}, {"-Z", "-p", "2222"},
 	}
@@ -128,6 +133,34 @@ func TestSSHArgumentPlacesAgreeWithOpenSSH(t *testing.T) {
 	for _, destination := range []string{"dest", "alice@dest", "al@corp@dest"} {
 		for _, args := range spellings {
 			all = append(all, spelling{destination, args})
+		}
+	}
+	// A key or keepalive that changes beside any other arguments follows
+	// the machine, whether or not those arguments are read: each spelling
+	// with one key is the same place as with another, with a keepalive,
+	// or with Mjolnir's appended options. Only arguments whose structure
+	// cannot be read (a word ssh takes as the host, an unknown flag) hide
+	// the options after them.
+	k1, k2 := "k1", "k2"
+	for _, args := range spellings {
+		with := func(extra ...string) []string { return append(slices.Clone(args), extra...) }
+		variants := []spelling{
+			{"dest", with("-i", k1)}, {"dest", with("-i", k2)},
+			{"dest", with("-o", "ServerAliveInterval=30", "-i", k2)},
+			{"dest", SSHArgsWithIdentity(args, &k1)}, {"dest", SSHArgsWithIdentity(args, &k2)},
+		}
+		all = append(all, variants...)
+		if resolve(spelling{"dest", args}) == refused || slices.ContainsFunc(args, func(arg string) bool {
+			return arg == "--" || arg == "elsewhere" || arg == "-Z"
+		}) {
+			continue
+		}
+		for _, a := range variants {
+			for _, b := range variants {
+				if !location(a).SameLocation(location(b)) {
+					t.Errorf("routing reads %q and %q as different places", a.args, b.args)
+				}
+			}
 		}
 	}
 	for i, a := range all {
