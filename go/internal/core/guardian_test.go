@@ -132,10 +132,10 @@ func TestGuardianProjectInstructionsFollowTheNearestGitRootAndOverrides(t *testi
 		want := strings.ReplaceAll("--- AGENTS.md ---\ngeneral instructions\n\n"+
 			"--- child/AGENTS.override.md ---\nspecific instructions\n\n"+
 			"--- child/leaf/AGENTS.md ---\nleaf instructions", "/", string(filepath.Separator))
-		if got, ok := CollectProjectInstructions(cwd); !ok || got != want {
+		if got, ok, _ := CollectProjectInstructions(t.Context(), cwd); !ok || got != want {
 			t.Fatalf("instructions %q", got)
 		}
-		if got, ok := CollectProjectInstructions(filepath.Join(cwd, "missing")); ok {
+		if got, ok, _ := CollectProjectInstructions(t.Context(), filepath.Join(cwd, "missing")); ok {
 			t.Fatalf("missing directory has instructions %q", got)
 		}
 	}
@@ -149,7 +149,7 @@ func TestGuardianProjectInstructionsFitTheByteLimitWithTheUTF8TruncationMarker(t
 	if err := os.WriteFile(filepath.Join(repo, "AGENTS.md"), []byte(strings.Repeat("🦀", 10_000)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	instructions, ok := CollectProjectInstructions(repo)
+	instructions, ok, _ := CollectProjectInstructions(t.Context(), repo)
 	if !ok {
 		t.Fatal("no instructions")
 	}
@@ -747,10 +747,10 @@ func TestGuardianProjectInstructionsStopAtTheLinkedWorktreeButNotTheBareDotGitPa
 			t.Fatal(err)
 		}
 	}
-	if got, ok := CollectProjectInstructions(sub); !ok || !strings.Contains(got, "outer") {
+	if got, ok, _ := CollectProjectInstructions(t.Context(), sub); !ok || !strings.Contains(got, "outer") {
 		t.Errorf("missing outer instructions under bare repository: %q", got)
 	}
-	if got, ok := CollectProjectInstructions(filepath.Join(root, "feat")); !ok || got != "--- AGENTS.md ---\nlinked" {
+	if got, ok, _ := CollectProjectInstructions(t.Context(), filepath.Join(root, "feat")); !ok || got != "--- AGENTS.md ---\nlinked" {
 		t.Errorf("expected only linked worktree instructions, got %q", got)
 	}
 }

@@ -126,7 +126,8 @@ func (args *imageArgs) bind(cmd *cobra.Command, run func() error) {
 
 // collectImageRecipe is the repository root that contains path (the current
 // directory when none is given) and the recipe files found at its root.
-func collectImageRecipe(path *string) (string, map[string]string, error) {
+// Ending ctx stops the search.
+func collectImageRecipe(ctx context.Context, path *string) (string, map[string]string, error) {
 	// Rust evaluates the current directory even when a path is given.
 	current, err := os.Getwd()
 	if err != nil {
@@ -142,7 +143,11 @@ func collectImageRecipe(path *string) (string, map[string]string, error) {
 	}
 	root := ""
 	for ancestor := resolved; ; ancestor = filepath.Dir(ancestor) {
-		if top, err := core.IsCheckoutTop(ancestor); err == nil && top {
+		top, err := core.IsCheckoutTop(ctx, ancestor)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return "", nil, l10n.Errorf("resolve recipe path: %w", ctxErr)
+		}
+		if err == nil && top {
 			root = ancestor
 			break
 		}
@@ -191,7 +196,7 @@ func runImage(ctx context.Context, args imageArgs) error {
 		err   error
 	}
 	recipe, err := core.SpawnBlocking(func() collected {
-		root, files, err := collectImageRecipe(path)
+		root, files, err := collectImageRecipe(ctx, path)
 		return collected{path: root, files: files, err: err}
 	}).Join(ctx)
 	if err != nil {

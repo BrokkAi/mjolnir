@@ -86,7 +86,7 @@ func TestImageRecipeUsesTheLinkedWorktreeButNotTheBareDotGitParent(t *testing.T)
 		t.Fatal(err)
 	}
 
-	if got, _, err := collectImageRecipe(&sub); err == nil || !strings.Contains(err.Error(), "--path must be inside a repository") {
+	if got, _, err := collectImageRecipe(t.Context(), &sub); err == nil || !strings.Contains(err.Error(), "--path must be inside a repository") {
 		t.Errorf("expected outside repository error, got root %q and error %v", got, err)
 	}
 	feat := filepath.Join(root, "feat")
@@ -101,7 +101,7 @@ func TestImageRecipeUsesTheLinkedWorktreeButNotTheBareDotGitParent(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, files, err := collectImageRecipe(&nested); err != nil || got != want || files[".nvmrc"] != "24\n" {
+	if got, files, err := collectImageRecipe(t.Context(), &nested); err != nil || got != want || files[".nvmrc"] != "24\n" {
 		t.Errorf("linked recipe: root %q files %v error %v", got, files, err)
 	}
 }

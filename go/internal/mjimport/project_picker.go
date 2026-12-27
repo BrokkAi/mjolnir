@@ -15,6 +15,7 @@
 package mjimport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -119,23 +120,17 @@ func pathText(path string) (string, error) {
 	return path, nil
 }
 
-// isRepository is whether path is the top of a checkout. The Git question
-// runs through executor, so cancellation and the discovery deadline stop it.
+// isRepository is whether path is the top of a checkout. The executor's
+// cancellation and deadline stop the Git that decides it.
 func isRepository(path string, executor core.CommandExecutor) (bool, error) {
-	top, err := core.IsCheckoutTopWith(path, func(directory string, args []string) (string, error) {
-		command := core.NewCommandSpec("git", append([]string{"-C", directory}, args...)).
-			WithPurpose("check whether a folder holds a bare Git repository")
-		output, err := executor.Execute(&command)
-		if err != nil {
-			return "", err
-		}
-		if output.Status != 0 {
-			return "", fmt.Errorf("git exited with status %d: %s", output.Status, strings.TrimSpace(string(output.Stderr)))
-		}
-		return string(output.Stdout), nil
+	var top bool
+	err := core.RunWithCommandExecutorContext(context.Background(), executor, "check whether a folder is a checkout", func(ctx context.Context) error {
+		var err error
+		top, err = core.IsCheckoutTop(ctx, path)
+		return err
 	})
-	if executor.CancellationRequested() || errors.Is(err, core.ErrOperationCancelled) {
-		return false, discoveryCancelled()
+	if err := checkCancelled(executor); err != nil {
+		return false, err
 	}
 	if err != nil {
 		return false, directoryError(err)

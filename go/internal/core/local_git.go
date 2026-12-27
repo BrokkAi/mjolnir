@@ -594,7 +594,17 @@ func MainWorktreeRoot(root string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("canonicalize common Git directory %s: %w", common, err)
 	}
-	main, err := MainWorkingTree(directory, canonicalCommon, runLocalGit)
+	main, err := MainWorkingTree(directory, canonicalCommon, func(directory string, args []string) (string, error) {
+		command := exec.Command("git", append([]string{"-C", directory}, args...)...)
+		output, err := RunWithInput(command, nil)
+		if err != nil {
+			return "", err
+		}
+		if !output.Status.Success() {
+			return "", errors.New(strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+		}
+		return decodeUTF8(output.Stdout, "decode Git output")
+	})
 	if err != nil {
 		return "", err
 	}
@@ -602,19 +612,6 @@ func MainWorktreeRoot(root string) (string, error) {
 		return root, nil
 	}
 	return main, nil
-}
-
-// runLocalGit runs Git in directory and returns its standard output.
-func runLocalGit(directory string, args []string) (string, error) {
-	command := exec.Command("git", append([]string{"-C", directory}, args...)...)
-	output, err := RunWithInput(command, nil)
-	if err != nil {
-		return "", err
-	}
-	if !output.Status.Success() {
-		return "", errors.New(strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
-	}
-	return decodeUTF8(output.Stdout, "decode Git output")
 }
 
 // IsCheckoutTop is whether directory on this computer is the top of a
@@ -625,16 +622,12 @@ func runLocalGit(directory string, args []string) (string, error) {
 // --bare <url> .git` keeps worktrees side by side, and the directory around
 // it is then an ordinary folder, like the one around a bare `app.git`. When
 // Git cannot answer, the entry still marks a checkout, as an empty `.git`
-// made to end such a search does.
-func IsCheckoutTop(directory string) (bool, error) {
-	return IsCheckoutTopWith(directory, runLocalGit)
-}
-
-// IsCheckoutTopWith is IsCheckoutTop with git running Git in a directory on
-// this computer, such as through a caller's cancellable executor. A
-// cancelled or expired Git run is returned, not taken as Git failing to
-// answer.
-func IsCheckoutTopWith(directory string, git func(directory string, args []string) (string, error)) (bool, error) {
+// made to end such a search does. Ending ctx stops Git and returns ctx's
+// error.
+func IsCheckoutTop(ctx context.Context, directory string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	info, err := os.Stat(filepath.Join(directory, ".git"))
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
@@ -645,9 +638,25 @@ func IsCheckoutTopWith(directory string, git func(directory string, args []strin
 	if !info.IsDir() {
 		return info.Mode().IsRegular(), nil
 	}
-	bare, err := gitDirectoryIsBare(directory, ".git", git)
-	if errors.Is(err, ErrOperationCancelled) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return false, err
+	bare, err := gitDirectoryIsBare(directory, ".git", func(directory string, args []string) (string, error) {
+		command := exec.Command("git", append([]string{"-C", directory}, args...)...)
+		// The question is about this `.git` alone: an inherited work tree
+		// or common directory would answer for another repository.
+		command.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
+			name, _, _ := strings.Cut(entry, "=")
+			return slices.Contains([]string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"}, strings.ToUpper(name))
+		})
+		output, err := Capture(ctx, command)
+		if err != nil {
+			return "", err
+		}
+		if !output.Status.Success() {
+			return "", errors.New(strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+		}
+		return decodeUTF8(output.Stdout, "decode Git output")
+	})
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, ctxErr
 	}
 	if err != nil {
 		slog.Debug("Keeping a .git directory as a checkout marker", "directory", directory, "error", err)
