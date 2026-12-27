@@ -101,28 +101,25 @@ func SSHHostStorageCommand(ssh *core.SshTarget, storagePaths []string) core.Comm
 	return core.SSHCommand(core.SshTrafficClassControl, ssh, words).WithPurpose("measure deployment host free space")
 }
 
-// SSHNitroHostCapacityCommand is SSHHostCapacityCommand for a host that runs
-// Nitro sandboxes: the same sample, then the engine's report appended as one
-// `microvm.info=<json>` line.
+// SSHNitroHostCapacityCommand is SSHHostCapacityCommand for a host with
+// Nitro sandbox targets: the same sample, then the sandbox memory pool from
+// the Nitro Enclaves driver as `memory.pool.total=` and `memory.pool.free=`
+// lines, in bytes.
 //
-// Sandbox memory comes from the pool reserved at boot, not from what the
-// host has free, so the pool is the sandboxes' budget for admission. The
-// engine lives in the home of the login that runs the sandboxes; through
-// another login this reports physical memory alone. The engine
-// is optional here: before the first session installs it, this reports the
-// host's own totals, and the next sample after that corrects them. A probe
-// that required the engine would refuse the very launch that installs it.
-// Only an absent engine is optional: an installed engine that cannot report
+// Sandbox memory comes from the pool reserved at boot, so the pool is the
+// sandboxes' budget for admission. The driver's counters are host-wide and
+// readable by every user, so every login reports the same pool, whatever it
+// runs and whether or not the engine is installed. A host without the driver
+// reports physical memory alone; a driver whose counters cannot be read
 // fails the sample, rather than passing physical memory off as the pool.
 func SSHNitroHostCapacityCommand(ssh *core.SshTarget) core.CommandSpec {
 	command := SSHHostCapacityCommand(ssh)
-	engine := core.EngineShellWords(core.MicrovmEngine)
 	if len(command.Args) == 0 {
 		panic("an SSH command ends with the remote command line")
 	}
 	last := len(command.Args) - 1
-	command.Args[last] = fmt.Sprintf(`%s && if [ -e "$HOME/%s" ]; then info=$(%s info --format json) || exit 1; printf 'microvm.info=%%s\n' "$(printf '%%s' "$info" | tr -d '\n')"; fi`,
-		command.Args[last], core.MicrovmEngineWorker, engine)
+	command.Args[last] = fmt.Sprintf(`%[1]s && if [ -d %[2]s ]; then total=$(cat %[2]s/mem_pool/total) && free=$(cat %[2]s/mem_pool/free) || exit 1; printf 'memory.pool.total=%%s\nmemory.pool.free=%%s\n' "$total" "$free"; fi`,
+		command.Args[last], core.NitroEnclavesSysfs)
 	return command
 }
 
@@ -220,13 +217,23 @@ func ParseHostCapacity(output []byte) (core.DeploymentCapacityUsage, error) {
 	if err != nil {
 		return core.DeploymentCapacityUsage{}, err
 	}
-	info, memoryPool := values["microvm.info"]
+	_, hasPoolTotal := values["memory.pool.total"]
+	_, hasPoolFree := values["memory.pool.free"]
+	memoryPool := hasPoolTotal || hasPoolFree
 	var physicalMemory *core.HostMemoryUsage
 	if memoryPool {
 		physicalMemory = &core.HostMemoryUsage{UsedBytes: used, TotalBytes: total}
-		if used, total, err = nitroPoolMemory(info); err != nil {
+		if total, err = parseRequiredU64(values, "memory.pool.total"); err != nil {
 			return core.DeploymentCapacityUsage{}, err
 		}
+		free, err := parseRequiredU64(values, "memory.pool.free")
+		if err != nil {
+			return core.DeploymentCapacityUsage{}, err
+		}
+		if free > total {
+			return core.DeploymentCapacityUsage{}, errors.New("capacity probe reported more free sandbox pool memory than the pool holds")
+		}
+		used = total - free
 	}
 	var instanceType *string
 	if value, ok := values["ec2.instance_type"]; ok && value != "" {

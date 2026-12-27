@@ -1022,7 +1022,7 @@ func (c HostCapacityConnection) sameSource(other HostCapacityConnection) bool {
 type HostCapacityIdentity struct {
 	Connections []HostCapacityConnection
 	// NitroTargetIDs are the host's targets that run Nitro sandboxes, sorted.
-	// A host with any samples the Nitro engine's pool through every
+	// A host with any reads the Nitro sandbox pool through every
 	// connection, besides its physical memory.
 	NitroTargetIDs []string
 	// NitroPool is whether the Nitro pool is the host's only memory budget:
@@ -1051,8 +1051,7 @@ func (i HostCapacityIdentity) Equal(other HostCapacityIdentity) bool {
 		slices.Equal(i.LocalTemplatePaths, other.LocalTemplatePaths)
 }
 
-// SamplesNitroPool is whether the host's probes ask the Nitro engine for its
-// pool.
+// SamplesNitroPool is whether the host's probes read the Nitro sandbox pool.
 func (i *HostCapacityIdentity) SamplesNitroPool() bool {
 	return i != nil && len(i.NitroTargetIDs) > 0
 }
@@ -4452,6 +4451,12 @@ type ImageHost struct {
 // output formats that Mjolnir drives over SSH, so most call sites treat it
 // like `podman`.
 const MicrovmEngine = "microvm"
+
+// NitroEnclavesSysfs is the Nitro Enclaves driver's sysfs directory. Its
+// mem_pool/total and mem_pool/free hold the sandbox memory pool in decimal
+// bytes, readable by every user (mode 0444); the engine admits launches
+// against them and the capacity probe reports them.
+const NitroEnclavesSysfs = "/sys/class/misc/nitro_enclaves"
 
 // MicrovmEngineWorker is where the host engine's worker binary lives on an
 // SSH host, relative to the login home. The daemon installs it there before

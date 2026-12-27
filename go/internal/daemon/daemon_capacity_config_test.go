@@ -389,7 +389,7 @@ func TestReservationsStayOnTheirHostWhileItsTargetsChange(t *testing.T) {
 
 // A host keeps its capacity ID when its SSH routing or runtime changes. Its
 // reading then describes another machine or another kind of memory (a Nitro
-// host also asks the engine for its pool), so no
+// host also reads the sandbox pool), so no
 // surface may show it, before the feed catches up or after. A change that
 // leaves both alone keeps the reading and its history.
 func TestCapacityReadingsEndWithTheConnectionAndMemoryTheyMeasured(t *testing.T) {

@@ -685,9 +685,11 @@ func TestNitroHostWithOnlyADisabledSiblingSamplesItsSandboxPool(t *testing.T) {
 		},
 	}
 	config.DisabledTargets = map[string]struct{}{"nitro-raw": {}}
-	// samplesPool also reports whether the probe measures the bare
-	// sibling's own directories (#2949).
-	samplesPool := func(config core.Config) (pool bool, siblingPaths bool) {
+	// poolAlone is whether the pool is the host's only memory budget. It
+	// also reports whether the probe measures the bare sibling's own
+	// directories (#2949). The probe reads the pool either way, because the
+	// host's sandboxes are admitted against it.
+	poolAlone := func(config core.Config) (pool bool, siblingPaths bool) {
 		controller := Controller{Config: config, State: core.NewStateState()}
 		capacityTargets := controller.DeploymentCapacityTargets()
 		if len(capacityTargets) != 1 {
@@ -700,18 +702,20 @@ func TestNitroHostWithOnlyADisabledSiblingSamplesItsSandboxPool(t *testing.T) {
 		if len(host.Probes) != 1 {
 			t.Fatalf("one probe expected: %+v", host.Probes)
 		}
-		probe := host.Probes[0]
+		if probe := host.Probes[0]; !strings.Contains(probe.Args[len(probe.Args)-1], "memory.pool.total=") {
+			t.Fatalf("the probe of a Nitro host does not read its pool: %v", probe.Args)
+		}
 		paths := host.StableIdentity.Connections[0].Paths
-		return strings.Contains(probe.Args[len(probe.Args)-1], "microvm.info="),
+		return host.StableIdentity.NitroPool,
 			slices.Contains(paths, core.RemoteWorkersDirectory) || slices.Contains(paths, ".local/share/mjolnir/workspaces")
 	}
-	if pool, siblingPaths := samplesPool(config); !pool || siblingPaths {
-		t.Fatalf("a Nitro host with only a disabled sibling samples its pool (%v) and not the sibling's directories (%v)", pool, siblingPaths)
+	if pool, siblingPaths := poolAlone(config); !pool || siblingPaths {
+		t.Fatalf("a Nitro host with only a disabled sibling has the pool as its only budget (%v) and does not measure the sibling's directories (%v)", pool, siblingPaths)
 	}
 	// An enabled bare sibling runs sessions on the host's own memory.
 	config.DisabledTargets = map[string]struct{}{}
-	if pool, siblingPaths := samplesPool(config); pool || !siblingPaths {
-		t.Fatalf("an enabled bare sibling samples the host's own memory (%v) and its directories (%v)", !pool, siblingPaths)
+	if pool, siblingPaths := poolAlone(config); pool || !siblingPaths {
+		t.Fatalf("an enabled bare sibling keeps the host's own memory as a budget (%v) and measures its directories (%v)", !pool, siblingPaths)
 	}
 }
 

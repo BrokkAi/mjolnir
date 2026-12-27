@@ -151,15 +151,14 @@ func TestALiveRouteOfAHostTwoCapacityEntriesShareIsProbedOnce(t *testing.T) {
 	}
 }
 
-// A host with a Nitro target asks the engine for its pool through every login,
+// A host with a Nitro target reads the sandbox pool through every login,
 // besides reporting physical memory, because the sandboxes are admitted against
-// the pool and its other containers against physical memory. The poller takes
-// the first login that answers, so the login that runs the sandboxes comes
-// first, whichever way the targets are named. The pool is the host's only
+// the pool and its other containers against physical memory. Every login runs
+// the same probe, whichever way the targets are named. The pool is the host's only
 // budget (StableIdentity.NitroPool) when nothing else draws on its memory: a
 // disabled sibling with no live session draws on none. A host with no Nitro
 // target has no pool to ask for.
-func TestAHostWithANitroTargetAsksTheEngineForItsPoolThroughEveryLogin(t *testing.T) {
+func TestAHostWithANitroTargetReadsItsPoolThroughEveryLogin(t *testing.T) {
 	connection := func(user string) core.SshConnection {
 		return core.SshConnection{Host: "shared.test", User: &user}
 	}
@@ -212,12 +211,9 @@ func TestAHostWithANitroTargetAsksTheEngineForItsPoolThroughEveryLogin(t *testin
 				}
 				host := hosts[index]
 				for _, probe := range host.Probes {
-					if pool := strings.Contains(probe.Args[len(probe.Args)-1], "microvm.info="); pool != !test.noNitro {
-						t.Errorf("%s asks the engine for the pool: %t, want %t", *probe.SSHDestination, pool, !test.noNitro)
+					if pool := strings.Contains(probe.Args[len(probe.Args)-1], "memory.pool.total="); pool != !test.noNitro {
+						t.Errorf("%s reads the pool: %t, want %t", *probe.SSHDestination, pool, !test.noNitro)
 					}
-				}
-				if first := *host.Probes[0].SSHDestination; !test.noNitro && !strings.HasPrefix(first, "alice@") {
-					t.Errorf("the first probe goes through %s, not the login that runs the sandboxes", first)
 				}
 				if host.StableIdentity.NitroPool != test.wantPoolIsAlone {
 					t.Errorf("the pool is the host's only budget: %t, want %t", host.StableIdentity.NitroPool, test.wantPoolIsAlone)

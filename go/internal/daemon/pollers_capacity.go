@@ -983,12 +983,9 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 		// order: the first connection that answers gives the reading, so a
 		// later one waits for those before it to fail. One that hangs fails
 		// when the probe's deadline stops it, and the connections after it
-		// that answered by then still count. On a host with Nitro targets an
-		// answer without the engine's pool (a login with no engine, or one
-		// that runs another runtime) is kept only until a later connection
-		// reports the pool, and gives the reading when none does. Once the
-		// reading is known, the connections still being asked are stopped,
-		// and every one is awaited before this returns.
+		// that answered by then still count. Once the reading is known, the
+		// connections still being asked are stopped, and every one is
+		// awaited before this returns.
 		ctx, stop := context.WithCancel(ctx)
 		asked := make([]*core.JoinHandle[probeResult[core.CommandOutput]], len(target.Probes))
 		for index := range target.Probes {
@@ -1017,9 +1014,7 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 		}
 		// A panic while reading an answer still leaves nothing running.
 		defer func() { _ = finish() }()
-		wantsPool := target.StableIdentity.SamplesNitroPool()
 		var lastError error
-		var withoutPool *core.DeploymentCapacityUsage
 		for _, connection := range asked {
 			answer, err := connection.Join(context.Background())
 			if err != nil {
@@ -1030,12 +1025,6 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 				continue
 			}
 			usage, err := targets.ParseHostCapacity(answer.value.Stdout)
-			if err == nil && wantsPool && !usage.MemoryPool {
-				if withoutPool == nil {
-					withoutPool = &usage
-				}
-				continue
-			}
 			if failure := finish(); failure != nil {
 				return core.DeploymentCapacityUsage{}, false, failure
 			}
@@ -1046,9 +1035,6 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 		}
 		if failure := finish(); failure != nil {
 			return core.DeploymentCapacityUsage{}, false, failure
-		}
-		if withoutPool != nil {
-			return *withoutPool, true, nil
 		}
 		if lastError == nil && target.ProbeError != nil {
 			lastError = fmt.Errorf("capacity probe is unavailable: %s", *target.ProbeError)

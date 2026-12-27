@@ -61,7 +61,7 @@ func CapacityHosts(config *core.Config, activeRecords iter.Seq[*core.SessionReco
 		identity := entry.StableIdentity
 		connectionIndex(identity, template)
 		// A host with a Nitro sandbox, on which every target that draws on
-		// memory is one, through whichever login, has the engine's pool as
+		// memory is one, through whichever login, has the sandbox pool as
 		// its only memory budget. A host shared with other runtimes keeps
 		// its physical memory as their budget, because their sessions draw
 		// on all of it, and its sandboxes must fit both.
@@ -514,11 +514,6 @@ func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, confi
 		}
 	}
 	host.StableIdentity.StorageConnections = []string{}
-	// The poller takes the first connection that answers, in this order, so
-	// the logins that run Nitro sandboxes come first: only they can ask the
-	// engine for its pool. Another login answers for the host only when
-	// none of them does, and then without the pool.
-	var nitroProbes, otherProbes []core.CommandSpec
 	for position := range connections {
 		connection := &connections[position]
 		connection.Paths = sortedDedup(connection.Paths)
@@ -529,19 +524,12 @@ func addSSHHostConnections(host *core.DeploymentCapacityTarget, index int, confi
 		}
 		switch {
 		case len(host.TargetIDs) == 0:
-		case !host.StableIdentity.SamplesNitroPool():
-			otherProbes = append(otherProbes, SSHHostCapacityCommand(&connection.SSH))
-		case slices.ContainsFunc(ConnectionTargetIDs(host, config, connection.SSH), func(targetID string) bool {
-			return slices.Contains(host.StableIdentity.NitroTargetIDs, targetID)
-		}):
-			nitroProbes = append(nitroProbes, SSHNitroHostCapacityCommand(&connection.SSH))
+		case host.StableIdentity.SamplesNitroPool():
+			host.Probes = append(host.Probes, SSHNitroHostCapacityCommand(&connection.SSH))
 		default:
-			// The same probe, so that what a login reports never depends
-			// on which kind of target it was configured for.
-			otherProbes = append(otherProbes, SSHNitroHostCapacityCommand(&connection.SSH))
+			host.Probes = append(host.Probes, SSHHostCapacityCommand(&connection.SSH))
 		}
 	}
-	host.Probes = append(host.Probes, slices.Concat(nitroProbes, otherProbes)...)
 }
 
 func indexOfRoute(routes []storageRoute, ssh *core.SshTarget) int {

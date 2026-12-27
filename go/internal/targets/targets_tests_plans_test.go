@@ -1957,38 +1957,68 @@ func TestHostCapacityProbeMeasuresStorageBesideCPUAndMemory(t *testing.T) {
 		t.Fatal("a host's RAM read as a pool")
 	}
 
-	// A Nitro host appends the engine's report, and the pool replaces host
-	// RAM as the total. The engine and `sudo` are stand-ins that record
-	// nothing: the point is the line the probe adds and how it is read.
-	home := t.TempDir()
-	engine := filepath.Join(home, core.MicrovmEngineWorker)
-	mkdirAll(t, filepath.Dir(engine))
-	writeExecutable(t, engine, "#!/bin/sh\nprintf '{\\n \"engine_version\":\"2.70.0\",\"state_format\":1,\"firecracker_version\":\"1.18.0\",\"kernel_version\":\"6.18.56\",\\n \"memory_pool_total_mib\":49152,\"memory_pool_free_mib\":45054,\"slots_in_use\":1,\"slots_total\":80,\"cpus\":16}\\n'\n")
-	fakes := t.TempDir()
-	core.InstallFakeCommand(fakes, "sudo", "#!/bin/sh\nshift\nexec \"$@\"\n")
+	// A Nitro host appends the driver's pool counters, and the pool replaces
+	// host RAM as the total. The probe reads them from a stand-in for the
+	// driver's sysfs directory; the engine and `sudo` play no part.
+	sysfs := filepath.Join(t.TempDir(), "nitro_enclaves")
 	nitro := SSHNitroHostCapacityCommand(&ssh)
-	probe := core.NewCommandSpec("sh", []string{"-c", lastArg(&nitro)}).WithPurpose("test Nitro host probe")
-	probe.Env["HOME"] = home
-	probe.Env["PATH"] = fakes + ":/usr/bin:/bin"
-	output, err := core.ProcessExecutor{}.Execute(&probe)
-	if err != nil {
-		t.Fatal(err)
+	runNitro := func() core.CommandOutput {
+		t.Helper()
+		script := strings.ReplaceAll(lastArg(&nitro), core.NitroEnclavesSysfs, sysfs)
+		probe := core.NewCommandSpec("sh", []string{"-c", script}).WithPurpose("test Nitro host probe")
+		output, err := core.ProcessExecutor{}.Execute(&probe)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return output
 	}
-	if output.Status != 0 {
+	// No driver: physical memory alone.
+	if output := runNitro(); output.Status != 0 {
 		t.Fatalf("%d: %s", output.Status, output.Stderr)
+	} else if usage, err := ParseHostCapacity(output.Stdout); err != nil || usage.MemoryPool || usage.MemoryTotalBytes == 0 {
+		t.Fatalf("a host without the driver: %+v %v", usage, err)
 	}
-	usage, err = ParseHostCapacity(output.Stdout)
-	if err != nil {
-		t.Fatal(err)
+	// A driver whose counters cannot be read fails the sample.
+	mkdirAll(t, filepath.Join(sysfs, "mem_pool"))
+	writeFile(t, filepath.Join(sysfs, "mem_pool", "total"), "51539607552\n")
+	if output := runNitro(); output.Status == 0 {
+		t.Fatalf("an unreadable pool counter passed: %s", output.Stdout)
 	}
-	if !usage.MemoryPool {
-		t.Fatal("a Nitro host's pool was not read as a pool")
+	for _, test := range []struct{ total, free, wantPool string }{
+		{total: "51539607552", free: "47242543104", wantPool: "4297064448/51539607552"},
+		// A driver with no pool reserved is a pool of nothing, not
+		// physical memory.
+		{total: "0", free: "0", wantPool: "0/0"},
+	} {
+		writeFile(t, filepath.Join(sysfs, "mem_pool", "total"), test.total+"\n")
+		writeFile(t, filepath.Join(sysfs, "mem_pool", "free"), test.free+"\n")
+		output := runNitro()
+		if output.Status != 0 {
+			t.Fatalf("%d: %s", output.Status, output.Stderr)
+		}
+		usage, err := ParseHostCapacity(output.Stdout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := fmt.Sprintf("%d/%d", usage.MemoryUsedBytes, usage.MemoryTotalBytes); !usage.MemoryPool || got != test.wantPool {
+			t.Errorf("pool %s/%s read as pool=%t %s", test.total, test.free, usage.MemoryPool, got)
+		}
+		if usage.PhysicalMemory == nil || usage.PhysicalMemory.TotalBytes == 0 {
+			t.Errorf("pool %s/%s lost physical memory: %+v", test.total, test.free, usage.PhysicalMemory)
+		}
 	}
-	if usage.MemoryTotalBytes != 49152<<20 {
-		t.Fatal(usage.MemoryTotalBytes)
-	}
-	if usage.MemoryUsedBytes != 4098<<20 {
-		t.Fatal(usage.MemoryUsedBytes)
+	// A reading with half the pool, or more free than the pool holds, is
+	// malformed rather than physical memory.
+	physical := "cpu.percent=10\nmemory.current=1000\nmemory.max=4000\nlogical.cores=8\n"
+	for _, pool := range []string{
+		"memory.pool.total=4096\n",
+		"memory.pool.free=1024\n",
+		"memory.pool.total=4096\nmemory.pool.free=8192\n",
+		"memory.pool.total=lots\nmemory.pool.free=1024\n",
+	} {
+		if usage, err := ParseHostCapacity([]byte(physical + pool)); err == nil {
+			t.Errorf("%q parsed as %+v", pool, usage)
+		}
 	}
 }
 
