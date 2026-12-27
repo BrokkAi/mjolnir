@@ -5,6 +5,7 @@
 package tui
 
 import (
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -96,7 +97,7 @@ type PaneMenu struct {
 
 func (d *DashboardState) showPaneMenu(title string, entries []paneMenuEntry) {
 	form := chat.NewDialog[int]()
-	form.Declare(0, chat.ControlKindChoiceList{Len: len(entries), Selected: 0})
+	form.Declare(0, chat.ControlKindChoiceList{Len: len(entries), Identity: paneIdentity(entries), Selected: 0})
 	form.SetMenu(true)
 	form.SetListActivation(0, chat.ListActivationSingleClick)
 	form.EndFrame(0)
@@ -525,7 +526,7 @@ func renderPaneMenu(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		for index := range enabled {
 			enabled[index] = true
 		}
-		chat.ChoiceListRenderWithRows(frame, inner, items, selected, rowMap, enabled, &form.Form, 0)
+		chat.ChoiceListRenderWithRows(frame, inner, items, selected, paneIdentity(menu.entries), rowMap, enabled, &form.Form, 0)
 		form.SetMenu(true)
 		form.SetListActivation(0, chat.ListActivationDoubleClick)
 		offset := form.ListOffset(0)
@@ -546,9 +547,13 @@ func renderPaneMenu(frame *chat.Frame, area uv.Rectangle, dashboard *DashboardSt
 		for _, entry := range menu.entries {
 			enabled = append(enabled, dashboard.paneOperationEnabled(entry.operation))
 		}
-		chat.ChoiceListRenderWithRows(frame, inner, items, selected, rowMap, enabled, &form.Form, 0)
+		chat.ChoiceListRenderWithRows(frame, inner, items, selected, paneIdentity(menu.entries), rowMap, enabled, &form.Form, 0)
 		form.SetMenu(true)
 		form.SetListActivation(0, chat.ListActivationSingleClick)
 	}
 	form.EndFrame(0)
+}
+
+func paneIdentity(entries []paneMenuEntry) chat.ListIdentity {
+	return chat.ListKeysOf(entries, func(e paneMenuEntry) string { return fmt.Sprintf("%#v", e.operation) })
 }

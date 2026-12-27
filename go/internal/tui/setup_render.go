@@ -924,7 +924,7 @@ func renderSetupSearch(frame *chat.Frame, popup uv.Rectangle, inner uv.Rectangle
 				rows = append(rows, setupSearchRow(&search.entries[index], results.Dx()))
 			}
 		}
-		chat.ChoiceListRender(frame, results, rows, search.selected, &form.Form, SetupControlResults)
+		chat.ChoiceListRender(frame, results, rows, search.selected, search.identity(), &form.Form, SetupControlResults)
 	}
 	form.RenderActions(frame, footerRow, dialog.footerActions())
 	form.EndFrame(SetupControlSearch)

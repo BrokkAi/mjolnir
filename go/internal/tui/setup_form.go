@@ -255,15 +255,11 @@ func (d *SetupDialog) prepare() {
 	if search := d.search; search != nil {
 		count := len(search.matches)
 		selected := search.selected
-		query := search.input.Value()
 		actions := d.actions()
 		form := &d.form
 		form.BeginUpdate()
 		form.Declare(SetupControlSearch, chat.ControlKindTextField{})
-		form.DeclareWithEnabled(SetupControlResults, chat.ControlKindChoiceList{Len: count, Selected: selected}, count > 0)
-		// A new query is a new list, so the viewport starts at its top
-		// rather than wherever the previous results were scrolled to.
-		form.SetListIdentity(SetupControlResults, "search/"+query)
+		form.DeclareWithEnabled(SetupControlResults, chat.ControlKindChoiceList{Len: count, Identity: search.identity(), Selected: selected}, count > 0)
 		form.SetListActivation(SetupControlResults, chat.ListActivationSingleClick)
 		form.SetMenu(true)
 		for _, action := range actions {
@@ -642,4 +638,8 @@ func fieldInput(path []string, text string) EditorInput {
 		return editorInputPath(chat.PathInputFromValue(text))
 	}
 	return editorInputText(chat.TextInputFromValue(text))
+}
+
+func (s *SearchState) identity() chat.ListIdentity {
+	return chat.ListKeysOf(s.matches, func(i int) string { return fmt.Sprint(i) })
 }
