@@ -159,7 +159,7 @@ func reportDeadWorkerStartupFailure(record *workerstaging.WorkerExitRecord, host
 		if !hasTimestamp {
 			at = uint64(max(time.Now().Unix(), 0))
 		}
-		targets.ObserveNoSpaceOn(host, paths.All(), "the worker stopped: "+record.Reason, at)
+		targets.ObserveNoSpaceOn(host, paths.Login, paths.All(), "the worker stopped: "+record.Reason, at)
 	}
 	// A harness that failed to open for lack of space must not end recovery:
 	// the storage owner restarts it once space returns.

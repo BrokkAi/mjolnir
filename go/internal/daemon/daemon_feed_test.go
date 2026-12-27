@@ -949,7 +949,7 @@ func TestBrowserProjectionPublishesAPreviewWithoutOtherChangesAndRejectsStaleRes
 
 		revisions.BorrowAndUpdate()
 		// An unrelated storage publication can advance the shared cursor.
-		targets.ObserveNoSpace("concurrent-host", "disk full")
+		targets.ObserveNoSpace("concurrent-host", "", "disk full")
 		for _, stale := range []struct {
 			ordinal uint64
 			digest  string

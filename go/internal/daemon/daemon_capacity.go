@@ -1145,7 +1145,14 @@ func targetsMatchScheduleIdentity(left []core.DeploymentCapacityTarget, right []
 // Tell every surface once when a filesystem on a host becomes full.
 func announceFullHosts(state *RuntimeState, announced map[string]struct{}) {
 	full := map[string]struct{}{}
-	for _, view := range targets.Views() {
+	views := targets.Views()
+	hosts := make([]string, 0, len(views))
+	for index := range views {
+		hosts = append(hosts, views[index].Host)
+	}
+	// A host's logins are one disk to the person, so each full filesystem is
+	// announced once.
+	for _, view := range core.HostStorageViews(views, hosts) {
 		for index := range view.Filesystems {
 			filesystem := &view.Filesystems[index]
 			if filesystem.Condition != core.StorageConditionFull {

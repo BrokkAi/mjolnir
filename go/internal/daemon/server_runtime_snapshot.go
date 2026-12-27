@@ -57,16 +57,11 @@ func viewerCapacity(metadata *wiretypes.RuntimeMetadata, now uint64) []server.Vi
 	for i := range hostCapacities {
 		capacity := &hostCapacities[i]
 		reading := &capacity.Reading
-		hosts := map[string]struct{}{}
+		hosts := make([]string, 0, len(reading.Filesystems))
 		for _, filesystem := range reading.Filesystems {
-			hosts[filesystem.Host] = struct{}{}
+			hosts = append(hosts, filesystem.Host)
 		}
-		var storage []*core.TargetStorageView
-		for j := range storageViews {
-			if _, found := hosts[storageViews[j].Host]; found {
-				storage = append(storage, &storageViews[j])
-			}
-		}
+		storage := core.HostStorageViews(storageViews, hosts)
 		row := server.ViewerTargetCapacity{
 			Storage:               server.ViewerTargetStorageList(storage, reading.Kind == core.DeploymentCapacityKindAwsFleet),
 			ID:                    reading.ID,
@@ -623,7 +618,7 @@ func viewerSnapshotSelected(controllerArg *controller.Controller, workspaces []c
 		}
 		session.StorageProblem = nil
 		if record := controllerArg.State.Sessions.GetShared(session.ID); record != nil {
-			if storage, err := controllerArg.State.SessionStorage(record); err == nil {
+			if storage, err := controllerArg.State.SessionStorage(record, &controllerArg.Config); err == nil {
 				if problem, ok := storage.ProblemIn(*metadata.Storage.Get()); ok {
 					session.StorageProblem = &problem
 				}

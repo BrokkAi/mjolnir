@@ -154,12 +154,16 @@ func StoredTargets(config *core.Config) core.Config {
 // whatever its target is configured as now (core.StateState.SessionStorage,
 // which needs state's environment-owner bindings): its engine storage, worker
 // root, project directory, staged profile and recorded build cache. They are
-// measured on the host the session's locator names, on every probe of it. An
-// EC2 session, chosen by its locator, is measured by the probe of the fleet it
-// launched into. A
-// host or fleet no configured target reaches (the target was removed or now
-// points elsewhere) is measured through an entry of its own, which has no
-// targets and is not published.
+// measured on the host the session's locator names, through the login that
+// session's connection resolves to: an SSH host has one storage probe per
+// login, each reading its own home and quota, and a login only a live session
+// uses is probed through that session's connection. A session whose login
+// cannot be resolved has its absolute paths measured through every login of
+// the host, and its relative ones not at all. An EC2 session, chosen by its
+// locator, is measured by the probe of the fleet it launched into. A host or
+// fleet no configured target reaches (the target was removed or now points
+// elsewhere) is measured through an entry of its own, which has no targets and
+// is not published.
 func DeploymentCapacityTargets(config *core.Config, state *core.StateState, readLocalStoragePaths func() ([]string, error)) []core.DeploymentCapacityTarget {
 	hosts := CapacityHosts(config, state.Sessions.Values())
 	stored := StoredTargets(config)
@@ -167,7 +171,7 @@ func DeploymentCapacityTargets(config *core.Config, state *core.StateState, read
 		_, offered := stored.Targets[targetID]
 		return offered
 	}
-	live := liveSessionStorage(state)
+	live := liveSessionStorage(state, config)
 	hosts = append(hosts, live.uncoveredHosts(hosts, config)...)
 	for index := range hosts {
 		host := &hosts[index]
@@ -191,21 +195,28 @@ func DeploymentCapacityTargets(config *core.Config, state *core.StateState, read
 // runs on comes from its locator, not from those names.
 type liveStorage struct {
 	local []string
-	ssh   map[string][]string
-	// sessions are the sessions on each SSH host, by ID. The first whose
-	// recorded connection resolves reaches a host no configured target does.
-	sessions map[string][]*core.SessionRecord
+	// ssh are the sessions on each SSH host, in session ID order.
+	ssh map[string][]liveSSHSession
 	// ec2 are the EC2 sessions of each fleet, by the fleet's capacity entry
 	// ID, in session ID order.
 	ec2 map[string][]*core.SessionRecord
+}
+
+// liveSSHSession is a live session on an SSH host: the paths it writes to and
+// the login (core.SessionStoragePaths.Login) that reads them, empty when its
+// connection does not resolve.
+type liveSSHSession struct {
+	session *core.SessionRecord
+	login   string
+	paths   []string
 }
 
 // liveSessionStorage reads each active session's paths once. A session that
 // has recorded no target yet is still being provisioned. An EC2 session is
 // measured by its fleet's probe of its instance (AWSAllocatedCapacityCommand),
 // whose fixed directories hold the paths the session writes to.
-func liveSessionStorage(state *core.StateState) liveStorage {
-	live := liveStorage{local: []string{}, ssh: map[string][]string{}, sessions: map[string][]*core.SessionRecord{}, ec2: map[string][]*core.SessionRecord{}}
+func liveSessionStorage(state *core.StateState, config *core.Config) liveStorage {
+	live := liveStorage{local: []string{}, ssh: map[string][]liveSSHSession{}, ec2: map[string][]*core.SessionRecord{}}
 	sessions := slices.SortedFunc(state.Sessions.Values(), func(a, b *core.SessionRecord) int { return strings.Compare(a.ID, b.ID) })
 	for _, session := range sessions {
 		if !session.State.IsActive() || session.Target == nil {
@@ -223,7 +234,7 @@ func liveSessionStorage(state *core.StateState) liveStorage {
 			live.ec2[fleet] = append(live.ec2[fleet], session)
 			continue
 		}
-		storage, err := state.SessionStorage(session)
+		storage, err := state.SessionStorage(session, config)
 		if err != nil {
 			// Every live session has an environment binding; one without
 			// is a broken invariant, and its directories go unmeasured.
@@ -236,13 +247,10 @@ func liveSessionStorage(state *core.StateState) liveStorage {
 			live.local = append(live.local, storage.Measured()...)
 			continue
 		}
-		live.ssh[storage.Host] = append(live.ssh[storage.Host], storage.Measured()...)
-		live.sessions[storage.Host] = append(live.sessions[storage.Host], session)
+		paths := slices.DeleteFunc(sortedDedup(storage.Measured()), func(path string) bool { return path == "" })
+		live.ssh[storage.Host] = append(live.ssh[storage.Host], liveSSHSession{session: session, login: storage.Login, paths: paths})
 	}
 	live.local = slices.DeleteFunc(sortedDedup(live.local), func(path string) bool { return path == "" })
-	for host, paths := range live.ssh {
-		live.ssh[host] = slices.DeleteFunc(sortedDedup(paths), func(path string) bool { return path == "" })
-	}
 	return live
 }
 
@@ -311,17 +319,18 @@ func (l liveStorage) uncoveredHosts(hosts []core.DeploymentCapacityTarget, confi
 	return extra
 }
 
-// connectionsTo are the distinct SSH connections the sessions on the host
-// name recorded, in session ID order, that resolve to that host. Each
-// measures the host's storage, so one login that stops working does not
-// leave the host unmeasured.
+// connectionsTo are the connections, one per login, that the sessions on the
+// host name recorded, in session ID order, that resolve to that host. Each
+// measures the host's storage as its login, so one login that stops working
+// does not leave the host unmeasured.
 // None, without an error, when every such connection is to a Windows host,
 // which no probe samples. It fails only when no session's connection resolves
 // to name.
 func (l liveStorage) connectionsTo(name string, config *core.Config) ([]core.SshTarget, error) {
 	var failures []string
 	connections, resolved := []core.SshTarget{}, false
-	for _, session := range l.sessions[name] {
+	for _, live := range l.ssh[name] {
+		session := live.session
 		locator, err := BackendLocator(session.Target, session, config)
 		switch {
 		case err != nil:
@@ -334,7 +343,9 @@ func (l liveStorage) connectionsTo(name string, config *core.Config) ([]core.Ssh
 			failures = append(failures, fmt.Sprintf("session %s: its target now connects to %s", session.ID, locator.SSH.Destination))
 		case locator.SSH.Os.IsWindows():
 			resolved = true
-		case !slices.ContainsFunc(connections, func(known core.SshTarget) bool { return core.SameSshTarget(&known, locator.SSH) }):
+		case !slices.ContainsFunc(connections, func(known core.SshTarget) bool {
+			return core.StorageLoginOf(&known) == core.StorageLoginOf(locator.SSH)
+		}):
 			resolved = true
 			connections = append(connections, *locator.SSH)
 		default:
@@ -388,12 +399,16 @@ func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Conf
 	host.LocalStoragePaths = sortedDedup(append(paths, sessionPaths...))
 }
 
-// addSSHHostProbes gives an SSH host one capacity probe and one storage probe
-// per connection, each storage probe measuring the paths of the targets that
-// use that connection and every live session's on the host (live, by the
-// storage board's name for it). A host no configured target reaches publishes
-// no CPU and memory, so it gets storage probes only.
-func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, live map[string][]string, measured func(targetID string) bool) {
+// addSSHHostProbes gives an SSH host one capacity probe per connection and one
+// storage probe per login. A login's storage probe measures that login's whole
+// path set through the first connection that has it: the common SSH host paths,
+// the runtime paths of the targets that connect as it, and the paths of the
+// live sessions whose recorded connection resolves to it (live, by the storage
+// board's name for the host). A login only a live session uses is probed
+// through that session's connection. A live session whose login is unknown has
+// its absolute paths measured through every login. A host no configured target
+// reaches publishes no CPU and memory, so it gets storage probes only.
+func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, live map[string][]liveSSHSession, measured func(targetID string) bool) {
 	connections := host.StableIdentity.Connections
 	for _, targetID := range host.TargetIDs {
 		template := config.Targets[targetID]
@@ -402,12 +417,25 @@ func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, 
 			pushUnique(&connections[index].Paths, sshRuntimeStoragePaths(template))
 		}
 	}
+	var logins []storageLoginProbe
+	probeFor := func(ssh *core.SshTarget) *storageLoginProbe {
+		login := core.StorageLoginOf(ssh)
+		index := slices.IndexFunc(logins, func(known storageLoginProbe) bool { return known.login == login })
+		if index < 0 {
+			logins = append(logins, storageLoginProbe{login: login, ssh: *ssh, paths: sshHostStoragePaths()})
+			index = len(logins) - 1
+		}
+		return &logins[index]
+	}
+	var hostNames []string
 	for index := range connections {
 		connection := &connections[index]
-		pushUnique(&connection.Paths, sshHostStoragePaths())
 		connection.Paths = sortedDedup(connection.Paths)
-		// A session's project or clone can sit on a filesystem of its own.
-		paths := sortedDedup(append(slices.Clone(connection.Paths), live[core.SSHHostName(connection.SSH.Destination)]...))
+		probe := probeFor(&connection.SSH)
+		probe.paths = append(probe.paths, connection.Paths...)
+		if name := core.SSHHostName(connection.SSH.Destination); !slices.Contains(hostNames, name) {
+			hostNames = append(hostNames, name)
+		}
 		switch {
 		case len(host.TargetIDs) == 0:
 		case connection.Nitro:
@@ -415,8 +443,52 @@ func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, 
 		default:
 			host.Probes = append(host.Probes, SSHHostCapacityCommand(&connection.SSH))
 		}
-		host.StorageProbes = append(host.StorageProbes, SSHHostStorageCommand(&connection.SSH, paths))
 	}
+	for _, name := range hostNames {
+		for _, session := range live[name] {
+			if session.login == "" {
+				continue
+			}
+			var probe *storageLoginProbe
+			if index := slices.IndexFunc(logins, func(known storageLoginProbe) bool { return known.login == session.login }); index >= 0 {
+				probe = &logins[index]
+			} else {
+				// A login no configured connection has: probe it through
+				// the session's own connection.
+				locator, err := BackendLocator(session.session.Target, session.session, config)
+				if err != nil || locator.SSH == nil || locator.SSH.Os.IsWindows() || core.SSHHostName(locator.SSH.Destination) != name {
+					continue
+				}
+				probe = probeFor(locator.SSH)
+			}
+			probe.paths = append(probe.paths, session.paths...)
+		}
+	}
+	// A session whose login is unknown cannot read its relative paths against
+	// any home, but its absolute ones do not depend on the login.
+	for _, name := range hostNames {
+		for _, session := range live[name] {
+			if session.login != "" {
+				continue
+			}
+			for index := range logins {
+				logins[index].paths = append(logins[index].paths, slices.DeleteFunc(slices.Clone(session.paths), func(path string) bool { return !core.IsAbsoluteForSSH(core.SshHostOsPosix, path) })...)
+			}
+		}
+	}
+	host.StableIdentity.StorageLogins = make([]string, 0, len(logins))
+	for _, probe := range logins {
+		host.StableIdentity.StorageLogins = append(host.StableIdentity.StorageLogins, probe.login)
+		host.StorageProbes = append(host.StorageProbes, SSHHostStorageCommand(&probe.ssh, sortedDedup(probe.paths)))
+	}
+}
+
+// storageLoginProbe is one login's storage probe of an SSH host: the
+// connection that runs it and the paths it measures.
+type storageLoginProbe struct {
+	login string
+	ssh   core.SshTarget
+	paths []string
 }
 
 // TemplateSSH is the SSH connection of an SSH target template.

@@ -7,14 +7,17 @@
 // homes, project directories and managed clones, caches, container storage
 // and `/tmp`, one record per filesystem. A target command that fails with
 // "No space left on device" marks the filesystem of the path it names, or,
-// when it names none, holds every filesystem on the host until the new
-// measurement it asks for says which one is full. Everything else asks this
+// when it names none, holds every filesystem of the login that ran it until
+// that login's next measurement says which one is full. Everything else asks this
 // board: a write checks the filesystem it lands on, recovery waits on the
 // filesystem it needs, and the runtime feed, API and web viewer publish
 // what it says.
 //
 // Hosts are named the way package core's storage helpers name them: `local`
-// for the daemon's machine, otherwise the SSH host without its user.
+// for the daemon's machine, otherwise the SSH host without its user. An SSH
+// host can be reached by several logins (core.StorageLoginOf), each with its
+// own home, disk quota and holds, so the board keeps one entry per host and
+// login and never reads one login's measurement for another.
 //
 // Name collisions: the private Board type is board beside the
 // currentBoard function (Rust: board()).
@@ -46,46 +49,32 @@ type noSpaceFailure struct {
 	detail string
 }
 
-type hostEntry struct {
-	// parts are the latest sample from each source that measures the host,
-	// in the order the probes name them: one for most hosts, one per SSH
-	// connection for a host several reach.
-	parts []storagePart
+// loginEntry is what the board knows of one login on one host. It alone owns
+// that login's home, measurement and holds.
+type loginEntry struct {
+	home        *string
+	filesystems []core.FilesystemSpace
+	// sampledAt is when the login was last measured (epoch seconds); nil
+	// before the first sample, as for an entry that holds only a failure.
+	sampledAt *uint64
 	// noSpace is failures attributed to one filesystem, by mount point.
 	noSpace map[string]noSpaceFailure
 	// unattributed is a failure that named no path this board could place.
 	unattributed *noSpaceFailure
 }
 
-// storagePart is what one source measured on a host, and when.
-type storagePart struct {
-	source      string
-	home        *string
-	filesystems []core.FilesystemSpace
-	sampledAt   uint64
-}
-
-func (e *hostEntry) view(host string) core.TargetStorageView {
-	var home *string
-	readings := make([][]core.FilesystemSpace, 0, len(e.parts))
-	for index := range e.parts {
-		part := &e.parts[index]
-		if home == nil && part.home != nil {
-			copied := *part.home
-			home = &copied
-		}
-		readings = append(readings, part.filesystems)
-	}
-	var sampledAt *uint64
-	if newest, ok := e.newest(); ok {
-		sampledAt = &newest
-	}
+func (e *loginEntry) view(host, login string) core.TargetStorageView {
 	var unattributed *string
 	if e.unattributed != nil {
 		detail := e.unattributed.detail
 		unattributed = &detail
 	}
-	return core.TargetStorageViewEvaluate(host, home, core.MergeFilesystems(readings), sampledAt,
+	var sampledAt *uint64
+	if e.sampledAt != nil {
+		sampled := *e.sampledAt
+		sampledAt = &sampled
+	}
+	view := core.TargetStorageViewEvaluate(host, e.home, e.filesystems, sampledAt,
 		func(space *core.FilesystemSpace) *string {
 			failure, ok := e.noSpace[space.Mount]
 			if !ok {
@@ -94,69 +83,48 @@ func (e *hostEntry) view(host string) core.TargetStorageView {
 			detail := failure.detail
 			return &detail
 		}, unattributed)
+	view.Login = login
+	return view
 }
 
-// newest is when the host was last measured, by any source.
-func (e *hostEntry) newest() (uint64, bool) {
-	if len(e.parts) == 0 {
-		return 0, false
-	}
-	newest := e.parts[0].sampledAt
-	for _, part := range e.parts[1:] {
-		newest = max(newest, part.sampledAt)
-	}
-	return newest, true
+// measuredSince reports whether the login was measured noSpaceHoldSeconds
+// after at, so its reading says what its disk holds since a write failed.
+func (e *loginEntry) measuredSince(at uint64) bool {
+	return e.sampledAt != nil && *e.sampledAt >= core.SaturatingAddUint64(at, noSpaceHoldSeconds)
 }
 
-// measuredSince reports whether a sample taken noSpaceHoldSeconds after at
-// measured mount, so says what that filesystem holds since a write failed
-// on it at at. A mount no source measures any more takes the host's newest
-// sample.
-func (e *hostEntry) measuredSince(mount string, at uint64) bool {
-	since := core.SaturatingAddUint64(at, noSpaceHoldSeconds)
-	held := false
-	for index := range e.parts {
-		part := &e.parts[index]
-		if !slices.ContainsFunc(part.filesystems, func(space core.FilesystemSpace) bool { return space.Mount == mount }) {
-			continue
-		}
-		held = true
-		if part.sampledAt >= since {
-			return true
+// clearMeasuredHolds drops the failures the latest measurement is later than.
+func (e *loginEntry) clearMeasuredHolds() {
+	for mount, failure := range e.noSpace {
+		if e.measuredSince(failure.at) {
+			delete(e.noSpace, mount)
 		}
 	}
-	if held {
-		return false
+	if e.unattributed != nil && e.measuredSince(e.unattributed.at) {
+		e.unattributed = nil
 	}
-	newest, ok := e.newest()
-	return ok && newest >= since
-}
-
-// superseded reports whether a sample taken noSpaceHoldSeconds after at says
-// what the host holds since a write failed there, naming no filesystem.
-func (e *hostEntry) superseded(at uint64) bool {
-	newest, ok := e.newest()
-	return ok && newest >= core.SaturatingAddUint64(at, noSpaceHoldSeconds)
 }
 
 type board struct {
 	hostsMu sync.Mutex
-	hosts   map[string]*hostEntry
+	// hosts is each host's entries by login.
+	hosts map[string]map[string]*loginEntry
 	// publication is guarded by publicationMu; nil until a reader asks.
 	publicationMu sync.Mutex
 	publication   *core.SharedSnapshot[[]core.TargetStorageView]
 	refreshMu     sync.Mutex
 	// refresh is where the capacity service hears of full hosts, once attached.
 	refresh *FullHostReports
-	// generation advances whenever a filesystem's verdict or free space
-	// changes. generationMu makes each advance one read-modify-write (Rust:
+	// generation advances whenever a login's view changes, ignoring when it
+	// was sampled: a filesystem's verdict or free space, a home, or which
+	// logins the host has. generationMu makes each advance one read-modify-write (Rust:
 	// watch::Sender::send_modify).
 	generationMu sync.Mutex
 	generation   *async.WatchCell[uint64]
 }
 
 func newBoard() *board {
-	return &board{hosts: map[string]*hostEntry{}, generation: async.NewWatchCell[uint64](0)}
+	return &board{hosts: map[string]map[string]*loginEntry{}, generation: async.NewWatchCell[uint64](0)}
 }
 
 func (b *board) changed() {
@@ -245,8 +213,8 @@ func nowEpochSeconds() uint64 {
 // InstallNoSpaceObserver makes this process the owner that executors report
 // full disks to.
 func InstallNoSpaceObserver() {
-	core.SetNoSpaceObserver(func(host string, path *string, detail string) {
-		ObserveNoSpaceAt(host, path, detail, nowEpochSeconds())
+	core.SetNoSpaceObserver(func(host, login string, path *string, detail string) {
+		ObserveNoSpaceAt(host, login, path, detail, nowEpochSeconds())
 	})
 }
 
@@ -267,61 +235,94 @@ func AttachRefresh(refresh *FullHostReports) (detach func()) {
 	}
 }
 
-// RecordSamples installs a measurement that is every source of the hosts it
-// samples. It replaces each sampled host's filesystems, and supersedes the
-// full-disk failures it was taken after.
+// RecordSamples installs a measurement that is every login of the hosts it
+// samples. Each sample replaces its login's reading and supersedes the
+// full-disk failures it was taken after; a sampled host keeps no other login.
 func RecordSamples(samples []core.HostStorageSample, sampledAt uint64) {
-	hosts := []string{}
+	var plan []hostLogins
 	for index := range samples {
-		if !slices.Contains(hosts, samples[index].Host) {
-			hosts = append(hosts, samples[index].Host)
+		sample := &samples[index]
+		at := slices.IndexFunc(plan, func(known hostLogins) bool { return known.host == sample.Host })
+		if at < 0 {
+			plan = append(plan, hostLogins{host: sample.Host})
+			at = len(plan) - 1
+		}
+		if !slices.Contains(plan[at].logins, sample.Login) {
+			plan[at].logins = append(plan[at].logins, sample.Login)
 		}
 	}
-	recordHosts(hosts, samples, nil, sampledAt)
+	recordHosts(plan, samples, sampledAt)
 }
 
-// RecordSourceSamples installs what sources, every source that measures
-// host in order, measured of it: one sample from each that answered. Each
-// replaces the reading its source took earlier, and supersedes the
-// full-disk failures on the filesystems it measured that it was taken
-// after. The host keeps the reading of a source that did not answer, and
-// drops that of one sources no longer lists, even when none answered.
-func RecordSourceSamples(host string, sources []string, samples []core.HostStorageSample, sampledAt uint64) {
-	// Never nil: nil would make the samples every source.
-	recordHosts([]string{host}, samples, append([]string{}, sources...), sampledAt)
+// RecordSourceSamples installs what logins, every login that measures host,
+// measured of it: one sample from each that answered. Each replaces the
+// reading its login took earlier, and supersedes the full-disk failures
+// that login holds it was taken after. The host keeps the reading of a login
+// that did not answer, and drops that of one logins no longer lists, even
+// when none answered.
+func RecordSourceSamples(host string, logins []string, samples []core.HostStorageSample, sampledAt uint64) {
+	// Never nil: an empty list drops every login.
+	recordHosts([]hostLogins{{host: host, logins: append([]string{}, logins...)}}, samples, sampledAt)
 }
 
-// recordHosts installs samples over each of hosts (recordedParts).
-func recordHosts(hosts []string, samples []core.HostStorageSample, sources []string, sampledAt uint64) {
+// hostLogins is a host and the logins that measure it.
+type hostLogins struct {
+	host   string
+	logins []string
+}
+
+// recordHosts installs samples over each host's logins.
+func recordHosts(plan []hostLogins, samples []core.HostStorageSample, sampledAt uint64) {
 	b := currentBoard()
 	changed, touched := false, false
 	func() {
 		b.hostsMu.Lock()
 		defer b.hostsMu.Unlock()
-		for _, host := range hosts {
-			sampled := slices.ContainsFunc(samples, func(sample core.HostStorageSample) bool { return sample.Host == host })
-			if _, known := b.hosts[host]; !known && !sampled {
-				continue
-			}
-			entry := b.entry(host)
-			before := entry.view(host)
-			parts := recordedParts(entry.parts, samples, host, sources, sampledAt)
-			if !sampled && len(parts) == len(entry.parts) {
-				// No source answered or left.
-				continue
-			}
-			touched, entry.parts = true, parts
-			for mount, failure := range entry.noSpace {
-				if entry.measuredSince(mount, failure.at) {
-					delete(entry.noSpace, mount)
+		for _, host := range plan {
+			entries, known := b.hosts[host.host]
+			answers := map[string]*core.HostStorageSample{}
+			for index := range samples {
+				sample := &samples[index]
+				if sample.Host == host.host && slices.Contains(host.logins, sample.Login) {
+					answers[sample.Login] = sample
 				}
 			}
-			if entry.unattributed != nil && entry.superseded(entry.unattributed.at) {
-				entry.unattributed = nil
+			dropped := slices.ContainsFunc(slices.Collect(maps.Keys(entries)), func(login string) bool { return !slices.Contains(host.logins, login) })
+			if !known && len(answers) == 0 || len(answers) == 0 && !dropped {
+				// No login answered or left.
+				continue
 			}
-			after := entry.view(host)
-			if !reflect.DeepEqual(before.Filesystems, after.Filesystems) ||
-				!reflect.DeepEqual(before.UnattributedNoSpace, after.UnattributedNoSpace) {
+			before := b.hostViewsLocked(host.host)
+			touched = true
+			if entries == nil {
+				entries = map[string]*loginEntry{}
+				b.hosts[host.host] = entries
+			}
+			for login := range entries {
+				if !slices.Contains(host.logins, login) {
+					delete(entries, login)
+				}
+			}
+			for login, sample := range answers {
+				entry, ok := entries[login]
+				if !ok {
+					entry = &loginEntry{noSpace: map[string]noSpaceFailure{}}
+					entries[login] = entry
+				}
+				// A sample that names no home keeps the one the login reported.
+				if sample.Home != nil {
+					home := *sample.Home
+					entry.home = &home
+				}
+				entry.filesystems = storageCloneFilesystems(sample.Filesystems)
+				measured := sampledAt
+				entry.sampledAt = &measured
+				entry.clearMeasuredHolds()
+			}
+			if len(entries) == 0 {
+				delete(b.hosts, host.host)
+			}
+			if !reflect.DeepEqual(before, b.hostViewsLocked(host.host)) {
 				changed = true
 			}
 		}
@@ -336,55 +337,43 @@ func recordHosts(hosts []string, samples []core.HostStorageSample, sources []str
 	}
 }
 
-// recordedParts is host's parts once samples are installed over known: one
-// per source, in the order sources names them, or the samples' own order
-// when sources is nil.
-func recordedParts(known []storagePart, samples []core.HostStorageSample, host string, sources []string, sampledAt uint64) []storagePart {
-	answered := map[string]storagePart{}
-	order := sources
-	if sources == nil {
-		order = []string{}
+// hostViewsLocked is the verdict-relevant views of host's logins, without
+// when they were sampled, for noticing a change. The caller holds hostsMu.
+func (b *board) hostViewsLocked(host string) []core.TargetStorageView {
+	views := b.loginViewsLocked(host)
+	for index := range views {
+		views[index].SampledAtEpochSeconds = nil
 	}
-	for index := range samples {
-		sample := &samples[index]
-		if sample.Host != host {
-			continue
-		}
-		if sources == nil && !slices.Contains(order, sample.Source) {
-			order = append(order, sample.Source)
-		}
-		// A sample that names no home keeps the one the source reported.
-		var home *string
-		if sample.Home != nil {
-			copied := *sample.Home
-			home = &copied
-		} else if index := slices.IndexFunc(known, func(part storagePart) bool { return part.source == sample.Source }); index >= 0 {
-			home = known[index].home
-		}
-		answered[sample.Source] = storagePart{
-			source: sample.Source, home: home, filesystems: storageCloneFilesystems(sample.Filesystems), sampledAt: sampledAt,
-		}
-	}
-	parts := make([]storagePart, 0, len(order))
-	for _, source := range order {
-		if part, ok := answered[source]; ok {
-			parts = append(parts, part)
-		} else if index := slices.IndexFunc(known, func(part storagePart) bool { return part.source == source }); index >= 0 {
-			parts = append(parts, known[index])
-		}
-	}
-	return parts
+	return views
 }
 
-// entry is host's entry, created empty when the board has not heard of it.
-// The caller holds hostsMu.
-func (b *board) entry(host string) *hostEntry {
-	entry, ok := b.hosts[host]
-	if !ok {
-		entry = &hostEntry{noSpace: map[string]noSpaceFailure{}}
-		b.hosts[host] = entry
+// loginViewsLocked is one view for each login of host, in login order. The
+// caller holds hostsMu.
+func (b *board) loginViewsLocked(host string) []core.TargetStorageView {
+	entries := b.hosts[host]
+	logins := slices.Sorted(maps.Keys(entries))
+	views := make([]core.TargetStorageView, 0, len(logins))
+	for _, login := range logins {
+		views = append(views, entries[login].view(host, login))
 	}
-	return entry
+	return views
+}
+
+// entryFor is the entry a write through (host, login) lands on, chosen the
+// way every reader chooses (core.StorageViewFor), and whether the board has
+// one. Without it, the returned entry is a new one for (host, login) that the
+// caller may add with attach. The caller holds hostsMu.
+func (b *board) entryFor(host, login string) (entry *loginEntry, attach func()) {
+	if picked := core.StorageViewFor(b.loginViewsLocked(host), host, login); picked != nil {
+		return b.hosts[host][picked.Login], func() {}
+	}
+	entry = &loginEntry{noSpace: map[string]noSpaceFailure{}}
+	return entry, func() {
+		if b.hosts[host] == nil {
+			b.hosts[host] = map[string]*loginEntry{}
+		}
+		b.hosts[host][login] = entry
+	}
 }
 
 // storageCloneFilesystems is an owned copy of a measurement's filesystems.
@@ -400,100 +389,98 @@ func storageCloneFilesystems(filesystems []core.FilesystemSpace) []core.Filesyst
 	return cloned
 }
 
-// ObserveNoSpace: a write on host failed because a disk is full. The
-// filesystem of the path the failure names is marked; a failure that names
-// no path holds the whole host until the measurement it asks for.
-func ObserveNoSpace(host string, detail string) {
+// ObserveNoSpace: a write on host through login failed because a disk is
+// full. The filesystem of the path the failure names is marked; a failure
+// that names no path holds the whole login until the measurement it asks for.
+func ObserveNoSpace(host, login string, detail string) {
 	path, ok := core.NoSpacePath(detail)
 	var named *string
 	if ok {
 		named = &path
 	}
-	ObserveNoSpaceAt(host, named, detail, nowEpochSeconds())
+	ObserveNoSpaceAt(host, login, named, detail, nowEpochSeconds())
 }
 
-// ObserveNoSpaceAt: a write to path on host failed for lack of space at at
-// (epoch seconds). A measurement taken after that already says what the
-// disk holds now, so an old failure, such as a dead worker's exit record,
-// does not override it.
-func ObserveNoSpaceAt(host string, path *string, detail string, at uint64) {
+// ObserveNoSpaceAt: a write to path on host through login failed for lack of
+// space at at (epoch seconds). A measurement taken after that already says
+// what the disk holds now, so an old failure, such as a dead worker's exit
+// record, does not override it.
+func ObserveNoSpaceAt(host, login string, path *string, detail string, at uint64) {
 	var paths []string
 	if path != nil {
 		paths = []string{*path}
 	}
-	ObserveNoSpaceOn(host, paths, detail, at)
+	ObserveNoSpaceOn(host, login, paths, detail, at)
 }
 
-// ObserveNoSpaceOn: a write to one of paths on host failed for lack of space
-// at at, and the failure does not say which: every filesystem they land on
-// is held until a later measurement. When none of them is placed, the whole
-// host is.
-func ObserveNoSpaceOn(host string, paths []string, detail string, at uint64) {
+// ObserveNoSpaceOn: a write to one of paths on host through login failed for
+// lack of space at at, and the failure does not say which: every filesystem
+// they land on is held until a later measurement of that login. When none of
+// them is placed, the whole login is.
+func ObserveNoSpaceOn(host, login string, paths []string, detail string, at uint64) {
 	b := currentBoard()
 	superseded, changed := func() (bool, bool) {
 		b.hostsMu.Lock()
 		defer b.hostsMu.Unlock()
-		entry := b.entry(host)
-		before := entry.view(host)
-		placed := false
+		entry, attach := b.entryFor(host, login)
+		if entry.measuredSince(at) {
+			// A sample of the login taken after the failure already says
+			// what its disk holds.
+			return true, false
+		}
+		before := b.hostViewsLocked(host)
+		view := entry.view(host, login)
 		mounts := map[string]struct{}{}
 		for _, path := range paths {
-			if filesystem := before.FilesystemFor(path); filesystem != nil {
-				placed = true
-				// A sample of the filesystem taken after the failure
-				// already says what it holds.
-				if !entry.measuredSince(filesystem.Mount, at) {
-					mounts[filesystem.Mount] = struct{}{}
-				}
+			if filesystem := view.FilesystemFor(path); filesystem != nil {
+				mounts[filesystem.Mount] = struct{}{}
 			}
 		}
-		switch {
-		case placed && len(mounts) == 0, !placed && entry.superseded(at):
-			return true, false
-		case !placed:
+		attach()
+		if len(mounts) == 0 {
 			entry.unattributed = &noSpaceFailure{at: at, detail: detail}
 		}
 		for mount := range mounts {
 			entry.noSpace[mount] = noSpaceFailure{at: at, detail: detail}
 		}
-		changed := !reflect.DeepEqual(before, entry.view(host))
-		if changed {
-			b.publicationMu.Lock()
-			b.publication = nil
-			b.publicationMu.Unlock()
-		}
+		changed := !reflect.DeepEqual(before, b.hostViewsLocked(host))
+		b.publicationMu.Lock()
+		b.publication = nil
+		b.publicationMu.Unlock()
 		return false, changed
 	}()
 	if superseded {
-		slog.Debug("a later measurement supersedes this full-disk failure", "host", host, "detail", detail)
+		slog.Debug("a later measurement supersedes this full-disk failure", "host", host, "login", login, "detail", detail)
 		return
 	}
-	slog.Warn("a write failed because the target's disk is full", "host", host, "paths", paths, "detail", detail)
+	slog.Warn("a write failed because the target's disk is full", "host", host, "login", login, "paths", paths, "detail", detail)
 	if changed {
 		b.changed()
 	}
 	b.requestRefresh(host)
 }
 
-// View is what the board says about host, if it has heard anything.
-func View(host string) (core.TargetStorageView, bool) {
+// View is what the board says about login on host, if it has heard anything
+// that applies to it (core.StorageViewFor).
+func View(host, login string) (core.TargetStorageView, bool) {
 	b := currentBoard()
 	b.hostsMu.Lock()
 	defer b.hostsMu.Unlock()
-	entry, ok := b.hosts[host]
-	if !ok {
+	view := core.StorageViewFor(b.loginViewsLocked(host), host, login)
+	if view == nil {
 		return core.TargetStorageView{}, false
 	}
-	return entry.view(host), true
+	return *view, true
 }
 
-// Views is every host the board knows, for publication.
+// Views is every host and login the board knows, for publication.
 func Views() []core.TargetStorageView {
 	return ViewsSnapshot().IntoInner()
 }
 
 // ViewsSnapshot: readers share the board's publication until a measurement
 // or disk failure changes it. Both replacement and reads hold the host lock.
+// There is one view per host and login, ordered by host then login.
 func ViewsSnapshot() core.SharedSnapshot[[]core.TargetStorageView] {
 	b := currentBoard()
 	b.hostsMu.Lock()
@@ -502,10 +489,9 @@ func ViewsSnapshot() core.SharedSnapshot[[]core.TargetStorageView] {
 	defer b.publicationMu.Unlock()
 	if b.publication == nil {
 		// Rust's BTreeMap iterates hosts in order.
-		hosts := slices.Sorted(maps.Keys(b.hosts))
-		views := make([]core.TargetStorageView, 0, len(hosts))
-		for _, host := range hosts {
-			views = append(views, b.hosts[host].view(host))
+		views := []core.TargetStorageView{}
+		for _, host := range slices.Sorted(maps.Keys(b.hosts)) {
+			views = append(views, b.loginViewsLocked(host)...)
 		}
 		publication := core.NewSharedSnapshot(views)
 		b.publication = &publication
@@ -529,6 +515,20 @@ func StorageHost(locator *core.TargetsTargetLocator) string {
 		return core.LocalStorageHost
 	default:
 		return core.StorageHostOfDestination(&locator.SSH.Destination)
+	}
+}
+
+// StorageLogin is the login a target writes through (core.StorageLoginOf):
+// empty for a target on this machine.
+func StorageLogin(locator *core.TargetsTargetLocator) string {
+	switch locator.Kind {
+	case core.TargetsTargetLocatorLocalBare,
+		core.TargetsTargetLocatorLocalPodman,
+		core.TargetsTargetLocatorLocalDocker,
+		core.TargetsTargetLocatorAppleContainer:
+		return ""
+	default:
+		return core.StorageLoginOf(locator.SSH)
 	}
 }
 
@@ -571,8 +571,8 @@ func EnsureRoom(locator *core.TargetsTargetLocator, path string, bytes uint64, w
 // home. The size is measured only when a filesystem the write lands on is
 // known, so an unmeasured target costs nothing.
 func EnsureRoomFor(locator *core.TargetsTargetLocator, paths []string, bytes func() (uint64, error), what string) error {
-	host := StorageHost(locator)
-	view, ok := View(host)
+	host, login := StorageHost(locator), StorageLogin(locator)
+	view, ok := View(host, login)
 	if !ok {
 		return nil
 	}
@@ -627,9 +627,9 @@ func IsStorageFull(err error) bool {
 }
 
 // FullProblem is the sentence for a full filesystem one of paths on host
-// lands on.
-func FullProblem(host string, paths []string) (string, bool) {
-	view, ok := View(host)
+// lands on when written through login.
+func FullProblem(host, login string, paths []string) (string, bool) {
+	view, ok := View(host, login)
 	if !ok {
 		return "", false
 	}
@@ -641,7 +641,7 @@ func FullProblem(host string, paths []string) (string, bool) {
 // staged worker), workspace, staged profile home or `/tmp`. Recovery waits
 // on exactly this, because a restart needs room on all of them.
 func WorkerRestartProblem(paths *core.SessionStoragePaths) (host string, problem string, ok bool) {
-	problem, ok = FullProblem(paths.Host, paths.All())
+	problem, ok = FullProblem(paths.Host, paths.Login, paths.All())
 	if !ok {
 		return "", "", false
 	}

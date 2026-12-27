@@ -59,3 +59,49 @@ func TestASessionOnAnSSHHostNamedLocalIsNotMeasuredOnTheDaemonsMachine(t *testin
 		})
 	}
 }
+
+// Two logins reach one host. A live session's paths are measured through its
+// own login, which reads them against its own home, and never through the
+// other login, even when the session's login is no longer configured.
+func TestALiveSessionsPathsAreMeasuredThroughItsOwnLogin(t *testing.T) {
+	const host = "shared.test"
+	alice, bob := "alice", "bob"
+	aliceTarget := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: host, User: &alice}}
+	bobTarget := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: host, User: &bob}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(bobTarget)
+	session := core.SessionRecord{
+		ID:               "bob-live",
+		TargetTemplateID: "bob-target",
+		State:            core.SessionStateRunning,
+		Target:           core.TargetLocatorSshBare{Host: host, Workspace: "/srv/bob/ws/bob-live"},
+		TargetRuntime:    &runtime,
+	}
+	for name, configured := range map[string]map[string]core.TargetTemplate{
+		"both logins configured":      {"alice-target": aliceTarget, "bob-target": bobTarget},
+		"the session's login removed": {"alice-target": aliceTarget},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := core.DefaultConfig()
+			config.Targets = configured
+			state := core.NewStateState()
+			state.Sessions.Insert(session.ID, session)
+			state.EnvironmentOwners.Insert(session.ID, session.ID)
+
+			hosts := DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+			measuredBy := map[string]string{}
+			for _, entry := range hosts {
+				for _, probe := range entry.StorageProbes {
+					if probe.SSHDestination != nil && core.SSHHostName(*probe.SSHDestination) == host {
+						measuredBy[*probe.SSHDestination] += strings.Join(probe.Args, " ")
+					}
+				}
+			}
+			if args := measuredBy["alice@"+host]; strings.Contains(args, "bob-live") {
+				t.Errorf("alice's probe measures bob's session: %s", args)
+			}
+			if args := measuredBy["bob@"+host]; !strings.Contains(args, core.RemoteWorkersDirectory+"/bob-live") {
+				t.Errorf("no probe through bob@%s measures bob's worker root: %v", host, measuredBy)
+			}
+		})
+	}
+}

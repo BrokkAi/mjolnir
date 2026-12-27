@@ -296,57 +296,57 @@ func storageProbeShell(t *testing.T) string {
 	return shell
 }
 
-// A login that cannot enter the directory holding a mounted workspace
-// measures the workspace at an ancestor's filesystem. Merged with the
-// login that measured it on its own mount, the workspace belongs to that
-// mount, whichever has more room and in whichever order they merge.
-func TestAPathMeasuredAtAnAncestorBelongsToItsOwnMountOnceMerged(t *testing.T) {
-	const workspace = "/srv/ws/a"
-	for _, tc := range []struct {
-		name                    string
-		workspaceFree, rootFree uint64
+// The login text crosses the wire in the board's views, so its format is
+// pinned: the destination, then the effective user and port, however ssh is
+// told them, and nothing else.
+func TestStorageLoginNamesThePlaceAndNothingElse(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		ssh  *SshTarget
+		want string
 	}{
-		{"the workspace is full", 0, 400 << 30},
-		{"the root is full", 400 << 30, 0},
+		{"this machine", nil, ""},
+		{"a bare destination", &SshTarget{Destination: "bob@build"}, "bob@build"},
+		{"options other than the place do not count", &SshTarget{Destination: "bob@build", SSHArgs: []string{"-i", "/k", "-o", "ServerAliveInterval=5"}}, "bob@build"},
+		{"the user and port flags", &SshTarget{Destination: "build", SSHArgs: []string{"-l", "bob", "-p", "2222"}}, "build -l bob -p 2222"},
+		{"the same place spelled with -o", &SshTarget{Destination: "build", SSHArgs: []string{"-oUser=bob", "-o", "Port 2222", "-i", "/k"}}, "build -l bob -p 2222"},
 	} {
-		own := []FilesystemSpace{{Mount: "/srv/ws", AvailableBytes: tc.workspaceFree, TotalBytes: 500 << 30, Paths: []string{workspace}}}
-		fallback := []FilesystemSpace{
-			{Mount: "/", AvailableBytes: tc.rootFree, TotalBytes: 500 << 30, Paths: []string{"/tmp", workspace}},
-			// Only the workspace's fallback: it leaves once the workspace does.
-			{Mount: "/srv", AvailableBytes: 9 << 30, TotalBytes: 500 << 30, Paths: []string{workspace}},
-		}
-		for order, samples := range [][][]FilesystemSpace{{own, fallback}, {fallback, own}} {
-			merged := MergeFilesystems(samples)
-			view := TargetStorageViewEvaluate("box", nil, merged, nil, func(*FilesystemSpace) *string { return nil }, nil)
-			if filesystem := view.FilesystemFor(workspace + "/x"); filesystem == nil || filesystem.Mount != "/srv/ws" {
-				t.Fatalf("%s, order %d: the workspace lands on %+v in %+v", tc.name, order, filesystem, merged)
-			}
-			var lines []string
-			for _, filesystem := range merged {
-				lines = append(lines, filesystem.Mount+" "+strings.Join(filesystem.Paths, ","))
-			}
-			slices.Sort(lines)
-			if got, want := strings.Join(lines, "\n"), "/ /tmp\n/srv/ws "+workspace; got != want {
-				t.Fatalf("%s, order %d: merged\n%s\nwant\n%s", tc.name, order, got, want)
-			}
+		if got := StorageLoginOf(test.ssh); got != test.want {
+			t.Errorf("%s: login %q, want %q", test.name, got, test.want)
 		}
 	}
 }
 
-// A path two logins place on two filesystems neither of which holds the
-// other (a symlink each sees differently) belongs to the one with less room,
-// so a write is never admitted onto a full one.
-func TestAPathOnTwoUnrelatedMountsBelongsToTheFullerOne(t *testing.T) {
-	left := []FilesystemSpace{{Mount: "/mnt/a", AvailableBytes: 400 << 30, Paths: []string{"/home/x/ws", "/home/x/a"}}}
-	right := []FilesystemSpace{{Mount: "/mnt/b", AvailableBytes: 0, Paths: []string{"/home/x/ws"}}}
-	for order, samples := range [][][]FilesystemSpace{{left, right}, {right, left}} {
-		merged := MergeFilesystems(samples)
-		view := TargetStorageViewEvaluate("box", nil, merged, nil, func(*FilesystemSpace) *string { return nil }, nil)
-		if filesystem := view.FilesystemFor("/home/x/ws/f"); filesystem == nil || filesystem.Mount != "/mnt/b" {
-			t.Fatalf("order %d: /home/x/ws lands on %+v in %+v", order, filesystem, merged)
-		}
-		if filesystem := view.FilesystemFor("/home/x/a"); filesystem == nil || filesystem.Mount != "/mnt/a" {
-			t.Fatalf("order %d: /home/x/a lands on %+v", order, filesystem)
-		}
+// A host's logins show as one disk: per mount the worst reading, then the one
+// with less room, and a login's unattributed hold stays named on the
+// filesystem it made full.
+func TestAHostsLoginViewsMergeForDisplayWithTheWorstReadingPerMount(t *testing.T) {
+	space := func(free uint64, quota bool, paths ...string) []FilesystemSpace {
+		return []FilesystemSpace{{Mount: "/", AvailableBytes: free, TotalBytes: 100 << 30, Paths: paths, QuotaLimited: quota}}
+	}
+	evaluate := func(login string, filesystems []FilesystemSpace, held *string) TargetStorageView {
+		view := TargetStorageViewEvaluate("box", nil, filesystems, nil, func(*FilesystemSpace) *string { return nil }, held)
+		view.Login = login
+		return view
+	}
+	hold := "write error"
+	views := []TargetStorageView{
+		evaluate("alice@box", space(40<<30, false, "/home/alice"), nil),
+		evaluate("bob@box", space(40<<30, false, "/home/bob"), &hold),
+		evaluate("carol@box", space(2<<30, true, "/home/carol"), nil),
+	}
+	merged := HostStorageViews(views, []string{"box"})
+	if len(merged) != 1 || len(merged[0].Filesystems) != 1 {
+		t.Fatalf("merged views = %+v", merged)
+	}
+	filesystem := &merged[0].Filesystems[0]
+	if filesystem.Condition != StorageConditionFull || filesystem.NoSpaceDetail == nil || *filesystem.NoSpaceDetail != hold {
+		t.Errorf("the merged filesystem is %+v, want full with bob's hold named", filesystem)
+	}
+	if got, want := strings.Join(filesystem.Paths, ","), "/home/alice,/home/bob,/home/carol"; got != want {
+		t.Errorf("merged paths %s, want %s", got, want)
+	}
+	if view := StorageViewFor(views, "box", "dave@box"); view != nil {
+		t.Errorf("a login the host was not measured as reads %+v, want none", view)
 	}
 }

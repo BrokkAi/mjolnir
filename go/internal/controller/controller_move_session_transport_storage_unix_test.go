@@ -167,7 +167,7 @@ func TestPullFromAContainerRecordsTheSourcesFullEngineStorage(t *testing.T) {
 	if err := moveTransferRoutes["pull"](&source, &destination, fullDiskPeer(t, worker)); err == nil {
 		t.Fatal("the pull succeeded")
 	}
-	view, _ := targets.View("source")
+	view, _ := targets.View("source", "")
 	if view.UnattributedNoSpace != nil {
 		t.Fatalf("the whole host is held: %q", *view.UnattributedNoSpace)
 	}

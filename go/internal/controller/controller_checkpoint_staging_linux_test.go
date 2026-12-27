@@ -82,7 +82,7 @@ exit 1
 					strings.Contains(err.Error(), "No space left on device") != full {
 					t.Fatalf("error = %v, want the remote cause", err)
 				}
-				view, _ := targets.View("build")
+				view, _ := targets.View("build", "")
 				if view.UnattributedNoSpace != nil {
 					t.Fatalf("the whole host is held: %q", *view.UnattributedNoSpace)
 				}

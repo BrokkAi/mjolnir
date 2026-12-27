@@ -247,7 +247,7 @@ func TestWindowsProjectGitSensitiveOutput(t *testing.T) {
 			if err != nil || out.Status != 128 || !strings.Contains(string(out.Stderr), "SECRET") {
 				t.Fatalf("Git output %v, %v", out, err)
 			}
-			view, ok := targets.View("win")
+			view, ok := targets.View("win", "win")
 			if !ok || view.UnattributedNoSpace == nil || *view.UnattributedNoSpace != "No space left on device" {
 				t.Errorf("storage board: %+v", view)
 			}

@@ -24,6 +24,21 @@ func TestSuspendRecordOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 	}
 }
 
+// A failure over SSH is recorded against the login that ran the command, even
+// though the executor has leased the command's SSH session by the time the
+// command finishes, and another login of the host stays writable.
+func TestAFullDiskNamingNoPathHoldsOnlyTheLoginThatRanTheCommand(t *testing.T) {
+	host := NewFullDiskHost(t)
+	err := OperationsFor(host.Container(), nil).WriteSuspendRecord(core.ProcessExecutor{}, FullDiskSession, host.Home+"/worker", "record.json", true)
+	host.CheckRecorded(t, err, WholeHost)
+	if EnsureRoom(host.Bare(), host.Home+"/x", 0, "write") == nil {
+		t.Error("the login that ran the failed command is not held")
+	}
+	other := host.Bare()
+	other.SSH = host.Other
+	storageMustHaveRoom(t, EnsureRoom(other, host.Home+"/x", 0, "write"))
+}
+
 // `tar` translates the full disk too (#2599).
 func TestContainerControlStateOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 	for name, transfer := range map[string]func(*RetainedContainer, core.CommandExecutor) error{

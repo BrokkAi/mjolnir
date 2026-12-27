@@ -25,6 +25,9 @@ const FullDiskSession = "0123456789abcdef0123456789abcdef"
 type FullDiskHost struct {
 	Home string
 	SSH  *core.SshTarget
+	// Other is another login to the same host. The board measures it too, so
+	// a failure over SSH must hold only the login that ran it.
+	Other *core.SshTarget
 	// room is a file that exists while the disk has room.
 	room string
 }
@@ -68,9 +71,10 @@ var fullDiskPrograms = []struct{ name, writes, english, german string }{
 func NewFullDiskHost(t testing.TB) *FullDiskHost {
 	t.Helper()
 	host := &FullDiskHost{
-		Home: t.TempDir(),
-		SSH:  &core.SshTarget{Destination: "user@build", SSHArgs: []string{}},
-		room: filepath.Join(t.TempDir(), "room"),
+		Home:  t.TempDir(),
+		SSH:   &core.SshTarget{Destination: "user@build", SSHArgs: []string{}},
+		Other: &core.SshTarget{Destination: "other@build", SSHArgs: []string{}},
+		room:  filepath.Join(t.TempDir(), "room"),
 	}
 	bin := t.TempDir()
 	core.InstallScriptOnlyFake(bin, "ssh", `for last; do :; done
@@ -111,13 +115,17 @@ exec /bin/mv "$@"
 	space := func(mount string, paths ...string) core.FilesystemSpace {
 		return core.FilesystemSpace{Mount: mount, AvailableBytes: 40 << 30, TotalBytes: 80 << 30, Paths: paths}
 	}
-	RecordSamples([]core.HostStorageSample{{
-		Host: "build", Home: &host.Home, Filesystems: []core.FilesystemSpace{
-			space("/", core.TemporaryDirectory, "/var"),
-			space(EngineStorageMount, core.Join(host.Home, core.ContainerStoragePodman.Path())),
-			space(host.Home, host.Home),
-		},
-	}}, core.EpochSeconds())
+	var samples []core.HostStorageSample
+	for _, ssh := range []*core.SshTarget{host.SSH, host.Other} {
+		samples = append(samples, core.HostStorageSample{
+			Host: "build", Login: core.StorageLoginOf(ssh), Home: &host.Home, Filesystems: []core.FilesystemSpace{
+				space("/", core.TemporaryDirectory, "/var"),
+				space(EngineStorageMount, core.Join(host.Home, core.ContainerStoragePodman.Path())),
+				space(host.Home, host.Home),
+			},
+		})
+	}
+	RecordSamples(samples, core.EpochSeconds())
 	return host
 }
 
@@ -165,7 +173,7 @@ func (h *FullDiskHost) CheckRecorded(t testing.TB, uploadErr error, full string)
 // failed, and returns the host's view.
 func (h *FullDiskHost) CheckHeld(t testing.TB, full string) core.TargetStorageView {
 	t.Helper()
-	view, found := View("build")
+	view, found := View("build", core.StorageLoginOf(h.SSH))
 	if !found {
 		t.Fatal("the storage board has no record of the host")
 	}
@@ -183,6 +191,10 @@ func (h *FullDiskHost) CheckHeld(t testing.TB, full string) core.TargetStorageVi
 		if filesystem.Condition != want {
 			t.Errorf("%s is %s, want %s", filesystem.Mount, filesystem.Condition, want)
 		}
+	}
+	if other, found := View("build", core.StorageLoginOf(h.Other)); !found || other.UnattributedNoSpace != nil ||
+		slices.ContainsFunc(other.Filesystems, func(f core.FilesystemView) bool { return f.Condition != core.StorageConditionOk }) {
+		t.Errorf("a failure over %s held another login of the host: %+v", h.SSH.Destination, other)
 	}
 	return view
 }

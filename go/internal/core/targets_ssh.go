@@ -2072,6 +2072,7 @@ func masterOpenCommand(ssh *SshTarget, socket string) CommandSpec {
 	)
 	command := NewCommandSpec("ssh", args).WithSSHDestination(ssh.Destination).WithPurpose("open a shared SSH connection")
 	command = command.WithLocalSSHCommand()
+	command.storageLogin = StorageLoginOf(ssh)
 	// `-f` leaves the master running when this command exits. A ProxyJump or
 	// ProxyCommand helper that the master reads and writes through stays in
 	// this command's process group (only the master calls setsid), so
