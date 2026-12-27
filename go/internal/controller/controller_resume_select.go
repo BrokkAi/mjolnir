@@ -35,6 +35,7 @@ func newSelectedMirror(mirror *store.SessionMirrorRecord, digest string) selecte
 		ManifestSHA256: digest,
 		PublishedAt:    mirror.PublishedAt,
 		IsSealed:       mirror.IsSealed,
+		Capture:        mirror.Capture,
 	}
 }
 

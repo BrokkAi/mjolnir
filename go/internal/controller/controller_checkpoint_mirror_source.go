@@ -152,6 +152,43 @@ func mirrorArchiveNativeSessionID(record *core.SessionRecord, fields *core.SyncW
 	return ""
 }
 
+// capturedBy is the harness and profile whose worker wrote the mirror's
+// native history. A generation an older daemon published recorded none; the
+// session's own are the ones readers assumed before mirrors recorded them.
+func (m *selectedMirror) capturedBy(record *core.SessionRecord) (core.HarnessKind, string, error) {
+	if m.Capture == nil {
+		return record.HarnessKind, record.LastProfile, nil
+	}
+	kind, err := core.ParseHarnessKind(m.Capture.HarnessKind)
+	if err != nil {
+		return "", "", fmt.Errorf("the mirror was captured by harness %s: %w", core.RustDebugString(m.Capture.HarnessKind), err)
+	}
+	return kind, m.Capture.ProfileID, nil
+}
+
+// mirrorArchiveSession is the session part of an archive synthesized from a
+// mirror. It names the harness and profile that captured the mirror, so a
+// reader decides native continuity from them rather than from the session's
+// current ones.
+func mirrorArchiveSession(record *core.SessionRecord, generation *selectedMirror, fields *core.SyncWorkerFields) (core.SessionManifest, error) {
+	harness, profile, err := generation.capturedBy(record)
+	if err != nil {
+		return core.SessionManifest{}, err
+	}
+	return core.SessionManifest{
+		ID:              record.ID,
+		Title:           record.Title,
+		HarnessKind:     harness,
+		ProfileID:       profile,
+		NativeSessionID: mirrorArchiveNativeSessionID(record, fields),
+		CreatedAt:       record.CreatedAt,
+		CheckpointedAt:  generation.PublishedAt,
+		HelVersion:      core.PackageVersion,
+		RelayVersion:    core.PackageVersion,
+		AdapterVersion:  "acp-v1",
+	}, nil
+}
+
 func (c *Controller) prepareMirrorArchive(record *core.SessionRecord, selection *restoreSelection, convertingRaw bool, conversionSource *core.NetworkGitSource, syncExclusion *core.ProjectMemorySyncGuard, continueInterruptedTurn bool) (preparedMirrorArchive, error) {
 	mirror, ok := selection.Source.(restoreSourceMirror)
 	if !ok {
@@ -184,17 +221,9 @@ func (c *Controller) prepareMirrorArchive(record *core.SessionRecord, selection 
 			}
 		}
 	}
-	session := core.SessionManifest{
-		ID:              record.ID,
-		Title:           record.Title,
-		HarnessKind:     record.HarnessKind,
-		ProfileID:       record.LastProfile,
-		NativeSessionID: mirrorArchiveNativeSessionID(record, selection.MirrorFields),
-		CreatedAt:       record.CreatedAt,
-		CheckpointedAt:  generation.PublishedAt,
-		HelVersion:      core.PackageVersion,
-		RelayVersion:    core.PackageVersion,
-		AdapterVersion:  "acp-v1",
+	session, err := mirrorArchiveSession(record, &generation, selection.MirrorFields)
+	if err != nil {
+		return preparedMirrorArchive{}, err
 	}
 	target := core.TargetManifest{
 		TemplateID: record.TargetTemplateID,
@@ -305,17 +334,9 @@ func (c *Controller) mirrorRepairArchiveSelected(record *core.SessionRecord, gen
 		PendingPromptContext: nil,
 		UncertainSteering:    nil,
 	}
-	session := core.SessionManifest{
-		ID:              record.ID,
-		Title:           record.Title,
-		HarnessKind:     record.HarnessKind,
-		ProfileID:       record.LastProfile,
-		NativeSessionID: mirrorArchiveNativeSessionID(record, selection.MirrorFields),
-		CreatedAt:       record.CreatedAt,
-		CheckpointedAt:  generation.PublishedAt,
-		HelVersion:      core.PackageVersion,
-		RelayVersion:    core.PackageVersion,
-		AdapterVersion:  "acp-v1",
+	session, err := mirrorArchiveSession(record, generation, selection.MirrorFields)
+	if err != nil {
+		return checkpoint.TransientArchive{}, err
 	}
 	target := core.TargetManifest{
 		TemplateID: record.TargetTemplateID,

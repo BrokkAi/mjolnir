@@ -786,7 +786,14 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		}
 		archivedNativeSessionID = archive.Manifest.Session.NativeSessionID
 	case restoreSourceMirror:
-		if movedWithoutHistory {
+		// The mirror's native history is another harness's when the session
+		// changed harness after the mirror was captured, as for an archive.
+		capturedHarness, _, err := source.value.capturedBy(&record)
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
+		differentHarness := record.NativeSessionID == nil && capturedHarness != record.HarnessKind
+		if movedWithoutHistory || differentHarness {
 			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, false, "")
 		}
 		// Building the archive can take long, so it waits until this pass is

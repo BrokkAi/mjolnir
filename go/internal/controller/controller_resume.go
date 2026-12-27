@@ -49,6 +49,9 @@ type selectedMirror struct {
 	ManifestSHA256 string
 	PublishedAt    string
 	IsSealed       bool
+	// Capture is the harness and profile that wrote the mirror's native
+	// history; nil when an older daemon published it (see capturedBy).
+	Capture *store.MirrorCapture
 }
 
 //sumtype:decl

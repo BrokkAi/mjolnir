@@ -89,7 +89,8 @@ const placementLossRevision int64 = promptHistoryDrawnRevision + 1
 const lostPlacementLossRevision int64 = placementLossRevision + 1
 const acceptedCommandKindRevision int64 = lostPlacementLossRevision + 1
 const harnessTouchRevision int64 = acceptedCommandKindRevision + 1
-const schemaVersion int64 = harnessTouchRevision
+const mirrorCaptureRevision int64 = harnessTouchRevision + 1
+const schemaVersion int64 = mirrorCaptureRevision
 
 // closeKindColumnMayBeMissing makes LoadStateWith check for sessions.close_kind
 // before reading it: migration fixtures load historical schemas that lack it.
