@@ -2608,16 +2608,28 @@ func Enqueue(queue *[]SyncTrigger, trigger SyncTrigger) {
 // removes from every harness's environment, whichever layer sets them and
 // whatever the session's GitHub credential policy: in a session, GitHub
 // credentials reach only the session's own `gh` and Git launchers. A
-// credential-free session also removes the rest of
-// GithubAuthenticationEnvironment.
+// credential-free session also removes CredentialFreeWithheldGithubEnvironment.
 var HarnessWithheldGithubEnvironment = [2]string{"GH_TOKEN", "GITHUB_TOKEN"}
 
-// HarnessWithholds reports whether name is one of
-// HarnessWithheldGithubEnvironment under target's rules for variable names:
-// exact on POSIX, without regard to case on Windows, as
-// RemoveEnvironmentForTarget matches them.
-func HarnessWithholds(name string, target SshHostOs) bool {
-	return slices.ContainsFunc(HarnessWithheldGithubEnvironment[:], func(withheld string) bool {
+// CredentialFreeWithheldGithubEnvironment is the GitHub Enterprise token
+// variables the worker removes from a harness's environment only in a session
+// that withholds GitHub credentials (LaunchSite.NoGithubCredentials). Other
+// sessions keep them, so GitHub Enterprise `gh` use works there.
+var CredentialFreeWithheldGithubEnvironment = [2]string{"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+
+// HarnessWithholds reports whether the worker removes name from the
+// environment of the harness at site: one of HarnessWithheldGithubEnvironment
+// anywhere, or of CredentialFreeWithheldGithubEnvironment where the session
+// withholds GitHub credentials. Names match under the site's rules: exact on
+// POSIX, without regard to case on Windows, as RemoveEnvironmentForTarget
+// matches them.
+func HarnessWithholds(name string, site LaunchSite) bool {
+	return withholdsAmong(HarnessWithheldGithubEnvironment[:], name, site.OS) ||
+		site.NoGithubCredentials && withholdsAmong(CredentialFreeWithheldGithubEnvironment[:], name, site.OS)
+}
+
+func withholdsAmong(withheld []string, name string, target SshHostOs) bool {
+	return slices.ContainsFunc(withheld, func(withheld string) bool {
 		return name == withheld || target.IsWindows() && strings.EqualFold(name, withheld)
 	})
 }
@@ -2631,12 +2643,13 @@ func RemoveHarnessWithheldEnvironment(environment map[string]string) {
 }
 
 // GithubAuthenticationEnvironment is the authentication variables understood
-// by GitHub CLI on github.com and enterprise hosts.
+// by GitHub CLI on github.com and enterprise hosts: everything a
+// credential-free session withholds from its harness.
 var GithubAuthenticationEnvironment = [4]string{
-	"GH_TOKEN",
-	"GITHUB_TOKEN",
-	"GH_ENTERPRISE_TOKEN",
-	"GITHUB_ENTERPRISE_TOKEN",
+	HarnessWithheldGithubEnvironment[0],
+	HarnessWithheldGithubEnvironment[1],
+	CredentialFreeWithheldGithubEnvironment[0],
+	CredentialFreeWithheldGithubEnvironment[1],
 }
 
 // RemoveGithubAuthenticationEnvironment removes them: a credential-free

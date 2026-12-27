@@ -3,12 +3,18 @@ package core
 import "maps"
 
 // LaunchSite is where a harness runs: the system whose name rules read its
-// environment, and the environment the target gives it before the profile's
-// own (nil when the target gives none). Every question about a profile that a
-// target can change takes one, so a caller must say which environment it means.
+// environment, the environment the target gives it before the profile's own
+// (nil when the target gives none), and whether the session withholds GitHub
+// credentials, which decides what the worker removes from that environment
+// (HarnessWithholds). Every question about a profile that a target or the
+// session can change takes one, so a caller must say which environment it
+// means.
 type LaunchSite struct {
 	OS          SshHostOs
 	Environment map[string]string
+	// NoGithubCredentials is the session's accepted policy
+	// (SessionRecord.NoGithubCredentials), or a new session's requested one.
+	NoGithubCredentials bool
 }
 
 // ProfileOnlySite is the profile's own environment on os. Use it for
@@ -17,9 +23,10 @@ type LaunchSite struct {
 // on this machine.
 func ProfileOnlySite(os SshHostOs) LaunchSite { return LaunchSite{OS: os} }
 
-// Same reports whether other is the same system with the same environment.
+// Same reports whether other is the same system with the same environment and
+// the same GitHub credential policy.
 func (s LaunchSite) Same(other LaunchSite) bool {
-	return s.OS == other.OS && maps.Equal(s.Environment, other.Environment)
+	return s.OS == other.OS && maps.Equal(s.Environment, other.Environment) && s.NoGithubCredentials == other.NoGithubCredentials
 }
 
 // EnvironmentAt is the environment a launch gives this profile's harness at
@@ -44,10 +51,11 @@ func (h HarnessProfile) OriginAt(key string, site LaunchSite) ValueSource {
 }
 
 // valueAt is the value the harness at site reads as key. It has none for a
-// variable the worker withholds from every harness (HarnessWithholds), so
-// readiness, the catalog fetch and the provider's other readers never use one.
+// variable the worker withholds from the harness at site (HarnessWithholds),
+// so readiness, the catalog fetch and the provider's other readers never use
+// one.
 func (h HarnessProfile) valueAt(key string, site LaunchSite) (string, bool) {
-	if HarnessWithholds(key, site.OS) {
+	if HarnessWithholds(key, site) {
 		return "", false
 	}
 	return LookupEnvironmentForTarget(h.EnvironmentAt(site), key, site.OS)

@@ -899,6 +899,7 @@ func TestBridgeLaunchFailureIsReportedBeforeTheRuntimeStops(t *testing.T) {
 	}
 	for _, launch := range []struct{ bridge, cwd string }{
 		{filepath.Join(temp, "missing-acp-bridge"), temp},
+		{"mj-test-no-such-acp-bridge", temp},
 		{present, filepath.Join(temp, "missing-checkout")},
 	} {
 		requests := newCommandChannel(1)

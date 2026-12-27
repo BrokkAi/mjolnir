@@ -28,6 +28,14 @@ type GithubConfig struct {
 	Watch GithubWatchConfig `json:"watch" toml:"watch"`
 }
 
+// WithholdsCredentials is the GitHub credential policy a new session records
+// (SessionRecord.NoGithubCredentials) when its request asks for requested:
+// withheld when the request asks, or when sessions do not share GitHub
+// credentials. A child passes its parent's opt-out as part of requested.
+func (g GithubConfig) WithholdsCredentials(requested bool) bool {
+	return requested || !g.SessionCredentials
+}
+
 // DefaultGithubConfig is GithubConfig's Default.
 func DefaultGithubConfig() GithubConfig {
 	return GithubConfig{SessionCredentials: true, Watch: DefaultGithubWatchConfig()}
