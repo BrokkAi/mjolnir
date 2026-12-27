@@ -1053,10 +1053,11 @@ type DeploymentCapacityTarget struct {
 	// its CPU and memory, and its storage is measured over
 	// LocalStoragePaths.
 	Probes []CommandSpec
-	// StorageProbes are alternative commands measuring an SSH host's free
-	// space, one per connection beside Probes. They run apart from Probes so
-	// a `df` that hangs costs the host only its storage reading. A fleet's
-	// probes measure storage themselves, and the local host has none.
+	// StorageProbes measure an SSH host's free space, one per connection
+	// beside Probes, each over that connection's paths. They all run, apart
+	// from Probes and from each other, so a `df` that hangs costs the host
+	// only that connection's storage reading. A fleet's probes measure
+	// storage themselves, and the local host has none.
 	StorageProbes []CommandSpec
 	// LocalStoragePaths are the paths on this machine whose filesystems
 	// local targets write to. Empty for every other host, whose storage
@@ -1120,7 +1121,9 @@ type DeploymentCapacityUsage struct {
 	LogicalCores     uint64  `json:"logical_cores"`
 	DiskTotalBytes   *uint64 `json:"disk_total_bytes"`
 	// Storage is free space on the filesystems Mjolnir writes to, per machine
-	// probed: one for a host, one per instance for a fleet.
+	// probed: one for a host, one per connection that answered for an SSH
+	// host several reach (HostStorageSample.Source), one per instance for a
+	// fleet.
 	Storage []HostStorageSample `json:"storage"`
 }
 

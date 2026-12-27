@@ -742,6 +742,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           ? { source: sources[0], include_project: includeProject }
           : { sources, include_project: includeProject };
       const result = await createBundle(request);
+      if (result.notice) pushToast('info', result.notice);
       setCreatedBundles(current => [
         ...current.filter(bundle => bundle.id !== result.bundle_id),
         {
@@ -759,7 +760,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     } finally {
       setCreatingBundle(false);
     }
-  }, [newSource, includeProject, addSavedProject]);
+  }, [newSource, includeProject, addSavedProject, pushToast]);
 
   const runDiscovery = useCallback(async (path: string) => {
     const directory = path.trim();

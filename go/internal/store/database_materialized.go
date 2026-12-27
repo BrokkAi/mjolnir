@@ -599,7 +599,7 @@ func lastMaterializedAgentMessageWithin(connection Queryer, sessionID string, af
 // lastMaterializedAgentMessageIn is lastMaterializedAgentItemIn's reply as
 // text, with the ordinal it was last written at.
 func lastMaterializedAgentMessageIn(connection Queryer, sessionID string, afterPosition uint64, through *uint64) (uint64, string, bool, error) {
-	item, err := lastMaterializedAgentItemIn(connection, sessionID, afterPosition, through)
+	item, err := lastMaterializedAgentItemIn(connection, sessionID, afterPosition, through, core.MaterializedChunksText)
 	if err != nil || item == nil {
 		return 0, "", false, err
 	}
@@ -671,7 +671,12 @@ func queryStoredTranscriptItems(connection Queryer, sessionID string, query stri
 // update_ordinal is the latest content ordinal of an agent message, and the
 // order and bounds read it so the query walks the update-ordinal index from
 // through down and stops at the first reply with text.
-func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosition uint64, through *uint64) (*core.TranscriptItem, error) {
+//
+// replyText is the text of a message's chunks that is judged:
+// core.MaterializedChunksText counts every chunk, and
+// core.MaterializedReplyText counts text chunks only, as the worker does when
+// it names a turn's reply.
+func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosition uint64, through *uint64, replyText func([]json.RawMessage) string) (*core.TranscriptItem, error) {
 	// SQLite integers are signed 64-bit; an ordinal never exceeds that.
 	bound := uint64(math.MaxInt64)
 	if through != nil {
@@ -705,7 +710,7 @@ func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosi
 		if err != nil {
 			return nil, err
 		}
-		if agent, ok := item.Body.(core.TranscriptBodyAgent); ok && !core.VisibleTextBlank(core.MaterializedChunksText(agent.Chunks)) {
+		if agent, ok := item.Body.(core.TranscriptBodyAgent); ok && !core.VisibleTextBlank(replyText(agent.Chunks)) {
 			return item, nil
 		}
 	}
@@ -1108,7 +1113,7 @@ func MaterializedAgentItemThrough(connection Queryer, sessionID string, through 
 	if err != nil || start == nil {
 		return nil, err
 	}
-	return lastMaterializedAgentItemIn(connection, sessionID, *start, &through)
+	return lastMaterializedAgentItemIn(connection, sessionID, *start, &through, core.MaterializedChunksText)
 }
 
 // materializedTurnStartThrough is where the turn that completed at through
@@ -4788,15 +4793,6 @@ func loadChildProgressSnapshotsFrom(path string, ids []string, committed *Commit
 	return snapshots, nil
 }
 
-func LastMaterializedTextAgentReplyID(sessionID string, through uint64) (string, error) {
-	connection, done, err := openReadSnapshot(DatabasePath())
-	if err != nil {
-		return "", err
-	}
-	defer done()
-	return lastMaterializedTextAgentReplyID(connection, sessionID, through)
-}
-
 // LastMaterializedTextAgentReplyIDs resolves fallback text reply IDs in one
 // read snapshot, skipping sessions whose work-complete baseline already covers
 // the candidate completion ordinal.
@@ -4828,6 +4824,10 @@ func LastMaterializedTextAgentReplyIDs(candidates map[string]uint64) (map[string
 	return replies, nil
 }
 
+// lastMaterializedTextAgentReplyID is the Work Complete fallback reply ID,
+// for when the worker named none: lastMaterializedAgentItemIn's reply in the
+// turn that completed at through and after the last context boundary,
+// counting text chunks only, as the worker does.
 func lastMaterializedTextAgentReplyID(connection Queryer, sessionID string, through uint64) (string, error) {
 	start, err := materializedTurnStartThrough(connection, sessionID, through)
 	if err != nil || start == nil {
@@ -4841,15 +4841,9 @@ func lastMaterializedTextAgentReplyID(connection Queryer, sessionID string, thro
 	if boundary != nil {
 		after = max(after, *boundary)
 	}
-	var id string
-	err = connection.QueryRow(`SELECT stable_id FROM materialized_transcript_items
- WHERE session_id = ?1 AND item_kind = 'agent' AND position > ?2 AND position <= ?3
- AND latest_content_event_ordinal IS NOT NULL AND latest_content_event_ordinal <= ?3
- AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(body_json) THEN body_json ELSE '{}' END, '$.chunks') AS chunk
- WHERE json_extract(chunk.value, '$.content.type') = 'text' AND trim(coalesce(json_extract(chunk.value, '$.content.text'), ''), char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) <> '')
- ORDER BY latest_content_event_ordinal DESC, position DESC, stable_id DESC LIMIT 1`, sessionID, after, through).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+	item, err := lastMaterializedAgentItemIn(connection, sessionID, after, &through, core.MaterializedReplyText)
+	if err != nil || item == nil {
+		return "", err
 	}
-	return id, err
+	return item.StableID, nil
 }

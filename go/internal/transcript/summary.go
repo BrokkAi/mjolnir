@@ -10,6 +10,7 @@
 package transcript
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -92,6 +93,17 @@ type SummaryEntry struct {
 	// always holds an object).
 	Tool         jsonvalue.Object
 	terminalRefs []string
+	// written is the latest content ordinal of a stored reply. The store
+	// joins every fragment of a message into the item where it began, so a
+	// reply can be written after entries that follow it. Zero for every
+	// other entry; a live summary pushes a resumed reply as a new entry.
+	written uint64
+}
+
+// writtenAt is when the entry was last written, as far as the transcript
+// records it.
+func (e *SummaryEntry) writtenAt() uint64 {
+	return max(e.Position, e.written)
 }
 
 func (e *SummaryEntry) Body() string {
@@ -363,6 +375,7 @@ func TranscriptSummaryFromSnapshotKeeping(snapshot *core.CanonicalSessionSnapsho
 		var role SummaryRole
 		var text string
 		var tool jsonvalue.Object
+		var written uint64
 		switch body := item.Body.(type) {
 		case core.CanonicalTranscriptBodyUser:
 			role, text = SummaryRoleUser, UserText(core.MaterializedContentText(body.Content))
@@ -375,6 +388,9 @@ func TranscriptSummaryFromSnapshotKeeping(snapshot *core.CanonicalSessionSnapsho
 			role, text = SummaryRoleMessage, body.Text
 		case core.CanonicalTranscriptBodyAgent:
 			role, text = SummaryRoleAssistant, core.MaterializedChunksText(body.Chunks)
+			if item.LatestContentEventOrdinal != nil {
+				written = *item.LatestContentEventOrdinal
+			}
 		case core.CanonicalTranscriptBodyTool:
 			tool = toolValue(body.Call, body.Presentation, item.Position >= cutoff)
 			var attached []attachedTerminal
@@ -399,6 +415,7 @@ func TranscriptSummaryFromSnapshotKeeping(snapshot *core.CanonicalSessionSnapsho
 			Text:         text,
 			terminalRefs: toolTerminalRefs(tool),
 			Tool:         tool,
+			written:      written,
 		})
 	}
 	summary.nextPosition = saturatingIncrement(snapshot.EventFrontier)
@@ -476,6 +493,7 @@ func TranscriptSummaryFromMaterializedKeeping(session *core.MaterializedSession,
 		var role SummaryRole
 		var text string
 		var tool jsonvalue.Object
+		var written uint64
 		switch body := item.Body.(type) {
 		case core.TranscriptBodyUser:
 			role, text = SummaryRoleUser, UserText(core.MaterializedContentText(body.Content))
@@ -488,6 +506,7 @@ func TranscriptSummaryFromMaterializedKeeping(session *core.MaterializedSession,
 			role, text = SummaryRoleMessage, body.Text
 		case core.TranscriptBodyAgent:
 			role, text = SummaryRoleAssistant, core.MaterializedChunksText(body.Chunks)
+			written = item.Seq()
 		case core.TranscriptBodyTool:
 			tool = toolValue(body.Call.Value(), body.Presentation, item.Position >= cutoff)
 			var attached []attachedTerminal
@@ -512,6 +531,7 @@ func TranscriptSummaryFromMaterializedKeeping(session *core.MaterializedSession,
 			Text:         text,
 			terminalRefs: toolTerminalRefs(tool),
 			Tool:         tool,
+			written:      written,
 		})
 	}
 	summary.nextPosition = saturatingIncrement(session.AppliedEventOrdinal)
@@ -566,6 +586,32 @@ func (s *TranscriptSummary) latestIndex(role SummaryRole) int {
 		}
 	}
 	return -1
+}
+
+// finalReplies is the indices of the replies that may have drawn last: every
+// reply with visible text written at or after the newest such reply began.
+// Which reply drew last is not stored, since a reply's latest content
+// ordinal advances on chunks that draw nothing too. The newest visible reply
+// to begin, at P, drew at or after P, so the reply that drew last was written
+// at or after P (#3149). A reply whose text draws nothing is passed over, as
+// the store passes it over.
+func (s *TranscriptSummary) finalReplies() map[int]bool {
+	visible := func(entry *SummaryEntry) bool {
+		return entry.Role == SummaryRoleAssistant && !core.VisibleTextBlank(entry.Text)
+	}
+	var newest uint64
+	for i := range s.Entries {
+		if visible(&s.Entries[i]) {
+			newest = max(newest, s.Entries[i].Position)
+		}
+	}
+	replies := map[int]bool{}
+	for i := range s.Entries {
+		if visible(&s.Entries[i]) && s.Entries[i].writtenAt() >= newest {
+			replies[i] = true
+		}
+	}
+	return replies
 }
 
 // toolEntry is the tool entry for a call, nil when none.
@@ -804,11 +850,11 @@ func (s *TranscriptSummary) LatestUserMessages() TranscriptSummary {
 // Retained is the exact retained context alongside a model-produced summary,
 // newest-first selection.
 func (s *TranscriptSummary) Retained() TranscriptSummary {
-	lastAssistant := s.latestIndex(SummaryRoleAssistant)
+	finals := s.finalReplies()
 	var entries []SummaryEntry
 	for i, entry := range s.Entries {
 		_, full := entry.Tool.Get("call")
-		if entry.Role == SummaryRoleUser || entry.Role == SummaryRoleMessage || i == lastAssistant || full {
+		if entry.Role == SummaryRoleUser || entry.Role == SummaryRoleMessage || finals[i] || full {
 			entries = append(entries, entry.clone())
 		}
 	}
@@ -849,10 +895,23 @@ func (s *TranscriptSummary) RenderWithIDs(limit int) (string, []string) {
 
 	// selected is Rust's BTreeSet<usize>: membership here, order by sorting.
 	selected := map[int]bool{}
-	for _, role := range []SummaryRole{SummaryRoleUser, SummaryRoleMessage, SummaryRoleAssistant} {
+	for _, role := range []SummaryRole{SummaryRoleUser, SummaryRoleMessage} {
 		if index := s.latestIndex(role); index >= 0 {
 			selected[index] = true
 		}
+	}
+	// The newest visible reply to begin is kept as the latest reply; the
+	// other replies that may have drawn last follow it below.
+	var replies []int
+	newest := -1
+	for index := range s.finalReplies() {
+		replies = append(replies, index)
+		if newest < 0 || s.Entries[index].Position > s.Entries[newest].Position {
+			newest = index
+		}
+	}
+	if newest >= 0 {
+		selected[newest] = true
 	}
 	tools := 0
 	for i := len(s.Entries) - 1; i >= 0 && tools < FullToolCalls; i-- {
@@ -860,6 +919,39 @@ func (s *TranscriptSummary) RenderWithIDs(limit int) (string, []string) {
 			selected[i] = true
 			tools++
 		}
+	}
+	prefixFor := func(omitted int) string {
+		if omitted > 0 {
+			return historyMarker + fmt.Sprintf("[%d transcript entries omitted]\n", omitted)
+		}
+		return historyMarker
+	}
+	// The other replies that may have drawn last are kept newest written
+	// first while every kept entry still fits at floor, so however many there
+	// are they never crowd out the text of the entries above. floor comes from
+	// Excerpt's omission marker, at its longest for the whole transcript: at
+	// that body cap, any body keeps at least one character from each end.
+	floor := len(fmt.Sprintf("\n[%d bytes omitted]\n", all.Len())) + 2*utf8.UTFMax
+	slices.SortFunc(replies, func(a, b int) int {
+		x, y := &s.Entries[a], &s.Entries[b]
+		return cmp.Or(cmp.Compare(y.writtenAt(), x.writtenAt()), cmp.Compare(y.Position, x.Position), strings.Compare(y.ID, x.ID))
+	})
+	extra := slices.DeleteFunc(replies, func(index int) bool { return selected[index] })
+	// floored[n] is the size of the selected entries and the first n extra
+	// replies, each rendered at floor.
+	floored := make([]int, len(extra)+1)
+	for index := range selected {
+		floored[0] += len(s.Entries[index].render(floor))
+	}
+	for i, index := range extra {
+		floored[i+1] = floored[i] + len(s.Entries[index].render(floor))
+	}
+	kept := len(extra)
+	for kept > 0 && len(prefixFor(len(s.Entries)-len(selected)-kept))+floored[kept] > limit {
+		kept--
+	}
+	for _, index := range extra[:kept] {
+		selected[index] = true
 	}
 	used := 0
 	for index := range selected {
@@ -891,11 +983,7 @@ func (s *TranscriptSummary) RenderWithIDs(limit int) (string, []string) {
 		order = append(order, index)
 	}
 	slices.Sort(order)
-	omitted := len(s.Entries) - len(order)
-	prefix := historyMarker
-	if omitted > 0 {
-		prefix += fmt.Sprintf("[%d transcript entries omitted]\n", omitted)
-	}
+	prefix := prefixFor(len(s.Entries) - len(order))
 	render := func(bodyCap int) string {
 		var text strings.Builder
 		text.WriteString(prefix)

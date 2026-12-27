@@ -1108,6 +1108,7 @@ func createBundle(ctx context.Context, state *serverState, r *http.Request) (*Re
 	if err != nil {
 		return nil, err
 	}
+	created.Notice = noticesIn(created.Notices, requestLocalizer(ctx))
 	return JSONResponse(http.StatusOK, created), nil
 }
 
