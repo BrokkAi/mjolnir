@@ -118,7 +118,11 @@ walk:
 				failure = errors.New("assistant reply is still streaming")
 				break walk
 			}
-			text := core.MaterializedChunksText(body.Chunks)
+			// The worker's history takes a reply's text chunks alone
+			// (RelaySnapshot.ApplySessionUpdate), so images, audio and
+			// resources add nothing here either, and a reply without text
+			// is no message (#3250).
+			text := core.MaterializedReplyText(body.Chunks)
 			if core.VisibleTextBlank(text) {
 				continue
 			}

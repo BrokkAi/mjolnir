@@ -1085,54 +1085,36 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 	refusedCount := 0
 	eligible = make([]profileKind, 0, len(ids))
 	var toCheck []pendingCheck
-	unverified := map[string]l10n.Message{}
-	func() {
-		reports := a.quotaReports.Lock()
-		defer a.quotaReports.Unlock()
-		for id, publication := range *reports {
-			if reason, found := publication.VerificationRefusalWords(id); found {
-				unverified[id] = reason
-			}
+	for _, id := range ids {
+		profileID, harness := id.V0, id.V1
+		// The profile comes from the same configuration as the site, so a
+		// profile just edited is checked as it now is, and one whose harness
+		// changed since the catalogue saw it is not drawn.
+		profile, enabled := placing.EnabledProfile(profileID)
+		if !enabled {
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("it is no longer an enabled profile")})
+			continue
 		}
-	}()
-	func() {
-		rejected := a.rejectedLogins.Lock()
-		defer a.rejectedLogins.Unlock()
-		for _, id := range ids {
-			profileID, harness := id.V0, id.V1
-			// The profile comes from the same configuration as the site, so
-			// a profile just edited is checked as it now is, and one whose
-			// harness changed since the catalogue saw it is not drawn.
-			profile, enabled := placing.EnabledProfile(profileID)
-			if !enabled {
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("it is no longer an enabled profile")})
-				continue
-			}
-			if profile.Kind != harness {
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("its harness changed from %s to %s", harness, profile.Kind)})
-				continue
-			}
-			if refusal, refused := check.launchRefusal(profile.Kind); refused {
-				if refusedCount == 0 {
-					launchErr = &refusal
-				} else if launchErr != nil && !launchErr.Equal(refusal) {
-					launchErr = nil
-				}
-				refusedCount++
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: refusal.Words()})
-				continue
-			}
-			if reason, found := rejected.RefusalWords(profileID); found {
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: reason})
-				continue
-			}
-			if reason, found := unverified[profileID]; found {
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: reason})
-				continue
-			}
-			toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
+		if profile.Kind != harness {
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("its harness changed from %s to %s", harness, profile.Kind)})
+			continue
 		}
-	}()
+		if refusal, refused := check.launchRefusal(profile.Kind); refused {
+			if refusedCount == 0 {
+				launchErr = &refusal
+			} else if launchErr != nil && !launchErr.Equal(refusal) {
+				launchErr = nil
+			}
+			refusedCount++
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: refusal.Words()})
+			continue
+		}
+		if reason, refused := a.accountRefusal(profileID); refused {
+			unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: reason})
+			continue
+		}
+		toCheck = append(toCheck, pendingCheck{profileID, harness, profile})
+	}
 	if launchErr != nil && refusedCount == len(ids) {
 		return nil, unavailable, *launchErr, nil
 	}
@@ -1164,6 +1146,35 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 		}
 	}
 	return eligible, unavailable, nil, nil
+}
+
+// accountRefusal is why no launch may use profileID, wherever it runs: the
+// provider refused its login, or holds its account until its owner verifies
+// it. A draw leaves such a profile out (partitionEligibleProfiles), and a Move
+// that would launch one is refused (controller.AccountHolds).
+func (a *ApiBackend) accountRefusal(profileID string) (l10n.Message, bool) {
+	rejected := a.rejectedLogins.Lock()
+	reason, refused := rejected.RefusalWords(profileID)
+	a.rejectedLogins.Unlock()
+	if refused {
+		return reason, true
+	}
+	reports := a.quotaReports.Lock()
+	defer a.quotaReports.Unlock()
+	publication, found := (*reports)[profileID]
+	if !found {
+		return l10n.Message{}, false
+	}
+	return publication.VerificationRefusalWords(profileID)
+}
+
+// accountHolds is the daemon's source of account holds for Move preparation,
+// nil before the report backend is installed, when none can be known.
+func (r *RuntimeState) accountHolds() controller.AccountHolds {
+	if backend := r.quotaReportBackend(); backend != nil {
+		return backend.accountRefusal
+	}
+	return nil
 }
 
 // addCandidate adds a profile whose choices are known to candidates. The

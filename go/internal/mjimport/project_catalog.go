@@ -27,6 +27,17 @@ import (
 // Snapshot resolves a configured bundle's repository identities, and with
 // launch also its network sources.
 func Snapshot(bundle *core.ProjectBundle, executor core.CommandExecutor, launch bool) (core.ProjectBundleSnapshot, error) {
+	project, _, err := snapshot(bundle, executor, launch)
+	return project, err
+}
+
+// LaunchSnapshot also reports whether reading the network sources removed credentials.
+func LaunchSnapshot(bundle *core.ProjectBundle, executor core.CommandExecutor) (core.ProjectBundleSnapshot, bool, error) {
+	return snapshot(bundle, executor, true)
+}
+
+func snapshot(bundle *core.ProjectBundle, executor core.CommandExecutor, launch bool) (core.ProjectBundleSnapshot, bool, error) {
+	var credentialsRemoved bool
 	project := core.ProjectBundleSnapshot{
 		Bundle: core.ProjectBundle{
 			PrimaryRepo:  bundle.PrimaryRepo,
@@ -41,31 +52,32 @@ func Snapshot(bundle *core.ProjectBundle, executor core.CommandExecutor, launch 
 		if repository.Github != nil {
 			identity = core.RepositoryIdentityFromRemote(*repository.Github)
 			if identity == nil {
-				return core.ProjectBundleSnapshot{}, errors.New("invalid project remote")
+				return core.ProjectBundleSnapshot{}, false, errors.New("invalid project remote")
 			}
 		} else {
 			if repository.Local == nil {
-				return core.ProjectBundleSnapshot{}, errors.New("project source is missing")
+				return core.ProjectBundleSnapshot{}, false, errors.New("project source is missing")
 			}
 			var err error
 			identity, err = core.LocalIdentity(*repository.Local, executor)
 			if err != nil {
-				return core.ProjectBundleSnapshot{}, err
+				return core.ProjectBundleSnapshot{}, false, err
 			}
 		}
 		project.Identities[repository.ID] = identity
 		if launch {
-			source, err := core.ResolveRepository(repository, executor)
+			source, err := core.ResolveRepositorySource(repository, executor)
 			if err != nil {
-				return core.ProjectBundleSnapshot{}, err
+				return core.ProjectBundleSnapshot{}, false, err
 			}
-			project.NetworkSources[repository.ID] = source
+			project.NetworkSources[repository.ID] = source.Network
+			credentialsRemoved = credentialsRemoved || source.CredentialsRemoved
 		}
 	}
 	if _, err := project.Key(); err != nil {
-		return core.ProjectBundleSnapshot{}, err
+		return core.ProjectBundleSnapshot{}, false, err
 	}
-	return project, nil
+	return project, credentialsRemoved, nil
 }
 
 func hasNoRecordedCheckoutDirectory(state *core.StateState, session *core.SessionRecord) bool {

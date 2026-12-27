@@ -1119,7 +1119,10 @@ func retainedContainerCheckoutAvailable(controller *Controller, sessionID string
 			paths[backend.WorkspaceStorage.Path] = struct{}{}
 		}
 	}
-	for _, mount := range core.AppliedContainerSettingsOf(record).AdditionalMounts {
+	// Only a directory the environment attached can hold its checkout. A Nitro
+	// sandbox attaches none, though its record keeps saved ones for a later
+	// Move (#3226).
+	for _, mount := range record.AttachedDirectories(&controller.Config) {
 		for _, directory := range append(slices.Clone(checkouts), workspace) {
 			if relative, ok := core.PathStripPrefix(directory, mount.Destination); ok {
 				paths[core.Join(mount.Source, relative)] = struct{}{}

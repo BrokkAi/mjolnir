@@ -1220,7 +1220,9 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 			return ResolvedGitSource{}, RefusalUnusablef("Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.", index+1, len(pushURLs), pushRemote, pushRemote, pushRemote).Wrap(detail)
 		}
 	}
-	return ResolvedGitSource{Network: resolvedNetworkSource(fetchURL, pushURLs), Checkout: path, Remote: fetchRemote}, nil
+	source := resolvedNetworkSource(fetchURL, pushURLs)
+	source.Checkout, source.Remote = path, fetchRemote
+	return source, nil
 }
 
 func gitCommand(path string, args []string) CommandSpec {
