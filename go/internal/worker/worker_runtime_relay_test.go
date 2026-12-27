@@ -3522,6 +3522,9 @@ func TestSetConfigNoticeNamesTheValueTheSessionUses(t *testing.T) {
 		applied string
 		reply   []acpschema.SessionConfigOption
 		want    string
+		// The accepted model and effort the snapshot keeps for archives
+		// and restores; "" when it keeps none.
+		model, effort string
 	}{
 		// A value matched without regard to case selects the listed one.
 		{name: "ModeCase", set: core.RelayCommandSetConfig{Key: "collaboration_mode", Value: "PLAN"},
@@ -3537,29 +3540,39 @@ func TestSetConfigNoticeNamesTheValueTheSessionUses(t *testing.T) {
 		// Claude's bridge resolves a full model id to the value that runs it.
 		{name: "ModelAlias", set: core.RelayCommandSetConfig{Key: "model", Value: "claude-opus-5-5"},
 			before: catalogue(model("sonnet")), applied: "opus[1m]", reply: catalogue(model("opus[1m]")),
-			want: "model set to opus[1m]"},
+			want: "model set to opus[1m]", model: "opus[1m]"},
+		// The catalogue can name the running model by a transcript id no
+		// picker lists; the selected alias is then the only selectable
+		// spelling.
+		{name: "ModelTranscriptID", set: core.RelayCommandSetConfig{Key: "model", Value: "opus[1m]"},
+			before: catalogue(model("sonnet")), applied: "opus[1m]", reply: catalogue(model("claude-opus-5-5-20261201")),
+			want: "model set to opus[1m]", model: "opus[1m]"},
 		{name: "ModelDisplayName", set: core.RelayCommandSetConfig{Key: "model", Value: "SONNET"},
 			before: catalogue(model("default")), applied: "sonnet", reply: catalogue(model("sonnet")),
-			want: "model set to sonnet"},
+			want: "model set to sonnet", model: "sonnet"},
+		// A model change takes the effort the reply's catalogue reports.
+		{name: "ModelResetsEffort", set: core.RelayCommandSetConfig{Key: "model", Value: "sonnet"},
+			before: catalogue(model("default"), effort("high")), applied: "sonnet", reply: catalogue(model("sonnet"), effort("low")),
+			want: "model set to sonnet", model: "sonnet", effort: "low"},
 		{name: "ModelDropped", set: core.RelayCommandSetConfig{Key: "model", Value: "sonnet"},
 			before: catalogue(model("default"), effort("low")), applied: "sonnet", reply: catalogue(effort("low")),
-			want: "The harness accepted the model change but no longer offers this setting"},
+			want: "The harness accepted the model change but no longer offers this setting", model: "sonnet", effort: "low"},
 		// A harness that caps the request reports its own value.
 		{name: "EffortSubstitute", set: core.RelayCommandSetConfig{Key: "effort", Value: "max"},
 			before: catalogue(effort("low")), applied: "max", reply: catalogue(effort("high")),
-			want: "effort set to high"},
+			want: "effort set to high", effort: "max"},
 		{name: "EffortCase", set: core.RelayCommandSetConfig{Key: "effort", Value: "HIGH"},
 			before: catalogue(effort("low")), applied: "high", reply: catalogue(effort("high")),
-			want: "effort set to high"},
+			want: "effort set to high", effort: "high"},
 		// An answer without a catalogue keeps the one in hand, which the
 		// worker updates with the applied value.
 		{name: "NoCatalogue", set: core.RelayCommandSetConfig{Key: "model", Value: "sonnet"},
 			before: catalogue(model("default")), applied: "sonnet", reply: catalogue(model("sonnet")),
-			want: "model set to sonnet"},
+			want: "model set to sonnet", model: "sonnet"},
 		// Muse reports no current model; its default needs no call.
 		{name: "BlankCurrent", set: core.RelayCommandSetConfig{Key: "model", Value: "default"},
 			before: catalogue(model("")), applied: "default", reply: catalogue(model("")),
-			want: "model set to default"},
+			want: "model set to default", model: "default"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			durable := runtimeRelayOpen(t, t.TempDir(), "1.0.0")
@@ -3593,6 +3606,18 @@ func TestSetConfigNoticeNamesTheValueTheSessionUses(t *testing.T) {
 			}
 			if len(notices) != 1 || notices[0] != tc.want {
 				t.Errorf("notices = %q, want %q", notices, tc.want)
+			}
+			accepted := RelayWriteValue(relay, func(locked *DurableRelay) core.AcceptedSessionConfig {
+				return core.AcceptedSessionConfigFromConfiguration(locked.snapshot.Config, locked.snapshot.ConfigOptions)
+			})
+			text := func(value *string) string {
+				if value == nil {
+					return ""
+				}
+				return *value
+			}
+			if got := [2]string{text(accepted.Model), text(accepted.Effort)}; got != [2]string{tc.model, tc.effort} {
+				t.Errorf("accepted model and effort = %q, want %q", got, [2]string{tc.model, tc.effort})
 			}
 			runtimeRelayEmit(t, events, core.RuntimeEventStopped{})
 			events.close()

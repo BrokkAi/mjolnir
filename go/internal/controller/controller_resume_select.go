@@ -630,7 +630,7 @@ func validateMirrorGitPreflightOf(sessionDir string, manifest *checkpoint.Manife
 		}
 		if metadata.OriginURL != nil {
 			origin := *metadata.OriginURL
-			if err := validateSnapshotOrigin(snapshotOriginConfigured{value: origin}, metadata.Prerequisites, worktree, destination, executor); err != nil {
+			if err := validateSnapshotOrigin(snapshotOriginConfigured{value: origin, objectFormat: metadata.ObjectFormat}, metadata.Prerequisites, worktree, destination, executor); err != nil {
 				return err
 			}
 			if core.OriginContainsCredentials(origin) {
@@ -734,8 +734,8 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 		}
 		return nil
 	}
-	configured := origin.(snapshotOriginConfigured).value
-	if core.ValidateNetworkURL(configured) == nil {
+	configured := origin.(snapshotOriginConfigured)
+	if core.ValidateNetworkURL(configured.value) == nil {
 		return nil
 	}
 	noNetworkRemote := core.RefusalPreconditionf("This project has no network remote. Resume on the target that holds it.").Final()
@@ -745,7 +745,7 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	if destination == nil || !destination.SameLocation(worktree.Target) {
 		return noNetworkRemote
 	}
-	resolved, err := checkpoint.ResolveRecordedOrigin(configured, worktree.WorktreeRoot)
+	resolved, err := checkpoint.ResolveRecordedOrigin(configured.value, worktree.WorktreeRoot)
 	if err != nil {
 		return err
 	}
@@ -753,32 +753,68 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 	if !isLocal {
 		panic("network origins return before this point")
 	}
-	// Probe through the clone transport, from the same working directory the
-	// restore clone uses. This applies Git's insteadOf rules and resolves `..`
-	// and file URLs exactly as the clone will; `rev-parse` could instead
-	// discover an enclosing repository when the origin path became a plain
-	// directory.
-	probe, err := unattendedOnManagedTarget(executor, destination, targets.ManagedTargetCommand(
-		core.SshTrafficClassControl,
-		destination,
-		"git",
-		[]string{"ls-remote", "--", local.Origin.URL},
-	).WithPurpose("check local checkpoint source"))
+	// The probes ask whether the recorded origin can rebuild the checkout
+	// under the Git configuration the restore fetches it with: the user's
+	// and the system's, and, when the project's checkout seeds the clone,
+	// the url.*.insteadOf rules the clone copies from it (#3259). Anything
+	// else in the checkout's configuration does not reach the restore
+	// (#3191). Git applies the rules: `ls-remote --get-url` names the
+	// repository a fetch reaches, and `ls-remote` gets the recorded URL
+	// with the same rules, so Git rewrites it once, as a fetch does. Both
+	// run in `/`, so no repository around the working directory adds rules
+	// of its own; the URL is absolute.
+	rules, seeds, err := restoreOriginRewriteRules(executor, destination, worktree.SourceRepository, configured.objectFormat, local.Origin.URL)
 	if err != nil {
 		return err
 	}
-	output, err := executor.Execute(&probe)
+	git := func(args ...string) []string {
+		return append(append([]string{"-C", "/"}, rules...), args...)
+	}
+	getURL := targets.ManagedTargetCommand(
+		core.SshTrafficClassControl,
+		destination,
+		"git",
+		git("ls-remote", "--get-url", "--", local.Origin.URL),
+	).WithPurpose("resolve local checkpoint source")
+	output, err := executor.Execute(&getURL)
 	if err != nil {
 		return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)
 	}
 	if output.Status != 0 {
-		return fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", local.Origin.Path)
+		return fmt.Errorf("resolve checkpoint source %s: git ls-remote --get-url exited with status %d", local.Origin.Path, output.Status)
+	}
+	effective, ok := strings.CutSuffix(string(output.Stdout), "\n")
+	if !ok || !utf8.ValidString(effective) || strings.ContainsAny(effective, "\r\n") {
+		return fmt.Errorf("resolve checkpoint source %s: git ls-remote --get-url printed no single URL", local.Origin.Path)
+	}
+	objects := local.Origin.Path
+	if effective != local.Origin.URL {
+		if err := checkRewrittenOrigin(executor, worktree, destination, local.Origin.URL, configured.value, effective, seeds); err != nil {
+			return err
+		}
+		objects = effective
+	}
+	probe, err := unattendedOnManagedTarget(executor, destination, targets.ManagedTargetCommand(
+		core.SshTrafficClassControl,
+		destination,
+		"git",
+		git("ls-remote", "--", local.Origin.URL),
+	).WithPurpose("check local checkpoint source"))
+	if err != nil {
+		return err
+	}
+	output, err = executor.Execute(&probe)
+	if err != nil {
+		return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)
+	}
+	if output.Status != 0 {
+		return fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", objects)
 	}
 	if len(prerequisites) != 0 {
 		command := managedGitCommand(
 			core.SshTrafficClassControl,
 			destination,
-			local.Origin.Path,
+			objects,
 			[]string{"cat-file", "--batch-check=%(objectname) %(objecttype)"},
 			"check local checkpoint objects",
 		)
@@ -788,7 +824,7 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 			return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)
 		}
 		if output.Status != 0 {
-			return fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", local.Origin.Path)
+			return fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", objects)
 		}
 		if !utf8.Valid(output.Stdout) {
 			return errors.New("decode git cat-file --batch-check output: invalid UTF-8")
@@ -804,10 +840,124 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 			}
 		}
 		if len(missing) != 0 {
-			return fmt.Errorf("checkpoint source %s is missing required Git objects: %s; restore access or use --without-checkpoint or destroy", local.Origin.Path, strings.Join(missing, ", "))
+			return fmt.Errorf("checkpoint source %s is missing required Git objects: %s; restore access or use --without-checkpoint or destroy", objects, strings.Join(missing, ", "))
 		}
 	}
 	return nil
+}
+
+// restoreOriginRewriteRules are the `-c` arguments that give a Git command on
+// target the url.*.insteadOf rules for url that a clone restored from a
+// snapshot of objectFormat copies from source, the project's checkout, and
+// whether the checkout seeds that clone at all (snapshotCloneSeedsFromSource).
+// The arguments follow the user's and the system's rules, as the clone's own
+// configuration file does, so Git reads all of them in the clone's order.
+func restoreOriginRewriteRules(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, objectFormat string, url string) ([]string, bool, error) {
+	seeds, err := snapshotCloneSeedsFromSource(executor, target, source, objectFormat)
+	if err != nil || !seeds {
+		return nil, false, err
+	}
+	preferences, err := cloneLocalPreferences(executor, target, source)
+	if err != nil {
+		return nil, false, err
+	}
+	// Git groups insteadOf values by the URL they stand for, in the order
+	// each URL first appears, and takes the first group with the longest
+	// value that starts url (make_rewrite and alias_url in Git's remote.c).
+	// Only values that start url can be chosen, so passing just those, with
+	// their groups in first-appearance order, keeps the answer and keeps
+	// every other URL, which can hold credentials, off the command line.
+	var bases []string
+	seen := map[string]bool{}
+	values := map[string][]string{}
+	for _, entry := range preferences {
+		base, ok := strings.CutPrefix(entry.key, "url.")
+		if !ok {
+			continue
+		}
+		if base, ok = strings.CutSuffix(base, ".insteadof"); !ok {
+			continue
+		}
+		if !seen[base] {
+			seen[base] = true
+			bases = append(bases, base)
+		}
+		if strings.HasPrefix(url, entry.value) {
+			values[base] = append(values[base], entry.value)
+		}
+	}
+	var rules []string
+	for _, base := range bases {
+		if len(values[base]) == 0 {
+			continue
+		}
+		// `git -c` ends the name at the first `=`. A URL with credentials
+		// is kept off the command line, which other users of the host can
+		// read. Neither is printed.
+		if strings.Contains(base, "=") {
+			return nil, false, errors.New("a url.*.insteadOf rule of the project's checkout names a URL with '=', which this check cannot pass to Git; use --without-checkpoint or destroy")
+		}
+		if core.OriginContainsCredentials(base) {
+			return nil, false, errors.New("a url.*.insteadOf rule of the project's checkout names a URL with credentials, which this check does not pass to Git; use --without-checkpoint or destroy")
+		}
+		for _, value := range values[base] {
+			rules = append(rules, "-c", "url."+base+".insteadof="+value)
+		}
+	}
+	return rules, true, nil
+}
+
+// checkRewrittenOrigin refuses a rewrite of a local checkpoint origin that
+// this check cannot follow the way the restore will. url is the recorded
+// origin as Git receives it, recorded as written, and effective what Git
+// rewrites url to; seeds is whether the project's checkout seeds the
+// restored clone. The rewritten URL is never named: it can hold credentials.
+func checkRewrittenOrigin(executor core.CommandExecutor, worktree *core.ManagedWorktree, destination core.ManagedWorktreeTarget, url string, recorded string, effective string, seeds bool) error {
+	notChecked := func(why string) error {
+		return fmt.Errorf("a url.*.insteadOf rule rewrites checkpoint source %s, and %s; use --without-checkpoint or destroy", url, why)
+	}
+	// Without a seed the restore runs `git clone` on the recorded path,
+	// which Git reads as written, before any rewrite, when it has no `:`.
+	if !seeds {
+		return notChecked("the restore clones it without the project's checkout")
+	}
+	// A relative legacy origin is anchored at the checkout, which a
+	// legacy worktree's restore moves, so a rule may match only one of
+	// the two spellings.
+	if url != recorded {
+		return notChecked("the origin was recorded as a relative path")
+	}
+	if !absoluteOnManagedTarget(destination, effective) {
+		return notChecked("the rewritten URL is not an absolute path on the target")
+	}
+	// Capture checked that the session's checkout does not depend on the
+	// origin it fetches from. While that checkout exists it must reach the
+	// same repository, or Suspend and Destroy could remove the repository
+	// the restore will fetch from.
+	exists, err := targets.PathExistsOnManagedTarget(executor, destination, worktree.WorktreeRoot)
+	if err != nil || !exists {
+		return err
+	}
+	current := managedGitCommand(core.SshTrafficClassControl, destination, worktree.WorktreeRoot, []string{"ls-remote", "--get-url", "--", url}, "resolve the session checkout's origin")
+	output, err := executor.Execute(&current)
+	if err != nil {
+		return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)
+	}
+	if output.Status != 0 || string(output.Stdout) != effective+"\n" {
+		return notChecked("the session's checkout fetches it from elsewhere")
+	}
+	return nil
+}
+
+// absoluteOnManagedTarget is whether path is an absolute path on target.
+func absoluteOnManagedTarget(target core.ManagedWorktreeTarget, path string) bool {
+	switch target := target.(type) {
+	case core.ManagedWorktreeTargetLocal:
+		return filepath.IsAbs(path)
+	case core.ManagedWorktreeTargetSsh:
+		return core.IsAbsoluteForSSH(target.Os, path)
+	}
+	panic(fmt.Sprintf("unknown managed worktree target %T", target))
 }
 
 // ensureRecoveryCopyOwned refuses to restore sessionID from source when the

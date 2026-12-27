@@ -282,26 +282,33 @@ func TestUnavailableLocalHistoryIsDistinctFromGitFailures(t *testing.T) {
 	}
 	_, err = ResolveDirectory(directory, nil, refusedGit)
 	var unavailable RepositoryUnavailable
-	if err == nil || errors.As(err, &unavailable) || !strings.Contains(err.Error(), "dubious ownership") {
+	if _, refused := RefusalOf(err); !refused || errors.As(err, &unavailable) || !strings.Contains(err.Error(), "dubious ownership") {
 		t.Fatalf("refused error = %v", err)
 	}
 }
 
 func TestUnavailableRemoteHistoryPreservesTransportAndAccessFailures(t *testing.T) {
+	// Absence is expected; a directory Git refuses for a reason the caller
+	// can fix is a refusal; anything else is a failure to read it.
 	for _, row := range []struct {
 		status      int
 		diagnostic  string
 		unavailable bool
+		refused     bool
 	}{
-		{128, "fatal: cannot change to '/projects/deleted': No such file or directory", true},
-		{128, "fatal: cannot change to '/projects/file/child': Not a directory", true},
-		{128, "fatal: not a git repository (or any of the parent directories): .git", true},
-		{128, "fatal: not a git repository: /projects/gone/.git/worktrees/checkout", true},
-		{128, "fatal: gitfile does not point to a valid repository: /projects/checkout/.git", true},
-		{128, "fatal: cannot change to '/projects/private': Permission denied", false},
-		{128, "fatal: detected dubious ownership in repository", false},
-		{255, "ssh: connect to host remote port 22: No route to host", false},
-		{255, "fatal: cannot change to '/projects/deleted': No such file or directory", false},
+		{128, "fatal: cannot change to '/projects/deleted': No such file or directory", true, false},
+		{128, "fatal: cannot change to '/projects/file/child': Not a directory", true, false},
+		{128, "fatal: not a git repository (or any of the parent directories): .git", true, false},
+		{128, "fatal: not a git repository: /projects/gone/.git/worktrees/checkout", true, false},
+		{128, "fatal: gitfile does not point to a valid repository: /projects/checkout/.git", true, false},
+		{128, "fatal: cannot change to '/projects/private': Permission denied", false, false},
+		{128, "fatal: detected dubious ownership in repository at '/projects/checkout'\nTo add an exception for this directory, call:\n", false, true},
+		{128, "fatal: this operation must be run in a work tree", false, true},
+		{128, "fatal: cannot use bare repository '/projects/checkout' (safe.bareRepository is 'explicit')", false, true},
+		{128, "Welcome to remote\nfatal: detected dubious ownership in repository at '/projects/checkout'", false, true},
+		{255, "ssh: connect to host remote port 22: No route to host", false, false},
+		{255, "fatal: cannot change to '/projects/deleted': No such file or directory", false, false},
+		{255, "fatal: this operation must be run in a work tree", false, false},
 	} {
 		failed := fakeGitExecutor{execute: func(command *CommandSpec) (CommandOutput, error) {
 			if command.Env["LC_ALL"] != "C" {
@@ -317,6 +324,9 @@ func TestUnavailableRemoteHistoryPreservesTransportAndAccessFailures(t *testing.
 		var unavailable RepositoryUnavailable
 		if errors.As(err, &unavailable) != row.unavailable {
 			t.Fatalf("%d: %s: unavailable = %v", row.status, row.diagnostic, !row.unavailable)
+		}
+		if _, refused := RefusalOf(err); refused != row.refused {
+			t.Fatalf("%d: %s: refused = %v", row.status, row.diagnostic, refused)
 		}
 	}
 }

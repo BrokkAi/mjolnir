@@ -289,7 +289,7 @@ func RestoreCheckpointWithNotices(spec *CheckpointRestoreSpec, git GitCommandRun
 	// workspace files, but review refs still need their destination
 	// checkout names without changing its index.
 	notices, err := restoreRepositoriesFromArchive(spec.ArchivePath, &archive, spec.WorkspaceRoot,
-		spec.PrimaryRepositoryRoot, git, spec.RestoreRepositories)
+		spec.PrimaryRepositoryRoot, nil, git, spec.RestoreRepositories)
 	if err != nil {
 		return nil, err
 	}
@@ -945,6 +945,12 @@ func ReadCheckpointSession(path string) (core.CanonicalSessionSnapshot, error) {
 }
 
 func RestoreRepositories(archivePath string, workspaceRoot string, git GitCommandRunner) error {
+	return RestoreRepositoriesForPublication(archivePath, workspaceRoot, nil, git)
+}
+
+// RestoreRepositoriesForPublication is RestoreRepositories into staging, for
+// checkouts that are then published at the destinations of publications.
+func RestoreRepositoriesForPublication(archivePath string, workspaceRoot string, publications []CheckoutRecoveryPublication, git GitCommandRunner) error {
 	if !checkpointIsDir(workspaceRoot) {
 		return errors.New("restore workspace is missing")
 	}
@@ -952,7 +958,7 @@ func RestoreRepositories(archivePath string, workspaceRoot string, git GitComman
 	if err != nil {
 		return err
 	}
-	_, err = restoreRepositoriesFromArchive(archivePath, &archive, workspaceRoot, nil, git, true)
+	_, err = restoreRepositoriesFromArchive(archivePath, &archive, workspaceRoot, nil, publications, git, true)
 	return err
 }
 
@@ -961,6 +967,7 @@ func restoreRepositoriesFromArchive(
 	archive *VerifiedArchive,
 	workspaceRoot string,
 	primaryRepositoryRoot *string,
+	publications []CheckoutRecoveryPublication,
 	git GitCommandRunner,
 	restoreContents bool,
 ) ([]string, error) {
@@ -970,6 +977,9 @@ func restoreRepositoriesFromArchive(
 		id := repository.Metadata.ID
 		inRepository := func(err error) error {
 			return fmt.Errorf("restore repository %s: %w", checkpointDebugString(id), err)
+		}
+		if err := forgetReplacedWorktrees(git, archive.Manifest.Session.ID, workspaceRoot, repository, publications); err != nil {
+			return nil, inRepository(err)
 		}
 		if repository.Metadata.OriginDelta != nil {
 			if !restoreContents {

@@ -1811,7 +1811,7 @@ func TestCloneRestoreKeepsBranchesHeldByOtherWorktrees(t *testing.T) {
 			root := filepath.Join(temp, "restore")
 			gitLine(repo, "worktree", "add", "--detach", filepath.Join(root, "app"), base)
 
-			notices, err := restoreRepositoriesFromArchive(path, &archive, root, nil, SystemGit{}, true)
+			notices, err := restoreRepositoriesFromArchive(path, &archive, root, nil, nil, SystemGit{}, true)
 
 			if test.headAlias {
 				if err == nil || !strings.Contains(err.Error(), "is checked out in another worktree") {

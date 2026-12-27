@@ -409,10 +409,9 @@ func TestContinuationReadsEarlierAuthorizationOutsideTheUiWindowAtOneFrontier(t 
 			LastChangedAtMs: 2,
 			Body:            core.TranscriptBodySystem{Text: "not authorization"},
 		},
-		// The reply resumed after later ones (#3149) may have drawn last:
-		// both reads keep it, give up the reply written before the newest
-		// began, and place it where it began.
-		dtContinuationReply(t, "agent:reply", 3, 6, "Implemented. Shall I test?"),
+		// Both reads keep the newest replies the budget admits and give up
+		// the oldest.
+		dtContinuationReply(t, "agent:reply", 3, 3, "Implemented. Shall I test?"),
 		dtContinuationReply(t, "agent:other", 4, 4, "Parser compiles."),
 		dtContinuationReply(t, "agent:third", 5, 5, "Tests written."),
 	}
@@ -430,7 +429,7 @@ func TestContinuationReadsEarlierAuthorizationOutsideTheUiWindowAtOneFrontier(t 
 	for _, message := range collected.Messages {
 		ids = append(ids, message.ID)
 	}
-	dtEqual(t, ids, []string{"user:request", "agent:reply", "agent:third"})
+	dtEqual(t, ids, []string{"user:request", "agent:other", "agent:third"})
 	dtTrue(t, collected.AssistantHistoryOmitted)
 	_, err = loadContinuationEvidenceFrom(database, "session-1", materialized.AppliedEventOrdinal+1, materialized.AppliedEventDigest)
 	dtTrue(t, err != nil)

@@ -398,6 +398,17 @@ func (s stoppedExports) SessionRecord(sessionID string) (core.SessionRecord, boo
 	return core.SessionRecord{}, false
 }
 
+func (s stoppedExports) CheckoutRecord(sessionID string) (core.SessionRecord, bool, bool) {
+	return fakeCheckoutRecord(s.SessionRecord(sessionID))
+}
+
+// fakeCheckoutRecord is ExportRuntime.CheckoutRecord for a fake's
+// SessionRecord. A fake has no configuration, so no machine counts as
+// configured: a record that names a remote machine has no live checkout.
+func fakeCheckoutRecord(record core.SessionRecord, found bool) (core.SessionRecord, bool, bool) {
+	return record, found && record.HasLiveCheckout(&core.Config{}), found
+}
+
 // The default `checkpoint_for_export`: the record as it is, with no archive.
 func (s stoppedExports) CheckpointForExport(_ context.Context, record core.SessionRecord) (core.SessionRecord, *checkpoint.TransientArchive, error) {
 	return record, nil, nil

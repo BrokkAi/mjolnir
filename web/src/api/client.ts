@@ -570,7 +570,7 @@ export const completePath = (request: CompletePathRequest, signal?: AbortSignal)
   apiFetch<PathCompletion>('/api/v1/paths/complete', { method: 'POST', json: request, signal });
 
 export const createBundle = (request: CreateBundleRequest) =>
-  apiFetch<CreateBundleResponse>('/api/v1/bundles', { method: 'POST', json: request });
+  apiFetch<CreateBundleResponse>('/api/v1/bundles', { method: 'POST', json: { ...request, include_project: true } });
 
 export const deleteBundle = (bundleId: string) =>
   apiFetch<void>(`/api/v1/bundles/${seg(bundleId)}`, { method: 'DELETE' });
