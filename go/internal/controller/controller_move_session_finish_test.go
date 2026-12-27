@@ -30,7 +30,7 @@ func TestFailedMovePublishesOnlyARefusalsWords(t *testing.T) {
 	}
 	installIsolatedWriter(t)
 	// One of the raw-to-workspace refusals, over the Git failure it explains.
-	refusal := core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.", "/srv/origin").Final()
+	refusal := core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it")
 	refused := refusal.Wrap(errors.New("git rev-parse: /srv/origin/.git: not a git repository"))
 	missing := (&Controller{}).missingCheckoutRefusal("move-missing", "/gone", true)
 	internal := fmt.Errorf("verify destination: %w", errors.New("git: /srv/secret/host-path: permission denied"))

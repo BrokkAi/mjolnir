@@ -15698,7 +15698,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.": {
+    "Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, or choose a local bare target.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -19365,7 +19365,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "The archived origin is not a network Git URL. Resume this session on its original target.": {
+    "The archived origin is not a network Git URL, so this session's checkout cannot move to another target.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -19938,7 +19938,7 @@
         "internal/core/local_git.go"
       ]
     },
-    "The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.": {
+    "The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -20579,9 +20579,8 @@
         "internal/sessionruntime/worker_client_reviewer.go"
       ]
     },
-    "This raw session has no Git origin remote and can only be resumed on its original target.": {
+    "This raw session has no Git origin remote, so its checkout cannot move to another target.": {
       "in": [
-        "internal/controller/controller_resume_session.go",
         "internal/controller/controller_worktree.go"
       ]
     },
@@ -29524,7 +29523,7 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "the provider refused this login (not a task error); it stays unavailable until repaired with `%s`, then spawn again": {
+    "the provider refused this login; run `%s` to sign in again": {
       "in": [
         "internal/core/subagent.go"
       ]
