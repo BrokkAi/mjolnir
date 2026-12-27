@@ -441,10 +441,12 @@ type inner struct {
 	// against the new digest. Bounded like the expiry refresh: a persistent
 	// failure is retried rarely, not every pass.
 	homeEditRetryAfter map[string]homeEditRetry
-	// recheckModels is the identities whose model entries Recheck re-probes
-	// once their default entry's refresh completes, so the default answer,
-	// which placement reads first, never waits behind model probes.
-	recheckModels map[string]bool
+	// recheck is the identities whose model entries Recheck re-probes once a
+	// default refresh it owns succeeds, so the default answer, which
+	// placement reads first, never waits behind model probes. The value is
+	// that refresh's attempt, or nil when Recheck found an older refresh
+	// running, which may have read the provider before the refusal.
+	recheck map[string]*probeAttempt
 }
 
 // reportProbeResult reports what a finished probe says about its entry's
@@ -1136,14 +1138,16 @@ func (c *ProfileCatalog) RereadFailed(profileID string) {
 // process cache, after a session launched from them was refused a startup
 // setting they offered: a provider can retire a model or a plan change can
 // remove one without any change the expiry or the home watch sees. Like the
-// expiry refresh, readers keep each entry until its probe succeeds, and an
-// entry already being re-probed is left to that probe, so concurrent
-// rechecks share one probe per entry.
+// expiry refresh, readers keep each entry until its probe succeeds.
+// Concurrent rechecks share one probe per entry.
 //
 // The default entry goes first: placement reads its model list, and probes
-// of one profile run one at a time. Its model entries follow when its
-// refresh completes (driveRefresh), and only those for models it still
-// offers. Without a ready default entry the model entries go at once.
+// of one profile run one at a time. A default refresh that was already
+// running may have read the provider before the refusal, so when it
+// succeeds the default entry is probed once more. Its model entries follow
+// when a refresh the recheck owns succeeds (driveRefresh), and only those
+// for models it still offers. Without a ready default entry the model
+// entries go at once.
 func (c *ProfileCatalog) Recheck(profileID string) {
 	in, unlock := c.lock()
 	_, identity, ok := in.liveDefinition(profileID)
@@ -1153,9 +1157,14 @@ func (c *ProfileCatalog) Recheck(profileID string) {
 	}
 	defaultKey := newCacheKey(identity, nil)
 	launches := c.claimRefreshes(in, func(key cacheKey, _ *core.ProfileConfig) bool { return key == defaultKey }, false)
-	if _, refreshing := in.refreshing[defaultKey]; refreshing {
-		in.recheckModels[identity] = true
-	} else {
+	_, refreshing := in.refreshing[defaultKey]
+	_, waiting := in.recheck[identity]
+	switch {
+	case len(launches) > 0:
+		in.recheck[identity] = launches[0].attempt
+	case refreshing && !waiting:
+		in.recheck[identity] = nil
+	case !refreshing:
 		launches = c.claimRefreshes(in, func(key cacheKey, _ *core.ProfileConfig) bool {
 			return key.identity == identity && key.hasModel
 		}, false)
@@ -1578,12 +1587,13 @@ func (c *ProfileCatalog) driveRefresh(key cacheKey, attempt *probeAttempt, cance
 		return
 	}
 	delete(in.refreshing, key)
-	// A recheck waiting on this default entry is answered by this refresh,
-	// whatever its outcome: a failed probe leaves the model entries to the
-	// next recheck.
-	recheck := !key.hasModel && in.recheckModels[key.identity]
+	// A recheck waiting on this default entry ends here unless this refresh
+	// succeeds: a failed probe leaves the entries to the next recheck.
+	var recheckOwner *probeAttempt
+	recheck := false
 	if !key.hasModel {
-		delete(in.recheckModels, key.identity)
+		recheckOwner, recheck = in.recheck[key.identity]
+		delete(in.recheck, key.identity)
 	}
 	if !completed {
 		unlock()
@@ -1652,7 +1662,16 @@ func (c *ProfileCatalog) driveRefresh(key cacheKey, attempt *probeAttempt, cance
 		started = c.claimModels(in, &def, key.identity, &choices, digest)
 	}
 	var rechecks []refreshLaunch
-	if recheck {
+	switch {
+	case !recheck:
+	case recheckOwner != attempt:
+		// This refresh started before the recheck and may have read the
+		// provider before the refusal: probe the default entry once more.
+		rechecks = c.claimRefreshes(in, func(other cacheKey, _ *core.ProfileConfig) bool { return other == key }, false)
+		if len(rechecks) > 0 {
+			in.recheck[key.identity] = rechecks[0].attempt
+		}
+	default:
 		rechecks = c.claimRefreshes(in, func(model cacheKey, _ *core.ProfileConfig) bool {
 			if model.identity != key.identity || !model.hasModel {
 				return false
@@ -2414,7 +2433,7 @@ func (c *ProfileCatalog) lock() (in *inner, unlock func()) {
 		c.inner.homeStats = map[homeKey]homeFiles{}
 		c.inner.homeSettled = map[cacheKey][32]byte{}
 		c.inner.homeEditRetryAfter = map[string]homeEditRetry{}
-		c.inner.recheckModels = map[string]bool{}
+		c.inner.recheck = map[string]*probeAttempt{}
 	}
 	return &c.inner, c.mu.Unlock
 }
