@@ -421,8 +421,6 @@ func applyMirrorSettlements(sessionID string, generation uint64, projection core
 			if outcome != core.ProjectionApplyOutcomeApplied {
 				return struct{}{}, errors.New("projection changed while settling mirror restore")
 			}
-			transition, _ := core.SteeringEventOf(&next.event)
-			page.ApplySteering(transition)
 		}
 		return struct{}{}, nil
 	})

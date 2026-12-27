@@ -445,18 +445,15 @@ func TestProjectionPageRecordsSteeringAtItsFrontierAndAFullReplaceClearsIt(t *te
 	// A page that observed no steering lifecycle does not claim to know it.
 	dtOK(t, dtApplyPage(database, "session-1",
 		dtPageApply(1, core.RelayEventGenesisDigest, EventDigest(1), agentMessageMutation(1)),
-		func(page *ProjectionPage) error { page.ApplySteering(nil); return nil },
 	))
 	dtTrue(t, dtMust(loadSessionSteeringFrom(database, "session-1")) == nil, "an unobserved steering state stays unknown")
 
 	// An interrupted steer this projection never saw queued says nothing about
 	// which prompt is held, so it must not claim a state either.
+	interrupted := agentMessageMutation(2)
+	interrupted.Steering = core.SteeringEventInterrupted{CommandID: "steer-from-an-older-build", Message: "connection lost"}
 	dtOK(t, dtApplyPage(database, "session-1",
-		dtPageApply(2, EventDigest(1), EventDigest(2), agentMessageMutation(2)),
-		func(page *ProjectionPage) error {
-			page.ApplySteering(core.SteeringEventInterrupted{CommandID: "steer-from-an-older-build", Message: "connection lost"})
-			return nil
-		},
+		dtPageApply(2, EventDigest(1), EventDigest(2), interrupted),
 	))
 	dtTrue(t, dtMust(loadSessionSteeringFrom(database, "session-1")) == nil, "an unknown operation stays unknown")
 
@@ -476,21 +473,20 @@ func TestProjectionPageRecordsSteeringAtItsFrontierAndAFullReplaceClearsIt(t *te
 	}
 	queuedMutation := agentMessageMutation(3)
 	queuedMutation.QueuedPrompts = &[]core.MaterializedQueuedPrompt{held}
+	queuedMutation.Steering = core.SteeringEventQueued{Operation: steering}
+	unconfirmed := agentMessageMutation(4)
+	unconfirmed.Steering = core.SteeringEventDeliveryUnconfirmed{CommandID: "steer-held", Message: "connection lost"}
 	dtOK(t, dtApplyPage(database, "session-1",
 		dtPageApply(3, EventDigest(2), EventDigest(3), queuedMutation),
-		func(page *ProjectionPage) error {
-			page.ApplySteering(core.SteeringEventQueued{Operation: steering})
-			page.ApplySteering(core.SteeringEventDeliveryUnconfirmed{CommandID: "steer-held", Message: "connection lost"})
-			return nil
-		},
+		dtPageApply(4, EventDigest(3), EventDigest(4), unconfirmed),
 	))
 
 	projected := dtMust(loadSessionSteeringFrom(database, "session-1"))
 	if projected == nil {
 		t.Fatal("an observed steering lifecycle is recorded")
 	}
-	dtEqual(t, projected.ThroughOrdinal, uint64(3))
-	dtEqual(t, projected.ThroughDigest, EventDigest(3))
+	dtEqual(t, projected.ThroughOrdinal, uint64(4))
+	dtEqual(t, projected.ThroughDigest, EventDigest(4))
 	if projected.Steering == nil {
 		t.Fatal("the hold is recorded")
 	}
@@ -500,29 +496,30 @@ func TestProjectionPageRecordsSteeringAtItsFrontierAndAFullReplaceClearsIt(t *te
 	// A later page with no steering event keeps the known state at the new
 	// frontier.
 	dtOK(t, dtApplyPage(database, "session-1",
-		dtPageApply(4, EventDigest(3), EventDigest(4), agentMessageMutation(4)),
-		func(page *ProjectionPage) error { page.ApplySteering(nil); return nil },
+		dtPageApply(5, EventDigest(4), EventDigest(5), agentMessageMutation(5)),
 	))
 	advanced := dtMust(loadSessionSteeringFrom(database, "session-1"))
 	if advanced == nil {
 		t.Fatal("the known state advances with the frontier")
 	}
-	dtEqual(t, advanced.ThroughOrdinal, uint64(4))
+	dtEqual(t, advanced.ThroughOrdinal, uint64(5))
 	if advanced.Steering == nil {
 		t.Fatal("the hold survives an ordinary event")
 	}
 	dtEqual(t, advanced.Steering.Status, core.SteeringStatusUnconfirmed)
 
-	// A page whose events were applied without their steering transition must
-	// leave the sidecar at its previous frontier rather than claim the new one.
-	dtOK(t, dtApplyPage(database, "session-1",
-		dtPageApply(5, EventDigest(4), EventDigest(5), agentMessageMutation(5)),
-	))
+	// The skip of an unreadable event loses its steering transition, so the
+	// sidecar stays at its previous frontier rather than claim the new one.
+	skipped := agentMessageMutation(6)
+	dtOK(t, dtApplyPage(database, "session-1", func(page *ProjectionPage) error {
+		_, err := page.ApplyUnreadable(6, EventDigest(5), EventDigest(6), &skipped)
+		return err
+	}))
 	stale := dtMust(loadSessionSteeringFrom(database, "session-1"))
 	if stale == nil {
 		t.Fatal("the sidecar stays at the last observed frontier")
 	}
-	dtEqual(t, stale.ThroughOrdinal, uint64(4))
+	dtEqual(t, stale.ThroughOrdinal, uint64(5))
 
 	// A value this build cannot read is advisory only; the caller falls back.
 	dtExec(t, dtOpen(t, database), "UPDATE session_steering SET steering_json = 'not json' WHERE session_id = 'session-1'")

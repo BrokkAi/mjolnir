@@ -53,8 +53,8 @@ func mirrorCanonicalApply(t *testing.T, projection *core.MaterializedSession, ob
 }
 
 // mirrorCanonicalProject projects one event into the stored projection, as
-// live projection does, so SQLite records its command acceptance, settlement
-// and configuration result. It returns the event's ordinal.
+// live projection does, so SQLite records its command acceptance, settlement,
+// configuration result and steering state. It returns the event's ordinal.
 func mirrorCanonicalProject(t *testing.T, id string, observation core.RelayObservation) uint64 {
 	t.Helper()
 	loaded, generation, err := store.LoadMaterializedSessionWithGeneration(id)

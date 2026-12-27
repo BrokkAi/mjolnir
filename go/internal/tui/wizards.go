@@ -809,12 +809,17 @@ type MountWizard struct {
 	source      chat.PathInput
 	destination chat.PathInput
 
-	access           core.MountAccess
-	accessCombo      chat.ComboBoxState[WizardControl]
-	mounts           []core.AdditionalMount
-	history          []string
-	selectedMount    int
-	historySelection int
+	access        core.MountAccess
+	accessCombo   chat.ComboBoxState[WizardControl]
+	mounts        []core.AdditionalMount
+	selectedMount int
+	// historySelected is the recent source the list's cursor is on; empty,
+	// or a source no longer listed, puts it on the first row. The list is
+	// the dashboard's current history for the target's host
+	// (DashboardState.mountHistoryFor), never a copy, so a history read that
+	// answers while the wizard is open shows at once and the cursor stays on
+	// the source it was on.
+	historySelected string
 	// forcedSources are the sources the target's host reported as unable to
 	// hold Podman's overlay, keyed by the typed source and holding the
 	// `filesystem (reason)` label.
@@ -823,19 +828,18 @@ type MountWizard struct {
 	editingMount  *int
 }
 
-func newMountWizard(history []string) MountWizard {
+func newMountWizard() MountWizard {
 	return MountWizard{
 		source:        chat.NewPathInput(),
 		destination:   chat.NewPathInput(),
 		access:        core.MountAccessRo,
-		history:       history,
 		forcedSources: make(map[string]string),
 	}
 }
 
 // mountWizardWithMounts is MountWizard::with_mounts.
-func mountWizardWithMounts(history []string, mounts []core.AdditionalMount) MountWizard {
-	wizard := newMountWizard(history)
+func mountWizardWithMounts(mounts []core.AdditionalMount) MountWizard {
+	wizard := newMountWizard()
 	wizard.mounts = mounts
 	return wizard
 }
@@ -859,9 +863,11 @@ func (m *MountWizard) forbidOverlay() {
 	m.access = m.access.WithoutOverlay()
 }
 
-func (m *MountWizard) availableHistory() []string {
+// availableHistory is history without the sources already attached, except
+// the one under edit.
+func (m *MountWizard) availableHistory(history []string) []string {
 	var available []string
-	for _, source := range m.history {
+	for _, source := range history {
 		taken := false
 		for index, mount := range m.mounts {
 			if (m.editingMount == nil || *m.editingMount != index) && mount.Source == source {
@@ -874,6 +880,14 @@ func (m *MountWizard) availableHistory() []string {
 		}
 	}
 	return available
+}
+
+// historyIndex is the row of available the list's cursor is on.
+func (m *MountWizard) historyIndex(available []string) int {
+	if m.historySelected == "" {
+		return 0
+	}
+	return max(slices.Index(available, m.historySelected), 0)
 }
 
 // refusedCandidate is why the entry under edit, with its source as the host
@@ -909,7 +923,7 @@ func (m *MountWizard) addValidatedMount() {
 	}
 	m.source.Clear()
 	m.destination.Clear()
-	m.historySelection = 0
+	m.historySelected = ""
 	m.access = core.MountAccessRo
 	m.source.DismissCompletion()
 	m.error = nil
@@ -922,9 +936,8 @@ func (m *MountWizard) equal(other *MountWizard) bool {
 		m.access == other.access &&
 		m.accessCombo == other.accessCombo &&
 		slices.Equal(m.mounts, other.mounts) &&
-		slices.Equal(m.history, other.history) &&
 		m.selectedMount == other.selectedMount &&
-		m.historySelection == other.historySelection &&
+		m.historySelected == other.historySelected &&
 		maps.Equal(m.forcedSources, other.forcedSources) &&
 		wizardOptionalStringsEqual(m.error, other.error) &&
 		wizardOptionalEqual(m.editingMount, other.editingMount)
@@ -1186,7 +1199,7 @@ func removeSelectedMount(mounts *MountWizard) {
 		return
 	}
 	mounts.mounts = append(mounts.mounts[:mounts.selectedMount], mounts.mounts[mounts.selectedMount+1:]...)
-	mounts.historySelection = 0
+	mounts.historySelected = ""
 	mounts.selectedMount = min(mounts.selectedMount, max(len(mounts.mounts)-1, 0))
 }
 
@@ -1195,7 +1208,7 @@ func removeSelectedMount(mounts *MountWizard) {
 func prepareMountEditor(mounts *MountWizard) {
 	mounts.source.Clear()
 	mounts.destination.Clear()
-	mounts.historySelection = 0
+	mounts.historySelected = ""
 	mounts.access = core.MountAccessRo
 	mounts.error = nil
 	mounts.editingMount = nil
@@ -1210,7 +1223,7 @@ func prepareSelectedMountEditor(mounts *MountWizard) bool {
 		return false
 	}
 	index := mounts.selectedMount
-	mounts.historySelection = 0
+	mounts.historySelected = ""
 	mount := mounts.mounts[index]
 	mounts.source = chat.PathInputFromValue(mount.Source)
 	mounts.destination = chat.PathInputFromValue(mount.Destination)

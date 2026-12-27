@@ -124,9 +124,12 @@ func CachedRemoteHead(specs map[string][]string, remote string, target string) (
 }
 
 // FetchRefspecsArgs are the Git arguments that print every remote's
-// `remote.<name>.fetch` values in Git's order, for ParseFetchRefspecs.
+// `remote.<name>.fetch` values in Git's order, for ParseFetchRefspecs. They
+// print every `remote.` key, and the parser keeps the fetch values: in a
+// UTF-8 locale, Git's `.*` does not match a remote name that is not UTF-8,
+// and such a remote's refspecs would be silently left out.
 func FetchRefspecsArgs() []string {
-	return []string{"config", "--null", "--get-regexp", `^remote\..*\.fetch$`}
+	return []string{"config", "--null", "--get-regexp", `^remote\.`}
 }
 
 // ParseFetchRefspecs reads the output of Git run with FetchRefspecsArgs into
