@@ -3,6 +3,8 @@
 package core
 
 import (
+	"bytes"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -252,6 +254,152 @@ func TestScratchCheckoutSourceConditionalIncludes(t *testing.T) {
 	}
 }
 
+// A setting that a conditional include adds is never applied out of the
+// checkout's order (#3189). When scratch cannot read such a file where the
+// checkout does, Git reads only the checkout's own files, as #3131 did, so
+// its unconditional transport still applies, and one warning names the
+// checkout without any value. The commit identity, which a fetch never
+// reads, does not count. When scratch reads a file the checkout does not,
+// nothing of the checkout's applies.
+func TestScratchCheckoutSourceWhenAConditionalFileCannotKeepItsOrder(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_SSH_COMMAND", "")
+	if err := os.Unsetenv("GIT_SSH_COMMAND"); err != nil {
+		t.Fatal(err)
+	}
+	const secret = "SECRET-SENTINEL"
+	const helper = "credential.https://alice@example.invalid.helper"
+	for _, test := range []struct {
+		name string
+		// earlier and later are global settings around the conditional
+		// include of conditional; rewrite puts the checkout's insteadOf
+		// rule in the conditional file.
+		earlier, conditional, later [][2]string
+		rewrite                     bool
+		// outcome is "all" when every file applies, "own" when only the
+		// checkout's own files do, "alone" when scratch runs alone.
+		outcome, absent string
+	}{
+		{name: "identity", conditional: [][2]string{{"user.email", "work@" + secret}}, later: [][2]string{{"user.email", "home@example.invalid"}}, outcome: "all"},
+		{name: "identity and transport", conditional: [][2]string{{"user.email", "work@" + secret}}, later: [][2]string{{"user.email", "home@example.invalid"}}, rewrite: true, outcome: "all"},
+		{name: "another variable", conditional: [][2]string{{"diff.tool", secret}}, later: [][2]string{{"diff.tool", "meld"}}, outcome: "own", absent: "diff.tool"},
+		{name: "credential username first", conditional: [][2]string{{"credential.username", secret}}, later: [][2]string{{helper, "!echo password=x"}}, outcome: "own", absent: "credential.username"},
+		{name: "credential username last", earlier: [][2]string{{helper, "!echo password=x"}}, conditional: [][2]string{{"credential.username", "alice"}}, outcome: "all"},
+		{name: "a file only scratch reads", conditional: [][2]string{{"diff.tool", secret}}, outcome: "alone"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			global := filepath.Join(root, "gitconfig")
+			t.Setenv("GIT_CONFIG_GLOBAL", global)
+			git := func(dir string, args ...string) string {
+				t.Helper()
+				output, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...).CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, output)
+				}
+				return strings.TrimSpace(string(output))
+			}
+			remote := filepath.Join(root, "remote.git")
+			git(root, "init", "-q", "--bare", remote)
+			checkout := filepath.Join(root, "checkout")
+			git(root, "init", "-q", checkout)
+			git(checkout, "commit", "-q", "--allow-empty", "-m", "one")
+			git(checkout, "push", "-q", remote, "HEAD:refs/heads/main")
+			head := git(checkout, "rev-parse", "HEAD")
+			if err := os.WriteFile(filepath.Join(checkout, ".git", "fake-ssh"), []byte("#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			git(checkout, "config", "core.sshCommand", ".git/fake-ssh")
+			git(checkout, "config", "ssh.variant", "simple")
+			git(checkout, "remote", "add", "origin", "alias:remote.git")
+			included := filepath.Join(root, "conditional")
+			for _, setting := range test.conditional {
+				git(root, "config", "--file", included, "--add", setting[0], setting[1])
+			}
+			rewrite := []string{"url.fakehost:" + root + "/.insteadOf", "alias:"}
+			if test.rewrite {
+				git(root, "config", "--file", included, rewrite[0], rewrite[1])
+			} else {
+				git(checkout, "config", rewrite[0], rewrite[1])
+			}
+			scratchDir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			scratch := filepath.Join(scratchDir, "scratch.git")
+			git(root, "init", "-q", "--bare", scratch)
+			condition := "gitdir:" + checkout + "/"
+			if test.outcome == "alone" {
+				condition = "gitdir:" + scratchDir + "/"
+			}
+			for _, setting := range test.earlier {
+				git(root, "config", "--file", global, "--add", setting[0], setting[1])
+			}
+			git(root, "config", "--file", global, "includeIf."+condition+".path", included)
+			for _, setting := range test.later {
+				git(root, "config", "--file", global, "--add", setting[0], setting[1])
+			}
+			accepted := git(checkout, "remote", "get-url", "origin")
+			if accepted != "fakehost:"+remote {
+				t.Fatalf("origin = %s", accepted)
+			}
+			own, err := os.ReadFile(filepath.Join(scratch, "config"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ownHead := git(scratch, "symbolic-ref", "HEAD")
+			before := treeDigest(t, root)
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+			source, err := ScratchCheckoutSource(ProcessExecutor{}, checkout, scratch, accepted)
+			slog.SetDefault(previous)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if treeDigest(t, root) != before {
+				t.Fatal("the probe changed the checkout")
+			}
+			if strings.Contains(logs.String(), secret) {
+				t.Errorf("the log holds a configuration value:\n%s", logs.String())
+			}
+			warning := map[string]string{"own": "fetching with the checkout's own configuration files only", "alone": "fetching without the checkout's configuration"}[test.outcome]
+			if got, want := strings.Count(logs.String(), "level=WARN"), min(len(warning), 1); got != want || !strings.Contains(logs.String(), warning) {
+				t.Errorf("log = %q; want %d warning %q", logs.String(), want, warning)
+			}
+			if test.outcome == "alone" {
+				if source.Checkout != "" || !slices.Equal(source.Args, []string{"-C", scratch}) || source.Address != accepted {
+					t.Fatalf("ScratchCheckoutSource = %+v; want Git in scratch alone with %s", source, accepted)
+				}
+				if config, err := os.ReadFile(filepath.Join(scratch, "config")); err != nil || string(config) != string(own) {
+					t.Fatalf("scratch configuration = %q, %v; want its own %q", config, err, own)
+				}
+				if got := git(scratch, "symbolic-ref", "HEAD"); got != ownHead {
+					t.Errorf("scratch HEAD = %s, want %s", got, ownHead)
+				}
+				return
+			}
+			if source.Checkout != checkout || source.Address != "origin" {
+				t.Fatalf("ScratchCheckoutSource = %+v; want origin in %s", source, checkout)
+			}
+			if got := git(root, slices.Concat(source.Args, []string{"ls-remote", "--", source.Address, "refs/heads/main"})...); !strings.HasPrefix(got, head) {
+				t.Fatalf("ls-remote = %s; want %s", got, head)
+			}
+			if test.absent != "" {
+				// Exits 1 when the variable is not set at all.
+				output, _ := exec.Command("git", slices.Concat(source.Args, []string{"config", "--get-all", test.absent})...).Output()
+				if strings.Contains(string(output), secret) {
+					t.Errorf("%s = %q in scratch; the conditional file applied out of order", test.absent, output)
+				}
+			}
+		})
+	}
+}
+
 // A fetch reads the checkout's configuration only when one of the
 // checkout's remotes, read where the fetch runs, resolves to the accepted
 // URL (#3131). Otherwise the scratch repository keeps its own configuration
@@ -312,48 +460,6 @@ func TestScratchCheckoutSourceLeavesAnUnmatchedURLWhereGitWouldSendIt(t *testing
 			t.Errorf("Git sends the accepted URL to %s", got)
 		}
 	})
-	t.Run("global override changes order", func(t *testing.T) {
-		checkout := filepath.Join(root, "override")
-		git(root, "init", "-q", "-b", "topic/test", checkout)
-		const accepted = "fakehost:remote.git"
-		git(checkout, "remote", "add", "origin", accepted)
-		included := filepath.Join(root, "ssh.inc")
-		git(root, "config", "--file", included, "core.sshCommand", "first")
-		config := filepath.Join(root, "override.gitconfig")
-		t.Setenv("GIT_CONFIG_GLOBAL", config)
-		git(root, "config", "--file", config, "includeIf.gitdir:"+checkout+"/.path", included)
-		git(root, "config", "--file", config, "core.sshCommand", "last")
-		scratchFor(t, checkout, accepted)
-	})
-	for _, order := range []string{"username first", "username last"} {
-		t.Run("credential "+order, func(t *testing.T) {
-			checkout := filepath.Join(root, order)
-			git(root, "init", "-q", "-b", "topic/test", checkout)
-			const accepted = "https://example.invalid/app.git"
-			git(checkout, "remote", "add", "origin", accepted)
-			included := filepath.Join(checkout, "username.inc")
-			git(root, "config", "--file", included, "credential.username", "alice")
-			config := filepath.Join(checkout, "global")
-			t.Setenv("GIT_CONFIG_GLOBAL", config)
-			// The username determines which subsequent helpers match.
-			include := func() { git(root, "config", "--file", config, "includeIf.gitdir:"+checkout+"/.path", included) }
-			if order == "username first" {
-				include()
-			}
-			git(root, "config", "--file", config, "credential.https://alice@example.invalid.helper", "!echo password=x")
-			if order == "username first" {
-				scratchFor(t, checkout, accepted)
-				return
-			}
-			include()
-			scratch := filepath.Join(t.TempDir(), "scratch.git")
-			git(root, "init", "-q", "--bare", scratch)
-			source, err := ScratchCheckoutSource(executor, checkout, scratch, accepted)
-			if err != nil || source.Checkout != checkout || source.Address != "origin" {
-				t.Fatalf("ScratchCheckoutSource = %+v, %v; want origin in %s", source, err, checkout)
-			}
-		})
-	}
 	t.Run("a rule in the user's configuration", func(t *testing.T) {
 		git(root, "config", "--file", global, "url.git@github.com:.insteadOf", "https://github.com/")
 		checkout := filepath.Join(root, "github")

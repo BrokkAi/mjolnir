@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"path/filepath"
@@ -73,13 +74,18 @@ const detachedScratchHead = "refs/mjolnir/detached"
 // of its scope ends: the user's and the system's first, then the
 // checkout's, then the worktree's. Each path is the one Git printed.
 //
-// The checkout's configuration applies only when scratch then reads the
-// checkout's own values, in the checkout's order, and one of the checkout's
-// remotes, read in scratch, resolves to fetchURL. Otherwise, as with no
-// checkout, scratch keeps its own configuration and HEAD and the command
-// runs in scratch alone, as it did before #3131: a rule that only the
-// checkout's configuration supplies must not send the URL somewhere other
-// than where Git would send it without the checkout.
+// The checkout's configuration applies only when scratch then reads what
+// the checkout reads, in an order that decides the same values for a fetch
+// (sameFetchConfiguration), and one of the checkout's remotes, read in
+// scratch, resolves to fetchURL. When the order differs, a setting a
+// conditional include supplies would decide differently, so scratch reads
+// only the checkout's own config and config.worktree, as it did in #3131,
+// and a warning says so; when scratch reads a file the checkout does not,
+// nothing of the checkout's applies. Otherwise, as with no checkout,
+// scratch keeps its own configuration and HEAD and the command runs in
+// scratch alone, as it did before #3131: a rule that only the checkout's
+// configuration supplies must not send the URL somewhere other than where
+// Git would send it without the checkout.
 func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL string) (CheckoutSource, error) {
 	alone := CheckoutSource{Args: []string{"-C", scratch}, Address: fetchURL}
 	root, err := findCheckout(executor, path)
@@ -150,11 +156,40 @@ func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL str
 			return CheckoutSource{}, err
 		}
 	}
-	if sameConfiguration(want, got, ownFile) {
-		source, matched, err := checkoutSourceIn(executor, root, args, branch, fetchURL)
-		if err != nil || matched {
-			return source, err
+	same := sameFetchConfiguration(want, got, ownFile)
+	baseline := false
+	if !same {
+		// Unless scratch reads a file the checkout does not, it reads
+		// only the checkout's own config and config.worktree, as in
+		// #3131: the first file Git reads in each of those scopes.
+		others := slices.DeleteFunc(slices.Clone(got), func(entry configEntry) bool { return entry.file == ownFile })
+		if _, extra := firstUnreadConfigFile(others, want); !extra {
+			baseline = true
+			var files []string
+			for _, scope := range []string{"local", "worktree"} {
+				if index := slices.IndexFunc(want, func(entry configEntry) bool { return entry.scope == scope }); index >= 0 {
+					files = append(files, want[index].file)
+				}
+			}
+			if err := writeScratchIncludes(config, own, files); err != nil {
+				return CheckoutSource{}, err
+			}
 		}
+	}
+	if same || baseline {
+		source, matched, err := checkoutSourceIn(executor, root, args, branch, fetchURL)
+		if err != nil {
+			return CheckoutSource{}, err
+		}
+		if matched {
+			if baseline {
+				slog.Warn("a scratch fetch cannot read the checkout's conditional Git configuration in the checkout's order; fetching with the checkout's own configuration files only", "repository", root)
+			}
+			return source, nil
+		}
+	}
+	if !same {
+		slog.Warn("a scratch fetch cannot read the checkout's conditional Git configuration in the checkout's order; fetching without the checkout's configuration", "repository", root)
 	}
 	if err := os.WriteFile(config, own, 0o600); err != nil {
 		return CheckoutSource{}, err
@@ -230,16 +265,19 @@ func firstUnreadConfigFile(want, got []configEntry) (configEntry, bool) {
 	return configEntry{}, false
 }
 
-// sameConfiguration reports whether got, without the settings in the file
-// skip, gives Git the settings want gives it, in an order that decides the
-// same values. Git decides most variables from their own settings alone, in
-// order, so those of one variable stay together; that includes every
-// subsection of a variable such as http.<url>.extraHeader, which Git matches
-// against a URL in order. Some sections carry state from one setting to the
-// next, so their settings stay together in order: a credential.<url>.username
-// changes which later credential.<pattern> settings match, and the remote
-// settings register promisor remotes in order.
-func sameConfiguration(want, got []configEntry, skip string) bool {
+// sameFetchConfiguration reports whether got, without the settings in the
+// file skip, gives Git the settings want gives it in an order that decides
+// the same values for a fetch or ls-remote. The check is conservative: every
+// section counts except the commit identity (user, author and committer),
+// which neither command reads. Git decides most variables from their own
+// settings alone, in order, so those of one variable stay together; that
+// includes every subsection of a variable such as http.<url>.extraHeader,
+// which Git matches against a URL in order. Some sections carry state from
+// one setting to the next, so their settings stay together in order: a
+// credential.<url>.username changes which later credential.<pattern>
+// settings match, and the remote settings register promisor remotes in
+// order.
+func sameFetchConfiguration(want, got []configEntry, skip string) bool {
 	group := func(entries []configEntry) map[string][]string {
 		groups := make(map[string][]string)
 		for _, entry := range entries {
@@ -248,6 +286,9 @@ func sameConfiguration(want, got []configEntry, skip string) bool {
 			}
 			key, _, _ := strings.Cut(entry.setting, "\n")
 			section, _, _ := strings.Cut(key, ".")
+			if section == "user" || section == "author" || section == "committer" {
+				continue
+			}
 			variable := section
 			if section != "credential" && section != "remote" {
 				variable += "." + key[strings.LastIndex(key, ".")+1:]
@@ -347,6 +388,9 @@ const (
 // wrote it, which can hold credentials; an error when Git fails.
 func checkoutGit(executor CommandExecutor, purpose string, args []string) ([]byte, error) {
 	command := NewCommandSpec("git", args).WithPurpose(purpose)
+	// `git config` would read only the file GIT_CONFIG names, which the Git
+	// that reaches the remote never reads.
+	command.EnvRemove = []string{"GIT_CONFIG"}
 	command.SensitiveOutput = true
 	output, err := executor.Execute(&command)
 	if err != nil {
