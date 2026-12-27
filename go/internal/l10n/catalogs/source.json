@@ -28558,6 +28558,11 @@
         "internal/daemon/daemon_state.go"
       ]
     },
+    "startup delivery gave up after %d attempts: %s": {
+      "in": [
+        "internal/daemon/daemon_state.go"
+      ]
+    },
     "startup request queue is unavailable: channel closed": {
       "in": [
         "internal/cli/dashboard_startup_prompts.go"

@@ -6080,6 +6080,7 @@
     "starting": "iniciando",
     "starting reviewers…": "iniciando los revisores…",
     "startup configuration %s=%s for session %s (%s) failed": "la configuración de inicio %s=%s de la sesión %s (%s) falló",
+    "startup delivery gave up after %d attempts: %s": "la entrega de inicio se abandonó tras %d intentos: %s",
     "startup request queue is unavailable: channel closed": "la cola de solicitudes de inicio no está disponible: canal cerrado",
     "startup request queue is unavailable: no available capacity": "la cola de solicitudes de inicio no está disponible: sin capacidad disponible",
     "steers next": "redirigir con el siguiente",

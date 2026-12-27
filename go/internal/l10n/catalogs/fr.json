@@ -6080,6 +6080,7 @@
     "starting": "démarrage",
     "starting reviewers…": "démarrage des relecteurs…",
     "startup configuration %s=%s for session %s (%s) failed": "la configuration de démarrage %s=%s de la session %s (%s) a échoué",
+    "startup delivery gave up after %d attempts: %s": "la livraison au démarrage a abandonné après %d tentatives : %s",
     "startup request queue is unavailable: channel closed": "la file des requêtes de démarrage est indisponible : canal fermé",
     "startup request queue is unavailable: no available capacity": "la file des requêtes de démarrage est indisponible : aucune capacité disponible",
     "steers next": "réorienter avec le suivant",

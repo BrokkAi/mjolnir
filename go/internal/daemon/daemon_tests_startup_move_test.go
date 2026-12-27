@@ -1323,6 +1323,51 @@ func TestStartupRefusalNoticeLanguages(t *testing.T) {
 	}
 }
 
+// A startup step that is not a prompt and gives up names the failure to the
+// terminal, alone or in its group; only a returned prompt is told in the
+// fixed words the conversation may show.
+func TestStartupStepsThatGiveUpNameTheirFailure(t *testing.T) {
+	for _, grouped := range []bool{false, true} {
+		t.Run(fmt.Sprintf("grouped=%v", grouped), func(t *testing.T) {
+			if !startupPromptTestStore(t) {
+				return
+			}
+			const id, commandID, cause = "session-1", "required-setting", "ssh: exit status 255"
+			manager := newTestRemoteManager(t, id)
+			state := testRuntimeStateWithManager(t, manager)
+			insertStartingSession(t, state, "")
+			// Settled as every startup step that is not a prompt, such as an
+			// archive's handoff.
+			payload, err := core.SerdeJSON(store.StartupStepConfigure{Key: "model", Value: "model-a"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			step := store.StartupDelivery{SessionID: id, CommandID: commandID, StepJSON: string(payload), Phase: "pending"}
+			if grouped {
+				group := commandID
+				step.GroupID = &group
+			}
+			steps, err := store.EnqueueStartupDeliveries([]store.StartupDelivery{step})
+			if err != nil {
+				t.Fatal(err)
+			}
+			retry := &startupRetry{attempts: startupStepAttempts, attemptError: cause}
+			if err := state.drainStartupStep(t.Context(), id, t.Context(), &steps[0], retry); err != nil {
+				t.Fatal(err)
+			}
+			l := l10n.For("fr")
+			want := l.F("startup delivery gave up after %d attempts: %s", startupStepAttempts, cause)
+			if grouped {
+				want = l.F("Session startup failed: %s", want)
+			}
+			got := noticeTextsIn(state, l)
+			if !slices.Contains(got, want) || slices.ContainsFunc(got, func(text string) bool { return strings.Contains(text, startupPromptUndelivered.In(l)) }) {
+				t.Errorf("notices = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // storedNoticeTextsIn is every notice the session's conversation is still owed,
 // worded in l's language.
 func storedNoticeTextsIn(t *testing.T, sessionID string, l l10n.Localizer) []string {

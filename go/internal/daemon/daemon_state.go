@@ -1879,32 +1879,46 @@ func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err 
 }
 
 // Keep the full diagnostic for the store and the refusal for each reader.
-// A prompt's words are only what was written for the person: the reason can
-// name paths and command output.
 type startupRefusal struct {
 	reason string
-	words  l10n.Message
+	// words is the refusal for a terminal, which can be told the diagnostic.
+	words l10n.Message
+	// public is the refusal as written for people, which every reader of
+	// the conversation may see; zero when nobody wrote it.
+	public l10n.Message
 }
 
+// startupRefusalWords is a refusal written for people.
 func startupRefusalWords(words l10n.Message) startupRefusal {
-	return startupRefusal{words.English(), words}
+	return startupRefusal{reason: words.English(), words: words, public: words}
+}
+
+// startupRefusalDiagnostic is a refusal that only a terminal may be told.
+func startupRefusalDiagnostic(words l10n.Message) startupRefusal {
+	return startupRefusal{reason: words.English(), words: words}
+}
+
+func startupRefusalFrom(err error) startupRefusal {
+	refusal, _ := core.RefusalOf(err)
+	public := refusal.Words()
+	if rejected, ok := errors.AsType[*startupRejected](err); ok {
+		return startupRefusal{reason: errorChainText(err), words: rejected.words, public: public}
+	}
+	return startupRefusal{reason: errorChainText(err), words: errorChainWords(err), public: public}
 }
 
 // startupPromptUndelivered is what the person is told about a prompt refused
 // for a reason nobody wrote for them.
 var startupPromptUndelivered = l10n.Msg("the prompt could not be delivered")
 
-// startupRefusalDiagnostic is a refusal whose reason is a raw diagnostic.
-func startupRefusalDiagnostic(reason string) startupRefusal {
-	return startupRefusal{reason, startupPromptUndelivered}
-}
-
-func startupRefusalFrom(err error) startupRefusal {
-	if rejected, ok := errors.AsType[*startupRejected](err); ok {
-		return startupRefusal{errorChainText(err), rejected.words}
+// promptWords is the refusal of a prompt returned to the draft. The store
+// shows it to every reader of the conversation, so it is only ever the
+// public words.
+func (r startupRefusal) promptWords() l10n.Message {
+	if !r.public.IsZero() {
+		return r.public
 	}
-	refusal, _ := core.RefusalOf(err)
-	return startupRefusal{errorChainText(err), refusalWordsOr(&refusal, startupPromptUndelivered)}
+	return startupPromptUndelivered
 }
 
 // settleRefusedStartupStep ends a step that will not be delivered: an API
@@ -1920,7 +1934,7 @@ func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID s
 	switch decoded.(type) {
 	case nil, store.StartupStepPrompt:
 		refusal, err := blocking(ctx, func() (*store.StartupRefusal, error) {
-			return store.RefuseStartupPrompt(step.CommandID, reason, words)
+			return store.RefuseStartupPrompt(step.CommandID, reason, refusal.promptWords())
 		})
 		if err != nil || refusal == nil {
 			return err == nil, err
@@ -2132,7 +2146,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	decoded, err := store.UnmarshalStartupStep([]byte(step.StepJSON))
 	if err != nil {
 		// The payload never changes, so no later attempt can read it.
-		settleErr := refuse(nil, startupRefusalDiagnostic("invalid durable startup step: "+err.Error()))
+		settleErr := refuse(nil, startupRefusalDiagnostic(l10n.Msg("%s", "invalid durable startup step: "+err.Error())))
 		if settleErr == nil {
 			slog.Error("a saved startup step could not be read; it was given up", "session_id", sessionID, "command_id", step.CommandID, "error", err)
 		}
@@ -2147,7 +2161,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 		if step.Error != nil {
 			reason = *step.Error
 		}
-		return refuse(decoded, startupRefusalDiagnostic(reason))
+		return refuse(decoded, startupRefusalDiagnostic(l10n.Msg("%s", reason)))
 	}
 	var moveOrigin *string
 	if prompt, ok := decoded.(store.StartupStepPrompt); ok {
@@ -2162,7 +2176,7 @@ func (r *RuntimeState) drainStartupStep(ctx context.Context, sessionID string, c
 	}
 	uncertain := workerInitial || startupOutcomeUncertain(step, decoded)
 	if retry.attempts >= startupStepAttempts && !uncertain {
-		return refuse(decoded, startupRefusalDiagnostic(fmt.Sprintf("startup delivery gave up after %d attempts: %s", startupStepAttempts, retry.attemptError)))
+		return refuse(decoded, startupRefusalDiagnostic(l10n.Msg("startup delivery gave up after %d attempts: %s", startupStepAttempts, retry.attemptError)))
 	}
 	var ready *readySession
 	if !workerInitial {
@@ -2312,14 +2326,14 @@ func errorChainText(err error) string {
 // cause.
 func errorChainWords(err error) l10n.Message {
 	refusal, _ := core.RefusalOf(err)
-	return refusalWordsOr(&refusal, l10n.Msg("%s", errorChainText(err)))
+	return refusalOrDetail(&refusal, errorChainText(err))
 }
 
-func refusalWordsOr(refusal *core.Refusal, otherwise l10n.Message) l10n.Message {
+func refusalOrDetail(refusal *core.Refusal, detail string) l10n.Message {
 	if refusal != nil && !refusal.Words().IsZero() {
 		return refusal.Words()
 	}
-	return otherwise
+	return l10n.Msg("%s", detail)
 }
 
 // initLocked sets what a lock guards before the lock is shared.
