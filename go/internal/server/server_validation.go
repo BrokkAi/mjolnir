@@ -476,6 +476,11 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 		}
 		switch typed := action.(type) {
 		case ControllerActionResume:
+			// The daemon decides the placement first; checking the requested
+			// workspace or contacting the requested host would come before it.
+			if session := snapshot.Sessions.Rows.GetShared(typed.SessionID); session != nil && session.daemonDecidesResume() {
+				return nil
+			}
 			if err := requireListedWorkspace(ctx, state, typed.WorkspaceID); err != nil {
 				return err
 			}
@@ -934,13 +939,19 @@ func (session *ViewerSession) parkedTopLevel() bool {
 	return session.State == core.SessionStateParked.AsStr() && !session.isSubagentSession
 }
 
+// daemonDecidesResume is a session whose Resume restores nothing: a parked
+// wake or a failed-launch retry. The daemon alone decides its placement
+// (RuntimeState.ResumeWithoutRestore), for the terminal and the web alike, so
+// the web runs none of the checks that depend on the requested placement.
+func (session *ViewerSession) daemonDecidesResume() bool {
+	return session.FailedLaunchRetry || session.parkedTopLevel()
+}
+
 // validateResumeOnto is where the Resume action refuses a restore's profile
 // and target before the daemon decides anything. The resume preflight asks it
-// too (ValidateResumePreflight). A parked wake and a failed-launch retry
-// restore nothing; the daemon alone decides their placement
-// (RuntimeState.ResumeWithoutRestore), for the terminal and the web alike.
+// too (ValidateResumePreflight).
 func validateResumeOnto(snapshot *ViewerSnapshot, session *ViewerSession, profileID, targetID string) error {
-	if session.FailedLaunchRetry || session.parkedTopLevel() {
+	if session.daemonDecidesResume() {
 		return nil
 	}
 	if err := requireNamedProfile(snapshot, profileID); err != nil {
