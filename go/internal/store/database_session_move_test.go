@@ -1410,7 +1410,7 @@ func TestDestinationRecordInstallKeepsDraftsAndTitlesEditedDuringMove(t *testing
 
 	// A no-op Move's omitted choices cannot overwrite a settings edit.
 	allocation := core.SessionResourceAllocationContainer{Cpus: 8, MemoryBytes: 16 << 30}
-	if err := setSessionContainerSettingsTo(path, stale.ID, &ValidatedContainerSettings{
+	if _, err := setSessionContainerSettingsTo(path, stale.ID, &ValidatedContainerSettings{
 		Change:   core.ContainerSettingsChange{ResourceAllocation: allocation, Mounts: current.AdditionalMounts},
 		Baseline: ContainerSettingsBaselineOf(&current),
 	}, current.UpdatedAt); err != nil {

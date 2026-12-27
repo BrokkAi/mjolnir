@@ -19,9 +19,9 @@ import (
 // `PUT /sessions/{id}/container-settings`. Rust: deny_unknown_fields.
 type ContainerSettingsRequest struct {
 	// ResourceAllocation is nil for none (Rust's Option).
-	ResourceAllocation core.SessionResourceAllocation `json:"resource_allocation" serde:"default"`
-	Mounts             []core.AdditionalMount         `json:"mounts"`
-	MountHistory       []string                       `json:"mount_history"`
+	ResourceAllocation    core.SessionResourceAllocation `json:"resource_allocation" serde:"default"`
+	Mounts                []core.AdditionalMount         `json:"mounts"`
+	ForgottenMountSources []string                       `json:"forgotten_mount_sources"`
 }
 
 func (v ContainerSettingsRequest) MarshalJSON() ([]byte, error) {
@@ -31,10 +31,10 @@ func (v ContainerSettingsRequest) MarshalJSON() ([]byte, error) {
 
 func (v *ContainerSettingsRequest) UnmarshalJSON(data []byte) error {
 	type plain ContainerSettingsRequest
-	// mounts and mount_history are Vecs: serde refuses a present null, and
+	// mounts and forgotten_mount_sources are Vecs: serde refuses a present null, and
 	// the decoder below would read it as an empty list.
 	if members, err := wiretypes.DaemonObject(data); err == nil {
-		for _, name := range []string{"mounts", "mount_history"} {
+		for _, name := range []string{"mounts", "forgotten_mount_sources"} {
 			if raw, ok := members[name]; ok && string(bytes.TrimSpace(raw)) == "null" {
 				return errors.New("invalid type: null, expected a sequence")
 			}
@@ -341,16 +341,16 @@ func (c *HttpDaemonClient) SetSessionContainerSettings(
 	sessionID string,
 	resourceAllocation core.SessionResourceAllocation,
 	mounts []core.AdditionalMount,
-	mountHistory []string,
+	forgottenSources []string,
 ) (*core.ContainerUpgradePreview, error) {
 	path, err := sessionPath(sessionID, "/container-settings")
 	if err != nil {
 		return nil, err
 	}
 	response, err := HttpPutJSON[ContainerSettingsResponse](ctx, c, path, ContainerSettingsRequest{
-		ResourceAllocation: resourceAllocation,
-		Mounts:             mounts,
-		MountHistory:       mountHistory,
+		ResourceAllocation:    resourceAllocation,
+		Mounts:                mounts,
+		ForgottenMountSources: forgottenSources,
 	})
 	if err != nil {
 		return nil, err

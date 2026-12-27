@@ -616,6 +616,12 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 		deliveredMessages(index, event, observation.Events, mutation)
 		deliveredExternalEvents(index, event, observation.Events, mutation)
 		if steering := observation.Steering; steering != nil {
+			// The worker finishes the steer and the prompt it delivered in
+			// this commit (completeHookSteering), as RelayCommandOutcomeSteered
+			// does for a steer the agent accepted.
+			for _, id := range []string{steering.CommandID, steering.QueuedPromptID} {
+				mutation.CompletedCommands = append(mutation.CompletedCommands, core.MaterializedCompletedCommand{CommandID: id, TerminalOrdinal: event.Ordinal})
+			}
 			queue := slices.Clone(current.QueuedPrompts)
 			if err := projectSteeredPrompt(current, index, event, &queue, steering.QueuedPromptID, mutation); err != nil {
 				return err
@@ -677,7 +683,7 @@ func projectCommandQueued(
 	if err != nil {
 		return err
 	}
-	mutation.AcceptedCommands = append(mutation.AcceptedCommands, core.MaterializedAcceptedCommand{CommandID: commandID, AcceptedOrdinal: event.Ordinal, CommandDigest: digest})
+	mutation.AcceptedCommands = append(mutation.AcceptedCommands, core.MaterializedAcceptedCommand{CommandID: commandID, AcceptedOrdinal: event.Ordinal, CommandDigest: digest, Kind: core.RelayCommandKindOf(observation.Command)})
 	mutation.FinishedKeyPins = append(mutation.FinishedKeyPins, observation.FinishedKeyPins...)
 	switch command := observation.Command.(type) {
 	case core.RelayCommandParkQuestion:

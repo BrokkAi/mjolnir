@@ -1649,6 +1649,15 @@ func RefusalText(err error) (text string, refused bool) {
 	return "", false
 }
 
+// FailureText is err as text for the person: a refusal as the daemon wrote
+// it (RefusalText), any other failure as err.Error().
+func FailureText(err error) string {
+	if refusal, refused := RefusalText(err); refused {
+		return refusal
+	}
+	return err.Error()
+}
+
 // FailureCodeOf is the code a daemon answer carries for err: the fact the
 // client decides by, so the answer's words are free to change.
 func FailureCodeOf(err error) *string {
@@ -3455,8 +3464,11 @@ const (
 	// attached directories and size, which an older daemon's strict reader
 	// rejects.
 	moveDrawSettingsProtocol = moveRefusalProtocol + 1
-	ProtocolVersion          = moveDrawSettingsProtocol
-	MaxFrameBytes            = 8 * 1024 * 1024
+	// A settings save names only forgotten directories instead of the whole
+	// list. Older daemons reject this field in their strict request reader.
+	forgottenMountSourcesProtocol = moveDrawSettingsProtocol + 1
+	ProtocolVersion               = forgottenMountSourcesProtocol
+	MaxFrameBytes                 = 8 * 1024 * 1024
 	// StopTimeout is how long a daemon is given to exit after it accepts a
 	// stop.
 	//

@@ -162,7 +162,7 @@ func (b *dashboardRecorder) SetSessionWorkspace(ctx context.Context, sessionID, 
 }
 
 func (b *dashboardRecorder) SetSessionContainerSettings(ctx context.Context, sessionID string, settings client.ContainerSettingsRequest) (client.ContainerSettingsResponse, error) {
-	b.note("set_session_container_settings(%s,%d,%d)", sessionID, len(settings.Mounts), len(settings.MountHistory))
+	b.note("set_session_container_settings(%s,%d,%d)", sessionID, len(settings.Mounts), len(settings.ForgottenMountSources))
 	return client.ContainerSettingsResponse{}, nil
 }
 
@@ -211,7 +211,7 @@ func TestDashboardRoutesDecodeTheirArgumentsAndAnswerWhatTheBackendAnswered(t *t
 		{"PUT", "/sessions/session-1/title", `{"title":"renamed"}`, 200, `"renamed!"`, "set_session_title(session-1,renamed)"},
 		{"PUT", "/sessions/session-1/notifications-ignored", `{"ignored":true}`, 204, "", "set_session_notifications_ignored(session-1,true)"},
 		{"PUT", "/sessions/session-1/workspace", `{"workspace_id":"other"}`, 204, "", "set_session_workspace(session-1,other)"},
-		{"PUT", "/sessions/session-1/container-settings", `{"resource_allocation":null,"mounts":[],"mount_history":["a"]}`, 200, `{"preview":null}`, "set_session_container_settings(session-1,0,1)"},
+		{"PUT", "/sessions/session-1/container-settings", `{"resource_allocation":null,"mounts":[],"forgotten_mount_sources":["a"]}`, 200, `{"preview":null}`, "set_session_container_settings(session-1,0,1)"},
 		// An enum the serde decoder refuses never reaches the backend.
 		{"PUT", "/ui/sidebar-size", `{"size":"huge"}`, 422, "", ""},
 		{"PUT", "/workspaces/default/pane-sizes", `{"sizes":{"sessions":"standard","targets":"standard"}}`, 422, "", ""},

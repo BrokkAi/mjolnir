@@ -204,7 +204,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 			err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 		}
 		if err != nil {
-			message := l10n.F("Could not select profile: %s", err)
+			message, refused := client.RefusalText(err)
+			if !refused {
+				message = l10n.F("Could not select profile: %s", err.Error())
+			}
 			// Advance only when removing directories on Review can resolve the refusal.
 			_, fixed, _ := d.reviewAttachments(wizard)
 			canRemove := stamp.Request.HasAdditionalMounts && !fixed && client.IsWorkspaceLaunchRefusal(err)
@@ -252,7 +255,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		err = errors.New(l10n.F("Selected profile %s is no longer available. Choose a profile again.", profileID))
 	}
 	if err != nil {
-		message := l10n.F("Could not select profile: %s", err)
+		message, refused := client.RefusalText(err)
+		if !refused {
+			message = l10n.F("Could not select profile: %s", err.Error())
+		}
 		if wizard.step == WizardStepReview {
 			wizard.setProviderRefusal(&providerRefusal{providerDraw{asked, d.config.Revision()}, message})
 		} else {

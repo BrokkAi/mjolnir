@@ -6849,6 +6849,17 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible: older builds name their columns in every INSERT and SELECT
+	// of materialized_accepted_commands, so they ignore the new nullable column
+	// and leave it NULL (kind unknown) on the rows they write. The migration
+	// gives the kind to the shell commands and /clears still open at the
+	// upgrade (see migrateAcceptedCommandKind).
+	if version < acceptedCommandKindRevision {
+		if err := migrateAcceptedCommandKind(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -7022,6 +7033,63 @@ func migrateLostPlacementLoss(connection *Connection) error {
         INSERT INTO schema_migrations(version, applied_at)
             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
         PRAGMA user_version=%[1]d;`, lostPlacementLossRevision, core.SessionFailureTargetMissing)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// acceptedCommandKindKeyedRows pairs the kinds whose acceptance leaves a
+// transcript row keyed by the command ID with the prefix of that row's stable
+// ID. Only a command's CommandQueued projection writes such a row, so for
+// these two kinds the row is exact evidence of the kind.
+var acceptedCommandKindKeyedRows = []struct {
+	prefix string
+	kind   core.RelayCommandKind
+}{
+	{core.UserShellItemPrefix, core.RelayCommandKindRunUserShell},
+	{core.ClearContextQueuedItemPrefix, core.RelayCommandKindClearContext},
+}
+
+// backfillOpenAcceptedCommandKindSQL gives the kind to a row that is still
+// open. A settled row is never read for its kind, so it stays NULL; the
+// lookup is a primary-key seek of materialized_transcript_items.
+const backfillOpenAcceptedCommandKindSQL = `UPDATE materialized_accepted_commands SET command_kind = ?1
+ WHERE discarded = 0 AND terminal_ordinal IS NULL AND command_kind IS NULL
+ AND EXISTS (SELECT 1 FROM materialized_transcript_items t
+  WHERE t.session_id = materialized_accepted_commands.session_id
+  AND t.stable_id = ?2 || materialized_accepted_commands.command_id)`
+
+// migrateAcceptedCommandKind is revision 238: an accepted command row records
+// the kind of command it accepted. A mirror restore settles the open control
+// commands of the kinds it knows, so the migration gives the kind to the rows
+// still open at the upgrade where the transcript says exactly what they are:
+// a shell command and a /clear each keep a row keyed by their command ID.
+// The other control kinds leave no such row, so an open one stays NULL (kind
+// not known, never settled) by design, as does every settled or discarded
+// row. Re-running it changes only rows with no kind.
+func migrateAcceptedCommandKind(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	present, err := tableHasColumn(tx, "materialized_accepted_commands", "command_kind")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err := tx.Exec("ALTER TABLE materialized_accepted_commands ADD COLUMN command_kind TEXT"); err != nil {
+			return err
+		}
+	}
+	for _, keyed := range acceptedCommandKindKeyedRows {
+		if _, err := tx.Exec(backfillOpenAcceptedCommandKindSQL, string(keyed.kind), keyed.prefix); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+         PRAGMA user_version=%[1]d;`, acceptedCommandKindRevision)); err != nil {
 		return err
 	}
 	return tx.Commit()

@@ -246,6 +246,7 @@ func (c *Controller) restoreIntoTargetRun(ctx context.Context, sessionID string,
 		restore.DiscardQueuedPrompts,
 		suppressMoveQueue != nil,
 		restore.MirrorMailbox,
+		restore.MirrorResults,
 	); err != nil {
 		return core.MaterializedSession{}, err
 	}

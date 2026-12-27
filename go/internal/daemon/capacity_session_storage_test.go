@@ -225,12 +225,15 @@ func TestCapacityPollerMeasuresTheBuildCacheASessionRecorded(t *testing.T) {
 		{"ssh podman, none configured",
 			core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "box.test"}},
 			core.TargetLocatorSshPodman{Host: "box.test"}, core.SessionBuildCache{Host: "ssh:box.test", Directory: "/srv/mbx-old"}},
+		{"aws ec2", ec2Template, core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &ec2Address},
+			core.SessionBuildCache{Host: ec2Address, Directory: "/srv/mbx-old"}},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			config := capacityConfig(map[string]core.TargetTemplate{"pod": test.template})
 			records := core.NewStateState()
-			session := liveSessionOn("live", "pod", test.locator, "")
+			// An EC2 probe needs a session ID it can name on the instance.
+			session := liveSessionOn("live-session", "pod", test.locator, "")
 			session.BuildCache = &test.cache
 			records.Sessions.Insert(session.ID, session)
 			records.EnvironmentOwners.Insert(session.ID, session.ID)
@@ -332,6 +335,44 @@ func TestCapacityPollerMeasuresAnEC2SessionWhoseTargetIsNoLongerItsFleet(t *test
 		})
 	}
 }
+
+// A sub-agent on EC2 keeps its parent's locator, so both run on one instance.
+// The instance gets one probe that measures what each of them writes to: two
+// probes would count its cores, memory and disk twice in the fleet's totals,
+// and each would replace the other's reading of the instance on the board.
+func TestSessionsOnOneEC2InstanceShareOneProbe(t *testing.T) {
+	config := capacityConfig(map[string]core.TargetTemplate{"fleet": ec2Template})
+	records := core.NewStateState()
+	locator := core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: &ec2Address}
+	for _, id := range []string{"parent-session", "child-session"} {
+		session := liveSessionOn(id, "fleet", locator, "")
+		records.Sessions.Insert(session.ID, session)
+		records.EnvironmentOwners.Insert(session.ID, "parent-session")
+	}
+
+	fleet := hostNamed(t, targets.DeploymentCapacityTargets(&config, &records, noLocalMbxPaths), "aws:fleet")
+	if fleet.ProbeError != nil {
+		t.Fatalf("probe error: %s", *fleet.ProbeError)
+	}
+	if len(fleet.Probes) != 1 {
+		t.Fatalf("the shared instance has %d probes, want 1", len(fleet.Probes))
+	}
+	// The child sorts first, but its locator names a workspace it never made;
+	// the probe reads the instance's disk at the owner's.
+	words := fleet.Probes[0].Args
+	if remote := words[len(words)-1]; !strings.Contains(remote, "'sh' '"+core.AWSWorkspace("parent-session")+"'") {
+		t.Errorf("the probe does not read the disk at the owner's workspace: %s", remote)
+	}
+	for _, id := range []string{"parent-session", "child-session"} {
+		for _, path := range []string{core.AWSWorkspace(id), core.RemoteWorkersDirectory + "/" + id, core.RemoteProfilesDirectory + "/" + id} {
+			if !measures(fleet, path) {
+				t.Errorf("the instance's probe does not measure %s's %s", id, path)
+			}
+		}
+	}
+}
+
+var ec2Address = "10.0.0.5"
 
 var ec2Template = core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS}
 

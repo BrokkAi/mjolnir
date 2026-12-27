@@ -1028,12 +1028,14 @@ func lifecycleSession(id, workspaceID string, state core.SessionState) core.Sess
 	}
 }
 
-func TestWorkspaceRefusalThroughCriticalSaveDoesNotLogError(t *testing.T) {
+// A failed save is logged at ERROR unless the daemon refused it; a failed
+// read saved nothing, so it is logged at WARN whatever the failure.
+func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 	unconfirmed := client.DeliveryUnconfirmedCode
 	internal := &client.HttpApiError{Status: http.StatusInternalServerError, Message: "internal failure"}
 	for _, test := range []struct {
 		failure   error
-		wantError bool
+		saveError bool
 	}{
 		{core.RefusalPrecondition("open sessions"), false},
 		{&client.HttpApiError{Status: http.StatusConflict, Message: "open sessions"}, false},
@@ -1044,27 +1046,47 @@ func TestWorkspaceRefusalThroughCriticalSaveDoesNotLogError(t *testing.T) {
 		{&client.HttpApiError{Status: http.StatusBadGateway, Message: "502 Bad Gateway"}, true},
 		{client.DaemonRefusal{Message: internal.Message}, true},
 		{fmt.Errorf("connection lost"), true},
+		// No answer before the deadline.
+		{nil, true},
 	} {
 		failure := test.failure
-		var output bytes.Buffer
-		original := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+		work := func(ctx context.Context) (struct{}, error) {
+			if failure == nil {
+				<-ctx.Done()
+				return struct{}{}, ctx.Err()
+			}
+			return struct{}{}, failure
+		}
+		answer := func(_ struct{}, err error) dashboardIoUpdate { return dashboardIoUpdateWorkspaceManagement{err: err} }
+		run := func(spawn func(*async.Unbounded[dashboardIoUpdate]) *dashboardTask) string {
+			var output bytes.Buffer
+			original := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+			updates := async.NewUnbounded[dashboardIoUpdate]()
+			err := spawn(updates).join(context.Background())
+			slog.SetDefault(original)
+			if err != nil {
+				t.Fatal(err)
+			}
+			update, ok, _ := updates.TryRecv()
+			if !ok || update.(dashboardIoUpdateWorkspaceManagement).err == nil {
+				t.Fatalf("failure %v missing: %#v", failure, update)
+			}
+			return output.String()
+		}
 		tracker, _ := client.NewCriticalOperationTracker()
-		updates := async.NewUnbounded[dashboardIoUpdate]()
-		task := spawnCriticalAsync(tracker, "workspace", updates, time.Second,
-			func(context.Context) (struct{}, error) { return struct{}{}, failure },
-			func(_ struct{}, err error) dashboardIoUpdate { return dashboardIoUpdateWorkspaceManagement{err: err} })
-		err := task.join(context.Background())
-		slog.SetDefault(original)
-		if err != nil {
-			t.Fatal(err)
+		saved := run(func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+			return spawnCriticalAsync(tracker, "workspace", updates, 50*time.Millisecond, work, answer)
+		})
+		if got := strings.Contains(saved, `level=ERROR msg="dashboard save was not confirmed"`); got != test.saveError {
+			t.Fatalf("save of %v: error log = %v, want %v: %s", failure, got, test.saveError, saved)
 		}
-		update, ok, _ := updates.TryRecv()
-		if !ok || update.(dashboardIoUpdateWorkspaceManagement).err == nil {
-			t.Fatalf("refusal missing: %#v", update)
-		}
-		if got := strings.Contains(output.String(), "level=ERROR"); got != test.wantError {
-			t.Fatalf("error log = %v, want %v: %s", got, test.wantError, output.String())
+		read := run(func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
+			return spawnBoundedRead("workspace", updates, 50*time.Millisecond, work, answer)
+		})
+		if !strings.Contains(read, `level=WARN msg="dashboard background operation failed"`) ||
+			strings.Contains(read, "level=ERROR") || strings.Contains(read, "save") {
+			t.Fatalf("read of %v was not logged once at WARN as a failed read: %s", failure, read)
 		}
 	}
 }

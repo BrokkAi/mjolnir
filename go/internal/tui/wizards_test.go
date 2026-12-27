@@ -4220,7 +4220,7 @@ func TestAMovePreparationReachesACoveredReview(t *testing.T) {
 		coverWizard(dashboard)
 		applied := false
 		if failed {
-			applied = dashboard.SetMovePreparationFailed("session-1", requestID, "destination is unavailable")
+			applied = dashboard.SetMovePreparationFailed("session-1", requestID, errors.New("destination is unavailable"))
 		} else {
 			applied = dashboard.ApplyMovePreparation(requestID, movePreparation())
 		}
@@ -5389,7 +5389,7 @@ func wzPreparationRequest(t testing.TB, action DashboardAction, context string) 
 func TestFailedMovePreparationStaysVisibleAndRetryRequestsPreparation(t *testing.T) {
 	dashboard := dashboardWithSession(runningSession())
 	requestID := openMoveReview(t, dashboard)
-	if !dashboard.SetMovePreparationFailed("session-1", requestID, "destination is unavailable") {
+	if !dashboard.SetMovePreparationFailed("session-1", requestID, errors.New("destination is unavailable")) {
 		t.Fatal("the failure applies")
 	}
 
@@ -5400,7 +5400,7 @@ func TestFailedMovePreparationStaysVisibleAndRetryRequestsPreparation(t *testing
 	if mode.preparing || mode.preparation != nil {
 		t.Fatal("the failed preparation is neither running nor ready")
 	}
-	if mode.preparationError != PreparationIssueFailed("destination is unavailable") {
+	if mode.preparationError != PreparationIssueFailed("Move preparation failed: destination is unavailable") {
 		t.Fatalf("error %v", mode.preparationError)
 	}
 
@@ -5494,7 +5494,7 @@ func TestStaleMovePreparationIsIgnoredAfterCancelAndReopen(t *testing.T) {
 	if dashboard.ApplyMovePreparation(oldRequestID, preparation) {
 		t.Fatal("a cancelled move's preparation was applied")
 	}
-	if dashboard.SetMovePreparationFailed("session-1", oldRequestID, "late failure") {
+	if dashboard.SetMovePreparationFailed("session-1", oldRequestID, errors.New("late failure")) {
 		t.Fatal("a cancelled move's failure was applied")
 	}
 
@@ -11205,5 +11205,46 @@ func TestMoveProviderChangedReopensOnlySameSourceWithoutModal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestWizardDaemonFailureText(t *testing.T) {
+	for _, tc := range []struct {
+		err     error
+		want    string
+		refused bool
+	}{
+		{&client.HttpApiError{Status: 409, Message: "Choose another."}, "Choose another.", true},
+		{errors.New("offline"), "offline", false},
+	} {
+		check := func(view, prefix string) {
+			t.Helper()
+			want := prefix + tc.want
+			if tc.refused {
+				want = tc.want
+				if strings.Contains(view, prefix) {
+					t.Errorf("unexpected %q before refusal:\n%s", prefix, view)
+				}
+			}
+			if !strings.Contains(view, want) || strings.Contains(view, "HTTP 409") {
+				t.Errorf("want %q:\n%s", want, view)
+			}
+		}
+
+		d := dashboardWithSession(runningSession())
+		request := openMoveReview(t, d)
+		d.SetMovePreparationFailed("session-1", request, tc.err)
+		check(strings.Join(capturedDrawn(d, 140, 40), "\n"), "Move preparation failed: ")
+
+		d = museAutoReview(t, "pair", nil)
+		action, _ := d.TakePrerequisiteCheck()
+		d.ApplyProviderProfileSelection(action.(DashboardActionSelectProviderProfile).Generation, "", tc.err)
+		check(museReviewText(d), "Could not select profile: ")
+
+		d = dashboardAtLocalProjectStep("/work/newer")
+		typeSource(d, "/work/newer")
+		readyKey(d, key(tea.KeyEnter))
+		d.ApplyProjectDirectoryValidation(newWizard(d).projectDirectory.String(), tc.err)
+		wzContains(t, strings.Join(capturedDrawn(d, 140, 40), "\n"), "Error: "+tc.want)
 	}
 }
