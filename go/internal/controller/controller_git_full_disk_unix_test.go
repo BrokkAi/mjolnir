@@ -49,7 +49,14 @@ func TestGitOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 		checkout := managed(host, project)
 		base := store.TestGit(project, []string{"rev-parse", "HEAD"})
 		checkout.BaseCommit = &base
-		return createManagedClone(executor, checkout)
+		return createManagedClone(executor, checkout, nil)
+	}
+	// A shallow checkout's clone takes its history from origin.
+	shallowClone := func(executor core.CommandExecutor, host *targets.FullDiskHost, project string) error {
+		origin := store.TestGit(project, []string{"remote", "get-url", "origin"})
+		shallow := project + "-shallow"
+		store.TestGit(host.Home, []string{"clone", "--quiet", "--depth=1", "file://" + origin, shallow})
+		return clone(executor, host, shallow)
 	}
 	refresh := func(url string, token *string) func(core.CommandExecutor, *targets.FullDiskHost, string) error {
 		return func(executor core.CommandExecutor, host *targets.FullDiskHost, project string) error {
@@ -71,13 +78,14 @@ func TestGitOntoAFullForeignLanguageDiskIsRecorded(t *testing.T) {
 			_, err := loadPackReaderIntoBareRepo(hostCacheTargetSsh{value: *host.SSH}, project, strings.NewReader("pack"), executor)
 			return err
 		}, false, false},
-		"managed clone":            {"seed independent managed clone", clone, false, false},
-		"managed clone's origin":   {"preserve cached origin branches", clone, false, false},
-		"managed clone's checkout": {"select managed clone starting branch", clone, false, false},
+		"managed clone":                    {"seed independent managed clone", clone, false, false},
+		"managed clone's origin":           {"preserve cached origin branches", clone, false, false},
+		"managed clone's checkout":         {"select managed clone starting branch", clone, false, false},
+		"shallow checkout's managed clone": {"fetch managed clone history from origin", shallowClone, false, false},
 		"managed worktree": {"create managed raw-session worktree", func(executor core.CommandExecutor, host *targets.FullDiskHost, project string) error {
 			worktree := managed(host, project)
 			worktree.Kind = core.ManagedCheckoutKindWorktree
-			return createManagedWorktree(executor, worktree, nil, primaryCheckoutRequirementClean)
+			return createManagedWorktree(executor, worktree, nil, primaryCheckoutRequirementClean, nil)
 		}, true, false},
 		"source repository":              {"fetch origin", refresh("file:///origin", nil), true, false},
 		"source repository with a token": {"fetch origin", refresh("https://github.com/example/app.git", &token), true, false},

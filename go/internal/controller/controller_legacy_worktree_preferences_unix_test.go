@@ -375,7 +375,7 @@ func TestManagedCloneConfigOffArgv(t *testing.T) {
 	}
 	checkout := core.ManagedWorktree{Kind: core.ManagedCheckoutKindClone, SourceProjectDirectory: source, SourceRepository: source, WorktreeRoot: filepath.Join(source, ".mj/clones/private"), Branch: "main", Target: core.ManagedWorktreeTargetLocal{}, BaseCommit: &base}
 	executor := &argvRecordingExecutor{}
-	requireNoError(t, createManagedClone(executor, &checkout))
+	requireNoError(t, createManagedClone(executor, &checkout, nil))
 	for _, command := range executor.commands {
 		if line := strings.Join(command.Args, " "); strings.Contains(line, "SECRET") {
 			t.Errorf("%s exposed credentials: %s", command.Purpose, line)

@@ -852,6 +852,7 @@ export type MoveContainerSettings = Pick<MoveSelection,
   'additional_mounts' | 'resource_allocation' | 'clear_resource_allocation'>;
 
 export interface ProviderProfileSelectionRequest extends MoveContainerSettings {
+  no_github_credentials?: boolean;
   bundle_id?: string;
   has_additional_mounts?: boolean;
   move_session_id?: string;

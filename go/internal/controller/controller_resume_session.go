@@ -1093,6 +1093,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		credentialState = credentialStateForSession(*c.State.Sessions.GetShared(sessionID))
 	}
 	githubToken := snapshotSessionGithubToken(ctx, c.Config, credentialState, sessionID)
+	checkoutToken := ManagedCheckoutGithubToken(c.Config.Github, githubToken)
 
 	// A session that leaves a non-container target for a container one is
 	// built a container it never had, so it starts using the per-session
@@ -1227,7 +1228,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			case plan == client.ResumePlanWorkspaceToRaw:
 				// Handled in the WorkspaceToRaw conversion block below.
 			case upgradedOriginDeltaClone != nil:
-				outcome, err := restoreManagedCloneOriginDelta(executor, upgradedOriginDeltaClone, archivePath, archiveManifest)
+				outcome, err := restoreManagedCloneOriginDelta(executor, upgradedOriginDeltaClone, archivePath, archiveManifest, checkoutToken)
 				if err != nil {
 					return none, err
 				}
@@ -1238,7 +1239,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					remoteOriginDeltaCloneRestore = true
 				}
 			case previousManagedWorktree != nil:
-				outcome, err := restoreManagedCloneOriginDelta(executor, previousManagedWorktree, archivePath, archiveManifest)
+				outcome, err := restoreManagedCloneOriginDelta(executor, previousManagedWorktree, archivePath, archiveManifest, checkoutToken)
 				if err != nil {
 					return none, err
 				}
@@ -1257,7 +1258,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			}
 		} else if upgradedLegacyWorktree != nil {
 			if historyOnlyArchive {
-				freshHead, restored, err := restoreManagedCloneFreshHead(executor, upgradedLegacyWorktree)
+				freshHead, restored, err := restoreManagedCloneFreshHead(executor, upgradedLegacyWorktree, checkoutToken)
 				if err != nil {
 					return none, err
 				}
@@ -1283,7 +1284,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				// directly (preserving archived untracked files & stashes).
 			} else {
 				if historyOnlyArchive && worktree.Kind == core.ManagedCheckoutKindClone {
-					freshHead, restored, err := restoreManagedCloneFreshHead(executor, worktree)
+					freshHead, restored, err := restoreManagedCloneFreshHead(executor, worktree, checkoutToken)
 					if err != nil {
 						return none, err
 					}
@@ -1295,7 +1296,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 						recreatedManagedWorktree = true
 					}
 				} else {
-					recreatedManagedWorktree, err = restoreManagedWorktree(executor, sessionID, worktree)
+					recreatedManagedWorktree, err = restoreManagedWorktree(executor, sessionID, worktree, checkoutToken)
 					if err != nil {
 						return none, err
 					}
@@ -1373,7 +1374,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					directAlreadyTransferred = true
 					localRestoreArchive = localArchive
 				}
-				outcome, err := restoreManagedCloneOriginDelta(executor, &workspaceToRaw.worktree, localRestoreArchive, archiveManifest)
+				outcome, err := restoreManagedCloneOriginDelta(executor, &workspaceToRaw.worktree, localRestoreArchive, archiveManifest, checkoutToken)
 				if err != nil {
 					return none, err
 				}
@@ -1394,7 +1395,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					if err != nil {
 						return none, err
 					}
-					if _, err := restoreManagedWorktree(executor, sessionID, &workspaceToRaw.worktree); err != nil {
+					if _, err := restoreManagedWorktree(executor, sessionID, &workspaceToRaw.worktree, checkoutToken); err != nil {
 						return none, err
 					}
 					resumeNotices = append(resumeNotices, l10n.Msg(
@@ -1402,7 +1403,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 						recoveryRef,
 					))
 				} else {
-					if err := createManagedWorktree(executor, &workspaceToRaw.worktree, nil, primaryCheckoutRequirementAny); err != nil {
+					if err := createManagedWorktree(executor, &workspaceToRaw.worktree, nil, primaryCheckoutRequirementAny, checkoutToken); err != nil {
 						return none, err
 					}
 				}

@@ -1135,9 +1135,16 @@ func buildLaunchRecord(runner GitCommandRunner, topLevel string) (LaunchRecord, 
 	// name is not UTF-8. Left out, the ref counts as changed since launch, and
 	// capture refuses it by name.
 	maps.DeleteFunc(refs, func(name, _ string) bool { return !utf8.ValidString(name) })
-	stash, err := readStash(runner, topLevel)
+	named, err := namedStash(runner, topLevel)
 	if err != nil {
 		return LaunchRecord{}, err
+	}
+	// Likewise a stash entry whose message is not UTF-8 is left out.
+	stash := []SnapshotStashEntry{}
+	for _, entry := range named {
+		if utf8.ValidString(entry.entry.Message) {
+			stash = append(stash, entry.entry)
+		}
 	}
 	// No reader acts on the worktrees listed, and the baseline must not be
 	// lost to a folder that cannot be searched; one hidden there is left out.
@@ -1420,14 +1427,32 @@ func trackedStash(runner GitCommandRunner, checkout string, entry SnapshotStashE
 	return SnapshotStashEntry{Commit: strings.TrimSpace(commit), Message: entry.Message}, nil
 }
 
+// readStash is the stash a snapshot records, newest first. A snapshot
+// records each message as JSON text, which cannot hold one that is not
+// UTF-8, so readStash refuses such entries and names each by the selector
+// Git lists it under and its commit. The repair it gives works for any
+// layout: a branch keeps the commit, and `git reflog delete` without
+// --updateref removes the reflog slot %gd names and leaves refs/stash where
+// it is, so a tip Git does not list stays and the other selectors printed,
+// being lower, stay valid.
 func readStash(runner GitCommandRunner, checkout string) ([]SnapshotStashEntry, error) {
 	named, err := namedStash(runner, checkout)
 	if err != nil {
 		return nil, err
 	}
 	entries := make([]SnapshotStashEntry, 0, len(named))
+	var invalid []string
 	for _, entry := range named {
+		if !utf8.ValidString(entry.entry.Message) {
+			invalid = append(invalid, entry.name+" "+entry.entry.Commit+" "+core.RustOsStrDebug(entry.entry.Message))
+		}
 		entries = append(entries, entry.entry)
+	}
+	if len(invalid) > 0 {
+		return nil, fmt.Errorf("a snapshot cannot record stash messages that are not UTF-8: %s; "+
+			"to go on, keep any of these commits you need with `git branch <name> <commit>`, "+
+			"then remove each entry, highest selector first, with `git reflog delete --rewrite 'refs/stash@{N}'`",
+			strings.Join(invalid, ", "))
 	}
 	return entries, nil
 }
@@ -1437,17 +1462,16 @@ type namedStashEntry struct {
 	entry SnapshotStashEntry
 }
 
+// namedStash keeps each message as the bytes Git prints, which need not be
+// UTF-8; Git writes a reflog message on one line. --encoding=UTF-8 keeps
+// i18n.logOutputEncoding from re-encoding messages that are UTF-8.
 func namedStash(runner GitCommandRunner, checkout string) ([]namedStashEntry, error) {
-	raw, err := gitBytes(runner, checkout, []string{"stash", "list", "--format=%gd%x00%H%x00%gs"}, nil, "read stash list")
-	if err != nil {
-		return nil, err
-	}
-	text, err := gitDecodeUTF8(raw)
+	raw, err := gitBytes(runner, checkout, []string{"stash", "list", "--encoding=UTF-8", "--format=%gd%x00%H%x00%gs"}, nil, "read stash list")
 	if err != nil {
 		return nil, err
 	}
 	entries := []namedStashEntry{}
-	for _, line := range gitLines(text) {
+	for _, line := range gitLines(string(raw)) {
 		name, entry, ok := strings.Cut(line, "\x00")
 		if !ok {
 			return nil, errors.New("missing stash selector")
@@ -1482,10 +1506,13 @@ func namedStash(runner GitCommandRunner, checkout string) ([]namedStashEntry, er
 			if !named {
 				return nil, nonCommitStashTip(runner, checkout, commit)
 			}
-			message, err := gitText(runner, checkout, []string{"show", "-s", "--format=%s", commit})
+			// With no reflog entry to name it, the entry's message is made
+			// from the commit's subject, which need not be UTF-8.
+			subject, err := gitBytes(runner, checkout, []string{"show", "-s", "--encoding=UTF-8", "--format=%s", commit}, nil, "read stash subject")
 			if err != nil {
 				return nil, err
 			}
+			message := strings.TrimSpace(gitFromUTF8Lossy(subject))
 			entries = slices.Insert(entries, 0, namedStashEntry{"refs/stash", SnapshotStashEntry{Commit: commit, Message: message}})
 		}
 	}
@@ -3170,12 +3197,12 @@ func submoduleSelectionHasDelta(runner GitCommandRunner, checkout string, tips [
 			tips = append(tips, refs[name])
 		}
 	}
-	stash, err := readStash(runner, checkout)
+	stash, err := namedStash(runner, checkout)
 	if err != nil {
 		return false, false, err
 	}
 	for _, entry := range stash {
-		tips = append(tips, entry.Commit)
+		tips = append(tips, entry.entry.Commit)
 	}
 	exclusions, err := originExclusionsFor(runner, checkout, "origin", refs, sharedSourceSkip{}, true)
 	if err != nil {
@@ -6185,6 +6212,55 @@ func fetchPrerequisites(runner GitCommandRunner, checkout string, prerequisites 
 	return nil
 }
 
+// SettleRecordedOrigin gives the clone at destination the origin a snapshot
+// recorded, and reports whether it replaced the clone's own. Capture saves
+// the origin with credentials redacted; the seed keeps its URL as
+// configured. Both are compared redacted, so an unchanged origin keeps the
+// seed's credentialed URL and its push settings. A seed that fetches origin
+// settles it first, so it fetches the session's origin (#3335).
+func SettleRecordedOrigin(runner GitCommandRunner, destination string, recorded RecordedOrigin) (bool, error) {
+	origin := recorded.URL()
+	seeded, err := runGit(runner, destination, []string{"config", "--get", "remote.origin.url"}, nil)
+	if err != nil {
+		return false, err
+	}
+	originChanged := seeded.Status != 0
+	if !originChanged {
+		redacted, err := redactSnapshotURL(strings.TrimRightFunc(checkpointLossy(seeded.Stdout), unicode.IsSpace))
+		if err != nil {
+			return false, err
+		}
+		originChanged = redacted != origin
+	}
+	if !originChanged {
+		return false, nil
+	}
+	// The seed's push URL and tracking refs describe the seed's remote. Keep
+	// neither under the session's origin: a push must not reach the old
+	// destination, and upstreams must not resolve to its commits.
+	unset, err := runGit(runner, destination, []string{"config", "--local", "--unset-all", "remote.origin.pushurl"}, nil)
+	if err != nil {
+		return false, err
+	}
+	// Exit 5: there was no push URL to remove.
+	if unset.Status != 0 && unset.Status != 5 {
+		return false, fmt.Errorf("remove the seed's origin push URL: %s", strings.TrimSpace(checkpointLossy(unset.Stderr)))
+	}
+	stale, err := seedOriginTrackingRefs(runner, destination)
+	if err != nil {
+		return false, err
+	}
+	if len(stale) > 0 {
+		if _, err := gitBytes(runner, destination, []string{"update-ref", "--no-deref", "--stdin"}, stale, "remove the seed's origin tracking refs"); err != nil {
+			return false, err
+		}
+	}
+	if _, err := gitText(runner, destination, []string{"config", "--local", "--replace-all", "remote.origin.url", origin}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // RestoreWorkspaceSnapshot applies a snapshot once to the fresh clone
 // create_managed_clone made for this resume. The provisioner owns
 // initialization, baseline history and publication. On failure it discards
@@ -6224,47 +6300,8 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 		if recorded == nil {
 			return nil, errors.New("snapshot is in-place-only; resume its raw checkout without restoring Git state")
 		}
-		origin := recorded.URL()
-		// Capture saved origin with credentials redacted; the seed keeps its
-		// URL as configured. Compare both redacted, so an unchanged origin
-		// keeps the seed's credentialed URL and its push settings.
-		seeded, err := runGit(runner, destination, []string{"config", "--get", "remote.origin.url"}, nil)
-		if err != nil {
+		if _, err := SettleRecordedOrigin(runner, destination, recorded); err != nil {
 			return nil, err
-		}
-		originChanged := seeded.Status != 0
-		if !originChanged {
-			redacted, err := redactSnapshotURL(strings.TrimRightFunc(checkpointLossy(seeded.Stdout), unicode.IsSpace))
-			if err != nil {
-				return nil, err
-			}
-			originChanged = redacted != origin
-		}
-		if originChanged {
-			// The seed's push URL and tracking refs describe the seed's
-			// remote. Keep neither under the session's origin: a push must
-			// not reach the old destination, and upstreams must not resolve
-			// to its commits.
-			unset, err := runGit(runner, destination, []string{"config", "--local", "--unset-all", "remote.origin.pushurl"}, nil)
-			if err != nil {
-				return nil, err
-			}
-			// Exit 5: there was no push URL to remove.
-			if unset.Status != 0 && unset.Status != 5 {
-				return nil, fmt.Errorf("remove the seed's origin push URL: %s", strings.TrimSpace(checkpointLossy(unset.Stderr)))
-			}
-			stale, err := seedOriginTrackingRefs(runner, destination)
-			if err != nil {
-				return nil, err
-			}
-			if len(stale) > 0 {
-				if _, err := gitBytes(runner, destination, []string{"update-ref", "--no-deref", "--stdin"}, stale, "remove the seed's origin tracking refs"); err != nil {
-					return nil, err
-				}
-			}
-			if _, err := gitText(runner, destination, []string{"config", "--local", "--replace-all", "remote.origin.url", origin}); err != nil {
-				return nil, err
-			}
 		}
 	}
 	// Tracking refs for the restored origin arrive with the next fetch;

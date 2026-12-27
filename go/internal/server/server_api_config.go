@@ -172,7 +172,7 @@ func setConfig(ctx context.Context, state *serverState, r *http.Request) (*Respo
 		return nil, ApiFailureConflictf("configuration failed: %v", err)
 	}
 	snapshot := state.snapshotRx.Borrow()
-	record, err := requireSessionRecord(&snapshot, sessionID)
+	_, record, err := sessionView(state, &snapshot, sessionID)
 	if err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}
@@ -183,7 +183,7 @@ func setConfig(ctx context.Context, state *serverState, r *http.Request) (*Respo
 	if err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}
-	if options, owned, ok := liveSessionConfigOptions(ctx, state, sessionID, harness); ok {
+	if options, owned, ok := liveSessionConfigOptions(ctx, state, record, harness); ok {
 		retained := options[:0:0]
 		for _, option := range options {
 			if !containsString(owned, option.Key) {

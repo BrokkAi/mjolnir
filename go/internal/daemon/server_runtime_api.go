@@ -5450,12 +5450,12 @@ func (a *ApiBackend) CreateProject(ctx context.Context, request core.CreateProje
 		if err == nil {
 			return server.InnerOk[core.CreatedProject, core.Refusal](created)
 		}
-		slog.Warn("project creation failed", "error", err)
-		refusal, ok := core.RefusalOf(err)
-		if !ok {
-			refusal = core.RefusalPreconditionf("The project could not be created: %s", err)
+		if refusal, ok := core.RefusalOf(err); ok {
+			slog.Debug("project creation was refused", "error", errorChainText(err))
+			return server.InnerErr[core.CreatedProject, core.Refusal](refusal)
 		}
-		return server.InnerErr[core.CreatedProject, core.Refusal](refusal)
+		slog.Warn("project creation failed", "error", err.Error())
+		return server.InnerErr[core.CreatedProject, core.Refusal](core.RefusalPreconditionf("The project could not be created. The daemon log has the reason."))
 	}).Join(ctx)
 	return joinViewerTask(async.Result[result]{Value: joined, Err: joinErr})
 }
@@ -5472,8 +5472,19 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 	// relative path as `owner/name`.
 	bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
 	if err != nil {
-		return core.CreatedProject{}, core.RefusalPreconditionf("%s is on GitHub, but it could not be saved as a project: %s", created.Repository, err).
-			WithCode(core.GithubRepositoryExistsCode).Wrap(err)
+		// bundleFailure logs the save's own error, which can name host paths.
+		var words l10n.Message
+		switch failure := bundleFailure(err).(type) {
+		case server.BundleFailureRefused:
+			// The refusal itself, not its words: one made without words
+			// reads as its English text.
+			words = l10n.Msg("%s is on GitHub, but it could not be saved as a project: %s", created.Repository, failure.Refusal)
+		case server.BundleFailureController:
+			words = l10n.Msg("%s is on GitHub, but it could not be saved as a project. Check the daemon log, then use the existing repository.", created.Repository)
+		default:
+			panic(fmt.Sprintf("unclassified bundle failure %T", failure))
+		}
+		return core.CreatedProject{}, core.RefusalPreconditionMsg(words).WithCode(core.GithubRepositoryExistsCode)
 	}
 	project := mjimport.ShownProject(bundle.BundleID, bundle.Project)
 	created.Project = &project
@@ -6750,6 +6761,20 @@ func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.
 	return patch, err
 }
 
+// checkpointExportGithubToken is the token a checkpoint export's scratch
+// checkout fetches the session's origin with, looked up only if it does
+// (controller.ManagedCheckoutGithubToken). The lookup reads the same GitHub
+// settings as that rule, so it cannot fall back to the daemon's own login.
+func (a *ApiBackend) checkpointExportGithubToken(ctx context.Context, sessionID string) (core.GithubTokenSource, error) {
+	github, err := a.exports.GithubConfig()
+	if err != nil {
+		return nil, err
+	}
+	return controller.ManagedCheckoutGithubToken(github, core.GithubTokenSource(func() (*string, error) {
+		return sessionruntime.GithubTokenForSession(ctx, sessionID, github)
+	}).Once()), nil
+}
+
 func (a *ApiBackend) exportPatchOnce(ctx context.Context, sessionID string) (server.ExportPatch, error) {
 	record, live, found := a.exports.CheckoutRecord(sessionID)
 	if !found {
@@ -6775,8 +6800,12 @@ func (a *ApiBackend) exportPatchOnce(ctx context.Context, sessionID string) (ser
 	if err != nil {
 		return server.ExportPatch{}, server.ExportErrorFailed{Err: err}
 	}
+	githubToken, err := a.checkpointExportGithubToken(ctx, sessionID)
+	if err != nil {
+		return server.ExportPatch{}, server.ExportErrorFailed{Err: err}
+	}
 	patch, err := exportFromCheckpoint(ctx, checkpointed, func(record *core.SessionRecord, executor *core.CancellableProcessExecutor) (controller.CheckpointPatch, error) {
-		return controller.ExportCheckpointPatch(record, executor)
+		return controller.ExportCheckpointPatch(record, executor, githubToken)
 	})
 	if err != nil {
 		return server.ExportPatch{}, err
@@ -7019,7 +7048,11 @@ func (a *ApiBackend) bundleOnce(ctx context.Context, sessionID string) (server.B
 		if err != nil {
 			return server.BundleExport{}, server.ExportErrorFailed{Err: err}
 		}
-		return bundleFromStoredCheckpoint(ctx, checkpointed)
+		githubToken, err := a.checkpointExportGithubToken(ctx, sessionID)
+		if err != nil {
+			return server.BundleExport{}, server.ExportErrorFailed{Err: err}
+		}
+		return bundleFromStoredCheckpoint(ctx, checkpointed, githubToken)
 	}
 	// A live session's committed history is in its checkout, so Git
 	// writes the bundle there. No checkpoint is taken, so the export
@@ -7081,9 +7114,9 @@ func exportFromCheckpoint[T any](ctx context.Context, record core.SessionRecord,
 	return joined.value, nil
 }
 
-func bundleFromStoredCheckpoint(ctx context.Context, record core.SessionRecord) (server.BundleExport, error) {
+func bundleFromStoredCheckpoint(ctx context.Context, record core.SessionRecord, githubToken core.GithubTokenSource) (server.BundleExport, error) {
 	bundle, err := exportFromCheckpoint(ctx, record, func(record *core.SessionRecord, executor *core.CancellableProcessExecutor) (controller.CheckpointBundle, error) {
-		return controller.ExportCheckpointBundle(record, executor)
+		return controller.ExportCheckpointBundle(record, executor, githubToken)
 	})
 	if err != nil {
 		return server.BundleExport{}, err

@@ -20,7 +20,7 @@ func TestPublicationSourceTagsRequireAnExactIndependentCopy(t *testing.T) {
 	descriptor := session.ManagedWorktree
 	source, clone := descriptor.SourceRepository, descriptor.WorktreeRoot
 	store.TestGit(source, []string{"tag", "-a", "keep", "-m", "original"})
-	requireNoError(t, createManagedWorktree(&core.ProcessExecutor{}, descriptor, nil, primaryCheckoutRequirementClean))
+	requireNoError(t, createManagedWorktree(&core.ProcessExecutor{}, descriptor, nil, primaryCheckoutRequirementClean, nil))
 	tag := store.TestGit(clone, []string{"rev-parse", "refs/tags/keep"})
 	// Capture the actual clone, retaining the source path for assessment.
 	capture := func() {
@@ -87,7 +87,7 @@ func TestPublicationSourceTagsRejectBorrowedStorage(t *testing.T) {
 	descriptor := session.ManagedWorktree
 	source, clone := descriptor.SourceRepository, descriptor.WorktreeRoot
 	store.TestGit(source, []string{"tag", "keep"})
-	requireNoError(t, createManagedWorktree(&core.ProcessExecutor{}, descriptor, nil, primaryCheckoutRequirementClean))
+	requireNoError(t, createManagedWorktree(&core.ProcessExecutor{}, descriptor, nil, primaryCheckoutRequirementClean, nil))
 	proof := &core.SourceTagEvidence{
 		Origin:     store.TestGit(source, []string{"remote", "get-url", "origin"}),
 		Repository: source,
