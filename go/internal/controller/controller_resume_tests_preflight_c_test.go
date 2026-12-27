@@ -195,6 +195,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 					executor, func() { accepted.Store(true) },
 					nil,
 					LifecycleWorker{},
+					nil,
 				)
 				return preflightResumeOutcome{materialized: materialized, err: err}
 			}).unpack()
@@ -435,6 +436,7 @@ func TestRemovedRawHostPreviewsTheSelectedMirrorWithoutASourceProbe(t *testing.T
 				resumeExecutor, func() { accepted.Store(true) },
 				nil,
 				LifecycleWorker{},
+				nil,
 			)
 			return preflightResumeOutcome{materialized: materialized, err: err}
 		}).unpack()
@@ -594,6 +596,7 @@ func TestLostRawLegacyArchiveRestoresHistoryOnFreshOrigin(t *testing.T) {
 				resumeExecutor, func() { accepted.Store(true) },
 				nil,
 				LifecycleWorker{},
+				nil,
 			)
 			return preflightResumeOutcome{materialized: materialized, err: err}
 		}).unpack()
@@ -646,6 +649,7 @@ func TestLostRawOriginDeltaArchiveGetsTheSameRefusalFromPreflightAndResume(t *te
 			preflightStopAfterAdmission(&accepted, remote), func() { accepted.Store(true) },
 			nil,
 			LifecycleWorker{},
+			nil,
 		)
 		return preflightResumeOutcome{materialized: materialized, err: err}
 	}).unpack()
@@ -681,7 +685,7 @@ func TestResumeConfirmedLossWithoutRecoveryCopy(t *testing.T) {
 	controller := preflightController(config, session)
 	requireNoError(t, store.SaveState(&controller.State))
 	_, err := store.WorkerTestScopeAsync(context.Background(), session.ID, func(ctx context.Context) preflightResumeOutcome {
-		m, err := controller.ResumeSessionWithConfirmedLoss(ctx, session.ID, "codex", "podman", store.SessionResumeOptions{}, nil, TargetLossClassificationLost{Value: &ConfirmedTargetLoss{}}, preflightProbe(0), func() {}, nil, LifecycleWorker{})
+		m, err := controller.ResumeSessionWithConfirmedLoss(ctx, session.ID, "codex", "podman", store.SessionResumeOptions{}, nil, TargetLossClassificationLost{Value: &ConfirmedTargetLoss{}}, preflightProbe(0), func() {}, nil, LifecycleWorker{}, nil)
 		return preflightResumeOutcome{materialized: m, err: err}
 	}).unpack()
 	r, ok := core.RefusalOf(err)

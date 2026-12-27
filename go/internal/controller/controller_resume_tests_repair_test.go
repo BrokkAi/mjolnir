@@ -236,6 +236,7 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 		_, err := controller.resumeSessionWithOrigin(
 			ctx, id, "missing-profile", "missing-target", options, nil, &operation, nil, sourceCheckout, func() {}, nil,
 			LifecycleWorker{},
+			nil,
 		)
 		return err
 	})
@@ -252,6 +253,7 @@ func TestDirectMoveUsesSourceSnapshotWhenOlderRecoveryCopyFails(t *testing.T) {
 			ctx, id, "missing-profile", "missing-target", options, nil, &operation, nil,
 			&RefusingExecutor{Value: "legacy local archive"}, func() {}, nil,
 			LifecycleWorker{},
+			nil,
 		)
 		return err
 	})

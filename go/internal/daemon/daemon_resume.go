@@ -793,6 +793,7 @@ func (r *RuntimeState) startResumeSessionInner(ctx context.Context, request clie
 				accept,
 				capacity.allocation,
 				prep,
+				state.accountHolds(),
 			); err != nil {
 				return nil, err
 			}

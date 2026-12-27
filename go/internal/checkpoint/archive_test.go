@@ -2032,6 +2032,138 @@ func TestSessionDeltaBundlesCommitsMissingFromEveryOriginRef(t *testing.T) {
 	archiveAssertNotExists(t, filepath.Join(destination, "release.txt"))
 }
 
+// Origin's fetch refspecs, not the path refs/remotes/origin/, tell which
+// remote-tracking refs hold what origin has: a checkout can fetch origin
+// elsewhere, leaving stale refs at the path, and a remote named origin/fork
+// writes under it (#3013).
+func TestSessionDeltaExcludesWhatOriginsFetchRefspecsTrack(t *testing.T) {
+	t.Parallel()
+	for _, layout := range []string{"custom namespace", "remote origin/fork"} {
+		t.Run(layout, func(t *testing.T) {
+			t.Parallel()
+			directory := t.TempDir()
+			origin := filepath.Join(directory, "origin")
+			initializeRepository(t, origin)
+			commitFile(t, origin, "base.txt", []byte("base\n"), "base")
+			source := cloneRepository(t, directory, origin, "source")
+			switch layout {
+			case "custom namespace":
+				// refs/remotes/origin/main stays behind at base.
+				git(source, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/custom/*")
+				commitFile(t, origin, "upstream.txt", []byte("upstream\n"), "upstream")
+				git(source, "fetch", "-q", "origin")
+				git(source, "reset", "-q", "--hard", "refs/remotes/custom/main")
+			case "remote origin/fork":
+				fork := cloneRepository(t, directory, origin, "fork")
+				git(fork, "checkout", "-q", "-b", "topic")
+				commitFile(t, fork, "fork.txt", []byte("fork\n"), "fork only")
+				git(source, "remote", "add", "origin/fork", fork)
+				git(source, "fetch", "-q", "origin/fork")
+				git(source, "reset", "-q", "--hard", "refs/remotes/origin/fork/topic")
+			}
+			// Origin has everything below the session's commit, and nothing
+			// more is needed to restore it.
+			want := []string{gitLine(source, "rev-parse", "HEAD")}
+			if layout == "remote origin/fork" {
+				want = []string{gitLine(origin, "rev-parse", "main")}
+			}
+			commitFile(t, source, "session.txt", []byte("session\n"), "session work")
+			head := gitLine(source, "rev-parse", "HEAD")
+
+			snapshot, err := CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
+				ID: "repo", RelativeDestination: "repo", History: GitHistoryModeSessionDelta{},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := bundlePrerequisites(t, snapshot.CommittedBundle); !slices.Equal(got, want) {
+				t.Fatalf("snapshot bundle requires %q, want %q", got, want)
+			}
+			exported, exportErr := SessionBundleBytes(SystemGit{}, source, nil, nil, true, nil)
+			if exportErr != nil {
+				t.Fatal(exportErr)
+			}
+			if got := bundlePrerequisites(t, exported); !slices.Equal(got, want) {
+				t.Fatalf("exported bundle requires %q, want %q", got, want)
+			}
+			destination := cloneRepository(t, directory, origin, "restored")
+			if err := RestoreGitSnapshot(SystemGit{}, destination, &snapshot); err != nil {
+				t.Fatal(err)
+			}
+			if got := gitLine(destination, "rev-parse", "HEAD"); got != head {
+				t.Fatalf("HEAD %q, want %q", got, head)
+			}
+		})
+	}
+}
+
+// A session whose HEAD origin already has still saves its review refs, which
+// can point at origin's commits too, and its linked worktrees' commits beyond
+// what origin's fetch refspecs track.
+func TestSessionDeltaWithNothingBeyondOriginSavesReviewRefsAndWorktrees(t *testing.T) {
+	t.Parallel()
+	directory := t.TempDir()
+	origin := filepath.Join(directory, "origin")
+	initializeRepository(t, origin)
+	commitFile(t, origin, "base.txt", []byte("base\n"), "base")
+	source := cloneRepository(t, directory, origin, "source")
+	git(source, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/custom/*")
+	commitFile(t, origin, "upstream.txt", []byte("upstream\n"), "upstream")
+	git(source, "fetch", "-q", "origin")
+	git(source, "reset", "-q", "--hard", "refs/remotes/custom/main")
+	upstream := gitLine(source, "rev-parse", "HEAD")
+	spec := &GitCollectionSpec{ID: "repo", RelativeDestination: "repo", History: GitHistoryModeSessionDelta{}}
+
+	reviewed := "refs/mj/reviewed/" + gitLine(source, "rev-parse", "HEAD^{tree}")
+	git(source, "update-ref", reviewed, upstream)
+	snapshot, err := CollectGitSnapshot(SystemGit{}, source, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh := cloneRepository(t, directory, origin, "fresh")
+	if _, listed := bundledRefs(t, fresh, snapshot.CommittedBundle); listed[reviewed] != upstream {
+		t.Fatalf("the bundle holds %v, not the review ref", listed)
+	}
+	git(source, "update-ref", "-d", reviewed)
+
+	// Only the linked worktrees inside the checkout are its own.
+	linked := filepath.Join(source, "linked")
+	git(source, "worktree", "add", "-q", "--detach", linked)
+	commitFile(t, linked, "linked.txt", []byte("linked work\n"), "linked work")
+	linkedHead := gitLine(linked, "rev-parse", "HEAD")
+	snapshot, err = CollectGitSnapshot(SystemGit{}, source, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := bundlePrerequisites(t, snapshot.CommittedBundle); !slices.Equal(got, []string{upstream}) {
+		t.Fatalf("the bundle requires %q, want %q", got, upstream)
+	}
+	bundle, listed := bundledRefs(t, fresh, snapshot.CommittedBundle)
+	if !slices.Contains(slices.Collect(maps.Values(listed)), linkedHead) {
+		t.Fatalf("the bundle holds %v, not the linked worktree's commit", listed)
+	}
+	git(fresh, "bundle", "verify", bundle)
+}
+
+// bundlePrerequisites are the commits a Git bundle requires, from its
+// header, sorted.
+func bundlePrerequisites(t *testing.T, bundle []byte) []string {
+	t.Helper()
+	header, _, found := bytes.Cut(bundle, []byte("\n\n"))
+	if !found {
+		t.Fatal("the bundle has no header")
+	}
+	var prerequisites []string
+	for _, line := range strings.Split(string(header), "\n") {
+		if rest, ok := strings.CutPrefix(line, "-"); ok {
+			oid, _, _ := strings.Cut(rest, " ")
+			prerequisites = append(prerequisites, oid)
+		}
+	}
+	slices.Sort(prerequisites)
+	return prerequisites
+}
+
 // archiveXorshiftBytes is count bytes of the xorshift sequence the Rust fixtures
 // draw incompressible content from.
 func archiveXorshiftBytes(state uint64, count int) []byte {

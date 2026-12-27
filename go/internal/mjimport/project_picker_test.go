@@ -526,3 +526,24 @@ func TestWireContractRoundTripsAndRejectsUnboundedInputBeforeWork(t *testing.T) 
 		}
 	}
 }
+
+func TestBrowsingDistinguishesABareDotGitParentFromItsLinkedWorktree(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "projects")
+	src := t.TempDir()
+	importTestGit(t, src, "init", "-b", "main")
+	importTestGit(t, src, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial")
+	bare := filepath.Join(root, ".git")
+	importTestGit(t, src, "clone", "--bare", src, bare)
+	importTestGit(t, bare, "worktree", "add", "-b", "feat", "../feat")
+	sub := filepath.Join(root, "sub")
+	mustMkdirAll(t, sub)
+
+	parent := browse(t, filepath.Dir(root)).Entries
+	if len(parent) != 1 || parent[0].Kind != core.ProjectEntryKindDirectory {
+		t.Errorf("expected projects to be a directory, got %+v", parent)
+	}
+	entries := browse(t, root).Entries
+	if len(entries) != 2 || entries[0].Name != "feat" || entries[0].Kind != core.ProjectEntryKindRepository || entries[0].Description != "Git repository" || entries[1].Name != "sub" || entries[1].Kind != core.ProjectEntryKindDirectory {
+		t.Errorf("expected only feat repository and sub directory, got %+v", entries)
+	}
+}

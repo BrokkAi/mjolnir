@@ -406,6 +406,7 @@ func (c *dashboardContext) rememberGoSelection() {
 	c.goSelectionRequested = &requested
 	c.goSelectionInFlight = true
 	spawnCriticalIO(
+		jobSaves,
 		c.criticalOperations,
 		l10n.T("remembering conversation"),
 		c.dashboardIoTx,

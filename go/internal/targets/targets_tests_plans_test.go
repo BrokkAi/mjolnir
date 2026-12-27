@@ -67,7 +67,7 @@ func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 	if lastArg(&local.Exists) != name {
 		t.Fatalf("%q", local.Exists.Args)
 	}
-	if !strings.Contains(local.Exists.Args[1], "podman_resource_exists container \"$1\"") {
+	if !strings.Contains(local.Exists.Args[1], "resource_exists podman container \"$1\"") {
 		t.Fatalf("%q", local.Exists.Args)
 	}
 	if !slices.Equal(local.Inspect.Args, []string{"container", "inspect", name}) {
@@ -92,7 +92,7 @@ func TestPodmanTargetRecoveryUsesTheExactLocalOrRemoteContainer(t *testing.T) {
 		t.Fatal(remote.Exists.Program)
 	}
 	remoteExists := UnwrappedRemoteLine(lastArg(&remote.Exists))
-	if !strings.Contains(remoteExists, "podman_resource_exists container") {
+	if !strings.Contains(remoteExists, "resource_exists podman container") {
 		t.Fatal(remoteExists)
 	}
 	if !strings.HasSuffix(remoteExists, fmt.Sprintf("'mj-podman-exists' '%s'", name)) {
@@ -1796,7 +1796,7 @@ func TestDockerCleanupConfirmationDistinguishesLiveAbsentAndUnreachable(t *testi
 	if absent, err := CleanupTargetIsConfirmedAbsent(locator, testSession, live); err != nil || absent {
 		t.Fatalf("%v %v", absent, err)
 	}
-	if !strings.Contains(live.seen[0].Args[1], "then exit 1") {
+	if !strings.Contains(live.seen[0].Args[1], "resource_exists docker container") {
 		t.Fatal(live.seen[0].Args[1])
 	}
 
@@ -1823,7 +1823,7 @@ func TestPodmanCleanupConfirmationChecksContainerAndWorkspaceStorage(t *testing.
 	if command.Program != "sh" {
 		t.Fatal(command.Program)
 	}
-	if !strings.Contains(command.Args[1], "podman_resource_exists container") || !strings.Contains(command.Args[1], "podman_resource_exists volume") {
+	if !strings.Contains(command.Args[1], "resource_exists podman container") || !strings.Contains(command.Args[1], "resource_exists podman volume") {
 		t.Fatal(command.Args[1])
 	}
 	if !slices.Contains(command.Args, volume) {
