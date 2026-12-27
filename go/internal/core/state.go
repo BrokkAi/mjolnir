@@ -3341,6 +3341,11 @@ type SessionRecord struct {
 	// FailureGeneration is the database-owned failure occurrence; omitted
 	// from portable session formats.
 	FailureGeneration uint64 `json:"-"`
+	// PlacementLoss records that the session's managed target was confirmed
+	// missing (SessionFailureTargetMissing), the only loss the store keeps.
+	// Database-owned and omitted from portable formats. The store clears it
+	// when the session releases that target or a worker returns.
+	PlacementLoss SessionFailureKind `json:"-"`
 	// DecisionsEpoch fences snapshots from before a decision discard.
 	DecisionsEpoch uint64 `json:"-"`
 	// DismissedFailure is the database-owned dismissal receipt.
@@ -3433,17 +3438,19 @@ func (r *SessionRecord) HasPollableTarget() bool {
 }
 
 // HasLiveCheckout reports whether the session's checkout can be read on its
-// target. Only an active session has one. A stopped session can keep its
-// locator while cleanup of its target is deferred, and a lost one keeps the
-// locator of a host that was removed or a target that is gone; neither
-// target holds a checkout this session may still read. Every reader of a
-// session's checkout asks here: patch and bundle exports of a session without
-// one read its checkpoint, unless the target may still hold a checkout no
-// verified recovery copy covers (controller.Controller.StoppedCheckoutKept);
-// diffs, file reads, branch pushes, git status and the export layout are
-// refused; the dashboard offers and probes accordingly.
+// target. Only an active session has one, and not a failed one whose target
+// was confirmed missing: it keeps its locator for Resume repair and Destroy.
+// A stopped session can keep its locator while cleanup of its target is
+// deferred, and a lost one keeps the locator of a host that was removed or a
+// target that is gone; neither target holds a checkout this session may
+// still read. Every reader of a session's checkout asks here: patch and
+// bundle exports of a session without one read its checkpoint, unless the
+// target may still hold a checkout no verified recovery copy covers
+// (controller.Controller.StoppedCheckoutKept); diffs, file reads, branch
+// pushes, git status and the export layout are refused; the dashboard offers
+// and probes accordingly.
 func (r *SessionRecord) HasLiveCheckout() bool {
-	return r.Target != nil && r.State.IsActive()
+	return r.Target != nil && r.State.IsActive() && r.PlacementLoss == ""
 }
 
 // KeptCheckoutRefusal is the refusal of an export or checkout read of a
@@ -4055,6 +4062,13 @@ const (
 	SessionFailureFinalLaunch SessionFailureKind = "final_launch"
 )
 
+// CreateRecordKeptCode is the code of a create wait's answer whose session
+// record, read in the same snapshot, is a create that failed before it
+// launched: the failed session is left, to retry or remove. An answer without
+// it says nothing about how the create ended: the session may be gone, or may
+// have launched and failed later.
+const CreateRecordKeptCode = "create_record_kept"
+
 // Public is whether the failure's text is a sentence the controller
 // composed for the person, safe to publish whatever state the session is in.
 func (k SessionFailureKind) Public() bool {
@@ -4642,6 +4656,40 @@ func (r *SessionRecord) ProjectBundle(config *Config) *ProjectBundle {
 	return nil
 }
 
+// AttachedDirectories returns the directories the session's agent opens.
+// A Nitro session keeps its saved directories on the record and in its applied
+// settings for a later Move, but its sandbox opens none. The environment the
+// session has decides, as for SessionContainerPlacement: its target, then its
+// recorded target access, and only then its configured target, which can have
+// been edited or removed since.
+func (r *SessionRecord) AttachedDirectories(config *Config) []AdditionalMount {
+	mounts := AppliedContainerSettingsOf(r).AdditionalMounts
+	if len(mounts) == 0 {
+		return nil
+	}
+	if r.Target != nil {
+		if _, nitro := r.Target.(TargetLocatorSshNitro); nitro {
+			return nil
+		}
+		return mounts
+	}
+	if runtime := r.TargetRuntime; runtime != nil && runtime.Kind != "" {
+		switch runtime.Kind {
+		case TargetTemplateSshNitro{}.KindName(), TargetTemplateLocalBare{}.KindName(), TargetTemplateSshBare{}.KindName():
+			return nil
+		}
+		return mounts
+	}
+	var target TargetTemplate
+	if config != nil {
+		target = config.Targets[r.TargetTemplateID]
+	}
+	if !AttachesDirectories(target, true) {
+		return nil
+	}
+	return mounts
+}
+
 // WorkspaceRoots is the workspace the session's agent opens, in the terms
 // WorkspaceLaunchRefusal reads: its bundle, nil when checkout works in a
 // folder, and whether directories are attached. A session that borrows
@@ -4652,7 +4700,7 @@ func (r *SessionRecord) WorkspaceRoots(checkout Checkout, config *Config) (*Proj
 	if borrowed, ok := checkout.(CheckoutBorrowed); ok && borrowed.OwnerRecord != nil {
 		owner = borrowed.OwnerRecord
 	}
-	return sessionWorkspaceBundle(owner, checkout, config), len(AppliedContainerSettingsOf(owner).AdditionalMounts) != 0
+	return sessionWorkspaceBundle(owner, checkout, config), len(owner.AttachedDirectories(config)) != 0
 }
 
 // CompareByCreation orders two sessions the way the session list's sequence
@@ -5520,10 +5568,19 @@ func (s *StateState) WorkspaceOwner(sessionID string) (*SessionRecord, error) {
 // or its short id when it has no title or its record is gone (launch
 // findings B-3, R5-5 and R8-3).
 func (s *StateState) SessionNoticeName(sessionID string) string {
-	if session := s.Sessions.GetShared(sessionID); session != nil && !session.IsNamedByID() {
-		return session.ListedTitle()
+	if session := s.Sessions.GetShared(sessionID); session != nil {
+		return session.NoticeName()
 	}
 	return ShortID(sessionID)
+}
+
+// NoticeName is how a notice names the session: its title, or its short ID
+// while it is named by its ID.
+func (session *SessionRecord) NoticeName() string {
+	if session.IsNamedByID() {
+		return ShortID(session.ID)
+	}
+	return session.ListedTitle()
 }
 
 // ProjectIdentitySession uses the physical owner's project for display,

@@ -153,11 +153,9 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 			return "", err
 		}
 		var bundle *core.ProjectBundle
-		if !bare {
-			host.HasAdditionalMounts = len(resolved.Mounts) != 0
-			if keeps {
-				bundle = current.bundle
-			}
+		host.HasAdditionalMounts = resolved.AttachesDirectories
+		if !bare && keeps {
+			bundle = current.bundle
 		}
 		host.Placed = &server.PlacedHost{Config: config, Site: site, Bundle: bundle, Attached: host.HasAdditionalMounts}
 		profiles := make(map[string]core.HarnessProfile)
@@ -180,7 +178,7 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 				return "", core.RefusalPreconditionf("profile %s does not belong to the selected provider", *request.ProfileID)
 			}
 			if reason, refused := current.eligibility.WorkspaceRefusal(profile.Kind, host.HasAdditionalMounts); refused {
-				return "", core.RefusalPreconditionMsg(reason)
+				return "", core.RefusalPreconditionMsg(reason).WithCode(core.WorkspaceLaunchRefusedCode)
 			}
 			if refusal, refused := core.TargetLaunchRefusal(profile.Kind, site.OS); refused {
 				return "", core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", *request.ProfileID, current.targetID, refusal)

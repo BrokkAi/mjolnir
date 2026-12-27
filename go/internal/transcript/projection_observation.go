@@ -381,6 +381,17 @@ func projectObservation(current *core.MaterializedSession, index *ProjectionInde
 			reason:         observation.Reason,
 			continuationID: observation.ContinuationID,
 		}, mutation)
+	case core.RelayObservationConfigurationRetired:
+		configuration := cloneSessionConfiguration(current.Configuration)
+		for _, key := range observation.Keys {
+			if key != HandoffStateKey && key != core.ModelIdentityProjectionKey {
+				delete(configuration.Values, key)
+			}
+			if key == "model" {
+				configuration.ModelIdentity = nil
+			}
+		}
+		mutation.Configuration = &configuration
 	case core.RelayObservationConfigurationUpdated:
 		if observation.Key == HandoffStateKey || observation.Key == core.ModelIdentityProjectionKey {
 			slog.Warn("harness attempted to change reserved handoff state key")

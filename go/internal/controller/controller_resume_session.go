@@ -504,7 +504,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		targetTemplate, inheritedSize, previous.AdditionalMounts, resourceAllocation, additionalMounts,
 	)
 	bundle, _ := previous.WorkspaceRoots(checkout, &c.Config)
-	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, len(destinationMounts) != 0); refused {
+	attached := core.AttachesDirectories(targetTemplate, len(destinationMounts) != 0)
+	if words, refused := core.WorkspaceLaunchRefusal(profile.Kind, bundle, attached); refused {
 		return none, core.RefusalUnusableMsg(words)
 	}
 	// The plan also decides whether a history-only recovery copy is
@@ -1082,6 +1083,9 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	record.ResourceAllocation = destinationResourceAllocation
 	record.AdditionalMounts = destinationMounts
 	record.Target = nil
+	// Releasing the target releases its recorded loss (the store clears it
+	// in the same save).
+	record.PlacementLoss = ""
 	record.NativeSessionID = nil
 	if native, ok := verifiedArchive.nativeSessionToLoad(nativeContinuity); ok {
 		record.NativeSessionID = &native

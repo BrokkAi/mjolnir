@@ -903,8 +903,6 @@ type activeLifecycleOperation struct {
 	retirement *chatRetirement
 	cancelled  *atomic.Bool
 	kind       tui.SessionOperationKind
-	// retryLaunch is nil when the operation has no launch to retry.
-	retryLaunch tui.DashboardAction
 	// suspendConsent is the consent a suspend operation was submitted with;
 	// nil for every other operation.
 	suspendConsent *core.SuspendConsent
@@ -941,11 +939,34 @@ type recoveredWorkspaceDraft struct {
 	text      string
 }
 
+// registeredDashboardSession is a launch the daemon registered. Its
+// registration and the create wait's answer both carry it, on separate
+// channels, and either can be applied first.
 type registeredDashboardSession struct {
 	retryLaunch             tui.DashboardAction
 	session                 core.SessionRecord
 	rememberedContainerSize *wiretypes.DaemonPair[string, core.HostContainerSize]
 	cancelled               *atomic.Bool
+	// ended is set when the dashboard loop takes the create wait's answer.
+	// Only the loop reads or writes it. A registration applied after the
+	// answer neither waits for the feed nor shows "Launching …".
+	ended bool
+	// archiveClaimReleased is set when this launch released its archive
+	// restore's claim, at its registration or its answer, whichever the loop
+	// applies first. Only the loop reads or writes it. Claims are kept by
+	// archive, so the launch's other event must not release the claim a
+	// later restore of the same archive took in between.
+	archiveClaimReleased bool
+}
+
+// releaseLaunchArchiveRestore releases the archive claim of the restore
+// that launch follows, once; nothing for a create.
+func (c *dashboardContext) releaseLaunchArchiveRestore(launch *registeredDashboardSession) {
+	if launch.archiveClaimReleased {
+		return
+	}
+	launch.archiveClaimReleased = true
+	c.dashboard.FinishArchiveRestore(launch.retryLaunch)
 }
 
 //sumtype:decl
@@ -1116,8 +1137,10 @@ func awaitingRuntime(update dashboardIoUpdate, config *core.Config, state *core.
 		bundle, ok := config.Bundles[update.applied.session.BundleID]
 		return !ok || !projectBundleEqual(bundle, update.applied.bundle)
 	case dashboardIoUpdateCreateSession:
+		// An ended launch has nothing left to show in the session list, and
+		// a session whose launch failed may never reach the feed.
 		registered, ok := update.update.(dashboardCreateSessionUpdateRegistered)
-		return ok && !state.Sessions.ContainsKey(registered.registered.session.ID)
+		return ok && !registered.registered.ended && !state.Sessions.ContainsKey(registered.registered.session.ID)
 	default:
 		return false
 	}
@@ -2313,16 +2336,19 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 		sessionID := registered.session.ID
 		// A restore has its session now; the archive may be restored again
 		// from here on.
-		c.dashboard.FinishArchiveRestore(registered.retryLaunch)
+		c.releaseLaunchArchiveRestore(registered)
 		if remembered := registered.rememberedContainerSize; remembered != nil {
 			c.controller.State.RememberContainerSize(remembered.First, remembered.Second)
 		}
 		c.resolveProjectSources()
-		record := c.controller.State.Sessions.GetShared(sessionID)
-		stillLaunching := record != nil && record.State == core.SessionStateProvisioning
-		if stillLaunching {
-			c.dashboard.BeginSessionOperation(sessionID, tui.SessionOperationKindLaunching, nil)
+		// The create wait's answer was applied first and has shown how the
+		// launch ended; "Launching …" would replace it.
+		if registered.ended {
+			return
 		}
+		// The daemon owns the launch from here: the feed's create lifecycle
+		// draws its progress and offers its cancellation, as for a launch
+		// another client started. The dashboard only waits for its answer.
 		noticeName := c.sessionNoticeName(sessionID)
 		action := registered.retryLaunch
 		if create, ok := action.(tui.DashboardActionCreateSession); ok {
@@ -2333,14 +2359,6 @@ func (c *dashboardContext) applyCreateSessionUpdate(update dashboardCreateSessio
 		}
 		c.showLaunchStatus(sessionID,
 			tui.DashboardActionAnnotateLaunchNotice(action, l10n.F("Launching %s…", noticeName)))
-		if stillLaunching {
-			c.lifecycleOperations[sessionID] = &activeLifecycleOperation{
-				cancelled:   registered.cancelled,
-				kind:        tui.SessionOperationKindLaunching,
-				retryLaunch: registered.retryLaunch,
-				noticeName:  noticeName,
-			}
-		}
 	case dashboardCreateSessionUpdateFailed:
 		c.dashboard.FinishArchiveRestore(update.retryLaunch)
 		if update.final {
@@ -2368,6 +2386,9 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	var takenAtStart *string
 	if operation != nil {
 		takenAtStart = &operation.noticeName
+	} else if launch := update.launch; launch != nil {
+		registeredName := launch.session.NoticeName()
+		takenAtStart = &registeredName
 	}
 	name := lifecycleNoticeName(&c.controller.State, sessionID, takenAtStart)
 	if failure := update.failure; failure != nil &&
@@ -2379,9 +2400,14 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		} else {
 			slog.Warn("could not reload lifecycle observation", "session_id", sessionID, "error", reloaded.err.Error())
 		}
-		if failure.kind == dashboardLifecycleAdmissionUnconfirmed {
+		switch {
+		case failure.kind == dashboardLifecycleAdmissionUnconfirmed:
 			c.dashboard.SetNotice(l10n.F("Could not confirm daemon acceptance for %s; check session status before retrying", name))
-		} else {
+		case update.launch != nil:
+			// The cause says what is known: the session is gone, or the
+			// daemon could not be reached or read.
+			c.dashboard.SetFailureNotice(l10n.F("Could not confirm how the launch of %s ended: %s", name, failure.message))
+		default:
 			c.dashboard.SetNotice(l10n.F("The daemon accepted the operation for %s; check session status for its result", name))
 		}
 		return
@@ -2418,17 +2444,14 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		switch {
 		case operation != nil && operation.kind == tui.SessionOperationKindSuspending:
 			showSuspensionFailure(c.dashboard, sessionID, message, failure.code, operation)
-		case operation != nil && operation.kind == tui.SessionOperationKindLaunching:
-			kept := c.controller.State.Sessions.ContainsKey(sessionID)
-			switch {
-			case failure.final && kept:
+		case update.launch != nil:
+			// launchEnded admits as a failure only the daemon's answer that
+			// the failed session is kept, to retry or remove; the feed may
+			// not show that session yet.
+			if failure.final {
 				c.dashboard.ShowFinalSessionLaunchFailure(message)
-			case failure.final:
-				c.dashboard.ShowFinalLaunchFailure(message)
-			case kept:
+			} else {
 				c.dashboard.ShowLaunchFailure(message, nil)
-			default:
-				c.dashboard.ShowLaunchFailure(message, operation.retryLaunch)
 			}
 		default:
 			label := l10n.T("Operation")

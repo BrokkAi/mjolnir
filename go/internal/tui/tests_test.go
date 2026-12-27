@@ -3163,8 +3163,14 @@ func TestGitProbesCoverVisibleLiveSessionsAboutOnceAMinute(t *testing.T) {
 		t.Fatalf("%q", candidates)
 	}
 	requireIDs(t, dashboard.GitProbeCandidates(start.Add(61*time.Second), 2), "session-1")
-	// A stopped session's target is gone, so there is nothing to read.
-	mutableSession(dashboard, "session-1").State = core.SessionStateStopped
+	// The daemon can know the placement is gone while the client still sees a locator.
+	mutableSession(dashboard, "session-1").State = core.SessionStateError
+	verdict := dashboard.verdict(session.ID)
+	verdict.LiveCheckout = false
+	dashboard.setSessionVerdict(session.ID, verdict)
+	if _, blocked := liveSession(dashboard).(AvailabilityBlocked); !blocked {
+		t.Fatal("Changed files offered for a missing target")
+	}
 	if candidates := dashboard.GitProbeCandidates(start.Add(200*time.Second), 2); len(candidates) != 0 {
 		t.Fatalf("%q", candidates)
 	}
