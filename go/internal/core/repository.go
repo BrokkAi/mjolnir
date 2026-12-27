@@ -601,6 +601,16 @@ func (e RepositoryUnavailableNotRepository) Error() string {
 	return fmt.Sprintf("%s is not a Git repository", e.Path)
 }
 
+// PathAbsent is whether err, from looking up a path on this computer, says
+// nothing is there: the path or a directory on the way to it does not exist,
+// a file stands where a directory should be, or the path is a name no file
+// can have (too long, or on Windows a URL). Any other error is a failure to
+// look.
+func PathAbsent(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) ||
+		errors.Is(err, syscall.ENAMETOOLONG) || pathNameUnusable(err)
+}
+
 // ResolveDirectory: the executor can run on the controller or translate Git
 // commands to SSH. Preserve the selected checkout while collapsing its
 // identity to the owner of the common Git directory.
@@ -630,7 +640,7 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 	if host == nil {
 		canonical, err := Canonicalize(path)
 		if err != nil {
-			if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			if PathAbsent(err) {
 				err = RepositoryUnavailableDirectory{Path: path}
 			}
 			return directoryRoots{}, fmt.Errorf("resolve project directory %s: %w", path, err)
@@ -686,7 +696,11 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 		}
 	}
 	if output.Status != 0 {
-		return directoryRoots{}, fmt.Errorf("%s is not a Git repository with a readable checkout: %s", path, strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+		failure := fmt.Errorf("%s is not a Git repository with a readable checkout: %s", path, strings.TrimSpace(fromUTF8Lossy(output.Stderr)))
+		if refusal, ok := gitCheckoutRefusal(output.Status, output.Stderr); ok {
+			return directoryRoots{}, refusal.Wrap(failure)
+		}
+		return directoryRoots{}, failure
 	}
 	text, err := decodeUTF8(output.Stdout, "decode project Git roots")
 	if err != nil {

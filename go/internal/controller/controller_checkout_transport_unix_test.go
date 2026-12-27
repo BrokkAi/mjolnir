@@ -18,13 +18,18 @@ import (
 // insteadOf rule that matches its own result, so the accepted URL, which
 // `remote get-url` printed, is rewritten again when given back to Git.
 // head and next are commits on the remote's main and topic.
-func transportOnlyCheckout(t *testing.T) (checkout, accepted, head, next string) {
+func transportOnlyCheckout(t *testing.T, mode string) (checkout, accepted, head, next string) {
 	t.Helper()
-	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("HOME", t.TempDir())
+	global := filepath.Join(t.TempDir(), "gitconfig")
+	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_SSH_COMMAND", "")
 	requireNoError(t, os.Unsetenv("GIT_SSH_COMMAND"))
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	remote := filepath.Join(root, "remote.git")
 	checkout = filepath.Join(root, "checkout")
 	store.TestGit(root, []string{"init", "-q", "--bare", remote})
@@ -40,9 +45,20 @@ func transportOnlyCheckout(t *testing.T) (checkout, accepted, head, next string)
 	store.TestGit(checkout, []string{"push", "-q", remote, "HEAD:refs/heads/topic"})
 	requireNoError(t, os.WriteFile(filepath.Join(checkout, ".git", "fake-ssh"), []byte("#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n"), 0o755))
 	store.TestGit(checkout, []string{"remote", "add", "origin", "fakehost:remote.git"})
-	store.TestGit(checkout, []string{"config", "core.sshCommand", ".git/fake-ssh"})
-	store.TestGit(checkout, []string{"config", "ssh.variant", "simple"})
-	store.TestGit(checkout, []string{"config", "url.fakehost:" + root + "/.insteadOf", "fakehost:"})
+	config := func(args ...string) { store.TestGit(checkout, append([]string{"config"}, args...)) }
+	file := filepath.Join(checkout, ".git", "config")
+	if mode != "local" {
+		file = filepath.Join(root, "transport.inc")
+		condition := "gitdir:" + root + "/"
+		if mode == "onbranch" {
+			store.TestGit(checkout, []string{"branch", "-m", "feature/x"})
+			condition = "onbranch:feature/**"
+		}
+		config("--file", global, "includeIf."+condition+".path", file)
+	}
+	config("--file", file, "core.sshCommand", ".git/fake-ssh")
+	config("--file", file, "ssh.variant", "simple")
+	config("--file", file, "url.fakehost:"+root+"/.insteadOf", "fakehost:")
 	accepted = strings.TrimSpace(store.TestGit(checkout, []string{"remote", "get-url", "origin"}))
 	return checkout, accepted, head, next
 }
@@ -67,22 +83,26 @@ func checkoutDigest(t *testing.T, dir string) string {
 // fetch into it would change its shallow and promisor state. Unix only: the
 // SSH command is a shell script.
 func TestCheckpointBaseCheckUsesTheCheckoutsTransportConfiguration(t *testing.T) {
-	checkout, accepted, head, next := transportOnlyCheckout(t)
-	preflight := filepath.Join(t.TempDir(), "repository.git")
-	store.TestGit(filepath.Dir(preflight), []string{"init", "-q", "--bare", preflight})
-	before := checkoutDigest(t, checkout)
-	fetch, err := prepareSourceCommitFetch(core.ProcessExecutor{}, preflight, &core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, nil)
-	requireNoError(t, err)
-	for _, commit := range []string{head, next} {
-		output, err := fetchSourceCommit(core.ProcessExecutor{}, fetch, commit)
-		requireNoError(t, err)
-		if output.Status != 0 {
-			t.Fatalf("fetch exited with %d: %s", output.Status, output.Stderr)
-		}
-		store.TestGit(preflight, []string{"cat-file", "-e", commit + "^{commit}"})
-	}
-	if checkoutDigest(t, checkout) != before {
-		t.Fatal("the base check changed the checkout")
+	for _, mode := range []string{"local", "gitdir", "onbranch"} {
+		t.Run(mode, func(t *testing.T) {
+			checkout, accepted, head, next := transportOnlyCheckout(t, mode)
+			preflight := filepath.Join(t.TempDir(), "repository.git")
+			store.TestGit(filepath.Dir(preflight), []string{"init", "-q", "--bare", preflight})
+			before := checkoutDigest(t, checkout)
+			fetch, err := prepareSourceCommitFetch(core.ProcessExecutor{}, preflight, &core.ProjectRepository{Local: &checkout}, &core.NetworkGitSource{FetchURL: accepted}, nil)
+			requireNoError(t, err)
+			for _, commit := range []string{head, next} {
+				output, err := fetchSourceCommit(core.ProcessExecutor{}, fetch, commit)
+				requireNoError(t, err)
+				if output.Status != 0 {
+					t.Fatalf("fetch exited with %d: %s", output.Status, output.Stderr)
+				}
+				store.TestGit(preflight, []string{"cat-file", "-e", commit + "^{commit}"})
+			}
+			if checkoutDigest(t, checkout) != before {
+				t.Fatal("the base check changed the checkout")
+			}
+		})
 	}
 }
 
@@ -93,7 +113,7 @@ func TestCheckpointBaseCheckUsesTheCheckoutsTransportConfiguration(t *testing.T)
 // validating one URL while the refs come from another. Unix only: the SSH
 // command is a shell script.
 func TestWorkspacePublicationUsesTheCheckoutsTransportConfiguration(t *testing.T) {
-	checkout, accepted, head, _ := transportOnlyCheckout(t)
+	checkout, accepted, head, _ := transportOnlyCheckout(t, "local")
 	before := checkoutDigest(t, checkout)
 	check := func(fetchURL string) error {
 		project := core.ProjectBundleSnapshot{

@@ -2247,14 +2247,23 @@ func TestUnratedTextWithoutANameJoinsTheTranscriptsReply(t *testing.T) {
 					t.Fatalf("the relay names %q (known %v) as the reply, the transcript wrote last to %q",
 						r.snapshot.LastReplyItemID, r.snapshot.LastReplyItemKnown, last.StableID)
 				}
-				// A daemon seeding a restarted worker rebuilds the same reply,
-				// placed where it began.
+				messages := r.snapshot.AuthorizationContext().Messages
+				worker := messages[len(messages)-1]
+				if agent, ok := last.Body.(core.TranscriptBodyAgent); !ok || worker.Text != core.MaterializedReplyText(agent.Chunks) {
+					t.Fatalf("the worker's reply %s=%q, the transcript item %s=%#v", worker.ID, worker.Text, last.StableID, last.Body)
+				}
+				// A daemon seeding a restarted worker refuses an interleaved
+				// resumed reply (#3203) and rebuilds the same reply otherwise.
 				rebuilt, err := transcript.Evidence(&materialized)
+				if name == "after a resumed reply" {
+					if err == nil || !strings.Contains(err.Error(), "resumed after a later reply began") {
+						t.Fatalf("evidence %v, %v", rebuilt.Messages, err)
+					}
+					return
+				}
 				if err != nil {
 					t.Fatal(err)
 				}
-				messages := r.snapshot.AuthorizationContext().Messages
-				worker := messages[len(messages)-1]
 				at := slices.IndexFunc(rebuilt.Messages, func(m core.EvidenceMessage) bool { return m.ID == last.StableID })
 				if at < 0 || worker.Text != rebuilt.Messages[at].Text {
 					t.Fatalf("the worker's reply %s=%q, the daemon's evidence %v", worker.ID, worker.Text, rebuilt.Messages)
