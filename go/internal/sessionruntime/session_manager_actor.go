@@ -281,10 +281,11 @@ func reachabilityWarnable(ctx context.Context, gate *core.RecoveryGate, sessionI
 }
 
 // storageWaitDetail is what an unreachable session on a full disk says: the
-// disk first, because that is what the user can fix, then the transport
-// failure behind it.
-func storageWaitDetail(problem string, err error) string {
-	return fmt.Sprintf("%s; the relay worker will not be restarted until space is freed (last error: %v)", problem, err)
+// disk, because that is what the user can fix, and that recovery waits for
+// it. The transport failure behind it is raw SSH or dial output that can name
+// hosts, users and paths, so only the daemon log's full-disk WARN carries it.
+func storageWaitDetail(problem string) string {
+	return problem + "; the relay worker will not be restarted until space is freed"
 }
 
 // captureHarnessFailure binds a reported failure to the durable lifecycle
@@ -1771,7 +1772,7 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		detail := err.Error()
 		switch {
 		case storageFull:
-			detail = storageWaitDetail(problem, err)
+			detail = storageWaitDetail(problem)
 		case recoveryDue:
 			detail += "; checking whether the relay worker is dead"
 		}
@@ -1816,7 +1817,7 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 		// One WARN per wait: the wait ends when the disk has room, a sync
 		// succeeds or the recovery plan changes, and any of those clears it.
 		if a.storageWait == nil || *a.storageWait != host {
-			slog.Warn("relay worker is unreachable on a full disk; waiting for space before recovery", "session_id", id, "host", host)
+			slog.Warn("relay worker is unreachable on a full disk; waiting for space before recovery", "session_id", id, "host", host, "error", err.Error())
 		} else {
 			slog.Debug("relay worker is still unreachable on a full disk", "session_id", id, "host", host)
 		}
@@ -1928,8 +1929,8 @@ func (a *sessionActor) recoverWorker(cause error) {
 		// Committed Error removes this actor from the desired targets.
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
 	case WorkerRecoveryOutcomeKindStorageFull:
-		slog.Warn("relay worker stopped on a full disk; waiting for space before restarting it", "session_id", id, "host", outcome.Host)
-		a.publishFailure(viewUnreachable(storageWaitDetail(outcome.Problem, cause)))
+		slog.Warn("relay worker stopped on a full disk; waiting for space before restarting it", "session_id", id, "host", outcome.Host, "error", cause.Error())
+		a.publishFailure(viewUnreachable(storageWaitDetail(outcome.Problem)))
 		host := outcome.Host
 		a.storageWait = &host
 		a.schedule.after(reconnectDelay(a.reconnectDelayBase(), a.failures))
