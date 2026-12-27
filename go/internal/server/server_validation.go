@@ -451,12 +451,26 @@ const policyOwnedSetting = "The target's permission policy sets this setting. Us
 //
 // Only SetConfig depends on choices the session can change mid-flight, so only
 // it pays for the extra lookup; everything else validates against the
-// snapshot exactly as before.
+// snapshot exactly as before. A New validates against the daemon's newest
+// view, because it can name a bundle the daemon saved just before (a project
+// directory becomes a bundle in startSession); the other actions keep the
+// watch, so a failed capture cannot refuse a Destroy or a Suspend.
 func validateActionLive(ctx context.Context, state *serverState, action ControllerAction) error {
+	var snapshot *ViewerSnapshot
+	if _, ok := action.(ControllerActionNew); ok {
+		current, err := currentViewerSnapshot(state)
+		if err != nil {
+			return err
+		}
+		snapshot = current
+	} else {
+		borrowed := state.snapshotRx.Borrow()
+		snapshot = &borrowed
+	}
 	var live []ViewerConfigOption
 	if setConfig, ok := action.(ControllerActionSetConfig); ok {
 		var harness *core.HarnessKind
-		if session := state.snapshotRx.Borrow().Sessions.Rows.GetShared(setConfig.SessionID); session != nil {
+		if session := snapshot.Sessions.Rows.GetShared(setConfig.SessionID); session != nil {
 			if parsed, err := core.ParseHarnessKind(session.HarnessKind); err == nil {
 				harness = &parsed
 			}
@@ -470,8 +484,7 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 			}
 		}
 	}
-	snapshot := state.snapshotRx.Borrow()
-	if err := validateActionAgainst(action, &snapshot, live); err != nil {
+	if err := validateActionAgainst(action, snapshot, live); err != nil {
 		return err
 	}
 	switch typed := action.(type) {
@@ -485,7 +498,7 @@ func validateActionLive(ctx context.Context, state *serverState, action Controll
 		}
 	default:
 	}
-	return requireWorkerSource(ctx, state, action)
+	return requireWorkerSource(ctx, state, snapshot, action)
 }
 
 // validationLaunchTarget (Rust `launch_target`, renamed: options.rs owns that name) is the target a launch, resume or move would put a session on.
@@ -510,14 +523,13 @@ func validationLaunchTarget(action ControllerAction) *string {
 // Which worker a bare SSH host needs depends on its operating system, which
 // only the host can say, so the check may contact it; it runs off the request
 // goroutine. A server built without a check (tests, the viewer alone) admits.
-func requireWorkerSource(ctx context.Context, state *serverState, action ControllerAction) error {
+func requireWorkerSource(ctx context.Context, state *serverState, snapshot *ViewerSnapshot, action ControllerAction) error {
 	check := state.workerSourceCheck
 	targetID := validationLaunchTarget(action)
 	if check == nil || targetID == nil {
 		return nil
 	}
 	var bundleID *string
-	snapshot := state.snapshotRx.Borrow()
 	bundleOf := func(sessionID string) *string {
 		if session := snapshot.Sessions.Rows.GetShared(sessionID); session != nil {
 			id := session.BundleID

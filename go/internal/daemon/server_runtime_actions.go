@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -187,13 +188,16 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		if err != nil {
 			return err
 		}
-		// The next API call can be a wait that needs the registered
-		// record. Advance the history's view before acknowledging the ID,
-		// while this action is still off the phone control loop.
-		if _, err := services.daemonRuntime.browserViews(nil); err != nil {
-			return err
-		}
 		registeredSessionID := registered.Session.ID
+		// Advance the browser watch before acknowledging the ID, while this
+		// action is still off the phone control loop, so the requests that
+		// read the watch find the session. The session is registered either
+		// way, so a failed refresh must not turn the create into a failure:
+		// the browser follower captures again for the registration's
+		// revision.
+		if _, err := services.daemonRuntime.browserViews(nil); err != nil {
+			slog.Warn("could not refresh the browser view after registering a session", "session_id", registeredSessionID, "error", err)
+		}
 		if err := started.Send(phoneActionStarted{
 			actionID:      actionID,
 			sessionID:     registeredSessionID,
