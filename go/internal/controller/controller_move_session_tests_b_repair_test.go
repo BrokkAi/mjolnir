@@ -342,7 +342,7 @@ func TestRepairOfACommittedMoveRefusesAHeldDestinationAccount(t *testing.T) {
 func TestRecoveryOfParentDataMissingCommittedMoveIgnoresAHeldSourceAccount(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
-		stagedCommittedDestinationRepairIn(t, resumeEnvironmentParentDataMissing{}, true, InPlaceSourceProfile)
+		stagedCommittedDestinationRepairIn(t, core.HarnessKindClaude, resumeEnvironmentParentDataMissing{}, true, InPlaceSourceProfile)
 	}
 }
 
@@ -351,7 +351,7 @@ func TestRecoveryOfParentDataMissingCommittedMoveIgnoresAHeldSourceAccount(t *te
 func TestRecoveryOfParentDataMissingCommittedMoveRefusesAHeldDestinationAccount(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
-		stagedCommittedDestinationRepairIn(t, resumeEnvironmentParentDataMissing{}, true, InPlaceDestinationProfile)
+		stagedCommittedDestinationRepairIn(t, core.HarnessKindClaude, resumeEnvironmentParentDataMissing{}, true, InPlaceDestinationProfile)
 	}
 }
 
@@ -361,7 +361,7 @@ func TestRecoveryOfParentDataMissingCommittedMoveRefusesAHeldDestinationAccount(
 func TestRecoveryOfCheckoutMissingCommittedMoveIgnoresAHeldSourceAccount(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
-		stagedCommittedDestinationRepairIn(t, resumeEnvironmentCheckoutMissing{}, true, InPlaceSourceProfile)
+		stagedCommittedDestinationRepairIn(t, core.HarnessKindClaude, resumeEnvironmentCheckoutMissing{}, true, InPlaceSourceProfile)
 	}
 }
 
@@ -370,7 +370,7 @@ func TestRecoveryOfCheckoutMissingCommittedMoveIgnoresAHeldSourceAccount(t *test
 func TestRecoveryOfCheckoutMissingCommittedMoveRefusesAHeldDestinationAccount(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
-		stagedCommittedDestinationRepairIn(t, resumeEnvironmentCheckoutMissing{}, true, InPlaceDestinationProfile)
+		stagedCommittedDestinationRepairIn(t, core.HarnessKindClaude, resumeEnvironmentCheckoutMissing{}, true, InPlaceDestinationProfile)
 	}
 }
 
@@ -378,7 +378,14 @@ func TestRecoveryOfCheckoutMissingCommittedMoveRefusesAHeldDestinationAccount(t 
 // account of held, when it is not empty, is held.
 func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, held string, interrupted ...bool) {
 	t.Helper()
-	stagedCommittedDestinationRepairIn(t, resumeEnvironmentWorkerMissing{}, startedHold, held, interrupted...)
+	stagedCommittedDestinationRepairIn(t, core.HarnessKindClaude, resumeEnvironmentWorkerMissing{}, startedHold, held, interrupted...)
+}
+
+func TestRecoveryOfCrossHarnessParent(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairIn(t, core.HarnessKindCodex, resumeEnvironmentParentDataMissing{}, true, "")
+	}
 }
 
 // A Resume of a committed in-place Move whose worker died repairs the
@@ -393,10 +400,10 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, held s
 //
 // retained is the condition Resume must classify, and it fails the test when
 // the fixture classifies as anything else.
-func stagedCommittedDestinationRepairIn(t *testing.T, retained resumeEnvironment, startedHold bool, held string, interrupted ...bool) {
+func stagedCommittedDestinationRepairIn(t *testing.T, destination core.HarnessKind, retained resumeEnvironment, startedHold bool, held string, interrupted ...bool) {
 	t.Helper()
 	installIsolatedWriter(t)
-	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	fixture := TestFixturesInPlaceFixture(destination, core.HarnessKindClaude)
 	defer fixture.Drop()
 	operation := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
 	// The retained relay is either the seeded source with its Started hold
@@ -446,7 +453,8 @@ func stagedCommittedDestinationRepairIn(t *testing.T, retained resumeEnvironment
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	fencedExecutor := newFenceFixtureExecutor(t, stagedMoveExecutor())
+	recorder := stagedMoveExecutor()
+	fencedExecutor := newFenceFixtureExecutor(t, recorder)
 	if _, workerMissing := retained.(resumeEnvironmentWorkerMissing); !workerMissing {
 		// The recovery steps of the worker run through the stand-in worker's
 		// script. Parent recovery reports its outcome; checkout recovery
@@ -530,14 +538,27 @@ func stagedCommittedDestinationRepairIn(t *testing.T, retained resumeEnvironment
 	if repaired.LastProfile != InPlaceDestinationProfile {
 		t.Fatalf("last profile = %q", repaired.LastProfile)
 	}
+	var launch core.WorkerLaunchConfig
+	requireNoError(t, json.Unmarshal(fencedExecutor.settings, &launch))
+	if destination == core.HarnessKindCodex {
+		// The stand-in relay reports "native-session" on connection. Check
+		// what repair actually asked the worker to load before that event.
+		if launch.NativeSessionID != nil || !strings.Contains(strings.Join(recorder.Purposes(), "\n"), "rebuild missing parent relay from durable state") || !strings.Contains(strings.Join(recorder.Notices(), "\n"), "rebuilt from durable state") {
+			t.Fatalf("launch native id %q, notices %v", stringOrEmpty(launch.NativeSessionID), recorder.Notices())
+		}
+		history := filepath.Join(launch.HarnessHome, core.HarnessKindClaude.NativeSessionDirs()[0], "native-session.jsonl")
+		if _, err := os.Stat(history); !os.IsNotExist(err) {
+			t.Fatalf("source history in destination home: %v", err)
+		}
+		return
+	}
 	// The restarted worker was staged from the destination, not the source.
 	var staged map[string]any
 	requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(fixture.WorkerRoot, "profile/settings.json")), &staged))
 	if staged["profile"] != "destination" {
 		t.Fatalf("settings.json profile = %v", staged["profile"])
 	}
-	var launch core.WorkerLaunchConfig
-	requireNoError(t, json.Unmarshal(fencedExecutor.settings, &launch))
+
 	// The restarted launch uses the staged profile that the destination
 	// staging just filled; the settings check above proves its owner.
 	if launch.HarnessHome != filepath.Join(fixture.WorkerRoot, "profile") {
@@ -645,7 +666,7 @@ func stagedReleasedReloadFailureCase(t *testing.T, storedByEarlierRelease bool) 
 	requireNoSwitchedInPlaceNotice(t)
 }
 
-// Losing the container leaves the Move unsettled. A hold must refuse Resume
+// Without a pending reload, a hold must refuse Resume
 // before acceptance and preserve the session's original failure.
 func TestResumeAwaitingReloadHeldMissingContainer(t *testing.T) {
 	if !taInChild(t, "MJ_MOVE_REFUSAL_CHILD", core.TestWorkerExecutable()) {
@@ -653,8 +674,21 @@ func TestResumeAwaitingReloadHeldMissingContainer(t *testing.T) {
 	}
 
 	held := AccountHolds(func(profile string) (l10n.Message, bool) { return l10n.Msg("held"), profile == InPlaceSourceProfile })
-	if err := testAwaitingReloadRefusal(t, resumeEnvironmentRetainedContainerMissing{}, nil, held); !isAccountHold(err) {
+	if err := testAwaitingReloadRefusal(t, resumeEnvironmentRetainedContainerMissing{}, nil, held, false); !isAccountHold(err) {
 		t.Fatalf("expected account hold, got %v", err)
+	}
+}
+
+func TestResumeAwaitingReloadDefersMissingContainerHold(t *testing.T) {
+	if !taInChild(t, "MJ_MOVE_REFUSAL_CHILD", core.TestWorkerExecutable()) {
+		return
+	}
+	held := AccountHolds(func(profile string) (l10n.Message, bool) {
+		return l10n.Msg("held"), true
+	})
+	err := testAwaitingReloadRefusal(t, resumeEnvironmentRetainedContainerMissing{}, nil, held, true)
+	if err == nil || !strings.Contains(err.Error(), "container inspection failed") {
+		t.Fatalf("expected container inspection, got %v", err)
 	}
 }
 
@@ -665,12 +699,12 @@ func TestResumeAwaitingReloadStaleReceipt(t *testing.T) {
 	}
 
 	receipt := &core.ResumeRepositorySourceReceipt{CheckpointSha256: "stale"}
-	if err := testAwaitingReloadRefusal(t, resumeEnvironmentWorkerMissing{}, receipt, nil); err == nil || err.Error() != "the session's checkpoint changed; run Resume again" {
+	if err := testAwaitingReloadRefusal(t, resumeEnvironmentWorkerMissing{}, receipt, nil, true); err == nil || err.Error() != "the session's checkpoint changed; run Resume again" {
 		t.Fatalf("expected checkpoint refusal, got %v", err)
 	}
 }
 
-func testAwaitingReloadRefusal(t *testing.T, want resumeEnvironment, receipt *core.ResumeRepositorySourceReceipt, holds AccountHolds) error {
+func testAwaitingReloadRefusal(t *testing.T, want resumeEnvironment, receipt *core.ResumeRepositorySourceReceipt, holds AccountHolds, awaiting bool) error {
 	t.Helper()
 	installIsolatedWriter(t)
 	fixture := TestFixturesInPlaceFixtureInContainer(core.HarnessKindClaude, core.HarnessKindClaude, t.TempDir())
@@ -681,18 +715,22 @@ func testAwaitingReloadRefusal(t *testing.T, want resumeEnvironment, receipt *co
 	session.ProjectDirectory = nil
 	session.AdditionalMounts = []core.AdditionalMount{{Source: fixture.Checkout, Destination: core.ContainerWorkspaceRoot(nil), Access: core.MountAccessRw}}
 	tbSeedSessionError(t, &fixture, ctlStr("worker disappeared"))
-	operation := InPlaceOperation(c, InPlaceDestinationProfile)
-	operation.Phase = core.MovePhaseFailed
-	operation.InPlaceState.FenceDispatch("relay-store")
-	requireNoError(t, store.SaveMoveOperation(&operation))
-	before := tbLoadSession(t)
 	_, missing := want.(resumeEnvironmentRetainedContainerMissing)
+	if awaiting {
+		operation := InPlaceOperation(c, InPlaceDestinationProfile)
+		operation.Phase = core.MovePhaseFailed
+		operation.InPlaceState.FenceDispatch("relay-store")
+		requireNoError(t, store.SaveMoveOperation(&operation))
+	}
+	before := tbLoadSession(t)
 	executor := &ctlTestExecutor{execute: func(cmd *core.CommandSpec) (core.CommandOutput, error) {
 		if missing && strings.HasPrefix(cmd.Purpose, "check for ") {
 			return core.CommandOutput{Status: 1}, nil
 		}
 		answer := "present"
 		switch cmd.Purpose {
+		case "inspect retained session container":
+			return core.CommandOutput{}, errors.New("container inspection failed")
 		case "inspect Mjolnir Docker session container":
 			answer = `[{"Config":{"Labels":{"dev.mj.managed":"true","dev.mj.session":"` + id + `"}},"State":{"Status":"running"}}]`
 		case "probe Mjolnir worker daemon liveness":
@@ -714,6 +752,12 @@ func testAwaitingReloadRefusal(t *testing.T, want resumeEnvironment, receipt *co
 		result, err := c.ResumeSessionWithConfirmedLoss(ctx, id, before.LastProfile, before.TargetTemplateID, store.SessionResumeOptions{}, receipt, nil, executor, func() { accepted = true }, nil, LifecycleWorker{Request: errors.New("prepare worker")}, holds)
 		return preflightResumeOutcome{materialized: result, err: err}
 	}).unpack()
+	if awaiting && missing {
+		if !accepted {
+			t.Errorf("refused before recreation: %v", err)
+		}
+		return err
+	}
 	if accepted {
 		t.Errorf("accepted before refusal: %v", err)
 	}

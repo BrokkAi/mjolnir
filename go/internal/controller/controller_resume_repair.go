@@ -744,6 +744,16 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		}
 		return core.MaterializedSession{}, refusal
 	}
+	if record.NativeSessionID == nil {
+		op, err := store.LoadMoveOperation(sessionID)
+		if err != nil {
+			return core.MaterializedSession{}, err
+		}
+		// A pending handoff starts a new conversation. Mirrors carry no harness kind.
+		if op != nil && op.InPlace && op.InPlaceState.DestinationCommitted() && !op.InPlaceState.HandoffComplete() {
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep)
+		}
+	}
 	// The generated mirror archive is removed when the recovery ends.
 	var transient *checkpoint.TransientArchive
 	defer func() {
@@ -760,6 +770,9 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		archive, err = verifyResumeCheckpoint(sessionID, &source.value)
 		if err != nil {
 			return core.MaterializedSession{}, err
+		}
+		if record.NativeSessionID == nil && archive.Manifest.Session.HarnessKind != record.HarnessKind {
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep)
 		}
 		archivedNativeSessionID = archive.Manifest.Session.NativeSessionID
 	case restoreSourceMirror:
@@ -1011,13 +1024,29 @@ func (c *Controller) finishParentRecoveryNotice(ctx context.Context, sessionID s
 		recordCheckpoint := session.Checkpoint
 		var parentSource restoreSource
 		if kind == "partial" {
-			selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+			command, err := core.CommandOnLocator(core.SshTrafficClassControl, backend, sessionID, []string{"cat", root + "/" + filename}, "read completed parent recovery")
 			if err != nil {
 				return false, err
 			}
-			parentSource, err = selection.intoSource()
+			stored, err := targets.ExecuteChecked(executor, command)
 			if err != nil {
 				return false, err
+			}
+			var spec checkpoint.CheckpointRestoreSpec
+			if err := json.Unmarshal(stored.Stdout, &spec); err != nil {
+				return false, err
+			}
+			if !spec.RestoreNative {
+				recordCheckpoint = nil
+			} else {
+				selection, err := selectRestoreSource(session, &c.Config, restoreScopeFullRestore, nil)
+				if err != nil {
+					return false, err
+				}
+				parentSource, err = selection.intoSource()
+				if err != nil {
+					return false, err
+				}
 			}
 		}
 		parentMirror, isMirror := parentSource.(restoreSourceMirror)

@@ -418,12 +418,12 @@ func waitForContainerUpgrade(ctx context.Context, executor core.CommandExecutor)
 }
 
 func (c *Controller) RecoverRemovedRestartContainer(ctx context.Context, sessionID string, executor core.CommandExecutor) error {
-	return c.recoverRemovedContainerWithMode(ctx, sessionID, executor, false, false, nil)
+	return c.recoverRemovedContainerWithMode(ctx, sessionID, executor, false, false, nil, nil)
 }
 
-func (c *Controller) recoverRemovedResumeContainer(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string) error {
-	result := c.recoverRemovedContainerWithMode(ctx, sessionID, executor, true, discardQueue, rebindWorkspaceID)
-	if result != nil {
+func (c *Controller) recoverRemovedResumeContainer(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, accountHolds AccountHolds) error {
+	result := c.recoverRemovedContainerWithMode(ctx, sessionID, executor, true, discardQueue, rebindWorkspaceID, accountHolds)
+	if result != nil && !isAccountHold(result) {
 		current := c.State.Sessions.GetMut(sessionID)
 		if current == nil {
 			return errors.New("repair session missing")
@@ -438,7 +438,7 @@ func (c *Controller) recoverRemovedResumeContainer(ctx context.Context, sessionI
 	return result
 }
 
-func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessionID string, executor core.CommandExecutor, forResume bool, discardQueue bool, rebindWorkspaceID *string) error {
+func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessionID string, executor core.CommandExecutor, forResume bool, discardQueue bool, rebindWorkspaceID *string, accountHolds AccountHolds) error {
 	record, ok := c.State.Sessions.Get(sessionID)
 	if !ok {
 		return errors.New("session missing")
@@ -583,10 +583,14 @@ func (c *Controller) recoverRemovedContainerWithMode(ctx context.Context, sessio
 	if restoreRepositories {
 		return errors.New("retained workspace disappeared while replacing its container; recovery copy and any remaining storage were kept")
 	}
+	// Only the recreated container can show which account the Move committed.
 	if _, err := c.settleCommittedInPlaceReload(sessionID, executor); err != nil {
-		return err
+		return c.settleRepairFailure(sessionID, err)
 	}
 	record = *c.State.Sessions.GetShared(sessionID)
+	if err := accountHolds.Refusal(record.LastProfile); err != nil {
+		return c.settleRepairFailure(sessionID, err)
+	}
 	environment := classifyResumeEnvironment(ctx, c, sessionID, executor)
 	switch environment := environment.(type) {
 	case resumeEnvironmentCheckoutMissing:

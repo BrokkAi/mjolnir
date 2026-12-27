@@ -348,7 +348,8 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			// and checks the account of, the profile the worker launches.
 			_, live := condition.(resumeEnvironmentLiveWorker)
 			settledReload := false
-			if storedMove != nil && storedMove.AwaitsWorkerReload() && !retainedContainerMissing {
+			awaitingReload := storedMove != nil && storedMove.AwaitsWorkerReload()
+			if awaitingReload && !retainedContainerMissing {
 				if !live && prep.Request != nil {
 					accept()
 					return none, prep.Request
@@ -383,7 +384,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			// A live worker launches nothing unless its harness preparation
 			// failed, which repair checks. A refusal after this Resume was
 			// accepted is recorded on the session.
-			if !absent && !unknown && !live {
+			if !absent && !unknown && !live && !(awaitingReload && retainedContainerMissing) {
 				if err := accountHolds.Refusal(previous.LastProfile); err != nil {
 					if settledReload {
 						return none, c.settleRepairFailure(sessionID, err)
@@ -419,7 +420,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				return none, err
 			}
 			accept()
-			if err := c.recoverRemovedResumeContainer(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID); err != nil {
+			if err := c.recoverRemovedResumeContainer(ctx, sessionID, discardQueue, executor, options.RebindWorkspaceID, accountHolds); err != nil {
 				return none, err
 			}
 			restored, err := store.LoadMaterializedSession(sessionID)

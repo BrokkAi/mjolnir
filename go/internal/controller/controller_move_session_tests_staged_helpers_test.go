@@ -62,6 +62,7 @@ func stagedIsolated(t *testing.T) bool {
 	// install a complete fake worker and name it for the child.
 	switch t.Name() {
 	case "TestRepairFindsCommittedLegacyMoveDuringCutover",
+		"TestRecoveryOfCrossHarnessParent",
 		"TestRepairAppliesACommittedDestinationBeforeRestaging",
 		"TestRepairAppliesACommittedDestinationWithARecreatedStore",
 		"TestRepairOfACommittedMoveIgnoresAHeldSourceAccount",
