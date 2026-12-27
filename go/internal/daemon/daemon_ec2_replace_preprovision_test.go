@@ -249,7 +249,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ec2ConfiguredOperations(cfg, f.root)[oldOp] != "spot" {
+	if binding, ok := cfg.Ec2ManagedBinding("spot", f.root); !ok || binding.Operation != oldOp {
 		t.Fatal("early swap")
 	}
 	release, err := r.acquireEc2AdmissionGuard(&cfg, "spot")
@@ -555,7 +555,7 @@ func testEc2Preprovision(t *testing.T, mode string) {
 			t.Fatal("did not finish deferred allocation")
 		}
 		cfg, err := core.ConfigLoad()
-		if err != nil || ec2ConfiguredOperations(cfg, f.root)[*final.CompletedNewOperation] != "spot" {
+		if binding, ok := cfg.Ec2ManagedBinding("spot", f.root); err != nil || !ok || binding.Operation != *final.CompletedNewOperation {
 			t.Fatalf("swap %v", err)
 		}
 	}

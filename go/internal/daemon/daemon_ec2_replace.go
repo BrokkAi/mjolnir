@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -460,20 +458,17 @@ func (s *ec2ReplacementService) startStartupRecovery() {
 	}()
 }
 
-// ec2ConfiguredOperations maps each managed operation to the SSH machine
-// that holds its key. Should two machines hold one key, the lowest machine ID
-// answers.
-func ec2ConfiguredOperations(cfg core.Config, recordsRoot string) map[string]string {
-	configured := map[string]string{}
-	for _, id := range slices.Sorted(maps.Keys(cfg.Machines)) {
-		ssh, ok := cfg.Machines[id].(core.MachineSsh)
+// ec2ConfiguredOperations is the set of managed operations whose key some
+// configured SSH machine holds.
+func ec2ConfiguredOperations(cfg core.Config, recordsRoot string) map[string]struct{} {
+	configured := map[string]struct{}{}
+	for _, m := range cfg.Machines {
+		ssh, ok := m.(core.MachineSsh)
 		if !ok || ssh.SSH.IdentityFile == nil {
 			continue
 		}
 		if op, ok := core.Ec2IdentityOperation(*ssh.SSH.IdentityFile, recordsRoot); ok {
-			if _, taken := configured[op]; !taken {
-				configured[op] = string(id)
-			}
+			configured[op] = struct{}{}
 		}
 	}
 	return configured
@@ -625,9 +620,9 @@ func (s *ec2ReplacementService) runStartupRecovery(ctx context.Context) error {
 func (r *RuntimeState) setEc2ReplacementService(s *ec2ReplacementService) { r.ec2Replacement.Store(s) }
 
 // ec2ReplacementSessionOperation is the managed EC2 operation the session's
-// host runs: the identity of the session's own connection, else the one of the
-// machine its template resolves to. Empty when the session is on no managed
-// host.
+// host runs. A recorded placement decides by its own connection; only a
+// session with none recorded asks the machine its template resolves to.
+// Empty when the session is on no managed host.
 func (r *RuntimeState) ec2ReplacementSessionOperation(id string) string {
 	return withOwner(r, func(o *runtimeStateOwner) string {
 		c := o.controller()
@@ -637,10 +632,10 @@ func (r *RuntimeState) ec2ReplacementSessionOperation(id string) string {
 		}
 		if session.TargetRuntime != nil {
 			if ssh, ok := session.TargetRuntime.Connection.(core.TargetConnectionSsh); ok {
-				if op, ok := core.Ec2OperationOf(ssh.SSH); ok {
-					return op
-				}
+				op, _ := core.Ec2OperationOf(ssh.SSH)
+				return op
 			}
+			return ""
 		}
 		if machineID, ok := c.Config.TemplateMachineID(session.TargetTemplateID); ok {
 			if machine, ok := c.Config.Machines[machineID].(core.MachineSsh); ok {

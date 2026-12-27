@@ -82,6 +82,59 @@ func TestEc2ReplacementUnreachableActorAndSpotHintTrigger(t *testing.T) {
 	}
 }
 
+// A session whose recorded placement is an ordinary SSH machine stays off
+// the EC2 host its template now resolves to: its reconnect must not cancel
+// the EC2 host's pending unreachable check.
+func TestEc2ReplacementReconnectOnAnOrdinaryPlacementKeepsTheEc2Check(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	r := testRuntimeState(t)
+	operation := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	record := controller.Ec2Record{Operation: operation, Target: "spot", Spot: true, AutoReplace: true, State: controller.Ec2RecordStateActive, LaunchSpec: &controller.Ec2LaunchSpec{Runtime: "podman"}}
+	if err := record.Save(core.Ec2RecordsDir()); err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(core.Ec2RecordsDir(), operation, "id_ed25519")
+	plainKey := filepath.Join(t.TempDir(), "id_ed25519")
+	withOwner(r, func(o *runtimeStateOwner) struct{} {
+		c := o.controller()
+		ssh := core.SshConnection{Host: "ec2.example", IdentityFile: &key}
+		plain := core.SshConnection{Host: "plain.example", IdentityFile: &plainKey}
+		c.Config.Machines["spot"] = core.MachineSsh{SSH: ssh}
+		c.Config.Machines["plain"] = core.MachineSsh{SSH: plain}
+		c.Config.Targets["spot"] = core.TargetTemplateSshPodman{SSH: ssh}
+		for id, connection := range map[string]core.SshConnection{"ec2-session": ssh, "plain-session": plain} {
+			session := runtimeTestSession(id, "workspace", core.SessionStateRunning)
+			session.TargetTemplateID = "spot"
+			rt := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+			rt.Connection = core.TargetConnectionSsh{SSH: connection}
+			session.TargetRuntime = &rt
+			c.State.Sessions.Insert(session.ID, session)
+		}
+		return struct{}{}
+	})
+	s := newEc2ReplacementServiceWithConfig(r, t.Context(), ec2ReplacementServiceConfig{debounce: 80 * time.Millisecond})
+	s.wakes.stop()
+	ch := make(chan string, 2)
+	s.wakes = newEc2ReplacementWakes(s.ctx, 80*time.Millisecond, func(_ context.Context, op string, _ bool) { ch <- op })
+	r.setEc2ReplacementService(s)
+	defer func() { r.setEc2ReplacementService(nil); s.stop() }()
+	r.NotifySessionUnreachable("ec2-session")
+	time.Sleep(20 * time.Millisecond)
+	r.NotifySessionReconnected("plain-session")
+	select {
+	case op := <-ch:
+		if op != operation {
+			t.Fatalf("woke %s, want %s", op, operation)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("a reconnect on the ordinary machine cancelled the EC2 host's unreachable check")
+	}
+}
+
 func TestEc2ReplacementStartupRecoveryScan(t *testing.T) {
 	if !inIsolatedParkedTest(t) {
 		return
