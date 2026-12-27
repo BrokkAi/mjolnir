@@ -5141,7 +5141,7 @@ type trackedChange struct {
 // refused as unreadable before Git runs (unreadableGitFiles). A failure of
 // Git itself is always returned as Git's.
 func gitScanTracked(runner GitCommandRunner, checkout string, command *GitCommand, action string) (trackedScan, error) {
-	if _, err := unreadableGitFiles(runner, checkout, command.Env, action, false); err != nil {
+	if _, err := unreadableGitFiles(runner, checkout, command.Env, nil, action, false); err != nil {
 		return trackedScan{}, err
 	}
 	return scanTrackedFiles(runner, checkout, command, action)
@@ -5356,7 +5356,7 @@ var submoduleStatus = []string{
 // .git Git cannot read. A change checkout's own scan found is returned with
 // it; no other change in that tree is reported.
 func statusDirty(runner GitCommandRunner, checkout string, arguments []string, untracked bool, action string) (bool, error) {
-	walked, err := unreadableGitFiles(runner, checkout, nil, action, true)
+	walked, err := unreadableGitFiles(runner, checkout, nil, nil, action, true)
 	if err != nil {
 		return false, unreadableTrackedFolders(runner, checkout, walked, err, action)
 	}
@@ -6914,9 +6914,27 @@ func SessionDiffPatchBytes(runner GitCommandRunner, repository string, base *str
 	}
 	patch, err := sessionPatchBytes(runner, start.topLevel, start.tree, nil)
 	if err != nil {
-		return nil, SessionExportErrorFailed{Err: err}
+		return nil, sessionDiffFailure(err)
 	}
 	return patch, nil
+}
+
+// sessionDiffFailure is err as a session export error. A submodule or folder
+// Git cannot read stops its comparison, so the diff is refused, naming each
+// one from the checkout; Git's own words stay in the diagnostic.
+func sessionDiffFailure(err error) SessionExportError {
+	unreadable, ok := errors.AsType[*unreadableCheckoutError](err)
+	if !ok {
+		return SessionExportErrorFailed{Err: err}
+	}
+	names := make([]string, len(unreadable.Folders))
+	for index, folder := range unreadable.Folders {
+		names[index] = gitRustDebugString(folder)
+	}
+	return SessionExportErrorRefused{Words: l10n.CountMsg(len(names),
+		"Git cannot read %s in the checkout, so it cannot compare the session's changes; make it readable to the session and retry",
+		"Git cannot read %s in the checkout, so it cannot compare the session's changes; make them readable to the session and retry",
+		strings.Join(names, ", ")), Err: err}
 }
 
 // sessionDiffWithMode: nil paths select the whole-checkout patch used by
@@ -6953,11 +6971,11 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 	case paths == nil:
 		var err error
 		if result.Diff, err = sessionPatch(runner, repository, start.tree, nil); err != nil {
-			return failed(err)
+			return SessionDiff{}, sessionDiffFailure(err)
 		}
 	case len(paths) == 0:
 		if err := summarizeSessionDiff(runner, repository, start.tree, &result); err != nil {
-			return failed(err)
+			return SessionDiff{}, sessionDiffFailure(err)
 		}
 	default:
 		untracked, err := selectedUntracked(runner, start, paths)
@@ -6973,7 +6991,7 @@ func sessionDiffWithMode(runner GitCommandRunner, repository string, base *strin
 				strings.Join(untracked, ", "))
 		}
 		if result.Diff, err = sessionPatch(runner, repository, start.tree, paths); err != nil {
-			return failed(err)
+			return SessionDiff{}, sessionDiffFailure(err)
 		}
 	}
 	return result, nil
@@ -7050,15 +7068,20 @@ func sessionPatch(runner GitCommandRunner, repository string, base string, paths
 // ignores the settings that make `git diff` write a patch `git apply` refuses
 // (patchFormat), and never writes the user's index. Edits inside a submodule
 // are left out: a patch cannot carry them, and Git would only add "-dirty" to
-// the submodule's commit.
+// the submodule's commit. Git still reads the commit of each submodule paths
+// select, so one it cannot read is refused first (unreadableGitFiles).
 func sessionPatchBytes(runner GitCommandRunner, repository string, base string, paths []string) ([]byte, error) {
+	action := "diff tracked session paths"
+	if _, err := unreadableGitFiles(runner, repository, nil, paths, action, false); err != nil {
+		return nil, err
+	}
 	var arguments []string
 	if paths != nil {
 		arguments = append(arguments, "--literal-pathspecs")
 	}
 	arguments = append(arguments, "diff-index", "-p", "--binary", "--no-ext-diff", "--ignore-submodules=dirty", "-M", base, "--")
 	arguments = append(arguments, paths...)
-	return gitBytesOwned(runner, repository, arguments, "diff tracked session paths")
+	return gitBytesOwned(runner, repository, arguments, action)
 }
 
 // nulRecords are the non-empty NUL-separated records, each read as lossy
@@ -7073,7 +7096,13 @@ func nulRecords(output []byte) []string {
 	return records
 }
 
+// summarizeSessionDiff summarizes the changes from base to the working tree
+// of repository, the checkout's top level. Git reads the commit of each
+// submodule, so one it cannot read is refused first (unreadableGitFiles).
 func summarizeSessionDiff(runner GitCommandRunner, repository string, base string, result *SessionDiff) error {
+	if _, err := unreadableGitFiles(runner, repository, nil, nil, "summarize tracked session changes", false); err != nil {
+		return err
+	}
 	// Keep stat and numstat aligned. Disabling renames gives each old/new
 	// name its own row and each row a single literal path.
 	// Textconv can write cached conversions into the object store.
