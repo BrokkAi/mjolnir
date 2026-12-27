@@ -7,13 +7,18 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
 
@@ -46,6 +51,16 @@ func newAction(targetID, bundleID string, projectDirectory *string, allocation c
 }
 
 func TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities(t *testing.T) {
+	// Refusing a Restart asks the store whether a container upgrade is held.
+	if !inIsolatedStore(t, "TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
 	snapshot := sampleSnapshot()
 	for _, id := range []string{"workspace-1", "workspace-2"} {
 		snapshot.Workspaces = append(snapshot.Workspaces, ViewerWorkspace{ID: id, Name: id})
@@ -151,6 +166,92 @@ func TestTerminalSessionActionsValidateAgainstTheirPublishedCapabilities(t *test
 	if refusal.status != http.StatusNotFound {
 		t.Fatalf("unknown session status = %d, want 404", refusal.status)
 	}
+}
+
+// A teardown that began under a kept container upgrade leaves only Destroy.
+// While the record still says it is closing, the session looks like it is
+// changing state; once it failed, it still has a resume source. Neither may
+// send the person to wait or to Resume.
+func TestRestartOfASessionWhoseTeardownBeganUnderAnUpgradeIsToldToDestroy(t *testing.T) {
+	if !inIsolatedStore(t, "TestRestartOfASessionWhoseTeardownBeganUnderAnUpgradeIsToldToDestroy") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+	const id = "session-1"
+	plan := targets.ContainerUpgradeTestPlan(id)
+	plan.ImagePinReserved = true
+	session := store.CheckpointTestSession(id)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: plan.Name, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.BeginContainerUpgrade(id, plan.OperationID, new(atomic.Bool), plan, nil); err != nil {
+		t.Fatal(err)
+	}
+	if outcome, err := store.TryCommitContainerUpgrade(id, plan.OperationID, nil); err != nil {
+		t.Fatal(err)
+	} else if _, ok := outcome.(store.ContainerUpgradeCommitCommitted); !ok {
+		t.Fatalf("commit = %#v", outcome)
+	}
+	heldView := func(view string, transitioning bool) ViewerSnapshot {
+		snapshot := sampleSnapshot()
+		row := snapshot.Sessions.Rows.GetMut(id)
+		row.State, row.HasCheckpoint, row.ResumeSource, row.Transitioning, row.MoveRecovery = view, false, true, transitioning, nil
+		row.Verdict.Restart = wiretypes.SessionOfferHidden
+		row.Capabilities.Restart = false
+		return snapshot
+	}
+	upgrade := func(acknowledged bool) ControllerAction {
+		return ControllerActionUpgradeContainer{Request: core.ContainerUpgradeRequest{
+			Selection:                    core.ContainerUpgradePreview{SessionID: id, Available: true},
+			AcknowledgeWritableLayerLoss: acknowledged,
+		}}
+	}
+
+	// Before any teardown, a failed session's committed upgrade may be
+	// retried although it has no worker to restart; the daemon decides
+	// whether the selection matches. The acknowledgment is still required.
+	session.State = core.SessionStateError
+	if err := store.SaveLifecycleSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := heldView("error", false)
+	if err := validateAction(upgrade(true), &snapshot); err != nil {
+		t.Fatalf("retry of a committed upgrade = %v, want it passed to the daemon", err)
+	}
+	if refusal := validationRefusal(t, validateAction(upgrade(false), &snapshot)); refusal.status != http.StatusBadRequest {
+		t.Fatalf("unacknowledged retry of a committed upgrade = %d %q, want 400", refusal.status, refusal.message)
+	}
+
+	if _, err := store.BeginSessionDestroy(id); err != nil {
+		t.Fatal(err)
+	}
+	refusesWithDestroy := func(view string, transitioning bool) {
+		t.Helper()
+		snapshot := heldView(view, transitioning)
+		actions := map[string]ControllerAction{
+			"restart": ControllerActionRestart{SessionID: id},
+			"upgrade": upgrade(true),
+		}
+		for name, action := range actions {
+			refusal := validationRefusal(t, validateAction(action, &snapshot))
+			if refusal.status != http.StatusBadRequest || strings.Contains(refusal.message, "mj resume") ||
+				!strings.Contains(refusal.message, "`mj destroy --session session-1`") {
+				t.Errorf("%s of a held %s session = %d %q, want 400 naming Destroy", name, view, refusal.status, refusal.message)
+			}
+		}
+	}
+	refusesWithDestroy("destroying", true)
+	session.State = core.SessionStateError
+	if err := store.SaveLifecycleSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	refusesWithDestroy("error", false)
 }
 
 func TestShellActionValidationReservesBangPromptsAndChecksCancellationIds(t *testing.T) {
@@ -369,6 +470,103 @@ func TestResumeActionRefusesATargetTheSessionCannotUse(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), reason) {
 		t.Fatal("the reason must not leave the process")
+	}
+}
+
+// Move and Resume refuse a runtime that is turned off, or whose kind takes no
+// new sessions, before they look at the checkout (#3265). A chooser that
+// offers it leads to that refusal, so the projection lists it as
+// incompatible, with the refusal's words for the reader's language.
+func TestTurnedOffAndLaunchRefusedTargetsAreIncompatibleResumeTargets(t *testing.T) {
+	config, state := sampleConfigState()
+	config.Targets["off"] = config.Targets["podman"]
+	config.DisabledTargets = map[string]struct{}{"off": {}}
+	config.Targets["legacy-ec2"] = core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS}
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+	session := snapshot.Sessions.Rows.GetShared("session-1")
+	if want := []string{"podman", "raw"}; !slices.Equal(session.CompatibleResumeTargets, want) {
+		t.Fatalf("compatible targets = %v, want %v", session.CompatibleResumeTargets, want)
+	}
+	if want := []string{"legacy-ec2", "off"}; !slices.Equal(session.IncompatibleResumeTargets, want) {
+		t.Fatalf("incompatible targets = %v, want %v", session.IncompatibleResumeTargets, want)
+	}
+	for _, tc := range []struct{ target, language, want string }{
+		{"off", "en", `runtime "off" is turned off; turn it on in Settings › Runtimes or choose another`},
+		{"off", "fr", `l'environnement d'exécution "off" est désactivé ; activez-le dans Paramètres › Environnements d'exécution ou choisissez-en un autre`},
+		{"legacy-ec2", "en", core.LegacyEC2TargetNotice},
+		{"legacy-ec2", "fr", "Les cibles EC2 par session ont été supprimées. Choisissez une cible Podman persistante ou créez-en une avec `mj ec2 create <instance-type> --zone <zone> --cpus <count> --memory-gib <GiB>`."},
+	} {
+		words, ok := session.ResumeRefusals[tc.target]
+		if !ok {
+			t.Fatalf("no resume refusal for %s: %v", tc.target, session.ResumeRefusals)
+		}
+		if got := words.In(l10n.For(l10n.Language(tc.language))); got != tc.want {
+			t.Fatalf("%s refusal in %s = %q, want %q", tc.target, tc.language, got, tc.want)
+		}
+	}
+}
+
+// A Move or Resume onto a configured runtime that is turned off, or whose
+// kind takes no new sessions, is refused with the session's reason for it, in
+// the caller's language (#3284). Such a runtime is left out of the
+// snapshot's targets, which once made the refusal a bare "unknown target";
+// that answer stays for an id nothing configures.
+func TestMoveAndResumeRefuseATargetThatTakesNoWorkWithItsReason(t *testing.T) {
+	const (
+		offEnglish    = `this session cannot resume on target "off": runtime "off" is turned off; turn it on in Settings › Runtimes or choose another`
+		offFrench     = `cette session ne peut pas reprendre sur la cible « off » : l'environnement d'exécution "off" est désactivé ; activez-le dans Paramètres › Environnements d'exécution ou choisissez-en un autre`
+		legacyEnglish = `this session cannot resume on target "legacy-ec2": ` + core.LegacyEC2TargetNotice
+	)
+	for _, sessionState := range []core.SessionState{
+		core.SessionStateStopped, core.SessionStateError, core.SessionStateParked,
+		core.SessionStateRunning, core.SessionStateDisconnected,
+	} {
+		for _, failedLaunchRetry := range []bool{false, true} {
+			config, state := sampleConfigState()
+			config.Targets["off"] = config.Targets["podman"]
+			config.DisabledTargets = map[string]struct{}{"off": {}}
+			config.Targets["legacy-ec2"] = core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS}
+			record, _ := state.Sessions.Get("session-1")
+			record.State = sessionState
+			state.Sessions.Insert("session-1", record)
+			snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+			snapshot.Workspaces = append(snapshot.Workspaces, ViewerWorkspace{ID: "workspace-1", Name: "One"})
+			session := snapshot.Sessions.Rows.GetMut("session-1")
+			session.Capabilities.MoveSession = true
+			// A retry keeps the session's stored launch request, so it can
+			// only name the session's own target.
+			session.FailedLaunchRetry = failedLaunchRetry
+			for _, tc := range []struct{ target, english, french string }{
+				{"off", offEnglish, offFrench},
+				{"legacy-ec2", legacyEnglish, ""},
+				{"nowhere", "unknown target", "cible inconnue"},
+			} {
+				name := fmt.Sprintf("%s/retry=%v/%s", sessionState, failedLaunchRetry, tc.target)
+				target := tc.target
+				resume := ControllerActionResume{
+					SessionID: "session-1", WorkspaceID: "workspace-1", ProfileID: "codex-1",
+					TargetID: target, Queue: core.ResumeQueueDispositionStart,
+				}
+				if failedLaunchRetry {
+					session.TargetID, session.WorkspaceID, session.ProfileID = target, "workspace-1", "codex-1"
+				}
+				answers := map[string]error{
+					"resume": validateAction(resume, &snapshot),
+					"move":   validateMoveSelection(&core.MoveSelection{SessionID: "session-1", TargetTemplateID: &target}, &snapshot),
+				}
+				for operation, err := range answers {
+					refusal := validationRefusal(t, err)
+					if refusal.status != http.StatusBadRequest || refusal.message != tc.english {
+						t.Errorf("%s %s answered %d %q, want 400 %q", name, operation, refusal.status, refusal.message, tc.english)
+					}
+					if tc.french != "" {
+						if got := refusal.words.In(l10n.For("fr")); got != tc.french {
+							t.Errorf("%s %s in French = %q, want %q", name, operation, got, tc.french)
+						}
+					}
+				}
+			}
+		}
 	}
 }
 

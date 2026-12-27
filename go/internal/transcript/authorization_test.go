@@ -5,6 +5,7 @@ package transcript
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -260,17 +261,18 @@ func evidenceIDs(e core.ContinuationEvidence) []string {
 	return ids
 }
 
-// The budget keeps the replies written last (TranscriptItem.Seq), as the
-// store reads them by update_ordinal, and each kept message stays where its
-// item began. An agent message stored without a content ordinal, which no
-// current projection writes, ranks by its position.
-func TestEvidenceKeepsTheRepliesWrittenLastWhereEachBegan(t *testing.T) {
+// Replies placed where each began are kept newest first within the budget.
+// A reply written after a later one began may have drawn after it, which
+// the store does not record, so the evidence is refused (#3203). An agent
+// message stored without a content ordinal, which no current projection
+// writes, was last written where it began.
+func TestEvidenceRefusesAReplyWrittenAfterALaterOneBegan(t *testing.T) {
 	ordinal := func(n uint64) *uint64 { return &n }
 	reply := func(c string) string { return strings.Repeat(c, 6000) }
 	s := core.MaterializedSessionEmpty("isolated-authorization-evidence")
 	s.Transcript = []*core.TranscriptItem{
 		evidenceUserItem(1, "Fix it."),
-		evidenceAgentItem("A", 2, ordinal(6), reply("a")),
+		evidenceAgentItem("A", 2, ordinal(2), reply("a")),
 		evidenceAgentItem("B", 3, nil, reply("b")),
 		evidenceAgentItem("C", 4, ordinal(5), reply("c")),
 	}
@@ -278,8 +280,12 @@ func TestEvidenceKeepsTheRepliesWrittenLastWhereEachBegan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"user:1", "agent:A", "agent:C"}; !reflect.DeepEqual(evidenceIDs(e), want) || !e.AssistantHistoryOmitted {
+	if want := []string{"user:1", "agent:B", "agent:C"}; !reflect.DeepEqual(evidenceIDs(e), want) || !e.AssistantHistoryOmitted {
 		t.Fatalf("evidence %q omitted %t, want %q omitted", evidenceIDs(e), e.AssistantHistoryOmitted, want)
+	}
+	s.Transcript[1].LatestContentEventOrdinal = ordinal(4)
+	if e, err := Evidence(&s); !errors.As(err, new(*EvidenceRefusal)) || !strings.Contains(err.Error(), "resumed after a later reply began") {
+		t.Fatalf("evidence %q, %v", evidenceIDs(e), err)
 	}
 }
 
@@ -399,8 +405,8 @@ func TestEvidenceExcludesGeneratedInputAndPriorContext(t *testing.T) {
 	image := *s.Transcript[1]
 	image.Body = core.TranscriptBodyUser{Content: []json.RawMessage{json.RawMessage(`{"type":"image","data":"not-text"}`)}}
 	s.Transcript[1] = &image
-	if _, err := Evidence(&s); err == nil {
-		t.Fatal("non-text context was accepted as authorization")
+	if _, err := Evidence(&s); !errors.As(err, new(*EvidenceRefusal)) {
+		t.Fatalf("expected non-text context refusal, got %v", err)
 	}
 }
 

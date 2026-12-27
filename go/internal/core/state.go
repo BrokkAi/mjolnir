@@ -1541,6 +1541,13 @@ func (s SessionState) AdmitsRestart() bool {
 	return s.HasRelayActor() || s == SessionStateParked
 }
 
+// HeldContainerUpgradeRefusal is the answer to every action on a session whose
+// teardown began under a kept container upgrade (store.HeldContainerUpgrade):
+// only Destroy can go on.
+func HeldContainerUpgradeRefusal(sessionID string) Refusal {
+	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", sessionID).Final()
+}
+
 // RestartRefusal is why a session whose state does not admit a Restart cannot
 // take one, and what to do instead. failedLaunch is whether the session is a
 // failed first launch, which Resume runs again; hasResumeSource is
@@ -3438,8 +3445,12 @@ func (r *SessionRecord) HasPollableTarget() bool {
 }
 
 // HasLiveCheckout reports whether the session's checkout can be read on its
-// target. Only an active session has one, and not a failed one whose target
-// was confirmed missing: it keeps its locator for Resume repair and Destroy.
+// target under config, the configuration the caller acts under. Only an
+// active session has one, and not one whose target was confirmed missing or
+// whose machine config no longer names (PlacementNoLongerConfigured): such a
+// session keeps its locator for Resume repair and Destroy, and the host name
+// it records may now belong to another machine. The configuration is read
+// here rather than stored, so adding the machine back restores the checkout.
 // A stopped session can keep its locator while cleanup of its target is
 // deferred, and a lost one keeps the locator of a host that was removed or a
 // target that is gone; neither target holds a checkout this session may
@@ -3449,8 +3460,9 @@ func (r *SessionRecord) HasPollableTarget() bool {
 // (controller.Controller.StoppedCheckoutKept); diffs, file reads, branch
 // pushes, git status, the export layout and the session terminal's shell are
 // refused; the dashboard offers and probes accordingly.
-func (r *SessionRecord) HasLiveCheckout() bool {
-	return r.Target != nil && r.State.IsActive() && r.PlacementLoss == ""
+func (r *SessionRecord) HasLiveCheckout(config *Config) bool {
+	return r.Target != nil && r.State.IsActive() && r.PlacementLoss == "" &&
+		!PlacementNoLongerConfigured(r.Target, r.MachineID, config)
 }
 
 // KeptCheckoutRefusal is the refusal of an export or checkout read of a

@@ -69,7 +69,6 @@ interface BundleChoice {
   id: string;
   label: string;
   repositories: string[];
-  saved: boolean;
   search?: string;
 }
 
@@ -245,8 +244,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     [attachable, mounts],
   );
 
-  const [createdBundles, setCreatedBundles] = useState<BundleChoice[]>([]);
-
   // Latest session activity per bundle. The launch options cover stopped
   // sessions the live feed omits; the live feed keeps it current while the form
   // stays open, and `seenActivity` keeps what a session contributed after it
@@ -276,6 +273,10 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     return latest;
   }, [options, seenActivity, sessions]);
 
+  // Projects this form created, as the daemon saved them. A catalog read
+  // that started before a create answers without it, so they are kept apart.
+  const [createdProjects, setCreatedProjects] = useState<SavedProject[]>([]);
+
   const bundleChoices = useMemo<BundleChoice[]>(() => {
     const choices = new Map<string, BundleChoice>();
     for (const bundle of options?.bundles ?? []) {
@@ -284,10 +285,9 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         label: bundle.id,
         repositories: bundle.repositories.map(repository => repository.github || repository.id),
         search: [bundle.primary_repository, ...bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
-        saved: true,
       });
     }
-    for (const project of projects?.projects ?? []) {
+    for (const project of [...createdProjects, ...(projects?.projects ?? [])]) {
       const existing = choices.get(project.bundle_id);
       choices.set(project.bundle_id, {
         id: project.bundle_id,
@@ -296,11 +296,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           repository => repository.github || repository.id,
         ),
         search: [existing?.search ?? '', project.project.bundle.primary_repo, ...project.project.bundle.repositories.flatMap(repository => [repository.id, repository.github ?? '', repository.destination])].join(' '),
-        saved: true,
       });
-    }
-    for (const bundle of createdBundles) {
-      if (!choices.has(bundle.id)) choices.set(bundle.id, bundle);
     }
     const defaultId = options?.default?.bundle_id;
     const rank = (id: string) => (bundleActivity.has(id) ? 0 : id === defaultId ? 1 : 2);
@@ -308,7 +304,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       rank(a.id) - rank(b.id) ||
       (bundleActivity.get(b.id) ?? 0) - (bundleActivity.get(a.id) ?? 0) ||
       a.label.localeCompare(b.label));
-  }, [options, projects, createdBundles, bundleActivity]);
+  }, [options, projects, createdProjects, bundleActivity]);
   const selectedBundle = bundleChoices.find(bundle => bundle.id === bundleId);
 
   const picker = useProfilePicker(options?.profiles ?? EMPTY_PROFILES, profileId, setProfileId, targetId,
@@ -353,7 +349,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   const [notificationsIgnored, setNotificationsIgnored] = useState(false);
 
   const [newSource, setNewSource] = useState('');
-  const [includeProject, setIncludeProject] = useState(true);
   const [creatingBundle, setCreatingBundle] = useState(false);
   const [projectError, setProjectError] = useState('');
   const [newRepositoryOpen, setNewRepositoryOpen] = useState(false);
@@ -668,7 +663,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
             ? { ...current, projects: current.projects.filter(project => project.bundle_id !== id) }
             : current,
         );
-        setCreatedBundles(current => current.filter(bundle => bundle.id !== id));
+        setCreatedProjects(current => current.filter(project => project.bundle_id !== id));
         if (bundleId === id) setBundleId('');
       } catch (error) {
         setProjectError(describe(error));
@@ -677,12 +672,15 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     [bundleId],
   );
 
-  const addSavedProject = useCallback((saved: SavedProject) => {
+  // A create can save over a project the catalog already holds, under the
+  // same ID, so the answer also replaces that catalog entry.
+  const addCreatedProject = useCallback((created: SavedProject) => {
+    setCreatedProjects(current => [...current.filter(project => project.bundle_id !== created.bundle_id), created]);
     setProjects(current =>
       current
         ? {
             ...current,
-            projects: [saved, ...current.projects.filter(project => project.bundle_id !== saved.bundle_id)],
+            projects: [created, ...current.projects.filter(project => project.bundle_id !== created.bundle_id)],
           }
         : current,
     );
@@ -697,13 +695,8 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
       const created = await createProject(request);
       setNewRepositoryOpen(false);
       if (created.project) {
-        const id = created.project.bundle_id;
-        setCreatedBundles(current => [
-          ...current.filter(bundle => bundle.id !== id),
-          { id, label: created.repository, repositories: [created.repository], saved: true },
-        ]);
-        addSavedProject(created.project);
-        setBundleId(id);
+        addCreatedProject(created.project);
+        setBundleId(created.project.bundle_id);
       } else if (created.directory) {
         // What was found out about the folder was about an empty one.
         worktreeKey.current = '';
@@ -723,7 +716,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     } finally {
       setCreatingProject(false);
     }
-  }, [addSavedProject, pushToast, runPreflight, setDirectory]);
+  }, [addCreatedProject, pushToast, runPreflight, setDirectory]);
 
   const handleCreateBundle = useCallback(async () => {
     const sources = newSource
@@ -737,30 +730,20 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
     setCreatingBundle(true);
     setProjectError('');
     try {
-      const request: CreateBundleRequest =
-        sources.length === 1
-          ? { source: sources[0], include_project: includeProject }
-          : { sources, include_project: includeProject };
+      // The picker shows the project as the daemon saved it. The typed
+      // sources can hold credentials, which the daemon removes.
+      const request: CreateBundleRequest = sources.length === 1 ? { source: sources[0] } : { sources };
       const result = await createBundle(request);
       if (result.notice) pushToast('info', result.notice);
-      setCreatedBundles(current => [
-        ...current.filter(bundle => bundle.id !== result.bundle_id),
-        {
-          id: result.bundle_id,
-          label: sources[0],
-          repositories: sources,
-          saved: includeProject,
-        },
-      ]);
+      addCreatedProject(result.project);
       setBundleId(result.bundle_id);
       setNewSource('');
-      if (result.project) addSavedProject(result.project);
     } catch (error) {
       setProjectError(describe(error));
     } finally {
       setCreatingBundle(false);
     }
-  }, [newSource, includeProject, addSavedProject, pushToast]);
+  }, [newSource, addCreatedProject, pushToast]);
 
   const runDiscovery = useCallback(async (path: string) => {
     const directory = path.trim();
@@ -1264,14 +1247,6 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
                   className="min-w-0 rounded-md border border-line bg-bg px-2.5 py-2 font-mono text-sm text-fg placeholder:text-muted/70"
                 />
               </Field>
-              <label className="flex items-center gap-2 text-sm text-fg">
-                <input
-                  type="checkbox"
-                  checked={includeProject}
-                  onChange={event => setIncludeProject(event.target.checked)}
-                />
-                {t('Save as a project in the catalog')}
-              </label>
               <div className="flex flex-wrap gap-2">
                 <button
                   type="button"

@@ -159,7 +159,7 @@ func TestRetiredWorktreeCanBeRecreatedFromItsRetainedBranch(t *testing.T) {
 		t.Fatal("the session branch must survive: later checkpoints are deltas against it")
 	}
 
-	restored, err := restoreManagedWorktree(core.ProcessExecutor{}, worktree)
+	restored, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, worktree)
 	requireNoError(t, err)
 	if !restored {
 		t.Fatal("the first restore did not recreate the checkout")
@@ -167,7 +167,7 @@ func TestRetiredWorktreeCanBeRecreatedFromItsRetainedBranch(t *testing.T) {
 	if !wtcIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
 		t.Fatal("the restored worktree does not hold nested/file.txt")
 	}
-	restored, err = restoreManagedWorktree(core.ProcessExecutor{}, worktree)
+	restored, err = restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, worktree)
 	requireNoError(t, err)
 	if restored {
 		t.Fatal("the second restore recreated an existing checkout")
@@ -207,28 +207,64 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	store.TestGit(repository, []string{"worktree", "lock", worktree.WorktreeRoot})
 
 	// An intact checkout keeps its registration.
-	requireNoError(t, unregisterMissingWorktree(core.ProcessExecutor{}, &worktree))
+	requireNoError(t, unregisterMissingWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree))
 	if got := store.TestGit(worktree.WorktreeRoot, []string{"rev-parse", "HEAD"}); got != detached {
 		t.Fatalf("the intact worktree is at %s, want %s", got, detached)
 	}
 	requireNoError(t, os.RemoveAll(worktree.WorktreeRoot))
 
-	// Each refusal prints a command that clears the way for the next attempt.
+	// Each refusal prints a command that clears the way for the next attempt,
+	// so it is not final. Its words reach every client and name no path; the
+	// daemon log has the paths.
 	ssh := targets.ManagedTargetSSH(target)
-	refusedUntil := func(command string) string {
+	refusedUntil := func(command string) (string, string) {
 		t.Helper()
-		_, err := restoreManagedWorktree(core.ProcessExecutor{}, &worktree)
-		requireErrorContains(t, err, "o to "+repository)
-		requireErrorContains(t, err, "`git worktree "+command+" .mj/worktrees/"+wtcSessionID+"`")
-		if ssh != nil {
-			requireErrorContains(t, err, ssh.Destination)
+		_, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree)
+		refusal, ok := core.RefusalOf(err)
+		if !ok || refusal.IsFinal() {
+			t.Fatalf("want a refusal that a later Resume can get past, got final=%v: %v", refusal.IsFinal(), err)
 		}
-		return err.Error()
+		words := refusal.Message()
+		if !strings.Contains(words, "`git worktree "+command+" .mj/worktrees/"+wtcSessionID+"`") {
+			t.Fatalf("the refusal does not print the %s command: %s", command, words)
+		}
+		// The log lines that name the paths are one command away.
+		if trace := "`" + core.MjCommand("trace --session "+wtcSessionID) + "`"; !strings.Contains(words, trace) {
+			t.Fatalf("the refusal does not point at %s: %s", trace, words)
+		}
+		// A host name is not private; the SSH login is.
+		private := []string{repository, worktree.WorktreeRoot, submodules, "again", "@"}
+		if ssh != nil {
+			if host := "On " + core.SSHHostName(ssh.Destination) + ","; !strings.Contains(words, host) {
+				t.Fatalf("the refusal does not name the host with %q: %s", host, words)
+			}
+			private = append(private, ssh.Destination)
+		}
+		for _, text := range private {
+			if strings.Contains(filepath.ToSlash(words), filepath.ToSlash(text)) {
+				t.Fatalf("the refusal's words name %q: %s", text, words)
+			}
+		}
+		log := strings.Join(core.ErrorChain(err), ": ")
+		logged := []string{repository, worktree.WorktreeRoot}
+		if ssh != nil {
+			logged = append(logged, ssh.Destination)
+		}
+		for _, text := range logged {
+			if !strings.Contains(log, text) {
+				t.Fatalf("the daemon log does not name %s: %s", text, log)
+			}
+		}
+		return words, log
 	}
 	refusedUntil("unlock")
 	store.TestGit(repository, []string{"worktree", "unlock", ".mj/worktrees/" + wtcSessionID})
-	if refusal := refusedUntil("remove"); !strings.Contains(filepath.ToSlash(refusal), filepath.ToSlash(submodules)) {
-		t.Fatalf("the refusal does not name %s: %s", submodules, refusal)
+	words, log := refusedUntil("remove")
+	if !strings.Contains(filepath.ToSlash(log), filepath.ToSlash(submodules)) {
+		t.Fatalf("the daemon log does not name %s: %s", submodules, log)
+	}
+	if place := "`worktrees/" + filepath.Base(filepath.Dir(submodules)) + "/modules`"; !strings.Contains(words, place) {
+		t.Fatalf("the refusal does not say the repositories are in %s: %s", place, words)
 	}
 	if got := store.TestGit(repository, []string{"--git-dir=" + filepath.Join(submodules, "vendor/library"), "--work-tree=.", "log", "-1", "--format=%H"}); got != unpushed {
 		t.Fatalf("the submodule's repository is at %s, want the unpushed commit %s", got, unpushed)
@@ -238,7 +274,7 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	// Without submodules nothing is refused, and a commit on no branch is kept.
 	recoveryRefs := "refs/mj/recovery/" + wtcSessionID + "/"
 	for range 2 {
-		restored, err := restoreManagedWorktree(core.ProcessExecutor{}, &worktree)
+		restored, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree)
 		requireNoError(t, err)
 		if !restored || !wtcIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
 			t.Fatal("the worktree was not recreated")
@@ -258,7 +294,7 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	store.TestGit(repository, []string{"worktree", "remove", worktree.WorktreeRoot})
 	live := filepath.Join(t.TempDir(), "live")
 	store.TestGit(repository, []string{"worktree", "add", live, worktree.Branch})
-	if _, err := restoreManagedWorktree(core.ProcessExecutor{}, &worktree); err == nil {
+	if _, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree); err == nil {
 		t.Fatal("the branch of a live worktree was taken")
 	}
 	if got := store.TestGit(live, []string{"symbolic-ref", "--short", "HEAD"}); got != worktree.Branch {
@@ -306,7 +342,7 @@ func checkTearingDownADeletedWorktreeKeepsItsSubmoduleRepositories(t *testing.T,
 		t.Fatal("the branch of the kept registration was deleted")
 	}
 	// Resume still says where the repositories are.
-	_, err := restoreManagedWorktree(core.ProcessExecutor{}, &worktree)
+	_, err := restoreManagedWorktree(core.ProcessExecutor{}, wtcSessionID, &worktree)
 	requireErrorContains(t, err, "`git worktree remove .mj/worktrees/"+wtcSessionID+"`")
 }
 

@@ -157,7 +157,7 @@ func (r *RuntimeState) startCreateSessionWithDefaults(ctx context.Context, reque
 		expectedHarness = core.CloneHarness(&primary.selected.SelectedHarness)
 	}
 	allowFallback := request.ProviderOfProfile != nil || (primary != nil && primary.selected.DelegationFallback)
-	registered, _, createNotices, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness, core.ContainerSizeOverride{})
+	registered, _, createNotices, err := r.startCreateSessionInner(ctx, request, NewLifecycleControl(), nil, defaults, allowFallback, expectedHarness, core.ContainerSizeOverride{}, false)
 	if err != nil {
 		return client.RegisteredSession{}, err
 	}
@@ -293,22 +293,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		bundleID = created.BundleID
 		bundleSize = created.Config.BundleContainerSize(bundleID)
-		project, err = blocking(ctx, func() (*core.ProjectBundleSnapshot, error) {
-			catalog, err := store.ReadProjectCatalog()
-			if err != nil {
-				return nil, err
-			}
-			for index := range catalog.Projects {
-				if catalog.Projects[index].BundleID == created.BundleID {
-					found := catalog.Projects[index].Project
-					return &found, nil
-				}
-			}
-			return nil, errors.New("created project is missing from the catalog")
-		})
-		if err != nil {
-			return core.SubagentRecord{}, err
-		}
+		project = &created.Project
 	} else {
 		inherited := parent.Project
 		if inherited == nil || inherited.PrimaryIsPlainDirectory() {
@@ -792,8 +777,8 @@ func (r *RuntimeState) startReviewerChild(ctx context.Context, child string) err
 	return err
 }
 
-func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind, allowFallback bool, sizeOverride core.ContainerSizeOverride) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
-	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, allowFallback, expectedHarness, sizeOverride)
+func (r *RuntimeState) StartCreateSessionControlled(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], expectedHarness *core.HarnessKind, allowFallback bool, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
+	return r.startCreateSessionInner(ctx, request, control, publication, createDefaultsInteractive, allowFallback, expectedHarness, sizeOverride, discoveryRemovedCredentials)
 }
 
 // What the registration step read before the session exists: the
@@ -809,11 +794,12 @@ type createLaunchInputs struct {
 // What the registration step answers: the session, and the notices for the
 // review and the oracle choice.
 type createRegistration struct {
-	registered   client.RegisteredSession
-	reviewNotice *l10n.Message
+	credentialsRemoved bool
+	registered         client.RegisteredSession
+	reviewNotice       *l10n.Message
 }
 
-func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
+func (r *RuntimeState) startCreateSessionInner(ctx context.Context, request client.CreateSessionRequest, control LifecycleControl, publication *async.OneshotReceiver[async.Result[struct{}]], defaults createDefaults, downgradeDelegation bool, expectedHarness *core.HarnessKind, sizeOverride core.ContainerSizeOverride, discoveryRemovedCredentials bool) (client.RegisteredSession, *l10n.Message, []l10n.Message, error) {
 	// The registration step is the one the publication's owner waits on: an
 	// admission refused before a create owns the receiver drops it here, as
 	// Rust drops it with the failed future.
@@ -1099,8 +1085,9 @@ prepareDestination:
 			}
 		}
 		return createRegistration{
-			registered:   client.RegisteredSession{Session: *created, RememberedContainerSize: rememberedSize},
-			reviewNotice: registration.ReviewNotice,
+			registered:         client.RegisteredSession{Session: *created, RememberedContainerSize: rememberedSize},
+			reviewNotice:       registration.ReviewNotice,
+			credentialsRemoved: registration.GitURLCredentialsRemoved,
 		}, nil
 	})
 	if err != nil {
@@ -1123,6 +1110,9 @@ prepareDestination:
 	admissionTiming.SetSessionID(registered.Session.ID)
 	endAdmissionTiming()
 	var notices []l10n.Message
+	if registration.credentialsRemoved || discoveryRemovedCredentials {
+		notices = append(notices, core.GitURLCredentialsRemoved())
+	}
 	for _, notice := range []*l10n.Message{delegationNotice, containerAdmission.warning} {
 		if notice != nil {
 			notices = append(notices, *notice)

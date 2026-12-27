@@ -183,7 +183,7 @@ func applyPhoneAction(ctx context.Context, controllerArg *controller.Controller,
 		if action.ResourceAllocation != nil {
 			request.ResourceAllocation = *action.ResourceAllocation
 		}
-		registered, reviewNotice, createNotices, err := services.daemonRuntime.StartCreateSessionControlled(ctx, request, *control.lifecycle, publication, action.ExpectedHarness, action.DelegationFallback, action.ContainerSizeOverride)
+		registered, reviewNotice, createNotices, err := services.daemonRuntime.StartCreateSessionControlled(ctx, request, *control.lifecycle, publication, action.ExpectedHarness, action.DelegationFallback, action.ContainerSizeOverride, action.GitURLCredentialsRemoved)
 		if err != nil {
 			return err
 		}

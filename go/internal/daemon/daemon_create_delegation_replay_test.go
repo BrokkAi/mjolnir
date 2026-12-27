@@ -269,7 +269,11 @@ func TestPreDrawnProviderProfileIsCheckedAtTheChosenTarget(t *testing.T) {
 // A new session's previous account is kept only when a draw for the same host
 // would consider it. An account the provider holds until its owner verifies
 // it, or whose login the provider refused, fails at launch, so another account
-// of the provider is drawn instead, before a target is chosen and at one.
+// of the provider is drawn instead, before a target is chosen and at one. A
+// Move that would launch such an account is refused with what to do when it
+// is prepared and when it is confirmed. A Move that launches nothing is not
+// refused for the account it keeps, when its choice is checked, prepared or
+// confirmed.
 func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.T) {
 	if !isolatedTestStore(t, "mj_daemon::daemon::create::delegation_replay_tests") {
 		return
@@ -291,11 +295,32 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
+	workspace, err := store.CreateWorkspace("held login")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkout := filepath.Join(root, "checkout")
+	if err := os.MkdirAll(checkout, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// moved switches to the held account; kept already uses it.
+	parked := func(id, profile string) core.SessionRecord {
+		session := runtimeTestSession(id, workspace.ID, core.SessionStateParked)
+		session.LastProfile, session.TargetTemplateID = profile, "localhost"
+		session.ProjectDirectory, session.Target = &checkout, core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(root, id)}
+		if err := store.SaveSession(&session); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	moved, kept := parked("moved", "other"), parked("kept", "held")
 	loaded, err := controller.ControllerLoad()
 	if err != nil {
 		t.Fatal(err)
 	}
 	runtime := parityRuntimeState(t, loaded)
+	// A confirmation loads the store as the daemon does.
+	runtime.controllerLoader = controller.ControllerLoad
 	catalog := profilecatalog.NewProfileCatalogWithProbe(func(string) profilecatalog.ProbeRun {
 		return func(context.Context) (core.ProfileConfig, error) {
 			model := "available-model"
@@ -303,22 +328,78 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 		}
 	})
 	catalog.SyncNow(t.Context(), &config)
+	if !runtime.profileCatalog.Set(catalog) {
+		t.Fatal("profile catalog was already installed")
+	}
 	registry := &sessionruntime.DeliveryRegistry{}
 	backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
 	backend = backend.WithProfileCatalog(catalog)
 	backend = backend.WithRejectedLogins(registry)
 	runtime.installReportBackend(&backend)
 	held, localhost := "held", "localhost"
-	expect := func(want string) {
+	// prepareMove prepares a Move as the HTTP route does.
+	prepareMove := func(selection core.MoveSelection) (core.MovePreparation, error) {
+		result, err := backend.PrepareMove(t.Context(), selection, true)
+		switch {
+		case err != nil:
+			return core.MovePreparation{}, err
+		case result.Failed && result.Err != nil:
+			return core.MovePreparation{}, result.Err
+		case result.Failed:
+			return core.MovePreparation{}, errors.New("move preparation failed without a refusal")
+		}
+		return result.Value, nil
+	}
+	// hint is what a refused Move must say to do; empty when it is accepted.
+	expect := func(want, hint string) {
 		t.Helper()
 		for _, target := range []*string{nil, &localhost} {
 			got, err := runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}, ProfileID: &held, TargetTemplateID: target})
 			if err != nil || got != want {
 				t.Errorf("target %v: selected %q, %v; want %s", target != nil, got, err, want)
 			}
+			got, err = runtime.SelectProviderProfile(t.Context(), client.ProviderProfileSelectionRequest{Provider: core.QuotaProviderOpenAI{}, ProfileID: &held, TargetTemplateID: target, MoveSessionID: &kept.ID})
+			if err != nil || got != held {
+				t.Errorf("unchanged Move, target %v: selected %q, %v; want %s", target != nil, got, err, held)
+			}
+			_, err = prepareMove(core.MoveSelection{SessionID: moved.ID, ProfileID: &held, TargetTemplateID: target})
+			if hint == "" && err != nil {
+				t.Errorf("Move preparation, target %v: %v", target != nil, err)
+			}
+			if hint != "" && (err == nil || !strings.Contains(err.Error(), hint)) {
+				t.Errorf("Move preparation, target %v: %v; want a refusal saying %q", target != nil, err, hint)
+			}
+			// Named or implied, the account kept by a Move that changes
+			// nothing is not launched.
+			for _, profile := range []*string{&held, nil} {
+				if target == nil && profile == nil {
+					continue
+				}
+				if _, err := prepareMove(core.MoveSelection{SessionID: kept.ID, ProfileID: profile, TargetTemplateID: target}); err != nil {
+					t.Errorf("unchanged Move preparation, target %v, profile %v: %v", target != nil, profile != nil, err)
+				}
+			}
 		}
 	}
-	expect(held)
+	// confirm confirms the Move prepared while the account was usable.
+	confirmed, err := prepareMove(core.MoveSelection{SessionID: moved.ID, ProfileID: &held, TargetTemplateID: &localhost})
+	if err != nil {
+		t.Fatal(err)
+	}
+	confirm := func(hint string) {
+		t.Helper()
+		if _, err := runtime.MoveSession(t.Context(), core.MoveSessionRequest{Preparation: confirmed}); err == nil || !strings.Contains(err.Error(), hint) {
+			t.Errorf("Move confirmation: %v; want a refusal saying %q", err, hint)
+		}
+		unchanged, err := prepareMove(core.MoveSelection{SessionID: kept.ID, ProfileID: &held, TargetTemplateID: &localhost})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if outcome, err := runtime.MoveSession(t.Context(), core.MoveSessionRequest{Preparation: unchanged}); err != nil || outcome.Outcome != "unchanged" {
+			t.Errorf("unchanged Move confirmation: %+v, %v; want unchanged", outcome, err)
+		}
+	}
+	expect(held, "")
 	publish := func(page *string) {
 		t.Helper()
 		reports := backend.quotaReports.Lock()
@@ -332,9 +413,10 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 	}
 	page := "https://accounts.google.com/v3/signin/continue"
 	publish(&page)
-	expect("other")
+	expect("other", "mj quota --profile held")
+	confirm("mj quota --profile held")
 	publish(nil)
-	expect(held)
+	expect(held, "")
 	profile := config.Profiles[held]
 	snapshot, _, err := core.ReadCredentialFile(core.HarnessKindCodex, filepath.Join(profile.Home, "auth.json"))
 	if err != nil {
@@ -342,7 +424,8 @@ func TestPreDrawnProviderProfileIsDrawnAgainWhenItsLoginCannotBeUsed(t *testing.
 	}
 	refused := core.CredentialSyncResult{ProfileID: held, Trigger: &core.CredentialSyncCause{SessionID: "session-1", Ordinal: 1, Reason: core.CredentialSyncReasonAuthenticationFailure}, Outcomes: []core.CredentialSyncOutcome{{SessionID: "session-1", UnchangedLogin: &snapshot, Actions: []core.CredentialSyncAction{}, StepFailures: []core.StepFailure{}}}}
 	registry.Logins.Observe(&refused, &profile)
-	expect("other")
+	expect("other", "mj login --profile held")
+	confirm("mj login --profile held")
 }
 
 func TestUnconfiguredMjolnirCreationIsRefusedBeforeRegistrationOrProvisioning(t *testing.T) {

@@ -168,7 +168,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 		respondErr(errors.New("git executable is unavailable")),
 	} {
 		executor := newFakeExecutor(response)
-		checks = append(checks, gitChecks(configStatus{Err: configGapMissing{}}, executor)...)
+		checks = append(checks, gitChecks(configStatus{Err: configGapMissing{}}, newSSHReachability(executor), executor)...)
 		commands := executor.seen()
 		if commands[0].Program != "git" {
 			t.Fatalf("%q", commands[0].Program)
@@ -188,7 +188,8 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 		respond(output("git version 2.43.0\n")),
 		respond(output("git version 2.25.1\n")),
 	)
-	gitChecksResult := gitChecks(configStatus{Value: &remoteGit}, executor)
+	// The host answers its access check, which has an executor of its own.
+	gitChecksResult := gitChecks(configStatus{Value: &remoteGit}, newSSHReachability(newFakeExecutor(respond(output("")))), executor)
 	if AllReady(gitChecksResult) {
 		t.Fatal("an old remote Git is not ready")
 	}

@@ -97,7 +97,7 @@ func TestRestoredArchiveIsRegisteredOnContainerAndBareTargets(t *testing.T) {
 		// The held publication keeps the launch from provisioning.
 		publisher, publication := async.NewOneshot[async.Result[struct{}]]()
 		control := NewLifecycleControl()
-		registered, _, _, err := state.startCreateSessionInner(t.Context(), request, control, publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{})
+		registered, _, _, err := state.startCreateSessionInner(t.Context(), request, control, publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{}, false)
 		if err != nil {
 			publisher.Drop()
 			t.Fatalf("%s: %v", restore.name, err)
@@ -157,7 +157,7 @@ func TestRestoreRefusedByAWaitingHandoffRegistersNothingAndItsReplayRegistersOne
 	gate.BeginDraining()
 	t.Cleanup(gate.ExpireDrainForTest)
 	publisher, publication := async.NewOneshot[async.Result[struct{}]]()
-	_, _, _, err := state.startCreateSessionInner(t.Context(), first, NewLifecycleControl(), publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{})
+	_, _, _, err := state.startCreateSessionInner(t.Context(), first, NewLifecycleControl(), publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{}, false)
 	publisher.Drop()
 	refusal, ok := core.RefusalOf(err)
 	if code, _ := refusal.Code(); !ok || code != core.HandoffRefusalCode {
@@ -174,7 +174,7 @@ func TestRestoreRefusedByAWaitingHandoffRegistersNothingAndItsReplayRegistersOne
 	}
 	publisher, publication = async.NewOneshot[async.Result[struct{}]]()
 	control := NewLifecycleControl()
-	registered, _, _, err := state.startCreateSessionInner(t.Context(), replay, control, publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{})
+	registered, _, _, err := state.startCreateSessionInner(t.Context(), replay, control, publication, createDefaultsHarness, false, nil, core.ContainerSizeOverride{}, false)
 	if err != nil {
 		publisher.Drop()
 		t.Fatal(err)
@@ -201,6 +201,10 @@ func TestRestorePreparationRefusesADirectoryTheCallerCanChange(t *testing.T) {
 	project, workspaceID, _ := restoreFixture(t, func(*core.Config, string) {})
 	missing := filepath.Join(project, "missing")
 	plain := t.TempDir()
+	bare := filepath.Join(t.TempDir(), "bare.git")
+	if output, err := core.RunWithInput(exec.Command("git", "init", "--quiet", "--bare", bare), nil); err != nil || !output.Status.Success() {
+		t.Fatalf("git init --bare: %v %s", err, output.Stderr)
+	}
 	prepare := func(archived, requested *string) (*server.ApiFailure, error) {
 		t.Helper()
 		_, err := wikiRestoreCreateRequest(t.Context(), client.WikiRestoreRequest{
@@ -214,17 +218,30 @@ func TestRestorePreparationRefusesADirectoryTheCallerCanChange(t *testing.T) {
 	for _, refused := range []struct {
 		name                string
 		archived, requested *string
+		otherOwner          bool
 	}{
-		{"no project directory", nil, nil},
-		{"missing project directory", &project, &missing},
-		{"plain directory", &project, &plain},
+		{"no project directory", nil, nil, false},
+		{"missing project directory", &project, &missing, false},
+		{"plain directory", &project, &plain, false},
+		{"bare repository", &project, &bare, false},
+		{"checkout another user owns", &project, nil, true},
 	} {
+		if refused.otherOwner {
+			// Git's own switch for dubious ownership, without the system or
+			// user configuration that could list the checkout in safe.directory.
+			t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+			t.Setenv("GIT_CONFIG_PARAMETERS", "")
+			t.Setenv("GIT_CONFIG_COUNT", "0")
+		}
 		failure, err := prepare(refused.archived, refused.requested)
 		if failure.Status != http.StatusBadRequest || failure.Final || failure.Words.IsZero() {
 			t.Errorf("%s: %v answered %d (final %t, worded %t), want a 400 in the reader's language that can be retried",
 				refused.name, err, failure.Status, failure.Final, !failure.Words.IsZero())
 		}
 	}
+	t.Setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "0")
 	t.Setenv("PATH", t.TempDir())
 	if failure, err := prepare(&project, nil); failure.Status != http.StatusInternalServerError || !strings.Contains(failure.Message, "git") {
 		t.Errorf("checkout without Git: %v answered %d, want a 500 naming its cause", err, failure.Status)

@@ -18,7 +18,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/history"
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -268,18 +267,32 @@ func discoverProject(ctx context.Context, directory, targetID string) (source st
 		if err != nil {
 			return lookup{err: err}
 		}
-		source, stripped, err := core.DiscoverProjectSource(resolved, executor)
+		source, stripped, err := core.DiscoverCheckoutSource(resolved, executor)
 		return lookup{source: source, stripped: stripped, err: err}
 	}).Join(ctx)
 	if err != nil {
 		return "", false, ApiFailureUnavailablef("project lookup failed: %v", err)
 	}
-	if found.err != nil {
+	if found.err == nil {
+		return found.source, found.stripped, nil
+	}
+	// A directory that is missing or is not a repository is refused in the
+	// words a bundle's local source gets, naming the directory as sent.
+	var unavailable core.RepositoryUnavailable
+	if errors.As(found.err, &unavailable) {
+		switch unavailable.(type) {
+		case core.RepositoryUnavailableDirectory:
+			found.err = core.RefusalUnusablef("local repository path %s does not exist", core.RustDebugString(directory)).Wrap(found.err)
+		case core.RepositoryUnavailableNotRepository:
+			found.err = core.RefusalUnusablef("%s is not a Git repository; choose another directory", core.RustDebugString(directory)).Wrap(found.err)
+		}
+	}
+	if refusal, refused := core.RefusalOf(found.err); refused {
 		return "", false, ApiFailureBadRequestf(
 			"Could not discover a project in %s for target %s: %v. Supply a `bundle_id`, or use a bare target to open the directory.",
-			directory, core.RustDebugString(targetID), found.err)
+			directory, core.RustDebugString(targetID), refusal)
 	}
-	return found.source, found.stripped, nil
+	return "", false, fmt.Errorf("discover the project in %s: %w", directory, found.err)
 }
 
 // startSession creates a session, and hands its first prompt to the backend
@@ -463,31 +476,32 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		}
 	}
 	var action ControllerAction = ControllerActionNew{
-		RememberLaunchChoices: false,
-		RememberContainerSize: request.RememberContainerSize,
-		CreateManagedWorktree: request.CreateManagedWorktree,
-		At:                    request.At,
-		Branch:                request.Branch,
-		Base:                  request.Base,
-		NoLaterHistory:        request.NoLaterHistory,
-		Subagents:             request.Subagents,
-		OracleChoice:          request.OracleChoice,
-		Review:                request.Review,
-		NoProjectMemory:       request.NoProjectMemory,
-		NoGithubEvents:        request.NoGithubEvents,
-		NoGithubCredentials:   request.NoGithubCredentials,
-		NotificationsIgnored:  request.NotificationsIgnored,
-		WorkCompleteIgnored:   request.WorkCompleteIgnored,
-		WorkspaceID:           workspaceID,
-		ProfileID:             profileID,
-		BundleID:              bundleID,
-		TargetID:              targetID,
-		ResourceAllocation:    resourceAllocation,
-		ContainerSizeOverride: sizeOverride,
-		Title:                 request.Title,
-		ProjectDirectory:      projectDirectory,
-		AdditionalMounts:      nil,
-		DirtyAck:              nil,
+		GitURLCredentialsRemoved: stripped,
+		RememberLaunchChoices:    false,
+		RememberContainerSize:    request.RememberContainerSize,
+		CreateManagedWorktree:    request.CreateManagedWorktree,
+		At:                       request.At,
+		Branch:                   request.Branch,
+		Base:                     request.Base,
+		NoLaterHistory:           request.NoLaterHistory,
+		Subagents:                request.Subagents,
+		OracleChoice:             request.OracleChoice,
+		Review:                   request.Review,
+		NoProjectMemory:          request.NoProjectMemory,
+		NoGithubEvents:           request.NoGithubEvents,
+		NoGithubCredentials:      request.NoGithubCredentials,
+		NotificationsIgnored:     request.NotificationsIgnored,
+		WorkCompleteIgnored:      request.WorkCompleteIgnored,
+		WorkspaceID:              workspaceID,
+		ProfileID:                profileID,
+		BundleID:                 bundleID,
+		TargetID:                 targetID,
+		ResourceAllocation:       resourceAllocation,
+		ContainerSizeOverride:    sizeOverride,
+		Title:                    request.Title,
+		ProjectDirectory:         projectDirectory,
+		AdditionalMounts:         nil,
+		DirtyAck:                 nil,
 	}
 	if modelSelection != nil {
 		created := action.(ControllerActionNew)
@@ -535,9 +549,6 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		Prompt: request.Prompt,
 	}); err != nil {
 		return nil, ApiFailureFromError(ctx, err)
-	}
-	if stripped {
-		accepted.Notices = append([]l10n.Message{core.GitURLCredentialsRemoved()}, accepted.Notices...)
 	}
 	notice := accepted.NoticeIn(requestLocalizer(ctx))
 	return JSONResponse(http.StatusCreated, StartSessionResponse{SessionID: sessionID, TurnID: nil, Notice: notice}), nil

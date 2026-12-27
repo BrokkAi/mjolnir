@@ -627,7 +627,7 @@ func publishFixtureVerdicts(dashboard *DashboardState) {
 		}
 		verdict := wiretypes.SessionVerdict{
 			RecoveryAvailable:   record.HasResumeSource(dashboard.state.Get().EnvironmentOwners.GetShared(id)),
-			LiveCheckout:        record.HasLiveCheckout(),
+			LiveCheckout:        record.HasLiveCheckout(config),
 			PublishedMirrorAtMs: record.PublishedMirrorAtMs,
 			MoveRetry:           moveRetry,
 			LiveDashboard:       active,

@@ -72,8 +72,8 @@ func SSHConnectivity(ssh *core.SshTarget, executor core.CommandExecutor) SshConn
 // sshReachability is the one owner, for one doctor run, of whether each SSH
 // connection reaches its host (#3240). The access checks ask it, and the
 // first question about a connection runs SSHConnectivity; every later one,
-// from another target on the same connection or from the storage check, gets
-// that answer. Connections are told apart as the capacity planner tells them
+// from another target on the same connection or from a check that would
+// probe through it, gets that answer. Connections are told apart as the capacity planner tells them
 // apart (targets.SSHTargetsEqual) and by the OS their probe is built for, not
 // by target or check.
 type sshReachability struct {
@@ -115,6 +115,49 @@ func (r *sshReachability) reportedUnreachable(ssh core.SshTarget) bool {
 	}
 	_, failed := entry.get(r.executor).(SshConnectivityFailed)
 	return failed
+}
+
+// targetUnreachable is whether target's SSH connection does not reach its
+// host. Every SSH target doctor checks has an access check that reports this
+// answer, so a check that would probe through the connection probes nothing
+// and says so with sshAccessFailedCheck instead (#3245). It asks rather than
+// reading a reported answer, so it holds wherever doctor runs the check.
+func (r *sshReachability) targetUnreachable(target core.TargetTemplate) bool {
+	connection := target.SSHConnection()
+	if connection == nil {
+		return false
+	}
+	ssh := core.SshTargetFromSshConnection(connection)
+	_, failed := r.connectivity(&ssh).(SshConnectivityFailed)
+	return failed
+}
+
+// sshAccessCheckID is the ID of target id's SSH access check.
+func sshAccessCheckID(id string, target core.TargetTemplate) string {
+	var kind string
+	switch target.(type) {
+	case core.TargetTemplateSshBare:
+		kind = "runtime.ssh-bare"
+	case core.TargetTemplateSshPodman:
+		kind = "runtime.ssh-podman"
+	case core.TargetTemplateSshDocker:
+		kind = "runtime.ssh-docker"
+	case core.TargetTemplateSshAppleContainer:
+		kind = "runtime.ssh-apple-container"
+	case core.TargetTemplateSshNitro:
+		kind = "runtime.ssh-nitro"
+	case core.TargetTemplateLocalBare, core.TargetTemplateLocalPodman, core.TargetTemplateLocalDocker,
+		core.TargetTemplateAppleContainer, core.TargetTemplateAwsEc2:
+		panic(fmt.Sprintf("target %s of kind %T has no SSH access check", id, target))
+	}
+	return doctorCheckID(kind, id)
+}
+
+// sshAccessFailedCheck is a check that probed nothing because the SSH access
+// check of its target failed. It is not a pass, and it points to that check
+// rather than repeating its error.
+func sshAccessFailedCheck(checkID, title, accessCheckID string) DoctorCheck {
+	return doctorCheckUnsupported(checkID, title, l10n.F("Not checked because the SSH access check `%s` failed.", accessCheckID))
 }
 
 // find is the entry for ssh, or nil. The caller holds r.lock.

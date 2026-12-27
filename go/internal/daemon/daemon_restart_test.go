@@ -256,6 +256,22 @@ func TestRestartWithoutAWorkerIsRefusedWithWhatToDoInstead(t *testing.T) {
 				Selection:                    core.ContainerUpgradePreview{SessionID: tc.id, Available: true},
 				AcknowledgeWritableLayerLoss: true,
 			})
+			// With nothing to upgrade to, the answer is a final refusal too,
+			// and it comes before anything else about the session is asked.
+			sameImageErr := state.UpgradeContainer(t.Context(), core.ContainerUpgradeRequest{
+				Selection:                    core.ContainerUpgradePreview{SessionID: tc.id},
+				AcknowledgeWritableLayerLoss: true,
+			})
+			if refusal, refused := core.RefusalOf(sameImageErr); !refused || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition ||
+				!strings.Contains(refusal.Message(), "already uses the selected image") {
+				t.Fatalf("upgrade to the same image error = %v, want a final precondition refusal", sameImageErr)
+			}
+			missingAcknowledgmentErr := state.UpgradeContainer(t.Context(), core.ContainerUpgradeRequest{
+				Selection: core.ContainerUpgradePreview{SessionID: tc.id, Available: true},
+			})
+			if refusal, refused := core.RefusalOf(missingAcknowledgmentErr); !refused || refusal.Kind() != core.RefusalKindUnusable {
+				t.Fatalf("upgrade without acknowledgment error = %v, want an unusable-request refusal", missingAcknowledgmentErr)
+			}
 			for operation, err := range map[string]error{"restart": restartErr, "container upgrade": upgradeErr} {
 				refusal, refused := core.RefusalOf(err)
 				if !refused {

@@ -145,14 +145,18 @@ func (s *RelaySnapshot) ConfigInUse(key string) (value string, offered bool) {
 // and set_mode completions, so a mode reported outside the catalogue (legacy
 // session modes, Grok's unadvertised set_mode) would be lost there. before and
 // after are the snapshots around observation. The result restates each mode
-// key the projection would otherwise lose or miss; it restates nothing for a
-// restatement, so callers can journal it right after observation. A mode the
-// fold dropped needs no restatement: the catalogue replacement that dropped it
-// replaced the projection's values too.
+// key the projection would otherwise lose or miss. A mode the fold dropped
+// needs no restatement: the catalogue replacement that dropped it replaced
+// the projection's values too.
+//
+// Callers journal the result right after observation, in the same commit.
+// Readers that apply the journal in pieces rely on two facts to find where
+// such a group ends (RelayRestatementBoundary): an event has at most
+// len(SessionModeKeys) restatements, one per key, right after it; and a mode
+// ConfigurationUpdated, stated or restated, has none of its own.
 func ModeRestatements(before, after *RelaySnapshot, observation RelayObservation) []RelayObservation {
 	var replaced []acpschema.SessionConfigOption
 	catalogue := false
-	var stated *RelayObservationConfigurationUpdated
 	var current *string
 	switch observed := observation.(type) {
 	case RelayObservationSessionConfigured:
@@ -166,7 +170,11 @@ func ModeRestatements(before, after *RelaySnapshot, observation RelayObservation
 			current = &mode
 		}
 	case RelayObservationConfigurationUpdated:
-		stated = &observed
+		if IsSessionModeKey(observed.Key) {
+			// The fold sets the stated key to the stated value and leaves
+			// the other mode key alone.
+			return nil
+		}
 	default:
 	}
 	var restated []RelayObservation
@@ -183,14 +191,47 @@ func ModeRestatements(before, after *RelaySnapshot, observation RelayObservation
 			})
 			needed = index < 0 || replaced[index].Select == nil || string(replaced[index].Select.CurrentValue) != value
 		} else if previous, had := before.Config[key]; !had || previous != value {
-			needed = !(stated != nil && stated.Key == key && stated.Value == value) &&
-				!(current != nil && key == "mode" && *current == value)
+			needed = !(current != nil && key == "mode" && *current == value)
 		}
 		if needed {
 			restated = append(restated, RelayObservationConfigurationUpdated{Key: key, Value: value})
 		}
 	}
 	return restated
+}
+
+// RelayEventFollowsItsPredecessor reports whether event can be a mode
+// restatement (ModeRestatements): a mode ConfigurationUpdated. An event does
+// not say whether the worker stated it or restated it for the event before.
+func RelayEventFollowsItsPredecessor(event *RelayEvent) bool {
+	updated, ok := event.Observation.(RelayObservationConfigurationUpdated)
+	return ok && IsSessionModeKey(updated.Key)
+}
+
+// RelayRestatementBoundary reports whether a reader that applies events in
+// pieces may end a piece just before events[index], or, when index is
+// len(events), after the last event without knowing the next one. A
+// projection that holds an event without the restatements the worker
+// committed with it misstates the mode (#3195). By the two facts
+// ModeRestatements documents, a restatement belongs to the last event before
+// it that is not a mode ConfigurationUpdated, within len(SessionModeKeys)
+// events. So a cut is safe before an event that cannot be a restatement, or
+// after len(SessionModeKeys) mode ConfigurationUpdated events in a row,
+// which end any group. A reader moving a cut to the nearest safe one moves
+// it at most len(SessionModeKeys) events.
+func RelayRestatementBoundary(events []RelayEvent, index int) bool {
+	if index < len(events) && !RelayEventFollowsItsPredecessor(&events[index]) {
+		return true
+	}
+	if index < len(SessionModeKeys) {
+		return false
+	}
+	for back := 1; back <= len(SessionModeKeys); back++ {
+		if !RelayEventFollowsItsPredecessor(&events[index-back]) {
+			return false
+		}
+	}
+	return true
 }
 
 // ApplyNativeAgentEvent folds one native agent event and reports whether it
@@ -392,7 +433,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 	if ClosesAssistantMessage(update) {
 		s.closeUnnamedReplyEscape()
 	}
-	if event.RatingItem != "" {
+	if event.ReplyItem != "" {
 		s.observeMessage(event, ordinal, at)
 	}
 	snapshot := s
@@ -420,12 +461,12 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 	if update.Kind == acpschema.SessionUpdateKindAgentMessageChunk && update.AgentMessageChunk != nil && !event.Quiet {
 		chunk := update.AgentMessageChunk
 		if chunk.Content.Kind == acpschema.ContentBlockKindText && chunk.Content.Text != nil {
-			item := event.RatingItem
+			item := event.ReplyItem
 			if item == "" && chunk.MessageID != nil {
 				item = "agent:" + string(*chunk.MessageID)
 			}
 			var messageID *string
-			if event.RatingItem != "" {
+			if event.ReplyItem != "" {
 				// Keep the raw provider ID for question lookup. For an
 				// unnamed continuation use the original item's identity.
 				id := s.MessageStream.contextID()
@@ -438,11 +479,10 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 			// The history keeps each listed reply's open escape and decides
 			// whether the chunk draws. The relay keeps the last reply's,
 			// which outlives the history's open replies, as the transcript
-			// joins a named reply's fragments across turns. Unrated text
-			// that names no reply is a reply of its own to the relay, whose
-			// escape a tool call or turn start ends, while the history
-			// continues the reply that wrote last; until both name it the
-			// same way (#3147), the relay decides for itself.
+			// joins a named reply's fragments across turns. A chunk without
+			// an item and without a name is one a worker without a
+			// classifier journaled before #3147: the relay decides for
+			// itself, as that worker did.
 			carried := ""
 			if s.ReplyEscapeItem == item {
 				carried = s.ReplyEscape
@@ -461,8 +501,8 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 				s.ReplyEscapeItem = ""
 			}
 			if draws && s.Execution != RelayExecutionStateIdle {
-				if event.RatingItem != "" {
-					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.RatingItem, ordinal, true
+				if event.ReplyItem != "" {
+					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.ReplyItem, ordinal, true
 				} else if chunk.MessageID != nil {
 					if s.LastReplyItemID != item || !s.LastReplyItemKnown {
 						s.LastReplyItemOrdinal = ordinal
@@ -475,12 +515,12 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 		}
 	}
 
-	if event.RatingItem != "" && s.Execution == RelayExecutionStateIdle {
+	if event.ReplyItem != "" && s.Execution == RelayExecutionStateIdle {
 		// Trailing chunks have no later turn-completion event.
 		s.queueMessage()
 	}
 	return oldID != s.LastReplyItemID || oldOrdinal != s.LastReplyItemOrdinal || oldKnown != s.LastReplyItemKnown ||
-		oldEscapeItem != s.ReplyEscapeItem || oldEscape != s.ReplyEscape || event.RatingItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
+		oldEscapeItem != s.ReplyEscapeItem || oldEscape != s.ReplyEscape || event.ReplyItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
 }
 
 // replyChunkDraws says whether a text chunk of a reply draws anything

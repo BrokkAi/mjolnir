@@ -195,3 +195,11 @@ Usage: mj-worker worker push-branch --root <ROOT> --repository <REPOSITORY> --br
 
 For more information, try '--help'.
 exit=2
+=== worker git-status-stops
+error: the following required arguments were not provided:
+  --repository <REPOSITORY>
+
+Usage: mj-worker worker git-status-stops --repository <REPOSITORY>
+
+For more information, try '--help'.
+exit=2

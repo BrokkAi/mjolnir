@@ -965,6 +965,47 @@ describe('move session', () => {
     });
   });
 
+  // Compatible targets come from every configured target, but the snapshot
+  // lists only enabled ones, so a destination can be missing from it.
+  it('names no container settings for a destination the snapshot does not list', async () => {
+    const row = liveRow('s1', { ...SESSION, compatible_resume_targets: ['t2', 'off'] });
+    useSessionStore.getState().applySnapshot(snapshot([row], { meta: {
+      profiles: [viewerProfile('p1')],
+      targets: [viewerTarget('t2')],
+      bundles: [],
+    } }));
+    const selections: MoveSelection[] = [];
+    mockFetch({
+      '/api/v1/moves/prepare': (_url, init) => {
+        const selection = JSON.parse(String(init?.body));
+        selections.push(selection);
+        return jsonResponse({ ...preparation([]), selection });
+      },
+    });
+    render(<MoveView workspaceId="w1" sessionId="s1" />);
+    const target = screen.getByLabelText('Target');
+    fireEvent.change(target, { target: { value: 't2' } });
+    fireEvent.change(screen.getByLabelText('Mount source 1'), { target: { value: '/edited' } });
+    fireEvent.change(screen.getByLabelText('CPU cores'), { target: { value: '3' } });
+    fireEvent.change(target, { target: { value: 'off' } });
+    expect(screen.queryByText('Attached directories')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('CPU cores')).not.toBeInTheDocument();
+    expect(screen.queryByText("Use the destination's default resource sizing")).not.toBeInTheDocument();
+    const prepare = screen.getByRole('button', { name: 'Prepare move' });
+    await waitFor(() => expect(prepare).toBeEnabled());
+    fireEvent.click(prepare);
+    await waitFor(() => expect(selections).toHaveLength(1));
+    expect(selections[0]).toMatchObject({
+      target_template_id: 'off',
+      clear_resource_allocation: false,
+      resource_allocation: null,
+      additional_mounts: null,
+    });
+    expect(screen.getByText('off is not among the enabled targets, so its container size and attached directories cannot be changed here.')).toBeInTheDocument();
+    fireEvent.change(target, { target: { value: 't2' } });
+    expect(screen.getByLabelText('Mount source 1')).toHaveValue('/edited');
+  });
+
   it('lets a standalone orchestrator change its target, size and attached directories', async () => {
     const row = liveRow('s1', { ...SESSION, subagent_parent_id: 'parent', subagent_orchestrator: true });
     useSessionStore.getState().applySnapshot(snapshot([row], { meta: {

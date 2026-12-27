@@ -402,8 +402,10 @@ type ControllerActionTurnControl struct {
 
 // ControllerActionNew creates a session.
 type ControllerActionNew struct {
-	DelegationFallback bool              `json:"-"`
-	ExpectedHarness    *core.HarnessKind `json:"-"`
+	// GitURLCredentialsRemoved records removal during project discovery.
+	GitURLCredentialsRemoved bool              `json:"-"`
+	DelegationFallback       bool              `json:"-"`
+	ExpectedHarness          *core.HarnessKind `json:"-"`
 	// ContainerSizeOverride is the CPU count or memory limit an API caller
 	// named without the other; the default size supplies the rest. Never set
 	// together with ResourceAllocation.
@@ -998,19 +1000,17 @@ type CreateBundleResponse struct {
 }
 
 // BundleFailure is a safe failure class for bundle creation. Detailed
-// controller errors stay in daemon logs; a browser only needs to know whether
-// to fix its source or report a server-side failure.
+// controller errors stay in daemon logs; a browser only needs the refusal
+// that tells it what to change, or to know the server failed.
 //
 //sumtype:decl
 type BundleFailure interface{ isBundleFailure() }
 
-type BundleFailureInvalidSource struct{}
 type BundleFailureRefused struct{ Refusal core.Refusal }
 type BundleFailureController struct{}
 
-func (BundleFailureInvalidSource) isBundleFailure() {}
-func (BundleFailureRefused) isBundleFailure()       {}
-func (BundleFailureController) isBundleFailure()    {}
+func (BundleFailureRefused) isBundleFailure()    {}
+func (BundleFailureController) isBundleFailure() {}
 
 // PreflightResume is what a resume preflight found.
 //

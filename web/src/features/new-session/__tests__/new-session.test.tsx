@@ -126,12 +126,37 @@ afterEach(() => {
 });
 
 describe('new session wizard', () => {
+  // The daemon saves a created bundle under its own ID, with the credentials
+  // removed from its sources, and answers with that project when asked.
+  const SAVED_FRESH = {
+    bundle_id: 'org-repo',
+    name: 'Repo',
+    project: {
+      bundle: {
+        primary_repo: 'repo',
+        repositories: [
+          { id: 'repo', github: 'https://github.com/org/repo.git', destination: 'repo' },
+          { id: 'tools', github: 'https://github.com/org/tools.git', destination: 'tools' },
+        ],
+      },
+      identities: {},
+    },
+  };
+
+  function createBundleRoute(bodies: Record<string, unknown>[], notice?: string) {
+    return (_url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      bodies.push(body);
+      return jsonResponse({ bundle_id: SAVED_FRESH.bundle_id, notice, ...(body.include_project ? { project: SAVED_FRESH } : {}) });
+    };
+  }
+
   it('shows the notice from creating a bundle', async () => {
     const notice = 'Credentials removed';
     mockFetch({
       '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
       '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
-      '/api/v1/bundles': () => jsonResponse({ bundle_id: 'fresh', notice }),
+      '/api/v1/bundles': createBundleRoute([], notice),
       '/api/v1/preflight/new': () => jsonResponse(preflight()),
     });
     render(<NewSessionView workspaceId="w1" />);
@@ -139,6 +164,73 @@ describe('new session wizard', () => {
     fireEvent.change(screen.getByLabelText('Repository source'), { target: { value: 'owner/fresh' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create bundle' }));
     await waitFor(() => expect(useUiStore.getState().toasts.at(-1)?.text).toBe(notice));
+  });
+
+  it('shows a bundle created over a saved project with the source the daemon saved', async () => {
+    // The daemon keeps the project ID b1 and replaces its source.
+    const saved = {
+      bundle_id: 'b1',
+      name: 'App',
+      project: {
+        bundle: { primary_repo: 'app', repositories: [{ id: 'app', github: 'git@github.com:owner/app.git', destination: '.' }] },
+        identities: {},
+      },
+    };
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
+      '/api/v1/bundles': () => jsonResponse({ bundle_id: 'b1', project: saved }),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: '+ Create bundle from repository' }));
+    fireEvent.change(screen.getByLabelText('Repository source'), { target: { value: 'git@github.com:owner/app.git' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create bundle' }));
+    const list = screen.getByRole('listbox', { name: 'Project bundles' });
+    await waitFor(() => expect(within(list).getByRole('option', { selected: true })).toHaveTextContent('App b1 · git@github.com:owner/app.git'));
+    expect(within(list).getAllByRole('option')).toHaveLength(1);
+  });
+
+  it('shows a created bundle as the daemon saved it, never the typed credentials', async () => {
+    // A catalog retry that started before the bundle was created reads the
+    // catalog without it and answers last, after a delete failed.
+    const bodies: Record<string, unknown>[] = [];
+    let releaseStale: (response: Response) => void = () => {};
+    const stale = new Promise<Response>(resolve => { releaseStale = resolve; });
+    const catalogs = [
+      () => jsonResponse({ ...PROJECT_CATALOG, status: { state: 'failed', errors: ['Catalog scan failed'] } }),
+      () => stale,
+    ];
+    let catalogReads = 0;
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
+      '/api/v1/projects': () => catalogs[catalogReads++](),
+      '/api/v1/bundles': createBundleRoute(bodies),
+      '/api/v1/bundles/b1': () => jsonResponse({ error: 'Bundle b1 is in use' }, { status: 409 }),
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry project catalog' }));
+    fireEvent.click(screen.getByRole('button', { name: '+ Create bundle from repository' }));
+    fireEvent.change(screen.getByLabelText('Repository source'), {
+      target: { value: 'org/repo\nhttps://user:secret@github.com/org/tools.git' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Create bundle' }));
+    const list = screen.getByRole('listbox', { name: 'Project bundles' });
+    await waitFor(() => expect(within(list).getByRole('option', { selected: true })).toHaveTextContent('org-repo'));
+    expect(screen.getByLabelText('Repository source')).toHaveValue('');
+    fireEvent.click(within(list).getByRole('option', { name: /b1/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete bundle b1' }));
+    expect(await screen.findByText('Bundle b1 is in use')).toBeInTheDocument();
+    releaseStale(jsonResponse(PROJECT_CATALOG));
+    await waitFor(() => expect(screen.queryByText('Catalog scan failed')).not.toBeInTheDocument());
+    expect(catalogReads).toBe(2);
+    expect(bodies).toEqual([{ sources: ['org/repo', 'https://user:secret@github.com/org/tools.git'], include_project: true }]);
+    expect(within(list).getByRole('option', { name: /org-repo/ })).toHaveTextContent(
+      'Repo org-repo · https://github.com/org/repo.git · https://github.com/org/tools.git',
+    );
+    expect(screen.getByText('Bundle b1 is in use')).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('secret');
   });
 
   it('orders and filters bundles and resolves provider auto for the current target', async () => {

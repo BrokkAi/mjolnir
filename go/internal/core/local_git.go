@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -18,7 +17,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode"
 	"unicode/utf8"
 
@@ -345,6 +343,30 @@ func ReadGitRepositoryAbsence(status int, stderr []byte) GitRepositoryAbsence {
 	return GitRepositoryNotAbsent
 }
 
+// gitCheckoutRefusal is the refusal for a Git failure that the caller fixes
+// by choosing another directory or changing Git's settings: the directory has
+// no checkout because it is a bare repository or inside a Git directory, or
+// Git will not use the repository because of who owns it. The words name no
+// path, which may be one the requester never gave (an expanded ~); Git's
+// diagnostic stays on the cause. Like ReadGitRepositoryAbsence it reads every
+// line, because a remote shell may print lines of its own before Git's.
+func gitCheckoutRefusal(status int, stderr []byte) (Refusal, bool) {
+	if status != 128 {
+		return Refusal{}, false
+	}
+	for line := range bytes.Lines(stderr) {
+		switch {
+		// The second wording is Git's with safe.bareRepository=explicit.
+		case bytes.HasPrefix(line, []byte("fatal: this operation must be run in a work tree")),
+			bytes.HasPrefix(line, []byte("fatal: cannot use bare repository ")):
+			return RefusalUnusablef("the directory is a bare Git repository or a Git directory, not a checkout; choose the directory of a checkout"), true
+		case bytes.HasPrefix(line, []byte("fatal: detected dubious ownership in repository")):
+			return RefusalUnusablef("Git will not use this repository because of who owns it (dubious ownership); choose a checkout you own, or add its repository to Git's safe.directory setting"), true
+		}
+	}
+	return Refusal{}, false
+}
+
 // UnusableGitDirectoryError names a .git entry Git skipped during discovery.
 type UnusableGitDirectoryError struct{ Path string }
 
@@ -425,7 +447,7 @@ var nearestGitEntry = func(directory, mountPoint string) (string, error) {
 		if err == nil {
 			return entry, nil
 		}
-		if !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		if !PathAbsent(err) {
 			return "", err
 		}
 		parent := filepath.Dir(dir)
@@ -499,7 +521,7 @@ func CanonicalRepository(path string) (string, error) {
 	if !output.Status.Success() {
 		info, err := os.Stat(path)
 		switch {
-		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR):
+		case PathAbsent(err):
 			return "", RepositoryUnavailableDirectory{Path: path}
 		case err != nil:
 			return "", fmt.Errorf("inspect %s after Git failed: %w", path, err)
@@ -851,14 +873,14 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		return nil, err
 	}
 	if !containsString(remotes, remote) {
-		return nil, fmt.Errorf("default branch %s tracks missing Git remote %s", debugString(defaultBranch), debugString(remote))
+		return nil, missingRemote(setting, remote)
 	}
 	url, err := remoteURL(path, remote, false, executor)
 	if err != nil {
 		return nil, err
 	}
 	if err := ValidateNetworkURL(url); err != nil {
-		return nil, fmt.Errorf("default branch needs a network repository remote: %w", err)
+		return nil, nonNetworkFetchURL(remote, url, err)
 	}
 	return &url, nil
 }
@@ -965,7 +987,7 @@ func localCheckoutSource(repository *ProjectRepository, executor CommandExecutor
 	}
 	path := *repository.Local
 	info, err := os.Stat(path)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+	if err != nil && !PathAbsent(err) {
 		return ResolvedGitSource{}, fmt.Errorf("repository %s: %w", debugString(repository.ID), err)
 	}
 	if err != nil || !info.IsDir() {
@@ -1032,8 +1054,11 @@ const noNetworkRemote = "the project's Git repository has no remote; SSH and con
 // DiscoverProjectSource reads the fetch URL for a project discovered from a
 // checkout. Ordinary local-backed projects keep their independent branch and
 // push routing. stripped reports that credentials were removed from the URL.
+// A checkout whose remotes name no network repository is refused; a failure
+// to read them is not.
 func DiscoverProjectSource(path string, executor CommandExecutor) (source string, stripped bool, err error) {
-	url, originErr := remoteURL(path, "origin", false, executor)
+	remote := "origin"
+	url, originErr := remoteURL(path, remote, false, executor)
 	if originErr != nil {
 		listed, err := gitOutput(path, []string{"remote"}, executor, "list Git remotes")
 		if err != nil {
@@ -1045,19 +1070,43 @@ func DiscoverProjectSource(path string, executor CommandExecutor) (source string
 		}
 		switch {
 		case len(remotes) == 0:
-			return "", false, errors.New(noNetworkRemote)
+			return "", false, RefusalUnusablef(noNetworkRemote)
 		case containsString(remotes, "origin"):
 			return "", false, originErr
 		case len(remotes) == 1:
-			url, err = remoteURL(path, remotes[0], false, executor)
+			remote = remotes[0]
+			url, err = remoteURL(path, remote, false, executor)
 			if err != nil {
 				return "", false, err
 			}
 		default:
-			return "", false, errors.New("multiple Git remotes and no origin; select a project by URL")
+			return "", false, RefusalUnusablef("the repository has multiple Git remotes and none is named origin; name one origin or select the project by its URL")
 		}
 	}
-	return ProjectSource(url, ShorthandRejected)
+	accepted, stripped, err := ProjectSource(url, ShorthandRejected)
+	if err != nil {
+		return "", false, nonNetworkFetchURL(remote, url, err)
+	}
+	return accepted, stripped, nil
+}
+
+// DiscoverCheckoutSource is DiscoverProjectSource for a directory on this
+// computer that must be a checkout. The directory is read the way a bundle's
+// local source is, so a missing directory, a folder that is not a repository,
+// and one Git refuses for a reason the caller can fix keep their types.
+func DiscoverCheckoutSource(path string, executor CommandExecutor) (source string, stripped bool, err error) {
+	roots, err := resolveDirectoryRoots(path, nil, executor)
+	if err != nil {
+		return "", false, err
+	}
+	return DiscoverProjectSource(roots.checkoutRoot, executor)
+}
+
+// nonNetworkFetchURL refuses a remote whose fetch URL is not a network URL.
+// It names the settings Git takes the URL from, never the URL.
+func nonNetworkFetchURL(remote, url string, err error) error {
+	detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(url), debugString(remote), err)
+	return RefusalUnusablef("The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.", remote, remote).Wrap(detail)
 }
 
 func defaultFetchRemote(remotes []string) (string, error) {
@@ -1208,8 +1257,7 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 	// they identify a push URL by its place in Git's own list. Their commands
 	// hold no remote name, so they need no shell quoting.
 	if err := ValidateNetworkURL(fetchURL); err != nil {
-		detail := fmt.Errorf("fetch URL %s for Git remote %s: %w", DisplayURL(fetchURL), debugString(fetchRemote), err)
-		return ResolvedGitSource{}, RefusalUnusablef("The URL of Git remote %s is not a network URL (https://, ssh://, git:// or user@host:path). Git fetches from the first value of remote.%s.url, which a url.<base>.insteadOf rule can rewrite. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL.", fetchRemote, fetchRemote).Wrap(detail)
+		return ResolvedGitSource{}, nonNetworkFetchURL(fetchRemote, fetchURL, err)
 	}
 	for index, pushURL := range pushURLs {
 		if err := ValidateNetworkURL(pushURL); err != nil {
@@ -1220,7 +1268,9 @@ func remoteNetworkSource(path, fetchRemote, pushRemote string, executor CommandE
 			return ResolvedGitSource{}, RefusalUnusablef("Push URL %d of the %d push URLs of Git remote %s is not a network URL. Git takes push URLs from remote.%s.pushurl, or from remote.%s.url when there are none, and url.<base>.insteadOf and url.<base>.pushInsteadOf rules can rewrite them. `git remote -v` shows the URLs Git uses, and `git config --show-origin --get-regexp url` lists these settings and the file that sets each one. Change the one that gives this URL and keep the others, or choose another push remote.", index+1, len(pushURLs), pushRemote, pushRemote, pushRemote).Wrap(detail)
 		}
 	}
-	return ResolvedGitSource{Network: resolvedNetworkSource(fetchURL, pushURLs), Checkout: path, Remote: fetchRemote}, nil
+	source := resolvedNetworkSource(fetchURL, pushURLs)
+	source.Checkout, source.Remote = path, fetchRemote
+	return source, nil
 }
 
 func gitCommand(path string, args []string) CommandSpec {
@@ -1517,9 +1567,6 @@ func remoteURL(path string, remote string, push bool, executor CommandExecutor) 
 	if err != nil {
 		return "", err
 	}
-	if len(urls) == 0 {
-		return "", fmt.Errorf("Git remote %s has no configured URL", debugString(remote))
-	}
 	return urls[0], nil
 }
 
@@ -1534,10 +1581,14 @@ func remoteURLs(path string, remote string, push bool, executor CommandExecutor)
 	if err != nil {
 		return nil, err
 	}
-	urls, err := parseLines(output.Stdout, kind)
+	text, err := decodeUTF8(output.Stdout, "decode "+kind)
 	if err != nil {
 		return nil, err
 	}
+	// Git prints each URL as it is set, even an empty one or one holding a
+	// space, and fetches and pushes with it unchanged. The network URL
+	// checks refuse such a URL in words the caller can act on.
+	urls := rustLines(text)
 	if len(urls) == 0 {
 		return nil, fmt.Errorf("Git remote %s has no %s URL", debugString(remote), role)
 	}

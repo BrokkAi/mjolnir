@@ -3327,7 +3327,8 @@
     },
     "%s is not a Git repository; choose another directory": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/controller/controller.go",
+        "internal/server/server_api_sessions.go"
       ]
     },
     "%s is not a GitHub account or organization name. Write the repository as name or owner/name.": {
@@ -4448,6 +4449,11 @@
         "internal/tui/dialogs_render.go"
       ]
     },
+    "A container upgrade needs your acknowledgment that state in the container's writable layer may be lost.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "A directory project without a committed Git checkout cannot move to an isolated target.": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -5119,6 +5125,11 @@
     "An image upload was interrupted. Re-paste the failed attachment to retry.": {
       "in": [
         "internal/chat/chat_input_state.go"
+      ]
+    },
+    "Another Restart or upgrade already owns this environment.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
       ]
     },
     "Another operation on this workspace is in progress. Wait for it to finish, then delete the workspace.": {
@@ -6433,9 +6444,9 @@
         "internal/controller/controller_lifecycle.go"
       ]
     },
-    "Cleanup of this session has begun, so its container upgrade cannot be retried. Finish removing the session with `mj destroy --session %s`.": {
+    "Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.": {
       "in": [
-        "internal/daemon/daemon_container_upgrade.go"
+        "internal/core/state.go"
       ]
     },
     "Clear a configured GPU index to allow automatic WebGPU selection. DirectML uses the default adapter. Takes effect when the background server next starts.": {
@@ -7405,6 +7416,11 @@
     "Could not load native agent history: %v": {
       "in": [
         "internal/tui/native_agents.go"
+      ]
+    },
+    "Could not load remembered directories: %s. Select Save to try again.": {
+      "in": [
+        "internal/tui/dialogs_container.go"
       ]
     },
     "Could not load the matching passages: %s": {
@@ -10079,6 +10095,11 @@
         "internal/cli/dashboard_io.go"
       ]
     },
+    "Git will not use this repository because of who owns it (dubious ownership); choose a checkout you own, or add its repository to Git's safe.directory setting": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "GitHub CLI (gh) could not run. Check its installation and the network connection, then retry.": {
       "in": [
         "internal/mjimport/project_picker.go"
@@ -10673,6 +10694,11 @@
       ]
     },
     "Imported %s as Mjolnir session %s (bundle %s)": {
+      "in": [
+        "internal/cli/import.go"
+      ]
+    },
+    "Imported %s session %s, but could not open it: %s. Open it from Sessions.": {
       "in": [
         "internal/cli/import.go"
       ]
@@ -11454,6 +11480,11 @@
     "Loading projects…": {
       "in": [
         "internal/tui/wizards_projects.go"
+      ]
+    },
+    "Loading remembered directories…": {
+      "in": [
+        "internal/tui/dialogs_container.go"
       ]
     },
     "Loading review models…": {
@@ -13184,6 +13215,16 @@
         "internal/client/settings_machine_check.go"
       ]
     },
+    "Not checked because the SSH access check `%s` failed.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Not checked because the SSH access check failed for every target on this host: %s.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Not checked: %s": {
       "in": [
         "internal/setup/doctor_catalog.go"
@@ -13395,6 +13436,11 @@
     "One or more settings to stage, each as PATH=VALUE": {
       "in": [
         "internal/cli/ui_command.go"
+      ]
+    },
+    "Only active sessions can move. Run `mj resume` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session.": {
+      "in": [
+        "internal/controller/controller_move_session_prepare.go"
       ]
     },
     "Only entries of a list can be removed.": {
@@ -13629,6 +13675,11 @@
     "Opening New session finds what it can run; Detect runtimes checks now.": {
       "in": [
         "internal/tui/setup_results.go"
+      ]
+    },
+    "Opening imported session…": {
+      "in": [
+        "internal/cli/dashboard_drains.go"
       ]
     },
     "Opening session": {
@@ -15688,7 +15739,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.": {
+    "Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, or choose a local bare target.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -16058,6 +16109,11 @@
     "Resuming between Windows and another operating system is not supported because checkout and harness state compatibility has not been proven (#1957). Resume on the original target instead.": {
       "in": [
         "internal/controller/controller.go"
+      ]
+    },
+    "Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s, but could not open it: %s. Open it from Sessions. Unchecked repositories: %s.": {
+      "in": [
+        "internal/cli/import.go"
       ]
     },
     "Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s; unchecked repositories: %s.": {
@@ -16782,7 +16838,6 @@
     },
     "Saving imported session…": {
       "in": [
-        "internal/cli/dashboard_drains.go",
         "internal/cli/import_dashboard.go"
       ]
     },
@@ -19355,7 +19410,7 @@
         "internal/client/settings_schema.go"
       ]
     },
-    "The archived origin is not a network Git URL. Resume this session on its original target.": {
+    "The archived origin is not a network Git URL, so this session's checkout cannot move to another target.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -19418,6 +19473,7 @@
     },
     "The container already uses the selected image.": {
       "in": [
+        "internal/daemon/daemon_container_upgrade.go",
         "internal/tui/dialogs.go"
       ]
     },
@@ -19456,14 +19512,30 @@
         "internal/cli/main.go"
       ]
     },
+    "The container or image selection changed since you confirmed it. Refresh the upgrade preview.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container or its settings changed since you confirmed them. Review the settings again.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
     "The container settings of %s were not saved: they need the container recreated. Choose Container settings again.": {
       "in": [
         "internal/tui/dialogs.go"
       ]
     },
-    "The container upgrade changed while this request waited. Retry the upgrade.": {
+    "The container settings or their preservation check changed since you confirmed them. Review the settings again.": {
       "in": [
         "internal/daemon/daemon_container_upgrade.go"
+      ]
+    },
+    "The container upgrade changed while this request waited. Retry the upgrade.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go",
+        "internal/daemon/daemon_restart.go"
       ]
     },
     "The container upgrade of %s needs your confirmation. Choose Upgrade container again.": {
@@ -19554,16 +19626,6 @@
     "The dashboard remains responsive while the import runs.": {
       "in": [
         "internal/tui/dialogs_render.go"
-      ]
-    },
-    "The deleted worktree at %s had submodules. Their Git repositories are still in %s and can hold unpushed commits or stashes. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s and run `git worktree remove %s`, then resume again.": {
-      "in": [
-        "internal/controller/controller_worktree.go"
-      ]
-    },
-    "The deleted worktree at %s had submodules. Their Git repositories are still in %s on %s and can hold unpushed commits or stashes. To open one, run Git on that host with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s there and run `git worktree remove %s`, then resume again.": {
-      "in": [
-        "internal/controller/controller_worktree.go"
       ]
     },
     "The directory cannot be read. Check its permissions or choose another directory.": {
@@ -19928,7 +19990,7 @@
         "internal/core/local_git.go"
       ]
     },
-    "The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.": {
+    "The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -20254,16 +20316,6 @@
         "internal/cli/dashboard_io.go"
       ]
     },
-    "The worktree at %s is missing, but it is locked in Git. Go to %s and run `git worktree unlock %s`, then resume again.": {
-      "in": [
-        "internal/controller/controller_worktree.go"
-      ]
-    },
-    "The worktree at %s is missing, but it is locked in Git. On %s, go to %s and run `git worktree unlock %s`, then resume again.": {
-      "in": [
-        "internal/controller/controller_worktree.go"
-      ]
-    },
     "Theme": {
       "in": [
         "internal/client/settings_schema.go"
@@ -20569,9 +20621,8 @@
         "internal/sessionruntime/worker_client_reviewer.go"
       ]
     },
-    "This raw session has no Git origin remote and can only be resumed on its original target.": {
+    "This raw session has no Git origin remote, so its checkout cannot move to another target.": {
       "in": [
-        "internal/controller/controller_resume_session.go",
         "internal/controller/controller_worktree.go"
       ]
     },
@@ -20639,6 +20690,11 @@
     "This session is active; press Enter to open it.": {
       "in": [
         "internal/tui/wizards_dashboard_begin.go"
+      ]
+    },
+    "This session is moving. Change its container settings after the Move finishes.": {
+      "in": [
+        "internal/daemon/daemon_container_upgrade.go"
       ]
     },
     "This session is no longer available.": {
@@ -20771,6 +20827,11 @@
         "internal/controller/controller_resume_repair.go"
       ]
     },
+    "This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.": {
+      "in": [
+        "internal/daemon/daemon_lifecycle.go"
+      ]
+    },
     "This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.": {
       "in": [
         "internal/controller/controller_worktree.go"
@@ -20807,6 +20868,26 @@
       ]
     },
     "This session's working directory is missing or is no longer a Git repository. Restore it": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session's worktree is missing, but Git still has it locked. In the repository the worktree was created from, run `git worktree unlock %s`. Run `%s` on the computer that runs Mjolnir to see which repository that is.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session's worktree is missing, but Git still has it locked. On %s, in the repository the worktree was created from, run `git worktree unlock %s`. Run `%s` on the computer that runs Mjolnir to see which repository that is.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. In the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository. Run `%s` on the computer that runs Mjolnir to see which repository that is.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. On %s, in the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git there with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository. Run `%s` on the computer that runs Mjolnir to see which repository that is.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -22963,6 +23044,11 @@
         "internal/core/move_workspace.go"
       ]
     },
+    "at least one repository source is required": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "at most 32 attached directories are allowed": {
       "in": [
         "internal/server/server_validation.go"
@@ -24299,6 +24385,11 @@
         "internal/cli/api_commands.go"
       ]
     },
+    "duplicate repository source %s": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "duplicate usage parameter %s": {
       "in": [
         "internal/server/server_api_turns.go"
@@ -24770,8 +24861,7 @@
     },
     "imported session disappeared": {
       "in": [
-        "internal/cli/dashboard_io_spawn.go",
-        "internal/cli/import_dashboard.go"
+        "internal/cli/dashboard_io_spawn.go"
       ]
     },
     "in %.1fs": {
@@ -25304,7 +25394,8 @@
     },
     "local repository path %s does not exist": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/controller/controller.go",
+        "internal/server/server_api_sessions.go"
       ]
     },
     "lock daemon exit waiter: %w": {
@@ -26878,6 +26969,7 @@
     },
     "profile %s is unavailable: %s": {
       "in": [
+        "internal/controller/controller_move_session_prepare.go",
         "internal/server/server_api_subagents.go"
       ]
     },
@@ -27934,11 +28026,6 @@
       ]
     },
     "saving draft for %s": {
-      "in": [
-        "internal/cli/dashboard_io_spawn.go"
-      ]
-    },
-    "saving imported session": {
       "in": [
         "internal/cli/dashboard_io_spawn.go"
       ]
@@ -29363,6 +29450,11 @@
         "internal/core/state.go"
       ]
     },
+    "the directory is a bare Git repository or a Git directory, not a checkout; choose the directory of a checkout": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "the downloaded %s does not match the checksum in the release; it was not installed": {
       "in": [
         "internal/cli/app_command.go"
@@ -29513,7 +29605,7 @@
         "internal/server/server_api_sessions.go"
       ]
     },
-    "the provider refused this login (not a task error); it stays unavailable until repaired with `%s`, then spawn again": {
+    "the provider refused this login; run `%s` to sign in again": {
       "in": [
         "internal/core/subagent.go"
       ]
@@ -29526,6 +29618,11 @@
     "the release's update manifest has no checksum for %s": {
       "in": [
         "internal/cli/app_command.go"
+      ]
+    },
+    "the repository has multiple Git remotes and none is named origin; name one origin or select the project by its URL": {
+      "in": [
+        "internal/core/local_git.go"
       ]
     },
     "the request body is larger than this request accepts (%d bytes)": {
@@ -30126,7 +30223,7 @@
         "internal/controller/controller_checkpoint_export.go"
       ]
     },
-    "this session's checkpoint has no Git origin to rebuild its work from: the raw checkout stayed in place on its original target, so resume the session there and export from it": {
+    "this session's checkpoint has no Git origin to rebuild its work from, so its work can be exported only from the session's own checkout; if that checkout still exists, resume the session and export from there": {
       "in": [
         "internal/controller/controller_checkpoint_export.go"
       ]
@@ -30689,8 +30786,7 @@
     },
     "use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host": {
       "in": [
-        "internal/controller/controller.go",
-        "internal/server/server_handlers.go"
+        "internal/controller/controller.go"
       ]
     },
     "v1 resource; profile and bundle unknown": {

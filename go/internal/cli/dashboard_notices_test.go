@@ -11,7 +11,9 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +27,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/daemonfeed"
+	"github.com/BrokkAi/mjolnir/go/internal/server"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/tui"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -293,7 +296,8 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 		d.SetSessionVerdicts(verdicts)
 		d.FocusSessions()
 		d.SelectActiveSession("session-1")
-		d.DispatchCommand(tui.CommandIdContainerSettings)
+		load := d.DispatchCommand(tui.CommandIdContainerSettings).(tui.DashboardActionLoadContainerHistory)
+		d.ContainerHistoryLoaded(load.LoadID, core.NewSnapshotMap[string, []string](), nil)
 		action := d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter})
 		if save, ok := action.(tui.DashboardActionSaveContainerSettings); !ok || save.SaveID != 1 {
 			t.Fatalf("the editor saved %#v", action)
@@ -351,6 +355,9 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 		want string
 		// closes is whether the answer closes what is open.
 		closes bool
+		// reread is whether the answer starts a read of the stored metadata
+		// that reports the change when it ends.
+		reread bool
 	}{
 		{name: "container upgrade, confirmation", action: tui.DashboardActionPreviewContainerUpgrade{SessionID: "session-1"}, answer: upgradeAnswer},
 		{name: "container upgrade, normal restart", action: tui.DashboardActionPreviewContainerUpgrade{SessionID: "session-1"}, answer: asReported},
@@ -370,7 +377,7 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 				answer.err = nil
 				return answer
 			},
-			want: "Container settings saved for session-; applies when it is next recreated.", closes: true,
+			want: "Container settings saved for session-; applies when it is next recreated.", closes: true, reread: true,
 		},
 		{
 			// The editor reports the failure itself.
@@ -480,6 +487,13 @@ func TestAnEndedOperationTakesDownOnlyItsOwnProgress(t *testing.T) {
 					}
 				}
 				c.applyDashboardIoUpdate(test.answer(update))
+				if test.reread {
+					read, ok := c.dashboardIoTx.Recv(ctx)
+					if _, isRead := read.(dashboardIoUpdateContainerSettingsReloaded); !ok || !isRead {
+						t.Fatalf("the answer started no metadata read: %#v", read)
+					}
+					c.applyDashboardIoUpdate(read)
+				}
 				if notice, _ := c.dashboard.Notice(); notice != want {
 					t.Errorf("after the answer: notice %q, want %q", notice, want)
 				}
@@ -1367,4 +1381,137 @@ func TestADaemonPresenceReportedBeforeTheDashboardLoopWakesItOnce(t *testing.T) 
 		c.followDaemonPresence(reader)
 		requireNotice(t, c.dashboard, daemonUnavailableNotice)
 	})
+}
+
+// daemonAnswer is the error ask gets from a daemon that answers every request
+// with answer: the daemon's own failure encoding read by the HTTP client, as
+// the dashboard receives it.
+func daemonAnswer(t *testing.T, answer *server.Response, ask func(api *client.HttpDaemonClient) error) error {
+	t.Helper()
+	daemon := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		answer.Send(w)
+	}))
+	defer daemon.Close()
+	api, err := client.NewHttpDaemonClient(daemon.URL, "refusal-test")
+	check(t, err)
+	answered := ask(api)
+	if answered == nil {
+		t.Fatal("the daemon's failure reached the client as a success")
+	}
+	return answered
+}
+
+// The dashboard shows a daemon's refusal of a check as the daemon wrote it,
+// without its HTTP status, and puts its "Could not check …" text only in
+// front of a check that failed or was not answered.
+func TestACheckTheDaemonRefusedIsShownAsTheDaemonWroteIt(t *testing.T) {
+	refusal := core.RefusalPreconditionf(
+		"Resume repairs the existing environment. Resume with profile %s on target %s, then use Move to change them.",
+		"claude", "podman",
+	).Final()
+	unconfirmed := client.DeliveryUnconfirmedCode
+	encoded := func(err error) *server.Response { return server.ErrorResponse(t.Context(), err) }
+	launch := tui.DashboardActionResumeSession{SessionID: "session-1", ProfileID: "codex", TargetTemplateID: "ssh"}
+	resume := func(api *client.HttpDaemonClient) error {
+		_, err := api.ResumeRepositoryPreflight(t.Context(), client.ResumeRepositoryPreflightRequest{SessionID: launch.SessionID, ProfileID: &launch.ProfileID, TargetID: launch.TargetTemplateID})
+		return err
+	}
+	for _, test := range []struct {
+		name    string
+		answer  *server.Response
+		refused string
+	}{
+		{name: "refused", answer: encoded(refusal), refused: refusal.Error()},
+		{name: "refused, with context", answer: encoded(fmt.Errorf("resume preflight: %w", refusal)), refused: refusal.Error()},
+		{name: "unusable request", answer: encoded(core.RefusalUnusable("unknown target `ssh`")), refused: "unknown target `ssh`"},
+		{name: "refused without words", answer: server.NewApiFailure(http.StatusConflict, "").IntoResponse(), refused: "HTTP 409 Conflict:"},
+		{name: "check failed", answer: encoded(errors.New("git ls-remote exited with status 128"))},
+		{name: "delivery unconfirmed", answer: server.NewApiFailure(http.StatusConflict, "the daemon could not confirm delivery").WithCode(&unconfirmed).IntoResponse()},
+		{name: "daemon handoff", answer: server.ApiFailureHandoff().IntoResponse()},
+	} {
+		t.Run("resume/"+test.name, func(t *testing.T) {
+			answered := daemonAnswer(t, test.answer, resume)
+			c := noticeOperations()
+			c.dashboard.BeginGo(tui.GoMode{}, true, nil)
+			c.applyDashboardIoUpdate(dashboardIoUpdateResumeRepositoryPreflight{
+				generation: c.dashboard.SessionPreflightGeneration(), launch: launch, err: answered,
+			})
+			want := test.refused
+			if want == "" {
+				want = "Could not check checkpoint repositories: " + answered.Error()
+			}
+			if notice, _ := c.dashboard.Notice(); notice != want {
+				t.Errorf("daemon answer %q: notice %q, want %q", answered.Error(), notice, want)
+			}
+		})
+	}
+
+	suspend := func(api *client.HttpDaemonClient) error {
+		_, err := api.SuspendPreflight(t.Context(), "session-1", client.SuspendPreflightRequest{})
+		return err
+	}
+	windows := core.RefusalPreconditionf("Orchestrators with their own placement are not yet supported on Windows targets (#1791)")
+	for _, test := range []struct {
+		name    string
+		answer  *server.Response
+		refused string
+	}{
+		{name: "refused", answer: encoded(windows), refused: windows.Error()},
+		{name: "check failed", answer: encoded(errors.New("worker did not answer"))},
+	} {
+		t.Run("suspend/"+test.name, func(t *testing.T) {
+			answered := daemonAnswer(t, test.answer, suspend)
+			c := noticeOperations()
+			verdicts := core.NewSnapshotMap[string, wiretypes.SessionVerdict]()
+			verdicts.Insert("session-1", wiretypes.SessionVerdict{Stop: wiretypes.SessionOfferReady})
+			c.dashboard.SetSessionVerdicts(verdicts)
+			c.dashboard.FocusSessions()
+			c.dashboard.SelectActiveSession("session-1")
+			asked, ok := c.dashboard.DispatchCommand(tui.CommandIdSuspendSession).(tui.DashboardActionSuspendPreflight)
+			if !ok {
+				t.Fatal("Suspend did not ask for its preflight")
+			}
+			c.applyDashboardIoUpdate(dashboardIoUpdateSuspendPreflight{sessionID: asked.SessionID, requestID: asked.RequestID, err: answered})
+			want := test.refused
+			if want == "" {
+				want = "Could not check workspace for " + c.sessionNoticeName("session-1") + ": " + answered.Error()
+			}
+			if notice, _ := c.dashboard.Notice(); notice != want {
+				t.Errorf("daemon answer %q: notice %q, want %q", answered.Error(), notice, want)
+			}
+		})
+	}
+
+	origin := func(api *client.HttpDaemonClient) error {
+		_, err := api.ReplaceResumeRepositoryOrigin(t.Context(), "session-1", "project", "/work/project")
+		return err
+	}
+	remotes := core.RefusalPreconditionf("Add a network remote first.")
+	for _, test := range []struct {
+		name   string
+		answer *server.Response
+		want   string
+	}{
+		{name: "refused", answer: encoded(remotes), want: remotes.Error()},
+		{name: "check failed", answer: encoded(errors.New("git fetch failed")), want: "HTTP 500 Internal Server Error: git fetch failed"},
+	} {
+		t.Run("replace origin/"+test.name, func(t *testing.T) {
+			answered := daemonAnswer(t, test.answer, origin)
+			c := noticeOperations()
+			c.dashboard.ShowRepositoryOriginDialog("session-1", "project", "abc", "old", "new", launch)
+			repository := "project"
+			c.applyDashboardIoUpdate(dashboardIoUpdateResumeRepositoryPreflight{
+				generation: c.dashboard.SessionPreflightGeneration(), launch: launch, submittedRepositoryID: &repository, err: answered,
+			})
+			terminal := newDashboardTerminal(200, 50)
+			terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, c.dashboard, nil, nil, false) })
+			drawn := strings.Join(terminal.rows(), "\n")
+			if !strings.Contains(drawn, test.want) {
+				t.Errorf("daemon answer %q: the dialog does not show %q:\n%s", answered.Error(), test.want, drawn)
+			}
+			if test.want == remotes.Error() && strings.Contains(drawn, "HTTP 409") {
+				t.Errorf("the dialog shows the refusal's HTTP status:\n%s", drawn)
+			}
+		})
+	}
 }

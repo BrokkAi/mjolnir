@@ -169,7 +169,7 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	state("targets: Page Down moves the selection while no text fits", targets, 60, 8)
 
 	container := dashboardWithContainerSession()
-	container.beginContainerEdit()
+	openLoadedContainerEditor(container)
 	editor := containerEditor(t, container)
 	editor.source.SetValue("~/cache")
 	editor.form.Focus(ContainerEditFocusSource)
@@ -223,7 +223,7 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	state("container: no access list without its field", container, 60, 15)
 
 	container = dashboardWithContainerSession()
-	container.beginContainerEdit()
+	openLoadedContainerEditor(container)
 	editor = containerEditor(t, container)
 	for _, name := range []string{"b", "c"} {
 		editor.mounts = append(editor.mounts, core.AdditionalMount{Source: "/srv/" + name, Destination: "/mnt/" + name})
@@ -247,7 +247,7 @@ func TestGoldenTuiDialogLongText(t *testing.T) {
 	state("container: d returns to the list it shortens", container, 60, 12)
 
 	container = dashboardWithContainerSession()
-	container.beginContainerEdit()
+	openLoadedContainerEditor(container)
 	for containerEditor(t, container).focused() != ContainerEditFocusSave {
 		container.HandleKey(key(tea.KeyTab))
 	}
@@ -815,7 +815,7 @@ func containerUpgradeConfirmation() ConfirmationRestartContainer {
 // and lists that it did not show.
 func TestDialogsIgnoreInputForAControlTheTerminalCannotShow(t *testing.T) {
 	dashboard := dashboardWithContainerSession()
-	dashboard.beginContainerEdit()
+	openLoadedContainerEditor(dashboard)
 	editor := func() *ContainerEditor { return containerEditor(t, dashboard) }
 	want := func(when, source string, mounts int) {
 		t.Helper()
@@ -1044,7 +1044,7 @@ func TestScrollingDialogsKeepTheColorsOfTheirText(t *testing.T) {
 	shows(targets, "memory limit ignored", palette.Warning)
 
 	container := dashboardWithContainerSession()
-	container.beginContainerEdit()
+	openLoadedContainerEditor(container)
 	editor := containerEditor(t, container)
 	editor.source.SetValue("~/cache")
 	editor.form.Focus(ContainerEditFocusSource)
@@ -1466,7 +1466,7 @@ func TestAShortDiscardPromptDiscardsOnlyFromAButtonItShows(t *testing.T) {
 	seen := map[bool]bool{}
 	for rows := 4; rows <= 10; rows++ {
 		dashboard := dashboardWithContainerSession()
-		dashboard.beginContainerEdit()
+		openLoadedContainerEditor(dashboard)
 		containerEditor(t, dashboard).form.Focus(ContainerEditFocusSource)
 		dashboard.HandleKey(key('a'))
 		drawn(dashboard, 60, 30)

@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -189,6 +190,22 @@ func resumeRefusal(session *ViewerSession, targetID string) *apiError {
 	return apiErrorBadRequestf("this session cannot resume on target \"%s\"", targetID)
 }
 
+// requireResumeTarget is requireLaunchableTarget for a resume or move of
+// session. A configured target that takes no new work is not among the
+// snapshot's targets, but the session lists it as incompatible, so it is
+// refused with the session's reason; only an id nothing configures is an
+// unknown target.
+func requireResumeTarget(snapshot *ViewerSnapshot, session *ViewerSession, targetID string) error {
+	if _, err := requireTarget(snapshot, targetID); err != nil {
+		if slices.Contains(session.IncompatibleResumeTargets, targetID) {
+			return resumeRefusal(session, targetID)
+		}
+		return err
+	}
+	_, err := requireLaunchableTarget(snapshot, targetID)
+	return err
+}
+
 const (
 	maxMoveQueueItems = 256
 	maxMoveMounts     = 32
@@ -223,11 +240,11 @@ func validateMoveSelection(selection *core.MoveSelection, snapshot *ViewerSnapsh
 		if err := validatePublicID(targetID); err != nil {
 			return err
 		}
-		if _, err := requireLaunchableTarget(snapshot, targetID); err != nil {
-			return err
-		}
 		session, err := requireSessionRecord(snapshot, selection.SessionID)
 		if err != nil {
+			return err
+		}
+		if err := requireResumeTarget(snapshot, session, targetID); err != nil {
 			return err
 		}
 		if slices.Contains(session.IncompatibleResumeTargets, targetID) {
@@ -542,7 +559,17 @@ func requireWorkerSource(ctx context.Context, state *serverState, action Control
 // Restart only for a state that does not admit it. A session changing state, or
 // one whose environment a Move keeps, is not told to resume; one that is
 // starting or resuming is told to wait for that.
-func restartRefusal(session *ViewerSession) *apiError {
+func restartRefusal(session *ViewerSession) error {
+	// A teardown that began under a kept container upgrade leaves only Destroy,
+	// whether the session is still marked as closing or already failed with a
+	// resume source.
+	held, err := store.HeldContainerUpgrade(session.ID)
+	if err != nil {
+		return fmt.Errorf("check the session for a held container upgrade: %w", err)
+	}
+	if held {
+		return apiErrorWording(http.StatusBadRequest, core.HeldContainerUpgradeRefusal(session.ID))
+	}
 	state := core.SessionState(session.State)
 	transition := session.Verdict.Transition
 	starting := state == core.SessionStateProvisioning && transition != nil &&
@@ -589,7 +616,7 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 		if err := requireNamedProfile(snapshot, typed.ProfileID); err != nil {
 			return err
 		}
-		if _, err := requireLaunchableTarget(snapshot, typed.TargetID); err != nil {
+		if err := requireResumeTarget(snapshot, session, typed.TargetID); err != nil {
 			return err
 		}
 		if !session.FailedLaunchRetry && slices.Contains(session.IncompatibleResumeTargets, typed.TargetID) {
@@ -713,10 +740,26 @@ func validateActionAgainst(action ControllerAction, snapshot *ViewerSnapshot, li
 			return err
 		}
 		settingsReplacement := typed.Request.Selection.Settings != nil && session.ContainerUpgradeSupported
+		// A committed upgrade that no teardown holds may be retried even when
+		// the session has no worker to restart. The daemon compares the
+		// selection with the recorded one and checks again under the
+		// lifecycle owner.
+		committedRetry := false
 		if session.Verdict.Restart == wiretypes.SessionOfferHidden && !settingsReplacement {
-			return restartRefusal(session)
+			intent, held, err := store.ContainerUpgradeHold(session.ID)
+			if err != nil {
+				return fmt.Errorf("check the session for a recorded container upgrade: %w", err)
+			}
+			switch {
+			case held:
+				return apiErrorWording(http.StatusBadRequest, core.HeldContainerUpgradeRefusal(session.ID))
+			case intent.IsCommittedContainerUpgrade():
+				committedRetry = true
+			default:
+				return restartRefusal(session)
+			}
 		}
-		if !(session.Capabilities.Restart || settingsReplacement) || !typed.Request.AcknowledgeWritableLayerLoss {
+		if !(session.Capabilities.Restart || settingsReplacement || committedRetry) || !typed.Request.AcknowledgeWritableLayerLoss {
 			return apiErrorBadRequestf("container upgrade is unavailable or writable-layer loss has not been acknowledged")
 		}
 		return nil
