@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/accounts"
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
@@ -262,6 +264,67 @@ func TestCodexCandidatesReadKeyNamesByThePlacingRuntimesRules(t *testing.T) {
 	}
 }
 
+func enterpriseTokenProxy(t *testing.T) core.HarnessProfile {
+	t.Helper()
+	for _, name := range core.GithubAuthenticationEnvironment {
+		t.Setenv(name, "")
+	}
+	proxy := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	proxy.Environment = core.EnvironmentFromMap(map[string]string{"GH_ENTERPRISE_TOKEN": "ghes_secret"})
+	if err := os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://api.openai.com/v1'\nwire_api = 'responses'\nenv_key = 'GH_ENTERPRISE_TOKEN'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return proxy
+}
+
+// A new session's Auto draw follows the GitHub credential policy that
+// creation will apply: the request's or the configuration's (#3395).
+func TestProviderSelectionHonorsGithubCredentialPolicy(t *testing.T) {
+	if !isolatedTestStore(t, apiTestsModule) {
+		return
+	}
+	plain := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
+	if err := os.WriteFile(filepath.Join(plain.Home, "auth.json"), []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := core.DefaultConfig()
+	config.Profiles = map[string]core.HarnessProfile{"proxy": enterpriseTokenProxy(t), "plain": plain}
+	config.Targets["pos"] = core.TargetTemplateLocalBare{}
+	for _, tc := range []struct {
+		name        string
+		keep        bool
+		extra, want string
+	}{
+		{"request withholds", true, `,"no_github_credentials":true`, "plain"},
+		{"both keep", true, "", "proxy"},
+		{"config withholds", false, "", "plain"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config.Github.SessionCredentials = tc.keep
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			loaded, err := controller.ControllerLoad()
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime := parityRuntimeState(t, loaded)
+			catalog := profilecatalog.NewProfileCatalogWithProbe(modelsProbe(map[string][]string{"proxy": {"luna"}, "plain": {"luna"}}))
+			catalog.SyncNow(t.Context(), &config)
+			backend := NewApiBackend(runtime.sessionManager.Client(), noSessionStates, delegationExports{runtime})
+			backend = backend.WithProfileCatalog(catalog)
+			runtime.installReportBackend(&backend)
+			var request client.ProviderProfileSelectionRequest
+			if err := json.Unmarshal([]byte(`{"provider":"OpenAI","profile_id":"proxy","target_template_id":"pos"`+tc.extra+`}`), &request); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := runtime.SelectProviderProfile(t.Context(), request); err != nil || got != tc.want {
+				t.Fatalf("selection = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 // A custom provider whose env_key is a GitHub Enterprise token is offered only
 // for a launch whose session keeps that variable: the worker removes it from a
 // session that withholds GitHub credentials. A new session's policy is the
@@ -269,14 +332,7 @@ func TestCodexCandidatesReadKeyNamesByThePlacingRuntimesRules(t *testing.T) {
 // keeps its record's; a child's also withholds when the request or the
 // configuration does (#3378).
 func TestCandidatesApplyTheLaunchesGithubCredentialPolicyToAnEnterpriseProviderKey(t *testing.T) {
-	for _, name := range core.GithubAuthenticationEnvironment {
-		t.Setenv(name, "")
-	}
-	proxy := core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
-	proxy.Environment = core.EnvironmentFromMap(map[string]string{"GH_ENTERPRISE_TOKEN": "ghes_secret"})
-	if err := os.WriteFile(filepath.Join(proxy.Home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'GH_ENTERPRISE_TOKEN'\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	proxy := enterpriseTokenProxy(t)
 	config := core.DefaultConfig()
 	config.Profiles = map[string]core.HarnessProfile{"proxy": proxy}
 	config.Targets = map[string]core.TargetTemplate{"pos": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "posix", Os: core.SshHostOsPosix}}}

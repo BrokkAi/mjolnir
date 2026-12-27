@@ -28,7 +28,7 @@ func enqueueEvent(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, sessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, sessionID); err != nil {
 			return nil, err
 		}
 	}

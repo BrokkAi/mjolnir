@@ -588,7 +588,7 @@ func TestInterruptedWindowsClosePreparationFailureCanBeDestroyed(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := testRuntimeStateLoadingTheStore(t)
-	err = state.recoverSuspension(t.Context(), session.ID, nil)
+	_, err = state.recoverSuspension(t.Context(), session.ID, nil)
 	if err == nil {
 		t.Fatal("recovery succeeded after preparation failed")
 	}

@@ -112,7 +112,7 @@ func TestRecoveryFencesWithPreparedWorkerWhenInstalledWorkerMissing(t *testing.T
 		args := strings.Join(cmd.Args, " ")
 		if cmd.Program == filepath.Join(root, "hel") {
 			commands = append(commands, "installed")
-			return core.CommandOutput{}, os.ErrNotExist
+			return core.CommandOutput{}, core.ProgramNotFoundError{Err: os.ErrNotExist}
 		}
 		if cmd.Program != prepared {
 			return core.CommandOutput{}, fmt.Errorf("unexpected executable %s", cmd.Program)
@@ -275,7 +275,7 @@ func TestRecoveryMissingInstalledWorkerRevokesBeforePromoteAndStart(t *testing.T
 			if cmd.Program == filepath.Join(root, "hel") {
 				if _, err := os.Stat(cmd.Program); os.IsNotExist(err) {
 					executor.commands = append(executor.commands, "missing")
-					return core.CommandOutput{}, os.ErrNotExist
+					return core.CommandOutput{}, core.ProgramNotFoundError{Err: os.ErrNotExist}
 				}
 			} else if cmd.Program != preparedPath {
 				return core.CommandOutput{}, fmt.Errorf("unexpected reader: %s", cmd.Program)
@@ -343,7 +343,7 @@ func (e *missingRecoveryExecutor) Execute(cmd *core.CommandSpec) (core.CommandOu
 		if cmd.Program == filepath.Join(e.root, "hel") {
 			if _, err := os.Stat(cmd.Program); os.IsNotExist(err) {
 				e.commands = append(e.commands, "missing")
-				return core.CommandOutput{}, os.ErrNotExist
+				return core.CommandOutput{}, core.ProgramNotFoundError{Err: os.ErrNotExist}
 			}
 		}
 		e.commands = append(e.commands, "read")
