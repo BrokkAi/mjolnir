@@ -132,3 +132,26 @@ func TestASubmoduleCloneFromAPathThatIsNotUTF8IsSuspended(t *testing.T) {
 		})
 	}
 }
+
+// Ref and remote names need not be UTF-8: the old origin's refs among them
+// go, and another remote's under refs/remotes/origin/ stay (#3326). Linux
+// only: Windows passes Git its arguments as UTF-16, and macOS refuses such
+// file names.
+func TestRestoreOverChangedOriginClearsRefNamesThatAreNotUTF8(t *testing.T) {
+	// In a UTF-8 locale, Git's regular expressions do not match bytes that
+	// are not UTF-8.
+	t.Setenv("LC_ALL", "C.UTF-8")
+	r := newSnapRepo(t)
+	restored := restoreOverChangedOrigin(t, r, func(staging string, base string) {
+		snapGit(staging, "update-ref", "refs/remotes/origin/caf\xff", base)
+		snapGit(staging, "config", "remote.fork-\xff.url", filepath.Join(filepath.Dir(staging), "fork.git"))
+		snapGit(staging, "config", "remote.fork-\xff.fetch", "+refs/heads/*:refs/remotes/origin/fork-\xff/*")
+		snapGit(staging, "update-ref", "refs/remotes/origin/fork-\xff/feature", base)
+	})
+	if refPresent(restored, "refs/remotes/origin/caf\xff") || refPresent(restored, "refs/remotes/origin/main") {
+		t.Error("the old origin's refs survived")
+	}
+	if !refPresent(restored, "refs/remotes/origin/fork-\xff/feature") {
+		t.Error("another remote's ref was removed")
+	}
+}

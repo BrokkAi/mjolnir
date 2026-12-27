@@ -2937,6 +2937,20 @@ func (f TrackingRefFilter) Owns(destination string) bool {
 	return slices.ContainsFunc(f.selectedUnmapped, named) && !slices.ContainsFunc(f.othersUnmapped, named)
 }
 
+// OnlySelectedWrite tells whether destination, a ref under `refs/remotes/`,
+// is one that only the selected remotes fetch into: a fetch refspec of a
+// selected remote maps it, from any source, and none of another remote's
+// does. Classify and Owns tell whether a ref shows what a remote has; this
+// tells whether a fetch of anything else could have written it, which is what
+// removing a remote's refs must know.
+func (f TrackingRefFilter) OnlySelectedWrite(destination string) bool {
+	if !strings.HasPrefix(destination, "refs/remotes/") {
+		return false
+	}
+	maps := func(specs []string) bool { return len(core.FetchRefspecSources(specs, destination)) > 0 }
+	return slices.ContainsFunc(f.selected, maps) && !slices.ContainsFunc(f.others, maps)
+}
+
 func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {
 	// Classify needs no remote without a fetch refspec.
 	filter, err := ReadTrackingRefFilter(runner, checkout, nil, []string{"origin"})
@@ -6219,9 +6233,7 @@ func restoreWorkspaceSnapshotForSession(runner GitCommandRunner, snapshot Worksp
 			if unset.Status != 0 && unset.Status != 5 {
 				return nil, fmt.Errorf("remove the seed's origin push URL: %s", strings.TrimSpace(checkpointLossy(unset.Stderr)))
 			}
-			// Git's own listing goes back to Git byte for byte: a ref name
-			// may end in characters that text trimming would remove.
-			stale, err := gitBytes(runner, destination, []string{"for-each-ref", "--format=delete %(refname)", "refs/remotes/origin/"}, nil, "list the seed's origin tracking refs")
+			stale, err := seedOriginTrackingRefs(runner, destination)
 			if err != nil {
 				return nil, err
 			}
@@ -6428,6 +6440,52 @@ func removeSeedRefsInTheWay(runner GitCommandRunner, destination string, metadat
 		}
 	}
 	return nil
+}
+
+// seedOriginTrackingRefs is an `update-ref --stdin` transaction that deletes
+// the seed origin's tracking refs: the refs under `refs/remotes/` that only
+// origin's fetch refspecs write (TrackingRefFilter.OnlySelectedWrite), and
+// origin's cached HEAD, the symbolic ref that Git's clone and set-head write
+// at `refs/remotes/origin/HEAD` by the remote's name, even when it dangles.
+// The refspecs decide, not the path `refs/remotes/origin/`: origin can fetch
+// elsewhere, and a remote named, for example, origin/fork writes under that
+// path (#3326). Ref names stay the bytes Git printed, as none needs to be
+// UTF-8.
+func seedOriginTrackingRefs(runner GitCommandRunner, destination string) ([]byte, error) {
+	const cachedHead = "refs/remotes/origin/HEAD"
+	filter, err := ReadTrackingRefFilter(runner, destination, nil, []string{"origin"})
+	if err != nil {
+		return nil, err
+	}
+	// for-each-ref leaves out a symbolic ref whose target is missing.
+	head, err := runGit(runner, destination, []string{"symbolic-ref", "--quiet", cachedHead}, nil)
+	if err != nil {
+		return nil, err
+	}
+	var stale []byte
+	switch head.Status {
+	case 0:
+		stale = fmt.Appendf(stale, "delete %s\n", cachedHead)
+	case 1:
+	default:
+		return nil, gitFailure("read the seed's cached origin HEAD", &head)
+	}
+	listed, err := gitBytes(runner, destination, []string{"for-each-ref", "--format=%(symref)%00%(refname)", "refs/remotes/"}, nil, "list the seed's origin tracking refs")
+	if err != nil {
+		return nil, err
+	}
+	for line := range bytes.Lines(listed) {
+		// A fetch writes no symbolic ref, so a refspec cannot make one, such
+		// as another remote's cached HEAD, origin's.
+		symref, name, ok := bytes.Cut(bytes.TrimSuffix(line, []byte("\n")), []byte{0})
+		if !ok || len(symref) != 0 {
+			continue
+		}
+		if filter.OnlySelectedWrite(string(name)) {
+			stale = fmt.Appendf(stale, "delete %s\n", name)
+		}
+	}
+	return stale, nil
 }
 
 // refDirectories yields the directories a ref's name lies in that could be refs

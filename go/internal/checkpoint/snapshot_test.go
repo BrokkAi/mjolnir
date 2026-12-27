@@ -4811,3 +4811,124 @@ func TestAnInPlaceSnapshotRestoreReplacesTheStaleRegistrationsAtItsNestedWorktre
 		})
 	}
 }
+
+// restoreOverChangedOrigin restores a snapshot of r into a seed whose origin
+// URL is another remote's, after seed prepares the seed's refs and remotes.
+func restoreOverChangedOrigin(t *testing.T, r *snapRepo, seed func(staging string, base string)) string {
+	t.Helper()
+	snapshot := r.capture(CheckoutOwnershipManaged())
+	staging := r.provision("staging")
+	snapGit(staging, "remote", "set-url", "origin", filepath.Join(r.temp, "seed-origin.git"))
+	seed(staging, snapGit(staging, "rev-parse", "refs/remotes/origin/main"))
+	snapMust(RestoreWorkspaceSnapshot(fileGit{}, snapshot, staging))
+	if got := snapGit(staging, "config", "--get", "remote.origin.url"); got != r.origin {
+		t.Fatalf("origin URL = %q", got)
+	}
+	return staging
+}
+
+// refPresent tells whether name is a ref in checkout, as a symbolic ref
+// (dangling or not) or as one that holds an object.
+func refPresent(checkout string, name string) bool {
+	if snapMust(runGit(fileGit{}, checkout, []string{"show-ref", "--verify", "--quiet", name}, nil)).Status == 0 {
+		return true
+	}
+	return snapMust(runGit(fileGit{}, checkout, []string{"symbolic-ref", "--quiet", name}, nil)).Status == 0
+}
+
+// A seed's origin tracking refs are the refs its fetch refspecs write and no
+// other remote's do, wherever under refs/remotes/ they lie, and its cached
+// HEAD. Restoring over a changed origin removes those and keeps every other
+// ref, including another remote's under refs/remotes/origin/ (#3326).
+func TestRestoreOverChangedOriginClearsOnlyTheOldOriginsTrackingRefs(t *testing.T) {
+	t.Parallel()
+	fork := func(staging string, base string) {
+		snapGit(staging, "config", "remote.origin/fork.url", filepath.Join(filepath.Dir(staging), "fork.git"))
+		snapGit(staging, "config", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/origin/fork/*")
+		snapGit(staging, "update-ref", "refs/remotes/origin/fork/feature", base)
+		snapGit(staging, "symbolic-ref", "refs/remotes/origin/fork/HEAD", "refs/remotes/origin/fork/feature")
+	}
+	for _, test := range []struct {
+		name string
+		seed func(staging string, base string)
+		kept []string
+		gone []string
+	}{
+		{
+			name: "a remote named origin/fork",
+			seed: fork,
+			kept: []string{"refs/remotes/origin/fork/feature", "refs/remotes/origin/fork/HEAD"},
+			gone: []string{"refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
+		},
+		{
+			name: "origin excludes origin/fork's namespace",
+			seed: func(staging string, base string) {
+				fork(staging, base)
+				snapGit(staging, "config", "--add", "remote.origin.fetch", "^refs/heads/fork/*")
+			},
+			kept: []string{"refs/remotes/origin/fork/feature", "refs/remotes/origin/fork/HEAD"},
+			gone: []string{"refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
+		},
+		{
+			name: "origin/fork fetched into another namespace",
+			seed: func(staging string, base string) {
+				snapGit(staging, "config", "remote.origin/fork.url", filepath.Join(filepath.Dir(staging), "fork.git"))
+				snapGit(staging, "config", "remote.origin/fork.fetch", "+refs/heads/*:refs/remotes/forks/*")
+				snapGit(staging, "update-ref", "refs/remotes/forks/feature", base)
+				// Git's set-head names origin/fork's cached HEAD by the
+				// remote's name, where origin's refspec maps.
+				snapGit(staging, "symbolic-ref", "refs/remotes/origin/fork/HEAD", "refs/remotes/forks/feature")
+			},
+			kept: []string{"refs/remotes/forks/feature", "refs/remotes/origin/fork/HEAD"},
+			gone: []string{"refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
+		},
+		{
+			name: "origin fetched into another namespace",
+			seed: func(staging string, base string) {
+				snapGit(staging, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/custom/*")
+				snapGit(staging, "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
+				snapGit(staging, "update-ref", "refs/remotes/custom/main", base)
+				snapGit(staging, "update-ref", "refs/tags/seed-tag", base)
+				// Origin's cached HEAD dangles once its target is gone.
+				snapGit(staging, "update-ref", "-d", "refs/remotes/origin/main")
+			},
+			kept: []string{"refs/tags/seed-tag", "refs/heads/main"},
+			gone: []string{"refs/remotes/custom/main", "refs/remotes/origin/HEAD"},
+		},
+		{
+			name: "origin's tags and pull requests under refs/remotes/origin/",
+			seed: func(staging string, base string) {
+				snapGit(staging, "config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/remotes/origin/tags/*")
+				snapGit(staging, "config", "--add", "remote.origin.fetch", "+refs/pull/*/head:refs/remotes/origin/pr/*")
+				snapGit(staging, "update-ref", "refs/remotes/origin/tags/v1", base)
+				snapGit(staging, "update-ref", "refs/remotes/origin/pr/1", base)
+			},
+			gone: []string{"refs/remotes/origin/tags/v1", "refs/remotes/origin/pr/1", "refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
+		},
+		{
+			name: "another remote",
+			seed: func(staging string, base string) {
+				snapGit(staging, "remote", "add", "upstream", filepath.Join(filepath.Dir(staging), "upstream.git"))
+				snapGit(staging, "update-ref", "refs/remotes/upstream/main", base)
+			},
+			kept: []string{"refs/remotes/upstream/main"},
+			gone: []string{"refs/remotes/origin/main", "refs/remotes/origin/HEAD"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			r := newSnapRepo(t)
+			restored := restoreOverChangedOrigin(t, r, test.seed)
+			for _, name := range test.kept {
+				if !refPresent(restored, name) {
+					t.Errorf("%s was removed", name)
+				}
+			}
+			for _, name := range test.gone {
+				if refPresent(restored, name) {
+					t.Errorf("%s survived", name)
+				}
+			}
+		})
+	}
+}
