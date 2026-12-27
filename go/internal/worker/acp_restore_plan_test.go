@@ -546,7 +546,7 @@ def crash():
 if first: threading.Thread(target=crash,daemon=True).start()
 if first or RESUME_PLAN: session = 'original'
 def record(message):
-    with open(%q,'a') as f: print(message,file=f)
+    with open(%q,'a',newline='') as f: print(message,file=f)
 def options():`, exit, log),
 				"if RESUME_PLAN:", "record('load ' + params['sessionId'])\n        if RESUME_PLAN:",
 				"key, value = params['configId'], params['value']", fmt.Sprintf(`key, value = params['configId'], params['value']
