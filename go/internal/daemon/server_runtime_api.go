@@ -3469,22 +3469,29 @@ func requireLiveTarget(ctx context.Context, exports liveTargetFacts, sessionID s
 	if !found {
 		return core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	if !record.HasLiveCheckout() {
-		if record.State == core.SessionStateStopped && record.Target != nil {
-			kept, err := exports.StoppedCheckoutKept(ctx, sessionID)
-			if err != nil {
-				return err
-			}
-			if kept {
-				return record.KeptCheckoutRefusal()
-			}
-		}
-		if _, life, _, found := exports.ChildParkSnapshot(sessionID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
-			return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", sessionID, sessionID)
-		}
-		return core.RefusalPreconditionf("session %s has no live target; resume it first", sessionID)
+	return liveTargetRefusal(ctx, exports, &record)
+}
+
+// liveTargetRefusal is requireLiveTarget's decision on a record the caller
+// already read, so a caller that goes on to use the same snapshot decides
+// and acts on one record. The other facts only choose the refusal's words.
+func liveTargetRefusal(ctx context.Context, exports liveTargetFacts, record *core.SessionRecord) error {
+	if record.HasLiveCheckout() {
+		return nil
 	}
-	return nil
+	if record.State == core.SessionStateStopped && record.Target != nil {
+		kept, err := exports.StoppedCheckoutKept(ctx, record.ID)
+		if err != nil {
+			return err
+		}
+		if kept {
+			return record.KeptCheckoutRefusal()
+		}
+	}
+	if _, life, _, found := exports.ChildParkSnapshot(record.ID); found && (life == core.ChildLifeAutoSuspended || life == core.ChildLifeAutoSuspending) {
+		return core.RefusalPreconditionf("session %s was auto-suspended while idle and has no live target; send_message to it or run `mj resume %s` first", record.ID, record.ID)
+	}
+	return core.RefusalPreconditionf("session %s has no live target; resume it first", record.ID)
 }
 
 // Refuse a push while the agent is still working. A push mid-turn would

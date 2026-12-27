@@ -45,16 +45,20 @@ type sessionTerminalLink struct {
 // the terminal, refusing a session with no live target, as a checkout read
 // is refused, and a worker too old to host one.
 func (r *RuntimeState) sessionTerminalRelay(ctx context.Context, sessionID string) (*sessionruntime.RelayClient, error) {
-	if _, found := r.SessionRecord(sessionID); !found {
-		return nil, server.ApiFailureNotFoundf("no session %s", sessionID)
-	}
-	if err := requireLiveTarget(ctx, r, sessionID); err != nil {
-		return nil, err
-	}
+	// One snapshot decides whether the session has a live target and plans
+	// the connection to it, so a placement lost meanwhile cannot pass the
+	// check and still be dialed.
 	current := withOwner(r, func(owner *runtimeStateOwner) controller.Controller {
 		held := owner.controller()
 		return controller.Controller{Config: held.Config, State: held.State}
 	})
+	record := current.State.Sessions.GetShared(sessionID)
+	if record == nil {
+		return nil, server.ApiFailureNotFoundf("no session %s", sessionID)
+	}
+	if err := liveTargetRefusal(ctx, r, record); err != nil {
+		return nil, err
+	}
 	spec, err := current.ReconnectCommand(sessionID)
 	if err != nil {
 		return nil, server.ApiFailureConflictf("this session has no running worker to open a terminal in: %s", errorChainText(err))
