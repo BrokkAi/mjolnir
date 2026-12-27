@@ -1024,7 +1024,7 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 	}
 	var explanation string
 	var words l10n.Message
-	local := v.Host == LocalStorageHost
+	local := v.onDaemonHost()
 	if filesystem := v.FilesystemFor(path); filesystem != nil {
 		if filesystem.Condition != StorageConditionFull && filesystem.AvailableBytes >= needed {
 			return Refusal{}, false
@@ -1037,13 +1037,13 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 			// Room by the measurement, but a write since failed for lack of space.
 			words = v.failedWriteWords()
 		case filesystem.QuotaLimited && local:
-			words = l10n.Msg("The disk quota on the computer that runs Mjolnir has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.", free, reserve, short)
+			words = l10n.Msg("The disk quota on the computer that runs Mjolnir has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s within the quota, or raise it, to continue.", free, reserve, short)
 		case filesystem.QuotaLimited:
-			words = l10n.Msg("The disk quota on %s has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.", v.Host, free, reserve, short)
+			words = l10n.Msg("The disk quota on %s has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s within the quota, or raise it, to continue.", v.Host, free, reserve, short)
 		case local:
-			words = l10n.Msg("The computer that runs Mjolnir has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s on it to continue.", free, reserve, short)
+			words = l10n.Msg("A disk on the computer that runs Mjolnir has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s on it to continue.", free, reserve, short)
 		default:
-			words = l10n.Msg("%s has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s there to continue.", v.Host, free, reserve, short)
+			words = l10n.Msg("A disk on %s has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s there to continue.", v.Host, free, reserve, short)
 		}
 	} else {
 		unattributed, ok := v.unattributedExplanation()
@@ -1063,10 +1063,16 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 	return refusal, true
 }
 
+// onDaemonHost is whether this is the board's view of the machine the daemon
+// runs on, (LocalStorageHost, ""): an SSH host named `local` has a connection.
+func (v *TargetStorageView) onDaemonHost() bool {
+	return v.Host == LocalStorageHost && v.Connection == ""
+}
+
 // failedWriteWords is RefuseWrite's words for a write that failed for lack of
 // space where the board cannot say how much is free.
 func (v *TargetStorageView) failedWriteWords() l10n.Message {
-	if v.Host == LocalStorageHost {
+	if v.onDaemonHost() {
 		return l10n.Msg("A write on the computer that runs Mjolnir failed for lack of space. Free space on it to continue.")
 	}
 	return l10n.Msg("A write on %s failed for lack of space. Free space there to continue.", v.Host)

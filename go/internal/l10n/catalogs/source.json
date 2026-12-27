@@ -3174,11 +3174,6 @@
         "internal/checkpoint/archive_fetch.go"
       ]
     },
-    "%s has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s there to continue.": {
-      "in": [
-        "internal/core/targets_storage.go"
-      ]
-    },
     "%s has an incompatible value": {
       "in": [
         "internal/chat/chat_elicitation.go"
@@ -4462,6 +4457,16 @@
     "A directory project without a committed Git checkout cannot move to an isolated target.": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "A disk on %s has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s there to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "A disk on the computer that runs Mjolnir has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s on it to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
       ]
     },
     "A file attachment failed; remove its marker or attach it again": {
@@ -19485,11 +19490,6 @@
         "internal/tui/combined.go"
       ]
     },
-    "The computer that runs Mjolnir has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s on it to continue.": {
-      "in": [
-        "internal/core/targets_storage.go"
-      ]
-    },
     "The configuration of %s changed. Check your choices before you continue.": {
       "in": [
         "internal/tui/availability.go",
@@ -19683,12 +19683,12 @@
         "internal/mjimport/project_picker.go"
       ]
     },
-    "The disk quota on %s has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.": {
+    "The disk quota on %s has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s within the quota, or raise it, to continue.": {
       "in": [
         "internal/core/targets_storage.go"
       ]
     },
-    "The disk quota on the computer that runs Mjolnir has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.": {
+    "The disk quota on the computer that runs Mjolnir has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s within the quota, or raise it, to continue.": {
       "in": [
         "internal/core/targets_storage.go"
       ]
