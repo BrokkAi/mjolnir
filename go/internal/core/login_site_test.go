@@ -89,6 +89,11 @@ func TestReadyRefusesAProviderKeyTheHarnessNeverReceives(t *testing.T) {
 		if !strings.Contains(reason.Message(), tc.envKey) || strings.Contains(reason.Message(), "ghp_secret") || strings.Contains(reason.Message(), profile.Home) {
 			t.Errorf("env_key %s: the refusal names the variable and neither the value nor the home: %s", tc.envKey, reason.Message())
 		}
+		// Copying the withheld variable into another name would hand the
+		// harness the GitHub credential after all.
+		if strings.Contains(reason.Message(), "from_env") {
+			t.Errorf("env_key %s: the refusal suggests passing the withheld variable on under another name: %s", tc.envKey, reason.Message())
+		}
 		if _, found := profile.CodexProviderAPIKey(tc.site); found {
 			t.Errorf("env_key %s at %+v: a key the harness never receives is still offered to its readers", tc.envKey, tc.site)
 		}

@@ -3321,7 +3321,7 @@ func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
 		// Only a custom provider's env_key can name one; the harnesses' own
 		// key variables never do.
 		return RefusalPreconditionf(
-			"%[1]s uses %[2]s as the model provider's key, but Mjolnir never gives %[2]s to a harness because it holds GitHub credentials. Set `env_key` in %[1]s to another name and supply the key under that name in [profiles.%[3]s.environment], for example `PROVIDER_API_KEY = { from_env = \"%[2]s\" }`",
+			"%[1]s uses %[2]s as the model provider's key, but Mjolnir never gives %[2]s to a harness because it holds GitHub credentials. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]",
 			source, envKey, id).
 			withCause(fmt.Errorf("%s names a custom model provider whose key %s the worker removes from every harness", sourceDetail, envKey)), true
 	}
