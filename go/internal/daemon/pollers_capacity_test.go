@@ -2406,10 +2406,10 @@ type connectionAnswer struct {
 }
 
 // twoConnectionHost is cap.example reached by alice's target "a" and bob's
-// target "b", in that order, each Nitro or not.
-func twoConnectionHost(t *testing.T, aliceNitro, bobNitro bool) core.DeploymentCapacityTarget {
+// target "b", in that order, both Nitro or neither.
+func twoConnectionHost(t *testing.T, nitro bool) core.DeploymentCapacityTarget {
 	t.Helper()
-	template := func(user string, nitro bool) core.TargetTemplate {
+	template := func(user string) core.TargetTemplate {
 		ssh := core.SshConnection{Host: "cap.example", User: new(user)}
 		if nitro {
 			return core.TargetTemplateSshNitro{SSH: ssh}
@@ -2417,7 +2417,7 @@ func twoConnectionHost(t *testing.T, aliceNitro, bobNitro bool) core.DeploymentC
 		return core.TargetTemplateSshBare{SSH: ssh}
 	}
 	config := core.DefaultConfig()
-	config.Targets = map[string]core.TargetTemplate{"a": template("alice", aliceNitro), "b": template("bob", bobNitro)}
+	config.Targets = map[string]core.TargetTemplate{"a": template("alice"), "b": template("bob")}
 	state := core.NewStateState()
 	probed := targets.DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
 	index := slices.IndexFunc(probed, func(target core.DeploymentCapacityTarget) bool {
@@ -2432,16 +2432,16 @@ func twoConnectionHost(t *testing.T, aliceNitro, bobNitro bool) core.DeploymentC
 // An SSH host's CPU and memory come from its earliest connection, in order,
 // that answers. A connection that hangs or fails costs the host nothing when
 // another answers, a Nitro connection's pool keeps its place ahead of a later
-// connection's physical memory, a panic in any connection holds the host, and
+// login's physical memory (a login with no engine installed), a panic in any connection holds the host, and
 // nothing the probe started outlives it.
 func TestAnSSHHostsCPUAndMemoryComeFromItsEarliestConnectionThatAnswers(t *testing.T) {
 	const pool = `microvm.info={"engine_version":"2.70.0","state_format":1,"firecracker_version":"1.18.0","kernel_version":"6.18.56","memory_pool_total_mib":4,"memory_pool_free_mib":3,"slots_in_use":1,"slots_total":80,"cpus":16}` + "\n"
 	cpu := map[string]string{"alice": "10", "bob": "20"}
 	for _, test := range []struct {
-		name                 string
-		aliceNitro, bobNitro bool
-		alice, bob           connectionAnswer
-		cancelAt             time.Duration
+		name       string
+		nitro      bool
+		alice, bob connectionAnswer
+		cancelAt   time.Duration
 		// wantFrom is the login whose reading wins, "" for none; wantPool
 		// says it is a Nitro pool; wantErr is in the failure.
 		wantFrom string
@@ -2460,16 +2460,15 @@ func TestAnSSHHostsCPUAndMemoryComeFromItsEarliestConnectionThatAnswers(t *testi
 		{name: "both fail", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "fail"}, wantErr: "bob refused"},
 		{name: "both hang", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, wantErr: "timed out", wantAt: resourcePollTimeout},
 		{name: "the caller stops", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, cancelAt: time.Second, wantErr: context.Canceled.Error(), wantAt: time.Second},
-		{name: "a slower Nitro pool comes first", aliceNitro: true, alice: connectionAnswer{how: "answer", delay: 5 * time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantPool: true, wantAt: 5 * time.Second},
-		{name: "an earlier physical reading comes before a Nitro pool", bobNitro: true, alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
-		{name: "a failed Nitro connection yields to physical memory", aliceNitro: true, alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob"},
-		{name: "a hung Nitro connection yields at the deadline", aliceNitro: true, alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantAt: resourcePollTimeout},
-		{name: "a hung Nitro connection yields to another pool at the deadline", aliceNitro: true, bobNitro: true, alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true, wantAt: resourcePollTimeout},
-		{name: "a Nitro login with no engine gives physical memory in its place", aliceNitro: true, bobNitro: true, alice: connectionAnswer{how: "answer", delay: time.Second, noEngine: true}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
+		{name: "a slower Nitro pool comes first", nitro: true, alice: connectionAnswer{how: "answer", delay: 5 * time.Second}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "alice", wantPool: true, wantAt: 5 * time.Second},
+		{name: "a failed Nitro connection yields to physical memory", nitro: true, alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "bob"},
+		{name: "a hung Nitro connection yields to physical memory at the deadline", nitro: true, alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "bob", wantAt: resourcePollTimeout},
+		{name: "a hung Nitro connection yields to another pool at the deadline", nitro: true, alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true, wantAt: resourcePollTimeout},
+		{name: "a Nitro login with no engine gives physical memory in its place", nitro: true, alice: connectionAnswer{how: "answer", delay: time.Second, noEngine: true}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			isolateTestStore(t)
-			host := twoConnectionHost(t, test.aliceNitro, test.bobNitro)
+			host := twoConnectionHost(t, test.nitro)
 			synctest.Test(t, func(t *testing.T) {
 				var mu sync.Mutex
 				running := map[string]bool{}
