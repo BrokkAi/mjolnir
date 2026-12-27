@@ -187,6 +187,11 @@ func TestMessageResetReadsTheFirstMentionThatStatesATime(t *testing.T) {
 	recoveryStatedIs(t, MessageReset("Resets in 40s.\nThe weekly limit resets in 2h.", observed), in40s, "the first statement")
 	recoveryStatedIs(t, MessageReset("git reset --hard; reset the fixture; resetting", observed), nil, "no statement")
 	recoveryStatedIs(t, MessageReset("I'll reset the fixture. Loaded preset: 10m.", observed), nil, "a word that contains reset")
+	// A statement fills the rest of its line, so a later mention on that
+	// line leaves the earlier one stating nothing.
+	recoveryStatedIs(t, MessageReset("I'll reset in 10m, resetting the fixture after the run.", observed), nil, "a later mention on the line")
+	recoveryStatedIs(t, MessageReset("I'll reset\nin 10m, resetting the fixture.", observed), nil, "a later mention on the next line")
+	recoveryStatedIs(t, MessageReset("Resets in 40s.\nResetting session.", observed), in40s, "a mention on the following line")
 	// Each mention is read up to the next, so many cost one pass.
 	recoveryStatedIs(t, MessageReset(strings.Repeat("reset ", 100_000)+"Resets in 40s", observed), in40s, "many mentions")
 }
