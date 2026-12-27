@@ -25,6 +25,7 @@
 package targets
 
 import (
+	"errors"
 	"log/slog"
 	"maps"
 	"reflect"
@@ -625,8 +626,8 @@ func EnsureRoomFor(locator *core.TargetsTargetLocator, paths []string, bytes fun
 	}
 	for _, path := range landing {
 		if refusal, refused := view.RefuseWrite(path, size, what); refused {
-			slog.Warn("refused a write to a full filesystem", "reason", refusal, "host", host, "path", path, "bytes", size, "what", what)
-			return core.RefusalPrecondition(refusal).WithCode(StorageFullCode)
+			slog.Warn("refused a write to a full filesystem", "reason", errors.Unwrap(refusal), "host", host, "path", path, "bytes", size, "what", what)
+			return refusal.WithCode(StorageFullCode)
 		}
 	}
 	return nil

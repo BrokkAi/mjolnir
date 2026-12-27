@@ -26,6 +26,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
 // ReportsNoSpace reports whether text says that a write failed for lack of
@@ -1009,30 +1011,65 @@ func (v *TargetStorageView) unattributedExplanation() (string, bool) {
 // RefuseWrite is the refusal for a write of bytes (zero when the size is
 // unknown) to path, or false when it fits beside WriteReserveBytes or the
 // path's filesystem has not been measured.
-func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) (string, bool) {
+//
+// A lifecycle failure notice publishes the refusal's words to every reader, so
+// they name the host, the free space and what to free, but no mount and not the
+// failed write, whose error is raw command output with host paths. The wrapped
+// cause says all of it (what, the mount, the root reserve, the failed write)
+// for the daemon log and `mj trace`.
+func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) (Refusal, bool) {
+	needed := bytes + WriteReserveBytes
+	if needed < bytes {
+		needed = math.MaxUint64
+	}
 	var explanation string
+	var words l10n.Message
+	local := v.Host == LocalStorageHost
 	if filesystem := v.FilesystemFor(path); filesystem != nil {
-		needed := bytes + WriteReserveBytes
-		if needed < bytes {
-			needed = math.MaxUint64
-		}
 		if filesystem.Condition != StorageConditionFull && filesystem.AvailableBytes >= needed {
-			return "", false
+			return Refusal{}, false
 		}
 		explanation = v.Explanation(filesystem)
+		free, reserve := FormatBytes(filesystem.AvailableBytes), FormatBytes(WriteReserveBytes)
+		short := FormatBytes(needed - min(filesystem.AvailableBytes, needed))
+		switch {
+		case filesystem.AvailableBytes >= needed:
+			// Room by the measurement, but a write since failed for lack of space.
+			words = v.failedWriteWords()
+		case filesystem.QuotaLimited && local:
+			words = l10n.Msg("The disk quota on this computer has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.", free, reserve, short)
+		case filesystem.QuotaLimited:
+			words = l10n.Msg("The disk quota on %s has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.", v.Host, free, reserve, short)
+		case local:
+			words = l10n.Msg("This computer has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s on it to continue.", free, reserve, short)
+		default:
+			words = l10n.Msg("%s has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s there to continue.", v.Host, free, reserve, short)
+		}
 	} else {
 		unattributed, ok := v.unattributedExplanation()
 		if !ok {
-			return "", false
+			return Refusal{}, false
 		}
 		explanation = unattributed
+		words = v.failedWriteWords()
 	}
 	size := ""
 	if bytes > 0 {
 		size = fmt.Sprintf(" (%s)", FormatBytes(bytes))
 	}
-	return fmt.Sprintf("Cannot %s%s: %s. Mjolnir keeps %s free for running sessions; free space on %s to continue.",
-		what, size, explanation, FormatBytes(WriteReserveBytes), v.Host), true
+	detail := fmt.Errorf("cannot %s%s: %s; Mjolnir keeps %s free for running sessions", what, size, explanation, FormatBytes(WriteReserveBytes))
+	refusal := RefusalPreconditionMsg(words)
+	refusal.source = detail
+	return refusal, true
+}
+
+// failedWriteWords is RefuseWrite's words for a write that failed for lack of
+// space where the board cannot say how much is free.
+func (v *TargetStorageView) failedWriteWords() l10n.Message {
+	if v.Host == LocalStorageHost {
+		return l10n.Msg("A write on this computer failed for lack of space. Free space on it to continue.")
+	}
+	return l10n.Msg("A write on %s failed for lack of space. Free space there to continue.", v.Host)
 }
 
 // CapacityStorageHosts are the storage hosts a capacity row stands for: the

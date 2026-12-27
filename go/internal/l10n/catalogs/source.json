@@ -3174,6 +3174,11 @@
         "internal/checkpoint/archive_fetch.go"
       ]
     },
+    "%s has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s there to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "%s has an incompatible value": {
       "in": [
         "internal/chat/chat_elicitation.go"
@@ -4554,6 +4559,16 @@
     "A turn is currently running; suspend will ask before interrupting.": {
       "in": [
         "internal/tui/dialogs_render.go"
+      ]
+    },
+    "A write on %s failed for lack of space. Free space there to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "A write on this computer failed for lack of space. Free space on it to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
       ]
     },
     "ACP authentication method id. Sign-in normally picks an interactive method itself; use this to choose one when a bridge offers several": {
@@ -19663,6 +19678,16 @@
         "internal/mjimport/project_picker.go"
       ]
     },
+    "The disk quota on %s has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
+    "The disk quota on this computer has %s left, but Mjolnir keeps %s free for running sessions. Free at least %s within the quota, or raise it, to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
+      ]
+    },
     "The drafts were discarded, but the list could not be refreshed.": {
       "in": [
         "internal/cli/dashboard_io.go"
@@ -20467,6 +20492,11 @@
     "This client's build is newer; replacing the daemon.": {
       "in": [
         "internal/cli/daemon.go"
+      ]
+    },
+    "This computer has %s free, but Mjolnir keeps %s free for running sessions. Free at least %s on it to continue.": {
+      "in": [
+        "internal/core/targets_storage.go"
       ]
     },
     "This computer will use the daemon on %s. To change that, edit [daemon] in %s.": {
