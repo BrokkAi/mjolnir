@@ -534,6 +534,11 @@ func (s *capacityProbeState) sampleTargetWith(ctx context.Context, target core.D
 		usage, found, err := collectCapacityWith(ctx, &target, run)
 		return capacitySample{usage: usage, found: found}, err
 	})
+	if sampled.found {
+		// A connection that answered by the deadline gives the host's
+		// reading; the deadline stopped only those still being asked.
+		err = nil
+	}
 	answers := []storageAnswer{}
 	if storage != nil {
 		joined, joinErr := storage.Join(context.Background())
@@ -974,15 +979,41 @@ type capacityResourceRunner func(context.Context, *core.CommandSpec) (core.Comma
 func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTarget, run capacityResourceRunner) (core.DeploymentCapacityUsage, bool, error) {
 	switch target.Kind {
 	case core.DeploymentCapacityKindHost:
-		var lastError error
+		// Every connection is asked at once, and the answers are taken in
+		// order: the first connection that answers gives the reading, so a
+		// later one waits for those before it to fail. One that hangs fails
+		// when the probe's deadline stops it, and the connections after it
+		// that answered by then still count. Once the reading is known, the
+		// connections still being asked are stopped, and every one is
+		// awaited before this returns.
+		ctx, stop := context.WithCancel(ctx)
+		asked := make([]*core.JoinHandle[probeResult[core.CommandOutput]], len(target.Probes))
 		for index := range target.Probes {
-			command := &target.Probes[index]
-			output, err := run(ctx, command)
+			command := target.Probes[index]
+			asked[index] = core.Spawn(func() probeResult[core.CommandOutput] {
+				output, err := run(ctx, &command)
+				return probeResult[core.CommandOutput]{value: output, err: err}
+			})
+		}
+		defer func() {
+			stop()
+			// A connection stopped here ends with its context's error, and
+			// core.Spawn has logged any panic, so only the wait matters.
+			for _, connection := range asked {
+				_, _ = connection.Join(context.Background())
+			}
+		}()
+		var lastError error
+		for _, connection := range asked {
+			answer, err := connection.Join(context.Background())
 			if err != nil {
-				lastError = err
+				return core.DeploymentCapacityUsage{}, false, &capacityProbeFailure{err: fmt.Errorf("join the host capacity probe: %w", err), cause: err}
+			}
+			if answer.err != nil {
+				lastError = answer.err
 				continue
 			}
-			usage, err := targets.ParseHostCapacity(output.Stdout)
+			usage, err := targets.ParseHostCapacity(answer.value.Stdout)
 			if err != nil {
 				return core.DeploymentCapacityUsage{}, false, err
 			}
