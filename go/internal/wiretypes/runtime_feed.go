@@ -738,6 +738,18 @@ type RuntimeContainerCapacity struct {
 	Capacity  core.HostContainerCapacity `json:"capacity"`
 }
 
+// ContainerCapacityOf is the budget a new container of targetID is admitted
+// against: the entry that lists the target. A host whose Nitro sandboxes and
+// other containers have budgets of their own publishes an entry for each.
+func ContainerCapacityOf(capacities map[string]RuntimeContainerCapacity, targetID string) (core.HostContainerCapacity, bool) {
+	for _, key := range slices.Sorted(maps.Keys(capacities)) {
+		if entry := capacities[key]; slices.Contains(entry.TargetIDs, targetID) {
+			return entry.Capacity, true
+		}
+	}
+	return core.HostContainerCapacity{}, false
+}
+
 func (c RuntimeContainerCapacity) MarshalJSON() ([]byte, error) {
 	type plain RuntimeContainerCapacity
 	value := plain(c)

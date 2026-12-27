@@ -2445,22 +2445,24 @@ func TestAFullDiskReportDuringARoundThatSkipsALoginMeasuresEveryLogin(t *testing
 
 // connectionAnswer is how one login of twoConnectionHost answers its CPU and
 // memory probe: "hang" until the probe is stopped, "fail" or "panic" at
-// once, or "answer" with a reading, or "garble" it, after delay. A Nitro probe's answer reports the
-// engine's pool unless noEngine says the login has none installed.
+// once, or "answer" with a reading, or "garble" it, after delay.
 type connectionAnswer struct {
-	how      string
-	delay    time.Duration
-	noEngine bool
+	how   string
+	delay time.Duration
 }
 
 // twoConnectionHost is cap.example reached by alice's target "a" and bob's
-// target "b", in that order, both Nitro or neither.
-func twoConnectionHost(t *testing.T, nitro bool) core.DeploymentCapacityTarget {
+// target "b": both bare (kinds ""), both Nitro ("nitro"), or alice's Podman
+// beside bob's Nitro ("mixed").
+func twoConnectionHost(t *testing.T, kinds string) core.DeploymentCapacityTarget {
 	t.Helper()
 	template := func(user string) core.TargetTemplate {
 		ssh := core.SshConnection{Host: "cap.example", User: new(user)}
-		if nitro {
+		switch {
+		case kinds == "nitro", kinds == "mixed" && user == "bob":
 			return core.TargetTemplateSshNitro{SSH: ssh}
+		case kinds == "mixed":
+			return core.TargetTemplateSshPodman{SSH: ssh}
 		}
 		return core.TargetTemplateSshBare{SSH: ssh}
 	}
@@ -2479,15 +2481,16 @@ func twoConnectionHost(t *testing.T, nitro bool) core.DeploymentCapacityTarget {
 
 // An SSH host's CPU and memory come from its earliest connection, in order,
 // that answers. A connection that hangs or fails costs the host nothing when
-// another answers, a Nitro connection's pool keeps its place ahead of a later
-// login's physical memory (a login with no engine installed), a panic in any connection holds the host, and
-// nothing the probe started outlives it.
+// another answers, every login of a host with Nitro targets reports the
+// sandbox pool, whatever runtime it is configured for, a panic in any
+// connection holds the host, and nothing the probe started outlives it.
 func TestAnSSHHostsCPUAndMemoryComeFromItsEarliestConnectionThatAnswers(t *testing.T) {
-	const pool = `microvm.info={"engine_version":"2.70.0","state_format":1,"firecracker_version":"1.18.0","kernel_version":"6.18.56","memory_pool_total_mib":4,"memory_pool_free_mib":3,"slots_in_use":1,"slots_total":80,"cpus":16}` + "\n"
+	const pool = "memory.pool.total=4194304\nmemory.pool.free=3145728\n"
 	cpu := map[string]string{"alice": "10", "bob": "20"}
 	for _, test := range []struct {
 		name       string
-		nitro      bool
+		kinds      string
+		noDriver   bool
 		alice, bob connectionAnswer
 		cancelAt   time.Duration
 		// wantFrom is the login whose reading wins, "" for none; wantPool
@@ -2508,15 +2511,16 @@ func TestAnSSHHostsCPUAndMemoryComeFromItsEarliestConnectionThatAnswers(t *testi
 		{name: "both fail", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "fail"}, wantErr: "bob refused"},
 		{name: "both hang", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, wantErr: "timed out", wantAt: resourcePollTimeout},
 		{name: "the caller stops", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "hang"}, cancelAt: time.Second, wantErr: context.Canceled.Error(), wantAt: time.Second},
-		{name: "a slower Nitro pool comes first", nitro: true, alice: connectionAnswer{how: "answer", delay: 5 * time.Second}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "alice", wantPool: true, wantAt: 5 * time.Second},
-		{name: "a failed Nitro connection yields to physical memory", nitro: true, alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "bob"},
-		{name: "a hung Nitro connection yields to physical memory at the deadline", nitro: true, alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer", noEngine: true}, wantFrom: "bob", wantAt: resourcePollTimeout},
-		{name: "a hung Nitro connection yields to another pool at the deadline", nitro: true, alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true, wantAt: resourcePollTimeout},
-		{name: "a Nitro login with no engine gives physical memory in its place", nitro: true, alice: connectionAnswer{how: "answer", delay: time.Second, noEngine: true}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
+		{name: "a failed Nitro connection yields to another login's pool", kinds: "nitro", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true},
+		{name: "a hung Nitro connection yields to another pool at the deadline", kinds: "nitro", alice: connectionAnswer{how: "hang"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true, wantAt: resourcePollTimeout},
+		{name: "a host without the Nitro driver gives physical memory", kinds: "nitro", noDriver: true, alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantAt: time.Second},
+		{name: "a mixed host's Podman login reports the pool", kinds: "mixed", alice: connectionAnswer{how: "answer", delay: time.Second}, bob: connectionAnswer{how: "answer"}, wantFrom: "alice", wantPool: true, wantAt: time.Second},
+		{name: "a mixed host whose Podman login fails takes the pool from the Nitro login", kinds: "mixed", alice: connectionAnswer{how: "fail"}, bob: connectionAnswer{how: "answer"}, wantFrom: "bob", wantPool: true},
+		{name: "a mixed host whose Nitro login fails keeps the pool", kinds: "mixed", alice: connectionAnswer{how: "answer"}, bob: connectionAnswer{how: "fail"}, wantFrom: "alice", wantPool: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			isolateTestStore(t)
-			host := twoConnectionHost(t, test.nitro)
+			host := twoConnectionHost(t, test.kinds)
 			synctest.Test(t, func(t *testing.T) {
 				var mu sync.Mutex
 				running := map[string]bool{}
@@ -2554,7 +2558,7 @@ func TestAnSSHHostsCPUAndMemoryComeFromItsEarliestConnectionThatAnswers(t *testi
 						return core.CommandOutput{Stdout: []byte("cpu.percent=10\n")}, nil
 					}
 					output := "cpu.percent=" + cpu[login] + "\nmemory.current=1000\nmemory.max=4000\nlogical.cores=8\n"
-					if strings.Contains(command.Args[len(command.Args)-1], "microvm.info=") && !answer.noEngine {
+					if strings.Contains(command.Args[len(command.Args)-1], "memory.pool.total=") && !test.noDriver {
 						output += pool
 					}
 					return core.CommandOutput{Stdout: []byte(output)}, nil
