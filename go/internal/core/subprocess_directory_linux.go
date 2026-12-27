@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/gob"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -114,7 +115,13 @@ func SpawnChildInDirectory(ctx context.Context, command *exec.Cmd) error {
 	case err != nil && ctx.Err() != nil:
 		return nil // the caller has the process to stop, wherever it is by now
 	case len(report) > 0:
+		// The directory was entered, so the helper's own ENOENT is the
+		// command's exec failing. (The report of a failed environment read
+		// carries EINVAL.)
 		err = spawnReportError(string(report))
+		if errors.Is(err, syscall.ENOENT) {
+			err = ProgramNotFoundError{Err: err}
+		}
 	case err == nil && sendErr == nil:
 		return nil
 	default:

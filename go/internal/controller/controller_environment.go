@@ -1434,7 +1434,7 @@ func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *
 		}
 	}
 	if c.ec2 == nil {
-		return core.PlacementNoLongerConfigured(c.target, c.machineID, config)
+		return core.PlacementNoLongerConfigured(c.target, c.machineID, effective.TargetRuntime, config)
 	}
 	var configuredMachine core.Machine
 	if c.machineID != nil {
@@ -1505,7 +1505,7 @@ func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTarge
 
 // Build removal evidence while the caller holds configuration and lifecycle admission.
 func RemovedPlacementLoss(session *core.SessionRecord, config *core.Config) (ConfirmedTargetLoss, bool) {
-	if !core.PlacementNoLongerConfigured(session.Target, session.MachineID, config) {
+	if !core.PlacementNoLongerConfigured(session.Target, session.MachineID, session.TargetRuntime, config) {
 		return ConfirmedTargetLoss{}, false
 	}
 	if session.Target == nil {
@@ -1682,7 +1682,7 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 	if loss != nil {
 		return TargetLossClassificationLost{Value: loss}, nil
 	}
-	if core.PlacementNoLongerConfigured(effective.Target, effective.MachineID, &controller.Config) {
+	if core.PlacementNoLongerConfigured(effective.Target, effective.MachineID, effective.TargetRuntime, &controller.Config) {
 		return TargetLossClassificationLost{Value: &evidence}, nil
 	}
 	host := session.TargetTemplateID

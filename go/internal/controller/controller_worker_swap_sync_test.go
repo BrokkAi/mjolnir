@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
+	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
 
@@ -58,13 +60,17 @@ func (e *syncSwapExecutor) Execute(command *core.CommandSpec) (core.CommandOutpu
 	if command.Purpose != "stop Mjolnir worker daemon" {
 		return e.suspendHandoffExecutor.Execute(command)
 	}
+	e.observeStop()
+	return core.CommandOutput{Status: 1}, nil
+}
+
+func (e *syncSwapExecutor) observeStop() {
 	e.stops++
 	e.tooEarly = e.tooEarly || !e.ended.Load()
 	if guard, free := e.syncs.TryExclusive(); free {
 		guard.Release()
 		e.unheld = true
 	}
-	return core.CommandOutput{Status: 1}, nil
 }
 
 // Hard-won: #2951: worker upgrades stopped workers under a running live sync, which failed with a broken pipe.
@@ -105,7 +111,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 		{"restart", true, func(t *testing.T, admission *core.SessionAdmission, executor core.CommandExecutor) func() error {
 			worker := preparedRestart(t, ctx, controller, executor)
 			return func() error {
-				return controller.RestartSessionWorker(ctx, admission, id, executor, &channels.Control, false, func() {}, worker)
+				return controller.RestartSessionWorker(ctx, admission, id, executor, &channels.Control, false, func() {}, worker, nil)
 			}
 		}},
 		{"suspend upgrade", true, func(_ *testing.T, admission *core.SessionAdmission, executor core.CommandExecutor) func() error {
@@ -190,11 +196,29 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 		admission := store.SessionAdmission(id)
 		defer admission.Release()
 		worker := preparedRestart(t, ctx, controller, executor)
-		err := controller.RestartSessionWorker(ctx, &admission, id, executor, &channels.Control, true, func() { t.Error("accepted a cancelled restart") }, worker)
+		err := controller.RestartSessionWorker(ctx, &admission, id, executor, &channels.Control, true, func() { t.Error("accepted a cancelled restart") }, worker, nil)
 		if !errors.Is(err, core.ErrOperationCancelled) || executor.stops != 0 {
 			t.Fatalf("a cancelled restart returned %v and stopped the worker %d times", err, executor.stops)
 		}
 		// The slot is free again for the sync that the restart cancelled.
+		requireNoError(t, slot.WaitAvailable(ctx))
+	})
+	// A hold published while the Restart waits for the sync refuses it
+	// before the worker is replaced, as a cancel does.
+	t.Run("restart held as the sync ends", func(t *testing.T) {
+		executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, "")}, syncs: slot}
+		requireNoError(t, executor.EndResumableWork("lifecycle"))
+		defer func() { requireNoError(t, executor.BeginResumableWork()) }()
+		admission := store.SessionAdmission(id)
+		defer admission.Release()
+		worker := preparedRestart(t, ctx, controller, executor)
+		holds := func(string) (l10n.Message, bool) { return l10n.Message{}, executor.syncHeld.Load() }
+		err := controller.RestartSessionWorker(ctx, &admission, id, executor, &channels.Control, true, func() { t.Error("accepted a held restart") }, worker, holds)
+		pending, loadErr := store.LoadWorkerRestart(id)
+		requireNoError(t, loadErr)
+		if !isAccountHold(err) || executor.stops != 0 || pending != nil {
+			t.Fatalf("a held restart returned %v, stopped the worker %d times and left a restart intent = %v", err, executor.stops, pending != nil)
+		}
 		requireNoError(t, slot.WaitAvailable(ctx))
 	})
 	// A cancel that arrives after the interrupt and before the swap is
@@ -233,4 +257,99 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 			requireNoError(t, lease.Release(ctx))
 		})
 	}
+}
+
+// checkSyncBeforeStop holds a sync turn on slot and runs a worker stop: the stop
+// must cancel the turn, wait for it without handoff admission and stop only
+// while it holds the slot. Leasing the actor's relay does not end a running
+// sync, which reads the worker over a connection of its own.
+func checkSyncBeforeStop(t *testing.T, slot *core.ProjectMemorySyncSlot, base core.CommandExecutor, run func(context.Context, *syncSwapExecutor) error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	var running *core.ProjectMemorySyncGuard
+	var turn context.Context
+	for started := false; !started; {
+		requireNoError(t, slot.WaitAvailable(ctx))
+		running, turn, started = slot.StartTurn()
+	}
+	defer running.Release()
+	executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: base}, syncs: slot}
+	requireNoError(t, executor.EndResumableWork("lifecycle"))
+	defer func() { requireNoError(t, executor.BeginResumableWork()) }()
+	done := make(chan error, 1)
+	go func() { done <- run(ctx, executor) }()
+	select {
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for sync cancellation")
+	case err := <-done:
+		t.Fatalf("operation ended without cancelling sync (%d stops): %v", executor.stops, err)
+	case <-turn.Done():
+	}
+	if labels := core.UpgradeActiveLabels(); len(labels) != 0 {
+		t.Errorf("waiting under handoff admission: %v", labels)
+	}
+	executor.ended.Store(true)
+	running.Release()
+	err := <-done
+	if executor.stops == 0 || executor.tooEarly || executor.unheld {
+		t.Fatalf("stops=%d before sync ended=%v slot free=%v: %v", executor.stops, executor.tooEarly, executor.unheld, err)
+	}
+	requireNoError(t, slot.WaitAvailable(ctx))
+}
+
+func TestMoveWaitsForSyncBeforeReplacingSource(t *testing.T) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	controller, channels := suspendUpgradeFixture(t)
+	const id = core.LatchRelaySession
+	operation := SourceRecoveryOperation(controller.State.Sessions.Index(id))
+	operation.SourceCheckpointOnly = true
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	var relay MoveSourceRelay
+	defer relay.Drop()
+	checkSyncBeforeStop(t, channels.Control.SessionGate.ProjectMemorySyncSlot(id), newRestartCheckpointExecutor(t, true, ""), func(ctx context.Context, e *syncSwapExecutor) error {
+		return controller.prepareMoveSourceCheckpoint(ctx, &admission, id, e, &channels.Control, &operation, &relay, nil)
+	})
+}
+
+func TestChildCloseWaitsForSyncBeforeStop(t *testing.T) {
+	if !checkpointTestsInCloseCutChild(t, core.LateHarnessNotification) {
+		return
+	}
+	controller, channels := suspendUpgradeFixture(t)
+	const id = core.LatchRelaySession
+	relation := failedSubagentRelation(id)
+	controller.State.Subagents.Insert(id, core.SubagentMetadataFrom(&relation))
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	checkSyncBeforeStop(t, channels.Control.SessionGate.ProjectMemorySyncSlot(id), newRestartCheckpointExecutor(t, true, ""), func(ctx context.Context, e *syncSwapExecutor) error {
+		// The relay Close stops this worker without a shell command.
+		_, err := controller.SuspendSubagentControlled(ctx, &admission, id, e, &channels.Control, func(context.Context) error {
+			e.observeStop()
+			return nil
+		})
+		return err
+	})
+}
+
+func TestMoveRecoveryWaitsForSyncBeforeStop(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	controller, id, operation := cleanMoveCaptureFixture(t)
+	manager, err := sessionruntime.SpawnSessionManager(t.Context())
+	requireNoError(t, err)
+	defer shutdownLatchSessionManager(context.Background(), t, manager)
+	admission := store.SessionAdmission(id)
+	defer admission.Release()
+	checkSyncBeforeStop(t, manager.Control.SessionGate.ProjectMemorySyncSlot(id), core.ProcessExecutor{}, func(ctx context.Context, e *syncSwapExecutor) error {
+		_, err := store.RunAdmitted(ctx, &admission, id, func(ctx context.Context) (struct{}, error) {
+			return struct{}{}, controller.recoverMoveFinalCapture(ctx, &admission, id, &operation, e, &manager.Control)
+		})
+		return err
+	})
 }

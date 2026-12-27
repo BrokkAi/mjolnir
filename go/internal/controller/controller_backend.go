@@ -308,9 +308,6 @@ func preflightLaunchTarget(template core.TargetTemplate, target *core.TargetsTar
 	return preflightTarget(template, executor, targetCheckLaunch)
 }
 
-// IsMissingCommand is `mj_targets::command_checks::is_missing_command`,
-// re-exported by this module in Rust; Go callers use the targets package.
-
 // Check that a target's host and runtime can run sessions.
 func verifyTarget(template core.TargetTemplate, executor core.CommandExecutor, check targetCheck) (targets.ContainerPreflight, bool, error) {
 	thenRetry := check.thenRetry()

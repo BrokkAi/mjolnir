@@ -234,7 +234,7 @@ func sshLaunchFailureRemediation(errorArg error, ssh *core.SshTarget) string {
 	if isCommandTimedOut(errorArg) {
 		return sshUnreachableRemediation(ssh)
 	}
-	if targets.IsMissingCommand(errorArg) {
+	if core.IsProgramNotFound(errorArg) {
 		return l10n.T(sshMissingRemediation)
 	}
 	return l10n.F("Run `ssh %s true` by hand and resolve the error it reports: %s", ssh.Destination, alternate(errorArg))

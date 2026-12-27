@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"strings"
@@ -21,12 +20,6 @@ import (
 
 type ProxyWriter = io.WriteCloser
 type ProxyReader = io.ReadCloser
-
-// IsMissingProgram reports whether a failed local launch means the program
-// was not there.
-func IsMissingProgram(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound)
-}
 
 type ProxyStdio struct {
 	Child  *ProxyChild
@@ -149,6 +142,24 @@ func (c *ProxyChild) Close() {
 		_ = c.kill()
 	}
 	c.killGroup()
+}
+
+// Terminate kills the child and its process group, as Close does, and
+// returns once the child has been reaped, which Close does not wait for. An
+// owner that must leave nothing running when it returns calls this; Close
+// stays the release that never waits, for owners that may have to give up
+// on a child the kernel will not let go. A child that detaches is left
+// running. The error is a kill that failed, when the child may still run, or
+// a failed wait.
+func (c *ProxyChild) Terminate() error {
+	if c.detaches {
+		return nil
+	}
+	if err := c.StartKill(); err != nil && !errors.Is(err, errExitedProcess) {
+		return err
+	}
+	_, err := c.Wait(context.Background())
+	return err
 }
 
 // CollectBounded reads a child's output to end, keeping at most limit

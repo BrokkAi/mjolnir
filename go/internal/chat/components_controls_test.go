@@ -89,6 +89,7 @@ func TestWrappedChoiceRowsKeepNavigationAndInlineEditorHitboxesDistinct(t *testi
 			},
 			[]*int{nil, intPtr(0), intPtr(1), nil},
 			0,
+			"",
 			0,
 			&form,
 			1,
@@ -212,7 +213,7 @@ func TestScrollingTabsHitTheDrawnLabelAndIgnoreSeparator(t *testing.T) {
 	terminal := newComponentTerminal(10, 1)
 	terminal.draw(func(frame *Frame) {
 		form.BeginFrame()
-		TabStripRender(frame, uv.Rect(0, 0, 10, 1), []string{"Long first", "界", "Last"}, 2, &form, 1)
+		TabStripRender(frame, uv.Rect(0, 0, 10, 1), []string{"Long first", "界", "Last"}, 2, "", &form, 1)
 		form.EndFrame(1)
 	})
 	if got := terminal.symbol(3, 0); got != "界" {
@@ -237,7 +238,7 @@ func TestClippedListClickSelectsTheVisibleRowAfterScrolling(t *testing.T) {
 	terminal := newComponentTerminal(15, 3)
 	terminal.draw(func(frame *Frame) {
 		form.BeginFrame()
-		ChoiceListRender(frame, frame.Area(), lines, 19, &form, 1)
+		ChoiceListRender(frame, frame.Area(), lines, 19, "", &form, 1)
 		form.EndFrame(1)
 	})
 	if got := form.ListOffset(1); got != 17 {
@@ -254,7 +255,7 @@ func TestWindowedListMapsClicksToScrolledRowsAndFormatsOnlyTheViewport(t *testin
 	terminal := newComponentTerminal(15, 3)
 	terminal.draw(func(frame *Frame) {
 		form.BeginFrame()
-		ChoiceListRenderWindowed(frame, frame.Area(), 20, 19, func(index int) Line {
+		ChoiceListRenderWindowed(frame, frame.Area(), 20, 19, "", func(index int) Line {
 			formatted = append(formatted, index)
 			return RawLine(fmt.Sprintf("row %d", index))
 		}, &form, 1)
@@ -295,6 +296,7 @@ func comboboxGoldenBuffer(
 			value,
 			options,
 			selected,
+			"",
 			expanded,
 			true,
 			" choices ",

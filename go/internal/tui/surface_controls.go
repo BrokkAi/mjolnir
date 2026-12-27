@@ -63,8 +63,8 @@ type SurfaceControlMoreWorkspaceMatches struct{}
 type SurfaceControlWorkspaceMenu struct{}
 
 // SurfaceControlCapacityDisks is the Disks summary on one Targets row, by
-// row index; a click opens its filesystem details dropdown.
-type SurfaceControlCapacityDisks int
+// reading ID; a click opens its filesystem details dropdown.
+type SurfaceControlCapacityDisks string
 
 func (SurfaceControlCommand) isSurfaceControl()              {}
 func (SurfaceControlNotification) isSurfaceControl()         {}
@@ -283,9 +283,7 @@ func (d *DashboardState) activateSurfaceControl(control SurfaceControl) Dashboar
 		d.setSessionActionFocus(nil)
 		return d.runAvailableCommand(CommandIdWorkspaces)
 	case SurfaceControlCapacityDisks:
-		if index := int(control); index < len(d.capacityDetails) {
-			d.beginCapacityDisksMenu(index)
-		}
+		d.beginCapacityDisksMenu(string(control))
 		return DashboardActionNone{}
 	default:
 		return DashboardActionNone{}

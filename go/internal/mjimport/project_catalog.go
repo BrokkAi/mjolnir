@@ -276,7 +276,7 @@ func reconcileConfig(config *core.Config, executor core.CommandExecutor, failure
 					return err
 				}
 			}
-			if _, err := store.StoreCatalogProject(id, &project, true); err != nil {
+			if err := storeIfStillConfigured(id, bundle, &project); err != nil {
 				return err
 			}
 		case errors.As(resolveErr, &unavailable):
@@ -300,6 +300,26 @@ func reconcileConfig(config *core.Config, executor core.CommandExecutor, failure
 		}
 	}
 	return nil
+}
+
+// storeIfStillConfigured writes a configured bundle's catalog row only while
+// the config still defines id as bundle. The scan read its config before
+// resolving the bundle, and every bundle edit that writes or hides the row
+// (controller.RemoveBundle, controller.PersistProjectSources) does so inside
+// its config transaction. Deciding under the same lock means a bundle removed
+// or replaced since the scan read the config cannot be written back. The lock
+// covers only the row write, never Git or memory migration.
+func storeIfStillConfigured(id string, bundle core.ProjectBundle, project *core.ProjectBundleSnapshot) error {
+	fresh, guard, err := core.ConfigLoadLocked()
+	if err != nil {
+		return err
+	}
+	defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+	if current, ok := fresh.Bundles[id]; !ok || !current.SameRepositoryDefinition(bundle) {
+		return nil
+	}
+	_, err = store.StoreCatalogProject(id, project, true)
+	return err
 }
 
 // consolidateAlias removes one durable alias's duplicate configured bundle,

@@ -849,7 +849,7 @@ func TestLaunchPreflightChecksOnlyReachabilityForSSHContainerTargets(t *testing.
 func noDockerExecutor() *ctlTestExecutor {
 	return &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 		if command.Program == "docker" {
-			return core.CommandOutput{}, fmt.Errorf("run docker for check Docker daemon: %w", fs.ErrNotExist)
+			return core.CommandOutput{}, fmt.Errorf("run docker for check Docker daemon: %w", core.ProgramNotFoundError{Err: fs.ErrNotExist})
 		}
 		return core.CommandOutput{Status: 1, Stdout: []byte{}, Stderr: []byte("engine stopped")}, nil
 	}}

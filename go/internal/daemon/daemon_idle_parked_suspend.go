@@ -169,7 +169,7 @@ func (s *idleParkedSuspender) launchSweep(ctx context.Context) error {
 // before it has had a chance to run.
 func idleParkedPlacementEligible(record *core.SessionRecord, config *core.Config) bool {
 	return record != nil && record.State == core.SessionStateParked && record.Target != nil &&
-		!core.PlacementNoLongerConfigured(record.Target, record.MachineID, config)
+		!core.PlacementNoLongerConfigured(record.Target, record.MachineID, record.TargetRuntime, config)
 }
 
 // idleParkedSupportRefusal checks the target the mailbox wake will use.
