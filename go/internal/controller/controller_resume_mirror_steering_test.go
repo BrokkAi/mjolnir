@@ -68,7 +68,7 @@ func TestMirrorRestoreKeepsTheSteeringStateAtTheFrontier(t *testing.T) {
 		if steering.Steering == nil || steering.Steering.Status != core.SteeringStatusFailed {
 			t.Fatalf("steering = %+v, want the resolved (failed) steer kept", steering.Steering)
 		}
-		recovered, _, err := currentParentProjection(id, nil, checkpoint.QueueRestorePolicyRestore)
+		recovered, _, err := currentParentProjection(id, parentRecoveryCopy{}, checkpoint.QueueRestorePolicyRestore)
 		requireNoError(t, err)
 		if recovered.UncertainSteering != nil {
 			t.Fatalf("a resolved steer holds %+v", recovered.UncertainSteering)
@@ -84,7 +84,7 @@ func TestMirrorRestoreKeepsTheSteeringStateAtTheFrontier(t *testing.T) {
 		if steering.Steering == nil || steering.Steering.CommandID != "steer" || steering.Steering.Status != core.SteeringStatusUnconfirmed {
 			t.Fatalf("steering = %+v, want the interrupted steer unconfirmed", steering.Steering)
 		}
-		recovered, _, err := currentParentProjection(id, nil, checkpoint.QueueRestorePolicyRestore)
+		recovered, _, err := currentParentProjection(id, parentRecoveryCopy{}, checkpoint.QueueRestorePolicyRestore)
 		requireNoError(t, err)
 		if hold := recovered.UncertainSteering; hold == nil || hold.CommandID != "steer" || hold.QueuedPromptID != "held-prompt" {
 			t.Fatalf("hold = %+v, want the steer's queued prompt held", hold)

@@ -826,17 +826,26 @@ func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
 		return
 	}
 	fixture := failedCrossHarnessParent(t)
+	fields := core.SyncWorkerFields{NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "claude-history", Usage: core.NativeSessionUseUnknown}}
+	publishVerifiedMirror(t, fixture, fields, "claude-history")
+	_, _ = recoverCrossHarnessParent(t, fixture)
+}
+
+// publishVerifiedMirror makes a mirror holding fields and one native
+// conversation the session's only recovery copy, and requires that it
+// verifies.
+func publishVerifiedMirror(t *testing.T, fixture *InPlaceFixture, fields core.SyncWorkerFields, nativeSessionID string) {
+	t.Helper()
 	const id = core.LatchRelaySession
 	files := MirrorGitParts(id, []string{HostCheckoutRepository})
 	root := core.CurrentDataLayout().SessionMirrorBuildDir(id, "")
-	fields := core.SyncWorkerFields{NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "claude-history", Usage: core.NativeSessionUseUnknown}}
 	data, err := core.SerdeJSON(fields)
 	requireNoError(t, err)
 	requireNoError(t, os.WriteFile(filepath.Join(root, "fixture-fields"), data, 0600))
 	files[len(files)-1] = wholeFileManifestEntry("fields.json", "fixture-fields", data)
 	history := []byte("{}\n")
 	requireNoError(t, os.WriteFile(filepath.Join(root, "history"), history, 0600))
-	files = append(files, wholeFileManifestEntry("native/projects/claude-history.jsonl", "history", history))
+	files = append(files, wholeFileManifestEntry("native/projects/"+nativeSessionID+".jsonl", "history", history))
 	manifest := checkpoint.Manifest{Files: files, RepositoriesCovered: []string{HostCheckoutRepository}, Trigger: "test", Git: core.GitCaptureBorrowed{}}
 	publishTestGeneration(t, id, 1, "one", mustMarshalManifest(t, &manifest))
 	record := fixture.Controller.State.Sessions.GetMut(id)
@@ -845,7 +854,6 @@ func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
 	selection, err := selectRestoreSource(record, &fixture.Controller.Config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
 	requireMirrorSource(t, selection)
-	_, _ = recoverCrossHarnessParent(t, fixture)
 }
 
 func TestRecoveryOfFailedCrossHarnessWithoutCopy(t *testing.T) {
@@ -953,6 +961,95 @@ func TestRecoveryOfFailedCrossHarnessWake(t *testing.T) {
 	}
 }
 
+// A wake whose prompt only the verified mirror holds: the mirror's worker
+// fields give it back, and a wake no copy holds is still reported lost.
+func TestRecoveryOfFailedCrossHarnessMirrorWake(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	const id = core.LatchRelaySession
+	held := core.GeneratedPromptMailboxWake.CommandID("01234567")
+	missing := core.GeneratedPromptMailboxWake.CommandID("89abcdef")
+	content := []json.RawMessage{json.RawMessage(`{"text":"mirror wake","type":"text"}`)}
+	fields := core.SyncWorkerFields{
+		Mailbox:           core.CheckpointMailboxRead{WakePrompts: map[string][]json.RawMessage{held: content}},
+		NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "claude-history", Usage: core.NativeSessionUseUnknown},
+	}
+	publishVerifiedMirror(t, fixture, fields, "claude-history")
+	projection := core.MaterializedSessionEmpty(id)
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: held, QueuedAtMs: 1}, {CommandID: missing, QueuedAtMs: 2}}
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	seed, notices := recoverCrossHarnessParent(t, fixture)
+	want := []core.CanonicalQueuedPrompt{{CommandID: held, QueuedAtMs: 1, Content: content}}
+	if !reflect.DeepEqual(seed.QueuedPrompts, want) {
+		t.Fatalf("restored queue = %+v, want %+v", seed.QueuedPrompts, want)
+	}
+	requireLostWakeNotices(t, notices, 1)
+}
+
+// The full mirror restore, which keeps the session's native conversation,
+// takes the same wake prompt from the mirror as the relay-only recovery does.
+func TestMirrorParentRecoveryRestoresAWakeOnlyTheMirrorHolds(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
+	t.Cleanup(fixture.Drop)
+	const id = core.LatchRelaySession
+	tbSeedSessionError(t, &fixture, ctlStr("worker disappeared"))
+	// An earlier parent recovery stopped before its worker was ready.
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json"), []byte("{}"), 0600))
+	script := filepath.Join(fixture.WorkerRoot, "hel.script")
+	restored := "restore-checkpoint)\n    printf '%s\\n' '{\"native_restored\":true,\"relay_restored\":true}'\n"
+	body := strings.Replace(string(tbReadFile(t, script)), "restore-checkpoint)\n", restored, 1)
+	if !strings.Contains(body, "relay_restored") {
+		t.Fatal("the stand-in worker has no restore-checkpoint step")
+	}
+	requireNoError(t, os.WriteFile(script, []byte(body), 0o755))
+	held := core.GeneratedPromptMailboxWake.CommandID("01234567")
+	content := []json.RawMessage{json.RawMessage(`{"text":"mirror wake","type":"text"}`)}
+	fields := core.SyncWorkerFields{Mailbox: core.CheckpointMailboxRead{WakePrompts: map[string][]json.RawMessage{held: content}}}
+	publishVerifiedMirror(t, &fixture, fields, *tbLoadSession(t).NativeSessionID)
+	projection := core.MaterializedSessionEmpty(id)
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: held, QueuedAtMs: 1}}
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	recorder, _ := driveParentRecovery(t, &fixture)
+	var spec checkpoint.CheckpointRestoreSpec
+	requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json")), &spec))
+	if !spec.RestoreNative {
+		t.Fatal("the recovery did not restore native history from the mirror")
+	}
+	var seed core.RestoredRelaySeed
+	requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(fixture.WorkerRoot, "resume-parent-current-seed.json")), &seed))
+	want := []core.CanonicalQueuedPrompt{{CommandID: held, QueuedAtMs: 1, Content: content}}
+	if !reflect.DeepEqual(seed.QueuedPrompts, want) {
+		t.Fatalf("restored queue = %+v, want %+v", seed.QueuedPrompts, want)
+	}
+	requireLostWakeNotices(t, recorder.Notices(), 0)
+}
+
+// requireLostWakeNotices requires the notices to report count lost wakes.
+func requireLostWakeNotices(t *testing.T, notices []string, count int) {
+	t.Helper()
+	var reported []string
+	for _, notice := range notices {
+		if strings.Contains(notice, "queued message") {
+			reported = append(reported, notice)
+		}
+	}
+	wantNotices := 0
+	if count != 0 {
+		wantNotices = 1
+	}
+	if len(reported) != wantNotices || (count != 0 && reported[0] != lostWakesNotice(count, "recovered", "only the stopped worker held their prompts")) {
+		t.Fatalf("lost wake notices = %q, want %d lost", reported, count)
+	}
+}
+
 func failedCrossHarnessParent(t *testing.T) *InPlaceFixture {
 	t.Helper()
 	installIsolatedWriter(t)
@@ -971,9 +1068,33 @@ func failedCrossHarnessParent(t *testing.T) *InPlaceFixture {
 
 func recoverCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) (core.RestoredRelaySeed, []string) {
 	t.Helper()
+	specPath := filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json")
+	recorder, executor := driveParentRecovery(t, fixture)
+	var spec checkpoint.CheckpointRestoreSpec
+	requireNoError(t, json.Unmarshal(tbReadFile(t, specPath), &spec))
+	if spec.RestoreNative {
+		t.Fatal("attempted native restore after failed cross-harness reload")
+	}
+	var launch core.WorkerLaunchConfig
+	requireNoError(t, json.Unmarshal(executor.settings, &launch))
+	data := tbReadFile(t, filepath.Join(fixture.WorkerRoot, "resume-parent-current-seed.json"))
+	if launch.NativeSessionID != nil || tbLoadSession(t).NativeSessionID != nil || strings.Contains(string(data), "claude-history") {
+		t.Fatal("source native history survived in launch, session or seed")
+	}
+	if _, err := os.Stat(filepath.Join(launch.HarnessHome, "projects", "claude-history.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("source history in destination: %v", err)
+	}
+	var seed core.RestoredRelaySeed
+	requireNoError(t, json.Unmarshal(data, &seed))
+	return seed, recorder.Notices()
+}
+
+// driveParentRecovery resumes the fixture's session through both passes of a
+// parent data recovery and stops at the start of the worker it repairs.
+func driveParentRecovery(t *testing.T, fixture *InPlaceFixture) (*RecordingProcessExecutor, *fenceFixtureExecutor) {
+	t.Helper()
 	const id = core.LatchRelaySession
 	c := &fixture.Controller
-	specPath := filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json")
 
 	recorder := stagedMoveExecutor()
 	// Stop before the stand-in relay reports a new native session.
@@ -1004,21 +1125,5 @@ func recoverCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) (core.Rest
 	if err == nil || !strings.Contains(err.Error(), *recorder.FailPurpose) {
 		t.Fatalf("expected worker start, got %v", err)
 	}
-	var spec checkpoint.CheckpointRestoreSpec
-	requireNoError(t, json.Unmarshal(tbReadFile(t, specPath), &spec))
-	if spec.RestoreNative {
-		t.Fatal("attempted native restore after failed cross-harness reload")
-	}
-	var launch core.WorkerLaunchConfig
-	requireNoError(t, json.Unmarshal(executor.settings, &launch))
-	data := tbReadFile(t, filepath.Join(fixture.WorkerRoot, "resume-parent-current-seed.json"))
-	if launch.NativeSessionID != nil || tbLoadSession(t).NativeSessionID != nil || strings.Contains(string(data), "claude-history") {
-		t.Fatal("source native history survived in launch, session or seed")
-	}
-	if _, err := os.Stat(filepath.Join(launch.HarnessHome, "projects", "claude-history.jsonl")); !os.IsNotExist(err) {
-		t.Fatalf("source history in destination: %v", err)
-	}
-	var seed core.RestoredRelaySeed
-	requireNoError(t, json.Unmarshal(data, &seed))
-	return seed, recorder.Notices()
+	return recorder, executor
 }

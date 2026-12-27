@@ -74,7 +74,7 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 	})
 	requireNoError(t, err)
 
-	recovered, lost, err := currentParentProjection(sessionID, &archived, checkpoint.QueueRestorePolicyRestore)
+	recovered, lost, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &archived}, checkpoint.QueueRestorePolicyRestore)
 	requireNoError(t, err)
 	if len(lost) != 0 {
 		t.Fatalf("lost = %q", lost)
@@ -105,7 +105,7 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 		return struct{}{}, nil
 	})
 	requireNoError(t, err)
-	resolved, _, err := currentParentProjection(sessionID, &archived, checkpoint.QueueRestorePolicyRestore)
+	resolved, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &archived}, checkpoint.QueueRestorePolicyRestore)
 	requireNoError(t, err)
 	if resolved.UncertainSteering != nil {
 		t.Fatalf("the projected resolution left a hold: %#v", resolved.UncertainSteering)
