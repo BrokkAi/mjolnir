@@ -828,12 +828,20 @@ func TestCheckoutRecoveryRegistersALinkedWorktreeWithRelativeLinksAfterAnInterru
 // recovery's record, leave the other repository alone, and stay finished on
 // a retry, also one interrupted before the record was removed, and also when
 // the relinked pointer, read from staged's old place, leads to a registration
-// of a third checkout with a pending publication of its own. When the other
-// registration holds a publication record too, which repository the
-// checkout belongs to is unknown: finishing fails and keeps both records.
+// of a third checkout with a pending publication of its own. The same holds
+// when the other registration has a pending publication of its own, and
+// after an attempt interrupted between rewriting the root's backlink and
+// rewriting its `.git` file.
 func TestFinishCheckoutPublicationRepairsFromTheRecordedRepositoryWhenARelativeLinkNamesAnother(t *testing.T) {
-	for _, otherRecorded := range []bool{false, true} {
-		t.Run(fmt.Sprintf("other repository recorded %t", otherRecorded), func(t *testing.T) {
+	for _, test := range []struct {
+		name                        string
+		otherRecorded, halfRelinked bool
+	}{
+		{name: "other repository unrecorded"},
+		{name: "other repository recorded", otherRecorded: true},
+		{name: "backlink already relinked", halfRelinked: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			temp, err := filepath.EvalSymlinks(t.TempDir())
 			checkpointTestsMust(t, err)
 			commit := []string{"-c", "user.name=Hel Test", "-c", "user.email=hel@example.test", "commit", "--quiet", "--allow-empty", "-m", "base"}
@@ -872,7 +880,7 @@ func TestFinishCheckoutPublicationRepairsFromTheRecordedRepositoryWhenARelativeL
 			recorded, err := os.ReadFile(record)
 			checkpointTestsMust(t, err)
 			otherRecord := filepath.Join(otherAdmin, "mj-publication-worktrees")
-			if otherRecorded {
+			if test.otherRecorded {
 				checkpointTestsMust(t, os.WriteFile(otherRecord, nil, 0o644))
 			}
 			destination := filepath.Join(source, ".mj/worktrees", checkpointTestsSession)
@@ -880,8 +888,10 @@ func TestFinishCheckoutPublicationRepairsFromTheRecordedRepositoryWhenARelativeL
 			if found := testSupportGit(destination, "rev-parse", "--absolute-git-dir"); found != otherAdmin {
 				t.Fatalf("the published root's link leads to %s, not the other registration %s", found, otherAdmin)
 			}
-			publishedGitFile, err := os.ReadFile(filepath.Join(destination, ".git"))
-			checkpointTestsMust(t, err)
+			if test.halfRelinked {
+				// The relink writes the backlink before the `.git` file.
+				checkpointTestsMust(t, os.WriteFile(filepath.Join(filepath.Dir(record), "gitdir"), []byte(filepath.ToSlash(filepath.Join(destination, ".git"))+"\n"), 0o644))
+			}
 
 			err = checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, stage, staged, destination)
 			for path, contents := range map[string][]byte{filepath.Join(other, ".git"): otherGitFile, filepath.Join(otherAdmin, "gitdir"): otherBacklink} {
@@ -889,21 +899,10 @@ func TestFinishCheckoutPublicationRepairsFromTheRecordedRepositoryWhenARelativeL
 					t.Fatalf("the other repository's %s changed to %q: %v", path, current, readErr)
 				}
 			}
-			if otherRecorded {
-				if err == nil || !strings.Contains(err.Error(), "record the publication") {
-					t.Fatalf("finishing a checkout that two repositories record did not report both records: %v", err)
-				}
-				for _, path := range []string{record, otherRecord} {
-					if _, statErr := os.Lstat(path); statErr != nil {
-						t.Fatalf("publication record %s was not kept: %v", path, statErr)
-					}
-				}
-				if current, readErr := os.ReadFile(filepath.Join(destination, ".git")); readErr != nil || !bytes.Equal(current, publishedGitFile) {
-					t.Fatalf("the published root's link changed to %q: %v", current, readErr)
-				}
-				return
-			}
 			checkpointTestsMust(t, err)
+			if _, err := os.Lstat(otherRecord); test.otherRecorded != (err == nil) {
+				t.Fatalf("the other repository's record %s: %v", otherRecord, err)
+			}
 			if _, err := os.Lstat(record); !errors.Is(err, fs.ErrNotExist) {
 				t.Fatalf("publication record %s was not removed: %v", record, err)
 			}

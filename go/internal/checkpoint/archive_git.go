@@ -3305,36 +3305,22 @@ func FinishCheckoutPublication(runner GitCommandRunner, stage, staged, destinati
 // from where it was written. The rename moves the file but not a linked
 // worktree's Git directory, so from destination the file can name nothing,
 // and Git fails, or by chance another repository's registration with the
-// same name, and Git reads that one (#3214). Read from staged's old place,
-// the file names this recovery's Git directory when a publication record is
-// there, and the repair starts from that directory, which the rename did
-// not move. If the directory Git reads is a different one that holds a
-// record too, two publications claim destination, which is an error. With
-// no record at staged's old place Git's answer stands: its error, or a
-// repair from destination of a publication by an older worker, which kept
-// no record.
+// same name, and Git reads that one (#3214). So the file is read from
+// staged's old place first: a registration there of this checkout with a
+// publication record is this recovery's, and the repair starts from it,
+// whatever Git reads from destination. Otherwise Git's answer stands: its
+// error, or a repair from destination, also of a publication by an older
+// worker, which kept no record.
 func checkoutPublicationRecord(runner GitCommandRunner, staged, destination string) (record, repairFrom string, ok bool, err error) {
+	gitDir, moved, err := movedGitDirectory(staged, destination)
+	if err != nil {
+		return "", "", false, err
+	}
+	if moved {
+		return filepath.Join(gitDir, publicationRecordName), gitDir, true, nil
+	}
 	record, ok, err = publicationRecordPath(runner, destination)
-	gitDir, moved, movedErr := movedGitDirectory(staged, destination)
-	if movedErr != nil {
-		return "", "", false, errors.Join(err, movedErr)
-	}
-	if !moved {
-		return record, destination, ok, err
-	}
-	if err == nil && ok {
-		if _, err := os.Lstat(record); err == nil {
-			if same, err := sameDirectory(filepath.Dir(record), gitDir); err != nil {
-				return "", "", false, err
-			} else if !same {
-				return "", "", false, fmt.Errorf("both %s and %s record the publication of %s", record, filepath.Join(gitDir, publicationRecordName), destination)
-			}
-			return record, destination, true, nil
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return "", "", false, err
-		}
-	}
-	return filepath.Join(gitDir, publicationRecordName), gitDir, true, nil
+	return record, destination, ok, err
 }
 
 // stagedGitFile is the `.git` file of a staged nested worktree, or nothing
