@@ -42,6 +42,9 @@ type inPlaceRestorePlan struct {
 		V0 core.CanonicalMailbox
 		V1 uint64
 	}
+	// mirrorResults are the projection's last turn and command results at a
+	// mirror restore; the zero value for any other source.
+	mirrorResults       mirrorProjectedResults
 	resumeNotices       []l10n.Message
 	profile             core.HarnessProfile
 	nativeContinuity    bool
@@ -266,6 +269,9 @@ func (c *Controller) restoreSessionInPlaceWithMode(ctx context.Context, sessionI
 		if projectionRebuildRequired(storedFrontier, canonicalSession.EventFrontier, canonicalSession.EventFrontierDigest) {
 			projectionBuild = core.SpawnBlocking(func() async.Result[core.MaterializedSession] {
 				materialized, err := transcript.MaterializedSessionFromCanonical(sessionID, canonicalSession)
+				if err == nil {
+					plan.mirrorResults.applyTo(&materialized)
+				}
 				return async.Result[core.MaterializedSession]{Value: materialized, Err: err}
 			})
 		}
@@ -403,7 +409,7 @@ func (c *Controller) restoreSessionInPlaceWithMode(ctx context.Context, sessionI
 			}
 			// Put back whatever this swap wrote to the durable projection,
 			// including the failed worker's own lines.
-			restoreProjectionAfterFailedResume(sessionID, canonicalSession, discardQueuedPrompts)
+			restoreProjectionAfterFailedResumeWithResults(sessionID, canonicalSession, discardQueuedPrompts, plan.mirrorResults)
 			retained, retainErr := c.retainFailedInPlaceRestart(ctx, sessionID, &previous, err)
 			if retainErr != nil {
 				return outcome{}, retainErr
@@ -445,6 +451,7 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 			}
 		}
 	}()
+	var mirrorResults mirrorProjectedResults
 	var mirrorMailbox *struct {
 		V0 core.CanonicalMailbox
 		V1 uint64
@@ -517,6 +524,7 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 		if err != nil {
 			return inPlaceRestorePlan{}, err
 		}
+		mirrorResults = prepared.Results
 		archive := prepared.Archive
 		transientArchive = &archive
 		metadata := core.CheckpointMetadata{
@@ -637,6 +645,7 @@ func (c *Controller) planInPlaceRestore(previous *core.SessionRecord, profileID 
 		verifiedArchive:     verifiedArchive,
 		transientArchive:    transientArchive,
 		mirrorMailbox:       mirrorMailbox,
+		mirrorResults:       mirrorResults,
 		resumeNotices:       resumeNotices,
 		profile:             profile,
 		nativeContinuity:    nativeContinuity,

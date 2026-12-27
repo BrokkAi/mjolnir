@@ -6849,6 +6849,15 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible: older builds name their columns in every INSERT and SELECT
+	// of materialized_accepted_commands, so they ignore the new nullable column
+	// and leave it NULL (kind unknown) on the rows they write.
+	if version < acceptedCommandKindRevision {
+		if err := migrateAcceptedCommandKind(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -7022,6 +7031,32 @@ func migrateLostPlacementLoss(connection *Connection) error {
         INSERT INTO schema_migrations(version, applied_at)
             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
         PRAGMA user_version=%[1]d;`, lostPlacementLossRevision, core.SessionFailureTargetMissing)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateAcceptedCommandKind is revision 238: an accepted command row records
+// the kind of command it accepted. Rows written before it keep NULL, which
+// reads as a kind not known; nothing infers one from the transcript.
+func migrateAcceptedCommandKind(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	present, err := tableHasColumn(tx, "materialized_accepted_commands", "command_kind")
+	if err != nil {
+		return err
+	}
+	if !present {
+		if _, err := tx.Exec("ALTER TABLE materialized_accepted_commands ADD COLUMN command_kind TEXT"); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+         PRAGMA user_version=%[1]d;`, acceptedCommandKindRevision)); err != nil {
 		return err
 	}
 	return tx.Commit()

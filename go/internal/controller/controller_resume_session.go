@@ -462,7 +462,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		}
 	}()
 	var preparedContinuationID string
-	var preparedLastTurnOutcome *core.MaterializedTurnOutcome
+	var preparedResults mirrorProjectedResults
 	projectionInstalled := false
 	profile, err := c.Config.NamedProfile(profileID)
 	if err != nil {
@@ -609,7 +609,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 				return none, err
 			}
 			preparedContinuationID = prepared.ContinuationID
-			preparedLastTurnOutcome = prepared.LastTurnOutcome
+			preparedResults = prepared.Results
 			archive := prepared.Archive
 			transientArchive = &archive
 			metadata := core.CheckpointMetadata{
@@ -1002,12 +1002,11 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 	// that CPU.
 	var projectionBuild *core.JoinHandle[async.Result[core.MaterializedSession]]
 	if rebuildProjection {
-		settlementOutcome := preparedLastTurnOutcome
+		results := preparedResults
 		projectionBuild = core.SpawnBlocking(func() async.Result[core.MaterializedSession] {
 			materialized, err := transcript.MaterializedSessionFromCanonical(sessionID, canonicalSession)
-			if err == nil && settlementOutcome != nil {
-				copied := *settlementOutcome
-				materialized.LastTurnOutcome = &copied
+			if err == nil {
+				results.applyTo(&materialized)
 			}
 			return async.Result[core.MaterializedSession]{Value: materialized, Err: err}
 		})
@@ -1614,7 +1613,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 		rollbackSession = withoutHostReplacementContinuation(canonicalSession, preparedContinuationID)
 	}
 	restoreQueue := discardQueuedPrompts || (preparedContinuationID != "" && projectionInstalled)
-	restoreProjectionAfterFailedResumeWithOutcome(sessionID, rollbackSession, restoreQueue, preparedLastTurnOutcome)
+	restoreProjectionAfterFailedResumeWithResults(sessionID, rollbackSession, restoreQueue, preparedResults)
 	if moveOperation != nil {
 		CleanupLocalMoveKeyFiles(moveOperation.GrantedKeys)
 	}
@@ -1954,10 +1953,10 @@ func applyFailedResumeRollbackWithOwnership(current *core.SessionRecord, previou
 // at the archived frontier only needs its queue back when the attempt
 // discarded it.
 func restoreProjectionAfterFailedResume(sessionID string, canonicalSession *core.CanonicalSessionSnapshot, discardQueuedPrompts bool) {
-	restoreProjectionAfterFailedResumeWithOutcome(sessionID, canonicalSession, discardQueuedPrompts, nil)
+	restoreProjectionAfterFailedResumeWithResults(sessionID, canonicalSession, discardQueuedPrompts, mirrorProjectedResults{})
 }
 
-func restoreProjectionAfterFailedResumeWithOutcome(sessionID string, canonicalSession *core.CanonicalSessionSnapshot, discardQueuedPrompts bool, lastTurnOutcome *core.MaterializedTurnOutcome) {
+func restoreProjectionAfterFailedResumeWithResults(sessionID string, canonicalSession *core.CanonicalSessionSnapshot, discardQueuedPrompts bool, results mirrorProjectedResults) {
 	var queue *[]core.MaterializedQueuedPrompt
 	if discardQueuedPrompts {
 		prompts := transcript.MaterializedQueuedPromptsFromCanonical(canonicalSession.QueuedPrompts)
@@ -1982,10 +1981,7 @@ func restoreProjectionAfterFailedResumeWithOutcome(sessionID string, canonicalSe
 			"session_id", sessionID, "operation", "resume", "error", alternateErrorText(err))
 		return
 	}
-	if lastTurnOutcome != nil {
-		copied := *lastTurnOutcome
-		previousProjection.LastTurnOutcome = &copied
-	}
+	results.applyTo(&previousProjection)
 	if err := store.SaveRestoredMaterializedSession(&previousProjection, false, cut); err != nil {
 		slog.Error("could not restore the durable projection after a failed resume",
 			"session_id", sessionID, "operation", "resume", "error", alternateErrorText(err))

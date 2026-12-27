@@ -18,13 +18,35 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
+// mirrorProjectedResults are the results the projection holds for the last
+// turn and the last command, which a rebuild from the archive would lose. A
+// restore puts them back on the projection it installs: a caller waiting on a
+// settled /clear reads LastCommandResult, and the turn's outcome answers a
+// waiter on the interrupted turn.
+type mirrorProjectedResults struct {
+	LastTurnOutcome   *core.MaterializedTurnOutcome
+	LastCommandResult *core.CommandResult
+}
+
+func (r mirrorProjectedResults) applyTo(projection *core.MaterializedSession) {
+	if r.LastTurnOutcome != nil {
+		copied := *r.LastTurnOutcome
+		projection.LastTurnOutcome = &copied
+	}
+	if r.LastCommandResult != nil {
+		copied := *r.LastCommandResult
+		projection.LastCommandResult = &copied
+	}
+}
+
 type MirrorCanonical struct {
 	ContinuationID         string
-	LastTurnOutcome        *core.MaterializedTurnOutcome
+	Results                mirrorProjectedResults
 	Canonical              core.CanonicalSessionSnapshot
 	SettledInterruptedTurn bool
 	EvidenceDowngraded     bool
@@ -52,6 +74,18 @@ func restoreQueue(queuedPrompts *[]core.CanonicalQueuedPrompt, wakePrompts map[s
 	return droppedWakes
 }
 
+// mirrorCut is what a restore from a mirror cut starts from.
+type mirrorCut struct {
+	// projection is nil when the session has none.
+	projection *core.MaterializedSession
+	generation uint64
+	// queue is nil when the mirror captured none.
+	queue []core.CanonicalQueuedPrompt
+	// unfinished lists the accepted commands the projection has not seen
+	// finish, in acceptance order.
+	unfinished []store.UnfinishedCommand
+}
+
 // loadMirrorCut loads the projection, its generation and the queue a restore
 // from the cut in fields starts with: the worker's queue at the cut without
 // the configuration changes the projection has since seen settle. Restore
@@ -60,9 +94,8 @@ func restoreQueue(queuedPrompts *[]core.CanonicalQueuedPrompt, wakePrompts map[s
 // later change to the same key (#2936) or repeat a change whose result the
 // user has already seen. A change the projection has not seen settle is
 // still outstanding and stays. Prompts stay, because restore returns the
-// workspace to the cut. The queue is nil when the mirror captured none; the
-// projection is nil when the session has none, and then nothing is dropped.
-func loadMirrorCut(sessionID string, fields *core.SyncWorkerFields) (*core.MaterializedSession, uint64, []core.CanonicalQueuedPrompt, error) {
+// workspace to the cut. When the projection is nil, nothing is dropped.
+func loadMirrorCut(sessionID string, fields *core.SyncWorkerFields) (mirrorCut, error) {
 	var queue []core.CanonicalQueuedPrompt
 	var configIDs []string
 	if fields.QueuedPrompts != nil {
@@ -73,15 +106,15 @@ func loadMirrorCut(sessionID string, fields *core.SyncWorkerFields) (*core.Mater
 			}
 		}
 	}
-	projection, generation, settled, err := store.LoadMaterializedSessionWithSettledCommands(sessionID, configIDs)
+	loaded, err := store.LoadMaterializedCut(sessionID, configIDs)
 	if err != nil {
-		return nil, 0, nil, err
+		return mirrorCut{}, err
 	}
 	queue = slices.DeleteFunc(queue, func(queued core.CanonicalQueuedPrompt) bool {
-		_, done := settled[queued.CommandID]
+		_, done := loaded.Settled[queued.CommandID]
 		return done && !queued.Kind.IsPrompt()
 	})
-	return projection, generation, queue, nil
+	return mirrorCut{projection: loaded.Projection, generation: loaded.Generation, queue: queue, unfinished: loaded.Unfinished}, nil
 }
 
 func readMirrorWorkerFields(sessionDir string, manifest *checkpoint.Manifest) (core.SyncWorkerFields, error) {
@@ -123,15 +156,43 @@ const (
 	mirrorRestoreInterruptedMessage = "the target was lost"
 )
 
+// mirrorRestoreUnfinishedCommandMessage words the settlement of a command the
+// lost target never finished.
+var mirrorRestoreUnfinishedCommandMessage = l10n.Msg("The target was lost before the command finished; it was not replayed")
+
 func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFields, continueInterruptedTurn bool) (MirrorCanonical, error) {
-	loaded, generation, cutQueue, err := loadMirrorCut(sessionID, &fields)
+	cut, err := loadMirrorCut(sessionID, &fields)
 	if err != nil {
 		return MirrorCanonical{}, err
 	}
-	if loaded == nil {
+	if cut.projection == nil {
 		return MirrorCanonical{}, errors.New("mirror session projection is missing")
 	}
-	projection := *loaded
+	projection := *cut.projection
+	generation, cutQueue := cut.generation, cut.queue
+	// The lost target never finished the control commands the projection still
+	// holds, and a new worker neither has nor replays them: settle each as
+	// interrupted, in acceptance order, before the settlement below reads the
+	// frontier. A settled row leaves the list, so a retry after a crash
+	// continues with what remains, and none of these events sets
+	// LastTurnOutcome, so priorMirrorSettlement cannot mistake one for its own.
+	for _, command := range cut.unfinished {
+		if !core.RelayCommandKindSettlesWhenTargetLost(command.Kind) {
+			continue
+		}
+		reason := core.OutcomeReasonWorkerRestarted
+		words := mirrorRestoreUnfinishedCommandMessage
+		err := applyMirrorSettlement(sessionID, generation, &projection, core.RelayObservationCommandInterrupted{
+			CommandID: command.CommandID,
+			Command:   command.Kind,
+			Message:   words.English(),
+			Reason:    &reason,
+			Words:     &words,
+		})
+		if err != nil {
+			return MirrorCanonical{}, err
+		}
+	}
 	priorSettled, settledCommandID := priorMirrorSettlement(&projection)
 	originalFrontier := projection.AppliedEventOrdinal
 	var interrupted bool
@@ -180,30 +241,13 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 			observation = core.RelayObservationSessionRestarted{}
 		}
 	}
+	// originalFrontier includes the commands settled above. A control command
+	// accepted at the cut may have reached the native session after it, so
+	// the native session counts as used past the cut even when the projection
+	// stood at it.
 	evidenceDowngraded := originalFrontier > fields.Ordinal
 	if observation != nil {
-		recordedAtMs := time.Now().UnixMilli()
-		if projection.LastActivityAtMs != nil {
-			recordedAtMs = max(recordedAtMs, *projection.LastActivityAtMs)
-		} else {
-			recordedAtMs = max(recordedAtMs, 0)
-		}
-		event, err := mirrorSettlementEvent(projection.AppliedEventOrdinal+1, recordedAtMs, observation)
-		if err != nil {
-			return MirrorCanonical{}, err
-		}
-		projected, err := transcript.ProjectRelayEvent(&projection, &event)
-		if err != nil {
-			return MirrorCanonical{}, err
-		}
-		outcome, err := store.ApplyProjectionEvent(sessionID, generation, event.Ordinal, projection.AppliedEventDigest, event.Digest, &projected.Mutation)
-		if err != nil {
-			return MirrorCanonical{}, err
-		}
-		if outcome != core.ProjectionApplyOutcomeApplied {
-			return MirrorCanonical{}, errors.New("projection changed while settling mirror restore")
-		}
-		if err := transcript.ApplyCommittedProjectionEvent(&projection, &event, projected.Mutation); err != nil {
+		if err := applyMirrorSettlement(sessionID, generation, &projection, observation); err != nil {
 			return MirrorCanonical{}, err
 		}
 	}
@@ -310,20 +354,43 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 			return MirrorCanonical{}, err
 		}
 	}
-	var lastTurnOutcome *core.MaterializedTurnOutcome
-	if projection.LastTurnOutcome != nil {
-		copied := *projection.LastTurnOutcome
-		lastTurnOutcome = &copied
-	}
+	results := mirrorProjectedResults{LastTurnOutcome: projection.LastTurnOutcome, LastCommandResult: projection.LastCommandResult}
 	return MirrorCanonical{
 		ContinuationID:         continuationID,
-		LastTurnOutcome:        lastTurnOutcome,
+		Results:                results,
 		Canonical:              canonical,
 		SettledInterruptedTurn: interrupted,
 		EvidenceDowngraded:     evidenceDowngraded,
 		SeedMailbox:            seedMailbox,
 		DroppedMailboxKeys:     droppedMailboxKeys,
 	}, nil
+}
+
+// applyMirrorSettlement appends one synthetic settlement event to the stored
+// projection and to the in-memory copy of it.
+func applyMirrorSettlement(sessionID string, generation uint64, projection *core.MaterializedSession, observation core.RelayObservation) error {
+	recordedAtMs := time.Now().UnixMilli()
+	if projection.LastActivityAtMs != nil {
+		recordedAtMs = max(recordedAtMs, *projection.LastActivityAtMs)
+	} else {
+		recordedAtMs = max(recordedAtMs, 0)
+	}
+	event, err := mirrorSettlementEvent(projection.AppliedEventOrdinal+1, recordedAtMs, observation)
+	if err != nil {
+		return err
+	}
+	projected, err := transcript.ProjectRelayEvent(projection, &event)
+	if err != nil {
+		return err
+	}
+	outcome, err := store.ApplyProjectionEvent(sessionID, generation, event.Ordinal, projection.AppliedEventDigest, event.Digest, &projected.Mutation)
+	if err != nil {
+		return err
+	}
+	if outcome != core.ProjectionApplyOutcomeApplied {
+		return errors.New("projection changed while settling mirror restore")
+	}
+	return transcript.ApplyCommittedProjectionEvent(projection, &event, projected.Mutation)
 }
 
 func mirrorSettlementEvent(ordinal uint64, recordedAtMs int64, observation core.RelayObservation) (core.RelayEvent, error) {

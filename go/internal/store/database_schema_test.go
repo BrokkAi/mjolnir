@@ -2857,6 +2857,9 @@ func stampSchemaVersion(t testing.TB, path string, version int64) {
 		return
 	}
 	connection := schemaTestOpen(t, path)
+	if version < acceptedCommandKindRevision {
+		schemaTestExecWhenColumn(t, connection, "materialized_accepted_commands", "command_kind", "ALTER TABLE materialized_accepted_commands DROP COLUMN command_kind")
+	}
 	if version < unplacedWorkersIndexRevision {
 		schemaTestExec(t, connection, "DROP INDEX IF EXISTS environment_workers_unplaced")
 	}
@@ -6260,6 +6263,33 @@ func TestLostPlacementLossForwardMigration(t *testing.T) {
 		if record == nil || record.State != core.SessionStateLost || record.PlacementLoss != want[id] {
 			t.Fatalf("%s after the upgrade = %+v, want Lost with placement loss %q", id, record, want[id])
 		}
+	}
+}
+
+// Revision 238 records the kind of each accepted command. A row written
+// before it keeps no kind, and a mirror restore leaves such a row alone: only
+// a row whose kind is known can be settled as interrupted.
+func TestAcceptedCommandKindForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	schemaTestSaveSession(t, path, session("kept", "project"))
+	db := schemaTestOpen(t, path)
+	fresh := schemaTestObjects(t, db)
+	schemaTestExec(t, db, "INSERT OR IGNORE INTO materialized_sessions(session_id) VALUES ('kept')")
+	schemaTestExec(t, db, "ALTER TABLE materialized_accepted_commands DROP COLUMN command_kind")
+	// What a build before revision 238 wrote: the columns it names, no kind.
+	schemaTestExec(t, db, "INSERT INTO materialized_accepted_commands(session_id, command_id, accepted_ordinal, command_digest, terminal_ordinal, discarded) VALUES ('kept', 'old-clear', 3, 'digest', NULL, 0)")
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, acceptedCommandKindRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	var kind *string
+	schemaTestRow(t, db, "SELECT command_kind FROM materialized_accepted_commands WHERE session_id='kept' AND command_id='old-clear'", nil, &kind)
+	if kind != nil {
+		t.Fatalf("the row written before the upgrade reads kind %q, want none", *kind)
 	}
 }
 

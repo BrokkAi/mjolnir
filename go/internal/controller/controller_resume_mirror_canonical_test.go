@@ -2332,11 +2332,11 @@ func TestMirrorCanonicalHostReplacement(t *testing.T) {
 				// the identical continuation.
 				materialized, err := transcript.MaterializedSessionFromCanonical(id, canonical)
 				requireNoError(t, err)
-				materialized.LastTurnOutcome = result.LastTurnOutcome
+				result.Results.applyTo(&materialized)
 				requireNoError(t, store.SaveRestoredMaterializedSession(&materialized, false, &store.MirrorMailboxSeed{Mailbox: &result.SeedMailbox, Ordinal: fields.Ordinal}))
 				stripped := withoutHostReplacementContinuation(canonical, result.ContinuationID)
 				requireNoError(t, stripped.Validate())
-				restoreProjectionAfterFailedResumeWithOutcome(id, stripped, true, result.LastTurnOutcome)
+				restoreProjectionAfterFailedResumeWithResults(id, stripped, true, result.Results)
 				restored, err := store.LoadMaterializedSession(id)
 				requireNoError(t, err)
 				if len(restored.QueuedPrompts) != 0 || len(canonical.QueuedPrompts) != 1 {
