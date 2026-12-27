@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -145,5 +146,64 @@ func TestASessionMissingFromTheCachedViewIsLookedUpInTheDaemonsNewestView(t *tes
 				}
 			}
 		})
+	}
+}
+
+// An interrupt looks its session up before it withdraws a held prompt
+// (#3367). When the newest view cannot be read for a session the watch does
+// not list yet, it answers 503 and the prompt stays held, so asking again
+// once the view can be read withdraws it. A session neither view lists still
+// has its held prompt withdrawn.
+func TestAnInterruptThatCannotReadItsSessionLeavesTheHeldPromptHeld(t *testing.T) {
+	server := apiOptionsWithClientState(t, &FakeBackend{}, func(snapshot *ViewerSnapshot) {
+		firstSession(snapshot).Capabilities.InterruptTurn = false
+	}, absentPreferencesPath(t), nil)
+	fresh := server.options.SnapshotRx.Borrow()
+	stale := fresh
+	stale.Sessions = ViewerSessions{}
+	server.snapshotTx.SendReplace(stale)
+	newest, viewErr := &fresh, error(nil)
+	server.options.browser.Views = func(*wiretypes.RuntimeCursor) (BrowserViews, error) {
+		if viewErr != nil {
+			return BrowserViews{}, viewErr
+		}
+		return BrowserViews{Current: newest}, nil
+	}
+	app := serve(server.options)
+	interrupt := func(want int, wantBody string) {
+		t.Helper()
+		response := request(app, http.MethodPost, "/api/v1/sessions/session-1/interrupt-turn", apiBearer, "")
+		if got := strings.TrimSpace(response.Body.String()); response.Code != want || got != wantBody {
+			t.Fatalf("interrupt: %d %s, want %d %s", response.Code, got, want, wantBody)
+		}
+	}
+	withdrawn := func(hold *heldPrompt) bool {
+		select {
+		case <-hold.withdrawnReady():
+			return true
+		default:
+			return false
+		}
+	}
+
+	hold := server.options.heldPrompts.hold("session-1")
+	defer hold.Close()
+	viewErr = errors.New("private capture failure")
+	interrupt(http.StatusServiceUnavailable, `{"error":"could not read viewer state"}`)
+	if withdrawn(hold) {
+		t.Fatal("an interrupt that could not read its session withdrew the held prompt")
+	}
+	viewErr = nil
+	interrupt(http.StatusAccepted, "")
+	if !withdrawn(hold) {
+		t.Fatal("the interrupt asked again did not withdraw the held prompt")
+	}
+
+	unknown := server.options.heldPrompts.hold("session-1")
+	defer unknown.Close()
+	newest = &stale
+	interrupt(http.StatusAccepted, "")
+	if !withdrawn(unknown) {
+		t.Fatal("an interrupt of an unknown session did not withdraw its held prompt")
 	}
 }

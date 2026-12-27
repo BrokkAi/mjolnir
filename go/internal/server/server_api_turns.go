@@ -1113,17 +1113,17 @@ func interruptTurn(ctx context.Context, state *serverState, r *http.Request) (*R
 	sessionID := r.PathValue("session_id")
 	// A prompt held until its session is ready has no turn to stop, so
 	// interrupting the session withdraws it. Only a session that also has a
-	// turn of its own goes on to the daemon.
-	if state.heldPrompts.withdraw(sessionID) > 0 {
-		snapshot := state.snapshotRx.Borrow()
-		_, session, err := sessionView(state, &snapshot, sessionID)
-		var unknown unknownSessionError
-		if err != nil && !errors.As(err, &unknown) {
-			return nil, err
-		}
-		if err != nil || !session.Capabilities.InterruptTurn {
-			return StatusResponse(http.StatusAccepted), nil
-		}
+	// turn of its own goes on to the daemon. The session is looked up before
+	// anything is withdrawn: when the view cannot be read, the answer changes
+	// nothing, so the caller can ask again.
+	snapshot := state.snapshotRx.Borrow()
+	_, session, err := sessionView(state, &snapshot, sessionID)
+	var unknown unknownSessionError
+	if err != nil && !errors.As(err, &unknown) {
+		return nil, err
+	}
+	if state.heldPrompts.withdraw(sessionID) > 0 && (err != nil || !session.Capabilities.InterruptTurn) {
+		return StatusResponse(http.StatusAccepted), nil
 	}
 	return sendAction(ctx, state, ControllerActionInterruptTurn{SessionID: sessionID})
 }
