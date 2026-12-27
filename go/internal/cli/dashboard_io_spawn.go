@@ -944,7 +944,7 @@ func spawnFirstRunSetup(updates *async.Unbounded[dashboardIoUpdate], tracker cli
 					// failed setup.
 					problems, err := daemonClient.RunDoctor(ctx)
 					if err != nil {
-						problems = []string{l10n.F("Could not check prerequisites: %s. Run `mj doctor` to check them.", err.Error())}
+						problems = []string{l10n.F("Could not check prerequisites: %s. Run `mj doctor` to check them.", client.FailureText(err))}
 					}
 					return &problems, nil
 				})
@@ -1950,7 +1950,7 @@ func spawnCheckpointArchiveSizeRefresh(
 			return api.CheckpointArchiveSizes(ctx, paths)
 		})
 		if err != nil {
-			message := err.Error()
+			message := client.FailureText(err)
 			sizes = make(client.ArchiveSizes, len(targets))
 			for id := range targets {
 				sizes[id] = client.DaemonErr[*uint64](message)
@@ -2600,7 +2600,7 @@ func (c *dashboardContext) finishActivityRead(update dashboardIoUpdateActivityRe
 	r.inFlight = nil
 	if update.err != nil {
 		if r.failures == 0 {
-			c.dashboard.SetNotice(l10n.F("Could not save read status for %s: %s", l10n.T("Activity"), update.err.Error()))
+			c.dashboard.SetNotice(l10n.F("Could not save read status for %s: %s", l10n.T("Activity"), client.FailureText(update.err)))
 		}
 		r.failures = min(r.failures+1, 7)
 		c.dashboard.SetActivityReadPending(r.saved)
