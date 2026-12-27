@@ -1456,6 +1456,15 @@ func executeResourceCommand(ctx context.Context, command *core.CommandSpec) (cor
 	}
 }
 
+// terminateResourceProbe stops a probe's child and waits until it has been
+// reaped. For a child already reaped it only stops what is left of its
+// process group.
+func terminateResourceProbe(child *targets.ProxyChild, purpose string) {
+	if err := child.Terminate(); err != nil {
+		slog.Warn("could not stop resource probe", "purpose", purpose, "error", err)
+	}
+}
+
 // Spawn one probe and collect its output, with the SSH session lease it ran
 // on. The lease is returned so it outlives the child.
 func runResourceCommand(ctx context.Context, command *core.CommandSpec, walk *core.SshWalk) (core.CommandOutput, *core.SshSessionLease, error) {
@@ -1464,42 +1473,29 @@ func runResourceCommand(ctx context.Context, command *core.CommandSpec, walk *co
 	spec := command
 	var sshSession *core.SshSessionLease
 	if command.SSHSession != nil {
-		requested := command.Clone()
-		executor := core.CancellableProcessExecutorWithTimeout(core.SSHMasterOpenTimeout)
-		cancelPreparation := executor.CancelOnDrop()
-		defer cancelPreparation.Cancel()
-		walked := *walk
-		*walk = core.SshWalk{}
-		type preparation struct {
-			command core.CommandSpec
-			lease   *core.SshSessionLease
-			err     error
-			walked  core.SshWalk
+		// The preparation runs here, not on a task this probe could stop
+		// waiting for: the executor stops when ctx ends and reaps the `ssh`
+		// it ran, so that has ended when the probe returns (#3300). A shared
+		// master it opened lives on, as every master does.
+		executor := core.CancellableProcessExecutorWithTimeout(core.SSHMasterOpenTimeout).WithCancellation(ctx)
+		session, err := command.OpenSSHSession(executor, walk)
+		if ctx.Err() != nil {
+			return core.CommandOutput{}, nil, ctx.Err()
 		}
-		prepared, err := core.SpawnBlockingIn(ctx, func() preparation {
-			session, err := requested.OpenSSHSession(executor, &walked)
-			if err != nil {
-				return preparation{err: err, walked: walked}
-			}
-			opened, lease := session.IntoParts()
-			return preparation{command: opened, lease: lease, walked: walked}
-		}).Join(ctx)
 		if err != nil {
-			return core.CommandOutput{}, nil, fmt.Errorf("join the SSH session lease for a resource probe: %w", err)
+			return core.CommandOutput{}, nil, err
 		}
-		*walk = prepared.walked
-		if prepared.err != nil {
-			return core.CommandOutput{}, nil, prepared.err
-		}
-		spec = &prepared.command
-		sshSession = prepared.lease
+		opened, lease := session.IntoParts()
+		spec = &opened
+		sshSession = lease
 	}
 	stdio, err := targets.SpawnSessionProxy(ctx, spec, sshSession)
 	if err != nil {
 		return core.CommandOutput{}, nil, fmt.Errorf("start %s: %w", spec.Purpose, err)
 	}
-	// The child is stopped when the probe ends, whichever way.
-	defer stdio.Child.Close()
+	// The child is stopped and reaped before the probe returns, whichever
+	// way it ends (#3300).
+	defer terminateResourceProbe(stdio.Child, spec.Purpose)
 	// Resource probes do not read input; closing the writer gives a child
 	// that waits for EOF the signal it expects.
 	_ = stdio.Stdin.Close()
@@ -1523,7 +1519,7 @@ func runResourceCommand(ctx context.Context, command *core.CommandSpec, walk *co
 	gotStdout, gotStderr := false, false
 	abandon := func() error {
 		// Stopping the child closes its pipes, which ends the readers.
-		stdio.Child.Close()
+		terminateResourceProbe(stdio.Child, spec.Purpose)
 		if !gotStdout {
 			<-stdoutDone
 		}
