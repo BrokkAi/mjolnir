@@ -72,6 +72,11 @@ const testHTTPAPIToken = "direct-test-token"
 // its delegation services, over state.
 func startTestHTTPAPI(t *testing.T, state *RuntimeState) testHTTPAPI {
 	t.Helper()
+	return startTestHTTPAPIWithRevisions(t, state, state.revisions)
+}
+
+func startTestHTTPAPIWithRevisions(t *testing.T, state *RuntimeState, revisions runtimeRevisions) testHTTPAPI {
+	t.Helper()
 	remote, err := sessionruntime.SpawnRemoteSessionManager(t.Context())
 	if err != nil {
 		t.Fatalf("remote manager: %v", err)
@@ -90,7 +95,7 @@ func startTestHTTPAPI(t *testing.T, state *RuntimeState) testHTTPAPI {
 		t.Fatal(err)
 	}
 	address := listener.Addr().String()
-	_, task, err := startAPI(t.Context(), listener, testHTTPAPIToken, shutdown, remote.Control, state, services)
+	_, task, err := startAPI(t.Context(), listener, testHTTPAPIToken, shutdown, remote.Control, state, services, revisions)
 	if err != nil {
 		_ = listener.Close()
 		t.Fatalf("start the API: %v", err)

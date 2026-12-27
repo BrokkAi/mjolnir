@@ -7738,7 +7738,7 @@
         "internal/setup/doctor_ssh.go"
       ]
     },
-    "Could not save %s before exit: %w": {
+    "Could not save %s before exit: %s": {
       "in": [
         "internal/cli/dashboard.go"
       ]

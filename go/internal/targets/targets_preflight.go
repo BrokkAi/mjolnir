@@ -8,11 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"maps"
 	"os"
-	"os/exec"
 	"runtime"
 	"slices"
 	"strconv"
@@ -507,7 +505,7 @@ func observeAppleContainerOnHost(platform *ApplePlatform, ssh *core.SshTarget, e
 
 	output, err := runAppleContainerCommand(ssh, AppleContainerVersionProbe[:], "check Apple container installation", executor)
 	switch {
-	case err != nil && ssh == nil && IsMissingCommand(err):
+	case err != nil && ssh == nil && core.IsProgramNotFound(err):
 		return AppleContainerObservation{Kind: AppleContainerObservationNotInstalled, Detail: preflightRootCause(err).Error()}, nil
 	case err != nil:
 		return AppleContainerObservation{}, err
@@ -825,12 +823,6 @@ func dockerDaemonNotRunning(reported string) bool {
 		strings.Contains(reported, "Is the docker daemon running")
 }
 
-// isMissingProgram reports whether a command could not start because its
-// program is not on PATH.
-func isMissingProgram(err error) bool {
-	return errors.Is(err, exec.ErrNotFound) || errors.Is(err, fs.ErrNotExist)
-}
-
 // DockerServerInfo is the command the Docker check runs: it answers only when
 // a daemon does.
 var DockerServerInfo = [4]string{"docker", "info", "--format", "{{json .}}"}
@@ -847,7 +839,7 @@ func verifyDocker(ssh *core.SshTarget, executor core.CommandExecutor) (Container
 		// Over SSH a missing program would be `ssh` itself, which the SSH
 		// checks report; only a local one means Docker is not installed.
 		// The cause stays in the chain for callers that classify it.
-		if ssh == nil && isMissingProgram(err) {
+		if ssh == nil && core.IsProgramNotFound(err) {
 			return ContainerPreflight{}, DockerUnavailable{Kind: DockerUnavailableNotInstalled, source: err}
 		}
 		return ContainerPreflight{}, fmt.Errorf("Docker preflight failed: run `docker info` as the user running Mjolnir: %w", err)
@@ -1658,17 +1650,18 @@ func executePodmanProbe(executor core.CommandExecutor, host podmanHost, probe Po
 	command := host.command(probe.Args(), probe.Purpose())
 	output, err := executor.Execute(&command)
 	if err != nil {
-		return core.CommandOutput{}, podmanProbeRunFailure(host, probe, probeRunReason(err))
+		return core.CommandOutput{}, podmanProbeRunFailure(host, probe, probeRunReason(command.Program, err))
 	}
 	return checkPodmanProbeStatus(host, probe, output)
 }
 
-// probeRunReason is why a probe command could not be started: a missing
-// `podman` in plain words, else the whole error chain, whose outer layer
+// probeRunReason is why a probe command could not be started: the missing
+// program in plain words, which is `ssh` for a remote host and not the
+// `podman` it would have run, else the whole error chain, whose outer layer
 // ("run podman for check Podman version") says nothing on its own.
-func probeRunReason(err error) string {
-	if isMissingProgram(err) {
-		return "`podman` is not installed or not on PATH"
+func probeRunReason(program string, err error) string {
+	if core.IsProgramNotFound(err) {
+		return fmt.Sprintf("`%s` is not installed or not on PATH", program)
 	}
 	return err.Error()
 }

@@ -66,7 +66,7 @@ pwd -P; cat; printf '%s\n' "$0" "$@"; ls /dev/fd/ | wc -l; ulimit -n; trap; env 
 			if err := start(command); err != nil {
 				var errno syscall.Errno
 				errors.As(err, &errno)
-				return fmt.Sprintf("errno %d, no command %t", errno, errors.Is(err, exec.ErrNotFound))
+				return fmt.Sprintf("errno %d, no command %t, program missing %t", errno, errors.Is(err, exec.ErrNotFound), IsProgramNotFound(err))
 			}
 			_ = command.Wait()
 			return command.ProcessState.String() + "\n" + stdout.String() + stderr.String()
@@ -75,6 +75,12 @@ pwd -P; cat; printf '%s\n' "$0" "$@"; ls /dev/fd/ | wc -l; ulimit -n; trap; env 
 		got := run(func(command *exec.Cmd) error { return SpawnChildInDirectory(context.Background(), command) })
 		if got != want {
 			t.Errorf("a command that %s:\n%.3000s\nwant\n%.3000s", name, got, want)
+		}
+		// Only a program that cannot be found is a missing program: not a
+		// working directory that is gone or is no directory, nor a program
+		// that is no file.
+		if missing := strings.HasSuffix(want, "program missing true"); missing != (name == "is missing" || name == "not on PATH") {
+			t.Errorf("a command that %s: %q", name, want)
 		}
 	}
 }

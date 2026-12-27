@@ -15,6 +15,7 @@ import (
 	uv "github.com/charmbracelet/ultraviolet"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -399,11 +400,7 @@ func (e *ContainerEditor) addMount() bool {
 		index = len(mounts) - 1
 	}
 	if err := core.ValidateAdditionalMounts(mounts); err != nil {
-		message := err.Error()
-		if refusal, ok := core.RefusalOf(err); ok {
-			message = refusal.MessageIn(l10n.Current())
-		}
-		e.fail(message)
+		e.fail(client.FailureText(err))
 		return false
 	}
 	e.error = nil
@@ -672,7 +669,7 @@ func (d *DashboardState) ContainerHistoryLoaded(loadID uint64, history core.Snap
 		editor.loading = 0
 		editor.form.SetSubmissionPending(false)
 		if err != nil {
-			editor.fail(l10n.F("Could not load remembered directories: %s. Select Save to try again.", err.Error()))
+			editor.fail(l10n.F("Could not load remembered directories: %s. Select Save to try again.", client.FailureText(err)))
 			editor.prepare()
 			return
 		}
@@ -708,7 +705,7 @@ func (d *DashboardState) containerPathResolved(context string, path string, err 
 		return
 	}
 	if err != nil {
-		editor.fail(err.Error())
+		editor.fail(client.FailureText(err))
 		return
 	}
 	draft := editor.source
@@ -746,7 +743,7 @@ func (d *DashboardState) ContainerSettingsFailed(saveID uint64, err error) bool 
 	return d.inSavingContainerEditor(saveID, func(editor *ContainerEditor) {
 		editor.saving = 0
 		editor.form.SetSubmissionPending(false)
-		editor.fail(l10n.F("Could not save: %s", err.Error()))
+		editor.fail(l10n.F("Could not save: %s", client.FailureText(err)))
 		editor.prepare()
 	})
 }
@@ -938,11 +935,7 @@ func (d *DashboardState) applyContainerEditEvent(event tea.Msg, editor Container
 				d.mode = ModeEditContainer{&editor}
 				return action
 			}
-			message := err.Error()
-			if refusal, ok := core.RefusalOf(err); ok {
-				message = refusal.MessageIn(l10n.Current())
-			}
-			editor.fail(message)
+			editor.fail(client.FailureText(err))
 		}
 	}
 	// An open combobox's cursor lives in the declared control kind, so it is
