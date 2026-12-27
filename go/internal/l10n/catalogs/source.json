@@ -3327,7 +3327,8 @@
     },
     "%s is not a Git repository; choose another directory": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/controller/controller.go",
+        "internal/server/server_api_sessions.go"
       ]
     },
     "%s is not a GitHub account or organization name. Write the repository as name or owner/name.": {
@@ -25328,7 +25329,8 @@
     },
     "local repository path %s does not exist": {
       "in": [
-        "internal/controller/controller.go"
+        "internal/controller/controller.go",
+        "internal/server/server_api_sessions.go"
       ]
     },
     "lock daemon exit waiter: %w": {

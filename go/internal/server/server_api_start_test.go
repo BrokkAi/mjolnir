@@ -865,13 +865,16 @@ func TestDirectoryStartRefusesOnlyADirectoryTheCallerCanChange(t *testing.T) {
 	}
 	checkout := directory("checkout", []string{"init", "--quiet"}, []string{"remote", "add", "origin", "https://github.com/o/app.git"})
 	app, server := apiApp(t, &FakeBackend{}, nil)
-	start := func(project string) *httptest.ResponseRecorder {
+	startIn := func(language, project string) *httptest.ResponseRecorder {
 		t.Helper()
 		encoded, err := core.SerdeJSON(map[string]any{"profile_id": "codex-1", "target_id": "podman", "project_directory": project})
 		if err != nil {
 			t.Fatal(err)
 		}
-		response := spawnRequest(func() *httptest.ResponseRecorder { return startRequest(app, string(encoded)) })
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": language}
+		response := spawnRequest(func() *httptest.ResponseRecorder {
+			return postJSON(app, "/api/v1/sessions", headers, string(encoded))
+		})
 		deadline := time.Now().Add(within)
 		for !response.Finished() {
 			if !noCall(server.bundles) {
@@ -884,6 +887,7 @@ func TestDirectoryStartRefusesOnlyADirectoryTheCallerCanChange(t *testing.T) {
 		}
 		return response.value
 	}
+	start := func(project string) *httptest.ResponseRecorder { return startIn("en", project) }
 	for _, refused := range []struct{ name, directory string }{
 		{"missing", filepath.Join(root, "missing")},
 		{"plain folder", directory("plain")},
@@ -893,6 +897,23 @@ func TestDirectoryStartRefusesOnlyADirectoryTheCallerCanChange(t *testing.T) {
 	} {
 		if response := start(refused.directory); response.Code != http.StatusBadRequest {
 			t.Errorf("%s: status = %d, want 400: %s", refused.name, response.Code, response.Body.String())
+		}
+	}
+	// The reason inside the refusal is worded for the reader too, and names
+	// the directory as it was sent.
+	for _, refused := range []struct{ name, directory, reason string }{
+		{"missing", filepath.Join(root, "missing"), "n'existe pas"},
+		{"plain folder", filepath.Join(root, "plain"), "n'est pas un dépôt Git"},
+	} {
+		response := startIn("fr", refused.directory)
+		message, _ := jsonBody(t, response)["error"].(string)
+		if response.Code != http.StatusBadRequest || !strings.Contains(message, refused.reason) || !strings.Contains(message, core.RustDebugString(refused.directory)) {
+			t.Errorf("%s in French: status %d, error %q, want a 400 saying %q about the directory", refused.name, response.Code, message, refused.reason)
+		}
+		for _, english := range []string{"resolve project directory", "does not exist", "is not a Git repository"} {
+			if strings.Contains(message, english) {
+				t.Errorf("%s in French: error %q still holds %q", refused.name, message, english)
+			}
 		}
 	}
 	t.Setenv("PATH", t.TempDir())

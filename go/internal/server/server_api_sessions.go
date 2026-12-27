@@ -273,16 +273,26 @@ func discoverProject(ctx context.Context, directory, targetID string) (source st
 	if err != nil {
 		return "", false, ApiFailureUnavailablef("project lookup failed: %v", err)
 	}
+	if found.err == nil {
+		return found.source, found.stripped, nil
+	}
+	// A directory that is missing or is not a repository is refused in the
+	// words a bundle's local source gets, naming the directory as sent.
 	var unavailable core.RepositoryUnavailable
-	if _, refused := core.RefusalOf(found.err); refused || errors.As(found.err, &unavailable) {
+	if errors.As(found.err, &unavailable) {
+		switch unavailable.(type) {
+		case core.RepositoryUnavailableDirectory:
+			found.err = core.RefusalUnusablef("local repository path %s does not exist", core.RustDebugString(directory)).Wrap(found.err)
+		case core.RepositoryUnavailableNotRepository:
+			found.err = core.RefusalUnusablef("%s is not a Git repository; choose another directory", core.RustDebugString(directory)).Wrap(found.err)
+		}
+	}
+	if refusal, refused := core.RefusalOf(found.err); refused {
 		return "", false, ApiFailureBadRequestf(
 			"Could not discover a project in %s for target %s: %v. Supply a `bundle_id`, or use a bare target to open the directory.",
-			directory, core.RustDebugString(targetID), found.err)
+			directory, core.RustDebugString(targetID), refusal)
 	}
-	if found.err != nil {
-		return "", false, fmt.Errorf("discover the project in %s: %w", directory, found.err)
-	}
-	return found.source, found.stripped, nil
+	return "", false, fmt.Errorf("discover the project in %s: %w", directory, found.err)
 }
 
 // startSession creates a session, and hands its first prompt to the backend
