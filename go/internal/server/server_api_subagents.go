@@ -57,7 +57,7 @@ func spawnSubagent(ctx context.Context, state *serverState, r *http.Request) (*R
 	)
 	{
 		snapshot := state.snapshotRx.Borrow()
-		parent, err := requireSessionRecord(&snapshot, parentSessionID)
+		_, parent, err := sessionView(state, &snapshot, parentSessionID)
 		if err != nil {
 			return nil, ApiFailureFromError(ctx, err)
 		}
@@ -1548,7 +1548,7 @@ func awaitSessionRecord(ctx context.Context, state *serverState, sessionID strin
 			}
 		case <-deadline.C:
 			snapshot := snapshotRx.Borrow()
-			record, err := requireSessionRecord(&snapshot, sessionID)
+			_, record, err := sessionView(state, &snapshot, sessionID)
 			if err != nil {
 				return ApiSession{}, ApiFailureFromError(ctx, err)
 			}
@@ -1567,7 +1567,7 @@ func listSubagents(ctx context.Context, state *serverState, r *http.Request) (*R
 	parentSessionID := r.PathValue("session_id")
 	{
 		snapshot := state.snapshotRx.Borrow()
-		if _, err := requireSessionRecord(&snapshot, parentSessionID); err != nil {
+		if _, _, err := sessionView(state, &snapshot, parentSessionID); err != nil {
 			return nil, ApiFailureFromError(ctx, err)
 		}
 	}
@@ -1580,13 +1580,15 @@ func listSubagents(ctx context.Context, state *serverState, r *http.Request) (*R
 		return nil, ApiFailureFromError(ctx, err)
 	}
 	snapshot := state.snapshotRx.Borrow()
+	view := &snapshot
 	subagents := make([]SubagentView, 0, len(records))
 	for index := range records {
 		record := &records[index]
 		if record.Kind == core.SubagentKindReviewer {
 			continue
 		}
-		session, err := requireSessionRecord(&snapshot, record.ChildSessionID)
+		var session *ViewerSession
+		view, session, err = sessionView(state, view, record.ChildSessionID)
 		if err != nil {
 			return nil, ApiFailureFromError(ctx, err)
 		}

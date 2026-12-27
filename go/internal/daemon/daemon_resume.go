@@ -392,17 +392,13 @@ func (r *RuntimeState) startResumeSession(ctx context.Context, request client.Re
 		return startedLifecycle{}, err
 	}
 	parked := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
-		record, _, waking := owner.unparkable(request.SessionID)
-		if !waking || owner.controller().State.Subagents.ContainsKey(request.SessionID) {
-			return nil
-		}
-		return &record
+		return owner.parkedForResume(request.SessionID)
 	})
 	if parked != nil {
 		// Everything a resume would restore is still in place, and a parked
 		// worker had nothing queued, so starting the worker is the whole resume.
-		if !keepsPlacement(request, parked) {
-			return startedLifecycle{}, core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.").Final()
+		if err := validateParkedResumeRequest(request, parked); err != nil {
+			return startedLifecycle{}, err
 		}
 		// The wake starts the parked target before it holds the session, so
 		// a held account is refused here, before anything starts.
@@ -426,6 +422,26 @@ func (r *RuntimeState) refuseHeldAccount(ctx context.Context, profileID string) 
 		return struct{}{}, r.accountHolds().Refusal(profileID)
 	})
 	return err
+}
+
+// parkedForResume is the record of a top-level session that Resume wakes
+// where it is instead of restoring it, or nil. A parked sub-agent, or a parked
+// session whose close is in flight, takes the ordinary Resume.
+func (r *runtimeStateOwner) parkedForResume(sessionID string) *core.SessionRecord {
+	record, _, waking := r.unparkable(sessionID)
+	if !waking || r.controller().State.Subagents.ContainsKey(sessionID) {
+		return nil
+	}
+	return &record
+}
+
+// validateParkedResumeRequest refuses a request that would move a session
+// Resume only wakes (parkedForResume).
+func validateParkedResumeRequest(request client.ResumeSessionRequest, record *core.SessionRecord) error {
+	if !keepsPlacement(request, record) {
+		return core.RefusalPreconditionf("This session is parked, and Resume starts it where it is. Use `mj move` to change its profile, target, mounts or size, or change its workspace once it runs.").Final()
+	}
+	return nil
 }
 
 // keepsPlacement is whether the request leaves the session where record has it.
@@ -970,6 +986,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		return shouldKeepLostSession(&loaded, sessionID)
 	})
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not check removed host before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
@@ -978,6 +997,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	}
 	attached, err := r.lossAffectedWorkerIsAttached(ctx, sessionID)
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not inspect worker attachment before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
@@ -1020,6 +1042,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		return ownedClone{}, nil
 	})
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not inspect owned clone before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
@@ -1032,6 +1057,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	}
 	retained, kept, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionKeepWhenDirty, nil, nil)
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not discard the record of a lost session", "session_id", sessionID, "error", errorChainText(err))
 		r.pushNoticef(sessionID, "Session %s was lost, but its record could not be removed: %s", short, errorChainWords(err))
 		return
@@ -1041,6 +1069,24 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	} else {
 		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed.", short)
 	}
+}
+
+// Shutdown and a daemon handoff stop a discard without failing it, so
+// neither is logged above DEBUG or reported. The row stays a tombstone.
+// A handoff refusal queues it again: the background tick holds the queue
+// while the drain lasts and retries it if the drain lapses, and if the
+// handoff closes the gate, the next daemon's startup sweep discards it.
+func (r *RuntimeState) lostDiscardYielded(ctx context.Context, sessionID string, err error) bool {
+	if isUpgradeHandoffRefusal(err) {
+		withOwner(r, func(owner *runtimeStateOwner) struct{} {
+			owner.queueLeafDiscard(sessionID)
+			return struct{}{}
+		})
+	} else if ctx.Err() == nil && !core.IsRuntimeShuttingDown(err) {
+		return false
+	}
+	slog.Debug("lost-session discard yielded to shutdown or daemon handoff", "session_id", sessionID, "error", errorChainText(err))
+	return true
 }
 
 // A pre-upgrade stopped session can have only a checkpoint. Verify

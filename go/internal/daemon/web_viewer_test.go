@@ -5,7 +5,6 @@ package daemon
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -33,7 +32,7 @@ func viewerTestOptions(t *testing.T, address netip.AddrPort) server.ServerOption
 		server.BrowserSource{
 			Revisions: revisions,
 			Views: func(*wiretypes.RuntimeCursor) (server.BrowserViews, error) {
-				return server.BrowserViews{}, errors.New("this fixture only exercises listener settings")
+				return server.BrowserViews{Current: &server.ViewerSnapshot{}}, nil
 			},
 		})
 	if err != nil {

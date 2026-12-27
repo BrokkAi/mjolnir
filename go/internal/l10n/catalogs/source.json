@@ -3424,6 +3424,11 @@
         "internal/controller/controller_create_project.go"
       ]
     },
+    "%s is on GitHub, but it could not be saved as a project. Check the daemon log, then use the existing repository.": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
     "%s is on GitHub, but it could not be saved as a project: %s": {
       "in": [
         "internal/daemon/server_runtime_api.go"
@@ -14799,6 +14804,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Project %s changed while the session was starting, so no session was created. Start the session again.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Project %s is no longer configured.": {
       "in": [
         "internal/tui/availability.go",
@@ -14821,6 +14831,11 @@
       ]
     },
     "Project %s uses a different SSH login (%s). Select project %s to use that login, or configure a project with a different checkout folder for the other login.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "Project %s was removed while the session was starting, so no session was created.": {
       "in": [
         "internal/controller/controller.go"
       ]
@@ -16268,6 +16283,7 @@
     },
     "Retry Move to recover this session.": {
       "in": [
+        "internal/controller/controller_resume.go",
         "internal/tui/wizards_dashboard_begin.go"
       ]
     },
@@ -20015,7 +20031,7 @@
         "internal/setup/doctor_catalog.go"
       ]
     },
-    "The project could not be created: %s": {
+    "The project could not be created. The daemon log has the reason.": {
       "in": [
         "internal/daemon/server_runtime_api.go"
       ]
@@ -20553,6 +20569,11 @@
     "This changes the harness or model service; the transcript handoff is text-only.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "This checkout is a partial clone without an origin remote, so a managed clone of it cannot get the objects the checkout lacks. Add the repository it was cloned from as its origin remote, or turn the managed worktree off to work in the folder directly": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This client's build is newer; replacing the daemon.": {
@@ -30740,8 +30761,6 @@
         "internal/daemon/daemon_close.go",
         "internal/daemon/daemon_views.go",
         "internal/daemon/server_runtime_api.go",
-        "internal/server/server_api_wait.go",
-        "internal/server/server_handlers.go",
         "internal/server/server_validation.go"
       ]
     },

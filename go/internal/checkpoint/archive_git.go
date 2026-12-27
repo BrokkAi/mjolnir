@@ -832,18 +832,27 @@ func collectGitIdentity(runner GitCommandRunner, repository string, originOverri
 	if err != nil {
 		return collectedGitIdentity{}, err
 	}
-	branchOutput, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "--short", "HEAD"}, nil)
+	// The full name, because `--short` prints heads/<name> when a tag or
+	// another ref shares the branch's name (#3419).
+	branchOutput, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
 	if err != nil {
 		return collectedGitIdentity{}, err
 	}
 	var branch *string
 	switch branchOutput.Status {
 	case 0:
-		text, err := trimOutput(branchOutput.Stdout, "read Git branch")
-		if err != nil {
-			return collectedGitIdentity{}, err
+		// A HEAD that names a ref outside refs/heads/ is on no branch, as
+		// `git branch --show-current` reports, and is recorded detached at
+		// its commit. headOID has refused one that names no commit.
+		name, ok := strings.CutPrefix(strings.TrimSuffix(string(branchOutput.Stdout), "\n"), "refs/heads/")
+		if !ok {
+			break
 		}
-		branch = &text
+		// A checkpoint records HEAD's branch as JSON text.
+		if !utf8.ValidString(name) {
+			return collectedGitIdentity{}, fmt.Errorf("HEAD names branch %s, which is not UTF-8; rename it", core.RustOsStrDebug(name))
+		}
+		branch = &name
 	case 1:
 	default:
 		return collectedGitIdentity{}, gitFailure("read Git branch", &branchOutput)
@@ -1721,13 +1730,15 @@ func (r gitRevisions) count(runner GitCommandRunner, repository string, action s
 	return count, nil
 }
 
+// collectReviewRefs keeps each ref name as the bytes Git prints, which need
+// not be UTF-8, and refuses one it saves that is not.
 func collectReviewRefs(runner GitCommandRunner, repository string) (map[string]string, error) {
-	listed, err := gitText(runner, repository, []string{"for-each-ref", "--format=%(refname) %(objectname)", "refs/mj/"})
+	listed, err := gitBytes(runner, repository, []string{"for-each-ref", "--format=%(refname) %(objectname)", "refs/mj/"}, nil, "list review refs")
 	if err != nil {
 		return nil, err
 	}
 	var refs map[string]string
-	for _, line := range gitLines(listed) {
+	for _, line := range gitLines(string(listed)) {
 		name, oid, found := strings.Cut(line, " ")
 		if !found {
 			return nil, errors.New("malformed review ref")
@@ -1741,7 +1752,23 @@ func collectReviewRefs(runner GitCommandRunner, repository string) (map[string]s
 		}
 		refs[name] = oid
 	}
-	return refs, nil
+	return refs, refuseRefNamesThatAreNotUTF8(refs)
+}
+
+// refuseRefNamesThatAreNotUTF8 refuses the refs a checkpoint saves when any
+// name is not UTF-8, naming each: the checkpoint records the names as JSON
+// text, where encoding/json would write U+FFFD and restore a different ref.
+func refuseRefNamesThatAreNotUTF8(refs map[string]string) error {
+	var invalid []string
+	for _, name := range gitSortedKeys(refs) {
+		if !utf8.ValidString(name) {
+			invalid = append(invalid, core.RustOsStrDebug(name))
+		}
+	}
+	if len(invalid) > 0 {
+		return fmt.Errorf("a checkpoint cannot record Git refs whose names are not UTF-8; rename or delete %s", strings.Join(invalid, ", "))
+	}
+	return nil
 }
 
 func includeReviewHistory(history *gitHistorySelection, refs map[string]string) {
@@ -1780,11 +1807,9 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 	if operation != nil {
 		listRefs = append(listRefs, operationRefNamespaces[:]...)
 	}
+	// Each name is kept as the bytes Git prints, which need not be UTF-8; only
+	// a name the checkpoint saves must be.
 	listed, err := gitBytesOwned(runner, repository, listRefs, "list the clone's refs")
-	if err != nil {
-		return cloneRefState[B]{}, err
-	}
-	lines, err := trimOutput(listed, "decode the clone's refs")
 	if err != nil {
 		return cloneRefState[B]{}, err
 	}
@@ -1792,7 +1817,7 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 	// A bundle must hold an annotated tag, or a tag of a tree or blob, even
 	// when it holds no commit beyond the base.
 	nonCommitTip := operation != nil && operation.carriesTags()
-	for _, line := range gitLines(lines) {
+	for _, line := range gitLines(string(listed)) {
 		name, object, found := strings.Cut(line, " ")
 		if !found {
 			return cloneRefState[B]{}, errors.New("malformed saved Git ref")
@@ -1812,6 +1837,9 @@ func collectCloneRefs[B repositoryPayloadBody](runner GitCommandRunner, reposito
 		}
 		savedRefs[name] = oid
 		nonCommitTip = nonCommitTip || kind != "commit"
+	}
+	if err := refuseRefNamesThatAreNotUTF8(savedRefs); err != nil {
+		return cloneRefState[B]{}, err
 	}
 	stash, err := readStash(runner, repository)
 	if err != nil {
@@ -4262,11 +4290,10 @@ func prepareLinkedWorktrees[B repositoryPayloadBody](
 		reason, err := os.ReadFile(locked[0][1])
 		switch {
 		case err == nil:
-			text, err := gitDecodeUTF8(reason)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", describe("decode the lock reason"), err)
-			}
-			text = strings.TrimRight(text, "\n")
+			// Git keeps the reason as the bytes it was given, and only shows
+			// it; the lock is what keeps the worktree. A reason that is not
+			// UTF-8 is kept with U+FFFD in place of those bytes.
+			text := strings.TrimRight(gitFromUTF8Lossy(reason), "\n")
 			lockReason = &text
 		case errors.Is(err, fs.ErrNotExist):
 		default:

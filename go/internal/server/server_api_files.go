@@ -361,7 +361,7 @@ func writeFile(ctx context.Context, state *serverState, r *http.Request) (*Respo
 	}
 	{
 		snapshot := state.snapshotRx.Borrow()
-		session, err := requireSessionRecord(&snapshot, sessionID)
+		_, session, err := sessionView(state, &snapshot, sessionID)
 		if err != nil {
 			return nil, err
 		}
@@ -454,7 +454,7 @@ func exportFailure(ctx context.Context, err error) error {
 // session's pending form questions. Extractors: Path<String>.
 func elicitations(ctx context.Context, state *serverState, r *http.Request) (*Response, error) {
 	snapshot := state.snapshotRx.Borrow()
-	session, err := requireSessionRecord(&snapshot, r.PathValue("session_id"))
+	_, session, err := sessionView(state, &snapshot, r.PathValue("session_id"))
 	if err != nil {
 		return nil, err
 	}

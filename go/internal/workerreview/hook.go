@@ -28,7 +28,7 @@ const script = `#!/bin/sh
 git() { command git -c ` + checkpoint.HostGitLongPathsConfig + ` "$@"; }
 hooks_dir=$(dirname "$0")
 tmp=$(mktemp "${TMPDIR:-/tmp}/mj-review-gate.XXXXXXXXXX") || exit 1
-trap 'rm -f "$tmp" "$tmp.bases" "$tmp.diff" "$tmp.remotes" "$tmp.specs"' 0
+trap 'rm -f "$tmp" "$tmp.bases" "$tmp.diff" "$tmp.heads" "$tmp.held" "$tmp.remotes" "$tmp.specs"' 0
 trap 'exit 1' HUP INT TERM
 cat > "$tmp" || exit 1
 is_non_relative_remote_url() {
@@ -215,8 +215,9 @@ fetch_refspecs_of() {
 # write it from exactly one source, refs/heads/<branch>, after negative
 # refspecs, and no other remote's refspecs can write it. A name alone is
 # checked against the refspecs only; its caller refuses a symref itself.
+# Given a branch name, this prints only the refs that hold that branch.
 remote_branches() {
-  LC_ALL=C awk '
+  rb_branch=${1-} LC_ALL=C awk '
     function matches(pattern, name,   star, head, tail) {
       star = index(pattern, "*")
       if (!star) { captured = ""; return (pattern "") == (name "") }
@@ -278,20 +279,35 @@ remote_branches() {
       if (substr(name, 1, 13) != "refs/remotes/") next
       for (other = 1; other <= remotes; other++) if (writers(other, name)) next
       if (writers(0, name) != 1 || substr(only, 1, 11) != "refs/heads/" || length(only) == 11) next
+      if (ENVIRON["rb_branch"] != "" && substr(only, 12) != ENVIRON["rb_branch"]) next
       if (tab) print data
       else print substr(only, 12)
     }
   ' "$tmp.specs" -
 }
-# The branch the remote's last fetch recorded as its default; never a local branch.
+# The commit of the remote's default branch: the one its last fetch recorded,
+# else the ref that holds its main, then its master, as review capture picks
+# them (originBranches.defaultBranch); never a local branch. Of several refs
+# that hold the branch, refs/remotes/<remote>/<branch> wins, else the first
+# by name. Each must be a direct ref to a commit.
 remote_default_branch() {
   if valid_remote_head "$1"; then
     git rev-parse --verify --quiet "$default_target^{commit}" 2>/dev/null && return 0
   fi
-  for cm_branch in main master; do
-    git symbolic-ref -q "refs/remotes/$1/$cm_branch" >/dev/null 2>&1 && continue
-    [ "$(printf 'refs/remotes/%s/%s\n' "$1" "$cm_branch" | remote_branches)" = "$cm_branch" ] || continue
-    git rev-parse --verify --quiet "refs/remotes/$1/$cm_branch^{commit}" 2>/dev/null && return 0
+  git for-each-ref --format='%(refname)%09%(symref)%09%(objecttype) %(objectname) %(refname)' \
+    refs/remotes/ > "$tmp.heads" || return 1
+  for rd_branch in main master; do
+    remote_branches "$rd_branch" < "$tmp.heads" > "$tmp.held" || return 1
+    rd_commit=
+    while read -r rd_type rd_object rd_ref; do
+      [ "$rd_type" = commit ] || continue
+      [ -n "$rd_commit" ] || rd_commit=$rd_object
+      if [ "$rd_ref" = "refs/remotes/$1/$rd_branch" ]; then rd_commit=$rd_object; break; fi
+    done < "$tmp.held"
+    if [ -n "$rd_commit" ]; then
+      printf '%s\n' "$rd_commit"
+      return 0
+    fi
   done
   return 1
 }

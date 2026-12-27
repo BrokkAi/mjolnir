@@ -807,6 +807,109 @@ func TestAResumePreflightForAnUnknownSessionIsRefusedWithoutTheController(t *tes
 	}
 }
 
+// The web Resume action refuses a session's placement before the controller
+// decides anything, so the preflight a browser runs first must answer that
+// refusal in the same words rather than call the session ready (#3242): a
+// failed first launch retried on a runtime since turned off, a parked
+// session on a target its checkout cannot resume on, a runtime that is not
+// installed, and a profile since deleted.
+func TestAResumePreflightAnswersTheResumeActionsRefusalWithoutTheController(t *testing.T) {
+	for _, test := range []struct {
+		name, request string
+		adjust        func(*core.Config, *core.StateState)
+		session       func(*ViewerSnapshot, *ViewerSession)
+	}{
+		{
+			name:    "failed launch retried on a turned-off runtime",
+			request: `{"session_id":"session-1","target_id":"off"}`,
+			adjust: func(config *core.Config, state *core.StateState) {
+				config.Targets["off"] = config.Targets["podman"]
+				config.DisabledTargets = map[string]struct{}{"off": {}}
+				record, _ := state.Sessions.Get("session-1")
+				record.State = core.SessionStateError
+				state.Sessions.Insert("session-1", record)
+			},
+			session: func(_ *ViewerSnapshot, session *ViewerSession) {
+				session.FailedLaunchRetry, session.TargetID = true, "off"
+			},
+		},
+		{
+			name:    "parked session on a target its checkout cannot resume on",
+			request: `{"session_id":"session-1","profile_id":"codex-1","target_id":"raw"}`,
+			adjust:  parkSessionOne,
+			session: func(_ *ViewerSnapshot, session *ViewerSession) {
+				session.IncompatibleResumeTargets = []string{"raw"}
+				session.ResumeRefusals = map[string]l10n.Message{
+					"raw": l10n.Msg("this session opens %s on %s; resume it on a bare target on that host", "/srv/project", "dev@builder"),
+				}
+			},
+		},
+		{
+			name:    "parked session on a runtime that is not installed",
+			request: `{"session_id":"session-1","target_id":"podman"}`,
+			adjust:  parkSessionOne,
+			session: func(snapshot *ViewerSnapshot, _ *ViewerSession) {
+				for i := range snapshot.Targets {
+					if snapshot.Targets[i].ID == "podman" {
+						snapshot.Targets[i].RuntimeMissing = true
+					}
+				}
+			},
+		},
+		{
+			name:    "parked session whose profile was deleted",
+			request: `{"session_id":"session-1","target_id":"podman"}`,
+			adjust:  parkSessionOne,
+			session: func(_ *ViewerSnapshot, session *ViewerSession) { session.ProfileID = "deleted" },
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			app := newViewerApp(t, nil, func(snapshot *ViewerSnapshot) {
+				config, state := sampleConfigState()
+				test.adjust(&config, &state)
+				*snapshot = ViewerSnapshotFromConfigState(&config, &state, 1)
+				test.session(snapshot, snapshot.Sessions.Rows.GetMut("session-1"))
+			}, nil)
+			snapshot := app.server.snapshotTx.Borrow()
+			session := snapshot.Sessions.Rows.GetShared("session-1")
+			var request preflightResumeRequest
+			if err := json.Unmarshal([]byte(test.request), &request); err != nil {
+				t.Fatal(err)
+			}
+			profile := session.ProfileID
+			if request.ProfileID != nil {
+				profile = *request.ProfileID
+			}
+			refusal := validationRefusal(t, validateAction(ControllerActionResume{
+				SessionID: session.ID, WorkspaceID: session.WorkspaceID, ProfileID: profile,
+				TargetID: request.TargetID, Queue: core.ResumeQueueDispositionStart,
+			}, &snapshot))
+			if refusal.status != http.StatusBadRequest || refusal.words.IsZero() {
+				t.Fatalf("the Resume action answered %d %q, want a worded 400", refusal.status, refusal.message)
+			}
+			for _, language := range []string{"en", "fr"} {
+				done := startViewerRequest(app.handler, http.MethodPost, "/api/v1/preflight/resume",
+					map[string]string{"Cookie": testViewerCookie(), "Content-Type": "application/json", "Accept-Language": language},
+					test.request)
+				response := awaitResponse(t, done)
+				want := map[string]any{"kind": "unavailable", "detail": refusal.words.In(l10n.For(l10n.Language(language)))}
+				if response.Code != http.StatusOK || !reflect.DeepEqual(jsonValue(t, response.Body.String()), want) {
+					t.Fatalf("%s preflight = %d %s, want 200 %v", language, response.Code, response.Body, want)
+				}
+			}
+			if !noCall(app.preflights) {
+				t.Fatal("the preflight reached the controller")
+			}
+		})
+	}
+}
+
+func parkSessionOne(_ *core.Config, state *core.StateState) {
+	record, _ := state.Sessions.Get("session-1")
+	record.State = core.SessionStateParked
+	state.Sessions.Insert("session-1", record)
+}
+
 // A browser reads why a session cannot resume there in its own language, and
 // a check the controller could not finish as just that, without the details
 // of why: a host path, Git's output or an SSH diagnostic.

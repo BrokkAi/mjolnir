@@ -100,6 +100,37 @@ func awsPermissionDenied(api smithy.APIError) bool {
 	return false
 }
 
+// StableAwsErrorKey is err's text with each AWS request ID and S3 host ID it
+// carries replaced by a placeholder, so failures that differ only in those
+// per-call identifiers compare equal. Other errors keep their text.
+func StableAwsErrorKey(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	var visit func(error)
+	visit = func(err error) {
+		if id, ok := err.(interface{ ServiceRequestID() string }); ok && id.ServiceRequestID() != "" {
+			text = strings.ReplaceAll(text, id.ServiceRequestID(), "<request-id>")
+		}
+		if id, ok := err.(interface{ ServiceHostID() string }); ok && id.ServiceHostID() != "" {
+			text = strings.ReplaceAll(text, id.ServiceHostID(), "<host-id>")
+		}
+		switch wrapped := err.(type) {
+		case interface{ Unwrap() []error }:
+			for _, cause := range wrapped.Unwrap() {
+				visit(cause)
+			}
+		case interface{ Unwrap() error }:
+			if cause := wrapped.Unwrap(); cause != nil {
+				visit(cause)
+			}
+		}
+	}
+	visit(err)
+	return text
+}
+
 // Ec2PlacementUnavailable is a placement that cannot work, found before
 // anything was launched.
 type Ec2PlacementUnavailable string

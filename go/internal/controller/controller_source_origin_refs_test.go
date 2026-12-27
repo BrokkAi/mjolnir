@@ -440,7 +440,7 @@ func TestManagedCloneHoldsOnlyOriginsBranchesUnderTheirOwnNames(t *testing.T) {
 				Target:                 core.ManagedWorktreeTargetLocal{},
 				BaseCommit:             &base,
 			}
-			requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout))
+			requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout, nil))
 			clone := checkout.WorktreeRoot
 			if got := store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != base {
 				t.Fatalf("clone starts at %s, want %s", got, base)

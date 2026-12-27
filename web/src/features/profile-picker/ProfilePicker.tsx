@@ -28,7 +28,7 @@ export function useProfilePicker(
   setProfileId: (id: string) => void,
   targetId: string,
   move?: { sessionId: string; catalogRevision: string; containerSettings: MoveContainerSettings },
-  workspace?: { bundleId?: string; hasMounts: boolean; repositories?: string } | null,
+  workspace?: { bundleId?: string; hasMounts?: boolean; repositories?: string; noGithubCredentials?: boolean },
 ) {
   const [providers, setProviders] = useState<Record<string, QuotaProvider>>({});
   const [lookupError, setLookupError] = useState<string | null>(null);
@@ -42,7 +42,8 @@ export function useProfilePicker(
   const [invalidated, setInvalidated] = useState<{ sessionId: string; choice: string } | null>(null);
   const bundleId = workspace?.bundleId;
   const hasMounts = workspace?.hasMounts;
-  const settingsKey = JSON.stringify(move?.containerSettings ?? hasMounts);
+  const noGithubCredentials = Boolean(!moveSessionId && workspace?.noGithubCredentials);
+  const settingsKey = JSON.stringify(move?.containerSettings ?? [hasMounts, noGithubCredentials]);
   const repositories = workspace?.repositories;
   const [resolution, setResolution] = useState<{ id: string; target: string; bundleId?: string; settingsKey?: string; repositories?: string; revision?: string; sessionId?: string; confirmed: boolean } | null>(null);
   const resolutionRef = useRef(resolution);
@@ -157,6 +158,7 @@ export function useProfilePicker(
     selectProviderProfile({
       provider: autoProvider, profile_id: pinnedId, target_template_id: targetId || null,
       has_additional_mounts: hasMounts,
+      ...(noGithubCredentials ? { no_github_credentials: true } : {}),
       ...(moveSessionId ? { move_session_id: moveSessionId, ...move?.containerSettings } : { bundle_id: bundleId }),
     }, controller.signal)
       .then(id => {
@@ -173,7 +175,7 @@ export function useProfilePicker(
         }
       });
     return () => controller.abort();
-  }, [autoProvider, providerAvailable, choiceInvalid, targetId, bundleId, settingsKey, repositories, retry, setProfileId, moveSessionId, catalogRevision, choice]);
+  }, [autoProvider, providerAvailable, choiceInvalid, targetId, bundleId, settingsKey, noGithubCredentials, repositories, retry, setProfileId, moveSessionId, catalogRevision, choice]);
 
   useEffect(() => {
     const provider = providerForProfile(currentProviders, profileId);

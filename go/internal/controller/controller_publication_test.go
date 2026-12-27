@@ -525,7 +525,7 @@ func TestRetainedClonePublicationRechecksRemoteAndUncommittedFiles(t *testing.T)
 		session := publicationClone(t)
 		checkout := session.ManagedWorktree
 		archiveDir := t.TempDir()
-		requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, checkout, nil, primaryCheckoutRequirementAny))
+		requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, checkout, nil, primaryCheckoutRequirementAny, nil))
 		assess := func(want core.PublicationState) core.PublicationAssessment {
 			snapshot, err := checkpoint.CollectGitSnapshot(
 				checkpoint.SystemGit{},
