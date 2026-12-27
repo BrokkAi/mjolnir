@@ -5,7 +5,6 @@ package core
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -145,51 +144,33 @@ func TestStorageLinesKeepOneRecordPerFilesystemAndPlaceEachPath(t *testing.T) {
 	}
 }
 
-// The amount a refusal asks the reader to free must be enough: freeing what
-// it shows lets the same write through, so the shortfall rounds up at the
-// precision shown, carrying into the next unit.
-func TestARefusalAsksToFreeAtLeastTheWholeShortfall(t *testing.T) {
+// A refusal names no amount to free: the check is an estimate, and an amount
+// computed from it can be too small (a write of unknown size counts as none).
+// It says why: the free space is not enough for this write and the reserve.
+func TestAStorageRefusalSaysWhyWithoutAnAmountToFree(t *testing.T) {
+	sampled := uint64(1)
 	for _, c := range []struct {
+		name  string
+		space FilesystemSpace
 		bytes uint64
 		want  string
 	}{
-		{0, "0 B"},
-		{999, "999 B"},
-		{1_001, "1.1 KB"},
-		{999_901, "1.0 MB"},
-		{999_950_001, "1.00 GB"},
-		{1_000_000_000, "1.00 GB"},
-		{1_000_000_001, "1.01 GB"},
-		{1_004_000_000, "1.01 GB"},
-		{math.MaxUint64, "18446744073.71 GB"},
+		{"unknown size into the reserve", FilesystemSpace{Mount: "/", AvailableBytes: WriteReserveBytes - 100_000_000, Paths: []string{"/tmp"}}, 0,
+			"A disk on box has 973.7 MB free, which is not enough for this write and the 1.07 GB Mjolnir keeps free for running sessions. Free space there to continue."},
+		{"write larger than the free space", FilesystemSpace{Mount: "/", AvailableBytes: 20_000_000_000, Paths: []string{"/tmp"}}, 30_000_000_000,
+			"A disk on box has 20.00 GB free, which is not enough for this write and the 1.07 GB Mjolnir keeps free for running sessions. Free space there to continue."},
+		{"quota", FilesystemSpace{Mount: "/", AvailableBytes: 20_000_000_000, Paths: []string{"/tmp"}, QuotaLimited: true}, 30_000_000_000,
+			"The disk quota on box has 20.00 GB left, which is not enough for this write and the 1.07 GB Mjolnir keeps free for running sessions. Free space within the quota, or raise it, to continue."},
 	} {
-		if got := FormatBytesUp(c.bytes); got != c.want {
-			t.Errorf("FormatBytesUp(%d) = %q, want %q", c.bytes, got, c.want)
+		view := TargetStorageViewEvaluate("box", nil, []FilesystemSpace{c.space}, &sampled,
+			func(*FilesystemSpace) *string { return nil }, nil)
+		refusal, refused := view.RefuseWrite("/tmp/archive", c.bytes, "restore")
+		if !refused {
+			t.Fatalf("%s: the write was allowed", c.name)
 		}
-	}
-
-	sampled := uint64(1)
-	view := TargetStorageViewEvaluate(LocalStorageHost, nil, []FilesystemSpace{{
-		Mount: "/", AvailableBytes: WriteReserveBytes, TotalBytes: 100 << 30, Paths: []string{"/tmp"},
-	}}, &sampled, func(*FilesystemSpace) *string { return nil }, nil)
-	refusal, refused := view.RefuseWrite("/tmp/upload", 1_004_000_000, "upload")
-	if !refused {
-		t.Fatal("a write into the reserve was allowed")
-	}
-	if words := refusal.Sentence().English(); !strings.Contains(words, "Free at least 1.01 GB") {
-		t.Errorf("the refusal asks for less than the shortfall: %s", words)
-	}
-
-	// A write larger than the free space is the reason, not the reserve alone.
-	view = TargetStorageViewEvaluate("box", nil, []FilesystemSpace{{
-		Mount: "/", AvailableBytes: 20_000_000_000, TotalBytes: 100 << 30, Paths: []string{"/tmp"},
-	}}, &sampled, func(*FilesystemSpace) *string { return nil }, nil)
-	refusal, refused = view.RefuseWrite("/tmp/archive", 30_000_000_000, "restore")
-	if !refused {
-		t.Fatal("a write larger than the free space was allowed")
-	}
-	if words, want := refusal.Sentence().English(), "A disk on box has 20.00 GB free, which is not enough for this write and the 1.07 GB Mjolnir keeps free for running sessions. Free at least 11.08 GB there to continue."; words != want {
-		t.Errorf("got  %s\nwant %s", words, want)
+		if words := refusal.Sentence().English(); words != c.want {
+			t.Errorf("%s:\ngot  %s\nwant %s", c.name, words, c.want)
+		}
 	}
 }
 

@@ -64,32 +64,6 @@ func FormatBytesDown(bytes uint64) string {
 	return FormatBytes(bytes)
 }
 
-// FormatBytesUp is FormatBytes for a size that must be enough, such as space
-// to free: it never shows less than bytes. Rounding up to the last digit shown
-// can carry into the next unit; gigabytes are counted in integers so that
-// math.MaxUint64 does not overflow.
-func FormatBytesUp(bytes uint64) string {
-	var step uint64
-	switch {
-	case bytes >= 1_000_000_000:
-		hundredths := bytes / 10_000_000
-		if bytes%10_000_000 != 0 {
-			hundredths++
-		}
-		return fmt.Sprintf("%d.%02d GB", hundredths/100, hundredths%100)
-	case bytes >= 1_000_000:
-		step = 100_000
-	case bytes >= 1_000:
-		step = 100
-	default:
-		return FormatBytes(bytes)
-	}
-	if rest := bytes % step; rest != 0 {
-		bytes += step - rest
-	}
-	return FormatBytes(bytes)
-}
-
 // KeepSizeLabel is a size of keep files. An incomplete size leaves out files
 // that could not be read, so formatDown rounds it down.
 func KeepSizeLabel(bytes uint64, incomplete bool, format, formatDown func(uint64) string) string {

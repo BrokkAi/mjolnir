@@ -4459,12 +4459,12 @@
         "internal/controller/controller_worktree.go"
       ]
     },
-    "A disk on %s has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s there to continue.": {
+    "A disk on %s has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space there to continue.": {
       "in": [
         "internal/core/targets_storage.go"
       ]
     },
-    "A disk on the computer that runs Mjolnir has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s on it to continue.": {
+    "A disk on the computer that runs Mjolnir has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space on it to continue.": {
       "in": [
         "internal/core/targets_storage.go"
       ]
@@ -19683,12 +19683,12 @@
         "internal/mjimport/project_picker.go"
       ]
     },
-    "The disk quota on %s has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s within the quota, or raise it, to continue.": {
+    "The disk quota on %s has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space within the quota, or raise it, to continue.": {
       "in": [
         "internal/core/targets_storage.go"
       ]
     },
-    "The disk quota on the computer that runs Mjolnir has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s within the quota, or raise it, to continue.": {
+    "The disk quota on the computer that runs Mjolnir has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space within the quota, or raise it, to continue.": {
       "in": [
         "internal/core/targets_storage.go"
       ]

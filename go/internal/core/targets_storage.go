@@ -1013,8 +1013,11 @@ func (v *TargetStorageView) unattributedExplanation() (string, bool) {
 // path's filesystem has not been measured.
 //
 // A lifecycle failure notice publishes the refusal's words to every reader, so
-// they name the host, the free space and what to free, but no mount and not the
-// failed write, whose error is raw command output with host paths. The wrapped
+// they name the host, the free space and what to do, but no mount and not the
+// failed write, whose error is raw command output with host paths. They name no
+// amount to free: the check is an estimate (a write of unknown size counts as
+// none, an archive is checked without what it unpacks), so no amount it gives
+// is sure to be enough. The wrapped
 // cause says all of it (what, the mount, the root reserve, the failed write)
 // for the daemon log and `mj trace`.
 func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) (Refusal, bool) {
@@ -1031,19 +1034,18 @@ func (v *TargetStorageView) RefuseWrite(path string, bytes uint64, what string) 
 		}
 		explanation = v.Explanation(filesystem)
 		free, reserve := FormatBytes(filesystem.AvailableBytes), FormatBytes(WriteReserveBytes)
-		short := FormatBytesUp(needed - min(filesystem.AvailableBytes, needed))
 		switch {
 		case filesystem.AvailableBytes >= needed:
 			// Room by the measurement, but a write since failed for lack of space.
 			words = v.failedWriteWords()
 		case filesystem.QuotaLimited && local:
-			words = l10n.Msg("The disk quota on the computer that runs Mjolnir has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s within the quota, or raise it, to continue.", free, reserve, short)
+			words = l10n.Msg("The disk quota on the computer that runs Mjolnir has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space within the quota, or raise it, to continue.", free, reserve)
 		case filesystem.QuotaLimited:
-			words = l10n.Msg("The disk quota on %s has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s within the quota, or raise it, to continue.", v.Host, free, reserve, short)
+			words = l10n.Msg("The disk quota on %s has %s left, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space within the quota, or raise it, to continue.", v.Host, free, reserve)
 		case local:
-			words = l10n.Msg("A disk on the computer that runs Mjolnir has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s on it to continue.", free, reserve, short)
+			words = l10n.Msg("A disk on the computer that runs Mjolnir has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space on it to continue.", free, reserve)
 		default:
-			words = l10n.Msg("A disk on %s has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free at least %s there to continue.", v.Host, free, reserve, short)
+			words = l10n.Msg("A disk on %s has %s free, which is not enough for this write and the %s Mjolnir keeps free for running sessions. Free space there to continue.", v.Host, free, reserve)
 		}
 	} else {
 		unattributed, ok := v.unattributedExplanation()
