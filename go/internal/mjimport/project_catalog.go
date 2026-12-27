@@ -276,7 +276,7 @@ func reconcileConfig(config *core.Config, executor core.CommandExecutor, failure
 					return err
 				}
 			}
-			if _, err := store.StoreCatalogProject(id, &project, true); err != nil {
+			if err := storeIfStillConfigured(id, bundle, &project); err != nil {
 				return err
 			}
 		case errors.As(resolveErr, &unavailable):
@@ -300,6 +300,26 @@ func reconcileConfig(config *core.Config, executor core.CommandExecutor, failure
 		}
 	}
 	return nil
+}
+
+// storeIfStillConfigured writes a configured bundle's catalog row only while
+// the config still defines id as bundle. The scan read its config before
+// resolving the bundle, and every bundle edit that writes or hides the row
+// (controller.RemoveBundle, controller.PersistProjectSources) does so inside
+// its config transaction. Deciding under the same lock means a bundle removed
+// or replaced since the scan read the config cannot be written back. The lock
+// covers only the row write, never Git or memory migration.
+func storeIfStillConfigured(id string, bundle core.ProjectBundle, project *core.ProjectBundleSnapshot) error {
+	fresh, guard, err := core.ConfigLoadLocked()
+	if err != nil {
+		return err
+	}
+	defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+	if current, ok := fresh.Bundles[id]; !ok || !current.SameRepositoryDefinition(bundle) {
+		return nil
+	}
+	_, err = store.StoreCatalogProject(id, project, true)
+	return err
 }
 
 // consolidateAlias removes one durable alias's duplicate configured bundle,
@@ -719,15 +739,17 @@ func migrateMemory(project *core.ProjectBundleSnapshot, bundle *core.ProjectBund
 // Catalog coalesces refresh requests and serves the catalog view. Its zero
 // value is ready to use (Rust: Catalog::default()).
 type Catalog struct {
-	requested atomic.Bool
-	retry     atomic.Bool
 	// notify holds at most one pending wake-up, as tokio's Notify stores
 	// one permit for notify_one. Created on first use.
 	notifyOnce sync.Once
 	notify     chan struct{}
-	// mu guards status.
-	mu     sync.Mutex
-	status core.ProjectCatalogStatus
+	// mu is the one decision point for whether a refresh is owed and what
+	// status is shown, so a request and the end of a refresh cannot
+	// interleave between those two facts.
+	mu        sync.Mutex
+	requested bool
+	retry     bool
+	status    core.ProjectCatalogStatus
 }
 
 func (c *Catalog) wake() chan struct{} {
@@ -737,11 +759,11 @@ func (c *Catalog) wake() chan struct{} {
 
 // Request asks for a refresh; retry also revisits durable failures.
 func (c *Catalog) Request(retry bool) {
-	if retry {
-		c.retry.Store(true)
-	}
-	c.requested.Store(true)
 	c.mu.Lock()
+	if retry {
+		c.retry = true
+	}
+	c.requested = true
 	c.status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateRefreshing}
 	c.mu.Unlock()
 	select {
@@ -765,7 +787,16 @@ func ShownProject(bundleID string, project core.ProjectBundleSnapshot) core.Save
 
 // View is the stored catalog with network URLs made displayable, and the
 // current refresh status.
+//
+// The status is read before the rows. Run commits a refresh's rows before it
+// publishes that refresh's Ready or Failed status under mu, so rows read after
+// a finished status are at least as new as the refresh it reports. Reading
+// the rows first could pair rows from before a refresh with the status it
+// ends with, and a poller would stop with the scan's projects missing.
 func (c *Catalog) View() (core.ProjectCatalogView, error) {
+	c.mu.Lock()
+	status := core.ProjectCatalogStatus{State: c.status.State, Errors: slices.Clone(c.status.Errors)}
+	c.mu.Unlock()
 	view, err := store.ReadProjectCatalog()
 	if err != nil {
 		return core.ProjectCatalogView{}, err
@@ -773,9 +804,7 @@ func (c *Catalog) View() (core.ProjectCatalogView, error) {
 	for index := range view.Projects {
 		view.Projects[index] = ShownProject(view.Projects[index].BundleID, view.Projects[index].Project)
 	}
-	c.mu.Lock()
-	view.Status = core.ProjectCatalogStatus{State: c.status.State, Errors: slices.Clone(c.status.Errors)}
-	c.mu.Unlock()
+	view.Status = status
 	return view, nil
 }
 
@@ -822,10 +851,13 @@ func (c *Catalog) Run(ctx context.Context) {
 			return
 		case <-c.wake():
 		}
-		if !c.requested.Swap(false) {
+		c.mu.Lock()
+		requested, retry := c.requested, c.retry
+		c.requested, c.retry = false, false
+		c.mu.Unlock()
+		if !requested {
 			continue
 		}
-		retry := c.retry.Swap(false)
 		cancelled := new(atomic.Bool)
 		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(projectDiscoveryDeadline)
 		done := runRefresh(executor, retry)
@@ -864,7 +896,7 @@ func (c *Catalog) Run(ctx context.Context) {
 			}
 		}
 		c.mu.Lock()
-		if c.requested.Load() {
+		if c.requested {
 			c.status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateRefreshing}
 		} else {
 			c.status = status

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"strings"
@@ -21,12 +20,6 @@ import (
 
 type ProxyWriter = io.WriteCloser
 type ProxyReader = io.ReadCloser
-
-// IsMissingProgram reports whether a failed local launch means the program
-// was not there.
-func IsMissingProgram(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound)
-}
 
 type ProxyStdio struct {
 	Child  *ProxyChild

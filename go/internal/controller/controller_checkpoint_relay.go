@@ -69,6 +69,25 @@ func (c *Controller) prepareMoveSourceCheckpoint(ctx context.Context, admission 
 			if executor.CancellationRequested() || operation.CancellationRequested {
 				return struct{}{}, core.OperationCancelled("Move cancelled before source recovery")
 			}
+			// A running sync reads the worker over its own connection, which
+			// the relay lease does not end. Join it before the replacement
+			// stops the worker; the replacement happens once, because the
+			// checkpoint-only source is recorded before it.
+			if manager != nil {
+				var guard *core.ProjectMemorySyncGuard
+				err := suspendResumableWork(executor, syncHeldAdmissionLabel, func() error {
+					var err error
+					guard, err = holdLiveSyncForWorkerStop(ctx, executor, manager, sessionID)
+					return err
+				})
+				defer guard.Release()
+				if err != nil {
+					return struct{}{}, err
+				}
+				if executor.CancellationRequested() || operation.CancellationRequested {
+					return struct{}{}, core.OperationCancelled("Move cancelled before source recovery")
+				}
+			}
 			operation.SourceCheckpointOnly = true
 			if err := store.SaveMoveOperation(operation); err != nil {
 				return struct{}{}, err

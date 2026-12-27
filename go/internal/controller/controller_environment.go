@@ -1434,7 +1434,7 @@ func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *
 		}
 	}
 	if c.ec2 == nil {
-		return core.PlacementNoLongerConfigured(c.target, c.machineID, config)
+		return core.PlacementNoLongerConfigured(c.target, c.machineID, effective.TargetRuntime, config)
 	}
 	var configuredMachine core.Machine
 	if c.machineID != nil {
@@ -1505,7 +1505,7 @@ func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTarge
 
 // Build removal evidence while the caller holds configuration and lifecycle admission.
 func RemovedPlacementLoss(session *core.SessionRecord, config *core.Config) (ConfirmedTargetLoss, bool) {
-	if !core.PlacementNoLongerConfigured(session.Target, session.MachineID, config) {
+	if !core.PlacementNoLongerConfigured(session.Target, session.MachineID, session.TargetRuntime, config) {
 		return ConfirmedTargetLoss{}, false
 	}
 	if session.Target == nil {
@@ -1682,7 +1682,7 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 	if loss != nil {
 		return TargetLossClassificationLost{Value: loss}, nil
 	}
-	if core.PlacementNoLongerConfigured(effective.Target, effective.MachineID, &controller.Config) {
+	if core.PlacementNoLongerConfigured(effective.Target, effective.MachineID, effective.TargetRuntime, &controller.Config) {
 		return TargetLossClassificationLost{Value: &evidence}, nil
 	}
 	host := session.TargetTemplateID
@@ -1903,11 +1903,36 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 	}
 }
 
-// missingCheckout changes the normal lifecycle only on proven absence.
-func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) string {
+// missingDirectory is a session's working directory that missingCheckout
+// proved absent.
+type missingDirectory struct {
+	path string
+	// sshHost is the SSH host that holds it, without the login; empty for
+	// this computer.
+	sshHost string
+}
+
+// traceCommand is the command a refusal about the directory names so the
+// reader can find it. The refusal's words reach every client, so they name
+// no path; this writes the one daemon log line, scoped to the session, that
+// `mj trace --session` shows with the path. It is a warning so that a log
+// filter set to warnings keeps it. Call it only for a refusal that is
+// returned, once per refusal.
+func (m *missingDirectory) traceCommand(sessionID string) string {
+	attributes := []any{"session_id", sessionID, "path", m.path}
+	if m.sshHost != "" {
+		attributes = append(attributes, "ssh_host", m.sshHost)
+	}
+	slog.Warn("refused: the session's working directory is missing", attributes...)
+	return core.MjCommand("trace --session " + sessionID)
+}
+
+// missingCheckout changes the normal lifecycle only on proven absence. It is
+// nil when the directory exists or its absence is not proven.
+func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) *missingDirectory {
 	session := c.State.Sessions.GetShared(sessionID)
 	if owns, _ := c.State.OwnsEnvironment(sessionID); !owns || session == nil || session.Target == nil {
-		return ""
+		return nil
 	}
 	unknown := func(err error) {
 		slog.Warn("cannot check working directory, continuing normal checkout checks", "session_id", sessionID, "failure", err)
@@ -1915,23 +1940,27 @@ func (c *Controller) missingCheckout(sessionID string, executor core.CommandExec
 	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
 		unknown(err)
-		return ""
+		return nil
 	}
 	path, err := resumeCheckoutDirectory(c, sessionID, &backend)
 	if err != nil {
 		unknown(err)
-		return ""
+		return nil
 	}
 	if path == "" {
-		return ""
+		return nil
 	}
 	present, err := directoryAvailable(&backend, path, executor)
 	if err != nil {
 		unknown(err)
-		return ""
+		return nil
 	}
 	if present {
-		return ""
+		return nil
 	}
-	return path
+	missing := &missingDirectory{path: path}
+	if backend.SSH != nil {
+		missing.sshHost = core.SSHHostName(backend.SSH.Destination)
+	}
+	return missing
 }

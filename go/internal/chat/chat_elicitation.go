@@ -2652,8 +2652,10 @@ func renderElicitationBody(frame *Frame, dialog *elicitationDialog, surfaces *Fr
 			id := elicitationControlField(fieldIndex)
 			_, isSelect := selectOptionCount(&dialog.req.Fields[display.field])
 			if isSelect {
+				// A question's options are fixed by the request, so the
+				// list needs no identity beyond its length.
 				ChoiceListRenderWrapped(frame, focusArea, focus.lines, focus.optionRows,
-					dialog.optionCursors[display.field], focusScroll, form, id)
+					dialog.optionCursors[display.field], "", focusScroll, form, id)
 			} else {
 				renderFocus(frame, focusArea, &focus, focusScroll, focused && form.IsFocused(id))
 			}

@@ -604,7 +604,7 @@ func spawnAppServer(launcher, cwd string, env map[string]string) (*targets.Proxy
 	core.SetEnvironmentForTarget(spec.Env, "RUST_LOG", "error", core.ThisMachineOS())
 	stdio, err := targets.SpawnProxy(&spec)
 	if err != nil {
-		if targets.IsMissingProgram(err) {
+		if core.IsProgramNotFound(err) {
 			detail := fmt.Sprintf("launcher %s could not be found", launcher)
 			return nil, codexQueryError{kind: codexQueryNotInstalled, detail: &detail}
 		}

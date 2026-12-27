@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
@@ -71,6 +72,23 @@ func TestResumeRefusesHeldProfile(t *testing.T) {
 			t.Fatalf("Resume left session %s with profile %s and target %+v", got.State, got.LastProfile, got.Target)
 		}
 	}
+	// Retry must leave the failed create available for a later attempt.
+	retry := session
+	retry.ID = "33333333333333333333333333333333"
+	retry.State, retry.NativeSessionID, retry.Checkpoint = core.SessionStateError, nil, nil
+	resumeSaveSession(t, &retry)
+	_, err = raw.Exec("CREATE TRIGGER forbid_retry BEFORE UPDATE OF state ON sessions WHEN OLD.state='error' AND NEW.state='provisioning' BEGIN SELECT RAISE(ABORT, 'Retry accepted a held account'); END;")
+	resumeMust(t, err)
+	holdForVerification(state, retry.LastProfile)
+	err = state.ResumeSession(t.Context(), resumeRequest(retry.ID, retry.WorkspaceID, retry.LastProfile, retry.TargetTemplateID))
+	if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+		t.Errorf("Retry with held profile: %v, want mj quota --profile codex", err)
+	}
+	failed, err := store.ReadFailedLaunchRecord(retry.ID)
+	resumeMust(t, err)
+	if failed == nil {
+		t.Fatal("lost failed launch record")
+	}
 	// A missing worker in a retained checkout also needs a fresh launch.
 	session.ID = "22222222222222222222222222222222"
 	root := filepath.Join(t.TempDir(), session.ID)
@@ -88,5 +106,43 @@ func TestResumeRefusesHeldProfile(t *testing.T) {
 	err = state.ResumeSession(t.Context(), resumeRequest(session.ID, session.WorkspaceID, session.LastProfile, session.TargetTemplateID))
 	if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
 		t.Errorf("repair with held profile: %v, want mj quota --profile codex, notices %v", err, resumeNoticeTexts(state))
+	}
+}
+
+// Retry asks again where it is accepted, so a hold published while it waited
+// for capacity refuses it before the failed launch is replaced.
+func TestRetryRefusesHoldPublishedWhileWaiting(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	f := newCapacityCommitFixture(t, core.SessionStateStartupCleanup)
+	const hook = "failed_create_retry_after_capacity"
+	root := t.TempDir()
+	core.EnableTestHooks()
+	t.Setenv("MJ_CHAOS_ISOLATED", "1")
+	t.Setenv("MJ_TEST_HOOK", hook)
+	t.Setenv("MJ_TEST_HOOK_DIR", root)
+	ctx, cancel := context.WithTimeout(t.Context(), daemonTestWait)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- f.resume(ctx) }()
+	pollDaemonTest(t, daemonTestWait, "retry admission", func() bool {
+		select {
+		case err := <-done:
+			t.Fatalf("retry ended before capacity hook: %v", err)
+		default:
+		}
+		_, err := os.Stat(filepath.Join(root, hook+".reached"))
+		return err == nil
+	})
+	holdForVerification(f.state, "codex")
+	resumeMust(t, os.WriteFile(filepath.Join(root, hook+".continue"), nil, 0600))
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+		t.Fatalf("Retry with a hold published while it waited: %v, want mj quota --profile codex", err)
+	}
+	failed, err := store.ReadFailedLaunchRecord(f.session.ID)
+	resumeMust(t, err)
+	if failed == nil {
+		t.Fatal("lost failed launch record")
 	}
 }

@@ -260,6 +260,8 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 		name                   string
 		prepare                func(directory string)
 		existing, new, refused bool
+		// refusal is the words of a refusal that is not about HEAD.
+		refusal string
 	}{
 		{name: "branch with a commit", prepare: func(string) {}, existing: true, new: true},
 		{name: "branch with no commit", refused: true, existing: true, prepare: func(directory string) {
@@ -276,6 +278,9 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 			requireNoError(t, os.RemoveAll(filepath.Join(directory, ".git")))
 		}},
 		{name: "missing directory", refused: true, prepare: func(directory string) { requireNoError(t, os.RemoveAll(directory)) }},
+		{name: "folder whose .git is bare", refused: true, prepare: func(directory string) {
+			store.TestGit(directory, []string{"config", "core.bare", "true"})
+		}, refusal: "the directory is a bare Git repository or a Git directory, not a checkout; choose the directory of a checkout"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			directory := CommittedRepository(t)
@@ -290,11 +295,75 @@ func TestASessionsOwnSSHCheckoutMayHaveABranchWithNoCommit(t *testing.T) {
 			if refusal, ok := core.RefusalOf(err); ok != test.refused || ok && refusal.Kind() != core.RefusalKindUnusable {
 				t.Errorf("unexpected refusal classification: %v", err)
 			}
-			if test.refused && test.name != "missing directory" && !errors.As(err, new(core.ProjectWithoutGitHeadError)) {
+			if test.refusal != "" {
+				if refusal, _ := core.RefusalOf(err); refusal.Message() != test.refusal {
+					t.Errorf("refusal = %q, want %q", refusal.Message(), test.refusal)
+				}
+			} else if test.refused && test.name != "missing directory" && !errors.As(err, new(core.ProjectWithoutGitHeadError)) {
 				t.Errorf("lost HEAD diagnostic: %v", err)
 			}
 			if (err == nil) != test.new {
 				t.Errorf("a new session's project: accepted = %t, want %t: %v", err == nil, test.new, err)
+			}
+		})
+	}
+}
+
+// A session on an SSH host registered before plain folders were recorded has
+// its folder classified at launch. Git answers `false`, with status 0, in a
+// folder whose `.git` holds a bare repository (`git clone --bare <url> .git`),
+// below it, and inside a Git directory: none has a work tree, so the session
+// runs in the folder instead of failing to inspect a checkout it lacks.
+func TestALegacySSHSessionInAFolderWithoutAWorkTreeRunsInTheFolder(t *testing.T) {
+	inspected := errors.New("inspected as a checkout")
+	host := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Purpose == inspectRawProjectOverSSHPurpose {
+			return core.CommandOutput{}, inspected
+		}
+		shell := core.NewCommandSpec("sh", []string{"-c", command.Args[len(command.Args)-1]})
+		return core.ProcessExecutor{}.Execute(&shell)
+	}}
+	config := core.DefaultConfig()
+	config.Targets["builder"] = core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "builder", Os: core.SshHostOsPosix}}
+	source := CommittedRepository(t)
+	layout := t.TempDir()
+	store.TestGit(layout, []string{"clone", "-q", "--bare", source, ".git"})
+	requireNoError(t, os.Mkdir(filepath.Join(layout, "sub"), 0o777))
+	store.TestGit(filepath.Join(layout, ".git"), []string{"worktree", "add", "-q", filepath.Join(layout, "linked")})
+	withSubmodule := CommittedRepository(t)
+	store.TestGit(withSubmodule, []string{"-c", "protocol.file.allow=always", "submodule", "add", "-q", source, "module"})
+	for _, test := range []struct {
+		name      string
+		directory string
+		checkout  bool
+	}{
+		{name: "checkout", directory: source, checkout: true},
+		{name: "checkout subdirectory", directory: filepath.Join(source, "nested"), checkout: true},
+		{name: "linked worktree of a bare .git", directory: filepath.Join(layout, "linked"), checkout: true},
+		{name: "submodule", directory: filepath.Join(withSubmodule, "module"), checkout: true},
+		{name: "folder around a bare .git", directory: layout},
+		{name: "below a folder around a bare .git", directory: filepath.Join(layout, "sub")},
+		{name: "inside a bare .git", directory: filepath.Join(layout, ".git")},
+		{name: "inside a checkout's .git", directory: filepath.Join(source, ".git")},
+		{name: "plain folder", directory: t.TempDir()},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			session := RawSessionOn("builder", test.directory)
+			session.Target = core.TargetLocatorSshHostBare{Host: "builder", DataRoot: "/data"}
+			settings := core.TargetRuntimeSettingsFromTemplate(config.Targets["builder"])
+			settings.Kind = core.LocatorKindName(session.Target)
+			session.TargetRuntime = &settings
+			session.Project = nil
+			controller := worktreeTestsController(config, session)
+			_, planned, err := controller.planManagedRawWorktree(session.ID, host, nil)
+			if test.checkout {
+				if !errors.Is(err, inspected) {
+					t.Errorf("a checkout was not inspected: planned = %t, error = %v", planned, err)
+				}
+				return
+			}
+			if err != nil || planned {
+				t.Errorf("a folder without a work tree: planned = %t, error = %v; want it run in the folder", planned, err)
 			}
 		})
 	}

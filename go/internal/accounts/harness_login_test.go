@@ -3,6 +3,7 @@
 package accounts
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"slices"
@@ -17,16 +18,25 @@ import (
 //
 // Hard-won: 613642d3f7: Launch finding J-12 found login exposed a bare ENOENT for missing Codex; this checks the program, installation command, and profile login remedy.
 func TestAMissingLoginProgramIsNamedWithHowToInstallIt(t *testing.T) {
-	message := loginSpawnError(fs.ErrNotExist, "codex", core.HarnessKindCodex, "codex").Error()
+	// A real start failure: no program of that name on the PATH given to it.
+	started := core.SpawnChild(loginCommand("codex", []string{"login"}, []string{"PATH=" + t.TempDir()}))
+	if !core.IsProgramNotFound(started) {
+		t.Fatalf("starting a program that is not on PATH: %v", started)
+	}
+	message := loginSpawnError(started, "codex", core.HarnessKindCodex, "codex").Error()
 	for _, want := range []string{"`codex` is not installed", "npm install -g @openai/codex", "mj login --profile codex"} {
 		if !strings.Contains(message, want) {
 			t.Fatalf("%q lacks %q", message, want)
 		}
 	}
 
-	other := loginSpawnError(fs.ErrPermission, "codex", core.HarnessKindCodex, "codex")
-	if strings.Contains(other.Error(), "not installed") {
-		t.Fatalf("%q", other)
+	// Other failures, even one that says "no such file or directory" about
+	// something else, such as the terminal a login opens, are reported as
+	// they are.
+	for _, failure := range []error{fs.ErrPermission, fmt.Errorf("open login terminal: %w", fs.ErrNotExist)} {
+		if other := loginSpawnError(failure, "codex", core.HarnessKindCodex, "codex"); other != failure {
+			t.Fatalf("%q", other)
+		}
 	}
 }
 

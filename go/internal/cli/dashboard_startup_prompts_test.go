@@ -7,8 +7,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -692,6 +695,116 @@ func TestARetriedStartupPromptWarnsOnlyWhenItsFailureChanges(t *testing.T) {
 			t.Fatalf("logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	})
+}
+
+// A session's startup prompt outcomes are checked again after every failed
+// check, without end, so each failed check is logged once, by the dashboard
+// that keeps the session's previous failure: at WARN when it differs from
+// the check before it in that session, and at DEBUG when it repeats it. A
+// success makes the next failure warn again. A cancellation, a refusal and a
+// daemon handoff are levelled as logJobFailure levels any read.
+func TestAFailedStartupPromptOutcomeCheckWarnsOnlyWhenItsFailureChanges(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_OUTCOME_CHECK_CHILD") {
+		return
+	}
+	var output bytes.Buffer
+	original := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(original)
+	updates := async.NewUnbounded[dashboardIoUpdate]()
+	c := dashboardContext{dashboard: actionsPopulatedDashboard(), dashboardIoTx: updates}
+	defer c.startupPrompts.release()
+	c.startupPrompts.polls = map[string]*outcomePoll{}
+	for _, sessionID := range []string{"first", "second"} {
+		c.startupPrompts.insertPending(sessionID, "prompt", &trackedPromptWaiting{prompt: chat.StartupPrompt{CommandID: "prompt"}})
+		c.startupPrompts.polls[sessionID] = newOutcomePoll()
+	}
+	// check runs every session's query against the daemon that cannot be
+	// reached, as the dashboard's drain does once a query is due, and
+	// applies the answers in session order.
+	var unreachable error
+	check := func() {
+		for _, poll := range c.startupPrompts.polls {
+			poll.next = time.Time{}
+		}
+		c.startupPrompts.poll(updates)
+		var answers []dashboardIoUpdateStartupPromptOutcomes
+		for range 2 {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			update, ok := updates.Recv(ctx)
+			cancel()
+			if !ok {
+				t.Fatalf("an outcome query did not answer: %s", output.String())
+			}
+			answer := update.(dashboardIoUpdateStartupPromptOutcomes)
+			if answer.err == nil || (unreachable != nil && answer.err.Error() != unreachable.Error()) {
+				t.Fatalf("an unreachable daemon answered %v, want %v", answer.err, unreachable)
+			}
+			unreachable = answer.err
+			answers = append(answers, answer)
+		}
+		slices.SortFunc(answers, func(a, b dashboardIoUpdateStartupPromptOutcomes) int {
+			return strings.Compare(a.sessionID, b.sessionID)
+		})
+		for _, answer := range answers {
+			c.applyDashboardIoUpdate(answer)
+		}
+	}
+	answer := func(sessionID string, err error) {
+		c.applyDashboardIoUpdate(dashboardIoUpdateStartupPromptOutcomes{sessionID: sessionID, err: err})
+	}
+	handoff := "daemon_handoff"
+	restarting := errors.New("daemon restarting")
+
+	check()
+	check()
+	answer("first", restarting)
+	answer("first", unreachable)
+	answer("first", unreachable)
+	answer("first", nil)
+	answer("first", unreachable)
+	answer("second", unreachable)
+	answer("first", core.OperationCancelled("outcome query cancelled"))
+	answer("first", unreachable)
+	answer("first", &client.HttpApiError{Status: http.StatusNotFound, Message: "unknown session"})
+	answer("first", &client.HttpApiError{Status: http.StatusNotFound, Message: "unknown session"})
+	answer("first", &client.HttpApiError{Status: http.StatusServiceUnavailable, Code: &handoff, Message: "the daemon is being replaced"})
+	answer("first", &client.HttpApiError{Status: http.StatusServiceUnavailable, Code: &handoff, Message: "the daemon is being replaced"})
+
+	var got []string
+	for line := range strings.Lines(output.String()) {
+		if !strings.Contains(line, `operation="checking queued prompt outcomes"`) && !strings.Contains(line, "startup prompt outcomes") {
+			continue
+		}
+		_, logged, _ := strings.Cut(line, "level=")
+		logged = strings.ReplaceAll(logged, strconv.Quote(unreachable.Error()), "unreachable")
+		logged = strings.ReplaceAll(logged, unreachable.Error(), "unreachable")
+		got = append(got, strings.TrimSpace(logged))
+	}
+	const (
+		failed = `WARN msg="dashboard background operation failed" session_id=%s operation="checking queued prompt outcomes" error=%s`
+		again  = `DEBUG msg="dashboard background operation failed again; retrying" session_id=%s operation="checking queued prompt outcomes" error=%s`
+	)
+	want := []string{
+		fmt.Sprintf(failed, "first", "unreachable"),
+		fmt.Sprintf(failed, "second", "unreachable"),
+		fmt.Sprintf(again, "first", "unreachable"),
+		fmt.Sprintf(again, "second", "unreachable"),
+		fmt.Sprintf(failed, "first", `"daemon restarting"`),
+		fmt.Sprintf(failed, "first", "unreachable"),
+		fmt.Sprintf(again, "first", "unreachable"),
+		fmt.Sprintf(failed, "first", "unreachable"),
+		fmt.Sprintf(again, "second", "unreachable"),
+		`DEBUG msg="dashboard background operation cancelled" session_id=first operation="checking queued prompt outcomes" error="outcome query cancelled"`,
+		fmt.Sprintf(failed, "first", "unreachable"),
+		fmt.Sprintf(failed, "first", `"HTTP 404 Not Found: unknown session"`),
+		fmt.Sprintf(again, "first", `"HTTP 404 Not Found: unknown session"`),
+		fmt.Sprintf(failed, "first", `"HTTP 503 Service Unavailable: the daemon is being replaced"`),
+		fmt.Sprintf(again, "first", `"HTTP 503 Service Unavailable: the daemon is being replaced"`),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
 }
 
 // Hard-won: #2261: a refused prompt that did not fit in the composer was tried, and its notice shown, every second.

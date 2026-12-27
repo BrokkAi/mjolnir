@@ -149,7 +149,7 @@ function withQuery(path: string, query: ApiRequest['query']): string {
   return text ? `${path}?${text}` : path;
 }
 
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) { reject(signal.reason); return; }
     const done = () => { signal?.removeEventListener('abort', abort); resolve(); };
@@ -557,8 +557,8 @@ export const getLaunchOptions = (signal?: AbortSignal) =>
 export const getProjects = (signal?: AbortSignal) =>
   apiFetch<ProjectCatalogView>('/api/v1/projects', { signal });
 
-export const refreshProjects = (retry = false) =>
-  apiFetch<ProjectCatalogView>('/api/v1/projects', { method: 'POST', query: { retry } });
+export const refreshProjects = (retry = false, signal?: AbortSignal) =>
+  apiFetch<ProjectCatalogView>('/api/v1/projects', { method: 'POST', query: { retry }, signal });
 
 export const discoverProjects = (request: ProjectDiscoveryRequest, signal?: AbortSignal) =>
   apiFetch<ProjectDiscovery>('/api/v1/projects/discover', { method: 'POST', json: request, signal });

@@ -100,8 +100,11 @@ type ioNotFound struct{ message string }
 func (e ioNotFound) Error() string      { return e.message }
 func (ioNotFound) Is(target error) bool { return target == fs.ErrNotExist }
 
-// ioNotFoundWith is Rust's `io::Error::new(io::ErrorKind::NotFound, message)`.
-func ioNotFoundWith(message string) error { return ioNotFound{message: message} }
+// ioNotFoundWith is the failure to start a program that does not exist, as
+// SpawnChild reports it (Rust's `io::Error::new(io::ErrorKind::NotFound, message)`).
+func ioNotFoundWith(message string) error {
+	return core.ProgramNotFoundError{Err: ioNotFound{message: message}}
+}
 
 func podmanInfo(t *testing.T, rootless bool) core.CommandOutput {
 	t.Helper()

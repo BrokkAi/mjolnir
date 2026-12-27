@@ -206,7 +206,9 @@ func spawnDetachedPlatform(command *exec.Cmd) (uint32, error) {
 	_ = specRead.Close()
 	if spawned != nil {
 		_ = specWrite.Close()
-		return 0, fmt.Errorf("spawn detached child process: %w", spawned)
+		// Not wrapped: a caller must not take a missing helper for a missing
+		// command.
+		return 0, fmt.Errorf("spawn detached child process: %v", spawned)
 	}
 	_, writeErr := specWrite.Write(encoded)
 	_ = specWrite.Close()

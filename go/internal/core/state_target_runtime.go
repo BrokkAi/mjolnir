@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 type TargetRuntimeSettings struct {
@@ -344,6 +346,131 @@ func sameSSHPlace(recorded, now SshConnection) bool {
 		return ManagedWorktreeTargetSsh{Destination: target.Destination, SSHArgs: slices.Clone(ssh.ExtraArgs)}
 	}
 	return location(&recorded).SameLocation(location(&now))
+}
+
+// sshPlacesDiffer reports whether two SSH connections certainly reach
+// different places: another host, or a login user or port that both state
+// without doubt and that differ. It is sameSSHPlace with the opposite doubt,
+// for proving that a placement left a machine: a user or port only one side
+// states may be what ~/.ssh/config gives the other, and a spelling this
+// reads with any doubt proves nothing.
+func sshPlacesDiffer(recorded, now SshConnection) bool {
+	if recorded.Host != now.Host {
+		return true
+	}
+	recUser, recUserOK := sshKnownUser(recorded)
+	nowUser, nowUserOK := sshKnownUser(now)
+	if recUserOK && nowUserOK && !strings.EqualFold(recUser, nowUser) {
+		return true
+	}
+	recPort, recPortOK := sshKnownPort(recorded)
+	nowPort, nowPortOK := sshKnownPort(now)
+	return recPortOK && nowPortOK && recPort != nowPort
+}
+
+// sshKnownUser is the login user ssh certainly uses for a connection. -l and
+// -o User= take precedence over the destination's user@ (the extra arguments
+// precede it), so when the arguments set or may set the user, the User field
+// is not consulted.
+func sshKnownUser(ssh SshConnection) (string, bool) {
+	if user, stated, known := sshKnownOption(ssh.ExtraArgs, 'l', "user"); stated {
+		return user, known && bareSSHUser(user)
+	}
+	if ssh.User != nil && bareSSHUser(*ssh.User) {
+		return *ssh.User, true
+	}
+	return "", false
+}
+
+// bareSSHUser is whether ssh certainly uses user exactly as written: a
+// non-empty name of ASCII letters, digits, `.`, `_` and `-`. Any other
+// character may be quoted, escaped, ended or expanded by ssh.
+func bareSSHUser(user string) bool {
+	return user != "" && strings.Trim(user, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-") == ""
+}
+
+// sshKnownPort is the port the arguments certainly give a connection: a
+// decimal number, compared by value as ssh reads it (022 is 22).
+func sshKnownPort(ssh SshConnection) (uint64, bool) {
+	value, _, known := sshKnownOption(ssh.ExtraArgs, 'p', "port")
+	if !known || value == "" || strings.Trim(value, "0123456789") != "" {
+		return 0, false
+	}
+	port, err := strconv.ParseUint(value, 10, 16)
+	return port, err == nil && port != 0
+}
+
+func asciiLetter(c byte) bool { return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' }
+
+// ssh(1)'s short flags, from OpenSSH's getopt string, split by whether
+// they take an operand.
+const (
+	sshFlagsWithOperand    = "bceilmopBDEFIJLOPQRSwW"
+	sshFlagsWithoutOperand = "1246afgknqstvxyACGKMNTVXY"
+)
+
+// sshKnownOption is the first value ssh arguments give an option that has
+// a short flag and an -o spelling, read for proof rather than routing:
+// stated reports that an argument sets the option or may set it, and known
+// that its value was read without doubt. Any argument the scan cannot read
+// with certainty (a short flag clustered with one that takes an operand, an
+// unknown flag, a stray operand, or an -o line naming the option in an
+// unusual form) makes the option stated but unknown, so a later argument is
+// never taken in its place. Unlike sshLocationOption, which routing uses,
+// this never guesses.
+func sshKnownOption(args []string, flag byte, keyword string) (value string, stated, known bool) {
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if arg == "--" {
+			break
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			return "", true, false
+		}
+		name, rest := arg[1], arg[2:]
+		switch {
+		case strings.IndexByte(sshFlagsWithOperand, name) >= 0:
+			operand := rest
+			if operand == "" {
+				if index+1 == len(args) {
+					return "", true, false
+				}
+				index++
+				operand = args[index]
+			}
+			if name == flag {
+				return operand, true, true
+			}
+			if name != 'o' {
+				continue
+			}
+			// Only a line that starts with a plain keyword and a separator
+			// is read, and the option's own only as `Keyword=value`. ssh
+			// skips leading line breaks and unquotes keywords, so any other
+			// line may set the option in a way this does not follow.
+			at := 0
+			for at < len(operand) && (asciiLetter(operand[at]) || (at > 0 && '0' <= operand[at] && operand[at] <= '9')) {
+				at++
+			}
+			key := operand[:at]
+			if key == "" || at == len(operand) || strings.IndexByte("= \t", operand[at]) < 0 || strings.ContainsAny(operand, "\r\n") {
+				return "", true, false
+			}
+			if strings.EqualFold(key, keyword) {
+				if operand[at] != '=' {
+					return "", true, false
+				}
+				return operand[at+1:], true, true
+			}
+		case strings.IndexByte(sshFlagsWithoutOperand, name) >= 0:
+			if strings.Trim(rest, sshFlagsWithoutOperand) != "" {
+				return "", true, false
+			}
+		default:
+			return "", true, false
+		}
+	}
+	return "", false, false
 }
 
 // WithCurrentSSHOptions is these recorded settings with the SSH options

@@ -471,3 +471,30 @@ IFS= read -r line
 		t.Fatalf("%q", last)
 	}
 }
+
+// The quota check calls Codex "not installed" only when its launcher cannot be
+// found. A working directory that is gone fails the start with the same
+// "no such file or directory", and that is a different problem to report.
+func TestAMissingCodexWorkingDirectoryIsNotAMissingLauncher(t *testing.T) {
+	directory := t.TempDir()
+	missingDirectory := filepath.Join(directory, "gone")
+	missingLauncher := filepath.Join(directory, "codex")
+
+	_, err := spawnAppServer("/bin/sh", missingDirectory, nil)
+	failure, ok := err.(codexQueryError)
+	if !ok || failure.kind != codexQueryLaunch {
+		t.Fatalf("a launcher that exists, in a directory that does not: %#v", err)
+	}
+	if !strings.Contains(err.Error(), missingDirectory) {
+		t.Errorf("%q does not name the missing directory", err)
+	}
+
+	_, err = spawnAppServer(missingLauncher, directory, nil)
+	failure, ok = err.(codexQueryError)
+	if !ok || failure.kind != codexQueryNotInstalled {
+		t.Fatalf("a launcher that is not there: %#v", err)
+	}
+	if !strings.Contains(err.Error(), missingLauncher) {
+		t.Errorf("%q does not name the missing launcher", err)
+	}
+}

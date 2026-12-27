@@ -3325,6 +3325,26 @@ func MarkSessionTargetMissingIfCurrent(sessionID string, detail string, updatedA
 	return submitTargetMissing("mark_session_target_missing_if_current", sessionID, detail, updatedAt, &observedUpdatedAt, "", core.SessionFailureTargetMissing)
 }
 
+// MarkSessionWorkspaceMissingIfCurrent is MarkSessionTargetMissingIfCurrent
+// for a worker whose working directory is missing. detailFor words the error
+// from whether the session has a recovery copy. The transaction that chooses
+// Error or Lost reads that fact once and words the error from it, so the
+// recorded words cannot disagree with the state, even when a copy is
+// published after the caller observed the session. It returns the recorded
+// detail.
+func MarkSessionWorkspaceMissingIfCurrent(sessionID string, detailFor func(hasRecoveryCopy bool) string, updatedAt, observedUpdatedAt string) (core.SessionState, string, bool, error) {
+	type marked struct {
+		state  core.SessionState
+		detail string
+		ok     bool
+	}
+	result, err := submitDatabaseWrite("mark_session_workspace_missing_if_current", func(connection *Connection) (marked, error) {
+		state, detail, ok, err := markSessionTargetMissingWordedWith(connection, sessionID, detailFor, updatedAt, &observedUpdatedAt, "", core.SessionFailureTargetMissing)
+		return marked{state, detail, ok}, err
+	})
+	return result.state, result.detail, result.ok, err
+}
+
 // MarkParkedTargetMissingIfCurrent is MarkSessionTargetMissingIfCurrent for a
 // parked session. Only its wake, which looked for the target, calls this.
 func MarkParkedTargetMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt string) (core.SessionState, bool, error) {
@@ -3391,7 +3411,14 @@ func submitMarkedTarget(label string, mark func(*Connection) (core.SessionState,
 // markSessionTargetMissingWith records a target that was looked for and not
 // found. Only explicit resume and a wake admit an extra state.
 func markSessionTargetMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, extraState core.SessionState, kind core.SessionFailureKind) (core.SessionState, bool, error) {
-	return markSessionMissingWith(connection, sessionID, detail, updatedAt, observedUpdatedAt, kind,
+	state, _, ok, err := markSessionTargetMissingWordedWith(connection, sessionID, fixedDetail(detail), updatedAt, observedUpdatedAt, extraState, kind)
+	return state, ok, err
+}
+
+// markSessionTargetMissingWordedWith is markSessionTargetMissingWith with the
+// detail worded from the recovery-copy fact the transaction reads.
+func markSessionTargetMissingWordedWith(connection *Connection, sessionID string, detailFor func(hasRecoveryCopy bool) string, updatedAt string, observedUpdatedAt *string, extraState core.SessionState, kind core.SessionFailureKind) (core.SessionState, string, bool, error) {
+	return markSessionMissingWordedWith(connection, sessionID, detailFor, updatedAt, observedUpdatedAt, kind,
 		func(state core.SessionState, isSubagent, hasRecoveryCopy bool) (core.SessionState, bool) {
 			switch {
 			case state != core.SessionStateRunning && state != core.SessionStateDisconnected && state != extraState:
@@ -3409,17 +3436,30 @@ func markSessionTargetMissingWith(connection *Connection, sessionID, detail, upd
 // failed, so its state, failure, fault history and the parent's report stay
 // as they are, and a loss already recorded is not recorded again.
 func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, hasRecoveryCopy bool) (core.SessionState, bool), onlyPlacement bool) (core.SessionState, bool, error) {
+	state, _, ok, err := markSessionMissingWordedWith(connection, sessionID, fixedDetail(detail), updatedAt, observedUpdatedAt, kind, outcome, onlyPlacement)
+	return state, ok, err
+}
+
+// fixedDetail words every outcome the same.
+func fixedDetail(detail string) func(bool) string {
+	return func(bool) string { return detail }
+}
+
+// markSessionMissingWordedWith is markSessionMissingWith with the detail
+// worded from the recovery-copy fact that also decides the outcome. It returns
+// the detail it recorded.
+func markSessionMissingWordedWith(connection *Connection, sessionID string, detailFor func(hasRecoveryCopy bool) string, updatedAt string, observedUpdatedAt *string, kind core.SessionFailureKind, outcome func(state core.SessionState, isSubagent, hasRecoveryCopy bool) (core.SessionState, bool), onlyPlacement bool) (core.SessionState, string, bool, error) {
 	tx, err := connection.BeginWith(TransactionImmediate)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	defer tx.Rollback()
 	owned, err := containerUpgradeOwnsTargetWith(tx, sessionID)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	if owned {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	// BEGIN IMMEDIATE holds the writer through the eligibility check and
 	// transition.
@@ -3430,39 +3470,40 @@ func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt
 		EXISTS (SELECT 1 FROM session_targets t WHERE t.session_id=sessions.session_id) FROM sessions
 		WHERE session_id=?1 AND (?2 IS NULL OR updated_at=?2)`, sessionID, observedUpdatedAt).Scan(&stored, &previousError, &placementLost, &hasTarget))
 	if err != nil || !found {
-		return "", false, err
+		return "", "", false, err
 	}
 	if onlyPlacement && (placementLost || !hasTarget) {
-		return "", false, nil
+		return "", "", false, nil
 	}
 	previous := storedSessionState(stored)
 	relation, err := loadSubagentWith(tx, sessionID)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	hasCheckpoint, err := hasCheckpointWith(tx, sessionID)
 	if err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	state, admitted := outcome(previous, relation != nil, hasCheckpoint)
 	if !admitted {
-		return "", false, nil
+		return "", "", false, nil
 	}
+	detail := detailFor(hasCheckpoint)
 	if previous == core.SessionStateParked || previous == core.SessionStateError {
 		move, err := loadMoveOperationWith(tx, sessionID)
 		if err != nil || (move != nil && !move.IsResolved()) {
-			return "", false, err
+			return "", "", false, err
 		}
 	}
 	if onlyPlacement {
 		if err := updateOneSession(tx, sessionID, "UPDATE sessions SET placement_loss=?2, updated_at=?3 WHERE session_id=?1",
 			sessionID, string(kind), updatedAt); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 		if err := tx.Commit(); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
-		return state, true, nil
+		return state, detail, true, nil
 	}
 	// A parked child already reported its finish. An Error child did when its
 	// report names this failure.
@@ -3485,24 +3526,24 @@ func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt
 	}
 	if err := updateOneSession(tx, sessionID, "UPDATE sessions SET state=?2, last_error=?3, updated_at=?4, placement_loss=COALESCE(?5, placement_loss) WHERE session_id=?1",
 		sessionID, state.AsStr(), recorded, updatedAt, placementLoss); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	if state == core.SessionStateLost {
 		record := core.SessionRecord{ID: sessionID}
 		record.SetLastFailure(kind, recorded)
 		if err := saveFailureFact(tx, &record); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 	}
 	if err := settleCreateIntentForState(tx, sessionID, state); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	if err := settleRecipientKeep(tx, sessionID); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
 	if parentWasTold && state == core.SessionStateLost {
 		if err := suppressToldHostLossWith(tx, sessionID, recorded); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 	}
 	if previousError == nil || *previousError != recorded {
@@ -3510,13 +3551,13 @@ func markSessionMissingWith(connection *Connection, sessionID, detail, updatedAt
 			Reason:  core.OutcomeReasonRuntimeUnavailable,
 			Message: recorded,
 		}); err != nil {
-			return "", false, err
+			return "", "", false, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
-		return "", false, err
+		return "", "", false, err
 	}
-	return state, true, nil
+	return state, recorded, true, nil
 }
 
 // validPlacementLoss is whether kind is a loss the store keeps in
