@@ -4398,11 +4398,17 @@ func restoreGitSnapshotForSessionWithOptions(
 					}
 					tip := strings.TrimSpace(string(existing.Stdout))
 					if tip != oid {
-						notice := fmt.Sprintf("Did not restore branch '%s' at its saved commit %s because it is checked out in another worktree.", branch, oid)
-						if tip != "" {
-							notice = fmt.Sprintf("Kept branch '%s' at %s instead of restoring its saved commit %s because it is checked out in another worktree.", branch, tip, oid)
+						// The saved commit came only from the bundle; a ref keeps
+						// it from garbage collection and in later checkpoints.
+						recoveryRef, err := pinSkippedSavedCommit(runner, repository, session, oid)
+						if err != nil {
+							return nil, err
 						}
-						slog.Warn("saved branch held by another worktree", "repository", repository, "branch", branch, "current_commit", tip, "saved_commit", oid)
+						notice := fmt.Sprintf("Did not restore branch '%s' at its saved commit %s (saved at %s) because it is checked out in another worktree.", branch, oid, recoveryRef)
+						if tip != "" {
+							notice = fmt.Sprintf("Kept branch '%s' at %s instead of restoring its saved commit %s (saved at %s) because it is checked out in another worktree.", branch, tip, oid, recoveryRef)
+						}
+						slog.Warn("saved branch held by another worktree", "repository", repository, "branch", branch, "current_commit", tip, "saved_commit", oid, "recovery_ref", recoveryRef)
 						notices = append(notices, notice)
 					}
 					continue
@@ -4481,6 +4487,48 @@ func restoreGitSnapshotForSessionWithOptions(
 		return nil, err
 	}
 	return append(notices, worktreeNotices...), nil
+}
+
+// pinSkippedSavedCommit keeps a saved branch commit the restore did not
+// apply under refs/mj/recovery/, the namespace a retained managed worktree
+// branch is preserved in, and returns the ref. A ref already there at the
+// commit is kept; one at another commit is an error.
+func pinSkippedSavedCommit(runner GitCommandRunner, repository string, session *string, oid string) (string, error) {
+	ref := "refs/mj/recovery/restore/" + oid
+	if session != nil && *session != "" {
+		ref = "refs/mj/recovery/" + *session + "/" + oid
+		valid, err := runGit(runner, repository, []string{"check-ref-format", ref}, nil)
+		if err != nil {
+			return "", err
+		}
+		if valid.Status != 0 {
+			ref = "refs/mj/recovery/" + digestBytes([]byte(*session)) + "/" + oid
+		}
+	}
+	existing, err := runGit(runner, repository, []string{"rev-parse", "--verify", "--quiet", ref}, nil)
+	if err != nil {
+		return "", err
+	}
+	switch existing.Status {
+	case 0:
+		current, err := trimOutput(existing.Stdout, "read recovery ref")
+		if err != nil {
+			return "", err
+		}
+		if current != oid {
+			return "", fmt.Errorf("recovery ref %s already names %s, not the saved commit %s", ref, current, oid)
+		}
+		return ref, nil
+	case 1:
+	default:
+		return "", gitFailure("read recovery ref", &existing)
+	}
+	// The empty old value creates the ref only if it is still absent.
+	if _, err := gitBytes(runner, repository, []string{"update-ref", ref, oid, ""}, nil,
+		"preserve a saved branch commit"); err != nil {
+		return "", err
+	}
+	return ref, nil
 }
 
 // importCommittedBundle writes the bundle to a temporary file in the

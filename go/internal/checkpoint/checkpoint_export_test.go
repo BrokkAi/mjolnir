@@ -1734,7 +1734,10 @@ func TestAWorkspaceRestoreRefusesABranchBeingRebasedOnlyInAnotherWorktree(t *tes
 
 func TestCloneRestoreKeepsBranchesHeldByOtherWorktrees(t *testing.T) {
 	t.Parallel()
-	for _, holder := range []string{"HEAD", "rebase", "none"} {
+	// holder is how another worktree holds B when the restore runs: "HEAD" and
+	// "rebase" after B moved on, "unmoved" as its HEAD still at the saved
+	// commit, and "none" not at all after B moved on.
+	for _, holder := range []string{"HEAD", "rebase", "unmoved", "none"} {
 		t.Run(holder, func(t *testing.T) {
 			t.Parallel()
 			temp := t.TempDir()
@@ -1750,12 +1753,14 @@ func TestCloneRestoreKeepsBranchesHeldByOtherWorktrees(t *testing.T) {
 				t.Fatalf("expected clone checkpoint with B at %s, got %+v", saved, metadata)
 			}
 			gitLine(repo, "switch", "B")
-			checkpointWriteFile(t, filepath.Join(repo, "README.md"), []byte("later"))
-			gitLine(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-am", "later")
-			moved := gitLine(repo, "rev-parse", "HEAD")
+			want := saved
+			if holder != "unmoved" {
+				checkpointWriteFile(t, filepath.Join(repo, "README.md"), []byte("later"))
+				gitLine(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-am", "later")
+				want = gitLine(repo, "rev-parse", "HEAD")
+			}
 			root := filepath.Join(temp, "restore")
 			gitLine(repo, "worktree", "add", "--detach", filepath.Join(root, "app"), saved)
-			want := moved
 			switch holder {
 			case "rebase":
 				stopSessionRebaseOnConflict(t, repo)
@@ -1763,19 +1768,26 @@ func TestCloneRestoreKeepsBranchesHeldByOtherWorktrees(t *testing.T) {
 				gitLine(repo, "switch", "--detach")
 				want = saved
 			}
-			var notices []string
-			if holder == "HEAD" {
-				var err error
-				notices, err = restoreRepositoriesFromArchive(path, &archive, root, nil, SystemGit{}, true)
-				checkpointNoError(t, err)
-			} else {
-				checkpointNoError(t, RestoreRepositories(path, root, SystemGit{}))
-			}
+
+			notices := checkpointMust(restoreRepositoriesFromArchive(path, &archive, root, nil, SystemGit{}, true))(t)
+
 			if got := gitLine(repo, "rev-parse", "refs/heads/B"); got != want {
 				t.Fatalf("B = %s, want %s (saved %s)", got, want, saved)
 			}
-			if holder == "HEAD" && !strings.Contains(strings.Join(notices, " "), "Kept branch 'B' at "+moved) {
-				t.Fatalf("missing notice for B: %q", notices)
+			recovery := gitLine(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/mj/recovery/")
+			if holder == "HEAD" || holder == "rebase" {
+				ref := "refs/mj/recovery/" + archive.Manifest.Session.ID + "/" + saved
+				if recovery != ref+" "+saved {
+					t.Fatalf("recovery refs = %q, want %s at the saved commit", recovery, ref)
+				}
+				notice := "Kept branch 'B' at " + want + " instead of restoring its saved commit " + saved + " (saved at " + ref + ")"
+				if !strings.Contains(strings.Join(notices, "\n"), notice) {
+					t.Fatalf("notices %q lack %q", notices, notice)
+				}
+				return
+			}
+			if recovery != "" || slices.ContainsFunc(notices, func(notice string) bool { return strings.Contains(notice, "branch 'B'") }) {
+				t.Fatalf("recovery refs %q and notices %q for a branch the restore did not skip", recovery, notices)
 			}
 		})
 	}
