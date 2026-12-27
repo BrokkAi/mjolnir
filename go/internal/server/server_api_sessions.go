@@ -18,7 +18,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/history"
-	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -463,31 +462,32 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		}
 	}
 	var action ControllerAction = ControllerActionNew{
-		RememberLaunchChoices: false,
-		RememberContainerSize: request.RememberContainerSize,
-		CreateManagedWorktree: request.CreateManagedWorktree,
-		At:                    request.At,
-		Branch:                request.Branch,
-		Base:                  request.Base,
-		NoLaterHistory:        request.NoLaterHistory,
-		Subagents:             request.Subagents,
-		OracleChoice:          request.OracleChoice,
-		Review:                request.Review,
-		NoProjectMemory:       request.NoProjectMemory,
-		NoGithubEvents:        request.NoGithubEvents,
-		NoGithubCredentials:   request.NoGithubCredentials,
-		NotificationsIgnored:  request.NotificationsIgnored,
-		WorkCompleteIgnored:   request.WorkCompleteIgnored,
-		WorkspaceID:           workspaceID,
-		ProfileID:             profileID,
-		BundleID:              bundleID,
-		TargetID:              targetID,
-		ResourceAllocation:    resourceAllocation,
-		ContainerSizeOverride: sizeOverride,
-		Title:                 request.Title,
-		ProjectDirectory:      projectDirectory,
-		AdditionalMounts:      nil,
-		DirtyAck:              nil,
+		GitURLCredentialsRemoved: stripped,
+		RememberLaunchChoices:    false,
+		RememberContainerSize:    request.RememberContainerSize,
+		CreateManagedWorktree:    request.CreateManagedWorktree,
+		At:                       request.At,
+		Branch:                   request.Branch,
+		Base:                     request.Base,
+		NoLaterHistory:           request.NoLaterHistory,
+		Subagents:                request.Subagents,
+		OracleChoice:             request.OracleChoice,
+		Review:                   request.Review,
+		NoProjectMemory:          request.NoProjectMemory,
+		NoGithubEvents:           request.NoGithubEvents,
+		NoGithubCredentials:      request.NoGithubCredentials,
+		NotificationsIgnored:     request.NotificationsIgnored,
+		WorkCompleteIgnored:      request.WorkCompleteIgnored,
+		WorkspaceID:              workspaceID,
+		ProfileID:                profileID,
+		BundleID:                 bundleID,
+		TargetID:                 targetID,
+		ResourceAllocation:       resourceAllocation,
+		ContainerSizeOverride:    sizeOverride,
+		Title:                    request.Title,
+		ProjectDirectory:         projectDirectory,
+		AdditionalMounts:         nil,
+		DirtyAck:                 nil,
 	}
 	if modelSelection != nil {
 		created := action.(ControllerActionNew)
@@ -535,9 +535,6 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 		Prompt: request.Prompt,
 	}); err != nil {
 		return nil, ApiFailureFromError(ctx, err)
-	}
-	if stripped {
-		accepted.Notices = append([]l10n.Message{core.GitURLCredentialsRemoved()}, accepted.Notices...)
 	}
 	notice := accepted.NoticeIn(requestLocalizer(ctx))
 	return JSONResponse(http.StatusCreated, StartSessionResponse{SessionID: sessionID, TurnID: nil, Notice: notice}), nil

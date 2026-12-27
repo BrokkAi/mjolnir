@@ -13184,6 +13184,16 @@
         "internal/client/settings_machine_check.go"
       ]
     },
+    "Not checked because the SSH access check `%s` failed.": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
+    "Not checked because the SSH access check failed for every target on this host: %s.": {
+      "in": [
+        "internal/setup/doctor.go"
+      ]
+    },
     "Not checked: %s": {
       "in": [
         "internal/setup/doctor_catalog.go"

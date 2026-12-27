@@ -15,10 +15,11 @@ import (
 )
 
 // interleaveStep is one user prompt or agent update: a text chunk of reply id ("" for a
-// reply without a name), or a tool call when tool is set.
+// reply without a name), an image chunk of it when image is set, or a tool
+// call, thought or plan, each of which ends every open reply.
 type interleaveStep struct {
-	id, text   string
-	tool, user bool
+	id, text                         string
+	tool, user, image, thought, plan bool
 }
 
 type interleaveResult struct {
@@ -33,9 +34,12 @@ type interleaveResult struct {
 // replayInterleaved sends an initial prompt and then steps through both sides as a
 // session runs them: the worker's relay snapshot, which keeps the live
 // assessment history, and the daemon's transcript projection, from which it
-// rebuilds the evidence. With rated set, each chunk is journaled with the
-// rating item the worker selects, as when the session has a classifier; and
-// the snapshot is saved and restored between chunks.
+// rebuilds the evidence. Each update is journaled with the item the worker
+// selects, rated when rated is set, as when the session has a classifier;
+// and the snapshot is saved and restored between chunks. After each chunk both
+// sides must have put its text in the same item, the relay's last reply
+// must be the history's, and a session without a classifier has no rating
+// to run.
 func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interleaveResult {
 	t.Helper()
 	s := core.NewRelaySnapshot("isolated-interleaved-replies")
@@ -44,6 +48,7 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 	history := core.DefaultContextHistory()
 	s.AssessmentContext = &history
 	session := core.MaterializedSessionEmpty("isolated-interleaved-replies")
+	session.Execution = core.MaterializedExecutionStateRunning{}
 	// A prompt takes the next relay ordinal, as the projection records it.
 	prompt := func(id string) {
 		s.AssessmentContext.User(id, []schema.ContentBlock{{Kind: schema.ContentBlockKindText, Text: &schema.TextContent{Text: "Fix it."}}})
@@ -63,20 +68,28 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 			continue
 		}
 		update := schema.SessionUpdate{Kind: schema.SessionUpdateKindAgentMessageChunk}
-		if step.tool {
+		switch {
+		case step.tool:
 			update = schema.SessionUpdate{Kind: schema.SessionUpdateKindToolCall, ToolCall: &schema.ToolCall{ToolCallID: schema.ToolCallId(fmt.Sprint("tool-", i)), Title: "build"}}
-		} else {
+		case step.thought:
+			update = schema.SessionUpdate{Kind: schema.SessionUpdateKindAgentThoughtChunk, AgentThoughtChunk: projectionChunk("Thinking.", nil)}
+		case step.plan:
+			update = schema.SessionUpdate{Kind: schema.SessionUpdateKindPlan, Plan: &schema.Plan{Entries: []schema.PlanEntry{{
+				Content: "Build", Priority: schema.PlanEntryPriorityHigh, Status: schema.PlanEntryStatusInProgress,
+			}}}}
+		default:
 			var id *string
 			if step.id != "" {
 				id = &step.id
 			}
 			update.AgentMessageChunk = projectionChunk(step.text, id)
+			if step.image {
+				update.AgentMessageChunk.Content = schema.ContentBlock{Kind: schema.ContentBlockKindImage, Image: &schema.ImageContent{Data: "YQ==", MimeType: "image/png"}}
+			}
 		}
 		ordinal := session.AppliedEventOrdinal + 1
 		observation := core.RelayObservationSessionUpdate{Update: update}
-		if rated {
-			observation.RatingItem = s.MessageRatingItem(&update, ordinal)
-		}
+		s.RecordReplyItem(&observation, ordinal, rated)
 		if _, err := s.ApplySessionUpdate(&observation, ordinal, int64(ordinal)*100); err != nil {
 			t.Fatal(err)
 		}
@@ -89,8 +102,19 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 			t.Fatal(err)
 		}
 		projectionApplyObservation(t, &session, observation)
+		h := s.AssessmentContext
+		if !rated && len(s.PendingRatings) != 0 {
+			t.Fatalf("step %d: a session without a classifier rates %d replies", i, len(s.PendingRatings))
+		}
+		if update.AgentMessageChunk != nil && !step.image {
+			if worker, daemon := interleaveItemID(h.LastReplyID), interleaveItemOf(session, ordinal); worker != daemon {
+				t.Fatalf("step %d: the worker gives the text to %s, the daemon to %s", i, worker, daemon)
+			}
+		}
+		if open := h.OpenAssistantID; open != nil && (!s.LastReplyItemKnown || s.LastReplyItemID != interleaveItemID(*open)) {
+			t.Fatalf("step %d: the relay's last reply is %q (known %v), the history's %q", i, s.LastReplyItemID, s.LastReplyItemKnown, *open)
+		}
 		if rated {
-			h := s.AssessmentContext
 			end := len(h.Messages)
 			if end > core.MaxMessages {
 				t.Fatalf("step %d: %d messages", i, end)
@@ -108,6 +132,18 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 			}
 		}
 	}
+	// The turn ends: the daemon reads only replies that finished streaming.
+	for _, item := range session.Transcript {
+		switch body := item.Body.(type) {
+		case core.TranscriptBodyAgent:
+			body.Streaming = false
+			item.Body = body
+		case core.TranscriptBodyThought:
+			body.Streaming = false
+			item.Body = body
+		default:
+		}
+	}
 	rebuilt, rebuiltErr := Evidence(&session)
 	live := s.AssessmentContext.Evidence()
 	// The worker names a reply by its provider id, the transcript by its item.
@@ -121,6 +157,26 @@ func replayInterleaved(t *testing.T, rated bool, steps []interleaveStep) interle
 		lastReply: s.LastReplyItemID, lastOrdinal: s.LastReplyItemOrdinal,
 		locator: core.Build(s.AssessmentContext).MessageIDs,
 	}
+}
+
+// interleaveItemID is the transcript item of a reply the history names: a
+// named reply by its provider id.
+func interleaveItemID(id string) string {
+	if strings.HasPrefix(id, "agent:") {
+		return id
+	}
+	return "agent:" + id
+}
+
+// interleaveItemOf is the transcript item that took the chunk of event
+// ordinal.
+func interleaveItemOf(session core.MaterializedSession, ordinal uint64) string {
+	for _, item := range session.Transcript {
+		if item.LatestContentEventOrdinal != nil && *item.LatestContentEventOrdinal == ordinal {
+			return item.StableID
+		}
+	}
+	return "<none>"
 }
 
 func interleaveSummary(e core.ContinuationEvidence) string {
@@ -167,28 +223,42 @@ func checkExchanges(t *testing.T, r interleaveResult) {
 }
 
 func TestLiveHistoryRandomInterleavings(t *testing.T) {
-	for _, seed := range []int64{3072, 3149} {
-		t.Run(fmt.Sprint(seed), func(t *testing.T) {
-			rng := rand.New(rand.NewSource(seed))
-			var steps []interleaveStep
-			for exchange := range 5 {
-				if exchange > 0 {
-					steps = append(steps, interleaveStep{user: true})
-				}
-				for i := range 12 + rng.Intn(20) {
-					id := fmt.Sprintf("%d-%c", exchange, 'A'+rng.Intn(4))
-					if i > 0 && rng.Intn(6) == 0 {
-						id = ""
+	for _, rated := range []bool{true, false} {
+		for _, seed := range []int64{3072, 3147, 3149} {
+			t.Run(fmt.Sprintf("rated %v seed %d", rated, seed), func(t *testing.T) {
+				rng := rand.New(rand.NewSource(seed))
+				var steps []interleaveStep
+				for exchange := range 5 {
+					if exchange > 0 {
+						steps = append(steps, interleaveStep{user: true})
 					}
-					text := fmt.Sprint(i)
-					if i > 0 && rng.Intn(4) == 0 {
-						text = "\x1b[0m"
+					for i := range 12 + rng.Intn(20) {
+						id := fmt.Sprintf("%d-%c", exchange, 'A'+rng.Intn(4))
+						if i > 0 && rng.Intn(6) == 0 {
+							id = ""
+						}
+						text := fmt.Sprint(i)
+						if i > 0 && rng.Intn(4) == 0 {
+							text = "\x1b[0m"
+						}
+						step := interleaveStep{id: id, text: text}
+						if i > 0 {
+							switch rng.Intn(16) {
+							case 0:
+								step = interleaveStep{tool: true}
+							case 1:
+								step = interleaveStep{thought: true}
+							case 2:
+								step = interleaveStep{plan: true}
+							default:
+							}
+						}
+						steps = append(steps, step)
 					}
-					steps = append(steps, interleaveStep{id: id, text: text})
 				}
-			}
-			checkExchanges(t, replayInterleaved(t, true, steps))
-		})
+				checkExchanges(t, replayInterleaved(t, rated, steps))
+			})
+		}
 	}
 }
 
@@ -201,12 +271,16 @@ func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
 		"resumed across a tool call":            {{id: "A", text: "Hello "}, {id: "B", text: "Other."}, {tool: true}, {id: "A", text: "world."}},
 		"visible reply ends inside an escape":   {{id: "A", text: "Hi\x1b]0;t"}, {id: "B", text: "Other."}, {id: "A", text: "\x07"}},
 	}
-	// Without a classifier, text that names no reply continues the newest
-	// reply that drew nothing, with that reply's open escape. (Where the
-	// transcript's newest stream is another reply, the two still differ.)
+	// Without a classifier, text that names no reply continues the reply
+	// that wrote last, with that reply's open escape, until a tool call,
+	// thought or plan ends it (#3147).
 	unrated := map[string][]interleaveStep{
 		"unrated: unnamed text after a blank reply and a drawn one": {{id: "A", text: "\x1b["}, {id: "B", text: "visible"}, {text: " tail"}},
 		"unrated: unnamed text ends a blank reply's escape":         {{id: "A", text: "hi"}, {id: "B", text: "\x1b["}, {text: "0m"}, {text: "Done."}},
+		"unrated: unnamed text after a resumed reply":               {{id: "A", text: "One."}, {id: "B", text: "Two."}, {id: "A", text: " More."}, {text: " Tail."}},
+		"unrated: unnamed text after a tool call":                   {{id: "A", text: "One."}, {tool: true}, {text: "Two."}},
+		"unrated: unnamed text after a thought":                     {{text: "One."}, {thought: true}, {text: "Two."}},
+		"unrated: unnamed text after a plan":                        {{text: "One."}, {plan: true}, {text: "Two."}},
 	}
 	for name, steps := range unrated {
 		cases[name] = steps
@@ -222,6 +296,15 @@ func TestLiveHistoryJoinsInterleavedRepliesAsTheTranscriptDoes(t *testing.T) {
 			t.Logf("daemon evidence:  %s", interleaveSummary(r.rebuilt))
 			checkExchanges(t, r)
 		})
+	}
+}
+
+// Text that names no reply continues a reply begun with an image, on both
+// sides, rated or not (#3147). The worker's history holds no images, so only
+// the items are compared.
+func TestTextAfterAReplyBegunWithAnImageJoinsIt(t *testing.T) {
+	for _, rated := range []bool{true, false} {
+		replayInterleaved(t, rated, []interleaveStep{{id: "A", text: "One."}, {id: "B", image: true}, {text: "Two."}})
 	}
 }
 

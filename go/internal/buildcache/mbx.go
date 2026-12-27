@@ -468,7 +468,8 @@ type DoctorHostMbx struct {
 
 // DoctorHostMbxStatus is one host's native mbx as `mj doctor` reports it: a
 // DoctorHostMbxStatusUnsupported, DoctorHostMbxStatusAbsent,
-// DoctorHostMbxStatusCompatible or DoctorHostMbxStatusUnknown.
+// DoctorHostMbxStatusCompatible, DoctorHostMbxStatusUnknown or
+// DoctorHostMbxStatusUnreachable.
 //
 //sumtype:decl
 type DoctorHostMbxStatus interface {
@@ -487,10 +488,15 @@ type DoctorHostMbxStatusCompatible struct{ Value string }
 // DoctorHostMbxStatusUnknown carries why the check could not decide.
 type DoctorHostMbxStatusUnknown struct{ Value string }
 
+// DoctorHostMbxStatusUnreachable says the host was not asked, because the
+// connection of every target on it was reported unreachable.
+type DoctorHostMbxStatusUnreachable struct{}
+
 func (DoctorHostMbxStatusUnsupported) isDoctorHostMbxStatus() {}
 func (DoctorHostMbxStatusAbsent) isDoctorHostMbxStatus()      {}
 func (DoctorHostMbxStatusCompatible) isDoctorHostMbxStatus()  {}
 func (DoctorHostMbxStatusUnknown) isDoctorHostMbxStatus()     {}
+func (DoctorHostMbxStatusUnreachable) isDoctorHostMbxStatus() {}
 
 // nativeMbxStatus is one classification of a host probe, shared by doctor
 // and session preview: nativeMbxAbsent, nativeMbxCompatible or
@@ -542,10 +548,14 @@ func cacheUnavailableReason(status nativeMbxStatus) string {
 // DoctorHostMbxChecks checks each relevant host once (Rust fn
 // doctor_host_mbx; the Go name leaves DoctorHostMbx to the type). The cache
 // is optional, so disabled caches and hosts with no Podman or Docker target
-// need no compatibility check.
-func DoctorHostMbxChecks(config *core.Config, executor core.CommandExecutor) []DoctorHostMbx {
+// need no compatibility check. A host is asked through the first of its
+// targets whose connection unreachable does not report, and not at all when
+// it reports every one.
+func DoctorHostMbxChecks(config *core.Config, executor core.CommandExecutor, unreachable func(core.TargetTemplate) bool) []DoctorHostMbx {
 	type hostTargets struct {
-		host    CacheHost
+		host CacheHost
+		// reached is whether host is a connection to ask.
+		reached bool
 		targets []string
 	}
 	hosts := map[string]*hostTargets{}
@@ -584,10 +594,17 @@ func DoctorHostMbxChecks(config *core.Config, executor core.CommandExecutor) []D
 			entry = &hostTargets{host: host}
 			hosts[key] = entry
 		}
+		if !entry.reached && !unreachable(target) {
+			entry.host, entry.reached = host, true
+		}
 		entry.targets = append(entry.targets, id)
 	}
 	for _, key := range slices.Sorted(maps.Keys(hosts)) {
 		entry := hosts[key]
+		if !entry.reached {
+			checks = append(checks, DoctorHostMbx{Host: key, Targets: entry.targets, Status: DoctorHostMbxStatusUnreachable{}})
+			continue
+		}
 		status, err := func() (DoctorHostMbxStatus, error) {
 			facts := directHostFacts(entry.host, executor)
 			limit, err := platformLimitOf(facts)

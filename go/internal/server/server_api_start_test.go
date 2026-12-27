@@ -260,6 +260,9 @@ func TestStartWithoutLaterHistoryNeedsAtAndReachesTheController(t *testing.T) {
 	_, request := startSessionAwaitingAction(t, app, server, startBody(
 		fmt.Sprintf(`,"at":"%s","base":"%s","no_later_history":true`, at, base)))
 	action := requireNewAction(t, request)
+	if action.GitURLCredentialsRemoved {
+		t.Fatal("bundle start reported discovery-time credential removal")
+	}
 	if action.At == nil || *action.At != at {
 		t.Fatalf("at = %v, want %s", action.At, at)
 	}
@@ -882,7 +885,9 @@ func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredenti
 		t.Fatalf("status = %d, want 400: %s", got, refused.value.Body.String())
 	}
 
-	// The removal line comes first and, like the creation notices after it,
+	// The route hands its discovery fact to the create step, which words the
+	// removal line among the create notices. The daemon puts the review
+	// notice ahead of those, so the reply here has that order, and every line
 	// is worded for the reader that asked.
 	for _, language := range []string{"en", "es", "fr", "pt-BR"} {
 		response := spawnRequest(func() *httptest.ResponseRecorder {
@@ -899,13 +904,16 @@ func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredenti
 		bundle.Reply.Send(InnerOk[CreateBundleResponse, BundleFailure](CreateBundleResponse{BundleID: "hel"}))
 		forwarded := receiveAction(t, server.actions)
 		action := requireNewAction(t, forwarded)
+		if !action.GitURLCredentialsRemoved {
+			t.Fatal("missing credential removal from discovery")
+		}
 		if action.BundleID != "hel" {
 			t.Fatalf("bundle = %q, want hel", action.BundleID)
 		}
 		if action.ProjectDirectory != nil {
 			t.Fatalf("project_directory = %q, want none", *action.ProjectDirectory)
 		}
-		forwarded.Reply.Send(ActionOutcomeAccepted{ID: ptr("s1"), Notices: []l10n.Message{core.NoReviewersReviewOff()}})
+		forwarded.Reply.Send(ActionOutcomeAccepted{ID: ptr("s1"), Notices: []l10n.Message{core.NoReviewersReviewOff(), core.GitURLCredentialsRemoved()}})
 		answered := response.Await(t)
 		if answered.Code != http.StatusCreated {
 			t.Fatalf("%s: status = %d, want 201: %s", language, answered.Code, answered.Body.String())
@@ -915,7 +923,7 @@ func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredenti
 		if language != "en" && removed == core.GitURLCredentialsRemoved().English() {
 			t.Errorf("%s: the removal line is not translated: %q", language, removed)
 		}
-		if got, want := jsonBody(t, answered)["notice"], removed+"\n"+core.NoReviewersReviewOff().In(reader); got != want {
+		if got, want := jsonBody(t, answered)["notice"], core.NoReviewersReviewOff().In(reader)+"\n"+removed; got != want {
 			t.Errorf("%s: notice = %q, want %q", language, got, want)
 		}
 	}
