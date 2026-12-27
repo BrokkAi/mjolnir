@@ -1225,6 +1225,17 @@ func (c *dashboardContext) applyStoredMetadataRead(read storedMetadataRead) {
 	c.dashboard.SetState(c.controller.State)
 }
 
+// failResumeRepositoryPreflight reports a Resume whose repository check did
+// not answer Ready: the daemon's refusal as it wrote it, which tells the
+// person what to change, or a check that failed.
+func failResumeRepositoryPreflight(c *dashboardContext, err error) {
+	if refusal, refused := refusalText(err); refused {
+		c.dashboard.FailResumePreflight(refusal)
+		return
+	}
+	c.dashboard.FailResumePreflight(l10n.F("Could not check checkpoint repositories: %s", err.Error()))
+}
+
 // applyDashboardIoUpdate folds one finished background job into dashboard
 // and controller state.
 func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
@@ -2020,10 +2031,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateSuspendPreflight:
 		if update.err != nil {
 			if c.dashboard.DismissSuspendPreflight(update.sessionID, update.requestID) {
-				c.dashboard.SetFailureNotice(l10n.F(
-					"Could not check workspace for %s: %s",
-					c.sessionNoticeName(update.sessionID), update.err.Error(),
-				))
+				if refusal, refused := refusalText(update.err); refused {
+					c.dashboard.SetFailureNotice(refusal)
+				} else {
+					c.dashboard.SetFailureNotice(l10n.F(
+						"Could not check workspace for %s: %s",
+						c.sessionNoticeName(update.sessionID), update.err.Error(),
+					))
+				}
 			}
 			return
 		}
@@ -2113,7 +2128,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		default:
 			if resume, ok := update.launch.(tui.DashboardActionPreflightResumeRepositories); ok {
 				if err := startResumeRepositoryPreflight(c, resume.Launch); err != nil {
-					c.dashboard.FailResumePreflight(l10n.F("Could not check checkpoint repositories: %s", err.Error()))
+					failResumeRepositoryPreflight(c, err)
 				}
 				return
 			}
@@ -2141,9 +2156,13 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		if update.err != nil {
 			if update.submittedRepositoryID != nil {
-				c.dashboard.ApplyRepositoryOriginFailure(*update.submittedRepositoryID, update.err.Error())
+				failure, refused := refusalText(update.err)
+				if !refused {
+					failure = update.err.Error()
+				}
+				c.dashboard.ApplyRepositoryOriginFailure(*update.submittedRepositoryID, failure)
 			} else {
-				c.dashboard.FailResumePreflight(l10n.F("Could not check checkpoint repositories: %s", update.err.Error()))
+				failResumeRepositoryPreflight(c, update.err)
 			}
 			return
 		}

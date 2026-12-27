@@ -5362,7 +5362,10 @@ func gitScanTracked(runner GitCommandRunner, checkout string, command *GitComman
 // scanTrackedFiles is gitScanTracked once the submodules that would stop Git
 // have been refused. With a refusal it also returns what the scan found
 // outside the folders it names: Git's output and the paths it can have left
-// out that could be looked up.
+// out that could be looked up. The refusal gives the line of the lookup that
+// found each folder (deniedRefusal), not Git's warning: a scan that compares
+// submodules relays the warnings of the status it runs in each one, which
+// name folders of that submodule as if they were in checkout.
 func scanTrackedFiles(runner GitCommandRunner, checkout string, command *GitCommand, action string) (trackedScan, error) {
 	output, err := gitScanWorktree(runner, checkout, command, action)
 	scan := trackedScan{GitOutput: output}
@@ -5395,11 +5398,10 @@ func scanTrackedFiles(runner GitCommandRunner, checkout string, command *GitComm
 	if err != nil {
 		return trackedScan{}, err
 	}
-	warning := scanWarning(output.Stderr)
-	if len(denied) > 0 {
-		return scan, &unreadableCheckoutError{Checkout: checkout, Folders: slices.Sorted(maps.Keys(denied)), Problems: warning}
+	if refusal := deniedRefusal(checkout, denied); refusal != nil {
+		return scan, refusal
 	}
-	slog.Debug("Git scan warning with readable tracked paths", "checkout", checkout, "action", action, "warning", warning)
+	slog.Debug("Git scan warning with readable tracked paths", "checkout", checkout, "action", action, "warning", scanWarning(output.Stderr))
 	return scan, nil
 }
 
