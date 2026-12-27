@@ -654,18 +654,24 @@ func MainWorkingTree(checkoutRoot string, common string, git func(directory stri
 	return "", fmt.Errorf("Git did not say whether the repository at %s is bare: %s", common, debugString(output))
 }
 
+// gitOutputLine is the one value, such as a path, that Git printed in
+// output: output without the line feed Git puts after it. Everything before
+// that line feed belongs to the value, since a file name can hold line
+// breaks and end in spaces, a carriage return or another line break
+// (#3277). Git for Windows writes its standard output in binary mode, so it
+// ends the value with a line feed alone too.
+func gitOutputLine(output string) string {
+	return strings.TrimSuffix(output, "\n")
+}
+
 // ResolveGitPath validates and normalizes a Git path or a relative Git
 // configuration path against its working directory.
 func ResolveGitPath(directory string, output string) (string, error) {
 	if !IsProjectAbsolute(directory) {
 		return "", errors.New("Git working directory must be absolute")
 	}
-	lines := rustLines(output)
-	if len(lines) == 0 {
-		return "", errors.New("Git omitted the path")
-	}
-	value := lines[0]
-	if value == "" || strings.HasPrefix(value, "--") || len(lines) > 1 {
+	value := gitOutputLine(output)
+	if value == "" || strings.HasPrefix(value, "--") {
 		return "", fmt.Errorf("Git returned an invalid path: %s", debugString(output))
 	}
 	// A Windows target's Git prints a drive path (`C:/repo/.git`); this
