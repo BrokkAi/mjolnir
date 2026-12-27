@@ -193,6 +193,18 @@ func ModeRestatements(before, after *RelaySnapshot, observation RelayObservation
 	return restated
 }
 
+// RelayEventFollowsItsPredecessor reports whether event can be a mode
+// restatement, which the worker commits with the event before it
+// (ModeRestatements). A reader that applies the journal in pieces must not end
+// a piece just before one: a projection that holds the event without its
+// restatement misstates the mode (#3195). An event does not say whether it is
+// a restatement, so every mode ConfigurationUpdated counts; keeping a stated
+// one with the event before it only moves the cut.
+func RelayEventFollowsItsPredecessor(event *RelayEvent) bool {
+	updated, ok := event.Observation.(RelayObservationConfigurationUpdated)
+	return ok && IsSessionModeKey(updated.Key)
+}
+
 // ApplyNativeAgentEvent folds one native agent event and reports whether it
 // changed state (everything but an Update).
 func (s *RelaySnapshot) ApplyNativeAgentEvent(event NativeAgentEvent) bool {

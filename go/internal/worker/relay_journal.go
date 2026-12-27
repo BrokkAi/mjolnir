@@ -366,6 +366,10 @@ func (r *DurableRelay) stageModeRestatements(batch *relayEventBatch, restated []
 		if _, err := r.stageRelayEvent(batch, nil, observation); err != nil {
 			return err
 		}
+		// The daemon keeps a restatement with the event before it only when
+		// it can tell one (#3195).
+		relayDebugAssert(core.RelayEventFollowsItsPredecessor(&batch.events[len(batch.events)-1]),
+			"the daemon cannot tell this mode restatement from an event of its own")
 	}
 	return nil
 }
