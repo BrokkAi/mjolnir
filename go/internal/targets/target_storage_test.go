@@ -534,3 +534,31 @@ func TestAnUnknownProbePlanKeepsItsEntriesAndAKnownOneRetiresThem(t *testing.T) 
 		t.Fatalf("a known plan without the probe kept its reading: %+v", view)
 	}
 }
+
+// An unknown plan carries its entry's keys forward; republishing it, as every
+// manual capacity refresh does, keeps each key once instead of piling copies up.
+func TestRepublishingAnUnknownPlanKeepsEachKeyOnce(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	const host = "unknown-plan"
+	first, second := StorageKey{host, "c1"}, StorageKey{host, "c2"}
+	for _, key := range []StorageKey{first, second} {
+		RecordSamples([]core.HostStorageSample{{Host: host, Connection: key.Connection, Filesystems: []core.FilesystemSpace{{Mount: "/", AvailableBytes: 40 << 30, TotalBytes: 100 << 30, Paths: []string{"/tmp"}}}}}, 100)
+	}
+	PublishStoragePlan([]StoragePlanEntry{{ID: "entry", Keys: []StorageKey{first, second, first}, Known: true}})
+	for range 5 {
+		PublishStoragePlan([]StoragePlanEntry{{ID: "entry", Keys: []StorageKey{first, first}, Known: false}})
+	}
+	b := currentBoard()
+	b.hostsMu.Lock()
+	kept := slices.Clone(b.plan["entry"])
+	b.hostsMu.Unlock()
+	slices.SortFunc(kept, func(a, b StorageKey) int { return strings.Compare(a.Connection, b.Connection) })
+	if !slices.Equal(kept, []StorageKey{first, second}) {
+		t.Errorf("the entry's kept keys = %v, want each of %v once", kept, []StorageKey{first, second})
+	}
+	for _, key := range []StorageKey{first, second} {
+		if _, known := View(key.Host, key.Connection); !known {
+			t.Errorf("the board dropped %v", key)
+		}
+	}
+}

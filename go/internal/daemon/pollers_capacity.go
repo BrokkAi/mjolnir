@@ -1201,8 +1201,10 @@ func recordStorage(update *capacityPollUpdate) {
 
 // storagePlanOf is the board entries targets' probes measure, one plan entry
 // for each capacity entry, named the way the probes name their own samples. A
-// capacity entry whose probes are not all known (it has none, or its plan
-// failed) is not Known: the board keeps the keys it had.
+// capacity entry whose probes are not all known (an SSH host with none, or a
+// plan that failed) is not Known: the board keeps the keys it had. An AWS
+// fleet with no live instances and no ProbeError is Known and empty, so its
+// terminated instances' readings and holds leave the board.
 func storagePlanOf(plan []core.DeploymentCapacityTarget) []targets.StoragePlanEntry {
 	entries := make([]targets.StoragePlanEntry, 0, len(plan))
 	for index := range plan {
@@ -1216,7 +1218,7 @@ func storagePlanOf(plan []core.DeploymentCapacityTarget) []targets.StoragePlanEn
 				keys = append(keys, targets.StorageKey{Host: probeStorageHost(&probe), Connection: probe.StorageConnection()})
 			}
 		}
-		entries = append(entries, targets.StoragePlanEntry{ID: target.ID, Keys: keys, Known: target.ProbeError == nil && len(keys) != 0})
+		entries = append(entries, targets.StoragePlanEntry{ID: target.ID, Keys: keys, Known: target.ProbeError == nil && (len(keys) != 0 || target.Kind == core.DeploymentCapacityKindAwsFleet)})
 	}
 	return entries
 }

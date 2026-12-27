@@ -299,8 +299,9 @@ type StorageKey struct {
 
 // StoragePlanEntry is what one capacity entry's published probes measure. Keys
 // are the (host, connection) pairs of its probes. An entry whose probes are
-// not known to be complete (it has none, or its plan failed) keeps the keys it
-// had before: no news is not an empty host.
+// not known to be complete (an SSH host with none, or a plan that failed)
+// keeps the keys it had before: no news is not an empty host. An AWS fleet
+// with no live instances is Known and empty.
 type StoragePlanEntry struct {
 	ID    string
 	Keys  []StorageKey
@@ -320,14 +321,22 @@ func PublishStoragePlan(entries []StoragePlanEntry) {
 		next := map[string][]StorageKey{}
 		keep := map[StorageKey]struct{}{{Host: core.LocalStorageHost}: {}}
 		for _, entry := range entries {
-			members := slices.Clone(entry.Keys)
+			members := entry.Keys
 			if !entry.Known {
-				members = append(members, b.plan[entry.ID]...)
+				members = slices.Concat(members, b.plan[entry.ID])
 			}
-			next[entry.ID] = members
+			// Each key once, so an unknown plan republished on every refresh
+			// does not pile up copies of what it carries forward.
+			seen := map[StorageKey]struct{}{}
+			unique := []StorageKey{}
 			for _, key := range members {
+				if _, dup := seen[key]; !dup {
+					seen[key] = struct{}{}
+					unique = append(unique, key)
+				}
 				keep[key] = struct{}{}
 			}
+			next[entry.ID] = unique
 		}
 		b.plan = next
 		dropped := false

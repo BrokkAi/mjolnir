@@ -204,3 +204,33 @@ func storageKeys() []targets.StorageKey {
 	}
 	return keys
 }
+
+// An AWS fleet whose last instance terminated plans no probes, and that is a
+// complete answer: the terminated instance's reading and hold leave the board.
+// A fleet whose plan failed (ProbeError) keeps them.
+func TestAnAWSFleetWithNoInstancesLeftRetiresItsBoardEntries(t *testing.T) {
+	const host, connection = "ip-10-0-0-7", "instance"
+	failed := "a live instance has no address yet"
+	for _, tc := range []struct {
+		name       string
+		probeError *string
+		kept       bool
+	}{{"no instances left", nil, false}, {"plan failed", &failed, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolateTestStore(t)
+			fleet := core.DeploymentCapacityTarget{ID: "aws:fleet", Kind: core.DeploymentCapacityKindAwsFleet}
+			targets.RecordSamples([]core.HostStorageSample{boardSample(host, connection, 40<<30)}, 100)
+			targets.ObserveNoSpaceAt(host, connection, nil, "No space left on device", 110)
+			targets.PublishStoragePlan([]targets.StoragePlanEntry{{ID: fleet.ID, Keys: []targets.StorageKey{{Host: host, Connection: connection}}, Known: true}})
+			fleet.ProbeError = tc.probeError
+			plan := storagePlanOf([]core.DeploymentCapacityTarget{fleet})
+			if len(plan) != 1 || len(plan[0].Keys) != 0 || plan[0].Known != (tc.probeError == nil) {
+				t.Fatalf("plan of the fleet = %+v", plan)
+			}
+			targets.PublishStoragePlan(plan)
+			if _, known := targets.View(host, connection); known != tc.kept {
+				t.Errorf("terminated instance's board entry known=%t, want %t", known, tc.kept)
+			}
+		})
+	}
+}
