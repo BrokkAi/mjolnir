@@ -811,13 +811,20 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 		return fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", objects)
 	}
 	if len(prerequisites) != 0 {
-		command := managedGitCommand(
+		// The object check reads the repository the transport opened.
+		repository, err := checkpoint.LocalTransportRepository(managedTargetGit{executor: executor, target: destination}, "/", objects)
+		if err != nil {
+			return fmt.Errorf("checkpoint source host is unreachable; restore access or use --without-checkpoint or destroy: %w", err)
+		}
+		if repository == "" {
+			return fmt.Errorf("checkpoint source %s is unavailable or lacks required Git objects; restore access or use --without-checkpoint or destroy", objects)
+		}
+		command := targets.ManagedTargetCommand(
 			core.SshTrafficClassControl,
 			destination,
-			objects,
-			[]string{"cat-file", "--batch-check=%(objectname) %(objecttype)"},
-			"check local checkpoint objects",
-		)
+			"git",
+			[]string{"-C", "/", "--git-dir", repository, "cat-file", "--batch-check=%(objectname) %(objecttype)"},
+		).WithPurpose("check local checkpoint objects")
 		command = command.WithSensitiveStdin([]byte(strings.Join(prerequisites, "\n") + "\n"))
 		output, err := executor.Execute(&command)
 		if err != nil {
@@ -844,6 +851,33 @@ func validateSnapshotOriginOf(origin snapshotOrigin, prerequisites []string, wor
 		}
 	}
 	return nil
+}
+
+// managedTargetGit runs checkpoint's Git commands on a managed worktree's
+// target. Over SSH targets.ManagedTargetCommand already runs Git in English,
+// the only environment those commands ask for there.
+type managedTargetGit struct {
+	executor core.CommandExecutor
+	target   core.ManagedWorktreeTarget
+}
+
+func (g managedTargetGit) Run(repository string, command *checkpoint.GitCommand) (checkpoint.GitOutput, error) {
+	spec := targets.ManagedTargetCommand(core.SshTrafficClassControl, g.target, "git", append([]string{"-C", repository}, command.Arguments...)).
+		WithPurpose("inspect local checkpoint source")
+	_, local := g.target.(core.ManagedWorktreeTargetLocal)
+	for _, entry := range command.Env {
+		if !local && entry != [2]string{"LC_ALL", "C"} {
+			return checkpoint.GitOutput{}, fmt.Errorf("a Git command on the checkpoint source host cannot set %s", entry[0])
+		}
+		if local {
+			spec.Env[entry[0]] = entry[1]
+		}
+	}
+	if len(command.Stdin) != 0 {
+		spec = spec.WithSensitiveStdin(command.Stdin)
+	}
+	output, err := g.executor.Execute(&spec)
+	return checkpoint.GitOutput{Status: output.Status, Stdout: output.Stdout, Stderr: output.Stderr}, err
 }
 
 // restoreOriginRewriteRules are the `-c` arguments that give a Git command on

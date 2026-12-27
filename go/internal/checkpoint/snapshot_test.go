@@ -2882,6 +2882,17 @@ func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testi
 	if !strings.Contains(err.Error(), "repack -a -d") || !strings.Contains(err.Error(), "objects/info/alternates") || !strings.Contains(err.Error(), last) {
 		t.Fatal(err)
 	}
+	// Git's transport opens the same repository for the origin without its
+	// .git suffix, and the remedy names that repository.
+	snapGit(root.checkout, "remote", "set-url", "origin", strings.TrimSuffix(last, ".git"))
+	_, err = CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "shorthand.pack"), anyConsent(), nil)
+	if _, ok := refusedAs[SnapshotRefusedOriginRemovedByTeardown](err); !ok {
+		t.Fatalf("%v", err)
+	}
+	if !strings.Contains(err.Error(), "git -C "+core.PosixQuote(last)+" repack -a -d") {
+		t.Fatal(err)
+	}
+	snapGit(root.checkout, "remote", "set-url", "origin", last)
 	if len(snapMust(WorkspaceInventoryOf(fileGit{}, root.checkout, CheckoutOwnershipRaw(nil))).OriginsRemovedByTeardown) != 0 {
 		t.Fatal("raw inventory reports teardown dependencies")
 	}
@@ -4013,6 +4024,19 @@ func TestLegacyLinkedCheckoutExcludesSiblingWorktree(t *testing.T) {
 	restored := root.restore(snapshot)
 	if got := checkpointReadFile(t, filepath.Join(restored, "file")); string(got) == "sibling secret\n" {
 		t.Fatal("the sibling's file was captured")
+	}
+
+	// A legacy session can also link directly to a bare source. Git
+	// advertises its own branch even when the source omits the .git suffix.
+	linked := filepath.Join(root.temp, "bare-linked")
+	snapGit(root.origin, "worktree", "add", "-b", "session", linked, "HEAD")
+	snapGit(linked, "commit", "--allow-empty", "-m", "session work")
+	tip := snapGit(linked, "rev-parse", "HEAD")
+	selected := map[string]string{"refs/heads/session": tip}
+	exclusions := snapMust(snapshotExclusions(fileGit{}, linked, strings.TrimSuffix(root.origin, ".git"),
+		nil, selected, ExclusionSource{Kind: ExclusionSourceRemote}))
+	if slices.Contains(exclusions.objects, tip) || !slices.Contains(exclusions.objects, head) {
+		t.Fatalf("excluded %v, want base %s but not session %s", exclusions.objects, head, tip)
 	}
 }
 
