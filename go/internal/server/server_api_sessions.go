@@ -831,12 +831,8 @@ func sessionsResumeRefusal(session *ViewerSession) string {
 }
 
 func upgradeRefusal(session *ViewerSession) *ApiFailure {
-	switch session.Verdict.ContainerUpgrade {
-	case core.ContainerUpgradeDispositionNone:
-	case core.ContainerUpgradeDispositionHeld:
-		return NewApiFailureMsg(http.StatusConflict, core.HeldContainerUpgradeRefusal(session.ID).Words())
-	case core.ContainerUpgradeDispositionCommitted:
-		return NewApiFailureMsg(http.StatusConflict, core.CommittedContainerUpgradeRefusal(session.ID).Words())
+	if refusal, ok := session.Verdict.ContainerUpgrade.Refusal(session.ID, session.Verdict.Transition); ok {
+		return NewApiFailureMsg(http.StatusConflict, refusal.Words())
 	}
 	return nil
 }

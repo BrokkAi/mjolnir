@@ -895,14 +895,14 @@ func (d *DashboardState) openSelectedSession() DashboardAction {
 		d.notices.Set(l10n.F("%s is in progress; select another session while it completes.", transition.Label()))
 		return DashboardActionNone{}
 	}
-	if verdict.ContainerUpgrade != core.ContainerUpgradeDispositionNone && (!session.State.HasLiveWorker() || verdict.TransitionFailure != nil) {
+	if verdict.ContainerUpgrade != core.ContainerUpgradeDispositionNone {
 		if d.resumeInProgress(verdict) {
 			return DashboardActionNone{}
 		}
 		dialog := d.confirmDialog(ConfirmationRecoverFailed{
 			SessionID:    session.ID,
 			Error:        session.LastError,
-			Refusal:      upgradeRecoveryRefusal(session.ID, verdict.ContainerUpgrade),
+			Refusal:      upgradeRecoveryRefusal(session.ID, verdict),
 			DestroyOnly:  verdict.ContainerUpgrade == core.ContainerUpgradeDispositionHeld,
 			RetryUpgrade: verdict.ContainerUpgradeRetry.Offered(),
 		})

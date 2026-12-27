@@ -352,4 +352,12 @@ func TestUpgradeRecoveryRefusal(t *testing.T) {
 			}
 		}
 	}
+	transition := core.SessionTransitionKindResuming
+	s.Verdict.ContainerUpgrade = core.ContainerUpgradeDispositionCommitted
+	s.Verdict.Transition = &transition
+	for _, got := range []*ApiFailure{promptRefusal(s), missingResumeSource(s)} {
+		if got.Message != core.ContainerUpgradeInProgressRefusal().Message() {
+			t.Errorf("transition: %q", got.Message)
+		}
+	}
 }

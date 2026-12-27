@@ -2009,10 +2009,19 @@ func TestEnterOnAFailedSessionOffersRecoveryAndTheTranscript(t *testing.T) {
 	requireDashboardAction(t, committed.HandleKey(key('u')), DashboardActionUpgradeContainer{Request: core.ContainerUpgradeRequest{Selection: preview, AcknowledgeWritableLayerLoss: true}})
 
 	verdict := committed.verdict(session.ID)
+	session.State = core.SessionStateRunning
+	running := dashboardWithSession(session)
+	running.setSessionVerdict(session.ID, verdict)
+	running.HandleKey(key(tea.KeyEnter))
+	requireDashboardAction(t, running.HandleKey(key('r')), DashboardActionPreviewContainerUpgrade{SessionID: session.ID, UpgradeOnly: true})
+
 	verdict.ContainerUpgradeRetry = wiretypes.SessionOfferHidden
 	transition := core.SessionTransitionKindResuming
 	verdict.Transition = &transition
 	committed.setSessionVerdict(session.ID, verdict)
+	if got := committed.stoppedFailureGuidance(session.ID); got != core.ContainerUpgradeInProgressRefusal().Message() {
+		t.Fatalf("transition hint: %q", got)
+	}
 	committed.HandleKey(key(tea.KeyEnter))
 	if _, ok := committed.mode.(ModeConfirm); ok {
 		t.Fatal("upgrade in progress opened recovery")

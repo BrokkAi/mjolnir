@@ -1149,7 +1149,8 @@
     },
     "A container upgrade is in progress.": {
       "in": [
-        "web/src/features/lifecycle/ContainerSettingsDialog.tsx"
+        "web/src/features/lifecycle/ContainerSettingsDialog.tsx",
+        "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
       ]
     },
     "A managed checkout is only offered for a directory target where the daemon supports it.": {
@@ -2741,7 +2742,8 @@
     "Details": {
       "in": [
         "desktop/src/app/Connections.tsx",
-        "web/src/features/conversation/TranscriptRow.tsx"
+        "web/src/features/conversation/TranscriptRow.tsx",
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Detect runtimes": {

@@ -576,11 +576,14 @@ func restartRefusal(session *ViewerSession) error {
 	if err != nil {
 		return fmt.Errorf("check the session for a recorded container upgrade: %w", err)
 	}
+	upgrade := core.ContainerUpgradeDispositionNone
 	if held {
-		return apiErrorWording(http.StatusBadRequest, core.HeldContainerUpgradeRefusal(session.ID))
+		upgrade = core.ContainerUpgradeDispositionHeld
+	} else if intent.IsCommittedContainerUpgrade() {
+		upgrade = core.ContainerUpgradeDispositionCommitted
 	}
-	if intent.IsCommittedContainerUpgrade() {
-		return apiErrorWording(http.StatusBadRequest, core.CommittedContainerUpgradeRefusal(session.ID))
+	if refusal, ok := upgrade.Refusal(session.ID, session.Verdict.Transition); ok {
+		return apiErrorWording(http.StatusBadRequest, refusal)
 	}
 	state := core.SessionState(session.State)
 	transition := session.Verdict.Transition

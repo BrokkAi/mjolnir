@@ -7,6 +7,10 @@ export function blockedByContainerUpgrade(row: Pick<SessionRow, 'verdict'>): boo
   return row.verdict?.container_upgrade !== undefined;
 }
 
+export function containerUpgradeInProgress(row: Pick<SessionRow, 'verdict'>): boolean {
+  return row.verdict?.container_upgrade === 'committed' && row.verdict.transition != null;
+}
+
 /** Why Resume is unavailable, and what can go on; null when no upgrade holds the session. */
 export function containerUpgradeHoldText(row: Pick<SessionRow, 'verdict'>): string | null {
   switch (row.verdict?.container_upgrade) {
@@ -15,6 +19,7 @@ export function containerUpgradeHoldText(row: Pick<SessionRow, 'verdict'>): stri
         'Cleanup of this session began while its container upgrade was kept, so it cannot be resumed, restarted, moved or upgraded. Only Destroy can go on.',
       );
     case 'committed':
+      if (containerUpgradeInProgress(row)) return t('A container upgrade is in progress.');
       return t(
         "This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade or destroy the session; it cannot be resumed.",
       );
@@ -42,7 +47,7 @@ export function ContainerUpgradeHoldNotice({
       className="flex flex-col items-start gap-2 rounded-lg border border-warn/40 bg-warn/10 p-3 text-sm text-warn"
     >
       <p>{text}</p>
-      {actions && (retry || destroy) && (
+      {actions && !containerUpgradeInProgress(session) && (retry || destroy) && (
         <div className="flex flex-wrap gap-2">
           {retry && (
             <button

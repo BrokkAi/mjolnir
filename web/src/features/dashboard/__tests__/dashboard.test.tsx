@@ -369,16 +369,17 @@ describe('Workspaces dashboard', () => {
   });
 
   it.each([
-    ['held', /Only Destroy can go on/, false],
-    ['committed', /Retry the upgrade or destroy the session/, true],
-  ] as const)('explains a %s container upgrade on the card and offers the retry only when published', (disposition, text, retry) => {
+    ['held', /Only Destroy can go on/, false, undefined],
+    ['committed', /Retry the upgrade or destroy the session/, true, null],
+    ['committed', /A container upgrade is in progress/, false, 'moving'],
+  ] as const)('explains a %s container upgrade on the card and offers the retry only when published', (disposition, text, retry, transition) => {
     const base = liveRow('s1', { title: 'Upgrading', workspace_id: 'w1', lifecycle: 'failed' });
     hydrate([
       liveRow('s1', {
         title: 'Upgrading',
         workspace_id: 'w1',
         lifecycle: 'failed',
-        verdict: { ...base.verdict, container_upgrade: disposition },
+        verdict: { ...base.verdict, container_upgrade: disposition, transition },
         capabilities: {
           ...base.capabilities,
           open: false,

@@ -559,7 +559,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 		}
 	}
 	retry := wiretypes.SessionOfferHidden
-	if upgrade == core.ContainerUpgradeDispositionCommitted && !state.HasLiveWorker() {
+	if upgrade == core.ContainerUpgradeDispositionCommitted {
 		retry = operation
 	}
 	return wiretypes.SessionVerdict{

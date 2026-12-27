@@ -1178,6 +1178,15 @@ func TestUpgradeRecoveryOffers(t *testing.T) {
 			t.Errorf("%s: Resume=%v RecoveryAvailable=%v", label, v.Resume, v.RecoveryAvailable)
 		}
 	}
+	session.State = core.SessionStateRunning
+	resumeMust(t, store.SaveSession(&session))
+	capture.Records.Insert(id, session)
+	check("committed")
+
+	// Retirement holds the upgrade once the session is in Error.
+	session.State = core.SessionStateError
+	resumeMust(t, store.SaveSession(&session))
+	capture.Records.Insert(id, session)
 	check("committed")
 	env, err := store.SessionEnvironment(id)
 	resumeMust(t, err)

@@ -16320,7 +16320,8 @@
     },
     "Retry upgrade": {
       "in": [
-        "internal/tui/dialogs_render.go"
+        "internal/tui/dialogs_render.go",
+        "internal/tui/resume.go"
       ]
     },
     "Retrying move for %s…": {
@@ -20952,6 +20953,11 @@
     "This session's checkout is missing and no recovery copy holds its files, so Resume cannot restore it. Its conversation is still readable; start a new session to continue its work.": {
       "in": [
         "internal/controller/controller_resume_repair.go"
+      ]
+    },
+    "This session's container upgrade is in progress. Wait for it to finish.": {
+      "in": [
+        "internal/core/state.go"
       ]
     },
     "This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.": {

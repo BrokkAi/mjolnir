@@ -1548,9 +1548,15 @@ func HeldContainerUpgradeRefusal(sessionID string) Refusal {
 	return RefusalPreconditionf("Cleanup of this session has begun with its container upgrade kept, so the session cannot be resumed, restarted, moved or upgraded. Finish removing it with `mj destroy --session %s`.", sessionID).Final()
 }
 
+// ContainerUpgradeInProgressRefusal is the answer while a committed container
+// upgrade is running: it is not stopped, so no recovery applies yet.
+func ContainerUpgradeInProgressRefusal() Refusal {
+	return RefusalPreconditionf("This session's container upgrade is in progress. Wait for it to finish.")
+}
+
 // CommittedContainerUpgradeRefusal is the answer to every action other than
 // the upgrade's retry and Destroy on a session whose container upgrade
-// committed and that no teardown holds.
+// committed and stopped and that no teardown holds.
 func CommittedContainerUpgradeRefusal(sessionID string) Refusal {
 	return RefusalPreconditionf("This session's container upgrade stopped after it committed, and its source and storage are kept. Retry the upgrade, or remove the session with `mj destroy --session %s`.", sessionID).Final()
 }
@@ -1571,6 +1577,21 @@ const (
 	// began: only Destroy can go on.
 	ContainerUpgradeDispositionHeld ContainerUpgradeDisposition = "held"
 )
+
+// Refusal explains why the session cannot resume or restart during upgrade recovery.
+func (d ContainerUpgradeDisposition) Refusal(id string, transition *SessionTransitionKind) (Refusal, bool) {
+	switch d {
+	case ContainerUpgradeDispositionNone:
+	case ContainerUpgradeDispositionHeld:
+		return HeldContainerUpgradeRefusal(id), true
+	case ContainerUpgradeDispositionCommitted:
+		if transition != nil {
+			return ContainerUpgradeInProgressRefusal(), true
+		}
+		return CommittedContainerUpgradeRefusal(id), true
+	}
+	return Refusal{}, false
+}
 
 // RestartRefusal is why a session whose state does not admit a Restart cannot
 // take one, and what to do instead. failedLaunch is whether the session is a

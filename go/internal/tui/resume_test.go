@@ -1263,6 +1263,18 @@ func TestEnterOnAFocusedMjolnirRowBeginsItsResume(t *testing.T) {
 	if _, ok := dashboard.mode.(ModeResume); !ok {
 		t.Fatalf("Enter on the row opens the resume wizard, got %#v", dashboard.mode)
 	}
+	dashboard.CancelModal()
+	dashboard.setSessionVerdict(session, wiretypes.SessionVerdict{ContainerUpgrade: core.ContainerUpgradeDispositionCommitted, ContainerUpgradeRetry: wiretypes.SessionOfferReady})
+	openResumeDialog(dashboard, 1, nil)
+	resumeApplyReadyRows(t, dashboard, []client.WikiRow{hit})
+	resumeSwitchToHel(t, dashboard)
+	if screen := strings.Join(drawn(dashboard, 120, 40), "\n"); !strings.Contains(screen, "Retry upgrade") {
+		t.Fatalf("missing retry: %s", screen)
+	}
+	resumeAssertAction(t, dashboard.HandleKey(key(tea.KeyEnter)), DashboardActionPreviewContainerUpgrade{SessionID: session, UpgradeOnly: true})
+	if resumeDialog(dashboard.mode) != nil {
+		t.Fatal("retry left picker open")
+	}
 }
 
 // resumeDashboardWithLiveSessionsInTwoWorkspaces is two running sessions in

@@ -8,7 +8,7 @@ import type {
   SessionRow,
 } from '../../api/types';
 import { activeLocale, t, tc, tn } from '../../l10n';
-import { blockedByContainerUpgrade } from '../lifecycle/ContainerUpgradeHold';
+import { blockedByContainerUpgrade, containerUpgradeInProgress } from '../lifecycle/ContainerUpgradeHold';
 
 // A question can appear under a different session from the one that holds it.
 export function priorityTargetSessionId(item: PriorityItem): string {
@@ -122,6 +122,7 @@ export function openRouteFor(row: SessionRow): 'conversation' | 'resume' {
 
 /** The label of the button that opens the resume screen for `row`. */
 export function resumeRouteLabel(row: SessionRow): string {
+  if (containerUpgradeInProgress(row)) return t('Details');
   return blockedByContainerUpgrade(row) ? t('Recovery options') : t('Resume');
 }
 

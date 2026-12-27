@@ -300,16 +300,17 @@ describe('resume and session history', () => {
   });
 
   it.each([
-    ['held', /Only Destroy can go on/, false],
-    ['committed', /Retry the upgrade or destroy the session/, true],
-  ] as const)('says why a %s container upgrade cannot be resumed and offers only what can go on', async (disposition, text, retry) => {
+    ['held', /Only Destroy can go on/, false, undefined],
+    ['committed', /Retry the upgrade or destroy the session/, true, null],
+    ['committed', /A container upgrade is in progress/, false, 'moving'],
+  ] as const)('says why a %s container upgrade cannot be resumed and offers only what can go on', async (disposition, text, retry, transition) => {
     const held = (): ViewerSession => {
       const row = suspendedDetail();
       return {
         ...row,
         lifecycle: 'failed',
         capabilities: { ...row.capabilities, resume: false, retry_container_upgrade: retry || undefined },
-        verdict: { ...row.verdict, container_upgrade: disposition },
+        verdict: { ...row.verdict, container_upgrade: disposition, transition },
       };
     };
     seedStore([held()]);
@@ -330,6 +331,10 @@ describe('resume and session history', () => {
     if (retryButton) {
       fireEvent.click(retryButton);
       expect(useLifecycleModal.getState().modal).toEqual({ kind: 'retry-container-upgrade', sessionId: 's1' });
+    }
+    if (transition) {
+      expect(screen.queryByRole('button', { name: 'Destroy…' })).toBeNull();
+      return;
     }
     fireEvent.click(screen.getByRole('button', { name: 'Destroy…' }));
     expect(useLifecycleModal.getState().modal).toEqual({ kind: 'destroy', sessionId: 's1' });
