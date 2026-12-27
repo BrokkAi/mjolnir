@@ -53,11 +53,14 @@ func ConfiguredSessionGithubToken(github *core.GithubConfig) (string, bool, erro
 }
 
 // sessionGithubTokenInstallScript is how WriteSessionGithubToken installs
-// the token on a POSIX host.
+// the token on a POSIX host. It installs the file only when its input is as
+// long as the token it was sent, as `write-private-file --size` does, so
+// input cut short by a dropped connection leaves the old token in place.
 const sessionGithubTokenInstallScript = `export LC_ALL=C
 set -eu
 umask 077
 root=$1
+size=$2
 path=$root/github-token
 if [ -L "$path" ] || { [ -e "$path" ] && [ ! -f "$path" ]; }; then
     echo 'session GitHub token is not a regular file' >&2; exit 1
@@ -66,6 +69,10 @@ fi
 temporary=$(mktemp "$root/github-token.XXXXXXXX")
 trap 'rm -f -- "$temporary"' EXIT
 cat > "$temporary"
+actual=$(wc -c < "$temporary")
+if [ "$((actual + 0))" -ne "$size" ]; then
+    echo 'session GitHub token input did not arrive whole' >&2; exit 1
+fi
 mv -f -- "$temporary" "$path"
 `
 
@@ -96,7 +103,7 @@ func WriteSessionGithubToken(token string, executor core.CommandExecutor, locato
 		})
 	} else {
 		command = core.LocatorCommand(core.SshTrafficClassControl, locator, []string{
-			"sh", "-c", sessionGithubTokenInstallScript, "mj-session-github-token", workerRoot,
+			"sh", "-c", sessionGithubTokenInstallScript, "mj-session-github-token", workerRoot, strconv.Itoa(len(body)),
 		}).WithWritesPathAt(locator, workerRoot+"/github-token")
 	}
 	_, err := targets.ExecuteChecked(executor, command.WithPurpose("install configured session GitHub token").WithSensitiveStdin(body))

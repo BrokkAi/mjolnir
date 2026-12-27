@@ -81,10 +81,12 @@ var (
 	githubSSHHosts        = []string{"github.com", "gist.github.com", "ssh.github.com"}
 )
 
-// ghLauncherSettings is what the `gh` launcher cannot compute for itself.
+// ghLauncherSettings is what the `gh` launcher cannot compute for itself. A
+// launcher with a TokenFile follows core.BranchPushGithubCredentialEnv when a
+// branch push sets it; a credential-free one ignores it.
 type ghLauncherSettings struct {
-	// CredentialFree runs gh with an empty configuration directory and no
-	// token. Otherwise gh gets the session's latest token from TokenFile.
+	// CredentialFree runs gh with no token and a new, empty configuration
+	// directory for each call. Otherwise gh gets the session's latest token from TokenFile.
 	CredentialFree bool   `json:"credential_free"`
 	TokenFile      string `json:"token_file,omitempty"`
 }
@@ -238,14 +240,41 @@ func (l *launcher) runGh(args []string) int {
 	if err := readLauncherSettings(l.setup(), ghLauncherSettingsFile, &settings); err != nil {
 		return l.fail(fmt.Errorf("read its settings: %w", err))
 	}
-	if settings.CredentialFree {
+	marker, _ := l.env.get(core.BranchPushGithubCredentialEnv)
+	credential := core.BranchPushGithubCredential(marker)
+	if settings.CredentialFree || credential == core.BranchPushGithubNone {
 		if ghCommandReadsStoredLogin(args) {
 			l.say("mj: gh %s %s is not available: this session has no GitHub credentials\n", args[0], args[1])
 			return 1
 		}
 		l.env.unset("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
-		l.env.set("GH_CONFIG_DIR", filepath.Join(l.setup(), "gh-without-credentials"))
+		// A configuration directory of this call's own, so a login an earlier
+		// call wrote does not reach it (#3216). Windows has no directory that
+		// refuses writes even to an administrator, as the script launchers use
+		// (ghConfigWithoutCredentials). This launcher waits for gh and removes
+		// the directory when gh exits; a forced end of the launcher skips
+		// that, and the directory, which no later call reads, stays with the
+		// setup. A setup of a session with credentials written before #3200
+		// has no parent.
+		parent := filepath.Join(l.setup(), "gh-without-credentials")
+		if err := core.CreateOwnerOnlyDirectory(parent); err != nil {
+			return l.fail(err)
+		}
+		config, err := os.MkdirTemp(parent, "gh.")
+		if err != nil {
+			return l.fail(fmt.Errorf("create its configuration directory: %w", err))
+		}
+		defer func() {
+			if err := os.RemoveAll(config); err != nil {
+				l.say("mj: gh: could not remove its configuration directory: %v\n", err)
+			}
+		}()
+		l.env.set("GH_CONFIG_DIR", config)
 		l.env.set("GH_PROMPT_DISABLED", "1")
+	} else if credential == core.BranchPushGithubToken {
+		l.env.unset("GITHUB_TOKEN")
+	} else if credential == core.BranchPushGithubTargetLogin {
+		l.env.unset("GH_TOKEN", "GITHUB_TOKEN")
 	} else if token, ok := launcherFirstLines(settings.TokenFile, 1); ok && token[0] != "" {
 		// The session's latest token, read on every call so a login that
 		// credential sync replaces reaches the running session.
@@ -596,11 +625,13 @@ func (l *launcher) lookPath(program string) (string, error) {
 
 // launcherFirstLines reads the first count lines of path, without their line
 // ends; a missing line is empty. It is false when the file cannot be read.
+// It shares deletion, so on Windows a read does not make a concurrent removal
+// or replacement of the file fail.
 func launcherFirstLines(path string, count int) ([]string, bool) {
 	if path == "" {
 		return nil, false
 	}
-	data, err := os.ReadFile(path)
+	data, err := core.ReadSharedFile(path)
 	if err != nil {
 		return nil, false
 	}

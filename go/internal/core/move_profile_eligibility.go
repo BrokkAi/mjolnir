@@ -9,6 +9,10 @@ func singleWorkspaceRoot(bundle *ProjectBundle, hasAttached bool) bool {
 	return !hasAttached && (bundle == nil || len(bundle.Repositories) <= 1)
 }
 
+// WorkspaceLaunchRefusedCode identifies a WorkspaceLaunchRefusal. The harness
+// cannot open the workspace, so a client may offer to remove attached directories.
+const WorkspaceLaunchRefusedCode = "workspace_launch_refused"
+
 // WorkspaceLaunchRefusal is why harness cannot start a session working in
 // bundle (nil for a folder on a bare target) with or without attached
 // directories: Muse Code's ACP bridge opens one workspace root. Registration
@@ -57,7 +61,7 @@ func (r MoveProfileRestrictions) RejectsReviewerHarness(harness HarnessKind) boo
 }
 
 // WorkspaceRefusal is why harness cannot open this session's workspace after a
-// Move that keeps attached directories (keepsAttached) or keeps none. Move
+// Move whose destination opens attached directories (keepsAttached) or none. Move
 // preparation, the Move's automatic draw and its pinned check all decide by it.
 func (r MoveProfileRestrictions) WorkspaceRefusal(harness HarnessKind, keepsAttached bool) (l10n.Message, bool) {
 	return WorkspaceLaunchRefusal(harness, r.bundle, keepsAttached)

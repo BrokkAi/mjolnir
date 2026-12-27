@@ -25,32 +25,6 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
 
-// retireSelectorValues removes the accepted model and/or effort from durable
-// configuration values. A harness may record a selector under its own option
-// id, which AcceptedSessionConfig's reader also reads, so both go.
-func retireSelectorValues(values map[string]string, options []acpschema.SessionConfigOption, model, effort bool) bool {
-	changed := false
-	for _, selector := range []struct {
-		canonical string
-		retire    bool
-	}{{"model", model}, {"effort", effort}} {
-		if !selector.retire {
-			continue
-		}
-		if _, ok := values[selector.canonical]; ok {
-			delete(values, selector.canonical)
-			changed = true
-		}
-		if option := core.FindSessionConfigOption(options, selector.canonical); option != nil {
-			if _, ok := values[string(option.ID)]; ok {
-				delete(values, string(option.ID))
-				changed = true
-			}
-		}
-	}
-	return changed
-}
-
 func validateIdentifier(value, name string) error {
 	valid := len(value) >= 8 && len(value) <= 128
 	for _, character := range value {
@@ -236,75 +210,36 @@ func (r *DurableRelay) ApplyParkedMoveLaunch(parked *core.ParkedMoveLaunch) erro
 			return fmt.Errorf("apply parked Move continuation: %s", refusal.Message)
 		}
 	}
-	next := r.snapshot.Clone()
-	// A Move that starts a fresh native conversation booted without the
-	// accepted pair (acceptedConfigForBoot). Retire it from the journal with
-	// the Move, or the next worker start restores it (#1704).
+	if handoff := parked.PromptContext; handoff != nil && strings.TrimSpace(*handoff) == "" {
+		return errors.New("pending prompt context is empty")
+	}
+	var selectors []string
 	if parked.DiscardNativeSessionID != nil {
-		retireSelectorValues(next.Config, next.ConfigOptions, true, true)
+		selectors = []string{"model", "effort"}
 	}
-	if handoff := parked.PromptContext; handoff != nil {
-		if strings.TrimSpace(*handoff) == "" {
-			return errors.New("pending prompt context is empty")
+	return r.commitWithRetirement(selectors, func(next *core.RelaySnapshot) error {
+		if handoff := parked.PromptContext; handoff != nil {
+			if next.ActivePrompt != nil ||
+				(next.PendingPromptContext != nil && next.PendingPromptContext.AttachedCommandID != nil) {
+				return errors.New("cannot replace prompt context while its prompt is active")
+			}
+			switch context := next.PendingPromptContext; {
+			case context != nil && context.Text != *handoff:
+				context.Text += "\n\n" + *handoff
+			case context != nil:
+			default:
+				next.PendingPromptContext = &core.PendingPromptContext{Text: *handoff, AttachedCommandID: nil}
+			}
 		}
-		if next.ActivePrompt != nil ||
-			(next.PendingPromptContext != nil && next.PendingPromptContext.AttachedCommandID != nil) {
-			return errors.New("cannot replace prompt context while its prompt is active")
+		if next.HandledCommands == nil {
+			next.HandledCommands = map[string]core.HandledRelayCommand{}
 		}
-		switch context := next.PendingPromptContext; {
-		case context != nil && context.Text != *handoff:
-			context.Text += "\n\n" + *handoff
-		case context != nil:
-		default:
-			next.PendingPromptContext = &core.PendingPromptContext{Text: *handoff, AttachedCommandID: nil}
-		}
-	}
-	if next.HandledCommands == nil {
-		next.HandledCommands = map[string]core.HandledRelayCommand{}
-	}
-	// Context and marker share this atomic snapshot: replay cannot append
-	// twice. This receipt is a durable boot marker, not a dispatchable
-	// command.
-	next.HandledCommands[marker] = r.parkedMoveReceipt()
-	return r.commitSnapshot(next)
-}
-
-// sessionModeKeys are the selectors that can carry Plan.
-var sessionModeKeys = core.SessionModeKeys
-
-// isSessionModeOption is whether option is a selector that can carry Plan.
-func isSessionModeOption(option acpschema.SessionConfigOption) bool {
-	for _, key := range sessionModeKeys {
-		if core.FindSessionConfigOption([]acpschema.SessionConfigOption{option}, key) != nil {
-			return true
-		}
-	}
-	return false
-}
-
-// hasSavedSessionMode is whether snapshot keeps any trace of a session mode.
-func hasSavedSessionMode(snapshot *core.RelaySnapshot) bool {
-	for _, key := range sessionModeKeys {
-		if _, ok := snapshot.Config[key]; ok {
-			return true
-		}
-	}
-	return slices.ContainsFunc(snapshot.ConfigOptions, isSessionModeOption)
-}
-
-// forgetSessionModes retires every saved trace of the session's mode: the
-// values and the selectors of the catalogue that reported them.
-func forgetSessionModes(snapshot *core.RelaySnapshot) {
-	for _, key := range sessionModeKeys {
-		delete(snapshot.Config, key)
-	}
-	options := make([]acpschema.SessionConfigOption, 0, len(snapshot.ConfigOptions))
-	for _, option := range snapshot.ConfigOptions {
-		if !isSessionModeOption(option) {
-			options = append(options, option)
-		}
-	}
-	snapshot.ConfigOptions = options
+		// Context and marker share this atomic snapshot: replay cannot append
+		// twice. This receipt is a durable boot marker, not a dispatchable
+		// command.
+		next.HandledCommands[marker] = r.parkedMoveReceipt()
+		return nil
+	})
 }
 
 // AdoptLaunch makes launch the launch the accepted model and effort belong
@@ -347,13 +282,20 @@ func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
 		(previous.InitialModel == nil || *previous.InitialModel == *adopted.InitialModel) {
 		return nil
 	}
-	next := r.snapshot.Clone()
-	retireSelectorValues(next.Config, next.ConfigOptions, model, effort)
-	if previous != nil && previous.Harness != launch.Harness {
-		forgetSessionModes(&next)
+	var selectors []string
+	if model {
+		selectors = append(selectors, "model")
 	}
-	next.AcceptedLaunch = &adopted
-	if err := r.commitSnapshot(next); err != nil {
+	if effort {
+		selectors = append(selectors, "effort")
+	}
+	if previous != nil && previous.Harness != launch.Harness {
+		selectors = append(selectors, core.SessionModeKeys[:]...)
+	}
+	if err := r.commitWithRetirement(selectors, func(next *core.RelaySnapshot) error {
+		next.AcceptedLaunch = &adopted
+		return nil
+	}); err != nil {
 		return err
 	}
 	accepted, unlock := r.acceptedConfig.Lock()
@@ -365,6 +307,38 @@ func (r *DurableRelay) AdoptLaunch(launch *core.WorkerLaunchConfig) error {
 		accepted.Effort = nil
 	}
 	return nil
+}
+
+// commitWithRetirement records a retirement and any accompanying launch
+// or Move changes in one journal image. An open has no accompanying change.
+func (r *DurableRelay) commitWithRetirement(selectors []string, apply func(*core.RelaySnapshot) error) error {
+	if len(selectors) > 0 {
+		// Replay any held catalogue changes before selecting the retired IDs.
+		if err := r.prepareJournalAppend(nil, core.RelayObservationConfigurationRetired{}); err != nil {
+			return err
+		}
+		retired := r.snapshot.ConfigurationRetirement(selectors...)
+		if len(retired.Keys) > 0 {
+			batch := r.newRelayEventBatch()
+			if _, err := r.stageRelayEvent(&batch, nil, retired); err != nil {
+				return err
+			}
+			if apply != nil {
+				if err := apply(&batch.after[len(batch.after)-1]); err != nil {
+					return err
+				}
+			}
+			return r.commitRelayEventBatch(&batch)
+		}
+	}
+	if apply == nil {
+		return nil
+	}
+	next := r.snapshot.Clone()
+	if err := apply(&next); err != nil {
+		return err
+	}
+	return r.commitSnapshot(next)
 }
 
 // CompletePendingParkedMove: the destination has opened; commit the Move
@@ -2782,7 +2756,13 @@ func (r *DurableRelay) RecordCommandCompleted(commandID string, outcome core.Rel
 	switch command := dispatch.Command.(type) {
 	case core.RelayCommandSetConfig:
 		if _, configured := outcome.(core.RelayCommandOutcomeConfigured); configured {
-			message := l10n.Msg("%s set to %s", command.Key, command.Value)
+			// The reply's catalogue is folded by now. The request's spelling
+			// can differ from the value the session uses, or name a selector
+			// the reply no longer offers.
+			message := l10n.Msg("The harness accepted the %s change but no longer offers this setting", command.Key)
+			if value, offered := r.snapshot.ConfigInUse(command.Key); offered {
+				message = l10n.Msg("%s set to %s", command.Key, value)
+			}
 			notice = &message
 		}
 	case core.RelayCommandRestoreExecutionMode:

@@ -372,11 +372,13 @@ func loadMaterializedSessionSummaryFrom(path string, sessionID string) (*core.Ma
 	if conversationStart != nil {
 		after = *conversationStart
 	}
-	agentPosition, agentText, hasAgent, err := lastMaterializedAgentMessageIn(connection, sessionID, after, nil, nil)
+	agentWritten, agentText, hasAgent, err := lastMaterializedAgentMessageIn(connection, sessionID, after, nil)
 	if err != nil {
 		return nil, err
 	}
-	followsUser := hasAgent && (!hasUser || agentPosition > userPosition)
+	// A reply that began before the last prompt and was written after it
+	// follows the prompt.
+	followsUser := hasAgent && (!hasUser || agentWritten > userPosition)
 	agentOrdinals, interruptionOrdinals, err := readMaterializedUnreadOrdinals(connection, sessionID)
 	if err != nil {
 		return nil, err
@@ -578,23 +580,26 @@ func lastMaterializedTurnStart(connection Queryer, sessionID string) (*uint64, e
 	return &position, nil
 }
 
-// lastMaterializedAgentMessageWithin is the newest nonempty agent message
-// inside one turn, flattened to text.
+// lastMaterializedAgentMessageWithin is the turn's message, flattened to
+// text: the reply written last among those that began after afterPosition
+// and were complete at throughPosition.
 //
 // The turn is a span, not a starting point. A harness can put an agent
 // message in the transcript after the turn it answered has ended — a resume
 // notice is one — and reading everything after the turn's start would return
 // that notice as the turn's answer.
 func lastMaterializedAgentMessageWithin(connection Queryer, sessionID string, afterPosition uint64, throughPosition uint64) (*string, error) {
-	_, text, ok, err := lastMaterializedAgentMessageIn(connection, sessionID, afterPosition, &throughPosition, nil)
+	_, text, ok, err := lastMaterializedAgentMessageIn(connection, sessionID, afterPosition, &throughPosition)
 	if err != nil || !ok {
 		return nil, err
 	}
 	return &text, nil
 }
 
-func lastMaterializedAgentMessageIn(connection Queryer, sessionID string, afterPosition uint64, throughPosition *uint64, throughOrdinal *uint64) (uint64, string, bool, error) {
-	item, err := lastMaterializedAgentItemIn(connection, sessionID, afterPosition, throughPosition, throughOrdinal)
+// lastMaterializedAgentMessageIn is lastMaterializedAgentItemIn's reply as
+// text, with the ordinal it was last written at.
+func lastMaterializedAgentMessageIn(connection Queryer, sessionID string, afterPosition uint64, through *uint64) (uint64, string, bool, error) {
+	item, err := lastMaterializedAgentItemIn(connection, sessionID, afterPosition, through, core.MaterializedChunksText)
 	if err != nil || item == nil {
 		return 0, "", false, err
 	}
@@ -602,7 +607,7 @@ func lastMaterializedAgentMessageIn(connection Queryer, sessionID string, afterP
 	if !ok {
 		return 0, "", false, nil
 	}
-	return item.Position, core.MaterializedChunksText(agent.Chunks), true, nil
+	return item.Seq(), core.MaterializedChunksText(agent.Chunks), true, nil
 }
 
 // scanStoredTranscriptItem reads the stable_id, position,
@@ -642,27 +647,51 @@ func queryStoredTranscriptItems(connection Queryer, sessionID string, query stri
 	return items, nil
 }
 
-// lastMaterializedAgentItemIn is the newest transcript item in the span that
-// carries content chunks with text. SQL keeps items with a nonblank text chunk; an agent message whose text
-// draws nothing (only an escape sequence or bidirectional marks) is passed
-// over here, as the worker's local report passes it over, so it never hides
-// the reply before it.
-func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosition uint64, throughPosition *uint64, throughOrdinal *uint64) (*core.TranscriptItem, error) {
+// lastMaterializedAgentItemIn is the reply written last: of the agent
+// messages with visible text that began after afterPosition and were complete
+// at through (every one, when through is nil), the one whose latest content
+// ordinal is greatest. Every store surface that names a turn's or a session's
+// message asks this.
+//
+// A message keeps the position where it began, though the transcript joins
+// every later fragment of its message ID into it, so a reply that resumed
+// after a later one is still the reply written last. The latest content
+// ordinal advances on every chunk, including one that draws nothing, and the
+// store keeps no ordinal of the last chunk that drew: a trailing chunk that
+// draws nothing can make an earlier reply the one written last. Only the
+// worker sees each chunk; it names the turn's reply exactly where it reports
+// one.
+//
+// A message whose text draws nothing (only white space, an escape sequence
+// or bidirectional marks) is passed over, as the worker's local report passes
+// it over, so it never hides the reply before it. A message that began before
+// afterPosition, or was written after through, holds text from outside the
+// span that cannot be cut at the bound, so it is never the span's message.
+//
+// update_ordinal is the latest content ordinal of an agent message, and the
+// order and bounds read it so the query walks the update-ordinal index from
+// through down and stops at the first reply with text.
+//
+// replyText is the text of a message's chunks that is judged:
+// core.MaterializedChunksText counts every chunk, and
+// core.MaterializedReplyText counts text chunks only, as the worker does when
+// it names a turn's reply.
+func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosition uint64, through *uint64, replyText func([]json.RawMessage) string) (*core.TranscriptItem, error) {
+	// SQLite integers are signed 64-bit; an ordinal never exceeds that.
+	bound := uint64(math.MaxInt64)
+	if through != nil {
+		bound = *through
+	}
 	rows, err := connection.Query(`SELECT stable_id, position, latest_content_event_ordinal, created_at_ms, last_changed_at_ms, body_json
              FROM materialized_transcript_items
              WHERE session_id = ?1
+               AND update_ordinal > ?2
+               AND update_ordinal <= ?3
                AND position > ?2
-               AND (?3 IS NULL OR position <= ?3)
-               AND (?4 IS NULL OR latest_content_event_ordinal <= ?4)
-               AND latest_content_event_ordinal IS NOT NULL
+               AND item_kind = 'agent'
                AND EXISTS (
                    SELECT 1 FROM json_each(
-                       CASE
-                           WHEN latest_content_event_ordinal IS NOT NULL
-                               AND json_valid(body_json)
-                           THEN body_json
-                           ELSE '{}'
-                       END,
+                       CASE WHEN json_valid(body_json) THEN body_json ELSE '{}' END,
                        '$.chunks'
                    ) AS chunk
                    WHERE json_extract(chunk.value, '$.content.type') IS NOT NULL
@@ -671,7 +700,7 @@ func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosi
                          OR trim(coalesce(json_extract(chunk.value, '$.content.text'), '')) <> ''
                      )
                )
-             ORDER BY position DESC, stable_id DESC`, sessionID, afterPosition, throughPosition, throughOrdinal)
+             ORDER BY update_ordinal DESC, position DESC, stable_id DESC`, sessionID, afterPosition, bound)
 	if err != nil {
 		return nil, err
 	}
@@ -681,10 +710,9 @@ func lastMaterializedAgentItemIn(connection Queryer, sessionID string, afterPosi
 		if err != nil {
 			return nil, err
 		}
-		if agent, ok := item.Body.(core.TranscriptBodyAgent); ok && core.VisibleTextBlank(core.MaterializedChunksText(agent.Chunks)) {
-			continue
+		if agent, ok := item.Body.(core.TranscriptBodyAgent); ok && !core.VisibleTextBlank(replyText(agent.Chunks)) {
+			return item, nil
 		}
-		return item, nil
 	}
 	return nil, rows.Err()
 }
@@ -1067,20 +1095,6 @@ func loadCommandAcceptanceStateWith(connection Queryer, sessionID, commandID str
 	return CommandSubmissionStatePending{}, nil
 }
 
-// LoadMaterializedAgentMessageThrough is the newest agent message whose
-// content was complete at event ordinal through: what a ReadThrough
-// notification dismissal names. One query, so the bound and the read are one
-// decision and a newer reply cannot answer for an older card.
-func LoadMaterializedAgentMessageThrough(sessionID string, through uint64) (string, bool, error) {
-	connection, err := openReader(DatabasePath())
-	if err != nil {
-		return "", false, err
-	}
-	defer connection.Close()
-	_, text, ok, err := lastMaterializedAgentMessageIn(connection, sessionID, 0, nil, &through)
-	return text, ok, err
-}
-
 func LoadMaterializedAgentItemThrough(sessionID string, through uint64) (*core.TranscriptItem, error) {
 	connection, done, err := openReadSnapshot(DatabasePath())
 	if err != nil {
@@ -1090,33 +1104,40 @@ func LoadMaterializedAgentItemThrough(sessionID string, through uint64) (*core.T
 	return MaterializedAgentItemThrough(connection, sessionID, through)
 }
 
-// MaterializedAgentItemThrough is the newest agent message of the turn that
-// completed at through, bounded to that turn: a turn that left no text has
-// none, never an earlier turn's. Every reader of a notification entry without
-// a message id asks this.
+// MaterializedAgentItemThrough is the message of the turn that completed at
+// through, bounded to that turn: a turn that left no text has none, never an
+// earlier turn's. Every reader of a notification entry without a message id
+// asks this.
 func MaterializedAgentItemThrough(connection Queryer, sessionID string, through uint64) (*core.TranscriptItem, error) {
+	start, err := materializedTurnStartThrough(connection, sessionID, through)
+	if err != nil || start == nil {
+		return nil, err
+	}
+	return lastMaterializedAgentItemIn(connection, sessionID, *start, &through, core.MaterializedChunksText)
+}
+
+// materializedTurnStartThrough is where the turn that completed at through
+// began, nil when no turn completed exactly there.
+func materializedTurnStartThrough(connection Queryer, sessionID string, through uint64) (*uint64, error) {
 	var historicalStart *uint64
 	err := connection.QueryRow(`SELECT turn_start_position FROM session_turn_usage
              WHERE session_id = ?1 AND completed_ordinal = ?2`, sessionID, through).Scan(&historicalStart)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
 	}
-	start := historicalStart
-	if start == nil {
-		// Restoring a canonical snapshot can supply a last outcome without
-		// its historical usage row. Its completion must match exactly too.
-		state, err := readMaterializedTurnState(connection, sessionID)
-		if err != nil {
-			return nil, err
-		}
-		if state != nil && state.LastTurnOutcome != nil && state.LastTurnOutcome.CompletedOrdinal == through {
-			start = state.LastTurnOutcome.TurnStartPosition
-		}
+	if historicalStart != nil {
+		return historicalStart, nil
 	}
-	if start == nil {
-		return nil, nil
+	// Restoring a canonical snapshot can supply a last outcome without its
+	// historical usage row. Its completion must match exactly too.
+	state, err := readMaterializedTurnState(connection, sessionID)
+	if err != nil {
+		return nil, err
 	}
-	return lastMaterializedAgentItemIn(connection, sessionID, *start, &through, &through)
+	if state != nil && state.LastTurnOutcome != nil && state.LastTurnOutcome.CompletedOrdinal == through {
+		return state.LastTurnOutcome.TurnStartPosition, nil
+	}
+	return nil, nil
 }
 
 // LoadMaterializedTranscriptItem: whether the stored projection holds a
@@ -4772,15 +4793,6 @@ func loadChildProgressSnapshotsFrom(path string, ids []string, committed *Commit
 	return snapshots, nil
 }
 
-func LastMaterializedTextAgentReplyID(sessionID string, through uint64) (string, error) {
-	connection, done, err := openReadSnapshot(DatabasePath())
-	if err != nil {
-		return "", err
-	}
-	defer done()
-	return lastMaterializedTextAgentReplyID(connection, sessionID, through)
-}
-
 // LastMaterializedTextAgentReplyIDs resolves fallback text reply IDs in one
 // read snapshot, skipping sessions whose work-complete baseline already covers
 // the candidate completion ordinal.
@@ -4812,27 +4824,14 @@ func LastMaterializedTextAgentReplyIDs(candidates map[string]uint64) (map[string
 	return replies, nil
 }
 
+// lastMaterializedTextAgentReplyID is the Work Complete fallback reply ID,
+// for when the worker named none: lastMaterializedAgentItemIn's reply in the
+// turn that completed at through and after the last context boundary,
+// counting text chunks only, as the worker does.
 func lastMaterializedTextAgentReplyID(connection Queryer, sessionID string, through uint64) (string, error) {
-	var historicalStart *uint64
-	err := connection.QueryRow(`SELECT turn_start_position FROM session_turn_usage
-             WHERE session_id = ?1 AND completed_ordinal = ?2`, sessionID, through).Scan(&historicalStart)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	start, err := materializedTurnStartThrough(connection, sessionID, through)
+	if err != nil || start == nil {
 		return "", err
-	}
-	start := historicalStart
-	if start == nil {
-		// Restoring a canonical snapshot can supply a last outcome without
-		// its historical usage row. Its completion must match exactly too.
-		state, err := readMaterializedTurnState(connection, sessionID)
-		if err != nil {
-			return "", err
-		}
-		if state != nil && state.LastTurnOutcome != nil && state.LastTurnOutcome.CompletedOrdinal == through {
-			start = state.LastTurnOutcome.TurnStartPosition
-		}
-	}
-	if start == nil {
-		return "", nil
 	}
 	boundary, err := lastMaterializedContextBoundary(connection, sessionID)
 	if err != nil {
@@ -4842,15 +4841,9 @@ func lastMaterializedTextAgentReplyID(connection Queryer, sessionID string, thro
 	if boundary != nil {
 		after = max(after, *boundary)
 	}
-	var id string
-	err = connection.QueryRow(`SELECT stable_id FROM materialized_transcript_items
- WHERE session_id = ?1 AND item_kind = 'agent' AND position > ?2 AND position <= ?3
- AND latest_content_event_ordinal IS NOT NULL AND latest_content_event_ordinal <= ?3
- AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(body_json) THEN body_json ELSE '{}' END, '$.chunks') AS chunk
- WHERE json_extract(chunk.value, '$.content.type') = 'text' AND trim(coalesce(json_extract(chunk.value, '$.content.text'), ''), char(9,10,11,12,13,32,133,160,5760,8192,8193,8194,8195,8196,8197,8198,8199,8200,8201,8202,8232,8233,8239,8287,12288)) <> '')
- ORDER BY latest_content_event_ordinal DESC, position DESC, stable_id DESC LIMIT 1`, sessionID, after, through).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+	item, err := lastMaterializedAgentItemIn(connection, sessionID, after, &through, core.MaterializedReplyText)
+	if err != nil || item == nil {
+		return "", err
 	}
-	return id, err
+	return item.StableID, nil
 }

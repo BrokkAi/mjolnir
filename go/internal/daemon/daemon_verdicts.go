@@ -559,6 +559,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 		Transition:          transition,
 		TransitionFailure:   transitionFailure,
 		RecoveryAvailable:   recoveryAvailable,
+		LiveCheckout:        record.HasLiveCheckout(),
 		PublishedMirrorAtMs: record.PublishedMirrorAtMs,
 		MoveRetry:           moveRetry,
 		LiveDashboard:       !record.Archived && (state.IsActive() || transition != nil),

@@ -892,7 +892,7 @@ func respondToRequest(ctx context.Context, value any) error {
 // planReview shows a plan permission request as a plan review and answers
 // it as the person decides. value is the request as decoded JSON.
 func (d *bridgeDriver) planReview(ctx context.Context, turn *approvalTurn, request *schema.RequestPermissionRequest, plan PlanPermission, value any) (any, error) {
-	id := fmt.Sprintf("plan-review-%d", d.permissionReviewIDs.Add(1))
+	id := fmt.Sprintf("%s%s-%d", core.PlanReviewIDPrefix, d.bridgeElicitationID, d.permissionReviewIDs.Add(1))
 	review := core.NormalizedPlanReview(id, value)
 	approvedPlan, _ := core.PlanReviewProposal(&review)
 	slot, unlock := d.planSlot.Lock()

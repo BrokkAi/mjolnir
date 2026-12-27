@@ -2018,6 +2018,24 @@ func MaterializedAgentMessageText(items []TranscriptItem, stableID string) (stri
 // the history index, which is a redacted search copy of what a reader sees,
 // apply SanitizeTerminalText to the joined text.
 func MaterializedChunksText(chunks []json.RawMessage) string {
+	return materializedChunksText(chunks, ContentBlockText)
+}
+
+// MaterializedReplyText is the text of the stored text chunks alone, joined
+// as the agent wrote them: images, audio and resources add nothing. It is
+// what the worker judges when it names a turn's reply (replyChunkDraws),
+// which sees text chunks only and carries an open escape sequence from one
+// to the next.
+func MaterializedReplyText(chunks []json.RawMessage) string {
+	return materializedChunksText(chunks, func(content *acp.ContentBlock) (string, bool) {
+		if content.Text == nil {
+			return "", false
+		}
+		return content.Text.Text, true
+	})
+}
+
+func materializedChunksText(chunks []json.RawMessage, blockText func(*acp.ContentBlock) (string, bool)) string {
 	var text strings.Builder
 	for _, value := range chunks {
 		var chunk acp.ContentChunk
@@ -2025,7 +2043,7 @@ func MaterializedChunksText(chunks []json.RawMessage) string {
 			slog.Warn("could not decode a stored content chunk", "error", err)
 			continue
 		}
-		if block, ok := ContentBlockText(&chunk.Content); ok {
+		if block, ok := blockText(&chunk.Content); ok {
 			text.WriteString(block)
 		}
 	}

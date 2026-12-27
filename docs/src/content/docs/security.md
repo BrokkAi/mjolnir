@@ -521,19 +521,22 @@ who can intercept a first connection can present their own key, and it is
 trusted from then on. Other Git commands that run on a target follow that
 target's own SSH settings. A `StrictHostKeyChecking` option in a machine's
 `extra_args` (or an EC2 machine's `ssh_args`) changes the checking for
-Mjolnir's connections to that machine. A `GIT_SSH_COMMAND` set where the
-Mjolnir daemon runs replaces that default for the Git commands the daemon
-runs: on the controller, and on the SSH machines where it keeps the clone
-cache or moves a session's repository. On those machines it runs as given, so
-any key file or SSH configuration it names must exist there too. Git that a
-session's worker runs on its target, such as a branch push or a checkpoint
-export, uses the same default unless `GIT_SSH_COMMAND` is set in that
-worker's own environment.
+Mjolnir's connections to that machine.
 
-A `core.sshCommand` in Git's configuration, such as one a checkout sets to use
-its own key or a jump host, also replaces the default when `GIT_SSH_COMMAND` is
-not set, as it does for your own `git fetch`. Mjolnir uses it for the Git
-commands it runs on the controller to ask a remote about its branches. Default
+For the clone cache and checks against a project's Git remote, Mjolnir uses
+`GIT_SSH_COMMAND` from the machine where Git runs. If it is unset, Git uses
+`core.sshCommand` from its configuration there, then Mjolnir's default if
+neither is set. Mjolnir does not forward the controller's command to SSH
+hosts. To require strict host key checking for a cache on an SSH host, set
+the command on that host. Refreshes read `core.sshCommand` in the cache's
+repository, so an `includeIf` rule for it applies there. The first clone of
+a source cannot see such a rule yet (#3168).
+
+Git that a session's worker runs on its target, such as a branch push or a
+checkpoint export, uses the same default unless `GIT_SSH_COMMAND` is set in
+that worker's own environment.
+
+A checkout can set `core.sshCommand` to use its own key or a jump host. Default
 branch lookups and managed worktree checks run in the checkout, so the
 checkout's own setting applies there. So does the rest of the checkout's
 configuration for the source check of `mj import`, checkpoint base checks and
@@ -543,8 +546,6 @@ includes the checkout's, so that nothing is written into the checkout; Git
 evaluates an `includeIf` rule that tests `gitdir:` or `onbranch:` against the
 temporary repository there, not the checkout. The command runs as given, without the default's options, so a
 host key it has never seen is refused unless your own SSH settings accept it.
-The clone cache, and Git that Mjolnir runs on a project's SSH host, do not
-use it yet.
 
 No one is present to answer SSH for these commands, so Mjolnir runs them
 with `SSH_ASKPASS_REQUIRE=force` and `SSH_ASKPASS=false`, and on Linux and
@@ -569,7 +570,7 @@ SSH option you set turns checking off. To avoid first-use trust:
   `"-o", "StrictHostKeyChecking=yes"` to its `extra_args`; Mjolnir puts
   `extra_args` first, so it wins. EC2 machines take the same option in
   `ssh_args`. This covers Mjolnir's connection to the machine, not Git.
-- To refuse unknown keys for the daemon's Git commands, start the daemon
+- To refuse unknown keys for Git on the controller, start the daemon
   with `GIT_SSH_COMMAND="ssh -o BatchMode=yes -o StrictHostKeyChecking=yes"`.
   Keep `BatchMode=yes`: no one is present to answer a prompt.
 

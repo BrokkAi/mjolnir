@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/chat"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 )
@@ -204,10 +205,10 @@ func (d *DashboardState) applyProviderProfileSelection(generation uint64, profil
 		}
 		if err != nil {
 			message := l10n.F("Could not select profile: %s", err)
-			// Attached directories can be removed only on Review, which lists
-			// every directory a Move sends, and only where the Move may
-			// change them (reviewAttachments).
-			if _, fixed, _ := d.reviewAttachments(wizard); wizard.step != WizardStepReview && (!stamp.Request.HasAdditionalMounts || fixed) {
+			// Advance only when removing directories on Review can resolve the refusal.
+			_, fixed, _ := d.reviewAttachments(wizard)
+			canRemove := stamp.Request.HasAdditionalMounts && !fixed && client.IsWorkspaceLaunchRefusal(err)
+			if wizard.step != WizardStepReview && !canRemove {
 				d.notices.Set(message)
 				return DashboardActionNone{}
 			}

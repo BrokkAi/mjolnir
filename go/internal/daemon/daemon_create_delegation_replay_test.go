@@ -546,6 +546,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	config.Subagents.Primary = []core.SubagentChoice{{Model: "available-model"}}
 	config.Targets["localhost"] = core.TargetTemplateLocalBare{}
 	config.Targets["nitro"] = core.TargetTemplateSshNitro{SSH: core.SshConnection{Host: "nitro"}, ContainerTemplate: core.ContainerTemplate{Image: "test"}}
+	config.Targets["reconfigured"] = config.Targets["nitro"]
 	if err := config.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -559,6 +560,17 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	session.BundleID = "single"
 	session.AdditionalMounts = []core.AdditionalMount{{Source: root, Destination: "/extra", Access: core.MountAccessRo}}
 	if err := store.SaveSession(&session); err != nil {
+		t.Fatal(err)
+	}
+	// The template changed to Nitro while this Podman container was running.
+	live := session
+	live.ID = "selection-live"
+	live.TargetTemplateID = "reconfigured"
+	live.Target = core.TargetLocatorLocalPodman{ContainerID: strings.Repeat("b", 64), WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+	recorded := core.TargetRuntimeSettingsFromTemplate(config.Targets["podman"])
+	recorded.ContainerSettings = &core.ContainerSettings{AdditionalMounts: live.AdditionalMounts, ResourceAllocation: live.ResourceAllocation}
+	live.TargetRuntime = &recorded
+	if err := store.SaveSession(&live); err != nil {
 		t.Fatal(err)
 	}
 	loaded, err := controller.ControllerLoad()
@@ -621,6 +633,7 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 	for _, host := range []server.CandidateHost{
 		server.NewSessionHost("localhost", "project", &root, nil),
 		server.NewSessionHost("podman", "single", nil, nil),
+		server.NewSessionHost("nitro", "single", nil, session.AdditionalMounts),
 	} {
 		pool, err := backend.SessionProfileCandidates(t.Context(), host, []core.HarnessKind{core.HarnessKindMuse})
 		if err != nil || len(pool.Offered) != 1 || pool.Offered[0].ProfileID != acp {
@@ -650,26 +663,75 @@ func TestMuseWorkspaceSelection(t *testing.T) {
 		{name: "nitro", target: "nitro"},
 		{name: "localhost", target: "localhost"},
 		{name: "resize retaining directories", target: "podman", size: core.SessionResourceAllocationContainer{Cpus: 4, MemoryBytes: 8 << 30}},
+		{name: "reconfigured-podman", target: live.TargetTemplateID},
 	} {
 		t.Run("move-"+tc.name, func(t *testing.T) {
+			id := session.ID
+			if tc.target == live.TargetTemplateID {
+				id = live.ID
+			}
 			target := tc.target
-			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, ResourceAllocation: tc.size}
+			req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &id, TargetTemplateID: &target, ResourceAllocation: tc.size}
 			if target != "localhost" {
-				if got, err := state.SelectProviderProfile(t.Context(), req); err != nil || got != "muse-native" {
+				if got, err := state.SelectProviderProfile(t.Context(), req); err != nil || (got != "muse-native" && !(target == "nitro" && got == acp)) {
 					t.Errorf("move draw = %q, %v", got, err)
 				}
 			}
 			req.ProfileID = &acp
 			got, err := state.SelectProviderProfile(t.Context(), req)
-			if target == "localhost" {
+			if target == "localhost" || target == "nitro" {
 				if err != nil || got != acp {
-					t.Fatalf("bare move = %q, %v", got, err)
+					t.Fatalf("single root move = %q, %v", got, err)
 				}
 			} else {
 				checkRefusal(t, err, 409)
 			}
 		})
 	}
+	target := "podman"
+	req := client.ProviderProfileSelectionRequest{Provider: provider, MoveSessionID: &session.ID, TargetTemplateID: &target, HasAdditionalMounts: true}
+	// Only ACP refuses the workspace. Removing directories would not
+	// resolve the native account's verification failure.
+	report := quotaReport("muse-native", core.HarnessKindMuseNative, 60, 55)
+	page := "https://example.com/verify"
+	report.AccountVerificationURL = &page
+	reports := backend.quotaReports.Lock()
+	(*reports)["muse-native"] = accounts.QuotaReportPublication{Report: &report}
+	backend.quotaReports.Unlock()
+	_, err = state.SelectProviderProfile(t.Context(), req)
+	if err == nil {
+		t.Fatal("expected mixed refusal")
+	}
+	if failure := server.ApiFailureFromError(t.Context(), err); failure.Code != nil {
+		t.Errorf("mixed refusal: %+v", failure)
+	}
+
+	delete(config.Profiles, "muse-native")
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	catalog.SyncNow(t.Context(), &config)
+	for _, id := range []*string{nil, &acp} {
+		req.ProfileID = id
+		_, err := state.SelectProviderProfile(t.Context(), req)
+		if err == nil {
+			t.Fatal("expected workspace refusal")
+		}
+		failure := server.ApiFailureFromError(t.Context(), err)
+		if failure.Code == nil || *failure.Code != "workspace_launch_refused" {
+			t.Errorf("pinned %t: workspace refusal missing code: %+v", id != nil, failure)
+		}
+	}
+	req.ProfileID = nil
+	req.Provider = core.QuotaProviderOpenAI{}
+	_, err = state.SelectProviderProfile(t.Context(), req)
+	if err == nil {
+		t.Fatal("expected missing provider refusal")
+	}
+	if failure := server.ApiFailureFromError(t.Context(), err); failure.Status != 400 || failure.Code != nil {
+		t.Errorf("missing provider refusal: %+v", failure)
+	}
+
 }
 
 // A sub-agent, oracle or reviewer borrows its parent's workspace, so a draw

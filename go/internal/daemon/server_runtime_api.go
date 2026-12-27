@@ -894,10 +894,11 @@ func (a *ApiBackend) candidatePlacement(host server.CandidateHost) (candidateChe
 	check := candidateCheck{config: placing.Config, bundle: placing.Bundle, attached: placing.Attached}
 	if host.SessionID == "" {
 		check.bundle, check.attached = host.Bundle(&check.config), host.HasAdditionalMounts
-	}
-	if host.SessionID == "" && host.TargetTemplateID == "" {
-		check.site = core.ProfileOnlySite(core.ThisMachineOS())
-		return check, nil
+		if host.TargetTemplateID == "" {
+			check.site = core.ProfileOnlySite(core.ThisMachineOS())
+			return check, nil
+		}
+		check.attached = core.AttachesDirectories(check.config.Targets[host.TargetTemplateID], host.HasAdditionalMounts)
 	}
 	site, err := resolveCandidateSite(host, placing.Session, placing.Found, &check.config)
 	if err != nil {
@@ -924,14 +925,16 @@ type candidateCheck struct {
 // it whatever the profile: the workspace it opens
 // (core.WorkspaceLaunchRefusal) or, once the host names where it runs, that
 // host's system (core.TargetLaunchRefusal).
-func (c candidateCheck) launchRefusal(harness core.HarnessKind) (l10n.Message, bool) {
+func (c candidateCheck) launchRefusal(harness core.HarnessKind) (core.Refusal, bool) {
 	if words, refused := core.WorkspaceLaunchRefusal(harness, c.bundle, c.attached); refused {
-		return words, true
+		return core.RefusalUnusableMsg(words).WithCode(core.WorkspaceLaunchRefusedCode), true
 	}
 	if c.placed {
-		return core.TargetLaunchRefusal(harness, c.site.OS)
+		if words, refused := core.TargetLaunchRefusal(harness, c.site.OS); refused {
+			return core.RefusalUnusableMsg(words), true
+		}
 	}
-	return l10n.Message{}, false
+	return core.Refusal{}, false
 }
 
 // resolveCandidateSite is where a profile chosen for host runs, read from
@@ -1078,8 +1081,7 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 	}
 	// launchErr is the refusal every profile refused so far shares, nil once
 	// two differ.
-	var launchErr error
-	var sharedEnglish string
+	var launchErr *core.Refusal
 	refusedCount := 0
 	eligible = make([]profileKind, 0, len(ids))
 	var toCheck []pendingCheck
@@ -1110,15 +1112,14 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: l10n.Msg("its harness changed from %s to %s", harness, profile.Kind)})
 				continue
 			}
-			if words, refused := check.launchRefusal(profile.Kind); refused {
-				english := words.English()
+			if refusal, refused := check.launchRefusal(profile.Kind); refused {
 				if refusedCount == 0 {
-					launchErr, sharedEnglish = core.RefusalUnusableMsg(words), english
-				} else if english != sharedEnglish {
+					launchErr = &refusal
+				} else if launchErr != nil && !launchErr.Equal(refusal) {
 					launchErr = nil
 				}
 				refusedCount++
-				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: words})
+				unavailable = append(unavailable, accounts.UnavailableProfile{ProfileID: profileID, Reason: refusal.Words()})
 				continue
 			}
 			if reason, found := rejected.RefusalWords(profileID); found {
@@ -1133,7 +1134,7 @@ func (a *ApiBackend) partitionEligibleProfiles(ctx context.Context, host server.
 		}
 	}()
 	if launchErr != nil && refusedCount == len(ids) {
-		return nil, unavailable, launchErr, nil
+		return nil, unavailable, *launchErr, nil
 	}
 	type checkedProfile struct {
 		profileID string

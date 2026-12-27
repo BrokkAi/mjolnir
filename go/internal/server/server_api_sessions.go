@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -19,6 +18,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/history"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -536,14 +536,10 @@ func startSession(ctx context.Context, state *serverState, r *http.Request) (*Re
 	}); err != nil {
 		return nil, ApiFailureFromError(ctx, err)
 	}
-	notice := accepted.NoticeIn(requestLocalizer(ctx))
 	if stripped {
-		credentials := core.GitURLCredentialsRemoved
-		if notice != nil {
-			credentials = credentials + "\n" + *notice
-		}
-		notice = &credentials
+		accepted.Notices = append([]l10n.Message{core.GitURLCredentialsRemoved()}, accepted.Notices...)
 	}
+	notice := accepted.NoticeIn(requestLocalizer(ctx))
 	return JSONResponse(http.StatusCreated, StartSessionResponse{SessionID: sessionID, TurnID: nil, Notice: notice}), nil
 }
 
@@ -1148,16 +1144,12 @@ func wikiRestore(ctx context.Context, state *serverState, r *http.Request) (*Res
 			ResourceAllocation: resourceAllocation,
 		})
 		if err != nil {
-			slog.Warn("wiki restore failed", "wiki_id", wikiID, "error", err.Error())
-			// The restore was admitted, so its failure stays a 503 without the
-			// cause's code: a handoff code here would make the client send the
-			// whole restore again. Finality still crosses, because a restore
-			// refused finally cannot succeed when Retry launch repeats it.
-			failure := ApiFailureUnavailablef("restore failed: %v", err)
-			if cause, ok := requestFailure(err); ok {
-				failure.Final = cause.Final
-			}
-			return nil, failure
+			// Answered as a create's failure is. A handoff refusal can come
+			// only from a draining admission, before the session is
+			// registered (this admission keeps the gate from closing), and
+			// the bundle found or created by then is found again, so the
+			// client's replay restores once.
+			return nil, err
 		}
 		if restored == nil {
 			return nil, ApiFailureNotFoundf("no indexed session %s", wikiID)

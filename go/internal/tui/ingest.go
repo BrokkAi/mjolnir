@@ -6,6 +6,7 @@ package tui
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"maps"
 
@@ -238,9 +239,6 @@ type MaterializedProjectionCache struct {
 	// interruptionEvents are the transcript index and event ordinal of every
 	// work-interruption marker.
 	interruptionEvents []indexedOrdinal
-	// lastAgentMessage is the transcript index and text of the last agent
-	// message with text.
-	lastAgentMessage *indexedText
 	// latestAgentActivity is the transcript index and text of the latest
 	// thought or tool activity.
 	latestAgentActivity *indexedText
@@ -290,45 +288,38 @@ func (c *MaterializedProjectionCache) unchangedPrefix(transcript []*core.Transcr
 	return count
 }
 
-// lastAgentMessageIn is the last agent message with text in
-// transcript[start:end], searched from the end so it stops at the first one
-// it finds.
-func lastAgentMessageIn(transcript []*core.TranscriptItem, start, end int) *indexedText {
-	for index := end - 1; index >= start; index-- {
-		body, ok := transcript[index].Body.(core.TranscriptBodyAgent)
-		if !ok {
+// lastAgentMessage is the agent message written last: among the agent
+// messages with visible text that began after conversationStart (every one
+// when it is nil), the one with the greatest Seq, then the greatest position,
+// then the greatest stable ID. This is the order
+// store.LoadMaterializedSessionSummary reads, so a reply that began early and
+// resumed after a later one is the last message, as it is in the stored
+// summary, though it keeps its first position.
+//
+// Decoding a message's text is the cost, so the scan decodes only a message
+// that would beat the best one found so far. Replies are mostly written in
+// the order they began, so walking from the end it rarely decodes more than
+// the newest reply.
+func lastAgentMessage(transcript []*core.TranscriptItem, conversationStart *uint64) *indexedText {
+	var found *indexedText
+	for index := len(transcript) - 1; index >= 0; index-- {
+		item := transcript[index]
+		body, ok := item.Body.(core.TranscriptBodyAgent)
+		if !ok || (conversationStart != nil && item.Position <= *conversationStart) {
 			continue
 		}
-		text := core.MaterializedChunksText(body.Chunks)
-		if !core.VisibleTextBlank(text) {
-			return &indexedText{index: index, text: text}
+		if found != nil {
+			best := transcript[found.index]
+			if cmp.Or(cmp.Compare(item.Seq(), best.Seq()), cmp.Compare(item.Position, best.Position),
+				cmp.Compare(item.StableID, best.StableID)) <= 0 {
+				continue
+			}
+		}
+		if text := core.MaterializedChunksText(body.Chunks); !core.VisibleTextBlank(text) {
+			found = &indexedText{index: index, text: text}
 		}
 	}
-	return nil
-}
-
-// lastAgentMessage is the last agent message with text, scanning the
-// changed tail first and reusing the previous answer when it still holds.
-//
-// The previous answer holds when it came from an item inside the unchanged
-// prefix: nothing after that item had a message, or the previous scan would
-// have stopped later. "No message at all" holds outright, because the
-// previous scan covered every item the prefix is made of. Only an answer
-// that came from an item that changed forces a rescan of the prefix, and
-// that rescan still stops at the first message it finds.
-func lastAgentMessage(transcript []*core.TranscriptItem, unchangedPrefix int, previous *MaterializedProjectionCache) *indexedText {
-	if found := lastAgentMessageIn(transcript, unchangedPrefix, len(transcript)); found != nil {
-		return found
-	}
-	switch {
-	case previous.lastAgentMessage == nil:
-		return nil
-	case previous.lastAgentMessage.index < unchangedPrefix:
-		found := *previous.lastAgentMessage
-		return &found
-	default:
-		return lastAgentMessageIn(transcript, 0, unchangedPrefix)
-	}
+	return found
 }
 
 func agentActivityText(item *core.TranscriptItem) (string, bool) {
@@ -496,7 +487,6 @@ func PreparedMaterializedSessionDetailFromAssessedMaterialized(session core.Mate
 	items := session.Transcript
 	currentTurnStartedAt := ingestTurnStartedAt(session.Execution)
 	unchangedPrefix := previous.unchangedPrefix(items)
-	lastAgent := lastAgentMessage(items, unchangedPrefix, &previous)
 	latestActivity := latestAgentActivity(items, unchangedPrefix, &previous)
 	// `/clear` starts a new conversation; the preview fields describe only
 	// that conversation, never the one before the boundary. The cutoff is by
@@ -513,6 +503,7 @@ func PreparedMaterializedSessionDetailFromAssessedMaterialized(session core.Mate
 	inConversation := func(index int) bool {
 		return conversationStart == nil || items[index].Position > *conversationStart
 	}
+	conversationAgent := lastAgentMessage(items, conversationStart)
 	var lastUser *indexedText
 	for index := len(items) - 1; index >= 0; index-- {
 		user, ok := items[index].Body.(core.TranscriptBodyUser)
@@ -531,11 +522,10 @@ func PreparedMaterializedSessionDetailFromAssessedMaterialized(session core.Mate
 	if lastUser != nil && !inConversation(lastUser.index) {
 		lastUser = nil
 	}
-	var conversationAgent *indexedText
-	if lastAgent != nil && inConversation(lastAgent.index) {
-		conversationAgent = lastAgent
-	}
-	followsLastUser := conversationAgent != nil && (lastUser == nil || conversationAgent.index > lastUser.index)
+	// A reply that began before the last prompt and was written after it
+	// follows the prompt, as in the stored summary.
+	followsLastUser := conversationAgent != nil &&
+		(lastUser == nil || items[conversationAgent.index].Seq() > items[lastUser.index].Position)
 	var latestActivityAfterLastUser *string
 	if latestActivity != nil && inConversation(latestActivity.index) &&
 		(lastUser == nil || latestActivity.index > lastUser.index) {
@@ -647,7 +637,6 @@ func PreparedMaterializedSessionDetailFromAssessedMaterialized(session core.Mate
 			transcript:          items,
 			agentMessages:       agentMessages,
 			interruptionEvents:  interruptionEvents,
-			lastAgentMessage:    lastAgent,
 			latestAgentActivity: latestActivity,
 			toolDiffstats:       toolDiffstats,
 			convertedEntries:    convertedEntries,
