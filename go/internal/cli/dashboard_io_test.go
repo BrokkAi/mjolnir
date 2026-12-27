@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1033,7 +1034,8 @@ func lifecycleSession(id, workspaceID string, state core.SessionState) core.Sess
 // Every spawner logs a failure by one rule. A failed save is logged at ERROR
 // unless the daemon refused it; an attempt its caller tries again, and a
 // failed read, which saved nothing, are logged at WARN; a cancellation is
-// neither.
+// neither, and only a cancelled save, which may still have been applied, is
+// logged at INFO.
 func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 	unconfirmed := client.DeliveryUnconfirmedCode
 	internal := &client.HttpApiError{Status: http.StatusInternalServerError, Message: "internal failure"}
@@ -1073,13 +1075,14 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 		answer := func(_ struct{}, err error) dashboardIoUpdate { return dashboardIoUpdateWorkspaceManagement{err: err} }
 		tracker, _ := client.NewCriticalOperationTracker()
 		const (
-			save    = `level=ERROR msg="dashboard save was not confirmed"`
-			retried = `level=WARN msg="dashboard save was not confirmed; retrying"`
-			read    = `level=WARN msg="dashboard background operation failed"`
+			save          = `level=ERROR msg="dashboard save was not confirmed"`
+			retried       = `level=WARN msg="dashboard save was not confirmed; retrying"`
+			read          = `level=WARN msg="dashboard background operation failed"`
+			cancelledSave = `level=INFO msg="dashboard save was cancelled before it was confirmed"`
 		)
 		for _, spawner := range []struct {
 			name string
-			// logged is the one line at WARN or above a failure that is not
+			// logged is the one line at INFO or above a failure that is not
 			// a cancellation leaves; a refusal of a save leaves none.
 			logged string
 			// timed is whether the spawner has a deadline.
@@ -1090,7 +1093,11 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 				return spawnCriticalAsync(tracker, "workspace", updates, 50*time.Millisecond, work, answer)
 			}},
 			{"save attempt", retried, true, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
-				return spawnSaveAttempt("workspace", updates, 50*time.Millisecond, work, answer)
+				return spawnDashboardTask(func(ctx context.Context) {
+					var lastFailure string
+					value, _, err := awaitSaveAttempt(ctx, "workspace", 50*time.Millisecond, &lastFailure, work)
+					report("workspace", updates, answer(value, err))
+				})
 			}},
 			{"bounded read", read, true, func(updates *async.Unbounded[dashboardIoUpdate]) *dashboardTask {
 				return spawnBoundedRead("workspace", updates, 50*time.Millisecond, work, answer)
@@ -1122,12 +1129,15 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 				t.Fatalf("%s: failure %v missing: %#v", spawner.name, failure, update)
 			}
 			want := spawner.logged
-			if test.outcome == cancelled || (test.outcome == refused && spawner.logged == save) {
+			switch {
+			case test.outcome == cancelled && spawner.logged == save:
+				want = cancelledSave
+			case test.outcome == cancelled, test.outcome == refused && spawner.logged == save:
 				want = ""
 			}
 			var got []string
 			for line := range strings.Lines(output.String()) {
-				if strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR") {
+				if !strings.Contains(line, "level=DEBUG") {
 					got = append(got, line)
 				}
 			}
@@ -1144,8 +1154,9 @@ func TestDashboardJobFailureLogsAsSaveOrRead(t *testing.T) {
 // every other save has it.
 func TestAFailedMbxInstallIsLoggedAsASaveAndStillRefreshesThePreview(t *testing.T) {
 	const (
-		save = `level=ERROR msg="dashboard save was not confirmed" operation="installing mbx"`
-		read = `level=WARN msg="dashboard background operation failed" operation="previewing the build cache"`
+		save      = `level=ERROR msg="dashboard save was not confirmed" operation="installing mbx"`
+		read      = `level=WARN msg="dashboard background operation failed" operation="previewing the build cache"`
+		cancelled = `level=INFO msg="dashboard save was cancelled before it was confirmed" operation="installing mbx"`
 	)
 	lost := fmt.Errorf("connection lost")
 	preview := &core.BuildCachePreview{}
@@ -1155,7 +1166,7 @@ func TestAFailedMbxInstallIsLoggedAsASaveAndStillRefreshesThePreview(t *testing.
 	}{
 		{install: lost, logged: []string{save}},
 		{install: &client.HttpApiError{Status: http.StatusConflict, Message: "mbx is busy"}},
-		{install: core.OperationCancelled("machine request cancelled")},
+		{install: core.OperationCancelled("machine request cancelled"), logged: []string{cancelled}},
 		{preview: lost, logged: []string{read}},
 		{install: lost, preview: lost, logged: []string{save, read}},
 	} {
@@ -1177,7 +1188,7 @@ func TestAFailedMbxInstallIsLoggedAsASaveAndStillRefreshesThePreview(t *testing.
 		}
 		var got []string
 		for line := range strings.Lines(output.String()) {
-			if strings.Contains(line, "level=WARN") || strings.Contains(line, "level=ERROR") {
+			if !strings.Contains(line, "level=DEBUG") {
 				got = append(got, line)
 			}
 		}
@@ -1189,6 +1200,81 @@ func TestAFailedMbxInstallIsLoggedAsASaveAndStillRefreshesThePreview(t *testing.
 				t.Fatalf("install %v, preview %v logged %q, want %q", test.install, test.preview, got, test.logged)
 			}
 		}
+	}
+}
+
+// Only a request that the cancellation flag ended is a cancellation. A reply
+// that arrives as the flag is set is the daemon's answer, so a save it
+// leaves unconfirmed is still logged at ERROR; a request the flag ended is
+// logged at INFO for a save, which may still have been applied, and below
+// INFO for a read.
+func TestAMachineRequestIsCancelledOnlyWhenTheFlagEndedIt(t *testing.T) {
+	reached := make(chan struct{}, 1)
+	release := make(chan struct{})
+	var hold atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hold.Load() {
+			http.Error(w, "internal failure", http.StatusInternalServerError)
+			return
+		}
+		select {
+		case reached <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-release:
+		}
+	}))
+	// Closing the server waits for its handlers, so release them first.
+	defer server.Close()
+	defer close(release)
+	api, err := client.NewHttpDaemonClient(server.URL, "machine-request-test")
+	check(t, err)
+	logged := func(effect jobEffect, err error) []string {
+		var output bytes.Buffer
+		original := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&output, nil)))
+		logJobFailure("installing mbx", effect, err)
+		slog.SetDefault(original)
+		return slices.Collect(strings.Lines(output.String()))
+	}
+
+	// The daemon's reply arrives, then the flag is set before the request
+	// returns.
+	cancelled := new(atomic.Bool)
+	_, err = cancellableRequest(context.Background(), cancelled, func(ctx context.Context) (string, error) {
+		value, err := api.InstallMbx(ctx, core.MachineLocal{})
+		cancelled.Store(true)
+		<-ctx.Done()
+		return value, err
+	})
+	var reply *client.HttpApiError
+	if !errors.As(err, &reply) || reply.Status != http.StatusInternalServerError || errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("the daemon's reply became %v", err)
+	}
+	if lines := logged(jobSaves, err); len(lines) != 1 || !strings.Contains(lines[0], `level=ERROR msg="dashboard save was not confirmed"`) {
+		t.Fatalf("an unconfirmed install logged %q", lines)
+	}
+
+	// The flag ends a request the daemon has not answered.
+	cancelled = new(atomic.Bool)
+	hold.Store(true)
+	go func() {
+		<-reached
+		cancelled.Store(true)
+	}()
+	_, err = cancellableRequest(context.Background(), cancelled, func(ctx context.Context) (string, error) {
+		return api.InstallMbx(ctx, core.MachineLocal{})
+	})
+	if !errors.Is(err, core.ErrOperationCancelled) {
+		t.Fatalf("a cancelled request answered %v", err)
+	}
+	if lines := logged(jobSaves, err); len(lines) != 1 || !strings.Contains(lines[0], `level=INFO msg="dashboard save was cancelled before it was confirmed"`) {
+		t.Fatalf("a cancelled install logged %q", lines)
+	}
+	if lines := logged(jobReads, err); len(lines) != 0 {
+		t.Fatalf("a cancelled read logged %q", lines)
 	}
 }
 

@@ -96,21 +96,31 @@ const (
 	// jobRetriedSave is one attempt of a save that its caller tries again
 	// after a failure.
 	jobRetriedSave
+	// jobRepeatedAttempt is a retried attempt that failed as the attempt
+	// before it did: nothing has changed since that one was logged.
+	jobRepeatedAttempt
 )
 
 // logJobFailure is the one rule for the level of a dashboard job's failure
-// (AGENTS.md, Logging). A cancellation is expected, and a refused save has
-// its answer, which the user is shown: neither is a WARN or an ERROR. A
-// failed read, or a failed attempt that will be tried again, is a WARN. Any
-// other failed save leaves the change unconfirmed and nothing retries it, so
-// it is an ERROR.
+// (AGENTS.md, Logging). A cancellation is expected, so it is never a WARN or
+// an ERROR; a cancelled save may still have been applied, so it is an INFO
+// that says so. A refused save has its answer, which the user is shown. A
+// failed read, or a failed attempt that will be tried again, is a WARN, and
+// an attempt failing again as the one before it did is a DEBUG. Any other
+// failed save leaves the change unconfirmed and nothing retries it, so it is
+// an ERROR.
 func logJobFailure(operation string, effect jobEffect, err error) {
+	cancelled := errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)
 	switch {
 	case err == nil:
-	case errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled):
+	case cancelled && effect == jobSaves:
+		slog.Info("dashboard save was cancelled before it was confirmed", "operation", operation, "error", err.Error())
+	case cancelled:
 		slog.Debug("dashboard background operation cancelled", "operation", operation, "error", err.Error())
 	case effect == jobReads:
 		slog.Warn("dashboard background operation failed", "operation", operation, "error", err.Error())
+	case effect == jobRepeatedAttempt:
+		slog.Debug("dashboard save is still not confirmed; retrying", "operation", operation, "error", err.Error())
 	case effect == jobRetriedSave:
 		slog.Warn("dashboard save was not confirmed; retrying", "operation", operation, "error", err.Error())
 	case client.IsConfirmedRefusal(err):
@@ -339,31 +349,6 @@ func spawnAsyncSave[T any](
 	work func(ctx context.Context) (T, error),
 	toUpdate func(T, error) dashboardIoUpdate,
 ) *dashboardTask {
-	return runAsyncSave(tracker, jobSaves, label, updates, timeout, work, toUpdate)
-}
-
-// spawnSaveAttempt is spawnAsyncSave for one attempt of a save that its
-// caller tries again after a failure (retryAdmission), so a failure is
-// logged at WARN. The caller holds exit.
-func spawnSaveAttempt[T any](
-	label string,
-	updates *async.Unbounded[dashboardIoUpdate],
-	timeout time.Duration,
-	work func(ctx context.Context) (T, error),
-	toUpdate func(T, error) dashboardIoUpdate,
-) *dashboardTask {
-	return runAsyncSave(nil, jobRetriedSave, label, updates, timeout, work, toUpdate)
-}
-
-func runAsyncSave[T any](
-	tracker *client.CriticalOperationTracker,
-	effect jobEffect,
-	label string,
-	updates *async.Unbounded[dashboardIoUpdate],
-	timeout time.Duration,
-	work func(ctx context.Context) (T, error),
-	toUpdate func(T, error) dashboardIoUpdate,
-) *dashboardTask {
 	var guard *client.CriticalOperationGuard
 	if tracker != nil {
 		guard = tracker.Begin(label)
@@ -373,26 +358,59 @@ func runAsyncSave[T any](
 			defer guard.Release()
 		}
 		outcome := awaitTask(ctx, &timeout, work)
-		var (
-			value T
-			err   error
-		)
-		switch {
-		case outcome.status == taskAborted:
+		if outcome.status == taskAborted {
 			return
-		case outcome.status == taskTimedOut:
-			err = l10n.Errorf(
-				"%s: the daemon did not acknowledge the save within %d seconds; it may still complete. Reconnect to verify the saved state",
-				label, int64(timeout/time.Second),
-			)
-		case outcome.joinErr != nil:
-			err = l10n.Errorf("%s task failed: %w", label, outcome.joinErr)
-		default:
-			value, err = outcome.value, outcome.err
 		}
-		logJobFailure(label, effect, err)
+		value, err := saveResult(label, timeout, outcome)
+		logJobFailure(label, jobSaves, err)
 		report(label, updates, toUpdate(value, err))
 	})
+}
+
+// awaitSaveAttempt runs one attempt of a save that its caller tries again
+// after a failure (retryAdmission), on the caller's goroutine and under ctx,
+// which the caller holds exit for. aborted is true when ctx ended first;
+// nothing is logged then. lastFailure is the failure of the attempt before
+// this one: a failure that repeats it is logged at DEBUG and any other at
+// WARN, so a retry that keeps failing the same way warns once (AGENTS.md,
+// Logging). Attempts run one after another, so lastFailure needs no lock.
+func awaitSaveAttempt[T any](
+	ctx context.Context,
+	label string,
+	timeout time.Duration,
+	lastFailure *string,
+	work func(ctx context.Context) (T, error),
+) (value T, aborted bool, err error) {
+	outcome := awaitTask(ctx, &timeout, work)
+	if outcome.status == taskAborted {
+		return value, true, nil
+	}
+	value, err = saveResult(label, timeout, outcome)
+	if err != nil {
+		effect := jobRetriedSave
+		if err.Error() == *lastFailure {
+			effect = jobRepeatedAttempt
+		}
+		*lastFailure = err.Error()
+		logJobFailure(label, effect, err)
+	}
+	return value, false, err
+}
+
+// saveResult is the answer of a save that was not aborted: its own, or the
+// failure its deadline or a panic in it leaves.
+func saveResult[T any](label string, timeout time.Duration, outcome taskOutcome[T]) (T, error) {
+	var zero T
+	switch {
+	case outcome.status == taskTimedOut:
+		return zero, l10n.Errorf(
+			"%s: the daemon did not acknowledge the save within %d seconds; it may still complete. Reconnect to verify the saved state",
+			label, int64(timeout/time.Second),
+		)
+	case outcome.joinErr != nil:
+		return zero, l10n.Errorf("%s task failed: %w", label, outcome.joinErr)
+	}
+	return outcome.value, outcome.err
 }
 
 func spawnCriticalAsync[T any](
@@ -2510,36 +2528,27 @@ func machineRequest[T any](
 	send func(ctx context.Context, http *client.HttpDaemonClient) (T, error),
 ) (T, error) {
 	return blockOnResult(func(ctx context.Context) (T, error) {
-		requestCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		var abandoned atomic.Bool
-		done := make(chan struct{})
-		defer close(done)
-		go func() {
-			ticker := time.NewTicker(10 * time.Millisecond)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-done:
-					return
-				case <-ticker.C:
-					if cancelled.Load() {
-						abandoned.Store(true)
-						cancel()
-						return
-					}
-				}
-			}
-		}()
-		value, err := actionHTTPRequest(requestCtx, ConnectOrStart, func(api *client.HttpDaemonClient) (T, error) {
-			return send(requestCtx, api)
+		return cancellableRequest(ctx, cancelled, func(ctx context.Context) (T, error) {
+			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (T, error) {
+				return send(ctx, api)
+			})
 		})
-		if err != nil && abandoned.Load() {
-			var zero T
-			return zero, core.OperationCancelled(l10n.T("machine request cancelled"))
-		}
-		return value, err
 	})
+}
+
+// cancellableRequest runs request under a context that ends once cancelled
+// is set. Only a request that context ended is reported as cancelled: a
+// reply or another failure that arrives as the flag is set keeps its own
+// error, so a save it leaves unconfirmed is still logged as one.
+func cancellableRequest[T any](ctx context.Context, cancelled *atomic.Bool, request func(ctx context.Context) (T, error)) (T, error) {
+	requestCtx, stop := core.ContextCancelledWhen(ctx, cancelled.Load)
+	defer stop()
+	value, err := request(requestCtx)
+	if errors.Is(err, context.Canceled) {
+		var zero T
+		return zero, core.OperationCancelled(l10n.T("machine request cancelled"))
+	}
+	return value, err
 }
 
 // The draw loop only raises the desired frontier. One writer drains it,
