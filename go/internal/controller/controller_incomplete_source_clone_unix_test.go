@@ -1,0 +1,275 @@
+//go:build unix
+
+package controller
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
+	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+)
+
+// incompleteSourceOrigin is a bare origin with three commits on main that
+// each change one file, so a partial clone lacks the older blobs, and a
+// feature branch whose blob a partial clone of main also lacks. It returns the
+// origin's directory and its file:// URL: Git honors --filter and --depth only
+// over a transport, not for a local path.
+func incompleteSourceOrigin(t *testing.T) (string, string) {
+	t.Helper()
+	temp := t.TempDir()
+	origin := filepath.Join(temp, "origin.git")
+	store.TestGit(temp, []string{"init", "--bare", "--initial-branch=main", origin})
+	store.TestGit(origin, []string{"config", "uploadpack.allowFilter", "true"})
+	work := filepath.Join(temp, "work")
+	store.TestGit(temp, []string{"init", "--initial-branch=main", work})
+	commit := func(file, content, message string) {
+		requireNoError(t, os.WriteFile(filepath.Join(work, file), []byte(content), 0o666))
+		store.TestGit(work, []string{"add", file})
+		store.TestGit(work, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", message})
+	}
+	for _, version := range []string{"one", "two", "three"} {
+		commit("file.txt", version+"\n", version)
+	}
+	store.TestGit(work, []string{"switch", "-c", "feature"})
+	commit("feature.txt", "feature\n", "feature")
+	store.TestGit(work, []string{"push", origin, "main", "feature"})
+	return origin, "file://" + origin
+}
+
+// A managed clone seeded from a shallow or partial checkout is as complete as
+// one cloned from origin (#3335): it takes the history and objects the
+// checkout lacks from origin, so it is not shallow, Git finds every object it
+// references, and the session's files are all checked out. The checkout lends
+// the clone a commit origin lacks, origin has moved on since the checkout
+// fetched, and the clone is made on this machine and over SSH, for a new
+// session, a missing clone's resume and a snapshot's restore. Unix only: the
+// origin's file:// URL and the stand-in SSH host's shell.
+func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("LC_ALL", "C")
+	commit := func(directory, file, content string) string {
+		requireNoError(t, os.WriteFile(filepath.Join(directory, file), []byte(content), 0o666))
+		store.TestGit(directory, []string{"add", file})
+		store.TestGit(directory, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", file})
+		return store.TestGit(directory, []string{"rev-parse", "HEAD"})
+	}
+	const (
+		freshBranch = iota
+		freshHead
+		snapshot
+	)
+	cases := []struct {
+		name   string
+		clone  []string
+		linked bool
+		local  bool
+		ssh    bool
+		mode   int
+	}{
+		{name: "partial", clone: []string{"--filter=blob:none"}},
+		{name: "shallow", clone: []string{"--depth=1"}},
+		{name: "partial and shallow", clone: []string{"--filter=blob:none", "--depth=2"}},
+		{name: "linked worktree of a partial and shallow clone", clone: []string{"--filter=blob:none", "--depth=2"}, linked: true},
+		{name: "partial with a local commit", clone: []string{"--filter=blob:none"}, local: true},
+		{name: "shallow with a local commit", clone: []string{"--depth=1"}, local: true},
+		{name: "partial and shallow over SSH", clone: []string{"--filter=blob:none", "--depth=2"}, local: true, ssh: true},
+		{name: "partial and shallow on resume", clone: []string{"--filter=blob:none", "--depth=2"}, local: true, mode: freshHead},
+		{name: "partial and shallow restoring a snapshot", clone: []string{"--filter=blob:none", "--depth=2"}, mode: snapshot},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			origin, originURL := incompleteSourceOrigin(t)
+			temp := t.TempDir()
+			source := filepath.Join(temp, "source")
+			store.TestGit(temp, append(append([]string{"clone", "--no-single-branch"}, tc.clone...), "--", originURL, source))
+			// Origin moves on after the checkout's last fetch.
+			ahead := filepath.Join(temp, "ahead")
+			store.TestGit(temp, []string{"clone", "--", origin, ahead})
+			commit(ahead, "ahead.txt", "ahead\n")
+			store.TestGit(ahead, []string{"push", "origin", "main"})
+			if tc.linked {
+				linked := filepath.Join(temp, "linked")
+				store.TestGit(source, []string{"worktree", "add", "-b", "linked", linked, "main"})
+				source = linked
+			}
+			commits := "3"
+			if tc.local {
+				commit(source, "local.txt", "local\n")
+				commits = "4"
+			}
+			base := store.TestGit(source, []string{"rev-parse", "HEAD"})
+			checkout := core.ManagedWorktree{
+				Kind:                   core.ManagedCheckoutKindClone,
+				SourceProjectDirectory: source,
+				SourceRepository:       source,
+				WorktreeRoot:           filepath.Join(source, ".mj/clones/incomplete"),
+				Branch:                 "session",
+				Target:                 core.ManagedWorktreeTargetLocal{},
+				BaseCommit:             &base,
+			}
+			executor := core.ProcessExecutor{}
+			if tc.ssh {
+				// The stand-in host runs each remote command in a shell of
+				// this machine.
+				bin := t.TempDir()
+				core.InstallScriptOnlyFake(bin, "ssh", "for last; do :; done\nexec sh -c \"$last\"\n")
+				t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				core.SetSSHConnectionSharingForTest(&core.SshSharingForTest{Kind: core.SshSharingForTestDisabled})
+				t.Cleanup(func() { core.SetSSHConnectionSharingForTest(nil) })
+				checkout.Target = core.ManagedWorktreeTargetSsh{Destination: "fixture"}
+			}
+			switch tc.mode {
+			case freshBranch:
+				requireNoError(t, createManagedClone(executor, &checkout, nil))
+			case freshHead:
+				checkout.BaseCommit = nil
+				_, err := createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeFreshHead{})
+				requireNoError(t, err)
+			case snapshot:
+				// The session commits in its clone, which is captured and
+				// then restored into a new clone.
+				requireNoError(t, createManagedClone(executor, &checkout, nil))
+				base = commit(checkout.WorktreeRoot, "session.txt", "session\n")
+				commits = "4"
+				captured, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, checkout.WorktreeRoot, filepath.Join(t.TempDir(), "pack"), nil, nil)
+				requireNoError(t, err)
+				requireNoError(t, os.RemoveAll(checkout.WorktreeRoot))
+				_, err = createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeLocalSnapshot{snapshot: &captured, git: checkpoint.SystemGit{}})
+				requireNoError(t, err)
+			}
+			clone := checkout.WorktreeRoot
+
+			if got := store.TestGit(clone, []string{"rev-parse", "--is-shallow-repository"}); got != "false" {
+				t.Errorf("the clone is shallow: --is-shallow-repository = %q", got)
+			}
+			fsck := runGitForTest(t, clone, "fsck", "--connectivity-only", "--no-dangling")
+			if fsck.status != 0 || strings.Contains(fsck.output, "missing") {
+				t.Errorf("git fsck found the clone incomplete (status %d):\n%s", fsck.status, fsck.output)
+			}
+			if got := store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != base {
+				t.Errorf("HEAD = %q, want %q", got, base)
+			}
+			if got := store.TestGit(clone, []string{"rev-list", "--count", "HEAD"}); got != commits {
+				t.Errorf("HEAD has %s commits, want %s", got, commits)
+			}
+			if got := store.TestGit(clone, []string{"status", "--porcelain"}); got != "" {
+				t.Errorf("the checkout differs from HEAD:\n%s", got)
+			}
+			content, err := os.ReadFile(filepath.Join(clone, "file.txt"))
+			requireNoError(t, err)
+			if string(content) != "three\n" {
+				t.Errorf("file.txt = %q, want %q", content, "three\n")
+			}
+			for ref, want := range map[string]string{"origin/feature": "feature", "origin/main": "ahead.txt", "origin/HEAD": "ahead.txt"} {
+				if got := runGitForTest(t, clone, "log", "-1", "--format=%s", ref); got.status != 0 || got.output != want+"\n" {
+					t.Errorf("%s (status %d) = %q, want origin's commit %s", ref, got.status, got.output, want)
+				}
+			}
+		})
+	}
+}
+
+// When origin cannot supply what a shallow or partial checkout lacks, the
+// managed clone fails with that reason and leaves nothing behind, rather
+// than a clone that silently drops files (#3335). A partial checkout without
+// an origin remote, whose promisor remote has another name, is refused
+// before anything is cloned, with what to do instead. A commit of the
+// checkout's own whose parent origin no longer has fails the clone: Git
+// fetches it from a shallow checkout without that parent and reports success.
+func TestManagedCloneFromAnIncompleteCheckoutFailsWithoutOrigin(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+	t.Setenv("LC_ALL", "C")
+	for _, tc := range []struct {
+		name  string
+		clone []string
+		// gone moves origin away after the checkout is cloned.
+		gone bool
+		// rewritten gives the checkout a commit of its own, then replaces
+		// its parent on origin and lets origin forget it.
+		rewritten bool
+		want      string
+		refusal   bool
+	}{
+		{name: "partial, origin unreachable", clone: []string{"--filter=blob:none"}, gone: true, want: "is a shallow or partial clone, so its managed clone takes"},
+		{name: "shallow, origin unreachable", clone: []string{"--depth=1"}, gone: true, want: "is a shallow or partial clone, so its managed clone takes"},
+		{name: "shallow, local commit on history origin dropped", clone: []string{"--depth=1"}, rewritten: true, want: "neither it nor origin holds all of the history of commit"},
+		{name: "partial without origin", clone: []string{"--filter=blob:none", "--origin=upstream"}, want: "This checkout is a partial clone without an origin remote", refusal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			origin, originURL := incompleteSourceOrigin(t)
+			temp := t.TempDir()
+			source := filepath.Join(temp, "source")
+			store.TestGit(temp, append(append([]string{"clone"}, tc.clone...), "--", originURL, source))
+			if tc.gone {
+				requireNoError(t, os.Rename(origin, origin+".gone"))
+			}
+			if tc.rewritten {
+				requireNoError(t, os.WriteFile(filepath.Join(source, "local.txt"), []byte("local\n"), 0o666))
+				store.TestGit(source, []string{"add", "local.txt"})
+				store.TestGit(source, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "local"})
+				rewrite := filepath.Join(temp, "rewrite")
+				store.TestGit(temp, []string{"clone", "--", origin, rewrite})
+				store.TestGit(rewrite, []string{"reset", "--hard", "HEAD~2"})
+				store.TestGit(rewrite, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "rewritten"})
+				store.TestGit(rewrite, []string{"push", "--force", "origin", "main", ":feature"})
+				store.TestGit(origin, []string{"reflog", "expire", "--expire=now", "--all"})
+				store.TestGit(origin, []string{"gc", "--quiet", "--prune=now"})
+			}
+			base := store.TestGit(source, []string{"rev-parse", "HEAD"})
+			checkout := core.ManagedWorktree{
+				Kind:                   core.ManagedCheckoutKindClone,
+				SourceProjectDirectory: source,
+				SourceRepository:       source,
+				WorktreeRoot:           filepath.Join(source, ".mj/clones/unreachable"),
+				Branch:                 "session",
+				Target:                 core.ManagedWorktreeTargetLocal{},
+				BaseCommit:             &base,
+			}
+			err := createManagedClone(core.ProcessExecutor{}, &checkout, nil)
+			if err == nil {
+				t.Fatal("the clone succeeded without the objects origin had to supply")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %v, want it to say %q", err, tc.want)
+			}
+			if _, refused := core.RefusalOf(err); refused != tc.refusal {
+				t.Errorf("refusal = %v, want %v: %v", refused, tc.refusal, err)
+			}
+			if tc.refusal {
+				// Every reader of the session sees the refusal's words, so
+				// the host's path stays in its cause.
+				if strings.Contains(err.Error(), source) {
+					t.Errorf("refusal words name the checkout's path: %v", err)
+				}
+				if cause := errors.Unwrap(err); cause == nil || !strings.Contains(cause.Error(), source) {
+					t.Errorf("refusal cause = %v, want it to name %s", cause, source)
+				}
+			}
+			for _, path := range []string{checkout.WorktreeRoot, withExtension(checkout.WorktreeRoot, "provisioning")} {
+				if _, err := os.Stat(path); !os.IsNotExist(err) {
+					t.Errorf("%s was left behind (%v)", path, err)
+				}
+			}
+		})
+	}
+}
+
+type gitTestResult struct {
+	status int
+	output string
+}
+
+func runGitForTest(t *testing.T, directory string, args ...string) gitTestResult {
+	t.Helper()
+	command := core.NewCommandSpec("git", append([]string{"-C", directory}, args...))
+	output, err := core.ProcessExecutor{}.Execute(&command)
+	requireNoError(t, err)
+	return gitTestResult{status: output.Status, output: string(output.Stdout) + string(output.Stderr)}
+}

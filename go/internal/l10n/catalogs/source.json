@@ -20540,6 +20540,11 @@
         "internal/cli/main.go"
       ]
     },
+    "This checkout is a partial clone without an origin remote, so a managed clone of it cannot get the objects the checkout lacks. Add the repository it was cloned from as its origin remote, or turn the managed worktree off to work in the folder directly": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
     "This client's build is newer; replacing the daemon.": {
       "in": [
         "internal/cli/daemon.go"

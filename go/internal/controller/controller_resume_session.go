@@ -1402,7 +1402,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 						recoveryRef,
 					))
 				} else {
-					if err := createManagedWorktree(executor, &workspaceToRaw.worktree, nil, primaryCheckoutRequirementAny); err != nil {
+					if err := createManagedWorktree(executor, &workspaceToRaw.worktree, nil, primaryCheckoutRequirementAny, nil); err != nil {
 						return none, err
 					}
 				}

@@ -604,7 +604,7 @@ func TestAManagedWorktreeWithHiddenSubmoduleWorkIsDirty(t *testing.T) {
 		Branch:                 "mj/hidden",
 		Target:                 core.ManagedWorktreeTargetLocal{},
 	}
-	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean, nil))
 	store.TestGit(worktree.WorktreeRoot, []string{"-c", "protocol.file.allow=always", "submodule", "update", "--init"})
 	checked := filepath.Join(worktree.WorktreeRoot, "sub")
 	dirty := func() bool {
@@ -657,7 +657,7 @@ func hiddenNestedSubmoduleWorkIsNotClean(t *testing.T, target core.ManagedWorktr
 		Branch:                 "mj/nested",
 		Target:                 target,
 	}
-	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean, nil))
 	checked := filepath.Join(worktree.WorktreeRoot, "outer", "in ner")
 	expect := func(want bool, state string) {
 		t.Helper()
@@ -724,7 +724,7 @@ func TestAFolderInPlaceOfAManagedWorktreeIsNeitherCleanNorRemoved(t *testing.T) 
 				Branch:                 "mj/replaced",
 				Target:                 core.ManagedWorktreeTargetLocal{},
 			}
-			requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+			requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean, nil))
 			requireNoError(t, os.RemoveAll(worktree.WorktreeRoot))
 			requireNoError(t, os.Mkdir(worktree.WorktreeRoot, 0o777))
 			userFile := filepath.Join(worktree.WorktreeRoot, "notes.txt")
@@ -911,7 +911,7 @@ func onlyCopyInASubmoduleIsNotClean(t *testing.T, target core.ManagedWorktreeTar
 				Branch:                 "mj/only",
 				Target:                 target,
 			}
-			requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+			requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean, nil))
 			git(worktree.WorktreeRoot, "submodule", "update", "--init", "--recursive")
 			outer := filepath.Join(worktree.WorktreeRoot, "outer")
 			test.work(checkouts{upstream, repository, worktree.WorktreeRoot, outer, filepath.Join(outer, "in ner")})
@@ -1319,7 +1319,7 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &baseCommit,
 	}
-	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementAny))
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementAny, nil))
 
 	// Create an unpushed branch, stash, staged edit, and unstaged edit in the managed clone.
 	store.TestGit(worktreeRoot, []string{"config", "user.name", "Test"})

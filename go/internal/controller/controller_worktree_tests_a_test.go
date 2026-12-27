@@ -147,7 +147,7 @@ func TestManagedCloneCopiesLargeOriginRefSetsInOneCommand(t *testing.T) {
 		BaseCommit:             &base,
 	}
 	executor := newWorktreeRecordingExecutor()
-	requireNoError(t, createManagedClone(executor, &checkout))
+	requireNoError(t, createManagedClone(executor, &checkout, nil))
 	requireNoError(t, os.RemoveAll(objectSource))
 	if _, err := os.Stat(filepath.Join(checkout.WorktreeRoot, ".git/objects/info/alternates")); err == nil {
 		t.Fatal("the clone still depends on an alternate object store")
@@ -319,7 +319,7 @@ func TestCrossDeviceLinkedWorktreeSeedsAManagedClone(t *testing.T) {
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &fixture.sessionHead,
 	}
-	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout))
+	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout, nil))
 
 	if info, err := os.Stat(filepath.Join(checkout.WorktreeRoot, ".git")); err != nil || !info.IsDir() {
 		t.Fatal("the clone has no .git directory")
@@ -460,7 +460,7 @@ func TestIndependentClonesShareAStartingBranchAndPushNormally(t *testing.T) {
 	first := clone("first")
 	second := clone("second")
 	for _, owned := range []*core.ManagedWorktree{first, second} {
-		requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, owned, nil, primaryCheckoutRequirementAny))
+		requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, owned, nil, primaryCheckoutRequirementAny, nil))
 		if got := store.TestGit(owned.WorktreeRoot, []string{"branch", "--show-current"}); got != "master" {
 			t.Fatalf("branch = %q, want master", got)
 		}
@@ -514,7 +514,7 @@ func TestManagedCloneOriginIsTheURLGitFetchesFromAsConfigured(t *testing.T) {
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &base,
 	}
-	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout))
+	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout, nil))
 
 	clone := checkout.WorktreeRoot
 	if got := store.TestGit(clone, []string{"config", "--get-all", "remote.origin.url"}); got != "team:project.git" {

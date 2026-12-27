@@ -114,7 +114,7 @@ func TestManagedRawWorktreeInheritsUpstreamAndCleansUpOwnedArtifacts(t *testing.
 		Target:                 target,
 		BaseCommit:             nil,
 	}
-	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, inspection.upstream, primaryCheckoutRequirementClean))
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, inspection.upstream, primaryCheckoutRequirementClean, nil))
 	if !wtcIsFile(filepath.Join(worktree.WorktreeRoot, "nested/file.txt")) {
 		t.Fatal("the worktree does not hold nested/file.txt")
 	}
@@ -646,7 +646,7 @@ func TestASessionLeavingItsTargetClaimsAWorktreeOfItsOwnRepository(t *testing.T)
 	// The dirty primary checkout is beside the point: the worktree's
 	// contents come from the checkpoint.
 	requireNoError(t, os.WriteFile(filepath.Join(repository, "dirty.txt"), []byte("primary\n"), 0o666))
-	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &conversion.worktree, nil, primaryCheckoutRequirementAny))
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &conversion.worktree, nil, primaryCheckoutRequirementAny, nil))
 	if !wtcIsDir(conversion.worktree.WorktreeRoot) {
 		t.Fatal("the worktree was not created")
 	}
@@ -841,7 +841,7 @@ func TestCancelledNewSessionCleanupRemovesManagedWorktreeAndBranch(t *testing.T)
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             nil,
 	}
-	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean, nil))
 
 	session := store.CheckpointTestSession(sessionID)
 	session.ProjectDirectory = &worktree.WorktreeRoot
@@ -902,7 +902,7 @@ func TestManagedRawWorktreeRefusesDirtyPrimaryAndSkipsExistingWorktree(t *testin
 		Target:                 target,
 		BaseCommit:             nil,
 	}
-	err = createManagedWorktree(core.ProcessExecutor{}, &managed, nil, primaryCheckoutRequirementClean)
+	err = createManagedWorktree(core.ProcessExecutor{}, &managed, nil, primaryCheckoutRequirementClean, nil)
 	requireErrorContains(t, err, "uncommitted changes")
 	if wtcExists(managed.WorktreeRoot) {
 		t.Fatal("the worktree was created beside a dirty primary checkout")
@@ -1186,7 +1186,7 @@ func TestManagedWorktreeCommandsWaitForAnotherProcessToReleaseTheRefLock(t *test
 				Branch:           "mj/new",
 				Target:           local,
 				Kind:             core.ManagedCheckoutKindWorktree,
-			}, nil, primaryCheckoutRequirementAny)
+			}, nil, primaryCheckoutRequirementAny, nil)
 		}, "refs/heads/mj/new"},
 		{"fetch origin with a GitHub token", []string{"fetch"}, func(executor core.CommandExecutor, source string) error {
 			return refreshSourceOrigin(executor, local, source, "https://github.com/example/project.git", core.FixedGithubToken(&token))

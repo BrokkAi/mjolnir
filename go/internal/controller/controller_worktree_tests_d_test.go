@@ -648,7 +648,7 @@ func TestHistoryOnlyArchivePreservesConversationAndRestoresFreshCloneDespiteBloc
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &baseCommit,
 	}
-	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementAny))
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementAny, nil))
 
 	store.TestGit(worktreeRoot, []string{"update-index", "--skip-worktree", "README.md"})
 	requireNoError(t, os.WriteFile(filepath.Join(worktreeRoot, "README.md"), []byte("discard this edit\n"), 0o666))
