@@ -240,7 +240,7 @@ func TestRemovedHostConfigControlsResumeClassification(t *testing.T) {
 	controller.State.Sessions.Insert(session.ID, session)
 	executor := newControlledExecutor(nil, false)
 	noLongerConfigured := func() bool {
-		return PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &controller.Config)
+		return core.PlacementNoLongerConfigured(session.Target, session.MachineID, &controller.Config)
 	}
 	if noLongerConfigured() {
 		t.Fatal("a configured host was treated as removed")
@@ -270,7 +270,7 @@ func TestRemovedHostConfigControlsResumeClassification(t *testing.T) {
 	clear(controller.Config.Machines)
 	clear(controller.Config.Targets)
 	ec2 := core.TargetLocatorAwsEc2{InstanceID: "i-0123456789abcdef0", Address: nil}
-	if !PlacementNoLongerConfigured(ec2, "box", session.MachineID, &controller.Config) {
+	if !core.PlacementNoLongerConfigured(ec2, session.MachineID, &controller.Config) {
 		t.Fatal("an EC2 host without a configured machine was kept")
 	}
 	session.MachineID = nil

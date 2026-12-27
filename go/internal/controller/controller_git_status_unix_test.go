@@ -3,11 +3,16 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -22,10 +27,7 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 		return
 	}
 	// The container is this machine: its engine runs `exec -i <id> <argv>` here.
-	engines := t.TempDir()
-	requireNoError(t, os.WriteFile(filepath.Join(engines, "podman"), []byte("#!/bin/sh\nshift 3\nexec \"$@\"\n"), 0o755))
-	t.Setenv("PATH", engines+string(os.PathListSeparator)+os.Getenv("PATH"))
-
+	installGitStatusPodman(t)
 	const id = "0123456789abcdef0123456789abcdef"
 	container, err := core.ResourceName(id)
 	requireNoError(t, err)
@@ -47,8 +49,9 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 			return localRemoteShell{}.Execute(command)
 		}})
 		requireNoError(t, err)
-		if calls != 1 {
-			t.Errorf("%d commands reached the target, want 1", calls)
+		// Only a failed reading asks where Git stopped.
+		if calls > 2 || calls != 1 && !strings.HasPrefix(status.Branch, "unavailable: ") {
+			t.Errorf("%d commands reached the target, want one plus at most one diagnosis", calls)
 		}
 		return status
 	}
@@ -79,7 +82,7 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 	expect("plain folder", repository, "not a git checkout")
 
 	// The wording depends on Git's version. A submodule's missing repository
-	// does not make the checkout around it a plain folder.
+	// does not make the checkout around it a plain folder, and is named.
 	unavailable := func(state, directory string) {
 		t.Helper()
 		if got := describe(read(directory)); !strings.HasPrefix(got, "unavailable: fatal: ") {
@@ -99,7 +102,7 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 	}
 	requireNoError(t, os.RemoveAll(filepath.Join(module, ".git")))
 	write(filepath.Join(module, ".git"), "gitdir: ../.git/modules/module\n")
-	unavailable("submodule repository gone", super)
+	expect("submodule repository gone", super, `unavailable: Git cannot read submodule "module"`)
 
 	store.TestGit(repository, []string{"init", "--initial-branch=main"})
 	store.TestGit(repository, []string{"config", "user.name", "Hel Tests"})
@@ -129,5 +132,150 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 	added, removed := status.Totals()
 	if len(status.Changed) != 602 || added != 601 || removed != 0 {
 		t.Errorf("%d files, +%d-%d; want 602 files, +601-0", len(status.Changed), added, removed)
+	}
+}
+
+func installGitStatusPodman(t *testing.T) {
+	engines := t.TempDir()
+	t.Setenv("TEST_WORKER", core.TestWorkerExecutable())
+	t.Setenv("PATH", engines+string(os.PathListSeparator)+os.Getenv("PATH"))
+	requireNoError(t, os.WriteFile(filepath.Join(engines, "podman"), []byte(`#!/bin/sh
+shift 3
+if [ "$1" = /var/lib/hel/workers/0123456789abcdef0123456789abcdef/hel ]; then
+ shift
+ exec "$TEST_WORKER" "$@"
+fi
+exec "$@"
+`), 0755))
+}
+
+func TestGitStatusNamesTheSubmodulesGitCannotRead(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	installGitStatusPodman(t)
+	const id = "0123456789abcdef0123456789abcdef"
+	container, err := core.ResourceName(id)
+	requireNoError(t, err)
+	checkout := t.TempDir()
+	for _, dir := range []string{"sub", "other", "."} {
+		path := filepath.Join(checkout, dir)
+		requireNoError(t, os.MkdirAll(path, 0755))
+		store.TestGit(path, []string{"init", "--initial-branch=main"})
+		store.TestGit(path, []string{"add", "."})
+		store.TestGit(path, []string{"-c", "user.name=Tests", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "base"})
+	}
+	hide := func(dir string) {
+		path := filepath.Join(checkout, dir, ".git")
+		requireNoError(t, os.RemoveAll(path))
+		requireNoError(t, os.WriteFile(path, []byte("gitdir: ../.git/modules/"+dir+"\n"), 0))
+	}
+	hide("sub")
+	session := RawSessionOn("podman", checkout)
+	session.State = core.SessionStateRunning
+	session.Target = core.TargetLocatorSshPodman{
+		Host:             "builder.test",
+		ContainerID:      container,
+		WorkspaceStorage: core.PodmanWorkspaceLocatorHostPath{Path: "/retained", Helper: []string{}, Resource: "retained"},
+	}
+	config := ResumeCompatibilityConfig()
+	config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
+	config.Targets["podman"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder.test"}}
+
+	read := func(failure *core.CommandOutput, want string) {
+		t.Helper()
+		calls := 0
+		status, err := worktreeTestsController(config, session).SessionGitStatus(id, &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			calls++
+			if calls == 2 && failure != nil {
+				if failure.Status == -1 {
+					return core.CommandOutput{}, context.DeadlineExceeded
+				}
+				return *failure, nil
+			}
+			return localRemoteShell{}.Execute(command)
+		}})
+		requireNoError(t, err)
+		if status.Branch != want || calls != 2 {
+			t.Errorf("failure %+v: %q in %d calls, want %q in two", failure, status.Branch, calls, want)
+		}
+	}
+	for _, failure := range []core.CommandOutput{{Status: -1}, {Status: 2, Stderr: []byte("usage")}, {Stdout: []byte("sub\x00\x00")}, {Stdout: []byte("sub")}} {
+		read(&failure, "unavailable: fatal: error opening 'sub/.git': Permission denied")
+	}
+	hide("other")
+	read(nil, `unavailable: Git cannot read submodules "other", "sub"`)
+}
+
+// Losing the SSH caller must stop the worker and the descendants of its
+// current Git command even while the container exec keeps draining output.
+func TestGitStatusStopsCancelsGitOnStdinEOF(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) string { return store.TestGit(repo, args) }
+	git("init", "--initial-branch=main")
+	file := filepath.Join(repo, "file")
+	requireNoError(t, os.WriteFile(file, []byte("one"), 0644))
+	git("add", "file")
+	git("-c", "user.name=Tests", "-c", "user.email=test@example.invalid", "commit", "-m", "base")
+	git("update-index", "--add", "--cacheinfo", "160000,"+git("rev-parse", "HEAD")+",sub")
+	requireNoError(t, os.Mkdir(filepath.Join(repo, "sub"), 0755))
+	requireNoError(t, os.WriteFile(filepath.Join(repo, "sub", ".git"), []byte("gitdir: ../.git/modules/sub\n"), 0644))
+
+	// The exclusion status compares a modified file of the same size.
+	// The filter holds the FIFO open for its lifetime. EOF proves that
+	// the filter exited even if its parent has not yet reaped it.
+	fifo := filepath.Join(t.TempDir(), "filter")
+	requireNoError(t, unix.Mkfifo(fifo, 0600))
+	reader, err := unix.Open(fifo, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	requireNoError(t, err)
+	defer func() { requireNoError(t, unix.Close(reader)) }()
+	// Prevent an early EOF before Git starts the filter.
+	writer, err := os.OpenFile(fifo, os.O_WRONLY|unix.O_NONBLOCK, 0)
+	requireNoError(t, err)
+	t.Cleanup(func() { _ = writer.Close() })
+	t.Setenv("FILTER_FIFO", fifo)
+	git("config", "filter.block.clean", `exec 3>"$FILTER_FIFO"; printf x >&3; exec sleep 60`)
+	git("config", "filter.block.required", "true")
+	requireNoError(t, os.WriteFile(filepath.Join(repo, ".gitattributes"), []byte("/file filter=block\n"), 0644))
+	requireNoError(t, os.WriteFile(file, []byte("two"), 0644))
+	old := time.Unix(1000000000, 0)
+	requireNoError(t, os.Chtimes(file, old, old))
+
+	child, err := core.SupervisedPipeChildSpawn(exec.Command(core.TestWorkerExecutable(), "worker", "git-status-stops", "--repository", repo))
+	requireNoError(t, err)
+	defer child.Close()
+	// Darwin does not support Go read deadlines on named pipes.
+	readFilter := func(deadline time.Time) int {
+		t.Helper()
+		poll := []unix.PollFd{{Fd: int32(reader), Events: unix.POLLIN}}
+		for {
+			n, err := unix.Poll(poll, int(max(time.Until(deadline).Milliseconds(), 0)))
+			if err == unix.EINTR {
+				continue
+			}
+			requireNoError(t, err)
+			if n == 0 {
+				t.Fatalf("timed out waiting for filter, worker stderr %s", child.Stderr())
+			}
+			var data [1]byte
+			n, err = unix.Read(reader, data[:])
+			requireNoError(t, err)
+			return n
+		}
+	}
+	if readFilter(time.Now().Add(30*time.Second)) != 1 {
+		t.Fatal("filter exited before reporting readiness")
+	}
+	requireNoError(t, writer.Close())
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	requireNoError(t, child.TakeStdin().Close())
+	state, err := child.Wait(ctx)
+	if err != nil || state.Success() {
+		t.Fatalf("worker after EOF: %v, %v, stderr %s", state, err, child.Stderr())
+	}
+	deadline, _ := ctx.Deadline()
+	if readFilter(deadline) != 0 {
+		t.Fatal("expected EOF from the filter")
 	}
 }

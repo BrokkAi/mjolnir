@@ -921,51 +921,6 @@ func retireInactiveEnvironments(ctx context.Context, session *core.SessionRecord
 	return retained, kept, nil
 }
 
-// Configuration evidence that a recorded remote placement was removed.
-// A legacy placement without a machine identity cannot prove removal.
-func PlacementNoLongerConfigured(locator core.TargetLocator, targetTemplateID string, machineID *core.MachineID, config *core.Config) bool {
-	if machineID == nil || machineID.IsLocal() {
-		return false
-	}
-	machine := *machineID
-	if !core.LocatorNeedsConnection(locator) {
-		return false
-	}
-	if _, configured := config.Machines[machine]; configured {
-		return false
-	}
-	// SSH locators retain the host, but not the connection's user or port.
-	// A matching host may be a renamed machine, so do not infer its loss.
-	var host string
-	hasHost := true
-	switch locator := locator.(type) {
-	case core.TargetLocatorSshHostBare:
-		host = locator.Host
-	case core.TargetLocatorSshBare:
-		host = locator.Host
-	case core.TargetLocatorSshPodman:
-		host = locator.Host
-	case core.TargetLocatorSshDocker:
-		host = locator.Host
-	case core.TargetLocatorSshAppleContainer:
-		host = locator.Host
-	case core.TargetLocatorSshNitro:
-		host = locator.Host
-	default:
-		hasHost = false
-	}
-	if !hasHost {
-		_, configured := config.Machines[machine]
-		return !configured
-	}
-	for _, candidate := range config.Machines {
-		if ssh, ok := candidate.(core.MachineSsh); ok && ssh.SSH.Host == host {
-			return false
-		}
-	}
-	return true
-}
-
 // sshTargetEc2Terminated reports whether ssh reached an EC2 instance that is
 // confirmed terminated. Housekeeping rows keep only this SSH destination, whose
 // own key names the instance's operation. Nothing else proves that a host is
@@ -1449,7 +1404,7 @@ func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *
 		}
 	}
 	if c.ec2 == nil {
-		return PlacementNoLongerConfigured(c.target, session.TargetTemplateID, c.machineID, config)
+		return core.PlacementNoLongerConfigured(c.target, c.machineID, config)
 	}
 	var configuredMachine core.Machine
 	if c.machineID != nil {
@@ -1520,7 +1475,7 @@ func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTarge
 
 // Build removal evidence while the caller holds configuration and lifecycle admission.
 func RemovedPlacementLoss(session *core.SessionRecord, config *core.Config) (ConfirmedTargetLoss, bool) {
-	if !PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, config) {
+	if !core.PlacementNoLongerConfigured(session.Target, session.MachineID, config) {
 		return ConfirmedTargetLoss{}, false
 	}
 	if session.Target == nil {
@@ -1697,7 +1652,7 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 	if loss != nil {
 		return TargetLossClassificationLost{Value: loss}, nil
 	}
-	if PlacementNoLongerConfigured(effective.Target, session.TargetTemplateID, effective.MachineID, &controller.Config) {
+	if core.PlacementNoLongerConfigured(effective.Target, effective.MachineID, &controller.Config) {
 		return TargetLossClassificationLost{Value: &evidence}, nil
 	}
 	host := session.TargetTemplateID

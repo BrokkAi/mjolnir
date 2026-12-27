@@ -338,14 +338,14 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 	}
 	if refusal := map[string]string{
 		"parked-broken":    "no space left on device",
-		"parked-stale":     "refresh the upgrade preview",
+		"parked-stale":     "Refresh the upgrade preview",
 		"parked-stalled":   handoff,
 		"parked-fenced":    handoff,
 		"parked-launching": handoff,
 		"parked-moving":    "a Move still owns this environment",
 
-		"parked-settings-replaced":  "container or settings changed since confirmation",
-		"parked-settings-removed":   "review settings again",
+		"parked-settings-replaced":  "The container or its settings changed since you confirmed them",
+		"parked-settings-removed":   "Review the settings again",
 		"parked-settings-gone":      "does not exist or is not a directory",
 		"parked-settings-oversized": "exceeds this host's reported CPU or memory limit",
 		"parked-settings-moving":    "a Move still owns this environment",
@@ -354,6 +354,12 @@ func checkParkedContainerUpgrade(t *testing.T, mode string) {
 			t.Fatalf("the upgrade answered %v, want %q", err, refusal)
 		} else if isUpgradeHandoffRefusal(err) != (refusal == handoff) {
 			t.Fatalf("the upgrade answered %v, a handoff refusal: %v", err, refusal != handoff)
+		} else if slices.Contains([]string{"parked-stale", "parked-settings-replaced", "parked-settings-removed"}, mode) {
+			// A confirmation that no longer matches is a refusal the person can
+			// act on: refresh the preview or review the settings again.
+			if refusal, refused := core.RefusalOf(err); !refused || !refusal.IsFinal() || refusal.Kind() != core.RefusalKindPrecondition {
+				t.Fatalf("the upgrade answered %v, want a final precondition refusal", err)
+			}
 		}
 		if mode == "parked-stalled" {
 			engineStopped()

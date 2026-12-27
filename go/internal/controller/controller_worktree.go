@@ -16,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -315,7 +314,7 @@ func (c *Controller) classifyProjectDirectory(targetID string, directory string,
 	switch template := target.(type) {
 	case core.TargetTemplateLocalBare:
 		info, err := os.Stat(directory)
-		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		if err != nil && !core.PathAbsent(err) {
 			return "", err
 		}
 		if err != nil || !info.IsDir() {
@@ -3411,22 +3410,10 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 	}
 	published := false
 	seedFromSource := true
-	if expectedObjectFormat, snapshot := cloneSeedModeSnapshotObjectFormat(mode); snapshot {
-		seedFromSource, err = targets.PathExistsOnManagedTarget(executor, checkout.Target, checkout.SourceRepository)
+	if objectFormat, snapshot := cloneSeedModeSnapshotObjectFormat(mode); snapshot {
+		seedFromSource, err = snapshotCloneSeedsFromSource(executor, checkout.Target, checkout.SourceRepository, objectFormat)
 		if err != nil {
 			return nil, err
-		}
-		if seedFromSource {
-			formatCommand := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				checkout.SourceRepository,
-				[]string{"rev-parse", "--show-object-format"},
-				"check source repository object format before seeding clone",
-			)
-			output, err := executor.Execute(&formatCommand)
-			seedFromSource = err == nil && output.Status == 0 &&
-				strings.TrimSpace(lossyText(output.Stdout)) == expectedObjectFormat
 		}
 	}
 	create := func() ([]string, error) {
@@ -3611,6 +3598,29 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 	return notices, nil
 }
 
+// snapshotCloneSeedsFromSource is whether the clone that restores a snapshot
+// of objectFormat is seeded from source, the project's checkout on target, and
+// so takes the checkout's local Git preferences (cloneLocalPreferences). The
+// resume preflight asks it too, to check the origin under the rules the
+// restore will apply. A checkout that is missing, of another object format or
+// that Git cannot read does not seed: the clone then comes from origin.
+func snapshotCloneSeedsFromSource(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string, objectFormat string) (bool, error) {
+	exists, err := targets.PathExistsOnManagedTarget(executor, target, source)
+	if err != nil || !exists {
+		return false, err
+	}
+	formatCommand := managedGitCommand(
+		core.SshTrafficClassControl,
+		target,
+		source,
+		[]string{"rev-parse", "--show-object-format"},
+		"check source repository object format before seeding clone",
+	)
+	output, err := executor.Execute(&formatCommand)
+	return err == nil && output.Status == 0 &&
+		strings.TrimSpace(lossyText(output.Stdout)) == objectFormat, nil
+}
+
 // configuredOriginURL is the URL `repository` fetches origin from, as
 // configured rather than rewritten. A clone copies the source's local `url.*`
 // rewrites, which then give it the same fetch and push destinations, and a
@@ -3787,42 +3797,63 @@ func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWo
 	return nil
 }
 
-func copyCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
+// gitConfigEntry is one value of a Git configuration variable. key is spelled
+// as `git config --list` prints it: section and variable in lower case.
+type gitConfigEntry struct {
+	key   string
+	value string
+}
+
+// cloneLocalPreferences lists, in order, the entries of source's own
+// configuration file that a clone seeded from it copies (cloneLocalPreference).
+func cloneLocalPreferences(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string) ([]gitConfigEntry, error) {
 	listCommand := managedGitCommand(
 		core.SshTrafficClassControl,
-		checkout.Target,
-		checkout.SourceRepository,
+		target,
+		source,
 		[]string{"config", "--local", "--null", "--list"},
 		"read source Git preferences",
 	)
 	config, err := executor.Execute(&listCommand)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if config.Status != 0 {
-		return fmt.Errorf("read source Git preferences failed with status %d", config.Status)
+		return nil, fmt.Errorf("read source Git preferences failed with status %d", config.Status)
 	}
+	var entries []gitConfigEntry
 	for _, entry := range splitNonEmptyNUL(config.Stdout) {
 		split := slices.Index(entry, '\n')
 		if split < 0 {
-			return errors.New("source Git configuration contains a malformed entry")
+			return nil, errors.New("source Git configuration contains a malformed entry")
 		}
 		key, err := stringFromUTF8(entry[:split])
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if !cloneLocalPreference(key) {
 			continue
 		}
 		value, err := stringFromUTF8(entry[split+1:])
 		if err != nil {
-			return err
+			return nil, err
 		}
+		entries = append(entries, gitConfigEntry{key: key, value: value})
+	}
+	return entries, nil
+}
+
+func copyCloneLocalGitPreferences(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string) error {
+	entries, err := cloneLocalPreferences(executor, checkout.Target, checkout.SourceRepository)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
 		add := managedGitCommand(
 			core.SshTrafficClassControl,
 			checkout.Target,
 			staging,
-			[]string{"config", "--local", "--add", key, value},
+			[]string{"config", "--local", "--add", entry.key, entry.value},
 			"preserve Git identity and local preferences",
 		)
 		if _, err := targets.ExecuteChecked(executor, add); err != nil {

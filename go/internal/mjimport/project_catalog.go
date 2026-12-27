@@ -750,6 +750,19 @@ func (c *Catalog) Request(retry bool) {
 	}
 }
 
+// ShownProject is a saved project as the API shows it: its remote URLs carry
+// no credentials and use their display spelling.
+func ShownProject(bundleID string, project core.ProjectBundleSnapshot) core.SavedProject {
+	sources := make(map[string]core.NetworkGitSource, len(project.NetworkSources))
+	for key, source := range project.NetworkSources {
+		source.FetchURL = core.DisplayNetworkURL(source.FetchURL)
+		source.PushURLs = core.DisplayNetworkURLs(source.PushURLs)
+		sources[key] = source
+	}
+	project.NetworkSources = sources
+	return core.SavedProject{BundleID: bundleID, Name: project.Name(), Project: project}
+}
+
 // View is the stored catalog with network URLs made displayable, and the
 // current refresh status.
 func (c *Catalog) View() (core.ProjectCatalogView, error) {
@@ -758,12 +771,7 @@ func (c *Catalog) View() (core.ProjectCatalogView, error) {
 		return core.ProjectCatalogView{}, err
 	}
 	for index := range view.Projects {
-		sources := view.Projects[index].Project.NetworkSources
-		for key, source := range sources {
-			source.FetchURL = core.DisplayNetworkURL(source.FetchURL)
-			source.PushURLs = core.DisplayNetworkURLs(source.PushURLs)
-			sources[key] = source
-		}
+		view.Projects[index] = ShownProject(view.Projects[index].BundleID, view.Projects[index].Project)
 	}
 	c.mu.Lock()
 	view.Status = core.ProjectCatalogStatus{State: c.status.State, Errors: slices.Clone(c.status.Errors)}

@@ -383,6 +383,13 @@ type dashboardIoUpdateContainerSettingsReloaded struct {
 	sessionID string
 }
 
+// dashboardIoUpdateContainerHistory is the stored metadata the container
+// editor read when it opened, for the editor that waits for loadID.
+type dashboardIoUpdateContainerHistory struct {
+	read   storedMetadataRead
+	loadID uint64
+}
+
 // dashboardIoUpdateQuotaRefreshRequested is the daemon's answer to a
 // Refresh: it accepted the request, refused it, or could not be reached
 // (daemonAnswered).
@@ -849,6 +856,7 @@ func (dashboardIoUpdateMountHistory) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateTargetTest) isDashboardIoUpdate()                    {}
 func (dashboardIoUpdateConfigRename) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateContainerSettingsReloaded) isDashboardIoUpdate()     {}
+func (dashboardIoUpdateContainerHistory) isDashboardIoUpdate()              {}
 func (dashboardIoUpdateQuotaRefreshRequested) isDashboardIoUpdate()         {}
 func (dashboardIoUpdateCapacityRefreshRequested) isDashboardIoUpdate()      {}
 func (dashboardIoUpdateQuotaProbeRequested) isDashboardIoUpdate()           {}
@@ -1219,7 +1227,10 @@ func (c *dashboardContext) sessionNoticeName(sessionID string) string {
 // ended, changes nothing. Snapshots are applied in the order they arrive:
 // only the daemon knows the order in which it took them, and the read does
 // not say, so two overlapping reads can leave the older snapshot until the
-// next read.
+// next read. A failed read can leave the copy stale until a later read
+// succeeds; the container editor, whose save replaces a host's history,
+// therefore takes its suggestions from a read of its own instead of this
+// copy (dashboardIoUpdateContainerHistory).
 func (c *dashboardContext) applyStoredMetadataRead(read storedMetadataRead) {
 	if read.err != nil {
 		return
@@ -1638,8 +1649,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		case update.upgradePreview != nil:
 			c.dashboard.ContainerSettingsNeedRecreation(update.saveID, *update.upgradePreview)
 		default:
-			// The editor waits for the read: saving again from it before
-			// then would send the history it opened with back to the store.
+			// The editor waits for the read, so a wizard opened once it
+			// closes copies the history the save left. The editor itself
+			// reads its own when it opens (dashboardIoUpdateContainerHistory).
 			saveID, sessionID := update.saveID, update.sessionID
 			c.spawnStoredMetadataRead("reload stored metadata after saving container settings", func(read storedMetadataRead) dashboardIoUpdate {
 				return dashboardIoUpdateContainerSettingsReloaded{read: read, saveID: saveID, sessionID: sessionID}
@@ -1714,6 +1726,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			"Container settings saved for %s; applies when it is next recreated.",
 			c.sessionNoticeName(update.sessionID),
 		))
+	case dashboardIoUpdateContainerHistory:
+		// Only the editor that asked takes the answer, and the copy stays
+		// as it is: the answer may come after the editor closed and a
+		// newer read or discovery updated the copy.
+		c.dashboard.ContainerHistoryLoaded(update.loadID, update.read.metadata.mountHistory, update.read.err)
 	case dashboardIoUpdateGitIdentityChecked:
 		c.dashboard.ApplyGitIdentityCheck(update.identity, update.err)
 	case dashboardIoUpdateGitIdentitySaved:

@@ -190,6 +190,10 @@ type ExportRuntime interface {
 	// The in-memory record for a session, or `None` when the daemon holds
 	// none.
 	SessionRecord(sessionID string) (core.SessionRecord, bool)
+	// CheckoutRecord is SessionRecord with whether the session has a live
+	// checkout (core.SessionRecord.HasLiveCheckout), decided under the
+	// configuration held in the same snapshot.
+	CheckoutRecord(sessionID string) (record core.SessionRecord, live, found bool)
 	// CandidatePlacement is what a candidate check for host reads, in one
 	// snapshot.
 	CandidatePlacement(host server.CandidateHost) (CandidatePlacing, error)
@@ -3463,7 +3467,7 @@ func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string, co
 // liveTargetFacts is what requireLiveTarget reads: ExportRuntime's, and the
 // runtime's own for the session terminal.
 type liveTargetFacts interface {
-	SessionRecord(sessionID string) (core.SessionRecord, bool)
+	CheckoutRecord(sessionID string) (record core.SessionRecord, live, found bool)
 	StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error)
 	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool)
 }
@@ -3476,18 +3480,19 @@ type liveTargetFacts interface {
 // copy covers (controller.Controller.StoppedCheckoutKept) is told where that
 // checkout is, since Resume runs the same refused cleanup first.
 func requireLiveTarget(ctx context.Context, exports liveTargetFacts, sessionID string) error {
-	record, found := exports.SessionRecord(sessionID)
+	record, live, found := exports.CheckoutRecord(sessionID)
 	if !found {
 		return core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	return liveTargetRefusal(ctx, exports, &record)
+	return liveTargetRefusal(ctx, exports, &record, live)
 }
 
 // liveTargetRefusal is requireLiveTarget's decision on a record the caller
-// already read, so a caller that goes on to use the same snapshot decides
+// already read, and live is HasLiveCheckout of it under the configuration of
+// the same snapshot, so a caller that goes on to use that snapshot decides
 // and acts on one record. The other facts only choose the refusal's words.
-func liveTargetRefusal(ctx context.Context, exports liveTargetFacts, record *core.SessionRecord) error {
-	if record.HasLiveCheckout() {
+func liveTargetRefusal(ctx context.Context, exports liveTargetFacts, record *core.SessionRecord, live bool) error {
+	if live {
 		return nil
 	}
 	if record.State == core.SessionStateStopped && record.Target != nil {
@@ -5216,42 +5221,16 @@ func storedViewerWork[T any](ctx context.Context, label string, work func() (T, 
 	return server.InnerOk[T, string](value), nil
 }
 
-func savedProject(ctx context.Context, created *controller.QuickBundleCreation) (core.SavedProject, error) {
-	bundleID := created.BundleID
-	bundle, found := created.Config.Bundles[bundleID]
-	if !found {
-		return core.SavedProject{}, errors.New("created project is missing")
+// bundleFailure is what a browser learns of a failed bundle creation: a
+// refusal it can act on, or that the controller failed. The source
+// interpreter decides which; the detail of a controller failure stays here.
+func bundleFailure(err error) server.BundleFailure {
+	if refusal, ok := core.RefusalOf(err); ok {
+		slog.Debug("phone bundle creation was refused", "error", err.Error())
+		return server.BundleFailureRefused{Refusal: refusal}
 	}
-	snapshotted, err := core.SpawnBlockingIn(ctx, func() async.Result[core.ProjectBundleSnapshot] {
-		project, err := mjimport.Snapshot(&bundle, core.CancellableProcessExecutorWithTimeout(15*time.Second), false)
-		return async.Result[core.ProjectBundleSnapshot]{Value: project, Err: err}
-	}).Join(ctx)
-	if err != nil {
-		return core.SavedProject{}, err
-	}
-	if snapshotted.Err != nil {
-		return core.SavedProject{}, snapshotted.Err
-	}
-	project := snapshotted.Value
-	return core.SavedProject{BundleID: bundleID, Name: project.Name(), Project: project}, nil
-}
-
-func bundleFailure(errorArg controller.QuickBundleFailure) server.BundleFailure {
-	switch failure := errorArg.(type) {
-	case controller.QuickBundleFailureInvalidSource:
-		slog.Debug("phone bundle source was invalid", "error", failure.Value.Error())
-		if refusal, ok := core.RefusalOf(failure.Value); ok {
-			return server.BundleFailureRefused{Refusal: refusal}
-		}
-		return server.BundleFailureInvalidSource{}
-	case controller.QuickBundleFailurePersistence:
-		slog.Warn("phone bundle creation failed", "error", failure.Value.Error())
-		if refusal, ok := core.RefusalOf(failure.Value); ok {
-			return server.BundleFailureRefused{Refusal: refusal}
-		}
-		return server.BundleFailureController{}
-	}
-	panic(fmt.Sprintf("unknown quick bundle failure %T", errorArg))
+	slog.Warn("phone bundle creation failed", "error", err.Error())
+	return server.BundleFailureController{}
 }
 
 // Rust: `SubagentBackend::live_checkpoint_published_at`.
@@ -5385,20 +5364,12 @@ func (a *ApiBackend) CreateBundle(ctx context.Context, source string, exactSourc
 		defer slot.Release()
 		created, err := exports.CreateViewerBundle(detached, source, exactSources, discovered)
 		if err != nil {
-			var failure controller.QuickBundleFailure
-			if !errors.As(err, &failure) {
-				failure = controller.QuickBundleFailurePersistence{Value: err}
-			}
-			return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(failure))
+			return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](bundleFailure(err))
 		}
 		var project *core.SavedProject
 		if includeProject {
-			saved, err := savedProject(detached, &created)
-			if err != nil {
-				slog.Warn("created bundle snapshot failed", "error", err)
-				return server.InnerErr[server.CreateBundleResponse, server.BundleFailure](server.BundleFailureController{})
-			}
-			project = &saved
+			shown := mjimport.ShownProject(created.BundleID, created.Project)
+			project = &shown
 		}
 		return server.InnerOk[server.CreateBundleResponse, server.BundleFailure](server.CreateBundleResponse{BundleID: created.BundleID, Project: project, Notices: created.Notices})
 	}).Join(ctx)
@@ -5445,19 +5416,14 @@ func (a *ApiBackend) createProject(ctx context.Context, configured controller.Co
 	if err != nil || created.Directory != nil {
 		return created, err
 	}
-	project, err := func() (core.SavedProject, error) {
-		// As a URL, because a folder on this computer can have the same
-		// relative path as `owner/name`.
-		bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
-		if err != nil {
-			return core.SavedProject{}, err
-		}
-		return savedProject(ctx, &bundle)
-	}()
+	// As a URL, because a folder on this computer can have the same
+	// relative path as `owner/name`.
+	bundle, err := a.exports.CreateViewerBundle(ctx, "https://github.com/"+created.Repository, nil, true)
 	if err != nil {
 		return core.CreatedProject{}, core.RefusalPreconditionf("%s is on GitHub, but it could not be saved as a project: %s", created.Repository, err).
 			WithCode(core.GithubRepositoryExistsCode).Wrap(err)
 	}
+	project := mjimport.ShownProject(bundle.BundleID, bundle.Project)
 	created.Project = &project
 	return created, nil
 }
@@ -5581,6 +5547,11 @@ func (a *ApiBackend) PreflightResume(ctx context.Context, sessionID string, prof
 		EnvironmentOwners: publication.EnvironmentOwners,
 	}
 	resume, err := cancellableBlocking(ctx, slot, func(cancelled *atomic.Bool) resumePreflightResult {
+		// A held container upgrade leaves only Destroy; say so before any
+		// host is probed, as Resume itself does.
+		if err := refuseHeldContainerUpgrade(sessionID); err != nil {
+			return resumePreflightFailure(sessionID, err)
+		}
 		return runResumePreflight(config, state, sessionID, profileID, targetID, cancelled)
 	})
 	if err != nil {
@@ -6715,11 +6686,11 @@ func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string, direct b
 }
 
 func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.ExportPatch, error) {
-	record, found := a.exports.SessionRecord(sessionID)
+	record, live, found := a.exports.CheckoutRecord(sessionID)
 	if !found {
 		return server.ExportPatch{}, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	if record.HasLiveCheckout() {
+	if live {
 		layout, err := exportLayout(ctx, sessionID)
 		if err != nil {
 			return server.ExportPatch{}, err
@@ -6949,14 +6920,14 @@ func (a *ApiBackend) Bundle(ctx context.Context, sessionID string, direct bool) 
 }
 
 func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.BundleExport, error) {
-	record, found := a.exports.SessionRecord(sessionID)
+	record, live, found := a.exports.CheckoutRecord(sessionID)
 	if !found {
 		return server.BundleExport{}, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
 	// A session with no checkout has only its stored checkpoint, which
 	// is rebuilt into a scratch checkout and bundled from there, unless its
 	// target may hold work the checkpoint lacks (CheckpointForExport refuses).
-	if !record.HasLiveCheckout() {
+	if !live {
 		checkpointed, _, err := a.exports.CheckpointForExport(ctx, record)
 		if err != nil {
 			return server.BundleExport{}, server.ExportErrorFailed{Err: err}

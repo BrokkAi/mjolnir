@@ -102,8 +102,16 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 			t.Fatalf("unchanged: %#v, commands=%d", result, e.calls)
 		}
 	}
+	// Resume refuses a turned-off target before it looks at the session's
+	// environment, so the preflight says so without probing it (#3265).
+	turnedOff := config
+	turnedOff.DisabledTargets = map[string]struct{}{session.TargetTemplateID: {}}
+	result := runResumePreflightWithExecutor(turnedOff, state, id, nil, session.TargetTemplateID, e)
+	if off, ok := result.Value.(server.PreflightResumeUnavailable); !ok || e.calls != 0 || !strings.Contains(off.Words.English(), "is turned off") {
+		t.Fatalf("turned off: %#v, commands=%d", result, e.calls)
+	}
 	other := "other"
-	result := runResumePreflightWithExecutor(config, state, id, &other, session.TargetTemplateID, e)
+	result = runResumePreflightWithExecutor(config, state, id, &other, session.TargetTemplateID, e)
 	unavailable, ok := result.Value.(server.PreflightResumeUnavailable)
 	if !ok || e.calls == 0 {
 		t.Fatalf("changed: %#v, commands=%d", result, e.calls)

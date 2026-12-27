@@ -143,6 +143,86 @@ func (i *SessionRestartIntent) IsCommittedContainerUpgrade() bool {
 	return i != nil && i.ContainerUpgrade != nil && i.Phase == SessionRestartPhaseRecreatingContainer
 }
 
+// upgradeTeardownBegun is the rule HeldContainerUpgrade applies. The session's
+// recorded container upgrade is held when a teardown began under it: the
+// session failed, or a Destroy that the upgrade's commit made permanent is
+// still closing it. BeginSessionDestroy retires the owned environment in the
+// same transaction, so an environment that is missing, not owned by the
+// session or not active shows the teardown began. The broad test is valid
+// only here, inside a session that failed under a recorded upgrade; it is not
+// a statement about when any session can resume.
+func upgradeTeardownBegun(state core.SessionState, closeKind *core.CloseKind, intent *SessionRestartIntent, sessionID string, environmentOwner *string, environmentPhase string) bool {
+	if intent == nil || intent.ContainerUpgrade == nil {
+		return false
+	}
+	closing := state == core.SessionStateDestroying && intent.IsCommittedContainerUpgrade() &&
+		closeKind != nil && *closeKind == core.CloseKindClose
+	if state != core.SessionStateError && !closing {
+		return false
+	}
+	return environmentOwner == nil || *environmentOwner != sessionID || environmentPhase != string(EnvironmentPhaseActive)
+}
+
+// HeldContainerUpgrade reports whether a teardown began under the session's
+// recorded container upgrade, so the upgrade must not run again and only
+// Destroy can go on. Startup recovery, a person's retry, and every other action
+// on the session ask this one owner.
+func HeldContainerUpgrade(sessionID string) (bool, error) {
+	_, held, err := ContainerUpgradeHold(sessionID)
+	return held, err
+}
+
+// ContainerUpgradeHold is the session's restart intent and whether it is a
+// held container upgrade, read from one snapshot. It reads only the intent,
+// the session's state and close kind, and its environment, so a caller may
+// hold the daemon's owner lock. The intent is nil when the session has none.
+func ContainerUpgradeHold(sessionID string) (intent *SessionRestartIntent, held bool, err error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return nil, false, err
+	}
+	defer connection.Close()
+	snapshot, err := connection.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer snapshot.Rollback()
+	intent, err = loadSessionRestartWith(snapshot, sessionID)
+	if err != nil || intent == nil || intent.ContainerUpgrade == nil {
+		return intent, false, err
+	}
+	var storedState string
+	var storedKind *string
+	if err := snapshot.QueryRow("SELECT state, close_kind FROM sessions WHERE session_id=?1", sessionID).Scan(&storedState, &storedKind); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return intent, false, nil
+		}
+		return nil, false, err
+	}
+	state, ok := core.SessionStateFromStored(storedState)
+	if !ok {
+		return nil, false, fmt.Errorf("session %s has an unknown state %q", sessionID, storedState)
+	}
+	var closeKind *core.CloseKind
+	// An unknown close kind counts as none, as LoadState reads it.
+	if storedKind != nil {
+		if kind, ok := core.CloseKindFromStored(*storedKind); ok {
+			closeKind = &kind
+		}
+	}
+	var owner, phase string
+	var environmentOwner *string
+	err = snapshot.QueryRow(`SELECT e.owner_session_id, e.phase FROM environment_bindings b
+         JOIN environments e ON e.environment_id = b.environment_id WHERE b.session_id = ?1`, sessionID).Scan(&owner, &phase)
+	switch {
+	case err == nil:
+		environmentOwner = &owner
+	case !errors.Is(err, sql.ErrNoRows):
+		return nil, false, err
+	}
+	return intent, upgradeTeardownBegun(state, closeKind, intent, sessionID, environmentOwner, phase), nil
+}
+
 // BeginSessionRestart creates one intent, or returns the unfinished intent
 // the session already owns.
 func BeginSessionRestart(sessionID, operationID string, cancelled *atomic.Bool, containerRecreationAcknowledged bool) (SessionRestartIntent, error) {

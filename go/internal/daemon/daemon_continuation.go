@@ -23,6 +23,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/transcript"
 )
 
 // Preserve the ten-minute ceiling previously shared with automatic checkpoints.
@@ -722,8 +723,24 @@ type continuationJob struct {
 
 // seedResult is what an authorization seed task reports.
 type seedResult struct {
-	session string
-	err     error
+	session  string
+	frontier seedFrontier
+	err      error
+}
+
+// seedFrontier is the transcript a seed read: the materialized frontier
+// the store's evidence was checked against. The evidence depends on nothing
+// else, so a worker that reconnects without new events is refused again.
+type seedFrontier struct {
+	ordinal uint64
+	digest  string
+}
+
+func seedFrontierOf(view *client.ManagedSessionView) seedFrontier {
+	return seedFrontier{
+		ordinal: view.Snapshot.Materialized.AppliedEventOrdinal,
+		digest:  view.Snapshot.Materialized.AppliedEventDigest,
+	}
 }
 
 // continuationService is the state the service's loop owns. Only the loop's
@@ -745,10 +762,16 @@ type continuationService struct {
 	jobs              *async.JoinSet[continuationJob]
 	seedJobs          *async.JoinSet[seedResult]
 	seedAfter         map[string]time.Time
-	assessed          map[string]uint64
-	rechecks          map[string]struct{}
-	actionRecheck     map[string]time.Time
-	generation        uint64
+	// seedInFlight holds the task of each session's running seed. Every
+	// task reports to handleSeedResult, which removes it.
+	seedInFlight map[string]uint64
+	// seedRefused holds the transcript whose evidence refused the last seed:
+	// no seed runs again until the session's transcript moves on.
+	seedRefused   map[string]seedFrontier
+	assessed      map[string]uint64
+	rechecks      map[string]struct{}
+	actionRecheck map[string]time.Time
+	generation    uint64
 	// preferRecheck alternates which of an update and a recheck goes first
 	// when both are ready, as tokio's randomised select does not starve either.
 	preferRecheck bool
@@ -772,6 +795,8 @@ func spawnWithGate(environment environment, input sessionruntime.SessionManagerU
 			jobs:              async.NewJoinSet[continuationJob](),
 			seedJobs:          async.NewJoinSet[seedResult](),
 			seedAfter:         map[string]time.Time{},
+			seedInFlight:      map[string]uint64{},
+			seedRefused:       map[string]seedFrontier{},
 			assessed:          map[string]uint64{},
 			rechecks:          map[string]struct{}{},
 			actionRecheck:     map[string]time.Time{},
@@ -919,11 +944,13 @@ func (s *continuationService) handleUpdate(update sessionruntime.SessionManagerU
 			}
 		})
 	}
-	if snapshot := view.Snapshot; snapshot != nil && unified(snapshot) && snapshot.Operational.Get().AssessmentContext == nil &&
-		view.Connected && s.seedDue(id) {
+	if snapshot := view.Snapshot; snapshot != nil && snapshot.Operational.Get().AssessmentContext != nil {
+		delete(s.seedRefused, id)
+	} else if snapshot != nil && unified(snapshot) && view.Connected && s.seedDue(id, &view) {
 		if seedWork, err := s.gate.EnterUnlessDraining("seed Jev authorization"); err == nil {
 			s.seedAfter[id] = time.Now().Add(60 * time.Second)
-			s.startSeed(id, snapshot, seedWork)
+			delete(s.seedRefused, id)
+			s.seedInFlight[id] = s.startSeed(id, &view, seedWork)
 		}
 	}
 	var completed *string
@@ -1061,23 +1088,36 @@ func env2(env *environment) *environment {
 	return &copied
 }
 
-// seedDue is `seed_after.get(&id).is_none_or(|at| *at <= Instant::now())`.
-func (s *continuationService) seedDue(id string) bool {
+// seedDue says whether a seed may start for the session's view, which has
+// a snapshot: none is running, the transcript is not one whose evidence
+// was refused, and the retry delay since the last start has passed. The
+// delay holds even when the transcript moves, as it does on every event of
+// a running turn.
+func (s *continuationService) seedDue(id string, view *client.ManagedSessionView) bool {
+	if _, running := s.seedInFlight[id]; running {
+		return false
+	}
+	if refused, found := s.seedRefused[id]; found && refused == seedFrontierOf(view) {
+		return false
+	}
 	at, found := s.seedAfter[id]
 	return !found || !at.After(time.Now())
 }
 
 // startSeed seeds the session's authorization context from the evidence the
-// store retained, on a task of its own that holds seedWork until it ends.
-func (s *continuationService) startSeed(id string, snapshot *core.ManagedSessionSnapshot, seedWork *core.UpgradeWork) {
+// store retained, on a task of its own that holds seedWork until it ends,
+// and returns the task's ID.
+func (s *continuationService) startSeed(id string, view *client.ManagedSessionView, seedWork *core.UpgradeWork) uint64 {
 	control := s.environment.control
 	session := id
+	snapshot := view.Snapshot
+	frontier := seedFrontierOf(view)
 	operational := snapshot.Operational.Get()
 	expected := core.RelayCursor{Ordinal: operational.LatestOrdinal, Digest: operational.LatestDigest}
 	sessionID := snapshot.Materialized.SessionID
 	appliedOrdinal := snapshot.Materialized.AppliedEventOrdinal
 	appliedDigest := snapshot.Materialized.AppliedEventDigest
-	s.seedJobs.Spawn(s.ctx, func(ctx context.Context) seedResult {
+	return s.seedJobs.Spawn(s.ctx, func(ctx context.Context) seedResult {
 		defer seedWork.Release()
 		err := func() error {
 			evidence, err := seedEvidence(ctx, sessionID, appliedOrdinal, appliedDigest)
@@ -1099,12 +1139,24 @@ func (s *continuationService) startSeed(id string, snapshot *core.ManagedSession
 			}
 			return handle.SyncNow(ctx)
 		}()
-		return seedResult{session: session, err: err}
-	})
+		return seedResult{session: session, frontier: frontier, err: err}
+	}).ID()
 }
 
 func (s *continuationService) handleSeedResult(result async.JoinResult[seedResult]) {
+	// A panicked or aborted task reports no session, so find it by task.
+	maps.DeleteFunc(s.seedInFlight, func(_ string, task uint64) bool { return task == result.ID })
+	var refusal *transcript.EvidenceRefusal
 	switch {
+	case result.Err == nil && errors.As(result.Value.err, &refusal):
+		id := result.Value.session
+		// Record the refusal only for the transcript the session still
+		// shows and while it still needs a seed.
+		if view, found := s.latest[id]; found && view.Snapshot != nil &&
+			view.Snapshot.Operational.Get().AssessmentContext == nil && seedFrontierOf(&view) == result.Value.frontier {
+			s.seedRefused[id] = result.Value.frontier
+		}
+		slog.Warn("Jev authorization seed refused until the transcript changes", "session_id", id, "error", result.Value.err.Error())
 	case result.Err == nil && result.Value.err != nil:
 		slog.Warn("Jev authorization seed unavailable", "session_id", result.Value.session, "error", result.Value.err.Error())
 	case result.Err != nil && !errors.Is(result.Err, async.ErrAborted):
@@ -1408,7 +1460,7 @@ func (s *continuationService) handleTick() {
 	}
 	for _, id := range sortedKeys(s.latest) {
 		view := s.latest[id]
-		seedDue := view.Snapshot != nil && view.Snapshot.Operational.Get().AssessmentContext == nil && s.seedDue(id)
+		seedDue := view.Snapshot != nil && view.Snapshot.Operational.Get().AssessmentContext == nil && s.seedDue(id, &view)
 		_, busy := s.pending[id]
 		if view.Snapshot != nil && unified(view.Snapshot) && (schedulingEligible(env, id, &view) || seedDue) && !busy {
 			if at, found := s.actionRecheck[id]; !found || !at.After(time.Now()) {
@@ -1430,6 +1482,7 @@ func (s *continuationService) handleTick() {
 	maps.DeleteFunc(s.assessed, func(id string, _ uint64) bool { return !keepLive(id) })
 	maps.DeleteFunc(s.actionRecheck, func(id string, _ time.Time) bool { return !keepLive(id) })
 	maps.DeleteFunc(s.seedAfter, func(id string, _ time.Time) bool { return !keepLive(id) })
+	maps.DeleteFunc(s.seedRefused, func(id string, _ seedFrontier) bool { return !keepLive(id) })
 }
 
 // dueRecovery resumes or clears a recorded quota recovery whose time has

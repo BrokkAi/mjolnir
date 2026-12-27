@@ -157,7 +157,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if !((source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) ||
 		source.State == core.SessionStateParked ||
 		retry) {
-		return none, fmt.Errorf("only active sessions can move; run `mj resume` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session", source.ID)
+		return none, core.RefusalPreconditionf("Only active sessions can move. Run `mj resume` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session.", source.ID)
 	}
 	if selection.ProfileID == nil {
 		profile := source.LastProfile

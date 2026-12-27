@@ -393,3 +393,105 @@ func localGitCheckpointArchive(t *testing.T, sessionID string) core.CheckpointMe
 	input := controller.CheckpointArchiveInput(sessionID, 1, []checkpoint.RepositorySnapshot{repository}, []core.NativeArtifact{})
 	return controller.WriteCheckpointArchiveInput(t.TempDir(), sessionID, input)
 }
+
+// A failed session whose machine was removed from the configuration keeps
+// its locator for Resume, and the host name it records may now belong to
+// another machine. Patch and bundle exports read its checkpoint, and git
+// status, the working context, diffs, file reads, context-file reads, branch
+// pushes and the session terminal's shell are refused, none of them running
+// a command on that host. Whether the machine is configured is read when a
+// request asks, not stored, so adding the machine back makes the same
+// session's checkout readable again (#3152).
+func TestAFailedSessionReadsNoCheckoutWhileItsMachineIsRemovedFromConfiguration(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	log := filepath.Join(t.TempDir(), "commands")
+	t.Setenv("MJ_TEST_STOPPED_LOCATOR_LOG", log)
+	installWindowsOrderingSSH(t, t.TempDir(), `#!/bin/sh
+for last; do :; done
+printf '%s\n' "$last" >> "$MJ_TEST_STOPPED_LOCATOR_LOG"
+case "$last" in *MJOLNIR-SSH-SESSION-STARTED*) echo MJOLNIR-SSH-SESSION-STARTED ;; esac
+`)
+	workspace, err := store.CreateWorkspace("removed machine")
+	liveMust(t, err)
+	id := strings.Repeat("f", 32)
+	checkout := "/home/dev/checkout"
+	machine, err := core.NewMachineID("builder")
+	liveMust(t, err)
+	connection := core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix}
+	template := core.TargetTemplateSshBare{SSH: connection, Permissions: core.PermissionModeYolo, WorkspacePrefix: ".local/share/hel/workspaces"}
+	profile := filepath.Join(t.TempDir(), "profile")
+	configure := func(configured bool) {
+		config := core.DefaultConfig()
+		config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, profile)
+		// Removing a machine removes the runtimes on it.
+		if configured {
+			config.Machines[machine] = core.MachineSsh{SSH: connection, WorkspacePrefix: ".local/share/hel/workspaces"}
+			config.Targets["host"] = template
+		}
+		liveMust(t, config.Save())
+	}
+	settings := core.TargetRuntimeSettingsFromTemplate(template)
+	session := store.CheckpointTestSession(id)
+	session.WorkspaceID = workspace.ID
+	session.State = core.SessionStateError
+	session.SetLastFailure("", "the worker stopped answering")
+	session.TargetTemplateID = "host"
+	session.MachineID = &machine
+	session.TargetRuntime = &settings
+	session.Target = core.TargetLocatorSshBare{Host: "host.test", Workspace: ".local/share/hel/workspaces/" + id}
+	session.NoGithubCredentials = true
+	session.ProjectDirectory = &checkout
+	session.Project = &core.ProjectBundleSnapshot{
+		Bundle:           store.LocalBundle(checkout),
+		Identities:       map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityLocal{Root: checkout}},
+		PlainDirectories: []string{},
+	}
+	archive := localGitCheckpointArchive(t, id)
+	session.Checkpoint = &archive
+	liveMust(t, store.SaveSession(&session))
+	ctx := t.Context()
+	serve := func() ApiBackend {
+		return NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, delegationExports{testRuntimeStateLoadingTheStore(t)})
+	}
+
+	configure(false)
+	liveMust(t, os.WriteFile(log, nil, 0o600))
+	backend := serve()
+	patch, err := backend.exportPatch(ctx, id)
+	if err != nil {
+		t.Errorf("the patch export of a failed session whose machine was removed: %v", err)
+	} else if text := string(patch.Bytes); !strings.Contains(text, "+++ b/kept.txt") || !strings.Contains(text, "+edited after the commit") {
+		t.Errorf("the patch export lacks the checkpoint's work:\n%s", text)
+	}
+	bundle, err := backend.bundle(ctx, id)
+	if err != nil {
+		t.Errorf("the bundle export of a failed session whose machine was removed: %v", err)
+	} else if bundle.Repository != "project" || !bytes.HasPrefix(bundle.Bytes, []byte("# v2 git bundle")) {
+		t.Errorf("the bundle export is not the checkpoint's: repository %q, %d bytes", bundle.Repository, len(bundle.Bytes))
+	}
+	_, statusErr := backend.SessionGitStatus(ctx, id)
+	_, workingErr := backend.SessionWorkingContext(ctx, id)
+	for name, err := range map[string]error{"git status": statusErr, "working context": workingErr} {
+		if err == nil || !strings.Contains(err.Error(), "has no live target") {
+			t.Errorf("%s of a failed session whose machine was removed: got %v, want the no-live-target refusal", name, err)
+		}
+	}
+	commands, err := os.ReadFile(log)
+	liveMust(t, err)
+	if len(commands) != 0 {
+		t.Errorf("requests for a failed session whose machine was removed ran commands on its old host:\n%s", commands)
+	}
+	refusesEveryCheckoutRead(t, backend, id, log, "failed (machine removed)")
+
+	configure(true)
+	liveMust(t, os.WriteFile(log, nil, 0o600))
+	backend = serve()
+	_, err = backend.diff(ctx, id, server.DiffOptions{})
+	commands, readErr := os.ReadFile(log)
+	liveMust(t, readErr)
+	if (err != nil && strings.Contains(err.Error(), "has no live target")) || len(commands) == 0 {
+		t.Errorf("a diff after the machine was added back: got %v after commands %q, want it to reach the session's host", err, commands)
+	}
+}

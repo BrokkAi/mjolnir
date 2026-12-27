@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"syscall"
@@ -67,7 +68,7 @@ func InspectSubmodules(runner GitCommandRunner, repository string) (SubmoduleIns
 	if err != nil {
 		return SubmoduleInspection{}, err
 	}
-	topLevel, err := core.FromGitBytes(bytes.TrimSuffix(output, []byte("\n")))
+	topLevel, err := submoduleTopLevel(output)
 	if err != nil {
 		return SubmoduleInspection{}, err
 	}
@@ -1391,4 +1392,13 @@ func snapshotTreeGitlinks(runner GitCommandRunner, checkout string, tree string)
 		gitlinks = append(gitlinks, SnapshotGitlink{Path: path, Commit: string(commit)})
 	}
 	return gitlinks, nil
+}
+
+// Remove only Git's line ending. On Unix a final CR belongs to the name.
+func submoduleTopLevel(output []byte) (string, error) {
+	line := bytes.TrimSuffix(output, []byte("\n"))
+	if runtime.GOOS == "windows" && len(line) < len(output) {
+		line = bytes.TrimSuffix(line, []byte("\r"))
+	}
+	return core.FromGitBytes(line)
 }

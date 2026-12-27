@@ -293,22 +293,7 @@ func (r *RuntimeState) startOrchestratorSession(ctx context.Context, parentID st
 		}
 		bundleID = created.BundleID
 		bundleSize = created.Config.BundleContainerSize(bundleID)
-		project, err = blocking(ctx, func() (*core.ProjectBundleSnapshot, error) {
-			catalog, err := store.ReadProjectCatalog()
-			if err != nil {
-				return nil, err
-			}
-			for index := range catalog.Projects {
-				if catalog.Projects[index].BundleID == created.BundleID {
-					found := catalog.Projects[index].Project
-					return &found, nil
-				}
-			}
-			return nil, errors.New("created project is missing from the catalog")
-		})
-		if err != nil {
-			return core.SubagentRecord{}, err
-		}
+		project = &created.Project
 	} else {
 		inherited := parent.Project
 		if inherited == nil || inherited.PrimaryIsPlainDirectory() {
