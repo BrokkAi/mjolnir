@@ -277,19 +277,44 @@ func TestExecReportsExitCodesSignalsAndMissingPrograms(t *testing.T) {
 	if got := fmt.Sprintf("%s, shell %d", microvmCode(exit), exit.ShellStatus()); got != "code None, signal Some(9), shell 137" {
 		t.Fatal(got)
 	}
-	exit, stderr := run(microvmExecRequest("definitely-not-a-program"))
-	if exit.Code == nil || *exit.Code != 127 {
-		t.Fatalf("exit: %s", microvmCode(exit))
+	// A command that does not start ends as a shell's would: 127 when its
+	// program does not exist, 126 when it exists but cannot run.
+	scratch := t.TempDir()
+	write := func(name string, mode os.FileMode, contents string) string {
+		path := filepath.Join(scratch, name)
+		if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+			t.Fatal(err)
+		}
+		return path
 	}
-	if !strings.Contains(stderr, "not found") {
-		t.Fatal(stderr)
-	}
-	request := microvmExecRequest("pwd")
-	cwd := "/nonexistent-directory"
-	request.Cwd = &cwd
-	exit, stderr = run(request)
-	if exit.Code == nil || *exit.Code != 127 {
-		t.Fatalf("exit: %s: %s", microvmCode(exit), stderr)
+	notDirectory := write("not-a-directory", 0o644, "")
+	badInterpreter := write("bad-interpreter", 0o755, "#!/nonexistent-interpreter\n")
+	notExecutable := write("not-executable", 0o644, "#!/bin/sh\n")
+	for _, test := range []struct {
+		argv   []string
+		cwd    string
+		status int32
+		stderr string
+	}{
+		{[]string{"definitely-not-a-program"}, "", 127, "not found"},
+		{[]string{"/nonexistent-directory/program"}, "", 127, "No such file or directory"},
+		// A missing interpreter is a missing program, as core.SpawnChild
+		// and dash report it.
+		{[]string{badInterpreter}, "", 127, "No such file or directory"},
+		{[]string{notExecutable}, "", 126, "Permission denied"},
+		{[]string{scratch}, "", 126, "Permission denied"},
+		// The program exists; the working directory does not (#3391).
+		{[]string{"pwd"}, "/nonexistent-directory", 126, "/nonexistent-directory: No such file or directory"},
+		{[]string{"pwd"}, notDirectory, 126, "Not a directory"},
+	} {
+		request := microvmExecRequest(test.argv...)
+		if test.cwd != "" {
+			request.Cwd = &test.cwd
+		}
+		exit, stderr := run(request)
+		if exit.Code == nil || *exit.Code != test.status || !strings.Contains(stderr, test.stderr) {
+			t.Errorf("%q in %q: %s: %q, want code %d and %q", test.argv, test.cwd, microvmCode(exit), stderr, test.status, test.stderr)
+		}
 	}
 }
 

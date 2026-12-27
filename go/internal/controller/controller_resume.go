@@ -319,9 +319,9 @@ func (c *Controller) observeResume(ctx context.Context, session *core.SessionRec
 	return observationUnknown
 }
 
-// requestedResumeProfile is the profile a preflight asks about: the named one,
+// RequestedResumeProfile is the profile a preflight asks about: the named one,
 // or the recorded one when the client omits it or names none.
-func requestedResumeProfile(session *core.SessionRecord, profileID *string) string {
+func RequestedResumeProfile(session *core.SessionRecord, profileID *string) string {
 	if profileID != nil && strings.TrimSpace(*profileID) != "" {
 		return *profileID
 	}
@@ -347,7 +347,7 @@ func (c *Controller) preflightResumeRepair(ctx context.Context, sessionID string
 	}
 	var refusal error
 	if session.State == core.SessionStateError {
-		refusal = resumeRepairRefusal(session, requestedResumeProfile(session, profileID), targetID)
+		refusal = resumeRepairRefusal(session, RequestedResumeProfile(session, profileID), targetID)
 	}
 	observe := sync.OnceValue(func() resumeObservation {
 		return c.observeResume(ctx, session, targetID, executor, inspectCheckout, refusal != nil)
@@ -444,12 +444,27 @@ func (c *Controller) repairPreflightReceipt(sessionID string, targetID string, o
 		return core.ResumeRepositorySourceReceipt{}, false, nil
 	case observationUnknown, observationRetained:
 	}
+	return AdvisoryResumeRepositoryReceipt(session), true, nil
+}
+
+// AdvisoryResumeRepositoryReceipt is the Ready answer of a repository
+// preflight for a Resume that restores nothing from a recovery copy. Its empty
+// checkpoint identity never matches a restore source, so Resume treats it as
+// no receipt and checks sources itself if it does restore.
+func AdvisoryResumeRepositoryReceipt(session *core.SessionRecord) core.ResumeRepositorySourceReceipt {
 	return core.ResumeRepositorySourceReceipt{
-		SessionID:        sessionID,
+		SessionID:        session.ID,
 		BundleID:         session.BundleID,
 		CheckpointSha256: "",
 		Repositories:     []core.ProjectRepository{},
-	}, true, nil
+	}
+}
+
+// UnfinishedMoveResumeRefusal is the answer for a session whose cross-target
+// Move has not finished and still holds its environment: only a retry of
+// that Move recovers it (core.MoveOperation.HoldsSourceEnvironment).
+func UnfinishedMoveResumeRefusal() core.Refusal {
+	return core.RefusalPreconditionf("Retry Move to recover this session.").Final()
 }
 
 func (c *Controller) preflightRepositorySources(sessionID string, targetID string, githubToken core.GithubTokenSource, checkoutMissing bool, observeCheckout func() resumeObservation, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {

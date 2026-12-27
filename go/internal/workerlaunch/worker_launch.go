@@ -57,8 +57,9 @@ func AwsCredentialSyncSource(config *core.Config, state *core.StateState, sessio
 	if err != nil {
 		return nil, core.LaunchSite{}, err
 	}
-	site := core.LaunchSite{OS: backend.HostOS(), Environment: environment}
-	source, err := targets.SyncSource(profile, &backend, environment, state.Sessions.Index(sessionID).StagedAwsProfile)
+	session := state.Sessions.Index(sessionID)
+	site := core.LaunchSite{OS: backend.HostOS(), Environment: environment, NoGithubCredentials: session.NoGithubCredentials}
+	source, err := targets.SyncSource(profile, &backend, environment, session.StagedAwsProfile)
 	return source, site, err
 }
 
@@ -216,8 +217,10 @@ func StageWorkerFilesFor(ctx context.Context, config *core.Config, state *core.S
 		return fail(err)
 	}
 	// The launch's own site: the target's environment is part of what the
-	// harness reads, so it can supply what the profile needs.
-	site := core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment}
+	// harness reads, so it can supply what the profile needs, and the
+	// session's GitHub credential policy decides what the worker removes
+	// from it.
+	site := core.LaunchSite{OS: backend.HostOS(), Environment: targetEnvironment, NoGithubCredentials: session.NoGithubCredentials}
 	if reason, refused := profile.RefusalAt(session.LastProfile, site); refused {
 		return fail(core.ProfileRefusal(session.LastProfile, reason))
 	}

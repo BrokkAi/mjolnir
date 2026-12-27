@@ -1626,6 +1626,37 @@ func TestHookFollowsACustomFetchNamespace(t *testing.T) {
 	}
 }
 
+// A remote that fetches only into another namespace still has a default
+// branch, the ref that holds its main (#3387).
+func TestHookUsesTheDefaultBranchOfACustomFetchNamespace(t *testing.T) {
+	temp, root, _ := hookTestReviewedFeature(t)
+	testsGit(root, "config", "--replace-all", "remote.origin.fetch", "+refs/heads/*:refs/remotes/upstream/*")
+	testsGit(root, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+	testsGit(root, "update-ref", "-d", "refs/remotes/origin/main")
+	hookTestPublishUpstream(t, temp, "upstream.txt", []byte("published\n"))
+	reviewed := testsGit(root, "rev-parse", "HEAD")
+	// Without a cached HEAD every branch is protected, and new documentation
+	// may build on the published default branch.
+	testsGit(root, "checkout", "-qb", "docs", "refs/remotes/upstream/main")
+	hookTestCommitFile(t, root, "docs/guide.md", []byte("guide\n"))
+	documentation := hookTestPush(t, root, true, "HEAD:refs/heads/docs")
+	if documentation.Status != 0 || !strings.Contains(string(documentation.Stderr), "changes only plain documentation") {
+		t.Fatalf("status %d: %s", documentation.Status, documentation.Stderr)
+	}
+	hookTestCommitFile(t, root, "code.txt", []byte("unreviewed\n"))
+	rejected := hookTestPush(t, root, true, "HEAD:refs/heads/code")
+	hookTestRejectedAsUnreviewed(t, rejected)
+	if !strings.Contains(string(rejected.Stderr), "git remote set-head origin --auto") {
+		t.Fatal(string(rejected.Stderr))
+	}
+	// Reviewed work merges cleanly with that default branch, on a feature
+	// branch and on main.
+	testsGit(root, "checkout", "-qB", "merged", reviewed)
+	testsGit(root, "merge", "-q", "--no-edit", "refs/remotes/upstream/main")
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/feature"))
+	hookTestAcceptedAsACleanMerge(t, hookTestPush(t, root, true, "HEAD:refs/heads/main"))
+}
+
 func TestHookRefusesARemoteHeadThatNamesAnotherRemotesRef(t *testing.T) {
 	temp, root, reviewed := hookTestReviewedFeature(t)
 	hookTestForkRemote(t, temp, root)
@@ -1670,7 +1701,7 @@ func TestHookRefusesADefaultBranchRefThatIsASymref(t *testing.T) {
 // The hook and core.TrackedBranch must read the same refspecs the same way.
 func TestHookRemoteBranchesAgreeWithTrackedBranch(t *testing.T) {
 	start := strings.Index(script, "# Every remote's fetch refspecs")
-	end := strings.Index(script, "# The branch the remote's last fetch recorded")
+	end := strings.Index(script, "# The commit of the remote's default branch")
 	if start < 0 || end <= start {
 		t.Fatal("the refspec helpers are missing from the hook")
 	}
@@ -1785,5 +1816,134 @@ func TestHookRemoteBranchesAgreeWithTrackedBranch(t *testing.T) {
 	}
 	if held == 0 {
 		t.Fatal("no ref holds a branch")
+	}
+}
+
+// The gate and review capture must pick the same default branch for a
+// remote, whatever namespace its refspecs fetch into (#3387).
+func TestHookDefaultBranchAgreesWithCapture(t *testing.T) {
+	start := strings.Index(script, "# Every remote's fetch refspecs")
+	end := strings.Index(script, "is_default_remote_ref() {")
+	if start < 0 || end <= start {
+		t.Fatal("the default-branch helpers are missing from the hook")
+	}
+	temp := t.TempDir()
+	program := filepath.Join(temp, "default.sh")
+	if err := os.WriteFile(program, []byte(script[start:end]+"tmp=$MJ_TEST_TMP\nfetch_refspecs \"$1\" > \"$tmp.specs\" || exit 1\nremote_default_branch \"$1\" || echo none\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shells := []string{hookTestShell(t)}
+	if runtime.GOOS != "windows" {
+		for _, name := range []string{"bash", "dash"} {
+			if shell, err := exec.LookPath(name); err == nil {
+				shells = append(shells, shell)
+			}
+		}
+	}
+	standard := []string{"+refs/heads/*:refs/remotes/origin/*"}
+	custom := []string{"+refs/heads/*:refs/remotes/upstream/*"}
+	cases := []struct {
+		name string
+		// specs are origin's refspecs, then any other remote's.
+		specs map[string][]string
+		// refs name each ref's commit: a number, "tag <number>" for an
+		// annotated tag of it, or "symref <ref>".
+		refs map[string]string
+		head string
+		want string
+	}{
+		{"standard prefers main", map[string][]string{"origin": standard},
+			map[string]string{"refs/remotes/origin/main": "1", "refs/remotes/origin/master": "2"}, "", "1"},
+		{"standard follows its cached HEAD", map[string][]string{"origin": standard},
+			map[string]string{"refs/remotes/origin/main": "1", "refs/remotes/origin/develop": "3"}, "refs/remotes/origin/develop", "3"},
+		{"custom namespace main", map[string][]string{"origin": custom},
+			map[string]string{"refs/remotes/upstream/main": "1", "refs/remotes/upstream/master": "2", "refs/remotes/origin/main": "3"}, "", "1"},
+		{"custom namespace master", map[string][]string{"origin": custom},
+			map[string]string{"refs/remotes/upstream/master": "2", "refs/remotes/origin/master": "3"}, "", "2"},
+		{"cached HEAD naming another namespace", map[string][]string{"origin": custom},
+			map[string]string{"refs/remotes/upstream/main": "1", "refs/remotes/upstream/develop": "3"}, "refs/remotes/upstream/develop", "1"},
+		{"cached HEAD naming another namespace's master", map[string][]string{"origin": custom},
+			map[string]string{"refs/remotes/upstream/main": "1", "refs/remotes/upstream/master": "2"}, "refs/remotes/upstream/master", "1"},
+		{"own path before an earlier name", map[string][]string{"origin": {"+refs/heads/main:refs/remotes/a-mirror/main", standard[0]}},
+			map[string]string{"refs/remotes/a-mirror/main": "2", "refs/remotes/origin/main": "1"}, "", "1"},
+		{"first name otherwise", map[string][]string{"origin": {"+refs/heads/*:refs/remotes/zeta/*", "+refs/heads/main:refs/remotes/alpha/main"}},
+			map[string]string{"refs/remotes/alpha/main": "2", "refs/remotes/zeta/main": "1"}, "", "2"},
+		{"contested by another remote", map[string][]string{"origin": custom, "fork": {"+refs/heads/main:refs/remotes/upstream/main"}},
+			map[string]string{"refs/remotes/upstream/main": "1", "refs/remotes/upstream/master": "2"}, "", "2"},
+		{"inside another remote's path", map[string][]string{"origin": standard, "origin/fork": {"+refs/heads/*:refs/remotes/origin/fork/*"}},
+			map[string]string{"refs/remotes/origin/fork/main": "1"}, "", "none"},
+		{"negated", map[string][]string{"origin": {custom[0], "^refs/heads/main"}},
+			map[string]string{"refs/remotes/upstream/main": "1", "refs/remotes/upstream/master": "2"}, "", "2"},
+		{"symref", map[string][]string{"origin": custom},
+			map[string]string{"refs/remotes/upstream/x": "3", "refs/remotes/upstream/main": "symref refs/remotes/upstream/x", "refs/remotes/upstream/master": "2"}, "", "2"},
+		{"annotated tag", map[string][]string{"origin": custom},
+			map[string]string{"refs/remotes/upstream/main": "tag 1", "refs/remotes/upstream/master": "2"}, "", "2"},
+		{"no refspecs", map[string][]string{"origin": nil},
+			map[string]string{"refs/remotes/origin/main": "1"}, "", "none"},
+	}
+	for index, test := range cases {
+		root := filepath.Join(temp, fmt.Sprint(index))
+		if err := os.Mkdir(root, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		// No local main or master, whose commits capture falls back to.
+		testsGit(root, "init", "-q", "-b", "scratch")
+		empty := testsGit(root, "hash-object", "-t", "tree", "--stdin")
+		commits := map[string]string{}
+		for _, number := range []string{"1", "2", "3"} {
+			commits[number] = testsGit(root, "-c", "user.name=Review Test", "-c", "user.email=review@example.test",
+				"commit-tree", empty, "-m", number)
+		}
+		testsGit(root, "config", "remote.origin.url", "unused")
+		for remote, specs := range test.specs {
+			for _, spec := range specs {
+				testsGit(root, "config", "--add", "remote."+remote+".fetch", spec)
+			}
+		}
+		for ref, value := range test.refs {
+			if number, ok := strings.CutPrefix(value, "tag "); ok {
+				testsGit(root, "-c", "user.name=Review Test", "-c", "user.email=review@example.test",
+					"tag", "-a", "-m", "tag", "t"+number, commits[number])
+				testsGit(root, "update-ref", ref, testsGit(root, "rev-parse", "refs/tags/t"+number))
+			} else if target, ok := strings.CutPrefix(value, "symref "); ok {
+				testsGit(root, "symbolic-ref", ref, target)
+			} else {
+				testsGit(root, "update-ref", ref, commits[value])
+			}
+		}
+		if test.head != "" {
+			testsGit(root, "symbolic-ref", "refs/remotes/origin/HEAD", test.head)
+		}
+		want := "none"
+		if test.want != "none" {
+			want = commits[test.want]
+		}
+		origin, err := readOriginBranches(checkpoint.SystemGit{}, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		captured, err := origin.defaultBranch(checkpoint.SystemGit{}, root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		capture := "none"
+		if captured != nil {
+			capture = captured.commit
+		}
+		if capture != want {
+			t.Errorf("%s: capture picks %s, want %s", test.name, capture, want)
+		}
+		for _, shell := range shells {
+			command := exec.Command(shell, program, "origin")
+			command.Dir = root
+			command.Env = append(os.Environ(), "MJ_TEST_TMP="+filepath.ToSlash(filepath.Join(temp, "hook")))
+			output, err := core.RunWithInput(command, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(string(output.Stdout)); !output.Status.Success() || got != capture {
+				t.Errorf("%s: %s picks %s, capture %s: %s", test.name, shell, got, capture, output.Stderr)
+			}
+		}
 	}
 }

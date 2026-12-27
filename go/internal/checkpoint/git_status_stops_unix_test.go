@@ -56,6 +56,11 @@ func TestGitStatusNamesTheSubmodulesGitCannotRead(t *testing.T) {
 		{state: "failing clean filter on a tracked file", unreadable: []string{"sub/.git"}, setup: failingCleanFilter(".")},
 		{state: "failing clean filter in a readable submodule", setup: failingCleanFilter("sub")},
 		{state: "failing clean filter in a submodule beside an unreadable .git file", unreadable: []string{"sub/inner/.git"}, setup: failingCleanFilter("sub")},
+		// A submodule's own failure is not a submodule Git cannot read (#3292).
+		{state: "status setting Git refuses in a submodule", setup: refusedStatusSetting("sub")},
+		{state: "status setting Git refuses in a submodule above an unreadable .git file", unreadable: []string{"sub/inner/.git"}, setup: refusedStatusSetting("sub")},
+		{state: "ignore setting Git refuses for a submodule above an unreadable .git file", unreadable: []string{"sub/inner/.git"}, setup: func(t *testing.T, checkout string) { snapGit(checkout, "config", "submodule.sub.ignore", "bogus") }},
+		{state: "repository in place of a file in a submodule", unreadable: []string{"sub/f/.git/packed-refs"}, setup: repositoryInPlaceOfAFile("sub", "f"), want: []string{"sub/f"}},
 	} {
 		t.Run(test.state, func(t *testing.T) {
 			checkout := filepath.Join(t.TempDir(), "checkout")
@@ -109,5 +114,32 @@ func failingCleanFilter(path string) func(t *testing.T, checkout string) {
 		snapMustDo(os.WriteFile(file, []byte("two\n"), 0o644))
 		old := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 		snapMustDo(os.Chtimes(file, old, old))
+	}
+}
+
+// refusedStatusSetting makes Git stop with its own error at every status
+// of the repository at path in the checkout.
+func refusedStatusSetting(path string) func(t *testing.T, checkout string) {
+	return func(t *testing.T, checkout string) {
+		snapGit(filepath.Join(checkout, path), "config", "status.showUntrackedFiles", "bogus")
+	}
+}
+
+// repositoryInPlaceOfAFile replaces the tracked file name of the repository
+// at path in the checkout with a repository whose HEAD is on a packed
+// branch.
+func repositoryInPlaceOfAFile(path string, name string) func(t *testing.T, checkout string) {
+	return func(t *testing.T, checkout string) {
+		repository := filepath.Join(checkout, path)
+		location := filepath.Join(repository, name)
+		snapMustDo(os.WriteFile(location, []byte("tracked\n"), 0o644))
+		snapGit(repository, "add", name)
+		snapGit(repository, "commit", "-m", name)
+		snapMustDo(os.Remove(location))
+		snapGit(repository, "init", "--initial-branch=main", location)
+		snapMustDo(os.WriteFile(filepath.Join(location, "inner"), []byte("inner\n"), 0o644))
+		snapGit(location, "add", "inner")
+		snapGit(location, "commit", "-m", "inner")
+		snapGit(location, "pack-refs", "--all")
 	}
 }

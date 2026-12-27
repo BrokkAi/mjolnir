@@ -2933,7 +2933,7 @@ func (h HarnessProfile) optionalTokenKey(site LaunchSite) (string, bool) {
 //
 // False when the profile is not a Codex custom-provider profile, or when it
 // names an `env_key` whose variable has no value or is one the worker
-// withholds from every harness (HarnessWithholds). EnsureReadyAt reports
+// withholds from the harness at site (HarnessWithholds). EnsureReadyAt reports
 // either before anything stages the profile.
 func (h HarnessProfile) CodexProviderAPIKey(site LaunchSite) (string, bool) {
 	provider, err := h.CodexProvider()
@@ -3317,9 +3317,17 @@ func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
 			source, sourceDetail, envKey, needsKey = h.DescribeCodexConfigName(), h.DescribeCodexConfig(), *custom.EnvKey, true
 		}
 	}
-	if needsKey && HarnessWithholds(envKey, site.OS) {
+	if needsKey && HarnessWithholds(envKey, site) {
 		// Only a custom provider's env_key can name one; the harnesses' own
 		// key variables never do.
+		if !withholdsAmong(HarnessWithheldGithubEnvironment[:], envKey, site.OS) {
+			// A GitHub Enterprise token, which only a session that withholds
+			// GitHub credentials removes.
+			return RefusalPreconditionf(
+				"%[1]s uses %[2]s as the model provider's key, but this session withholds GitHub credentials, so Mjolnir does not give %[2]s to its harness. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]",
+				source, envKey, id).
+				withCause(fmt.Errorf("%s names a custom model provider whose key %s the worker removes from a session that withholds GitHub credentials", sourceDetail, envKey)), true
+		}
 		return RefusalPreconditionf(
 			"%[1]s uses %[2]s as the model provider's key, but Mjolnir never gives %[2]s to a harness because it holds GitHub credentials. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]",
 			source, envKey, id).

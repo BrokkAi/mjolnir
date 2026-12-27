@@ -26,7 +26,10 @@ func (c *Controller) ReviewerLaunchConfig(sessionID string, profileID string, ge
 	if err != nil {
 		return core.ReviewerLaunchConfig{}, err
 	}
-	site, err := runtime.LaunchSite()
+	// The reviewer is a child of session and registers with the policy a
+	// child records (registerSubagentInner): the parent's opt-out or the
+	// configuration's.
+	site, err := runtime.LaunchSite(c.Config.Github.WithholdsCredentials(session.NoGithubCredentials))
 	if err != nil {
 		return core.ReviewerLaunchConfig{}, err
 	}

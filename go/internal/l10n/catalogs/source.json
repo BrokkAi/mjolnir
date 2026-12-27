@@ -1960,6 +1960,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "%[1]s uses %[2]s as the model provider's key, but this session withholds GitHub credentials, so Mjolnir does not give %[2]s to its harness. Set `env_key` in %[1]s to another name and supply the provider's own key under that name in [profiles.%[3]s.environment]": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "%d (default)": {
       "in": [
         "internal/client/settings_schema.go"
@@ -13181,6 +13186,11 @@
         "internal/tui/wizards_projects.go"
       ]
     },
+    "No recovery copy verified, so recovery continues without one: this session has no native conversation for a copy to restore. The daemon log records why each copy failed.": {
+      "in": [
+        "internal/controller/controller_resume_repair.go"
+      ]
+    },
     "No reviewers are configured; choose reviewers or press Autoconfigure in Settings › Code Review.": {
       "in": [
         "internal/daemon/review_host_selection.go"
@@ -14789,6 +14799,11 @@
         "internal/tui/actions.go"
       ]
     },
+    "Project %s changed while the session was starting, so no session was created. Start the session again.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
     "Project %s is no longer configured.": {
       "in": [
         "internal/tui/availability.go",
@@ -14811,6 +14826,11 @@
       ]
     },
     "Project %s uses a different SSH login (%s). Select project %s to use that login, or configure a project with a different checkout folder for the other login.": {
+      "in": [
+        "internal/controller/controller.go"
+      ]
+    },
+    "Project %s was removed while the session was starting, so no session was created.": {
       "in": [
         "internal/controller/controller.go"
       ]
@@ -16258,6 +16278,7 @@
     },
     "Retry Move to recover this session.": {
       "in": [
+        "internal/controller/controller_resume.go",
         "internal/tui/wizards_dashboard_begin.go"
       ]
     },

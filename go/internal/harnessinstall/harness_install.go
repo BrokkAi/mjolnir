@@ -827,7 +827,7 @@ func compatibleBridge(ctx context.Context, harness core.HarnessKind, bridge core
 	if err != nil {
 		err = fmt.Errorf("check installed %s bridge version at %s in working directory %s: %w",
 			harness.DisplayName(), selected, cwd, err)
-		if policy == core.HarnessRuntimePolicyAmbient && isNotFound(err) {
+		if policy == core.HarnessRuntimePolicyAmbient && core.IsProgramNotFound(err) {
 			slog.Info("target bridge could not start", "error", err.Error())
 			return false, nil
 		}

@@ -1998,17 +1998,19 @@ func WorkspaceMissingDetail(sessionID string) string {
 
 // RecordedWorkspaceMissingDetail is the session's error for a missing working
 // directory, worded from whether the session has a recovery copy and whether
-// Resume may restore the session from it (core.RestoresFromRecoveryCopy). The
-// store words it in the transaction that reads both facts and chooses Error
-// or Lost from the first (store.MarkSessionWorkspaceMissingIfCurrent). Resume
-// rebuilds a checkout Mjolnir manages when the copy holds its files, and
-// refuses to recreate a directory the person attached. A sub-agent that works
-// in its parent's checkout is never restored from a copy of its own
-// (core.BorrowedRecoveryRefusal).
-func RecordedWorkspaceMissingDetail(sessionID string, hasRecoveryCopy, restoresFromIt bool) string {
+// Resume may restore the session from a copy of its own
+// (core.RestoresFromRecoveryCopy). The store words it in the transaction that
+// reads both facts and chooses Error or Lost from them
+// (store.MarkSessionWorkspaceMissingIfCurrent). Resume rebuilds a checkout
+// Mjolnir manages when the copy holds its files, and refuses to recreate a
+// directory the person attached. A sub-agent that works in its parent's
+// checkout is never restored from a copy of its own
+// (core.BorrowedRecoveryRefusal), whether or not it has one, so it is kept and
+// told to wait for that checkout.
+func RecordedWorkspaceMissingDetail(sessionID string, hasRecoveryCopy, restoresFromCopy bool) string {
 	trace := core.MjCommand("trace --session " + sessionID)
-	if hasRecoveryCopy && !restoresFromIt {
-		return fmt.Sprintf("the worker working directory is missing; this sub-agent works in its parent's checkout, so Resume cannot rebuild the directory from the sub-agent's own recovery copy; restore the parent's checkout before you resume this sub-agent, or ask the parent session to start a new sub-agent to continue its work; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
+	if !restoresFromCopy {
+		return fmt.Sprintf("the worker working directory is missing; this sub-agent works in its parent's checkout, so Resume cannot rebuild the directory for it; restore the parent's checkout before you resume this sub-agent, or ask the parent session to start a new sub-agent to continue its work; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)
 	}
 	if hasRecoveryCopy {
 		return fmt.Sprintf("the worker working directory is missing; the session has a recovery copy, so Resume can try to rebuild the directory from it; if you attached the directory yourself, restore it at its original path before you resume; run `%s` on the computer that runs Mjolnir to see which directory is missing", trace)

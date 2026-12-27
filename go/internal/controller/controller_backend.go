@@ -156,9 +156,9 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 			}
 		}
 		if len(stopped) != 0 {
-			noun := "submodule"
+			noun := "repository"
 			if len(stopped) > 1 {
-				noun += "s"
+				noun = "repositories"
 			}
 			names := make([]string, len(stopped))
 			for index, link := range stopped {
@@ -187,14 +187,15 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 	return core.ParseGitStatus(cwd, listed, numstat), false, nil
 }
 
-// gitStatusStops asks the session's installed worker which submodules, by
-// path from the repository top, stopped a `git status` of cwd with 128
+// gitStatusStops asks the session's installed worker which repositories Git
+// cannot read, submodules or repositories in place of a file, by path from
+// the repository top, stopped a `git status` of cwd with 128
 // (checkpoint.GitStatusStops). It runs on the target, so the answer costs
 // one command whatever the number of submodules. An error, including an
 // older worker that lacks the command or a malformed answer, leaves Git's
 // message as it is.
 func gitStatusStops(executor core.CommandExecutor, backend *core.TargetsTargetLocator, sessionID, cwd string) ([]string, error) {
-	command, err := targets.OperationsFor(backend, nil).InstalledWorkerCommand(sessionID, []string{"git-status-stops", "--repository", cwd}, "find the submodule git status stops at")
+	command, err := targets.OperationsFor(backend, nil).InstalledWorkerCommand(sessionID, []string{"git-status-stops", "--repository", cwd}, "find the repository git status stops at")
 	if err != nil {
 		return nil, err
 	}

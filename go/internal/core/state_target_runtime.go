@@ -100,13 +100,15 @@ func (s *TargetRuntimeSettings) EnvironmentOrigin(key string) ValueSource {
 }
 
 // LaunchSite is where a harness launched from these settings runs: this
-// target's system and its LaunchEnvironment. It fails as LaunchEnvironment does.
-func (s *TargetRuntimeSettings) LaunchSite() (LaunchSite, error) {
+// target's system and its LaunchEnvironment, for a session whose GitHub
+// credential policy is noGithubCredentials (SessionRecord.NoGithubCredentials).
+// It fails as LaunchEnvironment does.
+func (s *TargetRuntimeSettings) LaunchSite(noGithubCredentials bool) (LaunchSite, error) {
 	environment, err := s.LaunchEnvironment()
 	if err != nil {
 		return LaunchSite{}, err
 	}
-	return LaunchSite{OS: s.HostOS(), Environment: environment}, nil
+	return LaunchSite{OS: s.HostOS(), Environment: environment, NoGithubCredentials: noGithubCredentials}, nil
 }
 
 // IsYolo reports whether the harness runs without approvals here: the
