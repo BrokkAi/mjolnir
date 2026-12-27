@@ -389,6 +389,54 @@ func TestALateMissingWorkspaceReportCannotInvalidateANewerSession(t *testing.T) 
 		dtPtr(core.SessionStateError))
 }
 
+// A mirror published after the daemon observed a session does not change the
+// session's revision, so the observation stays current. The transaction that
+// chooses Error or Lost words the error from the same recovery-copy fact, so
+// the words cannot disagree with the state.
+func TestMissingWorkspaceErrorIsWordedFromTheCopyThatDecidesItsState(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	word := func(hasRecoveryCopy bool) string {
+		if hasRecoveryCopy {
+			return "rebuild it from the copy"
+		}
+		return "no copy"
+	}
+	for _, test := range []struct {
+		id        string
+		published bool
+		state     core.SessionState
+		detail    string
+	}{
+		{"without-copy", false, core.SessionStateLost, "no copy"},
+		{"mirror-after-observation", true, core.SessionStateError, "rebuild it from the copy"},
+	} {
+		live := session(test.id, "project-1")
+		live.State = core.SessionStateRunning
+		live.Checkpoint = nil
+		live.UpdatedAt = "2026-12-27T00:00:00Z"
+		dtOK(t, SaveSessionTo(database, &live))
+		observed := live.UpdatedAt
+		connection := dtMust(open(database))
+		if test.published {
+			if _, err := connection.Exec("INSERT INTO session_mirrors(session_id, generation, capture_ordinal, published_at, build_dir, manifest_json) VALUES (?1, 1, 1, '2026-12-27T00:00:30Z', 'build', '{}')", test.id); err != nil {
+				t.Fatal(err)
+			}
+		}
+		state, detail, marked, err := markSessionTargetMissingWordedWith(connection, test.id, word, "2026-12-27T00:01:00Z", &observed, "", core.SessionFailureTargetMissing)
+		if err != nil || !marked || state != test.state || detail != test.detail {
+			t.Fatalf("%s: mark = (%v, %q, %v, %v), want (%v, %q)", test.id, state, detail, marked, err, test.state, test.detail)
+		}
+		var storedState, storedError string
+		if err := connection.QueryRow("SELECT state, last_error FROM sessions WHERE session_id=?1", test.id).Scan(&storedState, &storedError); err != nil {
+			t.Fatal(err)
+		}
+		if storedState != test.state.AsStr() || storedError != test.detail {
+			t.Fatalf("%s: stored (%s, %q), want (%s, %q)", test.id, storedState, storedError, test.state.AsStr(), test.detail)
+		}
+		dtOK(t, connection.Close())
+	}
+}
+
 // Hard-won: b91beebe: a stale checkpoint write erased newer mounts and container settings
 func TestCheckpointedSavePreservesContainerSettingsAndMounts(t *testing.T) {
 	database := dtDatabase(t, "hel.sqlite3")

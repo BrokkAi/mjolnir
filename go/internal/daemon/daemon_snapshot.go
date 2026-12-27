@@ -328,7 +328,17 @@ func (r *RuntimeState) observeTargetWith(ctx context.Context, sessionID string,
 }
 
 func (r *RuntimeState) persistMissingTarget(ctx context.Context, sessionID string, detail string, observedUpdatedAt string) {
-	r.persistMissingTargetInner(ctx, sessionID, detail, observedUpdatedAt, false)
+	r.persistMissingTargetInner(ctx, sessionID, detail, nil, observedUpdatedAt, false)
+}
+
+// persistMissingWorkspace is persistMissingTarget for a worker whose working
+// directory is missing. The store words the session's error from the
+// recovery-copy fact that chooses Error or Lost, and the notice repeats what
+// it recorded.
+func (r *RuntimeState) persistMissingWorkspace(ctx context.Context, sessionID string, observedUpdatedAt string) {
+	r.persistMissingTargetInner(ctx, sessionID, "", func(hasRecoveryCopy bool) string {
+		return sessionruntime.RecordedWorkspaceMissingDetail(sessionID, hasRecoveryCopy)
+	}, observedUpdatedAt, false)
 }
 
 func releasePlacementConfig(guard *core.ConfigReadGuard, sessionID string) {
@@ -338,10 +348,12 @@ func releasePlacementConfig(guard *core.ConfigReadGuard, sessionID string) {
 }
 
 func (r *RuntimeState) persistRemovedHost(ctx context.Context, sessionID string, detail string, observedUpdatedAt string) {
-	r.persistMissingTargetInner(ctx, sessionID, detail, observedUpdatedAt, true)
+	r.persistMissingTargetInner(ctx, sessionID, detail, nil, observedUpdatedAt, true)
 }
 
-func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID string, detail string, observedUpdatedAt string, checkRemoved bool) {
+// persistMissingTargetInner records detail, or, when wordDetail is set, the
+// detail the store words with it from the session's recovery copy.
+func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID string, detail string, wordDetail func(hasRecoveryCopy bool) string, observedUpdatedAt string, checkRemoved bool) {
 	var admission *core.ForegroundAdmission
 	if checkRemoved {
 		held, refusal := r.sessionGateField.TryEnterForeground(sessionID, "removed host observation", core.LifecycleOriginAutomatic)
@@ -362,6 +374,7 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 	type missingTargetWrite struct {
 		state   core.SessionState
 		changed bool
+		detail  string
 	}
 	failureReported := false
 	var changed missingTargetWrite
@@ -387,13 +400,20 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 					return missingTargetWrite{}, nil
 				}
 				state, written, err := store.MarkRemovedHostSessionMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt)
-				return missingTargetWrite{state: state, changed: written}, err
+				return missingTargetWrite{state: state, changed: written, detail: detail}, err
+			}
+			if wordDetail != nil {
+				state, recorded, written, err := store.MarkSessionWorkspaceMissingIfCurrent(sessionID, wordDetail, updatedAt, observedUpdatedAt)
+				if err != nil {
+					return missingTargetWrite{}, err
+				}
+				return missingTargetWrite{state: state, changed: written, detail: recorded}, nil
 			}
 			state, written, err := store.MarkSessionTargetMissingIfCurrent(sessionID, detail, updatedAt, observedUpdatedAt)
 			if err != nil {
 				return missingTargetWrite{}, err
 			}
-			return missingTargetWrite{state: state, changed: written}, nil
+			return missingTargetWrite{state: state, changed: written, detail: detail}, nil
 		})
 		if err == nil {
 			changed, committedAt = result, updatedAt
@@ -441,7 +461,7 @@ func (r *RuntimeState) persistMissingTargetInner(ctx context.Context, sessionID 
 		if alreadyTold {
 			slog.Info("retired finished sub-agent on removed host", "session_id", sessionID)
 		} else {
-			r.pushNotice(sessionID, detail)
+			r.pushNotice(sessionID, changed.detail)
 		}
 	}
 }

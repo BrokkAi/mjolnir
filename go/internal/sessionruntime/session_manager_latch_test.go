@@ -333,11 +333,19 @@ func TestFinalLiveSyncWaiterFailsWhenActorDrops(t *testing.T) {
 	}
 }
 
-// smMissingWorkspaceNotice runs an actor whose worker is dead and whose
-// working directory is missing, and returns the published notice and the
-// error a pending final sync receives.
-func smMissingWorkspaceNotice(t *testing.T, missing string) (notice string, waiter error) {
-	t.Helper()
+// The actor reports a missing working directory without a remedy and marks
+// its view, so the daemon records the session's error worded from the
+// recovery copy (store.MarkSessionWorkspaceMissingIfCurrent).
+func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
+	const child = "MJ_TEST_FINAL_SYNC_MISSING_WORKSPACE"
+	if !smIsChild(child) {
+		smRunInIsolatedChild(t, child, "TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing")
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterWithRecoveryTarget(t)
+	missing := filepath.Join(t.TempDir(), "missing")
 	target := sessiontypes.RelaySessionTarget{
 		SessionID: core.LeasedRelaySession,
 		Spec:      core.NewCommandSpec("sh", []string{"-c", "exit 1"}),
@@ -374,59 +382,17 @@ func smMissingWorkspaceNotice(t *testing.T, missing string) (notice string, wait
 	if err != nil {
 		t.Fatalf("missing workspace was not reported: %v", err)
 	}
+	notice := view.Error.Message
+	if notice != WorkspaceMissingDetail(core.LeasedRelaySession) || !view.WorkspaceMissing {
+		t.Fatalf("view = %q (workspace missing %v), want %q marked as a missing workspace", notice, view.WorkspaceMissing, WorkspaceMissingDetail(core.LeasedRelaySession))
+	}
+	trace := core.MjCommand("trace --session " + core.LeasedRelaySession)
+	if strings.Contains(notice, missing) || !strings.Contains(notice, trace) {
+		t.Fatalf("notice names its path or lacks %s: %s", trace, notice)
+	}
+	if answer.Err == nil || answer.Err.Error() != "the session's target is missing; "+notice {
+		t.Fatalf("final waiter error = %v, want the missing target failure with %q", answer.Err, notice)
+	}
 	retirementTx.SendReplace(true)
 	<-done
-	return view.Error.Message, answer.Err
-}
-
-// A pending final sync fails with the missing working directory, and the
-// notice's advice matches the state the daemon then records with it: Error,
-// which Resume repairs, when the session has a recovery copy; Lost, which
-// Resume cannot restore, when it has none.
-func TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing(t *testing.T) {
-	const child = "MJ_TEST_FINAL_SYNC_MISSING_WORKSPACE"
-	if !smIsChild(child) {
-		smRunInIsolatedChild(t, child, "TestFinalLiveSyncPendingWaiterFailsWhenWorkspaceMissing")
-		return
-	}
-	writer := store.InstallIsolatedTestWriter()
-	defer writer.Shutdown()
-	smRegisterWithRecoveryTarget(t)
-	missing := filepath.Join(t.TempDir(), "missing")
-	trace := core.MjCommand("trace --session " + core.LeasedRelaySession)
-	check := func(withCopy bool, want, refuse string, recorded core.SessionState) {
-		t.Helper()
-		record, err := store.LoadSessionRecord(core.LeasedRelaySession)
-		if err != nil || record == nil {
-			t.Fatalf("load session: %v", err)
-		}
-		record.State = core.SessionStateRunning
-		if withCopy {
-			record.Checkpoint = &core.CheckpointMetadata{
-				ArchivePath:   filepath.Join(t.TempDir(), "checkpoint.tar.zst"),
-				Sha256:        strings.Repeat("a", 64),
-				CreatedAt:     "2026-12-27T00:00:00Z",
-				EventFrontier: 1,
-			}
-		}
-		if err := store.SaveSession(record); err != nil {
-			t.Fatal(err)
-		}
-		notice, waiter := smMissingWorkspaceNotice(t, missing)
-		if waiter == nil || !strings.Contains(waiter.Error(), "the session's target is missing; "+notice) {
-			t.Fatalf("final waiter error %v does not carry the notice %q", waiter, notice)
-		}
-		if strings.Contains(notice, missing) || !strings.Contains(notice, trace) {
-			t.Fatalf("notice names its path or lacks %s: %s", trace, notice)
-		}
-		if !strings.Contains(notice, want) || strings.Contains(notice, refuse) {
-			t.Fatalf("notice %q must say %q and not %q", notice, want, refuse)
-		}
-		state, marked, err := store.MarkSessionTargetMissing(core.LeasedRelaySession, notice, "2026-12-27T00:01:00Z")
-		if err != nil || !marked || state != recorded {
-			t.Fatalf("recording the notice = %v, %v, %v; want %v", state, marked, err, recorded)
-		}
-	}
-	check(false, "no recovery copy", "Resume", core.SessionStateLost)
-	check(true, "Resume can try to rebuild", "no recovery copy", core.SessionStateError)
 }
