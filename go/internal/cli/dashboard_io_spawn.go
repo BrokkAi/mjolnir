@@ -585,7 +585,8 @@ func spawnBoundedRead[T any](
 // spawnRetriedRead is spawnBoundedRead for one attempt of a read that its
 // caller tries again after a failure. answer gets the failure unlogged: the
 // caller keeps the failure of the attempt before and logs it once, with
-// logAttemptFailure.
+// logAttemptFailure. A zero timeout waits for work as long as it runs, for
+// a read whose daemon bounds its own commands.
 func spawnRetriedRead[T any](
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
@@ -593,8 +594,12 @@ func spawnRetriedRead[T any](
 	work func(ctx context.Context) (T, error),
 	answer func(T, error) dashboardIoUpdate,
 ) *dashboardTask {
+	var deadline *time.Duration
+	if timeout > 0 {
+		deadline = &timeout
+	}
 	return spawnDashboardTask(func(ctx context.Context) {
-		outcome := awaitTask(ctx, &timeout, work)
+		outcome := awaitTask(ctx, deadline, work)
 		if outcome.status == taskAborted {
 			return
 		}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 )
@@ -110,7 +111,7 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 		{"restart", true, func(t *testing.T, admission *core.SessionAdmission, executor core.CommandExecutor) func() error {
 			worker := preparedRestart(t, ctx, controller, executor)
 			return func() error {
-				return controller.RestartSessionWorker(ctx, admission, id, executor, &channels.Control, false, func() {}, worker)
+				return controller.RestartSessionWorker(ctx, admission, id, executor, &channels.Control, false, func() {}, worker, nil)
 			}
 		}},
 		{"suspend upgrade", true, func(_ *testing.T, admission *core.SessionAdmission, executor core.CommandExecutor) func() error {
@@ -195,11 +196,29 @@ func TestWorkerSwapWaitsForTheRunningSyncBeforeItStopsTheWorker(t *testing.T) {
 		admission := store.SessionAdmission(id)
 		defer admission.Release()
 		worker := preparedRestart(t, ctx, controller, executor)
-		err := controller.RestartSessionWorker(ctx, &admission, id, executor, &channels.Control, true, func() { t.Error("accepted a cancelled restart") }, worker)
+		err := controller.RestartSessionWorker(ctx, &admission, id, executor, &channels.Control, true, func() { t.Error("accepted a cancelled restart") }, worker, nil)
 		if !errors.Is(err, core.ErrOperationCancelled) || executor.stops != 0 {
 			t.Fatalf("a cancelled restart returned %v and stopped the worker %d times", err, executor.stops)
 		}
 		// The slot is free again for the sync that the restart cancelled.
+		requireNoError(t, slot.WaitAvailable(ctx))
+	})
+	// A hold published while the Restart waits for the sync refuses it
+	// before the worker is replaced, as a cancel does.
+	t.Run("restart held as the sync ends", func(t *testing.T) {
+		executor := &syncSwapExecutor{suspendHandoffExecutor: suspendHandoffExecutor{CommandExecutor: newRestartCheckpointExecutor(t, true, "")}, syncs: slot}
+		requireNoError(t, executor.EndResumableWork("lifecycle"))
+		defer func() { requireNoError(t, executor.BeginResumableWork()) }()
+		admission := store.SessionAdmission(id)
+		defer admission.Release()
+		worker := preparedRestart(t, ctx, controller, executor)
+		holds := func(string) (l10n.Message, bool) { return l10n.Message{}, executor.syncHeld.Load() }
+		err := controller.RestartSessionWorker(ctx, &admission, id, executor, &channels.Control, true, func() { t.Error("accepted a held restart") }, worker, holds)
+		pending, loadErr := store.LoadWorkerRestart(id)
+		requireNoError(t, loadErr)
+		if !isAccountHold(err) || executor.stops != 0 || pending != nil {
+			t.Fatalf("a held restart returned %v, stopped the worker %d times and left a restart intent = %v", err, executor.stops, pending != nil)
+		}
 		requireNoError(t, slot.WaitAvailable(ctx))
 	})
 	// A cancel that arrives after the interrupt and before the swap is

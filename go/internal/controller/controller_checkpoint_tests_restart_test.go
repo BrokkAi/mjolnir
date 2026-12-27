@@ -51,7 +51,7 @@ func TestRestartSessionWorkerPreparesAgainAfterAFailureForUnknownSettings(t *tes
 	again := errors.New("prepare again")
 	err = controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, true,
 		func() { t.Error("accepted without a prepared worker") },
-		LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, Err: errors.New("session profile is missing")}, Request: again})
+		LifecycleWorker{Prepared: &PreparedWorker{Backend: backend, Err: errors.New("session profile is missing")}, Request: again}, nil)
 	if !errors.Is(err, again) {
 		t.Fatalf("got %v, want another preparation", err)
 	}
@@ -105,7 +105,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		executor := newRestartCheckpointExecutor(t, true, "")
 		worker := preparedRestart(t, ctx, &controller, executor)
 		restartError := controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, true,
-			func() { panic("busy worker must not accept restart") }, worker)
+			func() { panic("busy worker must not accept restart") }, worker, nil)
 		if restartError == nil {
 			t.Fatal("busy worker must refuse restart")
 		}
@@ -140,7 +140,7 @@ func TestRestartSessionWorkerUsesRestartAdmissionAndBusyRefusal(t *testing.T) {
 		swapCheck := make(chan error, 1)
 		go func() {
 			swapCheck <- controller.RestartSessionWorker(ctx, &admission, core.LatchRelaySession, executor, &channels.Control, false,
-				func() { panic("busy worker must not accept restart") }, worker)
+				func() { panic("busy worker must not accept restart") }, worker, nil)
 		}()
 		sawRestartSwap := false
 		deadline := time.Now().Add(10 * time.Second)
