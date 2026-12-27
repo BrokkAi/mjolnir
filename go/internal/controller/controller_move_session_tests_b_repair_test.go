@@ -768,6 +768,58 @@ func testAwaitingReloadRefusal(t *testing.T, want resumeEnvironment, receipt *co
 	return err
 }
 
+func TestRecoveryOfCrossHarnessMissingJournal(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	fixture := TestFixturesInPlaceFixture(core.HarnessKindCodex, core.HarnessKindClaude)
+	defer fixture.Drop()
+	const id = core.LatchRelaySession
+	op := InPlaceOperation(&fixture.Controller, InPlaceDestinationProfile)
+	op.Phase = core.MovePhaseFailed
+	op.InPlaceState.FenceDispatch("lost-store")
+	stagedWriteCommittedLaunch(t, fixture.WorkerRoot, op.OperationID)
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, core.FencedWorkerSettingsFile), tbReadFile(t, filepath.Join(fixture.WorkerRoot, "launch.json")), 0600))
+	requireNoError(t, store.SaveMoveOperation(&op))
+	tbSeedSessionError(t, &fixture, ctlStr("worker disappeared"))
+	for _, name := range core.RelayRootDurableArtifacts {
+		requireNoError(t, os.RemoveAll(filepath.Join(fixture.WorkerRoot, name)))
+	}
+	projection := core.MaterializedSessionEmpty(id)
+	projection.Configuration.Values = map[string]any{"model": "source-model"}
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: "queued", QueuedAtMs: 1, Content: []any{map[string]any{"type": "text", "text": "keep this"}}}}
+	requireNoError(t, store.SaveMaterializedSession(&projection))
+	generation, err := store.ReadProjectionGeneration(id)
+	requireNoError(t, err)
+	steering := core.SteeringOperation{CommandID: "steer", ActivePromptID: "active", QueuedPromptID: "queued", Status: core.SteeringStatusPending}
+	_, err = store.ApplyProjectionPage(id, generation, func(page *store.ProjectionPage) (core.ProjectionApplyOutcome, error) {
+		return page.Apply(1, projection.AppliedEventDigest, strings.Repeat("1", 64), &core.MaterializedSessionMutation{Steering: core.SteeringEventQueued{Operation: steering}})
+	})
+	requireNoError(t, err)
+	seed := recoverCrossHarnessParent(t, &fixture)
+	if tbLoadSession(t).LastProfile != InPlaceDestinationProfile || !tbLoadMove(t).InPlaceState.DestinationCommitted() {
+		t.Fatal("did not settle onto the destination")
+	}
+	if len(seed.AcceptedConfig) != 0 || len(seed.QueuedPrompts) != 1 || seed.QueuedPrompts[0].CommandID != "queued" || len(seed.QueuedPrompts[0].Content) != 1 || seed.UncertainSteering == nil || seed.UncertainSteering.CommandID != "steer" {
+		t.Fatalf("restored relay seed = %+v", seed)
+	}
+}
+
+func TestClassifyCrossHarnessMissingHomeWithJournal(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if !stagedIsolated(t) {
+		return
+	}
+	fixture := failedCrossHarnessParent(t)
+	requireNoError(t, os.Remove(filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json")))
+	requireNoError(t, os.RemoveAll(filepath.Join(fixture.WorkerRoot, "profile")))
+	if got := classifyResumeEnvironment(context.Background(), &fixture.Controller, core.LatchRelaySession, stagedMoveExecutor()); reflect.TypeOf(got) != reflect.TypeOf(resumeEnvironmentWorkerMissing{}) {
+		t.Fatalf("environment = %T", got)
+	}
+}
+
 func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
@@ -793,7 +845,7 @@ func TestRecoveryOfFailedCrossHarnessMirror(t *testing.T) {
 	selection, err := selectRestoreSource(record, &fixture.Controller.Config, restoreScopeFullRestore, nil)
 	requireNoError(t, err)
 	requireMirrorSource(t, selection)
-	recoverFailedCrossHarnessParent(t, fixture)
+	recoverCrossHarnessParent(t, fixture)
 }
 
 func TestRecoveryOfFailedCrossHarnessWithoutCopy(t *testing.T) {
@@ -811,7 +863,7 @@ func TestRecoveryOfFailedCrossHarnessWithoutCopy(t *testing.T) {
 	projection := core.MaterializedSessionEmpty(id)
 	projection.Configuration.Values = map[string]any{"model": "source-model"}
 	requireNoError(t, store.SaveMaterializedSession(&projection))
-	seed := recoverFailedCrossHarnessParent(t, fixture)
+	seed := recoverCrossHarnessParent(t, fixture)
 	if len(seed.AcceptedConfig) != 0 {
 		t.Fatalf("restored source configuration: %v", seed.AcceptedConfig)
 	}
@@ -837,7 +889,7 @@ func TestRecoveryOfFailedCrossHarnessWake(t *testing.T) {
 	projection := core.MaterializedSessionEmpty(id)
 	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: wake, QueuedAtMs: 1}}
 	requireNoError(t, store.SaveMaterializedSession(&projection))
-	seed := recoverFailedCrossHarnessParent(t, fixture)
+	seed := recoverCrossHarnessParent(t, fixture)
 	if !reflect.DeepEqual(seed.QueuedPrompts, input.CanonicalSession.QueuedPrompts) {
 		t.Fatalf("restored queue = %+v", seed.QueuedPrompts)
 	}
@@ -855,15 +907,16 @@ func failedCrossHarnessParent(t *testing.T) *InPlaceFixture {
 	if tbLoadMove(t).InPlaceState.DestinationCommitted() || tbLoadSession(t).LastProfile != InPlaceDestinationProfile {
 		t.Fatal("expected failed reload on destination with fence released")
 	}
+	requireNoError(t, os.WriteFile(filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json"), []byte("{}"), 0600))
 	return &fixture
 }
 
-func recoverFailedCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) core.RestoredRelaySeed {
+func recoverCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) core.RestoredRelaySeed {
 	t.Helper()
 	const id = core.LatchRelaySession
 	c := &fixture.Controller
 	specPath := filepath.Join(fixture.WorkerRoot, "resume-parent-recovery.json")
-	requireNoError(t, os.WriteFile(specPath, []byte("{}"), 0600))
+
 	recorder := stagedMoveExecutor()
 	// Stop before the stand-in relay reports a new native session.
 	recorder.FailPurpose = ctlStr("start detached Mjolnir worker")
@@ -879,7 +932,8 @@ func recoverFailedCrossHarnessParent(t *testing.T, fixture *InPlaceFixture) core
 	if got := classifyResumeEnvironment(ctx, c, id, executor); reflect.TypeOf(got) != reflect.TypeOf(resumeEnvironmentParentDataMissing{}) {
 		t.Fatalf("environment = %T", got)
 	}
-	_, err = c.recoverMissingParentData(ctx, id, false, executor, nil, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend}})
+	record := tbLoadSession(t)
+	_, err = c.ResumeSessionWithConfirmedLoss(ctx, id, record.LastProfile, record.TargetTemplateID, store.SessionResumeOptions{}, nil, nil, executor, func() {}, nil, LifecycleWorker{Prepared: &PreparedWorker{Backend: backend}}, nil)
 	if err == nil || !strings.Contains(err.Error(), *recorder.FailPurpose) {
 		t.Fatalf("expected worker start, got %v", err)
 	}
