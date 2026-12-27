@@ -548,16 +548,18 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 				metadata, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.StoredSessionMetadata, error) {
 					return api.StoredSessionMetadata(ctx)
 				})
-				var history map[string][]string
-				if err == nil {
-					history = map[string][]string{}
-					for key, value := range metadata.MountHistory.All() {
-						history[key] = append([]string(nil), (*value)...)
-					}
+				// A failed read ends the refresh: spawnBoundedRead logs the
+				// failure once, and the picker reports it (#3356).
+				if err != nil {
+					return core.ProjectCatalogView{}, err
+				}
+				history := map[string][]string{}
+				for key, value := range metadata.MountHistory.All() {
+					history[key] = append([]string(nil), (*value)...)
 				}
 				// Publish the history before requesting discovery. A late
 				// history snapshot cannot erase locations discovery adds.
-				if sendErr := historyTx.Send(dashboardIoUpdateMountHistory{context: historyContext, history: history, err: err}); sendErr != nil {
+				if sendErr := historyTx.Send(dashboardIoUpdateMountHistory{context: historyContext, history: history}); sendErr != nil {
 					return core.ProjectCatalogView{}, errors.New("dashboard closed during project refresh") //l10n:ignore the dashboard is gone, so nobody reads it
 				}
 				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.ProjectCatalogView, error) {

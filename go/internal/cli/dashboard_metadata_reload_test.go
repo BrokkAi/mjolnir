@@ -470,6 +470,77 @@ func TestContainerMetadataAfterChange(t *testing.T) {
 	}
 }
 
+// Refreshing projects without a daemon to answer logs the failure once, as
+// the refresh's own, and the picker reports it (#3356).
+func TestRefreshingProjectsWithoutADaemonLogsOneWarning(t *testing.T) {
+	if rerunWithoutDaemon(t, "MJ_TEST_PROJECT_REFRESH_NO_DAEMON") {
+		return
+	}
+	logs := captureLogs(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	c := noticeOperations()
+	check(t, applyDashboardAction(ctx, c, tui.DashboardActionRefreshProjects{}))
+	applyUntilProjectCatalog(ctx, t, c)
+	if notice, _ := c.dashboard.Notice(); !strings.HasPrefix(notice, "Project discovery failed: ") {
+		t.Errorf("notice %q, want the refresh's failure", notice)
+	}
+	var warnings []string
+	for line := range strings.Lines(logs()) {
+		if strings.Contains(line, "level=WARN") {
+			warnings = append(warnings, line)
+		}
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], `msg="dashboard background operation failed" operation="refreshing projects"`) {
+		t.Errorf("logged %q, want one WARN for the refresh", warnings)
+	}
+}
+
+// A refresh whose read of the recent project directories fails ends with
+// that failure, logged once, and asks for no discovery (#3356). A daemon
+// handing off is no failure here: the client sends the read again.
+func TestAFailedRecentProjectsReadEndsTheRefresh(t *testing.T) {
+	if rerunInIsolatedChild(t, "MJ_TEST_PROJECT_REFRESH_FAILED_READ") {
+		return
+	}
+	// The stand-in answers no discovery: a request for one fails the test.
+	daemon := newMetadataStandIn(t)
+	logs := captureLogs(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	c := noticeOperations()
+	c.controller.State.MountHistory.Insert("project:local", []string{"/work/project"})
+	check(t, applyDashboardAction(ctx, c, tui.DashboardActionRefreshProjects{}))
+	daemon.nextRead(ctx, t).fail()
+	applyUntilProjectCatalog(ctx, t, c)
+	if notice, _ := c.dashboard.Notice(); !strings.HasPrefix(notice, "Project discovery failed: ") {
+		t.Errorf("notice %q, want the refresh's failure", notice)
+	}
+	if got, _ := c.controller.State.MountHistory.Get("project:local"); !slices.Equal(got, []string{"/work/project"}) {
+		t.Errorf("project history changed to %v", got)
+	}
+	if got := strings.Count(logs(), "level=WARN"); got != 1 {
+		t.Errorf("%d warnings, want 1:\n%s", got, logs())
+	}
+}
+
+// applyUntilProjectCatalog applies each update the dashboard receives up to
+// and including the project refresh's answer.
+func applyUntilProjectCatalog(ctx context.Context, t *testing.T, c *dashboardContext) {
+	t.Helper()
+	for {
+		update, ok := c.dashboardIoTx.Recv(ctx)
+		if !ok {
+			notice, _ := c.dashboard.Notice()
+			t.Fatalf("the refresh did not answer; notice %q", notice)
+		}
+		c.applyDashboardIoUpdate(update)
+		if _, done := update.(dashboardIoUpdateProjectCatalog); done {
+			return
+		}
+	}
+}
+
 // openWizardWithMetadata opens the new session wizard and answers its read
 // of the stored metadata with metadata, then applies the read and the
 // project discovery that follows it.
