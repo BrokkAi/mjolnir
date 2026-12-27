@@ -140,6 +140,29 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		if _, ok := preflight.(core.ResumeRepositorySourcePreflightRepositoryMoved); !ok {
 			t.Fatalf("preflight = %#v, want repository moved", preflight)
 		}
+
+		// Repairing a missing bare checkout needs the same confirmation.
+		row.TargetTemplateID = "local-bare"
+		row.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(directory, preflightSessionID)}
+		probes := resumeMissingCheckoutExecutor()
+		missingCheckout := &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+			if command.Program == "git" {
+				return core.ProcessExecutor{}.Execute(command)
+			}
+			return probes.Execute(command)
+		}}
+		preflight, err = controller.PreflightResumeRepositorySources(ctx, preflightSessionID, nil, row.TargetTemplateID, missingCheckout)
+		requireNoError(t, err)
+		repair, ok := preflight.(core.ResumeRepositorySourcePreflightRepositoryMoved)
+		if !ok || repair.Value.MissingCommit != moved.Value.MissingCommit {
+			t.Fatalf("missing bare checkout: got %#v, want replacement confirmation for %s", preflight, moved.Value.MissingCommit)
+		}
+		other := "other"
+		_, err = controller.PreflightResumeRepositorySources(ctx, preflightSessionID, &other, row.TargetTemplateID, missingCheckout)
+		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.HasPrefix(refusal.Message(), "Resume repairs the existing environment.") {
+			t.Fatalf("changed profile with missing bare checkout: %v", err)
+		}
+
 	})
 }
 

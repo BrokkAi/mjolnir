@@ -149,7 +149,7 @@ func TestResumeStartsRetainedAppleContainersBeforeProbingTheirWorker(t *testing.
 					}
 					return engine.Execute(cmd)
 				}}
-				got := controller.observeResume(ctx, &session, "apple", missing, true)
+				got := controller.observeResume(ctx, &session, "apple", missing, true, false)
 				if got != observationMissingCheckout {
 					t.Fatalf("running container with missing checkout: %v", got)
 				}

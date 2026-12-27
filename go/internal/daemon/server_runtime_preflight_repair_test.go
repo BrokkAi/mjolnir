@@ -113,21 +113,16 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 	}
 
 	// A changed profile and target on a conversion plan reaches both the
-	// placement rule and the repository check; the environment is probed once.
+	// placement rule and the repository check; they share one classification.
 	absent := &repairProbeExecutor{absent: true}
 	runResumePreflightWithExecutor(config, state, id, &other, "podman", absent)
-	if absent.calls == 0 {
-		t.Fatal("absent environment: no probe ran")
-	}
-	for purpose, count := range absent.purposes {
-		if strings.HasPrefix(purpose, "probe ") && count > 1 {
-			t.Errorf("%q ran %d times in one preflight: %v", purpose, count, absent.purposes)
-		}
+	// The initial checkout check found nothing. Only a single lifecycle
+	// classification should run across the refusal and source checks.
+	if count := absent.purposes["probe Mjolnir worker daemon liveness"]; count != 1 {
+		t.Errorf("expected one bare-target classification, got %v", absent.purposes)
 	}
 
-	// A preflight changes nothing and runs nothing inside a container that is
-	// stopped or not this session's. It never asks the worker's liveness: an
-	// old worker answers 78, and staging a control worker is a change.
+	// A container refusal must never enter the container.
 	session.Target = core.TargetLocatorLocalPodman{ContainerID: id, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
 	session.TargetTemplateID = "podman"
 	session.ProjectDirectory = nil
@@ -207,6 +202,9 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 	}
 
 	missing := &repairProbeExecutor{oldWorker: true, absent: true}
+	if err := c.PreflightResumeRepair(context.Background(), id, &other, "local-bare", missing); err != nil || len(missing.unexpected(bare...)) != 0 {
+		t.Errorf("missing bare checkout, refusal only: %v, commands=%v", err, missing.purposes)
+	}
 	resultTUI, err := c.PreflightResumeRepositorySources(context.Background(), id, nil, "local-bare", missing)
 	ready, ok := resultTUI.(core.ResumeRepositorySourcePreflightReady)
 	if err != nil || !ok || ready.Value.CheckpointSha256 != "" || len(ready.Value.Repositories) != 0 {

@@ -237,7 +237,7 @@ const (
 
 // Only positive evidence of retention can block a change. Resume resolves
 // uncertainty under its permit, where it can start containers and stage workers.
-func (c *Controller) observeResume(ctx context.Context, session *core.SessionRecord, targetID string, executor core.CommandExecutor, inspectCheckout bool) resumeObservation {
+func (c *Controller) observeResume(ctx context.Context, session *core.SessionRecord, targetID string, executor core.CommandExecutor, inspectCheckout, changingPlacement bool) resumeObservation {
 	if !resumeClassifiesEnvironment(session) || c.resumeLeavesHostToDaemon(session, targetID) {
 		return observationUnknown
 	}
@@ -260,10 +260,29 @@ func (c *Controller) observeResume(ctx context.Context, session *core.SessionRec
 		return observationUnknown
 	}
 	if container == nil {
-		if available, err := resumeCheckoutAvailable(ctx, c, session.ID, executor); err == nil && available {
+		available, err := resumeCheckoutAvailable(ctx, c, session.ID, executor)
+		if err != nil {
+			return observationUnknown
+		}
+		if available {
 			return observationRetained
 		}
-		return observationUnknown
+		if !inspectCheckout {
+			return observationUnknown
+		}
+		// A missing bare checkout can require either Git-only repair or a
+		// full restore. Both must offer repository replacement before Resume.
+		switch classifyResumeEnvironment(ctx, c, session.ID, executor).(type) {
+		case resumeEnvironmentCheckoutMissing:
+			return observationMissingCheckout
+		case resumeEnvironmentAbsent:
+			return observationAbsent
+		case resumeEnvironmentLiveWorker, resumeEnvironmentWorkerMissing, resumeEnvironmentParentDataMissing, resumeEnvironmentRetainedContainerMissing:
+			return observationRetained
+		case resumeEnvironmentUnknown:
+			return observationUnknown
+		}
+		panic("unknown resume environment")
 	}
 	state, err := container.StateWithoutExec(executor)
 	if err != nil {
@@ -274,7 +293,7 @@ func (c *Controller) observeResume(ctx context.Context, session *core.SessionRec
 		return observationRetained
 	case targets.ContainerStateRunning:
 		// Only repository scope needs to enter the running container.
-		if inspectCheckout {
+		if inspectCheckout && !changingPlacement {
 			available, err := checkoutAvailableOnReachableTarget(c, session.ID, &backend, root, executor)
 			if err != nil {
 				return observationUnknown
@@ -310,15 +329,15 @@ func requestedResumeProfile(session *core.SessionRecord, profileID *string) stri
 // target because it repairs the existing environment. It observes the
 // environment read-only when the placement changes.
 func (c *Controller) PreflightResumeRepair(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) error {
-	_, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
+	_, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor, false)
 	return err
 }
 
 // preflightResumeRepair applies the placement rule to a session in Error and
-// returns its read-only probe, so the repository checks that follow reuse its
+// returns its probe, so the repository checks that follow reuse its
 // answer instead of probing again. A Running session is not refused: the
 // daemon answers its Resume without a placement.
-func (c *Controller) preflightResumeRepair(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) (func() resumeObservation, error) {
+func (c *Controller) preflightResumeRepair(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor, inspectCheckout bool) (func() resumeObservation, error) {
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return nil, errors.New("session missing")
@@ -328,7 +347,7 @@ func (c *Controller) preflightResumeRepair(ctx context.Context, sessionID string
 		refusal = resumeRepairRefusal(session, requestedResumeProfile(session, profileID), targetID)
 	}
 	observe := sync.OnceValue(func() resumeObservation {
-		return c.observeResume(ctx, session, targetID, executor, refusal == nil)
+		return c.observeResume(ctx, session, targetID, executor, inspectCheckout, refusal != nil)
 	})
 	if refusal != nil {
 		switch observe() {
@@ -343,20 +362,20 @@ func (c *Controller) preflightResumeRepair(ctx context.Context, sessionID string
 // Prove that each configured repository source still supplies the commit
 // boundary its checkpoint bundle expects, before provisioning anything,
 // and describe a local checkout's conversion so a person can confirm it.
-// It first applies the placement rule, observing the environment read-only.
+// It first applies the placement rule.
 func (c *Controller) PreflightResumeRepositorySources(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
 	return c.preflightResumeSources(ctx, sessionID, profileID, targetID, nil, executor)
 }
 
 // Preflight when the caller already resolved the session's token and must
 // keep the remaining repository checks synchronous. It applies the same
-// placement rule as Resume and shares one read-only probe with the checks.
+// placement rule as Resume and shares one probe with the checks.
 func (c *Controller) PreflightResumeRepositorySourcesWithToken(ctx context.Context, sessionID string, profileID *string, targetID string, githubToken *string, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
 	return c.preflightResumeSources(ctx, sessionID, profileID, targetID, core.FixedGithubToken(githubToken), executor)
 }
 
 func (c *Controller) preflightResumeSources(ctx context.Context, sessionID string, profileID *string, targetID string, githubToken core.GithubTokenSource, executor core.CommandExecutor) (core.ResumeRepositorySourcePreflight, error) {
-	observe, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor)
+	observe, err := c.preflightResumeRepair(ctx, sessionID, profileID, targetID, executor, true)
 	if err != nil {
 		return nil, err
 	}
