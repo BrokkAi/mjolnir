@@ -104,7 +104,7 @@ func (f *ownedRecoveryFixture) run(restart bool) (WorkerRecoveryOutcome, error) 
 	if gate == nil {
 		gate = core.NewRecoveryGate()
 	}
-	return recoverWithPark(context.Background(), gate, f.plan, restart, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
+	return recoverWithPark(context.Background(), gate, f.plan, restart, true, &id, func(executor core.CancellableProcessExecutor) core.CommandExecutor {
 		var underlying core.CommandExecutor = executor
 		if f.wrap != nil {
 			underlying = f.wrap(executor)

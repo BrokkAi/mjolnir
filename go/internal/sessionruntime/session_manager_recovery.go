@@ -56,7 +56,16 @@ const (
 	WorkerRecoveryOutcomeKindOfferPark
 	WorkerRecoveryOutcomeKindRestartedDead
 	WorkerRecoveryOutcomeKindRestartedUnresponsive
+	// WorkerRecoveryOutcomeKindRestartDeferred: the worker is dead (or alive
+	// but not serving handshakes, when that allows a restart), but the caller
+	// did not allow a restart yet. Its exit evidence was read as for a
+	// restart, so a marked startup failure or a full disk is not delayed.
+	WorkerRecoveryOutcomeKindRestartDeferred
 )
+
+// unresponsiveWorkerCause is the ExitCause of a worker that was alive but not
+// serving handshakes.
+const unresponsiveWorkerCause = "the relay worker stopped serving handshakes"
 
 // DeadWorkerPark returns a park to attempt after recovery releases its
 // admission, or nil to continue launching the replacement. The park answers
@@ -83,8 +92,9 @@ type WorkerRecoveryOutcome struct {
 	Host string
 	// Problem is the sentence of the StorageFull kind.
 	Problem string
-	// ExitCause is the client-safe cause the dead launch of the RestartedDead
-	// kind recorded when it stopped. "" when it left no record.
+	// ExitCause is why the RestartedDead, RestartedUnresponsive and
+	// RestartDeferred kinds needed a restart, worded for a client: for a dead
+	// launch the cause its exit record gives ("" when it left none).
 	ExitCause string
 }
 
@@ -229,15 +239,18 @@ const (
 	windowsRecoveryBinaryPinned
 )
 
-func RecoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, offer DeadWorkerPark) (WorkerRecoveryOutcome, error) {
-	return recoverWithPark(ctx, gate, plan, restartUnresponsive, sessionID, func(executor core.CancellableProcessExecutor) core.CommandExecutor { return executor }, offer)
+// RecoverWorkerForSession probes the session's worker and restarts it when it
+// needs one. With allowRestart false it reads the same evidence but returns
+// RestartDeferred instead of launching a replacement.
+func RecoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive, allowRestart bool, sessionID *string, offer DeadWorkerPark) (WorkerRecoveryOutcome, error) {
+	return recoverWithPark(ctx, gate, plan, restartUnresponsive, allowRestart, sessionID, func(executor core.CancellableProcessExecutor) core.CommandExecutor { return executor }, offer)
 }
 
 func recoverWorkerForSession(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, wrap func(core.CancellableProcessExecutor) core.CommandExecutor) (WorkerRecoveryOutcome, error) {
-	return recoverWithPark(ctx, gate, plan, restartUnresponsive, sessionID, wrap, nil)
+	return recoverWithPark(ctx, gate, plan, restartUnresponsive, true, sessionID, wrap, nil)
 }
 
-func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, wrap func(core.CancellableProcessExecutor) core.CommandExecutor, offer DeadWorkerPark) (WorkerRecoveryOutcome, error) {
+func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive, allowRestart bool, sessionID *string, wrap func(core.CancellableProcessExecutor) core.CommandExecutor, offer DeadWorkerPark) (WorkerRecoveryOutcome, error) {
 	if !allowRecoveryWithoutSession && sessionID == nil {
 		return WorkerRecoveryOutcome{}, errors.New("worker recovery requires a session identity")
 	}
@@ -327,7 +340,9 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 			// Ask its frozen control before considering a potentially large upload.
 			output, err := workerstaging.ProbeWorkerLiveness(probeExecutor, windowsLocator, "", plan.WindowsProbeRoot)
 			probeFailed := err != nil
-			if probeFailed || strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead" {
+			// A deferred restart launches nothing, so a dead worker needs no
+			// replacement binary yet.
+			if probeFailed || (allowRestart && strings.TrimSpace(core.LossyUTF8(output.Stdout)) == "dead") {
 				var outcome WorkerRecoveryOutcome
 				var blocked bool
 				outcome, blocked, err = prepare(executor, true)
@@ -374,7 +389,7 @@ func recoverWithPark(ctx context.Context, gate *core.RecoveryGate, plan sessiont
 					admission = &held
 				}
 				executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(workerRestartTimeout)
-				result, err := recoverWorkerWithAdmission(work, plan, restartUnresponsive, sessionID, admission, wrap(executor), state, staged, &offer)
+				result, err := recoverWorkerWithAdmission(work, plan, restartUnresponsive, allowRestart, sessionID, admission, wrap(executor), state, staged, &offer)
 				return result, err
 			}()
 			var needsInstall *launchfence.WorkerInstallRequired
@@ -406,10 +421,10 @@ func RecoverWorkerAdmitted(ctx context.Context, plan sessiontypes.WorkerRecovery
 	if !allowRecoveryWithoutSession && sessionID == nil {
 		return WorkerRecoveryOutcome{}, errors.New("worker recovery requires a session identity")
 	}
-	return recoverWorkerWithAdmission(ctx, plan, restartUnresponsive, sessionID, admission, executor, windowsRecoveryBinaryNotPrepared, nil, nil)
+	return recoverWorkerWithAdmission(ctx, plan, restartUnresponsive, true, sessionID, admission, executor, windowsRecoveryBinaryNotPrepared, nil, nil)
 }
 
-func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive bool, sessionID *string, admission *core.SessionAdmission, executor core.CommandExecutor, state windowsRecoveryBinaryState, staged *workerstaging.PreparedWorkerBinary, offer *DeadWorkerPark) (WorkerRecoveryOutcome, error) {
+func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRecoveryPlan, restartUnresponsive, allowRestart bool, sessionID *string, admission *core.SessionAdmission, executor core.CommandExecutor, state windowsRecoveryBinaryState, staged *workerstaging.PreparedWorkerBinary, offer *DeadWorkerPark) (WorkerRecoveryOutcome, error) {
 	if sessionID != nil {
 		if admission == nil {
 			return WorkerRecoveryOutcome{}, errors.New("relay recovery has no session admission")
@@ -554,13 +569,16 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		} else if missing != nil {
 			return *missing, nil
 		}
+		if !allowRestart {
+			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartDeferred, ExitCause: unresponsiveWorkerCause}, nil
+		}
 		if err := restartOwnedWorkerWithPrepared(ctx, &plan, sessionID, executor, false, state, staged); err != nil {
 			if errors.Is(err, workerstaging.ErrWorkerLaunchOccupied) {
 				return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindAlive}, nil
 			}
 			return WorkerRecoveryOutcome{}, err
 		}
-		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedUnresponsive}, nil
+		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedUnresponsive, ExitCause: unresponsiveWorkerCause}, nil
 	case core.WorkerRestartMachineRecoveryDead:
 		// Reading the exit record tells the storage owner about a full disk.
 		// Check that first: a harness that failed to open for lack of space
@@ -601,6 +619,9 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			if park := check(ctx, *sessionID, plan.SourceTarget, executor); park != nil {
 				return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindOfferPark, park: park}, nil
 			}
+		}
+		if !allowRestart {
+			return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartDeferred, ExitCause: exit.ClientCause()}, nil
 		}
 		if err := restartOwnedWorkerWithPrepared(ctx, &plan, sessionID, executor, true, state, staged); err != nil {
 			if errors.Is(err, workerstaging.ErrWorkerLaunchOccupied) {
@@ -961,7 +982,7 @@ func RecoverWorkerControlled(ctx context.Context, plan sessiontypes.WorkerRecove
 		defer held.Release()
 		admission = &held
 	}
-	return recoverWorkerWithAdmission(ctx, plan, restartUnresponsive, sessionID, admission, executor, windowsRecoveryBinaryNotPrepared, nil, nil)
+	return recoverWorkerWithAdmission(ctx, plan, restartUnresponsive, true, sessionID, admission, executor, windowsRecoveryBinaryNotPrepared, nil, nil)
 }
 
 // RecoverWorkerControlledPrepared runs the production preparation loop with a test executor.
