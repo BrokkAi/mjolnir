@@ -151,32 +151,43 @@ func TestALiveRouteOfAHostTwoCapacityEntriesShareIsProbedOnce(t *testing.T) {
 	}
 }
 
-// Whether an SSH host's memory total is a Nitro pool is a fact about the
-// host, not about one login to it: another runtime that draws on the host's
-// memory through any login makes every login sample physical memory, however
-// the targets are named. A disabled sibling with no live session draws on
-// none, and a host with no Nitro target has no pool.
-func TestAHostsMemoryTotalIsTheNitroPoolOnlyWhenNoLoginRunsAnotherRuntime(t *testing.T) {
+// A host with a Nitro target asks the engine for its pool through every login,
+// besides reporting physical memory, because the sandboxes are admitted against
+// the pool and its other containers against physical memory. The poller takes
+// the first login that answers, so the login that runs the sandboxes comes
+// first, whichever way the targets are named. The pool is the host's only
+// budget (StableIdentity.NitroPool) when nothing else draws on its memory: a
+// disabled sibling with no live session draws on none. A host with no Nitro
+// target has no pool to ask for.
+func TestAHostWithANitroTargetAsksTheEngineForItsPoolThroughEveryLogin(t *testing.T) {
 	connection := func(user string) core.SshConnection {
 		return core.SshConnection{Host: "shared.test", User: &user}
 	}
-	nitro := core.TargetTemplateSshNitro{SSH: connection("alice")}
-	podman := core.TargetTemplateSshPodman{SSH: connection("bob")}
 	for _, test := range []struct {
-		name           string
-		disabled, live bool
-		noNitro        bool
-		wantPool       bool
+		name            string
+		disabled, live  bool
+		noNitro         bool
+		sharedLogin     bool
+		wantPoolIsAlone bool
 	}{
 		{name: "an enabled Podman target"},
-		{name: "a disabled Podman target", disabled: true, wantPool: true},
+		{name: "an enabled Podman target through the same login", sharedLogin: true},
+		{name: "a disabled Podman target", disabled: true, wantPoolIsAlone: true},
+		{name: "a disabled Podman target through the same login", disabled: true, sharedLogin: true, wantPoolIsAlone: true},
 		{name: "a disabled Podman target with a live session", disabled: true, live: true},
 		{name: "only disabled Podman targets", disabled: true, noNitro: true},
 	} {
 		for _, names := range [][2]string{{"a", "b"}, {"b", "a"}} {
 			t.Run(test.name+" named "+names[1], func(t *testing.T) {
+				podmanLogin := "bob"
+				if test.sharedLogin {
+					podmanLogin = "alice"
+				}
 				config := core.DefaultConfig()
-				config.Targets = map[string]core.TargetTemplate{names[0]: nitro, names[1]: podman}
+				config.Targets = map[string]core.TargetTemplate{
+					names[0]: core.TargetTemplateSshNitro{SSH: connection("alice")},
+					names[1]: core.TargetTemplateSshPodman{SSH: connection(podmanLogin)},
+				}
 				if test.disabled {
 					config.DisabledTargets = map[string]struct{}{names[1]: {}}
 				}
@@ -192,13 +203,24 @@ func TestAHostsMemoryTotalIsTheNitroPoolOnlyWhenNoLoginRunsAnotherRuntime(t *tes
 				index := slices.IndexFunc(hosts, func(host core.DeploymentCapacityTarget) bool {
 					return host.ID == core.SSHCapacityHostID("shared.test")
 				})
-				if index < 0 || len(hosts[index].Probes) != 2 {
-					t.Fatalf("no host with two capacity probes among %+v", hosts)
+				wantProbes := 2
+				if test.sharedLogin {
+					wantProbes = 1
 				}
-				for _, probe := range hosts[index].Probes {
-					if pool := strings.Contains(probe.Args[len(probe.Args)-1], "microvm.info="); pool != test.wantPool {
-						t.Errorf("%s samples the Nitro pool: %t, want %t", *probe.SSHDestination, pool, test.wantPool)
+				if index < 0 || len(hosts[index].Probes) != wantProbes {
+					t.Fatalf("no host with %d capacity probes among %+v", wantProbes, hosts)
+				}
+				host := hosts[index]
+				for _, probe := range host.Probes {
+					if pool := strings.Contains(probe.Args[len(probe.Args)-1], "microvm.info="); pool != !test.noNitro {
+						t.Errorf("%s asks the engine for the pool: %t, want %t", *probe.SSHDestination, pool, !test.noNitro)
 					}
+				}
+				if first := *host.Probes[0].SSHDestination; !test.noNitro && !strings.HasPrefix(first, "alice@") {
+					t.Errorf("the first probe goes through %s, not the login that runs the sandboxes", first)
+				}
+				if host.StableIdentity.NitroPool != test.wantPoolIsAlone {
+					t.Errorf("the pool is the host's only budget: %t, want %t", host.StableIdentity.NitroPool, test.wantPoolIsAlone)
 				}
 			})
 		}

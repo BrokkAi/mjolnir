@@ -106,7 +106,9 @@ func SSHHostStorageCommand(ssh *core.SshTarget, storagePaths []string) core.Comm
 // `microvm.info=<json>` line.
 //
 // Sandbox memory comes from the pool reserved at boot, not from what the
-// host has free, so the pool is the host's total for admission. The engine
+// host has free, so the pool is the sandboxes' budget for admission. The
+// engine lives in the home of the login that runs the sandboxes; through
+// another login this reports physical memory alone. The engine
 // is optional here: before the first session installs it, this reports the
 // host's own totals, and the next sample after that corrects them. A probe
 // that required the engine would refuse the very launch that installs it.

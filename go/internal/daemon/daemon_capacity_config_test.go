@@ -12,6 +12,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 )
@@ -69,11 +70,14 @@ func newCapacityConfigFixture(t *testing.T, config core.Config, cores map[string
 
 // capacityReadingOf is a sample of target with count cores and GiB of memory.
 func capacityReadingOf(target core.DeploymentCapacityTarget, count uint64) capacityReading {
+	return capacityReadingWith(target, core.DeploymentCapacityUsage{CPUPercent: ptrTo(uint8(1)), LogicalCores: count, MemoryTotalBytes: count << 30})
+}
+
+// capacityReadingWith is a sample of target that measured usage.
+func capacityReadingWith(target core.DeploymentCapacityTarget, usage core.DeploymentCapacityUsage) capacityReading {
 	reading := defaultCapacityReading()
 	reading.source = target.StableIdentity
-	reading.apply(target.Kind, async.Result[*core.DeploymentCapacityUsage]{
-		Value: &core.DeploymentCapacityUsage{CPUPercent: ptrTo(uint8(1)), LogicalCores: count, MemoryTotalBytes: count << 30},
-	}, 1_000, 0)
+	reading.apply(target.Kind, async.Result[*core.DeploymentCapacityUsage]{Value: &usage}, 1_000, 0)
 	return reading
 }
 
@@ -384,7 +388,8 @@ func TestReservationsStayOnTheirHostWhileItsTargetsChange(t *testing.T) {
 }
 
 // A host keeps its capacity ID when its SSH routing or runtime changes. Its
-// reading then describes another machine or another kind of memory, so no
+// reading then describes another machine or another kind of memory (a Nitro
+// host also asks the engine for its pool), so no
 // surface may show it, before the feed catches up or after. A change that
 // leaves both alone keeps the reading and its history.
 func TestCapacityReadingsEndWithTheConnectionAndMemoryTheyMeasured(t *testing.T) {
@@ -421,8 +426,9 @@ func TestCapacityReadingsEndWithTheConnectionAndMemoryTheyMeasured(t *testing.T)
 		{"port beside an unchanged sibling", beside(podman, podman), beside(sshPodman(at("", "-p", "2222")), podman), false},
 		{"podman to nitro", only(podman), only(nitro), false},
 		{"nitro to podman", only(nitro), only(podman), false},
-		{"podman to nitro beside a bare sibling", beside(podman, bare), beside(nitro, bare), true},
-		{"bare sibling of nitro enabled", beside(nitro, bare, "sibling"), beside(nitro, bare), false},
+		{"podman to nitro beside a bare sibling", beside(podman, bare), beside(nitro, bare), false},
+		// The probe is the same: only how its reading is charged changes.
+		{"bare sibling of nitro enabled", beside(nitro, bare, "sibling"), beside(nitro, bare), true},
 		{"podman to docker", only(podman), only(core.TargetTemplateSshDocker{SSH: at(""), ContainerTemplate: image}), true},
 		{"build cache path", only(podman), only(core.TargetTemplateSshPodman{SSH: at(""), ContainerTemplate: cache}), true},
 	} {
@@ -468,6 +474,215 @@ func TestCapacityReadingsEndWithTheConnectionAndMemoryTheyMeasured(t *testing.T)
 			}
 			if fixture.showsFilesystems("changed") != change.kept {
 				t.Errorf("after the feed caught up: filesystems shown = %v, want %v", !change.kept, change.kept)
+			}
+		})
+	}
+}
+
+// A host that runs Nitro sandboxes and other containers has two budgets: the
+// pool for its sandboxes and physical memory less the reserve for the rest,
+// and a sandbox must fit both because the pool is carved out of RAM. Each
+// budget is published beside the targets that draw on it, and every surface
+// finds a target's budget by its ID. A Nitro host whose only other target is
+// disabled has the pool alone. Whichever login and target names the host has,
+// admission, resize, Move limits and the web snapshot must agree.
+func TestAHostOfNitroSandboxesAndOtherContainersAdmitsAndPublishesEachBudgetBesideItsTargets(t *testing.T) {
+	if !inIsolatedParkedTest(t) {
+		return
+	}
+	installIsolatedWriter(t)
+	const gib = 1 << 30
+	for _, layout := range []struct {
+		name                          string
+		nitroID, podmanID, podmanUser string
+		poolOnly                      bool
+	}{
+		{name: "one login", nitroID: "a-nitro", podmanID: "b-podman", podmanUser: "alice"},
+		{name: "two logins", nitroID: "a-nitro", podmanID: "b-podman", podmanUser: "bob"},
+		{name: "two logins named the other way round", nitroID: "b-nitro", podmanID: "a-podman", podmanUser: "bob"},
+		{name: "a disabled sibling takes no memory", nitroID: "a-nitro", podmanID: "b-podman", podmanUser: "bob", poolOnly: true},
+	} {
+		t.Run(layout.name, func(t *testing.T) {
+			connection := func(user string) core.SshConnection {
+				return core.SshConnection{Host: "shared", User: &user}
+			}
+			enforced := true
+			template := core.ContainerTemplate{Image: "unused-test-image", MemoryHardLimit: &enforced}
+			config := capacityConfig(map[string]core.TargetTemplate{
+				layout.nitroID:  core.TargetTemplateSshNitro{SSH: connection("alice"), ContainerTemplate: template},
+				layout.podmanID: core.TargetTemplateSshPodman{SSH: connection(layout.podmanUser), ContainerTemplate: template},
+			})
+			if layout.poolOnly {
+				config.DisabledTargets = map[string]struct{}{layout.podmanID: {}}
+			}
+			if err := config.Save(); err != nil {
+				t.Fatal(err)
+			}
+			fixture := newCapacityConfigFixture(t, config, nil)
+			followActiveTestStore(t, fixture.state)
+			host, found := capacityHostOf(fixture.probes.Borrow().targets, layout.nitroID)
+			if !found {
+				t.Fatal("the host is not probed")
+			}
+			fixture.readings.SendReplace(capacityReadings{host.ID: capacityReadingWith(host, core.DeploymentCapacityUsage{
+				CPUPercent: ptrTo(uint8(1)), LogicalCores: 16, MemoryTotalBytes: 8 * gib, MemoryPool: true,
+				PhysicalMemory: &core.HostMemoryUsage{UsedBytes: 10 * gib, TotalBytes: 64 * gib},
+			})})
+			physicalLess := core.ReservedContainerCapacity(core.HostContainerSize{MemoryBytes: 64 * gib}).MemoryBytes
+
+			type budget struct {
+				total, reserved, committed uint64
+				targetIDs                  []string
+			}
+			published := func() map[string]budget {
+				t.Helper()
+				projection, err := fixture.state.runtimePublication()
+				if err != nil {
+					t.Fatal(err)
+				}
+				budgets := map[string]budget{}
+				for key, entry := range *projection.Metadata.ContainerCapacities.Get() {
+					budgets[key] = budget{entry.Capacity.Total.MemoryBytes, entry.Capacity.Reserved.MemoryBytes, entry.Capacity.Committed.MemoryBytes, entry.TargetIDs}
+				}
+				return budgets
+			}
+			wantTotals := func(nitro, other uint64) string {
+				return fmt.Sprintf("nitro %d GiB, other %d GiB", nitro/gib, other/gib)
+			}
+			// What every surface says is the memory limit of each target.
+			surfaces := func(targetID string) string {
+				t.Helper()
+				projection, err := fixture.state.runtimePublication()
+				if err != nil {
+					t.Fatal(err)
+				}
+				row := hostCapacityForTarget(&projection.Metadata, targetID)
+				if row == nil {
+					t.Fatalf("%s has no host row", targetID)
+				}
+				views, err := fixture.state.browserViews(nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				web := "missing"
+				for _, target := range views.Current.Targets {
+					if target.ID == targetID && target.ContainerHostLimits != nil {
+						web = fmt.Sprint(target.ContainerHostLimits.MemoryBytes / gib)
+					}
+				}
+				move := fixture.state.containerHostLimits(projection.Metadata.Config.Get(), targetID)
+				return fmt.Sprintf("row=%d web=%s move=%d", row.Reading.MemoryTotalBytes/gib, web, move.MemoryBytes/gib)
+			}
+
+			wantNitro, wantOther := "row=64 web=8 move=8", "row=64 web=64 move=64"
+			if layout.poolOnly {
+				wantNitro, wantOther = "row=8 web=8 move=8", "row=8 web=missing move=8"
+			}
+			for targetID, want := range map[string]string{layout.nitroID: wantNitro, layout.podmanID: wantOther} {
+				if got := surfaces(targetID); got != want {
+					t.Errorf("%s: %s, want %s", targetID, got, want)
+				}
+			}
+			budgets := published()
+			if layout.poolOnly {
+				if len(budgets) != 1 || budgets["ssh:shared"].total != 8*gib || budgets["ssh:shared"].reserved != 0 {
+					t.Fatalf("a pool alone is published as one budget with no reserve: %+v", budgets)
+				}
+			} else {
+				nitro, other := budgets[nitroCapacityKey("ssh:shared")], budgets["ssh:shared"]
+				if len(budgets) != 2 || nitro.total != 8*gib || nitro.reserved != 0 || other.total != 64*gib || other.reserved != physicalLess ||
+					!slices.Equal(nitro.targetIDs, []string{layout.nitroID}) || !slices.Equal(other.targetIDs, []string{layout.podmanID}) {
+					t.Fatalf("budgets = %+v, want %s with disjoint targets", budgets, wantTotals(8*gib, 64*gib))
+				}
+			}
+
+			// A sandbox is refused against the pool, and says so.
+			admit := func(targetID string, memoryGiB uint64) error {
+				t.Helper()
+				admission, err := fixture.state.admitContainerLaunch(t.Context(), containerLaunch{targetID: targetID, allocation: container(4, memoryGiB*gib)})
+				if err == nil {
+					admission.Drop()
+				}
+				return err
+			}
+			expectRefused := func(targetID string, memoryGiB uint64, reason string) {
+				t.Helper()
+				err := admit(targetID, memoryGiB)
+				refusal, refused := core.RefusalOf(err)
+				if !refused {
+					t.Errorf("%s: a %d GiB container was not refused: %v", targetID, memoryGiB, err)
+					return
+				}
+				if code, _ := refusal.Code(); code != "container-capacity-exceeded" || !strings.Contains(refusal.Message(), reason) {
+					t.Errorf("%s: %d GiB refused with %q (%q), want a capacity refusal naming %q", targetID, memoryGiB, refusal.Message(), code, reason)
+				}
+			}
+			expectAdmitted := func(targetID string, memoryGiB uint64) {
+				t.Helper()
+				if err := admit(targetID, memoryGiB); err != nil {
+					t.Errorf("%s: a %d GiB container was refused: %v", targetID, memoryGiB, err)
+				}
+			}
+			const poolReason, enforcedReason = "memory pool the host reserved at boot", "enforce RAM limits"
+			expectRefused(layout.nitroID, 12, poolReason)
+			expectAdmitted(layout.nitroID, 6)
+			if !layout.poolOnly {
+				expectAdmitted(layout.podmanID, 50)
+				expectRefused(layout.podmanID, 52, enforcedReason)
+			}
+
+			// A running sandbox takes from the pool and, unless the pool is
+			// the host's only budget, from physical memory too.
+			sandbox := store.CheckpointTestSession("sandbox")
+			sandbox.State = core.SessionStateRunning
+			sandbox.TargetTemplateID = layout.nitroID
+			sandbox.Target = core.TargetLocatorSshNitro{Host: "shared", ContainerID: "sandbox"}
+			sandbox.ResourceAllocation = container(4, 6*gib)
+			withOwner(fixture.state, func(owner *runtimeStateOwner) struct{} {
+				owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+					sessions.Insert(sandbox.ID, sandbox)
+					return nil
+				})
+				return struct{}{}
+			})
+			expectRefused(layout.nitroID, 6, poolReason)
+			expectAdmitted(layout.nitroID, 2)
+			if !layout.poolOnly {
+				expectRefused(layout.podmanID, 46, enforcedReason)
+				expectAdmitted(layout.podmanID, 45)
+			}
+			budgets = published()
+			for key, entry := range budgets {
+				if entry.committed != 6*gib {
+					t.Errorf("%s: the 6 GiB sandbox commits %d GiB of it", key, entry.committed/gib)
+				}
+			}
+
+			// Once the other containers leave less physical memory than the pool
+			// has, the sandbox is held to that.
+			if !layout.poolOnly {
+				regular := store.CheckpointTestSession("regular")
+				regular.State = core.SessionStateRunning
+				regular.TargetTemplateID = layout.podmanID
+				regular.Target = core.TargetLocatorSshPodman{Host: "shared", ContainerID: "regular", WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
+				regular.ResourceAllocation = container(4, 44*gib)
+				withOwner(fixture.state, func(owner *runtimeStateOwner) struct{} {
+					owner.editSessions(func(sessions *core.SnapshotMap[string, core.SessionRecord]) any {
+						sessions.Insert(regular.ID, regular)
+						return nil
+					})
+					return struct{}{}
+				})
+				expectRefused(layout.nitroID, 2, poolReason)
+				expectAdmitted(layout.nitroID, 1)
+			}
+
+			// A resize is held to the same budget.
+			if err := fixture.state.validateContainerSettingsSize(t.Context(), sandbox.ID, container(4, 12*gib)); err == nil {
+				t.Error("a resize above the pool was accepted")
+			}
+			if err := fixture.state.validateContainerSettingsSize(t.Context(), sandbox.ID, container(4, 8*gib)); err != nil {
+				t.Errorf("a resize to the whole pool was refused: %v", err)
 			}
 		})
 	}

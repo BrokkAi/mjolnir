@@ -432,7 +432,7 @@ func TestContainerCapacityCountsOwnersAndProvisioningButNotBorrowedChildren(t *t
 
 	total := HostContainerSize{Cpus: 10, MemoryBytes: 20 << 30}
 	sessions := []*SessionRecord{&parent, &child, &provisioning}
-	capacity := ComputeHostContainerCapacity(total, false, LocalCapacityHostID, []string{"podman"}, sessions, nil)
+	capacity := ComputeHostContainerCapacity(total, false, LocalCapacityHostID, []string{"podman"}, nil, sessions, nil)
 	// A boot-time pool is already net of the host's own needs: the same
 	// commitments, from Nitro sandboxes, leave exactly the reserve more.
 	var sandboxes []*SessionRecord
@@ -446,7 +446,7 @@ func TestContainerCapacityCountsOwnersAndProvisioningButNotBorrowedChildren(t *t
 		}
 		sandboxes = append(sandboxes, &sandbox)
 	}
-	pool := ComputeHostContainerCapacity(total, true, SSHCapacityHostID("nitro"), nil, sandboxes, nil)
+	pool := ComputeHostContainerCapacity(total, true, SSHCapacityHostID("nitro"), nil, nil, sandboxes, nil)
 	if pool.Reserved.MemoryBytes != 0 {
 		t.Fatalf("pool reserve = %d", pool.Reserved.MemoryBytes)
 	}
@@ -491,7 +491,7 @@ func TestContainerCapacityCountsOwnersAndProvisioningButNotBorrowedChildren(t *t
 	settings.ResourceAllocation = nil
 	defaultsRuntime.ContainerSettings = &settings
 	defaults.TargetRuntime = &defaultsRuntime
-	unknown := ComputeHostContainerCapacity(total, false, LocalCapacityHostID, []string{"podman"}, []*SessionRecord{&defaults}, nil)
+	unknown := ComputeHostContainerCapacity(total, false, LocalCapacityHostID, []string{"podman"}, nil, []*SessionRecord{&defaults}, nil)
 	if unknown.Complete {
 		t.Fatal("an unrecorded applied allocation was counted")
 	}
@@ -514,7 +514,7 @@ func TestRegularContainersTakeNoRAMFromANitroPool(t *testing.T) {
 	provisioning.State, provisioning.TargetRuntime = SessionStateProvisioning, &access
 	regular := ContainerPlacement{HostID: hostID}
 	sandbox := ContainerPlacement{HostID: hostID, Nitro: true}
-	capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 64, MemoryBytes: 32 * gib}, true, hostID, nil,
+	capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 64, MemoryBytes: 32 * gib}, true, hostID, nil, nil,
 		[]*SessionRecord{
 			record("sandbox", TargetLocatorSshNitro{Host: "shared", ContainerID: "sandbox"}, size(2, 8)),
 			record("regular", podman, size(4, 100)),
@@ -536,8 +536,125 @@ func TestRegularContainersTakeNoRAMFromANitroPool(t *testing.T) {
 		t.Fatal("a sandbox that fits the pool was refused")
 	}
 	unsized := []ContainerCharge{{ContainerPlacement: sandbox}}
-	if ComputeHostContainerCapacity(capacity.Total, true, hostID, nil, nil, unsized).Complete {
+	if ComputeHostContainerCapacity(capacity.Total, true, hostID, nil, nil, nil, unsized).Complete {
 		t.Fatal("a sandbox of unknown size was not counted against the pool")
+	}
+}
+
+// A host that runs Nitro sandboxes and other containers has two memory
+// budgets. The pool is carved out of physical RAM, so a sandbox is charged to
+// both, and it must fit the pool and what the host has left of physical memory
+// less the reserve. Other containers draw on physical memory only. CPU is one
+// budget for all of them.
+func TestANitroSandboxOnAMixedHostMustFitThePoolAndPhysicalMemory(t *testing.T) {
+	const gib = 1 << 30
+	hostID := SSHCapacityHostID("shared")
+	podmanTarget := TargetLocatorSshPodman{Host: "shared", ContainerID: "regular", WorkspaceStorage: PodmanWorkspaceLocatorContainerLayer{}}
+	size := func(cpus, memory uint64) SessionResourceAllocation {
+		return SessionResourceAllocationContainer{Cpus: cpus, MemoryBytes: memory * gib}
+	}
+	running := func(id string, target TargetLocator, allocation SessionResourceAllocation) *SessionRecord {
+		return &SessionRecord{ID: id, State: SessionStateRunning, Target: target, ResourceAllocation: allocation}
+	}
+	sandbox := func(id string, memory uint64) *SessionRecord {
+		return running(id, TargetLocatorSshNitro{Host: "shared", ContainerID: id}, size(4, memory))
+	}
+	podman := func(id string, memory uint64) *SessionRecord {
+		return running(id, podmanTarget, size(6, memory))
+	}
+	// Provisioning sessions have recorded no placement: their target decides.
+	provisioning := func(id, targetID string, memory uint64) *SessionRecord {
+		return &SessionRecord{ID: id, State: SessionStateProvisioning, TargetTemplateID: targetID, ResourceAllocation: size(2, memory)}
+	}
+	physical := HostContainerSize{Cpus: 16, MemoryBytes: 64 * gib}
+	pool := HostContainerSize{Cpus: 16, MemoryBytes: 8 * gib}
+	physicalLess := ReservedContainerCapacity(physical).MemoryBytes
+
+	for _, test := range []struct {
+		name     string
+		sessions []*SessionRecord
+		// Sizes in GiB: the largest sandbox that fits (0 when none is
+		// checked), and the smallest sandbox and Podman container that do not.
+		sandboxFits, sandboxRefused uint64
+		podmanRefused               uint64
+		wantCommittedCPUs           uint64
+		wantComplete                bool
+		wantPoolCommitted           uint64
+		wantPhysicalCommitted       uint64
+	}{
+		{
+			name:         "an empty host: the pool limits a sandbox",
+			wantComplete: true, sandboxFits: 6, sandboxRefused: 12, podmanRefused: 52,
+		},
+		{
+			name:     "a sandbox is charged to the pool and to physical memory",
+			sessions: []*SessionRecord{sandbox("sandbox", 6)}, wantComplete: true,
+			sandboxFits: 2, sandboxRefused: 3, podmanRefused: 46,
+			wantCommittedCPUs: 4, wantPoolCommitted: 6, wantPhysicalCommitted: 6,
+		},
+		{
+			name:     "a Podman container takes physical memory but nothing of the pool, and its CPUs count",
+			sessions: []*SessionRecord{sandbox("sandbox", 2), podman("podman", 20)}, wantComplete: true,
+			sandboxFits: 6, sandboxRefused: 7, podmanRefused: 30,
+			wantCommittedCPUs: 10, wantPoolCommitted: 2, wantPhysicalCommitted: 22,
+		},
+		{
+			name:     "physical memory tighter than the pool refuses a sandbox the pool has room for",
+			sessions: []*SessionRecord{podman("podman", 50)}, wantComplete: true,
+			sandboxFits: 1, sandboxRefused: 2, podmanRefused: 2,
+			wantCommittedCPUs: 6, wantPoolCommitted: 0, wantPhysicalCommitted: 50,
+		},
+		{
+			name:           "a Podman container of unknown size leaves physical memory unknown",
+			sessions:       []*SessionRecord{running("unsized", podmanTarget, nil)},
+			sandboxRefused: 1, podmanRefused: 1,
+		},
+		{
+			name:     "a provisioning session is charged by its target",
+			sessions: []*SessionRecord{provisioning("sandbox-first", "nitro", 6), provisioning("podman-first", "podman", 30)}, wantComplete: true,
+			sandboxFits: 2, sandboxRefused: 3, podmanRefused: 16,
+			wantCommittedCPUs: 4, wantPoolCommitted: 6, wantPhysicalCommitted: 36,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			targetIDs, nitroTargetIDs := []string{"nitro", "podman"}, []string{"nitro"}
+			poolView := ComputeHostContainerCapacity(pool, true, hostID, targetIDs, nitroTargetIDs, test.sessions, nil)
+			physicalView := ComputeHostContainerCapacity(physical, false, hostID, targetIDs, nitroTargetIDs, test.sessions, nil)
+			sandboxView := NitroSandboxCapacity(poolView, physicalView)
+
+			if sandboxView.Complete != test.wantComplete || physicalView.Complete != test.wantComplete {
+				t.Errorf("complete: sandbox %t, physical %t, want %t", sandboxView.Complete, physicalView.Complete, test.wantComplete)
+			}
+			if sandboxView.Total != pool || sandboxView.Reserved != (HostContainerSize{}) {
+				t.Errorf("a sandbox's budget is the pool with no reserve: total %+v, reserved %+v", sandboxView.Total, sandboxView.Reserved)
+			}
+			if physicalView.Total != physical || physicalView.Reserved.MemoryBytes != physicalLess {
+				t.Errorf("a Podman container's budget is physical memory less the reserve: total %+v, reserved %+v", physicalView.Total, physicalView.Reserved)
+			}
+			if test.wantComplete {
+				if got := poolView.Committed.MemoryBytes; got != test.wantPoolCommitted*gib {
+					t.Errorf("pool committed %d GiB, want %d", got/gib, test.wantPoolCommitted)
+				}
+				if got := physicalView.Committed.MemoryBytes; got != test.wantPhysicalCommitted*gib {
+					t.Errorf("physical committed %d GiB, want %d", got/gib, test.wantPhysicalCommitted)
+				}
+				if sandboxView.Committed.Cpus != test.wantCommittedCPUs || physicalView.Committed.Cpus != test.wantCommittedCPUs {
+					t.Errorf("committed CPUs: sandbox %d, physical %d, want %d for both", sandboxView.Committed.Cpus, physicalView.Committed.Cpus, test.wantCommittedCPUs)
+				}
+			}
+			if test.sandboxFits != 0 && sandboxView.Refuses(size(1, test.sandboxFits), true) {
+				t.Errorf("a %d GiB sandbox was refused: %+v", test.sandboxFits, sandboxView)
+			}
+			if !sandboxView.Refuses(size(1, test.sandboxRefused), true) {
+				t.Errorf("a %d GiB sandbox was admitted: %+v", test.sandboxRefused, sandboxView)
+			}
+			if !physicalView.Refuses(size(1, test.podmanRefused), true) {
+				t.Errorf("a %d GiB Podman container was admitted: %+v", test.podmanRefused, physicalView)
+			}
+			if test.wantComplete && physicalView.Refuses(size(1, test.podmanRefused-1), true) {
+				t.Errorf("a %d GiB Podman container was refused: %+v", test.podmanRefused-1, physicalView)
+			}
+		})
 	}
 }
 
@@ -560,7 +677,7 @@ func TestProvisioningWithoutAContainerChargesNoHost(t *testing.T) {
 			session := SessionRecord{ID: "session", State: state, TargetTemplateID: "target", TargetRuntime: &access}
 			charged := false
 			for _, hostID := range []string{LocalCapacityHostID, SSHCapacityHostID("shared")} {
-				capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 8, MemoryBytes: 16 << 30}, false, hostID, []string{"target"}, []*SessionRecord{&session}, nil)
+				capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 8, MemoryBytes: 16 << 30}, false, hostID, []string{"target"}, nil, []*SessionRecord{&session}, nil)
 				charged = charged || !capacity.Complete
 			}
 			if charged != entry.charged {
@@ -601,7 +718,7 @@ func TestAnUnrecordedOwnerAllocationMakesRemainingCapacityUnknown(t *testing.T) 
 	for session := range state.Sessions.Values() {
 		sessions = append(sessions, session)
 	}
-	capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 10, MemoryBytes: 20 << 30}, false, LocalCapacityHostID, []string{"podman"}, sessions, nil)
+	capacity := ComputeHostContainerCapacity(HostContainerSize{Cpus: 10, MemoryBytes: 20 << 30}, false, LocalCapacityHostID, []string{"podman"}, nil, sessions, nil)
 	if capacity.Complete {
 		t.Fatal("capacity complete")
 	}
