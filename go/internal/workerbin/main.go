@@ -425,6 +425,10 @@ type workerCommandSubagentMcp struct {
 	reviewServer bool
 }
 
+type workerCommandGitStatusStops struct{ repository string }
+
+func (workerCommandGitStatusStops) isWorkerCommand() {}
+
 // workerCommandDiff summarizes changes or prints a patch for selected paths
 // in a session checkout.
 type workerCommandDiff struct {
@@ -1148,10 +1152,9 @@ func runWorker(parsed *cli, exitRoot string, owner *worker.WorkerRootOwner) erro
 	}
 	ctx := context.Background()
 	switch parsed.command.(commandWorker).command.(type) {
-	case workerCommandDiscoverConfig, workerCommandPrepareHarness:
-		// The daemon holds this command's input open and sends it nothing, so
-		// its end means the daemon is gone. The login re-exec keeps the input,
-		// and the re-executed process watches it again.
+	case workerCommandDiscoverConfig, workerCommandPrepareHarness, workerCommandGitStatusStops:
+		// The daemon closes stdin when it stops waiting for this command.
+		// Commands that re-exec for login keep stdin and watch it again.
 		var stop context.CancelFunc
 		ctx, stop = core.ContextUntilInputCloses(ctx, os.Stdin)
 		defer stop()
@@ -1523,6 +1526,17 @@ func runCommand(ctx context.Context, parsed command, owner *worker.WorkerRootOwn
 			SubtleSubagents:      command.subtleSubagents,
 			OrchestratorsEnabled: false,
 		})
+	case workerCommandGitStatusStops:
+		names, err := checkpoint.GitStatusStops(checkpoint.SystemGit{Context: ctx}, command.repository)
+		if err != nil {
+			return err
+		}
+		var data []byte
+		for _, name := range names {
+			data = append(data, name...)
+			data = append(data, 0)
+		}
+		return writeStdout(data)
 	case workerCommandDiff:
 		if command.base == nil && command.sessionID != nil {
 			base, failure := checkpoint.SessionLaunchBase(checkpoint.SystemGit{}, command.repository, *command.sessionID)

@@ -447,6 +447,21 @@ func TestAWindowsSSHCheckoutIsReadThroughTheSessionsOwnWorker(t *testing.T) {
 		t.Errorf("the git status took %d trips, want 2", trips)
 	}
 
+	status, err = controller.SessionGitStatus(id, &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		line := command.Args[len(command.Args)-1]
+		if strings.Contains(line, `"windows-git"`) {
+			return core.CommandOutput{Status: 128, Stderr: []byte("hel-run-start\nfatal: failed\nhel-run-exit: 128\n")}, nil
+		}
+		if !strings.Contains(line, `\workers\`+id+`\hel.exe" "worker" "git-status-stops" "--repository" "C:\Users\dev\repo"`) {
+			t.Errorf("unexpected diagnosis command: %s", line)
+		}
+		return core.CommandOutput{Stdout: []byte("module\x00")}, nil
+	}})
+	requireNoError(t, err)
+	if status.Branch != `unavailable: Git cannot read submodule "module"` {
+		t.Errorf("branch = %q", status.Branch)
+	}
+
 	// A host still being set up has no worker to ask, which is not an answer
 	// from git.
 	installed = false

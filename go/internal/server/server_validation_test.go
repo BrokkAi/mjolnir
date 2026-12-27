@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -468,6 +469,39 @@ func TestResumeActionRefusesATargetTheSessionCannotUse(t *testing.T) {
 	}
 	if strings.Contains(string(encoded), reason) {
 		t.Fatal("the reason must not leave the process")
+	}
+}
+
+// Move and Resume refuse a runtime that is turned off, or whose kind takes no
+// new sessions, before they look at the checkout (#3265). A chooser that
+// offers it leads to that refusal, so the projection lists it as
+// incompatible, with the refusal's words for the reader's language.
+func TestTurnedOffAndLaunchRefusedTargetsAreIncompatibleResumeTargets(t *testing.T) {
+	config, state := sampleConfigState()
+	config.Targets["off"] = config.Targets["podman"]
+	config.DisabledTargets = map[string]struct{}{"off": {}}
+	config.Targets["legacy-ec2"] = core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS}
+	snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+	session := snapshot.Sessions.Rows.GetShared("session-1")
+	if want := []string{"podman", "raw"}; !slices.Equal(session.CompatibleResumeTargets, want) {
+		t.Fatalf("compatible targets = %v, want %v", session.CompatibleResumeTargets, want)
+	}
+	if want := []string{"legacy-ec2", "off"}; !slices.Equal(session.IncompatibleResumeTargets, want) {
+		t.Fatalf("incompatible targets = %v, want %v", session.IncompatibleResumeTargets, want)
+	}
+	for _, tc := range []struct{ target, language, want string }{
+		{"off", "en", `runtime "off" is turned off; turn it on in Settings › Runtimes or choose another`},
+		{"off", "fr", `l'environnement d'exécution "off" est désactivé ; activez-le dans Paramètres › Environnements d'exécution ou choisissez-en un autre`},
+		{"legacy-ec2", "en", core.LegacyEC2TargetNotice},
+		{"legacy-ec2", "fr", "Les cibles EC2 par session ont été supprimées. Choisissez une cible Podman persistante ou créez-en une avec `mj ec2 create <instance-type> --zone <zone> --cpus <count> --memory-gib <GiB>`."},
+	} {
+		words, ok := session.ResumeRefusals[tc.target]
+		if !ok {
+			t.Fatalf("no resume refusal for %s: %v", tc.target, session.ResumeRefusals)
+		}
+		if got := words.In(l10n.For(l10n.Language(tc.language))); got != tc.want {
+			t.Fatalf("%s refusal in %s = %q, want %q", tc.target, tc.language, got, tc.want)
+		}
 	}
 }
 
