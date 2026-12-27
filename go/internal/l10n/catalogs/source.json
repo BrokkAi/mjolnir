@@ -4531,6 +4531,11 @@
         "internal/cli/daemon.go"
       ]
     },
+    "A remote of the project's Git repository has a name that contains whitespace, which Git does not accept for a new remote. `git remote` lists the names. Rename that remote, for example `git remote rename \"<name>\" <new-name>`.": {
+      "in": [
+        "internal/core/local_git.go"
+      ]
+    },
     "A startup file may be waiting for input, exiting early, or taking longer than the probe allows. Fix that file, then rerun `mj doctor`; an explicit [profiles.<id>.environment] PATH cannot be used until the probe succeeds.": {
       "in": [
         "internal/setup/doctor.go"

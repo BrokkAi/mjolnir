@@ -774,7 +774,7 @@ func initialIdentityRemote(path string, executor CommandExecutor) (remotes []str
 	if err != nil {
 		return nil, "", nil, err
 	}
-	remotes, err = parseLines(listed.Stdout, "project remotes")
+	remotes, err = remoteNames(listed.Stdout)
 	if err != nil || len(remotes) == 0 {
 		return nil, "", nil, err
 	}
@@ -1064,7 +1064,7 @@ func DiscoverProjectSource(path string, executor CommandExecutor) (source string
 		if err != nil {
 			return "", false, err
 		}
-		remotes, err := parseLines(listed.Stdout, "Git remote names")
+		remotes, err := remoteNames(listed.Stdout)
 		if err != nil {
 			return "", false, err
 		}
@@ -1135,7 +1135,7 @@ func resolveLocalRepositoryWithRemote(path string, executor CommandExecutor, rep
 	if err != nil {
 		return ResolvedGitSource{}, err
 	}
-	remotes, err := parseLines(remoteOutput.Stdout, "Git remote names")
+	remotes, err := remoteNames(remoteOutput.Stdout)
 	if err != nil {
 		return ResolvedGitSource{}, err
 	}
@@ -1225,7 +1225,7 @@ func ResolveRepositoryOrigin(path string, executor CommandExecutor) (NetworkGitS
 	if err != nil {
 		return NetworkGitSource{}, err
 	}
-	remotes, err := parseLines(remoteOutput.Stdout, "Git remote names")
+	remotes, err := remoteNames(remoteOutput.Stdout)
 	if err != nil {
 		return NetworkGitSource{}, err
 	}
@@ -1530,23 +1530,24 @@ func fetchRefspecsByRemote(path string, executor CommandExecutor) (map[string][]
 	return ParseFetchRefspecs(&output)
 }
 
-func parseLines(output []byte, kind string) ([]string, error) {
-	text, err := decodeUTF8(output, fmt.Sprintf("decode %s", kind))
+// remoteNames reads the output of `git remote`, which prints each name as
+// its config section spells it. Git refuses to create a name that holds
+// whitespace but lists one from a hand-written section, and a trimmed name
+// would be another remote. The refusal does not repeat the name, which can
+// hold any whitespace.
+func remoteNames(output []byte) ([]string, error) {
+	text, err := decodeUTF8(output, "decode Git remote names")
 	if err != nil {
 		return nil, err
 	}
-	var lines []string
-	for _, line := range rustLines(text) {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+	names := rustLines(text)
+	for _, name := range names {
+		if strings.IndexFunc(name, unicode.IsSpace) >= 0 {
+			return nil, RefusalUnusablef("A remote of the project's Git repository has a name that contains whitespace, which Git does not accept for a new remote. `git remote` lists the names. Rename that remote, for example `git remote rename \"<name>\" <new-name>`.").
+				Wrap(fmt.Errorf("Git remote name %s contains whitespace", debugString(name)))
 		}
-		if strings.IndexFunc(line, unicode.IsSpace) >= 0 {
-			return nil, fmt.Errorf("%s contains an invalid whitespace-bearing entry", kind)
-		}
-		lines = append(lines, line)
 	}
-	return lines, nil
+	return names, nil
 }
 
 func missingRemote(setting, name string) error {

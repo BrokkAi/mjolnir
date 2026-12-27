@@ -645,12 +645,16 @@ func TestResolverRejectsLocalPathsAndIgnoresDirtyOrUnpublishedState(t *testing.T
 // one or one holding a space, and uses them unchanged. Such a URL, and a
 // default branch that tracks a missing remote or one off the network, are
 // the caller's to fix, so each reader is refused with the setting to change
-// and never the URL. A URL that is not UTF-8 is a failure to read it.
+// and never the URL. So is a remote name holding whitespace, which Git lists
+// from a hand-written section but refuses to create; the refusal does not
+// repeat the name. A URL that is not UTF-8 is a failure to read it.
 func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 	const network = "https://github.com/acme/app.git"
 	resolve := func(path string) error { _, err := ResolveLocalRepository(path, ProcessExecutor{}); return err }
 	discover := func(path string) error { _, _, err := DiscoverProjectSource(path, ProcessExecutor{}); return err }
 	identify := func(path string) error { _, err := IdentityFetchURL(path, ProcessExecutor{}); return err }
+	origin := func(path string) error { _, err := ResolveRepositoryOrigin(path, ProcessExecutor{}); return err }
+	everyReader := map[string]func(string) error{"resolve": resolve, "discover": discover, "identify": identify, "origin": origin}
 	// The default branch is main, read from the cached origin/HEAD, so no
 	// remote is asked.
 	defaultBranch := [][]string{{"remote", "add", "origin", network}, {"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"}}
@@ -695,6 +699,18 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 			setup:   append(slices.Clone(defaultBranch), []string{"remote", "add", "mirror", "../private-mirror.git"}, []string{"config", "branch.main.remote", "mirror"}),
 			read:    map[string]func(string) error{"identify": identify},
 			setting: "remote.mirror.url",
+		},
+		{
+			name:    "a remote name with a space",
+			setup:   [][]string{{"config", "remote.private copy.url", network}},
+			read:    everyReader,
+			setting: "git remote rename",
+		},
+		{
+			name:    "a remote name that is only whitespace",
+			setup:   [][]string{{"config", "remote. .url", network}},
+			read:    everyReader,
+			setting: "git remote rename",
 		},
 	} {
 		for name, read := range test.read {
