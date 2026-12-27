@@ -1894,8 +1894,8 @@ func TestALinkedWorktreeRestoresDetachedWhenItsBranchIsBeingRebasedElsewhere(t *
 	for _, test := range []struct {
 		name string
 		// atTarget puts the rebase in the registration of the worktree being
-		// restored, whose directory is then gone; Git's `worktree add -f`
-		// replaces that registration.
+		// restored, whose directory is then gone; the restore replaces that
+		// registration.
 		atTarget bool
 	}{
 		{name: "another worktree", atTarget: false},
@@ -1925,6 +1925,7 @@ func TestALinkedWorktreeRestoresDetachedWhenItsBranchIsBeingRebasedElsewhere(t *
 			if got, err := os.ReadFile(headName); err != nil || strings.TrimSpace(string(got)) != "refs/heads/"+branch {
 				t.Fatalf("rebase-merge/head-name = %q, %v", got, err)
 			}
+			checkpointNoError(t, forgetMissingLinkedWorktrees(SystemGit{}, repo, nil, []LinkedWorktreeSnapshot{lane}))
 			notices := checkpointMust(restoreLinkedWorktrees(SystemGit{}, repo, []LinkedWorktreeSnapshot{lane}))(t)
 			if gitLine(restored, "rev-parse", "HEAD") != head {
 				t.Fatal("expected the saved commit")
@@ -1940,6 +1941,123 @@ func TestALinkedWorktreeRestoresDetachedWhenItsBranchIsBeingRebasedElsewhere(t *
 			}
 			if gitLine(restored, "branch", "--show-current") != "" {
 				t.Fatal("expected a detached HEAD")
+			}
+		})
+	}
+}
+
+// registrationsAt lists the registrations in repository's common Git
+// directory whose worktree is at path, which may be gone.
+func registrationsAt(t *testing.T, repository string, path string) []string {
+	t.Helper()
+	common := gitLine(repository, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	want := checkpointMust(physicalPath(path))(t)
+	var found []string
+	for _, admin := range checkpointMust(filepath.Glob(filepath.Join(common, "worktrees", "*")))(t) {
+		named := strings.TrimSpace(string(checkpointReadFile(t, filepath.Join(admin, "gitdir"))))
+		if !filepath.IsAbs(named) {
+			named = filepath.Join(admin, named)
+		}
+		if got := checkpointMust(physicalPath(filepath.Dir(named)))(t); core.HostPathEqual(got, want) {
+			found = append(found, admin)
+		}
+	}
+	return found
+}
+
+// A restore in place adds linked worktrees at paths whose old registrations
+// are still there. When the folder above one is gone too, Git 2.43's
+// `worktree add -f` does not find that registration and adds a second one,
+// and `git worktree prune` then removes the live one as a duplicate (#3264).
+// All are removed before the first is added, so none holds a branch another
+// takes, and a refusal for one leaves them all.
+func TestAnInPlaceLinkedWorktreeRestoreReplacesTheStaleRegistrationsAtItsPaths(t *testing.T) {
+	t.Parallel()
+	session := "session-3264"
+	for _, name := range []string{"parent present", "missing parent", "locked", "swapped branches", "live worktree", "submodules"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			spec, _ := checkpointFixture(t, t.TempDir())
+			repo := filepath.Join(spec.WorkspaceRoot, "app")
+			head := gitLine(repo, "rev-parse", "HEAD")
+			paths, branches := []string{".mj/lanes/a", ".mj/lanes/b"}, []string{"one", "two"}
+			var lanes []LinkedWorktreeSnapshot
+			var restored, admins []string
+			for index, path := range paths {
+				directory := filepath.Join(repo, path)
+				gitLine(repo, "worktree", "add", "-b", branches[index], directory)
+				restored = append(restored, directory)
+				admins = append(admins, registrationsAt(t, repo, directory)[0])
+				branch := branches[index]
+				if name == "swapped branches" {
+					branch = branches[1-index]
+				}
+				lanes = append(lanes, LinkedWorktreeSnapshot{Metadata: core.LinkedWorktreeMetadata{Path: path, Branch: &branch, HeadCommit: head}})
+			}
+			// A registration at a path the snapshot does not restore stays.
+			other := filepath.Join(repo, ".mj/lanes/other")
+			gitLine(repo, "worktree", "add", "--detach", other)
+			otherAdmin := registrationsAt(t, repo, other)[0]
+			switch name {
+			case "locked":
+				gitLine(repo, "worktree", "lock", "--reason", "kept", restored[0])
+			case "submodules":
+				checkpointMkdirAll(t, filepath.Join(admins[1], "modules"))
+			}
+			switch name {
+			case "parent present":
+				for _, directory := range restored {
+					checkpointNoError(t, os.RemoveAll(directory))
+				}
+			case "live worktree":
+			default:
+				checkpointNoError(t, os.RemoveAll(filepath.Join(repo, ".mj")))
+			}
+
+			err := forgetMissingLinkedWorktrees(SystemGit{}, repo, &session, lanes)
+			if err == nil {
+				_, err = restoreLinkedWorktrees(SystemGit{}, repo, lanes)
+			}
+			if name == "submodules" {
+				modules := filepath.Join(admins[1], "modules")
+				if err == nil || !strings.Contains(err.Error(), modules) {
+					t.Fatalf("expected an error naming %s, got %v", modules, err)
+				}
+				for index, directory := range restored {
+					if got := registrationsAt(t, repo, directory); !slices.Equal(got, []string{admins[index]}) {
+						t.Fatalf("registrations at %s = %q after the refusal", directory, got)
+					}
+				}
+				if !checkpointExists(modules) || checkpointExists(restored[0]) {
+					t.Fatal("the refusal changed a worktree")
+				}
+				return
+			}
+			checkpointNoError(t, err)
+			for index, directory := range restored {
+				if got := registrationsAt(t, repo, directory); len(got) != 1 {
+					t.Fatalf("registrations at %s = %q", directory, got)
+				} else if name == "live worktree" && got[0] != admins[index] {
+					t.Fatalf("the live registration %s was replaced by %s", admins[index], got[0])
+				}
+			}
+			if got := registrationsAt(t, repo, other); !slices.Equal(got, []string{otherAdmin}) {
+				t.Fatalf("registrations at %s = %q", other, got)
+			}
+			if name != "live worktree" {
+				ref := "refs/mj/recovery/" + session + "/" + head
+				if got := gitLine(repo, "for-each-ref", "--format=%(objectname)", ref); got != head {
+					t.Fatalf("%s = %q, want %s", ref, got, head)
+				}
+			}
+			gitLine(repo, "worktree", "prune")
+			for index, directory := range restored {
+				if got := gitLine(directory, "branch", "--show-current"); got != *lanes[index].Metadata.Branch {
+					t.Fatalf("%s branch = %q, want %s", directory, got, *lanes[index].Metadata.Branch)
+				}
+				if got := gitLine(directory, "rev-parse", "--path-format=absolute", "--git-common-dir"); !checkpointMust(sameDirectory(got, filepath.Join(repo, ".git")))(t) {
+					t.Fatalf("%s repository = %s", directory, got)
+				}
 			}
 		})
 	}

@@ -2486,6 +2486,16 @@ func readWorktreeRegistration(admin string) (worktreeRegistration, error) {
 }
 
 func (r worktreeRegistration) checkout(base string) (string, error) {
+	recorded, err := r.recordedCheckout(base)
+	if err != nil {
+		return "", err
+	}
+	return physicalPath(recorded)
+}
+
+// recordedCheckout is the checkout the gitdir file names, as written: only a
+// relative backlink is joined to base, and no link is followed.
+func (r worktreeRegistration) recordedCheckout(base string) (string, error) {
 	named, err := core.FromGitBytes(bytes.TrimRight(r.gitdir, "\r\n"))
 	if err != nil {
 		return "", err
@@ -2496,7 +2506,7 @@ func (r worktreeRegistration) checkout(base string) (string, error) {
 	if !gitPathIsAbsolute(named) {
 		named = gitJoin(base, named)
 	}
-	return physicalPath(filepath.Dir(named))
+	return filepath.Dir(filepath.Clean(named)), nil
 }
 
 // unreadableRegistrationsError is the error for registrations in the
@@ -2876,14 +2886,8 @@ func physicalPath(path string) (string, error) {
 // each still holds its branch, so the restore would check the worktree out
 // detached, and once the new one is relinked to the same path `git worktree
 // prune` removes one of the two as a duplicate, often the live one (#3133).
-//
-// Only a registration at a path the snapshot restores, whose directory is
-// gone, is removed, a locked one too, as `worktree add -f -f` replaces one
-// for a restore in place: a legacy snapshot locks the new one again as it
-// was captured, while an origin-delta snapshot records no worktree locks.
-// Its HEAD commit is kept under a recovery ref, as
-// the controller keeps the root's. One holding the repositories of its
-// submodules is refused: they can hold the only copy of a commit or stash.
+// A restore in place removes those at the paths it restores itself
+// (forgetMissingWorktrees).
 func forgetReplacedWorktrees(runner GitCommandRunner, session string, workspaceRoot string, repository *core.RepositoryManifest, publications []CheckoutRecoveryPublication) error {
 	if len(publications) == 0 || repository.Metadata.PlainDirectory {
 		return nil
@@ -2915,23 +2919,45 @@ func forgetReplacedWorktrees(runner GitCommandRunner, session string, workspaceR
 		// Present, so nothing is published there.
 		return err
 	}
+	root, err := physicalPath(destination)
+	if err != nil {
+		return err
+	}
 	var replaced []string
 	for _, relative := range nested {
 		if err := validateWorktreeRelativePath(relative); err != nil {
 			return err
 		}
-		path, err := physicalPath(gitJoin(destination, relative))
-		if err != nil {
-			return err
-		}
-		replaced = append(replaced, path)
+		replaced = append(replaced, gitJoin(root, relative))
 	}
-	_, common, err := gitDirectories(runner, staged)
+	return forgetMissingWorktrees(runner, staged, &session, replaced)
+}
+
+// forgetMissingWorktrees removes the registrations in repository's common
+// Git directory of the worktrees at paths, the paths a restore adds
+// worktrees at, whose .git is gone: those Git calls missing. A registration
+// is at a path when its gitdir file names that path's .git as written, as
+// Git compares them to find a duplicate; no link is followed on either side,
+// so a link cannot make another worktree's registration match. Git refuses to
+// add a worktree at a path it still lists, and `worktree add -f` does not
+// replace the registration when the folder above the path is gone too: Git
+// 2.43 adds a second one, and `git worktree prune` then removes one of the
+// two as a duplicate, often the live one (#3264).
+//
+// A locked registration is removed too: a legacy snapshot locks the new
+// worktree again as it was captured, while an origin-delta snapshot records
+// no worktree locks. Its HEAD commit is kept under a recovery ref, as the
+// controller keeps the root's. One holding the repositories of its
+// submodules is refused: they can hold the only copy of a commit or stash.
+func forgetMissingWorktrees(runner GitCommandRunner, repository string, session *string, paths []string) error {
+	if len(paths) == 0 {
+		return nil
+	}
+	_, common, err := gitDirectories(runner, repository)
 	if err != nil {
 		return err
 	}
-	// One that cannot be read is not one Git lists or prunes either.
-	registrations, _, err := readWorktreeRegistrations(common)
+	matched, err := registrationsNaming(common, paths)
 	if err != nil {
 		return err
 	}
@@ -2939,19 +2965,9 @@ func forgetReplacedWorktrees(runner GitCommandRunner, session string, workspaceR
 	// leaves them all.
 	type replacedRegistration struct{ admin, checkout, head string }
 	var forget []replacedRegistration
-	for _, registration := range registrations {
-		if registration.missing {
-			continue
-		}
-		base, err := core.Canonicalize(registration.admin)
-		if err != nil {
-			return err
-		}
-		checkout, err := registration.checkout(base)
-		if err != nil || !slices.ContainsFunc(replaced, func(path string) bool { return core.HostPathEqual(path, checkout) }) {
-			continue
-		}
-		if _, err := os.Lstat(filepath.Join(checkout, ".git")); !errors.Is(err, fs.ErrNotExist) {
+	for _, registration := range matched {
+		checkout := registration.checkout
+		if live, err := ownsCheckout(checkout, registration.admin); err != nil || live {
 			if err != nil {
 				return err
 			}
@@ -2964,7 +2980,7 @@ func forgetReplacedWorktrees(runner GitCommandRunner, session string, workspaceR
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		output, err := runGit(runner, staged, []string{"rev-parse", "--verify", "--quiet",
+		output, err := runGit(runner, repository, []string{"rev-parse", "--verify", "--quiet",
 			"worktrees/" + filepath.Base(registration.admin) + "/HEAD^{commit}"}, nil)
 		if err != nil {
 			return err
@@ -2985,7 +3001,7 @@ func forgetReplacedWorktrees(runner GitCommandRunner, session string, workspaceR
 		kept := ""
 		if registration.head != "" {
 			var err error
-			if kept, err = pinSkippedSavedCommit(runner, staged, &session, registration.head); err != nil {
+			if kept, err = pinSkippedSavedCommit(runner, repository, session, registration.head); err != nil {
 				return err
 			}
 		}
@@ -2996,6 +3012,98 @@ func forgetReplacedWorktrees(runner GitCommandRunner, session string, workspaceR
 			"registration", registration.admin, "recovery_ref", kept)
 	}
 	return nil
+}
+
+// namedRegistration is a registration with the checkout its gitdir file
+// names.
+type namedRegistration struct {
+	worktreeRegistration
+	checkout string
+}
+
+// registrationsNaming returns the registrations in the common Git directory
+// whose gitdir file names a worktree at one of paths as written
+// (recordedCheckout). One that cannot be read is not one Git lists or prunes
+// either.
+func registrationsNaming(common string, paths []string) ([]namedRegistration, error) {
+	registrations, _, err := readWorktreeRegistrations(common)
+	if err != nil {
+		return nil, err
+	}
+	var named []namedRegistration
+	for _, registration := range registrations {
+		if registration.missing {
+			continue
+		}
+		base, err := core.Canonicalize(registration.admin)
+		if err != nil {
+			return nil, err
+		}
+		checkout, err := registration.recordedCheckout(base)
+		if err != nil || !slices.ContainsFunc(paths, func(path string) bool { return core.HostPathEqual(path, checkout) }) {
+			continue
+		}
+		named = append(named, namedRegistration{worktreeRegistration: registration, checkout: checkout})
+	}
+	return named, nil
+}
+
+// ownsCheckout is whether the worktree registered in admin is at checkout:
+// its .git there is a file that names admin. Any other .git, such as another
+// repository's reached through a link above checkout, is not this worktree.
+// A path that leads nowhere, through a link loop too, reaches no worktree.
+func ownsCheckout(checkout string, admin string) (bool, error) {
+	unreachable := func(err error) bool { return missingWorktreePath(err) || isNonRegistrationLinkError(err) }
+	_, contents, err := openGitFile(filepath.Join(checkout, ".git"))
+	if unreachable(err) {
+		return false, nil
+	}
+	if err != nil || contents == nil {
+		return false, err
+	}
+	named, ok, err := gitFilePointer(contents)
+	if err != nil || !ok || named == "" {
+		return false, err
+	}
+	if !gitPathIsAbsolute(named) {
+		// As the system resolves "..", through a link above checkout.
+		canonical, err := core.Canonicalize(checkout)
+		if unreachable(err) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		named = gitJoin(canonical, named)
+	}
+	same, err := sameDirectory(named, admin)
+	if unreachable(err) {
+		return false, nil
+	}
+	return same, err
+}
+
+// refuseRegisteredWorktreePath refuses to add a worktree at relative in
+// checkout while a registration still names that path, such as that of a
+// worktree that was there through a link the restore replaced. Git would
+// refuse the path, or, when the folder above it is missing, register it a
+// second time, and `git worktree prune` then removes one of the two, often
+// the live one (#3264).
+func refuseRegisteredWorktreePath(runner GitCommandRunner, checkout string, relative string) error {
+	paths, err := nestedWorktreePaths(checkout, []string{relative})
+	if err != nil {
+		return err
+	}
+	_, common, err := gitDirectories(runner, checkout)
+	if err != nil {
+		return err
+	}
+	claimed, err := registrationsNaming(common, paths)
+	if err != nil || len(claimed) == 0 {
+		return err
+	}
+	return fmt.Errorf("the worktree %s is still registered in %s, so it cannot be added there again; if you still need that worktree, move it back to %s, otherwise remove %s, then resume again",
+		claimed[0].checkout, claimed[0].admin, claimed[0].checkout, claimed[0].admin)
 }
 
 // RelinkWorktrees repairs only the named worktrees after a rename.
@@ -4418,6 +4526,12 @@ func restoreGitSnapshotForSessionWithOptions(
 			return nil, err
 		}
 	}
+	if restoreContents {
+		// Before any branch is checked for another worktree holding it.
+		if err := forgetMissingLinkedWorktrees(runner, repository, session, snapshot.LinkedWorktrees); err != nil {
+			return nil, err
+		}
+	}
 	if restoreContents && metadata.Branch != nil {
 		if err := ensureBranchAvailableForCheckout(runner, repository, *metadata.Branch); err != nil {
 			return nil, err
@@ -4759,11 +4873,55 @@ func restoreLinkedWorktrees(runner GitCommandRunner, repository string, worktree
 	return notices, nil
 }
 
+// forgetMissingLinkedWorktrees is forgetMissingNestedWorktrees for a legacy
+// snapshot's linked worktrees.
+func forgetMissingLinkedWorktrees(runner GitCommandRunner, repository string, session *string, worktrees []LinkedWorktreeSnapshot) error {
+	relatives := make([]string, 0, len(worktrees))
+	for index := range worktrees {
+		metadata := &worktrees[index].Metadata
+		if err := validateLinkedWorktreeMetadata(metadata); err != nil {
+			return err
+		}
+		relatives = append(relatives, metadata.Path)
+	}
+	return forgetMissingNestedWorktrees(runner, repository, session, relatives)
+}
+
+// forgetMissingNestedWorktrees removes, in one pass before the restore
+// moves any branch, ref or HEAD, the registrations of the missing worktrees
+// at relatives in checkout (forgetMissingWorktrees): a refusal for one leaves
+// them all, and none still holds a branch the restore checks out. The paths
+// are named, not looked up, so what the checkout is about to replace above
+// them does not matter; the worktrees are added only below folders.
+func forgetMissingNestedWorktrees(runner GitCommandRunner, checkout string, session *string, relatives []string) error {
+	if len(relatives) == 0 {
+		return nil
+	}
+	paths, err := nestedWorktreePaths(checkout, relatives)
+	if err != nil {
+		return err
+	}
+	return forgetMissingWorktrees(runner, checkout, session, paths)
+}
+
+// nestedWorktreePaths names the worktrees at relatives in checkout: only the
+// checkout itself is resolved.
+func nestedWorktreePaths(checkout string, relatives []string) ([]string, error) {
+	root, err := core.Canonicalize(checkout)
+	if err != nil {
+		return nil, fmt.Errorf("resolve %s: %w", checkout, err)
+	}
+	paths := make([]string, 0, len(relatives))
+	for _, relative := range relatives {
+		paths = append(paths, gitJoin(root, relative))
+	}
+	return paths, nil
+}
+
 // listedWorktree is one entry of `git worktree list --porcelain`.
 type listedWorktree struct {
 	path   string
 	branch *string
-	locked bool
 }
 
 func listWorktrees(runner GitCommandRunner, repository string) ([]listedWorktree, error) {
@@ -4791,8 +4949,6 @@ func listWorktrees(runner GitCommandRunner, repository string) ([]listedWorktree
 				return nil, fmt.Errorf("decode a worktree branch name: %w", err)
 			}
 			worktree.branch = &name
-		} else if string(line) == "locked" || bytes.HasPrefix(line, []byte("locked ")) {
-			worktree.locked = true
 		}
 	}
 	return worktrees, nil
@@ -4839,25 +4995,14 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		return nil, fmt.Errorf("inspect %s: %w", directory, err)
 	}
 
-	canonicalRepository, err := core.Canonicalize(repository)
-	if err != nil {
-		return nil, fmt.Errorf("resolve %s: %w", repository, err)
-	}
-	target := gitJoin(canonicalRepository, metadata.Path)
+	// The restore removed the registration of the worktree that was here
+	// (forgetMissingLinkedWorktrees), with any rebase or bisect it was in and
+	// the branch it held.
 	listed, err := listWorktrees(runner, repository)
 	if err != nil {
 		return nil, err
 	}
-	// A registration whose directory is gone is reused rather than refused.
 	arguments := []string{"worktree", "add"}
-	if stale := slices.IndexFunc(listed, func(entry listedWorktree) bool {
-		return gitComparePaths(entry.path, target) == 0
-	}); stale >= 0 {
-		arguments = append(arguments, "-f")
-		if listed[stale].locked {
-			arguments = append(arguments, "-f")
-		}
-	}
 	// branchArguments is nil for a detached worktree, empty for a new branch
 	// made from the commit, and the branch name for an existing branch.
 	// unborn is a branch made again with no commit. fallback says why a
@@ -4888,8 +5033,6 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		default:
 			return nil, gitFailure("read the linked worktree's branch", &current)
 		}
-		// `worktree add -f` replaces the registration of a missing worktree at
-		// target, with any rebase or bisect it was in.
 		_, common, err := gitDirectories(runner, repository)
 		if err != nil {
 			return nil, err
@@ -4898,10 +5041,8 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		if err != nil {
 			return nil, err
 		}
-		heldElsewhere := slices.ContainsFunc(operations, func(dir core.WorktreeGitDir) bool {
-			return !dir.Linked || gitComparePaths(registeredCheckout(&dir), target) != 0
-		}) || slices.ContainsFunc(listed, func(entry listedWorktree) bool {
-			return gitComparePaths(entry.path, target) != 0 && entry.branch != nil && *entry.branch == branch
+		heldElsewhere := len(operations) > 0 || slices.ContainsFunc(listed, func(entry listedWorktree) bool {
+			return entry.branch != nil && *entry.branch == branch
 		})
 		switch {
 		case heldElsewhere:
@@ -4933,6 +5074,9 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		arguments = append(arguments, branchArguments...)
 	default:
 		arguments = append(arguments, metadata.HeadCommit)
+	}
+	if err := refuseRegisteredWorktreePath(runner, repository, metadata.Path); err != nil {
+		return nil, err
 	}
 	if _, err := gitSuccess(runner, repository, &GitCommand{Arguments: arguments}, "add the linked worktree"); err != nil {
 		return nil, err
@@ -5384,20 +5528,6 @@ func worktreeOperationsHolding(common string, branch string) ([]core.WorktreeGit
 		return nil, err
 	}
 	return core.WorktreeGitDirsHolding(dirs, "refs/heads/"+branch), nil
-}
-
-// registeredCheckout is the checkout a linked worktree's gitdir file names:
-// the parent of its .git, relative to the Git directory when Git wrote a
-// relative path.
-func registeredCheckout(dir *core.WorktreeGitDir) string {
-	dotGit := strings.TrimRight(string(dir.GitDirFile), " \t\r\n")
-	if dotGit == "" {
-		return ""
-	}
-	if !filepath.IsAbs(dotGit) {
-		dotGit = filepath.Join(dir.Path, dotGit)
-	}
-	return filepath.Dir(dotGit)
 }
 
 // checkoutAdvice names the missing commit and how to make it reachable
