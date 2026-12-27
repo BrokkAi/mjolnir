@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -183,7 +184,9 @@ func TestProjectRemovalRemovesItsConfiguredAlias(t *testing.T) {
 }
 
 // The alias rule's edges, each on its own repository: an alias edited by
-// hand to another repository is a different project and stays; a project
+// hand to another repository is a different project and stays; a project ID
+// edited by hand to another repository no longer names its old project, so
+// removing it leaves that project's alias saved, shown and pending; a project
 // saved so far only under its pending alias is still removable; and a
 // session launched through the alias, which the launch recorded under the
 // project, refuses the removal and leaves everything as it was. No removal
@@ -199,12 +202,12 @@ func TestProjectRemovalAliasEdges(t *testing.T) {
 		bundle.Repositories[0].Github = ctlStr("owner/" + name)
 		return bundle
 	}
-	for _, name := range []string{"edited", "pending", "used"} {
+	for _, name := range []string{"edited", "repointed", "pending", "used"} {
 		config.Bundles[name] = repository(name)
 		config.Bundles[name+"-alias"] = repository(name)
 	}
 	controller := launchController(t, config)
-	for _, name := range []string{"edited", "pending", "used"} {
+	for _, name := range []string{"edited", "repointed", "pending", "used"} {
 		saveProject(t, name, config.Bundles[name])
 		saveProject(t, name+"-alias", config.Bundles[name+"-alias"])
 	}
@@ -229,6 +232,7 @@ func TestProjectRemovalAliasEdges(t *testing.T) {
 	elsewhere := repository("elsewhere")
 	_, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
 		config.Bundles["edited-alias"] = elsewhere
+		config.Bundles["repointed"] = repository("moved")
 		delete(config.Bundles, "pending")
 		return struct{}{}, nil
 	})
@@ -241,6 +245,23 @@ func TestProjectRemovalAliasEdges(t *testing.T) {
 			configured("edited"), configured("edited-alias"))
 	}
 	noPendingAliasOf("edited")
+
+	_, err = RemoveBundle("repointed")
+	requireNoError(t, err)
+	if configured("repointed") || !configured("repointed-alias") {
+		t.Errorf("removing the repointed ID: it is configured %v, its old project's alias configured %v; want false, true",
+			configured("repointed"), configured("repointed-alias"))
+	}
+	if _, shown := catalogShows(t, "repointed"); !shown {
+		t.Error("removing the repointed ID hid the old project its alias still saves")
+	}
+	pending, err := store.PendingProjectAliases()
+	requireNoError(t, err)
+	if !slices.ContainsFunc(pending, func(alias store.ProjectAlias) bool {
+		return alias.BundleID == "repointed-alias" && alias.CanonicalID == "repointed"
+	}) {
+		t.Errorf("removing the repointed ID finished its old project's pending alias; pending %+v", pending)
+	}
 
 	_, err = RemoveBundle("pending")
 	requireNoError(t, err)

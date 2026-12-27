@@ -406,20 +406,35 @@ func repositoryIdentityKey(identity core.RepositoryIdentity) string {
 // back in the config. Aliases are written only under the config lock
 // (storeIfStillConfigured, recordLaunch, PersistProjectSources), so this
 // read is part of the same decision.
+//
+// A bundleID edited to another repository since the catalog stored it no
+// longer names that project. Only bundleID goes then; its old project's
+// aliases stay saved, so its catalog row stays shown and their pending
+// consolidation stays due.
 func RemoveBundle(bundleID string) (core.Config, error) {
 	config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
-		var removed []string
-		if _, ok := config.Bundles[bundleID]; ok {
-			removed = append(removed, bundleID)
+		canonical, saved, cataloged, err := store.SavedProject(bundleID)
+		if err != nil {
+			return struct{}{}, err
 		}
+		current, configured := config.Bundles[bundleID]
+		sameProject := !configured || cataloged && canonical == bundleID && current.SameRepositoryDefinition(saved.Bundle)
 		aliases, err := store.ProjectAliasesOf(bundleID)
 		if err != nil {
 			return struct{}{}, err
 		}
+		var savedAliases []string
 		for _, alias := range aliases {
-			if current, ok := config.Bundles[alias.BundleID]; ok && current.SameRepositoryDefinition(alias.Project.Bundle) {
-				removed = append(removed, alias.BundleID)
+			if entry, ok := config.Bundles[alias.BundleID]; ok && entry.SameRepositoryDefinition(alias.Project.Bundle) {
+				savedAliases = append(savedAliases, alias.BundleID)
 			}
+		}
+		var removed []string
+		if configured {
+			removed = append(removed, bundleID)
+		}
+		if sameProject {
+			removed = append(removed, savedAliases...)
 		}
 		state, err := store.LoadState()
 		if err != nil {
@@ -442,10 +457,11 @@ func RemoveBundle(bundleID string) (core.Config, error) {
 		if err := config.Validate(); err != nil {
 			return struct{}{}, err
 		}
-		if err := store.HideCatalogProject(bundleID); err != nil {
-			return struct{}{}, err
+		if !sameProject && len(savedAliases) != 0 {
+			// The aliases still save the old project.
+			return struct{}{}, nil
 		}
-		return struct{}{}, nil
+		return struct{}{}, store.HideCatalogProject(bundleID)
 	})
 	if err != nil {
 		return core.Config{}, err
