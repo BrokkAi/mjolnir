@@ -719,15 +719,17 @@ func migrateMemory(project *core.ProjectBundleSnapshot, bundle *core.ProjectBund
 // Catalog coalesces refresh requests and serves the catalog view. Its zero
 // value is ready to use (Rust: Catalog::default()).
 type Catalog struct {
-	requested atomic.Bool
-	retry     atomic.Bool
 	// notify holds at most one pending wake-up, as tokio's Notify stores
 	// one permit for notify_one. Created on first use.
 	notifyOnce sync.Once
 	notify     chan struct{}
-	// mu guards status.
-	mu     sync.Mutex
-	status core.ProjectCatalogStatus
+	// mu is the one decision point for whether a refresh is owed and what
+	// status is shown, so a request and the end of a refresh cannot
+	// interleave between those two facts.
+	mu        sync.Mutex
+	requested bool
+	retry     bool
+	status    core.ProjectCatalogStatus
 }
 
 func (c *Catalog) wake() chan struct{} {
@@ -737,11 +739,11 @@ func (c *Catalog) wake() chan struct{} {
 
 // Request asks for a refresh; retry also revisits durable failures.
 func (c *Catalog) Request(retry bool) {
-	if retry {
-		c.retry.Store(true)
-	}
-	c.requested.Store(true)
 	c.mu.Lock()
+	if retry {
+		c.retry = true
+	}
+	c.requested = true
 	c.status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateRefreshing}
 	c.mu.Unlock()
 	select {
@@ -829,10 +831,13 @@ func (c *Catalog) Run(ctx context.Context) {
 			return
 		case <-c.wake():
 		}
-		if !c.requested.Swap(false) {
+		c.mu.Lock()
+		requested, retry := c.requested, c.retry
+		c.requested, c.retry = false, false
+		c.mu.Unlock()
+		if !requested {
 			continue
 		}
-		retry := c.retry.Swap(false)
 		cancelled := new(atomic.Bool)
 		executor := core.NewCancellableProcessExecutor(cancelled).WithDeadline(projectDiscoveryDeadline)
 		done := runRefresh(executor, retry)
@@ -871,7 +876,7 @@ func (c *Catalog) Run(ctx context.Context) {
 			}
 		}
 		c.mu.Lock()
-		if c.requested.Load() {
+		if c.requested {
 			c.status = core.ProjectCatalogStatus{State: core.ProjectCatalogStateRefreshing}
 		} else {
 			c.status = status

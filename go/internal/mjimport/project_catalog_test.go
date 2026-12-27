@@ -691,3 +691,65 @@ func TestLaunchSnapshotOmitsOriginCredentials(t *testing.T) {
 		})
 	}
 }
+
+// Requests racing the refresh loop must leave a finished status once they
+// stop: a Refreshing written after the refresh that served it would keep
+// every poller waiting.
+func TestCatalogSettlesAfterRequestsRaceTheRefreshLoop(t *testing.T) {
+	const child = "MJ_PROJECT_CATALOG_TEST_CHILD"
+	if os.Getenv(child) == "" {
+		targets.NewIsolatedTest(targets.TestName("project_catalog::tests", "TestCatalogSettlesAfterRequestsRaceTheRefreshLoop")).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()).
+			Run(t)
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	ctx, cancel := context.WithCancel(t.Context())
+	catalog := new(Catalog)
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		catalog.Run(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-stopped
+	}()
+	// One refresh is bounded by projectDiscoveryDeadline, so a status still
+	// Refreshing after that is stuck.
+	settled := func() core.ProjectCatalogStatus {
+		t.Helper()
+		deadline := time.Now().Add(projectDiscoveryDeadline)
+		for time.Now().Before(deadline) {
+			catalog.mu.Lock()
+			status := catalog.status
+			catalog.mu.Unlock()
+			if status.State != core.ProjectCatalogStateRefreshing {
+				return status
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("the catalog stayed Refreshing after requests stopped")
+		return core.ProjectCatalogStatus{}
+	}
+	for round := range 20 {
+		done := make(chan struct{})
+		for worker := range 4 {
+			go func() {
+				defer func() { done <- struct{}{} }()
+				for range 50 {
+					catalog.Request((round+worker)%2 == 0)
+					runtime.Gosched()
+				}
+			}()
+		}
+		for range 4 {
+			<-done
+		}
+		if status := settled(); status.State != core.ProjectCatalogStateReady {
+			t.Fatalf("round %d settled as %+v, want Ready", round, status)
+		}
+	}
+}
