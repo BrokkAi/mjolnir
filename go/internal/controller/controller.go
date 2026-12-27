@@ -391,26 +391,54 @@ func repositoryIdentityKey(identity core.RepositoryIdentity) string {
 	return fmt.Sprintf("%T:%s", identity, identity.Key())
 }
 
-// Remove a saved project from the config. Only the config entry goes: no
+// Remove a saved project from the config. Only the config entries go: no
 // checkout, clone or file is touched. Refused while any session still uses
 // the project. The sessions are read under the config lock, which a launch
 // holds while it records its session (recordLaunch), so the check and the
 // removal are one decision: a launch either records its session first and
 // is seen here, or sees the removal and refuses.
+//
+// A configured bundle the catalog records as an alias of bundleID, still
+// defined as the catalog saw it, is the same project waiting for
+// consolidation (consolidateAlias), so it goes too, even when it is the
+// project's only configured entry so far. Left behind, the next refresh or
+// launch would store it again, which shows the hidden project and puts it
+// back in the config. Aliases are written only under the config lock
+// (storeIfStillConfigured, recordLaunch, PersistProjectSources), so this
+// read is part of the same decision.
 func RemoveBundle(bundleID string) (core.Config, error) {
 	config, _, err := core.ConfigUpdate(func(config *core.Config) (struct{}, error) {
+		var removed []string
+		if _, ok := config.Bundles[bundleID]; ok {
+			removed = append(removed, bundleID)
+		}
+		aliases, err := store.ProjectAliasesOf(bundleID)
+		if err != nil {
+			return struct{}{}, err
+		}
+		for _, alias := range aliases {
+			if current, ok := config.Bundles[alias.BundleID]; ok && current.SameRepositoryDefinition(alias.Project.Bundle) {
+				removed = append(removed, alias.BundleID)
+			}
+		}
 		state, err := store.LoadState()
 		if err != nil {
 			return struct{}{}, err
 		}
-		if refusal, ok := state.BundleRemovalRefusal(bundleID); ok {
-			return struct{}{}, refusal
+		// Storing an alias moves its sessions to bundleID, so bundleID's
+		// sessions count even when only an alias is configured.
+		for _, id := range append([]string{bundleID}, removed...) {
+			if refusal, ok := state.BundleRemovalRefusal(id); ok {
+				return struct{}{}, refusal
+			}
 		}
-		if _, ok := config.Bundles[bundleID]; !ok {
+		if len(removed) == 0 {
 			return struct{}{}, fmt.Errorf("project %s is no longer saved", core.RustDebugString(bundleID))
 		}
-		delete(config.Bundles, bundleID)
-		delete(config.Images.Bundles, bundleID)
+		for _, id := range removed {
+			delete(config.Bundles, id)
+			delete(config.Images.Bundles, id)
+		}
 		if err := config.Validate(); err != nil {
 			return struct{}{}, err
 		}
