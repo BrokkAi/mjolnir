@@ -19618,16 +19618,6 @@
         "internal/tui/dialogs_render.go"
       ]
     },
-    "The deleted worktree at %s had submodules. Their Git repositories are still in %s and can hold unpushed commits or stashes. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s and run `git worktree remove %s`, then resume again.": {
-      "in": [
-        "internal/controller/controller_worktree.go"
-      ]
-    },
-    "The deleted worktree at %s had submodules. Their Git repositories are still in %s on %s and can hold unpushed commits or stashes. To open one, run Git on that host with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s there and run `git worktree remove %s`, then resume again.": {
-      "in": [
-        "internal/controller/controller_worktree.go"
-      ]
-    },
     "The directory cannot be read. Check its permissions or choose another directory.": {
       "in": [
         "internal/mjimport/project_picker.go"
@@ -20316,16 +20306,6 @@
         "internal/cli/dashboard_io.go"
       ]
     },
-    "The worktree at %s is missing, but it is locked in Git. Go to %s and run `git worktree unlock %s`, then resume again.": {
-      "in": [
-        "internal/controller/controller_worktree.go"
-      ]
-    },
-    "The worktree at %s is missing, but it is locked in Git. On %s, go to %s and run `git worktree unlock %s`, then resume again.": {
-      "in": [
-        "internal/controller/controller_worktree.go"
-      ]
-    },
     "Theme": {
       "in": [
         "internal/client/settings_schema.go"
@@ -20878,6 +20858,16 @@
       ]
     },
     "This session's working directory is missing or is no longer a Git repository. Restore it": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session's worktree is missing, but Git still has it locked. In the repository the worktree was created from, run `git worktree unlock %s`.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. In the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
@@ -30213,7 +30203,7 @@
         "internal/controller/controller_checkpoint_export.go"
       ]
     },
-    "this session's checkpoint has no Git origin to rebuild its work from: the raw checkout stayed in place on its original target, so resume the session there and export from it": {
+    "this session's checkpoint has no Git origin to rebuild its work from, so its work can be exported only from the session's own checkout; if that checkout still exists, resume the session and export from there": {
       "in": [
         "internal/controller/controller_checkpoint_export.go"
       ]

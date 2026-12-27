@@ -213,22 +213,46 @@ func checkRecreatingADeletedWorktree(t *testing.T, target core.ManagedWorktreeTa
 	}
 	requireNoError(t, os.RemoveAll(worktree.WorktreeRoot))
 
-	// Each refusal prints a command that clears the way for the next attempt.
+	// Each refusal prints a command that clears the way for the next attempt,
+	// so it is not final. Its words reach every client and name no path; the
+	// daemon log has the paths.
 	ssh := targets.ManagedTargetSSH(target)
-	refusedUntil := func(command string) string {
+	refusedUntil := func(command string) (string, string) {
 		t.Helper()
 		_, err := restoreManagedWorktree(core.ProcessExecutor{}, &worktree)
-		requireErrorContains(t, err, "o to "+repository)
-		requireErrorContains(t, err, "`git worktree "+command+" .mj/worktrees/"+wtcSessionID+"`")
-		if ssh != nil {
-			requireErrorContains(t, err, ssh.Destination)
+		refusal, ok := core.RefusalOf(err)
+		if !ok || refusal.IsFinal() {
+			t.Fatalf("want a refusal that a later Resume can get past, got final=%v: %v", refusal.IsFinal(), err)
 		}
-		return err.Error()
+		words := refusal.Message()
+		if !strings.Contains(words, "`git worktree "+command+" .mj/worktrees/"+wtcSessionID+"`") {
+			t.Fatalf("the refusal does not print the %s command: %s", command, words)
+		}
+		private := []string{repository, worktree.WorktreeRoot, submodules, "again"}
+		if ssh != nil {
+			private = append(private, ssh.Destination)
+		}
+		for _, text := range private {
+			if strings.Contains(filepath.ToSlash(words), filepath.ToSlash(text)) {
+				t.Fatalf("the refusal's words name %q: %s", text, words)
+			}
+		}
+		log := strings.Join(core.ErrorChain(err), ": ")
+		for _, text := range []string{repository, worktree.WorktreeRoot} {
+			if !strings.Contains(log, text) {
+				t.Fatalf("the daemon log does not name %s: %s", text, log)
+			}
+		}
+		return words, log
 	}
 	refusedUntil("unlock")
 	store.TestGit(repository, []string{"worktree", "unlock", ".mj/worktrees/" + wtcSessionID})
-	if refusal := refusedUntil("remove"); !strings.Contains(filepath.ToSlash(refusal), filepath.ToSlash(submodules)) {
-		t.Fatalf("the refusal does not name %s: %s", submodules, refusal)
+	words, log := refusedUntil("remove")
+	if !strings.Contains(filepath.ToSlash(log), filepath.ToSlash(submodules)) {
+		t.Fatalf("the daemon log does not name %s: %s", submodules, log)
+	}
+	if place := "`worktrees/" + filepath.Base(filepath.Dir(submodules)) + "/modules`"; !strings.Contains(words, place) {
+		t.Fatalf("the refusal does not say the repositories are in %s: %s", place, words)
 	}
 	if got := store.TestGit(repository, []string{"--git-dir=" + filepath.Join(submodules, "vendor/library"), "--work-tree=.", "log", "-1", "--format=%H"}); got != unpushed {
 		t.Fatalf("the submodule's repository is at %s, want the unpushed commit %s", got, unpushed)

@@ -2081,7 +2081,7 @@ func rejectDirtySubmodulesForMove(git checkpoint.GitCommandRunner, checkoutPath 
 			"checkout", checkoutPath, "gitlink", gitlink)
 	}
 	if len(inspection.Dirty) > 0 {
-		return core.RefusalPreconditionf("Commit or stash uncommitted changes in the following submodules before moving this session: %s.", strings.Join(inspection.Dirty, ", ")).Final()
+		return core.RefusalPreconditionf("Commit or stash uncommitted changes in the following submodules before moving this session: %s.", strings.Join(inspection.Dirty, ", "))
 	}
 	return nil
 }
@@ -4709,21 +4709,25 @@ func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.Man
 		return errors.New("checkout has no name")
 	}
 	relative := ".mj/worktrees/" + name
-	ssh := targets.ManagedTargetSSH(worktree.Target)
-	switch {
-	case removal.locked && ssh != nil:
-		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. On %s, go to %s and run `git worktree unlock %s`, then resume again.",
-			worktree.WorktreeRoot, ssh.Destination, worktree.SourceRepository, relative).Final()
-	case removal.locked:
-		return core.RefusalPreconditionf("The worktree at %s is missing, but it is locked in Git. Go to %s and run `git worktree unlock %s`, then resume again.",
-			worktree.WorktreeRoot, worktree.SourceRepository, relative).Final()
-	case ssh != nil:
-		return core.RefusalPreconditionf("The deleted worktree at %s had submodules. Their Git repositories are still in %s on %s and can hold unpushed commits or stashes. To open one, run Git on that host with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s there and run `git worktree remove %s`, then resume again.",
-			worktree.WorktreeRoot, removal.submodules, ssh.Destination, worktree.SourceRepository, relative).Final()
-	default:
-		return core.RefusalPreconditionf("The deleted worktree at %s had submodules. Their Git repositories are still in %s and can hold unpushed commits or stashes. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, go to %s and run `git worktree remove %s`, then resume again.",
-			worktree.WorktreeRoot, removal.submodules, worktree.SourceRepository, relative).Final()
+	// Unlocking or removing the registration lets the same request succeed, so
+	// neither refusal is final. Their words reach every client, so they name
+	// no host or path; the daemon log has them.
+	place := "on this computer"
+	if ssh := targets.ManagedTargetSSH(worktree.Target); ssh != nil {
+		place = "on " + ssh.Destination
 	}
+	if removal.locked {
+		return core.RefusalPreconditionf("This session's worktree is missing, but Git still has it locked. In the repository the worktree was created from, run `git worktree unlock %s`.",
+			relative).Wrap(fmt.Errorf("locked registration of missing worktree %s in repository %s %s", worktree.WorktreeRoot, worktree.SourceRepository, place))
+	}
+	// Git names the registration, which need not match the worktree's name.
+	parent, _ := core.ProjectParent(removal.submodules)
+	registration, ok := core.ProjectFileName(parent)
+	if !ok {
+		return fmt.Errorf("submodule repositories of missing worktree %s have no registration name: %s", worktree.WorktreeRoot, removal.submodules)
+	}
+	return core.RefusalPreconditionf("This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. In the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository.",
+		registration, relative).Wrap(fmt.Errorf("submodule repositories of missing worktree %s in repository %s %s: %s", worktree.WorktreeRoot, worktree.SourceRepository, place, removal.submodules))
 }
 
 // Canonicalize as much of `path` as exists on disk so missing checkouts under

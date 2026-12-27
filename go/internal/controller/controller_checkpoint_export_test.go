@@ -865,18 +865,27 @@ func TestACheckpointThatCannotBeRebuiltIsRefusedWithAWayForward(t *testing.T) {
 		return refused.Error()
 	}
 
-	// A raw checkout with no origin stayed in place on its target.
+	// A raw checkpoint with no origin can be exported only from its own
+	// checkout. The daemon cannot tell here whether that checkout's target is
+	// gone, so the refusal names no target and claims no checkout survived.
 	originless := exportOriginDeltaRepository(t, &fixture, "")
 	originless.Metadata.Origin = ""
 	originless.OriginDeltaPack = nil
 	originless.Metadata.OriginDelta.OriginURL = nil
 	originlessRecord := stoppedExportSession(t, &fixture, originless)
 	reason := refusal(&originlessRecord)
-	if !strings.Contains(reason, "stayed in place") {
+	if !strings.Contains(reason, "if that checkout still exists") {
 		t.Fatalf("%s", reason)
 	}
-	if strings.Contains(reason, "bundle") {
-		t.Fatalf("%s", reason)
+	for _, stale := range []string{"bundle", "stayed in place", "original target"} {
+		if strings.Contains(reason, stale) {
+			t.Fatalf("the refusal says %q: %s", stale, reason)
+		}
+	}
+	// After a confirmed host loss the same sentence is still true.
+	originlessRecord.PlacementLoss = core.SessionFailureTargetMissing
+	if lost := refusal(&originlessRecord); lost != reason {
+		t.Fatalf("after a host loss the refusal is %q, want %q", lost, reason)
 	}
 
 	// A suspend without a checkpoint leaves nothing to read.
