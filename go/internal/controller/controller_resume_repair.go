@@ -1848,7 +1848,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 					return core.MaterializedSession{}, err
 				}
 			}
-			if _, err := restoreManagedWorktree(executor, sessionID, staged); err != nil {
+			if _, err := restoreManagedWorktree(executor, sessionID, staged, ManagedCheckoutGithubToken(c.Config.Github, sourceToken)); err != nil {
 				return core.MaterializedSession{}, err
 			}
 		} else {

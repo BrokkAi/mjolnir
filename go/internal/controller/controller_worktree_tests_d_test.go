@@ -208,7 +208,7 @@ func TestLegacyLinkedWorktreeOriginDeltaCaptureAndRestoreAsClone(t *testing.T) {
 		upgradedClone.BaseCommit = nil
 		manifest, err := checkpoint.ReadCheckpointManifest(archivePath)
 		requireNoError(t, err)
-		_, err = restoreManagedCloneOriginDelta(core.ProcessExecutor{}, &upgradedClone, archivePath, &manifest)
+		_, err = restoreManagedCloneOriginDelta(core.ProcessExecutor{}, &upgradedClone, archivePath, &manifest, nil)
 		requireNoError(t, err)
 
 		if got := store.TestGit(upgradedClone.WorktreeRoot, []string{"branch", "--show-current"}); got != "mj/"+sessionID {
@@ -648,7 +648,7 @@ func TestHistoryOnlyArchivePreservesConversationAndRestoresFreshCloneDespiteBloc
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &baseCommit,
 	}
-	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementAny))
+	requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementAny, nil))
 
 	store.TestGit(worktreeRoot, []string{"update-index", "--skip-worktree", "README.md"})
 	requireNoError(t, os.WriteFile(filepath.Join(worktreeRoot, "README.md"), []byte("discard this edit\n"), 0o666))
@@ -750,12 +750,12 @@ func TestHistoryOnlyArchivePreservesConversationAndRestoresFreshCloneDespiteBloc
 	requireNoError(t, os.RemoveAll(worktreeRoot))
 	missingBase := worktree
 	missingBase.BaseCommit = ctlStr("0000000000000000000000000000000000000001")
-	restoredHead, restored, err := restoreManagedCloneFreshHead(core.ProcessExecutor{}, &missingBase)
+	restoredHead, restored, err := restoreManagedCloneFreshHead(core.ProcessExecutor{}, &missingBase, nil)
 	requireNoError(t, err)
 	if !restored || restoredHead != freshHead {
 		t.Fatalf("restored head = %q, %v; want %q", restoredHead, restored, freshHead)
 	}
-	if again, restoredAgain, err := restoreManagedCloneFreshHead(core.ProcessExecutor{}, &missingBase); err != nil || restoredAgain {
+	if again, restoredAgain, err := restoreManagedCloneFreshHead(core.ProcessExecutor{}, &missingBase, nil); err != nil || restoredAgain {
 		t.Fatalf("a second restore = %q, %v, %v; want none", again, restoredAgain, err)
 	}
 	requireNoError(t, controller.recordFreshManagedCloneHead(sessionID, restoredHead))

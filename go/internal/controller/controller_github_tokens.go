@@ -32,6 +32,17 @@ func (c *Controller) GithubTokenForRepository(ctx context.Context, owner string,
 	return optionalToken(sessionruntime.TokenForRepository(ctx, &c.Config, &c.State, owner, repo, sessionID))
 }
 
+// ManagedCheckoutGithubToken is the token Git uses for a managed checkout's
+// origin, given token, the session's: bare checkouts use the target's Git
+// login unless the user explicitly configured a session token. Never forward
+// the daemon's own gh login.
+func ManagedCheckoutGithubToken(github core.GithubConfig, token core.GithubTokenSource) core.GithubTokenSource {
+	if github.SessionTokenPath == nil || token == nil {
+		return core.FixedGithubToken(nil)
+	}
+	return token
+}
+
 // lazySessionGithubToken looks up the session's token at most once, on
 // first use. Parallel fetches of one operation share it.
 func (c *Controller) lazySessionGithubToken(ctx context.Context, sessionID string) core.GithubTokenSource {
