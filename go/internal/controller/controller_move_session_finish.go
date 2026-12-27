@@ -285,7 +285,8 @@ func (c *Controller) finishMoveResult(ctx context.Context, operation *core.MoveO
 		// refusal so a later rewrite of the sentence keeps it.
 		operation.Refusal = nil
 		if missing != nil {
-			operation.Refusal = &core.MoveRefusal{Sentence: missing.refusal.Sentence(), IsRecovery: true}
+			refusal, _ := core.RefusalOf(missing.refusal)
+			operation.Refusal = &core.MoveRefusal{Sentence: refusal.Sentence(), IsRecovery: true}
 		} else if refusal, refused := core.RefusalOf(resultErr); refused && !cancelled {
 			operation.Refusal = &core.MoveRefusal{Sentence: refusal.Sentence()}
 		}

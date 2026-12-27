@@ -336,10 +336,9 @@ func TestImportedSessionFollowupWaitsForBothRuntimeRecordAndBundle(t *testing.T)
 func TestUnconfirmedRegistrationDoesNotOfferToReplayAcceptedCreation(t *testing.T) {
 	completion := dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateRegistered{
 		registered: &registeredDashboardSession{
-			retryLaunch:             tui.DashboardActionNone{},
-			session:                 lifecycleSession("created", "workspace", core.SessionStateProvisioning),
-			rememberedContainerSize: nil,
-			cancelled:               new(atomic.Bool),
+			retryLaunch: tui.DashboardActionNone{},
+			session:     lifecycleSession("created", "workspace", core.SessionStateProvisioning),
+			cancelled:   new(atomic.Bool),
 		},
 	}}
 	expired := runtimeWaitExpired(completion)

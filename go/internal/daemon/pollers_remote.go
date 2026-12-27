@@ -306,6 +306,7 @@ func runtimeStateUpdate(snapshot wiretypes.RuntimeProjection, nativeAgents core.
 	return daemonfeed.RuntimeStateUpdate{
 		SubagentParents:          maps.Clone(map[string]struct{}(snapshot.SubagentParents)),
 		LaunchPreferences:        metadata.LaunchPreferences,
+		ContainerSizes:           metadata.ContainerSizes,
 		OperatorPresence:         metadata.OperatorPresence,
 		NativeAgents:             nativeAgents,
 		SessionCPU:               snapshot.SessionCPU,
@@ -344,6 +345,7 @@ func runtimeStateUpdateEqual(a, b *daemonfeed.RuntimeStateUpdate) bool {
 		reflect.DeepEqual(a.OperatorPresence, b.OperatorPresence) &&
 		a.SessionCPU.Equal(b.SessionCPU, serdeEqualValues[wiretypes.SessionCpuView]) &&
 		reflect.DeepEqual(a.LaunchPreferences, b.LaunchPreferences) &&
+		a.ContainerSizes.Equal(b.ContainerSizes, func(x, y *core.HostContainerSize) bool { return *x == *y }) &&
 		a.NativeAgents.Equal(b.NativeAgents, deepEqualValues[core.NativeAgentView]) &&
 		maps.Equal(a.WorkspaceNames, b.WorkspaceNames) &&
 		a.DefaultWorkspaceExists == b.DefaultWorkspaceExists &&

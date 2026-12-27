@@ -399,6 +399,13 @@ func TestMoveRecoveryResendsTheLockedSelection(t *testing.T) {
 	if wizard.step != WizardStepReview || wizard.HasBack() || len(wizard.mounts.mounts) != 1 {
 		t.Fatalf("locked destination not displayed: %+v", wizard)
 	}
+	// Its attached-directory suggestions come from a fresh read, as every
+	// other wizard's do.
+	if refresh, ok := dashboard.TakeMountHistoryRefresh(); !ok {
+		t.Fatal("opening Move recovery did not ask for the stored mount history")
+	} else {
+		wzAction(t, refresh, DashboardActionLoadMountHistory{})
+	}
 	dashboard.takeSubagentDiscovery()
 	for _, box := range wizard.subagents.boxes() {
 		if box.enabled || box.checked || wizard.subagents.toggle(box.id) {

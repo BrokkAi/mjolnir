@@ -6,14 +6,17 @@
 package sessionruntime
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -207,6 +210,10 @@ func TestMissingWorkspaceActorParksUntilItsTargetChanges(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		writer := store.InstallIsolatedTestWriter()
 		defer writer.Shutdown()
+		var logs lockedLog
+		previous := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
+		defer slog.SetDefault(previous)
 		smRegisterWithRecoveryTarget(t)
 		directory := t.TempDir()
 		missing := filepath.Join(directory, "worktree")
@@ -225,13 +232,22 @@ func TestMissingWorkspaceActorParksUntilItsTargetChanges(t *testing.T) {
 				t.Fatalf("missing workspace was not reported: %v", err)
 			}
 			if current := view.BorrowAndUpdate(); current.Error != nil && current.Error.Kind == wiretypes.ViewErrorKindTargetMissing {
+				// Every viewer reads the message, so it names no path. It
+				// points to the trace, and a warning there names the path.
+				trace := core.MjCommand("trace --session " + core.LeasedRelaySession)
+				if strings.Contains(current.Error.Message, missing) || !strings.Contains(current.Error.Message, trace) {
+					t.Fatalf("missing workspace notice names its path or lacks %s: %s", trace, current.Error.Message)
+				}
+				if text := logs.String(); !strings.Contains(text, "level=WARN") || !strings.Contains(text, "session_id="+core.LeasedRelaySession+" ") || !strings.Contains(text, "path="+missing) {
+					t.Fatalf("no session warning names %s:\n%s", missing, text)
+				}
 				break
 			}
 		}
 		cancel()
 		err = handle.SyncNow(context.Background())
-		if err == nil || !strings.Contains(err.Error(), "working directory") {
-			t.Fatalf("a parked actor must reject new relay work with its definitive cause: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "working directory") || strings.Contains(err.Error(), missing) {
+			t.Fatalf("a parked actor must reject new relay work with its definitive cause and no path: %v", err)
 		}
 		time.Sleep(35 * time.Second)
 		if changed, _ := view.HasChanged(); changed {
@@ -1092,4 +1108,22 @@ func TestKeepS3RetryPreservesUrgentTrigger(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lockedLog is a log destination that goroutines write while the test reads.
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
 }

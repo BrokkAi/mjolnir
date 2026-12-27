@@ -74,13 +74,7 @@ func (d *DashboardState) advanceResumeWizard(wizard *ResumeWizard) DashboardActi
 		if request := d.moveDraw(wizard); request != nil && !wizard.drawRefused(d) {
 			return d.drawMoveProfile(wizard, *request)
 		}
-		wizard.mounts.historySelection = 0
-		wizard.mounts.history = nil
-		if host, ok := core.MountHistoryHost(targets[targetID]); ok {
-			if history, ok := d.state.Get().MountHistory.Get(host); ok {
-				wizard.mounts.history = slices.Clone(history)
-			}
-		}
+		wizard.mounts.historySelected = ""
 		wizard.mounts.selectedMount = 0
 		if wizard.SkipsReview() {
 			wizard.step = WizardStepLaunching
