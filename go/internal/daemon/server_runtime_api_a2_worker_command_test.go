@@ -386,6 +386,8 @@ type stoppedExports struct {
 	record core.SessionRecord
 }
 
+func (stoppedExports) ObserveFailedCheckoutRead(context.Context, string) bool { return false }
+
 func (stoppedExports) GithubConfig() (core.GithubConfig, error) {
 	config, err := core.ConfigLoad()
 	return config.Github, err

@@ -565,13 +565,13 @@ func (d *DashboardState) ApplySessionsText(requestID uint64, matches []client.Se
 	}
 	search := d.sessionsText.Mut()
 	if err != nil && search.pending != nil && *search.pending == SessionsTextQuerySyncRefresh && search.sync != nil {
-		failed := client.DaemonErr[client.WikiSyncStatus](err.Error())
+		failed := client.DaemonErr[client.WikiSyncStatus](client.FailureText(err))
 		search.sync.Status = &failed
 	}
 	search.pending = nil
 	if err != nil {
 		search.matches = nil
-		d.SetNotice(l10n.F("Conversation search failed: %s", err.Error()))
+		d.SetNotice(l10n.F("Conversation search failed: %s", client.FailureText(err)))
 		return
 	}
 	search.answeredQuery = search.asked

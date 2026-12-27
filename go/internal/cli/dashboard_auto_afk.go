@@ -209,7 +209,7 @@ func runReporter(ctx context.Context, signal *async.WatchReceiver[activitySignal
 			lastError = nil
 			continue
 		}
-		message := l10n.F("Could not report dashboard input: %v", err)
+		message := l10n.F("Could not report dashboard input: %v", client.FailureText(err))
 		if lastError == nil || *lastError != message {
 			select {
 			case failures <- message:

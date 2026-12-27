@@ -1977,7 +1977,7 @@ func (d *DashboardState) ApplyResumeRecord(sessionID string, record *client.Sess
 	dialog.opening = nil
 	switch {
 	case err != nil:
-		d.notices.Set(l10n.F("Could not load the session to resume: %s", err))
+		d.notices.Set(l10n.F("Could not load the session to resume: %s", client.FailureText(err)))
 		return DashboardActionNone{}
 	case record == nil:
 		d.notices.Set(l10n.T("That session no longer exists."))
@@ -2001,7 +2001,7 @@ func (d *DashboardState) ApplyResumeCandidates(discoveryID uint64, candidates cl
 		return false
 	}
 	if err != nil {
-		dialog.history = HistoryLoadFailed{Value: err.Error()}
+		dialog.history = HistoryLoadFailed{Value: client.FailureText(err)}
 	} else {
 		history := resumeHistoryFrom(candidates)
 		dialog.history = HistoryLoadLoaded{Value: &history}
@@ -2085,10 +2085,10 @@ func (d *DashboardState) ApplyResumeTextSearchResult(requestID uint64, matches [
 	}
 	if err != nil {
 		if _, refreshing := dialog.liveSearch.(LiveSearchStateRefreshing); refreshing {
-			message := err.Error()
+			message := client.FailureText(err)
 			dialog.sync.Status = &client.DaemonResult[client.WikiSyncStatus]{Err: &message}
 		}
-		dialog.liveSearch = LiveSearchStateFailed{Value: err.Error()}
+		dialog.liveSearch = LiveSearchStateFailed{Value: client.FailureText(err)}
 	} else {
 		found := make(map[string]int, len(matches))
 		for rank, hit := range matches {
@@ -2111,10 +2111,10 @@ func (d *DashboardState) ApplyWikiSearchResult(requestID uint64, page client.Wik
 	}
 	if err != nil {
 		if _, refreshing := dialog.wikiSearch.(WikiSearchStateRefreshing); refreshing {
-			message := err.Error()
+			message := client.FailureText(err)
 			dialog.sync.Status = &client.DaemonResult[client.WikiSyncStatus]{Err: &message}
 		}
-		dialog.wikiSearch = WikiSearchStateFailed{Value: err.Error()}
+		dialog.wikiSearch = WikiSearchStateFailed{Value: client.FailureText(err)}
 	} else {
 		dialog.wikiSearch = WikiSearchStateAnswered{Value: page.Status}
 		if !wikiRowsEqual(dialog.wiki, page.Rows) {

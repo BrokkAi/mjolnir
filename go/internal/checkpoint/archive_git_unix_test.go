@@ -197,7 +197,7 @@ func TestAGitmodulesThatGitCannotOpenIsRefused(t *testing.T) {
 			}
 
 			_, archive := InspectSubmodules(SystemGit{}, top)
-			_, live := inspectSnapshotSubmodules(SystemGit{}, top, nil, false)
+			_, live := inspectSnapshotSubmodules(SystemGit{}, top, CheckoutKey{}, nil, false)
 			for reader, err := range map[string]error{"archive check": archive, "live snapshot": live} {
 				if err == nil || !strings.Contains(err.Error(), "stage a .gitmodules that Git can read") {
 					t.Errorf("%s: error = %v", reader, err)

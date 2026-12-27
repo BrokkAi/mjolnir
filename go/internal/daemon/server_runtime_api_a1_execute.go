@@ -265,7 +265,7 @@ func (a *ApiBackend) executeReadRemote(ctx context.Context, action *core.Subagen
 	}
 	layout, err := exportLayout(ctx, targetID)
 	if err != nil {
-		return nil, exportFailure(err)
+		return nil, exportFailure(a.lostCheckoutRefusal(ctx, targetID, err))
 	}
 	arguments, err := readLinesArguments(&layout, path, action)
 	if err != nil {
@@ -273,7 +273,7 @@ func (a *ApiBackend) executeReadRemote(ctx context.Context, action *core.Subagen
 	}
 	body, err := readLinesRemote(ctx, layout, targetID, arguments)
 	if err != nil {
-		return nil, exportFailure(err)
+		return nil, exportFailure(a.lostCheckoutRefusal(ctx, targetID, err))
 	}
 	var result checkpoint.ReadLinesResult
 	if err := json.Unmarshal(body, &result); err != nil {

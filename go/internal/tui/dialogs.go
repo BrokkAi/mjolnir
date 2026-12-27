@@ -946,7 +946,7 @@ func (d *DashboardState) ApplyWebListeners(processes []client.WebListenerProcess
 		dialog.listeners = processes
 		dialog.listenerIndex = 0
 	} else {
-		message := err.Error()
+		message := client.FailureText(err)
 		dialog.inspectionMessage = &message
 	}
 	dialog.resetForm()
@@ -1265,7 +1265,7 @@ func (d *DashboardState) ApplyTargetTest(run uint64, warnings []string, err erro
 	}
 	dialog.testing = nil
 	if err != nil {
-		failure := err.Error()
+		failure := client.FailureText(err)
 		result.failure = &failure
 	}
 	dialog.result = result

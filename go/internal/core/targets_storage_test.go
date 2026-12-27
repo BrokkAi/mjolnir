@@ -144,6 +144,72 @@ func TestStorageLinesKeepOneRecordPerFilesystemAndPlaceEachPath(t *testing.T) {
 	}
 }
 
+// A refusal names no amount to free: the check is an estimate, and an amount
+// computed from it can be too small (a write of unknown size counts as none).
+// It says why: the free space is not enough for this write and the reserve.
+func TestAStorageRefusalSaysWhyWithoutAnAmountToFree(t *testing.T) {
+	sampled := uint64(1)
+	for _, c := range []struct {
+		name  string
+		space FilesystemSpace
+		bytes uint64
+		want  string
+	}{
+		{"unknown size into the reserve", FilesystemSpace{Mount: "/", AvailableBytes: WriteReserveBytes - 100_000_000, Paths: []string{"/tmp"}}, 0,
+			"A disk on box has 973.7 MB free, which is not enough for this write and the 1.07 GB Mjolnir keeps free for running sessions. Free space there to continue."},
+		{"write larger than the free space", FilesystemSpace{Mount: "/", AvailableBytes: 20_000_000_000, Paths: []string{"/tmp"}}, 30_000_000_000,
+			"A disk on box has 20.00 GB free, which is not enough for this write and the 1.07 GB Mjolnir keeps free for running sessions. Free space there to continue."},
+		{"quota", FilesystemSpace{Mount: "/", AvailableBytes: 20_000_000_000, Paths: []string{"/tmp"}, QuotaLimited: true}, 30_000_000_000,
+			"The disk quota on box has 20.00 GB left, which is not enough for this write and the 1.07 GB Mjolnir keeps free for running sessions. Free space within the quota, or raise it, to continue."},
+	} {
+		view := TargetStorageViewEvaluate("box", nil, []FilesystemSpace{c.space}, &sampled,
+			func(*FilesystemSpace) *string { return nil }, nil)
+		refusal, refused := view.RefuseWrite("/tmp/archive", c.bytes, "restore")
+		if !refused {
+			t.Fatalf("%s: the write was allowed", c.name)
+		}
+		if words := refusal.Sentence().English(); words != c.want {
+			t.Errorf("%s:\ngot  %s\nwant %s", c.name, words, c.want)
+		}
+	}
+}
+
+// The machine the board calls local is the daemon's, which a client over SSH
+// does not sit at, so a refusal never calls it "this computer". It is only the
+// view of (local, ""): an SSH host named `local` is another machine, named as
+// it is.
+func TestALocalStorageRefusalNamesTheComputerThatRunsMjolnir(t *testing.T) {
+	sampled := uint64(1)
+	failed := "write failed: No space left on device"
+	for _, c := range []struct {
+		name         string
+		space        FilesystemSpace
+		noSpace      *string
+		unattributed *string
+	}{
+		{"disk", FilesystemSpace{Mount: "/", AvailableBytes: 0, Paths: []string{"/tmp"}}, nil, nil},
+		{"quota", FilesystemSpace{Mount: "/", AvailableBytes: 0, Paths: []string{"/tmp"}, QuotaLimited: true}, nil, nil},
+		{"full despite room", FilesystemSpace{Mount: "/", AvailableBytes: 40 << 30, Paths: []string{"/tmp"}}, &failed, nil},
+		{"unplaced failure", FilesystemSpace{Mount: "/srv", AvailableBytes: 40 << 30, Paths: []string{"/srv"}}, nil, &failed},
+	} {
+		for _, connection := range []string{"", StorageConnectionOf(&SshTarget{Destination: "build@local"})} {
+			view := TargetStorageViewEvaluate(LocalStorageHost, nil, []FilesystemSpace{c.space}, &sampled,
+				func(*FilesystemSpace) *string { return c.noSpace }, c.unattributed)
+			view.Connection = connection
+			refusal, refused := view.RefuseWrite("/tmp/upload", 0, "upload")
+			if !refused {
+				t.Fatalf("%s through %q: the write was allowed", c.name, connection)
+			}
+			words := strings.ToLower(refusal.Sentence().English())
+			daemon := strings.Contains(words, "the computer that runs mjolnir")
+			if strings.Contains(words, "this computer") || daemon != (connection == "") ||
+				(connection != "" && !strings.Contains(words, "local")) {
+				t.Errorf("%s through %q: %s", c.name, connection, words)
+			}
+		}
+	}
+}
+
 func TestAnUnattributedFailureCountsEveryFilesystemFullUntilMeasured(t *testing.T) {
 	home, filesystems := ParseStorageLines([]byte("home=/h\nstorage=41943040\t99999999\t1\t/\t/tmp\n"))
 	sampled := uint64(1)

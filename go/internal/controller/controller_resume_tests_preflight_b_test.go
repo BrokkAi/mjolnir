@@ -193,6 +193,7 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 						&RefusingExecutor{Value: "unexpected source probe"}, func() {},
 						nil,
 						LifecycleWorker{},
+						nil,
 					)
 					return preflightResumeOutcome{materialized: materialized, err: err}
 				}).unpack()
@@ -366,6 +367,7 @@ func TestALocalCheckoutResumingIntoAContainerPreflightsItsConversion(t *testing.
 					stopAtProvisioning, func() { accepted.Store(true) },
 					nil,
 					LifecycleWorker{},
+					nil,
 				)
 				return preflightResumeOutcome{materialized: materialized, err: err}
 			}).unpack()
