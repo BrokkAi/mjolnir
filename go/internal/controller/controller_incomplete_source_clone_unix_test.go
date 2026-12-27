@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,9 +18,10 @@ import (
 
 // incompleteSourceOrigin is a bare origin with three commits on main that
 // each change one file, so a partial clone lacks the older blobs, and a
-// feature branch whose blob a partial clone of main also lacks. It returns the
-// origin's directory and its file:// URL: Git honors --filter and --depth only
-// over a transport, not for a local path.
+// feature branch whose blob a partial clone of main also lacks, and the
+// annotated tag release on main's first commit. It returns the origin's
+// directory and its file:// URL: Git honors --filter and --depth only over a
+// transport, not for a local path.
 func incompleteSourceOrigin(t *testing.T) (string, string) {
 	t.Helper()
 	temp := t.TempDir()
@@ -35,9 +38,10 @@ func incompleteSourceOrigin(t *testing.T) (string, string) {
 	for _, version := range []string{"one", "two", "three"} {
 		commit("file.txt", version+"\n", version)
 	}
+	store.TestGit(work, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "tag", "-a", "-m", "release", "release", "HEAD~2"})
 	store.TestGit(work, []string{"switch", "-c", "feature"})
 	commit("feature.txt", "feature\n", "feature")
-	store.TestGit(work, []string{"push", origin, "main", "feature"})
+	store.TestGit(work, []string{"push", origin, "main", "feature", "release"})
 	return origin, "file://" + origin
 }
 
@@ -47,8 +51,12 @@ func incompleteSourceOrigin(t *testing.T) (string, string) {
 // references, and the session's files are all checked out. The checkout lends
 // the clone a commit origin lacks, origin has moved on since the checkout
 // fetched, and the clone is made on this machine and over SSH, for a new
-// session, a missing clone's resume and a snapshot's restore. Unix only: the
-// origin's file:// URL and the stand-in SSH host's shell.
+// session, a missing clone's resume and a snapshot's restore, including one
+// cut off at the checkout's own commit. Origin is a GitHub address, which the
+// executor redirects to the fixture, so each origin fetch carries the
+// session's GitHub token. The checkout's own tags whose commits the clone holds, plain
+// and annotated, join origin's, and a tag origin has stays as origin has it.
+// Unix only: the origin's file:// URL and the stand-in SSH host's shell.
 func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
@@ -63,6 +71,9 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 		freshBranch = iota
 		freshHead
 		snapshot
+		// A snapshot whose pack leaves out the history of the checkout's
+		// own commit, which origin lacks.
+		snapshotCutoff
 	)
 	cases := []struct {
 		name   string
@@ -81,6 +92,7 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 		{name: "partial and shallow over SSH", clone: []string{"--filter=blob:none", "--depth=2"}, local: true, ssh: true},
 		{name: "partial and shallow on resume", clone: []string{"--filter=blob:none", "--depth=2"}, local: true, mode: freshHead},
 		{name: "partial and shallow restoring a snapshot", clone: []string{"--filter=blob:none", "--depth=2"}, mode: snapshot},
+		{name: "partial and shallow restoring a snapshot cut off at a local commit", clone: []string{"--filter=blob:none", "--depth=2"}, local: true, mode: snapshotCutoff},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -88,6 +100,12 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 			temp := t.TempDir()
 			source := filepath.Join(temp, "source")
 			store.TestGit(temp, append(append([]string{"clone", "--no-single-branch"}, tc.clone...), "--", originURL, source))
+			// Over SSH, the fixture's commands run unseen in the stand-in
+			// host's shell.
+			const githubOrigin = "https://github.com/acme/widgets.git"
+			if !tc.ssh {
+				store.TestGit(source, []string{"remote", "set-url", "origin", githubOrigin})
+			}
 			// Origin moves on after the checkout's last fetch.
 			ahead := filepath.Join(temp, "ahead")
 			store.TestGit(temp, []string{"clone", "--", origin, ahead})
@@ -98,12 +116,19 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 				store.TestGit(source, []string{"worktree", "add", "-b", "linked", linked, "main"})
 				source = linked
 			}
-			commits := "3"
+			commits := 3
 			if tc.local {
 				commit(source, "local.txt", "local\n")
-				commits = "4"
+				commits = 4
 			}
 			base := store.TestGit(source, []string{"rev-parse", "HEAD"})
+			sourceHead := base
+			// Tags only the checkout has, and its own release, which origin's
+			// replaces.
+			store.TestGit(source, []string{"tag", "light", "HEAD"})
+			store.TestGit(source, []string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "tag", "-a", "-m", "annotated", "annotated", "HEAD"})
+			store.TestGit(source, []string{"tag", "--force", "release", "HEAD"})
+			releaseCommit := store.TestGit(origin, []string{"rev-parse", "release^{commit}"})
 			checkout := core.ManagedWorktree{
 				Kind:                   core.ManagedCheckoutKindClone,
 				SourceProjectDirectory: source,
@@ -113,7 +138,14 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 				Target:                 core.ManagedWorktreeTargetLocal{},
 				BaseCommit:             &base,
 			}
-			executor := core.ProcessExecutor{}
+			const token = "session-token"
+			tokenAsked := 0
+			githubToken := core.GithubTokenSource(func() (*string, error) {
+				tokenAsked++
+				value := token
+				return &value, nil
+			})
+			executor := &tokenRecordingExecutor{origin: githubOrigin, redirect: originURL}
 			if tc.ssh {
 				// The stand-in host runs each remote command in a shell of
 				// this machine.
@@ -126,24 +158,47 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 			}
 			switch tc.mode {
 			case freshBranch:
-				requireNoError(t, createManagedClone(executor, &checkout, nil))
+				requireNoError(t, createManagedClone(executor, &checkout, githubToken))
 			case freshHead:
 				checkout.BaseCommit = nil
-				_, err := createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeFreshHead{})
+				_, restored, err := restoreManagedCloneFreshHead(executor, &checkout, githubToken)
 				requireNoError(t, err)
-			case snapshot:
+				if !restored {
+					t.Fatal("resume found a clone where none was")
+				}
+			case snapshot, snapshotCutoff:
 				// The session commits in its clone, which is captured and
 				// then restored into a new clone.
-				requireNoError(t, createManagedClone(executor, &checkout, nil))
+				requireNoError(t, createManagedClone(executor, &checkout, githubToken))
 				base = commit(checkout.WorktreeRoot, "session.txt", "session\n")
-				commits = "4"
-				captured, err := checkpoint.CaptureLiveWorkspaceSnapshot(checkpoint.SystemGit{}, checkout.WorktreeRoot, filepath.Join(t.TempDir(), "pack"), nil, nil)
+				commits++
+				var cutoff *[]string
+				if tc.mode == snapshotCutoff {
+					cutoff = &[]string{sourceHead}
+				}
+				captured, err := checkpoint.CaptureLiveWorkspaceSnapshotWithCutoff(checkpoint.SystemGit{}, checkout.WorktreeRoot, filepath.Join(t.TempDir(), "pack"), nil, nil, cutoff, false, false)
 				requireNoError(t, err)
+				if tc.mode == snapshotCutoff && !slices.Contains(captured.Metadata.Prerequisites, sourceHead) {
+					t.Fatalf("the snapshot's prerequisites %v leave out the cutoff %s", captured.Metadata.Prerequisites, sourceHead)
+				}
 				requireNoError(t, os.RemoveAll(checkout.WorktreeRoot))
-				_, err = createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeLocalSnapshot{snapshot: &captured, git: checkpoint.SystemGit{}})
+				tokenAsked = 0
+				_, err = createManagedCloneWithSnapshot(executor, &checkout, cloneSeedModeLocalSnapshot{snapshot: &captured, git: checkpoint.SystemGit{}}, githubToken)
 				requireNoError(t, err)
 			}
 			clone := checkout.WorktreeRoot
+
+			if !tc.ssh && (tokenAsked == 0 || !slices.Contains(executor.tokens, token)) {
+				t.Errorf("the origin fetch did not carry the session's GitHub token (asked %d times, carried %v)", tokenAsked, executor.tokens)
+			}
+			for ref, want := range map[string]string{"light": sourceHead, "annotated": sourceHead, "release": releaseCommit} {
+				if got := runGitForTest(t, clone, "rev-parse", "refs/tags/"+ref+"^{commit}"); got.status != 0 || got.output != want+"\n" {
+					t.Errorf("tag %s (status %d) = %q, want %s", ref, got.status, got.output, want)
+				}
+			}
+			if got := store.TestGit(clone, []string{"cat-file", "-t", "refs/tags/annotated"}); got != "tag" {
+				t.Errorf("tag annotated is a %s, want an annotated tag", got)
+			}
 
 			if got := store.TestGit(clone, []string{"rev-parse", "--is-shallow-repository"}); got != "false" {
 				t.Errorf("the clone is shallow: --is-shallow-repository = %q", got)
@@ -155,8 +210,8 @@ func TestManagedCloneFromAnIncompleteCheckoutTakesTheRestFromOrigin(t *testing.T
 			if got := store.TestGit(clone, []string{"rev-parse", "HEAD"}); got != base {
 				t.Errorf("HEAD = %q, want %q", got, base)
 			}
-			if got := store.TestGit(clone, []string{"rev-list", "--count", "HEAD"}); got != commits {
-				t.Errorf("HEAD has %s commits, want %s", got, commits)
+			if got := store.TestGit(clone, []string{"rev-list", "--count", "HEAD"}); got != strconv.Itoa(commits) {
+				t.Errorf("HEAD has %s commits, want %d", got, commits)
 			}
 			if got := store.TestGit(clone, []string{"status", "--porcelain"}); got != "" {
 				t.Errorf("the checkout differs from HEAD:\n%s", got)
@@ -259,6 +314,22 @@ func TestManagedCloneFromAnIncompleteCheckoutFailsWithoutOrigin(t *testing.T) {
 			}
 		})
 	}
+}
+
+// tokenRecordingExecutor runs commands on this machine and records the GitHub
+// token each one carries. Git that carries one reaches origin at redirect.
+type tokenRecordingExecutor struct {
+	core.ProcessExecutor
+	origin, redirect string
+	tokens           []string
+}
+
+func (e *tokenRecordingExecutor) Execute(command *core.CommandSpec) (core.CommandOutput, error) {
+	if token, ok := command.SensitiveEnv("GH_TOKEN"); ok {
+		e.tokens = append(e.tokens, token)
+		command.Args = append([]string{"-c", "url." + e.redirect + ".insteadOf=" + e.origin}, command.Args...)
+	}
+	return e.ProcessExecutor.Execute(command)
 }
 
 type gitTestResult struct {

@@ -1396,7 +1396,7 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 	worktreeMissingBase := worktree
 	missingBase := "0000000000000000000000000000000000000001"
 	worktreeMissingBase.BaseCommit = &missingBase
-	_, err = restoreManagedCloneOriginDelta(core.ProcessExecutor{}, &worktreeMissingBase, archivePath, &verified.Manifest)
+	_, err = restoreManagedCloneOriginDelta(core.ProcessExecutor{}, &worktreeMissingBase, archivePath, &verified.Manifest, nil)
 	requireNoError(t, err)
 	if got := store.TestGit(worktreeRoot, []string{"symbolic-ref", "--short", "HEAD"}); got != "feature/origin-seed" {
 		t.Fatalf("restored branch = %q, want feature/origin-seed", got)
@@ -1416,7 +1416,7 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 	}
 
 	// Restore must seed directly from origin_url and recover all state.
-	_, err = restoreManagedCloneOriginDelta(core.ProcessExecutor{}, &worktree, archivePath, &verified.Manifest)
+	_, err = restoreManagedCloneOriginDelta(core.ProcessExecutor{}, &worktree, archivePath, &verified.Manifest, nil)
 	requireNoError(t, err)
 	if got := store.TestGit(worktreeRoot, []string{"symbolic-ref", "--short", "HEAD"}); got != "feature/origin-seed" {
 		t.Fatalf("restored branch = %q, want feature/origin-seed", got)
@@ -1459,7 +1459,7 @@ func TestOriginSeededCloneRestoresAndRetiresAfterSourceRepositoryDeletion(t *tes
 	sshWorktree.SourceRepository = filepath.ToSlash(worktree.SourceRepository)
 	sshWorktree.WorktreeRoot = filepath.ToSlash(sshCloneRoot)
 	sshWorktree.Target = core.ManagedWorktreeTargetSsh{Destination: "remote-box", SSHArgs: []string{}}
-	sshOutcome, err := restoreManagedCloneOriginDelta(localSSHShim, &sshWorktree, archivePath, &verified.Manifest)
+	sshOutcome, err := restoreManagedCloneOriginDelta(localSSHShim, &sshWorktree, archivePath, &verified.Manifest, nil)
 	requireNoError(t, err)
 	if _, seeded := sshOutcome.(managedCloneRestoreOutcomeSeededForRemoteRestore); !seeded {
 		t.Fatalf("SSH outcome = %T, want SeededForRemoteRestore", sshOutcome)

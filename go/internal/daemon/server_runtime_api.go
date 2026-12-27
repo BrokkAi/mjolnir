@@ -160,6 +160,8 @@ type ExportRuntime interface {
 	// each session's GitHub token. A sync target built from other settings is
 	// no longer current (pollableWorkerInputs.sessionConfigIsCurrent).
 	GithubConfig() (core.GithubConfig, error)
+	// GithubTokenForSession is the session's GitHub token, nil for none.
+	GithubTokenForSession(ctx context.Context, sessionID string) (*string, error)
 	// (Rust provides a default body.)
 	QuotaTelemetry() accounts.QuotaTelemetrySnapshot
 	// (Rust provides a default body.)
@@ -6732,6 +6734,19 @@ func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.
 	return patch, err
 }
 
+// checkpointExportGithubToken is the token a checkpoint export's scratch
+// checkout fetches the session's origin with, looked up only if it does
+// (controller.ManagedCheckoutGithubToken).
+func (a *ApiBackend) checkpointExportGithubToken(ctx context.Context, sessionID string) (core.GithubTokenSource, error) {
+	github, err := a.exports.GithubConfig()
+	if err != nil {
+		return nil, err
+	}
+	return controller.ManagedCheckoutGithubToken(github, core.GithubTokenSource(func() (*string, error) {
+		return a.exports.GithubTokenForSession(ctx, sessionID)
+	}).Once()), nil
+}
+
 func (a *ApiBackend) exportPatchOnce(ctx context.Context, sessionID string) (server.ExportPatch, error) {
 	record, live, found := a.exports.CheckoutRecord(sessionID)
 	if !found {
@@ -6757,8 +6772,12 @@ func (a *ApiBackend) exportPatchOnce(ctx context.Context, sessionID string) (ser
 	if err != nil {
 		return server.ExportPatch{}, server.ExportErrorFailed{Err: err}
 	}
+	githubToken, err := a.checkpointExportGithubToken(ctx, sessionID)
+	if err != nil {
+		return server.ExportPatch{}, server.ExportErrorFailed{Err: err}
+	}
 	patch, err := exportFromCheckpoint(ctx, checkpointed, func(record *core.SessionRecord, executor *core.CancellableProcessExecutor) (controller.CheckpointPatch, error) {
-		return controller.ExportCheckpointPatch(record, executor)
+		return controller.ExportCheckpointPatch(record, executor, githubToken)
 	})
 	if err != nil {
 		return server.ExportPatch{}, err
@@ -7001,7 +7020,11 @@ func (a *ApiBackend) bundleOnce(ctx context.Context, sessionID string) (server.B
 		if err != nil {
 			return server.BundleExport{}, server.ExportErrorFailed{Err: err}
 		}
-		return bundleFromStoredCheckpoint(ctx, checkpointed)
+		githubToken, err := a.checkpointExportGithubToken(ctx, sessionID)
+		if err != nil {
+			return server.BundleExport{}, server.ExportErrorFailed{Err: err}
+		}
+		return bundleFromStoredCheckpoint(ctx, checkpointed, githubToken)
 	}
 	// A live session's committed history is in its checkout, so Git
 	// writes the bundle there. No checkpoint is taken, so the export
@@ -7063,9 +7086,9 @@ func exportFromCheckpoint[T any](ctx context.Context, record core.SessionRecord,
 	return joined.value, nil
 }
 
-func bundleFromStoredCheckpoint(ctx context.Context, record core.SessionRecord) (server.BundleExport, error) {
+func bundleFromStoredCheckpoint(ctx context.Context, record core.SessionRecord, githubToken core.GithubTokenSource) (server.BundleExport, error) {
 	bundle, err := exportFromCheckpoint(ctx, record, func(record *core.SessionRecord, executor *core.CancellableProcessExecutor) (controller.CheckpointBundle, error) {
-		return controller.ExportCheckpointBundle(record, executor)
+		return controller.ExportCheckpointBundle(record, executor, githubToken)
 	})
 	if err != nil {
 		return server.BundleExport{}, err
