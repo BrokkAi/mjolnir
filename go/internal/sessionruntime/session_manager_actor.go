@@ -467,7 +467,15 @@ type sessionActor struct {
 	harnessReadiness HarnessStartupWatch
 	nextCPURead      time.Time
 	// lastRecoveryProbe is the zero time when no probe ran.
-	lastRecoveryProbe       time.Time
+	lastRecoveryProbe time.Time
+	// restartStreak counts the automatic restarts in a row that the worker
+	// did not outlive, and sets how long the next one waits. The actor owns
+	// it: recoverWorker raises it and tickSucceeded clears it. failures
+	// counts connect failures and is a separate fact.
+	restartStreak uint32
+	// lastExit is the client-safe cause of the exit recovery read before its
+	// latest restart; "" when it is unknown.
+	lastExit                string
 	recoverAfterParkRefusal bool
 	lifecycle               ActorLifecycle
 	deferredSubmits         []DeferredSubmit
@@ -1554,6 +1562,12 @@ func (a *sessionActor) tickSucceeded(tick tickSync) {
 	a.recoverAfterParkRefusal = false
 	a.failures = 0
 	a.recoveryWaiting = nil
+	// The worker stayed reachable for the whole wait its last restart earned,
+	// so it stays up. One sync inside that wait proves nothing: a worker that
+	// connects and then dies again must keep backing off.
+	if a.restartStreak > 0 && a.recoveryProbeCooledDown() {
+		a.restartStreak, a.lastExit = 0, ""
+	}
 	var cause string
 	var failed bool
 	if _, installed := a.updates.HarnessFailure.Get(); installed {
@@ -1775,6 +1789,8 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 			detail = storageWaitDetail(problem)
 		case recoveryDue:
 			detail += "; checking whether the relay worker is dead"
+		case a.restartStreak > 0:
+			detail += "; " + a.restartHistory()
 		}
 		kind := wiretypes.ViewErrorKindUnreachable
 		if integrity {
@@ -1835,7 +1851,49 @@ func (a *sessionActor) tickFailed(err error) (stop bool) {
 // recoveryProbeCooledDown is whether the last worker liveness probe is old
 // enough to run another.
 func (a *sessionActor) recoveryProbeCooledDown() bool {
-	return a.lastRecoveryProbe.IsZero() || time.Since(a.lastRecoveryProbe) >= workerRestartCooldown
+	return a.lastRecoveryProbe.IsZero() || time.Since(a.lastRecoveryProbe) >= a.restartCooldown()
+}
+
+// restartCooldown is how long after a probe the next one may run: the base
+// cooldown, doubled for each restart in a row the worker did not outlive.
+func (a *sessionActor) restartCooldown() time.Duration {
+	return backoff(workerRestartCooldown, max(a.restartStreak, 1)-1, workerRestartBackoffCeiling)
+}
+
+// restartHistory is the sentence that says the worker keeps stopping after
+// automatic restarts, and why, while the actor waits to restart it again (""
+// before the first restart). The text is stable between restarts, so
+// repeating the view with it changes nothing.
+func (a *sessionActor) restartHistory() string {
+	if a.restartStreak == 0 {
+		return ""
+	}
+	times := "an automatic restart"
+	if a.restartStreak > 1 {
+		times = fmt.Sprintf("%d automatic restarts in a row", a.restartStreak)
+	}
+	return fmt.Sprintf("it stopped after %s without staying up (%s), so the next automatic restart waits %s",
+		times, a.restartCause(), restartWaitText(a.restartCooldown()))
+}
+
+// restartCause is what recovery last learned about why the worker stopped.
+func (a *sessionActor) restartCause() string {
+	if a.lastExit == "" {
+		return "it left no exit record"
+	}
+	return "last cause: " + a.lastExit
+}
+
+// restartWaitText words a restart wait, which is a whole number of minutes
+// from the 60 second base.
+func restartWaitText(wait time.Duration) string {
+	if minutes := int(wait / time.Minute); wait%time.Minute == 0 {
+		if minutes == 1 {
+			return "1 minute"
+		}
+		return fmt.Sprintf("%d minutes", minutes)
+	}
+	return wait.String()
 }
 
 // storageProblem is the host and sentence of the full disk holding this
@@ -1919,9 +1977,17 @@ func (a *sessionActor) recoverWorker(cause error) {
 	case WorkerRecoveryOutcomeKindRestartedDead, WorkerRecoveryOutcomeKindRestartedUnresponsive:
 		a.recoverAfterParkRefusal = false
 		a.failures = 0
+		a.restartStreak = saturatingAddU32(a.restartStreak, 1)
+		a.lastExit = outcome.ExitCause
 		recovery := "confirmed the relay worker was dead and restarted it"
 		if outcome.Kind == WorkerRecoveryOutcomeKindRestartedUnresponsive {
+			a.lastExit = "the relay worker stopped serving handshakes"
 			recovery = "the relay worker was alive but not serving handshakes, so it was restarted"
+		}
+		if a.restartStreak > 1 {
+			recovery += fmt.Sprintf("; automatic restart %d in a row (%s); if it stops again, the next automatic restart waits %s",
+				a.restartStreak, a.restartCause(), restartWaitText(a.restartCooldown()))
+			slog.Warn("relay worker stopped again after an automatic restart; backing off", "session_id", id, "restarts", a.restartStreak, "next_restart_after", a.restartCooldown(), "exit", a.lastExit)
 		}
 		a.publishFailure(viewUnreachable(fmt.Sprintf("%v; %s", cause, recovery)))
 		a.schedule.after(a.reconnectDelayBase())

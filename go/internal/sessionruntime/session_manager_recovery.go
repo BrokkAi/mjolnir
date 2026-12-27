@@ -83,12 +83,16 @@ type WorkerRecoveryOutcome struct {
 	Host string
 	// Problem is the sentence of the StorageFull kind.
 	Problem string
+	// ExitCause is the client-safe cause the dead launch of the RestartedDead
+	// kind recorded when it stopped. "" when it left no record.
+	ExitCause string
 }
 
-// deadWorkerStartupFailure reads the exit record before restarting would
-// replace it. A full-disk exit updates the storage owner; an ACP startup
-// failure ends recovery.
-func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) (*core.WorkerHarnessStartupFailure, error) {
+// deadWorkerExit reads the dead launch's exit record before restarting would
+// replace it; nil when the launch left none (or none that is its own). A
+// full-disk exit updates the storage owner; the caller ends recovery on the
+// record's marked ACP startup failure and reports its cause.
+func deadWorkerExit(plan *sessiontypes.WorkerRecoveryPlan, sessionID *string, executor core.CommandExecutor) (*workerstaging.WorkerExitRecord, error) {
 
 	exitRecord := plan.ExitRecord
 	if exitRecord == nil && !plan.ReadExitFromRoot && plan.WindowsProbeLocator == nil {
@@ -134,7 +138,8 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 		return nil, nil
 	}
 	if !layout.RequireLaunchID {
-		return reportDeadWorkerStartupFailure(record, host, paths), nil
+		observeDeadWorkerNoSpace(record, host, paths)
+		return record, nil
 	}
 	if sessionID == nil {
 		return nil, nil
@@ -146,10 +151,12 @@ func deadWorkerStartupFailure(plan *sessiontypes.WorkerRecoveryPlan, sessionID *
 	if expected == "" || record.LaunchID != expected {
 		return nil, nil
 	}
-	return reportDeadWorkerStartupFailure(record, host, paths), nil
+	observeDeadWorkerNoSpace(record, host, paths)
+	return record, nil
 }
 
-func reportDeadWorkerStartupFailure(record *workerstaging.WorkerExitRecord, host string, paths core.SessionStoragePaths) *core.WorkerHarnessStartupFailure {
+// observeDeadWorkerNoSpace tells the storage owner about a full-disk exit.
+func observeDeadWorkerNoSpace(record *workerstaging.WorkerExitRecord, host string, paths core.SessionStoragePaths) {
 	if core.ReportsNoSpace(record.Reason) {
 		// The record does not say which filesystem refused the write: the
 		// journal is in the worker root, but the harness also writes the
@@ -161,9 +168,6 @@ func reportDeadWorkerStartupFailure(record *workerstaging.WorkerExitRecord, host
 		}
 		targets.ObserveNoSpaceOn(host, paths.Connection, paths.All(), "the worker stopped: "+record.Reason, at)
 	}
-	// A harness that failed to open for lack of space must not end recovery:
-	// the storage owner restarts it once space returns.
-	return record.HarnessFailedToOpen()
 }
 
 // restartStorageProblem is the host and sentence while a filesystem a restart
@@ -562,7 +566,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		// Check that first: a harness that failed to open for lack of space
 		// waits and restarts once space returns, as any other no-space exit
 		// does. A marked failure on a target with space ends recovery.
-		startupFailure, err := deadWorkerStartupFailure(&plan, sessionID, executor)
+		exit, err := deadWorkerExit(&plan, sessionID, executor)
 		if err != nil && plan.WindowsProbeLocator == nil {
 			return WorkerRecoveryOutcome{}, err
 		}
@@ -572,7 +576,9 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 		if err != nil {
 			return WorkerRecoveryOutcome{}, err
 		}
-		if startupFailure != nil {
+		// A harness that failed to open for lack of space does not end
+		// recovery: the storage owner restarts it once space returns.
+		if startupFailure := exit.HarnessFailedToOpen(); startupFailure != nil {
 			if sessionID != nil && observedState != nil {
 				outcome, err := settleStartupFailure(ctx, &plan, *sessionID, executor, startupFailure, *observedState, observedRevision)
 				if err != nil {
@@ -602,7 +608,7 @@ func recoverWorkerWithAdmission(ctx context.Context, plan sessiontypes.WorkerRec
 			}
 			return WorkerRecoveryOutcome{}, err
 		}
-		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead}, nil
+		return WorkerRecoveryOutcome{Kind: WorkerRecoveryOutcomeKindRestartedDead, ExitCause: exit.ClientCause()}, nil
 	case core.WorkerRestartMachineRecoveryUnknown:
 		return WorkerRecoveryOutcome{}, fmt.Errorf("worker liveness probe returned unexpected output %s", core.RustDebugString(liveness))
 	}

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/sessiontypes"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -356,4 +357,146 @@ func TestStaleRecoveryChecksDurableStateUnderTargetOwnership(t *testing.T) {
 	if commands := executor.commands; len(commands) != 0 {
 		t.Fatalf("commands ran: %v", commands)
 	}
+}
+
+// A worker that dies again after every automatic restart is restarted with a
+// growing wait, and the view keeps saying why it stopped, without the bridge's
+// stderr tail (raw harness output that must not reach a client).
+func TestAWorkerThatKeepsDyingBacksOffAndNamesItsExit(t *testing.T) {
+	if !isolatedProjectionChild(t, "MJ_RESTART_STREAK_CHILD") {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer writer.Shutdown()
+	smRegisterWithRecoveryTarget(t)
+	id := core.LeasedRelaySession
+	directory := t.TempDir()
+	restarted := filepath.Join(directory, "worker-restarted")
+	target := smMissingWorkspaceTarget(t, "", restarted)
+	plan := *target.WorkerRecovery
+	plan.Workspace = nil
+	exitPath := filepath.Join(plan.LaunchRoot, core.FencedWorkerExitFile)
+	exitRecord := workerstaging.WorkerExitRecordReadOf(&plan.LaunchLocator, plan.LaunchRoot, core.WorkerRootLayouts(true))
+	if err := os.WriteFile(filepath.Join(plan.LaunchRoot, core.WorkerLaunchStateFile), []byte(`{"revision":1,"operation_id":"old","state":"accepted"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan.ExitRecord = &exitRecord
+	target.WorkerRecovery = &plan
+
+	recovery, recoveryRx := async.NewWatch(&plan)
+	_ = recovery
+	_, commandsRx := async.NewMpsc[ActorCommand](1)
+	_, retirementRx := async.NewWatch(false)
+	viewTx := async.NewWatchCell(client.ManagedSessionView{})
+	updates, _ := CoalescedUpdateChannel()
+	a := newSessionActor(t.Context(), target, NewActorCommandQueue(commandsRx, id), async.NewUnbounded[ReturnedConnection](), retirementRx, viewTx, updates, recoveryRx)
+	defer a.stopStorage()
+	a.reconnectInterval = time.Hour
+
+	launch := func() string {
+		intent, err := store.LoadWorkerRestart(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if intent == nil {
+			return "old"
+		}
+		return intent.OperationID
+	}
+	message := func() string {
+		if view := a.viewTx.Borrow(); view.Error != nil {
+			return view.Error.Message
+		}
+		return ""
+	}
+	// crash is one more failed connect to a worker that exited out of memory,
+	// elapsed after the previous probe. It reports whether the actor restarted
+	// the worker.
+	crash := func(elapsed time.Duration) bool {
+		t.Helper()
+		data, err := json.Marshal(map[string]any{
+			"launch_id": launch(),
+			"reason":    "worker exited: out of memory\nACP bridge stderr: SECRET-TAIL",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(exitPath, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !a.lastRecoveryProbe.IsZero() {
+			a.lastRecoveryProbe = a.lastRecoveryProbe.Add(-elapsed)
+		}
+		before := launch()
+		a.failures = unreachableFailureThreshold - 1
+		if a.tickFailed(NewRelayTransportDead("relay proxy exited")) {
+			t.Fatal("the actor stopped")
+		}
+		if launch() == before {
+			return false
+		}
+		smEventually(t, 5*time.Second, "fenced worker did not start", func() bool { _, err := os.Stat(restarted); return err == nil })
+		if err := os.Remove(restarted); err != nil {
+			t.Fatal(err)
+		}
+		return true
+	}
+
+	restart := func(elapsed time.Duration, what string) string {
+		t.Helper()
+		if !crash(elapsed) {
+			t.Fatalf("%s: the worker was not restarted", what)
+		}
+		text := message()
+		t.Logf("%s: %s", what, text)
+		return text
+	}
+	wait := func(elapsed time.Duration, what string) string {
+		t.Helper()
+		if crash(elapsed) {
+			t.Fatalf("%s: the worker was restarted before its wait ended", what)
+		}
+		text := message()
+		t.Logf("%s: %s", what, text)
+		return text
+	}
+	// requireCause is the exit named, and the stderr tail hidden.
+	requireCause := func(text string, wants ...string) {
+		t.Helper()
+		for _, want := range append(wants, "out of memory") {
+			if !strings.Contains(text, want) {
+				t.Errorf("message lacks %q: %q", want, text)
+			}
+		}
+		if strings.Contains(text, "SECRET-TAIL") {
+			t.Errorf("message leaks the bridge's stderr tail: %q", text)
+		}
+	}
+
+	// The first restart reads as it always did. Until its wait of 60 seconds
+	// ends the actor only reports, and says why the worker keeps dying.
+	if text := restart(0, "restart 1"); text != "relay proxy exited; confirmed the relay worker was dead and restarted it" {
+		t.Errorf("the first restart's message changed: %q", text)
+	}
+	requireCause(wait(workerRestartCooldown-time.Second, "waiting after restart 1"), "stopped after an automatic restart without staying up", "waits 1 minute")
+	// Each restart doubles the next wait: 60, 120, 240 seconds.
+	requireCause(restart(time.Second, "restart 2"), "automatic restart 2 in a row", "if it stops again, the next automatic restart waits 2 minutes")
+	requireCause(wait(2*workerRestartCooldown-time.Second, "waiting after restart 2"), "stopped after 2 automatic restarts in a row", "waits 2 minutes")
+	requireCause(restart(time.Second, "restart 3"), "automatic restart 3 in a row", "waits 4 minutes")
+	wait(4*workerRestartCooldown-time.Second, "waiting after restart 3")
+	requireCause(restart(time.Second, "restart 4"), "automatic restart 4 in a row", "waits 8 minutes")
+
+	// One sync inside the wait proves nothing: a worker that connects and
+	// dies again (out of memory while loading the harness) keeps backing off.
+	a.tickSucceeded(tickSync{})
+	requireCause(wait(workerRestartCooldown, "crash after a sync inside the wait"), "stopped after 4 automatic restarts in a row")
+
+	// A worker that stayed reachable through the whole wait is a new start.
+	a.lastRecoveryProbe = a.lastRecoveryProbe.Add(-8 * workerRestartCooldown)
+	a.tickSucceeded(tickSync{})
+	if text := restart(0, "restart after a sync past the wait"); strings.Contains(text, "in a row") {
+		t.Errorf("the streak was not cleared: %q", text)
+	}
+	wait(workerRestartCooldown-time.Second, "waiting after the cleared streak")
+	restart(time.Second, "restart 2 of the new streak")
 }
