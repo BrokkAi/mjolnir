@@ -3198,10 +3198,10 @@ func (h *HarnessProfile) resolveDshKey() {
 	// A DSH file Mjolnir cannot use keeps a lower source usable: the session
 	// sends only the key, so DSH's own refusal of the file does not stop it.
 	// It is the reason when no source has a key.
-	var problems []error
-	usable := func(key *string, err error) *string {
-		if err != nil {
-			problems = append(problems, err)
+	var problems []unsuppliedReason
+	usable := func(key *string, problem *unsuppliedReason) *string {
+		if problem != nil {
+			problems = append(problems, *problem)
 			return nil
 		}
 		if key == nil || strings.TrimSpace(*key) == "" {
@@ -3209,9 +3209,9 @@ func (h *HarnessProfile) resolveDshKey() {
 		}
 		return key
 	}
-	stored, storedErr := dshStored(home, envKey)
-	accountSignedIn := storedErr == nil && stored.AccountSignedIn
-	key, origin := usable(stored.APIKey, storedErr), ValueOriginDshStore
+	stored, storedProblem := dshStored(home, envKey)
+	accountSignedIn := storedProblem == nil && stored.AccountSignedIn
+	key, origin := usable(stored.APIKey, storedProblem), ValueOriginDshStore
 	if key == nil {
 		if value, found := environmentFromProcess(envKey); found {
 			key, origin = usable(&value, nil), ValueOriginProcess
@@ -3221,7 +3221,7 @@ func (h *HarnessProfile) resolveDshKey() {
 		key, origin = usable(dshDotenv(home, envKey)), ValueOriginDshDotenv
 	}
 	if len(problems) > 0 {
-		slog.Warn("DSH credentials have problems", "problems", joinedReasons(problems), "home", home)
+		slog.Warn("DSH credentials have problems", "problems", unsuppliedCause(problems), "home", home)
 	}
 	if key != nil {
 		h.Environment.supply(envKey, *key, origin)
@@ -3229,12 +3229,12 @@ func (h *HarnessProfile) resolveDshKey() {
 	}
 	// Whether the profile's own entry is a key depends on the session's host.
 	if accountSignedIn {
-		problems = append(problems, l10n.NewError(
+		problems = append(problems, unsuppliedReason{unsuppliedDshSignedInWithoutKey, l10n.NewError(
 			"DSH in %s is signed in to a DeepSeek account but holds no API key; dsh-acp authenticates only with an API key, so save one in DSH's Models settings, or export %s and run `%s`",
-			home, envKey, MjCommand("daemon restart")))
+			home, envKey, MjCommand("daemon restart"))})
 	}
 	if len(problems) > 0 {
-		h.Environment.explainUnsupplied(envKey, joinedReasons(problems))
+		h.Environment.explainUnsupplied(envKey, problems)
 	}
 }
 
