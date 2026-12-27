@@ -70,7 +70,7 @@ func f2Remediation(check DoctorCheck) (string, bool) {
 }
 
 func TestAMissingDockerIsReportedAsNotInstalled(t *testing.T) {
-	executor := newFakeExecutor(respondErr(fmt.Errorf("run docker for check Docker daemon: %w", fs.ErrNotExist)))
+	executor := newFakeExecutor(respondErr(fmt.Errorf("run docker for check Docker daemon: %w", core.ProgramNotFoundError{Err: fs.ErrNotExist})))
 
 	check := LocalDockerRuntimeCheck(executor)
 
@@ -476,7 +476,7 @@ func TestDoctorJudgesAProfileByTheRuntimesTheDaemonDoes(t *testing.T) {
 	}
 	notInstalled := func() core.CommandExecutor {
 		return &executorFunc{run: func(*core.CommandSpec) (core.CommandOutput, error) {
-			return core.CommandOutput{}, fmt.Errorf("run docker for check Docker daemon: %w", fs.ErrNotExist)
+			return core.CommandOutput{}, fmt.Errorf("run docker for check Docker daemon: %w", core.ProgramNotFoundError{Err: fs.ErrNotExist})
 		}}
 	}
 	for _, tc := range []struct {

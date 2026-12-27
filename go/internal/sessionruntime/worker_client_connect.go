@@ -169,7 +169,7 @@ func spawnAndHandshake(ctx context.Context, spec *core.CommandSpec, expectedSess
 		// local bare session's proxy is the worker binary in its root, so no
 		// worker can answer. That is the same transport death as a proxy that
 		// exits during hello.
-		if targets.IsMissingProgram(err) {
+		if core.IsProgramNotFound(err) {
 			err = &relayMarkedError{
 				dead:  NewRelayTransportDead(fmt.Sprintf("relay proxy program %s is missing", spec.Program)),
 				cause: err,

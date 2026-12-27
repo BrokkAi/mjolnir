@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"os"
@@ -50,7 +51,64 @@ type preparationCancellationKey struct{}
 // SpawnChild starts command. On Linux, in a worker that reaps adopted
 // children, it registers the child so the reaper leaves its wait to its
 // owner (Rust's spawn_child and spawn_async_child).
-func SpawnChild(command *exec.Cmd) error { return spawnChild(command) }
+func SpawnChild(command *exec.Cmd) error {
+	return classifyStartFailure(command, spawnChild(command))
+}
+
+// ProgramNotFoundError marks the failure to start a command because its
+// program does not exist. It is the only evidence that a program is missing:
+// a bare "no such file or directory" can also name a missing working
+// directory, a missing device or a missing file the command's caller opened.
+// The message and the wrapped error are the start failure's own.
+type ProgramNotFoundError struct{ Err error }
+
+func (e ProgramNotFoundError) Error() string { return e.Err.Error() }
+func (e ProgramNotFoundError) Unwrap() error { return e.Err }
+
+// IsProgramNotFound reports whether err, at any depth of its wrapped chain,
+// is a command that could not start because its program does not exist. Only
+// SpawnChild and SpawnChildInDirectory say so; other errors, such as one that
+// merely wraps fs.ErrNotExist, are not evidence.
+func IsProgramNotFound(err error) bool {
+	var missing ProgramNotFoundError
+	return errors.As(err, &missing)
+}
+
+// classifyStartFailure marks the failure of command's own start as a missing
+// program when Go's error says so, and reports a missing working directory as
+// that. It reads only the error the start returned, not what an error wraps,
+// so a failure that an earlier step stored in command.Err is not taken for
+// a missing program.
+func classifyStartFailure(command *exec.Cmd, err error) error {
+	switch failure := err.(type) {
+	case nil:
+		return nil
+	case *exec.Error:
+		// The program was not found by name.
+		if errors.Is(failure.Err, exec.ErrNotFound) || errors.Is(failure.Err, fs.ErrNotExist) {
+			return ProgramNotFoundError{Err: err}
+		}
+	case *fs.PathError:
+		if failure.Op != "fork/exec" || !errors.Is(failure.Err, fs.ErrNotExist) {
+			return err
+		}
+		if command.Dir == "" {
+			return ProgramNotFoundError{Err: err}
+		}
+		// Go reports the working directory's chdir and the program's exec alike
+		// once SysProcAttr is set, and off Linux always, so ask the file system
+		// which one was missing.
+		info, statErr := os.Stat(command.Dir)
+		var statPath *fs.PathError
+		switch {
+		case statErr == nil && info.IsDir():
+			return ProgramNotFoundError{Err: err}
+		case errors.As(statErr, &statPath) && errors.Is(statErr, fs.ErrNotExist):
+			return &fs.PathError{Op: "chdir", Path: command.Dir, Err: statPath.Err}
+		}
+	}
+	return err
+}
 
 // WithPreparationCancellation gives all preparation commands run under the
 // returned context the same owner: token. Blocking work receives
