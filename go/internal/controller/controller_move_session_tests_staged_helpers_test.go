@@ -66,6 +66,8 @@ func stagedIsolated(t *testing.T) bool {
 		"TestRecoveryOfCrossHarnessMissingJournal",
 		"TestRecoveryOfFailedCrossHarnessMirror", "TestRecoveryOfFailedCrossHarnessWake",
 		"TestRecoveryOfFailedCrossHarnessWithoutCopy",
+		"TestRecoveryOfFailedCrossHarnessWithUnverifiableCopy",
+		"TestRecoveryWithoutNativeSessionAndUnverifiableCopy",
 		"TestRepairAppliesACommittedDestinationBeforeRestaging",
 		"TestRepairAppliesACommittedDestinationWithARecreatedStore",
 		"TestRepairOfACommittedMoveIgnoresAHeldSourceAccount",
