@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
@@ -87,19 +88,45 @@ type StatedReset struct {
 	Relative bool
 }
 
+// MessageReset is the reset deadline message states: the first mention of
+// "reset" followed by a time or a duration. A mention that states neither,
+// such as "git reset --hard", and a word that only contains "reset", such as
+// "preset", do not end the search (#3236).
 func MessageReset(message string, observedMs int64) *StatedReset {
 	observed := time.UnixMilli(observedMs)
 	if observed.Unix() < core.ChronoMinUnix || observed.Unix() > core.ChronoMaxUnix {
 		return nil
 	}
 	now := quotaFixed(observed.In(time.Local))
-	// ASCII lowercasing keeps every byte offset, so the index reads the
+	// ASCII lowercasing keeps every byte offset, so the indexes read the
 	// original message.
-	index := strings.Index(core.ASCIILowercase(message), "reset")
-	if index < 0 {
-		return nil
+	lowered := core.ASCIILowercase(message)
+	const word = "reset"
+	next := strings.Index(lowered, word)
+	for next >= 0 {
+		index, end := next, len(message)
+		// A mention is read up to the next one, which keeps the search one
+		// pass: no time or duration contains the word.
+		if after := strings.Index(lowered[index+len(word):], word); after >= 0 {
+			next = index + len(word) + after
+			end = next
+		} else {
+			next = -1
+		}
+		if before, _ := utf8.DecodeLastRuneInString(message[:index]); unicode.IsLetter(before) || unicode.IsDigit(before) {
+			continue
+		}
+		if stated := statedReset(message[index+len(word):end], now); stated != nil {
+			return stated
+		}
 	}
-	value := strings.TrimSpace(strings.TrimLeft(message[index+len("reset"):], "s"))
+	return nil
+}
+
+// statedReset is the reset that value, the text after one mention of
+// "reset", states.
+func statedReset(value string, now time.Time) *StatedReset {
+	value = strings.TrimSpace(strings.TrimLeft(value, "s"))
 	value = strings.TrimPrefix(value, "at ")
 	value = strings.TrimSpace(strings.TrimLeft(value, ":"))
 	if value == "" {

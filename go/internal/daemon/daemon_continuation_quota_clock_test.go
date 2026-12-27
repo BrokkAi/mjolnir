@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -48,6 +49,24 @@ func TestAStatedQuotaResetIsReadOnThisHostsClock(t *testing.T) {
 				turn := v.Snapshot.Materialized.LastTurnOutcome
 				turn.CompletedAtMs = endedMs
 				turn.Diagnostic = &core.TurnDiagnostic{Message: "Quota reached. Resets " + reset}
+				return v
+			},
+			// The provider's message is read first and on its own (#3236): a
+			// reply that says "reset", states another reset, or is too long to
+			// read does not hide it.
+			"provider message after a reply that says reset": func(reset string, endedMs int64) client.ManagedSessionView {
+				v := quotaClockView(t, "I'll reset the test fixture first.", endedMs)
+				v.Snapshot.Materialized.LastTurnOutcome.Diagnostic = &core.TurnDiagnostic{Message: "Quota reached. Resets " + reset}
+				return v
+			},
+			"provider message after a reply that states a reset": func(reset string, endedMs int64) client.ManagedSessionView {
+				v := quotaClockView(t, "The quota resets in 5m.", endedMs)
+				v.Snapshot.Materialized.LastTurnOutcome.Diagnostic = &core.TurnDiagnostic{Message: "Quota reached. Resets " + reset}
+				return v
+			},
+			"provider message after a long reply": func(reset string, endedMs int64) client.ManagedSessionView {
+				v := quotaClockView(t, strings.Repeat("Checking the tests. ", core.AssistantBytes/10), endedMs)
+				v.Snapshot.Materialized.LastTurnOutcome.Diagnostic = &core.TurnDiagnostic{Message: "Quota reached. Resets " + reset}
 				return v
 			},
 			"provider reset value": func(reset string, endedMs int64) client.ManagedSessionView {
@@ -112,4 +131,18 @@ func TestAStatedQuotaResetIsReadOnThisHostsClock(t *testing.T) {
 			})
 		}
 	}
+}
+
+// quotaClockView is continuationTestView's turn, ended at endedMs, with reply
+// as the agent's reply.
+func quotaClockView(t *testing.T, reply string, endedMs int64) client.ManagedSessionView {
+	t.Helper()
+	v := continuationTestView("one", true)
+	chunk, err := json.Marshal(map[string]any{"content": map[string]string{"type": "text", "text": reply}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v.Snapshot.Materialized.Transcript[1].Body = core.TranscriptBodyAgent{Chunks: []json.RawMessage{chunk}}
+	v.Snapshot.Materialized.LastTurnOutcome.CompletedAtMs = endedMs
+	return v
 }
