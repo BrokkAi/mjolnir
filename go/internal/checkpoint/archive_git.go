@@ -4351,6 +4351,9 @@ func restoreGitSnapshotForSessionWithOptions(
 	// branch first leaves the old index and worktree staged against its new
 	// tip.
 	if cloneRefs {
+		// update-ref bypasses Git's worktree checks. Read holders after
+		// checkout so we discount the destination's new HEAD.
+		var holders *branchHolders
 		for _, name := range gitSortedKeys(savedRefs) {
 			oid := savedRefs[name]
 			mjolnirRef := strings.HasPrefix(name, core.MjolnirRefNamespace)
@@ -4377,6 +4380,33 @@ func restoreGitSnapshotForSessionWithOptions(
 			if _, err := gitBytes(runner, repository, []string{"cat-file", "-e", oid}, nil,
 				"verify saved Git ref object"); err != nil {
 				return nil, err
+			}
+			if branch, ok := strings.CutPrefix(name, "refs/heads/"); ok {
+				if holders == nil {
+					holders, err = readBranchHolders(runner, repository)
+					if err != nil {
+						return nil, err
+					}
+				}
+				if holders.heldElsewhere(branch) {
+					existing, err := runGit(runner, repository, []string{"rev-parse", "--verify", "--quiet", name}, nil)
+					if err != nil {
+						return nil, err
+					}
+					if existing.Status != 0 && existing.Status != 1 {
+						return nil, gitFailure("read held branch", &existing)
+					}
+					tip := strings.TrimSpace(string(existing.Stdout))
+					if tip != oid {
+						notice := fmt.Sprintf("Did not restore branch '%s' at its saved commit %s because it is checked out in another worktree.", branch, oid)
+						if tip != "" {
+							notice = fmt.Sprintf("Kept branch '%s' at %s instead of restoring its saved commit %s because it is checked out in another worktree.", branch, tip, oid)
+						}
+						slog.Warn("saved branch held by another worktree", "repository", repository, "branch", branch, "current_commit", tip, "saved_commit", oid)
+						notices = append(notices, notice)
+					}
+					continue
+				}
 			}
 			if !mjolnirRef {
 				if _, err := gitBytes(runner, repository, []string{"update-ref", name, oid}, nil,
@@ -4935,39 +4965,59 @@ func restoreRemoteWorkspaceConfiguration(runner GitCommandRunner, repository str
 // attached to two worktrees. The restore path must detect that before it
 // fetches or changes the destination checkout.
 func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string, branch string) error {
-	ref := "refs/heads/" + branch
-	// The full name: `--short` writes heads/<branch> when a tag has its name.
-	current, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
+	holders, err := readBranchHolders(runner, repository)
 	if err != nil {
 		return err
 	}
-	if current.Status != 0 && current.Status != 1 {
-		return gitFailure("read current restore branch", &current)
+	if holders.heldElsewhere(branch) {
+		return fmt.Errorf("restore committed branch: branch %s is checked out in another worktree", gitRustDebugString(branch))
 	}
-	// The worktree list names the branch once for this checkout when its
-	// HEAD does.
-	own := 0
-	if current.Status == 0 && strings.TrimSpace(string(current.Stdout)) == ref {
-		own = 1
-	}
+	return nil
+}
 
+// branchHolders is what tells whether another worktree holds a branch:
+// this checkout's HEAD, the branch lines of `git worktree list`, and every
+// worktree's Git directory with its unfinished rebase or bisect.
+type branchHolders struct {
+	head   string
+	listed map[string]int
+	dirs   []core.WorktreeGitDir
+	gitDir string
+	inMain bool
+}
+
+// readBranchHolders reads the worktree state of repository once, so any
+// number of branches can be checked against it.
+func readBranchHolders(runner GitCommandRunner, repository string) (*branchHolders, error) {
+	// The full name: `--short` writes heads/<branch> when a tag has its name.
+	current, err := runGit(runner, repository, []string{"symbolic-ref", "--quiet", "HEAD"}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if current.Status != 0 && current.Status != 1 {
+		return nil, gitFailure("read current restore branch", &current)
+	}
+	var head string
+	if current.Status == 0 {
+		head = strings.TrimSpace(string(current.Stdout))
+	}
 	// Git 2.31 has no `worktree list -z`. A branch line holds a ref name,
 	// which cannot contain a newline.
 	worktrees, err := runGit(runner, repository, []string{"worktree", "list", "--porcelain"}, nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if worktrees.Status != 0 {
-		return gitFailure("list restore worktrees", &worktrees)
+		return nil, gitFailure("list restore worktrees", &worktrees)
 	}
 	// This checkout may itself be rebasing or bisecting the branch.
 	gitDir, common, err := gitDirectories(runner, repository)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	operations, err := worktreeOperationsHolding(common, branch)
+	dirs, err := core.ReadLocalWorktreeGitDirs(common)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// Git can remove a holder's registration at any moment, so its own Git
 	// directory is told apart by name rather than by resolving the holder:
@@ -4975,25 +5025,35 @@ func ensureBranchAvailableForCheckout(runner GitCommandRunner, repository string
 	// registration of that name in common/worktrees.
 	inMain, err := sameDirectory(gitDir, common)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	heldElsewhere := slices.ContainsFunc(operations, func(dir core.WorktreeGitDir) bool {
-		if inMain {
+	listed := make(map[string]int)
+	for _, field := range bytes.Split(worktrees.Stdout, []byte("\n")) {
+		field = bytes.TrimSuffix(field, []byte("\r"))
+		if ref, ok := strings.CutPrefix(string(field), "branch "); ok {
+			listed[ref]++
+		}
+	}
+	return &branchHolders{head: head, listed: listed, dirs: dirs, gitDir: gitDir, inMain: inMain}, nil
+}
+
+// heldElsewhere reports whether a worktree other than this checkout has
+// branch as its HEAD or in its unfinished rebase or bisect. This checkout's
+// own rebase or bisect does not count.
+func (h *branchHolders) heldElsewhere(branch string) bool {
+	ref := "refs/heads/" + branch
+	count := h.listed[ref]
+	// The worktree list names the branch once for this checkout when its
+	// HEAD does.
+	if h.head == ref {
+		count--
+	}
+	return count > 0 || slices.ContainsFunc(core.WorktreeGitDirsHolding(h.dirs, ref), func(dir core.WorktreeGitDir) bool {
+		if h.inMain {
 			return dir.Linked
 		}
-		return !dir.Linked || filepath.Base(dir.Path) != filepath.Base(gitDir)
+		return !dir.Linked || filepath.Base(dir.Path) != filepath.Base(h.gitDir)
 	})
-	listed := 0
-	for _, field := range bytes.Split(worktrees.Stdout, []byte("\n")) {
-		if string(field) == "branch "+ref {
-			listed++
-		}
-	}
-	if heldElsewhere || listed > own {
-		return fmt.Errorf("restore committed branch: branch %s is checked out in another worktree",
-			gitRustDebugString(branch))
-	}
-	return nil
 }
 
 // worktreeOperationsHolding is the Git directories of the worktrees of the

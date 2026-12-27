@@ -1732,6 +1732,55 @@ func TestAWorkspaceRestoreRefusesABranchBeingRebasedOnlyInAnotherWorktree(t *tes
 	}
 }
 
+func TestCloneRestoreKeepsBranchesHeldByOtherWorktrees(t *testing.T) {
+	t.Parallel()
+	for _, holder := range []string{"HEAD", "rebase", "none"} {
+		t.Run(holder, func(t *testing.T) {
+			t.Parallel()
+			temp := t.TempDir()
+			spec, path := checkpointFixture(t, temp)
+			repo := filepath.Join(spec.WorkspaceRoot, "app")
+			saved := gitLine(repo, "rev-parse", "HEAD")
+			spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureManagedClone, BaseCommit: saved}
+			gitLine(repo, "branch", "B")
+			checkpointMust(ExportCheckpoint(&spec))(t)
+			archive := checkpointMust(ReadArchiveVerified(path))(t)
+			metadata := archive.Manifest.Repositories[0].Metadata
+			if metadata.BaseCommit != saved || metadata.SavedRefs["refs/heads/B"] != saved {
+				t.Fatalf("expected clone checkpoint with B at %s, got %+v", saved, metadata)
+			}
+			gitLine(repo, "switch", "B")
+			checkpointWriteFile(t, filepath.Join(repo, "README.md"), []byte("later"))
+			gitLine(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-am", "later")
+			moved := gitLine(repo, "rev-parse", "HEAD")
+			root := filepath.Join(temp, "restore")
+			gitLine(repo, "worktree", "add", "--detach", filepath.Join(root, "app"), saved)
+			want := moved
+			switch holder {
+			case "rebase":
+				stopSessionRebaseOnConflict(t, repo)
+			case "none":
+				gitLine(repo, "switch", "--detach")
+				want = saved
+			}
+			var notices []string
+			if holder == "HEAD" {
+				var err error
+				notices, err = restoreRepositoriesFromArchive(path, &archive, root, nil, SystemGit{}, true)
+				checkpointNoError(t, err)
+			} else {
+				checkpointNoError(t, RestoreRepositories(path, root, SystemGit{}))
+			}
+			if got := gitLine(repo, "rev-parse", "refs/heads/B"); got != want {
+				t.Fatalf("B = %s, want %s (saved %s)", got, want, saved)
+			}
+			if holder == "HEAD" && !strings.Contains(strings.Join(notices, " "), "Kept branch 'B' at "+moved) {
+				t.Fatalf("missing notice for B: %q", notices)
+			}
+		})
+	}
+}
+
 // A destination already on the restored branch may move it only when no
 // other worktree has it checked out or will move it when its rebase
 // finishes. The destination's own rebase does not count, whether the
