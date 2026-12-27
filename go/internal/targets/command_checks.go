@@ -8,8 +8,6 @@ package targets
 import (
 	"errors"
 	"fmt"
-	"io/fs"
-	"os/exec"
 	"strings"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -63,10 +61,4 @@ func InstalledDigestMatches(executor core.CommandExecutor, command *core.Command
 	}
 	fields := strings.Fields(lossyText(output.Stdout))
 	return len(fields) > 0 && libEqualFoldASCII(fields[0], expected)
-}
-
-// IsMissingCommand reports whether a command failed because its program is
-// not installed.
-func IsMissingCommand(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound)
 }

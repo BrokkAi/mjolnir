@@ -49,6 +49,11 @@ func (r *RuntimeState) RestartSessionControlled(ctx context.Context, sessionID s
 }
 
 func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string, acknowledgeContainerRecreation bool, control *LifecycleControl) (startedLifecycle, error) {
+	// Restart relaunches the session's profile, parked or running, so a held
+	// account is refused before the worker is stopped or a parked target
+	// started. Recovery of a recorded Restart does not come here. A Move that
+	// still owns the environment is named first, as the profile it may
+	// leave is not the one a Restart would launch; admission asks again.
 	workspaceID, err := blocking(ctx, func() (string, error) {
 		loaded, err := controller.ControllerLoad()
 		if err != nil {
@@ -58,7 +63,10 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 		if session == nil {
 			return "", fmt.Errorf("unknown session %s", sessionID)
 		}
-		return session.WorkspaceID, nil
+		if err := refuseRestartDuringMove(sessionID); err != nil {
+			return "", err
+		}
+		return session.WorkspaceID, r.accountHolds().Refusal(session.LastProfile)
 	})
 	if err != nil {
 		return startedLifecycle{}, err
@@ -89,7 +97,7 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() {
 				accepted.SendReplace(&async.Result[struct{}]{})
-			}, state.restartWorker(&loaded, sessionID, control, prepared)); err != nil {
+			}, state.restartWorker(&loaded, sessionID, control, prepared), state.accountHolds()); err != nil {
 				return nil, err
 			}
 			if err := state.ReloadController(ctx); err != nil {
@@ -440,7 +448,7 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 				return nil, err
 			}
 		}
-		if err := loaded.RestartSessionWorker(ctx, sessionAdmission, sessionID, &executor, &r.sessionManager, !intent.Automatic, func() {}, r.restartWorker(&loaded, sessionID, control, prepared)); err != nil {
+		if err := loaded.RestartSessionWorker(ctx, sessionAdmission, sessionID, &executor, &r.sessionManager, !intent.Automatic, func() {}, r.restartWorker(&loaded, sessionID, control, prepared), nil); err != nil {
 			return nil, err
 		}
 		if err := r.releaseRestartIntent(ctx, sessionID, intent.OperationID); err != nil {
