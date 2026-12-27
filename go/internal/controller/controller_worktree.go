@@ -3422,7 +3422,7 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			if _, freshHead := mode.(cloneSeedModeFreshHead); cloneSeedModeIsFreshBranch(mode) && !freshHead && checkout.BaseCommit != nil {
 				launch = *checkout.BaseCommit
 			}
-			hasOrigin, err := seedManagedCloneFromSource(executor, checkout, staging, launch)
+			hasOrigin, err := seedManagedCloneFromSource(executor, checkout, staging, []string{launch})
 			if err != nil {
 				return nil, err
 			}
@@ -3546,11 +3546,11 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 // seedManagedCloneFromSource makes staging an independent clone of the
 // checkout's source repository, as every clone seeded from the project's
 // checkout is made: the source's origin, as configured, is the clone's
-// origin, the source's cached origin branches and start, when given, are
-// fetched (seedCloneFromSource), and the clone takes the source's local Git
+// origin, the source's cached origin branches and starts are fetched
+// (seedCloneFromSource), and the clone takes the source's local Git
 // preferences (copyCloneLocalGitPreferences), so its later fetches reach
 // origin as the source does. It answers whether the source has an origin.
-func seedManagedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, start string) (bool, error) {
+func seedManagedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, starts []string) (bool, error) {
 	clone := targets.ManagedTargetCommand(
 		core.SshTrafficClassBulk,
 		checkout.Target,
@@ -3603,7 +3603,7 @@ func seedManagedCloneFromSource(executor core.CommandExecutor, checkout *core.Ma
 			return false, err
 		}
 	}
-	if err := seedCloneFromSource(executor, checkout, staging, hasOrigin, start); err != nil {
+	if err := seedCloneFromSource(executor, checkout, staging, hasOrigin, starts); err != nil {
 		return false, err
 	}
 	if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
@@ -3761,8 +3761,9 @@ func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.Ma
 	return nil
 }
 
-// seedCloneFromSource fetches from the source into the clone the commit the
-// session starts from, when given, and, when the source has an origin, the
+// seedCloneFromSource fetches from the source into the clone the commits of
+// starts, such as the one the session starts from, and, when the source has
+// an origin, the
 // source's cached origin branches that sit at Git's names, under those
 // names: the clone's origin has Git's refspec.
 //
@@ -3771,14 +3772,15 @@ func copyClonePushConfiguration(executor core.CommandExecutor, checkout *core.Ma
 // alternate store, so their objects come with this fetch. Everything is
 // fetched by the commit the listing read, so a ref the source hides from
 // upload-pack (`uploadpack.hideRefs`) or prunes meanwhile cannot fail the
-// fetch; protocol version 2 accepts any object the source holds. The start
-// is fetched without a name, so it can come from any of the source's refs.
+// fetch; protocol version 2 accepts any object the source holds. The starts
+// are fetched without a name, so they can come from any of the source's
+// refs, or from none.
 //
 // A ref elsewhere, under a namespace origin's refspecs choose, is not
 // renamed to Git's name: such a namespace can hold names Git's cannot hold
 // together, such as `topic` beside `topic/sub`. The clone has those
 // branches after its first fetch from origin.
-func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, hasOrigin bool, start string) error {
+func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, hasOrigin bool, starts []string) error {
 	var origin sourceOriginBranches
 	if hasOrigin {
 		var err error
@@ -3789,8 +3791,12 @@ func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWo
 	// Thousands of branches can exceed the command-line limit, so the
 	// refspecs go on standard input.
 	var refspecs strings.Builder
-	if start != "" {
-		refspecs.WriteString(start + "\n")
+	seen := map[string]bool{}
+	for _, start := range starts {
+		if start != "" && !seen[start] {
+			seen[start] = true
+			refspecs.WriteString(start + "\n")
+		}
 	}
 	for _, reference := range origin.tracked {
 		if reference.gitNamed() {
@@ -4108,6 +4114,7 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 		return nil, err
 	}
 	var legacy *checkpoint.LegacyCloneArchive
+	var required []string
 	seeds := false
 	if cloneable {
 		read, err := checkpoint.ReadLegacyCloneArchive(archive, cancel)
@@ -4115,7 +4122,8 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 			return nil, err
 		}
 		legacy = &read
-		if required, ok := legacy.RequiredCommits(); ok {
+		var ok bool
+		if required, ok = legacy.RequiredCommits(); ok {
 			if seeds, err = sourceHoldsCommits(executor, checkout, required); err != nil {
 				return nil, err
 			}
@@ -4124,9 +4132,10 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 	movedToDestination := false
 	create := func() ([]string, error) {
 		if seeds {
-			// The base commit is fetched with the seed, so it may live in
+			// The required commits are fetched with the seed: dissociation
+			// leaves behind one that no copied ref reaches, such as one in
 			// the checkout's alternate object store.
-			if _, err := seedManagedCloneFromSource(executor, checkout, staging, baseCommit); err != nil {
+			if _, err := seedManagedCloneFromSource(executor, checkout, staging, required); err != nil {
 				return nil, err
 			}
 		} else {
@@ -4285,7 +4294,7 @@ func cloneLegacyWorktreeOrigin(executor core.CommandExecutor, checkout *core.Man
 	}
 	// The fetch is an attempt: the check below decides whether the base
 	// commit arrived.
-	if err := seedCloneFromSource(executor, checkout, staging, false, baseCommit); err != nil {
+	if err := seedCloneFromSource(executor, checkout, staging, false, []string{baseCommit}); err != nil {
 		slog.Debug("fetching the archive base commit from the source repository failed", "error", err)
 	}
 	if present, err = hasBase("verify archive base commit after fetching from source repository"); err != nil || present {

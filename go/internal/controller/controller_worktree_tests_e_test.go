@@ -58,7 +58,7 @@ func TestSeedCloneFromSourcePreservesOnlyValidOriginHead(t *testing.T) {
 			Target:                 core.ManagedWorktreeTargetLocal{},
 			BaseCommit:             &base,
 		}
-		requireNoError(t, seedCloneFromSource(core.ProcessExecutor{}, &checkout, staging, true, ""))
+		requireNoError(t, seedCloneFromSource(core.ProcessExecutor{}, &checkout, staging, true, nil))
 		output := worktreeOriginHeadSymbolicRef(t, staging)
 		if target != nil && *target == "refs/remotes/origin/trunk" {
 			if output.Status != 0 {
@@ -91,7 +91,7 @@ func TestSeedCloneFromSourcePreservesOnlyValidOriginHead(t *testing.T) {
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &base,
 	}
-	requireNoError(t, seedCloneFromSource(core.ProcessExecutor{}, &checkout, staging, true, ""))
+	requireNoError(t, seedCloneFromSource(core.ProcessExecutor{}, &checkout, staging, true, nil))
 	if output := worktreeOriginHeadSymbolicRef(t, staging); output.Status != 1 {
 		t.Fatalf("status = %d, want 1", output.Status)
 	}

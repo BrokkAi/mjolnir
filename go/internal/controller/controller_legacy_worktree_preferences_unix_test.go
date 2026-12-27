@@ -196,4 +196,32 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 			}
 		})
 	}
+
+	// A required commit that the checkout holds only in an alternate object
+	// store, with no ref of its own reaching it, still reaches the clone. The
+	// recorded origin is gone, so only the checkout can supply it.
+	t.Run("required commit only in an alternate", func(t *testing.T) {
+		alternate := filepath.Join(temp, "alternate.git")
+		shared := filepath.Join(temp, "shared")
+		store.TestGit(temp, []string{"clone", "--bare", "--no-local", source, alternate})
+		store.TestGit(temp, []string{"clone", "--shared", alternate, shared})
+		store.TestGit(shared, []string{"checkout", "--orphan", "unrelated"})
+		store.TestGit(shared, []string{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "unrelated"})
+		store.TestGit(shared, []string{"branch", "-D", "main"})
+		store.TestGit(shared, []string{"remote", "remove", "origin"})
+		store.TestGit(shared, []string{"remote", "add", "origin", "file://" + origin})
+		if got := store.TestGit(shared, []string{"for-each-ref", "--contains", base}); got != "" {
+			t.Fatalf("refs reaching the base: %q, want none", got)
+		}
+		path, manifest := archive("alternate", filepath.Join(temp, "gone.git"), sessionDelta)
+		clone := upgradeLegacyWorktreeToClone(&legacy, "legacy-alternate")
+		clone.SourceRepository = shared
+		clone.WorktreeRoot = filepath.Join(temp, "elsewhere", ".mj/clones/alternate")
+		_, err := restoreLegacyWorktreeAsManagedClone(core.ProcessExecutor{}, &clone, path, manifest, nil)
+		requireNoError(t, err)
+		restored(t, clone.WorktreeRoot)
+		if got := store.TestGit(clone.WorktreeRoot, []string{"config", "--get", "remote.origin.url"}); got != "file://"+origin {
+			t.Fatalf("origin = %q, want the checkout's", got)
+		}
+	})
 }
