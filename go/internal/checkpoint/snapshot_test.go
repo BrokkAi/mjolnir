@@ -2359,6 +2359,49 @@ func (g stoppedGit) Run(path string, command *GitCommand) (GitOutput, error) {
 	return SystemGit{}.Run(path, &configured)
 }
 
+// A submodule has its own refs/stash, so a refusal that tells the person to
+// repair it names the submodule: run in the workspace, the repair would delete
+// the workspace's stash instead (#3411).
+func TestSubmoduleStashRefusalNamesTheSubmodule(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, checkout string
+		prepare        func(r *snapRepo) string
+	}{
+		{"submodule", "sub", func(r *snapRepo) string { return filepath.Join(r.checkout, "sub") }},
+		{"submodule of a linked worktree", "lane/sub", func(r *snapRepo) string {
+			snapGit(r.checkout, "worktree", "add", "--detach", "lane")
+			lane := filepath.Join(r.checkout, "lane")
+			snapGit(lane, "submodule", "update", "--init")
+			return filepath.Join(lane, "sub")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			// Short, for the Git directories of the submodules on Windows.
+			temp := core.ShortTempDir(t)
+			r := newSnapRepoIn(temp, "sha1")
+			addSubmodule(r, newSnapRepoIn(core.ShortTempDir(t), "sha1"))
+			snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("stashed\n"), 0o644))
+			snapGit(r.checkout, "stash", "push", "-m", "workspace stash")
+			sub := test.prepare(r)
+			tree := snapGit(sub, "rev-parse", "HEAD^{tree}")
+			snapGit(sub, "update-ref", "refs/stash", tree)
+			keep := CheckoutKeepDir(r.checkout)
+			_, preflight := SuspendPreflight(&core.WorkerSuspendPreflightSpec{Repositories: []core.WorkerPreflightRepo{
+				{ID: "project", Path: r.checkout, KeepDir: &keep},
+			}}, fileGit{})
+			_, managed := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(temp, "managed"), anyConsent(), nil)
+			want := "in checkout " + test.checkout + ", refs/stash names " + tree + ", which is not a commit, and holds no stash; run `git update-ref -d refs/stash`"
+			for name, err := range map[string]error{"suspend preflight": preflight, "managed capture": managed} {
+				if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), temp) {
+					t.Errorf("%s: %v\nwant it to hold %q", name, err, want)
+				}
+			}
+		})
+	}
+}
+
 // A repeated stash entry first moves refs/stash away from the commit. A
 // restore that stops after that move must leave every earlier entry listed
 // and refs/stash on a commit (#3082).
