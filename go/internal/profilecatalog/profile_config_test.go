@@ -1325,3 +1325,25 @@ func TestSubagentOptionsAggregateAndUnknownParent(t *testing.T) {
 		t.Fatal("unknown parent was accepted")
 	}
 }
+
+// A profile that is not ready is refused with words that name no host path;
+// the cause with the path reaches the log through the diagnostics, which no
+// client reads.
+func TestAReadinessRefusalKeepsItsCauseInTheDiagnosticsNotTheMessage(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nexperimental_bearer_token = \"sk-test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	err := profile.EnsureReadyAt("codex", core.ProfileOnlySite(core.ThisMachineOS()))
+	if err == nil {
+		t.Fatal("a broken configuration was ready")
+	}
+	failure := newAttemptError(err, nil)
+	if strings.Contains(failure.message, home) {
+		t.Errorf("the message names the home: %s", failure.message)
+	}
+	if !strings.Contains(failure.diagnostics, home) {
+		t.Errorf("the diagnostics lost the cause: %q", failure.diagnostics)
+	}
+}

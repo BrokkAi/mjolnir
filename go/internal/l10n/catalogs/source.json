@@ -3835,6 +3835,7 @@
     "%s, %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go",
+        "internal/core/config_secrets.go",
         "internal/core/elicitation.go",
         "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go"
@@ -6647,6 +6648,11 @@
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
+    "Codex configuration in %s cannot be read; fix the file in the profile's home": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "Codex login file auth.json is missing; run `%s`": {
       "in": [
         "internal/core/config_harness.go"
@@ -8100,6 +8106,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "DSH profile patch %s cannot be read; fix the file's permissions or contents": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "DSH profile patch %s is not a regular file; replace it with a regular YAML file": {
       "in": [
         "internal/core/config_harness.go"
@@ -8118,6 +8129,11 @@
     "DSH sessions are not yet supported on Windows targets: its launcher prepares its home and checks its version": {
       "in": [
         "internal/core/harness_runtime.go"
+      ]
+    },
+    "DSH's %s cannot be read; fix the file's permissions or contents": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "Daemon": {
@@ -12163,6 +12179,11 @@
     "Mjolnir found no checked-out Git commit in this folder, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
       "in": [
         "internal/controller/controller_worktree.go"
+      ]
+    },
+    "Mjolnir found no value for %s; supply one, or fix the entry that names it": {
+      "in": [
+        "internal/core/config_secrets.go"
       ]
     },
     "Mjolnir guardian": {

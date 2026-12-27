@@ -80,11 +80,10 @@ func TestDoctorReportsAProfileOrTargetThatCannotStartWithTheFix(t *testing.T) {
 	if dshCheck.Status != CheckStatusFixable {
 		t.Fatalf("status %v", dshCheck.Status)
 	}
-	wantDetail := fmt.Sprintf(
-		"%s is %d bytes, but dsh-acp loads at most %d bytes",
-		filepath.Join(dsh, "AGENTS.md"), limit+1, limit,
-	)
-	if !strings.Contains(dshCheck.Detail, wantDetail) {
+	// The words name the file as DSH does; doctor also reads the cause, which
+	// says where it is.
+	wantDetail := fmt.Sprintf("AGENTS.md is %d bytes, but dsh-acp loads at most %d bytes", limit+1, limit)
+	if !strings.Contains(dshCheck.Detail, wantDetail) || !strings.Contains(dshCheck.Detail, filepath.Join(dsh, "AGENTS.md")) {
 		t.Fatal(dshCheck.Detail)
 	}
 

@@ -341,7 +341,16 @@ func OverlayNames(home string) []string {
 // DescribeConfig is how the configuration of home with overlay is named in
 // messages.
 func DescribeConfig(home string, overlay *string) string { //l10n:ignore names configuration files in errors and logs
-	base := filepath.Join(home, "config.toml")
+	return describeConfigFile(filepath.Join(home, "config.toml"), overlay)
+}
+
+// DescribeConfigName is DescribeConfig without the home, for words a client
+// reads: the files are named, not where they are.
+func DescribeConfigName(overlay *string) string { //l10n:ignore names configuration files in errors and logs
+	return describeConfigFile("config.toml", overlay)
+}
+
+func describeConfigFile(base string, overlay *string) string {
 	if overlay == nil {
 		return base
 	}

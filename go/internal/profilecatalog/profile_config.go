@@ -682,12 +682,18 @@ func (f *probeFailure) Error() string {
 	return "profile discovery failed: " + f.message
 }
 
-// probeDiagnostics is the diagnostics of a worker failure, or "" for any
-// other error.
+// probeDiagnostics is the diagnostics of a failure that keeps detail from its
+// client-visible message, or "" for any other error: a worker failure's own
+// log, or the cause of a readiness refusal, whose words name no host path.
 func probeDiagnostics(err error) string {
 	var failure *probeFailure
 	if errors.As(err, &failure) {
 		return failure.diagnostics
+	}
+	if _, refusal := core.RefusalOf(err); refusal {
+		if chain := core.ErrorChain(err); len(chain) > 1 {
+			return strings.Join(chain[1:], ": ")
+		}
 	}
 	return ""
 }

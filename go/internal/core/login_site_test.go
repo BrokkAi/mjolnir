@@ -31,8 +31,8 @@ func TestRefusalAtReadsKeyNamesByTheLaunchSitesRules(t *testing.T) {
 		{custom, map[string]string{"my_key": "key"}, pos, true},
 	} {
 		tc.profile.Environment = EnvironmentFromMap(tc.environment)
-		if err := tc.profile.RefusalAt("agent", tc.site); (err != nil) != tc.refused {
-			t.Errorf("%s with %v at %+v: refused=%v %v", tc.profile.Home, tc.environment, tc.site, err != nil, err)
+		if reason, refused := tc.profile.RefusalAt("agent", tc.site); refused != tc.refused {
+			t.Errorf("%s with %v at %+v: refused=%v %v", tc.profile.Home, tc.environment, tc.site, refused, reason)
 		}
 	}
 }
@@ -42,10 +42,10 @@ func TestReadyAsksAPosixSiteToRenameAKeySpelledOnlyForWindows(t *testing.T) {
 	p := NewHarnessProfile(HarnessKindCodex, t.TempDir())
 	configTestWrite(t, filepath.Join(p.Home, "config.toml"), "model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'MY_KEY'\n")
 	p.Environment = EnvironmentFromMap(map[string]string{"my_key": "key"})
-	if err := p.ready("agent", ProfileOnlySite(SshHostOsPosix)); err == nil || !strings.Contains(err.Error(), "rename my_key to MY_KEY") {
-		t.Errorf("rename refusal: %v", err)
+	if reason, refused := p.ready("agent", ProfileOnlySite(SshHostOsPosix)); !refused || !strings.Contains(reason.Message(), "rename my_key to MY_KEY") {
+		t.Errorf("rename refusal: %v", reason)
 	}
-	if err := p.ready("agent", ProfileOnlySite(SshHostOsWindows)); err != nil {
-		t.Fatal(err)
+	if reason, refused := p.ready("agent", ProfileOnlySite(SshHostOsWindows)); refused {
+		t.Fatal(reason)
 	}
 }

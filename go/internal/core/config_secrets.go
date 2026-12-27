@@ -367,6 +367,17 @@ func (e Environment) EnsureResolved(target SshHostOs) error {
 // target reads: this table's values and, over them, any other layer's. A value
 // that layer holds settles a name Mjolnir found no value of its own for.
 func (e Environment) ensureResolved(target SshHostOs, effective map[string]string) error {
+	keys, reasons := e.missingValues(target, effective)
+	if len(keys) == 0 {
+		return nil
+	}
+	return joinedReasons(reasons)
+}
+
+// missingValues is the keys ensureResolved finds no value for, in key order,
+// and for each its reason. The reasons name hosts, files and secrets stores:
+// only the keys may be words a client reads.
+func (e Environment) missingValues(target SshHostOs, effective map[string]string) ([]string, []error) {
 	missing := map[string]error{}
 	for key, reason := range e.unresolved {
 		if _, _, settled := LookupEnvironmentKeyForTarget(e.supplied, key, target); !settled {
@@ -380,14 +391,27 @@ func (e Environment) ensureResolved(target SshHostOs, effective map[string]strin
 	}
 	maps.Copy(missing, e.refused)
 	if len(missing) == 0 {
-		return nil
+		return nil, nil
 	}
 	keys := sortedKeys(missing)
 	reasons := make([]error, len(keys))
 	for i, key := range keys {
 		reasons[i] = missing[key]
 	}
-	return joinedReasons(reasons)
+	return keys, reasons
+}
+
+// missingValuesRefusal is the reason a launch is refused for the values
+// missingValues found: the words name the keys, and the cause holds what each
+// needs (a file, a secrets store), which a lifecycle failure notice does not
+// publish to every reader of the conversation.
+func missingValuesRefusal(keys []string, reasons []error) Refusal {
+	names := make([]any, len(keys))
+	for i, key := range keys {
+		names[i] = key
+	}
+	return RefusalPreconditionf("Mjolnir found no value for %s; supply one, or fix the entry that names it", listWords("%s, %s", names)).
+		withCause(joinedReasons(reasons))
 }
 
 // joinedReasons is reasons, of which there is at least one, as one error

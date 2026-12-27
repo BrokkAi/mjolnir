@@ -896,8 +896,8 @@ func (c *Controller) launchRefusal(source *core.SessionRecord, profileID string,
 	if refusal, refused := core.TargetLaunchRefusal(profile.Kind, site.OS); refused {
 		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, refusal)
 	}
-	if err := profile.RefusalAt(profileID, site); err != nil {
-		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, err)
+	if reason, refused := profile.RefusalAt(profileID, site); refused {
+		return core.RefusalPreconditionf("profile %s cannot launch on target %s: %s", profileID, targetID, reason.Words()).Wrap(reason.Unwrap())
 	}
 	return nil
 }

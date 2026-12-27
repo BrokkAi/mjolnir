@@ -584,9 +584,12 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	if err == nil {
 		t.Fatal("no API key")
 	}
-	configTestContains(t, err.Error(), "signed in to a DeepSeek account")
-	configTestLacks(t, err.Error(), "account-token")
-	configTestContains(t, err.Error(), "run `mj --instance=work daemon restart`")
+	// The words name the key; why none was found is the cause.
+	configTestContains(t, err.Error(), "found no value for DEEPSEEK_API_KEY")
+	chain := strings.Join(ErrorChain(err), ": ")
+	configTestContains(t, chain, "signed in to a DeepSeek account")
+	configTestLacks(t, chain, "account-token")
+	configTestContains(t, chain, "run `mj --instance=work daemon restart`")
 
 	// DSH refuses a store others can read, so its key is never used. A key
 	// from another source still works, because the session sends only the
@@ -603,8 +606,10 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 		if err == nil {
 			t.Fatal("readable by others")
 		}
-		configTestContains(t, err.Error(), "chmod 600")
-		configTestLacks(t, err.Error(), "sk-saved-in-dsh")
+		chain := strings.Join(ErrorChain(err), ": ")
+		configTestContains(t, chain, "chmod 600")
+		configTestLacks(t, chain, "sk-saved-in-dsh")
+		configTestLacks(t, err.Error(), credentials)
 	}
 }
 
@@ -637,7 +642,8 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	if err == nil {
 		t.Fatal("invalid YAML was accepted in the earlier place")
 	}
-	configTestContains(t, err.Error(), earlier)
+	configTestContains(t, strings.Join(ErrorChain(err), ": "), earlier)
+	configTestLacks(t, err.Error(), earlier)
 
 	configTestWrite(t, patch, invalid)
 	err = profile.EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS()))
@@ -647,8 +653,9 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	if refusal, ok := RefusalOf(err); !ok || refusal.Kind() != RefusalKindPrecondition {
 		t.Fatalf("%v", err)
 	}
-	configTestContains(t, err.Error(), patch)
-	configTestContains(t, err.Error(), "not valid YAML at line 2, column")
+	configTestContains(t, strings.Join(ErrorChain(err), ": "), patch)
+	configTestLacks(t, err.Error(), patch)
+	configTestContains(t, err.Error(), "cordis.patch.yml is not valid YAML at line 2, column")
 	configTestContains(t, err.Error(), "fix the profile configuration")
 
 	// A directory, or a FIFO a read would wait on, is refused without a read.
@@ -662,7 +669,8 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 	if err == nil {
 		t.Fatal("a directory was accepted")
 	}
-	configTestContains(t, err.Error(), patch+" is not a regular file")
+	configTestContains(t, err.Error(), "cordis.patch.yml is not a regular file")
+	configTestContains(t, strings.Join(ErrorChain(err), ": "), patch+" is not a regular file")
 	if err := os.Remove(patch); err != nil {
 		t.Fatal(err)
 	}
@@ -672,7 +680,8 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		if err == nil {
 			t.Fatal("a FIFO was accepted")
 		}
-		configTestContains(t, err.Error(), patch+" is not a regular file")
+		configTestContains(t, err.Error(), "cordis.patch.yml is not a regular file")
+		configTestContains(t, strings.Join(ErrorChain(err), ": "), patch+" is not a regular file")
 		if err := os.Remove(patch); err != nil {
 			t.Fatal(err)
 		}
@@ -684,7 +693,8 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		if err == nil {
 			t.Fatalf("%q was accepted, which DSH refuses", text)
 		}
-		configTestContains(t, err.Error(), patch+" must hold one YAML list")
+		configTestContains(t, err.Error(), "cordis.patch.yml must hold one YAML list")
+		configTestContains(t, strings.Join(ErrorChain(err), ": "), patch)
 	}
 
 	// DSH generates an empty list, which does not hide the earlier place,
@@ -695,7 +705,7 @@ func TestADshProfileWithAnInvalidSdkPatchIsRefusedNamingTheFile(t *testing.T) {
 		if err = profile.EnsureReadyAt("dsh", ProfileOnlySite(ThisMachineOS())); err == nil {
 			t.Fatalf("an empty list in %d bytes hid the invalid file in the earlier place", len(text))
 		}
-		configTestContains(t, err.Error(), earlier)
+		configTestContains(t, strings.Join(ErrorChain(err), ": "), earlier)
 	}
 	if err := os.Rename(earlier, earlier+".old"); err != nil {
 		t.Fatal(err)
@@ -916,11 +926,16 @@ func TestAMissingSecretIsNamedInOneLineWhereItsProfileIsUsed(t *testing.T) {
 		t.Fatalf("refusal kind %v", refusal.Kind())
 	}
 	message := err.Error()
-	if !strings.HasPrefix(message, "profile \"codex\": FAKE_TOKEN = { from_secret = \"FAKE_TOKEN\" } needs ") {
+	if message != "profile \"codex\": Mjolnir found no value for FAKE_TOKEN; supply one, or fix the entry that names it" {
 		t.Fatal(message)
 	}
-	configTestContains(t, message, SecretsFile)
-	configTestLacks(t, message, "\n")
+	// The entry and the file it needs are the cause, not the words.
+	cause := strings.Join(ErrorChain(err), ": ")
+	if !strings.Contains(cause, "FAKE_TOKEN = { from_secret = \"FAKE_TOKEN\" } needs ") {
+		t.Fatal(cause)
+	}
+	configTestContains(t, cause, SecretsFile)
+	configTestLacks(t, cause, "\n")
 }
 
 // Hard-won: ee847f7: a save removed every top-level setting the user wrote
@@ -4298,6 +4313,14 @@ func TestAStandardRuntimeCopyCountsAsConfiguredOnceAnEditChangesIt(t *testing.T)
 	configTestContains(t, configTestReadFile(t, path), "example.test/own:1")
 }
 
+// refusalMessage is a refusal's English words, or "" when there is none.
+func refusalMessage(refusal Refusal, refused bool) string {
+	if !refused {
+		return ""
+	}
+	return refusal.Message()
+}
+
 func TestCredentialAdviceTargetsTheCurrentInstance(t *testing.T) {
 	home := t.TempDir()
 	site := ProfileOnlySite(ThisMachineOS())
@@ -4309,10 +4332,10 @@ func TestCredentialAdviceTargetsTheCurrentInstance(t *testing.T) {
 			for _, check := range []struct{ got, want string }{
 				{LoginInvalidReason("p"), "the provider refused this login (not a task error); it stays unavailable until repaired with `" + login + "`, then spawn again"},
 				{LoginInvalidWords("p").English(), "the provider refused this login; run `" + login + "` to sign in again"},
-				{fmt.Sprint(NewHarnessProfile(HarnessKindCodex, home).missingNativeLogin("p", site)), "Codex login file auth.json is missing; run `" + login + "`"},
-				{fmt.Sprint(NewHarnessProfile(HarnessKindVibe, home).ready("p", site)), "Vibe needs MISTRAL_API_KEY. Run `" + login + "` to sign in to Mistral, or supply the key under [profiles.p.environment]"},
-				{fmt.Sprint(NewHarnessProfile(HarnessKindDsh, home).ready("p", site)), fmt.Sprintf("DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `%[5]s`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]", "DEEPSEEK_API_KEY", filepath.Join(home, ".credentials.yaml"), filepath.Join(home, ".env"), "p", restart)},
-				{fmt.Sprint(NewHarnessProfile(HarnessKindMcode, home).ready("p", site)), fmt.Sprintf("%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `%[4]s`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]", "MiniMax Code", "MINIMAX_API_KEY", "p", restart)},
+				{refusalMessage(NewHarnessProfile(HarnessKindCodex, home).missingNativeLogin("p", site)), "Codex login file auth.json is missing; run `" + login + "`"},
+				{refusalMessage(NewHarnessProfile(HarnessKindVibe, home).ready("p", site)), "Vibe needs MISTRAL_API_KEY. Run `" + login + "` to sign in to Mistral, or supply the key under [profiles.p.environment]"},
+				{refusalMessage(NewHarnessProfile(HarnessKindDsh, home).ready("p", site)), fmt.Sprintf("DSH authenticates with %[1]s, which is found neither in DSH's own credentials (%[2]s), the environment Mjolnir started with, %[3]s, nor under [profiles.%[4]s.environment]; save a key in DSH, export %[1]s and run `%[5]s`, or put it in secrets.toml and add `%[1]s = { from_secret = \"%[1]s\" }` under [profiles.%[4]s.environment]", "DEEPSEEK_API_KEY", ".credentials.yaml", ".env", "p", restart)},
+				{refusalMessage(NewHarnessProfile(HarnessKindMcode, home).ready("p", site)), fmt.Sprintf("%[1]s authenticates with %[2]s, which is set neither in the environment Mjolnir started with nor under [profiles.%[3]s.environment]; export %[2]s and run `%[4]s`, or put it in secrets.toml and add `%[2]s = { from_secret = \"%[2]s\" }` under [profiles.%[3]s.environment]", "MiniMax Code", "MINIMAX_API_KEY", "p", restart)},
 			} {
 				if check.got != check.want {
 					t.Errorf("got %q, want %q", check.got, check.want)
