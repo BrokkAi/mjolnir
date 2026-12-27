@@ -41,6 +41,22 @@ type workerSwap struct {
 	worker    LifecycleWorker
 	purpose   workerSwapPurpose
 	interrupt bool
+	// accountHolds refuses the swap while the session's account is held. A
+	// person's Restart passes them; recovery of a recorded Restart and a
+	// suspend upgrade finish accepted work and pass none.
+	accountHolds AccountHolds
+}
+
+// lastWord decides whether the swap may take a step that cannot be undone:
+// a cancel stops it, and so does a hold on profileID's account. A cancel or a
+// hold that comes after this read meets a step already taken. The hold is
+// read first, as it can read a login file; the cancel read stays last.
+func (w workerSwap) lastWord(executor core.CommandExecutor, profileID, cancelled string) error {
+	held := w.accountHolds.Refusal(profileID)
+	if executor.CancellationRequested() {
+		return core.OperationCancelled(cancelled)
+	}
+	return held
 }
 
 type workerSwapPurpose int
@@ -861,7 +877,7 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 		}
 		// Interrupt any running turn before attempting the atomic idle lease.
 		if interrupt {
-			if err := interruptRunningTurn(ctx, admission, handle, executor, purpose); err != nil {
+			if err := interruptRunningTurn(ctx, admission, handle, executor, swapOptions, session.LastProfile); err != nil {
 				return err
 			}
 		}
@@ -926,11 +942,12 @@ func (c *Controller) replaceSessionWorkerFor(_ context.Context, admission *core.
 			}
 			return purpose.busyRefusal(sessionID, acquired)
 		}
-		// The executor owns the cancel request, and this read decides it.
-		// Nothing has changed yet: a cancel accepted before it stops the swap
-		// here, and one accepted after it meets an accepted swap.
-		if executor.CancellationRequested() {
-			return core.OperationCancelled("cancelled before the worker was replaced")
+		// The executor owns the cancel request, and this read decides it, as
+		// it decides an account hold. The worker has not changed yet: a cancel
+		// or hold before it stops the swap here, and one after it meets an
+		// accepted swap.
+		if err := swapOptions.lastWord(executor, session.LastProfile, "cancelled before the worker was replaced"); err != nil {
+			return err
 		}
 		if err := owner.BeginRestart(ctx, session.Target, installed); err != nil {
 			return err
@@ -1039,7 +1056,7 @@ func takeSuspendWorkerSwap(executor core.CommandExecutor, label string) (*core.U
 // interruptRunningTurn asks a running turn to stop and waits up to five
 // seconds for it to settle, so the atomic idle lease that follows can be
 // taken. It leases the connection for that and gives it back.
-func interruptRunningTurn(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, executor core.CommandExecutor, purpose workerSwapPurpose) error {
+func interruptRunningTurn(ctx context.Context, admission *core.SessionAdmission, handle *sessionruntime.ManagedSessionHandle, executor core.CommandExecutor, swap workerSwap, profileID string) error {
 	wait, finish := core.CommandExecutorCancellationContext(ctx, executor, "interrupt the running turn")
 	lease, err := handle.LeaseConnection(wait, admission)
 	if err != nil {
@@ -1054,14 +1071,15 @@ func interruptRunningTurn(ctx context.Context, admission *core.SessionAdmission,
 		return err
 	}
 	if snapshot.Operational.Get().Execution == core.RelayExecutionStateRunning {
-		commandID, err := core.NewCommandID(purpose.interruptCommandPrefix())
+		commandID, err := core.NewCommandID(swap.purpose.interruptCommandPrefix())
 		if err != nil {
 			return err
 		}
-		// Submission cannot be undone, so this is the last place cancellation can stop it.
-		if executor.CancellationRequested() {
+		// Submission cannot be undone, so this is the last place a cancel or
+		// an account hold can stop it.
+		if err := swap.lastWord(executor, profileID, "cancelled before the running turn was interrupted"); err != nil {
 			lease.Release()
-			return core.OperationCancelled("cancelled before the running turn was interrupted")
+			return err
 		}
 		if _, err := lease.ConnectionMut().Submit(ctx, commandID, core.RelayCommandCancelTurn{}); err != nil {
 			return err
@@ -1112,16 +1130,19 @@ func RefuseRestartOfState(session *core.SessionRecord) error {
 	return core.RestartRefusal(session.ID, session.State, failedLaunch != nil, session.HasResumeSource(owner))
 }
 
-// Replace the worker in its existing environment and retain its journal.
-func (c *Controller) RestartSessionWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, interrupt bool, onAccepted func(), worker LifecycleWorker) error {
+// Replace the worker in its existing environment and retain its journal. A
+// Restart whose account is held (accountHolds) is refused before it interrupts
+// the turn or replaces the worker; recovery of a recorded Restart passes none.
+func (c *Controller) RestartSessionWorker(ctx context.Context, admission *core.SessionAdmission, sessionID string, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, interrupt bool, onAccepted func(), worker LifecycleWorker, accountHolds AccountHolds) error {
 	_, err := store.RunAdmitted(ctx, admission, sessionID, func(ctx context.Context) (struct{}, error) {
 		if err := RefuseRestartOfState(c.State.Sessions.GetShared(sessionID)); err != nil {
 			return struct{}{}, err
 		}
 		replace := c.replaceSessionWorkerFor(ctx, admission, sessionID, executor, manager, workerSwap{
-			purpose:   workerSwapPurposeRestart,
-			worker:    worker,
-			interrupt: interrupt,
+			purpose:      workerSwapPurposeRestart,
+			worker:       worker,
+			interrupt:    interrupt,
+			accountHolds: accountHolds,
 		}, onAccepted)
 		return struct{}{}, replace(ctx)
 	})

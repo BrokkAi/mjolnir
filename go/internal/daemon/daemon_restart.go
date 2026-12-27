@@ -94,17 +94,10 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			if err := refuseRestartDuringMove(sessionID); err != nil {
 				return nil, err
 			}
-			// The request asked too, but a hold may have been published
-			// while it waited for admission. Ask before the worker stops.
-			if session := loaded.State.Sessions.GetShared(sessionID); session != nil {
-				if err := state.accountHolds().Refusal(session.LastProfile); err != nil {
-					return nil, err
-				}
-			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() {
 				accepted.SendReplace(&async.Result[struct{}]{})
-			}, state.restartWorker(&loaded, sessionID, control, prepared)); err != nil {
+			}, state.restartWorker(&loaded, sessionID, control, prepared), state.accountHolds()); err != nil {
 				return nil, err
 			}
 			if err := state.ReloadController(ctx); err != nil {
@@ -455,7 +448,7 @@ func (r *RuntimeState) restartAdmittedInner(ctx context.Context, sessionAdmissio
 				return nil, err
 			}
 		}
-		if err := loaded.RestartSessionWorker(ctx, sessionAdmission, sessionID, &executor, &r.sessionManager, !intent.Automatic, func() {}, r.restartWorker(&loaded, sessionID, control, prepared)); err != nil {
+		if err := loaded.RestartSessionWorker(ctx, sessionAdmission, sessionID, &executor, &r.sessionManager, !intent.Automatic, func() {}, r.restartWorker(&loaded, sessionID, control, prepared), nil); err != nil {
 			return nil, err
 		}
 		if err := r.releaseRestartIntent(ctx, sessionID, intent.OperationID); err != nil {
