@@ -94,8 +94,11 @@ func (r *RuntimeState) SelectProviderProfile(ctx context.Context, request client
 		host.TargetTemplateID = id
 	}
 	bare := destination != nil && core.IsBareProjectTarget(destination)
-	if !bare && request.MoveSessionID == nil {
-		host.BundleID, host.HasAdditionalMounts = request.BundleID, request.HasAdditionalMounts
+	if request.MoveSessionID == nil {
+		host.NoGithubCredentials = request.NoGithubCredentials
+		if !bare {
+			host.BundleID, host.HasAdditionalMounts = request.BundleID, request.HasAdditionalMounts
+		}
 	}
 	// A Move is decided from the selection preparation seals, by the
 	// functions preparation uses: whether it keeps the session's

@@ -3424,6 +3424,11 @@
         "internal/controller/controller_create_project.go"
       ]
     },
+    "%s is on GitHub, but it could not be saved as a project. Check the daemon log, then use the existing repository.": {
+      "in": [
+        "internal/daemon/server_runtime_api.go"
+      ]
+    },
     "%s is on GitHub, but it could not be saved as a project: %s": {
       "in": [
         "internal/daemon/server_runtime_api.go"
@@ -20021,7 +20026,7 @@
         "internal/setup/doctor_catalog.go"
       ]
     },
-    "The project could not be created: %s": {
+    "The project could not be created. The daemon log has the reason.": {
       "in": [
         "internal/daemon/server_runtime_api.go"
       ]
@@ -20559,6 +20564,11 @@
     "This changes the harness or model service; the transcript handoff is text-only.": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "This checkout is a partial clone without an origin remote, so a managed clone of it cannot get the objects the checkout lacks. Add the repository it was cloned from as its origin remote, or turn the managed worktree off to work in the folder directly": {
+      "in": [
+        "internal/controller/controller_worktree.go"
       ]
     },
     "This client's build is newer; replacing the daemon.": {
@@ -30746,8 +30756,6 @@
         "internal/daemon/daemon_close.go",
         "internal/daemon/daemon_views.go",
         "internal/daemon/server_runtime_api.go",
-        "internal/server/server_api_wait.go",
-        "internal/server/server_handlers.go",
         "internal/server/server_validation.go"
       ]
     },

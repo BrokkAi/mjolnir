@@ -3,9 +3,13 @@
 package checkpoint
 
 import (
+	"maps"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/BrokkAi/mjolnir/go/internal/core"
 )
 
 // A ref name, a remote's name and a fetch refspec need not be UTF-8, and
@@ -55,5 +59,113 @@ func TestSessionDeltaFindsOriginsRefsBesideRefNamesThatAreNotUTF8(t *testing.T) 
 	}
 	if got := bundlePrerequisites(t, exported); !slices.Equal(got, []string{base}) {
 		t.Fatalf("exported bundle requires %q, want %q", got, base)
+	}
+}
+
+// A checkpoint records saved ref names and HEAD's branch as JSON text, which
+// cannot hold a name that is not UTF-8, so capture refuses such a name by
+// name instead of failing on the whole listing. A ref it does not save, such
+// as a remote-tracking ref or a review baseline pin, does not stop it
+// (#3412). Linux only: Windows passes Git its arguments as UTF-16, and macOS
+// refuses such file names.
+func TestCheckpointCaptureRefusesSavedRefNamesThatAreNotUTF8(t *testing.T) {
+	t.Parallel()
+	repository := func(t *testing.T) (string, string) {
+		directory := t.TempDir()
+		origin := filepath.Join(directory, "origin")
+		initializeRepository(t, origin)
+		commitFile(t, origin, "base.txt", []byte("base\n"), "base")
+		source := cloneRepository(t, directory, origin, "source")
+		return source, gitLine(source, "rev-parse", "HEAD")
+	}
+	clone := func(source string, base string) (RepositorySnapshot, error) {
+		return CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
+			ID: "repo", RelativeDestination: "repo", History: GitHistoryModeCloneFrom(base),
+		})
+	}
+	for _, name := range []string{"refs/heads/feat-\xff", "refs/tags/v-\xff", "refs/notes/n-\xff", "refs/mj/m-\xff"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source, base := repository(t)
+			git(source, "update-ref", name, base)
+			_, err := clone(source, base)
+			if err == nil || !strings.Contains(err.Error(), "not UTF-8; rename or delete "+core.RustOsStrDebug(name)) {
+				t.Fatalf("capture error %v", err)
+			}
+		})
+	}
+	// Review refs are saved by every capture, not only a clone's.
+	t.Run("review ref", func(t *testing.T) {
+		t.Parallel()
+		source, _ := repository(t)
+		name := "refs/mj/m-\xff"
+		git(source, "update-ref", name, "HEAD")
+		for _, capture := range []func() (RepositorySnapshot, error){
+			func() (RepositorySnapshot, error) {
+				return CollectGitSnapshot(SystemGit{}, source, &GitCollectionSpec{
+					ID: "repo", RelativeDestination: "repo", History: GitHistoryModeSessionDelta{},
+				})
+			},
+			func() (RepositorySnapshot, error) {
+				return CollectGitMetadataSnapshot(SystemGit{}, source, &GitCollectionSpec{ID: "repo", RelativeDestination: "repo"})
+			},
+		} {
+			if _, err := capture(); err == nil || !strings.Contains(err.Error(), "not UTF-8; rename or delete "+core.RustOsStrDebug(name)) {
+				t.Fatalf("capture error %v", err)
+			}
+		}
+	})
+	t.Run("HEAD", func(t *testing.T) {
+		t.Parallel()
+		source, base := repository(t)
+		git(source, "switch", "-q", "-c", "feat-\xff")
+		_, err := clone(source, base)
+		if err == nil || !strings.Contains(err.Error(), "HEAD names branch "+core.RustOsStrDebug("feat-\xff")) {
+			t.Fatalf("capture error %v", err)
+		}
+	})
+	t.Run("not saved", func(t *testing.T) {
+		t.Parallel()
+		source, base := repository(t)
+		for _, name := range []string{"refs/remotes/other/x-\xff", "refs/mj/worktrees/w-\xff/review-baseline"} {
+			git(source, "update-ref", name, base)
+		}
+		snapshot, err := clone(source, base)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := map[string]string{"refs/heads/main": base}; !maps.Equal(snapshot.Metadata.SavedRefs, want) {
+			t.Fatalf("saved refs %q", snapshot.Metadata.SavedRefs)
+		}
+	})
+}
+
+// A restore lists the destination's worktrees to tell whether another one
+// holds a saved worktree's branch. A worktree there on a branch whose name is
+// not UTF-8, at such a path, with such a lock reason or reached through a
+// symbolic ref, cannot hold a saved branch and must not stop the restore
+// (#3421).
+func TestRestoreIgnoresDestinationWorktreesWithNamesThatAreNotUTF8(t *testing.T) {
+	t.Parallel()
+	temp := t.TempDir()
+	spec, archivePath := checkpointFixture(t, temp)
+	repository := filepath.Join(spec.WorkspaceRoot, "app")
+	gitLine(repository, "worktree", "add", "-q", "-b", "lane", ".mj/lanes/a")
+	checkpointMust(ExportCheckpoint(&spec))(t)
+
+	root := filepath.Join(temp, "restored")
+	checkpointMkdirAll(t, root)
+	gitLine(root, "clone", "-q", repository, "app")
+	restored := filepath.Join(root, "app")
+	other := filepath.Join(temp, "other-\xff")
+	gitLine(restored, "worktree", "add", "-q", "-b", "feat-\xff", other)
+	gitLine(restored, "worktree", "lock", "--reason", "busy \xff", other)
+	gitLine(restored, "symbolic-ref", "refs/heads/alias-\xff", "refs/heads/feat-\xff")
+	checkpointNoError(t, RestoreRepositories(archivePath, root, SystemGit{}))
+	if got := gitLine(filepath.Join(restored, ".mj/lanes/a"), "branch", "--show-current"); got != "lane" {
+		t.Fatalf("lane branch = %q", got)
+	}
+	if got := gitLine(other, "branch", "--show-current"); got != "feat-\xff" {
+		t.Fatalf("other branch = %q", got)
 	}
 }

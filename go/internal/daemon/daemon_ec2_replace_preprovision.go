@@ -36,8 +36,8 @@ func (s *ec2ReplacementService) monitorSpotLoss(ctx context.Context, row core.Ec
 		case <-signals:
 		}
 		verdict, err := controller.ConfirmSpotInterruption(ctx, &old, cloud)
+		s.logProbeError(ctx, row.TargetName, err)
 		if err != nil {
-			s.logError(ctx, row.TargetName, err)
 			continue
 		}
 		if _, ok := verdict.(controller.ConfirmedSpot); !ok {
@@ -48,7 +48,7 @@ func (s *ec2ReplacementService) monitorSpotLoss(ctx context.Context, row core.Ec
 		s.state.markEc2OperationDead(key, row.TargetName, row.OldOperation, "spot interruption confirmed")
 		s.stopImdsWatcherForOperation(row.TargetName, row.OldOperation)
 		_, err = s.state.fenceConfirmedDeadEc2Host(ctx, row, key)
-		s.logError(ctx, row.TargetName, err)
+		s.logProbeError(ctx, row.TargetName, err)
 		return
 	}
 }

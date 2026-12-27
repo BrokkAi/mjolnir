@@ -182,7 +182,7 @@ func TestAManagedWorktreeThatGitCannotReadIsNotClean(t *testing.T) {
 					Branch:                 "mj/unreadable",
 					Target:                 core.ManagedWorktreeTargetLocal{},
 				}
-				requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean))
+				requireNoError(t, createManagedWorktree(core.ProcessExecutor{}, &worktree, nil, primaryCheckoutRequirementClean, nil))
 				store.TestGit(worktree.WorktreeRoot, []string{"-c", "protocol.file.allow=always", "submodule", "update", "--init"})
 				worktree.Target = target
 				for _, path := range test.work {

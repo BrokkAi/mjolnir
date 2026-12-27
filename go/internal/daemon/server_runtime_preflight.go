@@ -135,7 +135,11 @@ func runResumePreflightWithExecutor(config core.Config, state core.StateState, s
 // runs nothing on a target. A non-nil record means Resume restores nothing,
 // so neither the environment nor a recovery copy needs checking. The account
 // hold is the daemon's (accountHolds), which refuses a launch on a held
-// account right after the placement check.
+// account right after the placement check. A failed first launch is then
+// refused when its target's access settings changed since it was recorded,
+// as Retry Launch refuses before it contacts a host
+// (prepareRecoveringCreateHosts); that check reads the published
+// configuration and the record only.
 func (r *RuntimeState) ResumeWithoutRestore(sessionID string, profileID *string, targetID string, projection *wiretypes.RuntimeProjection) (*core.SessionRecord, error) {
 	asked := func(record *core.SessionRecord) client.ResumeSessionRequest {
 		request := autoSuspendedResumeRequest(record)
@@ -159,7 +163,11 @@ func (r *RuntimeState) ResumeWithoutRestore(sessionID string, profileID *string,
 		if err := validateFailedLaunchRequest(asked(failed), failed); err != nil {
 			return failed, err
 		}
-		return failed, r.accountHolds().Refusal(failed.LastProfile)
+		if err := r.accountHolds().Refusal(failed.LastProfile); err != nil {
+			return failed, err
+		}
+		configured := controller.ConfigOnlyController(projection.Metadata.InstalledConfig())
+		return failed, configured.ValidateProvisioningTargetAccess(failed)
 	}
 	if verdict := projection.Verdicts.GetShared(sessionID); verdict != nil && verdict.Resume == wiretypes.SessionOfferMoveEnvironmentRetained {
 		return nil, controller.UnfinishedMoveResumeRefusal()

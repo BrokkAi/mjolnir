@@ -986,6 +986,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		return shouldKeepLostSession(&loaded, sessionID)
 	})
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not check removed host before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
@@ -994,6 +997,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	}
 	attached, err := r.lossAffectedWorkerIsAttached(ctx, sessionID)
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not inspect worker attachment before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
@@ -1036,6 +1042,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 		return ownedClone{}, nil
 	})
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not inspect owned clone before lost-session cleanup", "session_id", sessionID, "error", errorChainText(err))
 		return
 	}
@@ -1048,6 +1057,9 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	}
 	retained, kept, err := r.tearDownStoppedSession(ctx, sessionID, lifecycleKindDestroyStopped, controller.BranchDispositionKeep, controller.CheckoutDispositionKeepWhenDirty, nil, nil)
 	if err != nil {
+		if r.lostDiscardYielded(ctx, sessionID, err) {
+			return
+		}
 		slog.Warn("could not discard the record of a lost session", "session_id", sessionID, "error", errorChainText(err))
 		r.pushNoticef(sessionID, "Session %s was lost, but its record could not be removed: %s", short, errorChainWords(err))
 		return
@@ -1057,6 +1069,24 @@ func (r *RuntimeState) discardLostSession(ctx context.Context, sessionID string)
 	} else {
 		r.pushNoticef(sessionID, "Session %s was lost because its managed target no longer exists; its record was removed.", short)
 	}
+}
+
+// Shutdown and a daemon handoff stop a discard without failing it, so
+// neither is logged above DEBUG or reported. The row stays a tombstone.
+// A handoff refusal queues it again: the background tick holds the queue
+// while the drain lasts and retries it if the drain lapses, and if the
+// handoff closes the gate, the next daemon's startup sweep discards it.
+func (r *RuntimeState) lostDiscardYielded(ctx context.Context, sessionID string, err error) bool {
+	if isUpgradeHandoffRefusal(err) {
+		withOwner(r, func(owner *runtimeStateOwner) struct{} {
+			owner.queueLeafDiscard(sessionID)
+			return struct{}{}
+		})
+	} else if ctx.Err() == nil && !core.IsRuntimeShuttingDown(err) {
+		return false
+	}
+	slog.Debug("lost-session discard yielded to shutdown or daemon handoff", "session_id", sessionID, "error", errorChainText(err))
+	return true
 }
 
 // A pre-upgrade stopped session can have only a checkpoint. Verify
@@ -1436,11 +1466,18 @@ func (r *RuntimeState) ForceDestroySession(ctx context.Context, sessionID string
 	return err
 }
 
-func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string) error {
+// recoverDestruction finishes a destroy an earlier daemon began. startupHold
+// is the startup admission the caller holds, or nil. It is given up once the
+// destroy has registered: the destroy took its own "session destroy" hold
+// before that, and a handoff waits for that hold only up to
+// core.DestroyWaitBound, so a startup hold kept for the rest of the destroy
+// would make the handoff wait for all of it (#3374).
+func (r *RuntimeState) recoverDestruction(ctx context.Context, sessionID string, startupHold *core.UpgradeWork) error {
 	started, err := r.startDestroySession(ctx, sessionID, controller.BranchDispositionKeep, lifecycleKindForceDestroy, destroyRequestRecovery)
 	if err != nil {
 		return err
 	}
+	startupHold.Release()
 	_, err = waitStartedLifecycle(ctx, started)
 	return err
 }
@@ -1690,30 +1727,37 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 					}
 				}
 			}
-			return blocking(ctx, func() (daemonLifecycleResult, error) {
-				loaded, err := controller.ControllerLoad()
-				if err != nil {
-					return nil, err
+			// The teardown runs here, on the lifecycle's own goroutine, under
+			// the destroy admission this lifecycle already holds. A handoff
+			// waits for that admission only up to core.DestroyWaitBound, and
+			// shutdown then joins this goroutine, so the teardown must end
+			// when shutdown interrupts it: its waits that stop only for ctx
+			// (the live sync slot, the relay) stop with the lifecycle's
+			// shutdown as well as its commands (#3374).
+			teardownCtx, stopTeardown := contextEndedBy(ctx, control.shutdown)
+			defer stopTeardown()
+			loaded, err := controller.ControllerLoad()
+			if err != nil {
+				return nil, err
+			}
+			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
+			var outcome controller.DestroyOutcome
+			if kind == lifecycleKindStopSubagent {
+				outcome, err = loaded.StopSubagent(teardownCtx, sessionID, &executor)
+			} else {
+				outcome, err = loaded.ForceDestroySessionWithLoss(teardownCtx, sessionID, &executor, branch, loss)
+			}
+			if err != nil {
+				return nil, err
+			}
+			for _, warning := range outcome.Warnings {
+				if requestedSessionID != sessionID {
+					state.pushPublicNotice(requestedSessionID, warning)
 				}
-				executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
-				var outcome controller.DestroyOutcome
-				if kind == lifecycleKindStopSubagent {
-					outcome, err = loaded.StopSubagent(ctx, sessionID, &executor)
-				} else {
-					outcome, err = loaded.ForceDestroySessionWithLoss(ctx, sessionID, &executor, branch, loss)
-				}
-				if err != nil {
-					return nil, err
-				}
-				for _, warning := range outcome.Warnings {
-					if requestedSessionID != sessionID {
-						state.pushPublicNotice(requestedSessionID, warning)
-					}
-					state.pushPublicNotice(sessionID, warning)
-				}
-				sessionruntime.ReleaseMoveQueueHold(sessionID)
-				return daemonLifecycleResultDone{}, nil
-			})
+				state.pushPublicNotice(sessionID, warning)
+			}
+			sessionruntime.ReleaseMoveQueueHold(sessionID)
+			return daemonLifecycleResultDone{}, nil
 		})
 	if err != nil {
 		accepted.Close()

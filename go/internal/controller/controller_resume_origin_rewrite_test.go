@@ -571,7 +571,7 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			if tc.skipRestore {
 				return
 			}
-			_, err := createManagedCloneWithSnapshot(executor, w.worktree, cloneSeedModeLocalSnapshot{snapshot: &snapshot, git: checkpoint.SystemGit{}})
+			_, err := createManagedCloneWithSnapshot(executor, w.worktree, cloneSeedModeLocalSnapshot{snapshot: &snapshot, git: checkpoint.SystemGit{}}, nil)
 			if tc.wantRestore {
 				requireNoError(t, err)
 				if got := store.TestGit(w.worktree.WorktreeRoot, []string{"rev-parse", "HEAD^"}); got != w.upstream {

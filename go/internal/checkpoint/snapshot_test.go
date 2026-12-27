@@ -1779,6 +1779,154 @@ func itemStash(commit string, message string) UntrackedItem {
 	return core.UntrackedItem{Kind: core.UntrackedItemStash, Checkout: core.DefaultCheckoutKey(), Commit: commit, Message: message}
 }
 
+// snapCommitWithMessage writes a commit of HEAD's tree and parents with
+// message, given on standard input so it reaches Git as bytes on every
+// platform.
+func snapCommitWithMessage(checkout string, message string) string {
+	raw := snapMust(fileGit{}.Run(checkout, &GitCommand{Arguments: []string{"cat-file", "commit", "HEAD"}})).Stdout
+	header, _, _ := bytes.Cut(raw, []byte("\n\n"))
+	object := append(append(slices.Clone(header), "\n\n"...), message...)
+	output := snapMust(fileGit{}.Run(checkout, &GitCommand{Arguments: []string{"hash-object", "-t", "commit", "-w", "--stdin"}, Stdin: object}))
+	return strings.TrimSpace(string(output.Stdout))
+}
+
+// A snapshot records stash messages as JSON text, which cannot hold one that
+// is not UTF-8, so capture refuses such an entry by name, and a launch
+// record leaves it out. Dropping it lets capture go on. A refs/stash that Git
+// does not list has no message of its own and is saved under its commit's
+// subject (#3396).
+func TestCaptureRefusesStashMessagesThatAreNotUTF8(t *testing.T) {
+	t.Parallel()
+	// `git stash` names an entry after HEAD's subject, which an old commit
+	// can hold in Latin-1 with no encoding header.
+	latin1Stash := func(r *snapRepo, text string) string {
+		base := snapGit(r.checkout, "rev-parse", "HEAD")
+		snapGit(r.checkout, "reset", "--soft", snapCommitWithMessage(r.checkout, "caf\xe9 "+text+"\n"))
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte(text+"\n"), 0o644))
+		snapGit(r.checkout, "stash", "push")
+		snapGit(r.checkout, "reset", "--hard", base)
+		return snapGit(r.checkout, "rev-parse", "refs/stash")
+	}
+	t.Run("listed", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("kept\n"), 0o644))
+		snapGit(r.checkout, "stash", "push", "-m", "kept")
+		older := latin1Stash(r, "older")
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("valid\n"), 0o644))
+		snapGit(r.checkout, "stash", "push", "-m", "valid café")
+		newer := latin1Stash(r, "newer")
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
+		for _, refused := range []string{"stash@{0} " + newer, "stash@{2} " + older} {
+			if err == nil || !strings.Contains(err.Error(), refused) {
+				t.Fatalf("capture error %v", err)
+			}
+		}
+		if strings.Contains(err.Error(), "stash@{1}") || strings.Contains(err.Error(), "stash@{3}") {
+			t.Fatalf("capture error names a UTF-8 entry: %v", err)
+		}
+	})
+	// The repair the refusal gives keeps every commit, whatever else the
+	// stash holds: a tip Git does not list, a commit in two entries, and an
+	// entry that names no commit, which Git skips in its selectors.
+	t.Run("repair", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		bad4 := latin1Stash(r, "oldest")
+		snapGit(r.checkout, "update-ref", "-m", "tree", "refs/stash", "HEAD^{tree}")
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("kept\n"), 0o644))
+		kept := snapGit(r.checkout, "stash", "create")
+		snapMustDo(storeStash(fileGit{}, r.checkout, kept, "kept"))
+		bad1 := latin1Stash(r, "repeated")
+		snapMustDo(storeStash(fileGit{}, r.checkout, bad1, "repeated"))
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("unlisted\n"), 0o644))
+		tip := snapGit(r.checkout, "stash", "create")
+		snapGit(r.checkout, "reset", "--hard", "--quiet")
+		snapMustDo(storeStash(fileGit{}, r.checkout, tip, "unlisted"))
+		snapGit(r.checkout, "reflog", "delete", "refs/stash@{0}")
+
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "refused"), anyConsent(), nil)
+		for _, text := range []string{"stash@{1} " + bad1 + " ", "stash@{4} " + bad4 + " ", "`git branch <name> <commit>`", "`git reflog delete --rewrite 'refs/stash@{N}'`"} {
+			if err == nil || !strings.Contains(err.Error(), text) {
+				t.Fatalf("capture error %v does not hold %q", err, text)
+			}
+		}
+		for _, text := range []string{"stash@{0}", "stash@{2}", "stash@{3}"} {
+			if strings.Contains(err.Error(), text) {
+				t.Fatalf("capture error names %s: %v", text, err)
+			}
+		}
+		snapGit(r.checkout, "branch", "keep-oldest", bad4)
+		snapGit(r.checkout, "branch", "keep-repeated", bad1)
+		snapGit(r.checkout, "reflog", "delete", "--rewrite", "refs/stash@{4}")
+		snapGit(r.checkout, "reflog", "delete", "--rewrite", "refs/stash@{1}")
+
+		if got := snapGit(r.checkout, "rev-parse", "refs/stash"); got != tip {
+			t.Fatalf("refs/stash moved to %s", got)
+		}
+		left := snapMust(readStash(fileGit{}, r.checkout))
+		if len(left) != 3 || left[0].Commit != tip || left[1] != (SnapshotStashEntry{Commit: bad1, Message: "repeated"}) ||
+			left[2] != (SnapshotStashEntry{Commit: kept, Message: "kept"}) {
+			t.Fatalf("stash after repair %+v", left)
+		}
+		snapshot := r.capture(CheckoutOwnershipManaged())
+		restored := r.restore(snapshot)
+		if got := snapMust(readStash(fileGit{}, restored)); !reflect.DeepEqual(got, left) {
+			t.Fatalf("restored stash %+v != %+v", got, left)
+		}
+		for branch, commit := range map[string]string{"keep-oldest": bad4, "keep-repeated": bad1} {
+			if got := snapGit(restored, "rev-parse", branch); got != commit {
+				t.Fatalf("restored %s names %s, not %s", branch, got, commit)
+			}
+		}
+	})
+	t.Run("raw launch", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		commit := latin1Stash(r, "before launch")
+		snapMustDo(RecordLaunchIfAbsent(fileGit{}, r.checkout, "session-a"))
+		launch := snapMust(ReadLaunchRecord(fileGit{}, r.checkout, "session-a"))
+		if len(launch.Stash) != 0 {
+			t.Fatalf("launch record holds %+v", launch.Stash)
+		}
+		_, err := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipRaw(launch), filepath.Join(r.temp, "snapshot"), anyConsent(), nil)
+		if err == nil || !strings.Contains(err.Error(), "stash@{0} "+commit) {
+			t.Fatalf("capture error %v", err)
+		}
+	})
+	t.Run("refs/stash without reflog", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		commit := snapCommitWithMessage(r.checkout, "caf\xe9\n")
+		snapGit(r.checkout, "update-ref", "refs/stash", commit)
+		snapshot := r.capture(CheckoutOwnershipManaged())
+		want := []SnapshotStashEntry{{Commit: commit, Message: "caf\uFFFD"}}
+		if !reflect.DeepEqual(snapshot.Metadata.Stash, want) {
+			t.Fatalf("saved stash %+v", snapshot.Metadata.Stash)
+		}
+		if got := snapMust(readStash(fileGit{}, r.restore(snapshot))); !reflect.DeepEqual(got, want) {
+			t.Fatalf("restored stash %+v", got)
+		}
+	})
+	// Git would print a UTF-8 message in the configured log encoding.
+	t.Run("log output encoding", func(t *testing.T) {
+		t.Parallel()
+		r := newSnapRepo(t)
+		snapGit(r.checkout, "config", "i18n.logOutputEncoding", "ISO-8859-1")
+		snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("listed\n"), 0o644))
+		snapGit(r.checkout, "stash", "push", "-m", "café")
+		want := []SnapshotStashEntry{{Commit: snapGit(r.checkout, "rev-parse", "refs/stash"), Message: "On main: café"}}
+		if got := r.capture(CheckoutOwnershipManaged()).Metadata.Stash; !reflect.DeepEqual(got, want) {
+			t.Fatalf("saved stash %+v", got)
+		}
+		snapGit(r.checkout, "reflog", "expire", "--expire=all", "refs/stash")
+		want[0].Message = snapGit(r.checkout, "show", "-s", "--encoding=UTF-8", "--format=%s", want[0].Commit)
+		if got := snapMust(CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(r.temp, "unlisted"), anyConsent(), nil)).Metadata.Stash; !reflect.DeepEqual(got, want) || !strings.Contains(want[0].Message, "café") {
+			t.Fatalf("saved stash %+v", got)
+		}
+	})
+}
+
 // Hard-won: ffd652c27: reflog expiration hid the still-applicable root stash ref.
 func TestExpiredRootStashRefSurvivesWithoutReflogEntries(t *testing.T) {
 	t.Parallel()
@@ -2209,6 +2357,49 @@ func (g stoppedGit) Run(path string, command *GitCommand) (GitOutput, error) {
 		{"GIT_COMMITTER_EMAIL", ""},
 	}, command.Env...)
 	return SystemGit{}.Run(path, &configured)
+}
+
+// A submodule has its own refs/stash, so a refusal that tells the person to
+// repair it names the submodule: run in the workspace, the repair would delete
+// the workspace's stash instead (#3411).
+func TestSubmoduleStashRefusalNamesTheSubmodule(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, checkout string
+		prepare        func(r *snapRepo) string
+	}{
+		{"submodule", "sub", func(r *snapRepo) string { return filepath.Join(r.checkout, "sub") }},
+		{"submodule of a linked worktree", "lane/sub", func(r *snapRepo) string {
+			snapGit(r.checkout, "worktree", "add", "--detach", "lane")
+			lane := filepath.Join(r.checkout, "lane")
+			snapGit(lane, "submodule", "update", "--init")
+			return filepath.Join(lane, "sub")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			// Short, for the Git directories of the submodules on Windows.
+			temp := core.ShortTempDir(t)
+			r := newSnapRepoIn(temp, "sha1")
+			addSubmodule(r, newSnapRepoIn(core.ShortTempDir(t), "sha1"))
+			snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("stashed\n"), 0o644))
+			snapGit(r.checkout, "stash", "push", "-m", "workspace stash")
+			sub := test.prepare(r)
+			tree := snapGit(sub, "rev-parse", "HEAD^{tree}")
+			snapGit(sub, "update-ref", "refs/stash", tree)
+			keep := CheckoutKeepDir(r.checkout)
+			_, preflight := SuspendPreflight(&core.WorkerSuspendPreflightSpec{Repositories: []core.WorkerPreflightRepo{
+				{ID: "project", Path: r.checkout, KeepDir: &keep},
+			}}, fileGit{})
+			_, managed := CaptureWorkspaceSnapshot(fileGit{}, r.checkout, CheckoutOwnershipManaged(), filepath.Join(temp, "managed"), anyConsent(), nil)
+			want := "in checkout " + test.checkout + ", refs/stash names " + tree + ", which is not a commit, and holds no stash; run `git update-ref -d refs/stash`"
+			for name, err := range map[string]error{"suspend preflight": preflight, "managed capture": managed} {
+				if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), temp) {
+					t.Errorf("%s: %v\nwant it to hold %q", name, err, want)
+				}
+			}
+		})
+	}
 }
 
 // A repeated stash entry first moves refs/stash away from the commit. A

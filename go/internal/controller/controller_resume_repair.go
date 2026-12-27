@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -757,7 +758,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	}
 	if noSource {
 		if movedWithoutHistory {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, false, unverified)
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, parentRecoveryCopy{}, false, unverified)
 		}
 		profile, err := c.Config.NamedProfile(record.LastProfile)
 		if err != nil {
@@ -769,7 +770,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, err
 		}
 		if available {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, true, unverified)
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, parentRecoveryCopy{}, true, unverified)
 		}
 		message := withoutCheckpointMessage(c, &record, &backend)
 		refusal, err := c.persistMissingNativeHistory(sessionID, message)
@@ -789,23 +790,24 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	}()
 	var archive verifiedResumeArchive
 	var archivedNativeSessionID string
-	var archivedCanonical *core.CanonicalSessionSnapshot
+	var recovery parentRecoveryCopy
 	switch source := source.(type) {
 	case restoreSourceLegacyArchive:
 		archive, err = verifyResumeCheckpoint(sessionID, &source.value)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
-		archivedCanonical = archive.CanonicalSession
+		recovery = parentRecoveryCopy{archived: archive.CanonicalSession}
 		foreign, err := c.foreignNativeHistory(&record, movedWithoutHistory, archive.Manifest.Session.HarnessKind, archive.Manifest.Session.ProfileID)
 		if err != nil {
 			return core.MaterializedSession{}, err
 		}
 		if foreign {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, archivedCanonical, false, "")
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, recovery, false, "")
 		}
 		archivedNativeSessionID = archive.Manifest.Session.NativeSessionID
 	case restoreSourceMirror:
+		recovery = parentRecoveryCopy{fields: selection.MirrorFields}
 		capturedHarness, capturedProfile, err := source.value.capturedBy(&record)
 		if err != nil {
 			return core.MaterializedSession{}, err
@@ -815,7 +817,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 			return core.MaterializedSession{}, err
 		}
 		if foreign {
-			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, nil, false, "")
+			return c.recoverParentRuntimeFromStore(ctx, sessionID, discardQueue, executor, rebindWorkspaceID, prep, recovery, false, "")
 		}
 		// Building the archive can take long, so it waits until this pass is
 		// the one that repairs. Its identity is known without it.
@@ -947,7 +949,10 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	// The controller's durable queue/frontier may be newer than the copy.
 	// Recover native files from the archive without replaying work already
 	// completed since that archive was captured.
-	canonical, lostWakes, err := currentParentProjection(sessionID, archivedCanonical, spec.QueuePolicy)
+	// The conversation this recovery continues, if the copy holds one. A
+	// restarted wake needs it, and the session loads it below.
+	nativeSessionID, continues := archive.nativeSessionToLoad(true)
+	canonical, lostWakes, err := currentParentProjection(sessionID, recovery, continues, spec.QueuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -1022,12 +1027,10 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 		return core.MaterializedSession{}, fmt.Errorf("read missing parent recovery result: %w", err)
 	}
 	reportLostWakes(executor, sessionID, lostWakes)
-	if c.State.Sessions.Index(sessionID).NativeSessionID == nil {
-		if nativeSessionID, ok := archive.nativeSessionToLoad(true); ok {
-			c.State.Sessions.GetMut(sessionID).NativeSessionID = &nativeSessionID
-			if err := c.persistSessionState(sessionID); err != nil {
-				return core.MaterializedSession{}, err
-			}
+	if c.State.Sessions.Index(sessionID).NativeSessionID == nil && continues {
+		c.State.Sessions.GetMut(sessionID).NativeSessionID = &nativeSessionID
+		if err := c.persistSessionState(sessionID); err != nil {
+			return core.MaterializedSession{}, err
 		}
 	}
 	if err := executor.EndResumableWork("resume recovered parent"); err != nil {
@@ -1876,7 +1879,7 @@ func (c *Controller) recoverMissingCheckout(ctx context.Context, sessionID strin
 					return core.MaterializedSession{}, err
 				}
 			}
-			if _, err := restoreManagedWorktree(executor, sessionID, staged); err != nil {
+			if _, err := restoreManagedWorktree(executor, sessionID, staged, ManagedCheckoutGithubToken(c.Config.Github, sourceToken)); err != nil {
 				return core.MaterializedSession{}, err
 			}
 		} else {
@@ -1983,12 +1986,55 @@ func stagesAtReadyMarker(recovery *checkpoint.CheckoutRecoverySpec) bool {
 		})
 }
 
+// parentRecoveryCopy is what a verified recovery copy gives a parent whose
+// worker is gone: a legacy archive's canonical session, or a mirror's worker
+// fields. The zero value is no copy.
+type parentRecoveryCopy struct {
+	archived *core.CanonicalSessionSnapshot
+	fields   *core.SyncWorkerFields
+}
+
+// wakePrompt is the prompt the copy holds for the queued mailbox wake
+// queuedID, or nil. An entry of the copy matches when it carries the same
+// wake. A restart continuation sends the agent only the recovery note, so it
+// matches only when the recovery continues the copy's native conversation
+// (nativeContinuity) and the copy's entry was already a restart continuation,
+// whose turn that conversation holds. Otherwise the agent would be asked to
+// continue a task it never received.
+func (r parentRecoveryCopy) wakePrompt(queuedID string, nativeContinuity bool) []json.RawMessage {
+	matches := func(savedID string) bool {
+		if core.CarriedCommand(savedID) != core.CarriedCommand(queuedID) {
+			return false
+		}
+		return !core.IsRestartContinuation(queuedID) || (nativeContinuity && core.IsRestartContinuation(savedID))
+	}
+	if r.archived != nil {
+		for _, candidate := range r.archived.QueuedPrompts {
+			if len(candidate.Content) != 0 && matches(candidate.CommandID) {
+				return slices.Clone(candidate.Content)
+			}
+		}
+	}
+	if r.fields != nil {
+		prompts := r.fields.Mailbox.WakePrompts
+		for _, id := range slices.Sorted(maps.Keys(prompts)) {
+			if len(prompts[id]) != 0 && matches(id) {
+				return slices.Clone(prompts[id])
+			}
+		}
+	}
+	return nil
+}
+
 // The parent's queue and frontier, from the daemon's projection when it has
 // one, with the queued mailbox wakes it could not restore. The projection
 // keeps no payload for a queued wake, and the worker that held it is gone:
 // take it from the recovery copy when that holds it, and otherwise leave the
 // wake out. The caller reports those once its restore has succeeded.
-func currentParentProjection(sessionID string, archived *core.CanonicalSessionSnapshot, queuePolicy checkpoint.QueueRestorePolicy) (core.CanonicalSessionSnapshot, []string, error) {
+// nativeContinuity says whether the recovery continues the copy's native
+// conversation.
+func currentParentProjection(sessionID string, recovery parentRecoveryCopy, nativeContinuity bool, queuePolicy checkpoint.QueueRestorePolicy) (core.CanonicalSessionSnapshot, []string, error) {
+	archived := recovery.archived
 	materialized, err := store.LoadMaterializedSession(sessionID)
 	if err != nil {
 		return core.CanonicalSessionSnapshot{}, nil, err
@@ -2013,21 +2059,8 @@ func currentParentProjection(sessionID string, archived *core.CanonicalSessionSn
 			kept = append(kept, queued)
 			continue
 		}
-		// A wake requeued by a worker restart after the copy was taken is its
-		// restart continuation, which carries the same prompt.
-		wake := core.CarriedCommand(queued.CommandID)
-		var saved *core.CanonicalQueuedPrompt
-		if archived != nil {
-			for i := range archived.QueuedPrompts {
-				candidate := &archived.QueuedPrompts[i]
-				if len(candidate.Content) != 0 && core.CarriedCommand(candidate.CommandID) == wake {
-					saved = candidate
-					break
-				}
-			}
-		}
-		if saved != nil {
-			queued.Content = slices.Clone(saved.Content)
+		if prompt := recovery.wakePrompt(queued.CommandID, nativeContinuity); prompt != nil {
+			queued.Content = prompt
 			kept = append(kept, queued)
 			continue
 		}
@@ -2081,7 +2114,7 @@ func reportLostWakes(executor core.CommandExecutor, sessionID string, lost []str
 	executor.NotifyNotice(lostWakesNotice(len(lost), "recovered", "only the stopped worker held their prompts"))
 }
 
-func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker, archived *core.CanonicalSessionSnapshot, nativeContinuity bool, unverified string) (core.MaterializedSession, error) {
+func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionID string, discardQueue bool, executor core.CommandExecutor, rebindWorkspaceID *string, prep LifecycleWorker, recovery parentRecoveryCopy, nativeContinuity bool, unverified string) (core.MaterializedSession, error) {
 	backend, root, err := c.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return core.MaterializedSession{}, err
@@ -2097,7 +2130,7 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if discardQueue {
 		queuePolicy = checkpoint.QueueRestorePolicyDiscard
 	}
-	canonical, lostWakes, err := currentParentProjection(sessionID, archived, queuePolicy)
+	canonical, lostWakes, err := currentParentProjection(sessionID, recovery, nativeContinuity, queuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}

@@ -984,6 +984,82 @@ func TestDiscardingALostSessionRemovesItsRecordButKeepsADirtyCheckout(t *testing
 	}
 }
 
+// A handoff drain refuses the destroy that discards a lost session. That
+// refusal is expected: the record stays, nothing above DEBUG is logged and
+// no notice goes out, and a drain that lapses without a handoff leaves the
+// discard queued for the next background tick. A real failure is still
+// logged as a WARN and reported.
+func TestDiscardingALostSessionYieldsToAHandoffDrain(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	const child = "MJ_TEST_DISCARD_LOST_DRAIN_CHILD"
+	if _, isChild := os.LookupEnv(child); !isChild {
+		runIsolatedChild(t, targets.NewIsolatedTest(targets.TestName(daemonTestsModule, t.Name())).
+			Env(child, "1").
+			IsolatedStore(t.TempDir()))
+		return
+	}
+	installIsolatedWriter(t)
+	repository := controller.CommittedRepository(t)
+	drainedID := "0123456789abcdef0123456789abcdef"
+	brokenID := "fedcba9876543210fedcba9876543210"
+	for _, sessionID := range []string{drainedID, brokenID} {
+		session := controller.ManagedWorktreeSession(repository, sessionID)
+		session.State = core.SessionStateLost
+		session.Checkpoint = nil
+		resumeSaveSession(t, &session)
+	}
+	state, _ := resumeStoreRuntimeWithManager(t, drainedID, brokenID)
+	logs := captureLifecycleLogs(t)
+	failed := func(sessionID string) (bool, bool) {
+		warned := slices.ContainsFunc(strings.Split(logs.String(), "\n"), func(line string) bool {
+			return strings.Contains(line, "level=WARN") && strings.Contains(line, sessionID)
+		})
+		noticed := slices.ContainsFunc(resumeNoticeTexts(state), func(notice string) bool {
+			return strings.HasPrefix(notice, "Session "+core.ShortID(sessionID)+" was lost, but its record could not be removed")
+		})
+		return warned, noticed
+	}
+
+	gate := core.UpgradeGate()
+	gate.BeginDraining()
+	state.discardLostSession(t.Context(), drainedID)
+	if warned, noticed := failed(drainedID); warned || noticed {
+		t.Fatalf("a handoff drain is not a failure: WARN %t, notice %t\nlogs:\n%s\nnotices: %v", warned, noticed, logs.String(), resumeNoticeTexts(state))
+	}
+	if record := resumeDurableRecord(t, drainedID); record == nil || record.State != core.SessionStateLost {
+		t.Fatalf("the drain must leave the lost record for later: %+v", record)
+	}
+	discard := func() {
+		t.Helper()
+		tasks := async.NewJoinSet[struct{}]()
+		state.refreshBackgroundPolicies(t.Context(), tasks)
+		for result, ok := tasks.JoinNext(t.Context()); ok; result, ok = tasks.JoinNext(t.Context()) {
+			resumeMust(t, result.Err)
+		}
+	}
+	yields := func() int { return strings.Count(logs.String(), "lost-session discard yielded") }
+	yielded := yields()
+	discard()
+	if resumeDurableRecord(t, drainedID) == nil || yields() != yielded {
+		t.Fatalf("a background tick during the drain must not retry the discard:\n%s", logs.String())
+	}
+	gate.ExpireDrainForTest()
+	discard()
+	if resumeDurableRecord(t, drainedID) != nil {
+		t.Fatalf("the first tick after a lapsed drain must discard the lost record:\n%s", logs.String())
+	}
+	if warned, noticed := failed(drainedID); warned || noticed {
+		t.Fatalf("the retried discard succeeded: WARN %t, notice %t\nlogs:\n%s", warned, noticed, logs.String())
+	}
+
+	// A checkout git cannot read makes the teardown fail for real.
+	resumeMust(t, os.WriteFile(filepath.Join(repository, ".mj/worktrees", brokenID, ".git"), []byte("gitdir: /nonexistent\n"), 0o666))
+	state.discardLostSession(t.Context(), brokenID)
+	if warned, noticed := failed(brokenID); !warned || !noticed {
+		t.Fatalf("a real failure is still reported: WARN %t, notice %t\nlogs:\n%s\nnotices: %v", warned, noticed, logs.String(), resumeNoticeTexts(state))
+	}
+}
+
 func stoppedArchiveClone(id, workspaceID, source string) core.SessionRecord {
 	session := runtimeTestSession(id, workspaceID, core.SessionStateStopped)
 	session.UpdatedAt = "2000-01-01T00:00:00Z"
@@ -1679,7 +1755,7 @@ func TestRetiredHarnessRequiresExplicitDestroy(t *testing.T) {
 		t.Fatal("a retired session is not in the retired set")
 	}
 
-	resumeMust(t, state.recoverDestruction(ctx, session.ID))
+	resumeMust(t, state.recoverDestruction(ctx, session.ID, nil))
 	retained, err := store.LoadRetiredHarnessSession(session.ID)
 	resumeMust(t, err)
 	if retained == nil || retained.OwnedEnvironment == nil {
@@ -1730,7 +1806,7 @@ func TestRetiredHarnessChildIsDestroyedDuringParentDestructionRecovery(t *testin
 	}
 
 	state := testRuntimeStateLoadingTheStore(t)
-	resumeMust(t, state.recoverDestruction(t.Context(), parent.ID))
+	resumeMust(t, state.recoverDestruction(t.Context(), parent.ID, nil))
 
 	if resumeDurableRecord(t, parent.ID) != nil {
 		t.Fatal("recovery left the parent")

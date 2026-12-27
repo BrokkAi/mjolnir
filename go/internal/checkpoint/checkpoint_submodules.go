@@ -367,10 +367,11 @@ func (s *repositoryStops) refusal(checkout string, paths []string, comparison []
 // nothing, and Git's failure stands (#3292). Git reads the submodule's
 // ignore setting and .gitmodules before it starts nested there, so the
 // limited comparison must also show, in its trace (failedInSubmodule), that
-// it stopped because nested failed. A submodule whose metadata Git cannot
-// read is not asked: any stop of its limited comparison is taken as its,
-// even one at its ignore setting when Git refuses only metadata that the
-// status it would start there reads, such as the index (#3394).
+// it stopped because nested failed. Git also reads them before most of the
+// metadata of a submodule it cannot read, such as its Git directory, HEAD
+// and index, and leaving the gitlink out of the rest leaves them out too, so
+// Git must also compare each such gitlink that stopped without its
+// submodule (gitlinkSettingsAccepted, #3394).
 func (s *repositoryStops) at(checkout string, paths []string, comparison []string) (*unreadableCheckoutError, error) {
 	if s.nested != nil {
 		canonical, err := core.Canonicalize(checkout)
@@ -441,7 +442,7 @@ func (s *repositoryStops) at(checkout string, paths []string, comparison []strin
 		return nil, nil
 	}
 	var unreadable *unreadableCheckoutError
-	var excluded []string
+	var excluded, unreadableLinks []string
 	for _, found := range candidates {
 		path := found.path
 		var trace [][2]string
@@ -470,6 +471,8 @@ func (s *repositoryStops) at(checkout string, paths []string, comparison []strin
 			}
 		case problem == nil:
 			problem = &unreadableCheckoutError{Checkout: checkout, Folders: []string{path}, Problems: scanWarning(output.Stderr)}
+		default:
+			unreadableLinks = append(unreadableLinks, path)
 		}
 		if unreadable, err = unreadableTogether(checkout, unreadable, problem); err != nil {
 			return nil, nil
@@ -478,6 +481,11 @@ func (s *repositoryStops) at(checkout string, paths []string, comparison []strin
 	}
 	if unreadable == nil {
 		return nil, nil
+	}
+	if len(unreadableLinks) != 0 {
+		if accepted, err := s.gitlinkSettingsAccepted(checkout, unreadableLinks, comparison); err != nil || !accepted {
+			return nil, err
+		}
 	}
 	selection := []string{":/"}
 	if len(paths) != 0 {
@@ -492,6 +500,25 @@ func (s *repositoryStops) at(checkout string, paths []string, comparison []strin
 		return nil, err
 	}
 	return unreadable, nil
+}
+
+// gitlinkSettingsAccepted is whether Git, in checkout, accepts what it reads
+// there for each of links before it reads the submodule: the ignore setting
+// and .gitmodules. A cached comparison with the empty tree reads them as
+// comparison does, under comparison's own --ignore-submodules, and reads
+// nothing of the submodule, even for a conflicted gitlink. err is a command
+// that could not run.
+func (s *repositoryStops) gitlinkSettingsAccepted(checkout string, links []string, comparison []string) (bool, error) {
+	empty, err := EmptyTreeID(s.runner, checkout)
+	if err != nil {
+		return false, nil
+	}
+	ignore := slices.DeleteFunc(slices.Clone(comparison), func(argument string) bool {
+		return !strings.HasPrefix(argument, "--ignore-submodules")
+	})
+	arguments := slices.Concat([]string{"--literal-pathspecs", "diff-index", "--cached", "--name-only", "-z"}, ignore, []string{empty, "--"}, links)
+	output, err := s.runner.Run(checkout, &GitCommand{Arguments: arguments, Env: s.env, ReadOnly: s.readOnly})
+	return err == nil && output.Status == 0, err
 }
 
 // failedInSubmodule is whether stderr, of a status run with
@@ -987,7 +1014,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			// branch with no commit too; the refusal names that one as well.
 			inspection.unborn = append(inspection.unborn, named)
 			if err := inspectSnapshotCheckout(runner, directory, named, nil, managed, inspection); err != nil {
-				return err
+				return inNestedCheckout(path, err)
 			}
 			continue
 		}
@@ -1002,14 +1029,14 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 		if managed {
 			hidden, err := HiddenTrackedPaths(runner, directory)
 			if err != nil {
-				return err
+				return inNestedCheckout(path, err)
 			}
 			for _, file := range hidden {
 				inspection.hiddenTrackedEdits = append(inspection.hiddenTrackedEdits, gitJoin(named, file))
 			}
 			intent, err := intentToAddPaths(runner, directory)
 			if err != nil {
-				return err
+				return inNestedCheckout(path, err)
 			}
 			for _, file := range intent {
 				inspection.intentToAdd = append(inspection.intentToAdd, [2]string{named, file})
@@ -1027,7 +1054,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			tips = append(tips, head)
 			delta, stale, err := submoduleSelectionHasDelta(runner, directory, tips)
 			if err != nil {
-				return err
+				return inNestedCheckout(path, err)
 			}
 			inspection.remoteRefsStale = inspection.remoteRefsStale || stale
 			if dirty || delta {
@@ -1035,7 +1062,7 @@ func inspectSnapshotCheckout(runner GitCommandRunner, checkout string, prefix st
 			}
 		}
 		if err := inspectSnapshotCheckout(runner, directory, named, nil, managed, inspection); err != nil {
-			return err
+			return inNestedCheckout(path, err)
 		}
 	}
 	return nil

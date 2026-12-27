@@ -91,12 +91,13 @@ func plainDirectoryCheckoutRefusal(create *bool, branch *string, base *string, r
 
 // The persisted checkout intent; materialization may run alongside worker setup.
 type preparedManagedCheckout struct {
-	worktree core.ManagedWorktree
-	upstream *string
+	worktree    core.ManagedWorktree
+	upstream    *string
+	githubToken core.GithubTokenSource
 }
 
 func (p *preparedManagedCheckout) Execute(executor core.CommandExecutor) error {
-	return createManagedWorktree(executor, &p.worktree, p.upstream, primaryCheckoutRequirementClean)
+	return createManagedWorktree(executor, &p.worktree, p.upstream, primaryCheckoutRequirementClean, p.githubToken)
 }
 
 // Keep recovery data when neither the checkout nor its retained branch
@@ -648,7 +649,7 @@ func (c *Controller) planManagedRawWorktree(sessionID string, executor core.Comm
 	if err := c.persistSessionState(sessionID); err != nil {
 		return preparedManagedCheckout{}, false, err
 	}
-	return preparedManagedCheckout{worktree: managed, upstream: inspection.upstream}, true, nil
+	return preparedManagedCheckout{worktree: managed, upstream: inspection.upstream, githubToken: githubToken}, true, nil
 }
 
 // A directory alone is not a checkout: it may have been recreated empty, or
@@ -814,6 +815,7 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 				executor,
 				target,
 				repository,
+				"",
 				originURL,
 				githubToken,
 				[]string{"ls-remote", "origin", "refs/heads/" + branch},
@@ -839,6 +841,7 @@ func managedCloneStartingBranch(executor core.CommandExecutor, target core.Manag
 			executor,
 			target,
 			repository,
+			"",
 			originURL,
 			githubToken,
 			[]string{"ls-remote", "--symref", "origin", "HEAD"},
@@ -1012,6 +1015,7 @@ func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorkt
 		executor,
 		target,
 		repository,
+		"",
 		originURL,
 		githubToken,
 		[]string{"fetch", "--no-write-fetch-head", "--no-tags", "--no-recurse-submodules", "origin"},
@@ -1025,9 +1029,11 @@ func refreshSourceOrigin(executor core.CommandExecutor, target core.ManagedWorkt
 
 // Try the configured transport first. Only GitHub HTTPS requests, including
 // the retry after a failed SSH command, can use the session token, so only
-// they look it up (#3021).
-func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, originURL string, githubToken core.GithubTokenSource, args []string, purpose string) (string, error) {
-	commandFor := func(args []string, purpose string, githubHTTPS bool) (core.CommandSpec, error) {
+// they look it up (#3021). destination, when not empty, is the only path the
+// command writes (targets.WritesPathOnManagedTarget); a command that writes
+// the user's repository, whose Git directory can be anywhere, gives none.
+func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExecutor, target core.ManagedWorktreeTarget, repository string, destination string, originURL string, githubToken core.GithubTokenSource, args []string, purpose string) (string, error) {
+	build := func(args []string, purpose string, githubHTTPS bool) (core.CommandSpec, error) {
 		if githubHTTPS {
 			token, err := githubToken()
 			if err != nil {
@@ -1039,6 +1045,13 @@ func originNetworkGitStdout(class core.SshTrafficClass, executor core.CommandExe
 			}
 		}
 		return managedNetworkGitCommand(executor, class, target, repository, args, purpose)
+	}
+	commandFor := func(args []string, purpose string, githubHTTPS bool) (core.CommandSpec, error) {
+		built, err := build(args, purpose, githubHTTPS)
+		if err != nil || destination == "" {
+			return built, err
+		}
+		return targets.WritesPathOnManagedTarget(built, target, destination), nil
 	}
 	command, err := commandFor(args, purpose, core.IsGithubHTTPSURL(originURL))
 	if err != nil {
@@ -1732,6 +1745,9 @@ func rawConversionProject(session *core.SessionRecord, checkout core.Checkout, c
 	return project, err
 }
 
+// rawWorkingDirectoryGone refuses a raw session whose own checkout is gone.
+const rawWorkingDirectoryGone = "This session's working directory is missing or is no longer a Git repository. Restore it"
+
 // rawCheckoutRepository is the canonical repository behind a raw checkout:
 // the source repository of a managed checkout, or the repository of an
 // attached or borrowed directory. A repository that is missing, or a
@@ -1751,7 +1767,7 @@ func rawCheckoutRepository(checkout core.Checkout) (string, error) {
 			return "", errors.New("a raw session has no project directory")
 		}
 		path = directory
-		missing = core.RefusalPreconditionf("This session's working directory is missing or is no longer a Git repository. Restore it")
+		missing = core.RefusalPreconditionf(rawWorkingDirectoryGone)
 	default:
 		return "", nil
 	}
@@ -1810,6 +1826,27 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 		repository, err := rawCheckoutRepository(checkout)
 		if err != nil {
 			return rawToWorkspaceConversion{}, err
+		}
+		// Git run in a folder that has replaced the checkout answers for the
+		// source repository around it (#3369). A missing checkout still
+		// plans: Resume of an older session plans after its checkout was
+		// retired, and Move refuses a missing one before planning. A recovery
+		// copy without Git reads nothing from the checkout.
+		if !historyOnly {
+			exists, err := managedWorktreeCheckoutExists(executor, worktree)
+			if err != nil {
+				return rawToWorkspaceConversion{}, err
+			}
+			if exists {
+				holdsGit, err := holdsOwnGitCheckout(executor, worktree.Target, worktree.WorktreeRoot)
+				if err != nil {
+					return rawToWorkspaceConversion{}, err
+				}
+				if !holdsGit {
+					return rawToWorkspaceConversion{}, core.RefusalPreconditionf(rawWorkingDirectoryGone).
+						Wrap(fmt.Errorf("managed checkout %s is not the top level of its own Git working tree", worktree.WorktreeRoot))
+				}
+			}
 		}
 		checkoutPath = worktree.WorktreeRoot
 		sourceRepository = repository
@@ -3173,12 +3210,14 @@ const (
 	primaryCheckoutRequirementAny
 )
 
-func createManagedWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree, upstream *string, requirement primaryCheckoutRequirement) error {
+// githubToken authenticates the fetch from origin a managed clone may need
+// (seedCloneFromOrigin); nil gives none.
+func createManagedWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree, upstream *string, requirement primaryCheckoutRequirement, githubToken core.GithubTokenSource) error {
 	if err := ensureManagedWorktreeExcluded(executor, worktree.Target, worktree.SourceRepository, worktree.Kind); err != nil {
 		return err
 	}
 	if worktree.Kind == core.ManagedCheckoutKindClone {
-		return createManagedClone(executor, worktree)
+		return createManagedClone(executor, worktree, githubToken)
 	}
 	if requirement == primaryCheckoutRequirementClean {
 		status, err := managedGitStdout(
@@ -3251,6 +3290,8 @@ type cloneSeedModeLocalSnapshot struct {
 type cloneSeedModeRemoteSnapshot struct {
 	objectFormat string
 	originURL    *string
+	// prerequisites are the snapshot's commits that its pack omits.
+	prerequisites []string
 }
 
 func (cloneSeedModeFreshBranch) isCloneSeedMode()    {}
@@ -3285,6 +3326,19 @@ func cloneSeedModeSnapshotOriginURL(self cloneSeedMode) (string, bool) {
 	case cloneSeedModeFreshBranch, cloneSeedModeFreshHead:
 	}
 	return "", false
+}
+
+// cloneSeedModeSnapshotPrerequisites are the commits a snapshot's pack omits,
+// which the restore needs the clone to hold.
+func cloneSeedModeSnapshotPrerequisites(self cloneSeedMode) []string {
+	switch mode := self.(type) {
+	case cloneSeedModeLocalSnapshot:
+		return mode.snapshot.Metadata.Prerequisites
+	case cloneSeedModeRemoteSnapshot:
+		return mode.prerequisites
+	case cloneSeedModeFreshBranch, cloneSeedModeFreshHead:
+	}
+	return nil
 }
 
 // Rust: `CloneSeedMode::local_snapshot`.
@@ -3391,12 +3445,14 @@ func resolvedOriginURL(worktreeRoot string, origin string) (string, error) {
 	return resolved.URL(), nil
 }
 
-func createManagedClone(executor core.CommandExecutor, checkout *core.ManagedWorktree) error {
-	_, err := createManagedCloneWithSnapshot(executor, checkout, cloneSeedModeFreshBranch{})
+func createManagedClone(executor core.CommandExecutor, checkout *core.ManagedWorktree, githubToken core.GithubTokenSource) error {
+	_, err := createManagedCloneWithSnapshot(executor, checkout, cloneSeedModeFreshBranch{}, githubToken)
 	return err
 }
 
-func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *core.ManagedWorktree, mode cloneSeedMode) ([]string, error) {
+// githubToken authenticates the fetch from origin that the clone of a shallow
+// or partial checkout needs (seedCloneFromOrigin); nil gives none.
+func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *core.ManagedWorktree, mode cloneSeedMode, githubToken core.GithubTokenSource) ([]string, error) {
 	parent, ok := core.HostPathParent(checkout.WorktreeRoot)
 	if !ok {
 		return nil, errors.New("managed clone has no parent")
@@ -3427,71 +3483,75 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 			return nil, err
 		}
 	}
+	var originURL, objectFormat string
+	var hasOrigin, fromOrigin bool
+	var recorded checkpoint.RecordedOrigin
+	if seedFromSource {
+		if originURL, hasOrigin, err = configuredOriginURL(executor, checkout.Target, checkout.SourceRepository); err != nil {
+			return nil, err
+		}
+		var shallow, partial bool
+		if shallow, partial, objectFormat, err = sourceHistoryIsIncomplete(executor, checkout.Target, checkout.SourceRepository); err != nil {
+			return nil, err
+		}
+		if origin, ok := cloneSeedModeSnapshotOriginURL(mode); ok {
+			if recorded, err = checkpoint.ResolveRecordedOrigin(origin, checkout.WorktreeRoot); err != nil {
+				return nil, err
+			}
+		}
+		if partial && !hasOrigin && recorded == nil {
+			// The words reach every reader of the session; the path stays in
+			// the cause.
+			return nil, core.RefusalPreconditionf("This checkout is a partial clone without an origin remote, so a managed clone of it cannot get the objects the checkout lacks. Add the repository it was cloned from as its origin remote, or turn the managed worktree off to work in the folder directly").Wrap(fmt.Errorf("partial clone at %s has no origin remote", checkout.SourceRepository))
+		}
+		// The rest of an incomplete checkout's history comes only from an
+		// origin (#3393): a snapshot's clone takes it from the origin the
+		// snapshot recorded, which the restore gives the clone, whatever the
+		// checkout's own is now. A snapshot with a history cutoff records
+		// none and must not get later history (core.HistoryCutoff), so its
+		// clone, like one without any origin, is as shallow as the checkout.
+		if _, snapshot := cloneSeedModeSnapshotObjectFormat(mode); snapshot {
+			fromOrigin = (shallow || partial) && recorded != nil
+		} else {
+			fromOrigin = (shallow || partial) && hasOrigin
+		}
+	}
 	create := func() ([]string, error) {
 		if seedFromSource {
-			clone := targets.ManagedTargetCommand(
-				core.SshTrafficClassBulk,
-				checkout.Target,
-				"git",
-				[]string{
-					"clone",
-					// `--local` is intentionally omitted: Git already
-					// hardlinks local objects by default and falls back to
-					// copying on EXDEV, while an explicit `--local` makes
-					// the EXDEV link attempt fatal for cross-device linked
-					// worktrees.
-					"--dissociate",
-					"--no-checkout",
-					"--",
-					checkout.SourceRepository,
-					staging,
-				},
-			).WithPurpose("seed independent managed clone")
-			clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
-			if _, err := targets.ExecuteChecked(executor, clone); err != nil {
-				return nil, err
+			// The commit a fresh branch starts from. A clone seeded from
+			// the checkout holds the checkout's HEAD; one seeded from origin
+			// takes it from the checkout by its ID.
+			var start string
+			_, freshHead := mode.(cloneSeedModeFreshHead)
+			switch {
+			case freshHead && fromOrigin:
+				head, err := managedGitStdout(executor, checkout.Target, checkout.SourceRepository, []string{"rev-parse", "--verify", "HEAD^{commit}"}, "resolve source checkout HEAD")
+				if err != nil {
+					return nil, err
+				}
+				start = head
+			case freshHead:
+				start = "HEAD"
+			case cloneSeedModeIsFreshBranch(mode):
+				if checkout.BaseCommit == nil {
+					return nil, errors.New("managed clone has no launch commit")
+				}
+				start = *checkout.BaseCommit
 			}
-			originURL, hasOrigin, err := configuredOriginURL(executor, checkout.Target, checkout.SourceRepository)
-			if err != nil {
-				return nil, err
-			}
-			removeOrigin := managedGitCommand(
-				core.SshTrafficClassControl,
-				checkout.Target,
-				staging,
-				[]string{"remote", "remove", "origin"},
-				"discard local seed as clone remote",
-			)
-			if _, err := targets.ExecuteChecked(executor, removeOrigin); err != nil {
-				return nil, err
-			}
-			if hasOrigin {
-				// One URL: restore compares a seed's single origin with
-				// the saved one (#2810).
-				if err := writeCloneOrigin(executor, checkout, staging, originURL); err != nil {
+			if fromOrigin {
+				if err := seedCloneFromOrigin(executor, checkout, staging, objectFormat, hasOrigin, originURL, recorded, start, cloneSeedModeSnapshotPrerequisites(mode), githubToken); err != nil {
+					return nil, err
+				}
+			} else {
+				lent := start
+				if freshHead {
+					lent = ""
+				}
+				if err := seedCloneFromCheckout(executor, checkout, staging, hasOrigin, originURL, lent); err != nil {
 					return nil, err
 				}
 			}
-			var start string
-			if _, freshHead := mode.(cloneSeedModeFreshHead); cloneSeedModeIsFreshBranch(mode) && !freshHead && checkout.BaseCommit != nil {
-				start = *checkout.BaseCommit
-			}
-			if err := seedCloneFromSource(executor, checkout, staging, hasOrigin, start); err != nil {
-				return nil, err
-			}
-			if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
-				return nil, err
-			}
 			if cloneSeedModeIsFreshBranch(mode) {
-				var start string
-				if _, freshHead := mode.(cloneSeedModeFreshHead); freshHead {
-					start = "HEAD"
-				} else {
-					if checkout.BaseCommit == nil {
-						return nil, errors.New("managed clone has no launch commit")
-					}
-					start = *checkout.BaseCommit
-				}
 				switchBranch := managedGitCommand(
 					core.SshTrafficClassControl,
 					checkout.Target,
@@ -3597,6 +3657,301 @@ func createManagedCloneWithSnapshot(executor core.CommandExecutor, checkout *cor
 		return nil, createErr
 	}
 	return notices, nil
+}
+
+// seedCloneFromCheckout makes staging a copy of the checkout's repository,
+// with the checkout's origin, its cached origin branches and its local
+// preferences, and the commit start when given (seedCloneFromSource).
+func seedCloneFromCheckout(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, hasOrigin bool, originURL string, start string) error {
+	clone := targets.ManagedTargetCommand(
+		core.SshTrafficClassBulk,
+		checkout.Target,
+		"git",
+		[]string{
+			"clone",
+			// `--local` is intentionally omitted: Git already hardlinks
+			// local objects by default and falls back to copying on EXDEV,
+			// while an explicit `--local` makes the EXDEV link attempt fatal
+			// for cross-device linked worktrees.
+			"--dissociate",
+			"--no-checkout",
+			"--",
+			checkout.SourceRepository,
+			staging,
+		},
+	).WithPurpose("seed independent managed clone")
+	clone = targets.WritesPathOnManagedTarget(clone, checkout.Target, staging)
+	if _, err := targets.ExecuteChecked(executor, clone); err != nil {
+		return err
+	}
+	removeOrigin := managedGitCommand(
+		core.SshTrafficClassControl,
+		checkout.Target,
+		staging,
+		[]string{"remote", "remove", "origin"},
+		"discard local seed as clone remote",
+	)
+	if _, err := targets.ExecuteChecked(executor, removeOrigin); err != nil {
+		return err
+	}
+	if hasOrigin {
+		// One URL: restore compares a seed's single origin with the saved
+		// one (#2810).
+		if err := writeCloneOrigin(executor, checkout, staging, originURL); err != nil {
+			return err
+		}
+	}
+	if err := seedCloneFromSource(executor, checkout, staging, hasOrigin, start); err != nil {
+		return err
+	}
+	return copyCloneLocalGitPreferences(executor, checkout, staging)
+}
+
+// seedCloneFromOrigin makes staging the clone of a shallow or partial
+// checkout (#3335). A copy of the checkout's object store would lack the
+// history and objects the checkout lacks, and fetching from the checkout
+// what it does not hold fails, so staging starts empty, with the checkout's
+// origin and local preferences, and takes origin's branches and tags from
+// origin. For a snapshot that recorded an origin, that origin replaces a
+// different one of the checkout's first (recorded); a checkout without
+// origin (hasOrigin false) gives the clone only the recorded one. The
+// checkout lends start, when given, and the snapshot's
+// prerequisites that origin lacks and the checkout holds, which can be its
+// own: fetched after origin, they bring only what origin lacks, which the
+// checkout holds because it made it. The clone fails when neither held all
+// of their history. The checkout's own tags are not copied (#3392).
+//
+// The checkout's cached origin branches are not copied: origin's own replace
+// them. The preferences apply to the fetch from the checkout too, which asks
+// for commits by their IDs, so a rule that redirects it still returns those
+// commits or fails.
+func seedCloneFromOrigin(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, objectFormat string, hasOrigin bool, originURL string, recorded checkpoint.RecordedOrigin, start string, prerequisites []string, githubToken core.GithubTokenSource) error {
+	if githubToken == nil {
+		githubToken = core.FixedGithubToken(nil)
+	}
+	initialize := targets.ManagedTargetCommand(
+		core.SshTrafficClassControl,
+		checkout.Target,
+		"git",
+		[]string{"init", "--quiet", "--object-format=" + objectFormat, "--", staging},
+	).WithPurpose("create managed clone of a shallow or partial checkout")
+	initialize = targets.WritesPathOnManagedTarget(initialize, checkout.Target, staging)
+	if _, err := targets.ExecuteChecked(executor, initialize); err != nil {
+		return err
+	}
+	// Without an origin of the checkout's, the clone has only the one the
+	// snapshot recorded: the checkout's leftover push URLs are not its.
+	replaced := !hasOrigin
+	if hasOrigin {
+		if err := writeCloneOrigin(executor, checkout, staging, originURL); err != nil {
+			return err
+		}
+	} else if err := appendCloneGitConfig(executor, checkout.Target, staging, []gitConfigEntry{
+		{key: "remote.origin.url", value: recorded.URL()},
+		{key: "remote.origin.fetch", value: "+refs/heads/*:refs/remotes/origin/*"},
+	}); err != nil {
+		return err
+	}
+	if err := copyCloneLocalGitPreferences(executor, checkout, staging); err != nil {
+		return err
+	}
+	// A snapshot's clone fetches the origin the snapshot recorded, which the
+	// restore would give it anyway, rather than the checkout's current one.
+	if hasOrigin && recorded != nil {
+		var err error
+		if replaced, err = checkpoint.SettleRecordedOrigin(managedTargetGit{executor: executor, target: checkout.Target}, staging, recorded); err != nil {
+			return err
+		}
+	}
+	// The URL Git fetches from under the copied rules, which decides
+	// whether the session's GitHub token applies.
+	fetchURL, err := managedGitStdout(executor, checkout.Target, staging, []string{"remote", "get-url", "origin"}, "inspect managed clone origin")
+	if err != nil {
+		return err
+	}
+	if _, err := originNetworkGitStdout(
+		core.SshTrafficClassBulk,
+		executor,
+		checkout.Target,
+		staging,
+		staging,
+		fetchURL,
+		githubToken,
+		// As a clone would, every tag, including one no branch reaches.
+		[]string{"fetch", "--no-write-fetch-head", "--no-recurse-submodules", "--tags", "origin"},
+		"fetch managed clone history from origin",
+	); err != nil {
+		return fmt.Errorf("the checkout at %s is a shallow or partial clone, so its managed clone takes the history and objects it lacks from origin, and fetching origin failed: %w", checkout.SourceRepository, err)
+	}
+	// The checkout's cached origin/HEAD names its own origin's default
+	// branch, not a replacement's.
+	cached := sourceOriginBranches{}
+	if !replaced {
+		if cached, err = readSourceOriginBranches(executor, checkout.Target, checkout.SourceRepository); err != nil {
+			return err
+		}
+	}
+	if cached.head != "" {
+		present := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging,
+			[]string{"show-ref", "--verify", "--quiet", "refs/remotes/origin/" + cached.head}, "find cached origin HEAD in managed clone")
+		output, err := executor.Execute(&present)
+		if err != nil {
+			return err
+		}
+		if output.Status == 0 {
+			if err := preserveCachedOriginHead(executor, checkout, staging, cached.head); err != nil {
+				return err
+			}
+		}
+	}
+	// The commits the clone needs that origin's refs did not bring. The
+	// start is the session's and must come from the checkout. A snapshot
+	// prerequisite the checkout lacks is left to the restore, which asks
+	// origin for it (checkpoint.fetchPrerequisites).
+	var wanted []string
+	for _, id := range append([]string{start}, prerequisites...) {
+		if id != "" && !slices.Contains(wanted, id) {
+			wanted = append(wanted, id)
+		}
+	}
+	if len(wanted) == 0 {
+		return nil
+	}
+	inClone, err := heldObjects(executor, managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging,
+		[]string{"cat-file", "--batch-check=%(objectname)"}, "find commits in managed clone"), wanted)
+	if err != nil {
+		return err
+	}
+	var lent, optional []string
+	for _, id := range wanted {
+		switch {
+		case inClone[id]:
+		case id == start:
+			lent = append(lent, id)
+		default:
+			optional = append(optional, id)
+		}
+	}
+	if len(optional) > 0 {
+		// Asking the checkout for an object it does not hold fails the
+		// whole fetch, and a partial checkout asked whether it holds one
+		// would download it.
+		checkoutExecutor := executor
+		if ssh := targets.ManagedTargetSSH(checkout.Target); ssh != nil {
+			checkoutExecutor = workerstaging.ProjectGitExecutor(executor, ssh)
+		}
+		inCheckout, err := heldObjects(checkoutExecutor, storedObjectsGit(checkout.Target, checkout.SourceRepository,
+			[]string{"cat-file", "--batch-check=%(objectname)"}, "find snapshot prerequisites in checkout"), optional)
+		if err != nil {
+			return err
+		}
+		for _, id := range optional {
+			if inCheckout[id] {
+				lent = append(lent, id)
+			}
+		}
+	}
+	if len(lent) == 0 {
+		return nil
+	}
+	if err := seedCloneFromSource(executor, checkout, staging, false, lent...); err != nil {
+		return fmt.Errorf("the checkout at %s is a shallow or partial clone, and fetching from it the commits origin lacks failed: %w", checkout.SourceRepository, err)
+	}
+	// Every object the lent commits reach that origin's refs do not.
+	check := managedGitCommand(core.SshTrafficClassControl, checkout.Target, staging,
+		[]string{"rev-list", "--objects", "--quiet", "--stdin", "--not", "--all"}, "check managed clone commits are complete")
+	output, err := executor.ExecuteWithStdin(&check, strings.NewReader(strings.Join(lent, "\n")+"\n"))
+	if err != nil {
+		return err
+	}
+	if output.Status != 0 {
+		return fmt.Errorf("the checkout at %s is a shallow or partial clone, and neither it nor origin holds all of the history of commits %s: %s", checkout.SourceRepository, strings.Join(lent, ", "), strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	return nil
+}
+
+// heldObjects reports which of the object IDs ids the repository that
+// command, a `cat-file --batch-check=%(objectname)`, reads holds, of any
+// type.
+func heldObjects(executor core.CommandExecutor, command core.CommandSpec, ids []string) (map[string]bool, error) {
+	output, err := executor.ExecuteWithStdin(&command, strings.NewReader(strings.Join(ids, "\n")+"\n"))
+	if err != nil {
+		return nil, err
+	}
+	stdout, err := commandStdout(output, command.Purpose)
+	if err != nil {
+		return nil, err
+	}
+	// One answer per request, in order: the object's ID, or the request
+	// followed by ` missing`.
+	answers := strings.Split(stdout, "\n")
+	if len(answers) != len(ids) {
+		return nil, fmt.Errorf("%s answered %d lines for %d objects", command.Purpose, len(answers), len(ids))
+	}
+	held := map[string]bool{}
+	for i, answer := range answers {
+		held[ids[i]] = answer == ids[i]
+	}
+	return held, nil
+}
+
+// sourceHistoryIsIncomplete reports whether the repository of source, the
+// project's checkout, is shallow, holding history only to a depth, or a
+// partial clone, which leaves objects to a promisor remote: it names one in
+// extensions.partialClone, or a remote.<name>.promisor setting is true. It
+// also gives the repository's object format. Git reads all of these from the
+// repository's common directory, so a linked worktree answers for its
+// repository.
+func sourceHistoryIsIncomplete(executor core.CommandExecutor, target core.ManagedWorktreeTarget, source string) (bool, bool, string, error) {
+	answers, err := managedGitStdout(executor, target, source, []string{"rev-parse", "--is-shallow-repository", "--show-object-format"}, "check whether source repository is shallow")
+	if err != nil {
+		return false, false, "", err
+	}
+	shallow, objectFormat, ok := strings.Cut(answers, "\n")
+	if !ok || (shallow != "true" && shallow != "false") {
+		return false, false, "", fmt.Errorf("unexpected answer from git rev-parse: %q", answers)
+	}
+	purpose := "check whether source repository is a partial clone"
+	read := func(args ...string) (core.CommandOutput, error) {
+		command := managedGitCommand(core.SshTrafficClassControl, target, source, args, purpose)
+		// In a UTF-8 locale the regular expression's `.` matches no byte
+		// that is not UTF-8, which a remote's name can hold (#3013). A
+		// POSIX SSH host already runs the command with LC_ALL=C
+		// (core.InEnglish).
+		command.Env["LC_ALL"] = "C"
+		return executor.Execute(&command)
+	}
+	// git config exits 1 when no setting matches.
+	extension, err := read("config", "--get", "extensions.partialclone")
+	if err != nil {
+		return false, false, "", err
+	}
+	switch extension.Status {
+	case 0:
+		// Git names no promisor remote with an empty value.
+		if strings.TrimSpace(lossyText(extension.Stdout)) != "" {
+			return shallow == "true", true, objectFormat, nil
+		}
+	case 1:
+	default:
+		return false, false, "", fmt.Errorf("%s failed with status %d: %s", purpose, extension.Status, strings.TrimSpace(lossyText(extension.Stderr)))
+	}
+	promisors, err := read("config", "--type=bool", "--get-regexp", `^remote\..+\.promisor$`)
+	if err != nil {
+		return false, false, "", err
+	}
+	switch promisors.Status {
+	case 0:
+		for _, line := range rustLines(lossyText(promisors.Stdout)) {
+			if strings.HasSuffix(line, " true") {
+				return shallow == "true", true, objectFormat, nil
+			}
+		}
+	case 1:
+	default:
+		return false, false, "", fmt.Errorf("%s failed with status %d: %s", purpose, promisors.Status, strings.TrimSpace(lossyText(promisors.Stderr)))
+	}
+	return shallow == "true", false, objectFormat, nil
 }
 
 // sourceIsCloneable is whether `git clone` reads source itself as a
@@ -3756,7 +4111,7 @@ func writeCloneOrigin(executor core.CommandExecutor, checkout *core.ManagedWorkt
 // renamed to Git's name: such a namespace can hold names Git's cannot hold
 // together, such as `topic` beside `topic/sub`. The clone has those
 // branches after its first fetch from origin.
-func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, hasOrigin bool, start string) error {
+func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging string, hasOrigin bool, starts ...string) error {
 	var origin sourceOriginBranches
 	if hasOrigin {
 		var err error
@@ -3767,8 +4122,10 @@ func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWo
 	// Thousands of branches can exceed the command-line limit, so the
 	// refspecs go on standard input.
 	var refspecs strings.Builder
-	if start != "" {
-		refspecs.WriteString(start + "\n")
+	for _, start := range starts {
+		if start != "" {
+			refspecs.WriteString(start + "\n")
+		}
 	}
 	for _, reference := range origin.tracked {
 		if reference.gitNamed() {
@@ -3803,18 +4160,23 @@ func seedCloneFromSource(executor core.CommandExecutor, checkout *core.ManagedWo
 		return err
 	}
 	if origin.head != "" {
-		preserve := managedGitCommand(
-			core.SshTrafficClassControl,
-			checkout.Target,
-			staging,
-			[]string{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" + origin.head},
-			"preserve cached origin HEAD",
-		)
-		if _, err := targets.ExecuteChecked(executor, preserve); err != nil {
-			return err
-		}
+		return preserveCachedOriginHead(executor, checkout, staging, origin.head)
 	}
 	return nil
+}
+
+// preserveCachedOriginHead points the clone's origin HEAD at head, the branch
+// the checkout's cached origin HEAD shows, which the clone holds.
+func preserveCachedOriginHead(executor core.CommandExecutor, checkout *core.ManagedWorktree, staging, head string) error {
+	preserve := managedGitCommand(
+		core.SshTrafficClassControl,
+		checkout.Target,
+		staging,
+		[]string{"symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/" + head},
+		"preserve cached origin HEAD",
+	)
+	_, err := targets.ExecuteChecked(executor, preserve)
+	return err
 }
 
 // gitConfigEntry is one value of a Git configuration variable. key is spelled
@@ -3997,27 +4359,33 @@ func cloneLocalPreference(key string) bool {
 // sourceRepositoryHoldsGit is whether `source_repository` exists on the
 // target and is the top level of a Git working tree: the question that
 // decides whether the clone exclusion can still be written there, with
-// `git -C <source>` commands that need a working tree. `--git-dir` alone also
-// answers for a repository in a parent directory (#3331);
-// `--resolve-git-dir .git` accepts only a Git directory or a gitfile in the
-// source repository itself, and `--is-inside-work-tree` prints false when
-// that repository is configured bare. A failing probe command answers no, as
-// Rust's `is_ok_and` does.
+// `git -C <source>` commands that need a working tree.
 func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
 	exists, err := targets.PathExistsOnManagedTarget(executor, worktree.Target, worktree.SourceRepository)
 	if err != nil || !exists {
 		return false, err
 	}
+	return holdsOwnGitCheckout(executor, worktree.Target, worktree.SourceRepository)
+}
+
+// holdsOwnGitCheckout is whether `directory`, which exists on the target, is
+// the top level of its own Git working tree. `--git-dir` alone also answers
+// for a repository in a parent directory (#3331), and a managed checkout sits
+// inside its source repository (#3369); `--resolve-git-dir .git` accepts only
+// a Git directory or a gitfile in `directory` itself, and
+// `--is-inside-work-tree` prints false when that repository is configured
+// bare, so Git that fails there answers no.
+func holdsOwnGitCheckout(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string) (bool, error) {
 	command := managedGitCommand(
 		core.SshTrafficClassControl,
-		worktree.Target,
-		worktree.SourceRepository,
+		target,
+		directory,
 		[]string{"rev-parse", "--resolve-git-dir", ".git", "--is-inside-work-tree"},
-		"check whether source repository is a Git repository",
+		"check whether a directory is its own Git checkout",
 	)
 	output, err := executor.Execute(&command)
 	if err != nil || output.Status != 0 {
-		return false, nil
+		return false, err
 	}
 	// The last line answers `--is-inside-work-tree`; the Git directory
 	// printed before it may itself contain a newline.
@@ -4028,7 +4396,7 @@ func sourceRepositoryHoldsGit(executor core.CommandExecutor, worktree *core.Mana
 // Recreate a retired checkout from the session branch. Returns whether this
 // call created it, so a failed resume can put the session back into its
 // stopped, checkout-free state.
-func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *core.ManagedWorktree, archive string, manifest *core.ArchiveManifest) (managedCloneRestoreOutcome, error) {
+func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *core.ManagedWorktree, archive string, manifest *core.ArchiveManifest, githubToken core.GithubTokenSource) (managedCloneRestoreOutcome, error) {
 	if worktree.Kind != core.ManagedCheckoutKindClone {
 		return nil, errors.New("origin delta resume requires an independent managed clone")
 	}
@@ -4060,7 +4428,7 @@ func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *cor
 		notices, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeLocalSnapshot{
 			snapshot: &snapshot,
 			git:      &git,
-		})
+		}, githubToken)
 		if err != nil {
 			return nil, err
 		}
@@ -4075,9 +4443,10 @@ func restoreManagedCloneOriginDelta(executor core.CommandExecutor, worktree *cor
 			return nil, errors.New("origin delta metadata is missing")
 		}
 		if _, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeRemoteSnapshot{
-			objectFormat: metadata.ObjectFormat,
-			originURL:    metadata.OriginURL,
-		}); err != nil {
+			objectFormat:  metadata.ObjectFormat,
+			originURL:     metadata.OriginURL,
+			prerequisites: metadata.Prerequisites,
+		}, githubToken); err != nil {
 			return nil, err
 		}
 		return managedCloneRestoreOutcomeSeededForRemoteRestore{}, nil
@@ -4474,7 +4843,7 @@ func withGitConfigEnvironment(command core.CommandSpec, entries []gitConfigEntry
 	return command.WithSensitiveEnv("GIT_CONFIG_COUNT", []byte(strconv.Itoa(first+len(entries))))
 }
 
-func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.ManagedWorktree) (string, bool, error) {
+func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.ManagedWorktree, githubToken core.GithubTokenSource) (string, bool, error) {
 	exists, err := managedWorktreeCheckoutExists(executor, worktree)
 	if err != nil {
 		return "", false, err
@@ -4482,7 +4851,7 @@ func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.
 	if exists {
 		return "", false, nil
 	}
-	if _, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeFreshHead{}); err != nil {
+	if _, err := createManagedCloneWithSnapshot(executor, worktree, cloneSeedModeFreshHead{}, githubToken); err != nil {
 		return "", false, err
 	}
 	head, err := managedGitStdout(
@@ -4498,7 +4867,7 @@ func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.
 	return head, true, nil
 }
 
-func restoreManagedWorktree(executor core.CommandExecutor, sessionID string, worktree *core.ManagedWorktree) (bool, error) {
+func restoreManagedWorktree(executor core.CommandExecutor, sessionID string, worktree *core.ManagedWorktree, githubToken core.GithubTokenSource) (bool, error) {
 	exists, err := managedWorktreeCheckoutExists(executor, worktree)
 	if err != nil {
 		return false, err
@@ -4507,7 +4876,7 @@ func restoreManagedWorktree(executor core.CommandExecutor, sessionID string, wor
 		return false, nil
 	}
 	if worktree.Kind == core.ManagedCheckoutKindClone {
-		if err := createManagedWorktree(executor, worktree, nil, primaryCheckoutRequirementAny); err != nil {
+		if err := createManagedWorktree(executor, worktree, nil, primaryCheckoutRequirementAny, githubToken); err != nil {
 			return false, err
 		}
 		return true, nil

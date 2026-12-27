@@ -40,7 +40,7 @@ func TestAnotherRemotesNonUTF8RefspecLeavesOriginsBranchesUsable(t *testing.T) {
 		Target:                 core.ManagedWorktreeTargetLocal{},
 		BaseCommit:             &base,
 	}
-	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout))
+	requireNoError(t, createManagedClone(core.ProcessExecutor{}, &checkout, nil))
 	if got := store.TestGit(checkout.WorktreeRoot, []string{"rev-parse", "refs/remotes/origin/feature"}); got != store.TestGit(upstream, []string{"rev-parse", "feature"}) {
 		t.Fatalf("clone's origin/feature = %s", got)
 	}
