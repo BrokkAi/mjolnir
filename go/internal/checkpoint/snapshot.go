@@ -6258,7 +6258,12 @@ func updateSubmodules(runner GitCommandRunner, checkout string, modules []Snapsh
 			return errCheckpointPrefixNotFound
 		}
 		parentDirectory := gitJoin(checkout, parent)
-		command := GitCommand{Arguments: []string{"--literal-pathspecs", "submodule", "update", "--init", "--", relative}}
+		// Git for Windows runs git submodule through MSYS sh and leaves `[`
+		// unquoted (compat/mingw.c, quote_arg_msys2), so MSYS globs a bare
+		// sub[0] into a sibling sub0. The magic prefix makes the word a
+		// pattern no checkout file can match (`:` is not a Windows file name
+		// character), and Git still reads the path literally.
+		command := GitCommand{Arguments: []string{"submodule", "update", "--init", "--", ":(literal)" + filepath.ToSlash(relative)}}
 		if err := honorRepositorySSH(runner, parentDirectory, &command); err != nil {
 			return err
 		}

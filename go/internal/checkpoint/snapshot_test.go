@@ -712,9 +712,10 @@ func TestCaptureKeepsEditsDuringAGitOperation(t *testing.T) {
 				snapGit(r.checkout, "commit", "-m", "clean")
 				r.commit("side\n")
 				snapGit(r.checkout, "checkout", "main")
-				for _, text := range []string{"one\n", "two\n", "three\n"} {
-					r.commit(text)
-				}
+				r.commit("one\n")
+				r.commit("two\n")
+				// Operations that leave file clean restore it through Git checkout.
+				r.commit(checkedOut(t, r.checkout, "file", []byte("three\n")))
 				tree := ""
 				if mode == "live linked worktree" {
 					tree = "lane"
@@ -2833,7 +2834,7 @@ func TestSeededPublishedSubmodulePositionsRoundTripAfterSourceDeletion(t *testin
 		snapMustDo(os.RemoveAll(r.checkout))
 		restored, baseline := r.restoreWithBaseline(snapshot)
 		assertProjectedState(t, expected, snapshotState(restored, paths), nil, baseline)
-		if strings.HasPrefix(snapGit(restored, "--literal-pathspecs", "submodule", "status", "--", modulePath), "-") {
+		if strings.HasPrefix(snapGit(restored, "submodule", "status", "--", ":(literal)"+modulePath), "-") {
 			t.Fatalf("seed %d: module not initialized", seed)
 		}
 		if literalPath && checkpointExists(filepath.Join(restored, "sub0/.git")) {

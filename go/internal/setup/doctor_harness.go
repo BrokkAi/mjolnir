@@ -83,10 +83,16 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 		}
 		return *checked[index]
 	}
+	usesLogin := func(index int) bool {
+		return accounts.UsesStoredLogin(id, profile, sites[index].LaunchSite)
+	}
 	main, mainIndex := checkAt(0), 0
 	for index := 1; index < len(sites) && main.Status != CheckStatusReady; index++ {
 		check := checkAt(index)
-		if check.Status == CheckStatusReady || check.Status == CheckStatusFixable && main.Status == CheckStatusWarning {
+		// Prefer a failed stored login over another failure so the main
+		// check offers the same sign-in as Settings and mj login.
+		preferFailure := check.Status == CheckStatusFixable && (main.Status == CheckStatusWarning || !usesLogin(mainIndex) && usesLogin(index))
+		if check.Status == CheckStatusReady || preferFailure {
 			main, mainIndex = check, index
 		}
 	}
@@ -102,7 +108,7 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 	// (accounts.UsesStoredLogin), so the check at one of them answers for
 	// all: the main site's when it uses it, else the first one below (#2743).
 	loginAt := -1
-	if accounts.UsesStoredLogin(id, profile, sites[mainIndex].LaunchSite) {
+	if usesLogin(mainIndex) {
 		loginAt = mainIndex
 	}
 	for index, site := range sites {
@@ -139,7 +145,8 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 		}
 		// A ready or target-overridden main site may hide another site that
 		// needs AWS or selects a different unchecked cloud provider (#2825).
-		if !failed {
+		// A failed stored login also says nothing about AWS credentials.
+		if !failed || loginAt == mainIndex && awsProbes[site.OS] != nil {
 			scheme := profile.AuthSchemeAt(nil, site.LaunchSite)
 			_, chain := scheme.(core.AuthSchemeAwsCredentialChain)
 			cloud, isCloud := scheme.(core.AuthSchemeCloudProvider)
@@ -154,7 +161,7 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 				continue
 			}
 		}
-		if failed || !accounts.UsesStoredLogin(id, profile, site.LaunchSite) {
+		if failed || !usesLogin(index) {
 			continue
 		}
 		if loginAt < 0 {
