@@ -962,7 +962,9 @@ func TestRecoveryOfFailedCrossHarnessWake(t *testing.T) {
 }
 
 // A wake whose prompt only the verified mirror holds: the mirror's worker
-// fields give it back, and a wake no copy holds is still reported lost.
+// fields give it back, and a wake no copy holds is still reported lost. So is
+// a restarted wake: this recovery starts a new conversation, and a restart
+// continuation would send it only the recovery note.
 func TestRecoveryOfFailedCrossHarnessMirrorWake(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
@@ -972,25 +974,28 @@ func TestRecoveryOfFailedCrossHarnessMirrorWake(t *testing.T) {
 	const id = core.LatchRelaySession
 	held := core.GeneratedPromptMailboxWake.CommandID("01234567")
 	missing := core.GeneratedPromptMailboxWake.CommandID("89abcdef")
+	restarted := core.RestartContinuationID(core.GeneratedPromptMailboxWake.CommandID("fedcba98"))
 	content := []json.RawMessage{json.RawMessage(`{"text":"mirror wake","type":"text"}`)}
 	fields := core.SyncWorkerFields{
-		Mailbox:           core.CheckpointMailboxRead{WakePrompts: map[string][]json.RawMessage{held: content}},
+		Mailbox:           core.CheckpointMailboxRead{WakePrompts: map[string][]json.RawMessage{held: content, restarted: content}},
 		NativeUseEvidence: &core.NativeSessionUseEvidence{Version: 1, NativeSessionID: "claude-history", Usage: core.NativeSessionUseUnknown},
 	}
 	publishVerifiedMirror(t, fixture, fields, "claude-history")
 	projection := core.MaterializedSessionEmpty(id)
-	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: held, QueuedAtMs: 1}, {CommandID: missing, QueuedAtMs: 2}}
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: held, QueuedAtMs: 1}, {CommandID: missing, QueuedAtMs: 2}, {CommandID: restarted, QueuedAtMs: 3}}
 	requireNoError(t, store.SaveMaterializedSession(&projection))
 	seed, notices := recoverCrossHarnessParent(t, fixture)
 	want := []core.CanonicalQueuedPrompt{{CommandID: held, QueuedAtMs: 1, Content: content}}
 	if !reflect.DeepEqual(seed.QueuedPrompts, want) {
 		t.Fatalf("restored queue = %+v, want %+v", seed.QueuedPrompts, want)
 	}
-	requireLostWakeNotices(t, notices, 1)
+	requireLostWakeNotices(t, notices, 2)
 }
 
 // The full mirror restore, which keeps the session's native conversation,
-// takes the same wake prompt from the mirror as the relay-only recovery does.
+// takes the same wake prompt from the mirror as the relay-only recovery does,
+// and also a restarted wake the mirror held as a restart: the restored
+// conversation holds that wake's turn.
 func TestMirrorParentRecoveryRestoresAWakeOnlyTheMirrorHolds(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if !stagedIsolated(t) {
@@ -1011,11 +1016,16 @@ func TestMirrorParentRecoveryRestoresAWakeOnlyTheMirrorHolds(t *testing.T) {
 	}
 	requireNoError(t, os.WriteFile(script, []byte(body), 0o755))
 	held := core.GeneratedPromptMailboxWake.CommandID("01234567")
+	restarted := core.RestartContinuationID(core.GeneratedPromptMailboxWake.CommandID("fedcba98"))
 	content := []json.RawMessage{json.RawMessage(`{"text":"mirror wake","type":"text"}`)}
-	fields := core.SyncWorkerFields{Mailbox: core.CheckpointMailboxRead{WakePrompts: map[string][]json.RawMessage{held: content}}}
-	publishVerifiedMirror(t, &fixture, fields, *tbLoadSession(t).NativeSessionID)
+	fields := core.SyncWorkerFields{Mailbox: core.CheckpointMailboxRead{WakePrompts: map[string][]json.RawMessage{held: content, restarted: content}}}
+	nativeSessionID := tbLoadSession(t).NativeSessionID
+	if nativeSessionID == nil || *nativeSessionID == "" {
+		t.Fatal("the fixture names no native conversation for the mirror to restore")
+	}
+	publishVerifiedMirror(t, &fixture, fields, *nativeSessionID)
 	projection := core.MaterializedSessionEmpty(id)
-	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: held, QueuedAtMs: 1}}
+	projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: held, QueuedAtMs: 1}, {CommandID: restarted, QueuedAtMs: 2}}
 	requireNoError(t, store.SaveMaterializedSession(&projection))
 	recorder, _ := driveParentRecovery(t, &fixture)
 	var spec checkpoint.CheckpointRestoreSpec
@@ -1025,7 +1035,7 @@ func TestMirrorParentRecoveryRestoresAWakeOnlyTheMirrorHolds(t *testing.T) {
 	}
 	var seed core.RestoredRelaySeed
 	requireNoError(t, json.Unmarshal(tbReadFile(t, filepath.Join(fixture.WorkerRoot, "resume-parent-current-seed.json")), &seed))
-	want := []core.CanonicalQueuedPrompt{{CommandID: held, QueuedAtMs: 1, Content: content}}
+	want := []core.CanonicalQueuedPrompt{{CommandID: held, QueuedAtMs: 1, Content: content}, {CommandID: restarted, QueuedAtMs: 2, Content: content}}
 	if !reflect.DeepEqual(seed.QueuedPrompts, want) {
 		t.Fatalf("restored queue = %+v, want %+v", seed.QueuedPrompts, want)
 	}

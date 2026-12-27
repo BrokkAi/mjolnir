@@ -921,7 +921,7 @@ func (c *Controller) recoverMissingParentData(ctx context.Context, sessionID str
 	// The controller's durable queue/frontier may be newer than the copy.
 	// Recover native files from the archive without replaying work already
 	// completed since that archive was captured.
-	canonical, lostWakes, err := currentParentProjection(sessionID, recovery, spec.QueuePolicy)
+	canonical, lostWakes, err := currentParentProjection(sessionID, recovery, archivedNativeSessionID != "", spec.QueuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}
@@ -1968,13 +1968,16 @@ type parentRecoveryCopy struct {
 // wakePrompt is the prompt the copy holds for the queued mailbox wake
 // queuedID, or nil. An entry of the copy matches when it carries the same
 // wake. A restart continuation sends the agent only the recovery note, so it
-// matches only an entry that was already a restart continuation, whose turn
-// the copy's native history holds; the continuation of a wake the copy still
-// held queued would ask the agent to continue a task it never received.
-func (r parentRecoveryCopy) wakePrompt(queuedID string) []json.RawMessage {
+// matches only when the recovery continues the copy's native conversation
+// (nativeContinuity) and the copy's entry was already a restart continuation,
+// whose turn that conversation holds. Otherwise the agent would be asked to
+// continue a task it never received.
+func (r parentRecoveryCopy) wakePrompt(queuedID string, nativeContinuity bool) []json.RawMessage {
 	matches := func(savedID string) bool {
-		return core.CarriedCommand(savedID) == core.CarriedCommand(queuedID) &&
-			(!core.IsRestartContinuation(queuedID) || core.IsRestartContinuation(savedID))
+		if core.CarriedCommand(savedID) != core.CarriedCommand(queuedID) {
+			return false
+		}
+		return !core.IsRestartContinuation(queuedID) || (nativeContinuity && core.IsRestartContinuation(savedID))
 	}
 	if r.archived != nil {
 		for _, candidate := range r.archived.QueuedPrompts {
@@ -1999,7 +2002,9 @@ func (r parentRecoveryCopy) wakePrompt(queuedID string) []json.RawMessage {
 // keeps no payload for a queued wake, and the worker that held it is gone:
 // take it from the recovery copy when that holds it, and otherwise leave the
 // wake out. The caller reports those once its restore has succeeded.
-func currentParentProjection(sessionID string, recovery parentRecoveryCopy, queuePolicy checkpoint.QueueRestorePolicy) (core.CanonicalSessionSnapshot, []string, error) {
+// nativeContinuity says whether the recovery continues the copy's native
+// conversation.
+func currentParentProjection(sessionID string, recovery parentRecoveryCopy, nativeContinuity bool, queuePolicy checkpoint.QueueRestorePolicy) (core.CanonicalSessionSnapshot, []string, error) {
 	archived := recovery.archived
 	materialized, err := store.LoadMaterializedSession(sessionID)
 	if err != nil {
@@ -2025,7 +2030,7 @@ func currentParentProjection(sessionID string, recovery parentRecoveryCopy, queu
 			kept = append(kept, queued)
 			continue
 		}
-		if prompt := recovery.wakePrompt(queued.CommandID); prompt != nil {
+		if prompt := recovery.wakePrompt(queued.CommandID, nativeContinuity); prompt != nil {
 			queued.Content = prompt
 			kept = append(kept, queued)
 			continue
@@ -2096,7 +2101,7 @@ func (c *Controller) recoverParentRuntimeFromStore(ctx context.Context, sessionI
 	if discardQueue {
 		queuePolicy = checkpoint.QueueRestorePolicyDiscard
 	}
-	canonical, lostWakes, err := currentParentProjection(sessionID, recovery, queuePolicy)
+	canonical, lostWakes, err := currentParentProjection(sessionID, recovery, nativeContinuity, queuePolicy)
 	if err != nil {
 		return core.MaterializedSession{}, err
 	}

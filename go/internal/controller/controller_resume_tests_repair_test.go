@@ -75,7 +75,7 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 	})
 	requireNoError(t, err)
 
-	recovered, lost, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &archived}, checkpoint.QueueRestorePolicyRestore)
+	recovered, lost, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &archived}, true, checkpoint.QueueRestorePolicyRestore)
 	requireNoError(t, err)
 	if len(lost) != 0 {
 		t.Fatalf("lost = %q", lost)
@@ -106,7 +106,7 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 		return struct{}{}, nil
 	})
 	requireNoError(t, err)
-	resolved, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &archived}, checkpoint.QueueRestorePolicyRestore)
+	resolved, _, err := currentParentProjection(sessionID, parentRecoveryCopy{archived: &archived}, true, checkpoint.QueueRestorePolicyRestore)
 	requireNoError(t, err)
 	if resolved.UncertainSteering != nil {
 		t.Fatalf("the projected resolution left a hold: %#v", resolved.UncertainSteering)
@@ -114,9 +114,10 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 }
 
 // A restart continuation sends the agent only the recovery note, so a copy's
-// prompt restores it only when the copy already held a continuation of that
-// wake. Otherwise the copy's history never had the wake's task, and the wake
-// is reported lost. Both kinds of copy decide alike.
+// prompt restores it only when the recovery continues the copy's native
+// conversation and the copy already held a continuation of that wake.
+// Otherwise the conversation the agent continues never had the wake's task,
+// and the wake is reported lost. Both kinds of copy decide alike.
 func TestMissingParentRepairRestoresARestartedWakeOnlyFromARestartedCopy(t *testing.T) {
 	const child = "MJ_TEST_RESTARTED_WAKE_CHILD"
 	if !resumeOriginTestsInChild(t, child) {
@@ -146,17 +147,21 @@ func TestMissingParentRepairRestoresARestartedWakeOnlyFromARestartedCopy(t *test
 	}
 	for _, recoveryCopy := range copies {
 		for _, step := range []struct {
-			saved, queued string
-			restored      bool
+			saved, queued    string
+			nativeContinuity bool
+			restored         bool
 		}{
-			{saved: wake, queued: wake, restored: true},
-			{saved: wake, queued: first, restored: false},
-			{saved: first, queued: second, restored: true},
+			{saved: wake, queued: wake, nativeContinuity: true, restored: true},
+			{saved: wake, queued: wake, nativeContinuity: false, restored: true},
+			{saved: wake, queued: first, nativeContinuity: true, restored: false},
+			{saved: first, queued: second, nativeContinuity: true, restored: true},
+			{saved: first, queued: second, nativeContinuity: false, restored: false},
+			{saved: first, queued: first, nativeContinuity: false, restored: false},
 		} {
 			projection := core.MaterializedSessionEmpty(sessionID)
 			projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: step.queued, QueuedAtMs: 1}}
 			requireNoError(t, store.SaveMaterializedSession(&projection))
-			recovered, lost, err := currentParentProjection(sessionID, recoveryCopy.holds(step.saved), checkpoint.QueueRestorePolicyRestore)
+			recovered, lost, err := currentParentProjection(sessionID, recoveryCopy.holds(step.saved), step.nativeContinuity, checkpoint.QueueRestorePolicyRestore)
 			requireNoError(t, err)
 			wantQueue := []core.CanonicalQueuedPrompt{}
 			wantLost := []string{step.queued}
@@ -165,8 +170,8 @@ func TestMissingParentRepairRestoresARestartedWakeOnlyFromARestartedCopy(t *test
 				wantLost = nil
 			}
 			if !reflect.DeepEqual(recovered.QueuedPrompts, wantQueue) || !reflect.DeepEqual(lost, wantLost) {
-				t.Fatalf("%s copy holding %s, projection queuing %s: queue = %+v, lost = %q; want %+v, %q",
-					recoveryCopy.kind, step.saved, step.queued, recovered.QueuedPrompts, lost, wantQueue, wantLost)
+				t.Fatalf("%s copy holding %s, projection queuing %s, native continuity %v: queue = %+v, lost = %q; want %+v, %q",
+					recoveryCopy.kind, step.saved, step.queued, step.nativeContinuity, recovered.QueuedPrompts, lost, wantQueue, wantLost)
 			}
 		}
 	}
