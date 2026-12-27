@@ -4,7 +4,6 @@
 package controller
 
 import (
-	"context"
 	"reflect"
 	"strings"
 	"testing"
@@ -36,6 +35,7 @@ func TestWindowsSuspendResumeAndMovePlacementPolicy(t *testing.T) {
 	state := core.NewStateState()
 	for _, entry := range [][2]string{{windowsID, "winbox"}, {posixID, "podman"}} {
 		session := store.CheckpointTestSession(entry[0])
+		session.State = core.SessionStateError
 		session.TargetTemplateID = entry[1]
 		runtime := core.TargetRuntimeSettingsFromTemplate(config.Targets[entry[1]])
 		session.TargetRuntime = &runtime
@@ -56,11 +56,18 @@ func TestWindowsSuspendResumeAndMovePlacementPolicy(t *testing.T) {
 	posixBefore := *state.Sessions.GetShared(posixID)
 	// The session runs on a Windows host.
 	requireNoError(t, controller.EnsureSupportedOnWindowsTarget(windowsID, nil, "suspend"))
-	_, err := controller.ResumeSessionControlled(context.Background(), windowsID, "codex", "podman", store.SessionResumeOptions{}, executor)
-	refused(err, "resume")
-	// The destination of a resume or Move is one.
-	_, err = controller.ResumeSessionControlled(context.Background(), posixID, "codex", "winbox", store.SessionResumeOptions{}, executor)
-	refused(err, "resume")
+	for _, tc := range []struct{ id, target string }{{windowsID, "podman"}, {posixID, "winbox"}} {
+		_, err := controller.ResumeSessionControlled(t.Context(), tc.id, "codex", tc.target, store.SessionResumeOptions{}, executor)
+		refused(err, "resume")
+		repairErr := controller.PreflightResumeRepair(t.Context(), tc.id, nil, tc.target, executor)
+		_, sourcesErr := controller.PreflightResumeRepositorySources(t.Context(), tc.id, nil, tc.target, executor)
+		for _, preflight := range []error{repairErr, sourcesErr} {
+			refusal, ok := core.RefusalOf(preflight)
+			if !ok || !refusal.IsFinal() || preflight.Error() != err.Error() {
+				t.Errorf("resume on %s: preflight=%v admission=%v", tc.target, preflight, err)
+			}
+		}
+	}
 	if !reflect.DeepEqual(windowsBefore, *state.Sessions.GetShared(windowsID)) || !reflect.DeepEqual(posixBefore, *state.Sessions.GetShared(posixID)) {
 		t.Fatal("cross-OS refusal changed session state")
 	}

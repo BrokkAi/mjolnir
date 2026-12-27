@@ -261,8 +261,6 @@ var _ core.CommandExecutor = (*RecordingProcessExecutor)(nil)
 type WorkerCheckpoint struct {
 	// Restore the checkpoint named by the spec file at the path.
 	Restore func(string) error
-	// Export from the spec on the reader and return the checkpoint as JSON.
-	Export func(io.Reader) ([]byte, error)
 }
 
 // Rust: `RecordingProcessExecutor::new`.
@@ -397,13 +395,6 @@ func (r *RecordingProcessExecutor) Execute(command *core.CommandSpec) (core.Comm
 // Rust: `CommandExecutor::execute_with_stdin`.
 func (r *RecordingProcessExecutor) ExecuteWithStdin(command *core.CommandSpec, input io.Reader) (core.CommandOutput, error) {
 	r.Record(command)
-	if command.Purpose == "export target checkpoint" {
-		exported, err := r.Worker.Export(input)
-		if err != nil {
-			return core.CommandOutput{}, err
-		}
-		return core.CommandOutput{Status: 0, Stdout: exported, Stderr: []byte{}}, nil
-	}
 	return core.ProcessExecutor{}.ExecuteWithStdin(command, input)
 }
 

@@ -64,6 +64,8 @@ func TestRawInPlacePreflightDoesNotRequireItsSyntheticBundle(t *testing.T) {
 		session.Checkpoint = &checkpointMetadata
 		session.BundleID = "remote-project-a66373eef659f856"
 		session.TargetTemplateID = "localhost"
+		runtimeSettings := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateLocalBare{})
+		session.TargetRuntime = &runtimeSettings
 		projectDirectory := "/mnt/optane/bifrost-fird"
 		session.ProjectDirectory = &projectDirectory
 		config := core.DefaultConfig()
@@ -110,7 +112,9 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		requireNoError(t, err)
 		preflightReady(t, preflight)
 
-		preflight, err = controller.PreflightResumeRepositorySources(ctx, preflightSessionID, nil, "local-bare", core.ProcessExecutor{})
+		// Exercise Move's repository check directly. Windows cannot admit a
+		// Linux container to local bare Resume.
+		preflight, err = controller.preflightMoveRepositorySources(controller.State.Sessions.GetShared(preflightSessionID), "local-bare", core.FixedGithubToken(nil), core.ProcessExecutor{})
 		requireNoError(t, err)
 		moved, ok := preflight.(core.ResumeRepositorySourcePreflightRepositoryMoved)
 		if !ok {
@@ -135,7 +139,7 @@ func TestNetworkResumeIgnoresHostHistoryButAnExplicitRawMoveChecksIt(t *testing.
 		container, err := core.ResourceName(preflightSessionID)
 		requireNoError(t, err)
 		row.Target = core.TargetLocatorLocalPodman{ContainerID: container, WorkspaceStorage: core.PodmanWorkspaceLocatorContainerLayer{}}
-		preflight, err = controller.PreflightResumeRepositorySourcesWithToken(context.Background(), preflightSessionID, nil, "local-bare", nil, missingTarget)
+		preflight, err = controller.preflightMoveRepositorySources(row, "local-bare", core.FixedGithubToken(nil), missingTarget)
 		requireNoError(t, err)
 		if _, ok := preflight.(core.ResumeRepositorySourcePreflightRepositoryMoved); !ok {
 			t.Fatalf("preflight = %#v, want repository moved", preflight)

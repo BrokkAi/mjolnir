@@ -93,7 +93,16 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 	session := *state.Sessions.GetShared(id)
 	config.Profiles[session.LastProfile] = core.NewHarnessProfile(core.HarnessKindCodex, t.TempDir())
 	session.State = core.SessionStateError
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), id)}
+	workerRoot := filepath.Join(t.TempDir(), id)
+	if err := os.Mkdir(workerRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Local Windows answers liveness without invoking the executor when
+	// the worker binary is absent. Only its presence matters here.
+	if err := os.WriteFile(targets.WindowsTarget{}.WorkerBinary(workerRoot), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
 	state.Sessions.Insert(id, session)
 	e := new(repairProbeExecutor)
 	for _, profile := range []*string{nil, &session.LastProfile} {
@@ -120,14 +129,40 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 		t.Fatalf("Spanish refusal = %q", spanish)
 	}
 
+	// Local bare and Podman cross OS boundaries on Windows. Admission
+	// refuses these changes before either surface can probe the source.
+	checkCrossOS := func(profile *string, target string, tui, web *repairProbeExecutor) bool {
+		t.Helper()
+		if !core.ThisMachineOS().IsWindows() || target == session.TargetTemplateID {
+			return false
+		}
+		c := controller.Controller{Config: config, State: state}
+		_, err := c.PreflightResumeRepositorySources(context.Background(), id, profile, target, tui)
+		result := runResumePreflightWithExecutor(config, state, id, profile, target, false, web)
+		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.Contains(refusal.Message(), "#1957") || tui.calls != 0 {
+			t.Errorf("TUI target %s: %v, commands=%d", target, err, tui.calls)
+		}
+		if refusal, ok := result.Value.(server.PreflightResumeUnavailable); !ok || !strings.Contains(refusal.Words.English(), "#1957") || web.calls != 0 {
+			t.Errorf("web target %s: %#v, commands=%d", target, result, web.calls)
+		}
+		return true
+	}
+
 	// A changed profile and target on a conversion plan reaches both the
 	// placement rule and the repository check; they share one classification.
+	// Local Windows checks checkout directories directly, so keep the real
+	// filesystem in sync with the scripted directory answers.
+	missingCheckout := filepath.Join(t.TempDir(), "missing")
+	session.ProjectDirectory = &missingCheckout
+	state.Sessions.Insert(id, session)
 	absent := &repairProbeExecutor{absent: true}
-	runResumePreflightWithExecutor(config, state, id, &other, "podman", false, absent)
-	// The initial checkout check found nothing. Only a single lifecycle
-	// classification should run across the refusal and source checks.
-	if count := absent.purposes["probe Mjolnir worker daemon liveness"]; count != 1 {
-		t.Errorf("expected one bare-target classification, got %v", absent.purposes)
+	if !checkCrossOS(&other, "podman", &repairProbeExecutor{absent: true}, absent) {
+		runResumePreflightWithExecutor(config, state, id, &other, "podman", false, absent)
+		// The initial checkout check found nothing. Only a single lifecycle
+		// classification should run across the refusal and source checks.
+		if count := absent.purposes["probe Mjolnir worker daemon liveness"]; count != 1 {
+			t.Errorf("expected one bare-target classification, got %v", absent.purposes)
+		}
 	}
 
 	// A container refusal must never enter the container.
@@ -157,6 +192,9 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 		}{{&other, "podman"}, {nil, "local-bare"}} {
 			tui := &repairProbeExecutor{container: &tc.container, absent: tc.absent}
 			web := &repairProbeExecutor{container: &tc.container, absent: tc.absent}
+			if checkCrossOS(change.profile, change.target, tui, web) {
+				continue
+			}
 			_, err := c.PreflightResumeRepositorySources(context.Background(), id, change.profile, change.target, tui)
 			result := runResumePreflightWithExecutor(config, state, id, change.profile, change.target, false, web)
 			if tc.refused {
@@ -184,7 +222,11 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 
 	// A bare target's old worker answers liveness 78 and still holds the
 	// environment, so the changed placement is refused without asking.
-	session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), id)}
+	session.Target = core.TargetLocatorLocalBare{WorkerRoot: workerRoot}
+	retained := filepath.Join(workerRoot, session.Project.Bundle.Primary().Destination)
+	if err := os.MkdirAll(retained, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	session.TargetTemplateID = "local-bare"
 	state.Sessions.Insert(id, session)
 	c = controller.Controller{Config: config, State: state}
@@ -194,6 +236,9 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 		target  string
 	}{{&other, "local-bare"}, {nil, "podman"}} {
 		tui, web := &repairProbeExecutor{oldWorker: true}, &repairProbeExecutor{oldWorker: true}
+		if checkCrossOS(change.profile, change.target, tui, web) {
+			continue
+		}
 		_, err := c.PreflightResumeRepositorySources(context.Background(), id, change.profile, change.target, tui)
 		result := runResumePreflightWithExecutor(config, state, id, change.profile, change.target, false, web)
 		if refusal, ok := core.RefusalOf(err); !ok || !refusal.IsFinal() || !strings.HasPrefix(refusal.Message(), "Resume repairs the existing environment.") {
@@ -209,6 +254,9 @@ func TestResumePreflightProbesOnlyChangedPlacement(t *testing.T) {
 		}
 	}
 
+	if err := os.Remove(retained); err != nil {
+		t.Fatal(err)
+	}
 	missing := &repairProbeExecutor{oldWorker: true, absent: true}
 	if err := c.PreflightResumeRepair(context.Background(), id, &other, "local-bare", missing); err != nil || len(missing.unexpected(bare...)) != 0 {
 		t.Errorf("missing bare checkout, refusal only: %v, commands=%v", err, missing.purposes)

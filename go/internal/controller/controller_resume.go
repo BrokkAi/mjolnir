@@ -49,6 +49,9 @@ type selectedMirror struct {
 	ManifestSHA256 string
 	PublishedAt    string
 	IsSealed       bool
+	// Capture is the harness and profile that wrote the mirror's native
+	// history; nil when an older daemon published it (see capturedBy).
+	Capture *store.MirrorCapture
 }
 
 //sumtype:decl
@@ -338,9 +341,12 @@ func (c *Controller) PreflightResumeRepair(ctx context.Context, sessionID string
 
 // preflightResumeRepair applies the placement rule to a session in Error and
 // returns its probe, so the repository checks that follow reuse its
-// answer instead of probing again. A Running session is not refused: the
-// daemon answers its Resume without a placement.
+// answer instead of probing again. It first checks target support, as
+// resumeSessionWithOrigin does, so both refuse with the same words.
 func (c *Controller) preflightResumeRepair(ctx context.Context, sessionID string, profileID *string, targetID string, executor core.CommandExecutor, inspectCheckout bool) (func() resumeObservation, error) {
+	if err := c.EnsureSupportedOnWindowsTarget(sessionID, &targetID, "resume"); err != nil {
+		return nil, err
+	}
 	session := c.State.Sessions.GetShared(sessionID)
 	if session == nil {
 		return nil, errors.New("session missing")
