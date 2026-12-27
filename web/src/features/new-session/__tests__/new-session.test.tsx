@@ -153,7 +153,7 @@ describe('new session wizard', () => {
 
   it('shows the notice from creating a bundle', async () => {
     const notice = 'Credentials removed';
-    mockFetch({
+    const fetched = mockFetch({
       '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
       '/api/v1/projects': () => jsonResponse(PROJECT_CATALOG),
       '/api/v1/bundles': createBundleRoute([], notice),
@@ -164,20 +164,27 @@ describe('new session wizard', () => {
     fireEvent.change(screen.getByLabelText('Repository source'), { target: { value: 'owner/fresh' } });
     fireEvent.click(screen.getByRole('button', { name: 'Create bundle' }));
     await waitFor(() => expect(useUiStore.getState().toasts.at(-1)?.text).toBe(notice));
+    // No refresh was waiting, so creating the bundle starts none.
+    expect(fetched.urls().filter(url => url.startsWith('/api/v1/projects'))).toHaveLength(1);
   });
 
   it('shows a created bundle as the daemon saved it, never the typed credentials', async () => {
-    // A catalog refresh that started before the bundle was created reads
-    // the catalog without it, and answers only after the bundle exists.
+    // A catalog retry that started before the bundle was created reads the
+    // catalog without it and answers last. The retry the person asked for is
+    // replaced by one that starts after the create.
     const bodies: Record<string, unknown>[] = [];
-    let catalogReads = 0;
+    const failed = { ...PROJECT_CATALOG, status: { state: 'failed', errors: ['Catalog scan failed'] } };
     let releaseStale: (response: Response) => void = () => {};
     const stale = new Promise<Response>(resolve => { releaseStale = resolve; });
+    const catalogs = [
+      () => jsonResponse(failed),
+      () => stale,
+      () => jsonResponse({ ...PROJECT_CATALOG, projects: [SAVED_FRESH, ...PROJECT_CATALOG.projects] }),
+    ];
+    let catalogReads = 0;
     mockFetch({
       '/api/v1/options': () => jsonResponse(LAUNCH_OPTIONS),
-      '/api/v1/projects': () => (catalogReads++ === 0
-        ? jsonResponse({ ...PROJECT_CATALOG, status: { state: 'failed', errors: ['Catalog scan failed'] } })
-        : stale),
+      '/api/v1/projects': () => catalogs[catalogReads++](),
       '/api/v1/bundles': createBundleRoute(bodies),
       '/api/v1/preflight/new': () => jsonResponse(preflight()),
     });
@@ -188,16 +195,63 @@ describe('new session wizard', () => {
       target: { value: 'org/repo\nhttps://user:secret@github.com/org/tools.git' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Create bundle' }));
-    const list = screen.getByRole('listbox', { name: 'Project bundles' });
-    await waitFor(() => expect(within(list).getByRole('option', { selected: true })).toHaveTextContent('org-repo'));
-    releaseStale(jsonResponse(PROJECT_CATALOG));
+    await waitFor(() => expect(screen.queryByText('Catalog scan failed')).not.toBeInTheDocument());
+    releaseStale(jsonResponse(failed));
     await act(async () => { await stale; });
+    expect(catalogReads).toBe(3);
+    expect(screen.queryByText('Catalog scan failed')).not.toBeInTheDocument();
     expect(bodies).toEqual([{ sources: ['org/repo', 'https://user:secret@github.com/org/tools.git'], include_project: true }]);
+    const list = screen.getByRole('listbox', { name: 'Project bundles' });
     expect(within(list).getByRole('option', { selected: true })).toHaveTextContent(
       'Repo org-repo · https://github.com/org/repo.git · https://github.com/org/tools.git',
     );
     expect(screen.getByLabelText('Repository source')).toHaveValue('');
     expect(document.body.textContent).not.toContain('secret');
+  });
+
+  it('replaces a waiting catalog refresh after each delete and reports the last one failing', async () => {
+    // Two deletes while a retry waits: each starts a refresh that replaces
+    // the one before. Only the last answer counts, and it is a failure.
+    const both = {
+      ...LAUNCH_OPTIONS,
+      bundles: [...LAUNCH_OPTIONS.bundles, { id: 'b2', primary_repository: 'lib', repositories: [{ id: 'lib', github: 'owner/lib', destination: '.' }] }],
+    };
+    const bothCatalog = {
+      ...PROJECT_CATALOG,
+      projects: [...PROJECT_CATALOG.projects, { bundle_id: 'b2', name: 'Lib', project: PROJECT_BUNDLE }],
+    };
+    const held: ((response: Response) => void)[] = [];
+    const hold = () => new Promise<Response>(resolve => { held.push(resolve); });
+    const catalogs = [
+      () => jsonResponse({ ...bothCatalog, status: { state: 'failed', errors: ['Catalog scan failed'] } }),
+      hold,
+      hold,
+      () => jsonResponse({ error: 'Catalog read failed' }, { status: 500 }),
+    ];
+    let catalogReads = 0;
+    const deleted: string[] = [];
+    mockFetch({
+      '/api/v1/options': () => jsonResponse(both),
+      '/api/v1/projects': () => catalogs[catalogReads++](),
+      '/api/v1/bundles/b1': () => { deleted.push('b1'); return new Response(null, { status: 204 }); },
+      '/api/v1/bundles/b2': () => { deleted.push('b2'); return new Response(null, { status: 204 }); },
+      '/api/v1/preflight/new': () => jsonResponse(preflight()),
+    });
+    render(<NewSessionView workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry project catalog' }));
+    const list = screen.getByRole('listbox', { name: 'Project bundles' });
+    fireEvent.click(within(list).getByRole('option', { name: /b1/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete bundle b1' }));
+    await waitFor(() => expect(catalogReads).toBe(3));
+    fireEvent.click(within(list).getByRole('option', { name: /b2/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete bundle b2' }));
+    await waitFor(() => expect(catalogReads).toBe(4));
+    expect(await screen.findByText('Catalog read failed')).toBeInTheDocument();
+    for (const release of held) release(jsonResponse(bothCatalog));
+    await act(async () => {});
+    expect(deleted).toEqual(['b1', 'b2']);
+    expect(within(list).queryAllByRole('option')).toHaveLength(0);
+    expect(screen.getByText('Catalog read failed')).toBeInTheDocument();
   });
 
   it('orders and filters bundles and resolves provider auto for the current target', async () => {

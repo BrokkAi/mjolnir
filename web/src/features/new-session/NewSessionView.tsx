@@ -640,25 +640,46 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
   // A refresh applies its answer only while it is still the latest change:
   // an earlier one read the lists without the later change.
   const catalogVersion = useRef(0);
+  // The version of the refresh still waiting for its answer, or 0.
+  const activeRefreshVersion = useRef(0);
+
+  useEffect(() => () => {
+    catalogVersion.current += 1;
+    activeRefreshVersion.current = 0;
+  }, []);
 
   const refreshCatalogs = useCallback(async () => {
     const version = ++catalogVersion.current;
+    activeRefreshVersion.current = version;
     try {
       const [launch, catalog] = await Promise.all([getLaunchOptions(), getProjects()]);
       if (catalogVersion.current !== version) return;
+      activeRefreshVersion.current = 0;
       setOptions(launch);
       setProjects(catalog);
+      setProjectError('');
     } catch (error) {
-      if (catalogVersion.current === version) setProjectError(describe(error));
+      if (catalogVersion.current !== version) return;
+      activeRefreshVersion.current = 0;
+      setProjectError(describe(error));
     }
   }, []);
+
+  // Records a change this form made to the project lists. A refresh still
+  // waiting read the lists without it, so a new one replaces it: the person
+  // asked for a refresh, and the store already holds the change.
+  const invalidateCatalog = useCallback(() => {
+    const refreshSuperseded = activeRefreshVersion.current !== 0 && activeRefreshVersion.current === catalogVersion.current;
+    catalogVersion.current += 1;
+    if (refreshSuperseded) void refreshCatalogs();
+  }, [refreshCatalogs]);
 
   const handleDeleteBundle = useCallback(
     async (id: string) => {
       setProjectError('');
       try {
         await deleteBundle(id);
-        catalogVersion.current += 1;
+        invalidateCatalog();
         setOptions(current =>
           current ? { ...current, bundles: current.bundles.filter(bundle => bundle.id !== id) } : current,
         );
@@ -672,11 +693,11 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
         setProjectError(describe(error));
       }
     },
-    [bundleId],
+    [bundleId, invalidateCatalog],
   );
 
   const addSavedProject = useCallback((saved: SavedProject) => {
-    catalogVersion.current += 1;
+    invalidateCatalog();
     setProjects(current =>
       current
         ? {
@@ -685,7 +706,7 @@ export default function NewSessionView({ workspaceId }: NewSessionViewProps) {
           }
         : current,
     );
-  }, []);
+  }, [invalidateCatalog]);
 
   // The choices that decide where the repository goes are locked until GitHub
   // answers, so the answer always fits them.
