@@ -65,43 +65,46 @@ func checkoutGit(executor core.CommandExecutor, backend *core.TargetsTargetLocat
 }
 
 // checkoutGitFailure is what a session shows for its branch when git could not
-// read the checkout. Multi-line git stderr would wrap the banner, so it keeps
+// read the checkout, and whether the checkout could not be read at all, which
+// a plain folder can. Multi-line git stderr would wrap the banner, so it keeps
 // one line.
-func checkoutGitFailure(output *core.CommandOutput) string {
+func checkoutGitFailure(output *core.CommandOutput) (string, bool) {
 	// An older or untracked session can still be a plain folder. A repository
 	// that is gone is named instead: it is this checkout's or a submodule's.
 	if core.ReadGitRepositoryAbsence(output.Status, output.Stderr) == core.GitRepositoryNone {
-		return notAGitCheckout
+		return notAGitCheckout, false
 	}
 	first, _, _ := strings.Cut(core.LossyUTF8(output.Stderr), "\n")
-	return "unavailable: " + strings.TrimSpace(first)
+	return "unavailable: " + strings.TrimSpace(first), true
 }
 
-// Inspect the actual execution checkout in a background worker.
-func (c *Controller) SessionWorkingContext(sessionID string, executor core.CommandExecutor) (string, string, error) {
+// Inspect the actual execution checkout in a background worker. unread is
+// whether the command ran but could not read the checkout.
+func (c *Controller) SessionWorkingContext(sessionID string, executor core.CommandExecutor) (cwd string, branch string, unread bool, err error) {
 	backend, cwd, plain, err := c.sessionCheckout(sessionID)
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	if plain {
-		return cwd, notAGitCheckout, nil
+		return cwd, notAGitCheckout, false, nil
 	}
 	output, err := checkoutGit(executor, &backend, sessionID, cwd, []string{"rev-parse", "--abbrev-ref", "HEAD"}, "read current session branch")
 	if err != nil {
-		return "", "", err
+		return "", "", false, err
 	}
 	if output.Status != 0 {
-		return cwd, checkoutGitFailure(&output), nil
+		failure, unread := checkoutGitFailure(&output)
+		return cwd, failure, unread, nil
 	}
 	text, err := stringFromUTF8(output.Stdout)
 	if err != nil {
-		return "", "", fmt.Errorf("decode session branch: %w", err)
+		return "", "", false, fmt.Errorf("decode session branch: %w", err)
 	}
-	branch := strings.TrimSpace(text)
+	branch = strings.TrimSpace(text)
 	if branch == "HEAD" {
 		branch = "detached HEAD"
 	}
-	return cwd, branch, nil
+	return cwd, branch, false, nil
 }
 
 // gitStatusScript reads the checkout named by $1 in one command, because each
@@ -116,15 +119,16 @@ git -C "$1" ` + strings.Join(core.NumstatArgs[:], " ") + ` 2>/dev/null || :`
 
 // The session checkout's branch, distance from upstream, and changed
 // files, read with the target's own `git`: in a local checkout, a
-// container, or on an SSH host.
-func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExecutor) (core.SessionGitStatus, error) {
+// container, or on an SSH host. unread is whether the command ran but could
+// not read the checkout.
+func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExecutor) (status core.SessionGitStatus, unread bool, err error) {
 	none := core.SessionGitStatus{}
 	backend, cwd, plain, err := c.sessionCheckout(sessionID)
 	if err != nil {
-		return none, err
+		return none, false, err
 	}
 	if plain {
-		return core.SessionGitStatus{Checkout: cwd, Branch: notAGitCheckout}, nil
+		return core.SessionGitStatus{Checkout: cwd, Branch: notAGitCheckout}, false, nil
 	}
 	const purpose = "read session git status"
 	var output core.CommandOutput
@@ -135,17 +139,17 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 		var command core.CommandSpec
 		command, err = core.CommandOnLocator(core.SshTrafficClassControl, &backend, sessionID, []string{"sh", "-c", gitStatusScript, "mj-git-status", cwd}, purpose)
 		if err != nil {
-			return none, err
+			return none, false, err
 		}
 		output, err = executor.Execute(&command)
 	}
 	if err != nil {
-		return none, err
+		return none, false, err
 	}
 	if output.Status != 0 {
-		branch := checkoutGitFailure(&output)
+		branch, unread := checkoutGitFailure(&output)
 		var stopped []string
-		if output.Status == 128 && branch != notAGitCheckout {
+		if output.Status == 128 && unread {
 			stopped, err = gitStatusStops(executor, &backend, sessionID, cwd)
 			if err != nil {
 				slog.Debug("could not ask git where its status stopped", "session_id", sessionID, "error", err)
@@ -162,25 +166,25 @@ func (c *Controller) SessionGitStatus(sessionID string, executor core.CommandExe
 			}
 			branch = fmt.Sprintf("unavailable: Git cannot read %s %s", noun, strings.Join(names, ", "))
 		}
-		return core.SessionGitStatus{Checkout: cwd, Branch: branch}, nil
+		return core.SessionGitStatus{Checkout: cwd, Branch: branch}, unread, nil
 	}
-	status, numstat := core.LossyUTF8(output.Stdout), ""
+	listed, numstat := core.LossyUTF8(output.Stdout), ""
 	if windows {
 		counted, err := checkoutGit(executor, &backend, sessionID, cwd, core.NumstatArgs[:], "count changed lines")
 		if err != nil {
-			return none, err
+			return none, false, err
 		}
 		if counted.Status == 0 {
 			numstat = core.LossyUTF8(counted.Stdout)
 		}
 	} else {
-		listing, counts, ended := strings.Cut(status, "\x00\x00")
+		listing, counts, ended := strings.Cut(listed, "\x00\x00")
 		if !ended {
-			return none, errors.New("git status output ended early")
+			return none, false, errors.New("git status output ended early")
 		}
-		status, numstat = listing, counts
+		listed, numstat = listing, counts
 	}
-	return core.ParseGitStatus(cwd, status, numstat), nil
+	return core.ParseGitStatus(cwd, listed, numstat), false, nil
 }
 
 // gitStatusStops asks the session's installed worker which submodules, by

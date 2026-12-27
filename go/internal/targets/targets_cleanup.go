@@ -210,7 +210,7 @@ if identity=$(docker container inspect --format '{{index .Config.Labels "dev.mj.
         echo 'refusing to remove a foreign Docker attachment helper' >&2
         status=2
     fi
-elif ! docker info >/dev/null 2>&1; then
+elif ! resource_absent docker container "$helper"; then
     echo 'could not determine whether the Docker attachment helper exists' >&2
     status=1
 fi
@@ -221,7 +221,7 @@ if identity=$(docker container inspect --format '{{index .Config.Labels "dev.mj.
         echo 'refusing to remove a Docker container Mjolnir does not own for this session' >&2
         status=2
     fi
-elif ! docker info >/dev/null 2>&1; then
+elif ! resource_absent docker container "$1"; then
     echo 'could not determine whether the Docker session container exists' >&2
     status=1
 fi
@@ -338,29 +338,35 @@ func borrowedWorkerCleanupPlanScoped(locator *core.TargetsTargetLocator, childSe
 	return NewWorkerControlPlan("clean up sub-agent worker "+childSessionID, []ControlCommand{command}, locator, childSessionID)
 }
 
-// podmanResourceExistsScript: Podman 5.7 returns the same exit status from
-// `exists` for a missing resource and for a broken rootless runtime (#1708),
-// and a health check made after the fact can pass once the runtime has
-// recovered. Presence and absence therefore come from one successful engine
-// listing: the listing's own exit status is the proof that the engine could
-// answer. Status 0 means present, 1 means absent from a successful listing,
-// and 125 means unknown. A container locator is the generated name or an
-// immutable runtime ID (`verify_locator`); an ID matches by prefix, as
-// `podman container exists` does. Arguments after the name are filters of a
-// container listing.
+// resourceExistsScript defines resource_exists ENGINE KIND NAME [FILTER...]
+// and resource_absent with the same arguments. A failed command that names
+// one resource does not prove it is absent: Podman 5.7 returns the same exit
+// status from `exists` for a missing resource and for a broken rootless
+// runtime (#1708), a Docker authorization plugin can refuse `inspect` while it
+// allows `info` (#3312), and a health check made after the fact can pass once
+// the runtime has recovered. Presence and absence therefore come from one
+// successful engine listing: the listing's own exit status is the proof that
+// the engine could answer. resource_exists ends with 0 when present, 1 when
+// absent from a successful listing, and 125 when unknown; resource_absent
+// succeeds only for 1. A container locator is the generated name or an
+// immutable runtime ID (`verify_locator`); a name matches exactly and an ID by
+// prefix, as `container inspect` does, so no value is ever read as a pattern.
+// Arguments after the name are filters of a container listing.
 //
 // For a container, mj_state is then its state in lower case. The listing is
 // the one source for it: `podman inspect` fails for a container whose removal
 // was interrupted after its files were gone. Podman 4.3 lists "Exited (0) 2
-// hours ago" where later versions list "exited".
-const podmanResourceExistsScript = `podman_resource_exists() {
-    [ -n "$2" ] || return 125
-    mj_kind=$1
-    mj_want=$2
-    shift 2
+// hours ago" where later versions list "exited". host-steps.ps1's
+// Test-MjResource is the Windows form.
+const resourceExistsScript = `resource_exists() {
+    [ -n "$3" ] || return 125
+    mj_engine=$1
+    mj_kind=$2
+    mj_want=$3
+    shift 3
     case $mj_kind in
-        container) mj_listing=$(podman container ls --all --no-trunc "$@" --format '{{.ID}} {{.Names}}|{{.State}}') || return 125 ;;
-        volume) mj_listing=$(podman volume ls --format '{{.Name}}') || return 125 ;;
+        container) mj_listing=$("$mj_engine" container ls --all --no-trunc "$@" --format '{{.ID}} {{.Names}}|{{.State}}') || return 125 ;;
+        volume) mj_listing=$("$mj_engine" volume ls --format '{{.Name}}') || return 125 ;;
         *) return 125 ;;
     esac
     mj_match=0
@@ -376,6 +382,11 @@ const podmanResourceExistsScript = `podman_resource_exists() {
     ') || mj_match=$?
     case $mj_match in 0 | 1) return "$mj_match" ;; *) return 125 ;; esac
 }
+resource_absent() {
+    mj_absent=0
+    resource_exists "$@" || mj_absent=$?
+    [ "$mj_absent" -eq 1 ]
+}
 `
 
 // podmanContainerIdentityScript ends the script when the container is absent
@@ -384,10 +395,10 @@ const podmanContainerIdentityScript = `set -eu
 container=$1
 session=$2
 status=0
-podman_resource_exists container "$container" --filter label=dev.mj.managed=true --filter "label=dev.mj.session=$session" || status=$?
+resource_exists podman container "$container" --filter label=dev.mj.managed=true --filter "label=dev.mj.session=$session" || status=$?
 if [ "$status" -eq 1 ]; then
     status=0
-    podman_resource_exists container "$container" || status=$?
+    resource_exists podman container "$container" || status=$?
     case $status in
         0)
             echo 'refusing to operate on a Podman container Mjolnir does not own for this session' >&2
@@ -414,7 +425,7 @@ const podmanStopContainerScript = `stop_podman_container() {
     [ -z "$stop_err" ] || printf '%s\n' "$stop_err" >&2
     # A second successful listing must still show the container before it is read.
     status=0
-    podman_resource_exists container "$container" || status=$?
+    resource_exists podman container "$container" || status=$?
     case $status in
         0) ;;
         1) exit 0 ;;
@@ -445,7 +456,7 @@ rm_err=$(podman rm --force --ignore "$container" 2>&1 >/dev/null) || true
 [ -z "$rm_err" ] || printf '%s\n' "$rm_err" >&2
 # Confirm engine health before accepting absence.
 status=0
-podman_resource_exists container "$container" || status=$?
+resource_exists podman container "$container" || status=$?
 case $status in
     1) ;;
     0) echo 'Podman session container is still present' >&2; exit 1 ;;
@@ -458,7 +469,7 @@ esac
 // sets `set -eu` after defining this.
 const podmanRemoveOwnedVolumeScript = `remove_owned_podman_volume() {
     mj_volume_status=0
-    podman_resource_exists volume "$1" || mj_volume_status=$?
+    resource_exists podman volume "$1" || mj_volume_status=$?
     case $mj_volume_status in
         0) ;;
         1) return 0 ;;
@@ -501,7 +512,7 @@ func QuiescePlan(locator *core.TargetsTargetLocator, sessionID string) (*core.Co
 	default:
 		return nil, nil
 	}
-	script := podmanResourceExistsScript + podmanStopContainerScript + podmanContainerIdentityScript +
+	script := resourceExistsScript + podmanStopContainerScript + podmanContainerIdentityScript +
 		// Podman stops a container before it marks it for removal, and then
 		// refuses to stop it again.
 		`[ "$mj_state" = removing ] || stop_podman_container
@@ -541,7 +552,7 @@ func StopContainerPlan(locator *core.TargetsTargetLocator, sessionID string) (*c
 		// CLI contract: github.com/apple/container/blob/main/docs/command-reference.md
 		script = appleStopContainerScript
 	case "docker":
-		script = dockerStopContainerScript
+		script = resourceExistsScript + dockerStopContainerScript
 	default:
 		return nil, nil
 	}
@@ -584,7 +595,7 @@ if identity=$(docker container inspect --format '{{index .Config.Labels "dev.mj.
     running=$(docker container inspect --format '{{.State.Running}}' "$container")
     [ "$running" = false ] || { echo 'Docker session container is still running' >&2; exit 1; }
 else
-    docker info >/dev/null 2>&1 || { echo 'could not determine whether the Docker session container exists' >&2; exit 1; }
+    resource_absent docker container "$container" || { echo 'could not determine whether the Docker session container exists' >&2; exit 1; }
 fi
 `
 
@@ -603,7 +614,7 @@ func podmanCleanupPlan(locator *core.TargetsTargetLocator, sessionID string, rem
 		panic("Podman cleanup requires a Podman locator")
 	}
 	containerID, workspaceStorage := locator.ContainerID, locator.WorkspaceStorage
-	removeContainerScript := podmanResourceExistsScript + podmanStopContainerScript + podmanContainerIdentityScript + podmanRemoveContainerScript
+	removeContainerScript := resourceExistsScript + podmanStopContainerScript + podmanContainerIdentityScript + podmanRemoveContainerScript
 	steps := []podmanCleanupStep{{
 		purpose: "remove exact stopped Podman session container",
 		stage:   core.ProvisionStage{Kind: core.ProvisionStageRemovingContainer},
@@ -613,7 +624,7 @@ func podmanCleanupPlan(locator *core.TargetsTargetLocator, sessionID string, rem
 	removingStorage := core.ProvisionStage{Kind: core.ProvisionStageRemovingStorage}
 	switch workspaceStorage.EffectiveKind() {
 	case core.TargetsPodmanWorkspaceLocatorVolume:
-		script := podmanResourceExistsScript + podmanRemoveOwnedVolumeScript + "set -eu\nremove_owned_podman_volume \"$1\" \"$2\" 'Podman workspace volume'\n"
+		script := resourceExistsScript + podmanRemoveOwnedVolumeScript + "set -eu\nremove_owned_podman_volume \"$1\" \"$2\" 'Podman workspace volume'\n"
 		steps = append(steps, podmanCleanupStep{
 			purpose: "remove exact Podman session workspace volume",
 			stage:   removingStorage,
@@ -644,7 +655,7 @@ esac
 	case core.TargetsPodmanWorkspaceLocatorContainerLayer:
 	}
 	temporaryVolume := ContainerTemporaryVolumeName(containerID)
-	temporaryCleanup := podmanResourceExistsScript + podmanRemoveOwnedVolumeScript + "set -eu\nremove_owned_podman_volume \"$1\" \"$2\" 'Podman temporary volume'\n"
+	temporaryCleanup := resourceExistsScript + podmanRemoveOwnedVolumeScript + "set -eu\nremove_owned_podman_volume \"$1\" \"$2\" 'Podman temporary volume'\n"
 	steps = append(steps, podmanCleanupStep{
 		purpose: "remove exact Podman session temporary volume",
 		stage:   removingStorage,
@@ -703,7 +714,7 @@ func finishContainerRemoval(host *core.ImageHost, container, sessionID string, e
 	if host.Engine() != "podman" {
 		return nil
 	}
-	script := podmanResourceExistsScript + podmanStopContainerScript + podmanContainerIdentityScript +
+	script := resourceExistsScript + podmanStopContainerScript + podmanContainerIdentityScript +
 		"[ \"$mj_state\" = removing ] || exit 0\n" + podmanRemoveContainerScript
 	command := host.Command([]string{"sh", "-c", script, "mj-finish-removal", container, sessionID},
 		"finish the interrupted removal of the session container")
@@ -789,7 +800,12 @@ func CleanupTargetIsConfirmedAbsent(locator *core.TargetsTargetLocator, sessionI
 	case core.TargetsTargetLocatorLocalDocker, core.TargetsTargetLocatorSshDocker:
 		command = core.NewCommandSpec("sh", []string{
 			"-c",
-			"if docker container inspect \"$1\" >/dev/null 2>&1; then exit 1; fi; docker info >/dev/null 2>&1 || exit 2; test -z \"$(docker volume ls --quiet --filter label=dev.mj.managed=true --filter label=dev.mj.session=$2)\"",
+			resourceExistsScript + `status=0
+resource_exists docker container "$1" || status=$?
+case $status in 0) exit 1 ;; 1) ;; *) exit 2 ;; esac
+volumes=$(docker volume ls --quiet --filter label=dev.mj.managed=true --filter "label=dev.mj.session=$2") || exit 2
+[ -z "$volumes" ] || exit 1
+`,
 			"hel-confirm-absent",
 			locator.ContainerID,
 			sessionID,
@@ -829,7 +845,7 @@ func podmanAbsenceCommand(ssh *core.SshTarget, containerID string, workspaceStor
 	var storageCheck, storage string
 	switch workspaceStorage.EffectiveKind() {
 	case core.TargetsPodmanWorkspaceLocatorVolume:
-		storageCheck = `podman_resource_exists volume "$3"
+		storageCheck = `resource_exists podman volume "$3"
 case $? in
     0) exit 1 ;;
     1) exit 0 ;;
@@ -849,13 +865,13 @@ esac`, "{helper}", helper)
 		storageCheck = "exit 0"
 		storage = "-"
 	}
-	script := podmanResourceExistsScript + `podman_resource_exists container "$1"
+	script := resourceExistsScript + `resource_exists podman container "$1"
 case $? in
     0) exit 1 ;;
     1) ;;
     *) exit 2 ;;
 esac
-podman_resource_exists volume "$4"
+resource_exists podman volume "$4"
 case $? in
     0) exit 1 ;;
     1) ;;

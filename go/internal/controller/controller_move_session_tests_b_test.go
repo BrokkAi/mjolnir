@@ -491,7 +491,7 @@ func TestRepairReleasesSettledFailedHoldButKeepsUnsettledStartedHold(t *testing.
 					t.Fatal("the legacy restart did not reconnect")
 				}
 			} else {
-				_, err := fixture.Controller.repairExistingEnvironment(ctx, core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{})
+				_, err := fixture.Controller.repairExistingEnvironment(ctx, core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{}, nil)
 				requireNoError(t, err)
 			}
 			requireRelayProxiesEnded(t)

@@ -116,7 +116,14 @@ func (r *RuntimeState) hasPreSwapAdmissionsForEc2Identity(identityPath string) b
 	return withOwner(r, func(o *runtimeStateOwner) bool { return o.preSwapAdmissions[canonicalEc2Identity(identityPath)] > 0 })
 }
 func (r *RuntimeState) acquireEc2AdmissionGuard(cfg *core.Config, targetID string) (func(), error) {
-	return r.acquireEc2IdentityGuard(r.ec2IdentityForTargetInConfig(cfg, targetID), targetID, false)
+	return r.acquireEc2IdentityGuard(r.ec2IdentityForTargetInConfig(cfg, targetID), targetID, false, false)
+}
+
+// A preview, such as Move prepare, holds the same swap exclusion and refuses
+// on the same evidence, but changes nothing: what rechecking an unreadable
+// record finds, live or terminated, is left for a real admission to act on.
+func (r *RuntimeState) acquireEc2PreviewGuard(cfg *core.Config, targetID string) (func(), error) {
+	return r.acquireEc2IdentityGuard(r.ec2IdentityForTargetInConfig(cfg, targetID), targetID, false, true)
 }
 
 func (r *RuntimeState) acquireRecordedEc2AdmissionGuard(identityPath, targetID string) (func(), error) {
@@ -124,20 +131,25 @@ func (r *RuntimeState) acquireRecordedEc2AdmissionGuard(identityPath, targetID s
 	if selected == "" {
 		return func() {}, nil
 	}
-	return r.acquireEc2IdentityGuard(selected, targetID, true)
+	return r.acquireEc2IdentityGuard(selected, targetID, true, false)
 }
 
-func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, recorded bool) (func(), error) {
+func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, recorded, preview bool) (func(), error) {
 	currentIdentity := func(o *runtimeStateOwner) string {
 		if recorded {
 			return selected
 		}
 		return r.ec2IdentityForTargetInConfig(&o.controllerField.Config, targetID)
 	}
-	admitLocked := func(o *runtimeStateOwner) bool {
+	// staleUnreadable admits past selected's unreadable marker after its
+	// record was read again and found live; a dead mark still refuses.
+	admitLocked := func(o *runtimeStateOwner, staleUnreadable bool) bool {
 		current := currentIdentity(o)
 		dead := make(map[string]struct{}, len(o.deadConfiguredEc2Operations))
-		for k := range o.deadConfiguredEc2Operations {
+		for k, info := range o.deadConfiguredEc2Operations {
+			if staleUnreadable && k == selected && info.Unreadable {
+				continue
+			}
 			dead[k] = struct{}{}
 		}
 		if !core.Ec2AdmissionAllowed(selected, current, dead) {
@@ -169,7 +181,7 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 			}
 			return decision{allowed: true}
 		}
-		return decision{allowed: admitLocked(o)}
+		return decision{allowed: admitLocked(o, false)}
 	})
 	if !result.allowed && result.recheck == nil {
 		return nil, &ec2AdmissionError{target: targetID}
@@ -190,14 +202,16 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 				return nil, &ec2AdmissionError{target: targetID, message: fmt.Sprintf("EC2 host %s record %s is missing; restore the record before using this target", targetID, info.OldOperation)}
 			}
 			if record.InstanceTerminated {
-				if err := controller.RecordEc2HostTermination(record); err != nil {
-					return nil, err
+				if !preview {
+					if err := controller.RecordEc2HostTermination(record); err != nil {
+						return nil, err
+					}
 				}
 				terminated = true
 			}
 		}
 		if terminated {
-			if info := result.recheck; info != nil {
+			if info := result.recheck; info != nil && !preview {
 				r.markEc2OperationDead(selected, info.TargetName, info.OldOperation, "confirmed terminated")
 				if svc := r.ec2Replacement.Load(); svc != nil {
 					svc.wakes.wake(info.TargetName, false)
@@ -206,10 +220,13 @@ func (r *RuntimeState) acquireEc2IdentityGuard(selected, targetID string, record
 			return nil, &ec2AdmissionError{target: targetID}
 		}
 		allowed := withOwner(r, func(o *runtimeStateOwner) bool {
-			if current, ok := o.deadConfiguredEc2Operations[selected]; result.recheck != nil && ok && current.Unreadable {
+			current, ok := o.deadConfiguredEc2Operations[selected]
+			stale := result.recheck != nil && ok && current.Unreadable
+			// A preview leaves the marker for the next real admission to recheck.
+			if stale && !preview {
 				delete(o.deadConfiguredEc2Operations, selected)
 			}
-			return admitLocked(o)
+			return admitLocked(o, stale)
 		})
 		if !allowed {
 			return nil, &ec2AdmissionError{target: targetID}

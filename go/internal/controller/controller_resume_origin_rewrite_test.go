@@ -41,17 +41,31 @@ func bareRepository(t *testing.T, path string, extra ...string) {
 // commit past `upstream`, which `real` holds and the project does not, so the
 // capture records it as a prerequisite and a restore seeded from the project
 // must fetch it from origin.
-func newRewriteWorld(t *testing.T, global bool) *rewriteWorld {
+func newRewriteWorld(t *testing.T, global bool, shape originShape) *rewriteWorld {
 	t.Helper()
 	base := t.TempDir()
 	world := &rewriteWorld{alias: filepath.Join(base, "alias.git"), real: filepath.Join(base, "real.git"), scratch: filepath.Join(base, "scratch")}
+	shorthand := strings.TrimSuffix(world.real, ".git")
+	var destination string
+	switch shape {
+	case ruleToRepository:
+		destination = world.real
+	case originShorthand:
+		world.alias = shorthand
+	case originShorthandFileURL:
+		world.alias = "file://" + shorthand + "/"
+	case ruleToShorthand:
+		destination = shorthand
+	}
 	world.project = CommittedRepository(t)
 	store.TestGit(world.project, []string{"remote", "add", "origin", world.alias})
-	scope := "--local"
-	if global {
-		scope = "--global"
+	if destination != "" {
+		scope := "--local"
+		if global {
+			scope = "--global"
+		}
+		store.TestGit(world.project, []string{"config", scope, "url." + destination + ".insteadOf", world.alias})
 	}
-	store.TestGit(world.project, []string{"config", scope, "url." + world.real + ".insteadOf", world.alias})
 	world.resetReal(t)
 	session := ManagedCloneSession(world.project, "rewrite")
 	world.worktree = session.ManagedWorktree
@@ -64,6 +78,35 @@ func newRewriteWorld(t *testing.T, global bool) *rewriteWorld {
 	store.TestGit(clone, []string{"reset", "-q", "--hard", world.upstream})
 	store.TestGit(clone, []string{"-c", "user.name=Tests", "-c", "user.email=tests@example.invalid", "commit", "--allow-empty", "-m", "work"})
 	return world
+}
+
+// originShape is how the project's origin names `real`.
+type originShape int
+
+const (
+	// A rule sends the origin, `alias`, to `real`.
+	ruleToRepository originShape = iota
+	// A rule sends `alias` to `real` without its .git suffix, which Git's
+	// local transport adds.
+	ruleToShorthand
+	// The origin is `real` without its .git suffix, and no rule applies.
+	originShorthand
+	// The origin is a file URL of `real` without its .git suffix, with a
+	// trailing slash.
+	originShorthandFileURL
+)
+
+// shorthandInsideRepository makes `real` without its .git suffix a plain
+// directory inside a repository that holds the upstream commit, and leaves
+// `real` with the project's commit only. Git's transport still opens
+// `real`; a command run in the directory would read the repository around it.
+func (w *rewriteWorld) shorthandInsideRepository(t *testing.T) {
+	t.Helper()
+	base := filepath.Dir(w.real)
+	requireNoError(t, os.Mkdir(strings.TrimSuffix(w.real, ".git"), 0o777))
+	store.TestGit(base, []string{"init", "-q"})
+	store.TestGit(base, []string{"fetch", "-q", w.scratch, "HEAD"})
+	w.resetReal(t)
 }
 
 // resetReal makes `real` a repository that holds the project's commit only.
@@ -148,6 +191,11 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 		name string
 		// global puts the rule in the user's configuration.
 		global bool
+		// shape is how the project's origin names the repository.
+		shape originShape
+		// trace turns on Git's performance trace, which Git writes to
+		// stderr after a fatal message too.
+		trace bool
 		// arrange changes the world after capture and before both checks.
 		arrange       func(t *testing.T, w *world)
 		wantPreflight bool
@@ -236,6 +284,66 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			wantPreflight: false,
 			wantRestore:   false,
 			refusal:       "unavailable",
+		},
+		{
+			// Git's local transport opens `real.git` for `real`.
+			name:          "origin without its .git suffix",
+			shape:         originShorthand,
+			arrange:       func(t *testing.T, w *world) {},
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
+			name:          "origin without its .git suffix while Git traces",
+			shape:         originShorthand,
+			trace:         true,
+			arrange:       func(t *testing.T, w *world) {},
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
+			name:          "file URL origin without its .git suffix",
+			shape:         originShorthandFileURL,
+			arrange:       func(t *testing.T, w *world) {},
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
+			name:          "checkout rule to the origin without its .git suffix",
+			shape:         ruleToShorthand,
+			arrange:       func(t *testing.T, w *world) {},
+			wantPreflight: true,
+			wantRestore:   true,
+		},
+		{
+			// Git's transport never looks for a repository around the
+			// path, so the one around it must not answer for the origin.
+			name:          "origin without its .git suffix inside a repository that holds the base",
+			shape:         originShorthand,
+			arrange:       func(t *testing.T, w *world) { w.shorthandInsideRepository(t) },
+			wantPreflight: false,
+			wantRestore:   false,
+			refusal:       "missing required Git objects",
+		},
+		{
+			name:          "checkout rule to a path inside a repository that holds the base",
+			shape:         ruleToShorthand,
+			arrange:       func(t *testing.T, w *world) { w.shorthandInsideRepository(t) },
+			wantPreflight: false,
+			wantRestore:   false,
+			refusal:       "missing required Git objects",
+		},
+		{
+			// Git's transport reads a bundle at the path itself and never
+			// looks at `real.git`, which holds the base.
+			name:  "origin without its .git suffix names a bundle",
+			shape: originShorthand,
+			arrange: func(t *testing.T, w *world) {
+				store.TestGit(w.project, []string{"bundle", "create", "-q", w.alias, "HEAD"})
+			},
+			wantPreflight: false,
+			wantRestore:   false,
+			refusal:       "unavailable or lacks required Git objects",
 		},
 		{
 			name:          "global rule reaches the origin that holds the base",
@@ -417,7 +525,10 @@ func TestLocalOriginPreflightAgreesWithTheRestoreItGuards(t *testing.T) {
 			requireNoError(t, os.WriteFile(global, nil, 0o666))
 			t.Setenv("GIT_CONFIG_GLOBAL", global)
 			t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-			w := newRewriteWorld(t, tc.global)
+			if tc.trace {
+				t.Setenv("GIT_TRACE_PERFORMANCE", "1")
+			}
+			w := newRewriteWorld(t, tc.global, tc.shape)
 			snapshot, mirror, manifest := w.capture(t)
 			tc.arrange(t, w)
 			executor := &batchProbeRecordingExecutor{}

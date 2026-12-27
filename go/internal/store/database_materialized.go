@@ -3357,7 +3357,6 @@ type ProjectionPage struct {
 	// it.
 	steering         *core.SteeringOperation
 	steeringKnown    bool
-	steeringObserved bool // false once an event has been applied without its steering transition
 	queuedCommandIDs []string
 }
 
@@ -3374,8 +3373,9 @@ type pendingAPIEvent struct {
 }
 
 // Apply applies the projection effects of the next relay event to the open
-// page. The event must continue the chain the page has reached so far, which
-// is the persisted frontier plus every event already applied to this page.
+// page, including its steering transition (mutation.Steering). The event
+// must continue the chain the page has reached so far, which is the
+// persisted frontier plus every event already applied to this page.
 func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, eventDigest string, mutation *core.MaterializedSessionMutation) (core.ProjectionApplyOutcome, error) {
 	if eventOrdinal == 0 {
 		return 0, errors.New("relay event ordinal must be positive")
@@ -3607,17 +3607,29 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 	}
 	p.appliedOrdinal = eventOrdinal
 	p.appliedDigest = eventDigest
-	// The caller must follow with ApplySteering before the page flushes, or
-	// the sidecar stays at its previous frontier.
-	p.steeringObserved = false
+	// After the queue update, so a queue removal in the same event resolves
+	// a hold.
+	p.applySteering(mutation.Steering)
 	p.dirty = true
 	return core.ProjectionApplyOutcomeApplied, nil
 }
 
-// ApplySteering folds one event's steering transition into the page. Call
-// after Apply so a queue removal in the same event resolves a hold.
-func (p *ProjectionPage) ApplySteering(transition core.SteeringEvent) {
-	p.steeringObserved = true
+// ApplyUnreadable applies the tombstone of an event the worker could not
+// read. Whatever steering transition that event carried is lost, so the page
+// forgets the steering state; it stays unknown until a later transition
+// states it again.
+func (p *ProjectionPage) ApplyUnreadable(eventOrdinal uint64, previousEventDigest string, eventDigest string, mutation *core.MaterializedSessionMutation) (core.ProjectionApplyOutcome, error) {
+	outcome, err := p.Apply(eventOrdinal, previousEventDigest, eventDigest, mutation)
+	if err != nil || outcome != core.ProjectionApplyOutcomeApplied {
+		return outcome, err
+	}
+	p.steering, p.steeringKnown = nil, false
+	return outcome, nil
+}
+
+// applySteering folds one event's steering transition (nil for none) into
+// the page.
+func (p *ProjectionPage) applySteering(transition core.SteeringEvent) {
 	if transition != nil {
 		// An unconfirmed delivery or interrupted steer names an operation
 		// this projection never saw queued (its state predates the
@@ -3814,7 +3826,7 @@ func (p *ProjectionPage) Flush() error {
 			return err
 		}
 	}
-	if p.steeringKnown && p.steeringObserved {
+	if p.steeringKnown {
 		steering, err := databaseMarshalJSON(p.steering)
 		if err != nil {
 			return err
@@ -3948,7 +3960,6 @@ func loadProjectionPage(transaction *Transaction, sessionID string, expectedGene
 	for _, prompt := range queued {
 		page.queuedCommandIDs = append(page.queuedCommandIDs, prompt.CommandID)
 	}
-	page.steeringObserved = true
 	return page, nil
 }
 

@@ -1330,3 +1330,65 @@ func testDestroySSHUpgrade(t *testing.T, mode string) {
 		t.Error("destroy left the container upgrade intent")
 	}
 }
+
+// The check of a failed session's missing target asks only the engine
+// whether the container exists. It takes no container recovery lock, so a
+// Resume of the same container is not held up by a check stalled on a slow
+// engine.
+func TestAStalledMissingTargetCheckDoesNotHoldTheContainerRecoveryLock(t *testing.T) {
+	if !inIsolatedStore(t) {
+		return
+	}
+	var container core.ContainerTemplate
+	requireNoError(t, json.Unmarshal([]byte("{}"), &container)) // Its defaults come from decoding.
+	container.Image = "target"
+	session := RawSessionOn("podman", "/workspace/project")
+	session.State = core.SessionStateError
+	name, err := core.ResourceName(session.ID)
+	requireNoError(t, err)
+	session.Target = core.TargetLocatorLocalPodman{ContainerID: name, WorkspaceStorage: core.PodmanWorkspaceLocatorVolume{Name: "workspace"}}
+	config := ResumeCompatibilityConfig()
+	config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
+	config.Targets["podman"] = core.TargetTemplateLocalPodman{ContainerTemplate: container}
+	c := worktreeTestsController(config, session)
+
+	asked, answer := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	stalled := &ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+		once.Do(func() { close(asked) })
+		<-answer
+		return core.CommandOutput{Status: 1}, nil
+	}}
+	type checked struct {
+		missing bool
+		err     error
+	}
+	result := make(chan checked, 1)
+	go func() {
+		missing, err := c.ConfirmedTargetMissing(t.Context(), session.ID, stalled)
+		result <- checked{missing, err}
+	}()
+	<-asked
+
+	backend, err := targets.BackendLocator(session.Target, &session, &c.Config)
+	requireNoError(t, err)
+	parked, err := targets.ParkedContainerOf(&backend, session.ID)
+	requireNoError(t, err)
+	inspected := make(chan error, 1)
+	go func() {
+		_, err := parked.StateWithoutExec(&ctlTestExecutor{execute: func(*core.CommandSpec) (core.CommandOutput, error) {
+			return core.CommandOutput{Status: 1}, nil
+		}})
+		inspected <- err
+	}()
+	select {
+	case err := <-inspected:
+		requireNoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("a stalled missing-target check holds the container recovery lock")
+	}
+	close(answer)
+	if got := <-result; got.err != nil || !got.missing {
+		t.Fatalf("the check of a container the engine says is gone: missing=%v err=%v", got.missing, got.err)
+	}
+}

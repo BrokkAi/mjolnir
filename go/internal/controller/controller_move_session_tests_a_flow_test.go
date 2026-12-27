@@ -22,6 +22,7 @@ import (
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -326,9 +327,9 @@ func TestMoveOntoABareTargetDropsDirectoriesOnlyWithoutAList(t *testing.T) {
 	})
 }
 
-// A Move that only resizes a running session's container offers to replace the
-// container, and cannot change the profile with it. A parked session moves as it
-// is, because a replacement would first wake it with the profile it leaves.
+// Resizing a running container by Move requires a usable current profile.
+// A held account or profile change rules out replacement. A parked session
+// moves as it is because replacement would wake it with the profile it leaves.
 func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 	if !taInChild(t, "MJ_PARKED_RESIZE_CHILD", core.TestWorkerExecutable()) {
 		return
@@ -384,12 +385,21 @@ func TestAParkedSessionResizesByMoveWithoutBeingWoken(t *testing.T) {
 			controller := Controller{Config: config, State: core.NewStateState()}
 			controller.State.EnvironmentOwners.Insert(session.ID, session.ID)
 			controller.State.Sessions.Insert(session.ID, session)
-			prepared, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, core.MoveSelection{
+			selection := core.MoveSelection{
 				SessionID:          session.ID,
 				ProfileID:          &profile,
 				ResourceAllocation: core.SessionResourceAllocationContainer{Cpus: 3, MemoryBytes: 8 << 30},
 				SkipKeepPaths:      []string{},
-			}, executor, nil, nil)
+			}
+			if state == core.SessionStateRunning && profile == session.LastProfile {
+				reason := l10n.Msg("%s", "verification required")
+				holds := func(id string) (l10n.Message, bool) { return reason, id == profile }
+				_, err := controller.PrepareMoveSessionControlled(t.Context(), catalog, selection, executor, nil, holds)
+				if want := AccountHolds(holds).Refusal(profile).Error(); err == nil || !strings.Contains(err.Error(), want) {
+					t.Errorf("resize with held profile: %v, want %q", err, want)
+				}
+			}
+			prepared, err := controller.PrepareMoveSessionControlled(context.Background(), catalog, selection, executor, nil, nil)
 			if state == core.SessionStateRunning && profile == "other" {
 				if refusal, _ := core.RefusalOf(err); err == nil || !strings.Contains(refusal.Error(), "then Move to change the profile") {
 					t.Errorf("a running session resized and changed its profile: %v", err)

@@ -1334,6 +1334,36 @@ func SessionConfirmedTerminatedEc2(session *core.SessionRecord) (bool, error) {
 	return terminated, err
 }
 
+// ConfirmedTargetMissing reports whether the managed target of a session is
+// confirmed gone, read without starting, entering, changing or locking it:
+// its EC2 host is recorded terminated, or the container engine answered that
+// no container exists for it (or one whose removal was interrupted). An
+// unreachable host or engine is an error, never a missing target. A bare
+// placement has nothing that can prove its loss, and a borrowed container
+// belongs to the session that owns it, whose own lifecycle can remove and
+// recreate it.
+func (c *Controller) ConfirmedTargetMissing(ctx context.Context, sessionID string, executor core.CommandExecutor) (bool, error) {
+	session := c.State.Sessions.GetShared(sessionID)
+	if session == nil || session.Target == nil {
+		return false, nil
+	}
+	terminated, err := SessionConfirmedTerminatedEc2(session)
+	if err != nil || terminated {
+		return terminated, err
+	}
+	backend, _, err := c.workerPlacement(ctx, sessionID)
+	if err != nil || core.IsBorrowed(&backend) {
+		return false, err
+	}
+	if container, err := targets.ParkedContainerOf(&backend, sessionID); err != nil || container == nil {
+		return false, err
+	}
+	// Only the engine's existence answer: no inspection, and none of the
+	// recovery lock a Resume of the same container takes.
+	availability, err := targetAvailabilityForRecord(c, session, executor, false)
+	return err == nil && availability == targets.TargetAvailabilityMissing, err
+}
+
 func runtimeSSHIdentity(runtime *core.TargetRuntimeSettings) (string, bool) {
 	if runtime == nil {
 		return "", false
@@ -1873,11 +1903,36 @@ func probeResumeEnvironment(ctx context.Context, controller *Controller, session
 	}
 }
 
-// missingCheckout changes the normal lifecycle only on proven absence.
-func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) string {
+// missingDirectory is a session's working directory that missingCheckout
+// proved absent.
+type missingDirectory struct {
+	path string
+	// sshHost is the SSH host that holds it, without the login; empty for
+	// this computer.
+	sshHost string
+}
+
+// traceCommand is the command a refusal about the directory names so the
+// reader can find it. The refusal's words reach every client, so they name
+// no path; this writes the one daemon log line, scoped to the session, that
+// `mj trace --session` shows with the path. It is a warning so that a log
+// filter set to warnings keeps it. Call it only for a refusal that is
+// returned, once per refusal.
+func (m *missingDirectory) traceCommand(sessionID string) string {
+	attributes := []any{"session_id", sessionID, "path", m.path}
+	if m.sshHost != "" {
+		attributes = append(attributes, "ssh_host", m.sshHost)
+	}
+	slog.Warn("refused: the session's working directory is missing", attributes...)
+	return core.MjCommand("trace --session " + sessionID)
+}
+
+// missingCheckout changes the normal lifecycle only on proven absence. It is
+// nil when the directory exists or its absence is not proven.
+func (c *Controller) missingCheckout(sessionID string, executor core.CommandExecutor) *missingDirectory {
 	session := c.State.Sessions.GetShared(sessionID)
 	if owns, _ := c.State.OwnsEnvironment(sessionID); !owns || session == nil || session.Target == nil {
-		return ""
+		return nil
 	}
 	unknown := func(err error) {
 		slog.Warn("cannot check working directory, continuing normal checkout checks", "session_id", sessionID, "failure", err)
@@ -1885,23 +1940,27 @@ func (c *Controller) missingCheckout(sessionID string, executor core.CommandExec
 	backend, err := targets.BackendLocator(session.Target, session, &c.Config)
 	if err != nil {
 		unknown(err)
-		return ""
+		return nil
 	}
 	path, err := resumeCheckoutDirectory(c, sessionID, &backend)
 	if err != nil {
 		unknown(err)
-		return ""
+		return nil
 	}
 	if path == "" {
-		return ""
+		return nil
 	}
 	present, err := directoryAvailable(&backend, path, executor)
 	if err != nil {
 		unknown(err)
-		return ""
+		return nil
 	}
 	if present {
-		return ""
+		return nil
 	}
-	return path
+	missing := &missingDirectory{path: path}
+	if backend.SSH != nil {
+		missing.sshHost = core.SSHHostName(backend.SSH.Destination)
+	}
+	return missing
 }

@@ -3,9 +3,11 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -642,6 +644,52 @@ func TestTransportBeforeAdmissionRetriesTheSamePayloadBeforeRecallCanRun(t *test
 		<-recalled
 		if blockers := tracker.Blockers(); len(blockers) != 0 {
 			t.Fatalf("blockers = %v", blockers)
+		}
+	})
+}
+
+// A startup prompt whose admission keeps failing is tried again without end,
+// so a failure is logged at WARN only when it differs from the attempt
+// before it; a repeat is logged at DEBUG. Each prompt keeps its own record.
+func TestARetriedStartupPromptWarnsOnlyWhenItsFailureChanges(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var output bytes.Buffer
+		original := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&output, &slog.HandlerOptions{Level: slog.LevelDebug})))
+		defer slog.SetDefault(original)
+		updates := async.NewUnbounded[dashboardIoUpdate]()
+		refused, restarting := errors.New("connection refused"), errors.New("daemon restarting")
+		admit := func(id string, failures ...error) {
+			settlement, settle := newSettlement()
+			defer settle()
+			attempt := 0
+			admitStartupPrompt(settlement, id, updates, "session", chat.StartupPrompt{CommandID: id}, func(context.Context) error {
+				attempt++
+				if attempt <= len(failures) {
+					return failures[attempt-1]
+				}
+				return nil
+			})
+			if attempt != len(failures)+1 {
+				t.Fatalf("%s: %d attempts, want %d", id, attempt, len(failures)+1)
+			}
+		}
+		admit("first", refused, refused, restarting, refused)
+		admit("second", refused)
+		var got []string
+		for line := range strings.Lines(output.String()) {
+			_, logged, _ := strings.Cut(line, "level=")
+			got = append(got, strings.TrimSpace(logged))
+		}
+		want := []string{
+			`WARN msg="dashboard save was not confirmed; retrying" operation=first error="connection refused"`,
+			`DEBUG msg="dashboard save is still not confirmed; retrying" operation=first error="connection refused"`,
+			`WARN msg="dashboard save was not confirmed; retrying" operation=first error="daemon restarting"`,
+			`WARN msg="dashboard save was not confirmed; retrying" operation=first error="connection refused"`,
+			`WARN msg="dashboard save was not confirmed; retrying" operation=second error="connection refused"`,
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("logged\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	})
 }

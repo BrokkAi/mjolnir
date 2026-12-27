@@ -2357,11 +2357,76 @@ func (o RecordedOriginLocal) URL() string   { return o.Origin.URL }
 
 // LocalRecordedOrigin is a local origin with two views of the same spelling:
 // the string Git receives (which keeps `..` and file-URL spelling so
-// transport and rewrite rules see what capture recorded) and the path used
-// for direct object probes.
+// transport and rewrite rules see what capture recorded) and the filesystem
+// path Git's transport receives. Git opens a repository near that path, not
+// necessarily at it (LocalTransportRepository).
 type LocalRecordedOrigin struct {
 	URL  string
 	Path string
+}
+
+// LocalTransportRepository is the Git directory, or the gitfile that names
+// one, that Git's local transport opens for the repository at path, or ""
+// when it opens none. path is absolute; runner runs Git in directory, and
+// regularFile asks whether a path is a regular file, both on the machine that
+// holds path.
+//
+// Upload-pack's enter_repo (path.c) drops trailing slashes and takes the
+// first of path/.git, path, path.git/.git and path.git that is a regular file
+// or a Git directory; a regular file must be a gitfile, or upload-pack fails.
+// It never looks for a repository around path, as `git -C path` does. Here
+// `rev-parse --resolve-git-dir` accepts a Git directory or a gitfile and
+// dies (status 128) on anything else; then a regular file ends the search, as
+// it does in enter_repo, and also stands for a bundle, which the transport
+// reads in place of a repository. Upload-pack can still refuse the
+// repository chosen (its owner, its format), so only a caller that saw the
+// transport answer has the transport's repository.
+func LocalTransportRepository(runner GitCommandRunner, regularFile func(string) (bool, error), directory string, path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	// Like enter_repo, only `/` is dropped: Git for Windows keeps a
+	// trailing backslash too.
+	for len(path) > 1 && strings.HasSuffix(path, "/") {
+		path = path[:len(path)-1]
+	}
+	for _, suffix := range []string{"/.git", "", ".git/.git", ".git"} {
+		if strings.HasSuffix(path, "/") {
+			// The root: `/.git`, the file Git's `//.git` names.
+			suffix = strings.TrimPrefix(suffix, "/")
+		}
+		candidate := path + suffix
+		output, err := runner.Run(directory, &GitCommand{
+			Arguments: []string{"rev-parse", "--resolve-git-dir", candidate},
+			ReadOnly:  true,
+		})
+		if err != nil {
+			return "", err
+		}
+		switch output.Status {
+		case 0:
+			return candidate, nil
+		case 128:
+		default:
+			return "", gitFailure("resolve local origin repository", &output)
+		}
+		regular, err := regularFile(candidate)
+		if err != nil {
+			return "", err
+		}
+		if regular {
+			return "", nil
+		}
+	}
+	return "", nil
+}
+
+// localRegularFile is whether path on this machine is a regular file,
+// following symbolic links: stat(2) and S_ISREG, which Git asks of a
+// repository candidate. A path stat cannot reach is none, as for Git.
+func localRegularFile(path string) (bool, error) {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular(), nil
 }
 
 // ResolveRecordedOrigin resolves a recorded origin into the source Git will
@@ -2782,30 +2847,28 @@ type TrackingRefFilter struct {
 	othersUnmapped   []string
 }
 
-// ReadTrackingRefFilter reads the fetch refspecs of selected and of every
-// other remote in remotes once.
+// ReadTrackingRefFilter reads every remote's fetch refspecs once
+// (ReadFetchRefspecs). Every remote with a fetch refspec that is not selected
+// is another; remotes names the remotes without one that Owns must know of.
 func ReadTrackingRefFilter(runner GitCommandRunner, checkout string, remotes []string, selected []string) (TrackingRefFilter, error) {
+	specs, err := ReadFetchRefspecs(runner, checkout)
+	if err != nil {
+		return TrackingRefFilter{}, err
+	}
 	var filter TrackingRefFilter
 	for _, remote := range selected {
-		specs, err := configValues(runner, checkout, "remote."+remote+".fetch")
-		if err != nil {
-			return TrackingRefFilter{}, err
-		}
-		filter.selected = append(filter.selected, specs)
-		if len(specs) == 0 {
+		filter.selected = append(filter.selected, specs[remote])
+		if len(specs[remote]) == 0 {
 			filter.selectedUnmapped = append(filter.selectedUnmapped, remote)
 		}
 	}
+	for _, remote := range slices.Sorted(maps.Keys(specs)) {
+		if !slices.Contains(selected, remote) {
+			filter.others = append(filter.others, specs[remote])
+		}
+	}
 	for _, remote := range remotes {
-		if slices.Contains(selected, remote) {
-			continue
-		}
-		specs, err := configValues(runner, checkout, "remote."+remote+".fetch")
-		if err != nil {
-			return TrackingRefFilter{}, err
-		}
-		filter.others = append(filter.others, specs)
-		if len(specs) == 0 {
+		if len(specs[remote]) == 0 && !slices.Contains(selected, remote) {
 			filter.othersUnmapped = append(filter.othersUnmapped, remote)
 		}
 	}
@@ -2880,11 +2943,8 @@ func (f TrackingRefFilter) Owns(destination string) bool {
 }
 
 func originTrackingObjects(runner GitCommandRunner, checkout string, refs map[string]string) (originTracking, error) {
-	remotes, err := gitText(runner, checkout, []string{"remote"})
-	if err != nil {
-		return originTracking{}, err
-	}
-	filter, err := ReadTrackingRefFilter(runner, checkout, gitLines(remotes), []string{"origin"})
+	// Classify needs no remote without a fetch refspec.
+	filter, err := ReadTrackingRefFilter(runner, checkout, nil, []string{"origin"})
 	if err != nil {
 		return originTracking{}, err
 	}
@@ -2935,14 +2995,20 @@ func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote strin
 	if err != nil {
 		return none, err
 	}
-	if !ok || !checkpointExists(localRemote) {
+	if !ok {
 		return none, nil
+	}
+	// Ask about the repository Git's transport opens for the remote, not
+	// one around its path.
+	remoteRepository, err := LocalTransportRepository(runner, localRegularFile, checkout, localRemote)
+	if err != nil || remoteRepository == "" {
+		return none, err
 	}
 	checkoutCommonOut, err := runGit(runner, checkout, []string{"rev-parse", "--git-common-dir"}, nil)
 	if err != nil {
 		return none, err
 	}
-	remoteCommonOut, err := runGit(runner, localRemote, []string{"rev-parse", "--git-common-dir"}, nil)
+	remoteCommonOut, err := runGit(runner, checkout, []string{"--git-dir", remoteRepository, "rev-parse", "--git-common-dir"}, nil)
 	if err != nil {
 		return none, err
 	}
@@ -2953,7 +3019,7 @@ func sharedSourceSkipRefs(runner GitCommandRunner, checkout string, remote strin
 	if err != nil {
 		return none, err
 	}
-	remoteCommon, err := absoluteGitPath(localRemote, remoteCommonOut.Stdout)
+	remoteCommon, err := absoluteGitPath(checkout, remoteCommonOut.Stdout)
 	if err != nil {
 		return none, err
 	}
@@ -4076,7 +4142,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 	inspectSubmodules := managed && !historyCutoff
 	var modules snapshotSubmoduleInspection
 	if inspectSubmodules {
-		if modules, err = inspectSnapshotSubmodules(runner, checkout, nil, false); err != nil {
+		if modules, err = inspectSnapshotSubmodules(runner, checkout, CheckoutKey{}, nil, false); err != nil {
 			return WorkspaceSnapshot{}, err
 		}
 	}
@@ -4120,7 +4186,7 @@ func CaptureLiveWorkspaceSnapshotWithCutoff(inner GitCommandRunner, checkout str
 		}
 		var treeModules snapshotSubmoduleInspection
 		if inspectSubmodules {
-			if treeModules, err = inspectSnapshotSubmodules(runner, directory, nil, false); err != nil {
+			if treeModules, err = inspectSnapshotSubmodules(runner, directory, CheckoutKey{CheckoutPath: tree.RelativePath}, nil, false); err != nil {
 				return WorkspaceSnapshot{}, err
 			}
 		}
@@ -5056,7 +5122,17 @@ func localOriginRoute(repository string, text string) (string, bool, error) {
 		return route, true, nil
 	}
 	if snapshotIsAbsolute(address) || relativeLocalRemote(address) {
-		return gitJoin(repository, address), true, nil
+		// The route keeps the URL's spelling: Git adds suffixes to the
+		// text, so `source/.` must not become `source`.
+		anchor := repository
+		if !snapshotIsAbsolute(anchor) {
+			absolute, err := core.AbsolutePath(anchor)
+			if err != nil {
+				return "", false, err
+			}
+			anchor = absolute
+		}
+		return gitJoin(anchor, address), true, nil
 	}
 	return "", false, nil
 }
@@ -5117,27 +5193,33 @@ func teardownPathDependency(absolute string, roots []string) (string, bool, bool
 // localOriginProviders is a local origin's object providers, or why they
 // are unavailable. Native Git expands recursive object providers. Retain
 // literal alternates routes too: canonical provider names alone hide
-// symlinks through teardown.
+// symlinks through teardown. repository is the directory to run Git in for
+// the repository Git's transport opens, and locations are the paths that
+// place that repository (the path Git opens, its Git directories and their
+// link); providers are where it stores and borrows objects.
 type localOriginProviders struct {
 	unavailable *string
+	repository  string
+	locations   []string
 	providers   []string
 	shallow     *string
 }
 
 func localOriginObjectProviders(runner GitCommandRunner, context string, origin string) (localOriginProviders, error) {
-	marker := origin
-	if checkpointIsDir(origin) {
-		exists, err := checkpointTryExists(gitJoin(origin, ".git"))
-		if err != nil {
-			return localOriginProviders{}, err
-		}
-		if exists {
-			marker = gitJoin(origin, ".git")
-		}
+	notInspected := func(err error) (localOriginProviders, error) {
+		return localOriginProviders{}, fmt.Errorf("cannot inspect local origin object storage at %s: %w", origin, err)
+	}
+	marker, err := LocalTransportRepository(runner, localRegularFile, context, origin)
+	if err != nil {
+		return notInspected(err)
+	}
+	if marker == "" {
+		reason := "Git's transport opens no repository there"
+		return localOriginProviders{unavailable: &reason}, nil
 	}
 	output, err := runner.Run(context, &GitCommand{Arguments: []string{"rev-parse", "--resolve-git-dir", marker}})
 	if err != nil {
-		return localOriginProviders{}, err
+		return notInspected(err)
 	}
 	if output.Status != 0 {
 		reason := gitFailure("resolve local origin Git directory", &output).Error()
@@ -5145,8 +5227,25 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 	}
 	private, err := absoluteGitPath(context, output.Stdout)
 	if err != nil {
-		return localOriginProviders{}, err
+		return notInspected(err)
 	}
+	// The remedy runs `git -C` in the repository, which a gitfile is not.
+	repository := strings.TrimSuffix(marker, "/.git")
+	if !checkpointIsDir(repository) {
+		repository = private
+	}
+	found, err := inspectLocalOriginProviders(runner, context, marker, private)
+	if err != nil {
+		return localOriginProviders{}, fmt.Errorf("cannot inspect local origin object storage at %s; repair its objects/info/alternates, or make it independent with `git -C %s repack -a -d` and remove its alternates file, then retry: %w",
+			origin, core.PosixQuote(repository), err)
+	}
+	found.repository = repository
+	return found, nil
+}
+
+// inspectLocalOriginProviders is localOriginObjectProviders for the
+// repository Git's transport opens: marker, whose Git directory is private.
+func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker string, private string) (localOriginProviders, error) {
 	query := func(arguments ...string) ([]byte, error) {
 		output, err := runner.Run(context, &GitCommand{Arguments: append([]string{"--git-dir", private}, arguments...)})
 		if err != nil {
@@ -5199,9 +5298,9 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 	}
 	slices.SortStableFunc(objectDirectories, checkpointPathCompare)
 	objectDirectories = slices.CompactFunc(objectDirectories, checkpointPathEqual)
-	var providers []string
-	for _, path := range []string{marker, private, common, objects} {
-		snapshotPathSetInsert(&providers, path)
+	var locations []string
+	for _, path := range []string{marker, private, common} {
+		snapshotPathSetInsert(&locations, path)
 	}
 	commondir := gitJoin(private, "commondir")
 	exists, err := checkpointTryExists(commondir)
@@ -5209,8 +5308,9 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 		return localOriginProviders{}, err
 	}
 	if exists {
-		snapshotPathSetInsert(&providers, commondir)
+		snapshotPathSetInsert(&locations, commondir)
 	}
+	var providers []string
 	for _, directory := range objectDirectories {
 		snapshotPathSetInsert(&providers, directory)
 		alternates := gitJoin(directory, "info/alternates")
@@ -5230,7 +5330,7 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 			snapshotPathSetInsert(&providers, gitJoin(directory, unquoted))
 		}
 	}
-	return localOriginProviders{providers: providers, shallow: shallow}, nil
+	return localOriginProviders{locations: locations, providers: providers, shallow: shallow}, nil
 }
 
 type originRepository struct {
@@ -5312,7 +5412,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			candidates = append(candidates, originCandidate{key: repository.key, route: local})
 		}
 	}
-	providerCache := map[string][]string{}
+	providerCache := map[string]localOriginProviders{}
 	for _, candidate := range candidates {
 		absolute, err := core.AbsolutePath(candidate.route)
 		if err != nil {
@@ -5331,27 +5431,26 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			}))
 			continue
 		}
-		exists, err := checkpointTryExists(absolute)
-		if err != nil {
-			return err
-		}
-		if !exists {
-			continue
-		}
-		cacheKey := gitComponentKey(absolute)
-		providers, cached := providerCache[cacheKey]
+		// Keyed by the route as spelled, which decides the repository.
+		found, cached := providerCache[candidate.route]
 		if !cached {
-			found, err := localOriginObjectProviders(runner, checkout, absolute)
+			found, err = localOriginObjectProviders(runner, checkout, candidate.route)
 			if err != nil {
-				return fmt.Errorf("cannot inspect local origin object storage at %s; repair its objects/info/alternates, or make it independent with `git -C %s repack -a -d` and remove its alternates file, then retry: %w",
-					absolute, core.PosixQuote(absolute), err)
+				return err
 			}
 			if found.unavailable != nil {
 				// Only an absent/unresolvable repository uses the existing
 				// offline policy. Errors after resolution must never
-				// masquerade as an empty provider set.
-				inventory.Notices = append(inventory.Notices, fmt.Sprintf("could not inspect local origin object storage at %s: %s", absolute, *found.unavailable))
-				providers = []string{}
+				// masquerade as an empty provider set. An origin whose path
+				// is gone is offline without a notice.
+				exists, err := checkpointTryExists(absolute)
+				if err != nil {
+					return err
+				}
+				if exists {
+					inventory.Notices = append(inventory.Notices, fmt.Sprintf("could not inspect local origin object storage at %s: %s", absolute, *found.unavailable))
+				}
+				found.providers = []string{}
 			} else {
 				// A local shallow server advertises tips without promising
 				// their parents. Never exclude using our fuller source
@@ -5360,11 +5459,32 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 				if found.shallow != nil {
 					inventory.Presence = append(inventory.Presence, scoped(candidate.key, *found.shallow))
 				}
-				providers = found.providers
 			}
-			providerCache[cacheKey] = providers
+			providerCache[candidate.route] = found
 		}
-		for _, provider := range providers {
+		// A repository placed in the teardown set has to move; one that
+		// only borrows objects from it can repack instead.
+		moved := false
+		for _, location := range found.locations {
+			canonical, targetIsRemoved, depends, err := teardownPathDependency(location, roots)
+			if err != nil {
+				return err
+			}
+			if depends {
+				inventory.OriginsRemovedByTeardown = append(inventory.OriginsRemovedByTeardown, scoped(candidate.key, OriginDependency{
+					ModuleURLKey:    candidate.moduleURLKey,
+					Route:           absolute,
+					CanonicalPath:   canonical,
+					TargetIsRemoved: targetIsRemoved,
+				}))
+				moved = true
+				break
+			}
+		}
+		if moved {
+			continue
+		}
+		for _, provider := range found.providers {
 			_, _, depends, err := teardownPathDependency(provider, roots)
 			if err != nil {
 				return err
@@ -5372,7 +5492,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 			if !depends {
 				continue
 			}
-			canonicalOrigin, err := core.Canonicalize(absolute)
+			canonicalOrigin, err := core.Canonicalize(found.repository)
 			if err != nil {
 				return err
 			}
@@ -5473,7 +5593,7 @@ func inventoryCollect(runner GitCommandRunner, checkout string, raw bool, nested
 		return WorkspaceInventory{}, err
 	}
 	// Keep inventorying independent scans even when one blocks capture.
-	submodules, err := inspectSnapshotSubmodules(runner, checkout, originOverride, !raw && !historyCutoff)
+	submodules, err := inspectSnapshotSubmodules(runner, checkout, key, originOverride, !raw && !historyCutoff)
 	if unreadable, err = keepUnreadable(checkout, unreadable, err); err != nil {
 		return WorkspaceInventory{}, err
 	}
@@ -6709,7 +6829,7 @@ func ResolveSafeSuspendBlockers(runner GitCommandRunner, repositories []Reposito
 			checkouts = append(checkouts, checkoutInventory{nested.Inventory.sourceDirectory, nested.Inventory})
 		}
 		for _, checkout := range checkouts {
-			modules, err := inspectSnapshotSubmodules(runner, checkout.path, nil, false)
+			modules, err := inspectSnapshotSubmodules(runner, checkout.path, checkout.inventory.Checkout, nil, false)
 			if err != nil {
 				return SafeBlockerResolution{}, err
 			}
