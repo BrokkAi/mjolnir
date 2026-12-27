@@ -1734,53 +1734,126 @@ func TestAWorkspaceRestoreRefusesABranchBeingRebasedOnlyInAnotherWorktree(t *tes
 
 func TestCloneRestoreKeepsBranchesHeldByOtherWorktrees(t *testing.T) {
 	t.Parallel()
-	// holder is how another worktree holds B when the restore runs: "HEAD" and
-	// "rebase" after B moved on, "unmoved" as its HEAD still at the saved
-	// commit, and "none" not at all after B moved on.
-	for _, holder := range []string{"HEAD", "rebase", "unmoved", "none"} {
-		t.Run(holder, func(t *testing.T) {
+	// The checkpoint saves B at a commit only B has. Afterwards the branch
+	// "shared" starts from the base with a commit of its own, moved, and the
+	// restore runs into a linked worktree beside the main one.
+	for _, test := range []struct {
+		name string
+		// alias makes B a symbolic ref to shared; otherwise B is moved to
+		// moved, unless holder is "unmoved".
+		alias bool
+		// holder is what the main worktree does: "HEAD" has B as its HEAD,
+		// "shared" has shared, "rebase" is rebasing B, "unmoved" has B at the
+		// saved commit, and "" is detached.
+		holder string
+		// kept: B keeps moved, and its saved commit is pinned and reported.
+		kept bool
+		// headAlias makes the checkpoint's own branch a symbolic ref to
+		// shared, which the restore must refuse to check out.
+		headAlias bool
+	}{
+		{name: "HEAD", holder: "HEAD", kept: true},
+		{name: "rebase", holder: "rebase", kept: true},
+		{name: "unmoved", holder: "unmoved"},
+		{name: "none"},
+		{name: "alias to a held branch", alias: true, holder: "shared", kept: true},
+		{name: "alias held", alias: true, holder: "HEAD", kept: true},
+		{name: "alias held nowhere", alias: true},
+		{name: "checked-out alias", holder: "shared", headAlias: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			temp := t.TempDir()
 			spec, path := checkpointFixture(t, temp)
 			repo := filepath.Join(spec.WorkspaceRoot, "app")
+			head := gitLine(repo, "symbolic-ref", "--short", "HEAD")
+			base := gitLine(repo, "rev-parse", "HEAD")
+			spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureManagedClone, BaseCommit: base}
+			gitLine(repo, "switch", "-c", "B")
+			checkpointWriteFile(t, filepath.Join(repo, "b.txt"), []byte("B"))
+			gitLine(repo, "add", "b.txt")
+			gitLine(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-m", "B only")
 			saved := gitLine(repo, "rev-parse", "HEAD")
-			spec.Repositories[0].Capture = CheckpointRepositoryCapture{Mode: CheckpointRepositoryCaptureManagedClone, BaseCommit: saved}
-			gitLine(repo, "branch", "B")
+			gitLine(repo, "switch", head)
 			checkpointMust(ExportCheckpoint(&spec))(t)
 			archive := checkpointMust(ReadArchiveVerified(path))(t)
 			metadata := archive.Manifest.Repositories[0].Metadata
-			if metadata.BaseCommit != saved || metadata.SavedRefs["refs/heads/B"] != saved {
+			if metadata.BaseCommit != base || metadata.SavedRefs["refs/heads/B"] != saved {
 				t.Fatalf("expected clone checkpoint with B at %s, got %+v", saved, metadata)
 			}
-			gitLine(repo, "switch", "B")
-			want := saved
-			if holder != "unmoved" {
-				checkpointWriteFile(t, filepath.Join(repo, "README.md"), []byte("later"))
-				gitLine(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-am", "later")
-				want = gitLine(repo, "rev-parse", "HEAD")
+
+			gitLine(repo, "switch", "-c", "shared")
+			checkpointWriteFile(t, filepath.Join(repo, "README.md"), []byte("later"))
+			gitLine(repo, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-am", "later")
+			moved := gitLine(repo, "rev-parse", "HEAD")
+			switch {
+			case test.alias:
+				gitLine(repo, "update-ref", "-d", "refs/heads/B")
+				gitLine(repo, "symbolic-ref", "refs/heads/B", "refs/heads/shared")
+			case test.headAlias:
+				gitLine(repo, "update-ref", "-d", "refs/heads/"+head)
+				gitLine(repo, "symbolic-ref", "refs/heads/"+head, "refs/heads/shared")
+			case test.holder != "unmoved":
+				gitLine(repo, "branch", "-f", "B", moved)
 			}
-			root := filepath.Join(temp, "restore")
-			gitLine(repo, "worktree", "add", "--detach", filepath.Join(root, "app"), saved)
-			switch holder {
+			switch test.holder {
+			case "HEAD":
+				gitLine(repo, "symbolic-ref", "HEAD", "refs/heads/B")
 			case "rebase":
+				gitLine(repo, "switch", "B")
 				stopSessionRebaseOnConflict(t, repo)
-			case "none":
+			case "unmoved":
+				gitLine(repo, "switch", "B")
+			case "":
 				gitLine(repo, "switch", "--detach")
-				want = saved
 			}
+			holderHead := gitLine(repo, "rev-parse", "HEAD")
+			root := filepath.Join(temp, "restore")
+			gitLine(repo, "worktree", "add", "--detach", filepath.Join(root, "app"), base)
 
-			notices := checkpointMust(restoreRepositoriesFromArchive(path, &archive, root, nil, SystemGit{}, true))(t)
+			notices, err := restoreRepositoriesFromArchive(path, &archive, root, nil, SystemGit{}, true)
 
-			if got := gitLine(repo, "rev-parse", "refs/heads/B"); got != want {
-				t.Fatalf("B = %s, want %s (saved %s)", got, want, saved)
+			if test.headAlias {
+				if err == nil || !strings.Contains(err.Error(), "is checked out in another worktree") {
+					t.Fatalf("error = %v", err)
+				}
+			} else {
+				checkpointNoError(t, err)
+			}
+			symbolic := func(name string) string {
+				output, err := runGit(SystemGit{}, repo, []string{"symbolic-ref", "--quiet", name}, nil)
+				checkpointNoError(t, err)
+				return strings.TrimSpace(string(output.Stdout))
+			}
+			if got := gitLine(repo, "rev-parse", "refs/heads/shared"); got != moved {
+				t.Fatalf("shared = %s, want %s", got, moved)
+			}
+			if test.holder != "rebase" && (gitLine(repo, "rev-parse", "HEAD") != holderHead || gitLine(repo, "status", "--porcelain") != "") {
+				t.Fatal("the restore changed the main worktree")
+			}
+			if test.headAlias {
+				if symbolic("refs/heads/"+head) != "refs/heads/shared" {
+					t.Fatalf("the refused restore replaced the symbolic ref %s", head)
+				}
+				return
+			}
+			want, wantSymbolic := saved, ""
+			if test.kept {
+				want = moved
+				if test.alias {
+					wantSymbolic = "refs/heads/shared"
+				}
+			}
+			if got := gitLine(repo, "rev-parse", "refs/heads/B"); got != want || symbolic("refs/heads/B") != wantSymbolic {
+				t.Fatalf("B = %s (symbolic %q), want %s (symbolic %q); saved %s", got, symbolic("refs/heads/B"), want, wantSymbolic, saved)
 			}
 			recovery := gitLine(repo, "for-each-ref", "--format=%(refname) %(objectname)", "refs/mj/recovery/")
-			if holder == "HEAD" || holder == "rebase" {
+			if test.kept {
 				ref := "refs/mj/recovery/" + archive.Manifest.Session.ID + "/" + saved
 				if recovery != ref+" "+saved {
 					t.Fatalf("recovery refs = %q, want %s at the saved commit", recovery, ref)
 				}
-				notice := "Kept branch 'B' at " + want + " instead of restoring its saved commit " + saved + " (saved at " + ref + ")"
+				notice := "Kept branch 'B' at " + moved + " instead of restoring its saved commit " + saved + " (saved at " + ref + ")"
 				if !strings.Contains(strings.Join(notices, "\n"), notice) {
 					t.Fatalf("notices %q lack %q", notices, notice)
 				}
