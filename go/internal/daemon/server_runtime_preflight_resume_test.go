@@ -28,7 +28,7 @@ func TestAResumePreflightTellsARefusalFromACheckThatFailed(t *testing.T) {
 	checkout, _, _ := controller.CheckoutWithNetworkRemote(t)
 	config, state, id := phoneRawMirrorSession(t, checkout, controller.FixtureFetchURL, true)
 
-	refused := runResumePreflight(config, state, id, "ssh-bare", new(atomic.Bool))
+	refused := runResumePreflight(config, state, id, nil, "ssh-bare", new(atomic.Bool))
 	unavailable, ok := refused.Value.(server.PreflightResumeUnavailable)
 	if refused.Failed || !ok {
 		t.Fatalf("an incompatible target answered %#v", refused)
@@ -41,7 +41,7 @@ func TestAResumePreflightTellsARefusalFromACheckThatFailed(t *testing.T) {
 	if err := os.RemoveAll(core.CurrentDataLayout().SessionMirrorBuildDir(id, "")); err != nil {
 		t.Fatal(err)
 	}
-	failed := runResumePreflight(config, state, id, "podman", new(atomic.Bool))
+	failed := runResumePreflight(config, state, id, nil, "podman", new(atomic.Bool))
 	controllerFailure, ok := failed.Err.(server.PreflightFailureController)
 	if !failed.Failed || !ok {
 		t.Fatalf("an unreadable recovery copy answered %#v", failed)
@@ -64,7 +64,7 @@ func TestAResumePreflightWordsAConversionItsRecoveryCopyCannotMake(t *testing.T)
 	installIsolatedWriter(t)
 	checkout, _, remote := controller.CheckoutWithNetworkRemote(t)
 	config, state, id := phoneRawMirrorSession(t, checkout, remote, true)
-	result := runResumePreflight(config, state, id, "podman", new(atomic.Bool))
+	result := runResumePreflight(config, state, id, nil, "podman", new(atomic.Bool))
 	unavailable, ok := result.Value.(server.PreflightResumeUnavailable)
 	if result.Failed || !ok || strings.Contains(unavailable.Detail, remote) {
 		t.Fatalf("a recovery copy without a network origin answered %#v", result)

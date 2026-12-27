@@ -1614,7 +1614,7 @@
     "This screen could not load.": "Não foi possível carregar esta tela.",
     "This session cannot be answered here.": "Não é possível responder a esta sessão aqui.",
     "This session cannot be resumed from the web viewer. Use the terminal to finish recovery.": "Esta sessão não pode ser retomada pelo visualizador web. Use o terminal para concluir a recuperação.",
-    "This session cannot resume on that target.": "Esta sessão não pode ser retomada nesse destino.",
+    "This session cannot resume with these settings.": "Esta sessão não pode ser retomada com essas configurações.",
     "This session cannot take messages.": "Esta sessão não pode receber mensagens.",
     "This session cannot take prompts right now.": "Esta sessão não pode receber prompts no momento.",
     "This session failed and may need a retry.": "Esta sessão falhou e talvez precise ser repetida.",
