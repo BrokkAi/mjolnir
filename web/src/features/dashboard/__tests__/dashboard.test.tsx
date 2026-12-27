@@ -385,6 +385,7 @@ describe('Workspaces dashboard', () => {
           open: false,
           resume: false,
           destroy: true,
+          read_history: false,
           retry_container_upgrade: retry || undefined,
         },
       }),
@@ -393,9 +394,12 @@ describe('Workspaces dashboard', () => {
     render(<DashboardView workspaceId="w1" />);
 
     expect(screen.getByTestId('container-upgrade-hold')).toHaveTextContent(text);
+    fireEvent.click(screen.getByText('Upgrading'));
+    expect(useUiStore.getState().route).toEqual({ name: 'resume', workspaceId: 'w1', sessionId: 's1' });
     fireEvent.click(screen.getByRole('button', { name: /Actions for Upgrading/ }));
     expect(screen.queryByRole('menuitem', { name: 'Resume session' })).toBeNull();
     expect(screen.getByRole('menuitem', { name: 'Destroy…' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: transition ? 'Details' : 'Recovery options' })).toBeInTheDocument();
     const retryItem = screen.queryByRole('menuitem', { name: 'Retry container upgrade…' });
     expect(Boolean(retryItem)).toBe(retry);
     if (retryItem) {

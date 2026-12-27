@@ -633,16 +633,33 @@ describe('Session lifecycle dialogs', () => {
     });
   });
 
-  it('retries a committed container upgrade by loading the retained preview and sending it back unchanged', async () => {
-    useSessionStore.setState({
-      sessionsById: {
-        s1: session({
-          lifecycle: 'failed',
-          capabilities: { ...session().capabilities, resume: false, retry_container_upgrade: true },
-          verdict: { ...session().verdict, container_upgrade: 'committed', container_upgrade_retry: 'ready' },
-        }),
-      },
+  function seedRetry() {
+    const row = session({
+      lifecycle: 'failed',
+      capabilities: { ...session().capabilities, resume: false, retry_container_upgrade: true },
+      verdict: { ...session().verdict, container_upgrade: 'committed', container_upgrade_retry: 'ready' },
     });
+    useSessionStore.setState({ sessionsById: { s1: row } });
+  }
+
+  it('drops the retained preview and acknowledgment when cleanup blocks retry', async () => {
+    seedRetry();
+    mockFetch({ '/api/v1/sessions/s1/container-upgrade': () => jsonResponse(preview) });
+    render(<SessionActionModal />);
+    openModal('retry-container-upgrade');
+    fireEvent.click(await screen.findByRole('checkbox'));
+    expect(screen.getByRole('button', { name: 'Retry upgrade' })).toBeEnabled();
+    const held = session({ verdict: { ...session().verdict, container_upgrade: 'held' } });
+    act(() => useSessionStore.setState({ sessionsById: { s1: held } }));
+    expect(screen.getByRole('button', { name: 'Retry upgrade' })).toBeDisabled();
+    expect(screen.getByTestId('container-upgrade-hold')).toHaveTextContent(/Only Destroy/);
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    act(seedRetry);
+    expect(await screen.findByRole('checkbox')).not.toBeChecked();
+  });
+
+  it('retries a committed container upgrade by loading the retained preview and sending it back unchanged', async () => {
+    seedRetry();
     const retained: ContainerUpgradePreview = {
       ...preview,
       settings: { resource_allocation: null, mounts: [], forgotten_mount_sources: ['/old'] },
@@ -684,6 +701,7 @@ describe('Session lifecycle dialogs', () => {
   });
 
   it('shows a refused preview load and loads it again on Retry', async () => {
+    seedRetry();
     let attempts = 0;
     mockFetch({
       '/api/v1/sessions/s1/container-upgrade': () =>
@@ -703,6 +721,7 @@ describe('Session lifecycle dialogs', () => {
   });
 
   it('shows a refused upgrade in the dialog and keeps it open', async () => {
+    seedRetry();
     mockFetch({
       '/api/v1/sessions/s1/container-upgrade': () => jsonResponse(preview),
       '/api/v1/actions': () => jsonResponse({ error: 'The upgrade cannot start now.' }, { status: 409 }),

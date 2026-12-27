@@ -2,10 +2,7 @@ import type { SessionRow } from '../../api/types';
 import { t } from '../../l10n';
 import { useLifecycleModal } from './useLifecycleModal';
 
-/** Whether a recorded container upgrade keeps this session from resuming. */
-export function blockedByContainerUpgrade(row: Pick<SessionRow, 'verdict'>): boolean {
-  return row.verdict?.container_upgrade !== undefined;
-}
+export { blockedByContainerUpgrade } from '../../api/types';
 
 export function containerUpgradeInProgress(row: Pick<SessionRow, 'verdict'>): boolean {
   return row.verdict?.container_upgrade === 'committed' && row.verdict.transition != null;

@@ -99,7 +99,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
       .getState()
       .dispatchAction(action)
       .catch(error => useUiStore.getState().pushToast('error', failure(describeError(error))));
-  const modal = (kind: 'rename' | 'change-workspace' | 'container-settings' | 'suspend' | 'destroy') =>
+  const modal = (kind: 'rename' | 'change-workspace' | 'container-settings' | 'retry-container-upgrade' | 'suspend' | 'destroy') =>
     useLifecycleModal.getState().openModal({ kind, sessionId: id });
   const mainId = ui.route.name === 'conversation' ? ui.route.sessionId : null;
   const row = from === 'row';
@@ -155,6 +155,7 @@ function menuGroups(session: SessionRow, from: Opener): MenuItem[][] {
     ],
     [
       capabilities.restart && { id: 'restart', label: t('Restart'), icon: <RotateCcw size={14} />, run: () => run({ action: 'restart', session_id: id }, reason => tf('Could not restart: %s', reason)) },
+      capabilities.retry_container_upgrade && { id: 'retry-container-upgrade', label: t('Retry container upgrade…'), icon: <SlidersHorizontal size={14} />, run: () => modal('retry-container-upgrade') },
       capabilities.suspend && { id: 'suspend', label: t('Suspend…'), icon: <PauseCircle size={14} />, run: () => modal('suspend') },
       capabilities.destroy && { id: 'destroy', label: t('Destroy…'), icon: <Trash2 size={14} />, danger: true, run: () => modal('destroy') },
     ],

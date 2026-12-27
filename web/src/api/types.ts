@@ -803,6 +803,26 @@ export type SessionSummary = Pick<ViewerSession, SummaryField> & {
 
 export type SessionRow = ViewerSession | SessionSummary;
 
+/** Whether a recorded container upgrade keeps this session from resuming. */
+export function blockedByContainerUpgrade(row: Pick<SessionRow, 'verdict'>): boolean {
+  return row.verdict?.container_upgrade !== undefined;
+}
+
+// Mirrors viewerSuspendedRow / viewerStoppedRoot in go/internal/server/server_viewer_wire.go.
+export function isSuspendedCatalogRow(row: SessionRow): boolean {
+  return !row.subagent_parent_id && (
+    row.lifecycle === 'suspended' ||
+    row.capabilities.resume === true ||
+    (row.state === 'error' && blockedByContainerUpgrade(row))
+  );
+}
+
+export function isStoppedCatalogRow(row: SessionRow): boolean {
+  return isSuspendedCatalogRow(row) || (!row.subagent_parent_id && (
+    row.state === 'suspended' || row.state === 'lost' || row.state === 'destroyed-with-data-loss'
+  ));
+}
+
 export function isParkedRoot(session: SessionRow): boolean {
   return session.state === 'parked' && !session.subagent_parent_id;
 }

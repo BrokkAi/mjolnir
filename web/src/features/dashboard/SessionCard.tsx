@@ -10,14 +10,14 @@ import {
   MessageSquare,
   Users,
 } from 'lucide-react';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isParkedRoot, type SessionRow } from '../../api/types';
 import { copySessionId } from '../../components/copySessionId';
-import { ContainerUpgradeHoldNotice } from '../lifecycle/ContainerUpgradeHold';
+import { blockedByContainerUpgrade, ContainerUpgradeHoldNotice } from '../lifecycle/ContainerUpgradeHold';
 import { useLifecycleModal } from '../lifecycle/useLifecycleModal';
 import { serverNow, useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
-import { failureDismissalTarget, notificationsIgnored, openRouteFor } from '../notifications/notificationsLogic';
+import { failureDismissalTarget, notificationsIgnored, openRouteFor, resumeRouteLabel } from '../notifications/notificationsLogic';
 import { activeLocale, t, tc, tf, tn } from '../../l10n';
 import { visiblePath } from '../../visibleText';
 
@@ -221,7 +221,18 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
 
   const can = session.capabilities ?? {};
   const openDestination = openRouteFor(session);
+  const open = useCallback(() => {
+    if (openDestination === 'resume') {
+      navigate({ name: 'resume', workspaceId: session.workspace_id ?? '', sessionId: session.id });
+    } else {
+      navigate({ name: 'conversation', sessionId: session.id });
+    }
+  }, [navigate, openDestination, session.workspace_id, session.id]);
+
+  const recovery = openDestination === 'resume' && blockedByContainerUpgrade(session);
+  const openLabel = recovery ? resumeRouteLabel(session) : openDestination === 'resume' ? t('Resume session') : t('Open conversation');
   const canOpen =
+    recovery ||
     can.open === true ||
     can.read_history === true ||
     (openDestination === 'resume' && can.resume === true);
@@ -230,8 +241,8 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
     if (canOpen) {
       list.push({
         id: 'open',
-        label: openDestination === 'resume' ? t('Resume session') : t('Open conversation'),
-        run: () => navigateSession(),
+        label: openLabel,
+        run: open,
       });
     }
     if (hasWorkers && workers === 0) {
@@ -372,27 +383,7 @@ export const SessionCard = memo(function SessionCard({ session, workspaceName }:
     }
     list.push({ id: 'copy_session_id', label: t('Copy session ID'), run: () => copySessionId(session.id) });
     return list;
-
-    function navigateSession() {
-      if (openDestination === 'resume') {
-        navigate({
-          name: 'resume',
-          workspaceId: session.workspace_id ?? '',
-          sessionId: session.id,
-        });
-      } else {
-        navigate({ name: 'conversation', sessionId: session.id });
-      }
-    }
-  }, [can.change_workspace, can.container_settings, can.retry_container_upgrade, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dismissNotification, dispatchAction, hasWorkers, navigate, openDestination, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notification_dismissal, session.notifications_ignored, session.work_complete_ignored, session.state, session.title, session.verdict.move_retry, session.workspace_id, workers]);
-
-  const open = () => {
-    if (openDestination === 'resume') {
-      navigate({ name: 'resume', workspaceId: session.workspace_id ?? '', sessionId: session.id });
-    } else {
-      navigate({ name: 'conversation', sessionId: session.id });
-    }
-  };
+  }, [can.change_workspace, can.container_settings, can.retry_container_upgrade, can.destroy, can.move_session, can.rename, can.restart, can.suspend, canOpen, dismissNotification, dispatchAction, hasWorkers, navigate, open, openLabel, reviewerIds.length, activeReviewers, reviewWorking, session.id, session.notification_dismissal, session.notifications_ignored, session.work_complete_ignored, session.state, session.title, session.verdict.move_retry, session.workspace_id, workers]);
 
   const runAction = (run: () => Promise<void> | void) => {
     setMenuOpen(false);

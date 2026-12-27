@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, LoaderCircle, RefreshCw } from 'lucide-react';
 import { preflightResume } from '../../api/client';
 import {
+  isSuspendedCatalogRow,
   isSummaryRow,
   normalizeMountAccess,
   serializeAdditionalMount,
@@ -146,7 +147,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
   const suspended = page.rows;
   const visibleSuspended = suspended.flatMap(row => {
     const live = sessionsById[row.id];
-    if (live && live.lifecycle !== 'suspended' && live.capabilities.resume !== true) return [];
+    if (live && !isSuspendedCatalogRow(live)) return [];
     return [live ?? row];
   });
   const visibleTotal = Math.max(0, page.total - (suspended.length - visibleSuspended.length));
@@ -177,8 +178,11 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     setOverrideMounts(false);
   }, [detail, meta]);
 
+  const formId = detail && !blockedByContainerUpgrade(detail) ? detail.id : undefined;
   useEffect(() => {
-    if (!detail || !targetId) {
+    if (!formId || !targetId) {
+      setPreflightLoading(false);
+      setPreflightError('');
       setPreflight(null);
       return undefined;
     }
@@ -189,7 +193,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     setPreflightError('');
     setConversionAcknowledged(false);
     preflightResume(
-      { session_id: detail.id, target_id: targetId, ...(profileId && { profile_id: profileId }) },
+      { session_id: formId, target_id: targetId, ...(profileId && { profile_id: profileId }) },
       controller.signal,
     )
       .then(result => {
@@ -207,7 +211,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
         }
       });
     return () => controller.abort();
-  }, [detail?.id, targetId, profileId]);
+  }, [formId, targetId, profileId]);
 
   useEffect(() => () => preflightController.current?.abort(), []);
 

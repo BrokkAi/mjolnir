@@ -308,22 +308,25 @@ describe('resume and session history', () => {
       const row = suspendedDetail();
       return {
         ...row,
+        state: 'error',
         lifecycle: 'failed',
         capabilities: { ...row.capabilities, resume: false, retry_container_upgrade: retry || undefined },
         verdict: { ...row.verdict, container_upgrade: disposition, transition },
       };
     };
     seedStore([held()]);
-    mockFetch({
-      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [], total: 0, has_more: false }),
+    const fetchMock = mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [held()], total: 1, has_more: false }),
       '/api/v1/sessions/s1/row': () => jsonResponse({ revision: 1, row: held() } as SessionRowResponse),
     });
     useLifecycleModal.setState({ modal: null });
 
-    render(<SuspendedSessions workspaceId="w1" sessionId="s1" />);
+    render(<SuspendedSessions workspaceId="w1" />);
+    fireEvent.click(await screen.findByRole('button', { name: /Paused work/ }));
 
     const notice = await screen.findByTestId('container-upgrade-hold');
     expect(notice).toHaveTextContent(text);
+    expect(fetchMock.calls.some(call => call.url.includes('/preflight/resume'))).toBe(false);
     expect(screen.queryByText(/Use the terminal to finish recovery/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Resume session' })).toBeNull();
     const retryButton = screen.queryByRole('button', { name: 'Retry container upgrade…' });

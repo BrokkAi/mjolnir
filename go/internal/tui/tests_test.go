@@ -1987,7 +1987,19 @@ func TestEnterOnAFailedSessionOffersRecoveryAndTheTranscript(t *testing.T) {
 		t.Fatalf("focus %v", dashboard.focus)
 	}
 
+	removeProfile := func(d *DashboardState) {
+		t.Helper()
+		row := d.selectedSession()
+		delete(d.config.Mut().Profiles, row.LastProfile)
+		if _, ok := d.state.Get().ConfigurationIssue(row, d.config.Get()); !ok {
+			t.Fatal("expected missing profile")
+		}
+		if _, repair := rowPresentation(d, row, true, false, false).form.(SessionRowFormRepair); repair {
+			t.Fatal("upgrade row offered configuration repair")
+		}
+	}
 	held := failedUpgradeDashboard(core.ContainerUpgradeDispositionHeld)
+	removeProfile(held)
 	requireDashboardAction(t, held.BeginResumeFor(session.ID), DashboardActionNone{})
 	if notice, _ := held.Notice(); notice != core.HeldContainerUpgradeRefusal(session.ID).Message() {
 		t.Fatalf("held notice: %q", notice)
@@ -1999,6 +2011,7 @@ func TestEnterOnAFailedSessionOffersRecoveryAndTheTranscript(t *testing.T) {
 	}
 
 	committed := failedUpgradeDashboard(core.ContainerUpgradeDispositionCommitted)
+	removeProfile(committed)
 	if hint := committed.stoppedFailureGuidance(session.ID); hint != core.CommittedContainerUpgradeRefusal(session.ID).Message() {
 		t.Fatalf("upgrade hint: %q", hint)
 	}

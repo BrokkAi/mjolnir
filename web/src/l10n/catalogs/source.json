@@ -3152,7 +3152,7 @@
     "Failed": {
       "in": [
         "desktop/src/app/model.ts",
-        "web/src/features/notifications/InlineElicitationCard.tsx"
+        "web/src/features/notifications/notificationsLogic.ts"
       ]
     },
     "Fetching session detail": {
@@ -5826,6 +5826,7 @@
     },
     "Retry container upgrade…": {
       "in": [
+        "desktop/src/app/SessionMenu.tsx",
         "web/src/features/dashboard/SessionCard.tsx",
         "web/src/features/lifecycle/ContainerUpgradeHold.tsx"
       ]

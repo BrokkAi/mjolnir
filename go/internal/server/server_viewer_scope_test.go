@@ -702,6 +702,43 @@ func TestViewerSessionsSearchesSnippetAndLocation(t *testing.T) {
 	}
 }
 
+func TestViewerSessionsSuspendedScopeIncludesFailedUpgradeRoots(t *testing.T) {
+	held := feedRow(t, "held", "failed")
+	held.State = core.SessionStateError.AsStr()
+	held.Verdict.ContainerUpgrade = core.ContainerUpgradeDispositionHeld
+	committed := feedRow(t, "committed", "failed")
+	committed.State = held.State
+	committed.Verdict.ContainerUpgrade = core.ContainerUpgradeDispositionCommitted
+	plain := feedRow(t, "plain", "failed")
+	plain.State = held.State
+	running := feedRow(t, "running", "running")
+	running.Verdict.ContainerUpgrade = committed.Verdict.ContainerUpgrade
+	child := feedRow(t, "child", "failed")
+	child.State = held.State
+	child.SubagentParentID = &running.ID
+	child.Verdict.ContainerUpgrade = held.Verdict.ContainerUpgrade
+	lost := feedRow(t, "lost", "failed")
+	lost.State = core.SessionStateLost.AsStr()
+	lost.Verdict.ContainerUpgrade = held.Verdict.ContainerUpgrade
+
+	app := newViewerApp(t, nil, func(s *ViewerSnapshot) {
+		s.Sessions = ViewerSessionsFromRows([]ViewerSession{held, committed, plain, running, child, lost})
+	}, nil)
+	cookie := loginCookie(t, app.handler)
+	resp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=suspended", cookieHeader(cookie), "")
+	if resp.Code != http.StatusOK {
+		t.Fatalf("suspended: %d %s", resp.Code, resp.Body.String())
+	}
+	rows := jsonBody(t, resp)["sessions"].([]any)
+	ids := make(map[string]bool)
+	for _, row := range rows {
+		ids[row.(map[string]any)["id"].(string)] = true
+	}
+	if len(rows) != 2 || !ids[held.ID] || !ids[committed.ID] {
+		t.Fatalf("suspended rows: %v", ids)
+	}
+}
+
 func TestViewerSessionsStoppedScopeIncludesDismissedFailedRoots(t *testing.T) {
 	live := feedRow(t, "live-root", "running")
 	susp := feedRow(t, "susp-root", "suspended")
@@ -733,7 +770,7 @@ func TestViewerSessionsStoppedScopeIncludesDismissedFailedRoots(t *testing.T) {
 	}, nil)
 	cookie := loginCookie(t, app.handler)
 
-	// scope=suspended stays strictly resumable/suspended so ResumeView totals stay exact.
+	// The recovery catalog excludes lost and destroyed roots.
 	suspResp := request(app.handler, http.MethodGet, "/api/v1/viewer/sessions?scope=suspended", cookieHeader(cookie), "")
 	if suspResp.Code != 200 {
 		t.Fatalf("suspended: %d %s", suspResp.Code, suspResp.Body.String())

@@ -8,7 +8,7 @@ import type {
   SessionRow,
 } from '../../api/types';
 import { activeLocale, t, tc, tn } from '../../l10n';
-import { blockedByContainerUpgrade, containerUpgradeInProgress } from '../lifecycle/ContainerUpgradeHold';
+import { blockedByContainerUpgrade, containerUpgradeHoldText, containerUpgradeInProgress } from '../lifecycle/ContainerUpgradeHold';
 
 // A question can appear under a different session from the one that holds it.
 export function priorityTargetSessionId(item: PriorityItem): string {
@@ -75,6 +75,8 @@ export function badgeTone(badge: InboxBadge): string {
 
 /** Live status label for Decisions session headers and card metadata. */
 export function decisionSessionStatusLabel(row: SessionRow, suspended: boolean | undefined, suspendedLabel: string): string {
+  if (containerUpgradeInProgress(row)) return containerUpgradeHoldText(row)!;
+  if (blockedByContainerUpgrade(row)) return t('Failed');
   return suspended ? suspendedLabel : liveSessionStatusLabel(row);
 }
 

@@ -506,7 +506,7 @@ func (d *DashboardState) priorityCanResume(entry *NotificationEntry) bool {
 		return false
 	}
 	id := d.notificationFormDestination(entry)
-	return d.PaneSessionIsSuspended(id) && d.verdict(id).ContainerUpgrade == core.ContainerUpgradeDispositionNone
+	return d.PaneSessionIsSuspended(id) && d.verdict(id).Resume.Offered()
 }
 
 // --- Single-owner Priority action flights ---

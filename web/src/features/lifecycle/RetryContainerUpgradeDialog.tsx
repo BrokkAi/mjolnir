@@ -5,6 +5,7 @@ import type { ContainerUpgradePreview, ViewerSession } from '../../api/types';
 import { t, tf } from '../../l10n';
 import { useSessionStore } from '../../stores/useSessionStore';
 import { useUiStore } from '../../stores/useUiStore';
+import { ContainerUpgradeHoldNotice } from './ContainerUpgradeHold';
 import { ContainerUpgradeReview, upgradeContainerAction } from './ContainerUpgradeReview';
 import { DialogButton, ModalFrame } from './ModalFrame';
 
@@ -29,11 +30,14 @@ export function RetryContainerUpgradeDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const retry = session.capabilities.retry_container_upgrade === true;
   useEffect(() => {
-    const controller = new AbortController();
+    setError(null);
     setPreview(null);
     setLoadError(null);
     setAcknowledge(false);
+    if (!retry) return;
+    const controller = new AbortController();
     getContainerUpgradePreview(session.id, controller.signal).then(
       loaded => {
         if (!controller.signal.aborted) setPreview(loaded);
@@ -44,10 +48,10 @@ export function RetryContainerUpgradeDialog({
       },
     );
     return () => controller.abort();
-  }, [session.id, attempt]);
+  }, [session.id, attempt, retry]);
 
   const upgrade = async () => {
-    if (!preview || !acknowledge || busy) return;
+    if (!retry || !preview || !acknowledge || busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -77,7 +81,7 @@ export function RetryContainerUpgradeDialog({
           <DialogButton
             tone="danger"
             onClick={() => void upgrade()}
-            disabled={busy || !preview || !acknowledge || !preview.available}
+            disabled={!retry || busy || !preview || !acknowledge || !preview.available}
           >
             {busy && <LoaderCircle className="size-4 animate-spin" aria-hidden />}
             {t('Retry upgrade')}
@@ -86,7 +90,9 @@ export function RetryContainerUpgradeDialog({
       }
     >
       <div className="flex flex-col gap-3.5">
-        {preview ? (
+        {!retry ? (
+          <ContainerUpgradeHoldNotice session={session} />
+        ) : preview ? (
           <ContainerUpgradeReview
             preview={preview}
             acknowledged={acknowledge}
