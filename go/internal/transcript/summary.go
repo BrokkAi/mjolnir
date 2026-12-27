@@ -10,6 +10,7 @@
 package transcript
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -899,8 +900,18 @@ func (s *TranscriptSummary) RenderWithIDs(limit int) (string, []string) {
 			selected[index] = true
 		}
 	}
+	// The newest visible reply to begin is kept as the latest reply; the
+	// other replies that may have drawn last follow it below.
+	var replies []int
+	newest := -1
 	for index := range s.finalReplies() {
-		selected[index] = true
+		replies = append(replies, index)
+		if newest < 0 || s.Entries[index].Position > s.Entries[newest].Position {
+			newest = index
+		}
+	}
+	if newest >= 0 {
+		selected[newest] = true
 	}
 	tools := 0
 	for i := len(s.Entries) - 1; i >= 0 && tools < FullToolCalls; i-- {
@@ -908,6 +919,34 @@ func (s *TranscriptSummary) RenderWithIDs(limit int) (string, []string) {
 			selected[i] = true
 			tools++
 		}
+	}
+	prefixFor := func(omitted int) string {
+		if omitted > 0 {
+			return historyMarker + fmt.Sprintf("[%d transcript entries omitted]\n", omitted)
+		}
+		return historyMarker
+	}
+	// The other replies that may have drawn last are kept newest written
+	// first while the shortest rendering still fits, so however many there
+	// are they never crowd out the entries above.
+	slices.SortFunc(replies, func(a, b int) int {
+		x, y := &s.Entries[a], &s.Entries[b]
+		return cmp.Or(cmp.Compare(y.writtenAt(), x.writtenAt()), cmp.Compare(y.Position, x.Position), strings.Compare(y.ID, x.ID))
+	})
+	shortest := 0
+	for index := range selected {
+		shortest += len(s.Entries[index].render(0))
+	}
+	for _, index := range replies {
+		if selected[index] {
+			continue
+		}
+		size := shortest + len(s.Entries[index].render(0))
+		if len(prefixFor(len(s.Entries)-len(selected)-1))+size > limit {
+			break
+		}
+		selected[index] = true
+		shortest = size
 	}
 	used := 0
 	for index := range selected {
@@ -939,11 +978,7 @@ func (s *TranscriptSummary) RenderWithIDs(limit int) (string, []string) {
 		order = append(order, index)
 	}
 	slices.Sort(order)
-	omitted := len(s.Entries) - len(order)
-	prefix := historyMarker
-	if omitted > 0 {
-		prefix += fmt.Sprintf("[%d transcript entries omitted]\n", omitted)
-	}
+	prefix := prefixFor(len(s.Entries) - len(order))
 	render := func(bodyCap int) string {
 		var text strings.Builder
 		text.WriteString(prefix)

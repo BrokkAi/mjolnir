@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -177,6 +178,63 @@ func TestStoredSummariesKeepEveryReplyThatMayHaveDrawnLast(t *testing.T) {
 			if !slices.Equal(replies, tc.replies) || !slices.Contains(kept, users[len(users)-1]) {
 				t.Errorf("%s, %s: rendered %v, want replies %v and the last prompt:\n%s", tc.name, name, kept, tc.replies, rendered)
 			}
+		}
+	}
+}
+
+// However many replies resumed after the newest reply began, a tight
+// Render keeps the latest prompt and the newest reply to begin, then the
+// replies written last while their shortest rendering fits, instead of
+// clipping the whole transcript.
+func TestTightRenderKeepsTheLatestPromptAmongManyResumedReplies(t *testing.T) {
+	const resumed = 50
+	reply := func(id string, position, written uint64) *core.TranscriptItem {
+		encoded, err := json.Marshal(map[string]any{"content": map[string]any{"type": "text", "text": id + " " + strings.Repeat("x", 100)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &core.TranscriptItem{StableID: id, Position: position, LatestContentEventOrdinal: &written, Body: core.TranscriptBodyAgent{Chunks: []json.RawMessage{encoded}}}
+	}
+	session := core.MaterializedSessionEmpty("summary-test")
+	session.Transcript = []*core.TranscriptItem{{StableID: "user:1", Position: 1, Body: core.TranscriptBodyUser{Content: []json.RawMessage{
+		json.RawMessage(`{"type":"text","text":"prompt"}`),
+	}}}}
+	// Reply i begins at 2+i and resumes after the newest reply begins, the
+	// later i the later it resumes.
+	newest := uint64(2 + resumed)
+	var byWritten []string
+	for i := range resumed {
+		id := fmt.Sprintf("agent:r%02d", i)
+		session.Transcript = append(session.Transcript, reply(id, uint64(2+i), newest+1+uint64(i)))
+		byWritten = append([]string{id}, byWritten...)
+	}
+	session.Transcript = append(session.Transcript, reply("agent:newest", newest, newest))
+	session.AppliedEventOrdinal = newest + resumed
+	snapshot, err := CanonicalSessionFromMaterialized(&session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const limit = 600
+	for name, summary := range map[string]TranscriptSummary{
+		"snapshot":     TranscriptSummaryFromSnapshot(&snapshot),
+		"materialized": TranscriptSummaryFromMaterialized(&session),
+	} {
+		rendered, kept := summary.RenderWithIDs(limit)
+		if len(rendered) > limit {
+			t.Errorf("%s: rendered %d bytes, limit %d", name, len(rendered), limit)
+		}
+		if !slices.Contains(kept, "user:1") || !slices.Contains(kept, "agent:newest") {
+			t.Errorf("%s: rendered %v, want the prompt and the newest reply:\n%s", name, kept, rendered)
+			continue
+		}
+		var replies []string
+		for _, id := range byWritten {
+			if slices.Contains(kept, id) {
+				replies = append(replies, id)
+			}
+		}
+		if len(replies) == 0 || len(replies) == resumed || !slices.Equal(replies, byWritten[:len(replies)]) {
+			t.Errorf("%s: kept resumed replies %v, want some of those written last", name, replies)
 		}
 	}
 }
