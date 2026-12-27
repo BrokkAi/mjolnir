@@ -84,6 +84,9 @@ type mirrorCut struct {
 	// unfinished lists the accepted commands the projection has not seen
 	// finish, in acceptance order.
 	unfinished []store.UnfinishedCommand
+	// harnessTouch is the ordinal of the last projected event that may have
+	// reached the harness.
+	harnessTouch uint64
 }
 
 // loadMirrorCut loads the projection, its generation and the queue a restore
@@ -114,7 +117,7 @@ func loadMirrorCut(sessionID string, fields *core.SyncWorkerFields) (mirrorCut, 
 		_, done := loaded.Settled[queued.CommandID]
 		return done && !queued.Kind.IsPrompt()
 	})
-	return mirrorCut{projection: loaded.Projection, generation: loaded.Generation, queue: queue, unfinished: loaded.Unfinished}, nil
+	return mirrorCut{projection: loaded.Projection, generation: loaded.Generation, queue: queue, unfinished: loaded.Unfinished, harnessTouch: loaded.HarnessTouchOrdinal}, nil
 }
 
 func readMirrorWorkerFields(sessionDir string, manifest *checkpoint.Manifest) (core.SyncWorkerFields, error) {
@@ -248,20 +251,26 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 		// agree on it.
 		originalFrontier += uint64(len(settlements))
 	}
-	// A control command accepted at the cut may have reached the native
-	// session after it, so the native session counts as used past the cut
-	// even when the projection stood at it.
-	evidenceDowngraded := originalFrontier > fields.Ordinal
+	// The native session counts as used past the cut when an event after it
+	// may have reached the harness. The store owns that ordinal, so a retry
+	// reads what the settlement page below committed. A control command
+	// accepted at the cut may have reached the native session after it, so
+	// its settlement counts even when the projection stood at the cut; a
+	// shell command's does not. Where the store counts every event through
+	// its frontier (a page committed before revision 239), the frontier this
+	// restore computed bounds it, as it did before.
+	harnessTouch := cut.harnessTouch
 	if observation != nil {
 		settlements = append(settlements, observation)
 	}
 	if len(settlements) != 0 {
-		settled, err := applyMirrorSettlements(sessionID, generation, projection, settlements)
+		settled, touch, err := applyMirrorSettlements(sessionID, generation, projection, settlements, observation != nil)
 		if err != nil {
 			return MirrorCanonical{}, err
 		}
-		projection = settled
+		projection, harnessTouch = settled, touch
 	}
+	evidenceDowngraded := min(harnessTouch, originalFrontier) > fields.Ordinal
 	canonical, err := transcript.CanonicalSessionFromMaterializedOwned(projection)
 	if err != nil {
 		return MirrorCanonical{}, err
@@ -378,12 +387,18 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 }
 
 // applyMirrorSettlements appends the synthetic settlement events to the stored
-// projection as one page and returns the projection they leave. The page
+// projection as one page and returns the projection they leave and the
+// ordinal of the last event that may have reached the harness. The page
 // commits whole or not at all, and the last event, which priorMirrorSettlement
 // recognizes, is committed with the events before it. Each event advances the
 // projected steering state, as the live projector does, so the steering row
 // stays at the frontier; the page records no resolved title.
-func applyMirrorSettlements(sessionID string, generation uint64, projection core.MaterializedSession, observations []core.RelayObservation) (core.MaterializedSession, error) {
+//
+// settlesLostTurn says the last event settles the lost target's turn or
+// control plane. That event reports only that the target is gone, so it does
+// not count as reaching the harness: the restore settles or continues the
+// turn from the cut, which is what the native session holds.
+func applyMirrorSettlements(sessionID string, generation uint64, projection core.MaterializedSession, observations []core.RelayObservation, settlesLostTurn bool) (core.MaterializedSession, uint64, error) {
 	recordedAtMs := time.Now().UnixMilli()
 	if projection.LastActivityAtMs != nil {
 		recordedAtMs = max(recordedAtMs, *projection.LastActivityAtMs)
@@ -397,34 +412,37 @@ func applyMirrorSettlements(sessionID string, generation uint64, projection core
 		mutation core.MaterializedSessionMutation
 	}
 	prepared := make([]preparedEvent, 0, len(observations))
-	for _, observation := range observations {
+	for position, observation := range observations {
 		event, err := mirrorSettlementEvent(projection.AppliedEventOrdinal+1, recordedAtMs, observation)
 		if err != nil {
-			return core.MaterializedSession{}, err
+			return core.MaterializedSession{}, 0, err
 		}
 		projected, err := transcript.ProjectRelayEventIndexed(&projection, index, &event)
 		if err != nil {
-			return core.MaterializedSession{}, err
+			return core.MaterializedSession{}, 0, err
+		}
+		if settlesLostTurn && position == len(observations)-1 {
+			projected.Mutation.OutsideHarness = true
 		}
 		prepared = append(prepared, preparedEvent{event, projection.AppliedEventDigest, projected.Mutation})
 		if err := transcript.ApplyCommittedProjectionEventIndexed(&projection, index, &event, projected.Mutation); err != nil {
-			return core.MaterializedSession{}, err
+			return core.MaterializedSession{}, 0, err
 		}
 	}
-	_, err := store.ApplyProjectionPage(sessionID, generation, func(page *store.ProjectionPage) (struct{}, error) {
+	touch, err := store.ApplyProjectionPage(sessionID, generation, func(page *store.ProjectionPage) (uint64, error) {
 		for _, next := range prepared {
 			mutation := next.mutation
 			outcome, err := page.Apply(next.event.Ordinal, next.previous, next.event.Digest, &mutation)
 			if err != nil {
-				return struct{}{}, err
+				return 0, err
 			}
 			if outcome != core.ProjectionApplyOutcomeApplied {
-				return struct{}{}, errors.New("projection changed while settling mirror restore")
+				return 0, errors.New("projection changed while settling mirror restore")
 			}
 		}
-		return struct{}{}, nil
+		return page.HarnessTouchOrdinal(), nil
 	})
-	return projection, err
+	return projection, touch, err
 }
 
 func mirrorSettlementEvent(ordinal uint64, recordedAtMs int64, observation core.RelayObservation) (core.RelayEvent, error) {

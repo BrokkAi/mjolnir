@@ -178,7 +178,9 @@ func advanceProjectionGenerationIfFrontierWith(tx *Transaction, sessionID string
 }
 
 func advanceProjectionGenerationIfFrontierWithMirrorCut(tx *Transaction, sessionID string, expectedOrdinal uint64, expectedDigest string, replaceQueue *[]core.MaterializedQueuedPrompt, mirrorCutOrdinal *uint64) (bool, error) {
-	result, err := tx.Exec("UPDATE materialized_sessions SET projection_generation = projection_generation + 1 WHERE session_id=?1 AND applied_event_ordinal=?2 AND applied_event_digest=?3",
+	result, err := tx.Exec(`UPDATE materialized_sessions SET projection_generation = projection_generation + 1,
+         harness_touch_base_ordinal = `+harnessTouchAtFrontier+`, harness_touch_base_digest = applied_event_digest
+         WHERE session_id=?1 AND applied_event_ordinal=?2 AND applied_event_digest=?3`,
 		sessionID, expectedOrdinal, expectedDigest)
 	if err != nil {
 		return false, err
@@ -813,6 +815,10 @@ type MaterializedCut struct {
 	// order: the complement of Settled at the frontier. Rows written before
 	// revision 238 have no kind and are not listed.
 	Unfinished []UnfinishedCommand
+	// HarnessTouchOrdinal is the ordinal of the last projected event that may
+	// have reached the harness, as of the projection's frontier
+	// (harnessTouchAt).
+	HarnessTouchOrdinal uint64
 }
 
 // LoadMaterializedCut reads a session's projection and generation, which of
@@ -837,6 +843,9 @@ func LoadMaterializedCut(sessionID string, commandIDs []string) (*MaterializedCu
 		return nil, err
 	}
 	cut := &MaterializedCut{Projection: projection, Generation: generation, Settled: map[string]struct{}{}}
+	if err := tx.QueryRow("SELECT "+harnessTouchAtFrontier+" FROM materialized_sessions WHERE session_id = ?1", sessionID).Scan(&cut.HarnessTouchOrdinal); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(`SELECT command_id FROM materialized_accepted_commands
  WHERE session_id = ?1 AND discarded = 0 AND terminal_ordinal <= ?2
  AND command_id IN (SELECT value FROM json_each(?3))`,
@@ -3323,6 +3332,26 @@ func installLiveSessionBaselineWith(tx *Transaction, materialized *core.Material
 	return true, nil
 }
 
+// harnessTouchAt is the SQL for the ordinal of the last projected event that
+// may have reached the harness, as of the frontier whose digest is the SQL
+// expression digest. A projection page records it with the frontier it
+// reached (harness_touch_ordinal, harness_touch_digest); an install pins the
+// value at the frontier it lands on (harness_touch_base_ordinal,
+// harness_touch_base_digest), so rolling a projection back to that frontier
+// returns its value. A frontier neither recorded, which a store from before
+// revision 239 or an older daemon leaves, counts every event through it:
+// fallback is that frontier's ordinal. Like a generation advance, an equal
+// ordinal and digest is taken as the same history (the digest covers the
+// ordinal).
+func harnessTouchAt(digest, fallback string) string {
+	return fmt.Sprintf(`CASE WHEN materialized_sessions.harness_touch_digest = %[1]s THEN materialized_sessions.harness_touch_ordinal
+     WHEN materialized_sessions.harness_touch_base_digest = %[1]s THEN materialized_sessions.harness_touch_base_ordinal
+     ELSE %[2]s END`, digest, fallback)
+}
+
+// harnessTouchAtFrontier is harnessTouchAt for the row's own frontier.
+var harnessTouchAtFrontier = harnessTouchAt("materialized_sessions.applied_event_digest", "materialized_sessions.applied_event_ordinal")
+
 // ProjectionPage is one relay page being applied inside a single write
 // transaction. The relay retains everything past the last acknowledgement,
 // so a page that fails part-way rolls back to the previous durable frontier
@@ -3336,10 +3365,13 @@ type ProjectionPage struct {
 	// forms never become new mail.
 	inputRequiredEventFrontier uint64
 	operatorAwayEventFrontier  uint64
-	dirty                      bool
-	mailboxChanged             bool
-	reportChanged              bool
-	pending                    core.MaterializedSessionMutation
+	// harnessTouchOrdinal is the ordinal of the last event that may have
+	// reached the harness (core.MaterializedSessionMutation.OutsideHarness).
+	harnessTouchOrdinal uint64
+	dirty               bool
+	mailboxChanged      bool
+	reportChanged       bool
+	pending             core.MaterializedSessionMutation
 	// pendingTranscript is keyed by stable id; Flush writes it in key order,
 	// as Rust's BTreeMap iterates.
 	pendingTranscript map[string]*pendingTranscriptMutation
@@ -3607,6 +3639,9 @@ func (p *ProjectionPage) Apply(eventOrdinal uint64, previousEventDigest string, 
 	}
 	p.appliedOrdinal = eventOrdinal
 	p.appliedDigest = eventDigest
+	if !mutation.OutsideHarness {
+		p.harnessTouchOrdinal = max(p.harnessTouchOrdinal, eventOrdinal)
+	}
 	// After the queue update, so a queue removal in the same event resolves
 	// a hold.
 	p.applySteering(mutation.Steering)
@@ -3646,6 +3681,12 @@ func (p *ProjectionPage) applySteering(transition core.SteeringEvent) {
 		p.steering = core.SteeringEventApply(transition, p.steering)
 	}
 	p.steering = core.SteeringEventFinalize(p.steering, p.queuedCommandIDs)
+}
+
+// HarnessTouchOrdinal is the ordinal of the last event, committed or applied
+// to this page, that may have reached the harness.
+func (p *ProjectionPage) HarnessTouchOrdinal() uint64 {
+	return p.harnessTouchOrdinal
 }
 
 // SetResolvedTitle publishes a session title with the same SQLite commit as
@@ -3851,9 +3892,11 @@ func (p *ProjectionPage) Flush() error {
                  applied_event_ordinal = ?3,
                  applied_event_digest = ?4,
                  input_required_event_frontier = max(input_required_event_frontier, ?3),
-                 operator_away_event_frontier = max(operator_away_event_frontier, ?3)
+                 operator_away_event_frontier = max(operator_away_event_frontier, ?3),
+                 harness_touch_ordinal = ?6,
+                 harness_touch_digest = ?4
              WHERE session_id = ?1`,
-		sessionID, p.pending.LastActivityAtMs, p.appliedOrdinal, p.appliedDigest, p.pending.LastMessageAtMs)
+		sessionID, p.pending.LastActivityAtMs, p.appliedOrdinal, p.appliedDigest, p.pending.LastMessageAtMs, p.harnessTouchOrdinal)
 	return err
 }
 
@@ -3923,9 +3966,11 @@ func loadProjectionPage(transaction *Transaction, sessionID string, expectedGene
 		return nil, err
 	}
 	page := &ProjectionPage{sessionID: sessionID, transaction: transaction, pendingTranscript: map[string]*pendingTranscriptMutation{}}
-	err := transaction.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, input_required_event_frontier, operator_away_event_frontier
+	err := transaction.QueryRow(`SELECT applied_event_ordinal, applied_event_digest, input_required_event_frontier, operator_away_event_frontier,
+                 `+harnessTouchAtFrontier+`
              FROM materialized_sessions WHERE session_id = ?1`, sessionID).
-		Scan(&page.appliedOrdinal, &page.appliedDigest, &page.inputRequiredEventFrontier, &page.operatorAwayEventFrontier)
+		Scan(&page.appliedOrdinal, &page.appliedDigest, &page.inputRequiredEventFrontier, &page.operatorAwayEventFrontier,
+			&page.harnessTouchOrdinal)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, fmt.Errorf("unknown session %s", sessionID)
 	}

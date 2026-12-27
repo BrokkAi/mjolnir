@@ -809,7 +809,8 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
 		return err
 	}
 	// last_agent_text_at_ms stores LastMessageAtMs (agent and user text); the
-	// column keeps its original name so the schema stays compatible.
+	// column keeps its original name so the schema stays compatible. The
+	// install pins the harness touch at its frontier (harnessTouchAt).
 	if _, err := tx.Exec(`INSERT INTO materialized_sessions(
              session_id, applied_event_ordinal, applied_event_digest, execution_state,
              running_started_at_ms, session_title, configuration_json, last_activity_at_ms,
@@ -820,6 +821,8 @@ func writeMaterializedSessionWithMirrorCut(tx *Transaction, materialized *core.M
              projection_generation = materialized_sessions.projection_generation + ?12,
              input_required_event_frontier = max(materialized_sessions.input_required_event_frontier,
                  materialized_sessions.applied_event_ordinal, excluded.applied_event_ordinal),
+             harness_touch_base_ordinal = `+harnessTouchAt("excluded.applied_event_digest", "excluded.applied_event_ordinal")+`,
+             harness_touch_base_digest = excluded.applied_event_digest,
              applied_event_ordinal = excluded.applied_event_ordinal,
              applied_event_digest = excluded.applied_event_digest,
              execution_state = excluded.execution_state,

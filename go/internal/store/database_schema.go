@@ -6860,6 +6860,18 @@ PRAGMA user_version=%[1]d;`, unplacedWorkersIndexRevision)); err != nil {
 		}
 	}
 
+	// Compatible: the four nullable columns are projection bookkeeping that
+	// older builds neither read nor name. Each ordinal is trusted only at the
+	// frontier whose digest it records, and an older daemon advances the
+	// frontier without restamping them, so after it a reader counts every
+	// event through the frontier, as before this revision. O(1) DDL; the
+	// rows from before it read the same way.
+	if version < harnessTouchRevision {
+		if err := migrateHarnessTouch(connection); err != nil {
+			return err
+		}
+	}
+
 	var recorded sql.NullInt64
 	if err := connection.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&recorded); err != nil {
 		return err
@@ -7090,6 +7102,39 @@ func migrateAcceptedCommandKind(connection *Connection) error {
 	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at)
              VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
          PRAGMA user_version=%[1]d;`, acceptedCommandKindRevision)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateHarnessTouch is revision 239: materialized_sessions records the
+// ordinal of the last projected event that may have reached the harness
+// (harnessTouchAt). A store from before it never told those events apart, so
+// its rows record none, and every event through their frontier counts.
+func migrateHarnessTouch(connection *Connection) error {
+	tx, err := connection.BeginWith(TransactionImmediate)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, column := range []string{
+		"harness_touch_ordinal INTEGER", "harness_touch_digest TEXT",
+		"harness_touch_base_ordinal INTEGER", "harness_touch_base_digest TEXT",
+	} {
+		name, _, _ := strings.Cut(column, " ")
+		present, err := tableHasColumn(tx, "materialized_sessions", name)
+		if err != nil {
+			return err
+		}
+		if !present {
+			if _, err := tx.Exec("ALTER TABLE materialized_sessions ADD COLUMN " + column); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := tx.Exec(fmt.Sprintf(`INSERT INTO schema_migrations(version, applied_at)
+             VALUES (%[1]d, strftime('%%Y-%%m-%%dT%%H:%%M:%%fZ', 'now'));
+         PRAGMA user_version=%[1]d;`, harnessTouchRevision)); err != nil {
 		return err
 	}
 	return tx.Commit()
