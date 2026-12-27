@@ -380,8 +380,9 @@ func prepareMirrorCanonicalWithFields(sessionID string, fields core.SyncWorkerFi
 // applyMirrorSettlements appends the synthetic settlement events to the stored
 // projection as one page and returns the projection they leave. The page
 // commits whole or not at all, and the last event, which priorMirrorSettlement
-// recognizes, is committed with the events before it. Like a single applied
-// event, it records no steering transition and no resolved title.
+// recognizes, is committed with the events before it. Each event advances the
+// projected steering state, as the live projector does, so the steering row
+// stays at the frontier; the page records no resolved title.
 func applyMirrorSettlements(sessionID string, generation uint64, projection core.MaterializedSession, observations []core.RelayObservation) (core.MaterializedSession, error) {
 	recordedAtMs := time.Now().UnixMilli()
 	if projection.LastActivityAtMs != nil {
@@ -420,6 +421,8 @@ func applyMirrorSettlements(sessionID string, generation uint64, projection core
 			if outcome != core.ProjectionApplyOutcomeApplied {
 				return struct{}{}, errors.New("projection changed while settling mirror restore")
 			}
+			transition, _ := core.SteeringEventOf(&next.event)
+			page.ApplySteering(transition)
 		}
 		return struct{}{}, nil
 	})
