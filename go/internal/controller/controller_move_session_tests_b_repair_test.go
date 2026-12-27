@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	"github.com/BrokkAi/mjolnir/go/internal/targets"
@@ -79,7 +80,7 @@ func TestRepairSettlesAFailedAfterCommitFencedHold(t *testing.T) {
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{})
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{}, nil)
 	// A failed replacement harness is a settled destination failure, not a
 	// ready session: repair must report it and never publish Running.
 	if err == nil {
@@ -121,7 +122,7 @@ func TestRepairSettlesAFailedAfterCommitFencedHold(t *testing.T) {
 func TestRepairAppliesACommittedDestinationBeforeRestaging(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
-		stagedCommittedDestinationRepairCase(t, true)
+		stagedCommittedDestinationRepairCase(t, true, "")
 	}
 }
 
@@ -130,7 +131,7 @@ func TestRepairAppliesACommittedDestinationBeforeRestaging(t *testing.T) {
 func TestRepairAppliesACommittedDestinationWithARecreatedStore(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
-		stagedCommittedDestinationRepairCase(t, false)
+		stagedCommittedDestinationRepairCase(t, false, "")
 	}
 }
 
@@ -176,7 +177,7 @@ func TestCrossHarnessCommitSurvivesWorkerReplacementAndADaemonRestart(t *testing
 	failedExecutor := stagedMoveExecutor()
 	failedExecutor.FailPurpose = ctlStr("start detached Mjolnir worker")
 	fencedExecutor := newFenceFixtureExecutor(t, failedExecutor)
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor, nil, LifecycleWorker{})
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerMissing{}, false, fencedExecutor, nil, LifecycleWorker{}, nil)
 	if err == nil {
 		t.Fatal("repair with a failing worker start succeeded")
 	}
@@ -293,7 +294,7 @@ func TestRepairReleasesAnOrphanedHoldWithoutAMoveRow(t *testing.T) {
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{})
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{}, nil)
 	requireNoError(t, err)
 	operation, err := store.LoadMoveOperation(core.LatchRelaySession)
 	requireNoError(t, err)
@@ -312,8 +313,27 @@ func TestRepairReleasesAnOrphanedHoldWithoutAMoveRow(t *testing.T) {
 	}
 }
 
-// Rust: `staged_in_place_tests::committed_destination_repair_case`.
-func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, interrupted ...bool) {
+// A Resume repairing a committed in-place Move checks the account of the
+// profile it launches, the destination, once it has settled the Move. A held
+// source does not stop it.
+func TestRepairOfACommittedMoveIgnoresAHeldSourceAccount(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairCase(t, true, InPlaceSourceProfile)
+	}
+}
+
+// A held destination is refused before a worker starts on it.
+func TestRepairOfACommittedMoveRefusesAHeldDestinationAccount(t *testing.T) {
+	skipLocalBareOnWindows(t)
+	if stagedIsolated(t) {
+		stagedCommittedDestinationRepairCase(t, true, InPlaceDestinationProfile)
+	}
+}
+
+// Rust: `staged_in_place_tests::committed_destination_repair_case`. The
+// account of held, when it is not empty, is held.
+func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, held string, interrupted ...bool) {
 	t.Helper()
 	installIsolatedWriter(t)
 	fixture := TestFixturesInPlaceFixture(core.HarnessKindClaude, core.HarnessKindClaude)
@@ -368,8 +388,11 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, interr
 	defer owner.Release()
 	fencedExecutor := newFenceFixtureExecutor(t, stagedMoveExecutor())
 	record := tbLoadSession(t)
+	holds := AccountHolds(func(profileID string) (l10n.Message, bool) {
+		return l10n.Msg("run `mj quota --profile %s`", profileID), profileID == held
+	})
 	resume := func(prep LifecycleWorker) error {
-		_, err := fixture.Controller.ResumeSessionWithConfirmedLoss(owner.Scope(ctx), core.LatchRelaySession, record.LastProfile, record.TargetTemplateID, store.SessionResumeOptions{}, nil, nil, fencedExecutor, func() {}, nil, prep)
+		_, err := fixture.Controller.ResumeSessionWithConfirmedLoss(owner.Scope(ctx), core.LatchRelaySession, record.LastProfile, record.TargetTemplateID, store.SessionResumeOptions{}, nil, nil, fencedExecutor, func() {}, nil, prep, holds)
 		return err
 	}
 	request := errors.New("prepare worker")
@@ -382,6 +405,18 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, interr
 	backend, _, err := fixture.Controller.workerPlacement(owner.Scope(ctx), core.LatchRelaySession)
 	requireNoError(t, err)
 	err = resume(LifecycleWorker{Prepared: &PreparedWorker{Backend: backend}})
+	if held == InPlaceDestinationProfile {
+		if !isAccountHold(err) || !strings.Contains(alternateErrorText(err), "mj quota --profile "+held) {
+			t.Fatalf("repair onto a held destination: %v", err)
+		}
+		if fencedExecutor.settings != nil {
+			t.Fatal("a worker started on the held destination")
+		}
+		if repaired := tbLoadSession(t); repaired.LastError == nil || strings.Contains(*repaired.LastError, "Retry Resume when the target is reachable") {
+			t.Fatalf("last error = %v", repaired.LastError)
+		}
+		return
+	}
 	if err != nil {
 		t.Fatalf("repair: %v; persisted profile: %s", err, tbLoadSession(t).LastProfile)
 	}
@@ -429,7 +464,7 @@ func stagedCommittedDestinationRepairCase(t *testing.T, startedHold bool, interr
 func TestRepairFindsCommittedLegacyMoveDuringCutover(t *testing.T) {
 	skipLocalBareOnWindows(t)
 	if stagedIsolated(t) {
-		stagedCommittedDestinationRepairCase(t, false, true)
+		stagedCommittedDestinationRepairCase(t, false, "", true)
 	}
 }
 
@@ -483,7 +518,7 @@ func stagedReleasedReloadFailureCase(t *testing.T, storedByEarlierRelease bool) 
 	owner, err := store.WorkerPermitAcquire(ctx, core.LatchRelaySession, &admission)
 	requireNoError(t, err)
 	defer owner.Release()
-	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{})
+	_, err = fixture.Controller.repairExistingEnvironment(owner.Scope(ctx), core.LatchRelaySession, retainedWorkerLive{}, false, stagedMoveExecutor(), nil, LifecycleWorker{}, nil)
 	requireNoError(t, err)
 	if hold := tbRelayHold(t, relayRoot); hold != nil {
 		t.Fatalf("the worker still holds its queue: %+v", hold)
