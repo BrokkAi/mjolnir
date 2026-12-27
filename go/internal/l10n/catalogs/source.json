@@ -4516,7 +4516,17 @@
         "internal/chat/chat_input_state.go"
       ]
     },
+    "A queued prompt could not be added to your draft. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
     "A queued prompt could not be added to your draft: %s. It was saved as a detached draft. To recover it, open Workspaces in the terminal dashboard, select this workspace, and choose Drafts.": {
+      "in": [
+        "internal/store/database_startup.go"
+      ]
+    },
+    "A queued prompt was refused and returned to your draft.": {
       "in": [
         "internal/store/database_startup.go"
       ]

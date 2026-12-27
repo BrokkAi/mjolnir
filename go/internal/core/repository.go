@@ -665,7 +665,8 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 		"-C", directory, "rev-parse", "--path-format=absolute", "--show-toplevel",
 	}).WithPurpose("resolve project checkout")
 	command.Env["LC_ALL"] = "C"
-	output, err := executor.Execute(&command)
+	// The first Git command is the one that finds out whether Git is there.
+	output, err := executeGit(executor, &command)
 	if err != nil {
 		return directoryRoots{}, err
 	}
@@ -794,7 +795,7 @@ func ResolveLocalDirectory(path string, executor CommandExecutor) (ResolvedDirec
 			}
 			return plainLocalDirectory(path, PlainDirectoryNoRepository)
 		}
-		if commandNotFound(err) {
+		if errors.As(err, new(gitNotFoundError)) {
 			return plainLocalDirectory(path, PlainDirectoryGitUnavailable)
 		}
 		return ResolvedDirectory{}, err
@@ -802,9 +803,9 @@ func ResolveLocalDirectory(path string, executor CommandExecutor) (ResolvedDirec
 	command := NewCommandSpec("git", []string{"-C", path, "rev-parse", "--verify", "--quiet", "HEAD"}).
 		WithPurpose("inspect local project commit")
 	command.Env["LC_ALL"] = "C"
-	head, err := executor.Execute(&command)
+	head, err := executeGit(executor, &command)
 	if err != nil {
-		if commandNotFound(err) {
+		if errors.As(err, new(gitNotFoundError)) {
 			return plainLocalDirectory(path, PlainDirectoryGitUnavailable)
 		}
 		return ResolvedDirectory{}, err
@@ -867,8 +868,24 @@ func unbornLocalDirectory(path string, executor CommandExecutor) (ResolvedDirect
 	return resolved, nil
 }
 
-// commandNotFound is whether any cause of err is a missing file or
-// executable (Rust's io::ErrorKind::NotFound).
-func commandNotFound(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound)
+// gitNotFoundError is an executor's failure to start a Git command because
+// there is no git program: none on PATH, or none at the path named. It is
+// the only error that says Git is unavailable; a missing file met anywhere
+// else, such as a checkout that is gone by the time it is canonicalized, is
+// a failure to report (#3298).
+type gitNotFoundError struct{ err error }
+
+func (e gitNotFoundError) Error() string { return e.err.Error() }
+func (e gitNotFoundError) Unwrap() error { return e.err }
+
+// executeGit runs a Git command and marks a start that found no git
+// program as gitNotFoundError. The executor's error is only about starting
+// the process: Git reports a missing directory named with -C as an exit
+// status, and these commands set no working directory.
+func executeGit(executor CommandExecutor, command *CommandSpec) (CommandOutput, error) {
+	output, err := executor.Execute(command)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+		return output, gitNotFoundError{err: err}
+	}
+	return output, err
 }

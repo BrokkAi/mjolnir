@@ -641,7 +641,9 @@ func resolveLaunch(ctx context.Context, state *serverState, request *StartSessio
 		}
 	}
 	if _, refusal := requireTarget(&snapshot, targetID); refusal != nil {
-		if request.TargetID != nil {
+		// A configured runtime that takes no work is refused with its own
+		// reason, which names it, wherever the id came from.
+		if _, configured := snapshot.TargetRefusals[targetID]; request.TargetID != nil || configured {
 			return nil, "", ApiFailureFromError(ctx, refusal)
 		}
 		return nil, "", ApiFailureBadRequestf(

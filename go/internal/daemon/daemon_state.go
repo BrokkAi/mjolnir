@@ -1879,6 +1879,10 @@ func startupRefused(step *store.StartupDelivery, decoded store.StartupStep, err 
 }
 
 // Keep the full diagnostic for the store and the refusal for each reader.
+// Both can hold a raw diagnostic: they reach startup_steps.error and
+// error_words, which only the terminal that queued a prompt reads, through the
+// terminal-operations API, and terminal-only notices. They never reach
+// session_notices or a browser.
 type startupRefusal struct {
 	reason string
 	words  l10n.Message
@@ -1914,12 +1918,18 @@ func (r *RuntimeState) settleRefusedStartupStep(ctx context.Context, sessionID s
 			return err == nil, err
 		}
 		r.publishRevision()
-		if refusal.Notice != nil {
-			r.pushNoticeMsg(sessionID, *refusal.Notice.Words)
-			spawnPendingNoticeDelivery(r, sessionID)
-		} else {
-			r.pushNoticef(sessionID, "A queued prompt was refused and returned to your draft: %s", words)
+		if refusal.Notice == nil {
+			break
 		}
+		// The stored notice is a fixed sentence that the conversation records
+		// once a worker can. Attached terminals are told now; a terminal may
+		// be told why, so the prompt's return names the refusal.
+		if refusal.InDraft && !words.IsZero() {
+			r.pushNoticef(sessionID, "A queued prompt was refused and returned to your draft: %s", words)
+		} else {
+			r.pushNoticeMsg(sessionID, *refusal.Notice.Words)
+		}
+		spawnPendingNoticeDelivery(r, sessionID)
 	case store.StartupStepSessionMessage:
 		if err := r.reportUndeliveredSessionMessage(ctx, sessionID, decoded, step.CommandID, reason); err != nil {
 			return false, err

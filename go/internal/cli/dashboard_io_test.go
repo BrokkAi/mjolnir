@@ -26,6 +26,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/BrokkAi/mjolnir/go/internal/async"
+	"github.com/BrokkAi/mjolnir/go/internal/chat"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
@@ -261,13 +262,14 @@ func TestEveryProjectAnswerNamesItsRequest(t *testing.T) {
 		}
 	}
 	// The feed may never confirm a saved change; the wizard is unlocked then too.
-	created, ok := runtimeWaitExpired(dashboardIoUpdateCreatedBundle{requestID: asked}).(dashboardIoUpdateCreatedBundle)
-	if !ok || created.requestID != asked || created.err == nil {
-		t.Errorf("expired creation: %#v", created)
-	}
-	removed, ok := runtimeWaitExpired(dashboardIoUpdateRemovedBundle{requestID: asked, bundleID: "fresh"}).(dashboardIoUpdateRemovedBundle)
-	if !ok || removed.requestID != asked || removed.err == nil {
-		t.Errorf("expired removal: %#v", removed)
+	for name, update := range map[string]dashboardIoUpdate{
+		"creation": dashboardIoUpdateCreatedBundle{requestID: asked},
+		"removal":  dashboardIoUpdateRemovedBundle{requestID: asked, bundleID: "fresh"},
+	} {
+		expired, ok := runtimeWaitExpired(update).(dashboardIoUpdateRuntimeConfirmationMissing)
+		if !ok || expired.projectRequestID != asked || expired.message == "" {
+			t.Errorf("expired %s: %#v", name, expired)
+		}
 	}
 }
 
@@ -1072,5 +1074,156 @@ func TestMoveProviderChangedRefusalRetainsCode(t *testing.T) {
 	failure := dashboardLifecycleFailureFrom(fmt.Errorf("submit: %w", refusal))
 	if failure.code != core.MoveProviderChangedCode || failure.kind != dashboardLifecycleFailed {
 		t.Fatalf("failure %#v", failure)
+	}
+}
+
+// A project the daemon created or removed is not reported as a failure when
+// the runtime feed has not shown the change by the deadline (#3268): the
+// wizard is unlocked with its draft, the notice says the change was saved,
+// and the feed's later config shows the change. A failed request still says
+// it failed.
+func TestAProjectChangeTheFeedConfirmsLateIsNotReportedAsFailed(t *testing.T) {
+	for _, operation := range []string{"create", "remove"} {
+		t.Run(operation, func(t *testing.T) {
+			c := noticeOperations()
+			cfg := &c.controller.Config
+			cfg.Profiles = c.dashboard.Config().Profiles
+			repo := "owner/fresh"
+			bundle := core.ProjectBundle{PrimaryRepo: "fresh", Repositories: []core.ProjectRepository{{ID: "fresh", Github: &repo, Destination: "fresh"}}}
+			clear(cfg.Bundles)
+			if operation == "remove" {
+				cfg.Bundles["fresh"] = bundle
+			}
+			d := tui.NewDashboardState(*cfg, c.controller.State, nil)
+			c.dashboard = d
+			terminal := newDashboardTerminal(160, 45)
+			draw := func() string {
+				terminal.draw(func(frame *chat.Frame) { tui.RenderCombined(frame, d, nil, nil, false) })
+				return strings.Join(terminal.rows(), "\n")
+			}
+			click := func(label string) tui.DashboardAction {
+				for y, line := range strings.Split(draw(), "\n") {
+					if i := strings.Index(line, label); i >= 0 {
+						pos := tea.Mouse{X: len([]rune(line[:i])), Y: y, Button: tea.MouseLeft}
+						action := d.HandleMouse(tea.MouseClickMsg(pos))
+						draw()
+						release := d.HandleMouse(tea.MouseReleaseMsg(pos))
+						if _, ok := action.(tui.DashboardActionNone); ok {
+							return release
+						}
+						return action
+					}
+				}
+				t.Fatalf("missing %s:\n%s", label, draw())
+				return nil
+			}
+			d.DispatchCommand(tui.CommandIdNewSessionWizard)
+			enter := func() tui.DashboardAction { return d.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter}) }
+			d.HandleKey(tea.KeyPressMsg{Code: tea.KeyRight})
+			enter()
+			enter()
+			var saved, failed dashboardIoUpdate
+			var want string
+			if operation == "create" {
+				click("URL or Path")
+				for _, r := range repo {
+					d.HandleKey(tea.KeyPressMsg{Code: r, Text: string(r)})
+				}
+				action := enter()
+				a, ok := action.(tui.DashboardActionCreateBundle)
+				if !ok || a.RequestID == 0 {
+					t.Fatalf("%#v\n%s", action, draw())
+				}
+				saved = dashboardIoUpdateCreatedBundle{requestID: a.RequestID, created: createdBundleUpdate{bundleID: "fresh", bundle: bundle}}
+				failed = dashboardIoUpdateCreatedBundle{requestID: a.RequestID, err: errors.New("denied")}
+				want = "Could not use project: denied"
+			} else {
+				action := click("Remove")
+				a, ok := action.(tui.DashboardActionRemoveBundle)
+				if !ok || a.RequestID == 0 {
+					t.Fatalf("%#v\n%s", action, draw())
+				}
+				saved = dashboardIoUpdateRemovedBundle{requestID: a.RequestID, bundleID: a.BundleID}
+				failed = dashboardIoUpdateRemovedBundle{requestID: a.RequestID, bundleID: a.BundleID, err: errors.New("denied")}
+				want = "Could not remove project: denied"
+			}
+			c.applyDashboardIoUpdate(saved)
+			if n, _ := d.Notice(); n != "Saved; waiting for the runtime view…" || len(c.pendingRuntimeUpdates) != 1 {
+				t.Fatalf("pending: %q", n)
+			}
+			c.pendingRuntimeUpdates[0].deadline = time.Now().Add(-time.Second)
+			c.drainDashboardIo()
+			if n, _ := d.Notice(); n != runtimeConfirmationMissing {
+				t.Errorf("expired: %q", n)
+			}
+			emptyBar(d)
+			if s := draw(); strings.Contains(s, "Could not") || strings.Contains(s, "operation was saved") || !strings.Contains(s, repo) {
+				t.Errorf("draft:\n%s", s)
+			}
+			// Both requests should now allow navigation in the same draft.
+			if operation == "remove" {
+				click("Add…")
+			} else {
+				click("Recent")
+			}
+			if s := draw(); !strings.Contains(s, "●Recent") {
+				t.Fatalf("wizard still locked:\n%s", s)
+			}
+			if operation == "remove" {
+				click("Back")
+			}
+			cfg.Bundles = maps.Clone(cfg.Bundles)
+			if operation == "create" {
+				cfg.Bundles["fresh"] = bundle
+			} else {
+				delete(cfg.Bundles, "fresh")
+			}
+			d.SetConfig(*cfg)
+			c.drainDashboardIo()
+			// Navigate back to the project picker to verify input is unlocked.
+			click("Back")
+			if operation == "remove" {
+				enter()
+			}
+			if s := draw(); len(c.pendingRuntimeUpdates) != 0 || strings.Contains(s, "Could not") || strings.Contains(s, repo) != (operation == "create") {
+				t.Errorf("after refresh:\n%s", s)
+			}
+			c.applyDashboardIoUpdate(failed)
+			if n, _ := d.Notice(); n != want {
+				t.Errorf("RPC failure: %q", n)
+			}
+		})
+	}
+}
+
+// A saved change the runtime feed has not confirmed in time is not a failure
+// (#3268): Recent messages logs it as a plain notice, and a failure still in
+// its protected display time stays on the bar without counting it.
+func TestAnExpiredRuntimeWaitIsNotCountedAsAFailure(t *testing.T) {
+	launch := dashboardIoUpdateCreateSession{update: dashboardCreateSessionUpdateRegistered{registered: &registeredDashboardSession{
+		retryLaunch: tui.DashboardActionNone{},
+		session:     lifecycleSession("created", "workspace", core.SessionStateProvisioning),
+		cancelled:   new(atomic.Bool),
+	}}}
+	for name, update := range map[string]dashboardIoUpdate{
+		"session launch":  launch,
+		"project created": dashboardIoUpdateCreatedBundle{requestID: 7, created: createdBundleUpdate{bundleID: "fresh"}},
+		"project removed": dashboardIoUpdateRemovedBundle{requestID: 7, bundleID: "hel"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := noticeOperations()
+			notices := chat.NewNotices()
+			c.dashboard.ShareNotices(notices)
+			const failure = "Could not save the layout."
+			c.dashboard.SetFailureNotice(failure)
+			c.applyDashboardIoUpdate(runtimeWaitExpired(update))
+			if notice, _ := c.dashboard.Notice(); notice != failure {
+				t.Errorf("bar %q, want the earlier failure %q", notice, failure)
+			}
+			history := notices.History()
+			if len(history) == 0 || history[0].Text != runtimeConfirmationMissing || history[0].Failure {
+				t.Errorf("Recent messages %+v, want the expiry newest and not a failure", history)
+			}
+		})
 	}
 }
