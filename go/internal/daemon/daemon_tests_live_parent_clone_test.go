@@ -326,3 +326,52 @@ func TestLegacyArchiveRestorePreservesAPublishedClonesDurableReviewRefs(t *testi
 	}
 	liveMust(t, clone.channels.Shutdown.Shutdown(t.Context()))
 }
+
+func TestOfflineOwnerSuspendAcceptance(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	workspace, err := store.CreateWorkspace("owner")
+	liveMust(t, err)
+	for _, tc := range []struct {
+		name    string
+		state   core.SessionState
+		history bool
+	}{
+		{"lost origins", core.SessionStateLost, false},
+		{"error history", core.SessionStateError, true},
+		{"lost history", core.SessionStateLost, true},
+		{"parked history", core.SessionStateParked, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id, err := core.NewCommandID("offline")
+			liveMust(t, err)
+			session := controller.ManagedCloneSession(controller.CommittedRepository(t), id)
+			session.WorkspaceID = workspace.ID
+			session.State = tc.state
+			// A missing worker root prevents writing ACCEPTED but allows clearing it.
+			session.Target = core.TargetLocatorLocalBare{WorkerRoot: filepath.Join(t.TempDir(), id)}
+			liveMust(t, store.SaveSession(&session))
+			state := testRuntimeStateLoadingTheStore(t)
+			accepted := false
+			hook := func(context.Context) {
+				accepted = true
+				if !tc.history {
+					origins, e := store.LoadClosingAcceptedOrigins(id)
+					if e != nil || len(origins) == 0 {
+						t.Errorf("origins at acceptance = %v, %v", origins, e)
+					}
+				}
+			}
+			suspendAfterAcceptanceTestHook.Store(&hook)
+			defer suspendAfterAcceptanceTestHook.Store(nil)
+			err = state.SuspendSessionWithConsent(t.Context(), id, core.SuspendConsent{HistoryOnly: tc.history})
+			if err == nil || accepted != (tc.state != core.SessionStateParked) {
+				t.Fatalf("accepted=%v, err=%v", accepted, err)
+			}
+			if got := liveDurableSession(t, id).State; got != tc.state {
+				t.Fatalf("state=%v, want %v (%v)", got, tc.state, err)
+			}
+		})
+	}
+}

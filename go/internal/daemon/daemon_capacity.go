@@ -21,6 +21,7 @@ import (
 	"math/bits"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -963,7 +964,7 @@ func spawnCapacityService(state *RuntimeState, cancellation context.Context) *co
 	targets.InstallNoSpaceObserver()
 	detachReports := targets.AttachRefresh(fullHostReports)
 	projection := state.activeControllerProjection()
-	targetsTx.SendReplace(capacityProbeSet{targets: projection.DeploymentCapacityTargets(), refreshGeneration: 0})
+	publishProbePlan(targetsTx, projection.DeploymentCapacityTargets(), nil)
 	statesTx, statesRx := async.NewWatch(capacityReadings{})
 	feed := capacityFeed{
 		targets: targetsTx.Subscribe(),
@@ -1113,6 +1114,18 @@ func refreshProbeTargets(state *RuntimeState, targetsTx *async.WatchSender[capac
 		*states = kept
 		return true
 	})
+	publish := publishProbePlan(targetsTx, probeTargets, refreshGeneration)
+	if publish {
+		state.publishRevision()
+	}
+}
+
+// publishProbePlan is the one place the capacity service publishes its probe
+// plan: it tells the storage board which entries the plan measures, then
+// publishes the plan to the poller, under the publication's own lock so plans
+// reach the board in the order they reach the poller. It reports whether the
+// poller must reschedule, as opposed to only re-reading a changed input.
+func publishProbePlan(targetsTx *async.WatchSender[capacityProbeSet], probeTargets []core.DeploymentCapacityTarget, refreshGeneration *uint64) bool {
 	publish := refreshGeneration != nil
 	targetsTx.SendIfModified(func(current *capacityProbeSet) bool {
 		if refreshGeneration == nil && slices.EqualFunc(current.targets, probeTargets, func(a, b core.DeploymentCapacityTarget) bool { return reflect.DeepEqual(a, b) }) {
@@ -1123,11 +1136,18 @@ func refreshProbeTargets(state *RuntimeState, targetsTx *async.WatchSender[capac
 		if refreshGeneration != nil {
 			current.refreshGeneration = *refreshGeneration
 		}
+		targets.PublishStoragePlan(storagePlanOf(probeTargets))
 		return true
 	})
-	if publish {
-		state.publishRevision()
-	}
+	return publish
+}
+
+// storageConnectionTargetIDs are the configured targets that connect through
+// the storage connection, sorted.
+func (r *RuntimeState) storageConnectionTargetIDs(connection string) []string {
+	return withOwner(r, func(owner *runtimeStateOwner) []string {
+		return targets.StorageConnectionTargetIDs(&owner.controller().Config, connection)
+	})
 }
 
 func targetsMatchScheduleIdentity(left []core.DeploymentCapacityTarget, right []core.DeploymentCapacityTarget) bool {
@@ -1142,21 +1162,35 @@ func targetsMatchScheduleIdentity(left []core.DeploymentCapacityTarget, right []
 	return true
 }
 
-// Tell every surface once when a filesystem on a host becomes full.
+// Tell every surface once when a filesystem becomes full. A disk with no room
+// left is every connection's, announced once for the host. A full quota, or a
+// write that failed with room left, is one connection's: each is announced,
+// naming the targets that connect that way.
 func announceFullHosts(state *RuntimeState, announced map[string]struct{}) {
 	full := map[string]struct{}{}
+	// One view per host and connection, ordered by host then connection.
 	for _, view := range targets.Views() {
 		for index := range view.Filesystems {
 			filesystem := &view.Filesystems[index]
 			if filesystem.Condition != core.StorageConditionFull {
 				continue
 			}
+			own := view.Connection != "" && (filesystem.QuotaLimited || filesystem.AvailableBytes >= core.WriteReserveBytes)
 			key := view.Host + "\n" + filesystem.Mount
+			if own {
+				key = view.Host + "\n" + view.Connection + "\n" + filesystem.Mount
+			}
 			if _, known := announced[key]; !known {
 				announced[key] = struct{}{}
+				explanation := view.Explanation(filesystem)
+				if own {
+					if ids := state.storageConnectionTargetIDs(view.Connection); len(ids) != 0 {
+						explanation = strings.Join(ids, ", ") + ": " + explanation
+					}
+				}
 				state.pushNoticef("",
 					"Disk full: %s. Sessions that write there wait instead of retrying; free space to continue.",
-					view.Explanation(filesystem),
+					explanation,
 				)
 			}
 			full[key] = struct{}{}

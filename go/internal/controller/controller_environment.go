@@ -674,6 +674,7 @@ func retireOwnedEnvironmentWithLoss(ctx context.Context, environment store.Envir
 	if err != nil {
 		return "", false, fmt.Errorf("retire_owned_environment requires its caller's worker permit: %w", err)
 	}
+	loss.saveEc2Termination()
 	admission := owner.Admission()
 	authority, err := reclamationAcquireWithLoss(ctx, &admission, environment, config, executor, loss)
 	if err != nil {
@@ -918,51 +919,6 @@ func retireInactiveEnvironments(ctx context.Context, session *core.SessionRecord
 		return "", false, joinRetirementFailures(failures)
 	}
 	return retained, kept, nil
-}
-
-// Configuration evidence that a recorded remote placement was removed.
-// A legacy placement without a machine identity cannot prove removal.
-func PlacementNoLongerConfigured(locator core.TargetLocator, targetTemplateID string, machineID *core.MachineID, config *core.Config) bool {
-	if machineID == nil || machineID.IsLocal() {
-		return false
-	}
-	machine := *machineID
-	if !core.LocatorNeedsConnection(locator) {
-		return false
-	}
-	if _, configured := config.Machines[machine]; configured {
-		return false
-	}
-	// SSH locators retain the host, but not the connection's user or port.
-	// A matching host may be a renamed machine, so do not infer its loss.
-	var host string
-	hasHost := true
-	switch locator := locator.(type) {
-	case core.TargetLocatorSshHostBare:
-		host = locator.Host
-	case core.TargetLocatorSshBare:
-		host = locator.Host
-	case core.TargetLocatorSshPodman:
-		host = locator.Host
-	case core.TargetLocatorSshDocker:
-		host = locator.Host
-	case core.TargetLocatorSshAppleContainer:
-		host = locator.Host
-	case core.TargetLocatorSshNitro:
-		host = locator.Host
-	default:
-		hasHost = false
-	}
-	if !hasHost {
-		_, configured := config.Machines[machine]
-		return !configured
-	}
-	for _, candidate := range config.Machines {
-		if ssh, ok := candidate.(core.MachineSsh); ok && ssh.SSH.Host == host {
-			return false
-		}
-	}
-	return true
 }
 
 // sshTargetEc2Terminated reports whether ssh reached an EC2 instance that is
@@ -1448,7 +1404,7 @@ func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *
 		}
 	}
 	if c.ec2 == nil {
-		return PlacementNoLongerConfigured(c.target, session.TargetTemplateID, c.machineID, config)
+		return core.PlacementNoLongerConfigured(c.target, c.machineID, config)
 	}
 	var configuredMachine core.Machine
 	if c.machineID != nil {
@@ -1470,7 +1426,9 @@ func (c *ConfirmedTargetLoss) StillMatches(session *core.SessionRecord, config *
 	return found && reflect.DeepEqual(current, *c.ec2)
 }
 
-// Serialize loss while holding the same configuration lock used by host edits.
+// CommitConfirmedTargetLoss serializes loss while holding the same configuration
+// lock used by host edits. Classification never writes; this is where a
+// confirmed EC2 termination is persisted, once the loss still matches.
 func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTargetLoss) (core.SessionState, error) {
 	config, guard, err := core.ConfigLoadLocked()
 	if err != nil {
@@ -1487,6 +1445,9 @@ func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTarge
 	if !loss.StillMatches(current, &config) {
 		return "", errors.New("Session target changed during classification; run the command again")
 	}
+	// The host's death was confirmed independently of the session's state, so
+	// it is kept even when the session is already Stopped or the CAS below loses.
+	loss.saveEc2Termination()
 	if current.State == core.SessionStateStopped {
 		if current.UpdatedAt != session.UpdatedAt {
 			return "", errors.New("Session changed during target classification; run the command again")
@@ -1514,7 +1475,7 @@ func CommitConfirmedTargetLoss(session *core.SessionRecord, loss *ConfirmedTarge
 
 // Build removal evidence while the caller holds configuration and lifecycle admission.
 func RemovedPlacementLoss(session *core.SessionRecord, config *core.Config) (ConfirmedTargetLoss, bool) {
-	if !PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, config) {
+	if !core.PlacementNoLongerConfigured(session.Target, session.MachineID, config) {
 		return ConfirmedTargetLoss{}, false
 	}
 	if session.Target == nil {
@@ -1546,7 +1507,9 @@ func (TargetLossClassificationMissing) isTargetLossClassification()   {}
 func (TargetLossClassificationLost) isTargetLossClassification()      {}
 
 // recordedPlacementLoss never refreshes an SSH identity when deciding whether
-// the recorded placement is gone.
+// the recorded placement is gone. It only reads: a confirmed EC2 termination
+// is noted on the loss, and the lifecycle operation that acts on the loss
+// persists it.
 func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, executor core.CommandExecutor) (*ConfirmedTargetLoss, error) {
 	identity, recorded := recordedSSHIdentity(session)
 	if !recorded {
@@ -1608,7 +1571,7 @@ func recordedPlacementLoss(session *core.SessionRecord, config *core.Config, exe
 	if !gone {
 		return nil, core.RefusalPreconditionf("The recorded EC2 instance is not terminated. Restore access to it, or terminate it")
 	}
-	evidence.recordEc2Loss(session, &instance)
+	evidence.noteEc2Loss(session, &instance)
 	return evidence, nil
 }
 
@@ -1619,22 +1582,35 @@ func unprovableEc2Loss(sessionID string) error {
 	return core.RefusalPreconditionf("The recorded SSH identity differs from the configured host, and its EC2 record cannot prove termination. Run `mj destroy --session %s` to remove a stuck session.", sessionID).Final()
 }
 
-func (c *ConfirmedTargetLoss) recordEc2Loss(session *core.SessionRecord, instance *core.Ec2InstanceRef) {
+// noteEc2Loss records on c the EC2 instance whose termination the caller
+// confirmed with a read-only AWS query. It writes nothing: the lifecycle
+// operation that acts on the loss persists it with saveEc2Termination.
+func (c *ConfirmedTargetLoss) noteEc2Loss(session *core.SessionRecord, instance *core.Ec2InstanceRef) {
 	c.ec2 = instance
 	c.ec2Operation = placementEc2Operation(session.TargetRuntime)
-	if c.ec2Operation == "" {
+}
+
+// saveEc2Termination persists the termination noted by noteEc2Loss. Only a
+// lifecycle owner that acts on the loss calls it; a preview never does. A
+// failed save is a warning because the loss is still acted on, and a later
+// classification confirms the termination again.
+func (c *ConfirmedTargetLoss) saveEc2Termination() {
+	if c == nil || c.ec2 == nil || c.ec2Operation == "" {
 		return
 	}
-	target := session.TargetTemplateID
-	if session.MachineID != nil {
-		target = session.MachineID.String()
+	target := c.targetTemplateID
+	if c.machineID != nil {
+		target = c.machineID.String()
 	}
-	if err := store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: c.ec2Operation, InstanceID: instance.InstanceID, Region: instance.Region, Account: aws.ToString(instance.Account), TargetName: target}); err != nil {
+	if err := store.RecordEc2Termination(store.Ec2TerminatedOperationRecord{Operation: c.ec2Operation, InstanceID: c.ec2.InstanceID, Region: c.ec2.Region, Account: aws.ToString(c.ec2.Account), TargetName: target}); err != nil {
 		slog.Warn("could not save confirmed EC2 termination", "operation", c.ec2Operation, "error", err)
 	}
 }
 
 // Classify loss only for an explicit user operation; network failure alone is unknown.
+// Classification never writes, so a preview may call it. The caller that acts
+// on a lost classification persists a confirmed EC2 termination
+// (CommitConfirmedTargetLoss, retireOwnedEnvironmentWithLoss).
 func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.CommandExecutor) (TargetLossClassification, error) {
 	session := controller.State.Sessions.GetShared(sessionID)
 	if session == nil {
@@ -1676,7 +1652,7 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 	if loss != nil {
 		return TargetLossClassificationLost{Value: loss}, nil
 	}
-	if PlacementNoLongerConfigured(effective.Target, session.TargetTemplateID, effective.MachineID, &controller.Config) {
+	if core.PlacementNoLongerConfigured(effective.Target, effective.MachineID, &controller.Config) {
 		return TargetLossClassificationLost{Value: &evidence}, nil
 	}
 	host := session.TargetTemplateID
@@ -1742,7 +1718,7 @@ func ClassifyTargetLoss(controller *Controller, sessionID string, executor core.
 			return nil, core.RefusalPreconditionf("EC2 host %s is not terminated but is unreachable. Restore access to it, or terminate it in AWS if it is no longer needed; the session then restores from the checkpoint archive taken at %s", host, source.Notice.CreatedAt)
 		}
 	}
-	evidence.recordEc2Loss(&effective, &instance)
+	evidence.noteEc2Loss(&effective, &instance)
 	return TargetLossClassificationLost{Value: &evidence}, nil
 }
 

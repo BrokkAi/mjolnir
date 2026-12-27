@@ -327,21 +327,11 @@ func spawnAsyncJob[T any](
 		default:
 			value, err = outcome.value, outcome.err
 		}
-		if err != nil && !isConfirmedRefusal(err) {
+		if err != nil && !client.IsConfirmedRefusal(err) {
 			slog.Error("dashboard save was not confirmed", "operation", label, "error", err.Error())
 		}
 		report(label, updates, toUpdate(value, err))
 	})
-}
-
-// HTTP clients retain the typed response status; in-process refusals retain
-// core.Refusal. Neither is an unconfirmed save.
-func isConfirmedRefusal(err error) bool {
-	if _, ok := core.RefusalOf(err); ok {
-		return true
-	}
-	var response *client.HttpApiError
-	return errors.As(err, &response) && (response.Status >= http.StatusBadRequest && response.Status < http.StatusInternalServerError) && (response.Code == nil || *response.Code != client.DeliveryUnconfirmedCode)
 }
 
 func spawnCriticalAsync[T any](
@@ -462,35 +452,49 @@ func spawnWorkspaceRefresh(
 	after tui.WorkspaceMutation,
 	updates *async.Unbounded[dashboardIoUpdate],
 ) *dashboardTask {
-	label := "refreshing workspaces"
-	return spawnDashboardTask(func(ctx context.Context) {
-		timeout := saveAckTimeout
-		outcome := awaitTask(ctx, &timeout, func(ctx context.Context) ([]tui.WorkspaceManagementEntry, error) {
+	return spawnBoundedRead("refreshing workspaces", updates,
+		func(ctx context.Context) ([]tui.WorkspaceManagementEntry, error) {
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) ([]tui.WorkspaceManagementEntry, error) {
 				return loadWorkspaceManagementEntries(ctx, api)
 			})
+		},
+		func(entries []tui.WorkspaceManagementEntry, err error) dashboardIoUpdate {
+			return dashboardIoUpdateWorkspaceRefresh{
+				generation: generation,
+				revision:   revision,
+				after:      after,
+				entries:    entries,
+				err:        err,
+			}
 		})
+}
+
+// spawnBoundedRead runs a read-only job bounded by saveAckTimeout. No quit
+// waits for it, and a failure is logged once at WARN before answer gets it.
+func spawnBoundedRead[T any](
+	label string,
+	updates *async.Unbounded[dashboardIoUpdate],
+	work func(ctx context.Context) (T, error),
+	answer func(T, error) dashboardIoUpdate,
+) *dashboardTask {
+	return spawnDashboardTask(func(ctx context.Context) {
+		timeout := saveAckTimeout
+		outcome := awaitTask(ctx, &timeout, work)
 		if outcome.status == taskAborted {
 			return
 		}
 		var (
-			entries []tui.WorkspaceManagementEntry
-			err     error
+			value T
+			err   error
 		)
 		switch outcome.status {
 		case taskTimedOut:
 			err = context.DeadlineExceeded
 			slog.Warn("dashboard background operation failed", "operation", label, "error", err.Error())
 		default:
-			entries, err = blockingResult(label, outcome.value, outcome.err, outcome.joinErr)
+			value, err = blockingResult(label, outcome.value, outcome.err, outcome.joinErr)
 		}
-		report(label, updates, dashboardIoUpdate(dashboardIoUpdateWorkspaceRefresh{
-			generation: generation,
-			revision:   revision,
-			after:      after,
-			entries:    entries,
-			err:        err,
-		}))
+		report(label, updates, answer(value, err))
 	})
 }
 
@@ -1023,18 +1027,15 @@ func spawnSpinnerStyleSave(
 		tracker,
 		l10n.T("saving spinner style"),
 		updates,
-		func() (core.Config, error) {
-			return blockOnResult(func(ctx context.Context) (core.Config, error) {
-				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (core.Config, error) {
-					if err := api.SaveSpinnerStyle(ctx, style); err != nil {
-						return core.Config{}, err
-					}
-					return api.Config(ctx)
+		func() (struct{}, error) {
+			return blockOnResult(func(ctx context.Context) (struct{}, error) {
+				return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (struct{}, error) {
+					return unit(api.SaveSpinnerStyle(ctx, style))
 				})
 			})
 		},
-		func(config core.Config, err error) dashboardIoUpdate {
-			return dashboardIoUpdateSpinnerStyleSaved{config: config, err: err}
+		func(_ struct{}, err error) dashboardIoUpdate {
+			return dashboardIoUpdateSpinnerStyleSaved{style: style, err: err}
 		},
 	)
 }
@@ -1332,16 +1333,10 @@ func spawnStoredSessionSummary(
 	})
 }
 
-func spawnLifecycleReload(reload lifecycleReload, updates *async.Unbounded[dashboardIoUpdate]) {
-	spawnBackgroundAsync(
-		"reload lifecycle state",
-		updates,
-		saveAckTimeout,
-		storedSessionMetadata,
-		func(metadata dashboardMetadata, err error) dashboardIoUpdate {
-			return dashboardIoUpdateLifecycleReloaded{reloaded: &lifecycleReloaded{reload: reload, metadata: metadata, err: err}}
-		},
-	)
+func (c *dashboardContext) spawnLifecycleReload(reload lifecycleReload) {
+	c.spawnStoredMetadataRead("reload lifecycle state", func(read storedMetadataRead) dashboardIoUpdate {
+		return dashboardIoUpdateLifecycleReloaded{reloaded: &lifecycleReloaded{reload: reload, read: read}}
+	})
 }
 
 func spawnDashboardRename(
@@ -1432,30 +1427,27 @@ func spawnConfigRename(
 		l10n.F("renaming %s", what),
 		updates,
 		saveAckTimeout,
-		func(ctx context.Context) (dashboardMetadata, error) {
-			return actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (dashboardMetadata, error) {
+		func(ctx context.Context) (struct{}, error) {
+			return actionDaemonRequest(ctx, client.ConnectExisting, func(daemonClient *client.DaemonClient) (struct{}, error) {
 				if profile {
-					if err := daemonClient.RenameProfile(ctx, oldID, newID); err != nil {
-						return dashboardMetadata{}, err
-					}
-				} else if err := daemonClient.RenameTarget(ctx, oldID, newID); err != nil {
-					return dashboardMetadata{}, err
+					return unit(daemonClient.RenameProfile(ctx, oldID, newID))
 				}
-				api, err := daemonClient.HTTP(ctx)
-				if err != nil {
-					return dashboardMetadata{}, err
-				}
-				stored, err := api.StoredSessionMetadata(ctx)
-				if err != nil {
-					return dashboardMetadata{}, err
-				}
-				return dashboardMetadataFrom(stored), nil
+				return unit(daemonClient.RenameTarget(ctx, oldID, newID))
 			})
 		},
-		func(metadata dashboardMetadata, err error) dashboardIoUpdate {
-			return dashboardIoUpdateConfigRename{what: what, metadata: metadata, err: err}
+		func(_ struct{}, err error) dashboardIoUpdate {
+			return dashboardIoUpdateConfigRename{what: what, err: err}
 		},
 	)
+}
+
+// spawnStoredMetadataRead reads the stored metadata again after a change
+// the daemon has confirmed; applyStoredMetadataRead applies the answer. The
+// read is bounded on its own and decides no change's result.
+func (c *dashboardContext) spawnStoredMetadataRead(label string, answer func(storedMetadataRead) dashboardIoUpdate) {
+	spawnBoundedRead(label, c.dashboardIoTx, storedSessionMetadata, func(metadata dashboardMetadata, err error) dashboardIoUpdate {
+		return answer(storedMetadataRead{metadata: metadata, err: err})
+	})
 }
 
 // spawnQuotaRefreshRequest asks the daemon, the only process that probes
@@ -1534,7 +1526,7 @@ func logRefreshFailure(err error) {
 	switch {
 	case !daemonAnswered(err):
 		slog.Debug("no daemon answered a refresh request", "error", err.Error())
-	case !isConfirmedRefusal(err):
+	case !client.IsConfirmedRefusal(err):
 		slog.Error("the daemon refused a refresh request", "error", err.Error())
 	}
 }
@@ -1577,48 +1569,25 @@ func spawnDashboardContainerSettings(
 		l10n.F("saving container settings for %s", sessionName),
 		updates,
 		saveAckTimeout,
-		func(ctx context.Context) (containerSettingsOutcome, error) {
+		func(ctx context.Context) (*core.ContainerUpgradePreview, error) {
 			var allocation core.SessionResourceAllocation
 			if request.resourceAllocation != nil {
 				allocation = *request.resourceAllocation
 			}
-			preview, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (*core.ContainerUpgradePreview, error) {
+			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (*core.ContainerUpgradePreview, error) {
 				return api.SetSessionContainerSettings(ctx, request.sessionID, allocation, request.additionalMounts, request.mountHistory)
 			})
-			if err != nil {
-				return containerSettingsOutcome{}, err
-			}
-			if preview != nil {
-				return containerSettingsOutcome{upgradePreview: preview}, nil
-			}
-			// Return a fresh durable snapshot so the dashboard can update its
-			// state without synchronously reloading the database while it is
-			// applying the worker result.
-			metadata, err := storedSessionMetadata(ctx)
-			if err != nil {
-				return containerSettingsOutcome{}, err
-			}
-			return containerSettingsOutcome{metadata: metadata}, nil
 		},
-		func(outcome containerSettingsOutcome, err error) dashboardIoUpdate {
+		func(upgradePreview *core.ContainerUpgradePreview, err error) dashboardIoUpdate {
 			return dashboardIoUpdateContainerSettings{
 				progressNotice: progress,
 				saveID:         request.saveID,
 				sessionID:      sessionID,
-				metadata:       outcome.metadata,
-				upgradePreview: outcome.upgradePreview,
+				upgradePreview: upgradePreview,
 				err:            err,
 			}
 		},
 	)
-}
-
-// containerSettingsOutcome is Rust's `Result<DashboardMetadata,
-// ContainerUpgradePreview>` the daemon answers a container settings change
-// with: the upgrade it needs, or the metadata after it applied.
-type containerSettingsOutcome struct {
-	metadata       dashboardMetadata
-	upgradePreview *core.ContainerUpgradePreview
 }
 
 // namedSession is a session by its id and by the name notices give it, for
@@ -1823,19 +1792,13 @@ func spawnImportedSessionApply(
 	imported dashboardImportSuccess,
 	pending pendingDashboardImport,
 	updates *async.Unbounded[dashboardIoUpdate],
-	tracker client.CriticalOperationTracker,
 ) {
-	spawnCriticalAsync(
-		tracker,
-		l10n.T("saving imported session"),
+	// The import is saved: this only reads the record the resume wizard
+	// opens on, and decides nothing about the import.
+	spawnBoundedRead(
+		"read imported session",
 		updates,
-		saveAckTimeout,
 		func(ctx context.Context) (importedDashboardSessionApply, error) {
-			// The staged archive lives until the apply ends (Rust: the
-			// success's TempDir drops with the async block).
-			if imported.archiveDirectory != "" {
-				defer core.RemoveAllLeftover(imported.archiveDirectory, core.LeftoverScratch)
-			}
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (importedDashboardSessionApply, error) {
 				published, err := api.SessionRecordWithVerdict(ctx, imported.sessionID)
 				if err != nil {
@@ -1850,16 +1813,17 @@ func spawnImportedSessionApply(
 				}
 				delete(imported.controller.Config.Bundles, published.Record.BundleID)
 				return importedDashboardSessionApply{
-					harness:           imported.harness,
-					unverifiedSources: imported.unverifiedSources,
-					nativeSessionID:   pending.nativeSessionID,
-					session:           published.Record,
-					verdict:           published.Verdict,
-					bundle:            bundle,
+					session: published.Record,
+					verdict: published.Verdict,
+					bundle:  bundle,
 				}, nil
 			})
 		},
 		func(applied importedDashboardSessionApply, err error) dashboardIoUpdate {
+			// A failed read still names the session that was imported.
+			applied.harness = imported.harness
+			applied.unverifiedSources = imported.unverifiedSources
+			applied.nativeSessionID = pending.nativeSessionID
 			return dashboardIoUpdateImportedSessionApplied{applied: applied, err: err}
 		},
 	)

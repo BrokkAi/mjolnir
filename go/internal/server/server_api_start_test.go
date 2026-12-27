@@ -839,6 +839,92 @@ func TestStartRejectsARequestThatStillSendsAnIdempotencyKey(t *testing.T) {
 	}
 }
 
+// Integration: a start from a project directory on a container target answers
+// 400 when the directory is one the caller has to change, and 500 when the
+// controller could not read it, so a client knows whose problem it is.
+func TestDirectoryStartRefusesOnlyADirectoryTheCallerCanChange(t *testing.T) {
+	root := t.TempDir()
+	git := func(directory string, args ...string) {
+		t.Helper()
+		command := core.NewCommandSpec("git", args)
+		command.Cwd = &directory
+		result, err := core.ProcessExecutor{}.Execute(&command)
+		if err != nil || result.Status != 0 {
+			t.Fatalf("git %v: status %d: %v: %s", args, result.Status, err, result.Stderr)
+		}
+	}
+	directory := func(name string, args ...[]string) string {
+		path := filepath.Join(root, name)
+		if err := os.Mkdir(path, 0o777); err != nil {
+			t.Fatal(err)
+		}
+		for _, arguments := range args {
+			git(path, arguments...)
+		}
+		return path
+	}
+	checkout := directory("checkout", []string{"init", "--quiet"}, []string{"remote", "add", "origin", "https://github.com/o/app.git"})
+	app, server := apiApp(t, &FakeBackend{}, nil)
+	startIn := func(language, project string) *httptest.ResponseRecorder {
+		t.Helper()
+		encoded, err := core.SerdeJSON(map[string]any{"profile_id": "codex-1", "target_id": "podman", "project_directory": project})
+		if err != nil {
+			t.Fatal(err)
+		}
+		headers := map[string]string{"Authorization": apiBearer["Authorization"], "Accept-Language": language}
+		response := spawnRequest(func() *httptest.ResponseRecorder {
+			return postJSON(app, "/api/v1/sessions", headers, string(encoded))
+		})
+		deadline := time.Now().Add(within)
+		for !response.Finished() {
+			if !noCall(server.bundles) {
+				t.Fatalf("%s: a refused directory reached bundle creation", project)
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: the start did not answer", project)
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return response.value
+	}
+	start := func(project string) *httptest.ResponseRecorder { return startIn("en", project) }
+	for _, refused := range []struct{ name, directory string }{
+		{"missing", filepath.Join(root, "missing")},
+		{"plain folder", directory("plain")},
+		{"no remote", directory("unpublished", []string{"init", "--quiet"})},
+		{"local remote", directory("mirror", []string{"init", "--quiet"}, []string{"remote", "add", "origin", filepath.Join(root, "upstream.git")})},
+		{"bare repository", directory("bare.git", []string{"init", "--quiet", "--bare"}, []string{"remote", "add", "origin", "https://github.com/o/bare.git"})},
+		{"remote URL with a space", directory("spaced", []string{"init", "--quiet"}, []string{"remote", "add", "origin", "../upstream copy.git"})},
+		{"empty remote URL", directory("emptied", []string{"init", "--quiet"}, []string{"config", "remote.origin.url", ""})},
+		{"remote name with a space", directory("named", []string{"init", "--quiet"}, []string{"config", "remote.a b.url", "https://github.com/o/app.git"})},
+	} {
+		if response := start(refused.directory); response.Code != http.StatusBadRequest {
+			t.Errorf("%s: status = %d, want 400: %s", refused.name, response.Code, response.Body.String())
+		}
+	}
+	// The reason inside the refusal is worded for the reader too, and names
+	// the directory as it was sent.
+	for _, refused := range []struct{ name, directory, reason string }{
+		{"missing", filepath.Join(root, "missing"), "n'existe pas"},
+		{"plain folder", filepath.Join(root, "plain"), "n'est pas un dépôt Git"},
+	} {
+		response := startIn("fr", refused.directory)
+		message, _ := jsonBody(t, response)["error"].(string)
+		if response.Code != http.StatusBadRequest || !strings.Contains(message, refused.reason) || !strings.Contains(message, core.RustDebugString(refused.directory)) {
+			t.Errorf("%s in French: status %d, error %q, want a 400 saying %q about the directory", refused.name, response.Code, message, refused.reason)
+		}
+		for _, english := range []string{"resolve project directory", "does not exist", "is not a Git repository"} {
+			if strings.Contains(message, english) {
+				t.Errorf("%s in French: error %q still holds %q", refused.name, message, english)
+			}
+		}
+	}
+	t.Setenv("PATH", t.TempDir())
+	if response := start(checkout); response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), "git") {
+		t.Errorf("without Git: status = %d, want 500 naming the cause: %s", response.Code, response.Body.String())
+	}
+}
+
 // Integration: the API chooses the controller-side fetch remote, then uses
 // the canonical project identifier returned by the controller.
 func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredentials(t *testing.T) {
@@ -855,6 +941,11 @@ func TestIsolatedDirectoryStartUsesTheDiscoveredProjectAndReportsRemovedCredenti
 	git("init", "--quiet")
 	git("remote", "add", "upstream", "https://user:secret@gitlab.example/team/hel.git")
 	git("remote", "set-url", "--push", "upstream", "https://gitlab.example/fork/hel.git")
+	// Discovery reads only the remote's URL. A branch tracking another remote
+	// would make a repository identity ask the network for the default branch;
+	// Git may not reach any network here.
+	git("config", "branch.topic.remote", "other")
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
 	app, server := apiApp(t, &FakeBackend{}, nil)
 	body := map[string]any{
 		"profile_id":        "codex-1",

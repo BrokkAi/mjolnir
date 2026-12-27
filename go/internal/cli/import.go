@@ -451,7 +451,7 @@ func importNative(harness core.HarnessKind, args nativeImportArgs, source *impor
 	case bundle != nil:
 		importedBundle = &client.ImportedBundle{BundleID: imported.BundleID, Bundle: *bundle}
 	}
-	if err := persistImportedSession(session, importedBundle); err != nil {
+	if err := persistImportedSession(*session, importedBundle); err != nil {
 		return nil, err
 	}
 	printReportLine(importSuccessMessage(&imported))
@@ -497,6 +497,19 @@ func importedNotice(harness string, nativeSessionID string, sources []mjimport.U
 		repositories = append(repositories, source.RepositoryID)
 	}
 	return l10n.F("Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s; unchecked repositories: %s.", harness, nativeSessionID, strings.Join(repositories, ", "))
+}
+
+// importedUnopenedNotice is importedNotice for an import whose session the
+// dashboard could not open: err says why, and Sessions lists the session.
+func importedUnopenedNotice(harness string, nativeSessionID string, sources []mjimport.UnverifiedImportSource, err error) string {
+	if len(sources) == 0 {
+		return l10n.F("Imported %s session %s, but could not open it: %s. Open it from Sessions.", harness, nativeSessionID, err)
+	}
+	repositories := make([]string, 0, len(sources))
+	for _, source := range sources {
+		repositories = append(repositories, source.RepositoryID)
+	}
+	return l10n.F("Resuming in a workspace may fail because the import could not check its sources. Imported %s session %s, but could not open it: %s. Open it from Sessions. Unchecked repositories: %s.", harness, nativeSessionID, err, strings.Join(repositories, ", "))
 }
 
 func importSuccessMessage(imported *mjimport.ImportedClaudeSession) string {
@@ -580,8 +593,8 @@ func confirmImportSafety(targets *mjimport.SessionEditTargets, bundle *core.Proj
 }
 
 // persistImportedSession hands an imported session to the daemon, which
-// persists it, and replaces session with the record the daemon installed.
-func persistImportedSession(session *core.SessionRecord, bundle *client.ImportedBundle) error {
+// persists it.
+func persistImportedSession(session core.SessionRecord, bundle *client.ImportedBundle) error {
 	_, err := persistImportedSessionCancellable(session, bundle, nil, nil)
 	return err
 }
@@ -621,7 +634,7 @@ type dashboardImportSuccess struct {
 	unverifiedSources []mjimport.UnverifiedImportSource
 	harness           string
 	// archiveDirectory is the temporary directory the archive was staged
-	// in, removed with the success (Rust's tempfile::TempDir).
+	// in, removed once the archive is handed to the daemon.
 	archiveDirectory string
 	sessionID        string
 	controller       controller.Controller
@@ -727,17 +740,17 @@ func spawnDashboardImport(source *controller.Controller, request dashboardImport
 				BundleID: session.BundleID,
 				Bundle:   success.controller.Config.Bundles[session.BundleID],
 			}
-			persisted, persistErr := persistImportedSessionCancellable(session, &bundle, cancelled, &importRegistering{taskID: taskID, updates: updates})
+			persisted, persistErr := persistImportedSessionCancellable(*session, &bundle, cancelled, &importRegistering{taskID: taskID, updates: updates})
+			// The daemon has its own copy of an archive it accepted, and
+			// nothing needs one it refused.
+			if success.archiveDirectory != "" {
+				core.RemoveAllLeftover(success.archiveDirectory, core.LeftoverScratch)
+			}
 			switch {
 			case persistErr != nil:
 				result, err = nil, persistErr
 			case !persisted:
 				result = dashboardImportTaskResultCancelled{}
-			}
-			if persistErr != nil || !persisted {
-				// Rust drops the success with its TempDir when the result
-				// is replaced; nothing else owns the staged archive now.
-				_ = os.RemoveAll(success.archiveDirectory)
 			}
 		} else if cancelled.Load() {
 			result, err = dashboardImportTaskResultCancelled{}, nil

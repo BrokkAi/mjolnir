@@ -65,7 +65,7 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 				(active.isRunning() || (active.kind == lifecycleKindUpgradeContainer && active.restartIntent != nil)) {
 				continue
 			}
-			if !controller.PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &ctrl.Config) {
+			if !core.PlacementNoLongerConfigured(session.Target, session.MachineID, &ctrl.Config) {
 				continue
 			}
 			// An unresolved Move can wait indefinitely for manual recovery.

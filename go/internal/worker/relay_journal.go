@@ -362,10 +362,20 @@ func (r *DurableRelay) stageRelayEvent(batch *relayEventBatch, commandID *string
 // stageModeRestatements stages the mode restatements (core.ModeRestatements)
 // of the event the batch staged last.
 func (r *DurableRelay) stageModeRestatements(batch *relayEventBatch, restated []core.RelayObservation) error {
+	if len(restated) == 0 {
+		return nil
+	}
+	// The daemon finds where a restatement group ends from what
+	// core.ModeRestatements promises (core.RelayRestatementBoundary, #3195).
+	relayDebugAssert(len(restated) <= len(core.SessionModeKeys), "an event has more mode restatements than mode keys")
+	relayDebugAssert(!core.RelayEventFollowsItsPredecessor(&batch.events[len(batch.events)-1]),
+		"a mode value has mode restatements of its own")
 	for _, observation := range restated {
 		if _, err := r.stageRelayEvent(batch, nil, observation); err != nil {
 			return err
 		}
+		relayDebugAssert(core.RelayEventFollowsItsPredecessor(&batch.events[len(batch.events)-1]),
+			"the daemon cannot tell this mode restatement from an event of its own")
 	}
 	return nil
 }

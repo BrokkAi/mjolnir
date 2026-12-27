@@ -332,15 +332,13 @@ type dashboardIoUpdateStartupPromptWithdrawn struct {
 	err       error
 }
 
-// dashboardIoUpdateContainerSettings carries Rust's
-// `Result<Result<DashboardMetadata, ContainerUpgradePreview>, String>`:
-// upgradePreview is set when the daemon answered with the inner Err,
-// metadata otherwise.
+// dashboardIoUpdateContainerSettings is the daemon's answer to a container
+// settings change: saved, or upgradePreview when the change needs an upgrade
+// first.
 type dashboardIoUpdateContainerSettings struct {
 	progressNotice
 	saveID         uint64
 	sessionID      string
-	metadata       dashboardMetadata
 	upgradePreview *core.ContainerUpgradePreview
 	err            error
 }
@@ -372,9 +370,24 @@ type dashboardIoUpdateTargetTest struct {
 }
 
 type dashboardIoUpdateConfigRename struct {
-	what     string
-	metadata dashboardMetadata
-	err      error
+	what string
+	err  error
+}
+
+// dashboardIoUpdateContainerSettingsReloaded is the stored metadata read
+// again after the daemon saved container settings saveID; the save is
+// reported once the read has ended.
+type dashboardIoUpdateContainerSettingsReloaded struct {
+	read      storedMetadataRead
+	saveID    uint64
+	sessionID string
+}
+
+// dashboardIoUpdateContainerHistory is the stored metadata the container
+// editor read when it opened, for the editor that waits for loadID.
+type dashboardIoUpdateContainerHistory struct {
+	read   storedMetadataRead
+	loadID uint64
 }
 
 // dashboardIoUpdateQuotaRefreshRequested is the daemon's answer to a
@@ -572,8 +585,8 @@ type dashboardIoUpdateQuotaPreferredSaved struct {
 }
 
 type dashboardIoUpdateSpinnerStyleSaved struct {
-	config core.Config
-	err    error
+	style core.SpinnerStyle
+	err   error
 }
 
 type dashboardIoUpdateTerminalDraft struct {
@@ -621,6 +634,9 @@ type dashboardIoUpdateRemovedBundle struct {
 	err       error
 }
 
+// dashboardIoUpdateImportedSessionApplied is the read of a saved import's
+// record. err is set when the session could not be opened; applied still
+// names the import then.
 type dashboardIoUpdateImportedSessionApplied struct {
 	applied importedDashboardSessionApply
 	err     error
@@ -839,6 +855,8 @@ func (dashboardIoUpdateProjectCatalog) isDashboardIoUpdate()                {}
 func (dashboardIoUpdateMountHistory) isDashboardIoUpdate()                  {}
 func (dashboardIoUpdateTargetTest) isDashboardIoUpdate()                    {}
 func (dashboardIoUpdateConfigRename) isDashboardIoUpdate()                  {}
+func (dashboardIoUpdateContainerSettingsReloaded) isDashboardIoUpdate()     {}
+func (dashboardIoUpdateContainerHistory) isDashboardIoUpdate()              {}
 func (dashboardIoUpdateQuotaRefreshRequested) isDashboardIoUpdate()         {}
 func (dashboardIoUpdateCapacityRefreshRequested) isDashboardIoUpdate()      {}
 func (dashboardIoUpdateQuotaProbeRequested) isDashboardIoUpdate()           {}
@@ -1038,7 +1056,13 @@ type lifecycleReload struct {
 }
 
 type lifecycleReloaded struct {
-	reload   lifecycleReload
+	reload lifecycleReload
+	read   storedMetadataRead
+}
+
+// storedMetadataRead is the answer to one read of the stored metadata
+// (spawnStoredMetadataRead).
+type storedMetadataRead struct {
 	metadata dashboardMetadata
 	err      error
 }
@@ -1180,7 +1204,7 @@ func runtimeWaitExpired(update dashboardIoUpdate) dashboardIoUpdate {
 	case dashboardIoUpdateRemovedBundle:
 		return dashboardIoUpdateRemovedBundle{requestID: update.requestID, bundleID: update.bundleID, err: err}
 	case dashboardIoUpdateImportedSessionApplied:
-		return dashboardIoUpdateImportedSessionApplied{err: err}
+		return dashboardIoUpdateImportedSessionApplied{applied: update.applied, err: err}
 	case dashboardIoUpdateCreateSession:
 		return dashboardIoUpdateRuntimeConfirmationMissing{message: l10n.T(runtimeConfirmationMissing)}
 	default:
@@ -1198,8 +1222,32 @@ func (c *dashboardContext) sessionNoticeName(sessionID string) string {
 	return sessionNoticeName(&c.controller.State, sessionID)
 }
 
-func (c *dashboardContext) applyControllerMetadata(metadata dashboardMetadata) {
-	metadata.apply(&c.controller.State)
+// applyStoredMetadataRead replaces the dashboard's copy of the stored
+// metadata with a read's snapshot. A failed read, already logged where it
+// ended, changes nothing. Snapshots are applied in the order they arrive:
+// only the daemon knows the order in which it took them, and the read does
+// not say, so two overlapping reads can leave the older snapshot until the
+// next read. A failed read can leave the copy stale until a later read
+// succeeds; the container editor, whose save replaces a host's history,
+// therefore takes its suggestions from a read of its own instead of this
+// copy (dashboardIoUpdateContainerHistory).
+func (c *dashboardContext) applyStoredMetadataRead(read storedMetadataRead) {
+	if read.err != nil {
+		return
+	}
+	read.metadata.apply(&c.controller.State)
+	c.dashboard.SetState(c.controller.State)
+}
+
+// failResumeRepositoryPreflight reports a Resume whose repository check did
+// not answer Ready: the daemon's refusal as it wrote it, which tells the
+// person what to change, or a check that failed.
+func failResumeRepositoryPreflight(c *dashboardContext, err error) {
+	if refusal, refused := client.RefusalText(err); refused {
+		c.dashboard.FailResumePreflight(refusal)
+		return
+	}
+	c.dashboard.FailResumePreflight(l10n.F("Could not check checkpoint repositories: %s", err.Error()))
 }
 
 // applyDashboardIoUpdate folds one finished background job into dashboard
@@ -1459,12 +1507,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			return
 		}
 		if update.err != nil {
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, update.err)
+			failure := tui.PrerequisiteFailure(update.err)
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, &failure)
 			return
 		}
 		switch outcome := update.outcome.(type) {
 		case remotePreflightOutcomeRepair:
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, l10n.Errorf("Git tracking needs repair"))
+			failure := tui.PrerequisiteFailure(l10n.Errorf("Git tracking needs repair"))
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, &failure)
 			if create, ok := update.launch.(tui.DashboardActionCreateSession); ok {
 				c.dashboard.ShowRemoteRepairConfirmation(
 					create.BundleID,
@@ -1488,7 +1538,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.ClearNotice(update.notice)
 		if update.err != nil {
 			if update.generation != nil {
-				c.dashboard.ApplyRemoteSessionPreflight(*update.generation, nil, update.err)
+				failure := tui.PrerequisiteFailure(update.err)
+				c.dashboard.ApplyRemoteSessionPreflight(*update.generation, nil, &failure)
 			}
 			c.dashboard.ShowRemoteRepairFailure(update.err.Error(), update.retry)
 			return
@@ -1601,15 +1652,13 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		case update.upgradePreview != nil:
 			c.dashboard.ContainerSettingsNeedRecreation(update.saveID, *update.upgradePreview)
 		default:
-			c.dashboard.ContainerSettingsSaved(update.saveID)
-			c.applyControllerMetadata(update.metadata)
-			c.dashboard.SetConfig(c.controller.Config)
-			c.dashboard.SetState(c.controller.State)
-			c.refreshChatContext()
-			c.dashboard.SetNotice(l10n.F(
-				"Container settings saved for %s; applies when it is next recreated.",
-				c.sessionNoticeName(update.sessionID),
-			))
+			// The editor waits for the read, so a wizard opened once it
+			// closes copies the history the save left. The editor itself
+			// reads its own when it opens (dashboardIoUpdateContainerHistory).
+			saveID, sessionID := update.saveID, update.sessionID
+			c.spawnStoredMetadataRead("reload stored metadata after saving container settings", func(read storedMetadataRead) dashboardIoUpdate {
+				return dashboardIoUpdateContainerSettingsReloaded{read: read, saveID: saveID, sessionID: sessionID}
+			})
 		}
 	case dashboardIoUpdateProjectCatalog:
 		if update.err != nil {
@@ -1661,13 +1710,30 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetNotice(l10n.F("Could not rename %s: %s", update.what, update.err.Error()))
 			return
 		}
-		c.applyControllerMetadata(update.metadata)
+		// Mount history and container sizes are filed by host, not by
+		// profile or target, so a rename leaves the stored metadata as it was.
 		c.dashboard.SetConfig(c.controller.Config)
 		c.dashboard.SetState(c.controller.State)
 		c.refreshChatContext()
 		// The daemon renamed the profile, saw the profile set change and
 		// probes the new id once; nothing to ask here.
 		c.dashboard.SetNotice(l10n.F("Renamed %s.", update.what))
+	case dashboardIoUpdateContainerSettingsReloaded:
+		c.applyStoredMetadataRead(update.read)
+		// The read does not decide the save's result: the daemon confirmed
+		// it, whether the read succeeded or failed.
+		c.dashboard.ContainerSettingsSaved(update.saveID)
+		c.dashboard.SetConfig(c.controller.Config)
+		c.refreshChatContext()
+		c.dashboard.SetNotice(l10n.F(
+			"Container settings saved for %s; applies when it is next recreated.",
+			c.sessionNoticeName(update.sessionID),
+		))
+	case dashboardIoUpdateContainerHistory:
+		// Only the editor that asked takes the answer, and the copy stays
+		// as it is: the answer may come after the editor closed and a
+		// newer read or discovery updated the copy.
+		c.dashboard.ContainerHistoryLoaded(update.loadID, update.read.metadata.mountHistory, update.read.err)
 	case dashboardIoUpdateGitIdentityChecked:
 		c.dashboard.ApplyGitIdentityCheck(update.identity, update.err)
 	case dashboardIoUpdateGitIdentitySaved:
@@ -1867,9 +1933,9 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			return
 		}
 		if key, ok := c.dashboard.FirstKeyLabel(tui.CommandIdPalette); ok {
-			c.dashboard.SetNotice(l10n.F("Spinner: %s. %s → Next spinner style to change it.", update.config.Spinner, key))
+			c.dashboard.SetNotice(l10n.F("Spinner: %s. %s → Next spinner style to change it.", update.style, key))
 		} else {
-			c.dashboard.SetNotice(l10n.F("Spinner: %s. Next spinner style to change it.", update.config.Spinner))
+			c.dashboard.SetNotice(l10n.F("Spinner: %s. Next spinner style to change it.", update.style))
 		}
 	case dashboardIoUpdateClipboardWritten:
 		if update.err != nil {
@@ -1931,12 +1997,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		c.dashboard.ApplyRemovedBundle(update.requestID, c.controller.Config, update.bundleID)
 	case dashboardIoUpdateImportedSessionApplied:
+		applied := update.applied
 		if update.err != nil {
-			slog.Info("Saving imported session failed", "error", update.err.Error())
-			c.dashboard.ShowImportFailure(update.err.Error())
+			// The session is imported; only opening it failed, and
+			// Sessions lists it (#3255). A failed read was logged where
+			// it ended.
+			c.dashboard.SetFailureNotice(importedUnopenedNotice(applied.harness, applied.nativeSessionID, applied.unverifiedSources, update.err))
 			return
 		}
-		applied := update.applied
 		sessionID := applied.session.ID
 		// The import's own answer carries the stopped record the resume
 		// wizard opens on.
@@ -1988,10 +2056,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateSuspendPreflight:
 		if update.err != nil {
 			if c.dashboard.DismissSuspendPreflight(update.sessionID, update.requestID) {
-				c.dashboard.SetFailureNotice(l10n.F(
-					"Could not check workspace for %s: %s",
-					c.sessionNoticeName(update.sessionID), update.err.Error(),
-				))
+				if refusal, refused := client.RefusalText(update.err); refused {
+					c.dashboard.SetFailureNotice(refusal)
+				} else {
+					c.dashboard.SetFailureNotice(l10n.F(
+						"Could not check workspace for %s: %s",
+						c.sessionNoticeName(update.sessionID), update.err.Error(),
+					))
+				}
 			}
 			return
 		}
@@ -2073,15 +2145,18 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		switch {
 		case update.err != nil:
-			failure := l10n.F("Could not check attached directories: %s", update.err.Error())
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, errors.New(failure))
+			failure, refused := client.RefusalText(update.err)
+			if !refused {
+				failure = l10n.F("Could not check attached directories: %s", update.err.Error())
+			}
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, &failure)
 			c.dashboard.FailResumePreflight(failure)
 		case update.failure != nil:
 			c.dashboard.ApplySessionMountPreflightFailure(update.failure.First, update.failure.Second)
 		default:
 			if resume, ok := update.launch.(tui.DashboardActionPreflightResumeRepositories); ok {
 				if err := startResumeRepositoryPreflight(c, resume.Launch); err != nil {
-					c.dashboard.FailResumePreflight(l10n.F("Could not check checkpoint repositories: %s", err.Error()))
+					failResumeRepositoryPreflight(c, err)
 				}
 				return
 			}
@@ -2109,9 +2184,13 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		if update.err != nil {
 			if update.submittedRepositoryID != nil {
-				c.dashboard.ApplyRepositoryOriginFailure(*update.submittedRepositoryID, update.err.Error())
+				failure, refused := client.RefusalText(update.err)
+				if !refused {
+					failure = update.err.Error()
+				}
+				c.dashboard.ApplyRepositoryOriginFailure(*update.submittedRepositoryID, failure)
 			} else {
-				c.dashboard.FailResumePreflight(l10n.F("Could not check checkpoint repositories: %s", update.err.Error()))
+				failResumeRepositoryPreflight(c, update.err)
 			}
 			return
 		}
@@ -2392,9 +2471,12 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 		takenAtStart = &registeredName
 	}
 	name := lifecycleNoticeName(&c.controller.State, sessionID, takenAtStart)
+	// A replaced operation returned above without applying its read, which
+	// may predate metadata the dashboard took since.
+	c.applyStoredMetadataRead(reloaded.read)
 	if failure := update.failure; failure != nil &&
 		(failure.kind == dashboardLifecycleObservationUnavailable || failure.kind == dashboardLifecycleAdmissionUnconfirmed) {
-		c.applyReloadedMetadata(reloaded, sessionID)
+		c.resolveProjectSources()
 		switch {
 		case failure.kind == dashboardLifecycleAdmissionUnconfirmed:
 			c.dashboard.SetNotice(l10n.F("Could not confirm daemon acceptance for %s; check session status before retrying", name))
@@ -2419,7 +2501,7 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 			c.dashboard.KeepStandbySubmissionAsDraft(sessionID)
 		}
 	}
-	c.applyReloadedMetadata(reloaded, sessionID)
+	c.resolveProjectSources()
 	// Navigation owns pane assignments. Completion retires the old
 	// attachment; reconciliation reconnects only panes still showing it.
 	if update.failure == nil && operation != nil && operation.retirement != nil {
@@ -2482,20 +2564,6 @@ func (c *dashboardContext) applyLifecycleReloaded(reloaded *lifecycleReloaded) {
 	case daemonfeed.LifecycleSuccessForceDestroyed:
 		c.dashboard.SetNotice(l10n.F("Permanently destroyed session %s", name))
 	}
-}
-
-// applyReloadedMetadata applies the stored metadata reloaded after a
-// lifecycle operation ended. The reload does not decide the operation's
-// result, so when it fails the dashboard keeps the metadata it has, the log
-// says why, and the caller still reports the result.
-func (c *dashboardContext) applyReloadedMetadata(reloaded *lifecycleReloaded, sessionID string) {
-	if reloaded.err != nil {
-		slog.Warn("could not reload stored metadata after a lifecycle operation", "session_id", sessionID, "error", reloaded.err.Error())
-		return
-	}
-	c.applyControllerMetadata(reloaded.metadata)
-	c.dashboard.SetState(c.controller.State)
-	c.resolveProjectSources()
 }
 
 func (c *dashboardContext) applyWorkerDiagnosis(sessionID string, episodeID uint64, diagnosis *string, err error) {

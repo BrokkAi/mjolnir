@@ -676,7 +676,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 			return delta != nil && !delta.HistoryCutoff && delta.OriginURL == nil
 		})
 		if originless {
-			return none, core.RefusalPreconditionf("This raw session has no Git origin remote and can only be resumed on its original target.").Final()
+			return none, originlessRawRefusal()
 		}
 		if isHistoryCutoffOriginDelta && plan == client.ResumePlanWorkspaceToRaw {
 			return none, core.RefusalPreconditionf("A history-cutoff session cannot be resumed into a bare checkout.").Final()
@@ -1224,7 +1224,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 						recreatedManagedWorktree = true
 					}
 				} else {
-					recreatedManagedWorktree, err = restoreManagedWorktree(executor, worktree)
+					recreatedManagedWorktree, err = restoreManagedWorktree(executor, sessionID, worktree)
 					if err != nil {
 						return none, err
 					}
@@ -1323,7 +1323,7 @@ func (c *Controller) resumeSessionWithOriginUnderPermit(ctx context.Context, ses
 					if err != nil {
 						return none, err
 					}
-					if _, err := restoreManagedWorktree(executor, &workspaceToRaw.worktree); err != nil {
+					if _, err := restoreManagedWorktree(executor, sessionID, &workspaceToRaw.worktree); err != nil {
 						return none, err
 					}
 					resumeNotices = append(resumeNotices, l10n.Msg(

@@ -15,6 +15,7 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/async"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
+	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/profilecatalog"
 	"github.com/BrokkAi/mjolnir/go/internal/sessionruntime"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
@@ -22,10 +23,22 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
+// AccountHolds is why no launch may use a profile's account, wherever it
+// runs: the provider refused its login, or holds the account until its owner
+// verifies it. Only the daemon knows these facts; nil means no source of them.
+type AccountHolds func(profileID string) (l10n.Message, bool)
+
+// HeldAccountRefusal refuses a launch on profileID, whose account is held for
+// reason (AccountHolds).
+func HeldAccountRefusal(profileID string, reason l10n.Message) core.Refusal {
+	return core.RefusalPreconditionf("profile %s is unavailable: %s", profileID, reason)
+}
+
 // Limits are the destination host's latest totals when a reading is
 // available, so a destination-default size is clamped exactly as a new
-// launch on that target is; nil leaves it unclamped.
-func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor, limits *core.HostContainerSize) (core.MovePreparation, error) {
+// launch on that target is; nil leaves it unclamped. A Move that launches a
+// profile whose account is held (accountHolds) is refused.
+func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *profilecatalog.ProfileCatalog, selection core.MoveSelection, executor core.CommandExecutor, limits *core.HostContainerSize, accountHolds AccountHolds) (core.MovePreparation, error) {
 	none := core.MovePreparation{}
 	if err := c.EnsureSupportedOnWindowsTarget(selection.SessionID, selection.TargetTemplateID, "move"); err != nil {
 		return none, err
@@ -144,7 +157,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 	if !((source.State == core.SessionStateRunning || source.State == core.SessionStateDisconnected) ||
 		source.State == core.SessionStateParked ||
 		retry) {
-		return none, fmt.Errorf("only active sessions can move; run `mj resume` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session", source.ID)
+		return none, core.RefusalPreconditionf("Only active sessions can move. Run `mj resume` (or POST /api/v1/sessions/%s/resume) for a stopped or lost session.", source.ID)
 	}
 	if selection.ProfileID == nil {
 		profile := source.LastProfile
@@ -378,6 +391,11 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 		if err := c.launchRefusal(sourceRecord, profileID, profile, targetID, inPlace); err != nil {
 			return none, err
 		}
+		if accountHolds != nil {
+			if reason, held := accountHolds(profileID); held {
+				return none, HeldAccountRefusal(profileID, reason)
+			}
+		}
 	}
 	continuity, err := c.Config.NativeContinuity(sourceRecord.HarnessKind, sourceRecord.LastProfile, profileID)
 	if err != nil {
@@ -511,7 +529,7 @@ func (c *Controller) PrepareMoveSessionControlled(ctx context.Context, catalog *
 func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Context, admission *core.SessionAdmission, catalog *profilecatalog.ProfileCatalog, request core.MoveSessionRequest, quotaMove *struct {
 	V0 string
 	V1 core.QuotaMoveContinuation
-}, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, onAccepted func(), worker LifecycleWorker) (core.MoveOutcome, error) {
+}, executor core.CommandExecutor, manager *sessionruntime.SessionManagerControl, onAccepted func(), worker LifecycleWorker, accountHolds AccountHolds) (core.MoveOutcome, error) {
 	if err := c.EnsureSupportedOnWindowsTarget(request.Preparation.Selection.SessionID, request.Preparation.Selection.TargetTemplateID, "move"); err != nil {
 		return core.MoveOutcome{}, err
 	}
@@ -540,7 +558,7 @@ func (c *Controller) MoveSessionManagedControlledWithAdmission(ctx context.Conte
 				// The sealed selection already carries its resolved size, so
 				// this re-preparation resolves no destination default and
 				// needs no host limits.
-				checked, err := c.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil)
+				checked, err := c.PrepareMoveSessionControlled(ctx, catalog, prepared.Selection, executor, nil, accountHolds)
 				if err != nil {
 					return core.MovePreparation{}, err
 				}

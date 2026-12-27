@@ -1092,6 +1092,15 @@ func RefuseRestartOfState(session *core.SessionRecord) error {
 	if session == nil || session.State.AdmitsRestart() {
 		return nil
 	}
+	// A teardown that began under a kept container upgrade leaves only Destroy,
+	// whatever else the session's state offers.
+	held, err := store.HeldContainerUpgrade(session.ID)
+	if err != nil {
+		return err
+	}
+	if held {
+		return core.HeldContainerUpgradeRefusal(session.ID)
+	}
 	failedLaunch, err := store.ReadFailedLaunchRecord(session.ID)
 	if err != nil {
 		return err

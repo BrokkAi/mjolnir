@@ -367,21 +367,27 @@ func TestAHostNoTargetReachesIsProbedThroughAnySessionThatRecordedItsConnection(
 }
 
 // Each distinct connection the sessions on a host no configured target reaches
-// recorded probes it, so one login that stops working does not leave the host
-// unmeasured.
+// recorded probes it, so one route that stops working does not leave the host
+// unmeasured: alice's second route, which reaches the host with another key,
+// is probed as well as the first, and the same route twice once.
 func TestAHostNoTargetReachesIsProbedThroughEveryConnectionItsSessionsRecorded(t *testing.T) {
 	config := capacityConfig(map[string]core.TargetTemplate{
 		"other": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test"}},
 	})
 	records := core.NewStateState()
-	for _, user := range []string{"alice", "bob", "carol"} {
-		login := user
-		if user == "carol" {
-			// The same login as alice's: one probe for both.
-			login = "alice"
-		}
-		runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "gone.test", User: &login}})
-		session := liveSessionOn(user, "removed-target", core.TargetLocatorSshBare{Host: "gone.test", Workspace: "/srv/ws/" + user}, "")
+	for _, route := range []struct {
+		session, user string
+		args          []string
+	}{
+		{"alice", "alice", nil},
+		{"bob", "bob", nil},
+		// The same connection as alice's: one probe for both.
+		{"carol", "alice", nil},
+		// The same login as alice's through another key: a probe of its own.
+		{"dave", "alice", []string{"-i", "/keys/dave"}},
+	} {
+		runtime := core.TargetRuntimeSettingsFromTemplate(core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "gone.test", User: &route.user, ExtraArgs: route.args}})
+		session := liveSessionOn(route.session, "removed-target", core.TargetLocatorSshBare{Host: "gone.test", Workspace: "/srv/ws/" + route.session}, "")
 		session.TargetRuntime = &runtime
 		records.Sessions.Insert(session.ID, session)
 		records.EnvironmentOwners.Insert(session.ID, session.ID)
@@ -394,8 +400,23 @@ func TestAHostNoTargetReachesIsProbedThroughEveryConnectionItsSessionsRecorded(t
 			destinations = append(destinations, *probe.SSHDestination)
 		}
 	}
-	if host.ProbeError != nil || !slices.Equal(destinations, []string{"alice@gone.test", "bob@gone.test"}) {
-		t.Fatalf("probes of the removed target's host go to %v, want alice@gone.test then bob@gone.test: %s", destinations, summary([]core.DeploymentCapacityTarget{host}))
+	if host.ProbeError != nil || !slices.Equal(destinations, []string{"alice@gone.test", "bob@gone.test", "alice@gone.test"}) {
+		t.Fatalf("probes of the removed target's host go to %v, want alice@gone.test, bob@gone.test, then alice@gone.test through her other key: %s", destinations, summary([]core.DeploymentCapacityTarget{host}))
+	}
+	ids := []string{}
+	for index := range host.StorageProbes {
+		ids = append(ids, host.StorageProbes[index].StorageConnection())
+	}
+	if !slices.Equal(host.StableIdentity.StorageConnections, ids) || len(slices.Compact(slices.Sorted(slices.Values(ids)))) != len(ids) {
+		t.Errorf("the schedule names connections %v, the probes run through distinct %v", host.StableIdentity.StorageConnections, ids)
+	}
+	// Each probe measures the sessions that run through its connection.
+	for session, route := range map[string]int{"alice": 0, "carol": 0, "bob": 1, "dave": 2} {
+		for index := range host.StorageProbes {
+			if got := measures(core.DeploymentCapacityTarget{StorageProbes: host.StorageProbes[index : index+1]}, "/srv/ws/"+session); got != (index == route) {
+				t.Errorf("the probe through connection %d measures /srv/ws/%s: %t", index, session, got)
+			}
+		}
 	}
 }
 

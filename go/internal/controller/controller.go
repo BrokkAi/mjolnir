@@ -231,52 +231,14 @@ type configRenameJournal struct {
 
 // The durable result of creating a quick bundle. The returned config is the
 // same fresh config that was written, allowing a serving projection to publish
-// the new bundle before acknowledging the request that created it.
+// the new bundle before acknowledging the request that created it. Project is
+// the snapshot the project catalog holds for BundleID after the same
+// transaction, so an answer needs no second read of the repositories.
 type QuickBundleCreation struct {
 	Notices  []l10n.Message
 	Config   core.Config
 	BundleID string
-}
-
-// Failure stages exposed to a viewer request without exposing the underlying
-// filesystem/configuration error. The detailed error remains available to
-// the caller for logs and terminal notices.
-//
-//sumtype:decl
-type QuickBundleFailure interface{ isQuickBundleFailure() }
-
-type QuickBundleFailureInvalidSource struct {
-	Value error
-}
-
-type QuickBundleFailurePersistence struct {
-	Value error
-}
-
-func (QuickBundleFailureInvalidSource) isQuickBundleFailure() {}
-func (QuickBundleFailurePersistence) isQuickBundleFailure()   {}
-
-// Error is `Display::fmt` for `QuickBundleFailure`.
-func (e QuickBundleFailureInvalidSource) Error() string { return QuickBundleFailureError(e) }
-
-// Unwrap is the error the stage failed with, so a refusal inside it is found.
-func (e QuickBundleFailureInvalidSource) Unwrap() error { return e.Value }
-
-// Error is `Display::fmt` for `QuickBundleFailure`.
-func (e QuickBundleFailurePersistence) Error() string { return QuickBundleFailureError(e) }
-
-// Unwrap is the error the stage failed with, so a refusal inside it is found.
-func (e QuickBundleFailurePersistence) Unwrap() error { return e.Value }
-
-// Rust: `Display::fmt` for `QuickBundleFailure`.
-func QuickBundleFailureError(self QuickBundleFailure) string {
-	switch self := self.(type) {
-	case QuickBundleFailureInvalidSource:
-		return fmt.Sprintf("invalid repository source: %v", self.Value)
-	case QuickBundleFailurePersistence:
-		return fmt.Sprintf("persist quick bundle: %v", self.Value)
-	}
-	panic(fmt.Sprintf("unknown quick bundle failure %T", self))
+	Project  core.ProjectBundleSnapshot
 }
 
 // Create a quick bundle from a local repository or GitHub source and persist
@@ -308,12 +270,13 @@ func CreateBundleFromSources(sources []string) (QuickBundleCreation, error) {
 
 func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreation, error) {
 	var notices []l10n.Message
+	var committed core.ProjectBundleSnapshot
 	config, bundleID, err := core.ConfigUpdate(func(config *core.Config) (string, error) {
 		previous := cloneBundles(config.Bundles)
 		id, messages, err := addProjectSources(config, sources, discovered)
 		notices = messages
 		if err != nil {
-			return "", QuickBundleFailureInvalidSource{Value: err}
+			return "", err
 		}
 		if old, ok := previous[id]; ok {
 			if current, found := config.Bundles[id]; !found || !current.SameRepositoryDefinition(old) {
@@ -338,6 +301,7 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 		if err != nil {
 			return "", err
 		}
+		committed = project
 		if canonical != id {
 			catalog, err := store.ReadProjectCatalog()
 			if err != nil {
@@ -354,16 +318,15 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 				return "", errors.New("canonical project is missing")
 			}
 			configured, isConfigured := config.Bundles[canonical]
-			preserveSaved := discovered && isConfigured
 			if isConfigured {
 				if err := checkBundleSSHLogins(canonical, &configured, &project.Bundle); err != nil {
 					return "", err
 				}
-				if discovered {
-					saved.Bundle = cloneBundle(configured)
-				}
 			}
-			if !preserveSaved {
+			// A discovered source leaves a configured project and its catalog
+			// row as they are; otherwise the row takes the new sources.
+			replacement := configured
+			if !discovered || !isConfigured {
 				saved.Bundle = cloneBundle(saved.Bundle)
 				for i := range saved.Bundle.Repositories {
 					repository := &saved.Bundle.Repositories[i]
@@ -382,26 +345,22 @@ func PersistProjectSources(sources []string, discovered bool) (QuickBundleCreati
 						}
 					}
 				}
-			}
-			config.ReplaceBundle(canonical, cloneBundle(saved.Bundle), id)
-			delete(config.Bundles, id)
-			config.Images.ConsolidateBundle(id, canonical)
-			if !preserveSaved {
 				if _, err := store.StoreCatalogProject(canonical, saved, true); err != nil {
 					return "", err
 				}
+				replacement = saved.Bundle
 			}
+			committed = *saved
+			config.ReplaceBundle(canonical, cloneBundle(replacement), id)
+			delete(config.Bundles, id)
+			config.Images.ConsolidateBundle(id, canonical)
 		}
 		return canonical, nil
 	})
 	if err != nil {
-		var failure QuickBundleFailure
-		if errors.As(err, &failure) {
-			return QuickBundleCreation{}, failure.(error)
-		}
-		return QuickBundleCreation{}, QuickBundleFailurePersistence{Value: err}
+		return QuickBundleCreation{}, err
 	}
-	return QuickBundleCreation{Notices: notices, Config: config, BundleID: bundleID}, nil
+	return QuickBundleCreation{Notices: notices, Config: config, BundleID: bundleID, Project: committed}, nil
 }
 
 // projectCatalogExecutor is `CancellableProcessExecutor::with_timeout(15s)`.
@@ -492,14 +451,14 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		interpreted = append(interpreted, result)
 	}
 	if len(interpreted) == 0 {
-		return "", nil, errors.New("at least one repository source is required")
+		return "", nil, core.RefusalUnusablef("at least one repository source is required")
 	}
 
 	identities := map[string]struct{}{}
 	for i := range interpreted {
 		key := repositoryIdentityKey(interpreted[i].identity())
 		if _, duplicate := identities[key]; duplicate {
-			return "", nil, fmt.Errorf("duplicate repository source %s", core.RustDebugString(interpreted[i].displayName))
+			return "", nil, core.RefusalUnusablef("duplicate repository source %s", core.RustDebugString(interpreted[i].displayName))
 		}
 		identities[key] = struct{}{}
 	}
@@ -553,9 +512,6 @@ func addProjectSources(config *core.Config, sources []string, discovered bool) (
 		})
 		usedRepositoryIDs[repositoryID] = struct{}{}
 		repositories = append(repositories, source.intoProjectRepository(repositoryID))
-	}
-	if len(repositories) == 0 {
-		return "", nil, errors.New("at least one repository source is required")
 	}
 	primaryRepo := repositories[0].ID
 	bundleID := uniqueID(primaryRepo, func(candidate string) bool {
@@ -633,7 +589,8 @@ func interpretRepositorySource(source string) (interpretedRepositorySource, erro
 	// Only what shows the source itself is wrong is refused; a failure to
 	// inspect it (Git cannot start, a directory cannot be read) stays an error.
 	_, statErr := os.Stat(expanded)
-	if statErr == nil {
+	switch {
+	case statErr == nil:
 		// Local Git reads only; like `root_identity`, they get no deadline.
 		resolved, err := core.ResolveDirectory(expanded, nil, &core.ProcessExecutor{})
 		var unavailable core.RepositoryUnavailable
@@ -653,12 +610,18 @@ func interpretRepositorySource(source string) (interpretedRepositorySource, erro
 			identityField: identity,
 			kind:          repositorySourceKindLocal{value: resolved.CheckoutRoot},
 		}, nil
-	}
-	if filepath.IsAbs(expanded) || strings.HasPrefix(source, ".") || strings.HasPrefix(source, "~") {
-		if errors.Is(statErr, fs.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR) {
-			return interpretedRepositorySource{}, core.RefusalUnusablef("local repository path %s does not exist", core.RustDebugString(source)).Wrap(statErr)
+	case !core.PathAbsent(statErr):
+		// Text that could be a GitHub owner/repository is read as one only when
+		// nothing is at that relative path, not when the path cannot be read.
+		// The source may be a URL with credentials, so neither it nor the
+		// path error that repeats it is logged whole.
+		var pathErr *fs.PathError
+		if errors.As(statErr, &pathErr) {
+			statErr = pathErr.Err
 		}
-		return interpretedRepositorySource{}, fmt.Errorf("inspect local repository path %s: %w", core.RustDebugString(source), statErr)
+		return interpretedRepositorySource{}, fmt.Errorf("inspect local repository path %s: %w", core.RustDebugString(core.DisplayURL(source)), statErr)
+	case filepath.IsAbs(expanded) || strings.HasPrefix(source, ".") || strings.HasPrefix(source, "~"):
+		return interpretedRepositorySource{}, core.RefusalUnusablef("local repository path %s does not exist", core.RustDebugString(source)).Wrap(statErr)
 	}
 	return interpretNetworkSource(source, core.ShorthandAllowed)
 }

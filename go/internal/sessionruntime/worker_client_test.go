@@ -1394,6 +1394,99 @@ func TestCatchUpPageStopsAtTheFrontierCapturedBeforeStreamGrowth(t *testing.T) {
 	}
 }
 
+// Every journal of up to eight events a worker can write: events with up to
+// len(core.SessionModeKeys) mode restatements, and mode values stated on
+// their own. Neither daemon cut may separate an event from its restatements
+// (#3195), each moves at most len(core.SessionModeKeys) events, and a short
+// page still advances. This includes pages ending [event, restatement,
+// stated, stated] and [event, restatement, restatement, stated], which a scan
+// back bounded by the number of mode keys once cut right after the event.
+func TestDaemonCutsKeepEveryRestatementWithItsEvent(t *testing.T) {
+	keys := len(core.SessionModeKeys)
+	mode := core.RelayObservationConfigurationUpdated{Key: "mode", Value: "plan"}
+	// A unit is an event with 0..keys restatements, or a stated value (-1).
+	var journals func(prefix []int, length int) [][]int
+	journals = func(prefix []int, length int) [][]int {
+		all := [][]int{slices.Clone(prefix)}
+		for unit := -1; unit <= keys; unit++ {
+			size := max(unit+1, 1)
+			if length+size <= 8 {
+				all = append(all, journals(append(prefix, unit), length+size)...)
+			}
+		}
+		return all
+	}
+	for _, units := range journals(nil, 0) {
+		var events []core.RelayEvent
+		// restatement[i]: events[i] belongs to the event before it.
+		// open: the journal may still continue the last group.
+		var restatement []bool
+		open := false
+		for _, unit := range units {
+			add := func(observation core.RelayObservation, restates bool) {
+				ordinal := uint64(len(events) + 1)
+				events = append(events, core.RelayEvent{Format: core.RelayEventFormatV2, Ordinal: ordinal,
+					Digest: fmt.Sprintf("%064x", ordinal), Observation: observation})
+				restatement = append(restatement, restates)
+			}
+			if unit < 0 {
+				add(mode, false)
+				open = false
+				continue
+			}
+			add(core.RelayObservationWarning{Message: "event"}, false)
+			for range unit {
+				add(mode, true)
+			}
+			open = unit < keys
+		}
+		name := fmt.Sprint(units)
+		safe := func(cut int) bool {
+			if cut == len(events) {
+				return !open
+			}
+			return !restatement[cut]
+		}
+		for index := 0; index <= len(events); index++ {
+			if core.RelayRestatementBoundary(events, index) && !safe(index) {
+				t.Errorf("%s: a cut before %d separates an event from its restatement", name, index)
+			}
+		}
+		// ApplyEventPage moves a transaction's end forward to the nearest
+		// safe cut.
+		for start := 0; start < len(events); start++ {
+			end := start
+			for end < len(events) && !core.RelayRestatementBoundary(events, end) {
+				end++
+			}
+			if end-start > keys {
+				t.Errorf("%s: a transaction ending at %d grew by %d events", name, start, end-start)
+			}
+		}
+		if len(events) == 0 {
+			continue
+		}
+		previous := core.RelayCursor{Ordinal: 0, Digest: core.RelayEventGenesisDigest}
+		frontier := core.RelayCursor{Ordinal: uint64(len(events) + 1), Digest: fmt.Sprintf("%064x", len(events)+1)}
+		last := events[len(events)-1]
+		page, err := ClipCatchUpPage(RelayEventPage{Events: events, ThroughOrdinal: last.Ordinal, ThroughDigest: last.Digest}, &previous, &frontier)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept := len(page.Events)
+		switch {
+		case kept == 0 || page.ThroughOrdinal != page.Events[kept-1].Ordinal:
+			t.Errorf("%s: a short page applies %d events through %d", name, kept, page.ThroughOrdinal)
+		case !safe(kept) && len(units) > 1:
+			// Only a page that is one group may keep a cut that is not
+			// safe, so that catch-up advances.
+			t.Errorf("%s: a short page cut after %d separates an event from its restatement", name, kept)
+		case len(events)-kept > keys:
+			t.Errorf("%s: a short page held back %d events", name, len(events)-kept)
+		}
+	}
+}
+
 // skipWhenUnported skips the test when the code it reaches is still a stub of
 // a unit that has not landed yet (its panic starts with "unported:"). The
 // skip ends by itself once that unit fills the body in.

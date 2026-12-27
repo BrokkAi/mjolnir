@@ -1158,8 +1158,6 @@ func createBundleResponse(ctx context.Context, state *serverState, source string
 		return result.Value, nil
 	}
 	switch failure := result.Err.(type) {
-	case BundleFailureInvalidSource:
-		return CreateBundleResponse{}, apiErrorBadRequestf("use a Git URL, GitHub owner/repository, or an existing Git checkout on the controller host")
 	case BundleFailureRefused:
 		return CreateBundleResponse{}, apiErrorWording(http.StatusBadRequest, failure.Refusal)
 	case BundleFailureController:

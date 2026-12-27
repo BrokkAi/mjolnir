@@ -232,7 +232,12 @@ type ViewerSnapshot struct {
 	// because they are disabled. Pickers never offer them, but a request that
 	// names one explicitly may use it. Controller-private: never sent to
 	// clients (`#[serde(skip)]`).
-	DisabledProfileIDs      map[string]struct{}          `json:"-"`
+	DisabledProfileIDs map[string]struct{} `json:"-"`
+	// TargetRefusals are configured runtimes left out of Targets because
+	// they take no new work, each with Config.EnsureTargetEnabled's refusal,
+	// so a request naming one is refused with that reason rather than as an
+	// unknown target. Controller-private: never sent to clients.
+	TargetRefusals          map[string]core.Refusal      `json:"-"`
 	Targets                 []ViewerTarget               `json:"targets"`
 	TargetAvailabilityNotes []wiretypes.AvailabilityNote `json:"target_availability_notes,omitempty" serde:"default"`
 	// NoContainerEngine is the daemon's RuntimeAvailability.NoContainerEngine.
@@ -712,6 +717,13 @@ func ViewerSnapshotFromConfigRecords(
 			disabledProfileIDs[id] = struct{}{}
 		}
 	}
+	targetRefusals := map[string]core.Refusal{}
+	for id := range config.Targets {
+		_, err := config.EnsureTargetEnabled(id)
+		if refusal, refused := core.RefusalOf(err); refused {
+			targetRefusals[id] = refusal
+		}
+	}
 	var viewerTargets []ViewerTarget
 	for id, target := range config.EnabledTargets() {
 		viewerTarget := ViewerTarget{
@@ -784,6 +796,7 @@ func ViewerSnapshotFromConfigRecords(
 		Sessions:                sessions,
 		Profiles:                profiles,
 		DisabledProfileIDs:      disabledProfileIDs,
+		TargetRefusals:          targetRefusals,
 		Targets:                 viewerTargets,
 		Bundles:                 bundles,
 		ReviewConfig: ViewerReviewConfig{
