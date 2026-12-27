@@ -200,7 +200,7 @@ func (d *DashboardState) setNativeRowExcerpt(id string, transcript []*core.Trans
 		(*details)[id] = detail
 	}
 	detail.lastAgentMessage = nil
-	if found := lastAgentMessage(transcript, 0, &none); found != nil {
+	if found := lastAgentMessage(transcript, nil); found != nil {
 		text := found.text
 		detail.lastAgentMessage = &text
 	}
