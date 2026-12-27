@@ -404,7 +404,8 @@ func TestDoctorAcceptsAClaudeTokenWhereALaunchSuppliesIt(t *testing.T) {
 		{"no login beside Mantle", map[string]string{"CLAUDE_CODE_USE_MANTLE": "1"}, "", windows, noLogin, []string{"warning harness.profile:claude"}},
 		{"a gateway beside Bedrock", map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_BASE_URL": "https://gateway.example", "ANTHROPIC_AUTH_TOKEN": "token", "CLAUDE_CODE_USE_BEDROCK": "1"}, "", windows, noLogin, []string{"ready harness.profile:claude"}},
 		{"a gateway switch without its URL beside Bedrock", map[string]string{"CLAUDE_CODE_USE_GATEWAY": "1", "ANTHROPIC_AUTH_TOKEN": "token", "CLAUDE_CODE_USE_BEDROCK": "1"}, "", windows, noLogin, []string{"fixable harness.profile:claude"}},
-		{"no login, and Vertex on Windows alone", map[string]string{"claude_code_use_vertex": "1"}, "", "", noLogin, []string{"fixable harness.profile:claude"}},
+		// Signing in leaves the Windows sessions on an unchecked Vertex.
+		{"no login, and Vertex on Windows alone", map[string]string{"claude_code_use_vertex": "1"}, "", "", noLogin, []string{"fixable harness.profile:claude", "warning harness.profile.target:claude:winbox"}},
 		{"a token, and Vertex on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_vertex": "1"}, "", "", noLogin, []string{"ready harness.profile:claude", "warning harness.profile.target:claude:winbox"}},
 		{"a token, and Foundry on Windows alone", map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "token", "claude_code_use_foundry": "1"}, "", "", noLogin, []string{"ready harness.profile:claude", "warning harness.profile.target:claude:winbox"}},
 		// POSIX sessions do not read the token, so they need the login (#2743).
@@ -819,6 +820,26 @@ func TestSettingsMjLoginAndDoctorAgreeWhetherASignInHelps(t *testing.T) {
 				t.Errorf("doctor reports a missing login that mj login refuses: %s; %v", main.Detail, main.Remediation)
 			}
 		})
+	}
+}
+
+// When the main check asks for the stored login, a site that authenticates
+// another way keeps its own failure: signing in does not fix it.
+func TestDoctorKeepsWindowsTokenRefusalAlongsideLinuxSignIn(t *testing.T) {
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	profile := core.NewHarnessProfile(core.HarnessKindCopilot, t.TempDir())
+	profile.Environment = core.EnvironmentFromMap(map[string]string{"Copilot_GitHub_Token": ""})
+	// Present the token refusal first regardless of this machine's OS.
+	sites := []core.SessionSite{
+		{LaunchSite: core.LaunchSite{OS: core.SshHostOsWindows}, TargetIDs: []string{"windows"}},
+		{LaunchSite: core.LaunchSite{OS: core.SshHostOsPosix}, TargetIDs: []string{"linux"}},
+	}
+	checks := harnessProfileChecks("agent", &profile, sites, sites, alwaysFailingExecutor())
+	if main := checks[0]; main.Status != CheckStatusFixable || main.Remediation == nil || !strings.Contains(*main.Remediation, "mj login --profile agent") {
+		t.Errorf("missing sign-in advice in %v", main)
+	}
+	if len(checks) != 2 || checks[1].ID != "harness.profile.target:agent:windows" || checks[1].Status != CheckStatusWarning || !strings.Contains(checks[1].Detail, "COPILOT_GITHUB_TOKEN") {
+		t.Fatalf("missing Windows token refusal in %v", checks)
 	}
 }
 

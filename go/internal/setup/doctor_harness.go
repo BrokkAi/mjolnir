@@ -121,6 +121,22 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 		// A site gets one check at most, and a target is at one site, so its
 		// first target names the check (#2772).
 		checkID := doctorCheckID("harness.profile.target", id, site.TargetIDs[0])
+		warnIfNotReady := func() {
+			check := checkAt(index)
+			if check.Status != CheckStatusReady {
+				check.ID = checkID
+				check.Title = l10n.F("Harness profile %s on target %s", id, names)
+				check.Status = CheckStatusWarning
+				checks = append(checks, check)
+			}
+		}
+		// Signing in cannot fix failures at sites that authenticate another way.
+		if failed && loginAt == mainIndex {
+			if !usesLogin(index) {
+				warnIfNotReady()
+			}
+			continue
+		}
 		if err := profile.EnsureReadyAt(id, site.LaunchSite); err != nil {
 			if failed {
 				// The main check already reports why sessions are refused.
@@ -145,19 +161,12 @@ func harnessProfileChecks(id string, profile *core.HarnessProfile, sites, loginS
 		}
 		// A ready or target-overridden main site may hide another site that
 		// needs AWS or selects a different unchecked cloud provider (#2825).
-		// A failed stored login also says nothing about AWS credentials.
-		if !failed || loginAt == mainIndex && awsProbes[site.OS] != nil {
+		if !failed {
 			scheme := profile.AuthSchemeAt(nil, site.LaunchSite)
 			_, chain := scheme.(core.AuthSchemeAwsCredentialChain)
 			cloud, isCloud := scheme.(core.AuthSchemeCloudProvider)
 			if chain || (isCloud && !mainCoversProfileCloudProvider(profile, sites[mainIndex], main.Status, cloud.Provider)) {
-				check := checkAt(index)
-				if check.Status != CheckStatusReady {
-					check.ID = checkID
-					check.Title = l10n.F("Harness profile %s on target %s", id, names)
-					check.Status = CheckStatusWarning
-					checks = append(checks, check)
-				}
+				warnIfNotReady()
 				continue
 			}
 		}
