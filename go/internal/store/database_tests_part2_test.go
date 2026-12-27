@@ -808,3 +808,60 @@ func TestContainerSettingsStoreLegacyDirectory(t *testing.T) {
 	}, "2026-08-13T00:00:00Z"))
 	dtEqual(t, dtSessionOf(dtMust(LoadStateFrom(database)), record.ID).AdditionalMounts, record.AdditionalMounts)
 }
+
+func TestMissingTargetOnErrorOnlyRecordsPlacementLoss(t *testing.T) {
+	database := dtDatabase(t, "hel.sqlite3")
+	conn := dtOpen(t, database)
+	read := func(id string) core.SessionRecord { return dtSessionOf(dtMust(LoadStateFrom(database)), id) }
+	events := func() int { return dtQuery[int](t, conn, "SELECT count(*) FROM api_events") }
+	for _, id := range []string{"parent", "without-copy", "child", "running", "moving", "no-target"} {
+		s := session(id, "project")
+		s.State = core.SessionStateError
+		s.LastError = dtPtr("original error")
+		switch id {
+		case "without-copy":
+			s.Checkpoint = nil
+			s.LastError = nil
+		case "running":
+			s.State = core.SessionStateRunning
+		case "no-target":
+			s.Target = nil
+		}
+		if id == "child" {
+			relation := testSubagent("parent", id)
+			dtOK(t, registerTestSubagent(database, &s, &relation))
+		} else {
+			dtOK(t, SaveSessionTo(database, &s))
+		}
+		if id == "moving" {
+			op := moveTestOperation(&s)
+			moveTestSave(t, conn, &op)
+		}
+		eligible := id == "parent" || id == "without-copy" || id == "child"
+		if eligible {
+			saved := read(id)
+			dtOK(t, dismissRecordedFailureWith(conn, id, *core.FailureIdentityOf(&saved)))
+		}
+		before := read(id)
+		count := events()
+		mark := func(observed, updated string, want bool) {
+			t.Helper()
+			_, changed, err := markErrorTargetMissingWith(conn, id, updated, observed)
+			dtOK(t, err)
+			dtEqual(t, changed, want)
+		}
+		mark("stale", "later", false)
+		dtEqual(t, read(id), before)
+		mark(before.UpdatedAt, "later", eligible)
+		if eligible {
+			dtTrue(t, before.DismissedFailure != nil)
+			before.PlacementLoss = core.SessionFailureTargetMissing
+			before.UpdatedAt = "later"
+			after := read(id)
+			dtTrue(t, !after.HasLiveCheckout(&core.Config{}))
+			mark("later", "latest", false)
+		}
+		dtEqual(t, read(id), before)
+		dtEqual(t, events(), count)
+	}
+}

@@ -126,3 +126,74 @@ func TestManagedCheckoutBorrowerExports(t *testing.T) {
 		}
 	}
 }
+
+// An Error session has no relay to notice when the container disappears.
+// A failed git read alone cannot distinguish that from an engine outage.
+func TestMissingTargetAfterSessionError(t *testing.T) {
+	if !isolatedTestStore(t, daemonTestsModule) {
+		return
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	core.InstallScriptOnlyFake(dir, "podman", `#!/bin/sh
+[ "$MJ_TEST_ENGINE" != offline ] || exit 125
+case "$1 $2" in
+"container ls")
+    if [ "$MJ_TEST_ENGINE" = present ]; then echo "abc $MJ_TEST_NAME|running"; fi ;;
+"container inspect"|"inspect "*) echo running ;;
+*) exit 125 ;;
+esac
+`)
+	config := runtimeTestConfig()
+	config.Bundles["project"] = store.LocalBundle(dir)
+	_, config.Targets["local"] = upgradeTestTarget(t, "later-session")
+	resumeMust(t, config.Save())
+	detail := "worker failed"
+	for _, id := range []string{"later-session", "legacy-session", "diff-session"} {
+		s := store.TestSession(id, "project")
+		s.Target, _ = upgradeTestTarget(t, id)
+		if id == "later-session" {
+			t.Setenv("MJ_TEST_NAME", s.Target.(core.TargetLocatorLocalPodman).ContainerID)
+		}
+		s.State = core.SessionStateError
+		s.LastError = &detail
+		resumeMust(t, store.SaveSession(&s))
+	}
+	state := testRuntimeStateLoadingTheStore(t)
+	probe := func(id, engine string, want core.SessionFailureKind) {
+		t.Helper()
+		t.Setenv("MJ_TEST_ENGINE", engine)
+		_, found, err := state.SessionGitStatus(t.Context(), id)
+		resumeMust(t, err)
+		if !found {
+			t.Fatal("session not found")
+		}
+		db, err := store.LoadState()
+		resumeMust(t, err)
+		cached := withOwner(state, func(owner *runtimeStateOwner) core.SessionRecord {
+			return *owner.controller().State.Sessions.GetShared(id)
+		})
+		for source, s := range map[string]core.SessionRecord{"controller": cached, "store": *db.Sessions.GetShared(id)} {
+			if s.State != core.SessionStateError || s.LastError == nil || *s.LastError != detail || s.PlacementLoss != want || s.HasLiveCheckout(&core.Config{}) != (want == "") {
+				t.Errorf("%s %s %s: state=%s error=%v loss=%q live=%t, want Error with original failure and loss=%q", id, engine, source, s.State, s.LastError, s.PlacementLoss, s.HasLiveCheckout(&core.Config{}), want)
+			}
+		}
+	}
+	probe("later-session", "present", "")
+	probe("later-session", "offline", "")
+	probe("later-session", "gone", core.SessionFailureTargetMissing)
+	probe("legacy-session", "gone", core.SessionFailureTargetMissing)
+
+	// A diff runs the worker in the container. Its failure finds the
+	// container gone, and the diff is refused as for any session without a
+	// checkout instead of failing with the command's error.
+	api := NewApiBackend(state.sessionManager.Client(), noSessionStates, delegationExports{state})
+	_, err := api.diff(t.Context(), "diff-session", server.DiffOptions{})
+	if err == nil || !server.IsCallerFailure(err) || !strings.Contains(err.Error(), "has no live target") {
+		t.Fatalf("diff of a session whose container is gone: %v, want the no-live-target refusal", err)
+	}
+	record, _, _ := state.CheckoutRecord("diff-session")
+	if record.PlacementLoss != core.SessionFailureTargetMissing || record.State != core.SessionStateError {
+		t.Fatalf("diff-session after the diff: state=%s loss=%q", record.State, record.PlacementLoss)
+	}
+}

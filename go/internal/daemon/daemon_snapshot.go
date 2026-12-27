@@ -61,8 +61,7 @@ func (r *RuntimeState) removedHostObservations() []removedHostObservation {
 			if _, retires := core.RemovedHostOutcome(session.State, ctrl.State.Subagents.ContainsKey(session.ID), session.HasRecoveryCopy()); !retires {
 				continue
 			}
-			if active, ok := owner.lifecycle[session.ID]; ok &&
-				(active.isRunning() || (active.kind == lifecycleKindUpgradeContainer && active.restartIntent != nil)) {
+			if owner.lifecycleOwnsPlacement(session.ID) {
 				continue
 			}
 			if !core.PlacementNoLongerConfigured(session.Target, session.MachineID, &ctrl.Config) {
@@ -191,8 +190,7 @@ func (r *RuntimeState) missingTargetRecord(sessionID string, view *client.Manage
 	}
 	type record struct{ detail, updatedAt string }
 	found := withOwner(r, func(owner *runtimeStateOwner) *record {
-		if active, ok := owner.lifecycle[sessionID]; ok &&
-			(active.isRunning() || (active.kind == lifecycleKindUpgradeContainer && active.restartIntent != nil)) {
+		if owner.lifecycleOwnsPlacement(sessionID) {
 			return nil
 		}
 		session := owner.controller().State.Sessions.GetShared(sessionID)
@@ -205,6 +203,98 @@ func (r *RuntimeState) missingTargetRecord(sessionID string, view *client.Manage
 		return "", "", false
 	}
 	return found.detail, found.updatedAt, true
+}
+
+// lifecycleOwnsPlacement is whether a running lifecycle operation, or a
+// container upgrade that will restart the session, owns the session's
+// placement, so no observation may record its loss.
+func (r *runtimeStateOwner) lifecycleOwnsPlacement(sessionID string) bool {
+	active, ok := r.lifecycle[sessionID]
+	return ok && (active.isRunning() || (active.kind == lifecycleKindUpgradeContainer && active.restartIntent != nil))
+}
+
+// checkoutReadFailed is whether a read of a session's checkout ran into its
+// target rather than being refused or cancelled: err from the read, or unread
+// when the read ran and its command could not read the checkout.
+func checkoutReadFailed(ctx context.Context, err error, unread bool) bool {
+	if err == nil {
+		return unread
+	}
+	return ctx.Err() == nil && isOperationalFailure(err)
+}
+
+// ObserveFailedCheckoutRead is observeFailedCheckoutRead for the API's
+// exports and reads, which wait as long as their own commands do.
+func (r *RuntimeState) ObserveFailedCheckoutRead(ctx context.Context, sessionID string) bool {
+	return r.observeFailedCheckoutRead(ctx, sessionID, exportTimeout)
+}
+
+// observeFailedCheckoutRead records the loss of a failed session's managed
+// target after a command sent to its checkout failed. A failed session has no
+// relay actor to notice that its target is gone, and one that failed for a
+// missing target before revision 236 was never marked; a read of its checkout
+// is when the mark matters. No command runs unless such a read already failed,
+// and only a confirmed missing target is recorded: an unreachable host or
+// engine leaves the session as it is. The probe gets the failed read's own
+// timeout, since that read's caller is waiting for it. It reports whether it
+// recorded the loss and the daemon's sessions now show it.
+func (r *RuntimeState) observeFailedCheckoutRead(ctx context.Context, sessionID string, timeout time.Duration) bool {
+	type candidate struct {
+		loaded    controller.Controller
+		updatedAt string
+	}
+	eligible := func() *candidate {
+		return withOwner(r, func(owner *runtimeStateOwner) *candidate {
+			held := owner.controller()
+			session := held.State.Sessions.GetShared(sessionID)
+			if session == nil || session.State != core.SessionStateError || !session.HasLiveCheckout(&held.Config) ||
+				owner.lifecycleOwnsPlacement(sessionID) {
+				return nil
+			}
+			if _, closing := owner.inProgressCloseKind(sessionID); closing {
+				return nil
+			}
+			return &candidate{loaded: controller.Controller{Config: held.Config, State: held.State}, updatedAt: session.UpdatedAt}
+		})
+	}
+	if eligible() == nil {
+		return false
+	}
+	// A lifecycle publishes itself before it asks the gate for the session, so
+	// the check repeated under admission sees it, or it waits for this one.
+	admission, refusal := r.sessionGateField.TryEnterForeground(sessionID, "missing target observation", core.LifecycleOriginAutomatic)
+	if refusal != nil {
+		return false
+	}
+	defer admission.Release()
+	found := eligible()
+	if found == nil {
+		return false
+	}
+	marked, err := blocking(ctx, func() (bool, error) {
+		executor := core.CancellableProcessExecutorWithTimeout(timeout).WithCancellation(ctx)
+		missing, err := found.loaded.ConfirmedTargetMissing(ctx, sessionID, &executor)
+		if err != nil || !missing {
+			return false, err
+		}
+		return store.MarkErrorTargetMissingIfCurrent(sessionID, time.Now().UTC().Format("2006-01-02T15:04:05.000000000Z"), found.updatedAt)
+	})
+	if err != nil {
+		slog.Debug("could not observe the target of a failed session", "session_id", sessionID, "error", err)
+		return false
+	}
+	if !marked {
+		return false
+	}
+	admission.Release()
+	slog.Info("recorded the missing target of a failed session", "session_id", sessionID)
+	if err := r.ReloadController(ctx); err != nil {
+		// The next reload shows the loss. Until then the sessions held here
+		// still show a live checkout, so a retry of the read would fail again.
+		slog.Warn("could not reload sessions after recording a missing target", "session_id", sessionID, "error", err)
+		return false
+	}
+	return true
 }
 
 func (r *RuntimeState) persistMissingTarget(ctx context.Context, sessionID string, detail string, observedUpdatedAt string) {

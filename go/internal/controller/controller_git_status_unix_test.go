@@ -44,7 +44,7 @@ func TestGitStatusOfAnSSHContainerIsReadInOneCommand(t *testing.T) {
 		config.Profiles[session.LastProfile] = core.NewHarnessProfile(session.HarnessKind, "/profile")
 		config.Targets["podman"] = core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "builder.test"}}
 		calls := 0
-		status, err := worktreeTestsController(config, session).SessionGitStatus(id, &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		status, _, err := worktreeTestsController(config, session).SessionGitStatus(id, &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 			calls++
 			return localRemoteShell{}.Execute(command)
 		}})
@@ -185,7 +185,7 @@ func TestGitStatusNamesTheSubmodulesGitCannotRead(t *testing.T) {
 	read := func(failure *core.CommandOutput, want string) {
 		t.Helper()
 		calls := 0
-		status, err := worktreeTestsController(config, session).SessionGitStatus(id, &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		status, _, err := worktreeTestsController(config, session).SessionGitStatus(id, &ctlTestExecutor{execute: func(command *core.CommandSpec) (core.CommandOutput, error) {
 			calls++
 			if calls == 2 && failure != nil {
 				if failure.Status == -1 {
