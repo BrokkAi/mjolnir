@@ -559,7 +559,7 @@ func ownVerdict(runtimeArg *wiretypes.RuntimeProjection, id string, record *core
 		Transition:          transition,
 		TransitionFailure:   transitionFailure,
 		RecoveryAvailable:   recoveryAvailable,
-		LiveCheckout:        record.HasLiveCheckout(),
+		LiveCheckout:        record.HasLiveCheckout(runtimeArg.Metadata.Config.Get()),
 		PublishedMirrorAtMs: record.PublishedMirrorAtMs,
 		MoveRetry:           moveRetry,
 		LiveDashboard:       !record.Archived && (state.IsActive() || transition != nil),
@@ -673,7 +673,9 @@ func projectActivityWithChildren(runtimeArg *wiretypes.RuntimeProjection, previo
 			changed[operation.SessionID] = struct{}{}
 		}
 	}
+	// A verdict reads the targets and, for a live checkout, the machines.
 	if !targetsEqual(previous.Metadata.Config.Get().Targets, runtimeArg.Metadata.Config.Get().Targets) ||
+		!core.MachinesEqual(previous.Metadata.Config.Get().Machines, runtimeArg.Metadata.Config.Get().Machines) ||
 		len(previous.Metadata.Workspaces) != len(runtimeArg.Metadata.Workspaces) {
 		for id := range runtimeArg.Records.Keys() {
 			changed[id] = struct{}{}

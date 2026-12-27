@@ -190,6 +190,10 @@ type ExportRuntime interface {
 	// The in-memory record for a session, or `None` when the daemon holds
 	// none.
 	SessionRecord(sessionID string) (core.SessionRecord, bool)
+	// CheckoutRecord is SessionRecord with whether the session has a live
+	// checkout (core.SessionRecord.HasLiveCheckout), decided under the
+	// configuration held in the same snapshot.
+	CheckoutRecord(sessionID string) (record core.SessionRecord, live, found bool)
 	// CandidatePlacement is what a candidate check for host reads, in one
 	// snapshot.
 	CandidatePlacement(host server.CandidateHost) (CandidatePlacing, error)
@@ -3463,7 +3467,7 @@ func (a *ApiBackend) ParkSubagent(ctx context.Context, childSessionID string, co
 // liveTargetFacts is what requireLiveTarget reads: ExportRuntime's, and the
 // runtime's own for the session terminal.
 type liveTargetFacts interface {
-	SessionRecord(sessionID string) (core.SessionRecord, bool)
+	CheckoutRecord(sessionID string) (record core.SessionRecord, live, found bool)
 	StoppedCheckoutKept(ctx context.Context, sessionID string) (bool, error)
 	ChildParkSnapshot(sessionID string) (core.SessionRecord, core.ChildLife, bool, bool)
 }
@@ -3476,18 +3480,19 @@ type liveTargetFacts interface {
 // copy covers (controller.Controller.StoppedCheckoutKept) is told where that
 // checkout is, since Resume runs the same refused cleanup first.
 func requireLiveTarget(ctx context.Context, exports liveTargetFacts, sessionID string) error {
-	record, found := exports.SessionRecord(sessionID)
+	record, live, found := exports.CheckoutRecord(sessionID)
 	if !found {
 		return core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	return liveTargetRefusal(ctx, exports, &record)
+	return liveTargetRefusal(ctx, exports, &record, live)
 }
 
 // liveTargetRefusal is requireLiveTarget's decision on a record the caller
-// already read, so a caller that goes on to use the same snapshot decides
+// already read, and live is HasLiveCheckout of it under the configuration of
+// the same snapshot, so a caller that goes on to use that snapshot decides
 // and acts on one record. The other facts only choose the refusal's words.
-func liveTargetRefusal(ctx context.Context, exports liveTargetFacts, record *core.SessionRecord) error {
-	if record.HasLiveCheckout() {
+func liveTargetRefusal(ctx context.Context, exports liveTargetFacts, record *core.SessionRecord, live bool) error {
+	if live {
 		return nil
 	}
 	if record.State == core.SessionStateStopped && record.Target != nil {
@@ -6715,11 +6720,11 @@ func (a *ApiBackend) ExportPatch(ctx context.Context, sessionID string, direct b
 }
 
 func (a *ApiBackend) exportPatch(ctx context.Context, sessionID string) (server.ExportPatch, error) {
-	record, found := a.exports.SessionRecord(sessionID)
+	record, live, found := a.exports.CheckoutRecord(sessionID)
 	if !found {
 		return server.ExportPatch{}, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
-	if record.HasLiveCheckout() {
+	if live {
 		layout, err := exportLayout(ctx, sessionID)
 		if err != nil {
 			return server.ExportPatch{}, err
@@ -6949,14 +6954,14 @@ func (a *ApiBackend) Bundle(ctx context.Context, sessionID string, direct bool) 
 }
 
 func (a *ApiBackend) bundle(ctx context.Context, sessionID string) (server.BundleExport, error) {
-	record, found := a.exports.SessionRecord(sessionID)
+	record, live, found := a.exports.CheckoutRecord(sessionID)
 	if !found {
 		return server.BundleExport{}, core.RefusalPreconditionf("unknown session %s", sessionID)
 	}
 	// A session with no checkout has only its stored checkpoint, which
 	// is rebuilt into a scratch checkout and bundled from there, unless its
 	// target may hold work the checkpoint lacks (CheckpointForExport refuses).
-	if !record.HasLiveCheckout() {
+	if !live {
 		checkpointed, _, err := a.exports.CheckpointForExport(ctx, record)
 		if err != nil {
 			return server.BundleExport{}, server.ExportErrorFailed{Err: err}

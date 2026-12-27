@@ -381,6 +381,19 @@ func (r *RuntimeState) SessionRecord(sessionID string) (core.SessionRecord, bool
 	})
 }
 
+func (r *RuntimeState) CheckoutRecord(sessionID string) (core.SessionRecord, bool, bool) {
+	type answer struct {
+		record      core.SessionRecord
+		live, found bool
+	}
+	read := withOwner(r, func(owner *runtimeStateOwner) answer {
+		held := owner.controller()
+		record, found := held.State.Sessions.Get(sessionID)
+		return answer{record, found && record.HasLiveCheckout(&held.Config), found}
+	})
+	return read.record, read.live, read.found
+}
+
 func (r *RuntimeState) WorkspaceSessionHandle(ctx context.Context, sessionID string) (sessionruntime.ManagedSessionHandle, error) {
 	record, ok := r.SessionRecord(sessionID)
 	if !ok {

@@ -241,7 +241,7 @@ func (c *Controller) observeResume(ctx context.Context, session *core.SessionRec
 	if !resumeClassifiesEnvironment(session) || c.resumeLeavesHostToDaemon(session, targetID) {
 		return observationUnknown
 	}
-	if PlacementNoLongerConfigured(session.Target, session.TargetTemplateID, session.MachineID, &c.Config) {
+	if core.PlacementNoLongerConfigured(session.Target, session.MachineID, &c.Config) {
 		return observationAbsent
 	}
 	terminated, err := SessionConfirmedTerminatedEc2(session)

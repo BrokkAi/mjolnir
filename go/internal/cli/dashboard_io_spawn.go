@@ -1817,19 +1817,13 @@ func spawnImportedSessionApply(
 	imported dashboardImportSuccess,
 	pending pendingDashboardImport,
 	updates *async.Unbounded[dashboardIoUpdate],
-	tracker client.CriticalOperationTracker,
 ) {
-	spawnCriticalAsync(
-		tracker,
-		l10n.T("saving imported session"),
+	// The import is saved: this only reads the record the resume wizard
+	// opens on, and decides nothing about the import.
+	spawnBoundedRead(
+		"read imported session",
 		updates,
-		saveAckTimeout,
 		func(ctx context.Context) (importedDashboardSessionApply, error) {
-			// The staged archive lives until the apply ends (Rust: the
-			// success's TempDir drops with the async block).
-			if imported.archiveDirectory != "" {
-				defer core.RemoveAllLeftover(imported.archiveDirectory, core.LeftoverScratch)
-			}
 			return actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (importedDashboardSessionApply, error) {
 				published, err := api.SessionRecordWithVerdict(ctx, imported.sessionID)
 				if err != nil {
@@ -1844,16 +1838,17 @@ func spawnImportedSessionApply(
 				}
 				delete(imported.controller.Config.Bundles, published.Record.BundleID)
 				return importedDashboardSessionApply{
-					harness:           imported.harness,
-					unverifiedSources: imported.unverifiedSources,
-					nativeSessionID:   pending.nativeSessionID,
-					session:           published.Record,
-					verdict:           published.Verdict,
-					bundle:            bundle,
+					session: published.Record,
+					verdict: published.Verdict,
+					bundle:  bundle,
 				}, nil
 			})
 		},
 		func(applied importedDashboardSessionApply, err error) dashboardIoUpdate {
+			// A failed read still names the session that was imported.
+			applied.harness = imported.harness
+			applied.unverifiedSources = imported.unverifiedSources
+			applied.nativeSessionID = pending.nativeSessionID
 			return dashboardIoUpdateImportedSessionApplied{applied: applied, err: err}
 		},
 	)
