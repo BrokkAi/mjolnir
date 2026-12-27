@@ -17,8 +17,9 @@ import (
 // that resumes it reaches origin under the checkout's local preferences
 // (#3279): here a url.*.insteadOf rule that turns the recorded path-shaped
 // alias into an SSH URL, and a core.sshCommand that alone can reach that
-// host. Without a checkout that git clone can read and that holds the base
-// commit, the clone comes from the recorded origin. Unix only: the SSH
+// host. Without a checkout that git clone can read, that is not a partial
+// clone and that holds the base commit, the clone comes from the recorded
+// origin. Unix only: the SSH
 // command is a shell script.
 func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -222,6 +223,43 @@ func TestLegacyWorktreeResumeReachesOriginUnderTheCheckoutPreferences(t *testing
 		restored(t, clone.WorktreeRoot)
 		if got := store.TestGit(clone.WorktreeRoot, []string{"config", "--get", "remote.origin.url"}); got != "file://"+origin {
 			t.Fatalf("origin = %q, want the checkout's", got)
+		}
+	})
+
+	// A partial clone holds the archive's commits but not every blob, and a
+	// seed from it could not fetch them, so the clone comes from the recorded
+	// origin. Asking it for a commit it lacks fetches nothing from its
+	// promisor remote, which here records any connection.
+	t.Run("partial clone checkout", func(t *testing.T) {
+		partial := filepath.Join(temp, "partial")
+		store.TestGit(origin, []string{"config", "uploadpack.allowFilter", "true"})
+		store.TestGit(temp, []string{"clone", "--no-checkout", "--filter=blob:none", "file://" + origin, partial})
+		contacted := filepath.Join(temp, "promisor-contacted")
+		trap := filepath.Join(temp, "promisor-ssh")
+		requireNoError(t, os.WriteFile(trap, []byte("#!/bin/sh\n: > \""+contacted+"\"\nexit 1\n"), 0o755))
+		store.TestGit(partial, []string{"remote", "set-url", "origin", "ssh://promisor.invalid/project.git"})
+		store.TestGit(partial, []string{"config", "core.sshCommand", trap})
+		path, manifest := archive("partial", origin, snapshot)
+		clone := upgradeLegacyWorktreeToClone(&legacy, "legacy-partial")
+		clone.SourceRepository = partial
+		clone.WorktreeRoot = filepath.Join(temp, "elsewhere", ".mj/clones/partial")
+		holds, err := sourceHoldsCommits(core.ProcessExecutor{}, &clone, []string{sessionHead})
+		requireNoError(t, err)
+		if holds {
+			t.Fatal("partial clone holds the session commit, want it missing")
+		}
+		_, err = restoreLegacyWorktreeAsManagedClone(core.ProcessExecutor{}, &clone, path, manifest, nil)
+		requireNoError(t, err)
+		if _, err := os.Stat(contacted); !os.IsNotExist(err) {
+			t.Fatalf("promisor remote contacted: %v", err)
+		}
+		restored(t, clone.WorktreeRoot)
+		if got := store.TestGit(clone.WorktreeRoot, []string{"config", "--get", "remote.origin.url"}); got != origin {
+			t.Fatalf("origin = %q, want %q", got, origin)
+		}
+		store.TestGit(clone.WorktreeRoot, []string{"fsck", "--no-progress"})
+		if got, err := os.ReadFile(filepath.Join(clone.WorktreeRoot, "file.txt")); err != nil || string(got) != "base\n" {
+			t.Fatalf("file.txt = %q, %v; want the base content", got, err)
 		}
 	})
 }

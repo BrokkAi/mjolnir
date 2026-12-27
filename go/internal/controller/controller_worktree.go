@@ -4103,15 +4103,25 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 	}
 
 	// The legacy worktree shared the checkout's objects and configuration, so
-	// a checkout that Git confirms holds every commit the archive needs from
-	// outside it seeds the clone as it seeds a managed clone, with its origin
-	// and local Git preferences (#3279). Otherwise the clone comes from the
-	// recorded origin, and the checkout lends only a missing base commit.
+	// a checkout that is not a partial clone and that Git confirms holds every
+	// commit the archive needs from outside it seeds the clone as it seeds a
+	// managed clone, with its origin and local Git preferences (#3279).
+	// Otherwise the clone comes from the recorded origin, and the checkout
+	// lends only a missing base commit.
 	git := executorGitLocal(executor)
 	baseCommit := strings.TrimSpace(repository.Metadata.BaseCommit)
 	cloneable, err := sourceIsCloneable(executor, checkout.Target, checkout.SourceRepository)
 	if err != nil {
 		return nil, err
+	}
+	if cloneable {
+		// A partial clone lacks objects it would fetch from its promisor
+		// remote, and a dissociated seed keeps no way to fetch them.
+		partial, err := sourceIsPartialClone(executor, checkout)
+		if err != nil {
+			return nil, err
+		}
+		cloneable = !partial
 	}
 	var legacy *checkpoint.LegacyCloneArchive
 	var required []string
@@ -4181,12 +4191,48 @@ func restoreLegacyWorktreeAsManagedClone(executor core.CommandExecutor, checkout
 	return notices, nil
 }
 
+// sourceIsPartialClone is whether the checkout's source repository is a
+// partial clone: it names a partial clone remote in extensions.partialClone,
+// or a remote.<name>.promisor setting is true. Git failing to read its
+// configuration answers yes.
+func sourceIsPartialClone(executor core.CommandExecutor, checkout *core.ManagedWorktree) (bool, error) {
+	purpose := "check whether source repository is a partial clone"
+	read := func(args ...string) (core.CommandOutput, error) {
+		command := managedGitCommand(core.SshTrafficClassControl, checkout.Target, checkout.SourceRepository, args, purpose)
+		return executor.Execute(&command)
+	}
+	// git config exits 1 when no setting matches.
+	extension, err := read("config", "--get", "extensions.partialclone")
+	if err != nil {
+		return false, err
+	}
+	if extension.Status != 1 {
+		return true, nil
+	}
+	promisors, err := read("config", "--type=bool", "--get-regexp", `^remote\..+\.promisor$`)
+	if err != nil {
+		return false, err
+	}
+	switch promisors.Status {
+	case 0:
+		for _, line := range rustLines(lossyText(promisors.Stdout)) {
+			if strings.HasSuffix(line, " true") {
+				return true, nil
+			}
+		}
+		return false, nil
+	case 1:
+		return false, nil
+	default:
+		return true, nil
+	}
+}
+
 // sourceHoldsCommits is whether Git in the checkout's source repository finds
-// every one of commits as a commit. Git failing to answer, as for a
-// repository this Git cannot open, answers no.
+// every one of commits as a commit among the objects it stores. Git failing to
+// answer, as for a repository this Git cannot open, answers no.
 func sourceHoldsCommits(executor core.CommandExecutor, checkout *core.ManagedWorktree, commits []string) (bool, error) {
-	command := managedGitCommand(
-		core.SshTrafficClassControl,
+	command := storedObjectsGit(
 		checkout.Target,
 		checkout.SourceRepository,
 		[]string{"cat-file", "--batch-check=%(objecttype)"},
