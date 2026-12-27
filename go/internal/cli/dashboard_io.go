@@ -1560,9 +1560,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetStandbyMoveOrigin(update.sessionID, origin)
 		}
 	case dashboardIoUpdateStartupPromptOutcomes:
-		c.startupPrompts.outcomes(update.sessionID, update.err == nil)
+		c.startupPrompts.outcomes(update.sessionID, update.err)
 		if update.err != nil {
-			slog.Warn("could not check startup prompt outcomes; retrying with backoff", "session_id", update.sessionID, "error", update.err.Error())
 			return
 		}
 		c.startupPrompts.applyOutcomes(update.sessionID, update.outcomes, c.dashboard, c.chats)
