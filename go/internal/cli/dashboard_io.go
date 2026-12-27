@@ -368,10 +368,12 @@ type dashboardIoUpdateProjectCatalog struct {
 	err     error
 }
 
+// dashboardIoUpdateMountHistory is a project refresh's read of the recent
+// project directories. Only a read that succeeded is sent: a failed one ends
+// the refresh with its failure (dashboardIoUpdateProjectCatalog).
 type dashboardIoUpdateMountHistory struct {
 	context *string
 	history map[string][]string
-	err     error
 }
 
 type dashboardIoUpdateTargetTest struct {
@@ -1692,10 +1694,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			c.dashboard.SetNotice(l10n.T("Recent projects refreshed."))
 		}
 	case dashboardIoUpdateMountHistory:
-		if update.err != nil {
-			slog.Warn("could not refresh recent project directories", "error", update.err.Error())
-			return
-		}
 		// The controller copy is what later SetState calls publish, so it
 		// has to carry the fresh history too.
 		history := core.SnapshotMap[string, []string]{}
