@@ -1177,7 +1177,12 @@ func runDaemonRuntime(ctx context.Context, epilogue *epilogueClock, ownerPID *ui
 			} else {
 				recovered = recoveryState.recoverSuspension(recoverCtx, id, upgradeWork)
 			}
-			if recovered != nil && (isUpgradeHandoffRefusal(recovered) || (recoveryShutdown.Err() != nil && recoverCtx.Err() != nil) ||
+			// A handoff refusal counts only once the gate has closed: then the
+			// next daemon recovers the durable Closing record. One returned
+			// while the gate is still open (Windows preparation during a drain
+			// that later lapses) means no daemon took over, so it is reported.
+			handedOff := isUpgradeHandoffRefusal(recovered) && !core.UpgradeGate().IsOpen()
+			if recovered != nil && (handedOff || (recoveryShutdown.Err() != nil && recoverCtx.Err() != nil) ||
 				(deferred && errors.Is(recovered, context.Canceled))) {
 				// A handoff leaves the durable operation for its successor.
 				return struct{}{}
