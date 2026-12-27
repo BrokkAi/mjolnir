@@ -885,7 +885,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if err != nil {
 			return err
 		}
-		noGithubCredentials := !c.Config.Github.SessionCredentials
+		noGithubCredentials := c.Config.Github.WithholdsCredentials(false)
 		if candidate.Ownership != nil {
 			noGithubCredentials = candidate.Ownership.NoGithubCredentials
 		}

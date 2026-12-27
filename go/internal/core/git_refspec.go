@@ -133,39 +133,51 @@ func FetchRefspecsArgs() []string {
 }
 
 // ParseFetchRefspecs reads the output of Git run with FetchRefspecsArgs into
-// each remote's fetch refspecs. A remote name can hold dots, so the name is
-// what lies between `remote.` and `.fetch`.
+// each remote's fetch refspecs (ParseRemotes).
 func ParseFetchRefspecs(output *CommandOutput) (map[string][]string, error) {
+	_, specs, err := ParseRemotes(output)
+	return specs, err
+}
+
+// ParseRemotes reads the output of Git run with FetchRefspecsArgs into the
+// names of the remotes the configuration has any key for, sorted, and each
+// remote's fetch refspecs. A remote name can hold dots, so the name is what
+// lies between `remote.` and the key's last dot.
+func ParseRemotes(output *CommandOutput) ([]string, map[string][]string, error) {
 	specs := map[string][]string{}
 	switch output.Status {
 	case 0:
 	case 1:
-		return specs, nil
+		return nil, specs, nil
 	default:
 		detail := strings.TrimSpace(fromUTF8Lossy(output.Stderr))
 		if detail == "" {
-			return nil, fmt.Errorf("read Git fetch refspecs failed with status %d", output.Status)
+			return nil, nil, fmt.Errorf("read Git fetch refspecs failed with status %d", output.Status)
 		}
-		return nil, fmt.Errorf("read Git fetch refspecs failed: %s", detail)
+		return nil, nil, fmt.Errorf("read Git fetch refspecs failed: %s", detail)
 	}
-	// A refspec can name a ref that is not UTF-8, and dropping one could
-	// leave a ref uncontested or a branch not negated, so the bytes are
-	// kept as they are.
+	// A refspec or a remote's name can be bytes that are not UTF-8, and
+	// dropping one could leave a ref uncontested or a branch not negated, so
+	// the bytes are kept as they are.
 	text := string(output.Stdout)
+	var names []string
 	// Each entry is `key\nvalue\0`; a key set without a value has no
 	// newline and no refspec.
 	for _, entry := range strings.Split(strings.TrimSuffix(text, "\x00"), "\x00") {
-		key, value, ok := strings.Cut(entry, "\n")
-		if !ok {
+		key, value, hasValue := strings.Cut(entry, "\n")
+		section, found := strings.CutPrefix(key, "remote.")
+		dot := strings.LastIndexByte(section, '.')
+		if !found || dot < 0 {
 			continue
 		}
-		remote, prefixed := strings.CutPrefix(key, "remote.")
-		remote, suffixed := strings.CutSuffix(remote, ".fetch")
-		if prefixed && suffixed {
+		remote := section[:dot]
+		names = append(names, remote)
+		if hasValue && section[dot+1:] == "fetch" {
 			specs[remote] = append(specs[remote], value)
 		}
 	}
-	return specs, nil
+	slices.Sort(names)
+	return slices.Compact(names), specs, nil
 }
 
 func refspecSuffix(pattern string, reference string) (string, bool) {
