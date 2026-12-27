@@ -367,51 +367,91 @@ func (e Environment) EnsureResolved(target SshHostOs) error {
 // target reads: this table's values and, over them, any other layer's. A value
 // that layer holds settles a name Mjolnir found no value of its own for.
 func (e Environment) ensureResolved(target SshHostOs, effective map[string]string) error {
-	keys, reasons := e.missingValues(target, effective)
-	if len(keys) == 0 {
+	missing := e.missingValues(target, effective)
+	if len(missing) == 0 {
 		return nil
 	}
-	return joinedReasons(reasons)
+	return missingValueReasons(missing)
 }
 
-// missingValues is the keys ensureResolved finds no value for, in key order,
-// and for each its reason. The reasons name hosts, files and secrets stores:
-// only the keys may be words a client reads.
-func (e Environment) missingValues(target SshHostOs, effective map[string]string) ([]string, []error) {
-	missing := map[string]error{}
+// missingValue is a key ensureResolved finds no value for, why, and the fact
+// that says what the person can do about it.
+type missingValue struct {
+	key string
+	// reason names hosts, files and secrets stores, so it is only a cause.
+	reason error
+	// refused: a value Mjolnir found itself cannot be used (refuse), which no
+	// other source can settle.
+	refused bool
+	// source is the entry that did not resolve, nil when the key has no
+	// unresolved entry.
+	source EnvironmentValue
+}
+
+// missingValues is the keys ensureResolved finds no value for, in key order.
+func (e Environment) missingValues(target SshHostOs, effective map[string]string) []missingValue {
+	missing := map[string]missingValue{}
 	for key, reason := range e.unresolved {
 		if _, _, settled := LookupEnvironmentKeyForTarget(e.supplied, key, target); !settled {
-			missing[key] = reason
+			missing[key] = missingValue{key: key, reason: reason, source: e.sources[key]}
 		}
 	}
 	for key, reason := range e.unsupplied {
 		if value, _ := LookupEnvironmentForTarget(effective, key, target); strings.TrimSpace(value) == "" {
-			missing[key] = reason
+			missing[key] = missingValue{key: key, reason: reason}
 		}
 	}
-	maps.Copy(missing, e.refused)
-	if len(missing) == 0 {
-		return nil, nil
+	for key, reason := range e.refused {
+		missing[key] = missingValue{key: key, reason: reason, refused: true}
 	}
-	keys := sortedKeys(missing)
-	reasons := make([]error, len(keys))
-	for i, key := range keys {
-		reasons[i] = missing[key]
+	values := make([]missingValue, 0, len(missing))
+	for _, key := range sortedKeys(missing) {
+		values = append(values, missing[key])
 	}
-	return keys, reasons
+	return values
+}
+
+// missingValueReasons is the reasons of missing, of which there is at least
+// one, as one error.
+func missingValueReasons(missing []missingValue) error {
+	reasons := make([]error, len(missing))
+	for i, value := range missing {
+		reasons[i] = value.reason
+	}
+	return joinedReasons(reasons)
 }
 
 // missingValuesRefusal is the reason a launch is refused for the values
-// missingValues found: the words name the keys, and the cause holds what each
-// needs (a file, a secrets store), which a lifecycle failure notice does not
-// publish to every reader of the conversation.
-func missingValuesRefusal(keys []string, reasons []error) Refusal {
-	names := make([]any, len(keys))
-	for i, key := range keys {
-		names[i] = key
+// missingValues found, for the profile id ("" for a target). A lifecycle
+// failure notice publishes the words to every reader of the conversation, so
+// each key gets what to do from facts the table holds (the entry's variable
+// or secret name, a refused sign-in key), and the cause keeps the reasons,
+// which name files and secrets stores.
+func missingValuesRefusal(id string, missing []missingValue) Refusal {
+	clauses := make([]any, len(missing))
+	for i, value := range missing {
+		clauses[i] = missingValueWords(id, value)
 	}
-	return RefusalPreconditionf("Mjolnir found no value for %s; supply one, or fix the entry that names it", listWords("%s, %s", names)).
-		withCause(joinedReasons(reasons))
+	return RefusalPreconditionf("%s", listWords("%s; %s", clauses)).withCause(missingValueReasons(missing))
+}
+
+func missingValueWords(id string, value missingValue) l10n.Message {
+	doctor := MjCommand("doctor")
+	switch {
+	case value.refused && id != "":
+		// Only a Vibe profile's stored sign-in key is refused.
+		return l10n.Msg("the stored sign-in key for %s cannot be used; run `%s` to sign in again", value.key, MjCommand("login --profile "+id))
+	case value.refused:
+		return l10n.Msg("the stored value for %s cannot be used; run `%s` to see why", value.key, doctor)
+	}
+	switch source := value.source.(type) {
+	case EnvironmentValueFromEnv:
+		return l10n.Msg("%s needs %s set in the environment Mjolnir starts with; set it and run `%s`", value.key, source.Value, MjCommand("daemon restart"))
+	case EnvironmentValueFromSecret:
+		return l10n.Msg("%s needs the secret %s; add it to secrets.toml, or run `%s` if that file cannot be read", value.key, source.Value, doctor)
+	case EnvironmentValueLiteral, nil:
+	}
+	return l10n.Msg("no value is available for %s; run `%s` to see why", value.key, doctor)
 }
 
 // joinedReasons is reasons, of which there is at least one, as one error

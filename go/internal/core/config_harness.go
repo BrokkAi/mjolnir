@@ -3284,17 +3284,19 @@ func (h HarnessProfile) EnsureReadyAt(id string, site LaunchSite) error {
 	return nil
 }
 
-// Refusals recorded before they stopped naming the file and its I/O error are
-// still in session_notices and conversation history with these formats, and
-// each reader words them from the catalogs, so their translations must stay.
+// Refusals recorded before they stopped naming the file, its I/O error and
+// the YAML parser's text are still in session_notices and conversation
+// history with these formats, and each reader words them from the catalogs,
+// so their translations must stay.
 var (
 	_ = l10n.Msg("read DSH profile patch %s: %s; fix the file's permissions or contents", "", "")
 	_ = l10n.Msg("read %s: %s", "", "")
+	_ = l10n.Msg("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", "", 0, 0, "")
 )
 
 func (h HarnessProfile) ready(id string, site LaunchSite) (Refusal, bool) {
-	if keys, reasons := h.Environment.missingValues(site.OS, h.EnvironmentAt(site)); len(keys) > 0 {
-		return missingValuesRefusal(keys, reasons), true
+	if missing := h.Environment.missingValues(site.OS, h.EnvironmentAt(site)); len(missing) > 0 {
+		return missingValuesRefusal(id, missing), true
 	}
 	provider, err := h.CodexProvider()
 	if err != nil {
@@ -3366,8 +3368,9 @@ func (h HarnessProfile) ensureDshProfilePatchValid() (Refusal, bool) {
 	if expanded, err := ExpandLocal(h.Home); err == nil {
 		home = expanded
 	}
-	path := DshSdkPatchSource(home)
-	name := filepath.Base(path)
+	// The place in the profile home, not the file's name alone: there are two.
+	name := dshSdkPatchPlace(home)
+	path := filepath.Join(home, name)
 	unreadable := func(err error) (Refusal, bool) {
 		return RefusalPreconditionf("DSH profile patch %s cannot be read; fix the file's permissions or contents", name).
 			withCause(fmt.Errorf("read DSH profile patch %s: %s", path, ioErrorDisplay(err))), true
@@ -3397,8 +3400,10 @@ func (h HarnessProfile) ensureDshProfilePatchValid() (Refusal, bool) {
 			withCause(fmt.Errorf("DSH profile patch %s is not a YAML list", path)), true
 	}
 	if err != nil {
-		line, column, info := yamlErrorPosition(err)
-		return RefusalPreconditionf("DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration", name, line, column, info).
+		// The parser's text, in the cause, can quote the file, such as an
+		// alias's name.
+		line, column, _ := yamlErrorPosition(err)
+		return RefusalPreconditionf("DSH profile patch %s is not valid YAML at line %d, column %d; fix the profile configuration", name, line, column).
 			withCause(fmt.Errorf("DSH profile patch %s: %w", path, err)), true
 	}
 	return Refusal{}, false

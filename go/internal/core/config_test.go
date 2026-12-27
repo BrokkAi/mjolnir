@@ -584,8 +584,8 @@ func TestADshProfileTakesItsKeyFromDshBeforeTheEnvironmentAndSecrets(t *testing.
 	if err == nil {
 		t.Fatal("no API key")
 	}
-	// The words name the key; why none was found is the cause.
-	configTestContains(t, err.Error(), "found no value for DEEPSEEK_API_KEY")
+	// The words name the key and where to look; why none was found is the cause.
+	configTestContains(t, err.Error(), "no value is available for DEEPSEEK_API_KEY; run `mj --instance=work doctor` to see why")
 	chain := strings.Join(ErrorChain(err), ": ")
 	configTestContains(t, chain, "signed in to a DeepSeek account")
 	configTestLacks(t, chain, "account-token")
@@ -926,7 +926,7 @@ func TestAMissingSecretIsNamedInOneLineWhereItsProfileIsUsed(t *testing.T) {
 		t.Fatalf("refusal kind %v", refusal.Kind())
 	}
 	message := err.Error()
-	if message != "profile \"codex\": Mjolnir found no value for FAKE_TOKEN; supply one, or fix the entry that names it" {
+	if message != "profile \"codex\": FAKE_TOKEN needs the secret FAKE_TOKEN; add it to secrets.toml, or run `"+MjCommand("doctor")+"` if that file cannot be read" {
 		t.Fatal(message)
 	}
 	// The entry and the file it needs are the cause, not the words.

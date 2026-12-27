@@ -2538,6 +2538,7 @@
         "internal/client/transcript.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_restore.go",
+        "internal/core/config_secrets.go",
         "internal/core/refusal.go",
         "internal/core/review_verdict.go",
         "internal/core/state.go",
@@ -3503,6 +3504,11 @@
         "internal/core/codex_provider.go"
       ]
     },
+    "%s needs %s set in the environment Mjolnir starts with; set it and run `%s`": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
     "%s needs --workspace NAME: every session lives in a workspace": {
       "in": [
         "internal/cli/main.go"
@@ -3516,6 +3522,11 @@
     "%s needs --workspace NAME: every session lives in a workspace; this instance has none yet": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "%s needs the secret %s; add it to secrets.toml, or run `%s` if that file cannot be read": {
+      "in": [
+        "internal/core/config_secrets.go"
       ]
     },
     "%s new target": {
@@ -3835,7 +3846,6 @@
     "%s, %s": {
       "in": [
         "internal/controller/controller_recovery_scan.go",
-        "internal/core/config_secrets.go",
         "internal/core/elicitation.go",
         "internal/core/state.go",
         "internal/profilecatalog/profile_catalog.go"
@@ -8121,6 +8131,11 @@
         "internal/core/config_harness.go"
       ]
     },
+    "DSH profile patch %s is not valid YAML at line %d, column %d; fix the profile configuration": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "DSH profile patch %s must hold one YAML list of plugin entries; fix the profile configuration, or delete the file if it changes nothing": {
       "in": [
         "internal/core/config_harness.go"
@@ -12179,11 +12194,6 @@
     "Mjolnir found no checked-out Git commit in this folder, so the session cannot have a managed worktree, `branch` or `base`. Make the first commit and retry, or turn the managed worktree off and omit `branch` and `base` to work in the folder directly.": {
       "in": [
         "internal/controller/controller_worktree.go"
-      ]
-    },
-    "Mjolnir found no value for %s; supply one, or fix the entry that names it": {
-      "in": [
-        "internal/core/config_secrets.go"
       ]
     },
     "Mjolnir guardian": {
@@ -26429,6 +26439,11 @@
         "internal/server/server_api_turns.go"
       ]
     },
+    "no value is available for %s; run `%s` to see why": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
     "no workspace exists; run `mj` to create one": {
       "in": [
         "internal/cli/main.go"
@@ -29804,6 +29819,16 @@
     "the session's worker did not answer: %s": {
       "in": [
         "internal/daemon/daemon_session_terminal.go"
+      ]
+    },
+    "the stored sign-in key for %s cannot be used; run `%s` to sign in again": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "the stored value for %s cannot be used; run `%s` to see why": {
+      "in": [
+        "internal/core/config_secrets.go"
       ]
     },
     "the suspension did not finish": {
