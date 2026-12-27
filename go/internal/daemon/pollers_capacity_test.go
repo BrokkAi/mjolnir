@@ -2148,6 +2148,60 @@ func TestALoginThatStopsAnsweringKeepsItsFilesystems(t *testing.T) {
 	})
 }
 
+// Two targets reach alice through different connections (identity keys). The
+// first connection breaks; the second keeps measuring alice, backs off apart
+// from the first, and a hold on alice clears from its fresh sample.
+func TestALoginStaysMeasuredWhileAnyOfItsConnectionsAnswers(t *testing.T) {
+	isolateTestStore(t)
+	const login = "alice@" + sshStorageHost
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{
+		"a-first":  core.TargetTemplateSshBare{SSH: core.SshConnection{Host: sshStorageHost, User: new("alice"), ExtraArgs: []string{"-i", "/keys/first"}}},
+		"b-second": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: sshStorageHost, User: new("alice"), ExtraArgs: []string{"-i", "/keys/second"}}},
+	}
+	state := core.NewStateState()
+	probed := targets.DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+	index := slices.IndexFunc(probed, func(target core.DeploymentCapacityTarget) bool {
+		return target.ID == core.SSHCapacityHostID(sshStorageHost)
+	})
+	if index < 0 || len(probed[index].StorageProbes) != 2 {
+		t.Fatalf("no host with a storage probe per connection among %+v", probed)
+	}
+	host := probed[index]
+	run := func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+		line := strings.Join(command.Args, " ")
+		switch {
+		case !strings.Contains(line, "df -Pk"):
+			return core.CommandOutput{Stdout: []byte("cpu.percent=30\nmemory.current=1000\nmemory.max=4000\nlogical.cores=8\n")}, nil
+		case strings.Contains(line, "/keys/first"):
+			return core.CommandOutput{}, errors.New("connection refused")
+		}
+		return core.CommandOutput{Stdout: []byte(twoLoginOutput[login])}, nil
+	}
+	synctest.Test(t, func(t *testing.T) {
+		probes := newCapacityProbeState()
+		sample := func(at uint64) {
+			usage, _, _ := probes.sampleTargetWith(context.Background(), host, run)
+			recordStorage(&capacityPollUpdate{target: host, Storage: usage.Storage, StorageSampledAtEpochSeconds: at})
+		}
+		sample(100)
+		if view, known := targets.View(sshStorageHost, login); !known || view.FilesystemFor("/tmp") == nil {
+			t.Fatalf("the login was not measured through its second connection: %+v", view)
+		}
+		if len(probes.freeSpace) != 1 {
+			t.Fatalf("the broken connection did not back off alone: %v", probes.freeSpace)
+		}
+		targets.ObserveNoSpaceAt(sshStorageHost, login, nil, "No space left on device", 110)
+		if view, _ := targets.View(sshStorageHost, login); view.UnattributedNoSpace == nil {
+			t.Fatal("the failed write did not hold the login")
+		}
+		sample(200)
+		if view, _ := targets.View(sshStorageHost, login); view.UnattributedNoSpace != nil {
+			t.Fatalf("the login's fresh sample did not clear its hold: %+v", view)
+		}
+	})
+}
+
 // Each login's free-space probe keeps a wait of its own: one that hangs is
 // run less often and reported once, while the other login's storage and the
 // host's CPU and memory keep every round, and each answers again on its own.

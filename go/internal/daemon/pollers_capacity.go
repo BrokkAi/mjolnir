@@ -84,19 +84,19 @@ type capacityProbeState struct {
 	panicked map[string]capacityProbeHold
 	outages  map[string]*capacityOutage
 	// freeSpace are the free-space probes that are failing, by host and
-	// login. A host's storage is measured apart from its CPU and
-	// memory, so it can fail while they still publish, and each login
-	// of a host measures its own paths, so one can fail while another
-	// answers.
+	// connection. A host's storage is measured apart from its CPU and
+	// memory, so it can fail while they still publish, and each connection
+	// to a host is its own probe, so one can fail and back off while
+	// another, even of the same login, answers.
 	freeSpace map[freeSpaceSource]*freeSpaceOutage
 }
 
 // freeSpaceSource is one free-space probe of a host: the target ID and the
-// login it runs as (core.StorageLoginOf), empty for this machine. A host has
-// one probe per login.
+// connection it runs through (core.CommandSpec.SSHConnection), empty for this
+// machine. Connections of one login measure the same paths.
 type freeSpaceSource struct {
-	targetID string
-	login    string
+	targetID   string
+	connection string
 }
 
 // freeSpaceOutage is one free-space probe's run of failures. It ends when it
@@ -171,7 +171,7 @@ func (s *capacityProbeState) admitRound(target *core.DeploymentCapacityTarget) (
 	storageDue = target.StorageProbes
 	if target.Kind == core.DeploymentCapacityKindHost {
 		storageDue = slices.DeleteFunc(slices.Clone(target.StorageProbes), func(probe core.CommandSpec) bool {
-			waiting := s.freeSpace[freeSpaceSource{targetID: target.ID, login: probe.StorageLogin()}]
+			waiting := s.freeSpace[freeSpaceSource{targetID: target.ID, connection: probe.SSHConnection()}]
 			switch {
 			case waiting == nil:
 				return false
@@ -299,7 +299,7 @@ func (s *capacityProbeState) settleFreeSpace(target *core.DeploymentCapacityTarg
 	}
 	key, connection := freeSpaceSource{targetID: target.ID}, []any{}
 	if probe != nil {
-		key.login = probe.StorageLogin()
+		key.connection = probe.SSHConnection()
 		if probe.SSHDestination != nil {
 			// Which connection, without its arguments.
 			connection = []any{"ssh_destination", *probe.SSHDestination}
@@ -411,8 +411,8 @@ func (s *capacityProbeState) reconcile(targets []core.DeploymentCapacityTarget, 
 	}
 	for key := range s.freeSpace {
 		index := slices.IndexFunc(targets, func(target core.DeploymentCapacityTarget) bool { return target.ID == key.targetID })
-		if index < 0 || key.login != "" && !slices.ContainsFunc(targets[index].StorageProbes, func(probe core.CommandSpec) bool {
-			return probe.StorageLogin() == key.login
+		if index < 0 || key.connection != "" && !slices.ContainsFunc(targets[index].StorageProbes, func(probe core.CommandSpec) bool {
+			return probe.SSHConnection() == key.connection
 		}) {
 			delete(s.freeSpace, key)
 		}
@@ -581,11 +581,18 @@ func finishedStorage(answers []storageAnswer, probes int, err error) []storageAn
 }
 
 // answeredStorage is what the probes that answered measured, one sample per
-// connection.
+// login: connections of one login measure the same paths, so the first answer
+// in probe order stands for it and the reading never flips between them.
 func answeredStorage(answers []storageAnswer) []core.HostStorageSample {
 	samples := []core.HostStorageSample{}
 	for _, answer := range answers {
-		samples = append(samples, answer.samples...)
+		for _, sample := range answer.samples {
+			if !slices.ContainsFunc(samples, func(known core.HostStorageSample) bool {
+				return known.Host == sample.Host && known.Login == sample.Login
+			}) {
+				samples = append(samples, sample)
+			}
+		}
 	}
 	return samples
 }
@@ -845,8 +852,9 @@ type capacityProbeOutcome struct {
 }
 
 // answered are the machines of target whose storage the probe measured. An
-// SSH host is measured only when every login's free-space probe
-// answered: one that sat out its wait or failed has paths no other measures.
+// SSH host is measured only when every login has a connection whose free-space
+// probe answered: a login none of whose connections did has paths no other
+// login measures.
 func (o *capacityProbeOutcome) answered(target *core.DeploymentCapacityTarget) map[string]struct{} {
 	hosts, logins := map[string]struct{}{}, map[string]struct{}{}
 	for _, sample := range o.storage {
@@ -1205,7 +1213,9 @@ func recordStorage(update *capacityPollUpdate) {
 	}
 	logins := make([]string, 0, len(target.StorageProbes))
 	for index := range target.StorageProbes {
-		logins = append(logins, target.StorageProbes[index].StorageLogin())
+		if login := target.StorageProbes[index].StorageLogin(); !slices.Contains(logins, login) {
+			logins = append(logins, login)
+		}
 	}
 	// Every login reaches the same host.
 	targets.RecordSourceSamples(probeStorageHost(&target.StorageProbes[0]), logins, update.Storage, update.StorageSampledAtEpochSeconds)

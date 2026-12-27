@@ -3,6 +3,8 @@
 package core
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -297,22 +299,39 @@ func storageProbeShell(t *testing.T) string {
 }
 
 // The login text crosses the wire in the board's views, so its format is
-// pinned: the destination, then the effective user and port, however ssh is
-// told them, and nothing else.
-func TestStorageLoginNamesThePlaceAndNothingElse(t *testing.T) {
+// pinned: the account ssh would use (`-l` or `-o User`, first of them, before
+// the destination's `user@`), the port, and a digest of the last `-F` file,
+// however ssh is told them, and nothing else.
+func TestStorageLoginNamesTheAccountHoweverItIsSpelled(t *testing.T) {
+	digest := func(path string) string {
+		sum := sha256.Sum256([]byte(path))
+		return " -F " + hex.EncodeToString(sum[:6])
+	}
 	for _, test := range []struct {
 		name string
 		ssh  *SshTarget
 		want string
 	}{
 		{"this machine", nil, ""},
-		{"a bare destination", &SshTarget{Destination: "bob@build"}, "bob@build"},
-		{"options other than the place do not count", &SshTarget{Destination: "bob@build", SSHArgs: []string{"-i", "/k", "-o", "ServerAliveInterval=5"}}, "bob@build"},
-		{"the user and port flags", &SshTarget{Destination: "build", SSHArgs: []string{"-l", "bob", "-p", "2222"}}, "build -l bob -p 2222"},
-		{"the same place spelled with -o", &SshTarget{Destination: "build", SSHArgs: []string{"-oUser=bob", "-o", "Port 2222", "-i", "/k"}}, "build -l bob -p 2222"},
+		{"a bare host", &SshTarget{Destination: "build"}, "build"},
+		{"a destination with its user", &SshTarget{Destination: "bob@build"}, "bob@build"},
+		{"the user flag", &SshTarget{Destination: "build", SSHArgs: []string{"-l", "bob"}}, "bob@build"},
+		{"the user option", &SshTarget{Destination: "build", SSHArgs: []string{"-o", "User=bob"}}, "bob@build"},
+		{"the user flag beats the destination's", &SshTarget{Destination: "ignored@build", SSHArgs: []string{"-l", "bob"}}, "bob@build"},
+		{"the first of -l and -o User", &SshTarget{Destination: "build", SSHArgs: []string{"-o", "User=carol", "-l", "bob"}}, "carol@build"},
+		{"options other than the account do not count", &SshTarget{Destination: "bob@build", SSHArgs: []string{"-i", "/k", "-o", "ServerAliveInterval=5"}}, "bob@build"},
+		{"the port, however it is spelled", &SshTarget{Destination: "build", SSHArgs: []string{"-l", "bob", "-oPort=2222", "-p", "3"}}, "bob@build -p 2222"},
+		{"a configuration file, by digest", &SshTarget{Destination: "bob@build", SSHArgs: []string{"-F", "/etc/a.conf"}}, "bob@build" + digest("/etc/a.conf")},
+		{"an inline configuration file", &SshTarget{Destination: "bob@build", SSHArgs: []string{"-F/etc/a.conf"}}, "bob@build" + digest("/etc/a.conf")},
+		{"the last configuration file wins", &SshTarget{Destination: "bob@build", SSHArgs: []string{"-F", "/etc/a.conf", "-F", "/etc/b.conf"}}, "bob@build" + digest("/etc/b.conf")},
+		{"a value that looks like -F is not one", &SshTarget{Destination: "bob@build", SSHArgs: []string{"-i", "-F"}}, "bob@build"},
 	} {
-		if got := StorageLoginOf(test.ssh); got != test.want {
+		got := StorageLoginOf(test.ssh)
+		if got != test.want {
 			t.Errorf("%s: login %q, want %q", test.name, got, test.want)
+		}
+		if strings.Contains(got, "/etc/") {
+			t.Errorf("%s: login %q holds a path", test.name, got)
 		}
 	}
 }

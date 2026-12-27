@@ -399,15 +399,17 @@ func addLocalStoragePaths(host *core.DeploymentCapacityTarget, config *core.Conf
 	host.LocalStoragePaths = sortedDedup(append(paths, sessionPaths...))
 }
 
-// addSSHHostProbes gives an SSH host one capacity probe per connection and one
-// storage probe per login. A login's storage probe measures that login's whole
-// path set through the first connection that has it: the common SSH host paths,
-// the runtime paths of the targets that connect as it, and the paths of the
-// live sessions whose recorded connection resolves to it (live, by the storage
-// board's name for the host). A login only a live session uses is probed
-// through that session's connection. A live session whose login is unknown has
-// its absolute paths measured through every login. A host no configured target
-// reaches publishes no CPU and memory, so it gets storage probes only.
+// addSSHHostProbes gives an SSH host one capacity probe and one storage probe
+// per configured connection. Every storage probe measures its login's whole path
+// set, the same for each connection of a login, so one login that several
+// connections reach has one reading however many answer, and keeps it while any
+// of them works: the common SSH host paths, the runtime paths of the targets
+// that connect as the login, and the paths of the live sessions whose recorded
+// connection resolves to it (live, by the storage board's name for the host). A
+// login only a live session uses is probed through that session's connection. A
+// live session whose login is unknown has its absolute paths measured through
+// every login. A host no configured target reaches publishes no CPU and memory,
+// so it gets storage probes only.
 func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, live map[string][]liveSSHSession, measured func(targetID string) bool) {
 	connections := host.StableIdentity.Connections
 	for _, targetID := range host.TargetIDs {
@@ -418,11 +420,11 @@ func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, 
 		}
 	}
 	var logins []storageLoginProbe
-	probeFor := func(ssh *core.SshTarget) *storageLoginProbe {
+	probeFor := func(ssh *core.SshTarget, liveOnly bool) *storageLoginProbe {
 		login := core.StorageLoginOf(ssh)
 		index := slices.IndexFunc(logins, func(known storageLoginProbe) bool { return known.login == login })
 		if index < 0 {
-			logins = append(logins, storageLoginProbe{login: login, ssh: *ssh, paths: sshHostStoragePaths()})
+			logins = append(logins, storageLoginProbe{login: login, ssh: *ssh, paths: sshHostStoragePaths(), liveOnly: liveOnly})
 			index = len(logins) - 1
 		}
 		return &logins[index]
@@ -431,7 +433,7 @@ func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, 
 	for index := range connections {
 		connection := &connections[index]
 		connection.Paths = sortedDedup(connection.Paths)
-		probe := probeFor(&connection.SSH)
+		probe := probeFor(&connection.SSH, false)
 		probe.paths = append(probe.paths, connection.Paths...)
 		if name := core.SSHHostName(connection.SSH.Destination); !slices.Contains(hostNames, name) {
 			hostNames = append(hostNames, name)
@@ -459,7 +461,7 @@ func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, 
 				if err != nil || locator.SSH == nil || locator.SSH.Os.IsWindows() || core.SSHHostName(locator.SSH.Destination) != name {
 					continue
 				}
-				probe = probeFor(locator.SSH)
+				probe = probeFor(locator.SSH, true)
 			}
 			probe.paths = append(probe.paths, session.paths...)
 		}
@@ -479,16 +481,27 @@ func addSSHHostProbes(host *core.DeploymentCapacityTarget, config *core.Config, 
 	host.StableIdentity.StorageLogins = make([]string, 0, len(logins))
 	for _, probe := range logins {
 		host.StableIdentity.StorageLogins = append(host.StableIdentity.StorageLogins, probe.login)
-		host.StorageProbes = append(host.StorageProbes, SSHHostStorageCommand(&probe.ssh, sortedDedup(probe.paths)))
+	}
+	for index := range connections {
+		ssh := &connections[index].SSH
+		probe := logins[slices.IndexFunc(logins, func(known storageLoginProbe) bool { return known.login == core.StorageLoginOf(ssh) })]
+		host.StorageProbes = append(host.StorageProbes, SSHHostStorageCommand(ssh, sortedDedup(probe.paths)))
+	}
+	for _, probe := range logins {
+		if probe.liveOnly {
+			host.StorageProbes = append(host.StorageProbes, SSHHostStorageCommand(&probe.ssh, sortedDedup(probe.paths)))
+		}
 	}
 }
 
-// storageLoginProbe is one login's storage probe of an SSH host: the
-// connection that runs it and the paths it measures.
+// storageLoginProbe is what an SSH host's storage probes measure as one login:
+// the paths, and for a login only a live session uses, the connection that
+// runs its probe.
 type storageLoginProbe struct {
-	login string
-	ssh   core.SshTarget
-	paths []string
+	login    string
+	ssh      core.SshTarget
+	paths    []string
+	liveOnly bool
 }
 
 // TemplateSSH is the SSH connection of an SSH target template.

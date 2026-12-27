@@ -422,6 +422,35 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 	}
 }
 
+// Two targets reach alice through different connections (identity keys), and
+// both measure alice's whole path set. The connection that fails is named as
+// unmeasured, and alice is still measured through the one that works.
+func TestStorageCheckMeasuresALoginThroughItsWorkingConnection(t *testing.T) {
+	config := configWith(
+		targetEntry{"alice-first", core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("alice"), ExtraArgs: []string{"-i", "/keys/first"}}, Permissions: core.PermissionModeYolo}},
+		targetEntry{"alice-second", core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("alice"), ExtraArgs: []string{"-i", "/keys/second"}}, Permissions: core.PermissionModeYolo}},
+	)
+	var lock sync.Mutex
+	var probed []string
+	executor := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
+		lock.Lock()
+		probed = append(probed, strings.Join(command.SSHSession.Target.SSHArgs, " "))
+		lock.Unlock()
+		if slices.Contains(command.SSHSession.Target.SSHArgs, "/keys/first") {
+			return failed("df: /srv: Stale file handle"), nil
+		}
+		return output("home=/home/alice\nstorage=41943040\t100000000\t58056960\t/\t/tmp\n"), nil
+	}}
+	checks := storageChecks(configStatus{Value: &config}, newSSHReachability(executor), executor)
+	if len(probed) != 2 {
+		t.Errorf("probed %v, want both connections", probed)
+	}
+	if len(checks) != 1 || checks[0].Status != CheckStatusWarning ||
+		!strings.HasPrefix(checks[0].Detail, "/: 42.95 GB free. Could not measure free space through alice@example.test (alice-first): df: /srv: Stale file handle") {
+		t.Fatalf("%+v", checks)
+	}
+}
+
 // Doctor decides once per run whether each SSH connection reaches its host,
 // and the storage check reads that answer instead of guessing it from the
 // storage probe's exit status 255 (#3240). The access checks of two targets

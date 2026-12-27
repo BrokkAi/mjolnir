@@ -15,6 +15,8 @@ package core
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -1310,25 +1312,71 @@ func quotaRoomBytes(row string, now *uint64) (string, uint64, bool) {
 	return mount, roomKiB * 1024, true
 }
 
-// StorageLoginOf names the login a storage probe or command runs through:
-// the SSH place, which is the destination with the effective `-l` user and
-// `-p` port (the facts ManagedWorktreeTargetSsh.SameLocation compares).
-// Identity files and other options do not count: they follow configuration
-// while a session's recorded connection keeps its place. Empty for this
-// machine, which has one login. The text reaches clients in the board's
-// views, so it is canonical and holds neither NULs nor other arguments.
+// StorageLoginOf names the account a storage probe or command reaches: the
+// same text however ssh is told it. The user is the one ssh would use, `-l` or
+// `-o User` (the first of them) before the destination's `user@`, and the key
+// reads `user@host`, or `host` where none is named. A `-p`/`-o Port` port
+// follows. A `-F` configuration file can select the account too, so the last
+// one follows as a short digest of its path: the key crosses the wire to
+// clients, which have no use for the path. Identity files and other options
+// do not count: they follow configuration while a session's recorded
+// connection keeps its account. Empty for this machine, which has one login.
+// It is canonical and holds neither NULs nor other arguments.
 func StorageLoginOf(ssh *SshTarget) string {
 	if ssh == nil {
 		return ""
 	}
-	login := ssh.Destination
-	if user, ok := sshLocationOption(ssh.SSHArgs, 'l', "user"); ok {
-		login += " -l " + user
+	login := SSHHostName(ssh.Destination)
+	user, hasUser := sshLocationOption(ssh.SSHArgs, 'l', "user")
+	if !hasUser || user == "" {
+		user = ""
+		if at := strings.LastIndexByte(ssh.Destination, '@'); at >= 0 {
+			user = ssh.Destination[:at]
+		}
+	}
+	if user != "" {
+		login = user + "@" + login
 	}
 	if port, ok := sshLocationOption(ssh.SSHArgs, 'p', "port"); ok {
 		login += " -p " + port
 	}
+	if configuration, ok := sshConfigurationFile(ssh.SSHArgs); ok {
+		digest := sha256.Sum256([]byte(configuration))
+		login += " -F " + hex.EncodeToString(digest[:6])
+	}
 	return login
+}
+
+// sshConfigurationFile is the `-F` file ssh reads: the last one given, as
+// `-F path` or `-Fpath`.
+func sshConfigurationFile(args []string) (string, bool) {
+	var file string
+	found := false
+	for index := 0; index < len(args); index++ {
+		argument := args[index]
+		switch {
+		case argument == "-F" && index+1 < len(args):
+			index++
+			file, found = args[index], true
+		case strings.HasPrefix(argument, "-F") && len(argument) > 2:
+			file, found = argument[2:], true
+		case len(argument) == 2 && argument[0] == '-' && strings.ContainsRune("bcDEeIiJLlmOopQRSWw", rune(argument[1])):
+			// An option with a value of its own: the value is not a flag.
+			index++
+		}
+	}
+	return file, found
+}
+
+// SSHConnection identifies the SSH connection this command runs through: its
+// destination and `ssh` arguments, which can change the route as well as the
+// login. Empty for a command on this machine. It tells two connections of one
+// login apart, as a key to hold state per connection; it is not shown or sent.
+func (c *CommandSpec) SSHConnection() string {
+	if c.SSHSession == nil {
+		return ""
+	}
+	return connectionKey(&c.SSHSession.Target, SshTrafficClassControl)
 }
 
 // StorageLogin is the login this command connects through (StorageLoginOf),

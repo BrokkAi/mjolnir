@@ -663,9 +663,14 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 		checkID := doctorCheckID("storage", target.ID)
 		title := l10n.F("Free space on %s", target.Host)
 		// views are one per login that answered, each judged against that
-		// login's own home.
+		// login's own home. Connections of one login measure the same paths,
+		// so the first to answer, in probe order, stands for the login, as
+		// on the daemon's board.
 		views := []core.TargetStorageView{}
 		evaluate := func(login string, home *string, measured []core.FilesystemSpace) {
+			if slices.ContainsFunc(views, func(known core.TargetStorageView) bool { return known.Login == login }) {
+				return
+			}
 			view := core.TargetStorageViewEvaluate(target.Host, home, measured, nil, func(*core.FilesystemSpace) *string { return nil }, nil)
 			view.Login = login
 			views = append(views, view)
@@ -689,8 +694,8 @@ func storageChecks(config configStatus, reachability *sshReachability, executor 
 			}
 			evaluate("", measuredHome, measured)
 		} else {
-			// The host has one storage probe per login, each run through
-			// a connection with that login (targets.DeploymentCapacityTargets).
+			// The host has a storage probe per connection, each measuring its
+			// login's paths (targets.DeploymentCapacityTargets).
 			// The access checks already reported each connection that does
 			// not reach the host; probing it would repeat their error and
 			// wait out another deadline. Its paths still go unmeasured,
