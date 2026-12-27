@@ -3321,3 +3321,71 @@ func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
 		})
 	}
 }
+
+// A status that compares submodules stops at the first place Git cannot get
+// past, in index order and inside each submodule it runs another status in.
+// A repository in place of a file is named only where Git reaches it: one
+// before a submodule whose status setting Git refuses is named, and one
+// after it, or below it, is not, so Git's failure stands (#3170).
+func TestStatusNamesARepositoryInPlaceOfAFileOnlyWhereGitReachesIt(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		// nested gives the submodule "sub" a submodule "sub/nested".
+		nested bool
+		// inPlace are the tracked files, from the checkout, that
+		// repositories whose packed-refs holding HEAD Git cannot read
+		// replace.
+		inPlace []string
+		// broken is the submodule, from the checkout, whose status setting
+		// Git refuses.
+		broken string
+		// want are the repositories named, or nil for Git's failure.
+		want []string
+	}{
+		{name: "repository before a submodule whose status setting Git refuses and that holds another", inPlace: []string{"f", "sub/f"}, broken: "sub", want: []string{"f"}},
+		{name: "submodule whose status setting Git refuses above a repository in its own submodule", nested: true, inPlace: []string{"sub/nested/f"}, broken: "sub"},
+		{name: "submodule whose status setting Git refuses before a repository", inPlace: []string{"z"}, broken: "sub"},
+		{name: "repositories around and in nested submodules", nested: true, inPlace: []string{"f", "sub/f", "sub/nested/f", "z"}, want: []string{"f", "sub/f", "sub/nested/f", "z"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			u := unreadableSubmodules{modules: []string{"sub"}}
+			if tc.nested {
+				u.nested = []string{"sub"}
+			}
+			r, _ := u.build(t)
+			for _, path := range tc.inPlace {
+				checkout, name := r.checkout, path
+				if index := strings.LastIndexByte(path, '/'); index >= 0 {
+					checkout, name = filepath.Join(r.checkout, path[:index]), path[index+1:]
+				}
+				location := filepath.Join(checkout, name)
+				snapMustDo(os.WriteFile(location, []byte("tracked\n"), 0o644))
+				snapGit(checkout, "add", name)
+				snapGit(checkout, "commit", "-m", name)
+				snapMustDo(os.Remove(location))
+				snapGit(checkout, "init", location)
+				snapMustDo(os.WriteFile(filepath.Join(location, "inner"), []byte("inner\n"), 0o644))
+				snapGit(location, "add", "inner")
+				snapGit(location, "commit", "-m", "inner")
+				snapGit(location, "pack-refs", "--all")
+				packedRefs := filepath.Join(location, ".git", "packed-refs")
+				t.Cleanup(func() { snapMustDo(os.Chmod(packedRefs, 0o644)) })
+				snapMustDo(os.Chmod(packedRefs, 0))
+			}
+			if tc.broken != "" {
+				snapGit(filepath.Join(r.checkout, tc.broken), "config", "status.showUntrackedFiles", "bogus")
+			}
+			_, err := statusDirty(fileGit{}, r.checkout, []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}, false, "status")
+			problem, refused := errors.AsType[*unreadableCheckoutError](err)
+			switch {
+			case tc.want == nil && (refused || err == nil):
+				t.Errorf("status: error %v, want Git's failure", err)
+			case tc.want != nil && (!refused || !slices.Equal(problem.Folders, tc.want)):
+				t.Errorf("status: error %v, want a refusal naming %q", err, tc.want)
+			}
+		})
+	}
+}
