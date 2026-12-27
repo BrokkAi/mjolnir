@@ -3261,23 +3261,9 @@ func PrepareCheckoutPublication(runner GitCommandRunner, stage, staged string) e
 // its repair is still completed. A project subdirectory is repaired only
 // with the enclosing clone's record and evidence that the rename succeeded.
 func FinishCheckoutPublication(runner GitCommandRunner, stage, staged, destination string) error {
-	repairFrom := destination
-	record, ok, err := publicationRecordPath(runner, destination)
+	record, repairFrom, ok, err := checkoutPublicationRecord(runner, staged, destination)
 	if err != nil {
-		// A relative `.git` file (worktree.useRelativePaths) names its Git
-		// directory from where it was written, so the rename broke it when
-		// that directory is outside the checkout, as a linked worktree's is.
-		// Read it from staged's old place: a publication record there makes
-		// it this recovery's, and Git repairs the links from that directory,
-		// which the rename did not move. Anything else is Git's error.
-		gitDir, moved, movedErr := movedGitDirectory(staged, destination)
-		if movedErr != nil {
-			return errors.Join(err, movedErr)
-		}
-		if !moved {
-			return err
-		}
-		record, ok, repairFrom = filepath.Join(gitDir, publicationRecordName), true, gitDir
+		return err
 	}
 	if !ok {
 		return finishProjectPublication(runner, stage, staged, destination)
@@ -3309,6 +3295,37 @@ func FinishCheckoutPublication(runner GitCommandRunner, stage, staged, destinati
 		return os.Remove(record)
 	}
 	return nil
+}
+
+// checkoutPublicationRecord finds destination's publication record and the
+// directory Git repairs destination's links from. False when destination
+// has no `.git`.
+//
+// A relative `.git` file (worktree.useRelativePaths) names its Git directory
+// from where it was written. The rename moves the file but not a linked
+// worktree's Git directory, so from destination the file can name nothing,
+// and Git fails, or by chance another repository's registration with the
+// same name, and Git reads that one (#3214). So the file is read from
+// staged's old place first: a registration there of this checkout with a
+// publication record is this recovery's, and the repair starts from it,
+// whatever Git reads from destination. Otherwise Git's answer stands: its
+// error, or a repair from destination, also of a publication by an older
+// worker, which kept no record. Read from staged's old place, a pointer
+// already relinked for destination can lead anywhere, so failing to read
+// what is there does not stop a destination Git can read.
+func checkoutPublicationRecord(runner GitCommandRunner, staged, destination string) (record, repairFrom string, ok bool, err error) {
+	gitDir, moved, movedErr := movedGitDirectory(staged, destination)
+	if movedErr == nil && moved {
+		return filepath.Join(gitDir, publicationRecordName), gitDir, true, nil
+	}
+	record, ok, err = publicationRecordPath(runner, destination)
+	if err != nil {
+		return "", "", false, errors.Join(err, movedErr)
+	}
+	if movedErr != nil {
+		slog.Debug("could not read the staged location of a published checkout; using the Git directory read from the checkout", "destination", destination, "error", movedErr)
+	}
+	return record, destination, ok, nil
 }
 
 // stagedGitFile is the `.git` file of a staged nested worktree, or nothing
@@ -3384,9 +3401,12 @@ func readProjectPublicationRecord(record string) ([]projectPublicationLink, bool
 }
 
 // movedGitDirectory is the Git directory that destination's relative `.git`
-// file named when the file was in staged, and whether that directory holds
-// a publication record. False while staged is still there: the rename did
-// not happen, and destination is someone else's.
+// file named when the file was in staged, and whether that directory is a
+// registration of staged or destination that holds a publication record.
+// False while staged is still there: the rename did not happen, and
+// destination is someone else's. A record in a registration of another
+// checkout is that checkout's: read from staged's old place, a pointer
+// already relinked for destination can name it by chance.
 func movedGitDirectory(staged string, destination string) (string, bool, error) {
 	if _, err := os.Lstat(staged); err == nil || !errors.Is(err, fs.ErrNotExist) {
 		return "", false, err
@@ -3418,7 +3438,28 @@ func movedGitDirectory(staged string, destination string) (string, bool, error) 
 	if info, err := os.Lstat(filepath.Join(gitDir, publicationRecordName)); err != nil || !info.Mode().IsRegular() {
 		return "", false, nil
 	}
-	return gitDir, true, nil
+	reg, err := readWorktreeRegistration(gitDir)
+	if err != nil || reg.admin == "" || reg.missing {
+		return "", false, err
+	}
+	base, err := core.Canonicalize(gitDir)
+	if err != nil {
+		return "", false, err
+	}
+	named, err := reg.checkout(base)
+	if err != nil {
+		return "", false, err
+	}
+	for _, checkout := range []string{staged, destination} {
+		physical, err := physicalPath(checkout)
+		if err != nil {
+			return "", false, err
+		}
+		if core.HostPathEqual(named, physical) {
+			return gitDir, true, nil
+		}
+	}
+	return "", false, nil
 }
 
 // worktreeScope scopes discovery to a checkout or includes its unlocked
