@@ -96,9 +96,12 @@ const (
 	// jobRetriedSave is one attempt of a save that its caller tries again
 	// after a failure.
 	jobRetriedSave
-	// jobRepeatedAttempt is a retried attempt that failed as the attempt
-	// before it did: nothing has changed since that one was logged.
-	jobRepeatedAttempt
+	// jobRepeatedSave is a retried attempt of a save that failed as the
+	// attempt before it did: nothing has changed since that one was logged.
+	jobRepeatedSave
+	// jobRepeatedRead is a read its caller tries again that failed as the
+	// read before it did.
+	jobRepeatedRead
 )
 
 // logJobFailure is the one rule for the level of a dashboard job's failure
@@ -108,28 +111,35 @@ const (
 // handoff, has its answer, which the user is shown. A failed read, or a
 // failed attempt that will be tried again, is a WARN, and an attempt failing
 // again as the one before it did is a DEBUG. Any other failed save leaves
-// the change unconfirmed and nothing retries it, so it is an ERROR.
-func logJobFailure(operation string, effect jobEffect, err error) {
+// the change unconfirmed and nothing retries it, so it is an ERROR. attrs
+// name what the operation acts on, such as its session.
+func logJobFailure(operation string, effect jobEffect, err error, attrs ...slog.Attr) {
 	cancelled := errors.Is(err, context.Canceled) || errors.Is(err, core.ErrOperationCancelled)
+	logger := slog.Default()
+	if len(attrs) > 0 {
+		logger = slog.New(logger.Handler().WithAttrs(attrs))
+	}
 	// A daemon handing off to its replacement says it did not admit the
 	// request, as a refusal does; any other 503 leaves the outcome unknown.
 	var answer *client.HttpApiError
 	switch {
 	case err == nil:
 	case cancelled && effect == jobSaves:
-		slog.Info("dashboard save was cancelled before it was confirmed", "operation", operation, "error", err.Error())
+		logger.Info("dashboard save was cancelled before it was confirmed", "operation", operation, "error", err.Error())
 	case cancelled:
-		slog.Debug("dashboard background operation cancelled", "operation", operation, "error", err.Error())
+		logger.Debug("dashboard background operation cancelled", "operation", operation, "error", err.Error())
 	case effect == jobReads:
-		slog.Warn("dashboard background operation failed", "operation", operation, "error", err.Error())
-	case effect == jobRepeatedAttempt:
-		slog.Debug("dashboard save is still not confirmed; retrying", "operation", operation, "error", err.Error())
+		logger.Warn("dashboard background operation failed", "operation", operation, "error", err.Error())
+	case effect == jobRepeatedRead:
+		logger.Debug("dashboard background operation failed again; retrying", "operation", operation, "error", err.Error())
+	case effect == jobRepeatedSave:
+		logger.Debug("dashboard save is still not confirmed; retrying", "operation", operation, "error", err.Error())
 	case effect == jobRetriedSave:
-		slog.Warn("dashboard save was not confirmed; retrying", "operation", operation, "error", err.Error())
+		logger.Warn("dashboard save was not confirmed; retrying", "operation", operation, "error", err.Error())
 	case client.IsConfirmedRefusal(err) || (errors.As(err, &answer) && answer.IsHandoff()):
-		slog.Debug("dashboard save was refused", "operation", operation, "error", err.Error())
+		logger.Debug("dashboard save was refused", "operation", operation, "error", err.Error())
 	default:
-		slog.Error("dashboard save was not confirmed", "operation", operation, "error", err.Error())
+		logger.Error("dashboard save was not confirmed", "operation", operation, "error", err.Error())
 	}
 }
 
@@ -138,12 +148,19 @@ func logJobFailure(operation string, effect jobEffect, err error) {
 // a panic in the job, which arrives here as a join error and becomes a
 // reported failure, so the screen never waits forever on work that died.
 func blockingResult[T any](operation string, effect jobEffect, value T, err, joinErr error) (T, error) {
+	value, err = jobResult(operation, value, err, joinErr)
+	logJobFailure(operation, effect, err)
+	return value, err
+}
+
+// jobResult is blockingResult without the log: the answer of a finished
+// job, or its failure, which a panic in it becomes.
+func jobResult[T any](operation string, value T, err, joinErr error) (T, error) {
 	var zero T
 	if joinErr != nil {
 		err = l10n.Errorf("%s task failed: %w", operation, joinErr)
 	}
 	if err != nil {
-		logJobFailure(operation, effect, err)
 		return zero, err
 	}
 	return value, nil
@@ -373,10 +390,8 @@ func spawnAsyncSave[T any](
 // awaitSaveAttempt runs one attempt of a save that its caller tries again
 // after a failure (retryAdmission), on the caller's goroutine and under ctx,
 // which the caller holds exit for. aborted is true when ctx ended first;
-// nothing is logged then. lastFailure is the failure of the attempt before
-// this one: a failure that repeats it is logged at DEBUG and any other at
-// WARN, so a retry that keeps failing the same way warns once (AGENTS.md,
-// Logging). Attempts run one after another, so lastFailure needs no lock.
+// nothing is logged then. A failure is logged by logAttemptFailure against
+// lastFailure, the failure of the attempt before this one.
 func awaitSaveAttempt[T any](
 	ctx context.Context,
 	label string,
@@ -389,15 +404,33 @@ func awaitSaveAttempt[T any](
 		return value, true, nil
 	}
 	value, err = saveResult(label, timeout, outcome)
-	if err != nil {
-		effect := jobRetriedSave
-		if err.Error() == *lastFailure {
-			effect = jobRepeatedAttempt
-		}
-		*lastFailure = err.Error()
-		logJobFailure(label, effect, err)
-	}
+	logAttemptFailure(label, jobRetriedSave, lastFailure, err)
 	return value, false, err
+}
+
+// logAttemptFailure logs err, the answer of one attempt of a job that its
+// caller tries again after a failure, for effect: jobReads for a read,
+// jobRetriedSave for a save. lastFailure is the failure of the attempt before
+// this one. A failure that repeats it is logged at DEBUG, since nothing has
+// changed since that one was logged, and any other for effect, so a retry
+// that keeps failing the same way warns once (AGENTS.md, Logging). A success
+// clears lastFailure, so the next failure warns again. The caller runs the
+// attempts one after another and keeps lastFailure with them, so it needs no
+// lock.
+func logAttemptFailure(label string, effect jobEffect, lastFailure *string, err error, attrs ...slog.Attr) {
+	if err == nil {
+		*lastFailure = ""
+		return
+	}
+	switch {
+	case err.Error() != *lastFailure:
+	case effect == jobReads:
+		effect = jobRepeatedRead
+	default:
+		effect = jobRepeatedSave
+	}
+	*lastFailure = err.Error()
+	logJobFailure(label, effect, err, attrs...)
 }
 
 // saveResult is the answer of a save that was not aborted: its own, or the
@@ -534,8 +567,26 @@ func spawnWorkspaceRefresh(
 // spawnBoundedRead runs a job that saves nothing, a read or a request the
 // daemon may repeat, bounded by timeout. No quit waits for it, and a failure
 // is logged once at WARN before answer gets it; a job that saves uses
-// spawnAsyncSave.
+// spawnAsyncSave, and a read that its caller tries again after a failure
+// uses spawnRetriedRead.
 func spawnBoundedRead[T any](
+	label string,
+	updates *async.Unbounded[dashboardIoUpdate],
+	timeout time.Duration,
+	work func(ctx context.Context) (T, error),
+	answer func(T, error) dashboardIoUpdate,
+) *dashboardTask {
+	return spawnRetriedRead(label, updates, timeout, work, func(value T, err error) dashboardIoUpdate {
+		logJobFailure(label, jobReads, err)
+		return answer(value, err)
+	})
+}
+
+// spawnRetriedRead is spawnBoundedRead for one attempt of a read that its
+// caller tries again after a failure. answer gets the failure unlogged: the
+// caller keeps the failure of the attempt before and logs it once, with
+// logAttemptFailure.
+func spawnRetriedRead[T any](
 	label string,
 	updates *async.Unbounded[dashboardIoUpdate],
 	timeout time.Duration,
@@ -554,9 +605,8 @@ func spawnBoundedRead[T any](
 		switch outcome.status {
 		case taskTimedOut:
 			err = l10n.Errorf("the daemon did not answer within %d seconds", int64(timeout/time.Second))
-			logJobFailure(label, jobReads, err)
 		default:
-			value, err = blockingResult(label, jobReads, outcome.value, outcome.err, outcome.joinErr)
+			value, err = jobResult(label, outcome.value, outcome.err, outcome.joinErr)
 		}
 		report(label, updates, answer(value, err))
 	})
