@@ -1965,13 +1965,20 @@ type parentRecoveryCopy struct {
 	fields   *core.SyncWorkerFields
 }
 
-// wakePrompt is the prompt the copy holds for a mailbox wake, or nil. A wake
-// requeued by a worker restart after the copy was taken is its restart
-// continuation, which carries the same prompt.
-func (r parentRecoveryCopy) wakePrompt(wake string) []json.RawMessage {
+// wakePrompt is the prompt the copy holds for the queued mailbox wake
+// queuedID, or nil. An entry of the copy matches when it carries the same
+// wake. A restart continuation sends the agent only the recovery note, so it
+// matches only an entry that was already a restart continuation, whose turn
+// the copy's native history holds; the continuation of a wake the copy still
+// held queued would ask the agent to continue a task it never received.
+func (r parentRecoveryCopy) wakePrompt(queuedID string) []json.RawMessage {
+	matches := func(savedID string) bool {
+		return core.CarriedCommand(savedID) == core.CarriedCommand(queuedID) &&
+			(!core.IsRestartContinuation(queuedID) || core.IsRestartContinuation(savedID))
+	}
 	if r.archived != nil {
 		for _, candidate := range r.archived.QueuedPrompts {
-			if len(candidate.Content) != 0 && core.CarriedCommand(candidate.CommandID) == wake {
+			if len(candidate.Content) != 0 && matches(candidate.CommandID) {
 				return slices.Clone(candidate.Content)
 			}
 		}
@@ -1979,7 +1986,7 @@ func (r parentRecoveryCopy) wakePrompt(wake string) []json.RawMessage {
 	if r.fields != nil {
 		prompts := r.fields.Mailbox.WakePrompts
 		for _, id := range slices.Sorted(maps.Keys(prompts)) {
-			if len(prompts[id]) != 0 && core.CarriedCommand(id) == wake {
+			if len(prompts[id]) != 0 && matches(id) {
 				return slices.Clone(prompts[id])
 			}
 		}
@@ -2018,7 +2025,7 @@ func currentParentProjection(sessionID string, recovery parentRecoveryCopy, queu
 			kept = append(kept, queued)
 			continue
 		}
-		if prompt := recovery.wakePrompt(core.CarriedCommand(queued.CommandID)); prompt != nil {
+		if prompt := recovery.wakePrompt(queued.CommandID); prompt != nil {
 			queued.Content = prompt
 			kept = append(kept, queued)
 			continue

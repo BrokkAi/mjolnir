@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -109,6 +110,65 @@ func TestMissingParentRepairPrefersTheProjectionSteeringHold(t *testing.T) {
 	requireNoError(t, err)
 	if resolved.UncertainSteering != nil {
 		t.Fatalf("the projected resolution left a hold: %#v", resolved.UncertainSteering)
+	}
+}
+
+// A restart continuation sends the agent only the recovery note, so a copy's
+// prompt restores it only when the copy already held a continuation of that
+// wake. Otherwise the copy's history never had the wake's task, and the wake
+// is reported lost. Both kinds of copy decide alike.
+func TestMissingParentRepairRestoresARestartedWakeOnlyFromARestartedCopy(t *testing.T) {
+	const child = "MJ_TEST_RESTARTED_WAKE_CHILD"
+	if !resumeOriginTestsInChild(t, child) {
+		return
+	}
+	installIsolatedWriter(t)
+	directory := t.TempDir()
+	sessionID := "0123456789abcdef0123456789abcdef"
+	session, _ := resumeOriginMissingNativeHistorySession(t, directory, sessionID)
+	requireNoError(t, store.SaveSession(&session))
+	wake := core.GeneratedPromptMailboxWake.CommandID("01234567")
+	first := core.RestartContinuationID(wake)
+	second := core.RestartContinuationID(first)
+	content := []json.RawMessage{json.RawMessage(`{"text":"wake","type":"text"}`)}
+	copies := []struct {
+		kind  string
+		holds func(savedID string) parentRecoveryCopy
+	}{
+		{"archive", func(savedID string) parentRecoveryCopy {
+			archived := resumeOriginClaudePriorSnapshot()
+			archived.QueuedPrompts = []core.CanonicalQueuedPrompt{{CommandID: savedID, Content: content, QueuedAtMs: 1}}
+			return parentRecoveryCopy{archived: &archived}
+		}},
+		{"mirror", func(savedID string) parentRecoveryCopy {
+			return parentRecoveryCopy{fields: &core.SyncWorkerFields{Mailbox: core.CheckpointMailboxRead{WakePrompts: map[string][]json.RawMessage{savedID: content}}}}
+		}},
+	}
+	for _, recoveryCopy := range copies {
+		for _, step := range []struct {
+			saved, queued string
+			restored      bool
+		}{
+			{saved: wake, queued: wake, restored: true},
+			{saved: wake, queued: first, restored: false},
+			{saved: first, queued: second, restored: true},
+		} {
+			projection := core.MaterializedSessionEmpty(sessionID)
+			projection.QueuedPrompts = []core.MaterializedQueuedPrompt{{CommandID: step.queued, QueuedAtMs: 1}}
+			requireNoError(t, store.SaveMaterializedSession(&projection))
+			recovered, lost, err := currentParentProjection(sessionID, recoveryCopy.holds(step.saved), checkpoint.QueueRestorePolicyRestore)
+			requireNoError(t, err)
+			wantQueue := []core.CanonicalQueuedPrompt{}
+			wantLost := []string{step.queued}
+			if step.restored {
+				wantQueue = []core.CanonicalQueuedPrompt{{CommandID: step.queued, Content: content, QueuedAtMs: 1}}
+				wantLost = nil
+			}
+			if !reflect.DeepEqual(recovered.QueuedPrompts, wantQueue) || !reflect.DeepEqual(lost, wantLost) {
+				t.Fatalf("%s copy holding %s, projection queuing %s: queue = %+v, lost = %q; want %+v, %q",
+					recoveryCopy.kind, step.saved, step.queued, recovered.QueuedPrompts, lost, wantQueue, wantLost)
+			}
+		}
 	}
 }
 
