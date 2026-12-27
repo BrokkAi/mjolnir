@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -430,7 +431,7 @@ func TestCriticalOperationsHoldShutdownUntilTheirGuardsDrop(t *testing.T) {
 
 func TestShutdownPersistenceBoundsASilentAcknowledgement(t *testing.T) {
 	deadline := time.Now().Add(20 * time.Millisecond)
-	var saved, silent error
+	var saved, silent *shutdownSaveFailure
 	var finished sync.WaitGroup
 	finished.Add(2)
 	go func() {
@@ -447,17 +448,60 @@ func TestShutdownPersistenceBoundsASilentAcknowledgement(t *testing.T) {
 	}()
 	finished.Wait()
 	if saved != nil {
-		t.Fatalf("the acknowledged save failed: %v", saved)
+		t.Fatalf("the acknowledged save failed: %s", saved.report)
 	}
 	if silent == nil {
 		t.Fatal("a silent save must time out")
 	}
-	message := silent.Error()
+	message := silent.report
 	if !strings.Contains(message, "last workspace") {
 		t.Fatalf("message %q does not name the save", message)
 	}
 	if !strings.Contains(message, "may still complete") {
 		t.Fatalf("message %q does not report uncertain durability", message)
+	}
+}
+
+// A refused final save reads on stderr in the daemon's words, while the log
+// keeps the HTTP status; a daemon failure that is not a refusal keeps it on
+// both.
+func TestShutdownSaveFailureKeepsHTTPStatusForTheLogOnly(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		answer *client.HttpApiError
+		stderr string
+		logged string
+	}{
+		{
+			name:   "refusal",
+			answer: &client.HttpApiError{Status: http.StatusConflict, Message: "workspace ws-1 no longer exists"},
+			stderr: "Could not save last workspace before exit: workspace ws-1 no longer exists\n",
+			logged: `error="HTTP 409 Conflict: workspace ws-1 no longer exists"`,
+		},
+		{
+			name:   "daemon failure",
+			answer: &client.HttpApiError{Status: http.StatusInternalServerError, Message: "database is locked"},
+			stderr: "Could not save last workspace before exit: HTTP 500 Internal Server Error: database is locked\n",
+			logged: `error="HTTP 500 Internal Server Error: database is locked"`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			logs := captureLogs(t)
+			failure := finishShutdownSave("last workspace", time.Now().Add(time.Minute), func(context.Context) error {
+				return test.answer
+			})
+			if failure == nil {
+				t.Fatal("a failed save must be reported")
+			}
+			var stderr strings.Builder
+			failure.tell(&stderr)
+			if stderr.String() != test.stderr {
+				t.Fatalf("stderr = %q, want %q", stderr.String(), test.stderr)
+			}
+			if logged := logs(); !strings.Contains(logged, test.logged) || !strings.Contains(logged, `save="last workspace"`) {
+				t.Fatalf("log = %q, want %s", logged, test.logged)
+			}
+		})
 	}
 }
 

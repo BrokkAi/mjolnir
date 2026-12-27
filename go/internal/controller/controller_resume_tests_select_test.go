@@ -142,6 +142,40 @@ func TestOriginlessCloneMirrorVerifiesAndRestoresOnItsSourceHost(t *testing.T) {
 	}
 }
 
+// The preflight asks Git about the retained checkout itself; a repository in
+// a parent directory is not the checkout (#3319).
+func TestRetainedCheckoutPreflightIgnoresTheRepositoryAroundIt(t *testing.T) {
+	outer := CommittedRepository(t)
+	nested := filepath.Join(outer, "nested checkout")
+	store.TestGit(outer, []string{"init", nested})
+	linked := filepath.Join(outer, "linked worktree")
+	store.TestGit(outer, []string{"worktree", "add", "--detach", linked})
+	plain := filepath.Join(outer, "plain directory")
+	requireNoError(t, os.Mkdir(plain, 0o777))
+	broken := filepath.Join(outer, "broken gitfile")
+	requireNoError(t, os.Mkdir(broken, 0o777))
+	requireNoError(t, os.WriteFile(filepath.Join(broken, ".git"), []byte("gitdir: "+filepath.Join(outer, "missing")+"\n"), 0o666))
+	check := func(checkout string) error {
+		owner := &struct {
+			V0 core.ManagedWorktreeTarget
+			V1 string
+		}{core.ManagedWorktreeTargetLocal{}, checkout}
+		origin := snapshotOriginRetained{checkout: checkout, owner: owner, ownerName: "local"}
+		return validateSnapshotOrigin(origin, nil, nil, core.ManagedWorktreeTargetLocal{}, core.ProcessExecutor{})
+	}
+	for _, checkout := range []string{nested, linked} {
+		if err := check(checkout); err != nil {
+			t.Errorf("retained checkout %s was refused: %v", checkout, err)
+		}
+	}
+	for _, checkout := range []string{plain, broken, filepath.Join(outer, "removed")} {
+		err := check(checkout)
+		if _, refused := core.RefusalOf(err); err == nil || refused || !strings.Contains(err.Error(), "check retained checkout") {
+			t.Errorf("retained checkout %s answered %v", checkout, err)
+		}
+	}
+}
+
 func publishTestGeneration(t *testing.T, sessionID string, generation int64, buildDir string, manifest string) {
 	t.Helper()
 	_, err := store.PublishTestGeneration(sessionID, generation, 0, buildDir, manifest, false)

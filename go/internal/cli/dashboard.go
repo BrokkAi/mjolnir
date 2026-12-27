@@ -25,6 +25,9 @@ package cli
 import (
 	"cmp"
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -327,6 +330,25 @@ func recordAttachmentTeardown(dashboardDropFinishedAt time.Time, attachmentShutd
 	}
 }
 
+// shutdownSaveFailure is a final save that was not confirmed.
+type shutdownSaveFailure struct {
+	label string
+	// err is for the log: what the save returned, HTTP status included.
+	err error
+	// report is for the person: a refusal in the daemon's words.
+	report string
+}
+
+// errShutdownSaveUnacknowledged is the logged cause of a save whose
+// acknowledgement did not arrive before the deadline.
+var errShutdownSaveUnacknowledged = errors.New("the daemon did not acknowledge the save before exit") //l10n:ignore logged only; the person reads the report
+
+// tell logs the failure and reports it on stderr.
+func (f *shutdownSaveFailure) tell(stderr io.Writer) {
+	slog.Warn("dashboard final persistence was not confirmed", "save", f.label, "error", f.err)
+	_, _ = fmt.Fprintln(stderr, core.VisibleReport(f.report))
+}
+
 // finishShutdownSave bounds acknowledgements, not the daemon's accepted
 // mutation. A timeout must report uncertain durability and must not replay
 // the mutation.
@@ -335,7 +357,7 @@ func recordAttachmentTeardown(dashboardDropFinishedAt time.Time, attachmentShutd
 // save's context is cancelled only once the timeout has been decided, so a
 // save that returns the context's error cannot pass for an acknowledgement
 // failure; the save is told to stop, and its result is ignored.
-func finishShutdownSave(label string, deadline time.Time, save func(ctx context.Context) error) error {
+func finishShutdownSave(label string, deadline time.Time, save func(ctx context.Context) error) *shutdownSaveFailure {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -351,11 +373,19 @@ func finishShutdownSave(label string, deadline time.Time, save func(ctx context.
 		select {
 		case result = <-done:
 		default:
-			return l10n.Errorf("The daemon did not acknowledge %s before exit; the save may still complete", label)
+			return &shutdownSaveFailure{
+				label:  label,
+				err:    errShutdownSaveUnacknowledged,
+				report: l10n.F("The daemon did not acknowledge %s before exit; the save may still complete", label),
+			}
 		}
 	}
 	if result != nil {
-		return l10n.Errorf("Could not save %s before exit: %w", label, result)
+		return &shutdownSaveFailure{
+			label:  label,
+			err:    result,
+			report: l10n.F("Could not save %s before exit: %s", label, client.FailureText(result)),
+		}
 	}
 	return nil
 }
