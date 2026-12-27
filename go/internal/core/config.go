@@ -2794,8 +2794,12 @@ type SessionSite struct {
 // profile's.
 func (c Config) SessionSites(harness HarnessKind) []SessionSite {
 	sites := []SessionSite{}
+	// A new session withholds GitHub credentials at least when the
+	// configuration does.
+	withholds := c.Github.WithholdsCredentials(false)
 	for id, target := range c.SessionTargets(harness) {
 		site := TemplateSite(target)
+		site.NoGithubCredentials = withholds
 		index := slices.IndexFunc(sites, func(known SessionSite) bool { return known.Same(site) })
 		if index < 0 {
 			sites = append(sites, SessionSite{LaunchSite: site})
@@ -2804,7 +2808,7 @@ func (c Config) SessionSites(harness HarnessKind) []SessionSite {
 		sites[index].TargetIDs = append(sites[index].TargetIDs, id)
 	}
 	if len(sites) == 0 {
-		return []SessionSite{{LaunchSite: ProfileOnlySite(ThisMachineOS())}}
+		return []SessionSite{{LaunchSite: LaunchSite{OS: ThisMachineOS(), NoGithubCredentials: withholds}}}
 	}
 	here := ThisMachineOS()
 	slices.SortStableFunc(sites, func(a, b SessionSite) int {

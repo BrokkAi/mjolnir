@@ -1620,6 +1620,58 @@ func TestALaunchRefusesACodexProfileWithoutItsLogin(t *testing.T) {
 	}
 }
 
+// The worker removes the GitHub Enterprise token variables only from a session
+// that withholds GitHub credentials, so a custom provider whose env_key is one
+// of them, supplied by the target, is refused for that session's provisioning
+// and for a reviewer launched from it, and accepted for any other (#3378).
+func TestProvisioningAndReviewerLaunchApplyTheSessionsGithubCredentialPolicyToTheProfilesKey(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	t.Setenv("MJ_CONFIG_DIR", t.TempDir())
+	for _, name := range core.GithubAuthenticationEnvironment {
+		t.Setenv(name, "")
+	}
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("model_provider = 'proxy'\n[model_providers.proxy]\nname = 'Proxy'\nbase_url = 'https://example.com/v1'\nwire_api = 'responses'\nenv_key = 'GH_ENTERPRISE_TOKEN'\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile := core.NewHarnessProfile(core.HarnessKindCodex, home)
+	box := core.TargetTemplateLocalPodman{ContainerTemplate: core.ContainerTemplate{
+		Image: "example.test/dev:1", Environment: core.EnvironmentFromMap(map[string]string{"GH_ENTERPRISE_TOKEN": "ghes_secret"})}}
+	// A reviewer registers as a child, which also withholds credentials when
+	// the configuration does; provisioning reads the session's own record.
+	for _, tc := range []struct {
+		name                                       string
+		noGithubCredentials, configWithholds       bool
+		provisioningRefused, reviewerLaunchRefused bool
+	}{
+		{"session with credentials", false, false, false, false},
+		{"session without credentials", true, false, true, true},
+		{"configuration withholds", false, true, false, true},
+	} {
+		c := Controller{Config: core.DefaultConfig(), State: core.NewStateState()}
+		c.Config.Github.SessionCredentials = !tc.configWithholds
+		c.Config.Targets = map[string]core.TargetTemplate{"box": box}
+		c.Config.Profiles = map[string]core.HarnessProfile{"codex": profile}
+		session := &core.SessionRecord{ID: "test", TargetTemplateID: "box", LastProfile: "codex", HarnessKind: core.HarnessKindCodex, NoGithubCredentials: tc.noGithubCredentials}
+		c.State.Sessions.Insert(session.ID, *session)
+		refusedForKey := func(err error) bool {
+			return err != nil && strings.Contains(strings.Join(core.ErrorChain(err), " "), "withholds GitHub credentials")
+		}
+		// Later steps need an engine this test does not have; only the
+		// profile's key is in question.
+		_, err := c.prepareProvisioningPlan(session.ID, session, nil, core.FixedGithubToken(nil))
+		if got := refusedForKey(err); got != tc.provisioningRefused {
+			t.Errorf("%s: provisioning refused for the key = %v: %v", tc.name, got, err)
+		}
+		runtime := core.TargetRuntimeSettingsFromTemplate(box)
+		c.State.Sessions.GetMut(session.ID).TargetRuntime = &runtime
+		_, err = c.ReviewerLaunchConfig(session.ID, "codex", 1, nil)
+		if got := refusedForKey(err); got != tc.reviewerLaunchRefused {
+			t.Errorf("%s: reviewer launch refused for the key = %v: %v", tc.name, got, err)
+		}
+	}
+}
+
 // Claude Code uses a cloud provider the environment selects ahead of any
 // login, and the session's host decides which spelling of the switch counts.
 func TestACloudClaudeLaunchFailureNamesTheProvidersCredentials(t *testing.T) {
