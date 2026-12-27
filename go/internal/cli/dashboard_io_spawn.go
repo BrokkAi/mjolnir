@@ -327,36 +327,11 @@ func spawnAsyncJob[T any](
 		default:
 			value, err = outcome.value, outcome.err
 		}
-		if err != nil && !isConfirmedRefusal(err) {
+		if err != nil && !client.IsConfirmedRefusal(err) {
 			slog.Error("dashboard save was not confirmed", "operation", label, "error", err.Error())
 		}
 		report(label, updates, toUpdate(value, err))
 	})
-}
-
-// HTTP clients retain the typed response status; in-process refusals retain
-// core.Refusal. Neither is an unconfirmed save.
-func isConfirmedRefusal(err error) bool {
-	_, refused := refusalText(err)
-	return refused
-}
-
-// refusalText is the sentence of the refusal err carries, written for the
-// person who asked: the daemon's answer without its HTTP status, already in
-// the client's language, or an in-process refusal in this process's language.
-// refused is false for any other failure, which the caller reports as its own.
-func refusalText(err error) (text string, refused bool) {
-	if refusal, ok := core.RefusalOf(err); ok {
-		return refusal.MessageIn(l10n.Current()), true
-	}
-	var response *client.HttpApiError
-	if errors.As(err, &response) && (response.Status >= http.StatusBadRequest && response.Status < http.StatusInternalServerError) && (response.Code == nil || *response.Code != client.DeliveryUnconfirmedCode) {
-		if strings.TrimSpace(response.Message) == "" {
-			return response.Error(), true
-		}
-		return response.Message, true
-	}
-	return "", false
 }
 
 func spawnCriticalAsync[T any](
@@ -1551,7 +1526,7 @@ func logRefreshFailure(err error) {
 	switch {
 	case !daemonAnswered(err):
 		slog.Debug("no daemon answered a refresh request", "error", err.Error())
-	case !isConfirmedRefusal(err):
+	case !client.IsConfirmedRefusal(err):
 		slog.Error("the daemon refused a refresh request", "error", err.Error())
 	}
 }

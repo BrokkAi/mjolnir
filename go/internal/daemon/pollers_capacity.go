@@ -86,16 +86,17 @@ type capacityProbeState struct {
 	// freeSpace are the free-space probes that are failing, by host and
 	// connection. A host's storage is measured apart from its CPU and
 	// memory, so it can fail while they still publish, and each connection
-	// to a host measures its own paths, so one can fail while another
-	// answers.
+	// to a host is its own probe, so one can fail and back off while
+	// another answers.
 	freeSpace map[freeSpaceSource]*freeSpaceOutage
 }
 
 // freeSpaceSource is one free-space probe of a host: the target ID and the
-// connection it runs through (core.StorageSourceOf), empty for this machine.
+// connection it runs through (core.CommandSpec.StorageConnection), empty for
+// this machine.
 type freeSpaceSource struct {
-	targetID string
-	source   string
+	targetID   string
+	connection string
 }
 
 // freeSpaceOutage is one free-space probe's run of failures. It ends when it
@@ -170,7 +171,7 @@ func (s *capacityProbeState) admitRound(target *core.DeploymentCapacityTarget) (
 	storageDue = target.StorageProbes
 	if target.Kind == core.DeploymentCapacityKindHost {
 		storageDue = slices.DeleteFunc(slices.Clone(target.StorageProbes), func(probe core.CommandSpec) bool {
-			waiting := s.freeSpace[freeSpaceSource{targetID: target.ID, source: core.StorageSourceOf(&probe)}]
+			waiting := s.freeSpace[freeSpaceSource{targetID: target.ID, connection: probe.StorageConnection()}]
 			switch {
 			case waiting == nil:
 				return false
@@ -298,7 +299,7 @@ func (s *capacityProbeState) settleFreeSpace(target *core.DeploymentCapacityTarg
 	}
 	key, connection := freeSpaceSource{targetID: target.ID}, []any{}
 	if probe != nil {
-		key.source = core.StorageSourceOf(probe)
+		key.connection = probe.StorageConnection()
 		if probe.SSHDestination != nil {
 			// Which connection, without its arguments.
 			connection = []any{"ssh_destination", *probe.SSHDestination}
@@ -410,8 +411,8 @@ func (s *capacityProbeState) reconcile(targets []core.DeploymentCapacityTarget, 
 	}
 	for key := range s.freeSpace {
 		index := slices.IndexFunc(targets, func(target core.DeploymentCapacityTarget) bool { return target.ID == key.targetID })
-		if index < 0 || key.source != "" && !slices.ContainsFunc(targets[index].StorageProbes, func(probe core.CommandSpec) bool {
-			return core.StorageSourceOf(&probe) == key.source
+		if index < 0 || key.connection != "" && !slices.ContainsFunc(targets[index].StorageProbes, func(probe core.CommandSpec) bool {
+			return probe.StorageConnection() == key.connection
 		}) {
 			delete(s.freeSpace, key)
 		}
@@ -844,16 +845,16 @@ type capacityProbeOutcome struct {
 }
 
 // answered are the machines of target whose storage the probe measured. An
-// SSH host is measured only when every connection's free-space probe
-// answered: one that sat out its wait or failed has paths no other measures.
+// SSH host is measured only when every connection's free-space probe answered:
+// one that sat out its wait or failed has paths no other measures.
 func (o *capacityProbeOutcome) answered(target *core.DeploymentCapacityTarget) map[string]struct{} {
-	hosts, sources := map[string]struct{}{}, map[string]struct{}{}
+	hosts, connections := map[string]struct{}{}, map[string]struct{}{}
 	for _, sample := range o.storage {
-		hosts[sample.Host], sources[sample.Source] = struct{}{}, struct{}{}
+		hosts[sample.Host], connections[sample.Connection] = struct{}{}, struct{}{}
 	}
 	if target.Kind == core.DeploymentCapacityKindHost {
 		for index := range target.StorageProbes {
-			if _, ok := sources[core.StorageSourceOf(&target.StorageProbes[index])]; !ok {
+			if _, ok := connections[target.StorageProbes[index].StorageConnection()]; !ok {
 				return map[string]struct{}{}
 			}
 		}
@@ -1015,6 +1016,10 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 					return probed{err: err}
 				}
 				usage, err := targets.ParseAWSAllocatedCapacity(output.Stdout, probeStorageHost(&command))
+				// The instance's connection, as its sessions' locators name it.
+				for sample := range usage.Storage {
+					usage.Storage[sample].Connection = command.StorageConnection()
+				}
 				return probed{usage: usage, err: err}
 			})
 		}
@@ -1086,7 +1091,7 @@ func collectHostStorage(ctx context.Context, target *core.DeploymentCapacityTarg
 			}
 			samples := targets.StorageSamples(output.Stdout, probeStorageHost(&command))
 			for sample := range samples {
-				samples[sample].Source = core.StorageSourceOf(&command)
+				samples[sample].Connection = command.StorageConnection()
 			}
 			return storageAnswer{answered: true, samples: samples}
 		})
@@ -1186,24 +1191,36 @@ func localEC2InstanceType() (string, bool) {
 	return text, text != ""
 }
 
-// recordStorage gives the storage owner what update's probe measured. An SSH
-// host's connections each keep their own reading
-// (targets.RecordSourceSamples): one that did not answer keeps what it
-// measured before, and one that left the host is dropped even when no other
-// answered. This machine's and a fleet's samples are each machine's whole
-// reading.
+// recordStorage gives the storage owner what update's probe measured: each
+// sample replaces the reading of exactly its (host, connection). Which entries
+// exist is the published probe plan's to say (storagePlanOf), so a probe that
+// did not answer keeps what it measured before.
 func recordStorage(update *capacityPollUpdate) {
-	target := &update.target
-	if target.Kind != core.DeploymentCapacityKindHost || target.Local || len(target.StorageProbes) == 0 {
-		targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
-		return
+	targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
+}
+
+// storagePlanOf is the board entries targets' probes measure, one plan entry
+// for each capacity entry, named the way the probes name their own samples. A
+// capacity entry whose probes are not all known (an SSH host with none, or a
+// plan that failed) is not Known: the board keeps the keys it had. An AWS
+// fleet with no live instances and no ProbeError is Known and empty, so its
+// terminated instances' readings and holds leave the board.
+func storagePlanOf(plan []core.DeploymentCapacityTarget) []targets.StoragePlanEntry {
+	entries := make([]targets.StoragePlanEntry, 0, len(plan))
+	for index := range plan {
+		target := &plan[index]
+		keys := []targets.StorageKey{}
+		if target.Local {
+			keys = append(keys, targets.StorageKey{Host: core.LocalStorageHost})
+		}
+		for _, probe := range slices.Concat(target.Probes, target.StorageProbes) {
+			if probe.SSHDestination != nil {
+				keys = append(keys, targets.StorageKey{Host: probeStorageHost(&probe), Connection: probe.StorageConnection()})
+			}
+		}
+		entries = append(entries, targets.StoragePlanEntry{ID: target.ID, Keys: keys, Known: target.ProbeError == nil && (len(keys) != 0 || target.Kind == core.DeploymentCapacityKindAwsFleet)})
 	}
-	sources := make([]string, 0, len(target.StorageProbes))
-	for index := range target.StorageProbes {
-		sources = append(sources, core.StorageSourceOf(&target.StorageProbes[index]))
-	}
-	// Every connection reaches the same host.
-	targets.RecordSourceSamples(probeStorageHost(&target.StorageProbes[0]), sources, update.Storage, update.StorageSampledAtEpochSeconds)
+	return entries
 }
 
 // The storage owner's name for the machine a probe ran on.

@@ -1068,7 +1068,8 @@ func restoreOriginDeltaRepository(
 		}
 		path = topLevel
 	}
-	restored, err := RestoreWorkspaceSnapshot(git, snapshot, path)
+	session := archive.Manifest.Session.ID
+	restored, err := restoreWorkspaceSnapshotForSession(git, snapshot, path, path, &session)
 	if err != nil {
 		return nil, inRepository(err)
 	}

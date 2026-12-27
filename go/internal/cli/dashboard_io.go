@@ -1243,7 +1243,7 @@ func (c *dashboardContext) applyStoredMetadataRead(read storedMetadataRead) {
 // not answer Ready: the daemon's refusal as it wrote it, which tells the
 // person what to change, or a check that failed.
 func failResumeRepositoryPreflight(c *dashboardContext, err error) {
-	if refusal, refused := refusalText(err); refused {
+	if refusal, refused := client.RefusalText(err); refused {
 		c.dashboard.FailResumePreflight(refusal)
 		return
 	}
@@ -1507,12 +1507,14 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 			return
 		}
 		if update.err != nil {
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, update.err)
+			failure := tui.PrerequisiteFailure(update.err)
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, &failure)
 			return
 		}
 		switch outcome := update.outcome.(type) {
 		case remotePreflightOutcomeRepair:
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, l10n.Errorf("Git tracking needs repair"))
+			failure := tui.PrerequisiteFailure(l10n.Errorf("Git tracking needs repair"))
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, &failure)
 			if create, ok := update.launch.(tui.DashboardActionCreateSession); ok {
 				c.dashboard.ShowRemoteRepairConfirmation(
 					create.BundleID,
@@ -1536,7 +1538,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.ClearNotice(update.notice)
 		if update.err != nil {
 			if update.generation != nil {
-				c.dashboard.ApplyRemoteSessionPreflight(*update.generation, nil, update.err)
+				failure := tui.PrerequisiteFailure(update.err)
+				c.dashboard.ApplyRemoteSessionPreflight(*update.generation, nil, &failure)
 			}
 			c.dashboard.ShowRemoteRepairFailure(update.err.Error(), update.retry)
 			return
@@ -2053,7 +2056,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 	case dashboardIoUpdateSuspendPreflight:
 		if update.err != nil {
 			if c.dashboard.DismissSuspendPreflight(update.sessionID, update.requestID) {
-				if refusal, refused := refusalText(update.err); refused {
+				if refusal, refused := client.RefusalText(update.err); refused {
 					c.dashboard.SetFailureNotice(refusal)
 				} else {
 					c.dashboard.SetFailureNotice(l10n.F(
@@ -2142,8 +2145,11 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		switch {
 		case update.err != nil:
-			failure := l10n.F("Could not check attached directories: %s", update.err.Error())
-			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, errors.New(failure))
+			failure, refused := client.RefusalText(update.err)
+			if !refused {
+				failure = l10n.F("Could not check attached directories: %s", update.err.Error())
+			}
+			c.dashboard.ApplyRemoteSessionPreflight(update.generation, nil, &failure)
 			c.dashboard.FailResumePreflight(failure)
 		case update.failure != nil:
 			c.dashboard.ApplySessionMountPreflightFailure(update.failure.First, update.failure.Second)
@@ -2178,7 +2184,7 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		if update.err != nil {
 			if update.submittedRepositoryID != nil {
-				failure, refused := refusalText(update.err)
+				failure, refused := client.RefusalText(update.err)
 				if !refused {
 					failure = update.err.Error()
 				}

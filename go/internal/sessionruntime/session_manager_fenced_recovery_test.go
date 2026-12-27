@@ -95,7 +95,7 @@ func TestRecoveryFencedPendingAndAccepted(t *testing.T) {
 			}
 			if tc.full {
 				paths := plan.Storage
-				targets.ObserveNoSpaceOn(paths.Host, paths.All(), "No space left on device", uint64(time.Now().Unix()-60))
+				targets.ObserveNoSpaceOn(paths.Host, "", paths.All(), "No space left on device", uint64(time.Now().Unix()-60))
 				defer targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample(paths.Host, 40<<30, 40<<30)}, uint64(time.Now().Unix())+1)
 			}
 			intent := store.WorkerRestartIntent{OperationID: "worker-owner-original", Target: session.Target}
