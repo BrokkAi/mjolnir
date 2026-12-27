@@ -3,7 +3,6 @@
 package daemon
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -245,7 +244,7 @@ func deadline(resetAtMs *int64, nowMs int64, usedCache bool) (*int64, *int64, st
 // records which reply last drew while the turn ran, and that reply is read
 // when it began in the turn and was not written after it ended. Otherwise,
 // or when the worker does not know (an older worker, an unnamed reply), the
-// newest reply to begin in the turn is read. When it knows no reply drew, no
+// newest reply to begin in the turn is read, blank or not, as before #3205. When it knows no reply drew, no
 // reply is read.
 func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
 	turn, found := continuationEndedTurn(snapshot)
@@ -261,7 +260,7 @@ func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
 	if named != "" || !known {
 		// Read every item: an item upserted after it left the trimmed window
 		// is appended out of position order.
-		newest, newestText, drewLast := uint64(0), "", ""
+		haveNewest, newest, newestText, drewLast := false, uint64(0), "", ""
 		for _, item := range snapshot.Materialized.Transcript {
 			if item.Position < start || item.Position >= turn.CompletedOrdinal {
 				continue
@@ -271,18 +270,18 @@ func message(snapshot *core.ManagedSessionSnapshot) (string, bool) {
 				continue
 			}
 			text := core.MaterializedChunksText(agent.Chunks)
-			if core.VisibleTextBlank(text) {
-				continue
-			}
 			// Its text after the turn ended cannot be told apart.
-			if item.StableID == named && item.Seq() < turn.CompletedOrdinal {
+			if item.StableID == named && item.Seq() < turn.CompletedOrdinal && !core.VisibleTextBlank(text) {
 				drewLast = text
 			}
-			if newestText == "" || item.Position > newest {
-				newest, newestText = item.Position, text
+			if !haveNewest || item.Position > newest {
+				haveNewest, newest, newestText = true, item.Position, text
 			}
 		}
-		reply = cmp.Or(drewLast, newestText)
+		reply = newestText
+		if drewLast != "" {
+			reply = drewLast
+		}
 	}
 	text := reply
 	if turn.Diagnostic != nil {

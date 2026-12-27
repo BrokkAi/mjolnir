@@ -164,9 +164,14 @@ func TestQuotaResetIsReadFromTheReplyThatDrewLast(t *testing.T) {
 		{name: "the reply that began last draws nothing", chunks: []orderChunk{
 			{"a", "Usage limit reached. Resets in 40s", 3, false}, {"b", "\n\x1b[0m", 5, false},
 		}},
-		{name: "the reply that began last draws nothing, from an older worker", chunks: []orderChunk{
-			{"a", "Usage limit reached. Resets in 40s", 3, false}, {"b", "\n\x1b[0m", 5, false},
-		}, older: true},
+		{name: "the reply that drew last is written after the turn ends, before a blank reply", chunks: []orderChunk{
+			{"a", "Usage limit reached.", 3, false}, {"b", "   ", 5, false},
+			{"a", "\nResets in 10s", 10, true},
+		}, diagnostic: "Resets in 40s"},
+		{name: "an older worker reads the newest reply to begin in the turn, wherever it sits", chunks: []orderChunk{
+			{"a", "Working.", 3, false}, {"b", "Usage limit reached. Resets in 40s", 4, false},
+			{"a", "\nResets in 10s", 6, false},
+		}, older: true, pull: true},
 		{name: "a reply begun before the prompt resumes after leaving the window", chunks: []orderChunk{
 			{"p", "Usage limit reached. Resets in 10s", 1, false}, {"b", "Usage limit reached. Resets in 40s", 3, false},
 			{"p", "\nStill going.", 6, false},
