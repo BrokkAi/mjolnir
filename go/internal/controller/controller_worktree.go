@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -1335,8 +1336,7 @@ func applyRawToWorkspace(record *core.SessionRecord, conversion *rawToWorkspaceC
 		project = &copied
 		record.Project = project
 	}
-	if !project.Bundle.SameRepositoryDefinition(conversion.project.Bundle) ||
-		!projectIdentitiesEqual(project.Identities, conversion.project.Identities) {
+	if !sameAcceptedProject(project, &conversion.project) {
 		return errors.New("the accepted project changed while preparing the checkout transition")
 	}
 	// Copy on write: the snapshot may be shared with the conversion.
@@ -1359,17 +1359,11 @@ func optionalStringsEqual(a *string, b *string) bool {
 	return *a == *b
 }
 
-func projectIdentitiesEqual(a map[string]core.RepositoryIdentity, b map[string]core.RepositoryIdentity) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for id, identity := range a {
-		other, ok := b[id]
-		if !ok || identity != other {
-			return false
-		}
-	}
-	return true
+// sameAcceptedProject reports whether two snapshots describe the same
+// accepted project: the same repository definition, each repository
+// resolved to the same identity. Sources and sizing may differ.
+func sameAcceptedProject(a, b *core.ProjectBundleSnapshot) bool {
+	return a.Bundle.SameRepositoryDefinition(b.Bundle) && maps.Equal(a.Identities, b.Identities)
 }
 
 // A resume that changes how a session is represented, resolved before the

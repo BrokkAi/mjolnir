@@ -776,13 +776,12 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	}
 	var record core.SessionRecord
 	var newlyAdopted bool
-	// configuredBundle is the config entry a new record's project was
-	// built from when the catalog had no row for it; nil when the project
-	// came from the catalog.
+	// lookupBundleID is the ID a new record's project was looked up by (an
+	// alias or the canonical ID); empty for a tracked record.
+	// configuredBundle is the config entry the project was built from when
+	// the catalog had no row for it; nil when it came from the catalog.
+	var lookupBundleID string
 	var configuredBundle *core.ProjectBundle
-	// catalogedBundleID is the ID a new record's project was looked up by
-	// in the catalog (an alias or the canonical ID); empty otherwise.
-	var catalogedBundleID string
 	if existing, tracked := c.State.Sessions.Get(sessionID); tracked {
 		// Adoption records its session before projection attachment, so a
 		// failed attachment leaves a tracked session that never connected. That
@@ -858,13 +857,13 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		if !ok {
 			return core.RefusalPreconditionf("unknown profile %q", profileID)
 		}
+		lookupBundleID = bundleID
 		canonical, saved, found, err := store.SavedProject(bundleID)
 		if err != nil {
 			return err
 		}
 		var project core.ProjectBundleSnapshot
 		if found {
-			catalogedBundleID = bundleID
 			bundleID, project = canonical, saved
 		} else {
 			bundle, ok := c.Config.Bundles[bundleID]
@@ -1134,29 +1133,10 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		}
 		// RemoveBundle hides the project's catalog row and reads the
 		// sessions under this lock, so the adopted session is either refused
-		// here or seen by a later removal. SavedProject also finds a hidden
-		// row, so finding the project there is not enough.
-		var saved bool
-		if configuredBundle != nil {
-			current, ok := locked.config.Bundles[record.BundleID]
-			saved = ok && current.SameRepositoryDefinition(*configuredBundle)
-		} else {
-			hidden, err := store.CatalogProjectHidden(record.BundleID)
-			if err != nil {
-				return err
-			}
-			saved = !hidden
-			if saved && catalogedBundleID != "" {
-				// A project removed and saved again under the same ID for
-				// another repository moves the old row to a hidden history
-				// ID and shows the new one under this ID, so the lookup must
-				// still find the project as it was read.
-				canonical, current, found, err := store.SavedProject(catalogedBundleID)
-				if err != nil {
-					return err
-				}
-				saved = found && canonical == record.BundleID && record.Project != nil && current.Bundle.SameRepositoryDefinition(record.Project.Bundle)
-			}
+		// here or seen by a later removal.
+		saved, err := adoptedProjectStillSaved(&locked.config, lookupBundleID, configuredBundle, &record)
+		if err != nil {
+			return err
 		}
 		if !saved {
 			return core.RefusalPreconditionf("project %q changed or is no longer saved; worker continues running; retry recover adopt with --bundle selecting a saved project", record.BundleID)
@@ -1205,6 +1185,32 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		return l10n.NewError("worker adopted; reattaching failed: %s", err)
 	}
 	return nil
+}
+
+// adoptedProjectStillSaved decides, under the config lock, whether a new
+// adoption's project is still the one it was resolved as. The catalog is
+// read once: a row must be visible, map to the same canonical project and
+// describe the same accepted project (sameAcceptedProject). A removal and a
+// save of another repository under the same ID retires the old row and shows
+// the new one under the ID, so visibility alone is not enough. Without a row,
+// the project must still come from the same config entry. A tracked record
+// whose row vanished has no lookup to repeat and is refused.
+func adoptedProjectStillSaved(config *core.Config, lookupBundleID string, configuredBundle *core.ProjectBundle, record *core.SessionRecord) (bool, error) {
+	if lookupBundleID == "" || record.Project == nil {
+		return false, nil
+	}
+	canonical, current, hidden, found, err := store.CatalogProject(lookupBundleID)
+	if err != nil {
+		return false, err
+	}
+	if found {
+		return !hidden && canonical == record.BundleID && sameAcceptedProject(&current, record.Project), nil
+	}
+	if configuredBundle == nil {
+		return false, nil
+	}
+	entry, ok := config.Bundles[lookupBundleID]
+	return ok && entry.SameRepositoryDefinition(*configuredBundle), nil
 }
 
 // adoptionInstallHolders is what an accepted adoption write carries until the

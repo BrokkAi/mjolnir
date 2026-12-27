@@ -2976,6 +2976,14 @@ func projectAdoption(t *testing.T, config core.Config) func() error {
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	c := Controller{Config: config, State: core.NewStateState()}
 	host := bareMarkerHost(map[string]string{id: bareMarker(id, "box", identity.String(), "/srv/"+id)}, nil)
+	// Config-only projects resolve their local checkout through this executor.
+	markerCommand := host.execute
+	host.execute = func(command *core.CommandSpec) (core.CommandOutput, error) {
+		if command.Program == "git" {
+			return projectCatalogExecutor().Execute(command)
+		}
+		return markerCommand(command)
+	}
 	return func() error { return c.adoptOrphanWorker(context.Background(), id, "box", nil, nil, false, host) }
 }
 
@@ -3086,5 +3094,50 @@ func TestAdoptionAcceptsAVisibleCatalogOnlyProject(t *testing.T) {
 	requireNoError(t, err)
 	if session, ok := durable.Sessions.Get(core.LatchRelaySession); !ok || session.BundleID != "project" {
 		t.Fatal("adoption did not record the catalog project")
+	}
+}
+
+func TestAdoptionRefusesAProjectSavedAgainFromAMovedCheckoutBeforeInstall(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cataloged bool
+	}{{"cataloged", true}, {"config_only", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !isolatedScan(t) {
+				return
+			}
+			t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+			dir := t.TempDir()
+			convGit(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "init")
+			convGit(t, dir, "remote", "add", "origin", "https://github.com/owner/a.git")
+			config := registrationConfig()
+			bundle := config.Bundles["project"]
+			bundle.Repositories[0].Github = nil
+			bundle.Repositories[0].Local = &dir
+			adopt := projectAdoption(t, config)
+			if tc.cataloged {
+				saveProject(t, "project", bundle)
+			}
+			before, err := mjimport.Snapshot(&bundle, projectCatalogExecutor(), false)
+			requireNoError(t, err)
+			result := adoptPausedBeforeInstall(t, adopt, func() {
+				_, err := RemoveBundle("project")
+				requireNoError(t, err)
+				convGit(t, dir, "remote", "set-url", "origin", "https://github.com/owner/b.git")
+				saveProject(t, "project", bundle)
+				after, shown := catalogShows(t, "project")
+				if !shown || !before.Bundle.SameRepositoryDefinition(after.Bundle) {
+					t.Fatal("expected the same checkout under the reused ID")
+				}
+				oldKey, err := before.Key()
+				requireNoError(t, err)
+				newKey, err := after.Key()
+				requireNoError(t, err)
+				if oldKey == newKey {
+					t.Fatal("changing origin did not change the project key")
+				}
+			})
+			requireProjectAdoptionRefused(t, result)
+		})
 	}
 }
