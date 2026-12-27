@@ -328,6 +328,11 @@ type MaterializedSessionMutation struct {
 	CompletedCommands []MaterializedCompletedCommand
 	ProviderCost      *ProviderCost
 	APIEvents         []ApiEventData
+	// Steering is the steering transition the event carries
+	// (SteeringEventOf); nil when it carries none. A projection page folds it
+	// whenever it applies the mutation, so the projected steering state
+	// cannot fall behind the event frontier.
+	Steering SteeringEvent
 }
 
 // ClientSessionState is one viewer's stored state for one session.
