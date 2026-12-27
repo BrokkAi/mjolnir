@@ -1145,7 +1145,7 @@ func TestAPlainLocalDirectoryCannotConvertIntoABundleWorkspace(t *testing.T) {
 
 			checkout := session.RecordCheckout()
 			_, err = planRawToWorkspaceForSession(&session, checkout, &config, core.ProcessExecutor{})
-			requireWorkspaceRefusal(t, err, core.RefusalKindUnusable, "This session's project is a directory without a committed Git checkout, so it cannot move into an isolated workspace. Choose a local bare target.")
+			requireWorkspaceRefusal(t, err, core.RefusalKindUnusable, true, "This session's project is a directory without a committed Git checkout, so it cannot move into an isolated workspace. Choose a local bare target.")
 		})
 	}
 }
@@ -1304,14 +1304,16 @@ func TestProjectRootLookupReportsGitFailuresInsteadOfTreatingThemAsNonGit(t *tes
 	}
 }
 
-func requireWorkspaceRefusal(t *testing.T, err error, kind core.RefusalKind, want string) {
+// requireWorkspaceRefusal checks a refusal's kind, finality and whole
+// sentence.
+func requireWorkspaceRefusal(t *testing.T, err error, kind core.RefusalKind, final bool, want string) {
 	t.Helper()
 	r, ok := core.RefusalOf(err)
 	if !ok {
 		t.Fatalf("%v is not a refusal", err)
 	}
-	if r.Kind() != kind || !r.IsFinal() || r.Error() != want {
-		t.Fatalf("kind %v final %v: %q, want kind %v final: %q", r.Kind(), r.IsFinal(), r.Error(), kind, want)
+	if r.Kind() != kind || r.IsFinal() != final || r.Error() != want {
+		t.Fatalf("kind %v final %v: %q, want kind %v final %v: %q", r.Kind(), r.IsFinal(), r.Error(), kind, final, want)
 	}
 }
 
@@ -1323,6 +1325,7 @@ func TestRawToWorkspaceRefusals(t *testing.T) {
 			requireNoError(t, err)
 			session := RawSessionOn("local-bare", repo)
 			kind := core.RefusalKindUnusable
+			final := true
 			var want string
 			switch name {
 			case "subdirectory":
@@ -1337,7 +1340,8 @@ func TestRawToWorkspaceRefusals(t *testing.T) {
 			case "changed origin":
 				store.TestGit(repo, []string{"remote", "set-url", "origin", "https://different.example.test/project.git"})
 				kind = core.RefusalKindPrecondition
-				want = `Repository "project" now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.`
+				final = false
+				want = `Repository "project" now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, or choose a local bare target.`
 			default:
 				session = ManagedRawSession(core.ManagedWorktreeTargetLocal{})
 				session.ManagedWorktree.SourceRepository = repo
@@ -1350,8 +1354,11 @@ func TestRawToWorkspaceRefusals(t *testing.T) {
 						requireNoError(t, os.Mkdir(git, 0755))
 					}
 				}
+				// Restoring the repository makes the same request work, and
+				// the sentence names no host path.
 				kind = core.RefusalKindPrecondition
-				want = fmt.Sprintf("The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.", repo)
+				final = false
+				want = "The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it"
 			}
 			_, err = planRawToWorkspaceWithCheckout(session.RecordCheckout(), &project, false, core.ProcessExecutor{})
 			if name == "damaged source" {
@@ -1360,7 +1367,7 @@ func TestRawToWorkspaceRefusals(t *testing.T) {
 				}
 				return
 			}
-			requireWorkspaceRefusal(t, err, kind, want)
+			requireWorkspaceRefusal(t, err, kind, final, want)
 		})
 	}
 }
@@ -1511,7 +1518,10 @@ func TestLiveRawConversionRedactsTheSourceItSelects(t *testing.T) {
 	})
 }
 
-func TestRawConversionRefusesMultipleRepositories(t *testing.T) {
+// The planners that read recorded data also run after a confirmed host loss,
+// when neither the original target nor a local bare target can take the
+// checkout, so their refusals name no target.
+func TestRawConversionRefusalsFromRecordedDataNameNoTarget(t *testing.T) {
 	bundle := core.ProjectBundle{PrimaryRepo: "a", Repositories: []core.ProjectRepository{{ID: "a"}, {ID: "b"}}}
 	cfg := core.Config{Bundles: map[string]core.ProjectBundle{"bundle": bundle}}
 	legacy := core.SessionRecord{BundleID: "bundle"}
@@ -1521,9 +1531,16 @@ func TestRawConversionRefusesMultipleRepositories(t *testing.T) {
 	requireRawRefusal := func(t *testing.T, err error) {
 		t.Helper()
 		refusal, ok := core.RefusalOf(err)
-		if !ok || !refusal.IsFinal() || strings.Contains(refusal.Message(), "bare target") {
-			t.Fatalf("want final refusal without bare target advice, got %v", err)
+		if !ok || !refusal.IsFinal() || strings.Contains(refusal.Message(), "bare target") || strings.Contains(refusal.Message(), "original target") {
+			t.Fatalf("want final refusal without target advice, got %v", err)
 		}
+	}
+	for name, origin := range map[string]string{"originless": "", "local origin": "/srv/project.git"} {
+		t.Run(name, func(t *testing.T) {
+			recorded := core.RepositoryMetadata{ID: "a", Origin: origin, ReviewRefsMetadataOnly: true}
+			_, err := planRawToWorkspaceFromMetadata(&session, &recorded, &cfg, executor)
+			requireRawRefusal(t, err)
+		})
 	}
 	t.Run("config", func(t *testing.T) {
 		_, err := planRawToWorkspaceFromMetadata(&legacy, &metadata, &cfg, executor)
