@@ -142,6 +142,9 @@ func TestEveryTurnMessageSurfaceNamesTheReplyWrittenLast(t *testing.T) {
 	f.apply()
 
 	checkTurnMessages(t, turnMessages(t, f.database, start, completed), dtPtr("A begins. A ends."))
+	connection := dtOpen(t, f.database)
+	defer connection.Close()
+	dtEqual(t, dtMust(lastMaterializedTextAgentReplyID(connection, "session-1", completed)), "agent:a", "work-complete reply ID")
 	message, ok := dtMust2(loadMaterializedFinishedTurnMessageFrom(f.database, "session-1"))
 	dtTrue(t, ok)
 	dtEqual(t, message, "A begins. A ends.", "finished-turn message")

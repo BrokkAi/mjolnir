@@ -3,6 +3,8 @@ package worker
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -249,22 +251,49 @@ func TestGhLauncherReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.T) {
 	if err := installLaunchers(f.bin, launcherGh); err != nil {
 		t.Fatal(err)
 	}
-	core.InstallFakeCommand(f.fakes, "gh", "#!/bin/sh\nprintf '%s|%s|%s\\n' \"${GH_TOKEN-unset}\" \"${GITHUB_TOKEN-unset}\" \"${GH_CONFIG_DIR-unset}\"\n")
+	// A setup written before #3200 for a session with credentials has no
+	// gh-without-credentials; the launcher makes it.
+	config := filepath.Join(f.setup, "gh-without-credentials")
+	// gh auth login writes a login into gh's configuration directory and
+	// fails; every other command prints what gh would authenticate with.
+	core.InstallFakeCommand(f.fakes, "gh", `#!/bin/sh
+login=none
+if [ -n "${GH_CONFIG_DIR-}" ] && [ -f "$GH_CONFIG_DIR/hosts.yml" ]; then login=stored; fi
+if [ "${1-} ${2-}" = "auth login" ]; then
+    printf 'github.com:\n    oauth_token: written-login\n' > "$GH_CONFIG_DIR/hosts.yml"
+    exit 3
+fi
+printf '%s|%s|%s|%s\n' "${GH_TOKEN-unset}" "${GITHUB_TOKEN-unset}" "${GH_CONFIG_DIR-unset}" "$login"
+`)
 	token := filepath.Join(f.setup, "github-token")
 	if err := writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{TokenFile: token}); err != nil {
 		t.Fatal(err)
 	}
-	invoke := func(mode string) string {
-		stdout, stderr, status := f.run(append(f.environment(), core.BranchPushGithubCredentialEnv+"="+mode), f.setup, launcherGh, "", "auth", "status")
-		if status != 0 {
-			t.Fatalf("gh failed (%d): %s", status, stderr)
+	// A configuration directory of the launcher's own is "fresh" once the
+	// call that had it is gone.
+	invokeWith := func(mode string, want int, args ...string) string {
+		t.Helper()
+		stdout, stderr, status := f.run(append(f.environment(), core.BranchPushGithubCredentialEnv+"="+mode), f.setup, launcherGh, "", args...)
+		if status != want {
+			t.Fatalf("gh %q exited %d, want %d: %s", args, status, want, stderr)
 		}
-		return strings.TrimSpace(stdout)
+		fields := strings.Split(strings.TrimSpace(stdout), "|")
+		if len(fields) == 4 && filepath.Dir(fields[2]) == config {
+			if _, err := os.Stat(fields[2]); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("gh's configuration directory %s outlived its call: %v", fields[2], err)
+			}
+			fields[2] = "fresh"
+		}
+		return strings.Join(fields, "|")
+	}
+	invoke := func(mode string) string {
+		t.Helper()
+		return invokeWith(mode, 0, "auth", "status")
 	}
 	for _, step := range []struct{ token, want string }{
-		{"first-token", "first-token|unset|unset"},
-		{"rotated-token", "rotated-token|unset|unset"},
-		{"", "unset|unset|unset"},
+		{"first-token", "first-token|unset|unset|none"},
+		{"rotated-token", "rotated-token|unset|unset|none"},
+		{"", "unset|unset|unset|none"},
 	} {
 		if step.token == "" {
 			if err := os.Remove(token); err != nil {
@@ -280,17 +309,27 @@ func TestGhLauncherReadsEachLiveTokenAndClearsStaleEnvironment(t *testing.T) {
 	if err := os.WriteFile(token, []byte("old-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for mode, want := range map[string]string{"token": "stale-token|unset|unset", "target-login": "unset|unset|unset", "none": "unset|unset|" + filepath.Join(f.setup, "gh-without-credentials"), "unknown": "old-token|unset|unset"} {
+	for mode, want := range map[string]string{"token": "stale-token|unset|unset|none", "target-login": "unset|unset|unset|none", "none": "unset|unset|fresh|none", "unknown": "old-token|unset|unset|none"} {
 		if got := invoke(mode); got != want {
 			t.Errorf("%s: got %q, want %q", mode, got, want)
 		}
+	}
+	// A login that one call with no credential writes reaches no later call,
+	// and the call keeps gh's exit status.
+	invokeWith("none", 3, "auth", "login", "--with-token")
+	if got, want := invoke("none"), "unset|unset|fresh|none"; got != want {
+		t.Fatalf("after gh auth login with no credential: got %q, want %q", got, want)
 	}
 	// A credential-free session has no token and its own empty configuration.
 	if err := writeLauncherSettings(f.setup, ghLauncherSettingsFile, ghLauncherSettings{CredentialFree: true}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := invoke("token"), "unset|unset|"+filepath.Join(f.setup, "gh-without-credentials"); got != want {
+	invokeWith("token", 3, "auth", "login", "--with-token")
+	if got, want := invoke("token"), "unset|unset|fresh|none"; got != want {
 		t.Fatalf("credential-free: got %q, want %q", got, want)
+	}
+	if entries, err := os.ReadDir(config); err != nil || len(entries) != 0 {
+		t.Fatalf("gh calls left %v (%v) in %s", entries, err, config)
 	}
 }
 

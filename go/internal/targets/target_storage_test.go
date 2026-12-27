@@ -5,6 +5,7 @@ package targets
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -241,4 +242,97 @@ func TestABareSessionWritesToTheProfileDirectoryItsHarnessUses(t *testing.T) {
 			t.Errorf("%s: a full profiles filesystem stops the session: %v, want %v", kind, stopped, kind.NestedHome())
 		}
 	}
+}
+
+// A host two logins reach keeps what each measured. A login that does not
+// answer keeps its earlier reading, a failed write on its filesystem holds
+// until that login measures it again, and a login that leaves the host takes
+// its filesystems with it.
+func TestEachConnectionToAHostKeepsItsOwnReading(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	const host = "two-logins"
+	sources := []string{"alice", "bob"}
+	sample := func(source, home string, filesystems ...core.FilesystemSpace) core.HostStorageSample {
+		return core.HostStorageSample{Host: host, Source: source, Home: &home, Filesystems: filesystems}
+	}
+	space := func(mount string, free uint64, paths ...string) core.FilesystemSpace {
+		return core.FilesystemSpace{Mount: mount, AvailableBytes: free, TotalBytes: 100 << 30, Paths: paths}
+	}
+	alice := func(free uint64) core.HostStorageSample {
+		return sample("alice", "/home/alice", space("/", free, "/home/alice/.cache/mjolnir", "/tmp"))
+	}
+	bob := func(free uint64) core.HostStorageSample {
+		return sample("bob", "/home/bob", space("/", 30<<30, "/tmp"), space("/data", free, "/data/bob"))
+	}
+	board := func() string {
+		view, _ := View(host)
+		lines := []string{"home=" + *view.Home}
+		for _, filesystem := range view.Filesystems {
+			lines = append(lines, filesystem.Mount+" "+strconv.FormatUint(filesystem.AvailableBytes>>30, 10)+"G "+string(filesystem.Condition)+" "+strings.Join(filesystem.Paths, ","))
+		}
+		return strings.Join(lines, "\n")
+	}
+	expect := func(when, want string) {
+		t.Helper()
+		if got := board(); got != want {
+			t.Fatalf("%s: the board holds\n%s\nwant\n%s", when, got, want)
+		}
+	}
+
+	RecordSourceSamples(host, sources, []core.HostStorageSample{bob(20 << 30), alice(40 << 30)}, 100)
+	expect("both answered", "home=/home/alice\n"+
+		"/ 30G ok /home/alice/.cache/mjolnir,/tmp\n"+
+		"/data 20G ok /data/bob")
+
+	// bob stops answering; a write to its filesystem fails, and alice's
+	// newer readings do not clear it.
+	ObserveNoSpaceAt(host, new("/data/bob/x"), "No space left on device", 110)
+	RecordSourceSamples(host, sources, []core.HostStorageSample{alice(39 << 30)}, 130)
+	expect("alice answered alone", "home=/home/alice\n"+
+		"/ 30G ok /home/alice/.cache/mjolnir,/tmp\n"+
+		"/data 20G full /data/bob")
+	// A report of that failure that arrives late is still news to /data.
+	ObserveNoSpaceAt(host, new("/data/bob/y"), "No space left on device", 112)
+	ObserveNoSpaceAt(host, new("/tmp/z"), "No space left on device", 112)
+	expect("late reports", "home=/home/alice\n"+
+		"/ 30G ok /home/alice/.cache/mjolnir,/tmp\n"+
+		"/data 20G full /data/bob")
+
+	RecordSourceSamples(host, sources, []core.HostStorageSample{bob(20 << 30)}, 150)
+	expect("bob answered again", "home=/home/alice\n"+
+		"/ 30G ok /home/alice/.cache/mjolnir,/tmp\n"+
+		"/data 20G ok /data/bob")
+
+	RecordSourceSamples(host, []string{"alice"}, []core.HostStorageSample{alice(38 << 30)}, 180)
+	expect("bob left the host", "home=/home/alice\n"+
+		"/ 38G ok /home/alice/.cache/mjolnir,/tmp")
+}
+
+// A connection that leaves the host takes its readings with it even when no
+// remaining connection answers: its old full disk must not keep refusing
+// writes until another connection measures the host.
+func TestARemovedConnectionsFullDiskLeavesWhenNoOtherConnectionAnswers(t *testing.T) {
+	t.Setenv("MJ_DATA_DIR", t.TempDir())
+	const host = "removed-login"
+	home := "/home/alice"
+	RecordSourceSamples(host, []string{"alice", "bob"}, []core.HostStorageSample{{
+		Host: host, Source: "alice", Home: &home,
+		Filesystems: []core.FilesystemSpace{{Mount: "/data", AvailableBytes: 1 << 20, TotalBytes: 100 << 30, Paths: []string{"/data/alice"}}},
+	}}, 100)
+	locator := &core.TargetsTargetLocator{Kind: core.TargetsTargetLocatorSshBare, SSH: &core.SshTarget{Destination: "bob@" + host}}
+	if EnsureRoom(locator, "/data/alice/x", 0, "write") == nil {
+		t.Fatal("a write onto the full filesystem was allowed")
+	}
+	changes := Subscribe().Changed()
+
+	RecordSourceSamples(host, []string{"bob"}, nil, 200)
+	select {
+	case <-changes:
+	default:
+		t.Fatal("dropping the removed connection's reading did not change the board")
+	}
+	if view, _ := View(host); len(view.Filesystems) != 0 {
+		t.Fatalf("the removed connection's filesystems stayed: %+v", view.Filesystems)
+	}
+	storageMustHaveRoom(t, EnsureRoom(locator, "/data/alice/x", 0, "write"))
 }

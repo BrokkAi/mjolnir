@@ -367,8 +367,8 @@ func TestAHostNoTargetReachesIsProbedThroughAnySessionThatRecordedItsConnection(
 }
 
 // Each distinct connection the sessions on a host no configured target reaches
-// recorded is an alternative probe, so one login that stops working does not
-// leave the host unmeasured.
+// recorded probes it, so one login that stops working does not leave the host
+// unmeasured.
 func TestAHostNoTargetReachesIsProbedThroughEveryConnectionItsSessionsRecorded(t *testing.T) {
 	config := capacityConfig(map[string]core.TargetTemplate{
 		"other": core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "other.test"}},

@@ -382,7 +382,7 @@ exec slopcop "$@"
 // session's latest token. Inside a branch push it uses the push's credential
 // instead (core.BranchPushGithubCredentialEnv); with none, it runs as the
 // credential-free wrapper does.
-const githubCLITokenWrapper = `case "${` + core.BranchPushGithubCredentialEnv + `-}" in
+var githubCLITokenWrapper = `case "${` + core.BranchPushGithubCredentialEnv + `-}" in
     none) ;;
     token) unset GITHUB_TOKEN; exec gh "$@" ;;
     target-login) unset GH_TOKEN GITHUB_TOKEN; exec gh "$@" ;;
@@ -401,22 +401,58 @@ esac
 // githubCLICredentialFreeWrapper is the `gh` wrapper body of a session
 // without GitHub credentials.
 //
+// gh's configuration directory is ghConfigWithoutCredentials, where nothing
+// can be written, so a login that one call writes, such as with `gh auth
+// login`, fails and reaches no later call (#3216). runGh is the rule for the
+// Windows launcher.
+//
 // An empty configuration directory is not enough: `gh auth token` and `gh auth
 // git-credential` read the operating system's keyring (Windows Credential
 // Manager, the macOS Keychain, the Secret Service) whatever the directory
 // holds, and print the host's login. The wrapper refuses both (#1994);
 // ghCommandReadsStoredLogin is the same rule for the Windows launcher.
-const githubCLICredentialFreeWrapper = `case "${1-} ${2-}" in
+var githubCLICredentialFreeWrapper = `case "${1-} ${2-}" in
     "auth token"|"auth git-credential")
         echo "mj: gh $1 $2 is not available: this session has no GitHub credentials" >&2
         exit 1 ;;
 esac
 unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
-GH_CONFIG_DIR=$script_dir/../gh-without-credentials
+if [ ! -d ` + ghDescriptorDirectory + ` ]; then
+    echo "mj: gh: ` + ghDescriptorDirectory + ` is unavailable" >&2
+    exit 1
+fi
+GH_CONFIG_DIR=` + ghConfigWithoutCredentials + `
 GH_PROMPT_DISABLED=1
 export GH_CONFIG_DIR GH_PROMPT_DISABLED
 exec gh "$@"
 `
+
+// ghDescriptorDirectory is the kernel's directory of the calling process's
+// open file descriptors, and ghConfigWithoutCredentials a name in it that is
+// not a number. Looking that name up fails with ENOENT, which gh reads as an
+// empty configuration, and the directory refuses to create anything in it,
+// even for root (Linux fs/proc/fd.c, XNU devfs), so gh cannot store a login
+// or any setting. Nothing is created per call, and the wrapper still
+// replaces itself with gh, so a signal sent to the PID its caller started
+// reaches gh. A Windows session's launcher uses a directory of the call's
+// own instead (runGh).
+var ghDescriptorDirectory, ghConfigWithoutCredentials = func() (string, string) {
+	directory := "/dev/fd"
+	if runtime.GOOS == "linux" {
+		directory = "/proc/self/fd"
+	}
+	return directory, directory + "/mj-gh-without-credentials"
+}()
+
+// ghSharedConfigWithoutCredentials is the GH_CONFIG_DIR a credential-free
+// session's environment names for a gh it runs without the launcher. setup
+// is the launch's Git setup.
+func ghSharedConfigWithoutCredentials(setup string) string {
+	if sessionLaunchersArePrograms {
+		return filepath.Join(setup, "gh-without-credentials")
+	}
+	return ghConfigWithoutCredentials
+}
 
 // ConfigureGithubCLI installs the session-owned GitHub wrapper and Git
 // configuration at startup. savedHome and extraGlobalInclude are nil when
@@ -483,14 +519,10 @@ func configureGitSetupWithInstaller(ctx context.Context, root, tokenPath string,
 	}
 	var body string
 	var settings ghLauncherSettings
-	config := filepath.Join(root, "gh-without-credentials")
-	if err := core.CreateOwnerOnlyDirectory(config); err != nil {
-		return err
-	}
-	// A login written here, such as by a hook during a branch push with no
-	// credential, must not outlive the launch.
-	if err := os.Remove(filepath.Join(config, "hosts.yml")); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("remove session-owned GitHub login: %w", err)
+	if sessionLaunchersArePrograms {
+		if err := core.CreateOwnerOnlyDirectory(ghSharedConfigWithoutCredentials(root)); err != nil {
+			return err
+		}
 	}
 	if noGithubCredentials {
 		core.RemoveGithubAuthenticationEnvironment(environment)
@@ -736,7 +768,7 @@ func credentialFreeEnvironment(root string, environment map[string]string) {
 		askpass = "/bin/false"
 	}
 	for name, value := range map[string]string{
-		"GH_CONFIG_DIR":         filepath.Join(root, "gh-without-credentials"),
+		"GH_CONFIG_DIR":         ghSharedConfigWithoutCredentials(root),
 		"GIT_CONFIG_GLOBAL":     filepath.Join(root, "gitconfig"),
 		"MJ_GITHUB_CREDENTIALS": "disabled",
 		"GIT_CONFIG_NOSYSTEM":   "1",

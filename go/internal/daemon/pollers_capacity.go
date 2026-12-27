@@ -83,19 +83,29 @@ type capacityProbeState struct {
 	mu       sync.Mutex
 	panicked map[string]capacityProbeHold
 	outages  map[string]*capacityOutage
-	// freeSpace are the hosts whose free-space probe is failing, by target
-	// ID. A host's storage is measured apart from its CPU and memory, so it
-	// can fail while they still publish.
-	freeSpace map[string]*freeSpaceOutage
+	// freeSpace are the free-space probes that are failing, by host and
+	// connection. A host's storage is measured apart from its CPU and
+	// memory, so it can fail while they still publish, and each connection
+	// to a host measures its own paths, so one can fail while another
+	// answers.
+	freeSpace map[freeSpaceSource]*freeSpaceOutage
 }
 
-// freeSpaceOutage is a host's run of failed free-space probes. It ends when
-// one answers, or when the host leaves the configuration.
+// freeSpaceSource is one free-space probe of a host: the target ID and the
+// connection it runs through (core.StorageSourceOf), empty for this machine.
+type freeSpaceSource struct {
+	targetID string
+	source   string
+}
+
+// freeSpaceOutage is one free-space probe's run of failures. It ends when it
+// answers, or when its host or connection leaves the configuration.
 type freeSpaceOutage struct {
 	log core.FailureLog
-	// probes are the storage probes that failed. Different ones, such as a
-	// new session's directory, restart the wait.
-	probes []core.CommandSpec
+	// probe is the command that failed, nil for this machine. A different
+	// one, such as one measuring a new session's directory, restarts the
+	// wait.
+	probe *core.CommandSpec
 	// An SSH host's timer rounds measure its storage less often the longer
 	// it keeps failing: `df` on a mount that stopped answering can hang on the
 	// host past the probe's end, and each round would start another. This
@@ -150,24 +160,31 @@ func (w *probeWait) admitRound() bool {
 
 // admitRound reports whether a timer round probes the target. When it does
 // not, the round counts against the target's wait, and storageOf names the
-// fleet instances whose storage the round still measures. freeSpaceDue says
-// whether a probe of an SSH host in this round measures its storage: the
-// round counts against the host's free-space wait whether or not the
-// target's own wait admits it, so the two waits do not compound.
-func (s *capacityProbeState) admitRound(target *core.DeploymentCapacityTarget) (admitted bool, storageOf map[string]struct{}, freeSpaceDue bool) {
+// fleet instances whose storage the round still measures. storageDue are
+// the free-space probes of an SSH host that this round runs: the round
+// counts against each one's wait whether or not the target's own wait
+// admits it, so the waits do not compound.
+func (s *capacityProbeState) admitRound(target *core.DeploymentCapacityTarget) (admitted bool, storageOf map[string]struct{}, storageDue []core.CommandSpec) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	freeSpaceDue = true
-	if waiting := s.freeSpace[target.ID]; waiting != nil && target.Kind == core.DeploymentCapacityKindHost && len(target.Probes) != 0 {
-		if sameCommands(waiting.probes, target.StorageProbes) {
-			freeSpaceDue = waiting.admitRound()
-		} else {
-			waiting.probeWait = probeWait{}
-		}
+	storageDue = target.StorageProbes
+	if target.Kind == core.DeploymentCapacityKindHost {
+		storageDue = slices.DeleteFunc(slices.Clone(target.StorageProbes), func(probe core.CommandSpec) bool {
+			waiting := s.freeSpace[freeSpaceSource{targetID: target.ID, source: core.StorageSourceOf(&probe)}]
+			switch {
+			case waiting == nil:
+				return false
+			case !sameCommand(waiting.probe, &probe):
+				waiting.probeWait = probeWait{}
+				return false
+			default:
+				return !waiting.admitRound()
+			}
+		})
 	}
 	outage := s.outages[target.ID]
 	if outage == nil {
-		return true, nil, freeSpaceDue
+		return true, nil, storageDue
 	}
 	storageOf = map[string]struct{}{}
 	for host, wait := range outage.instances {
@@ -176,9 +193,9 @@ func (s *capacityProbeState) admitRound(target *core.DeploymentCapacityTarget) (
 		}
 	}
 	if outage.admitRound() {
-		return true, nil, freeSpaceDue
+		return true, nil, storageDue
 	}
-	return false, storageOf, freeSpaceDue
+	return false, storageOf, storageDue
 }
 
 // restartWait makes the next timer round probe the target: a launch is about
@@ -269,66 +286,78 @@ func (s *capacityProbeState) settle(target core.DeploymentCapacityTarget, genera
 		"retry_in_ms", uint64(time.Duration(outage.skipRounds+1)*CapacityPollInterval/time.Millisecond))
 }
 
-// settleFreeSpace records how the free-space probe of target ended, and
+// settleFreeSpace records how one free-space probe of target ended, and
 // reports it unless report is false: a host whose CPU and memory failed too is
-// reported by that failure. A failing SSH host waits longer before its next
-// timer round measures storage; CPU and memory keep their rounds.
-func (s *capacityProbeState) settleFreeSpace(target *core.DeploymentCapacityTarget, err error, report bool) {
+// reported by that failure. probe is the SSH host's command, nil for this
+// machine. A failing SSH probe waits longer before a timer round runs it
+// again; CPU and memory, and the host's other connections, keep their
+// rounds.
+func (s *capacityProbeState) settleFreeSpace(target *core.DeploymentCapacityTarget, probe *core.CommandSpec, err error, report bool) {
 	if s == nil {
 		return
 	}
+	key, connection := freeSpaceSource{targetID: target.ID}, []any{}
+	if probe != nil {
+		key.source = core.StorageSourceOf(probe)
+		if probe.SSHDestination != nil {
+			// Which connection, without its arguments.
+			connection = []any{"ssh_destination", *probe.SSHDestination}
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	outage := s.freeSpace[target.ID]
+	outage := s.freeSpace[key]
 	if err == nil {
 		if outage != nil {
-			delete(s.freeSpace, target.ID)
+			delete(s.freeSpace, key)
 			if outage.log.Succeeded() {
-				slog.Info("free-space probe answered again", "target_id", target.ID)
+				slog.Info("free-space probe answered again", append([]any{"target_id", target.ID}, connection...)...)
 			}
 		}
 		return
 	}
 	if outage == nil {
 		outage = &freeSpaceOutage{}
-		s.freeSpace[target.ID] = outage
+		s.freeSpace[key] = outage
 	}
-	if !sameCommands(outage.probes, target.StorageProbes) {
-		// Other probes start a new wait. The failures already reported stay
-		// reported.
-		outage.probes, outage.probeWait = slices.Clone(target.StorageProbes), probeWait{}
+	if probe != nil && !sameCommand(outage.probe, probe) {
+		// Another probe starts a new wait. The failures already reported
+		// stay reported.
+		copied := *probe
+		outage.probe, outage.probeWait = &copied, probeWait{}
 	}
-	if len(target.StorageProbes) != 0 {
+	if probe != nil {
 		outage.failed()
 	}
 	if !report {
 		return
 	}
 	text := errorChainText(err)
-	slog.Log(context.Background(), outage.log.Level(text), "free-space probe failed", "target_id", target.ID, "error", text,
-		"retry_in_ms", uint64(time.Duration(outage.skipRounds+1)*CapacityPollInterval/time.Millisecond))
+	slog.Log(context.Background(), outage.log.Level(text), "free-space probe failed", append([]any{"target_id", target.ID, "error", text,
+		"retry_in_ms", uint64(time.Duration(outage.skipRounds+1) * CapacityPollInterval / time.Millisecond)}, connection...)...)
 }
 
 // restartFreeSpaceWait makes the probe about to start measure the host's
-// storage: a probe that no timer round asked for (a refresh, a changed host,
-// a full disk) restarts the host's free-space wait.
+// storage through every connection: a probe that no timer round asked for
+// (a refresh, a changed host, a full disk) restarts the host's free-space
+// waits.
 func (s *capacityProbeState) restartFreeSpaceWait(targetID string) {
 	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if outage := s.freeSpace[targetID]; outage != nil {
-		outage.probeWait = probeWait{}
+	for key, outage := range s.freeSpace {
+		if key.targetID == targetID {
+			outage.probeWait = probeWait{}
+		}
 	}
 }
 
-// sameCommands reports whether two lists of commands run the same programs
-// with the same arguments.
-func sameCommands(left, right []core.CommandSpec) bool {
-	return slices.EqualFunc(left, right, func(a, b core.CommandSpec) bool {
-		return a.Program == b.Program && slices.Equal(a.Args, b.Args)
-	})
+// sameCommand reports whether two commands run the same program with the
+// same arguments. Nil matches no command.
+func sameCommand(left, right *core.CommandSpec) bool {
+	return left != nil && right != nil && left.Program == right.Program && slices.Equal(left.Args, right.Args)
 }
 
 type capacityProbeHold struct {
@@ -338,7 +367,7 @@ type capacityProbeHold struct {
 }
 
 func newCapacityProbeState() *capacityProbeState {
-	return &capacityProbeState{panicked: map[string]capacityProbeHold{}, outages: map[string]*capacityOutage{}, freeSpace: map[string]*freeSpaceOutage{}}
+	return &capacityProbeState{panicked: map[string]capacityProbeHold{}, outages: map[string]*capacityOutage{}, freeSpace: map[freeSpaceSource]*freeSpaceOutage{}}
 }
 
 func (s *capacityProbeState) held(target *core.DeploymentCapacityTarget, generation uint64) (error, bool) {
@@ -379,9 +408,12 @@ func (s *capacityProbeState) reconcile(targets []core.DeploymentCapacityTarget, 
 			delete(s.outages, id)
 		}
 	}
-	for id := range s.freeSpace {
-		if !slices.ContainsFunc(targets, func(target core.DeploymentCapacityTarget) bool { return target.ID == id }) {
-			delete(s.freeSpace, id)
+	for key := range s.freeSpace {
+		index := slices.IndexFunc(targets, func(target core.DeploymentCapacityTarget) bool { return target.ID == key.targetID })
+		if index < 0 || key.source != "" && !slices.ContainsFunc(targets[index].StorageProbes, func(probe core.CommandSpec) bool {
+			return core.StorageSourceOf(&probe) == key.source
+		}) {
+			delete(s.freeSpace, key)
 		}
 	}
 }
@@ -445,7 +477,7 @@ func (s *capacityProbeState) sampleTargetWith(ctx context.Context, target core.D
 		storage, err := collectLocalStorage(ctx, &target)
 		// A probe stopped by its caller says nothing about the disk.
 		if ctx.Err() == nil {
-			s.settleFreeSpace(&target, err, true)
+			s.settleFreeSpace(&target, nil, err, true)
 		}
 		usage.Storage = storage
 		return usage, true, nil
@@ -461,55 +493,100 @@ func (s *capacityProbeState) sampleTargetWith(ctx context.Context, target core.D
 		}
 		return sampled.usage, sampled.found, nil
 	}
-	measureStorage := func(ctx context.Context) ([]core.HostStorageSample, error) {
-		storage, err := boundedCapacityProbe(ctx, target.ID, "free-space probe", func(ctx context.Context) ([]core.HostStorageSample, error) {
-			return collectHostStorage(ctx, &target, run)
+	// Every connection's free-space probe runs, each settled on its own.
+	measureStorage := func(ctx context.Context) []storageAnswer {
+		answers, err := boundedCapacityProbe(ctx, target.ID, "free-space probe", func(ctx context.Context) ([]storageAnswer, error) {
+			return collectHostStorage(ctx, &target, run), nil
 		})
-		if storage == nil {
-			storage = []core.HostStorageSample{}
+		return finishedStorage(answers, len(target.StorageProbes), err)
+	}
+	settleStorage := func(answers []storageAnswer, report bool) {
+		// A probe stopped by its caller says nothing about the disk.
+		if ctx.Err() != nil {
+			return
 		}
-		return storage, err
+		for index := range answers {
+			s.settleFreeSpace(&target, &target.StorageProbes[index], answers[index].err, report)
+		}
 	}
 	if len(target.Probes) == 0 {
 		// A host no configured target reaches is measured for its storage
-		// only, and that is the probe's outcome.
-		storage, err := measureStorage(ctx)
-		return core.DeploymentCapacityUsage{Storage: storage}, false, err
+		// only. Its connections' free-space probes keep their own waits, as
+		// any SSH host's do; one it has no connection for is the probe's
+		// failure.
+		if len(target.StorageProbes) == 0 {
+			return core.DeploymentCapacityUsage{Storage: []core.HostStorageSample{}}, false, probeUnavailable(&target)
+		}
+		answers := measureStorage(ctx)
+		settleStorage(answers, true)
+		return core.DeploymentCapacityUsage{Storage: answeredStorage(answers)}, false, nil
 	}
 	// A host's free space is measured beside its CPU and memory, each with
 	// its own deadline: `df` on a mount that stops answering hangs until the
 	// deadline, and must not cost the host its CPU and memory reading. A
 	// probe whose storage is waiting after failures has no storage probes.
-	var storage *core.JoinHandle[probeResult[[]core.HostStorageSample]]
+	var storage *core.JoinHandle[[]storageAnswer]
 	if len(target.StorageProbes) != 0 {
-		storage = core.Spawn(func() probeResult[[]core.HostStorageSample] {
-			samples, err := measureStorage(ctx)
-			return probeResult[[]core.HostStorageSample]{value: samples, err: err}
-		})
+		storage = core.Spawn(func() []storageAnswer { return measureStorage(ctx) })
 	}
 	sampled, err := boundedCapacityProbe(ctx, target.ID, "capacity probe", func(ctx context.Context) (capacitySample, error) {
 		usage, found, err := collectCapacityWith(ctx, &target, run)
 		return capacitySample{usage: usage, found: found}, err
 	})
-	measured := probeResult[[]core.HostStorageSample]{value: []core.HostStorageSample{}}
+	answers := []storageAnswer{}
 	if storage != nil {
 		joined, joinErr := storage.Join(context.Background())
 		if joinErr != nil {
-			joined = probeResult[[]core.HostStorageSample]{value: []core.HostStorageSample{}, err: fmt.Errorf("join the free-space probe: %w", joinErr)}
+			joined = finishedStorage(nil, len(target.StorageProbes), fmt.Errorf("join the free-space probe: %w", joinErr))
 		}
-		measured = joined
-	}
-	if storage != nil && ctx.Err() == nil {
-		// The storage keeps its own wait whatever CPU and memory did. When
+		answers = joined
+		// The storage keeps its own waits whatever CPU and memory did. When
 		// they failed too, that failure is the host's report.
-		s.settleFreeSpace(&target, measured.err, err == nil)
+		settleStorage(answers, err == nil)
 	}
 	if err != nil {
 		// Its storage still counts if it answered.
-		return core.DeploymentCapacityUsage{Storage: measured.value}, false, err
+		return core.DeploymentCapacityUsage{Storage: answeredStorage(answers)}, false, err
 	}
-	sampled.usage.Storage = measured.value
+	sampled.usage.Storage = answeredStorage(answers)
 	return sampled.usage, sampled.found, nil
+}
+
+// storageAnswer is how one free-space probe of an SSH host ended.
+type storageAnswer struct {
+	// answered: the probe ran to its end, and err says how. A probe stopped
+	// first has neither.
+	answered bool
+	samples  []core.HostStorageSample
+	err      error
+}
+
+// finishedStorage is answers, one per probe, once their deadline is over:
+// err, the deadline's or the probe task's failure, is how every probe that
+// had not answered ended.
+func finishedStorage(answers []storageAnswer, probes int, err error) []storageAnswer {
+	if len(answers) != probes {
+		answers = make([]storageAnswer, probes)
+	}
+	if err == nil {
+		err = errors.New("free-space probe ended before it answered")
+	}
+	for index := range answers {
+		if !answers[index].answered {
+			answers[index].err = err
+		}
+	}
+	return answers
+}
+
+// answeredStorage is what the probes that answered measured, one sample per
+// connection.
+func answeredStorage(answers []storageAnswer) []core.HostStorageSample {
+	samples := []core.HostStorageSample{}
+	for _, answer := range answers {
+		samples = append(samples, answer.samples...)
+	}
+	return samples
 }
 
 type capacitySample struct {
@@ -657,7 +734,7 @@ loop:
 					probes.recordPanic(sampled, refreshGeneration, outcome.Err, panicInfo.cause, panicInfo.timedOut)
 				}
 			}
-			answered := outcome.answered()
+			answered := outcome.answered(&sampled)
 			if !targetChanged {
 				update := capacityPollUpdate{
 					target:                       sampled,
@@ -697,7 +774,7 @@ loop:
 				slices.ContainsFunc(inputs.targets, func(known core.DeploymentCapacityTarget) bool {
 					return known.SameScheduleIdentity(&current)
 				}) {
-				samples.start(current, latest.refreshGeneration, unanswered, false, true, collect)
+				samples.start(current, latest.refreshGeneration, unanswered, false, nil, collect)
 			}
 			continue
 		}
@@ -712,9 +789,9 @@ loop:
 				!slices.ContainsFunc(inputs.targets, func(known core.DeploymentCapacityTarget) bool {
 					return known.SameScheduleIdentity(&target)
 				})
-			timerRound, freeSpaceDue := round && !whole, true
+			timerRound, storageDue := round && !whole, []core.CommandSpec(nil)
 			if timerRound {
-				whole, storageOf, freeSpaceDue = probes.admitRound(&target)
+				whole, storageOf, storageDue = probes.admitRound(&target)
 			}
 			if whole {
 				storageOf = nil
@@ -732,7 +809,7 @@ loop:
 				}
 				continue
 			}
-			samples.start(target, latest.refreshGeneration, storageOf, timerRound, freeSpaceDue, collect)
+			samples.start(target, latest.refreshGeneration, storageOf, timerRound, storageDue, collect)
 		}
 		inputs = capacityProbeSet{targets: slices.Clone(latest.targets), refreshGeneration: latest.refreshGeneration}
 	}
@@ -766,10 +843,20 @@ type capacityProbeOutcome struct {
 	storage []core.HostStorageSample
 }
 
-func (o *capacityProbeOutcome) answered() map[string]struct{} {
-	hosts := map[string]struct{}{}
+// answered are the machines of target whose storage the probe measured. An
+// SSH host is measured only when every connection's free-space probe
+// answered: one that sat out its wait or failed has paths no other measures.
+func (o *capacityProbeOutcome) answered(target *core.DeploymentCapacityTarget) map[string]struct{} {
+	hosts, sources := map[string]struct{}{}, map[string]struct{}{}
 	for _, sample := range o.storage {
-		hosts[sample.Host] = struct{}{}
+		hosts[sample.Host], sources[sample.Source] = struct{}{}, struct{}{}
+	}
+	if target.Kind == core.DeploymentCapacityKindHost {
+		for index := range target.StorageProbes {
+			if _, ok := sources[core.StorageSourceOf(&target.StorageProbes[index])]; !ok {
+				return map[string]struct{}{}
+			}
+		}
 	}
 	return hosts
 }
@@ -816,9 +903,9 @@ func (c *capacitySamples) of(targetID string) *runningCapacityProbe {
 // so it is always probed whole.
 //
 // timerRound says that a timer round, and nothing else, asked for the probe,
-// and freeSpaceDue is that round's admitRound answer for an SSH host's
-// storage.
-func (c *capacitySamples) start(target core.DeploymentCapacityTarget, generation uint64, storageOf map[string]struct{}, timerRound, freeSpaceDue bool, collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)) {
+// and storageDue are the free-space probes of an SSH host that round's
+// admitRound runs.
+func (c *capacitySamples) start(target core.DeploymentCapacityTarget, generation uint64, storageOf map[string]struct{}, timerRound bool, storageDue []core.CommandSpec, collect func(context.Context, core.DeploymentCapacityTarget) (core.DeploymentCapacityUsage, bool, error)) {
 	if _, held := c.probes.held(&target, generation); held {
 		return
 	}
@@ -837,12 +924,16 @@ func (c *capacitySamples) start(target core.DeploymentCapacityTarget, generation
 			return
 		}
 	}
-	if target.Kind == core.DeploymentCapacityKindHost && len(target.Probes) != 0 {
+	if target.Kind == core.DeploymentCapacityKindHost && !target.Local {
 		switch {
 		case !timerRound:
 			c.probes.restartFreeSpaceWait(target.ID)
-		case !freeSpaceDue:
-			sampled.StorageProbes = nil
+		case len(target.Probes) == 0 && len(target.StorageProbes) != 0 && len(storageDue) == 0:
+			// A host measured for its storage only, whose every
+			// connection is waiting.
+			return
+		default:
+			sampled.StorageProbes = storageDue
 		}
 	}
 	started := time.Now()
@@ -975,26 +1066,56 @@ func collectCapacityWith(ctx context.Context, target *core.DeploymentCapacityTar
 	}
 }
 
-// collectHostStorage measures a host's free space with run, through the first
-// of its storage probes that answers.
-func collectHostStorage(ctx context.Context, target *core.DeploymentCapacityTarget, run capacityResourceRunner) ([]core.HostStorageSample, error) {
-	var lastError error
+// collectHostStorage measures a host's free space with run through each of
+// its storage probes at once, so a connection that does not answer keeps
+// none of the others from measuring its own paths. The answers follow
+// target.StorageProbes. The end of ctx stops the probes still running; what
+// the others measured is kept.
+func collectHostStorage(ctx context.Context, target *core.DeploymentCapacityTarget, run capacityResourceRunner) []storageAnswer {
+	answers := make([]storageAnswer, len(target.StorageProbes))
+	tasks, positions := async.NewJoinSet[storageAnswer](), map[uint64]int{}
 	for index := range target.StorageProbes {
-		command := &target.StorageProbes[index]
-		output, err := run(ctx, command)
-		if err != nil {
-			lastError = err
-			continue
+		command := target.StorageProbes[index]
+		handle := tasks.Spawn(ctx, func(ctx context.Context) storageAnswer {
+			output, err := run(ctx, &command)
+			switch {
+			case err != nil && ctx.Err() != nil:
+				return storageAnswer{}
+			case err != nil:
+				return storageAnswer{answered: true, err: err}
+			}
+			samples := targets.StorageSamples(output.Stdout, probeStorageHost(&command))
+			for sample := range samples {
+				samples[sample].Source = core.StorageSourceOf(&command)
+			}
+			return storageAnswer{answered: true, samples: samples}
+		})
+		positions[handle.ID()] = index
+	}
+	for {
+		joined, ok := tasks.JoinNext(context.Background())
+		if !ok {
+			return answers
 		}
-		return targets.StorageSamples(output.Stdout, probeStorageHost(command)), nil
+		answer := joined.Value
+		switch {
+		case joined.Err == nil:
+		case errors.Is(joined.Err, async.ErrAborted):
+			answer = storageAnswer{}
+		default:
+			logCapacityProbePanic(target.ID, joined.Err, false)
+			answer = storageAnswer{answered: true, err: fmt.Errorf("free-space probe task failed: %w", joined.Err)}
+		}
+		answers[positions[joined.ID]] = answer
 	}
-	if lastError == nil && target.ProbeError != nil {
-		lastError = fmt.Errorf("capacity probe is unavailable: %s", *target.ProbeError)
+}
+
+// probeUnavailable is why a host with no probe to run is not measured.
+func probeUnavailable(target *core.DeploymentCapacityTarget) error {
+	if target.ProbeError != nil {
+		return fmt.Errorf("capacity probe is unavailable: %s", *target.ProbeError)
 	}
-	if lastError == nil {
-		lastError = errors.New("no host probe is configured")
-	}
-	return []core.HostStorageSample{}, lastError
+	return errors.New("no host probe is configured")
 }
 
 func AggregateAwsCapacity(usages []core.DeploymentCapacityUsage) (core.DeploymentCapacityUsage, error) {
@@ -1063,6 +1184,26 @@ func localEC2InstanceType() (string, bool) {
 	}
 	text := strings.TrimSpace(string(product))
 	return text, text != ""
+}
+
+// recordStorage gives the storage owner what update's probe measured. An SSH
+// host's connections each keep their own reading
+// (targets.RecordSourceSamples): one that did not answer keeps what it
+// measured before, and one that left the host is dropped even when no other
+// answered. This machine's and a fleet's samples are each machine's whole
+// reading.
+func recordStorage(update *capacityPollUpdate) {
+	target := &update.target
+	if target.Kind != core.DeploymentCapacityKindHost || target.Local || len(target.StorageProbes) == 0 {
+		targets.RecordSamples(update.Storage, update.StorageSampledAtEpochSeconds)
+		return
+	}
+	sources := make([]string, 0, len(target.StorageProbes))
+	for index := range target.StorageProbes {
+		sources = append(sources, core.StorageSourceOf(&target.StorageProbes[index]))
+	}
+	// Every connection reaches the same host.
+	targets.RecordSourceSamples(probeStorageHost(&target.StorageProbes[0]), sources, update.Storage, update.StorageSampledAtEpochSeconds)
 }
 
 // The storage owner's name for the machine a probe ran on.
