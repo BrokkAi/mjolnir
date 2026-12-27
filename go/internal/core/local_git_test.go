@@ -647,7 +647,9 @@ func TestResolverRejectsLocalPathsAndIgnoresDirtyOrUnpublishedState(t *testing.T
 // the caller's to fix, so each reader is refused with the setting to change
 // and never the URL. So is a remote name holding whitespace, which Git lists
 // from a hand-written section but refuses to create; the refusal does not
-// repeat the name. A URL that is not UTF-8 is a failure to read it.
+// repeat the name. Git does allow other Unicode whitespace in a name, and
+// such a remote is read as named. A URL that is not UTF-8 is a failure to
+// read it.
 func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 	const network = "https://github.com/acme/app.git"
 	resolve := func(path string) error { _, err := ResolveLocalRepository(path, ProcessExecutor{}); return err }
@@ -730,21 +732,41 @@ func TestRemoteSettingsTheCallerCanFixAreRefusedWithoutTheirURL(t *testing.T) {
 			})
 		}
 	}
-	t.Run("a URL that is not UTF-8", func(t *testing.T) {
-		path := initializedTestRepository(t)
-		// Written as bytes: Windows would turn the byte into U+FFFD in a
-		// Git argument.
+	// Written as bytes: Windows passes Git arguments as UTF-16, which can
+	// change them.
+	appendConfig := func(t *testing.T, path, text string) {
+		t.Helper()
 		config, err := os.OpenFile(filepath.Join(path, ".git", "config"), os.O_APPEND|os.O_WRONLY, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = config.WriteString("[remote \"origin\"]\n\turl = https://github.com/acme/\xff.git\n")
+		_, err = config.WriteString(text)
 		if closeErr := config.Close(); err == nil {
 			err = closeErr
 		}
 		if err != nil {
 			t.Fatal(err)
 		}
+	}
+	t.Run("a remote name with a no-break space", func(t *testing.T) {
+		const mirror, mirrorURL = "mirror\u00a0", "https://github.com/acme/mirror.git"
+		path := initializedTestRepository(t)
+		runTestGit(t, path, "remote", "add", "origin", network)
+		appendConfig(t, path, "[remote \""+mirror+"\"]\n\turl = "+mirrorURL+"\n")
+		if source, err := ResolveRepositoryOrigin(path, ProcessExecutor{}); err != nil || source.FetchURL != network {
+			t.Fatalf("origin: %+v, %v", source, err)
+		}
+		if source, err := ResolveLocalRepository(path, ProcessExecutor{}); err != nil || source.Remote != "origin" {
+			t.Fatalf("resolve: %+v, %v", source, err)
+		}
+		appendConfig(t, path, "[branch \"main\"]\n\tremote = "+mirror+"\n")
+		if source, err := ResolveLocalRepository(path, ProcessExecutor{}); err != nil || source.Remote != mirror || source.Network.FetchURL != mirrorURL {
+			t.Fatalf("resolve tracking %q: %+v, %v", mirror, source, err)
+		}
+	})
+	t.Run("a URL that is not UTF-8", func(t *testing.T) {
+		path := initializedTestRepository(t)
+		appendConfig(t, path, "[remote \"origin\"]\n\turl = https://github.com/acme/\xff.git\n")
 		for name, read := range map[string]func(string) error{"resolve": resolve, "discover": discover} {
 			if err := read(path); err == nil || !strings.Contains(err.Error(), "utf-8") {
 				t.Errorf("%s: error = %v", name, err)

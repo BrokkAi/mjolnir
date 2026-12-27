@@ -17,7 +17,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
@@ -1501,7 +1500,8 @@ func gitConfig(path string, key string, executor CommandExecutor) (*string, erro
 		if err != nil {
 			return nil, err
 		}
-		value := strings.TrimSpace(text)
+		// Only ASCII whitespace: a remote name can end in a no-break space.
+		value := strings.Trim(text, asciiWhitespace)
 		return &value, nil
 	case 1:
 		return nil, nil
@@ -1530,11 +1530,15 @@ func fetchRefspecsByRemote(path string, executor CommandExecutor) (map[string][]
 	return ParseFetchRefspecs(&output)
 }
 
+// asciiWhitespace is the whitespace Git's ref name rules forbid in a remote
+// name. Git allows other Unicode whitespace, such as a no-break space.
+const asciiWhitespace = " \t\n\v\f\r"
+
 // remoteNames reads the output of `git remote`, which prints each name as
 // its config section spells it. Git refuses to create a name that holds
-// whitespace but lists one from a hand-written section, and a trimmed name
-// would be another remote. The refusal does not repeat the name, which can
-// hold any whitespace.
+// ASCII whitespace but lists one from a hand-written section, and a trimmed
+// name would be another remote. The refusal does not repeat the name, which
+// cannot be shown on one line or pasted into a command unquoted.
 func remoteNames(output []byte) ([]string, error) {
 	text, err := decodeUTF8(output, "decode Git remote names")
 	if err != nil {
@@ -1542,7 +1546,7 @@ func remoteNames(output []byte) ([]string, error) {
 	}
 	names := rustLines(text)
 	for _, name := range names {
-		if strings.IndexFunc(name, unicode.IsSpace) >= 0 {
+		if strings.ContainsAny(name, asciiWhitespace) {
 			return nil, RefusalUnusablef("A remote of the project's Git repository has a name that contains whitespace, which Git does not accept for a new remote. `git remote` lists the names. Rename that remote, for example `git remote rename \"<name>\" <new-name>`.").
 				Wrap(fmt.Errorf("Git remote name %s contains whitespace", debugString(name)))
 		}
@@ -1556,7 +1560,7 @@ func missingRemote(setting, name string) error {
 }
 
 func ensureRemoteName(name, setting string) error {
-	if name == "" || name == "." || strings.IndexFunc(name, unicode.IsSpace) >= 0 {
+	if name == "" || name == "." || strings.ContainsAny(name, asciiWhitespace) {
 		return RefusalUnusablef("Git setting %s must name a network remote. Choose an existing remote or unset this setting.", setting).
 			Wrap(fmt.Errorf("%s has invalid Git remote name %s", setting, debugString(name)))
 	}
