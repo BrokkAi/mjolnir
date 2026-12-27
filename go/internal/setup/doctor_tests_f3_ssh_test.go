@@ -287,14 +287,19 @@ func TestStorageCheckReportsAFullDiskAndItsRootReserve(t *testing.T) {
 // A host that two logins reach is measured through both, and the readings
 // merge as the daemon merges them (#3233): bob's Podman storage on /srv of
 // its own is checked beside alice's paths, and on `/`, which both measure,
-// the login with less room describes it. A connection that fails is named
-// beside what the others measured; one that does not answer is left to its
-// access check.
+// the login with less room describes it. A connection that fails, or whose
+// probe finds no filesystem, is named beside what the others measured, with
+// its `ssh` arguments when another connection shares its destination; one
+// that does not answer is left to its access check.
 func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 	const (
-		alice = "alice@example.test"
-		bob   = "bob@example.test"
+		alice     = "alice@example.test"
+		bob       = "bob@example.test"
+		alicePort = "alice@example.test (-p 2222)"
 	)
+	bobTarget := targetEntry{"bob", core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("bob"), ExtraArgs: []string{}}}}
+	alicePortTarget := targetEntry{"alice-port", core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("alice"), ExtraArgs: []string{"-p", "2222"}}, Permissions: core.PermissionModeYolo}}
+	roomy := output("home=/home/bob\nstorage=41943040\t100000000\t58056960\t/\t/tmp\n")
 	answers := map[string]core.CommandOutput{
 		alice: output("home=/home/alice\n" +
 			"storage=41943040\t100000000\t58056960\t/\t.local/share/hel/workers\n" +
@@ -307,49 +312,64 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 	unreachable := core.CommandOutput{Status: 255, Stdout: []byte{}, Stderr: []byte("ssh: connect to host example.test port 22: Connection refused")}
 	full := "Free at least " + core.FormatBytes(core.WriteReserveBytes) + " on /srv of example.test."
 	for _, c := range []struct {
-		name        string
+		name string
+		// second is the other target on the host, bob unless named.
+		second      *targetEntry
 		replies     map[string]core.CommandOutput
 		status      CheckStatus
 		detail      string
 		remediation string
 	}{
-		{"every connection answers", map[string]core.CommandOutput{}, CheckStatusFixable,
+		{"every connection answers", nil, map[string]core.CommandOutput{}, CheckStatusFixable,
 			"Disk full on /srv: /: 40.96 GB free; /srv: 0 B free (full). Mjolnir refuses writes there, and sessions that write there wait instead of restarting.",
 			full},
-		{"one connection fails", map[string]core.CommandOutput{bob: stale}, CheckStatusWarning,
+		{"one connection fails", nil, map[string]core.CommandOutput{bob: stale}, CheckStatusWarning,
 			"/: 42.95 GB free. Could not measure free space through bob@example.test: df: /srv: Stale file handle",
 			"Check that `df` runs on the host."},
-		{"the first connection fails", map[string]core.CommandOutput{alice: stale}, CheckStatusFixable,
+		{"the first connection fails", nil, map[string]core.CommandOutput{alice: stale}, CheckStatusFixable,
 			"Disk full on /srv: /: 40.96 GB free; /srv: 0 B free (full). Mjolnir refuses writes there, and sessions that write there wait instead of restarting. " +
 				"Could not measure free space through alice@example.test: df: /srv: Stale file handle",
 			full + " Check that `df` runs on the host."},
-		{"one connection does not answer", map[string]core.CommandOutput{bob: unreachable}, CheckStatusReady,
+		{"one connection does not answer", nil, map[string]core.CommandOutput{bob: unreachable}, CheckStatusReady,
 			"/: 42.95 GB free.", ""},
-		{"the first connection does not answer", map[string]core.CommandOutput{alice: unreachable}, CheckStatusFixable,
+		{"the first connection does not answer", nil, map[string]core.CommandOutput{alice: unreachable}, CheckStatusFixable,
 			"Disk full on /srv: /: 40.96 GB free; /srv: 0 B free (full). Mjolnir refuses writes there, and sessions that write there wait instead of restarting.",
 			full},
-		{"every connection fails", map[string]core.CommandOutput{alice: stale, bob: stale}, CheckStatusWarning,
+		{"every connection fails", nil, map[string]core.CommandOutput{alice: stale, bob: stale}, CheckStatusWarning,
 			"Could not measure free space through alice@example.test: df: /srv: Stale file handle; " +
 				"Could not measure free space through bob@example.test: df: /srv: Stale file handle",
 			"Check that `df` runs on the host."},
-		{"no connection answers", map[string]core.CommandOutput{alice: unreachable, bob: unreachable}, "", "", ""},
+		{"a connection finds no filesystem", nil, map[string]core.CommandOutput{alice: output("home=/home/alice\n"), bob: roomy}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through alice@example.test: The probe reported no filesystem.",
+			"Check that `df -Pk` runs on the host."},
+		{"a connection that shares a destination fails", &alicePortTarget, map[string]core.CommandOutput{alicePort: stale}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through alice@example.test (-p 2222): df: /srv: Stale file handle",
+			"Check that `df` runs on the host."},
+		{"no connection answers", nil, map[string]core.CommandOutput{alice: unreachable, bob: unreachable}, "", "", ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			second, want := bobTarget, []string{alice, bob}
+			if c.second != nil {
+				second, want = *c.second, []string{alice, alicePort}
+			}
 			config := configWith(
 				targetEntry{"alice", core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("alice"), ExtraArgs: []string{}}, Permissions: core.PermissionModeYolo}},
-				targetEntry{"bob", core.TargetTemplateSshPodman{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("bob"), ExtraArgs: []string{}}}},
+				second,
 			)
 			var probed []string
 			executor := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
-				destination := *command.SSHDestination
-				probed = append(probed, destination)
-				if reply, ok := c.replies[destination]; ok {
+				connection := *command.SSHDestination
+				if args := core.SSHConfiguredArgs(&command.SSHSession.Target); len(args) != 0 {
+					connection += " (" + strings.Join(args, " ") + ")"
+				}
+				probed = append(probed, connection)
+				if reply, ok := c.replies[connection]; ok {
 					return reply, nil
 				}
-				return answers[destination], nil
+				return answers[*command.SSHDestination], nil
 			}}
 			checks := storageChecks(configStatus{Value: &config}, executor)
-			if !slices.Equal(probed, []string{alice, bob}) {
+			if slices.Sort(probed); !slices.Equal(probed, want) {
 				t.Errorf("probed %v", probed)
 			}
 			if c.status == "" {

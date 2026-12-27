@@ -608,11 +608,23 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 			}
 			home, readings = measuredHome, append(readings, measured)
 		} else {
+			destinations := make([]string, len(target.StorageProbes))
+			for index := range target.StorageProbes {
+				destinations[index] = target.Host
+				if destination := target.StorageProbes[index].SSHDestination; destination != nil {
+					destinations[index] = *destination
+				}
+			}
 			for index := range target.StorageProbes {
 				probe := &target.StorageProbes[index]
-				destination := target.Host
-				if probe.SSHDestination != nil {
-					destination = *probe.SSHDestination
+				// A connection is named by its destination, and by its `ssh`
+				// arguments where another connection shares the destination.
+				destination := destinations[index]
+				shared := slices.Contains(destinations[:index], destination) || slices.Contains(destinations[index+1:], destination)
+				if session := probe.SSHSession; shared && session != nil {
+					if args := core.SSHConfiguredArgs(&session.Target); len(args) != 0 {
+						destination = fmt.Sprintf("%s (%s)", destination, strings.Join(args, " "))
+					}
 				}
 				output, err := executor.Execute(probe)
 				switch {
@@ -622,6 +634,10 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 					// The first login that names its home names the host's, as
 					// on the daemon's storage board.
 					measuredHome, measured := core.ParseStorageLines(output.Stdout)
+					if len(measured) == 0 {
+						fail(destination, l10n.T("The probe reported no filesystem."), l10n.T("Check that `df -Pk` runs on the host."))
+						break
+					}
 					if home == nil {
 						home = measuredHome
 					}

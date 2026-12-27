@@ -118,6 +118,23 @@ func SSHMachineIdentity(ssh *SshTarget) (string, bool) {
 	return identity, true
 }
 
+// SSHConfiguredArgs is the rest of SSHArgsWithIdentity's inverse: the
+// arguments a connection's configuration gives, its `extra_args` and its
+// identity file, without the defaults every connection shares. Arguments
+// SSHArgsWithIdentity did not build are returned whole.
+func SSHConfiguredArgs(ssh *SshTarget) []string {
+	defaults := SSHArgsWithIdentity(nil, nil)
+	end := len(ssh.SSHArgs)
+	if _, ok := SSHMachineIdentity(ssh); ok {
+		end -= 2
+	}
+	start := end - len(defaults)
+	if start < 0 || !slices.Equal(ssh.SSHArgs[start:end], defaults) {
+		return slices.Clone(ssh.SSHArgs)
+	}
+	return slices.Concat(ssh.SSHArgs[:start], ssh.SSHArgs[end:])
+}
+
 // SshTargetFromSshConnection is the execution-plan form of a configured SSH
 // connection (Rust: From<&SshConnection> for targets::SshTarget).
 func SshTargetFromSshConnection(ssh *SshConnection) SshTarget {
