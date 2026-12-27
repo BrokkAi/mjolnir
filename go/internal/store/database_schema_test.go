@@ -6218,6 +6218,51 @@ func TestPlacementLossForwardMigration(t *testing.T) {
 	}
 }
 
+// Revision 237 records the placement loss of a Lost session that a build
+// before revision 236 marked for a missing target, while its failure fact
+// still names last_error (#3227). A later failure that replaced the text,
+// and a host removed from configuration, leave no evidence of a missing
+// target.
+func TestLostPlacementLossForwardMigration(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "store.sqlite3")
+	ids := []string{"marked", "replaced", "removed"}
+	for _, id := range ids {
+		running := session(id, "project")
+		running.State = core.SessionStateRunning
+		running.Checkpoint = nil
+		schemaTestSaveSession(t, path, running)
+	}
+	db := schemaTestOpen(t, path)
+	fresh := schemaTestObjects(t, db)
+	for _, id := range []string{"marked", "replaced"} {
+		if state, changed, err := markSessionTargetMissingWith(db, id, "managed target is missing", "2026-12-27T00:00:01Z", nil, "", core.SessionFailureTargetMissing); err != nil || !changed || state != core.SessionStateLost {
+			t.Fatalf("marking %s missing = %v (changed %v): %v", id, state, changed, err)
+		}
+	}
+	schemaTestExec(t, db, "UPDATE sessions SET last_error='the destruction did not finish' WHERE session_id='replaced'")
+	if state, changed, err := markSessionMissingWith(db, "removed", "Session target was removed from configuration", "2026-12-27T00:00:01Z", nil, core.SessionFailureHostRemoved, core.RemovedHostOutcome); err != nil || !changed || state != core.SessionStateLost {
+		t.Fatalf("retiring the removed host = %v (changed %v): %v", state, changed, err)
+	}
+	// What a build before revision 236 stored.
+	schemaTestExec(t, db, "UPDATE sessions SET placement_loss=NULL")
+	schemaTestMust(t, db.Close())
+	stampSchemaVersion(t, path, lostPlacementLossRevision-1)
+	db = schemaTestWriter(t, path)
+	defer db.Close()
+	schemaTestExpectState(t, schemaTestState(t, db), schemaVersion, minimumCompatibleVersion)
+	if !reflect.DeepEqual(fresh, schemaTestObjects(t, db)) {
+		t.Fatal("migrated store differs from fresh schema")
+	}
+	want := map[string]core.SessionFailureKind{"marked": core.SessionFailureTargetMissing, "replaced": "", "removed": ""}
+	for _, id := range ids {
+		record, err := loadSessionWith(db, id, sessionsRootFor(path))
+		schemaTestMust(t, err)
+		if record == nil || record.State != core.SessionStateLost || record.PlacementLoss != want[id] {
+			t.Fatalf("%s after the upgrade = %+v, want Lost with placement loss %q", id, record, want[id])
+		}
+	}
+}
+
 func TestEc2TerminatedOperationsForwardMigration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.sqlite3")
 	db := schemaTestWriter(t, path)
