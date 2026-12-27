@@ -1466,6 +1466,14 @@ func planRawToWorkspaceFromOriginDelta(session *core.SessionRecord, archiveManif
 	return planRawToWorkspaceFromMetadata(session, &archiveManifest.Repositories[0].Metadata, config, executor)
 }
 
+// originlessRawRefusal answers a raw checkpoint that records no Git origin, so
+// nothing outside the checkout can rebuild it. It also answers after a
+// confirmed host loss, when the original target is gone, so it names no
+// target.
+func originlessRawRefusal() core.Refusal {
+	return core.RefusalPreconditionf("This raw session has no Git origin remote, so its checkout cannot move to another target.").Final()
+}
+
 func rawRecoveryBundleRefusal() core.Refusal {
 	return core.RefusalPreconditionf("This session's project bundle has more than one repository, and only a single-repository bundle can move into an isolated workspace.").Final()
 }
@@ -1477,13 +1485,13 @@ func planRawToWorkspaceFromMetadata(session *core.SessionRecord, metadata *core.
 		return rawToWorkspaceConversion{}, errors.New("raw recovery requires origin-delta or history-only metadata")
 	}
 	if metadata.Origin == "" {
-		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("This raw session has no Git origin remote and can only be resumed on its original target.").Final()
+		return rawToWorkspaceConversion{}, originlessRawRefusal()
 	}
 	if metadata.CheckoutSubdirectory != nil {
 		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("This session opens a subdirectory of its checkout. Only a whole checkout can move to an isolated target.").Final()
 	}
 	if err := core.ValidateNetworkURL(metadata.Origin); err != nil {
-		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("The archived origin is not a network Git URL. Resume this session on its original target.").Final().Wrap(fmt.Errorf("archived origin %s: %w", core.RustDebugString(metadata.Origin), err))
+		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("The archived origin is not a network Git URL, so this session's checkout cannot move to another target.").Final().Wrap(fmt.Errorf("archived origin %s: %w", core.RustDebugString(metadata.Origin), err))
 	}
 	// Older attached sessions may have neither an accepted project snapshot
 	// nor a reachable configured directory. The archive's network origin is
@@ -1723,15 +1731,16 @@ func rawConversionProject(session *core.SessionRecord, checkout core.Checkout, c
 // rawCheckoutRepository is the canonical repository behind a raw checkout:
 // the source repository of a managed checkout, or the repository of an
 // attached or borrowed directory. A repository that is missing, or a
-// directory that is no longer a Git repository, is refused; any other failure
-// to read it is not. Other checkouts have none.
+// directory that is no longer a Git repository, is refused without its path,
+// and not as final, since restoring it makes the same request work; any other
+// failure to read it is not refused. Other checkouts have none.
 func rawCheckoutRepository(checkout core.Checkout) (string, error) {
 	var path string
 	var missing core.Refusal
 	switch resolved := checkout.(type) {
 	case core.CheckoutManagedWorktree:
 		path = resolved.Worktree.SourceRepository
-		missing = core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository: %s. Restore it, then try again.", path).Final()
+		missing = core.RefusalPreconditionf("The repository this session's managed checkout was created from is missing or is no longer a Git repository. Restore it")
 	case core.CheckoutAttached, core.CheckoutBorrowed:
 		directory, ok := checkout.ProjectDirectory()
 		if !ok {
@@ -1869,7 +1878,7 @@ func planRawToWorkspaceWithCheckout(checkout core.Checkout, project *core.Projec
 	}
 	local, isLocal := acceptedIdentity.(core.RepositoryIdentityLocal)
 	if acceptedIdentity != sourceIdentity && !(isLocal && core.HostPathEqual(local.Root, sourceRepository)) {
-		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, then try again, or choose a local bare target.", core.RustDebugString(repository.ID)).Final()
+		return rawToWorkspaceConversion{}, core.RefusalPreconditionf("Repository %s now resolves to a different Git repository than the one this session started with. Restore its original Git remote or bundle source, or choose a local bare target.", core.RustDebugString(repository.ID))
 	}
 	return newRawToWorkspaceConversion(checkoutPath, repository, *project, source, retire), nil
 }
