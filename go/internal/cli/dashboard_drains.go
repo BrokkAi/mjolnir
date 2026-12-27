@@ -743,6 +743,9 @@ func (c *dashboardContext) applyRuntimeRecords(
 		if record == nil || !sessionruntime.SessionTargetIsPollable(record) {
 			retiredIDs = append(retiredIDs, id)
 		}
+		if record == nil {
+			c.clearSessionReadFailures(id)
+		}
 		last := c.controller.State.Sessions.GetShared(id)
 		if _, chatOpen := c.chats[id]; record == nil && last != nil && chatOpen {
 			c.departedRecords[id] = *last

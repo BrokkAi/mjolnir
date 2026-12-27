@@ -90,9 +90,16 @@ func TestAFailedSessionCheckoutReadWarnsOnlyWhenItsFailureChanges(t *testing.T) 
 	updates := async.NewUnbounded[dashboardIoUpdate]()
 	c := dashboardContext{dashboard: actionsPopulatedDashboard(), dashboardIoTx: updates, gitProbesInFlight: map[string]struct{}{}}
 	c.dashboard.BeginGo(tui.GoMode{}, true, nil)
+	// The dashboard's own copy of the sessions, which a snapshot replaces.
+	c.controller.State = core.NewStateState()
+	for _, id := range []string{"session-1", "session-2"} {
+		c.controller.State.Sessions.Insert(id, restLiveSession(id, "2026-08-14T00:00:00Z"))
+	}
 	// read runs one read of session's checkout as the dashboard's tick
 	// does, with the daemon giving answer, and applies the read's update.
-	read := func(operation, session, answer string) {
+	// start runs one read of session's checkout as the dashboard's tick
+	// does, with the daemon giving answer, and returns the read's update.
+	start := func(operation, session, answer string) dashboardIoUpdate {
 		t.Helper()
 		path := "/api/v1/sessions/" + session + "/git-status"
 		if operation == "context" {
@@ -114,7 +121,22 @@ func TestAFailedSessionCheckoutReadWarnsOnlyWhenItsFailureChanges(t *testing.T) 
 		if !ok {
 			t.Fatalf("the %s read of %s did not answer: %s", operation, session, logged())
 		}
-		c.applyDashboardIoUpdate(update)
+		return update
+	}
+	read := func(operation, session, answer string) {
+		t.Helper()
+		c.applyDashboardIoUpdate(start(operation, session, answer))
+	}
+	// recorded is the reads of session that hold a failure.
+	recorded := func(session string) []string {
+		var reads []string
+		for read := range c.sessionReadFailures {
+			if read.sessionID == session {
+				reads = append(reads, read.operation)
+			}
+		}
+		slices.Sort(reads)
+		return reads
 	}
 
 	read("git", "session-1", "a")
@@ -133,6 +155,30 @@ func TestAFailedSessionCheckoutReadWarnsOnlyWhenItsFailureChanges(t *testing.T) 
 	read("context", "session-1", "ok")
 	read("context", "session-1", "a")
 	read("context", "session-2", "a")
+
+	// A snapshot without session-2 forgets its failures. Reads of it that
+	// were already running answer after that: they are logged, as new
+	// failures, and leave nothing behind, since no read of it follows.
+	lateGit := start("git", "session-2", "a")
+	lateContext := start("context", "session-2", "a")
+	if got := recorded("session-2"); len(got) != 2 {
+		t.Fatalf("session-2 holds failures of %v, want both reads", got)
+	}
+	remaining := core.NewStateState().Sessions
+	remaining.Insert("session-1", restLiveSession("session-1", "2026-08-14T00:00:00Z"))
+	c.applyRuntimeRecords(remaining, c.runtimeSessions, c.controller.State.Subagents, c.controller.State.EnvironmentOwners,
+		c.controller.State.LaunchPreferences(), c.controller.State.ContainerSizes)
+	if got := recorded("session-2"); len(got) != 0 {
+		t.Fatalf("removed session-2 still holds failures of %v", got)
+	}
+	c.applyDashboardIoUpdate(lateGit)
+	c.applyDashboardIoUpdate(lateContext)
+	if got := recorded("session-2"); len(got) != 0 {
+		t.Fatalf("late answers for removed session-2 left failures of %v", got)
+	}
+	if got, want := recorded("session-1"), []string{gitStatusLabel, goContextLabel}; !slices.Equal(got, want) {
+		t.Fatalf("session-1 holds failures of %v, want %v", got, want)
+	}
 
 	// Each logged line, shortened to its level, session, read and failure.
 	var got []string
@@ -173,6 +219,8 @@ func TestAFailedSessionCheckoutReadWarnsOnlyWhenItsFailureChanges(t *testing.T) 
 		"WARN session-1 context a",
 		"WARN session-1 context a",
 		"DEBUG session-2 context a",
+		"WARN session-2 git a",
+		"WARN session-2 context a",
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("logged\n%s\nwant\n%s\nlog:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"), log)

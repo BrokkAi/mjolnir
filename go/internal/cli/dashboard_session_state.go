@@ -394,12 +394,14 @@ type sessionRead struct {
 // the next tick for as long as it fails, so it is logged against the
 // failure of the read before it (logAttemptFailure): each session and each
 // operation keep their own. A success removes the record, so only reads
-// that are failing hold one.
+// that are failing hold one, and so does the session's removal
+// (clearSessionReadFailures). An answer that arrives after the session was
+// removed is logged and leaves no record, since no read follows it.
 func (c *dashboardContext) logSessionReadFailure(operation, sessionID string, err error) {
 	read := sessionRead{operation: operation, sessionID: sessionID}
 	lastFailure := c.sessionReadFailures[read]
 	logAttemptFailure(operation, jobReads, &lastFailure, err, slog.String("session_id", sessionID))
-	if lastFailure == "" {
+	if lastFailure == "" || !c.controller.State.Sessions.ContainsKey(sessionID) {
 		delete(c.sessionReadFailures, read)
 		return
 	}
@@ -407,6 +409,13 @@ func (c *dashboardContext) logSessionReadFailure(operation, sessionID string, er
 		c.sessionReadFailures = map[sessionRead]string{}
 	}
 	c.sessionReadFailures[read] = lastFailure
+}
+
+// clearSessionReadFailures forgets the failures of a removed session's
+// reads, which will not run again.
+func (c *dashboardContext) clearSessionReadFailures(sessionID string) {
+	delete(c.sessionReadFailures, sessionRead{operation: goContextLabel, sessionID: sessionID})
+	delete(c.sessionReadFailures, sessionRead{operation: gitStatusLabel, sessionID: sessionID})
 }
 
 // daemonResult is a read's answer as the dashboard state stores it.
