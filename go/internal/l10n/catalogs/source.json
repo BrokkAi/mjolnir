@@ -20862,12 +20862,22 @@
         "internal/controller/controller_worktree.go"
       ]
     },
-    "This session's worktree is missing, but Git still has it locked. In the repository the worktree was created from, run `git worktree unlock %s`.": {
+    "This session's worktree is missing, but Git still has it locked. In the repository the worktree was created from, run `git worktree unlock %s`. Run `%s` on the computer that runs Mjolnir to see which repository that is.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]
     },
-    "This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. In the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository.": {
+    "This session's worktree is missing, but Git still has it locked. On %s, in the repository the worktree was created from, run `git worktree unlock %s`. Run `%s` on the computer that runs Mjolnir to see which repository that is.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. In the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository. Run `%s` on the computer that runs Mjolnir to see which repository that is.": {
+      "in": [
+        "internal/controller/controller_worktree.go"
+      ]
+    },
+    "This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. On %s, in the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git there with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository. Run `%s` on the computer that runs Mjolnir to see which repository that is.": {
       "in": [
         "internal/controller/controller_worktree.go"
       ]

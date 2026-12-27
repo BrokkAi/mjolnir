@@ -4256,7 +4256,7 @@ func restoreManagedCloneFreshHead(executor core.CommandExecutor, worktree *core.
 	return head, true, nil
 }
 
-func restoreManagedWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree) (bool, error) {
+func restoreManagedWorktree(executor core.CommandExecutor, sessionID string, worktree *core.ManagedWorktree) (bool, error) {
 	exists, err := managedWorktreeCheckoutExists(executor, worktree)
 	if err != nil {
 		return false, err
@@ -4296,7 +4296,7 @@ func restoreManagedWorktree(executor core.CommandExecutor, worktree *core.Manage
 	default:
 		return false, fmt.Errorf("check retired managed worktree branch failed with status %d: %s", output.Status, strings.TrimSpace(lossyText(output.Stderr)))
 	}
-	if err := unregisterMissingWorktree(executor, worktree); err != nil {
+	if err := unregisterMissingWorktree(executor, sessionID, worktree); err != nil {
 		return false, err
 	}
 	parent, ok := core.HostPathParent(worktree.WorktreeRoot)
@@ -4681,7 +4681,10 @@ func removeManagedWorktreeCheckout(executor core.CommandExecutor, worktree *core
 // can hold the only copy of a commit or stash, so the user decides about them.
 // The commit the worktree was on is kept under a recovery ref. Commits that only
 // its reflog names are not, as with `git worktree prune`.
-func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.ManagedWorktree) error {
+//
+// A refusal names the SSH host but no path; `mj trace` on the daemon's
+// computer shows the session's log lines, which carry the paths.
+func unregisterMissingWorktree(executor core.CommandExecutor, sessionID string, worktree *core.ManagedWorktree) error {
 	exists, err := managedWorktreeCheckoutExists(executor, worktree)
 	if err != nil {
 		return err
@@ -4711,14 +4714,21 @@ func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.Man
 	relative := ".mj/worktrees/" + name
 	// Unlocking or removing the registration lets the same request succeed, so
 	// neither refusal is final. Their words reach every client, so they name
-	// no host or path; the daemon log has them.
+	// the SSH host but no login or path; the daemon log has those.
+	trace := core.MjCommand("trace --session " + sessionID)
+	ssh := targets.ManagedTargetSSH(worktree.Target)
 	place := "on this computer"
-	if ssh := targets.ManagedTargetSSH(worktree.Target); ssh != nil {
+	if ssh != nil {
 		place = "on " + ssh.Destination
 	}
 	if removal.locked {
-		return core.RefusalPreconditionf("This session's worktree is missing, but Git still has it locked. In the repository the worktree was created from, run `git worktree unlock %s`.",
-			relative).Wrap(fmt.Errorf("locked registration of missing worktree %s in repository %s %s", worktree.WorktreeRoot, worktree.SourceRepository, place))
+		cause := fmt.Errorf("locked registration of missing worktree %s in repository %s %s", worktree.WorktreeRoot, worktree.SourceRepository, place)
+		if ssh != nil {
+			return core.RefusalPreconditionf("This session's worktree is missing, but Git still has it locked. On %s, in the repository the worktree was created from, run `git worktree unlock %s`. Run `%s` on the computer that runs Mjolnir to see which repository that is.",
+				core.SSHHostName(ssh.Destination), relative, trace).Wrap(cause)
+		}
+		return core.RefusalPreconditionf("This session's worktree is missing, but Git still has it locked. In the repository the worktree was created from, run `git worktree unlock %s`. Run `%s` on the computer that runs Mjolnir to see which repository that is.",
+			relative, trace).Wrap(cause)
 	}
 	// Git names the registration, which need not match the worktree's name.
 	parent, _ := core.ProjectParent(removal.submodules)
@@ -4726,8 +4736,13 @@ func unregisterMissingWorktree(executor core.CommandExecutor, worktree *core.Man
 	if !ok {
 		return fmt.Errorf("submodule repositories of missing worktree %s have no registration name: %s", worktree.WorktreeRoot, removal.submodules)
 	}
-	return core.RefusalPreconditionf("This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. In the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository.",
-		registration, relative).Wrap(fmt.Errorf("submodule repositories of missing worktree %s in repository %s %s: %s", worktree.WorktreeRoot, worktree.SourceRepository, place, removal.submodules))
+	cause := fmt.Errorf("submodule repositories of missing worktree %s in repository %s %s: %s", worktree.WorktreeRoot, worktree.SourceRepository, place, removal.submodules)
+	if ssh != nil {
+		return core.RefusalPreconditionf("This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. On %s, in the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git there with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository. Run `%s` on the computer that runs Mjolnir to see which repository that is.",
+			core.SSHHostName(ssh.Destination), registration, relative, trace).Wrap(cause)
+	}
+	return core.RefusalPreconditionf("This session's worktree was deleted, but the Git repositories of its submodules are still in its Git registration and can hold unpushed commits or stashes. In the repository the worktree was created from, they are in `worktrees/%s/modules` inside the directory that `git rev-parse --git-common-dir` prints. To open one, run Git with `--git-dir=<repository> --work-tree=.`. When you no longer need them, run `git worktree remove %s` in that repository. Run `%s` on the computer that runs Mjolnir to see which repository that is.",
+		registration, relative, trace).Wrap(cause)
 }
 
 // Canonicalize as much of `path` as exists on disk so missing checkouts under
