@@ -459,6 +459,10 @@ type DashboardActionValidateSessionMounts struct {
 	Launch           DashboardAction
 }
 
+// DashboardActionLoadContainerHistory reads the stored metadata for the
+// container editor that waits for LoadID (DashboardState.ContainerHistoryLoaded).
+type DashboardActionLoadContainerHistory struct{ LoadID uint64 }
+
 type DashboardActionResolveContainerPath struct {
 	TargetTemplateID string
 	Source           string
@@ -991,6 +995,7 @@ func (DashboardActionDiscoverProjects) isDashboardAction()               {}
 func (DashboardActionCompletePath) isDashboardAction()                   {}
 func (DashboardActionValidateMountSource) isDashboardAction()            {}
 func (DashboardActionValidateSessionMounts) isDashboardAction()          {}
+func (DashboardActionLoadContainerHistory) isDashboardAction()           {}
 func (DashboardActionResolveContainerPath) isDashboardAction()           {}
 func (DashboardActionResolveSetupPath) isDashboardAction()               {}
 func (DashboardActionPreviewBuildCache) isDashboardAction()              {}
@@ -1744,6 +1749,9 @@ type DashboardState struct {
 	// containerSaveID is the id of the last save of container settings. It is
 	// kept outside the editor, so a late answer cannot match one opened later.
 	containerSaveID uint64
+	// containerLoadID is the id of the last read the container editor asked
+	// for, kept outside the editor for the same reason.
+	containerLoadID uint64
 	// goMode is Rust's `go` field (a Go keyword).
 	goMode     *GoMode
 	simpleMode bool

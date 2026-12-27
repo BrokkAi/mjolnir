@@ -21,7 +21,7 @@ import (
 func dialogsOpenContainerEditor(t *testing.T) *DashboardState {
 	t.Helper()
 	dashboard := dashboardWithSession(runningSession())
-	dashboard.beginContainerEdit()
+	openLoadedContainerEditor(dashboard)
 	if _, ok := dashboard.mode.(ModeEditContainer); !ok {
 		t.Fatalf("expected the container editor, got %T", dashboard.mode)
 	}
@@ -229,7 +229,7 @@ func savingContainerEditor(t *testing.T) (*DashboardState, DashboardActionSaveCo
 
 func saveContainerCpus(t *testing.T, dashboard *DashboardState) DashboardActionSaveContainerSettings {
 	t.Helper()
-	dashboard.beginContainerEdit()
+	openLoadedContainerEditor(dashboard)
 	dashboard.HandleKey(key('4'))
 	containerEditor(t, dashboard).memory.SetValue("8")
 	action, ok := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionSaveContainerSettings)
@@ -327,7 +327,7 @@ func TestALateContainerSaveLeavesANewerEditorAlone(t *testing.T) {
 			if saving {
 				saveContainerCpus(t, dashboard)
 			} else {
-				dashboard.beginContainerEdit()
+				openLoadedContainerEditor(dashboard)
 			}
 			editor := containerEditor(t, dashboard)
 			before := dialogsContainerDraw(dashboard, 100, 40)
@@ -544,7 +544,7 @@ func TestContainerSettingsLegacyDirectoryOnNitro(t *testing.T) {
 	session := runningSession()
 	session.AdditionalMounts = []core.AdditionalMount{{Source: "/srv/a,b", Destination: "/mnt/a", Access: core.MountAccessRo}}
 	dashboard := dashboardWithSession(session)
-	dashboard.beginContainerEdit()
+	openLoadedContainerEditor(dashboard)
 	if !dialogsContainsLine(dialogsContainerDraw(dashboard, 100, 40), "Attach host directory:") {
 		t.Fatal("missing attachment editor on Podman")
 	}
@@ -552,7 +552,7 @@ func TestContainerSettingsLegacyDirectoryOnNitro(t *testing.T) {
 	configuration.Targets = maps.Clone(configuration.Targets)
 	configuration.Targets[session.TargetTemplateID] = core.TargetTemplateSshNitro{}
 	dashboard.SetRuntimeConfig(configuration, core.SharedSnapshot[wiretypes.RuntimeAvailability]{})
-	dashboard.beginContainerEdit()
+	openLoadedContainerEditor(dashboard)
 	editor := containerEditor(t, dashboard)
 	editor.suggestions = []string{"/remembered"}
 	editor.prepare()
@@ -578,7 +578,7 @@ func TestContainerSettingsLegacyDirectoryOnNitro(t *testing.T) {
 	if len(editor.mounts) != 0 || editor.focused() != ContainerEditFocusSave || dialogsContainsLine(lines, "Attached directories") || dialogsContainsLine(lines, "This target cannot attach directories.") {
 		t.Error("Delete did not clear directories and focus Save")
 	}
-	dashboard.beginContainerEdit()
+	openLoadedContainerEditor(dashboard)
 	containerEditor(t, dashboard).form.Focus(ContainerEditFocusMounts)
 	if _, saved := dashboard.HandleKey(key(tea.KeyEnter)).(DashboardActionSaveContainerSettings); !saved {
 		t.Error("Enter on a directory did not save on Nitro")
@@ -589,5 +589,52 @@ func TestContainerSettingsLegacyDirectoryOnNitro(t *testing.T) {
 	action := saveContainerCpus(t, dashboard)
 	if !slices.Equal(action.AdditionalMounts, session.AdditionalMounts) {
 		t.Fatal("size change lost saved directory")
+	}
+}
+
+// openLoadedContainerEditor opens the editor and answers its read of the
+// remembered directories with the dashboard's own history.
+func openLoadedContainerEditor(d *DashboardState) {
+	if load, ok := d.beginContainerEdit().(DashboardActionLoadContainerHistory); ok {
+		d.ContainerHistoryLoaded(load.LoadID, d.state.Get().MountHistory, nil)
+	}
+}
+
+// The container editor saves only after its own read of the remembered
+// directories answered: Enter while it waits sends nothing, a failed read
+// makes Save read again with a new id, an answer for an older id is
+// ignored, and a suggestion removed after the read stays removed (#3247).
+func TestContainerEditWaitsForCurrentHistoryBeforeSaving(t *testing.T) {
+	d := dashboardWithSession(runningSession())
+	open := func() uint64 { return d.beginContainerEdit().(DashboardActionLoadContainerHistory).LoadID }
+	first := open()
+	d.HandleKey(key(tea.KeyEsc))
+	history := core.NewSnapshotMap[string, []string]()
+	history.Insert("local", []string{"/remove", "/keep"})
+	d.ContainerHistoryLoaded(first, history, nil)
+	if d.ModalOpen() {
+		t.Fatal("late load reopened editor")
+	}
+	second := open()
+	d.ContainerHistoryLoaded(first, history, nil)
+	if !wizardActionIsNone(d.HandleKey(key(tea.KeyEnter))) {
+		t.Fatal("submitted while loading")
+	}
+	d.ContainerHistoryLoaded(second, history, errors.New("offline"))
+	d.HandleKey(key('4'))
+	containerEditor(t, d).memory.SetValue("8")
+	retry := d.HandleKey(key(tea.KeyEnter)).(DashboardActionLoadContainerHistory)
+	if retry.LoadID == second {
+		t.Fatal("retry reused id")
+	}
+	d.ContainerHistoryLoaded(second, history, nil)
+	d.HandleKey(key('5'))
+	d.ContainerHistoryLoaded(retry.LoadID, history, nil)
+	containerEditor(t, d).form.Focus(ContainerEditFocusSuggestions)
+	d.HandleKey(key(tea.KeyDelete))
+	containerEditor(t, d).form.Focus(ContainerEditFocusSave)
+	save := d.HandleKey(key(tea.KeyEnter)).(DashboardActionSaveContainerSettings)
+	if !slices.Equal(save.MountHistory, []string{"/keep"}) || containerEditor(t, d).cpus.Value() != "4" {
+		t.Fatalf("save after retry %#v", save)
 	}
 }

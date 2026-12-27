@@ -59,3 +59,94 @@ func TestASessionOnAnSSHHostNamedLocalIsNotMeasuredOnTheDaemonsMachine(t *testin
 		})
 	}
 }
+
+// Two logins reach one host. A live session's paths are measured through its
+// own login, which reads them against its own home, and never through the
+// other login, even when the session's login is no longer configured.
+func TestALiveSessionsPathsAreMeasuredThroughItsOwnLogin(t *testing.T) {
+	const host = "shared.test"
+	alice, bob := "alice", "bob"
+	aliceTarget := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: host, User: &alice}}
+	bobTarget := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: host, User: &bob}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(bobTarget)
+	session := core.SessionRecord{
+		ID:               "bob-live",
+		TargetTemplateID: "bob-target",
+		State:            core.SessionStateRunning,
+		Target:           core.TargetLocatorSshBare{Host: host, Workspace: "/srv/bob/ws/bob-live"},
+		TargetRuntime:    &runtime,
+	}
+	for name, configured := range map[string]map[string]core.TargetTemplate{
+		"both logins configured":      {"alice-target": aliceTarget, "bob-target": bobTarget},
+		"the session's login removed": {"alice-target": aliceTarget},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := core.DefaultConfig()
+			config.Targets = configured
+			state := core.NewStateState()
+			state.Sessions.Insert(session.ID, session)
+			state.EnvironmentOwners.Insert(session.ID, session.ID)
+
+			hosts := DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+			measuredBy := map[string]string{}
+			for _, entry := range hosts {
+				for _, probe := range entry.StorageProbes {
+					if probe.SSHDestination != nil && core.SSHHostName(*probe.SSHDestination) == host {
+						measuredBy[*probe.SSHDestination] += strings.Join(probe.Args, " ")
+					}
+				}
+			}
+			if args := measuredBy["alice@"+host]; strings.Contains(args, "bob-live") {
+				t.Errorf("alice's probe measures bob's session: %s", args)
+			}
+			if args := measuredBy["bob@"+host]; !strings.Contains(args, core.RemoteWorkersDirectory+"/bob-live") {
+				t.Errorf("no probe through bob@%s measures bob's worker root: %v", host, measuredBy)
+			}
+		})
+	}
+}
+
+// Two capacity entries (hosts written `alice@build` and `bob@build`) share the
+// clean host name `build`. A live session's route to it is probed once, by one
+// entry, with the common paths, its targets' paths and the session's own.
+func TestALiveRouteOfAHostTwoCapacityEntriesShareIsProbedOnce(t *testing.T) {
+	aliceTarget := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "alice@build"}}
+	bobTarget := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "bob@build"}}
+	runtime := core.TargetRuntimeSettingsFromTemplate(aliceTarget)
+	session := core.SessionRecord{
+		ID:               "alice-live",
+		TargetTemplateID: "alice-target",
+		State:            core.SessionStateRunning,
+		Target:           core.TargetLocatorSshBare{Host: "alice@build", Workspace: "/srv/alice/ws/alice-live"},
+		TargetRuntime:    &runtime,
+	}
+	config := core.DefaultConfig()
+	config.Targets = map[string]core.TargetTemplate{"alice-target": aliceTarget, "bob-target": bobTarget}
+	state := core.NewStateState()
+	state.Sessions.Insert(session.ID, session)
+	state.EnvironmentOwners.Insert(session.ID, session.ID)
+
+	hosts := DeploymentCapacityTargets(&config, &state, func() ([]string, error) { return nil, nil })
+	var alice []core.CommandSpec
+	var identities []string
+	for _, entry := range hosts {
+		identities = append(identities, entry.StableIdentity.StorageConnections...)
+		for _, probe := range entry.StorageProbes {
+			if probe.SSHDestination != nil && *probe.SSHDestination == "alice@build" {
+				alice = append(alice, probe)
+			}
+		}
+	}
+	if len(alice) != 1 {
+		t.Fatalf("alice's route is probed %d times, want once", len(alice))
+	}
+	args := strings.Join(alice[0].Args, " ")
+	for _, want := range []string{core.RemoteWorkersDirectory + "/alice-live", "/srv/alice/ws/alice-live"} {
+		if !strings.Contains(args, want) {
+			t.Errorf("the probe does not measure %s: %s", want, args)
+		}
+	}
+	if len(identities) != 2 {
+		t.Errorf("the entries name %d storage connections, want one for each route", len(identities))
+	}
+}

@@ -309,7 +309,7 @@ func (c *Controller) CleanupRetainedMoveSource(ctx context.Context, sessionID st
 					if err != nil || !gone {
 						return false, err
 					}
-					candidate.recordEc2Loss(source, &instance)
+					candidate.noteEc2Loss(source, &instance)
 				}
 				placement := environment.Placement
 				placementSession := &core.SessionRecord{TargetRuntime: placement.Runtime}

@@ -336,6 +336,10 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		spawnSetupDiscovery(action.Generation, action.Scope, action.Machines, c.dashboardIoTx, c.criticalOperations)
 	case tui.DashboardActionCheckAvailability:
 		spawnAvailabilityCheck(c.dashboardIoTx)
+	case tui.DashboardActionLoadContainerHistory:
+		c.spawnStoredMetadataRead("load remembered directories", func(read storedMetadataRead) dashboardIoUpdate {
+			return dashboardIoUpdateContainerHistory{loadID: action.LoadID, read: read}
+		})
 	case tui.DashboardActionResolveContainerPath:
 		inputContext := c.dashboard.PathInputContext()
 		targetID, source := action.TargetTemplateID, action.Source

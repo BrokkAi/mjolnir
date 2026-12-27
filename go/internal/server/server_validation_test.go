@@ -7,6 +7,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -501,6 +502,70 @@ func TestTurnedOffAndLaunchRefusedTargetsAreIncompatibleResumeTargets(t *testing
 		}
 		if got := words.In(l10n.For(l10n.Language(tc.language))); got != tc.want {
 			t.Fatalf("%s refusal in %s = %q, want %q", tc.target, tc.language, got, tc.want)
+		}
+	}
+}
+
+// A Move or Resume onto a configured runtime that is turned off, or whose
+// kind takes no new sessions, is refused with the session's reason for it, in
+// the caller's language (#3284). Such a runtime is left out of the
+// snapshot's targets, which once made the refusal a bare "unknown target";
+// that answer stays for an id nothing configures.
+func TestMoveAndResumeRefuseATargetThatTakesNoWorkWithItsReason(t *testing.T) {
+	const (
+		offEnglish    = `this session cannot resume on target "off": runtime "off" is turned off; turn it on in Settings › Runtimes or choose another`
+		offFrench     = `cette session ne peut pas reprendre sur la cible « off » : l'environnement d'exécution "off" est désactivé ; activez-le dans Paramètres › Environnements d'exécution ou choisissez-en un autre`
+		legacyEnglish = `this session cannot resume on target "legacy-ec2": ` + core.LegacyEC2TargetNotice
+	)
+	for _, sessionState := range []core.SessionState{
+		core.SessionStateStopped, core.SessionStateError, core.SessionStateParked,
+		core.SessionStateRunning, core.SessionStateDisconnected,
+	} {
+		for _, failedLaunchRetry := range []bool{false, true} {
+			config, state := sampleConfigState()
+			config.Targets["off"] = config.Targets["podman"]
+			config.DisabledTargets = map[string]struct{}{"off": {}}
+			config.Targets["legacy-ec2"] = core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS}
+			record, _ := state.Sessions.Get("session-1")
+			record.State = sessionState
+			state.Sessions.Insert("session-1", record)
+			snapshot := ViewerSnapshotFromConfigState(&config, &state, 1)
+			snapshot.Workspaces = append(snapshot.Workspaces, ViewerWorkspace{ID: "workspace-1", Name: "One"})
+			session := snapshot.Sessions.Rows.GetMut("session-1")
+			session.Capabilities.MoveSession = true
+			// A retry keeps the session's stored launch request, so it can
+			// only name the session's own target.
+			session.FailedLaunchRetry = failedLaunchRetry
+			for _, tc := range []struct{ target, english, french string }{
+				{"off", offEnglish, offFrench},
+				{"legacy-ec2", legacyEnglish, ""},
+				{"nowhere", "unknown target", "cible inconnue"},
+			} {
+				name := fmt.Sprintf("%s/retry=%v/%s", sessionState, failedLaunchRetry, tc.target)
+				target := tc.target
+				resume := ControllerActionResume{
+					SessionID: "session-1", WorkspaceID: "workspace-1", ProfileID: "codex-1",
+					TargetID: target, Queue: core.ResumeQueueDispositionStart,
+				}
+				if failedLaunchRetry {
+					session.TargetID, session.WorkspaceID, session.ProfileID = target, "workspace-1", "codex-1"
+				}
+				answers := map[string]error{
+					"resume": validateAction(resume, &snapshot),
+					"move":   validateMoveSelection(&core.MoveSelection{SessionID: "session-1", TargetTemplateID: &target}, &snapshot),
+				}
+				for operation, err := range answers {
+					refusal := validationRefusal(t, err)
+					if refusal.status != http.StatusBadRequest || refusal.message != tc.english {
+						t.Errorf("%s %s answered %d %q, want 400 %q", name, operation, refusal.status, refusal.message, tc.english)
+					}
+					if tc.french != "" {
+						if got := refusal.words.In(l10n.For("fr")); got != tc.french {
+							t.Errorf("%s %s in French = %q, want %q", name, operation, got, tc.french)
+						}
+					}
+				}
+			}
 		}
 	}
 }

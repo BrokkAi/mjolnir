@@ -527,7 +527,7 @@ func containerEditor(t *testing.T, dashboard *DashboardState) *ContainerEditor {
 // throughThePalette reaches a session command the way the user does now: the
 // palette chord, type enough of the name to pick it out, Enter. The session
 // edit dialog these fixtures used to press `e` for no longer exists.
-func throughThePalette(t *testing.T, dashboard *DashboardState, query string) {
+func throughThePalette(t *testing.T, dashboard *DashboardState, query string) DashboardAction {
 	t.Helper()
 	openPalette(dashboard)
 	if _, ok := dashboard.mode.(ModePalette); !ok {
@@ -536,12 +536,13 @@ func throughThePalette(t *testing.T, dashboard *DashboardState, query string) {
 	for _, character := range query {
 		dashboard.HandleKey(key(character))
 	}
-	dashboard.HandleKey(key(tea.KeyEnter))
+	return dashboard.HandleKey(key(tea.KeyEnter))
 }
 
 func openContainerEditor(t *testing.T, dashboard *DashboardState) {
 	t.Helper()
-	throughThePalette(t, dashboard, "container")
+	load := throughThePalette(t, dashboard, "container").(DashboardActionLoadContainerHistory)
+	dashboard.ContainerHistoryLoaded(load.LoadID, dashboard.state.Get().MountHistory, nil)
 	if _, ok := dashboard.mode.(ModeEditContainer); !ok {
 		t.Fatalf("expected the container editor, got %T", dashboard.mode)
 	}

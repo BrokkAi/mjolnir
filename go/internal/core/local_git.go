@@ -873,14 +873,14 @@ func IdentityFetchURL(path string, executor CommandExecutor) (*string, error) {
 		return nil, err
 	}
 	if !containsString(remotes, remote) {
-		return nil, fmt.Errorf("default branch %s tracks missing Git remote %s", debugString(defaultBranch), debugString(remote))
+		return nil, missingRemote(setting, remote)
 	}
 	url, err := remoteURL(path, remote, false, executor)
 	if err != nil {
 		return nil, err
 	}
 	if err := ValidateNetworkURL(url); err != nil {
-		return nil, fmt.Errorf("default branch needs a network repository remote: %w", err)
+		return nil, nonNetworkFetchURL(remote, url, err)
 	}
 	return &url, nil
 }
@@ -1567,9 +1567,6 @@ func remoteURL(path string, remote string, push bool, executor CommandExecutor) 
 	if err != nil {
 		return "", err
 	}
-	if len(urls) == 0 {
-		return "", fmt.Errorf("Git remote %s has no configured URL", debugString(remote))
-	}
 	return urls[0], nil
 }
 
@@ -1584,10 +1581,14 @@ func remoteURLs(path string, remote string, push bool, executor CommandExecutor)
 	if err != nil {
 		return nil, err
 	}
-	urls, err := parseLines(output.Stdout, kind)
+	text, err := decodeUTF8(output.Stdout, "decode "+kind)
 	if err != nil {
 		return nil, err
 	}
+	// Git prints each URL as it is set, even an empty one or one holding a
+	// space, and fetches and pushes with it unchanged. The network URL
+	// checks refuse such a URL in words the caller can act on.
+	urls := rustLines(text)
 	if len(urls) == 0 {
 		return nil, fmt.Errorf("Git remote %s has no %s URL", debugString(remote), role)
 	}

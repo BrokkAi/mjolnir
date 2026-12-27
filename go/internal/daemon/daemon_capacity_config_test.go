@@ -437,7 +437,10 @@ func TestCapacityReadingsEndWithTheConnectionAndMemoryTheyMeasured(t *testing.T)
 				return config
 			}
 			fixture := newCapacityConfigFixture(t, configured(change.before), map[string]uint64{"ssh:host": 7})
-			targets.RecordSamples([]core.HostStorageSample{targets.TestStorageSample("host", 20<<30, 30<<30)}, 1_000)
+			sample := targets.TestStorageSample("host", 20<<30, 30<<30)
+			ssh := core.SshTargetFromSshConnection(&core.SshConnection{Host: "host"})
+			sample.Connection = core.StorageConnectionOf(&ssh)
+			targets.RecordSamples([]core.HostStorageSample{sample}, 1_000)
 			if shown := fixture.published("changed"); !strings.HasSuffix(shown, "row=7 web=7 move=7 list=7") {
 				t.Fatalf("before the change: %s", shown)
 			}

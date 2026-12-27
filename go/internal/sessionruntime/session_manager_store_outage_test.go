@@ -809,7 +809,7 @@ func TestFullDiskWarnsOncePerWait(t *testing.T) {
 	defer slog.SetDefault(previous)
 	plan := smRecoveryPlan()
 	paths := core.SessionStoragePathsOf(plan.SourceTarget, core.LeasedRelaySession, "", nil)
-	targets.ObserveNoSpaceOn(paths.Host, paths.All(), "No space left on device", uint64(time.Now().Unix()))
+	targets.ObserveNoSpaceOn(paths.Host, "", paths.All(), "No space left on device", uint64(time.Now().Unix()))
 	const warning = `msg="relay worker is unreachable on a full disk; waiting for space before recovery"`
 	// waitThreeTicks runs three failing ticks on a fresh actor, after
 	// prepare, and returns the full-disk WARNs they logged and the host waited on.
