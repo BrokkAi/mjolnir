@@ -249,9 +249,13 @@ func (l *launcher) runGh(args []string) int {
 		}
 		l.env.unset("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 		// A configuration directory of this call's own, so a login an earlier
-		// call wrote does not reach it (githubCLICredentialFreeWrapper). This
-		// launcher waits for gh, so it removes the directory itself. A setup
-		// of a session with credentials written before #3200 has no parent.
+		// call wrote does not reach it (#3216). Windows has no directory that
+		// refuses writes even to an administrator, as the script launchers use
+		// (ghConfigWithoutCredentials). This launcher waits for gh and removes
+		// the directory when gh exits; a forced end of the launcher skips
+		// that, and the directory, which no later call reads, stays with the
+		// setup. A setup of a session with credentials written before #3200
+		// has no parent.
 		parent := filepath.Join(l.setup(), "gh-without-credentials")
 		if err := core.CreateOwnerOnlyDirectory(parent); err != nil {
 			return l.fail(err)
