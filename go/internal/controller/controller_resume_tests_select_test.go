@@ -865,7 +865,7 @@ func TestResumeMissingCheckoutWithoutUsableRecoveryCopy(t *testing.T) {
 					t.Fatalf("%s: want plain verification error, got %T: %v", what, err, err)
 				}
 			}
-			_, err := controller.PreflightResumeRepositorySources(context.Background(), id, session.TargetTemplateID, resumeMissingCheckoutExecutor())
+			_, err := controller.PreflightResumeRepositorySources(context.Background(), id, nil, session.TargetTemplateID, resumeMissingCheckoutExecutor())
 			check("preflight", err)
 			var accepted atomic.Bool
 			err = store.WorkerTestScopeAsync(context.Background(), id, func(ctx context.Context) error {

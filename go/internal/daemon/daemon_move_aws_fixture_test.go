@@ -16,6 +16,7 @@ type moveAWSFixture struct {
 	mu    sync.Mutex
 	calls []moveAWSCall
 	fail  bool
+	code  string
 }
 
 func (f *moveAWSFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -26,12 +27,14 @@ func (f *moveAWSFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	call := moveAWSCall{action: r.Form.Get("Action"), instance: r.Form.Get("InstanceId.1")}
 	f.mu.Lock()
 	f.calls = append(f.calls, call)
-	fail := f.fail
+	fail, code := f.fail, f.code
+	id := fmt.Sprintf("req-%d", len(f.calls))
 	f.mu.Unlock()
 	w.Header().Set("Content-Type", "text/xml")
+	w.Header().Set("x-amzn-RequestId", id)
 	if fail {
 		w.WriteHeader(http.StatusForbidden)
-		_, _ = fmt.Fprint(w, `<Response><Errors><Error><Code>UnauthorizedOperation</Code><Message>retry-fixture-denied</Message></Error></Errors><RequestID>test</RequestID></Response>`)
+		_, _ = fmt.Fprintf(w, `<Response><Errors><Error><Code>%s</Code><Message>retry-fixture-denied</Message></Error></Errors><RequestID>%s</RequestID></Response>`, code, id)
 		return
 	}
 	switch call.action {
@@ -52,7 +55,7 @@ func (f *moveAWSFixture) saw(action, instance string) bool {
 
 func newMoveAWSFixture(t *testing.T, fail bool) *moveAWSFixture {
 	t.Helper()
-	f := &moveAWSFixture{fail: fail}
+	f := &moveAWSFixture{fail: fail, code: "UnauthorizedOperation"}
 	server := httptest.NewServer(f)
 	t.Cleanup(server.Close)
 	dir := t.TempDir()

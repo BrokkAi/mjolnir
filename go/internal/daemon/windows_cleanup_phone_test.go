@@ -93,7 +93,7 @@ esac
 	})
 	go func() {
 		defer close(finished)
-		_, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false, core.ContainerSizeOverride{})
+		_, _, _, err := state.StartCreateSessionControlled(t.Context(), request, control, publication, nil, false, core.ContainerSizeOverride{}, false)
 		result <- err
 	}()
 	pollDaemonTest(t, daemonTestWait, "blocked Windows upload", func() bool { _, err := os.Stat(marker); return err == nil })

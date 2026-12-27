@@ -28,7 +28,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 		respond(output(rootlessDockerInfo)),
 		respond(output(`[{"Id":"sha256:0123456789abcdef","RepoTags":["ghcr.io/example/dev:1.2.3"],"Config":{"Labels":{"org.brokk.mjolnir.worker-build":"2.0.0+aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}]`)),
 	)
-	dockerCheck := sshDockerCheck("remote-docker", &ssh, "ghcr.io/example/dev:1.2.3", docker, false)
+	dockerCheck := sshDockerCheck("remote-docker", &ssh, "ghcr.io/example/dev:1.2.3", newSSHReachability(docker), docker, false)
 	localDocker := LocalDockerRuntimeCheck(newFakeExecutor(respond(output(rootlessDockerInfo))))
 	dockerCommands := docker.seen()
 	if len(dockerCommands) != 3 {
@@ -84,7 +84,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 		respond(output("sha256:9876543210fedcba\n")),
 		respond(failed("ghcr.io/example/missing:1: image not known")),
 	)
-	nitroCheck := sshNitroCheck(&nitroConfig, "nitro-ready", &nitroSSH, nitro, false)
+	nitroCheck := sshNitroCheck(&nitroConfig, "nitro-ready", &nitroSSH, newSSHReachability(nitro), nitro, false)
 	nitroCommands := nitro.seen()
 	if len(nitroCommands) != 5 {
 		t.Fatalf("%d", len(nitroCommands))
@@ -118,8 +118,8 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 		respond(output("")),
 		respond(failed("sh: 1: exec: /home/ec2-user/.local/share/hel/microvm/hel: not found")),
 	)
-	nitroMissingEngineCheck := sshNitroCheck(&nitroConfig, "nitro-fresh", &nitroSSH, nitroMissingEngine, false)
-	nitroNoPoolCheck := sshNitroCheck(&nitroConfig, "nitro-no-pool", &nitroSSH, noPool, false)
+	nitroMissingEngineCheck := sshNitroCheck(&nitroConfig, "nitro-fresh", &nitroSSH, newSSHReachability(nitroMissingEngine), nitroMissingEngine, false)
+	nitroNoPoolCheck := sshNitroCheck(&nitroConfig, "nitro-no-pool", &nitroSSH, newSSHReachability(noPool), noPool, false)
 
 	podman := newFakeExecutor(respond(output(
 		"keys.used=174\nkeys.quota=200\nkeys.max=1000\ninotify.max_user_instances=8192\nmaxstartups=10:30:100\n",
@@ -168,7 +168,7 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 		respondErr(errors.New("git executable is unavailable")),
 	} {
 		executor := newFakeExecutor(response)
-		checks = append(checks, gitChecks(configStatus{Err: configGapMissing{}}, executor)...)
+		checks = append(checks, gitChecks(configStatus{Err: configGapMissing{}}, newSSHReachability(executor), executor)...)
 		commands := executor.seen()
 		if commands[0].Program != "git" {
 			t.Fatalf("%q", commands[0].Program)
@@ -188,7 +188,8 @@ func TestGoldenDoctorReportsExternalAWSSSHDockerAndPodmanObservations(t *testing
 		respond(output("git version 2.43.0\n")),
 		respond(output("git version 2.25.1\n")),
 	)
-	gitChecksResult := gitChecks(configStatus{Value: &remoteGit}, executor)
+	// The host answers its access check, which has an executor of its own.
+	gitChecksResult := gitChecks(configStatus{Value: &remoteGit}, newSSHReachability(newFakeExecutor(respond(output("")))), executor)
 	if AllReady(gitChecksResult) {
 		t.Fatal("an old remote Git is not ready")
 	}

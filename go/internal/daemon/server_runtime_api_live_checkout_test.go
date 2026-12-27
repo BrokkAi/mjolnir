@@ -46,9 +46,10 @@ func (s stoppedLocatorExports) StoppedCheckoutKept(_ context.Context, id string)
 // deferred, and a lost one keeps the locator of a removed host or a missing
 // target. So does a failed one with a recovery copy whose target was
 // confirmed missing. Patch and bundle exports of each read its verified
-// checkpoint, so a diff, a file read, a context-file read and a branch push
-// are refused the same way, and none of them runs a command on the target it
-// left (#3104, #3120, #3152).
+// checkpoint, so a diff, a file read, a context-file read, a branch push and
+// the session terminal's shell are refused the same way, and none of them
+// runs a command on the target it left (#3104, #3120, #3152, #3228). A
+// failed session whose target was not lost still reaches its worker.
 func TestASessionKeepingTheLocatorOfATargetItLeftRefusesEveryCheckoutRead(t *testing.T) {
 	if !isolatedTestStore(t, daemonTestsModule) {
 		return
@@ -65,8 +66,14 @@ case "$last" in *push-branch*) echo '{"remote":"origin","branch":"topic"}' ;; es
 	liveMust(t, err)
 	id := strings.Repeat("d", 32)
 	checkout := "/home/dev/checkout"
-	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix}, WorkspacePrefix: ".local/share/hel/workspaces"}
+	template := core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "host.test", Os: core.SshHostOsPosix}, Permissions: core.PermissionModeYolo, WorkspacePrefix: ".local/share/hel/workspaces"}
 	settings := core.TargetRuntimeSettingsFromTemplate(template)
+	// A configured session: a failed one whose target was not lost has a
+	// worker to reach.
+	config := core.DefaultConfig()
+	config.Profiles["codex"] = core.NewHarnessProfile(core.HarnessKindCodex, filepath.Join(t.TempDir(), "profile"))
+	config.Targets["host"] = template
+	liveMust(t, config.Save())
 	session := store.CheckpointTestSession(id)
 	session.WorkspaceID = workspace.ID
 	session.TargetTemplateID = "host"
@@ -103,6 +110,18 @@ case "$last" in *push-branch*) echo '{"remote":"origin","branch":"topic"}' ;; es
 	}
 	backend := NewApiBackend(client.NewSessionControl(noActorBackend{}), nil, stoppedLocatorExports{stoppedExports{record: *record}})
 	refusesEveryCheckoutRead(t, backend, id, log, "failed (target missing)")
+
+	session.State = core.SessionStateRunning
+	liveMust(t, store.SaveSession(&session))
+	session.State = core.SessionStateError
+	liveMust(t, store.SaveSession(&session))
+	liveMust(t, os.WriteFile(log, nil, 0o600))
+	err = testRuntimeStateLoadingTheStore(t).ViewerSessionTerminalInput(t.Context(), id, "shell", client.TerminalInputBytes{Bytes: []byte("ls\n")}, server.SessionTerminalInputIdentity{})
+	commands, readErr := os.ReadFile(log)
+	liveMust(t, readErr)
+	if err == nil || strings.Contains(err.Error(), "has no live target") || len(commands) == 0 {
+		t.Errorf("terminal input to a failed session whose target was not lost: got %v after commands %q, want it to reach for the worker", err, commands)
+	}
 }
 
 func refusesEveryCheckoutRead(t *testing.T, backend ApiBackend, id, log, kind string) {
@@ -130,6 +149,27 @@ func refusesEveryCheckoutRead(t *testing.T, backend ApiBackend, id, log, kind st
 		{"branch push", func() error {
 			_, err := backend.pushBranch(ctx, id, "topic", &stagingCounter{controlStager: controlStager{staged: new(atomic.Int64)}})
 			return err
+		}},
+		{"new terminal", func() error {
+			_, stream, err := testRuntimeStateLoadingTheStore(t).ViewerAttachSessionTerminal(ctx, id, server.SessionTerminalAttach{Cols: 80, Rows: 24}, ctx)
+			if err == nil {
+				stream.Close()
+			}
+			return err
+		}},
+		{"terminal reattach", func() error {
+			shell := "shell"
+			_, stream, err := testRuntimeStateLoadingTheStore(t).ViewerAttachSessionTerminal(ctx, id, server.SessionTerminalAttach{Cols: 80, Rows: 24, TerminalID: &shell}, ctx)
+			if err == nil {
+				stream.Close()
+			}
+			return err
+		}},
+		{"terminal input", func() error {
+			return testRuntimeStateLoadingTheStore(t).ViewerSessionTerminalInput(ctx, id, "shell", client.TerminalInputBytes{Bytes: []byte("ls\n")}, server.SessionTerminalInputIdentity{})
+		}},
+		{"terminal end", func() error {
+			return testRuntimeStateLoadingTheStore(t).ViewerEndSessionTerminal(ctx, id, "shell")
 		}},
 	} {
 		liveMust(t, os.WriteFile(log, nil, 0o600))

@@ -274,6 +274,30 @@ describe('resume and session history', () => {
     expect(await screen.findByRole('button', { name: /Paused work/ })).toBeInTheDocument();
   });
 
+  it('checks the selected profile again and clears the repair refusal when switching back', async () => {
+    seedStore([suspendedSummary()], undefined, [viewerProfile('p1'), viewerProfile('p2')]);
+    const refusal = 'Resume with the recorded profile.';
+    mockFetch({
+      '/api/v1/viewer/sessions': () => jsonResponse({ sessions: [suspendedSummary()], total: 1, has_more: false }),
+      '/api/v1/sessions/s1/row': () =>
+        jsonResponse({ revision: 1, row: suspendedDetail() } as SessionRowResponse),
+      '/api/v1/preflight/resume': (_url, init) => {
+        const { profile_id } = JSON.parse(String(init?.body));
+        return jsonResponse(profile_id === 'p2' ? { kind: 'unavailable', detail: refusal } : { kind: 'ready' });
+      },
+    });
+    render(<ResumeView workspaceId="w1" sessionId="s1" />);
+    const ready = /This resume keeps/;
+    expect(await screen.findByText(ready)).toBeInTheDocument();
+    const picker = screen.getByRole('combobox', { name: 'Profile' });
+    fireEvent.change(picker, { target: { value: 'p2' } });
+    expect(await screen.findByText(refusal)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Resume session' })).toBeDisabled();
+    fireEvent.change(picker, { target: { value: 'p1' } });
+    expect(await screen.findByText(ready)).toBeInTheDocument();
+    expect(screen.queryByText(refusal)).not.toBeInTheDocument();
+  });
+
   it('runs the resume preflight, shows a raw-checkout conversion, and acknowledges before resuming', async () => {
     seedStore([suspendedSummary()]);
     const bodies: Record<string, unknown>[] = [];

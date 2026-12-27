@@ -1037,6 +1037,7 @@ type lifecycleFailure struct {
 	// about the session.
 	localStore bool
 	detail     string
+	cause      string
 	refusal    *core.Refusal
 	reason     *sessiontypes.LifecycleFailureReason
 }
@@ -1102,6 +1103,7 @@ func lifecycleFailureOf(errorArg error) lifecycleFailure {
 		relayRefusal = &refusal
 	}
 	failure := lifecycleFailure{
+		cause:                      core.FailureCause(errorArg),
 		detail:                     strings.Join(core.ErrorChain(errorArg), ": "),
 		cancellationOnly:           lifecycleCancellationOnly(errorArg),
 		retryScheduled:             errors.Is(errorArg, core.ErrRetryScheduled),
@@ -1134,7 +1136,7 @@ func (l *lifecycleFailure) intoError() error {
 	if l.replacementResumeHandedOff {
 		return controller.ErrReplacementResumeHandedOff
 	}
-	var rebuilt error = &rebuiltLifecycleFailure{detail: l.detail, refusal: l.refusal, reason: l.reason}
+	var rebuilt error = &rebuiltLifecycleFailure{detail: l.detail, cause: l.cause, refusal: l.refusal, reason: l.reason}
 	if l.localStore {
 		rebuilt = &store.LocalFailure{Cause: rebuilt}
 	}
@@ -1147,11 +1149,19 @@ func (l *lifecycleFailure) intoError() error {
 // text would be repeated after it (#3023).
 type rebuiltLifecycleFailure struct {
 	detail  string
+	cause   string
 	refusal *core.Refusal
 	reason  *sessiontypes.LifecycleFailureReason
 }
 
 func (e *rebuiltLifecycleFailure) Error() string { return e.detail }
+
+func (e *rebuiltLifecycleFailure) FailureCause() string {
+	if e.cause == "" {
+		return e.detail
+	}
+	return e.cause
+}
 
 func (e *rebuiltLifecycleFailure) Is(target error) bool {
 	return e.refusal != nil && errors.Is(*e.refusal, target)

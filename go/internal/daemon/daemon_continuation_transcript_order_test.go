@@ -190,13 +190,25 @@ func TestQuotaResetIsReadFromTheReplyThatDrewLast(t *testing.T) {
 				transcript := snapshot.Materialized.Transcript
 				snapshot.Materialized.Transcript = append(transcript[1:], transcript[0])
 			}
-			text, ok := message(snapshot)
-			if !ok {
-				t.Fatal("no text was read")
+			if reset := messageReset(snapshot, observedMs); reset == nil || !reset.Relative || reset.At != observedMs/1000+40 {
+				t.Fatalf("reset = %+v, want 40 seconds after the refusal", reset)
 			}
-			if reset := accounts.MessageReset(text, observedMs); reset == nil || !reset.Relative || reset.At != observedMs/1000+40 {
-				t.Fatalf("reset from %q = %+v, want 40 seconds after the refusal", text, reset)
+			// The provider's reset is read first, so the reply read beside it
+			// must still be the right one: it states no reset of its own.
+			if tc.diagnostic != "" {
+				if text, ok := endedTurnReply(snapshot, mustEndedTurn(t, snapshot)); ok && accounts.MessageReset(text, observedMs) != nil {
+					t.Fatalf("the reply read beside the provider's reset states its own: %q", text)
+				}
 			}
 		})
 	}
+}
+
+func mustEndedTurn(t *testing.T, snapshot *core.ManagedSessionSnapshot) endedTurn {
+	t.Helper()
+	turn, found := continuationEndedTurn(snapshot)
+	if !found {
+		t.Fatal("no ended turn")
+	}
+	return turn
 }

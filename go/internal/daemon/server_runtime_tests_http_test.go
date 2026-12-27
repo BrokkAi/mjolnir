@@ -470,7 +470,7 @@ func TestPhoneResumePreviewUsesTheSelectedMirrorAfterCheckoutDisappears(t *testi
 		}
 	}
 	config, state, id := phoneRawMirrorSession(t, checkout, fmt.Sprintf("git://127.0.0.1:%d/remote.git", port), false)
-	result := runResumePreflight(config, state, id, "podman", new(atomic.Bool))
+	result := runResumePreflight(config, state, id, nil, "podman", new(atomic.Bool))
 	converting, ok := result.Value.(server.PreflightResumeConvertingRawCheckout)
 	if !ok {
 		t.Fatalf("expected mirror conversion preview: %#v", result)

@@ -392,7 +392,7 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 	if ClosesAssistantMessage(update) {
 		s.closeUnnamedReplyEscape()
 	}
-	if event.RatingItem != "" {
+	if event.ReplyItem != "" {
 		s.observeMessage(event, ordinal, at)
 	}
 	snapshot := s
@@ -420,12 +420,12 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 	if update.Kind == acpschema.SessionUpdateKindAgentMessageChunk && update.AgentMessageChunk != nil && !event.Quiet {
 		chunk := update.AgentMessageChunk
 		if chunk.Content.Kind == acpschema.ContentBlockKindText && chunk.Content.Text != nil {
-			item := event.RatingItem
+			item := event.ReplyItem
 			if item == "" && chunk.MessageID != nil {
 				item = "agent:" + string(*chunk.MessageID)
 			}
 			var messageID *string
-			if event.RatingItem != "" {
+			if event.ReplyItem != "" {
 				// Keep the raw provider ID for question lookup. For an
 				// unnamed continuation use the original item's identity.
 				id := s.MessageStream.contextID()
@@ -438,11 +438,10 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 			// The history keeps each listed reply's open escape and decides
 			// whether the chunk draws. The relay keeps the last reply's,
 			// which outlives the history's open replies, as the transcript
-			// joins a named reply's fragments across turns. Unrated text
-			// that names no reply is a reply of its own to the relay, whose
-			// escape a tool call or turn start ends, while the history
-			// continues the reply that wrote last; until both name it the
-			// same way (#3147), the relay decides for itself.
+			// joins a named reply's fragments across turns. A chunk without
+			// an item and without a name is one a worker without a
+			// classifier journaled before #3147: the relay decides for
+			// itself, as that worker did.
 			carried := ""
 			if s.ReplyEscapeItem == item {
 				carried = s.ReplyEscape
@@ -461,8 +460,8 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 				s.ReplyEscapeItem = ""
 			}
 			if draws && s.Execution != RelayExecutionStateIdle {
-				if event.RatingItem != "" {
-					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.RatingItem, ordinal, true
+				if event.ReplyItem != "" {
+					s.LastReplyItemID, s.LastReplyItemOrdinal, s.LastReplyItemKnown = event.ReplyItem, ordinal, true
 				} else if chunk.MessageID != nil {
 					if s.LastReplyItemID != item || !s.LastReplyItemKnown {
 						s.LastReplyItemOrdinal = ordinal
@@ -475,12 +474,12 @@ func (s *RelaySnapshot) ApplySessionUpdate(event *RelayObservationSessionUpdate,
 		}
 	}
 
-	if event.RatingItem != "" && s.Execution == RelayExecutionStateIdle {
+	if event.ReplyItem != "" && s.Execution == RelayExecutionStateIdle {
 		// Trailing chunks have no later turn-completion event.
 		s.queueMessage()
 	}
 	return oldID != s.LastReplyItemID || oldOrdinal != s.LastReplyItemOrdinal || oldKnown != s.LastReplyItemKnown ||
-		oldEscapeItem != s.ReplyEscapeItem || oldEscape != s.ReplyEscape || event.RatingItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
+		oldEscapeItem != s.ReplyEscapeItem || oldEscape != s.ReplyEscape || event.ReplyItem != "" || event.ParkWork != nil || (SessionUpdateChangesState(update) && !event.quietText()), nil
 }
 
 // replyChunkDraws says whether a text chunk of a reply draws anything

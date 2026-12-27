@@ -125,6 +125,8 @@ func (s *NetworkGitSource) UnmarshalJSON(data []byte) error {
 // sent: a checkout's configuration applies only where the checkout is.
 type ResolvedGitSource struct {
 	Network NetworkGitSource
+	// CredentialsRemoved describes only this reading. Only Network is stored or sent.
+	CredentialsRemoved bool
 	// Checkout and Remote name the checkout and the remote whose fetch URL
 	// Network holds. Both are empty when no checkout configures the source,
 	// as for a GitHub repository.
@@ -150,24 +152,33 @@ func (s *ResolvedGitSource) DefaultBranch(executor CommandExecutor) (string, err
 	return probeDefaultBranch(s.Checkout, s.Remote, s.Network.FetchURL, executor)
 }
 
-func resolvedNetworkSource(fetch string, pushes []string) NetworkGitSource {
+func resolvedNetworkSource(fetch string, pushes []string) ResolvedGitSource {
+	cleanFetch := RedactOriginCredentials(fetch)
+	removed := cleanFetch != fetch
 	clean := make([]string, len(pushes))
 	for i, push := range pushes {
 		clean[i] = RedactOriginCredentials(push)
+		removed = removed || clean[i] != push
 	}
-	return NetworkGitSource{FetchURL: RedactOriginCredentials(fetch), PushURLs: clean}
+	return ResolvedGitSource{Network: NetworkGitSource{FetchURL: cleanFetch, PushURLs: clean}, CredentialsRemoved: removed}
 }
 
-// ResolveRepository resolves a configured repository without contacting its
+// ResolveRepository returns the network source to store for a configured repository.
+func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
+	source, err := ResolveRepositorySource(repository, executor)
+	return source.Network, err
+}
+
+// ResolveRepositorySource resolves a configured repository without contacting its
 // server.
 //
 // GitHub's `owner/repository` shorthand is expanded to the HTTPS clone URL.
 // The default branch is intentionally not inferred here; callers that need
 // it must make the separate ResolvedGitSource.DefaultBranch request.
-func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) (NetworkGitSource, error) {
+func ResolveRepositorySource(repository *ProjectRepository, executor CommandExecutor) (ResolvedGitSource, error) {
 	source, err := resolveRepository(repository, executor)
 	if err == nil || repository.Local == nil || repository.Github != nil {
-		return source.Network, err
+		return source, err
 	}
 	// A checkout the person must fix, including tracking this caller cannot
 	// offer to repair, is refused so the reason travels to whoever asked for
@@ -175,13 +186,13 @@ func ResolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 	// the checkout is not theirs to fix and stays unmarked.
 	var repair LocalRemoteRepair
 	if _, refused := RefusalOf(err); !refused && !errors.As(err, &repair) {
-		return NetworkGitSource{}, err
+		return ResolvedGitSource{}, err
 	}
 	refusal := RefusalPreconditionf(
 		"repository %s needs valid default network Git remotes for an isolated session; configure a remote or use a raw local session",
 		debugString(repository.ID),
 	)
-	return NetworkGitSource{}, fmt.Errorf("%w: %w", refusal, err)
+	return ResolvedGitSource{}, fmt.Errorf("%w: %w", refusal, err)
 }
 
 // resolveRepository is ResolveRepository with a local checkout's failures as
@@ -196,7 +207,7 @@ func resolveRepository(repository *ProjectRepository, executor CommandExecutor) 
 		if err != nil {
 			return ResolvedGitSource{}, err
 		}
-		return ResolvedGitSource{Network: resolvedNetworkSource(fetchURL, []string{fetchURL})}, nil
+		return resolvedNetworkSource(fetchURL, []string{fetchURL}), nil
 	case repository.Github == nil && repository.Local != nil:
 		return localCheckoutSource(repository, executor)
 	case repository.Github == nil && repository.Local == nil:

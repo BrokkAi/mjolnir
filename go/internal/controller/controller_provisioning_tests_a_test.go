@@ -8,12 +8,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -849,7 +853,7 @@ func TestStartupCleanupNotifiesOnceAcrossRetries(t *testing.T) {
 	requireNoError(t, controller.Config.Save())
 	cleanup := func(executor core.CommandExecutor) error {
 		return store.WorkerTestScope(t.Context(), childID, func(ctx context.Context) error {
-			return controller.CleanupFailedStartupControlled(ctx, childID, executor)
+			return controller.CleanupFailedStartupControlled(ctx, childID, executor, nil)
 		})
 	}
 	checkNotice := func() {
@@ -885,7 +889,7 @@ func TestFailedStartupCleanupRetainsCapacityAndResumesWithoutRelaunching(t *test
 	controller, childID := startupCleanupFixture(t, false)
 	stop := provRecordingExecutorFailing("stop Mjolnir worker daemon")
 	err := store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
-		return controller.CleanupFailedStartupControlled(ctx, childID, stop)
+		return controller.CleanupFailedStartupControlled(ctx, childID, stop, nil)
 	})
 	if err == nil {
 		t.Fatal("a failed stop finished the startup")
@@ -913,7 +917,7 @@ func TestFailedStartupCleanupRetainsCapacityAndResumesWithoutRelaunching(t *test
 	}
 	cleanup := &durableStateAtCleanup{sessionID: childID}
 	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
-		return recovered.CleanupFailedStartupControlled(ctx, childID, cleanup)
+		return recovered.CleanupFailedStartupControlled(ctx, childID, cleanup, nil)
 	}))
 	for _, seen := range cleanup.observed() {
 		if seen.state != core.SessionStateStartupCleanup {
@@ -1177,7 +1181,7 @@ func TestBorrowedRetryCleanupStopsAndRemovesRoots(t *testing.T) {
 	commands = nil
 	mu.Unlock()
 	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
-		return controller.CleanupFailedStartupControlled(ctx, childID, executor)
+		return controller.CleanupFailedStartupControlled(ctx, childID, executor, nil)
 	}))
 	assertStopThenRemove("terminal cleanup")
 }
@@ -1263,7 +1267,7 @@ func TestFailedOwnedChildStartupRetiresItsEnvironmentAndKeepsTheRelation(t *test
 	controller, childID := startupCleanupFixture(t, true)
 	stop := provRecordingExecutorSucceeding()
 	requireNoError(t, store.WorkerTestScope(context.Background(), childID, func(ctx context.Context) error {
-		return controller.CleanupFailedStartupControlled(ctx, childID, stop)
+		return controller.CleanupFailedStartupControlled(ctx, childID, stop, nil)
 	}))
 	durable, err := ControllerLoad()
 	requireNoError(t, err)
@@ -1643,6 +1647,58 @@ func TestACloudClaudeLaunchFailureNamesTheProvidersCredentials(t *testing.T) {
 		got := launchFailureText(&config, session, "create ACP session: 401 authentication_error", "retry the launch")
 		if !strings.Contains(got, tc.want) || strings.Contains(got, signIn) != (tc.want == signIn) {
 			t.Fatalf("%v on %v: %s", tc.environment, tc.os, got)
+		}
+	}
+}
+
+func TestStartupCleanupAWSRetries(t *testing.T) {
+	if !checkpointTestsInChild(t, "MJ_TEST_STARTUP_AWS", func(test *targets.IsolatedTest, root string) { test.IsolatedStore(root) }) {
+		return
+	}
+	installIsolatedWriter(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if action := r.FormValue("Action"); action != "TerminateInstances" {
+			t.Errorf("unexpected action %s", action)
+		}
+		n := requests.Add(1)
+		code := "UnauthorizedOperation"
+		if n == 3 {
+			code = "AuthFailure"
+		}
+		id := fmt.Sprintf("req-%d", n)
+		w.Header().Set("x-amzn-RequestId", id)
+		w.Header().Set("Content-Type", "text/xml")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprintf(w, `<Response><Errors><Error><Code>%s</Code><Message>denied</Message></Error></Errors><RequestID>%s</RequestID></Response>`, code, id)
+	}))
+	defer server.Close()
+	configureCleanupEC2(t, server)
+	controller, childID := startupCleanupFixtureOn(t, true, func(id string) core.TargetLocator {
+		return core.TargetLocatorAwsEc2{InstanceID: "i-" + id[:17], Address: ctlStr("fixture")}
+	})
+	controller.Config.Targets["podman"] = core.TargetTemplateAwsEc2{Region: "us-east-1", LaunchTemplate: "fixture", SSHUser: "ubuntu", AddressSource: core.AwsAddressSourcePublicDNS}
+	requireNoError(t, controller.Config.Save())
+	var failures core.FailureLog
+	var logs cleanupLogBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	defer slog.SetDefault(previous)
+	for i, want := range []string{"WARN", "DEBUG", "WARN"} {
+		err := store.WorkerTestScope(t.Context(), childID, func(ctx context.Context) error {
+			return controller.CleanupFailedStartupControlled(ctx, childID, provRecordingExecutorSucceeding(), &failures)
+		})
+		if !errors.Is(err, core.ErrRetryScheduled) {
+			t.Fatalf("expected retry, got %v", err)
+		}
+		const message = "failed startup cleanup remains pending; retry in 30s"
+		if logs.count(message) != i+1 || logs.count(message, "level="+want, fmt.Sprintf("req-%d", i+1)) != 1 {
+			t.Errorf("want %s on attempt %d, got %d warnings and %d debug lines: %v", want, i+1, logs.count(message, "level=WARN"), logs.count(message, "level=DEBUG"), err)
+		}
+		notices, err := store.LoadSessionNotices(childID)
+		requireNoError(t, err)
+		if len(notices) != 1 {
+			t.Errorf("notices: %+v", notices)
 		}
 	}
 }

@@ -198,7 +198,12 @@ func RunWith(executor core.CommandExecutor, applePlatform targets.ApplePlatform,
 func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePlatform targets.ApplePlatform, options DoctorOptions) []DoctorCheck {
 	config, results := configurationChecks(configPath)
 	runtimes := enabledRuntimes(config)
-	results = append(results, gitChecks(runtimes, executor)...)
+	// The access checks report whether each SSH connection reaches its host.
+	// Every other check that would probe through a connection asks the same
+	// owner first, wherever it runs, and probes nothing through one that
+	// does not.
+	reachability := newSSHReachability(executor)
+	results = append(results, gitChecks(runtimes, reachability, executor)...)
 	results = append(results, harnessDiscoveryCheck(config, executor))
 	if check, ok := sessionEnvironmentCheck(); ok {
 		results = append(results, check)
@@ -233,21 +238,21 @@ func RunWithConfigPath(configPath string, executor core.CommandExecutor, applePl
 	results = append(results, podman...)
 	results = append(results, docker...)
 	results = append(results, localBareGithubChecks(runtimes, executor)...)
-	results = append(results, sshdChecks(runtimes, executor)...)
-	results = append(results, sshBareChecks(runtimes, executor)...)
-	results = append(results, sshPodmanChecks(runtimes, executor, options.Smoke)...)
-	results = append(results, sshDockerChecks(runtimes, executor, options.Smoke)...)
-	results = append(results, sshAppleContainerChecks(runtimes, executor, options.Smoke)...)
-	results = append(results, sshNitroChecks(runtimes, executor, options.Smoke)...)
-	results = append(results, remoteBuildCacheChecks(runtimes, executor)...)
+	results = append(results, sshdChecks(runtimes, reachability, executor)...)
+	results = append(results, sshBareChecks(runtimes, reachability, executor)...)
+	results = append(results, sshPodmanChecks(runtimes, reachability, executor, options.Smoke)...)
+	results = append(results, sshDockerChecks(runtimes, reachability, executor, options.Smoke)...)
+	results = append(results, sshAppleContainerChecks(runtimes, reachability, executor, options.Smoke)...)
+	results = append(results, sshNitroChecks(runtimes, reachability, executor, options.Smoke)...)
+	results = append(results, remoteBuildCacheChecks(runtimes, reachability, executor)...)
 	results = append(results, machineRuntimeChecks(config, executor)...)
-	results = append(results, storageChecks(stored, executor)...)
-	results = append(results, buildCacheChecks(offered, executor)...)
+	results = append(results, storageChecks(stored, reachability, executor)...)
+	results = append(results, buildCacheChecks(offered, reachability, executor)...)
 	if check, ok := buildCacheReleaseCheck(buildcache.RecentReleaseFailures()); ok {
 		results = append(results, check)
 	}
 	results = append(results, workerBinaryChecks(offered)...)
-	results = append(results, sshBareWorkerChecks(runtimes, executor)...)
+	results = append(results, sshBareWorkerChecks(runtimes, reachability, executor)...)
 	results = append(results, daemonBuildCheck())
 	results = append(results, workerFreshnessChecks(offered)...)
 	results = append(results, reviewResidueChecks(config)...)
@@ -303,7 +308,7 @@ func doctorAppleContainerCheck(config, runtimes configStatus, platform *targets.
 	return AppleContainerCheck(platform, executor, smoke, appleContainerImage(runtimes))
 }
 
-func gitChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
+func gitChecks(config configStatus, reachability *sshReachability, executor core.CommandExecutor) []DoctorCheck {
 	command := core.NewCommandSpec("git", []string{"--version"}).WithPurpose("check local Git version")
 	results := []DoctorCheck{gitVersionCheck("git.local", l10n.T("this machine"), command, executor)}
 	if config.Err == nil {
@@ -313,6 +318,11 @@ func gitChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck
 				continue
 			}
 			ssh := core.SshTargetFromSshConnection(&bare.SSH)
+			checkID := doctorCheckID("git.ssh-bare", id)
+			if reachability.targetUnreachable(bare) {
+				results = append(results, sshAccessFailedCheck(checkID, gitCheckTitle(ssh.Destination), sshAccessCheckID(id, bare)))
+				continue
+			}
 			var command core.CommandSpec
 			if ssh.Os.IsWindows() {
 				// A probe already refuses an unknown host key.
@@ -320,7 +330,7 @@ func gitChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck
 			} else {
 				command = strictSSHValidationCommand(&ssh, []string{"git", "--version"}, "check remote Git version")
 			}
-			results = append(results, gitVersionCheck(doctorCheckID("git.ssh-bare", id), ssh.Destination, command, executor))
+			results = append(results, gitVersionCheck(checkID, ssh.Destination, command, executor))
 		}
 	}
 	return results
@@ -334,8 +344,10 @@ func strictSSHValidationCommand(ssh *core.SshTarget, remoteArgs []string, purpos
 	return command
 }
 
+func gitCheckTitle(location string) string { return l10n.F("Git on %s", location) }
+
 func gitVersionCheck(id string, location string, command core.CommandSpec, executor core.CommandExecutor) DoctorCheck {
-	title := l10n.F("Git on %s", location)
+	title := gitCheckTitle(location)
 	minimum := fmt.Sprintf("%d.%d.%d", core.MinimumGitVersion[0], core.MinimumGitVersion[1], core.MinimumGitVersion[2])
 	remediation := l10n.F("Install or upgrade to Git %s or newer on %s, ensure it is the `git` found on PATH, then rerun `mj doctor`.", minimum, location)
 	var detail string
@@ -360,12 +372,12 @@ func gitVersionCheck(id string, location string, command core.CommandSpec, execu
 	return DoctorCheckFixable(id, title, detail, remediation)
 }
 
-func buildCacheChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
+func buildCacheChecks(config configStatus, reachability *sshReachability, executor core.CommandExecutor) []DoctorCheck {
 	if config.Err != nil {
 		return []DoctorCheck{}
 	}
 	results := []DoctorCheck{}
-	for _, host := range buildcache.DoctorHostMbxChecks(config.Value, executor) {
+	for _, host := range buildcache.DoctorHostMbxChecks(config.Value, executor, reachability.targetUnreachable) {
 		id := doctorCheckID("build-cache.host", host.Host)
 		if host.Unresolved {
 			id = doctorCheckID("build-cache.target", host.Host)
@@ -386,6 +398,13 @@ func buildCacheChecks(config configStatus, executor core.CommandExecutor) []Doct
 			results = append(results, doctorCheckWarning(id, title,
 				l10n.F("Could not check host mbx for targets %s: %s", hostTargets, status.Value),
 				l10n.F("Check access to %s and install or upgrade mbx from Settings › Setup › Machines, then rerun `mj doctor`.", host.Host)))
+		case buildcache.DoctorHostMbxStatusUnreachable:
+			accessChecks := make([]string, 0, len(host.Targets))
+			for _, target := range host.Targets {
+				accessChecks = append(accessChecks, "`"+sshAccessCheckID(target, config.Value.Targets[target])+"`")
+			}
+			results = append(results, doctorCheckUnsupported(id, title,
+				l10n.F("Not checked because the SSH access check failed for every target on this host: %s.", strings.Join(accessChecks, ", "))))
 		default:
 			panic(fmt.Sprintf("unknown host mbx status %T", host.Status))
 		}
@@ -393,7 +412,7 @@ func buildCacheChecks(config configStatus, executor core.CommandExecutor) []Doct
 	return results
 }
 
-func remoteBuildCacheChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
+func remoteBuildCacheChecks(config configStatus, reachability *sshReachability, executor core.CommandExecutor) []DoctorCheck {
 	if config.Err != nil {
 		return []DoctorCheck{}
 	}
@@ -427,6 +446,10 @@ func remoteBuildCacheChecks(config configStatus, executor core.CommandExecutor) 
 		}
 		if !found {
 			results = append(results, doctorCheckUnsupported(checkID, title, l10n.T("no repository namespace to check")))
+			continue
+		}
+		if reachability.targetUnreachable(nitro) {
+			results = append(results, sshAccessFailedCheck(checkID, title, sshAccessCheckID(id, nitro)))
 			continue
 		}
 		ssh := core.SshTargetFromSshConnection(&nitro.SSH)
@@ -1465,7 +1488,7 @@ func workerBinaryChecks(config configStatus) []DoctorCheck {
 // One worker check per bare SSH target: the worker the host's own platform
 // needs, which the daemon refuses a launch without (RVE-2). A macOS host
 // needs a Darwin worker, not the Linux one a container check looks for.
-func sshBareWorkerChecks(config configStatus, executor core.CommandExecutor) []DoctorCheck {
+func sshBareWorkerChecks(config configStatus, reachability *sshReachability, executor core.CommandExecutor) []DoctorCheck {
 	if config.Err != nil {
 		return []DoctorCheck{}
 	}
@@ -1477,6 +1500,10 @@ func sshBareWorkerChecks(config configStatus, executor core.CommandExecutor) []D
 		}
 		checkID := doctorCheckID("worker.target", id)
 		title := l10n.F("Worker binary for SSH target %s", id)
+		if reachability.targetUnreachable(target) {
+			results = append(results, sshAccessFailedCheck(checkID, title, sshAccessCheckID(id, target)))
+			continue
+		}
 		prerequisite := workerstaging.SSHWorkerBinaryPrerequisite(target, executor)
 		if prerequisite == nil {
 			results = append(results, doctorCheckUnsupported(checkID, title, l10n.F(

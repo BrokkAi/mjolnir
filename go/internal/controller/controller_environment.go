@@ -1119,7 +1119,10 @@ func retainedContainerCheckoutAvailable(controller *Controller, sessionID string
 			paths[backend.WorkspaceStorage.Path] = struct{}{}
 		}
 	}
-	for _, mount := range core.AppliedContainerSettingsOf(record).AdditionalMounts {
+	// Only a directory the environment attached can hold its checkout. A Nitro
+	// sandbox attaches none, though its record keeps saved ones for a later
+	// Move (#3226).
+	for _, mount := range record.AttachedDirectories(&controller.Config) {
 		for _, directory := range append(slices.Clone(checkouts), workspace) {
 			if relative, ok := core.PathStripPrefix(directory, mount.Destination); ok {
 				paths[core.Join(mount.Source, relative)] = struct{}{}
@@ -1162,7 +1165,7 @@ func retainedContainerCheckoutAvailable(controller *Controller, sessionID string
 }
 
 func resumeCheckoutAvailable(ctx context.Context, controller *Controller, sessionID string, executor core.CommandExecutor) (bool, error) {
-	backend, _, err := controller.workerPlacement(ctx, sessionID)
+	backend, root, err := controller.workerPlacement(ctx, sessionID)
 	if err != nil {
 		return false, err
 	}
@@ -1177,11 +1180,11 @@ func resumeCheckoutAvailable(ctx context.Context, controller *Controller, sessio
 		return retainedContainerCheckoutAvailable(controller, sessionID, &backend, executor)
 	case targets.TargetAvailabilityReachable:
 	}
-	_, root, err := controller.workerPlacement(ctx, sessionID)
-	if err != nil {
-		return false, err
-	}
-	recovery := workerstaging.WorkerRecoveryCommand(&backend, root)
+	return checkoutAvailableOnReachableTarget(controller, sessionID, &backend, root, executor)
+}
+
+func checkoutAvailableOnReachableTarget(controller *Controller, sessionID string, backend *core.TargetsTargetLocator, root string, executor core.CommandExecutor) (bool, error) {
+	recovery := workerstaging.WorkerRecoveryCommand(backend, root)
 	pending, err := executor.Execute(&recovery)
 	if err != nil {
 		return false, err
@@ -1192,7 +1195,7 @@ func resumeCheckoutAvailable(ctx context.Context, controller *Controller, sessio
 	if strings.TrimSpace(core.LossyUTF8(pending.Stdout)) == "checkout-partial" {
 		return false, nil
 	}
-	return resumeCheckoutsPresent(controller, sessionID, &backend, executor)
+	return resumeCheckoutsPresent(controller, sessionID, backend, executor)
 }
 
 func resumeCheckoutDirectories(controller *Controller, sessionID string, backend *core.TargetsTargetLocator) ([]string, error) {

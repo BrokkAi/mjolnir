@@ -186,7 +186,10 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
     setPreflightLoading(true);
     setPreflightError('');
     setConversionAcknowledged(false);
-    preflightResume({ session_id: detail.id, target_id: targetId }, controller.signal)
+    preflightResume(
+      { session_id: detail.id, target_id: targetId, ...(profileId && { profile_id: profileId }) },
+      controller.signal,
+    )
       .then(result => {
         if (!controller.signal.aborted) setPreflight(result);
       })
@@ -202,7 +205,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
         }
       });
     return () => controller.abort();
-  }, [detail?.id, targetId]);
+  }, [detail?.id, targetId, profileId]);
 
   useEffect(() => () => preflightController.current?.abort(), []);
 
@@ -490,7 +493,7 @@ export function SuspendedSessions({ workspaceId, sessionId }: SuspendedSessionsP
               )}
               {preflight?.kind === 'unavailable' && (
                 <div className="rounded-lg border border-danger/40 bg-danger/10 p-3 text-sm text-danger" role="alert">
-                  <p className="font-medium">{t('This session cannot resume on that target.')}</p>
+                  <p className="font-medium">{t('This session cannot resume with these settings.')}</p>
                   <p>{preflight.detail}</p>
                 </div>
               )}

@@ -3447,8 +3447,8 @@ func (r *SessionRecord) HasPollableTarget() bool {
 // bundle exports of a session without one read its checkpoint, unless the
 // target may still hold a checkout no verified recovery copy covers
 // (controller.Controller.StoppedCheckoutKept); diffs, file reads, branch
-// pushes, git status and the export layout are refused; the dashboard offers
-// and probes accordingly.
+// pushes, git status, the export layout and the session terminal's shell are
+// refused; the dashboard offers and probes accordingly.
 func (r *SessionRecord) HasLiveCheckout() bool {
 	return r.Target != nil && r.State.IsActive() && r.PlacementLoss == ""
 }

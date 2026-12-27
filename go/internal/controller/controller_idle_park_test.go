@@ -885,7 +885,7 @@ func TestBorrowedTerminatedEc2HostWakeAndStartupCleanupWithoutSSH(t *testing.T) 
 	environments[0].Placement.Runtime = nil
 	store.WorkerTestScope(t.Context(), child.ID, func(ctx context.Context) struct{} {
 		requireNoError(t, stopWorkersInEnvironmentsWithLoss(ctx, child.ID, &controller.Config, executor, []*store.EnvironmentRecord{&environments[0]}, nil))
-		requireNoError(t, controller.CleanupFailedStartupControlled(ctx, child.ID, executor))
+		requireNoError(t, controller.CleanupFailedStartupControlled(ctx, child.ID, executor, nil))
 		return struct{}{}
 	})
 	stored, err := store.ReadDurableSessionRecord(child.ID)
