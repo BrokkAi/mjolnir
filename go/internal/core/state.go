@@ -2402,12 +2402,9 @@ func (v TargetLocatorSshNitro) validate(id string, hostOS SshHostOs) error {
 //sumtype:decl
 type ManagedWorktreeTarget interface {
 	isManagedWorktreeTarget()
-	// SameLocation reports whether other reaches the same checkout: the same
-	// kind and, over SSH, the same destination, port, and login user, as ssh
-	// reads them from the arguments. A user or port spelled in a way the
-	// reader does not decode matches only the same spelling; arguments whose
-	// structure it cannot read reach another place unless they are the same
-	// arguments.
+	// SameLocation reports whether other certainly reaches the same
+	// checkout: the same kind and, over SSH, the same host, login user and
+	// port (compareSSHPlaces).
 	//
 	// The other ssh options (keys, ControlPath, keepalives, host-key policy)
 	// say how to connect, not where the worktree lives, so they follow the
@@ -2416,9 +2413,8 @@ type ManagedWorktreeTarget interface {
 	SameLocation(other ManagedWorktreeTarget) bool
 	// MayShareLocation reports whether other may reach the same checkout:
 	// the same kind and, over SSH, not certainly another host, login user
-	// or port (sshPlacesDiffer). It is SameLocation with the opposite
-	// doubt, for a caller that must not treat a checkout as another one,
-	// such as one about to remove it. SameLocation implies it.
+	// or port. It is for a caller that must not treat a checkout as
+	// another one, such as one about to remove it. SameLocation implies it.
 	MayShareLocation(other ManagedWorktreeTarget) bool
 }
 
@@ -2440,18 +2436,7 @@ func (ManagedWorktreeTargetLocal) SameLocation(other ManagedWorktreeTarget) bool
 
 func (v ManagedWorktreeTargetSsh) SameLocation(other ManagedWorktreeTarget) bool {
 	o, ok := other.(ManagedWorktreeTargetSsh)
-	if !ok || v.Destination != o.Destination {
-		return false
-	}
-	// The same arguments reach the same place however ssh reads them.
-	// Otherwise the structure of both must be read (readSSHArgs): an
-	// argument read with doubt may give another port or login, or name
-	// another host. An unknown user or port equals only the same spelling.
-	if slices.Equal(v.SSHArgs, o.SSHArgs) {
-		return true
-	}
-	mine, theirs := readSSHArgs(v.SSHArgs), readSSHArgs(o.SSHArgs)
-	return mine.certain && theirs.certain && mine.port == theirs.port && mine.user == theirs.user
+	return ok && compareSSHPlaces(v.connection(), o.connection()) == sshPlaceSame
 }
 
 func (ManagedWorktreeTargetLocal) MayShareLocation(other ManagedWorktreeTarget) bool {
@@ -2461,7 +2446,7 @@ func (ManagedWorktreeTargetLocal) MayShareLocation(other ManagedWorktreeTarget) 
 
 func (v ManagedWorktreeTargetSsh) MayShareLocation(other ManagedWorktreeTarget) bool {
 	o, ok := other.(ManagedWorktreeTargetSsh)
-	return ok && !sshPlacesDiffer(v.connection(), o.connection())
+	return ok && compareSSHPlaces(v.connection(), o.connection()) != sshPlaceDifferent
 }
 
 // connection is the SSH connection this target's destination and arguments

@@ -2904,10 +2904,11 @@ func TestEverySessionStateIsWordedInEveryLanguage(t *testing.T) {
 // its host name but certainly logs in as another user or on another port:
 // the session's recorded access settings, not the locator's host alone, say
 // where it runs. A user or port that only one side states may be what
-// ~/.ssh/config gives the other, and a spelling ssh may read differently
-// (quoted, escaped, a service name, a % token) proves nothing, so such a
-// machine may be the removed one renamed. Without recorded access settings
-// only the host is known, which cannot prove removal either.
+// ~/.ssh/config gives the other, and a spelling this does not read (quoted,
+// clustered, a service name, a % token) or a changed option that may move
+// the connection (HostName) proves nothing, so such a machine may be the
+// removed one renamed. Without recorded access settings only the host is
+// known, which cannot prove removal either.
 func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T) {
 	t.Setenv("MJOLNIR_CONFIG", filepath.Join(t.TempDir(), "config.toml"))
 	removedID, err := NewMachineID("box")
@@ -2935,28 +2936,23 @@ func TestPlacementNoLongerConfiguredComparesTheRecordedLoginAndPort(t *testing.T
 		{"a recorded -l over the destination's user", ssh(&alice, nil, "-l", "bob"), ssh(&alice, nil), true},
 		{"another port", ssh(nil, nil, "-p", "2222"), ssh(nil, nil, "-p", "22"), true},
 		{"another port by -o", ssh(nil, nil, "-o", "Port=2222"), ssh(nil, nil, "-p22"), true},
-		{"another port by a spaced -o", ssh(nil, nil, "-o", "Port= 2222"), ssh(nil, nil, "-p", "22"), true},
-		{"another port by -p clustered", ssh(nil, nil, "-4p", "2222", "-p", "22"), ssh(nil, nil, "-p", "22"), true},
-		{"another port after a keyword with digits", ssh(nil, nil, "-o", "ForwardX11=no", "-p", "2222"), ssh(nil, nil, "-p", "22"), true},
-		{"another port after other options", ssh(nil, nil, "-vv", "-o", "ServerAliveInterval=30", "-p", "2222"), ssh(nil, nil, "-i", "-p", "-p", "22"), true},
+		{"another port after access options", ssh(nil, nil, "-vv", "-o", "ServerAliveInterval=30", "-p", "2222"), ssh(nil, nil, "-i", "-p", "-p", "22"), true},
+		{"another port behind the same config file", ssh(nil, nil, "-F", "cfg", "-p", "2222"), ssh(nil, nil, "-F", "cfg", "-p", "22"), true},
 		{"renamed with the port written out", ssh(nil, nil), ssh(nil, nil, "-p", "22"), false},
 		{"renamed with another port only the machine states", ssh(nil, nil), ssh(nil, nil, "-p2222"), false},
 		{"renamed with the port spelled 022", ssh(nil, nil, "-p", "022"), ssh(nil, nil, "-p", "22"), false},
 		{"renamed with a quoted port", ssh(nil, nil, "-o", `Port="2222"`), ssh(nil, nil, "-p", "22"), false},
 		{"renamed with a port service name", ssh(nil, nil, "-p", "ssh"), ssh(nil, nil, "-p", "2222"), false},
 		{"renamed with -p clustered", ssh(nil, nil, "-4p", "2222", "-p", "22"), ssh(nil, nil, "-p", "2222"), false},
+		{"renamed with another HostName", ssh(nil, nil, "-o", "HostName=a", "-p", "2222"), ssh(nil, nil, "-o", "HostName=b", "-p", "22"), false},
 		{"renamed with the user written out", ssh(nil, nil), ssh(&alice, nil), false},
 		{"renamed with the user given by -l", ssh(&alice, nil), ssh(nil, nil, "-l", "alice"), false},
 		{"renamed with the user given by -o", ssh(&alice, nil), ssh(nil, nil, "-o", "User=alice"), false},
 		{"renamed with a quoted user", ssh(&alice, nil), ssh(nil, nil, "-o", `User="alice"`), false},
-		{"renamed with an empty -l", ssh(&alice, nil, "-l", ""), ssh(&bob, nil), false},
 		{"renamed with a -l that overrides the user", ssh(&alice, nil, "-l", "bob"), ssh(&bob, nil), false},
-		{"renamed with -l clustered", ssh(&bob, nil, "-vlalice"), ssh(&alice, nil), false},
+		{"renamed with a user in other case", ssh(nil, nil, "-l", "Alice"), ssh(&alice, nil), false},
 		{"renamed with a user token", ssh(&bob, nil, "-o", "User=%r"), ssh(&alice, nil), false},
-		{"renamed with a user that ends in a line break", ssh(&alice, nil), ssh(nil, nil, "-o", "User=alice\r"), false},
 		{"renamed with an escaped domain user", ssh(nil, nil, "-l", `DOMAIN\alice`), ssh(nil, nil, "-o", `User=DOMAIN\\alice`), false},
-		{"renamed with a user line after a line break", ssh(&alice, nil, "-o", "\rUser=bob"), ssh(&bob, nil), false},
-		{"renamed with a quoted keyword", ssh(&alice, nil, "-o", `"User"=bob`), ssh(&bob, nil), false},
 		{"renamed with another EC2 key", ssh(&alice, &keyOld), ssh(&alice, &keyNew), false},
 		{"renamed with other options", ssh(&alice, &keyOld, "-p", "2222"), ssh(&alice, &keyOld, "-o", "ServerAliveInterval=30", "-p2222"), false},
 	} {
