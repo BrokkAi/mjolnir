@@ -764,25 +764,27 @@ func repositoryGit(runner GitCommandRunner, directory string, arguments []string
 }
 
 func locateCheckout(runner GitCommandRunner, directory string) (checkoutLocation, error) {
-	output, err := repositoryGit(runner, directory, []string{"rev-parse", "--show-toplevel", "--show-prefix"},
+	// Each path is asked for alone: Git prints it as it is, followed by a
+	// line break, and a name may hold line breaks too (#3297).
+	output, err := repositoryGit(runner, directory, []string{"rev-parse", "--show-toplevel"},
 		"locate the Git checkout's top level")
 	if err != nil {
 		return checkoutLocation{}, err
 	}
-	// One line each; the prefix line is empty at the top level.
-	output = bytes.TrimSuffix(output, []byte("\n"))
-	split := bytes.IndexByte(output, '\n')
-	if split < 0 {
-		return checkoutLocation{}, errors.New("Git did not report the checkout's top level and prefix")
-	}
-	topLevel, err := core.FromGitBytes(output[:split])
+	topLevel, err := gitOutputPath(output)
 	if err != nil {
 		return checkoutLocation{}, err
 	}
 	if !filepath.IsAbs(topLevel) {
 		return checkoutLocation{}, fmt.Errorf("Git reported a relative checkout top level %s", topLevel)
 	}
-	prefix, err := core.FromGitBytes(output[split+1:])
+	// The prefix is empty at the top level.
+	output, err = repositoryGit(runner, directory, []string{"rev-parse", "--show-prefix"},
+		"locate the Git checkout's prefix")
+	if err != nil {
+		return checkoutLocation{}, err
+	}
+	prefix, err := gitOutputPath(output)
 	if err != nil {
 		return checkoutLocation{}, err
 	}
@@ -1117,10 +1119,20 @@ func MigrateReviewRef(runner GitCommandRunner, repository string, legacy string,
 	return err
 }
 
+// gitOutputPath is the one path Git printed in output, without the line
+// feed Git puts after it.
+func gitOutputPath(output []byte) (string, error) {
+	path, err := core.FromGitBytes(output)
+	if err != nil {
+		return "", err
+	}
+	return core.GitOutputLine(path), nil
+}
+
 // absoluteGitPath resolves Git's path output against repository without
 // requiring --path-format (Git 2.31).
 func absoluteGitPath(repository string, output []byte) (string, error) {
-	path, err := core.FromGitBytes(bytes.TrimSuffix(output, []byte("\n")))
+	path, err := gitOutputPath(output)
 	if err != nil {
 		return "", err
 	}
@@ -1128,29 +1140,34 @@ func absoluteGitPath(repository string, output []byte) (string, error) {
 	return core.AbsolutePath(gitJoin(repository, path))
 }
 
-// gitDirectories returns the worktree's own Git directory and the
-// repository's common one, which are the same directory in the main
-// worktree.
-func gitDirectories(runner GitCommandRunner, repository string) (gitDir string, commonDir string, err error) {
-	// One Git process prints a line for each.
-	arguments := []string{"rev-parse", "--absolute-git-dir", "--git-common-dir"}
-	output, err := runner.Run(repository, &GitCommand{Arguments: arguments})
+// gitRevParsePath is the one path `git rev-parse arguments` prints, resolved
+// against repository. Ask for one path per call: Git prints each as it is,
+// followed by a line break, and a name may hold line breaks too (#3297).
+func gitRevParsePath(runner GitCommandRunner, repository string, action string, arguments ...string) (string, error) {
+	output, err := gitBytes(runner, repository, slices.Concat([]string{"rev-parse"}, arguments), nil, action)
 	if err != nil {
+		return "", err
+	}
+	return absoluteGitPath(repository, output)
+}
+
+// gitDirectory is the worktree's own Git directory.
+func gitDirectory(runner GitCommandRunner, repository string) (string, error) {
+	return gitRevParsePath(runner, repository, "locate the Git directory", "--absolute-git-dir")
+}
+
+// gitCommonDirectory is the repository's common Git directory, which is the
+// worktree's own in the main worktree.
+func gitCommonDirectory(runner GitCommandRunner, repository string) (string, error) {
+	return gitRevParsePath(runner, repository, "locate the common Git directory", "--git-common-dir")
+}
+
+// gitDirectories returns both.
+func gitDirectories(runner GitCommandRunner, repository string) (gitDir string, commonDir string, err error) {
+	if gitDir, err = gitDirectory(runner, repository); err != nil {
 		return "", "", err
 	}
-	if output.Status != 0 {
-		return "", "", gitFailure("locate the Git directories", &output)
-	}
-	lines := bytes.Split(bytes.TrimSuffix(output.Stdout, []byte("\n")), []byte("\n"))
-	if len(lines) != 2 {
-		slog.Error("git returned unexpected directory output", "repository", repository, "arguments", arguments,
-			"stdout", fmt.Sprintf("%q", output.Stdout), "stderr", fmt.Sprintf("%q", output.Stderr))
-		return "", "", fmt.Errorf("git rev-parse printed %d lines for 2 Git directories; a path holds a line break", len(lines))
-	}
-	if gitDir, err = absoluteGitPath(repository, lines[0]); err != nil {
-		return "", "", err
-	}
-	if commonDir, err = absoluteGitPath(repository, lines[1]); err != nil {
+	if commonDir, err = gitCommonDirectory(runner, repository); err != nil {
 		return "", "", err
 	}
 	return gitDir, commonDir, nil
@@ -1180,7 +1197,7 @@ type scratchIndex struct {
 }
 
 func scratchIndexCreate(runner GitCommandRunner, repository string) (*scratchIndex, error) {
-	gitDir, err := gitText(runner, repository, []string{"rev-parse", "--absolute-git-dir"})
+	gitDir, err := gitDirectory(runner, repository)
 	if err != nil {
 		return nil, fmt.Errorf("locate the Git directory for a review capture: %w", err)
 	}
@@ -2714,7 +2731,7 @@ func publicationRecordPath(runner GitCommandRunner, checkout string) (string, bo
 	case info.IsDir():
 		return filepath.Join(checkout, ".git", publicationRecordName), true, nil
 	case info.Mode().IsRegular():
-		gitDir, _, err := gitDirectories(runner, checkout)
+		gitDir, err := gitDirectory(runner, checkout)
 		if err != nil {
 			return "", false, err
 		}
@@ -2760,7 +2777,7 @@ func finishProjectPublication(runner GitCommandRunner, stage, staged, destinatio
 	}
 	// `git worktree repair` would also rewrite, or fail on, every other
 	// registration of the survivor, so only the recorded links are moved.
-	_, survivor, err := gitDirectories(runner, destination)
+	survivor, err := gitCommonDirectory(runner, destination)
 	if err != nil {
 		return err
 	}
@@ -2836,7 +2853,7 @@ func (l projectPublicationLink) attach(runner GitCommandRunner, directory string
 	if admin == "" {
 		return false, nil
 	}
-	if gitDir, _, err := gitDirectories(runner, directory); err == nil {
+	if gitDir, err := gitDirectory(runner, directory); err == nil {
 		if same, err := sameDirectory(gitDir, admin); err != nil {
 			return false, err
 		} else if same {
@@ -2995,7 +3012,7 @@ func forgetMissingWorktrees(runner GitCommandRunner, repository string, session 
 	if len(paths) == 0 {
 		return nil
 	}
-	_, common, err := gitDirectories(runner, repository)
+	common, err := gitCommonDirectory(runner, repository)
 	if err != nil {
 		return err
 	}
@@ -3136,7 +3153,7 @@ func refuseRegisteredWorktreePath(runner GitCommandRunner, checkout string, rela
 	if err != nil {
 		return err
 	}
-	_, common, err := gitDirectories(runner, checkout)
+	common, err := gitCommonDirectory(runner, checkout)
 	if err != nil {
 		return err
 	}
@@ -3154,7 +3171,7 @@ func RelinkWorktrees(runner GitCommandRunner, repository, from, to string, rels 
 	if len(rels) == 0 {
 		return nil
 	}
-	_, common, err := gitDirectories(runner, repository)
+	common, err := gitCommonDirectory(runner, repository)
 	if err != nil {
 		return err
 	}
@@ -3342,7 +3359,7 @@ func publishWorktreePointer(runner GitCommandRunner, directory, admin string, re
 			return err
 		}
 	}
-	gitDir, _, err := gitDirectories(runner, directory)
+	gitDir, err := gitDirectory(runner, directory)
 	if err != nil {
 		return fmt.Errorf("relink nested worktree %s: %w", directory, err)
 	}
@@ -3673,7 +3690,7 @@ func discoverLinkedWorktreesScoped(runner GitCommandRunner, repository string, s
 	if err != nil {
 		return nil, err
 	}
-	_, commonDirectory, err := gitDirectories(runner, repository)
+	commonDirectory, err := gitCommonDirectory(runner, repository)
 	if err != nil {
 		return nil, err
 	}
@@ -5075,7 +5092,7 @@ func restoreLinkedWorktree(runner GitCommandRunner, repository string, worktree 
 		default:
 			return nil, gitFailure("read the linked worktree's branch", &current)
 		}
-		_, common, err := gitDirectories(runner, repository)
+		common, err := gitCommonDirectory(runner, repository)
 		if err != nil {
 			return nil, err
 		}
@@ -5276,11 +5293,11 @@ func isRestoredLinkedWorktree(
 	metadata *core.LinkedWorktreeMetadata,
 	start string,
 ) (bool, error) {
-	_, common, err := gitDirectories(runner, directory)
+	common, err := gitCommonDirectory(runner, directory)
 	if err != nil {
 		return false, nil
 	}
-	_, expected, err := gitDirectories(runner, repository)
+	expected, err := gitCommonDirectory(runner, repository)
 	if err != nil {
 		return false, err
 	}

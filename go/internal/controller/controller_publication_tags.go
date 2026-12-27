@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,21 +109,25 @@ func independentTagSource(executor core.CommandExecutor, checkout *core.ManagedW
 		return err
 	}
 
-	paths, err := managedGitStdout(executor, checkout.Target, source, []string{
-		"rev-parse", "--path-format=absolute", "--show-toplevel", "--absolute-git-dir", "--git-common-dir", "--git-path", "objects",
-	}, "locate source Git storage")
-	if err != nil {
-		return err
-	}
 	gitDir := filepath.Join(root, ".git")
 	objects := filepath.Join(gitDir, "objects")
-	expected := []string{root, gitDir, gitDir, objects}
-	lines := rustLines(paths)
-	if len(lines) != len(expected) {
-		return errors.New("cannot locate source Git storage")
-	}
-	for i, wanted := range expected {
-		if resolved, err := core.CanonicalGitOutputPath(lines[i]); err != nil || !core.HostPathEqual(resolved, wanted) {
+	// Each path is asked for alone: Git prints it as it is, followed by a
+	// line break, and a name may hold line breaks too (#3297).
+	for _, storage := range []struct {
+		option []string
+		wanted string
+	}{
+		{[]string{"--show-toplevel"}, root},
+		{[]string{"--absolute-git-dir"}, gitDir},
+		{[]string{"--git-common-dir"}, gitDir},
+		{[]string{"--git-path", "objects"}, objects},
+	} {
+		printed, err := managedGitPath(executor, checkout.Target, source,
+			append([]string{"rev-parse", "--path-format=absolute"}, storage.option...), "locate source Git storage")
+		if err != nil {
+			return err
+		}
+		if resolved, err := core.CanonicalGitOutputPath(printed); err != nil || !core.HostPathEqual(resolved, storage.wanted) {
 			return errors.New("source Git storage is not independent")
 		}
 	}
@@ -146,4 +151,22 @@ func independentTagSource(executor core.CommandExecutor, checkout *core.ManagedW
 		}
 	}
 	return nil
+}
+
+// managedGitPath is the one path Git printed: managedGitStdout without its
+// removal of every trailing line break, which a path may end in (#3297).
+func managedGitPath(executor core.CommandExecutor, target core.ManagedWorktreeTarget, directory string, args []string, purpose string) (string, error) {
+	command := managedGitCommand(core.SshTrafficClassControl, target, directory, args, purpose)
+	output, err := executor.Execute(&command)
+	if err != nil {
+		return "", err
+	}
+	if output.Status != 0 {
+		return "", fmt.Errorf("%s failed with status %d: %s", purpose, output.Status, strings.TrimSpace(lossyText(output.Stderr)))
+	}
+	stdout, err := stringFromUTF8(output.Stdout)
+	if err != nil {
+		return "", fmt.Errorf("%s produced non-UTF-8 output: %w", purpose, err)
+	}
+	return core.GitOutputLine(stdout), nil
 }

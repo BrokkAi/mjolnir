@@ -542,7 +542,7 @@ func CanonicalRepository(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	canonical, err := CanonicalGitOutputPath(strings.TrimSpace(root))
+	canonical, err := CanonicalGitOutputPath(GitOutputLine(root))
 	if err != nil {
 		return "", err
 	}
@@ -718,13 +718,15 @@ func gitDirectoryIsBare(directory, gitDir string, git func(directory string, arg
 	return false, fmt.Errorf("Git did not say whether the repository at %s is bare: %s", gitDir, debugString(output))
 }
 
-// gitOutputLine is the one value, such as a path, that Git printed in
+// GitOutputLine is the one value, such as a path, that Git printed in
 // output: output without the line feed Git puts after it. Everything before
 // that line feed belongs to the value, since a file name can hold line
 // breaks and end in spaces, a carriage return or another line break
-// (#3277). Git for Windows writes its standard output in binary mode, so it
-// ends the value with a line feed alone too.
-func gitOutputLine(output string) string {
+// (#3277, #3297). Git for Windows writes its standard output in binary mode,
+// so it ends the value with a line feed alone too. `rev-parse` has no option
+// that separates several paths without ambiguity, so ask for one path per
+// call.
+func GitOutputLine(output string) string {
 	return strings.TrimSuffix(output, "\n")
 }
 
@@ -734,7 +736,7 @@ func ResolveGitPath(directory string, output string) (string, error) {
 	if !IsProjectAbsolute(directory) {
 		return "", errors.New("Git working directory must be absolute")
 	}
-	value := gitOutputLine(output)
+	value := GitOutputLine(output)
 	if value == "" || strings.HasPrefix(value, "--") {
 		return "", fmt.Errorf("Git returned an invalid path: %s", debugString(output))
 	}

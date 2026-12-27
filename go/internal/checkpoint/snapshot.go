@@ -1075,12 +1075,7 @@ func configuredSSHCommand(runner GitCommandRunner, repository string, env [][2]s
 }
 
 func gitPath(runner GitCommandRunner, checkout string, name string) (string, error) {
-	output, err := gitBytes(runner, checkout, []string{"rev-parse", "--git-path", name}, nil, "resolve Git path")
-	if err != nil {
-		return "", err
-	}
-	// Strip only Git's terminating newline: spaces in paths are significant.
-	return absoluteGitPath(checkout, output)
+	return gitRevParsePath(runner, checkout, "resolve Git path", "--git-path", name)
 }
 
 func launchPath(runner GitCommandRunner, checkout string, sessionID string) (string, error) {
@@ -1093,7 +1088,7 @@ func launchPath(runner GitCommandRunner, checkout string, sessionID string) (str
 	if !valid {
 		return "", errors.New("invalid session id")
 	}
-	_, common, err := gitDirectories(runner, checkout)
+	common, err := gitCommonDirectory(runner, checkout)
 	if err != nil {
 		return "", err
 	}
@@ -4365,7 +4360,7 @@ func ownsGitDirectory(runner GitCommandRunner, checkout string, ownership Checko
 	if ownership.Raw {
 		return false, nil
 	}
-	_, common, err := gitDirectories(runner, checkout)
+	common, err := gitCommonDirectory(runner, checkout)
 	if err != nil {
 		return false, err
 	}
@@ -4987,7 +4982,7 @@ func teardownRoots(runner GitCommandRunner, checkout string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	gitDir, _, err := gitDirectories(runner, checkout)
+	gitDir, err := gitDirectory(runner, checkout)
 	if err != nil {
 		return nil, err
 	}
@@ -5256,29 +5251,32 @@ func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker
 		}
 		return output.Stdout, nil
 	}
-	// One Git process prints a line for each, in this order.
-	located, err := query("rev-parse", "--is-shallow-repository", "--git-common-dir",
-		"--git-path", "objects", "--git-path", "shallow")
+	// Each path is asked for alone: Git prints it as it is, followed by a
+	// line break, and a name may hold line breaks too (#3297).
+	path := func(arguments ...string) (string, error) {
+		output, err := query(slices.Concat([]string{"rev-parse"}, arguments)...)
+		if err != nil {
+			return "", err
+		}
+		return absoluteGitPath(context, output)
+	}
+	shallowText, err := query("rev-parse", "--is-shallow-repository")
 	if err != nil {
 		return localOriginProviders{}, err
 	}
-	lines := bytes.Split(bytes.TrimSuffix(located, []byte("\n")), []byte("\n"))
-	if len(lines) != 4 {
-		return localOriginProviders{}, fmt.Errorf("git rev-parse printed %d lines for 4 local origin locations; a path holds a line break", len(lines))
-	}
 	var shallow *string
-	if string(lines[0]) == "true" {
-		path, err := absoluteGitPath(context, lines[3])
+	if string(bytes.TrimSpace(shallowText)) == "true" {
+		shallowPath, err := path("--git-path", "shallow")
 		if err != nil {
 			return localOriginProviders{}, err
 		}
-		shallow = &path
+		shallow = &shallowPath
 	}
-	common, err := absoluteGitPath(context, lines[1])
+	common, err := path("--git-common-dir")
 	if err != nil {
 		return localOriginProviders{}, err
 	}
-	objects, err := absoluteGitPath(context, lines[2])
+	objects, err := path("--git-path", "objects")
 	if err != nil {
 		return localOriginProviders{}, err
 	}

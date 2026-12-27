@@ -709,7 +709,7 @@ func resolveDirectoryRoots(path string, host *string, executor CommandExecutor) 
 	if err != nil {
 		return directoryRoots{}, err
 	}
-	gitCheckoutRoot := gitOutputLine(text)
+	gitCheckoutRoot := GitOutputLine(text)
 	if !IsProjectAbsolute(gitCheckoutRoot) {
 		return directoryRoots{}, fmt.Errorf("Git returned a non-absolute checkout root: %s", debugString(text))
 	}

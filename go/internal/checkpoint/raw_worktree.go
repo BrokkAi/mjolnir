@@ -53,7 +53,7 @@ type objectQuarantine struct {
 }
 
 func objectQuarantineCreate(runner GitCommandRunner, repository string) (*objectQuarantine, error) {
-	gitDir, err := gitText(runner, repository, []string{"rev-parse", "--absolute-git-dir"})
+	gitDir, err := gitDirectory(runner, repository)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +211,7 @@ func writeRawWorktreeFiles(runner GitCommandRunner, checkout string, env [][2]st
 	if err != nil || len(entries) == 0 {
 		return err
 	}
-	gitDir, err := gitText(runner, checkout, []string{"rev-parse", "--absolute-git-dir"})
+	gitDir, err := gitDirectory(runner, checkout)
 	if err != nil {
 		return err
 	}
