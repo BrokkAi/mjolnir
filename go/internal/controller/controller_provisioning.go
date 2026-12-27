@@ -920,10 +920,9 @@ func (c *Controller) prepareProvisioningPlan(sessionID string, session *core.Ses
 // stored request again under the current configuration: its profile is still
 // configured (a turned-off profile is allowed, as for any named profile), its
 // target still takes new work, and the target's access settings are the ones
-// the launch recorded. Retry Launch asks it before it contacts a host and
-// again before it records the retry, and both Resume preflights ask it
-// (RuntimeState.ResumeWithoutRestore). It reads only the configuration and
-// the record, so it never contacts a host.
+// the launch recorded. Retry Launch asks it before it contacts a host, and
+// both Resume preflights ask it (RuntimeState.ResumeWithoutRestore). It reads
+// only the configuration and the record, so it never contacts a host.
 func (c *Controller) ValidateRetryLaunchPlacement(session *core.SessionRecord) error {
 	if _, err := c.Config.NamedProfile(session.LastProfile); err != nil {
 		return err

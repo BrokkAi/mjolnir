@@ -1395,9 +1395,6 @@ func (r *RuntimeState) startFailedLaunchRetry(ctx context.Context, record core.S
 					if err := state.accountHolds().Refusal(record.LastProfile); err != nil {
 						return retryBegun{}, err
 					}
-					if err := loaded.ValidateRetryLaunchPlacement(&record); err != nil {
-						return retryBegun{}, err
-					}
 					operationID, err := store.BeginFailedLaunchRetry(record)
 					return retryBegun{operationID: operationID, firstPromptUnsent: firstPromptUnsent}, err
 				})

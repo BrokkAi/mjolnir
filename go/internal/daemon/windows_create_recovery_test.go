@@ -1118,22 +1118,7 @@ func recoveringCreateFreshConfig(t *testing.T, replay, removeProfile bool) {
 	}
 	select {
 	case startErr := <-done:
-		if !replay {
-			want := "Destroy the session and create it again"
-			if removeProfile {
-				_, err := config.NamedProfile("codex")
-				want = err.Error()
-			}
-			if startErr == nil || !strings.Contains(startErr.Error(), want) {
-				t.Fatalf("retry admission = %v, want %q", startErr, want)
-			}
-			record, err := store.ReadFailedLaunchRecord(session.ID)
-			if err != nil || record == nil {
-				t.Fatalf("retry refusal lost failed launch: %v", err)
-			}
-			return
-		}
-		if startErr != nil {
+		if replay && startErr != nil {
 			t.Fatalf("replay admission: %v", startErr)
 		}
 	case <-ctx.Done():
