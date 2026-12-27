@@ -2227,3 +2227,44 @@ func TestEachLoginsHungFreeSpaceProbeWaitsAlone(t *testing.T) {
 		})
 	}
 }
+
+// A full-disk report that comes while a timer round measures one login, the
+// other's free-space probe sitting out its wait, is not answered by the one
+// login: the report's follow-up measures every login at once, and a login
+// that still fails there does not start another.
+func TestAFullDiskReportDuringARoundThatSkipsALoginMeasuresEveryLogin(t *testing.T) {
+	const alice, bob = "alice@" + sshStorageHost, "bob@" + sshStorageHost
+	isolateTestStore(t)
+	host := twoLoginHost(t)
+	synctest.Test(t, func(t *testing.T) {
+		f := newSSHStorageFixture(t)
+		answer := twoLoginRunner(nil)
+		f.run = func(ctx context.Context, command *core.CommandSpec) (core.CommandOutput, error) {
+			kind := "capacity"
+			if strings.Contains(strings.Join(command.Args, " "), "df -Pk") {
+				kind = "storage " + *command.SSHDestination
+			}
+			f.mu.Lock()
+			f.starts[kind] = append(f.starts[kind], int(time.Since(f.began)/time.Second))
+			f.mu.Unlock()
+			switch kind {
+			case "storage " + bob:
+				<-ctx.Done()
+				return core.CommandOutput{}, ctx.Err()
+			case "storage " + alice:
+				// Long enough for a report to come while it measures.
+				time.Sleep(5 * time.Second)
+			}
+			return answer(ctx, command)
+		}
+		f.publish(0, host)
+		// bob failed at 0 and 30, so the round at 60 measures alice alone.
+		f.at(61)
+		f.expectStarts("before", "storage "+bob, 0, 30)
+		f.reports.Add(sshStorageHost)
+		synctest.Wait()
+		f.at(89)
+		f.expectStarts("the report", "storage "+alice, 0, 30, 60, 65)
+		f.expectStarts("the report", "storage "+bob, 65)
+	})
+}

@@ -295,3 +295,58 @@ func storageProbeShell(t *testing.T) string {
 	}
 	return shell
 }
+
+// A login that cannot enter the directory holding a mounted workspace
+// measures the workspace at an ancestor's filesystem. Merged with the
+// login that measured it on its own mount, the workspace belongs to that
+// mount, whichever has more room and in whichever order they merge.
+func TestAPathMeasuredAtAnAncestorBelongsToItsOwnMountOnceMerged(t *testing.T) {
+	const workspace = "/srv/ws/a"
+	for _, tc := range []struct {
+		name                    string
+		workspaceFree, rootFree uint64
+	}{
+		{"the workspace is full", 0, 400 << 30},
+		{"the root is full", 400 << 30, 0},
+	} {
+		own := []FilesystemSpace{{Mount: "/srv/ws", AvailableBytes: tc.workspaceFree, TotalBytes: 500 << 30, Paths: []string{workspace}}}
+		fallback := []FilesystemSpace{
+			{Mount: "/", AvailableBytes: tc.rootFree, TotalBytes: 500 << 30, Paths: []string{"/tmp", workspace}},
+			// Only the workspace's fallback: it leaves once the workspace does.
+			{Mount: "/srv", AvailableBytes: 9 << 30, TotalBytes: 500 << 30, Paths: []string{workspace}},
+		}
+		for order, samples := range [][][]FilesystemSpace{{own, fallback}, {fallback, own}} {
+			merged := MergeFilesystems(samples)
+			view := TargetStorageViewEvaluate("box", nil, merged, nil, func(*FilesystemSpace) *string { return nil }, nil)
+			if filesystem := view.FilesystemFor(workspace + "/x"); filesystem == nil || filesystem.Mount != "/srv/ws" {
+				t.Fatalf("%s, order %d: the workspace lands on %+v in %+v", tc.name, order, filesystem, merged)
+			}
+			var lines []string
+			for _, filesystem := range merged {
+				lines = append(lines, filesystem.Mount+" "+strings.Join(filesystem.Paths, ","))
+			}
+			slices.Sort(lines)
+			if got, want := strings.Join(lines, "\n"), "/ /tmp\n/srv/ws "+workspace; got != want {
+				t.Fatalf("%s, order %d: merged\n%s\nwant\n%s", tc.name, order, got, want)
+			}
+		}
+	}
+}
+
+// A path two logins place on two filesystems neither of which holds the
+// other (a symlink each sees differently) belongs to the one with less room,
+// so a write is never admitted onto a full one.
+func TestAPathOnTwoUnrelatedMountsBelongsToTheFullerOne(t *testing.T) {
+	left := []FilesystemSpace{{Mount: "/mnt/a", AvailableBytes: 400 << 30, Paths: []string{"/home/x/ws", "/home/x/a"}}}
+	right := []FilesystemSpace{{Mount: "/mnt/b", AvailableBytes: 0, Paths: []string{"/home/x/ws"}}}
+	for order, samples := range [][][]FilesystemSpace{{left, right}, {right, left}} {
+		merged := MergeFilesystems(samples)
+		view := TargetStorageViewEvaluate("box", nil, merged, nil, func(*FilesystemSpace) *string { return nil }, nil)
+		if filesystem := view.FilesystemFor("/home/x/ws/f"); filesystem == nil || filesystem.Mount != "/mnt/b" {
+			t.Fatalf("order %d: /home/x/ws lands on %+v in %+v", order, filesystem, merged)
+		}
+		if filesystem := view.FilesystemFor("/home/x/a"); filesystem == nil || filesystem.Mount != "/mnt/a" {
+			t.Fatalf("order %d: /home/x/a lands on %+v", order, filesystem)
+		}
+	}
+}

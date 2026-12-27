@@ -1210,6 +1210,12 @@ func StorageSourceOf(command *CommandSpec) string {
 // samples measured a mount, the one with less room describes it: each
 // login's disk quota can leave it less than the filesystem has free, and on
 // a tie the quota-limited one does, so the quota stays visible.
+//
+// Each path belongs to one filesystem. A login that cannot enter a
+// directory measures a path below it at an ancestor's filesystem, so where
+// samples place a path on several, a mount inside another wins over it;
+// between mounts neither holds, the one with less room does. A filesystem
+// left with none of the paths it was measured for is dropped.
 func MergeFilesystems(samples [][]FilesystemSpace) []FilesystemSpace {
 	merged := []FilesystemSpace{}
 	for _, filesystems := range samples {
@@ -1234,7 +1240,62 @@ func MergeFilesystems(samples [][]FilesystemSpace) []FilesystemSpace {
 			}
 		}
 	}
-	return merged
+	return withOneFilesystemPerPath(merged)
+}
+
+// withOneFilesystemPerPath keeps each path of filesystems on the filesystem
+// it belongs to (MergeFilesystems), whatever order they come in.
+func withOneFilesystemPerPath(filesystems []FilesystemSpace) []FilesystemSpace {
+	holders := map[string][]int{}
+	for index := range filesystems {
+		for _, path := range filesystems[index].Paths {
+			holders[path] = append(holders[path], index)
+		}
+	}
+	owner := map[string]int{}
+	for path, candidates := range holders {
+		if len(candidates) == 1 {
+			continue
+		}
+		// A mount that holds another candidate's was reached by walking up.
+		innermost := slices.DeleteFunc(slices.Clone(candidates), func(outer int) bool {
+			return slices.ContainsFunc(candidates, func(inner int) bool {
+				return filesystems[inner].Mount != filesystems[outer].Mount && pathWithin(filesystems[inner].Mount, filesystems[outer].Mount)
+			})
+		})
+		owner[path] = slices.MinFunc(innermost, func(left, right int) int {
+			a, b := &filesystems[left], &filesystems[right]
+			return cmp.Or(cmp.Compare(a.AvailableBytes, b.AvailableBytes), -compareBool(a.QuotaLimited, b.QuotaLimited), cmp.Compare(a.Mount, b.Mount))
+		})
+	}
+	if len(owner) == 0 {
+		return filesystems
+	}
+	kept := make([]FilesystemSpace, 0, len(filesystems))
+	for index, filesystem := range filesystems {
+		measured := len(filesystem.Paths) != 0
+		filesystem.Paths = slices.DeleteFunc(filesystem.Paths, func(path string) bool {
+			holder, shared := owner[path]
+			return shared && holder != index
+		})
+		if measured && len(filesystem.Paths) == 0 {
+			continue
+		}
+		kept = append(kept, filesystem)
+	}
+	return kept
+}
+
+// compareBool orders false before true.
+func compareBool(left, right bool) int {
+	switch {
+	case left == right:
+		return 0
+	case right:
+		return -1
+	default:
+		return 1
+	}
 }
 
 // placeMeasuredPath adds one measurement, a filesystem holding one path,

@@ -734,7 +734,7 @@ loop:
 					probes.recordPanic(sampled, refreshGeneration, outcome.Err, panicInfo.cause, panicInfo.timedOut)
 				}
 			}
-			answered := outcome.answered()
+			answered := outcome.answered(&sampled)
 			if !targetChanged {
 				update := capacityPollUpdate{
 					target:                       sampled,
@@ -843,10 +843,20 @@ type capacityProbeOutcome struct {
 	storage []core.HostStorageSample
 }
 
-func (o *capacityProbeOutcome) answered() map[string]struct{} {
-	hosts := map[string]struct{}{}
+// answered are the machines of target whose storage the probe measured. An
+// SSH host is measured only when every connection's free-space probe
+// answered: one that sat out its wait or failed has paths no other measures.
+func (o *capacityProbeOutcome) answered(target *core.DeploymentCapacityTarget) map[string]struct{} {
+	hosts, sources := map[string]struct{}{}, map[string]struct{}{}
 	for _, sample := range o.storage {
-		hosts[sample.Host] = struct{}{}
+		hosts[sample.Host], sources[sample.Source] = struct{}{}, struct{}{}
+	}
+	if target.Kind == core.DeploymentCapacityKindHost {
+		for index := range target.StorageProbes {
+			if _, ok := sources[core.StorageSourceOf(&target.StorageProbes[index])]; !ok {
+				return map[string]struct{}{}
+			}
+		}
 	}
 	return hosts
 }
