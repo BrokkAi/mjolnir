@@ -513,15 +513,164 @@ func checkpointTestsRegistrationOf(t *testing.T, repository string, directory st
 	checkpointTestsMust(t, err)
 	admins, err := filepath.Glob(filepath.Join(repository, ".git", "worktrees", "*"))
 	checkpointTestsMust(t, err)
+	var found string
 	for _, admin := range admins {
 		named, err := os.ReadFile(filepath.Join(admin, "gitdir"))
 		checkpointTestsMust(t, err)
-		if got, err := filepath.EvalSymlinks(filepath.Dir(strings.TrimSpace(string(named)))); err == nil && got == want {
-			return admin
+		path := strings.TrimSpace(string(named))
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(admin, path)
+		}
+		if got, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil && core.HostPathEqual(got, want) {
+			if found != "" {
+				t.Fatalf("%s registered twice at %s and %s", directory, found, admin)
+			}
+			found = admin
 		}
 	}
-	t.Fatalf("%s has no registration for %s", repository, directory)
-	return ""
+	if found == "" {
+		t.Fatalf("%s has no registration for %s", repository, directory)
+	}
+	return found
+}
+
+// A missing linked root leaves nested registrations in the source repository.
+// Duplicates let Git prune the live registrations after recovery (#3133).
+func TestCheckoutRecoveryOfAMissingLinkedRootReplacesTheRegistrationsOfItsNestedWorktrees(t *testing.T) {
+	for _, name := range []string{"plain", "locked", "relative backlink", "origin delta", "submodules"} {
+		t.Run(name, func(t *testing.T) {
+			temp := t.TempDir()
+			source, archivePath := checkpointTestsFixture(t, temp)
+			repo := filepath.Join(source.WorkspaceRoot, "app")
+			worktrees := filepath.Join(repo, ".mj", "worktrees")
+			root := filepath.Join(worktrees, checkpointTestsSession)
+			testSupportGit(repo, "worktree", "add", "-b", "managed", root)
+			if name == "origin delta" {
+				origin := filepath.Join(temp, "origin.git")
+				testSupportGit(repo, "clone", "--bare", ".", origin)
+				testSupportGit(repo, "remote", "set-url", "origin", origin)
+				checkpointTestsMust(t, checkpoint.RecordLaunchIfAbsent(checkpoint.SystemGit{}, root, source.Session.ID))
+				source.Repositories[0].Capture = checkpoint.CheckpointRepositoryCapture{Mode: checkpoint.CheckpointRepositoryCaptureOriginDeltaRaw}
+				source.ProtocolVersion = checkpoint.CheckpointRepositoryCaptureExportProtocolVersion(source.Repositories)
+			}
+			other := filepath.Join(worktrees, "other-session")
+			testSupportGit(repo, "worktree", "add", "-b", "other", other)
+			nested := []string{".mj/lanes/a", ".mj/lanes/a/.mj/lanes/b"}
+			a, b := filepath.Join(root, nested[0]), filepath.Join(root, nested[1])
+			testSupportGit(root, "worktree", "add", "-b", "lane", a)
+			testSupportGit(root, "worktree", "add", "--detach", b)
+			checkpointTestsMust(t, os.WriteFile(filepath.Join(b, "README.md"), []byte("nested work"), 0o644))
+			if name == "locked" {
+				testSupportGit(repo, "worktree", "lock", "--reason", "kept", a)
+			}
+			source.WorkspaceRoot = worktrees
+			source.Repositories[0].RelativeDestination = checkpointTestsSession
+			_, err := checkpoint.ExportCheckpoint(&source)
+			checkpointTestsMust(t, err)
+
+			rootAdmin := checkpointTestsRegistrationOf(t, repo, root)
+			otherAdmin := checkpointTestsRegistrationOf(t, repo, other)
+			admin := checkpointTestsRegistrationOf(t, repo, a)
+			deepAdmin := checkpointTestsRegistrationOf(t, repo, b)
+			var lateAdmin, commit string
+			switch name {
+			case "plain":
+				testSupportGit(b, "add", "README.md")
+				testSupportGit(b, "commit", "-m", "after checkpoint")
+				commit = testSupportGit(b, "rev-parse", "HEAD")
+				late := filepath.Join(root, ".mj/lanes/late")
+				testSupportGit(root, "worktree", "add", "--detach", late)
+				lateAdmin = checkpointTestsRegistrationOf(t, repo, late)
+			case "relative backlink":
+				// A relative backlink in the surviving registration, as Git 2.48 writes.
+				resolved, err := filepath.EvalSymlinks(admin)
+				checkpointTestsMust(t, err)
+				target, err := filepath.EvalSymlinks(filepath.Join(a, ".git"))
+				checkpointTestsMust(t, err)
+				rel, err := filepath.Rel(resolved, target)
+				checkpointTestsMust(t, err)
+				checkpointTestsMust(t, os.WriteFile(filepath.Join(admin, "gitdir"), []byte(filepath.ToSlash(rel)+"\n"), 0o644))
+			}
+
+			checkpointTestsMust(t, os.RemoveAll(root))
+			// The controller (unregisterMissingWorktree) removes only the root's own registration.
+			checkpointTestsMust(t, os.RemoveAll(rootAdmin))
+			// The deeper registration is refused after the first one matched, which
+			// must then still be there.
+			modules := filepath.Join(deepAdmin, "modules")
+			if name == "submodules" {
+				checkpointTestsMust(t, os.Mkdir(modules, 0o755))
+			}
+			stage := filepath.Join(worktrees, ".mj-resume-"+checkpointTestsSession+"-operation")
+			staged := filepath.Join(stage, checkpointTestsSession)
+			testSupportGit(repo, "worktree", "add", "--", staged, "managed")
+			verified, err := checkpoint.VerifyArchiveStreaming(archivePath)
+			checkpointTestsMust(t, err)
+			specPath := checkpointTestsWriteRecoverySpec(t, temp, checkpoint.CheckoutRecoverySpec{
+				Version:             1,
+				CheckpointSha256:    verified.ArchiveSha256,
+				StagingRoot:         stage,
+				StagedCheckout:      staged,
+				DestinationCheckout: root,
+				Restore: checkpoint.CheckpointRestoreSpec{
+					ArchivePath:         archivePath,
+					WorkspaceRoot:       stage,
+					RestoreRepositories: true,
+					QueuePolicy:         checkpoint.QueueRestorePolicyRestore,
+				},
+			})
+
+			err = RestoreCheckoutFromSpecFile(specPath)
+			if name == "submodules" {
+				if err == nil || !strings.Contains(err.Error(), modules) {
+					t.Fatalf("expected recovery error naming %s, got %v", modules, err)
+				}
+				_, err = os.Stat(filepath.Join(admin, "gitdir"))
+				checkpointTestsMust(t, err)
+				_, err = os.Stat(modules)
+				checkpointTestsMust(t, err)
+				if _, err := os.Lstat(root); !os.IsNotExist(err) {
+					t.Fatalf("expected missing destination, got %v", err)
+				}
+				// The user removes it, as the error says, and resumes again.
+				checkpointTestsMust(t, os.RemoveAll(deepAdmin))
+				err = RestoreCheckoutFromSpecFile(specPath)
+			}
+			checkpointTestsMust(t, err)
+			admin = checkpointTestsRegistrationOf(t, repo, a)
+			checkpointTestsRegistrationOf(t, repo, b)
+			if head := testSupportGit(a, "symbolic-ref", "HEAD"); head != "refs/heads/lane" {
+				t.Fatalf("restored lane HEAD = %s", head)
+			}
+			checkpointTestsExpectFile(t, filepath.Join(b, "README.md"), "nested work")
+			switch name {
+			case "plain":
+				ref := "refs/mj/recovery/" + checkpointTestsSession + "/" + commit
+				if got := testSupportGit(repo, "rev-parse", "--verify", ref); got != commit {
+					t.Fatalf("%s = %s, want %s", ref, got, commit)
+				}
+				// Recovery leaves this prunable registration outside the snapshot alone.
+				_, err := os.Stat(filepath.Join(lateAdmin, "gitdir"))
+				checkpointTestsMust(t, err)
+				checkpointTestsMust(t, os.RemoveAll(lateAdmin))
+			case "locked":
+				reason, err := os.ReadFile(filepath.Join(admin, "locked"))
+				checkpointTestsMust(t, err)
+				if strings.TrimSpace(string(reason)) != "kept" {
+					t.Fatalf("lock reason = %q", reason)
+				}
+			}
+			checkpointTestsExpectNestedWorktreesSurvivePrune(t, repo, root, nested)
+			if got := checkpointTestsRegistrationOf(t, repo, other); got != otherAdmin {
+				t.Fatalf("other session registration changed from %s to %s", otherAdmin, got)
+			}
+			resolved, err := filepath.EvalSymlinks(other)
+			checkpointTestsMust(t, err)
+			if got := testSupportGit(other, "rev-parse", "--show-toplevel"); filepath.Clean(got) != resolved {
+				t.Fatalf("other session resolves to %s, want %s", got, resolved)
+			}
+		})
+	}
 }
 
 // Linked worktrees inside a recovered checkout are restored in staging and

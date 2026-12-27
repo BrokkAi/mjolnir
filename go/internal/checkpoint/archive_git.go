@@ -2869,6 +2869,135 @@ func physicalPath(path string) (string, error) {
 	return filepath.Join(base, filepath.Base(path)), nil
 }
 
+// forgetReplacedWorktrees removes the registrations that restoring
+// repository for publication replaces. A linked worktree staged for a
+// missing destination shares its common Git directory with the
+// registrations of the worktrees that were nested in the destination. Kept,
+// each still holds its branch, so the restore would check the worktree out
+// detached, and once the new one is relinked to the same path `git worktree
+// prune` removes one of the two as a duplicate, often the live one (#3133).
+//
+// Only a registration at a path the snapshot restores, whose directory is
+// gone, is removed, a locked one too, as `worktree add -f -f` replaces one
+// for a restore in place: a legacy snapshot locks the new one again as it
+// was captured, while an origin-delta snapshot records no worktree locks.
+// Its HEAD commit is kept under a recovery ref, as
+// the controller keeps the root's. One holding the repositories of its
+// submodules is refused: they can hold the only copy of a commit or stash.
+func forgetReplacedWorktrees(runner GitCommandRunner, session string, workspaceRoot string, repository *core.RepositoryManifest, publications []CheckoutRecoveryPublication) error {
+	if len(publications) == 0 || repository.Metadata.PlainDirectory {
+		return nil
+	}
+	var nested []string
+	for index := range repository.LinkedWorktrees {
+		nested = append(nested, repository.LinkedWorktrees[index].Metadata.Path)
+	}
+	if delta := repository.Metadata.OriginDelta; delta != nil {
+		for _, tree := range delta.Worktrees {
+			nested = append(nested, tree.RelativePath)
+		}
+	}
+	if len(nested) == 0 {
+		return nil
+	}
+	staged, err := checkoutTopLevel(core.Join(workspaceRoot, repository.Metadata.RelativeDestination), &repository.Metadata)
+	if err != nil {
+		return err
+	}
+	published := slices.IndexFunc(publications, func(publication CheckoutRecoveryPublication) bool {
+		return checkpointPathEqual(publication.StagedCheckout, staged)
+	})
+	if published < 0 {
+		return nil
+	}
+	destination := publications[published].DestinationCheckout
+	if _, err := os.Lstat(destination); !errors.Is(err, fs.ErrNotExist) {
+		// Present, so nothing is published there.
+		return err
+	}
+	var replaced []string
+	for _, relative := range nested {
+		if err := validateWorktreeRelativePath(relative); err != nil {
+			return err
+		}
+		path, err := physicalPath(gitJoin(destination, relative))
+		if err != nil {
+			return err
+		}
+		replaced = append(replaced, path)
+	}
+	_, common, err := gitDirectories(runner, staged)
+	if err != nil {
+		return err
+	}
+	// One that cannot be read is not one Git lists or prunes either.
+	registrations, _, err := readWorktreeRegistrations(common)
+	if err != nil {
+		return err
+	}
+	// Every registration is checked before any is removed, so a refusal
+	// leaves them all.
+	type replacedRegistration struct{ admin, checkout, head string }
+	var forget []replacedRegistration
+	for _, registration := range registrations {
+		if registration.missing {
+			continue
+		}
+		base, err := core.Canonicalize(registration.admin)
+		if err != nil {
+			return err
+		}
+		checkout, err := registration.checkout(base)
+		if err != nil || !slices.ContainsFunc(replaced, func(path string) bool { return core.HostPathEqual(path, checkout) }) {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(checkout, ".git")); !errors.Is(err, fs.ErrNotExist) {
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		submodules := filepath.Join(registration.admin, "modules")
+		if _, err := os.Lstat(submodules); err == nil {
+			return fmt.Errorf("the missing worktree %s had submodules, whose Git repositories are still in %s and can hold unpushed commits or stashes; when you no longer need them, remove %s, then resume again",
+				checkout, submodules, registration.admin)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		output, err := runGit(runner, staged, []string{"rev-parse", "--verify", "--quiet",
+			"worktrees/" + filepath.Base(registration.admin) + "/HEAD^{commit}"}, nil)
+		if err != nil {
+			return err
+		}
+		head := ""
+		switch output.Status {
+		case 0:
+			if head, err = trimOutput(output.Stdout, "decode the HEAD of a missing worktree"); err != nil {
+				return err
+			}
+		case 1: // no commit yet
+		default:
+			return gitFailure("read the HEAD of a missing worktree", &output)
+		}
+		forget = append(forget, replacedRegistration{admin: registration.admin, checkout: checkout, head: head})
+	}
+	for _, registration := range forget {
+		kept := ""
+		if registration.head != "" {
+			var err error
+			if kept, err = pinSkippedSavedCommit(runner, staged, &session, registration.head); err != nil {
+				return err
+			}
+		}
+		if err := core.RemoveDirAllChecked(registration.admin); err != nil {
+			return fmt.Errorf("remove the registration of the missing worktree %s: %w", registration.checkout, err)
+		}
+		slog.Info("replaced the registration of a missing nested worktree", "worktree", registration.checkout,
+			"registration", registration.admin, "recovery_ref", kept)
+	}
+	return nil
+}
+
 // RelinkWorktrees repairs only the named worktrees after a rename.
 // Paths are relative to the root moved from "from" to "to". An empty path names the root itself.
 func RelinkWorktrees(runner GitCommandRunner, repository, from, to string, rels []string) error {
