@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -290,8 +291,10 @@ func TestStorageCheckReportsAFullDiskAndItsRootReserve(t *testing.T) {
 // the login with less room describes it. A connection that fails, or whose
 // probe finds no filesystem, is named beside what the others measured, with
 // the targets that use it when another connection shares its destination
-// but never its `ssh` arguments, which can hold secrets; one that does not
-// answer is left to its access check.
+// but never its `ssh` arguments, which can hold secrets. A connection that
+// does not answer is named too while another answers; a host no connection
+// answers is left to its access checks. The probes run at once, and their
+// answers are read in probe order.
 func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 	const (
 		alice = "alice@example.test"
@@ -333,11 +336,19 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 			"Disk full on /srv: /: 40.96 GB free; /srv: 0 B free (full). Mjolnir refuses writes there, and sessions that write there wait instead of restarting. " +
 				"Could not measure free space through alice@example.test: df: /srv: Stale file handle",
 			full + " Check that `df` runs on the host."},
-		{"one connection does not answer", nil, map[string]core.CommandOutput{bob: unreachable}, CheckStatusReady,
-			"/: 42.95 GB free.", ""},
-		{"the first connection does not answer", nil, map[string]core.CommandOutput{alice: unreachable}, CheckStatusFixable,
-			"Disk full on /srv: /: 40.96 GB free; /srv: 0 B free (full). Mjolnir refuses writes there, and sessions that write there wait instead of restarting.",
-			full},
+		{"a connection fails without saying why", nil, map[string]core.CommandOutput{bob: failed("")}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through bob@example.test: the probe exited with status 1",
+			"Check that `df` runs on the host."},
+		{"one connection does not answer", nil, map[string]core.CommandOutput{bob: unreachable}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through bob@example.test: ssh: connect to host example.test port 22: Connection refused",
+			"Check that the host is reachable and `df` runs on it."},
+		{"the first connection does not answer", nil, map[string]core.CommandOutput{alice: unreachable, bob: roomy}, CheckStatusWarning,
+			"/: 42.95 GB free. Could not measure free space through alice@example.test: ssh: connect to host example.test port 22: Connection refused",
+			"Check that the host is reachable and `df` runs on it."},
+		{"the first connection does not answer and the other's disk is full", nil, map[string]core.CommandOutput{alice: unreachable}, CheckStatusFixable,
+			"Disk full on /srv: /: 40.96 GB free; /srv: 0 B free (full). Mjolnir refuses writes there, and sessions that write there wait instead of restarting. " +
+				"Could not measure free space through alice@example.test: ssh: connect to host example.test port 22: Connection refused",
+			full + " Check that the host is reachable and `df` runs on it."},
 		{"every connection fails", nil, map[string]core.CommandOutput{alice: stale, bob: stale}, CheckStatusWarning,
 			"Could not measure free space through alice@example.test: df: /srv: Stale file handle; " +
 				"Could not measure free space through bob@example.test: df: /srv: Stale file handle",
@@ -362,13 +373,27 @@ func TestStorageCheckMeasuresEveryConnectionToAHost(t *testing.T) {
 				targetEntry{"alice", core.TargetTemplateSshBare{SSH: core.SshConnection{Host: "example.test", User: f3Ptr("alice"), ExtraArgs: []string{}}, Permissions: core.PermissionModeYolo}},
 				second,
 			)
+			// Each probe answers only once both have started, so probes
+			// run one after another fail.
+			var lock sync.Mutex
 			var probed []string
+			started := make(chan struct{})
 			executor := &executorFunc{run: func(command *core.CommandSpec) (core.CommandOutput, error) {
 				connection := *command.SSHDestination
 				if slices.Contains(command.SSHSession.Target.SSHArgs, "2222") {
 					connection += " -p 2222"
 				}
+				lock.Lock()
 				probed = append(probed, connection)
+				if len(probed) == len(want) {
+					close(started)
+				}
+				lock.Unlock()
+				select {
+				case <-started:
+				case <-time.After(5 * time.Second):
+					return core.CommandOutput{}, errors.New("the probes ran one after another")
+				}
 				if reply, ok := c.replies[connection]; ok {
 					return reply, nil
 				}

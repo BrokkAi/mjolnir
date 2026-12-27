@@ -29472,6 +29472,11 @@
         "internal/targets/targets_preflight.go"
       ]
     },
+    "the probe exited with status %d": {
+      "in": [
+        "internal/setup/doctor_ssh.go"
+      ]
+    },
     "the process listing lacks the listing shell or PID 1": {
       "in": [
         "internal/cli/daemon_container.go"

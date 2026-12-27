@@ -608,6 +608,33 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 			}
 			home, readings = measuredHome, append(readings, measured)
 		} else {
+			// Every connection's probe runs at once, as the daemon runs
+			// them, so one whose `df` hangs costs the others nothing; the
+			// answers are read in probe order.
+			type answer struct {
+				output core.CommandOutput
+				err    error
+			}
+			handles := make([]scopedJoinHandle[answer], len(target.StorageProbes))
+			for index := range target.StorageProbes {
+				probe := &target.StorageProbes[index]
+				handles[index] = spawnScoped(func() answer {
+					output, err := executor.Execute(probe)
+					return answer{output, err}
+				})
+			}
+			answers := make([]answer, len(handles))
+			unanswered := 0
+			for index, handle := range handles {
+				answers[index] = join(handle)
+				if answers[index].err == nil && target.StorageProbes[index].SSHDestination != nil && answers[index].output.Status == core.SSHTransportExitStatus {
+					unanswered++
+				}
+			}
+			// A host no connection answers is reported by its access checks.
+			if unanswered == len(answers) {
+				return DoctorCheck{}, false
+			}
 			destinations := make([]string, len(target.StorageProbes))
 			for index := range target.StorageProbes {
 				destinations[index] = target.Host
@@ -628,7 +655,7 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 						destination = fmt.Sprintf("%s (%s)", destination, strings.Join(ids, ", "))
 					}
 				}
-				output, err := executor.Execute(probe)
+				output, err := answers[index].output, answers[index].err
 				switch {
 				case err != nil:
 					fail(destination, alternate(err), l10n.T("Check that the host is reachable and `df` runs on it."))
@@ -644,11 +671,18 @@ func storageChecks(config configStatus, executor core.CommandExecutor) []DoctorC
 						home = measuredHome
 					}
 					readings = append(readings, measured)
-				// A connection that does not answer is reported by its access
-				// check.
-				case probe.SSHDestination != nil && output.Status == 255:
 				default:
-					fail(destination, strings.TrimSpace(core.LossyUTF8(output.Stderr)), l10n.T("Check that `df` runs on the host."))
+					detail := strings.TrimSpace(core.LossyUTF8(output.Stderr))
+					if detail == "" {
+						detail = l10n.F("the probe exited with status %d", output.Status)
+					}
+					remediation := l10n.T("Check that `df` runs on the host.")
+					// Another connection reached the host, so this one's paths go
+					// unmeasured even if its access check passed.
+					if probe.SSHDestination != nil && output.Status == core.SSHTransportExitStatus {
+						remediation = l10n.T("Check that the host is reachable and `df` runs on it.")
+					}
+					fail(destination, detail, remediation)
 				}
 			}
 		}
