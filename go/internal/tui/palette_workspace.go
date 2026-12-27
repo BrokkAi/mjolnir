@@ -53,6 +53,7 @@ func (p *WorkspacePopup) selected() int {
 
 func (p *WorkspacePopup) kind() chat.ControlKind {
 	return chat.ControlKindComboBox{
+		Identity: p.identity(),
 		Len:      len(p.choices),
 		Selected: p.selected(),
 		Expanded: p.combo.IsOpen(PaletteControlWorkspace),
@@ -91,6 +92,7 @@ func (p *WorkspacePopup) render(frame *chat.Frame, bounds uv.Rectangle, row uv.R
 		label,
 		p.options(),
 		p.selected(),
+		p.identity(),
 		p.combo.IsOpen(PaletteControlWorkspace),
 		true,
 		l10n.T(" workspace · ↑/↓ select · Enter choose "),
@@ -240,4 +242,8 @@ func closePopup(palette *CommandPalette) {
 	} else {
 		palette.form.Focus(PaletteControlQuery)
 	}
+}
+
+func (p *WorkspacePopup) identity() chat.ListIdentity {
+	return chat.ListKeysOf(p.choices, func(choice [2]string) string { return choice[0] })
 }

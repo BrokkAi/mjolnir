@@ -208,6 +208,9 @@ type dashboardIoUpdateProjectSource struct {
 	sessionID string
 	source    core.ProjectSourceIdentity
 	err       error
+	// lastFailure is the failure the next attempt is logged against, empty
+	// after a success. The job has logged err.
+	lastFailure string
 }
 
 type dashboardIoUpdateChatOpened struct {
@@ -1455,18 +1458,15 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 		if update.err == nil {
 			c.dashboard.ApplyPreparedMaterializedSessionSummary(update.summary)
-		} else {
-			slog.Warn("could not restore stored session summary", "error", update.err, "session_id", update.sessionID)
 		}
 		// Either way this session has answered, so the startup pick is one
 		// summary closer to being able to choose.
 		c.finishStartupSummary(update.sessionID)
 	case dashboardIoUpdateProjectSource:
 		delete(c.projectSourcesInFlight, update.sessionID)
+		c.rememberSessionReadFailure(sessionRead{operation: projectSourceLabel, sessionID: update.sessionID}, update.lastFailure)
 		if update.err == nil {
 			c.dashboard.SetProjectSource(update.sessionID, update.source)
-		} else {
-			slog.Warn("could not resolve canonical project source", "error", update.err, "session_id", update.sessionID)
 		}
 	case dashboardIoUpdateChatOpened:
 		c.applyChatOpened(update)
@@ -1888,7 +1888,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		c.dashboard.SetupDiscovered(update.generation, update.detection, update.err)
 	case dashboardIoUpdateProfileLoginStatuses:
 		if update.err != nil {
-			slog.Warn("could not read profile sign-in status", "error", update.err.Error())
 			return
 		}
 		c.dashboard.SetProfileLoginStatuses(update.generation, update.statuses)
@@ -1951,7 +1950,6 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		if update.err == nil {
 			return
 		}
-		slog.Warn("could not open the account verification page; copying its link instead", "error", update.err.Error())
 		if err := c.copyText(update.url, copiedVerificationLinkNotice()); err != nil {
 			slog.Warn("copying the account verification link failed", "error", err.Error())
 		}
@@ -2142,11 +2140,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		startMovePreparation(c, action)
 	case dashboardIoUpdateSessionMountValidation:
 		if !c.dashboard.LaunchCheckCurrent(update.generation) {
-			if errors.Is(update.err, context.Canceled) {
-				slog.Debug("cancelled mount preflight", "error", update.err)
-			} else if update.err != nil {
-				slog.Warn("cancelled mount preflight failed", "error", update.err)
-			}
+			// The check was replaced or abandoned. The job that ran it has
+			// logged any failure.
 			return
 		}
 		switch {
@@ -2181,11 +2176,8 @@ func (c *dashboardContext) applyDashboardIoUpdate(update dashboardIoUpdate) {
 		}
 	case dashboardIoUpdateResumeRepositoryPreflight:
 		if !c.dashboard.LaunchCheckCurrent(update.generation) {
-			if errors.Is(update.err, context.Canceled) {
-				slog.Debug("cancelled repository preflight", "error", update.err)
-			} else if update.err != nil {
-				slog.Warn("cancelled repository preflight failed", "error", update.err)
-			}
+			// The check was replaced or abandoned. The job that ran it has
+			// logged any failure.
 			return
 		}
 		if update.err != nil {

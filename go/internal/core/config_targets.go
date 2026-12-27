@@ -1378,10 +1378,12 @@ func targetTemplateEnsureReady(t TargetTemplate, id string) error {
 	if container == nil {
 		return nil
 	}
-	if err := container.Environment.EnsureResolved(SshHostOsPosix); err != nil {
-		return RefusalPreconditionf("target %s: %s", debugString(id), err)
+	missing := container.Environment.missingValues(SshHostOsPosix, container.Environment.Resolved(SshHostOsPosix))
+	if len(missing) == 0 {
+		return nil
 	}
-	return nil
+	reason := missingValuesRefusal(missing)
+	return RefusalPreconditionf("target %s: %s", debugString(id), reason.Words()).Wrap(reason.Unwrap())
 }
 
 func targetTemplateContainer(t TargetTemplate) *ContainerTemplate {

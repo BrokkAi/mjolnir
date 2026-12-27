@@ -303,8 +303,13 @@ func TestDshLaunchUsesNativeAgentsMdWithoutDuplicateSystemPrompt(t *testing.T) {
 			t.Fatalf("refusal kind %v", refusal.Kind())
 		}
 		message := refusal.Message()
-		if !strings.HasPrefix(message, "profile \"dsh\": ") || !strings.Contains(message, own) {
+		// The words name the file as the harness does; where it is stays in the
+		// cause, for the log.
+		if !strings.HasPrefix(message, "profile \"dsh\": ") || !strings.Contains(message, "AGENTS.md") || strings.Contains(message, home) {
 			t.Fatal(message)
+		}
+		if cause := strings.Join(core.ErrorChain(err), ": "); !strings.Contains(cause, own) {
+			t.Fatalf("the cause lost %s: %s", own, cause)
 		}
 		return message
 	}

@@ -763,7 +763,7 @@ func (w *NewWizard) DeclareExtraStep(dashboard *DashboardState, form *chat.Dialo
 			w.newRepository.declare(form, w.offersExisting(), !w.creatingProject())
 		}
 		for index := range min(len(w.projectHistory), 5) {
-			form.DeclareWithEnabled(WizardControlRecentProject(index), chat.ControlKindButton{}, true)
+			form.DeclareWithEnabled(WizardControlRecentProject(index), chat.ControlKindButton{Identity: chat.ListKeys(w.projectHistory[index])}, true)
 		}
 		if dashboard.offersAddMachine(w) {
 			declareWizardButtons(form, w.HasBack(), true, WizardControlAddMachine)

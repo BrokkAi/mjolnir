@@ -258,7 +258,7 @@ type ControlKind interface {
 }
 
 // ControlKindButton is a push button.
-type ControlKindButton struct{}
+type ControlKindButton struct{ Identity ListIdentity }
 
 // ControlKindTextField is a readline text field.
 type ControlKindTextField struct{}
@@ -281,11 +281,12 @@ type ControlKindChoiceList struct {
 	Identity ListIdentity
 }
 
-// ListIdentity names the items of a choice list in order. Two lists with the
-// same length and identity show the same item at every index.
+// ListIdentity names the items a control stands for, in order. These are
+// rows, tabs, popup options, or the one item a button acts on. Pass the
+// same identity when declaring and drawing the control.
 type ListIdentity string
 
-// ListKeys is the identity of a list whose items have these keys, in order.
+// ListKeys is the identity of a control whose items have these keys, in order.
 // Each key is length-prefixed, so no key can run into the next.
 func ListKeys(keys ...string) ListIdentity {
 	return ListKeysOf(keys, func(key string) string { return key })
@@ -305,6 +306,7 @@ func ListKeysOf[T any](items []T, key func(T) string) ListIdentity {
 
 // ControlKindComboBox is a scalar field with a popup list of choices.
 type ControlKindComboBox struct {
+	Identity ListIdentity
 	// Len is the number of options.
 	Len int
 	// Selected is the current popup cursor.
@@ -315,6 +317,7 @@ type ControlKindComboBox struct {
 
 // ControlKindPathField is a path text field with a popup of completions.
 type ControlKindPathField struct {
+	Identity ListIdentity
 	// Len is the number of candidates in the popup.
 	Len int
 	// Selected is the current popup cursor.
@@ -325,6 +328,7 @@ type ControlKindPathField struct {
 
 // ControlKindTabs is a horizontally navigable tab strip.
 type ControlKindTabs struct {
+	Identity ListIdentity
 	// Len is the number of tabs.
 	Len int
 	// Selected is the current tab.
@@ -455,8 +459,7 @@ type scopeControl struct {
 	popupArea   uv.Rectangle
 	popupRowMap []*int
 	activation  ListActivation
-	// revision advances whenever the list's rows change, so a gesture begun
-	// on the old rows does not complete on the new ones.
+	// A change of kind or items ends gestures begun on the previous control.
 	revision uint64
 	// visibility is what the last frame showed of the control, so a key or
 	// paste acts only on what is on screen or what it brings there.
@@ -1183,7 +1186,7 @@ func (f *formCore) scrollsTo(id any) {
 func (f *formCore) registerControl(id any, kind ControlKind, area uv.Rectangle, enabled bool, apply func(control *scopeControl)) {
 	index := f.ensureControl(id, kind)
 	control := &f.controls[index]
-	if controlKindRowsChanged(control.kind, kind) {
+	if controlKindItemsChanged(control.kind, kind) {
 		control.revision++
 	}
 	control.area = area
@@ -1293,8 +1296,8 @@ func (f *formCore) registerWithMultilineCursorMap(id any, kind ControlKind, area
 // arrows move the selection, the way they move a tab strip's.
 //
 //go:noinline
-func (f *formCore) RegisterColumns(id any, area uv.Rectangle, selected int, columns [][2]int, enabled bool) {
-	kind := ControlKindTabs{Len: len(columns), Selected: selected}
+func (f *formCore) RegisterColumns(id any, area uv.Rectangle, selected int, identity ListIdentity, columns [][2]int, enabled bool) {
+	kind := ControlKindTabs{Identity: identity, Len: len(columns), Selected: selected}
 	f.DeclareWithEnabled(id, kind, enabled)
 	regions := make([]regionSpan, 0, len(columns))
 	for index, column := range columns {
@@ -1320,10 +1323,9 @@ func (f *formCore) Declare(id any, kind ControlKind) {
 func (f *formCore) DeclareWithEnabled(id any, kind ControlKind, enabled bool) {
 	index := f.ensureControl(id, kind)
 	control := &f.controls[index]
-	if controlKindRowsChanged(control.kind, kind) {
+	if controlKindItemsChanged(control.kind, kind) {
 		control.revision++
-	}
-	if !sameControlKindVariant(control.kind, kind) || controlKindLengthChanged(control.kind, kind) {
+		control.regionMap = nil
 		control.area = uv.Rectangle{}
 		control.rowMap = nil
 		control.rowEnabled = nil
@@ -1345,31 +1347,30 @@ func (f *formCore) DeclareWithEnabled(id any, kind ControlKind, enabled bool) {
 	}
 }
 
-// controlKindLengthChanged reports a list, combobox, or path field that
-// now has a different number of rows, or a list whose rows stand for other
-// items, which reads as a different list.
-func controlKindLengthChanged(before, after ControlKind) bool {
-	switch before := before.(type) {
+// controlKindItemsChanged reports a change of variant, length or identity. Both
+// declaration and registration advance the revision and discard the old geometry.
+func controlKindItemsChanged(before, after ControlKind) bool {
+	if !sameControlKindVariant(before, after) {
+		return true
+	}
+	switch b := before.(type) {
+	case ControlKindButton:
+		return b.Identity != after.(ControlKindButton).Identity
+	case ControlKindTabs:
+		a := after.(ControlKindTabs)
+		return b.Len != a.Len || b.Identity != a.Identity
 	case ControlKindChoiceList:
-		after, ok := after.(ControlKindChoiceList)
-		return ok && (before.Len != after.Len || before.Identity != after.Identity)
-	case ControlKindComboBox:
-		after, ok := after.(ControlKindComboBox)
-		return ok && before.Len != after.Len
+		a := after.(ControlKindChoiceList)
+		return b.Len != a.Len || b.Identity != a.Identity
 	case ControlKindPathField:
-		after, ok := after.(ControlKindPathField)
-		return ok && before.Len != after.Len
+		a := after.(ControlKindPathField)
+		return b.Len != a.Len || b.Identity != a.Identity
+	case ControlKindComboBox:
+		a := after.(ControlKindComboBox)
+		return b.Len != a.Len || b.Identity != a.Identity
 	default:
 		return false
 	}
-}
-
-// controlKindRowsChanged reports a choice list that now shows other rows than
-// before, so a gesture begun on the old rows must not complete on the new.
-func controlKindRowsChanged(before, after ControlKind) bool {
-	_, list := before.(ControlKindChoiceList)
-	_, stillList := after.(ControlKindChoiceList)
-	return list && (!stillList || controlKindLengthChanged(before, after))
 }
 
 // Clear removes all active controls while retaining their stable identities
@@ -1713,11 +1714,14 @@ func (f *formCore) SetSelected(id any, selected int) {
 		kind.Selected = clamp(kind.Len)
 		control.kind = kind
 	case ControlKindTabs:
-		control.kind = ControlKindTabs{Len: kind.Len, Selected: clamp(kind.Len)}
+		kind.Selected = clamp(kind.Len)
+		control.kind = kind
 	case ControlKindComboBox:
-		control.kind = ControlKindComboBox{Len: kind.Len, Selected: clamp(kind.Len), Expanded: kind.Expanded}
+		kind.Selected = clamp(kind.Len)
+		control.kind = kind
 	case ControlKindPathField:
-		control.kind = ControlKindPathField{Len: kind.Len, Selected: clamp(kind.Len), Expanded: kind.Expanded}
+		kind.Selected = clamp(kind.Len)
+		control.kind = kind
 	default:
 	}
 }

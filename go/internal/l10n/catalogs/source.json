@@ -2538,6 +2538,7 @@
         "internal/client/transcript.go",
         "internal/controller/controller_recovery_scan.go",
         "internal/controller/controller_resume_restore.go",
+        "internal/core/config_secrets.go",
         "internal/core/refusal.go",
         "internal/core/review_verdict.go",
         "internal/core/state.go",
@@ -3005,6 +3006,11 @@
     "%s at %s with Codex profile %s (not authenticated)": {
       "in": [
         "internal/setup/doctor.go"
+      ]
+    },
+    "%s cannot be read; fix the file's permissions or contents": {
+      "in": [
+        "internal/core/config_harness.go"
       ]
     },
     "%s cannot reach GitHub noninteractively. SSH: %s. HTTPS: %s.": {
@@ -3516,6 +3522,16 @@
     "%s needs --workspace NAME: every session lives in a workspace; this instance has none yet": {
       "in": [
         "internal/cli/main.go"
+      ]
+    },
+    "%s needs the environment variable its entry names, which has no value where Mjolnir starts; check the name in the entry, set that variable and run `%s`": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
+    "%s needs the secret its entry names, which secrets.toml does not supply; run `%s` to see why": {
+      "in": [
+        "internal/core/config_secrets.go"
       ]
     },
     "%s new target": {
@@ -6652,6 +6668,11 @@
         "internal/profilecatalog/profile_catalog.go"
       ]
     },
+    "Codex configuration in %s cannot be used; run `%s` to see what to change": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "Codex login file auth.json is missing; run `%s`": {
       "in": [
         "internal/core/config_harness.go"
@@ -8110,12 +8131,22 @@
         "internal/core/config_harness.go"
       ]
     },
+    "DSH profile patch %s cannot be read; fix the file's permissions or contents": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "DSH profile patch %s is not a regular file; replace it with a regular YAML file": {
       "in": [
         "internal/core/config_harness.go"
       ]
     },
     "DSH profile patch %s is not valid YAML at line %d, column %d: %s; fix the profile configuration": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
+    "DSH profile patch %s is not valid YAML at line %d, column %d; fix the profile configuration": {
       "in": [
         "internal/core/config_harness.go"
       ]
@@ -26448,6 +26479,11 @@
         "internal/server/server_api_turns.go"
       ]
     },
+    "no value is available for %s; run `%s` to see why": {
+      "in": [
+        "internal/core/config_secrets.go"
+      ]
+    },
     "no workspace exists; run `mj` to create one": {
       "in": [
         "internal/cli/main.go"
@@ -29218,6 +29254,11 @@
         "internal/cli/dashboard_actions.go"
       ]
     },
+    "the %s inherited from the default DSH home": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "the 1..9 range form is only valid for keys.switch_workspace": {
       "in": [
         "internal/core/config_keys.go"
@@ -29690,6 +29731,11 @@
         "internal/cli/daemon_container.go"
       ]
     },
+    "the profile's %s": {
+      "in": [
+        "internal/core/config_harness.go"
+      ]
+    },
     "the project's Git repository has no remote; SSH and container targets clone the project from a network remote. Add one, for example `git remote add origin https://github.com/owner/repository.git`": {
       "in": [
         "internal/core/local_git.go"
@@ -29823,6 +29869,11 @@
     "the session's worker did not answer: %s": {
       "in": [
         "internal/daemon/daemon_session_terminal.go"
+      ]
+    },
+    "the stored value for %s cannot be used; run `%s` to see why": {
+      "in": [
+        "internal/core/config_secrets.go"
       ]
     },
     "the suspension did not finish": {
