@@ -2908,6 +2908,14 @@ func TestReviewTenthSharedOriginAndRecursiveAlternatesMustBeIndependent(t *testi
 	if !strings.Contains(message, "cannot inspect local origin object storage") || !strings.Contains(message, last) || !strings.Contains(message, "repair its objects/info/alternates") {
 		t.Fatal(message)
 	}
+	// Spelled without its .git suffix, the origin is still repaired in the
+	// repository Git's transport opens.
+	snapGit(root.checkout, "remote", "set-url", "origin", strings.TrimSuffix(last, ".git"))
+	_, err = CaptureWorkspaceSnapshot(fileGit{}, root.checkout, CheckoutOwnershipManaged(), filepath.Join(root.temp, "invalid-provider-shorthand.pack"), anyConsent(), nil)
+	if err == nil || !strings.Contains(err.Error(), "git -C "+core.PosixQuote(last)+" repack -a -d") {
+		t.Fatalf("%v", err)
+	}
+	snapGit(root.checkout, "remote", "set-url", "origin", last)
 	snapMustDo(os.WriteFile(alternates, original, 0o644))
 	snapGit(last, "repack", "-a", "-d")
 	snapMustDo(os.Remove(filepath.Join(last, "objects/info/alternates")))

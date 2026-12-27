@@ -5188,9 +5188,12 @@ type localOriginProviders struct {
 }
 
 func localOriginObjectProviders(runner GitCommandRunner, context string, origin string) (localOriginProviders, error) {
+	notInspected := func(err error) (localOriginProviders, error) {
+		return localOriginProviders{}, fmt.Errorf("cannot inspect local origin object storage at %s: %w", origin, err)
+	}
 	marker, err := LocalTransportRepository(runner, context, origin)
 	if err != nil {
-		return localOriginProviders{}, err
+		return notInspected(err)
 	}
 	if marker == "" {
 		reason := "Git's transport opens no repository there"
@@ -5198,7 +5201,7 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 	}
 	output, err := runner.Run(context, &GitCommand{Arguments: []string{"rev-parse", "--resolve-git-dir", marker}})
 	if err != nil {
-		return localOriginProviders{}, err
+		return notInspected(err)
 	}
 	if output.Status != 0 {
 		reason := gitFailure("resolve local origin Git directory", &output).Error()
@@ -5206,8 +5209,25 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 	}
 	private, err := absoluteGitPath(context, output.Stdout)
 	if err != nil {
-		return localOriginProviders{}, err
+		return notInspected(err)
 	}
+	// The remedy runs `git -C` in the repository, which a gitfile is not.
+	repository := strings.TrimSuffix(marker, "/.git")
+	if !checkpointIsDir(repository) {
+		repository = private
+	}
+	found, err := inspectLocalOriginProviders(runner, context, marker, private)
+	if err != nil {
+		return localOriginProviders{}, fmt.Errorf("cannot inspect local origin object storage at %s; repair its objects/info/alternates, or make it independent with `git -C %s repack -a -d` and remove its alternates file, then retry: %w",
+			origin, core.PosixQuote(repository), err)
+	}
+	found.repository = repository
+	return found, nil
+}
+
+// inspectLocalOriginProviders is localOriginObjectProviders for the
+// repository Git's transport opens: marker, whose Git directory is private.
+func inspectLocalOriginProviders(runner GitCommandRunner, context string, marker string, private string) (localOriginProviders, error) {
 	query := func(arguments ...string) ([]byte, error) {
 		output, err := runner.Run(context, &GitCommand{Arguments: append([]string{"--git-dir", private}, arguments...)})
 		if err != nil {
@@ -5291,12 +5311,7 @@ func localOriginObjectProviders(runner GitCommandRunner, context string, origin 
 			snapshotPathSetInsert(&providers, gitJoin(directory, unquoted))
 		}
 	}
-	// The remedy runs `git -C` in the repository, which a gitfile is not.
-	repository := strings.TrimSuffix(marker, "/.git")
-	if !checkpointIsDir(repository) {
-		repository = private
-	}
-	return localOriginProviders{repository: repository, providers: providers, shallow: shallow}, nil
+	return localOriginProviders{providers: providers, shallow: shallow}, nil
 }
 
 type originRepository struct {
@@ -5402,8 +5417,7 @@ func inventoryOriginDependencies(runner GitCommandRunner, checkout string, inven
 		if !cached {
 			found, err = localOriginObjectProviders(runner, checkout, absolute)
 			if err != nil {
-				return fmt.Errorf("cannot inspect local origin object storage at %s; repair its objects/info/alternates, or make it independent with `git -C %s repack -a -d` and remove its alternates file, then retry: %w",
-					absolute, core.PosixQuote(absolute), err)
+				return err
 			}
 			if found.unavailable != nil {
 				// Only an absent/unresolvable repository uses the existing
