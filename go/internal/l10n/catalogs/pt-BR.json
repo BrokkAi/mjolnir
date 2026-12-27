@@ -6247,6 +6247,7 @@
     "the daemon accepted the stop but its release could not be verified: %w": "o daemon aceitou a parada, mas não foi possível verificar a liberação dele: %w",
     "the daemon answered a fetch with content type %s": "o daemon respondeu a um fetch com o tipo de conteúdo %s",
     "the daemon connection ended while the Move was running, usually a daemon upgrade or restart; an accepted Move continues under the next daemon, so do not start another one: watch the session, and run `mj move` again with the same options only if it stays disconnected: %w": "a conexão com o daemon terminou enquanto a movimentação estava em andamento, geralmente por um upgrade ou reinício do daemon; uma movimentação aceita continua sob o próximo daemon, então não inicie outra: acompanhe a sessão e execute `mj move` de novo com as mesmas opções apenas se ela continuar desconectada: %w",
+    "the daemon did not answer within %d seconds": "o daemon não respondeu em %d segundos",
     "the daemon did not publish its loopback HTTP API endpoint; restart the daemon": "o daemon não publicou seu endpoint de API HTTP de loopback; reinicie o daemon",
     "the daemon did not report it": "o daemon não o informou",
     "the daemon did not say where the path resolved; it predates `mj fetch`": "o daemon não informou onde o caminho foi resolvido; ele é anterior ao `mj fetch`",

@@ -326,7 +326,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		if failure != nil {
 			c.dashboard.FinishWorkspaceManagement(action.Generation, nil, errors.New(*failure), false)
 		} else {
-			spawnWorkspaceDraftRecovery(action.Generation, action.DraftID, c.dashboardIoTx, c.criticalOperations)
+			spawnWorkspaceDraftRecovery(action.Generation, action.DraftID, c.dashboardIoTx)
 		}
 	case tui.DashboardActionDiscardWorkspaceDrafts:
 		spawnWorkspaceDraftDiscard(action.Generation, action.WorkspaceID, action.DraftID, c.dashboardIoTx, c.criticalOperations)
@@ -482,7 +482,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 		spawnDaemonRestart(c)
 	case tui.DashboardActionDraftProfileCapabilities:
 		encoded, generation := action.Config, action.Generation
-		spawnBackgroundAsync("starting profile capability hydration", c.dashboardIoTx, 30*time.Second,
+		spawnBoundedRead("starting profile capability hydration", c.dashboardIoTx, 30*time.Second,
 			func(ctx context.Context) (client.DraftProfileCapabilitiesResponse, error) {
 				return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (client.DraftProfileCapabilitiesResponse, error) {
 					return api.DraftProfileCapabilities(ctx, json.RawMessage(encoded))
@@ -522,7 +522,7 @@ func applyDashboardAction(ctx context.Context, c *dashboardContext, action tui.D
 			pickerContext = &picker
 		}
 		historyContext := pickerContext
-		spawnAsyncJob(nil, "refreshing projects", c.dashboardIoTx, 125*time.Second,
+		spawnBoundedRead("refreshing projects", c.dashboardIoTx, 125*time.Second,
 			func(ctx context.Context) (core.ProjectCatalogView, error) {
 				metadata, err := actionHTTPRequest(ctx, ConnectOrStart, func(api *client.HttpDaemonClient) (client.StoredSessionMetadata, error) {
 					return api.StoredSessionMetadata(ctx)
@@ -1698,7 +1698,7 @@ func spawnNotificationDismissal(c *dashboardContext, action tui.DashboardAction)
 	}
 	tracker := c.criticalOperations
 	sessionID, target := dismissal.SessionID, dismissal.Target
-	spawnAsyncJob(&tracker, l10n.T("notification dismissal"), c.dashboardIoTx, 30*time.Second,
+	spawnAsyncSave(&tracker, l10n.T("notification dismissal"), c.dashboardIoTx, 30*time.Second,
 		func(ctx context.Context) (uint64, error) { return requestNotificationDismissal(ctx, sessionID, target) },
 		func(ordinal uint64, err error) dashboardIoUpdate {
 			return dashboardIoUpdateNotificationDismissed{sessionID: sessionID, target: target, ordinal: ordinal, err: err}
@@ -1718,7 +1718,7 @@ func spawnPriorityAction(c *dashboardContext, action tui.DashboardActionPriority
 	if req.Action == core.PriorityActionAcknowledgeWork {
 		label = l10n.T("work completion acknowledgement")
 	}
-	spawnAsyncJob(&tracker, label, c.dashboardIoTx, 30*time.Second,
+	spawnAsyncSave(&tracker, label, c.dashboardIoTx, 30*time.Second,
 		func(ctx context.Context) (core.PriorityActionResult, error) {
 			return actionHTTPRequest(ctx, client.ConnectExisting, func(api *client.HttpDaemonClient) (core.PriorityActionResult, error) {
 				return api.PriorityAction(ctx, req)

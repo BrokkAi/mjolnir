@@ -29380,6 +29380,11 @@
         "internal/cli/main.go"
       ]
     },
+    "the daemon did not answer within %d seconds": {
+      "in": [
+        "internal/cli/dashboard_io_spawn.go"
+      ]
+    },
     "the daemon did not publish its loopback HTTP API endpoint; restart the daemon": {
       "in": [
         "internal/cli/api_client.go"
