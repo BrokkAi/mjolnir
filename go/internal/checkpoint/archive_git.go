@@ -3310,17 +3310,22 @@ func FinishCheckoutPublication(runner GitCommandRunner, stage, staged, destinati
 // publication record is this recovery's, and the repair starts from it,
 // whatever Git reads from destination. Otherwise Git's answer stands: its
 // error, or a repair from destination, also of a publication by an older
-// worker, which kept no record.
+// worker, which kept no record. Read from staged's old place, a pointer
+// already relinked for destination can lead anywhere, so failing to read
+// what is there does not stop a destination Git can read.
 func checkoutPublicationRecord(runner GitCommandRunner, staged, destination string) (record, repairFrom string, ok bool, err error) {
-	gitDir, moved, err := movedGitDirectory(staged, destination)
-	if err != nil {
-		return "", "", false, err
-	}
-	if moved {
+	gitDir, moved, movedErr := movedGitDirectory(staged, destination)
+	if movedErr == nil && moved {
 		return filepath.Join(gitDir, publicationRecordName), gitDir, true, nil
 	}
 	record, ok, err = publicationRecordPath(runner, destination)
-	return record, destination, ok, err
+	if err != nil {
+		return "", "", false, errors.Join(err, movedErr)
+	}
+	if movedErr != nil {
+		slog.Debug("could not read the staged location of a published checkout; using the Git directory read from the checkout", "destination", destination, "error", movedErr)
+	}
+	return record, destination, ok, nil
 }
 
 // stagedGitFile is the `.git` file of a staged nested worktree, or nothing

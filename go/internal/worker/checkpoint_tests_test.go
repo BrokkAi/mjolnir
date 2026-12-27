@@ -828,7 +828,8 @@ func TestCheckoutRecoveryRegistersALinkedWorktreeWithRelativeLinksAfterAnInterru
 // recovery's record, leave the other repository alone, and stay finished on
 // a retry, also one interrupted before the record was removed, and also when
 // the relinked pointer, read from staged's old place, leads to a registration
-// of a third checkout with a pending publication of its own. The same holds
+// of a third checkout with a pending publication of its own, even one whose
+// backlink is damaged. The same holds
 // when the other registration has a pending publication of its own, and
 // after an attempt interrupted between rewriting the root's backlink and
 // rewriting its `.git` file.
@@ -938,6 +939,14 @@ func TestFinishCheckoutPublicationRepairsFromTheRecordedRepositoryWhenARelativeL
 				t.Fatalf("the pending publication's record %s was not kept: %v", pendingRecord, err)
 			}
 			if current, err := os.ReadFile(filepath.Join(pendingAdmin, "gitdir")); err != nil || !bytes.Equal(current, pendingBacklink) {
+				t.Fatalf("the pending registration's backlink changed to %q: %v", current, err)
+			}
+			// A damaged backlink there does not stop a retry either.
+			damaged := []byte("not a backlink\n")
+			checkpointTestsMust(t, os.WriteFile(filepath.Join(pendingAdmin, "gitdir"), damaged, 0o644))
+			checkpointTestsMust(t, checkpoint.FinishCheckoutPublication(checkpoint.SystemGit{}, stage, staged, destination))
+			checkpointTestsExpectNestedWorktreesSurvivePrune(t, source, destination, nested)
+			if current, err := os.ReadFile(filepath.Join(pendingAdmin, "gitdir")); err != nil || !bytes.Equal(current, damaged) {
 				t.Fatalf("the pending registration's backlink changed to %q: %v", current, err)
 			}
 		})
