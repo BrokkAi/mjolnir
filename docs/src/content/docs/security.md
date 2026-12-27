@@ -542,10 +542,19 @@ checkout's own setting applies there. So does the rest of the checkout's
 configuration for the source check of `mj import`, checkpoint base checks and
 workspace publication checks (#3131). The publication check runs in the
 checkout. The other two fetch into a temporary repository whose configuration
-includes the checkout's, so that nothing is written into the checkout; Git
-evaluates an `includeIf` rule that tests `gitdir:` or `onbranch:` against the
-temporary repository there, not the checkout. The command runs as given, without the default's options, so a
-host key it has never seen is refused unless your own SSH settings accept it.
+includes the checkout's, so that nothing is written into the checkout. The
+temporary repository's `HEAD` names the checkout's branch, so an `includeIf`
+rule that tests `onbranch:` holds as it does in the checkout, and each file
+that an `includeIf` rule testing `gitdir:` adds in the checkout, in your own
+configuration or the checkout's, is included directly (#3189). Git reads such
+a file at the end of the configuration it belongs to: yours, the checkout's or
+the worktree's. If a later setting there changes what one of the file's
+settings decides, such as another value for the same variable or any
+`credential` or `remote` setting, the temporary repository's configuration no
+longer matches the checkout's, and the fetch runs without the checkout's
+configuration, as it does when none of the checkout's remotes leads to the
+source. The command runs as given, without the default's options, so a host
+key it has never seen is refused unless your own SSH settings accept it.
 
 No one is present to answer SSH for these commands, so Mjolnir runs them
 with `SSH_ASKPASS_REQUIRE=force` and `SSH_ASKPASS=false`, and on Linux and

@@ -3,6 +3,7 @@ package core
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,8 +23,7 @@ import (
 // configuration would rewrite it a second time and could not restore the
 // credentials. A remote that resolves to the accepted URL is therefore asked
 // by name, as ResolvedGitSource.DefaultBranch asks; the name is chosen in the
-// configuration the command runs in, because a scratch repository evaluates
-// conditional includes differently.
+// configuration the command runs in.
 type CheckoutSource struct {
 	// Checkout is the checkout's worktree root; empty when there is none and
 	// Git reads only the user's and the system's configuration.
@@ -41,95 +41,242 @@ type CheckoutSource struct {
 // work tree, has no checkout, and the command reads only the user's and the
 // system's configuration.
 func ReadCheckoutSource(executor CommandExecutor, path, fetchURL string) (CheckoutSource, error) {
-	root, _, err := findCheckout(executor, path)
+	root, err := findCheckout(executor, path)
 	if err != nil || root == "" {
 		return CheckoutSource{Address: fetchURL}, err
 	}
-	source, _, err := checkoutSourceIn(executor, root, []string{"-C", root}, fetchURL)
+	branch, err := checkoutGitOutput(executor, []string{"-C", root, "branch", "--show-current"})
+	if err != nil {
+		return CheckoutSource{}, err
+	}
+	source, _, err := checkoutSourceIn(executor, root, []string{"-C", root}, branch, fetchURL)
 	return source, err
 }
+
+// detachedScratchHead is the HEAD of a scratch repository for a checkout
+// whose HEAD is detached. Git applies an onbranch: rule only while HEAD
+// names a ref under refs/heads/, so, as in the checkout, none applies.
+const detachedScratchHead = "refs/mjolnir/detached"
 
 // ScratchCheckoutSource is CheckoutSource for a command that writes, such as
 // a shallow or filtered fetch, which must never write into the checkout at
 // path. It prepares scratch, a repository Mjolnir owns, once: its
-// configuration starts by including the checkout's, so scratch's own
-// settings such as core.bare still win, and the command runs in the
-// checkout's root with scratch as its repository. Git evaluates includeIf
-// conditions such as gitdir: and onbranch: against scratch.
+// configuration starts by including the files Git reads in the checkout, so
+// scratch's own settings such as core.bare still win, and the command runs
+// in the checkout's root with scratch as its repository.
 //
-// The checkout's configuration applies only when one of its remotes, read
-// in scratch, resolves to fetchURL. Otherwise, as with no checkout, scratch
-// keeps its own configuration and the command runs in scratch alone, as it
-// did before #3131: a rule that only the checkout's configuration supplies
-// must not send the URL somewhere other than where Git would send it
-// without the checkout.
+// Git evaluates includeIf conditions against scratch (#3189). Its HEAD
+// therefore names the checkout's branch, so onbranch: rules hold as they do
+// in the checkout. A gitdir: rule cannot hold for scratch, so every file Git
+// reads in the checkout and not in scratch, starting with the checkout's own
+// config and config.worktree, is included directly, where the configuration
+// of its scope ends: the user's and the system's first, then the
+// checkout's, then the worktree's. Each path is the one Git printed.
+//
+// The checkout's configuration applies only when scratch then reads the
+// checkout's own values, in the checkout's order, and one of the checkout's
+// remotes, read in scratch, resolves to fetchURL. Otherwise, as with no
+// checkout, scratch keeps its own configuration and HEAD and the command
+// runs in scratch alone, as it did before #3131: a rule that only the
+// checkout's configuration supplies must not send the URL somewhere other
+// than where Git would send it without the checkout.
 func ScratchCheckoutSource(executor CommandExecutor, path, scratch, fetchURL string) (CheckoutSource, error) {
-	root, common, err := findCheckout(executor, path)
+	alone := CheckoutSource{Args: []string{"-C", scratch}, Address: fetchURL}
+	root, err := findCheckout(executor, path)
 	if err != nil || root == "" {
-		return CheckoutSource{Args: []string{"-C", scratch}, Address: fetchURL}, err
+		return alone, err
 	}
-	configs := []string{filepath.Join(common, "config")}
-	// Git decides this extension from the repository's own file alone.
-	extension, err := checkoutGitOutput(executor, []string{"-C", root, "config", "--local", "--no-includes", "--type=bool", "--default=false", "--get", "extensions.worktreeConfig"})
-	if err != nil {
+	if scratch, err = filepath.Abs(scratch); err != nil {
 		return CheckoutSource{}, err
-	}
-	if extension == "true" {
-		worktree, err := checkoutGitOutput(executor, []string{"-C", root, "rev-parse", "--path-format=absolute", "--git-path", "config.worktree"})
-		if err != nil {
-			return CheckoutSource{}, err
-		}
-		configs = append(configs, worktree)
-	}
-	scratch, err = filepath.Abs(scratch)
-	if err != nil {
-		return CheckoutSource{}, err
-	}
-	var include strings.Builder
-	include.WriteString("[include]\n")
-	for _, file := range configs {
-		if strings.ContainsAny(file, "\r\n\x00") {
-			return CheckoutSource{}, errors.New("the checkout's configuration path cannot be included")
-		}
-		quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(filepath.ToSlash(file))
-		include.WriteString("\tpath = \"" + quoted + "\"\n")
 	}
 	config := filepath.Join(scratch, "config")
 	own, err := os.ReadFile(config)
 	if err != nil {
 		return CheckoutSource{}, err
 	}
-	if err := os.WriteFile(config, append([]byte(include.String()), own...), 0o600); err != nil {
+	ownHead, err := checkoutGitOutput(executor, []string{"--git-dir=" + scratch, "symbolic-ref", "HEAD"})
+	if err != nil {
 		return CheckoutSource{}, err
 	}
-	source, matched, err := checkoutSourceIn(executor, root, []string{"-C", root, "--git-dir=" + scratch}, fetchURL)
-	if err != nil || matched {
-		return source, err
+	branch, err := checkoutGitOutput(executor, []string{"-C", root, "branch", "--show-current"})
+	if err != nil {
+		return CheckoutSource{}, err
+	}
+	head := detachedScratchHead
+	if branch != "" {
+		head = "refs/heads/" + branch
+	}
+	if _, err := checkoutGit(executor, pointScratchHead, []string{"--git-dir=" + scratch, "symbolic-ref", "HEAD", head}); err != nil {
+		return CheckoutSource{}, err
+	}
+	args := []string{"-C", root, "--git-dir=" + scratch}
+	want, err := listCheckoutConfig(executor, root, []string{"-C", root})
+	if err != nil {
+		return CheckoutSource{}, err
+	}
+	// Each round includes the first file the checkout reads and scratch does
+	// not, until there is none: a file such a file includes without a
+	// condition arrives with it, and one it includes under a condition is
+	// found in a later round. The first round reads scratch alone, whose
+	// own file is the one its local settings are in, as Git spells it.
+	var global, local, worktree, files []string
+	slot := map[string]*[]string{"system": &global, "global": &global, "local": &local, "worktree": &worktree}
+	ownFile := ""
+	var got []configEntry
+	for {
+		if got, err = listCheckoutConfig(executor, root, args); err != nil {
+			return CheckoutSource{}, err
+		}
+		if ownFile == "" {
+			index := slices.IndexFunc(got, func(entry configEntry) bool { return entry.scope == "local" })
+			if index < 0 {
+				return CheckoutSource{}, errors.New("read the scratch repository's Git configuration: Git read no setting of its own")
+			}
+			ownFile = got[index].file
+		}
+		lost, ok := firstUnreadConfigFile(want, got)
+		if !ok {
+			break
+		}
+		// A file still unread once included, or one in the configuration
+		// of a command, cannot be read where the checkout reads it.
+		into := slot[lost.scope]
+		if into == nil || slices.Contains(files, lost.file) {
+			break
+		}
+		*into = append(*into, lost.file)
+		files = slices.Concat(global, local, worktree)
+		if err := writeScratchIncludes(config, own, files); err != nil {
+			return CheckoutSource{}, err
+		}
+	}
+	if sameConfiguration(want, got, ownFile) {
+		source, matched, err := checkoutSourceIn(executor, root, args, branch, fetchURL)
+		if err != nil || matched {
+			return source, err
+		}
 	}
 	if err := os.WriteFile(config, own, 0o600); err != nil {
 		return CheckoutSource{}, err
 	}
-	return CheckoutSource{Args: []string{"-C", scratch}, Address: fetchURL}, nil
+	if _, err := checkoutGit(executor, pointScratchHead, []string{"--git-dir=" + scratch, "symbolic-ref", "HEAD", ownHead}); err != nil {
+		return CheckoutSource{}, err
+	}
+	return alone, nil
 }
 
-// findCheckout returns the worktree root and the common Git directory of
-// the checkout at path; an empty root when Git does not open path as a work
-// tree, the way it refuses a missing directory, one outside any repository,
-// a bare repository or one it does not trust.
-func findCheckout(executor CommandExecutor, path string) (root, common string, err error) {
-	if path == "" {
-		return "", "", nil
+// writeScratchIncludes writes scratch's configuration file: an include of
+// each of files, in order, followed by scratch's own configuration.
+func writeScratchIncludes(config string, own []byte, files []string) error {
+	var include strings.Builder
+	include.WriteString("[include]\n")
+	for _, file := range files {
+		if strings.ContainsAny(file, "\r\n\x00") {
+			return errors.New("the checkout's configuration path cannot be included")
+		}
+		quoted := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(filepath.ToSlash(file))
+		include.WriteString("\tpath = \"" + quoted + "\"\n")
 	}
-	command := NewCommandSpec("git", []string{"-C", path, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"}).WithPurpose("find the checkout's Git configuration")
+	return os.WriteFile(config, append([]byte(include.String()), own...), 0o600)
+}
+
+// configEntry is one setting `git config --list` reads: the scope Git names,
+// the file it is in, empty for one that is not in a file such as `-c`, and
+// the key and value as Git prints them with -z.
+type configEntry struct {
+	scope, file, setting string
+}
+
+// listCheckoutConfig lists every setting Git reads with args, which run Git
+// in dir, in the order Git reads them. Values can hold credentials.
+func listCheckoutConfig(executor CommandExecutor, dir string, args []string) ([]configEntry, error) {
+	output, err := checkoutGit(executor, readCheckoutConfig, slices.Concat(args, []string{"config", "--list", "--show-scope", "--show-origin", "-z"}))
+	if err != nil {
+		return nil, err
+	}
+	fields := strings.Split(string(output), "\x00")
+	if len(fields)%3 != 1 || fields[len(fields)-1] != "" {
+		return nil, errors.New(readCheckoutConfig + ": Git printed an unexpected list")
+	}
+	entries := make([]configEntry, 0, len(fields)/3)
+	for index := 0; index+3 < len(fields); index += 3 {
+		entry := configEntry{scope: fields[index], setting: fields[index+2]}
+		if file, ok := strings.CutPrefix(fields[index+1], "file:"); ok {
+			// Git prints a file it found through a relative path, such as
+			// .git/config, relative to dir. The name is kept as Git spelled
+			// it: cleaning a/../b would skip a symbolic link at a.
+			if !filepath.IsAbs(filepath.FromSlash(file)) {
+				file = dir + "/" + file
+			}
+			entry.file = file
+		}
+		entries = append(entries, entry)
+	}
+	return entries, nil
+}
+
+// firstUnreadConfigFile returns the first setting of want, in Git's order,
+// that is in a file no setting of got is in.
+func firstUnreadConfigFile(want, got []configEntry) (configEntry, bool) {
+	read := make(map[string]bool)
+	for _, entry := range got {
+		read[entry.file] = true
+	}
+	for _, entry := range want {
+		if entry.file != "" && !read[entry.file] {
+			return entry, true
+		}
+	}
+	return configEntry{}, false
+}
+
+// sameConfiguration reports whether got, without the settings in the file
+// skip, gives Git the settings want gives it, in an order that decides the
+// same values. Git decides most variables from their own settings alone, in
+// order, so those of one variable stay together; that includes every
+// subsection of a variable such as http.<url>.extraHeader, which Git matches
+// against a URL in order. Some sections carry state from one setting to the
+// next, so their settings stay together in order: a credential.<url>.username
+// changes which later credential.<pattern> settings match, and the remote
+// settings register promisor remotes in order.
+func sameConfiguration(want, got []configEntry, skip string) bool {
+	group := func(entries []configEntry) map[string][]string {
+		groups := make(map[string][]string)
+		for _, entry := range entries {
+			if entry.file == skip {
+				continue
+			}
+			key, _, _ := strings.Cut(entry.setting, "\n")
+			section, _, _ := strings.Cut(key, ".")
+			variable := section
+			if section != "credential" && section != "remote" {
+				variable += "." + key[strings.LastIndex(key, ".")+1:]
+			}
+			groups[variable] = append(groups[variable], entry.setting)
+		}
+		return groups
+	}
+	return maps.EqualFunc(group(want), group(got), slices.Equal)
+}
+
+// findCheckout returns the worktree root of the checkout at path; empty
+// when Git does not open path as a work tree, the way it refuses a missing
+// directory, one outside any repository, a bare repository or one it does
+// not trust.
+func findCheckout(executor CommandExecutor, path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	command := NewCommandSpec("git", []string{"-C", path, "rev-parse", "--path-format=absolute", "--show-toplevel"}).WithPurpose("find the checkout's Git configuration")
 	output, err := executor.Execute(&command)
 	if err != nil {
-		return "", "", fmt.Errorf("find the checkout at %s: %w", path, err)
+		return "", fmt.Errorf("find the checkout at %s: %w", path, err)
 	}
 	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(string(output.Stdout), "\r\n", "\n"), "\n"), "\n")
-	if output.Status != 0 || len(lines) != 2 {
-		return "", "", nil
+	if output.Status != 0 || len(lines) != 1 || lines[0] == "" {
+		return "", nil
 	}
-	return lines[0], lines[1], nil
+	return lines[0], nil
 }
 
 // checkoutSourceIn chooses the address in the configuration args select: a
@@ -139,7 +286,7 @@ func findCheckout(executor CommandExecutor, path string) (root, common string, e
 // source from: the current branch's remote, then origin, then the others in
 // Git's order. `ls-remote --get-url` echoes a name that is not a remote, so
 // only names `git remote` lists are asked.
-func checkoutSourceIn(executor CommandExecutor, root string, args []string, fetchURL string) (CheckoutSource, bool, error) {
+func checkoutSourceIn(executor CommandExecutor, root string, args []string, branch, fetchURL string) (CheckoutSource, bool, error) {
 	source := CheckoutSource{Checkout: root, Args: args, Address: fetchURL}
 	listed, err := checkoutGitOutput(executor, slices.Concat(args, []string{"remote"}))
 	if err != nil {
@@ -153,10 +300,6 @@ func checkoutSourceIn(executor CommandExecutor, root string, args []string, fetc
 	}
 	if len(remotes) == 0 {
 		return source, false, nil
-	}
-	branch, err := checkoutGitOutput(executor, []string{"-C", root, "branch", "--show-current"})
-	if err != nil {
-		return CheckoutSource{}, false, err
 	}
 	preferred := []string{"origin"}
 	if branch != "" {
@@ -191,14 +334,26 @@ func checkoutSourceIn(executor CommandExecutor, root string, args []string, fetc
 // checkoutGitOutput runs `git args` and returns its trimmed output, which
 // can hold credentials; an error when Git fails.
 func checkoutGitOutput(executor CommandExecutor, args []string) (string, error) {
-	command := NewCommandSpec("git", args).WithPurpose("read the checkout's Git configuration")
+	output, err := checkoutGit(executor, readCheckoutConfig, args)
+	return strings.TrimSpace(string(output)), err
+}
+
+const (
+	readCheckoutConfig = "read the checkout's Git configuration"
+	pointScratchHead   = "point the scratch repository's HEAD at the checkout's branch"
+)
+
+// checkoutGit runs `git args` for purpose and returns its output as Git
+// wrote it, which can hold credentials; an error when Git fails.
+func checkoutGit(executor CommandExecutor, purpose string, args []string) ([]byte, error) {
+	command := NewCommandSpec("git", args).WithPurpose(purpose)
 	command.SensitiveOutput = true
 	output, err := executor.Execute(&command)
 	if err != nil {
-		return "", fmt.Errorf("read the checkout's Git configuration: %w", err)
+		return nil, fmt.Errorf("%s: %w", purpose, err)
 	}
 	if output.Status != 0 {
-		return "", fmt.Errorf("read the checkout's Git configuration: Git exited with status %d: %s", output.Status, strings.TrimSpace(LossyUTF8(output.Stderr)))
+		return nil, fmt.Errorf("%s: Git exited with status %d: %s", purpose, output.Status, strings.TrimSpace(LossyUTF8(output.Stderr)))
 	}
-	return strings.TrimSpace(string(output.Stdout)), nil
+	return output.Stdout, nil
 }

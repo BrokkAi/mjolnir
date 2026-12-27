@@ -141,6 +141,117 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 	}
 }
 
+// Git evaluates conditional includes against the checkout's Git directory
+// and branch, even when the network command writes into scratch (#3189).
+func TestScratchCheckoutSourceConditionalIncludes(t *testing.T) {
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GIT_SSH_COMMAND", "")
+	if err := os.Unsetenv("GIT_SSH_COMMAND"); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"global", "global insensitive", "local", "branch", "unborn", "linked", "detached", "symlink"} {
+		t.Run(mode, func(t *testing.T) {
+			root, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			global := filepath.Join(root, "gitconfig")
+			t.Setenv("GIT_CONFIG_GLOBAL", global)
+			git := func(dir string, args ...string) string {
+				t.Helper()
+				output, err := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=t", "-c", "user.email=t@t"}, args...)...).CombinedOutput()
+				if err != nil {
+					t.Fatalf("git %v: %v\n%s", args, err, output)
+				}
+				return strings.TrimSpace(string(output))
+			}
+			remote := filepath.Join(root, "remote.git")
+			git(root, "init", "-q", "--bare", remote)
+			main := filepath.Join(root, `main "checkout"`)
+			git(root, "init", "-q", "-b", "feature/x", main)
+			git(main, "commit", "-q", "--allow-empty", "-m", "one")
+			git(main, "push", "-q", remote, "HEAD:refs/heads/main")
+			head := git(main, "rev-parse", "HEAD")
+			checkout := main
+			file := global
+			condition := "gitdir:" + main + "/"
+			switch mode {
+			case "global insensitive":
+				condition = "gitdir/i:" + strings.ToUpper(main) + "/"
+			case "local":
+				file = filepath.Join(main, ".git", "config")
+				condition = "gitdir:" + filepath.Join(main, ".git")
+			case "branch":
+				condition = "onbranch:feature/**"
+			case "unborn":
+				checkout = filepath.Join(root, "empty")
+				git(root, "init", "-q", checkout)
+				git(checkout, "symbolic-ref", "HEAD", "refs/heads/new")
+				condition = "onbranch:new"
+			case "linked":
+				checkout = filepath.Join(root, "linked")
+				git(main, "worktree", "add", "-q", checkout)
+				git(main, "config", "extensions.worktreeConfig", "true")
+				dir := git(checkout, "rev-parse", "--absolute-git-dir")
+				file = filepath.Join(dir, "config.worktree")
+				condition = "gitdir:" + dir
+			case "symlink":
+				dir := filepath.Join(root, "moved.git")
+				if err := os.Rename(filepath.Join(main, ".git"), dir); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(dir, filepath.Join(main, ".git")); err != nil {
+					t.Fatal(err)
+				}
+				file = filepath.Join(main, ".git", "config")
+				condition = "gitdir:" + dir
+			case "detached":
+				git(main, "checkout", "-q", "--detach")
+				condition = "onbranch:**"
+			}
+			if err := os.WriteFile(filepath.Join(checkout, "fake-ssh"), []byte("#!/bin/sh\nfor last; do :; done\nexec sh -c \"$last\"\n"), 0755); err != nil {
+				t.Fatal(err)
+			}
+			included := filepath.Join(root, `conditional "file"`)
+			// The kernel must follow .git before resolving .. to reach root.
+			path := included
+			if mode == "symlink" {
+				path = "../" + filepath.Base(included)
+			}
+			git(checkout, "config", "--file", file, "includeIf."+condition+".path", path)
+			transport := filepath.Join(root, "transport")
+			if mode == "detached" {
+				git(checkout, "config", "--file", included, "url.wrong:.insteadOf", "alias:remote.git")
+				git(checkout, "config", "include.path", transport)
+			} else {
+				git(checkout, "config", "--file", included, "include.path", "transport")
+			}
+			git(checkout, "config", "--file", transport, "core.sshCommand", "./fake-ssh")
+			git(checkout, "config", "--file", transport, "ssh.variant", "simple")
+			git(checkout, "config", "--file", transport, "url.fakehost:"+root+"/.insteadOf", "alias:")
+			git(checkout, "remote", "add", "origin", "alias:remote.git")
+			accepted := "fakehost:" + remote
+			if got := git(checkout, "remote", "get-url", "origin"); got != accepted {
+				t.Fatalf("origin = %s", got)
+			}
+			scratch := filepath.Join(t.TempDir(), "scratch.git")
+			git(root, "init", "-q", "--bare", scratch)
+			before := treeDigest(t, root)
+			source, err := ScratchCheckoutSource(ProcessExecutor{}, checkout, scratch, accepted)
+			if err != nil || source.Address != "origin" || source.Checkout != git(checkout, "rev-parse", "--show-toplevel") {
+				t.Fatalf("ScratchCheckoutSource = %+v, %v; want origin in %s", source, err, checkout)
+			}
+			if got := git(root, slices.Concat(source.Args, []string{"ls-remote", "--", source.Address, "refs/heads/main"})...); !strings.HasPrefix(got, head) {
+				t.Fatalf("ls-remote = %s; want %s", got, head)
+			}
+			if treeDigest(t, root) != before {
+				t.Fatal("the probe changed the checkout")
+			}
+		})
+	}
+}
+
 // A fetch reads the checkout's configuration only when one of the
 // checkout's remotes, read where the fetch runs, resolves to the accepted
 // URL (#3131). Otherwise the scratch repository keeps its own configuration
@@ -149,7 +260,11 @@ func TestCheckoutSourceReachesTheSourceWithTheCheckoutsConfiguration(t *testing.
 // user's configuration still applies.
 func TestScratchCheckoutSourceLeavesAnUnmatchedURLWhereGitWouldSendIt(t *testing.T) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", t.TempDir())
 	global := filepath.Join(root, "gitconfig")
 	t.Setenv("GIT_CONFIG_GLOBAL", global)
 	git := func(dir string, args ...string) string {
@@ -165,6 +280,7 @@ func TestScratchCheckoutSourceLeavesAnUnmatchedURLWhereGitWouldSendIt(t *testing
 		t.Helper()
 		scratch := filepath.Join(t.TempDir(), "scratch.git")
 		git(root, "init", "-q", "--bare", scratch)
+		originalHead := git(scratch, "symbolic-ref", "HEAD")
 		own, err := os.ReadFile(filepath.Join(scratch, "config"))
 		if err != nil {
 			t.Fatal(err)
@@ -179,29 +295,65 @@ func TestScratchCheckoutSourceLeavesAnUnmatchedURLWhereGitWouldSendIt(t *testing
 		if config, err := os.ReadFile(filepath.Join(scratch, "config")); err != nil || string(config) != string(own) {
 			t.Fatalf("scratch configuration = %q, %v; want its own %q", config, err, own)
 		}
+		if got := git(scratch, "symbolic-ref", "HEAD"); got != originalHead {
+			t.Errorf("scratch HEAD = %s, want %s", got, originalHead)
+		}
 		return source
 	}
 
 	t.Run("a rule only the checkout supplies", func(t *testing.T) {
-		// The rule that resolves origin is conditional on the checkout's Git
-		// directory, so it is inactive in scratch, where another rule of the
-		// checkout would rewrite the accepted URL to a different host.
-		checkout := filepath.Join(root, "conditional")
+		checkout := filepath.Join(root, "unmatched")
 		git(root, "init", "-q", checkout)
 		git(checkout, "remote", "add", "origin", "https://example.invalid/app.git")
-		rewrite := filepath.Join(checkout, ".git", "rewrite.inc")
-		git(checkout, "config", "--file", rewrite, "url.fakehost:"+root+"/remote.git.insteadOf", "https://example.invalid/app.git")
-		git(checkout, "config", "includeIf.gitdir:"+filepath.Join(checkout, ".git")+".path", rewrite)
 		git(checkout, "config", "url.https://elsewhere.invalid/.insteadOf", "fakehost:")
-		accepted := git(checkout, "remote", "get-url", "origin")
-		if accepted != "fakehost:"+root+"/remote.git" {
-			t.Fatalf("accepted URL %s", accepted)
-		}
+		accepted := "fakehost:" + root + "/remote.git"
 		source := scratchFor(t, checkout, accepted)
 		if got := git(source.Args[1], "ls-remote", "--get-url", "--", source.Address); got != accepted {
 			t.Errorf("Git sends the accepted URL to %s", got)
 		}
 	})
+	t.Run("global override changes order", func(t *testing.T) {
+		checkout := filepath.Join(root, "override")
+		git(root, "init", "-q", "-b", "topic/test", checkout)
+		const accepted = "fakehost:remote.git"
+		git(checkout, "remote", "add", "origin", accepted)
+		included := filepath.Join(root, "ssh.inc")
+		git(root, "config", "--file", included, "core.sshCommand", "first")
+		config := filepath.Join(root, "override.gitconfig")
+		t.Setenv("GIT_CONFIG_GLOBAL", config)
+		git(root, "config", "--file", config, "includeIf.gitdir:"+checkout+"/.path", included)
+		git(root, "config", "--file", config, "core.sshCommand", "last")
+		scratchFor(t, checkout, accepted)
+	})
+	for _, order := range []string{"username first", "username last"} {
+		t.Run("credential "+order, func(t *testing.T) {
+			checkout := filepath.Join(root, order)
+			git(root, "init", "-q", "-b", "topic/test", checkout)
+			const accepted = "https://example.invalid/app.git"
+			git(checkout, "remote", "add", "origin", accepted)
+			included := filepath.Join(checkout, "username.inc")
+			git(root, "config", "--file", included, "credential.username", "alice")
+			config := filepath.Join(checkout, "global")
+			t.Setenv("GIT_CONFIG_GLOBAL", config)
+			// The username determines which subsequent helpers match.
+			include := func() { git(root, "config", "--file", config, "includeIf.gitdir:"+checkout+"/.path", included) }
+			if order == "username first" {
+				include()
+			}
+			git(root, "config", "--file", config, "credential.https://alice@example.invalid.helper", "!echo password=x")
+			if order == "username first" {
+				scratchFor(t, checkout, accepted)
+				return
+			}
+			include()
+			scratch := filepath.Join(t.TempDir(), "scratch.git")
+			git(root, "init", "-q", "--bare", scratch)
+			source, err := ScratchCheckoutSource(executor, checkout, scratch, accepted)
+			if err != nil || source.Checkout != checkout || source.Address != "origin" {
+				t.Fatalf("ScratchCheckoutSource = %+v, %v; want origin in %s", source, err, checkout)
+			}
+		})
+	}
 	t.Run("a rule in the user's configuration", func(t *testing.T) {
 		git(root, "config", "--file", global, "url.git@github.com:.insteadOf", "https://github.com/")
 		checkout := filepath.Join(root, "github")
@@ -221,6 +373,11 @@ func treeDigest(t *testing.T, dir string) string {
 	var digest strings.Builder
 	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
+			return err
+		}
+		if entry.Type()&os.ModeSymlink != 0 {
+			target, err := os.Readlink(path)
+			digest.WriteString(path + "\x00" + target + "\x00")
 			return err
 		}
 		content, err := os.ReadFile(path)
