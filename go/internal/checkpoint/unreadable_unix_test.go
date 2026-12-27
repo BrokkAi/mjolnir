@@ -3136,3 +3136,179 @@ func TestSessionDiffsRefuseTheUnreadableSubmodulesTheyCompare(t *testing.T) {
 		})
 	}
 }
+
+// Comparing the index with the disk, Git also resolves the HEAD of a
+// repository that stands where the index holds a file, and stops where it
+// cannot open that repository's .git file or reads its HEAD from a
+// packed-refs it cannot read (#3170). The scans, the status checks, the
+// inventory and the session diffs refuse each such repository they reach,
+// named from the checkout, and compare one Git does not stop at as before.
+func TestTheScansRefuseARepositoryInPlaceOfAFileWhereGitStops(t *testing.T) {
+	if rerunUnprivileged(t) {
+		return
+	}
+	for _, tc := range []struct {
+		name string
+		// paths are the tracked files repositories replace, from the
+		// checkout; those in "sub" are tracked in a submodule there.
+		paths []string
+		// kind is the tracked entry: a "file", an "executable" or a "link".
+		kind string
+		// gitFile gives the repository a .git file naming its Git directory.
+		gitFile bool
+		// lock is what of the repository Git cannot read: its "packed-refs"
+		// with HEAD on a packed branch, its packed-refs with HEAD "detached",
+		// or its ".git file".
+		lock string
+		// flag is the index flag of the tracked file.
+		flag string
+		// broken has Git refuse the checkout's diff configuration, which
+		// stops every comparison, not just the one at the repository.
+		broken bool
+		// stops is whether Git stops at the repository.
+		stops bool
+	}{
+		{name: "file whose repository's packed-refs holding HEAD cannot be read", paths: []string{"f"}, kind: "file", lock: "packed-refs", stops: true},
+		{name: "files whose repositories' packed-refs holding HEAD cannot be read", paths: []string{"f", "z"}, kind: "file", lock: "packed-refs", stops: true},
+		{name: "executable in a folder whose separate Git directory's packed-refs holding HEAD cannot be read", paths: []string{"d/e/f"}, kind: "executable", gitFile: true, lock: "packed-refs", stops: true},
+		{name: "link whose repository's .git file cannot be read", paths: []string{"f"}, kind: "link", gitFile: true, lock: ".git file", stops: true},
+		{name: "file in a submodule whose repository's packed-refs holding HEAD cannot be read", paths: []string{"sub/f"}, kind: "file", lock: "packed-refs", stops: true},
+		{name: "file whose repository's packed-refs cannot be read with HEAD detached", paths: []string{"f"}, kind: "file", lock: "detached"},
+		{name: "skip-worktree file whose repository's packed-refs holding HEAD cannot be read", paths: []string{"f"}, kind: "file", lock: "packed-refs", flag: "skip-worktree"},
+		{name: "assume-unchanged file whose repository's packed-refs holding HEAD cannot be read", paths: []string{"f"}, kind: "file", lock: "packed-refs", flag: "assume-unchanged"},
+		{name: "file whose repository Git can read", paths: []string{"f"}, kind: "file"},
+		{name: "file whose repository's packed-refs holding HEAD cannot be read with diff configuration Git refuses", paths: []string{"f"}, kind: "file", lock: "packed-refs", broken: true},
+		{name: "file in a submodule whose repository's packed-refs holding HEAD cannot be read with diff configuration Git refuses", paths: []string{"sub/f"}, kind: "file", lock: "packed-refs", broken: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSnapRepo(t)
+			checkout, prefix := r.checkout, ""
+			inSubmodule := strings.HasPrefix(tc.paths[0], "sub/")
+			if inSubmodule {
+				r, _ = unreadableSubmodules{modules: []string{"sub"}}.build(t)
+				checkout, prefix = filepath.Join(r.checkout, "sub"), "sub/"
+			}
+			var paths []string
+			for _, path := range tc.paths {
+				path = strings.TrimPrefix(path, prefix)
+				paths = append(paths, path)
+				location := filepath.Join(checkout, path)
+				snapMustDo(os.MkdirAll(filepath.Dir(location), 0o755))
+				switch tc.kind {
+				case "link":
+					snapMustDo(os.Symlink("file", location))
+				case "executable":
+					snapMustDo(os.WriteFile(location, []byte("tracked\n"), 0o755))
+				default:
+					snapMustDo(os.WriteFile(location, []byte("tracked\n"), 0o644))
+				}
+			}
+			snapGit(checkout, append([]string{"add"}, paths...)...)
+			snapGit(checkout, "commit", "-m", "tracked")
+			if inSubmodule {
+				snapGit(r.checkout, "add", "sub")
+				snapGit(r.checkout, "commit", "-m", "sub")
+			}
+			if tc.flag != "" {
+				snapGit(checkout, append([]string{"update-index", "--" + tc.flag}, paths...)...)
+			}
+			for _, path := range paths {
+				location := filepath.Join(checkout, path)
+				snapMustDo(os.Remove(location))
+				gitDir := filepath.Join(location, ".git")
+				if tc.gitFile {
+					gitDir = filepath.Join(t.TempDir(), "repository.git")
+					snapGit(checkout, "init", "--separate-git-dir", gitDir, location)
+				} else {
+					snapGit(checkout, "init", location)
+				}
+				snapMustDo(os.WriteFile(filepath.Join(location, "inner"), []byte("inner\n"), 0o644))
+				snapGit(location, "add", "inner")
+				snapGit(location, "commit", "-m", "inner")
+				var lock string
+				switch tc.lock {
+				case "packed-refs", "detached":
+					snapGit(location, "pack-refs", "--all")
+					if tc.lock == "detached" {
+						snapGit(location, "checkout", "--detach")
+					}
+					lock = filepath.Join(gitDir, "packed-refs")
+				case ".git file":
+					lock = filepath.Join(location, ".git")
+				}
+				if lock != "" {
+					t.Cleanup(func() { snapMustDo(os.Chmod(lock, 0o644)) })
+					snapMustDo(os.Chmod(lock, 0))
+				}
+			}
+			base := snapGit(r.checkout, "rev-parse", "HEAD")
+			snapMustDo(os.WriteFile(filepath.Join(r.checkout, "file"), []byte("edited\n"), 0o644))
+			if tc.broken {
+				snapGit(r.checkout, "config", "diff.renameLimit", "abc")
+			}
+			check := func(surface string, err error, want []string) {
+				t.Helper()
+				problem, refused := errors.AsType[*unreadableCheckoutError](err)
+				switch {
+				case tc.broken && (refused || err == nil):
+					t.Errorf("%s: error %v, want Git's failure", surface, err)
+				case tc.broken:
+				case want == nil && err != nil:
+					t.Errorf("%s: %v", surface, err)
+				case want != nil && (!refused || !slices.Equal(problem.Folders, want)):
+					t.Errorf("%s: error %T %v, want a refusal naming %q", surface, err, err, want)
+				}
+			}
+			// Only a status runs another in each submodule.
+			var compared, statused []string
+			if tc.stops {
+				statused = tc.paths
+				if !inSubmodule {
+					compared = statused
+				}
+			}
+			_, err := gitScanTracked(fileGit{}, r.checkout, &GitCommand{Arguments: []string{"diff-files", "--raw", "-z", "--ignore-submodules=all"}}, "scan")
+			check("scan", err, compared)
+			_, err = statusDirty(fileGit{}, r.checkout, []string{"status", "--porcelain", "--untracked-files=no", "--ignore-submodules=none"}, false, "status")
+			check("status", err, statused)
+			if tc.broken {
+				return
+			}
+			var unreadable []string
+			inv, err := WorkspaceInventoryOf(fileGit{}, r.checkout, CheckoutOwnershipManaged())
+			for _, blocker := range inv.Blockers {
+				if blocker.Kind.refusedKind() == "unreadable_checkout" {
+					for _, path := range blocker.Paths {
+						unreadable = append(unreadable, gitJoin(path.Checkout.CheckoutPath, path.Value))
+					}
+				}
+			}
+			if err != nil || !slices.Equal(unreadable, statused) {
+				t.Errorf("inventory unreadable blockers %q (error %v), want %q", unreadable, err, statused)
+			}
+			// edit is how a diff shows the edit to file.
+			diffed := func(surface string, diff string, edit string, err error, want []string) {
+				t.Helper()
+				check(surface, err, want)
+				if _, refused := err.(SessionExportErrorRefused); want != nil && !refused {
+					t.Errorf("%s: error %T, want a refusal", surface, err)
+				}
+				if want == nil && !strings.Contains(diff, edit) {
+					t.Errorf("%s: diff %q, want the edit to file", surface, diff)
+				}
+			}
+			summary, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, nil)
+			diffed("summary", summary.Diff, " file | ", err, compared)
+			patch, err := SessionDiffPatch(fileGit{}, r.checkout, &base, nil)
+			diffed("patch", patch, "+edited", err, compared)
+			patchBytes, err := SessionDiffPatchBytes(fileGit{}, r.checkout, &base, nil)
+			diffed("patch bytes", string(patchBytes), "+edited", err, compared)
+			others, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, []string{"file"})
+			diffed("selection of another file", others.Diff, "+edited", err, nil)
+			if compared != nil {
+				_, err := SessionDiffDetails(fileGit{}, r.checkout, &base, nil, []string{"file", tc.paths[0]})
+				diffed("selection of one repository", "", "", err, tc.paths[:1])
+			}
+		})
+	}
+}

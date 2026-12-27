@@ -5138,13 +5138,16 @@ type trackedChange struct {
 //
 // Comparing the index with the disk, Git stops at a submodule whose .git
 // file it cannot open, even one it is told to ignore, so such a submodule is
-// refused as unreadable before Git runs (unreadableGitFiles). A failure of
-// Git itself is always returned as Git's.
+// refused as unreadable before Git runs (unreadableGitFiles). Git also stops
+// at a repository in place of a file whose HEAD it cannot resolve, which is
+// refused once the scan stops (stoppedInPlaceOfFiles). Any other failure of
+// Git itself is returned as Git's.
 func gitScanTracked(runner GitCommandRunner, checkout string, command *GitCommand, action string) (trackedScan, error) {
 	if _, err := unreadableGitFiles(runner, checkout, command.Env, nil, action, false); err != nil {
 		return trackedScan{}, err
 	}
-	return scanTrackedFiles(runner, checkout, command, action)
+	scan, err := scanTrackedFiles(runner, checkout, command, action)
+	return scan, stoppedInPlaceOfFiles(runner, []string{checkout}, command.Env, nil, action, scan.Status, err)
 }
 
 // scanTrackedFiles is gitScanTracked once the submodules that would stop Git
@@ -5354,7 +5357,9 @@ var submoduleStatus = []string{
 // (unreadableTrackedFolders). That refusal names every folder there that
 // hides a tracked path Git looks up, and nothing below a submodule whose
 // .git Git cannot read. A change checkout's own scan found is returned with
-// it; no other change in that tree is reported.
+// it; no other change in that tree is reported. Where status stops at a
+// repository in place of a file in any of them (stoppedInPlaceOfFiles), the
+// tracked paths of each are looked up too.
 func statusDirty(runner GitCommandRunner, checkout string, arguments []string, untracked bool, action string) (bool, error) {
 	walked, err := unreadableGitFiles(runner, checkout, nil, nil, action, true)
 	if err != nil {
@@ -5362,9 +5367,15 @@ func statusDirty(runner GitCommandRunner, checkout string, arguments []string, u
 	}
 	scan, err := scanTrackedFiles(runner, checkout, &GitCommand{Arguments: arguments}, action)
 	dirty := len(bytes.TrimSpace(scan.Stdout)) != 0 || len(scan.changed) != 0
+	// A scan Git finished looked up every tracked path of checkout itself;
+	// one it stopped did not.
+	looked := walked[1:]
+	if scan.Status == 128 {
+		looked = walked
+	}
+	err = stoppedInPlaceOfFiles(runner, walked, nil, nil, action, scan.Status, err)
 	if _, refused := errors.AsType[*unreadableCheckoutError](err); refused {
-		// The scan looked up every tracked path of checkout itself.
-		return dirty, unreadableTrackedFolders(runner, checkout, walked[1:], err, action)
+		return dirty, unreadableTrackedFolders(runner, checkout, looked, err, action)
 	}
 	if err != nil {
 		return false, err
@@ -7069,7 +7080,8 @@ func sessionPatch(runner GitCommandRunner, repository string, base string, paths
 // (patchFormat), and never writes the user's index. Edits inside a submodule
 // are left out: a patch cannot carry them, and Git would only add "-dirty" to
 // the submodule's commit. Git still reads the commit of each submodule paths
-// select, so one it cannot read is refused first (unreadableGitFiles).
+// select, so one it cannot read is refused first (unreadableGitFiles), and
+// a repository in place of a file once Git stops at it (sessionComparison).
 func sessionPatchBytes(runner GitCommandRunner, repository string, base string, paths []string) ([]byte, error) {
 	action := "diff tracked session paths"
 	if _, err := unreadableGitFiles(runner, repository, nil, paths, action, false); err != nil {
@@ -7081,7 +7093,22 @@ func sessionPatchBytes(runner GitCommandRunner, repository string, base string, 
 	}
 	arguments = append(arguments, "diff-index", "-p", "--binary", "--no-ext-diff", "--ignore-submodules=dirty", "-M", base, "--")
 	arguments = append(arguments, paths...)
-	return gitBytesOwned(runner, repository, arguments, action)
+	return sessionComparison(runner, repository, arguments, paths, action)
+}
+
+// sessionComparison is the output of a comparison of the working tree of
+// repository, limited to paths when not nil, that Git runs with arguments,
+// and when Git stops at a repository in place of a file, the refusal that
+// names it (stoppedInPlaceOfFiles).
+func sessionComparison(runner GitCommandRunner, repository string, arguments []string, paths []string, action string) ([]byte, error) {
+	output, err := runner.Run(repository, &GitCommand{Arguments: arguments})
+	if err != nil {
+		return nil, err
+	}
+	if output.Status != 0 {
+		return nil, stoppedInPlaceOfFiles(runner, []string{repository}, nil, paths, action, output.Status, gitFailure(action, &output))
+	}
+	return output.Stdout, nil
 }
 
 // nulRecords are the non-empty NUL-separated records, each read as lossy
@@ -7098,7 +7125,9 @@ func nulRecords(output []byte) []string {
 
 // summarizeSessionDiff summarizes the changes from base to the working tree
 // of repository, the checkout's top level. Git reads the commit of each
-// submodule, so one it cannot read is refused first (unreadableGitFiles).
+// submodule, so one it cannot read is refused first (unreadableGitFiles),
+// and a repository in place of a file once Git stops at it
+// (sessionComparison).
 func summarizeSessionDiff(runner GitCommandRunner, repository string, base string, result *SessionDiff) error {
 	if _, err := unreadableGitFiles(runner, repository, nil, nil, "summarize tracked session changes", false); err != nil {
 		return err
@@ -7109,7 +7138,7 @@ func summarizeSessionDiff(runner GitCommandRunner, repository string, base strin
 	diff := func(flags []string, action string) ([]byte, error) {
 		arguments := slices.Concat(sessionDiffConfig[:], []string{"diff"}, flags,
 			[]string{"--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=dirty", "--no-renames", base, "--", ":/"})
-		return gitBytesOwned(runner, repository, arguments, action)
+		return sessionComparison(runner, repository, arguments, nil, action)
 	}
 	stat, err := diff([]string{"--stat"}, "summarize tracked session changes")
 	if err != nil {
