@@ -94,6 +94,13 @@ func (r *RuntimeState) startRestartSession(ctx context.Context, sessionID string
 			if err := refuseRestartDuringMove(sessionID); err != nil {
 				return nil, err
 			}
+			// The request asked too, but a hold may have been published
+			// while it waited for admission. Ask before the worker stops.
+			if session := loaded.State.Sessions.GetShared(sessionID); session != nil {
+				if err := state.accountHolds().Refusal(session.LastProfile); err != nil {
+					return nil, err
+				}
+			}
 			executor := newDaemonStageReportingExecutor(control.executor(), state, sessionID)
 			if err := loaded.RestartSessionWorker(ctx, &sessionAdmission, sessionID, &executor, &state.sessionManager, true, func() {
 				accepted.SendReplace(&async.Result[struct{}]{})

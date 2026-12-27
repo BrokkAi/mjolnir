@@ -220,6 +220,9 @@ esac
 			must(store.SaveSession(record))
 		case "restart-taken":
 			claim()
+		case "restart-held-late":
+			// The request was not held; its admission must ask again.
+			holdForVerification(state, "codex")
 		case "restart-cancel":
 			must(state.CancelLifecycleWithIntent(ctx, id))
 		case "restart-handoff":
@@ -271,6 +274,13 @@ esac
 	case mode == "restart-cancel":
 		if err == nil {
 			t.Fatal("cancelled Restart succeeded")
+		}
+	case mode == "restart-held-late":
+		if err == nil || !strings.Contains(err.Error(), "mj quota --profile codex") {
+			t.Fatalf("late hold: %v, want mj quota --profile codex", err)
+		}
+		if intent, err := store.LoadSessionRestart(id); err != nil || intent != nil {
+			t.Fatalf("restart intent after late hold: %+v %v", intent, err)
 		}
 	}
 	if acceptance != nil {
