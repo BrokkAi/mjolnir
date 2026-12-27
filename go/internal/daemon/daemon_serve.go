@@ -420,11 +420,32 @@ func (v *writeResponseResponseKind) UnmarshalJSON(data []byte) error {
 // call returns and the work finishes on its own, holding its admission until
 // then, as the work of a dropped future does.
 func blocking[T any](ctx context.Context, work func() (T, error)) (T, error) {
-	var zero T
 	activity, err := core.UpgradeActivity("database operation")
 	if err != nil {
+		var zero T
 		return zero, err
 	}
+	return runBlocking(ctx, activity, work)
+}
+
+// blockingDestroy is blocking for a step of the destroy of sessionID: it
+// holds a "session destroy" admission instead, which a handoff and a
+// graceful stop wait for only up to core.DestroyWaitBound. A destroy's
+// target teardown can take minutes, so under "database operation" it would
+// hold the handoff for all of it (#3374).
+func blockingDestroy[T any](ctx context.Context, sessionID string, work func() (T, error)) (T, error) {
+	activity, err := core.UpgradeDestroyActivity(sessionID)
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return runBlocking(ctx, activity, work)
+}
+
+// runBlocking runs work off the caller's goroutine and gives activity up
+// when the work ends, even after ctx has ended the call.
+func runBlocking[T any](ctx context.Context, activity *core.UpgradeWork, work func() (T, error)) (T, error) {
+	var zero T
 	type finished struct {
 		value T
 		err   error

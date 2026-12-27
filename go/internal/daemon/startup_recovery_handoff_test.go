@@ -356,13 +356,28 @@ func TestStartupDestroyRecoveryLeavesTheHandoffToTheDestroyHold(t *testing.T) {
 	}
 	// Only destroys hold the gate, so the handoff waits for them up to the
 	// destroy bound and no longer.
-	if gate.TryClose() {
-		t.Fatal("the gate closed while the recovered destroy ran")
+	onlyTheDestroyBound := func(stage string) {
+		t.Helper()
+		if gate.TryClose() {
+			t.Fatalf("the gate closed while the recovered destroy %s", stage)
+		}
+		if !gate.DestroysHoldTheStop() {
+			t.Fatalf("the recovered destroy does not hold the stop while it %s", stage)
+		}
 	}
-	if !gate.DestroysHoldTheStop() {
-		t.Fatal("the recovered destroy does not hold the stop")
-	}
+	onlyTheDestroyBound("waited for its session")
+	// The target teardown is where a destroy of a slow or unreachable target
+	// spends its time, so the same must hold there.
+	reached, resume, remove := hookPair(&destroyTeardownTestHook)
+	defer remove()
+	defer close(resume)
 	sessionHold.Release()
+	waitHook(t, reached, "recovered destroy teardown")
+	if !onlyDestroys() {
+		t.Fatalf("blockers during the recovered destroy's teardown = %v, want only %q", gate.ActiveLabels(), core.DestroyLabel)
+	}
+	onlyTheDestroyBound("tore its target down")
+	resume <- struct{}{}
 	select {
 	case err := <-recovered:
 		parkedMust(t, err)

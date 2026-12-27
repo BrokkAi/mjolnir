@@ -31,6 +31,10 @@ const archiveHandoffRefusal = "archive_handoff_yield"
 
 var resumeProvisioningTestHook atomic.Pointer[func(context.Context)]
 
+// destroyTeardownTestHook, when a test sets it, holds a destroy at the start
+// of its target teardown.
+var destroyTeardownTestHook atomic.Pointer[func(context.Context)]
+
 //nolint:unused // The replacement reconciler calls this API in the next slice.
 type ec2HostResumeOutcome string
 
@@ -1697,7 +1701,8 @@ func (r *RuntimeState) startDestroyIndexedTree(ctx context.Context, sessionID st
 					}
 				}
 			}
-			return blocking(ctx, func() (daemonLifecycleResult, error) {
+			return blockingDestroy(ctx, requestedSessionID, func() (daemonLifecycleResult, error) {
+				runSuspendTestHook(ctx, &destroyTeardownTestHook)
 				loaded, err := controller.ControllerLoad()
 				if err != nil {
 					return nil, err
