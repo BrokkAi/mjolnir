@@ -19,8 +19,13 @@ import (
 )
 
 type OrchestratorPlacement struct {
-	TargetID   string
-	BundleID   string
+	TargetID string
+	BundleID string
+	// Bundle is the saved definition of BundleID when the spawn created or
+	// reused that project, checked under the config lock as the child is
+	// recorded (lockSavedBundle). It is nil when BundleID is the parent's,
+	// which may be a canonical ID that only a pending alias configures.
+	Bundle     *core.ProjectBundle
 	Project    *core.ProjectBundleSnapshot
 	Directory  *string
 	Allocation core.SessionResourceAllocation
@@ -457,16 +462,25 @@ func (c *Controller) registerSubagentInner(request sessiontypes.RegisterSubagent
 		defer registration.Close()
 	}
 	maximum := c.Config.Subagents.MaxConcurrent
-	if err := store.RegisterSubagentWithStartupAdmitted(
-		&session,
-		&relation,
-		startup,
-		reportDir,
-		&category,
-		ownsEnvironment,
-		&maximum,
-		request.ReplacesOracle,
-	); err != nil {
+	if err := func() error {
+		if placement != nil && placement.Bundle != nil {
+			guard, err := lockSavedBundle(placement.BundleID, *placement.Bundle)
+			if err != nil {
+				return err
+			}
+			defer guard.Close() //nolint:errcheck // lock file: closing releases the lock; nothing is written
+		}
+		return store.RegisterSubagentWithStartupAdmitted(
+			&session,
+			&relation,
+			startup,
+			reportDir,
+			&category,
+			ownsEnvironment,
+			&maximum,
+			request.ReplacesOracle,
+		)
+	}(); err != nil {
 		// The registration write counted the live children itself; its
 		// refusal names exactly those, not what this older view remembers.
 		var refusal store.SlotsFullRefusal

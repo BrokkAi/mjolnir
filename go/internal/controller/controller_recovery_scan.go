@@ -776,6 +776,10 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 	}
 	var record core.SessionRecord
 	var newlyAdopted bool
+	// configuredBundle is the config entry a new record's project was
+	// built from when the catalog had no row for it; nil when the project
+	// came from the catalog.
+	var configuredBundle *core.ProjectBundle
 	if existing, tracked := c.State.Sessions.Get(sessionID); tracked {
 		// Adoption records its session before projection attachment, so a
 		// failed attachment leaves a tracked session that never connected. That
@@ -867,6 +871,7 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 			if err != nil {
 				return err
 			}
+			configuredBundle = &bundle
 		}
 		workspaceID := core.DefaultWorkspaceID
 		if candidate.Ownership != nil {
@@ -1122,6 +1127,24 @@ func (c *Controller) adoptOrphanWorkerInner(ctx context.Context, request *client
 		currentTemplate, stillConfigured := locked.config.Targets[record.TargetTemplateID]
 		if !hasTargetDefinition || !stillConfigured || !reflect.DeepEqual(currentTemplate, targetDefinition) {
 			return core.RefusalPreconditionf("target template %q changed or is no longer configured; worker continues running; retry recover adopt selecting its current target template", record.TargetTemplateID)
+		}
+		// RemoveBundle hides the project's catalog row and reads the
+		// sessions under this lock, so the adopted session is either refused
+		// here or seen by a later removal. SavedProject also finds a hidden
+		// row, so finding the project there is not enough.
+		var saved bool
+		if configuredBundle != nil {
+			current, ok := locked.config.Bundles[record.BundleID]
+			saved = ok && current.SameRepositoryDefinition(*configuredBundle)
+		} else {
+			hidden, err := store.CatalogProjectHidden(record.BundleID)
+			if err != nil {
+				return err
+			}
+			saved = !hidden
+		}
+		if !saved {
+			return core.RefusalPreconditionf("project %q changed or is no longer saved; worker continues running; retry recover adopt with --bundle selecting a saved project", record.BundleID)
 		}
 	}
 	handoff, err := core.UpgradeActivityUnlessDraining("adoption install")

@@ -697,6 +697,20 @@ func SavedProject(bundleID string) (canonical string, project core.ProjectBundle
 	return canonical, project, true, nil
 }
 
+// CatalogProjectHidden reports whether bundleID's catalog row is hidden, as
+// HideCatalogProject leaves a removed project. A bundle id with no row is
+// not hidden.
+func CatalogProjectHidden(bundleID string) (bool, error) {
+	connection, err := openReader(DatabasePath())
+	if err != nil {
+		return false, err
+	}
+	defer connection.Close()
+	var hidden bool
+	found, err := valuesOptional(connection.QueryRow("SELECT hidden FROM project_catalog WHERE bundle_id=?1", bundleID).Scan(&hidden))
+	return found && hidden, err
+}
+
 // HideCatalogProject hides a removed project and finishes every alias that
 // names it, as the alias or as its canonical project. The caller removed
 // those aliases' configured bundles in the same config transaction, so none

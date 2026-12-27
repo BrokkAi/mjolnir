@@ -14850,6 +14850,11 @@
         "internal/controller/controller.go"
       ]
     },
+    "Project %s was removed while the session was being imported, so no session was created.": {
+      "in": [
+        "internal/server/server_api_terminal_operations_imports.go"
+      ]
+    },
     "Project %s was removed while the session was starting, so no session was created.": {
       "in": [
         "internal/controller/controller.go"
@@ -27279,6 +27284,11 @@
     "project": {
       "in": [
         "internal/chat/chat_history.go"
+      ]
+    },
+    "project %q changed or is no longer saved; worker continues running; retry recover adopt with --bundle selecting a saved project": {
+      "in": [
+        "internal/controller/controller_recovery_scan.go"
       ]
     },
     "project directory must be valid UTF-8": {

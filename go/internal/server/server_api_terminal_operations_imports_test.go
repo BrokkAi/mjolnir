@@ -14,9 +14,11 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/BrokkAi/mjolnir/go/internal/checkpoint"
 	"github.com/BrokkAi/mjolnir/go/internal/client"
+	"github.com/BrokkAi/mjolnir/go/internal/controller"
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/store"
 	mjtranscript "github.com/BrokkAi/mjolnir/go/internal/transcript"
@@ -46,6 +48,11 @@ func TestImportRegistersAVerifiedArchiveAndRefusesWhatDoesNotVerify(t *testing.T
 		}
 	}()
 
+	config := core.DefaultConfig()
+	config.ReplaceBundle("project", store.LocalBundle(t.TempDir()))
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
 	// The archive of a stopped session, as `mj export` makes it.
 	projection := core.MaterializedSessionEmpty("imported-1")
 	projection.AppliedEventOrdinal = 1
@@ -208,5 +215,134 @@ func TestImportRegistersAVerifiedArchiveAndRefusesWhatDoesNotVerify(t *testing.T
 	}
 	if got, want := leftovers(), []string{"sessions/imported-1.hel.zip", "sessions/imported-2.hel.zip"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("files after the second import = %v, want %v", got, want)
+	}
+}
+
+func stageProjectImport(t *testing.T) *preparedImport {
+	t.Helper()
+	dir := core.CurrentDataLayout().SessionsDir()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	staged, err := os.CreateTemp(dir, "import")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := store.TestSession("imported", "project")
+	session.Checkpoint.EventFrontier = 0
+	github := "owner/project"
+	return &preparedImport{
+		session: &session, staged: staged, materialized: core.MaterializedSessionEmpty(session.ID),
+		bundle: &client.ImportedBundle{BundleID: "project", Bundle: core.ProjectBundle{
+			PrimaryRepo: "project", Repositories: []core.ProjectRepository{{ID: "project", Destination: "project", Github: &github}},
+		}},
+	}
+}
+
+func TestImportRefusesAnExistingProjectRemovedBeforeRegistration(t *testing.T) {
+	if !inIsolatedStore(t, t.Name()) {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+
+	p := stageProjectImport(t)
+	config := core.DefaultConfig()
+	config.ReplaceBundle(p.session.BundleID, p.bundle.Bundle)
+	if err := config.Save(); err != nil {
+		t.Fatal(err)
+	}
+	github := *p.bundle.Bundle.Repositories[0].Github
+	p.session.Project = &core.ProjectBundleSnapshot{Bundle: p.bundle.Bundle, Identities: map[string]core.RepositoryIdentity{"project": core.RepositoryIdentityFromRemote(github)}, NetworkSources: map[string]core.NetworkGitSource{}}
+	// The CLI omits bundle metadata when the destination already has the project.
+	p.bundle = nil
+	if _, err := controller.RemoveBundle(p.session.BundleID); err != nil {
+		t.Fatal(err)
+	}
+	err := p.register()
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), "was removed while the session was being imported") {
+		t.Errorf("expected project removal refusal, got %v", err)
+	}
+	state, err := store.LoadState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Sessions.Len() != 0 {
+		t.Error("refused import recorded a session")
+	}
+	if _, err := os.Stat(p.session.Checkpoint.ArchivePath); !os.IsNotExist(err) {
+		t.Errorf("expected archive cleanup, stat returned %v", err)
+	}
+}
+
+func TestImportKeepsItsBundleUntilTheSessionIsRecorded(t *testing.T) {
+	if !inIsolatedStore(t, t.Name()) {
+		return
+	}
+	writer := store.InstallIsolatedTestWriter()
+	defer func() {
+		if err := writer.Shutdown(); err != nil {
+			t.Error(err)
+		}
+	}()
+	p := stageProjectImport(t)
+	// Hold the writer ahead of SaveImportedSession. RemoveBundle reads the
+	// committed sessions before it queues its own catalog write.
+	release := make(chan struct{})
+	barrier, err := store.DatabaseWriterEnqueue(t.Context(), writer.Writer(), "hold import", struct{}{}, func(*store.Connection) (struct{}, error) {
+		<-release
+		return struct{}{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	imported := make(chan error, 1)
+	go func() { imported <- p.register() }()
+	// ConfigLoad reads the published file without taking the config lock.
+	deadline := time.After(10 * time.Second)
+	for {
+		current, err := core.ConfigLoad()
+		if err != nil {
+			close(release)
+			t.Fatal(err)
+		}
+		if _, ok := current.Bundles["project"]; ok {
+			break
+		}
+		select {
+		case err := <-imported:
+			close(release)
+			t.Fatalf("import returned before publishing project: %v", err)
+		case <-deadline:
+			close(release)
+			t.Fatal("import did not publish project")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	// Both operations need the writer to finish. Give removal time to read
+	// the sessions first if the import released the config lock too early.
+	// A late read is also safe, since it sees the committed session.
+	time.AfterFunc(250*time.Millisecond, func() { close(release) })
+	_, removalErr := controller.RemoveBundle("project")
+	if reply, err := barrier.Finish(); err != nil || reply.Err != nil {
+		t.Fatalf("writer barrier: %v %v", err, reply.Err)
+	}
+	if err := <-imported; err != nil {
+		t.Fatal(err)
+	}
+	err = removalErr
+	if refusal, ok := core.RefusalOf(err); !ok || refusal.Kind() != core.RefusalKindPrecondition || !strings.Contains(err.Error(), p.session.ListedTitle()) {
+		t.Errorf("expected removal refusal naming imported session, got %v", err)
+	}
+	current, err := core.ConfigLoad()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := current.Bundles["project"]; !ok {
+		t.Error("imported session lost its project")
 	}
 }
