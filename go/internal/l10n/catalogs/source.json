@@ -16233,6 +16233,7 @@
     },
     "Retry Move to recover this session.": {
       "in": [
+        "internal/controller/controller_resume.go",
         "internal/tui/wizards_dashboard_begin.go"
       ]
     },

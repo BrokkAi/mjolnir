@@ -1454,6 +1454,13 @@ func startSessionLaunch(c *dashboardContext, action tui.DashboardAction) {
 }
 
 func startPreflightedSessionLaunch(c *dashboardContext, action tui.DashboardAction, repositoryPreflight core.ResumeRepositorySourceReceipt) {
+	// An advisory receipt names no recovery copy, so Resume reads it as no
+	// receipt (controller.AdvisoryResumeRepositoryReceipt), and a failed first
+	// launch's retry refuses any receipt. Send none.
+	if repositoryPreflight.CheckpointSha256 == "" {
+		startSessionLaunch(c, action)
+		return
+	}
 	startSessionLaunchWithRepositoryPreflight(c, action, &repositoryPreflight)
 }
 

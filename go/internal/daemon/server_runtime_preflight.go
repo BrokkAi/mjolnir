@@ -15,6 +15,8 @@ import (
 	"github.com/BrokkAi/mjolnir/go/internal/core"
 	"github.com/BrokkAi/mjolnir/go/internal/l10n"
 	"github.com/BrokkAi/mjolnir/go/internal/server"
+	"github.com/BrokkAi/mjolnir/go/internal/store"
+	"github.com/BrokkAi/mjolnir/go/internal/wiretypes"
 	"github.com/BrokkAi/mjolnir/go/internal/workerstaging"
 )
 
@@ -68,11 +70,14 @@ type resumePreflightResult = server.InnerResult[server.PreflightResume, server.P
 // to choose another target, add a remote or commit a submodule. Any other
 // failure means the controller could not check, which is no reason for the
 // person to change anything.
-func runResumePreflight(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, cancelled *atomic.Bool) resumePreflightResult {
-	return runResumePreflightWithExecutor(config, state, sessionID, profileID, targetID, core.NewCancellableProcessExecutor(cancelled).WithDeadline(30*time.Second))
+//
+// restoresNothing is resumeWithoutRestore's answer: the target gate still
+// applies, and nothing else does.
+func runResumePreflight(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, restoresNothing bool, cancelled *atomic.Bool) resumePreflightResult {
+	return runResumePreflightWithExecutor(config, state, sessionID, profileID, targetID, restoresNothing, core.NewCancellableProcessExecutor(cancelled).WithDeadline(30*time.Second))
 }
 
-func runResumePreflightWithExecutor(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, executor core.CommandExecutor) resumePreflightResult {
+func runResumePreflightWithExecutor(config core.Config, state core.StateState, sessionID string, profileID *string, targetID string, restoresNothing bool, executor core.CommandExecutor) resumePreflightResult {
 	session := state.Sessions.GetShared(sessionID)
 	if session == nil {
 		return resumeUnavailable(l10n.Msg("This session is no longer available."))
@@ -84,6 +89,9 @@ func runResumePreflightWithExecutor(config core.Config, state core.StateState, s
 	plan, err := client.ResumeCompatibilityWithCheckout(session, checkout, &config, targetID)
 	if err != nil {
 		return resumeUnavailable(server.ResumeRefusalWords(err))
+	}
+	if restoresNothing {
+		return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeReady{})
 	}
 	controllerArg := controller.Controller{Config: config, State: state}
 	// The preflight is synchronous; its cancellation arrives through the
@@ -109,6 +117,40 @@ func runResumePreflightWithExecutor(config core.Config, state core.StateState, s
 	preview.FetchURL = core.DisplayNetworkURL(preview.FetchURL)
 	preview.PushURLs = core.DisplayNetworkURLs(preview.PushURLs)
 	return server.InnerOk[server.PreflightResume, server.PreflightFailure](server.PreflightResumeConvertingRawCheckout{Preview: &preview})
+}
+
+// resumeWithoutRestore is what Resume decides from the session's records and
+// the request's profile and target before it looks at any environment, in
+// Resume's order: a parked session is woken where it is (startResumeSession),
+// a failed first launch runs its stored request again
+// (startResumeSessionOrigin), and a cross-target Move that still holds the
+// environment leaves only its retry (resumeSessionWithOriginUnderPermit). It
+// asks the owners Resume asks, and the dashboard's verdict for the Move, and
+// runs nothing on a target. A non-nil record means Resume restores nothing,
+// so neither the environment nor a recovery copy needs checking.
+func (r *RuntimeState) ResumeWithoutRestore(sessionID string, profileID *string, targetID string, projection *wiretypes.RuntimeProjection) (*core.SessionRecord, error) {
+	asked := func(record *core.SessionRecord) client.ResumeSessionRequest {
+		request := autoSuspendedResumeRequest(record)
+		request.ProfileID = controller.RequestedResumeProfile(record, profileID)
+		request.TargetTemplateID = targetID
+		return request
+	}
+	if parked := withOwner(r, func(owner *runtimeStateOwner) *core.SessionRecord {
+		return owner.parkedForResume(sessionID)
+	}); parked != nil {
+		return parked, validateParkedResumeRequest(asked(parked), parked)
+	}
+	failed, err := store.ReadFailedLaunchRecord(sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if failed != nil {
+		return failed, validateFailedLaunchRequest(asked(failed), failed)
+	}
+	if verdict := projection.Verdicts.GetShared(sessionID); verdict != nil && verdict.Resume == wiretypes.SessionOfferMoveEnvironmentRetained {
+		return nil, controller.UnfinishedMoveResumeRefusal()
+	}
+	return nil, nil
 }
 
 func resumeUnavailable(words l10n.Message) resumePreflightResult {
